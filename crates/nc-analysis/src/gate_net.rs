@@ -3,7 +3,7 @@
 //!
 //! Where it fits: each superblock's search path (static, the zero vector
 //! alone, a window at zero, or the full hierarchical search) is chosen by
-//! comparing its zero-vector SAD per pixel with three gates
+//! comparing its zero-vector level SAD per level sample with three gates
 //! (`motion.rs` `ZeroVectorGates`); the gates are scaled by
 //! `max(0, 1 + shift)`, where the linear shift (`analysis.zero_gate_shift_*`)
 //! reads the frame role, λ, the source noise and the moving neighbours. This
@@ -21,7 +21,8 @@
 //! output terms are tuned on real encodes (`nceval.tune`).
 //!
 //! Inputs ([`GateEvidence`], as bytes by `net_inputs.rs`): the zero-vector
-//! SAD per pixel; the source noise; the share of moving causal neighbours
+//! SAD and the source noise (both the level's, doubled to the luma reading
+//! the layers were fitted on, [`GateInputs::new`]); the share of moving causal neighbours
 //! and their mean vector length; the last frame's co-located vector length
 //! (and whether there is one); the superblock's static share and source
 //! variance per pixel; its visible share; and the frame's λ, role and static
@@ -31,6 +32,7 @@ use nc_dsp::Dsp;
 
 use crate::gate_net_weights as net;
 use crate::net_inputs::{INPUT_MAX, input, log2_steps};
+use crate::noise::LUMA_SIGMA_PER_LEVEL_SIGMA;
 
 /// Inputs per superblock.
 pub const GATE_INPUT_COUNT: usize = 12;
@@ -69,9 +71,10 @@ pub struct GateNetConfig {
 /// What the search knows of a superblock before it chooses its path.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GateEvidence {
-    /// The superblock's zero-vector SAD per pixel.
-    pub zero_sad_per_pixel: f32,
-    /// The running source noise estimate (luma sigma).
+    /// The superblock's zero-vector level SAD per level sample (the
+    /// scene's change, as the gates judge it).
+    pub zero_sad_per_sample: f32,
+    /// The running source noise estimate (a level-sample sigma).
     pub noise_sigma: f32,
     /// Share of the searched causal neighbours whose vector is not zero.
     pub moving_share: f32,
@@ -102,9 +105,14 @@ impl GateInputs {
         let share = |v: f32| (v * INPUT_MAX as f32).round() as i32;
         let flag = |on: bool| if on { INPUT_MAX } else { 0 };
         let per_pixel = |v: f32| PER_PIXEL_SCALE * log2_steps(1.0 + v);
+        // The hidden layers were fitted on the luma noise sigma and on the
+        // zero SAD read per luma sample at the noise floor, both twice the
+        // level's: the two level inputs are doubled here and nowhere else
+        // (the network is off in every shipped preset; not refitted).
+        let from_level = |level: f32| per_pixel(LUMA_SIGMA_PER_LEVEL_SIGMA * level);
         let values: [i32; GATE_INPUT_COUNT] = [
-            per_pixel(e.zero_sad_per_pixel),
-            per_pixel(e.noise_sigma),
+            from_level(e.zero_sad_per_sample),
+            from_level(e.noise_sigma),
             share(e.moving_share),
             log2_steps(1.0 + e.neighbour_length),
             log2_steps(1.0 + e.temporal_length.unwrap_or(0.0)),
@@ -193,7 +201,7 @@ mod tests {
     #[test]
     fn inputs_stay_in_range() {
         let e = GateEvidence {
-            zero_sad_per_pixel: 1e6,
+            zero_sad_per_sample: 1e6,
             noise_sigma: 3.0,
             moving_share: 1.0,
             neighbour_length: 40.0,

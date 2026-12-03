@@ -2,8 +2,9 @@
 //!
 //! A cut leaves nothing for motion prediction to find, so an inter frame
 //! spends at least as many bits as a key frame and then propagates a poor
-//! picture. The analysis already measures what is needed: the best
-//! motion-compensated SAD of every 8x8 block (`fine` motion field) and each
+//! picture. The analysis already measures what is needed: the scene's
+//! change that motion compensation leaves (`Scene::noisy_still_residual`,
+//! a level SAD read as a luma SAD through `input_moments.rs`) and each
 //! block's spatial activity (pre-analysis `sum_sq_dev`). A frame is a cut
 //! when both
 //!
@@ -29,6 +30,7 @@
 
 use nc_analysis::FrameAnalysis;
 
+use crate::input_moments::LUMA_SAD_PER_LEVEL_SAD;
 use crate::params::SceneParams;
 
 /// Mean absolute deviation per root-mean-square deviation of Gaussian
@@ -37,6 +39,8 @@ use crate::params::SceneParams;
 const MEAN_ABS_PER_RMS: f64 = 0.797_884_560_8;
 /// Samples in an 8x8 analysis block.
 const BLOCK_SAMPLES: f64 = 64.;
+/// Half-level samples of an 8x8 analysis block.
+const LEVEL_SAMPLES: f64 = nc_analysis::scene_change::LEVEL_SAMPLES as f64;
 /// Smallest intra-activity estimate per sample: keeps flat frames (whose
 /// activity is near zero) from turning sensor noise into a huge ratio.
 const MIN_ACTIVITY_PER_SAMPLE: f64 = 1.;
@@ -56,8 +60,12 @@ impl FrameCosts {
     /// The costs of an analysed inter frame, or `None` without motion.
     pub fn of(analysis: &FrameAnalysis) -> Option<Self> {
         // Scene: how much change does motion compensation leave (the inter
-        // cost of a cut test)?
-        let inter_per_pixel = f64::from(analysis.scene().noisy_still_residual()?);
+        // cost of a cut test)? A level SAD per level sample, weighed
+        // against the intra activity from the input's full-resolution
+        // moments: read as a luma SAD per pixel (`input_moments.rs`).
+        let per_level_sample = f64::from(analysis.scene().noisy_still_residual()?);
+        let inter_per_pixel =
+            f64::from(LUMA_SAD_PER_LEVEL_SAD) * per_level_sample * LEVEL_SAMPLES / BLOCK_SAMPLES;
         let pre = analysis.pre();
         let samples = BLOCK_SAMPLES * pre.block_count() as f64;
         let intra: f64 = pre

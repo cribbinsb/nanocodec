@@ -1,17 +1,22 @@
 //! A match's SAD as the scene has it, against a reconstruction: the half
 //! level of the input against the half level of the reference's *source*
-//! at the matched vector, in luma SAD units
-//! ([`crate::scene_change::LevelSad`]).
+//! at the matched vector, a level SAD (the level is the unit,
+//! `scene_change.rs`).
 //!
 //! The search's own SADs are measured against the reconstruction, so they
-//! hold the reference's coding error. Thresholds that ask how well the
-//! scene itself is matched (the full-pel window's early exit, the quadrant
-//! search's entry) read this instead where it exists: pre-analysis measured
-//! the frame's scene change ([`PreAnalysis::scene_sads`], so both half
-//! levels come from inputs), and the vector is even, where the input's own
-//! half level is the matched one (an odd vector would need the input side
-//! made again from the luma at the matched phase; the level is never
-//! interpolated). Elsewhere the caller keeps its measured SAD.
+//! hold the reference's coding error, and they are luma SADs. Limits that
+//! ask how well the scene itself is matched (the full-pel window's early
+//! exit, the quadrant search's entry) are level limits and read this:
+//! pre-analysis measured the frame's scene change
+//! ([`PreAnalysis::scene_sads`], so both half levels come from inputs).
+//!
+//! **Not measured is not under a limit.** The match exists where the
+//! vector is even, where the input's own half level is the matched one (an
+//! odd vector would need the input side made again from the luma at the
+//! matched phase; the level is never interpolated). Elsewhere the block is
+//! not exempted and the search's SAD never stands in (it is no level
+//! quantity and holds the coding error the limit is not about): the
+//! window is searched, the quadrant looks for its vector.
 //!
 //! [`PreAnalysis::scene_sads`]: crate::preanalysis::PreAnalysis::scene_sads
 
@@ -22,20 +27,27 @@ use super::{HALF_BLOCK, Level, SbSearchContext};
 use crate::mv::Mv;
 
 impl SbSearchContext<'_, '_> {
-    /// The scene's SAD, in luma units, of the `side`-square half-level block
-    /// at half-level (`hx`, `hy`) (`side` at most an SB's half level)
-    /// matched at luma vector `mv`; `None` where it is not measured (module
-    /// docs).
-    pub(super) fn scene_sad_at(&self, at: (usize, usize), side: usize, mv: Mv) -> Option<u32> {
-        let scale = self.inputs.pre.scene_scale?;
-        let level_sad = level_sad_at(self.dsp, self.half, at, side, mv)?;
-        let blocks = (side / LEVEL_BLOCK).pow(2) as u32;
-        Some(scale.luma(level_sad, blocks))
+    /// Whether the `side`-square half-level block at half-level position
+    /// `at` (`side` at most an SB's half level), matched at luma vector
+    /// `mv`, is measured on the scene and under `per_sample` a level
+    /// sample over `samples` of them (module docs).
+    pub(super) fn scene_match_under(
+        &self,
+        (at, side): ((usize, usize), usize),
+        mv: Mv,
+        per_sample: f32,
+        samples: usize,
+    ) -> bool {
+        let level_sad = level_sad_at(self.dsp, self.half, at, side, mv);
+        measured_under(level_sad, per_sample, samples)
     }
 }
 
-/// Edge of a luma 8x8 analysis block at the half level.
-const LEVEL_BLOCK: usize = crate::preanalysis::BLOCK / 2;
+/// Whether `level_sad` was measured and is under `per_sample` a level
+/// sample over `samples` of them.
+fn measured_under(level_sad: Option<u32>, per_sample: f32, samples: usize) -> bool {
+    level_sad.is_some_and(|sad| (sad as f32) < per_sample * samples as f32)
+}
 
 /// The SAD of the `side`-square block of `level`'s input at (`hx`, `hy`)
 /// against its reference displaced by luma vector `mv`, for a half level
@@ -102,6 +114,18 @@ mod tests {
             level_sad_at(&dsp, &level, (48, 32), 16, Mv::new(-6, 0)),
             Some(0)
         );
+    }
+
+    #[test]
+    fn a_match_that_is_not_measured_is_under_no_limit() {
+        // The window exit and the quadrant entry both ask this: a measured
+        // match under the limit takes the cheap path.
+        assert!(measured_under(Some(99), 0.5, 200));
+        assert!(!measured_under(Some(100), 0.5, 200));
+        // An odd vector has no scene match: whatever the limit, the block
+        // is not exempted (no SAD of the search stands in).
+        assert!(!measured_under(None, 0.5, 200));
+        assert!(!measured_under(None, f32::INFINITY, 200));
     }
 
     #[test]

@@ -85,7 +85,7 @@ param_group! {
         skip_no_refine_shift_lambda: 0.0, [-0.5, 0.5],
             "linear shift on `skip_no_refine_lambdas` per (ln(λ) - 3.5) / 4",
         skip_no_refine_shift_noise: 0.0, [-0.5, 0.5],
-            "linear shift on `skip_no_refine_lambdas` per `noise_sigma` / 5",
+            "linear shift on `skip_no_refine_lambdas` per luma noise sigma / 5 (the luma sigma is twice `noise_sigma`)",
         /// The ranking's winner walked over its quarter-sample neighbours
         /// by exact distortion + λ · bits (`decision::walk_winner`, which
         /// explains why it pays); only winners whose residual is at least
@@ -151,7 +151,7 @@ param_group! {
         subpel_seed_shift_lambda: 0.0, [-0.5, 0.5],
             "linear shift on `codec_subpel_seed_lambdas` per (ln(λ) - 3.5) / 4",
         subpel_seed_shift_noise: 0.0, [-0.5, 0.5],
-            "linear shift on `codec_subpel_seed_lambdas` per `noise_sigma` / 5",
+            "linear shift on `codec_subpel_seed_lambdas` per luma noise sigma / 5 (the luma sigma is twice `noise_sigma`)",
         subpel_seed_shift_size: 0.0, [-0.5, 0.5],
             "linear shift on `codec_subpel_seed_lambdas` per (log2(area) - 8) / 4",
         subpel_seed_shift_zero_mv: 0.0, [-0.5, 0.5],
@@ -170,8 +170,8 @@ param_group! {
             "where the fixed-stage search skips its quarter stage after a half stage that did not move: 0 nothing, 1 probe the quarter neighbour the half-stage costs predict best and keep it if cheaper, 2 take it unmeasured where its predicted gain reaches `decision.subpel_quarter_predict_strength`",
         subpel_quarter_predict_strength: 0.05, [0.0, 1.0],
             "with `decision.subpel_quarter_predict` 2, the predicted distortion gain, as a share of the half-stage vector's, from which the predicted quarter step is taken unmeasured: lower moves more",
-        subpel_walk_max_noise_sigma: 255.0, [0.0, 255.0],
-            "retain the legacy sub-pel search above this estimated sensor-noise sigma: lower limits coordinate-walk refinement to cleaner input",
+        subpel_walk_max_noise_sigma: 127.5, [0.0, 127.5],
+            "retain the legacy sub-pel search above this estimated sensor-noise sigma (of a half-level sample: half the luma sigma): lower limits coordinate-walk refinement to cleaner input",
         subpel_walk: 0.0, [0.0, 2.0],
             "exact-filter motion search: 0 fixed crosses, 1 quarter-pel coordinate walk, 2 SVT initial-offset bias and walk",
         subpel_move_bias: 1.0, [1.0, 1.5],

@@ -152,7 +152,8 @@ pub struct FrameContext {
     pub quantizer: u32,
     /// The mode-decision λ of the frame quantizer (engine cost units).
     pub lambda: f32,
-    /// Pre-analysis' noise estimate (σ, luma samples; 0 without analysis).
+    /// Pre-analysis' noise estimate (σ of a half-level sample, half the
+    /// luma sigma for sensor noise; 0 without analysis).
     pub noise_sigma: f32,
     /// Coded picture size.
     pub width: u32,

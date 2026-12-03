@@ -53,9 +53,9 @@ nonbase.decision.intra_gate_variance = 1024
 # windows (held-out / VAL); Fast keeps the engine's.
 rate.cadence_scale = 1
 # Default dropped its motion-search shortcuts (2026-11-14, fixed-qp program); this preset keeps them.
-analysis.static_sad_per_pixel = 1
-analysis.one_position_sad_per_pixel = 1.3333334
-analysis.skip_hme_sad_per_pixel = 2
+analysis.static_sad_per_pixel = 0.5
+analysis.one_position_sad_per_pixel = 0.8333334
+analysis.skip_hme_sad_per_pixel = 1.5
 # H.264 Default's fixed-QP profile (2026-11-15) stays off here: pinned, byte-identical.
 rate.fixed_qp_profile = 0
 # The Default's split search without the uniform-vector exit (2026-11-15),

@@ -1132,11 +1132,11 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/partition_plan.rs:limits` | Residual | the superblock's search statistics. |
 | `nc-encoder/src/partition_plan.rs:quadrants_predicted_apart` | Residual | the search's match SADs at the node's size. |
 | `nc-encoder/src/partition_plan.rs:split_evidence` | Residual | the search's whole and split match SADs of the node. |
-| `nc-encoder/src/rate_control.rs:from_preanalysis` | Scene | how much did the picture change, and how much is static? |
+| `nc-encoder/src/rate_control.rs:from_preanalysis` | Scene | how much did the picture change, and how much is static? The change is weighed against the spatial hint, from the input's full-resolution moments (`input_moments.rs`). |
 | `nc-encoder/src/reuse.rs:observe_all` | Scene | how much did the block's source change? |
 | `nc-encoder/src/reuse.rs:plan` | Scene | how much did each candidate block's source change? |
 | `nc-encoder/src/reuse.rs:track` | Scene | how much did the block's source change? |
-| `nc-encoder/src/scene.rs:of` | Scene | how much change does motion compensation leave (the inter cost of a cut test)? |
+| `nc-encoder/src/scene.rs:of` | Scene | how much change does motion compensation leave (the inter cost of a cut test)? A level SAD per level sample, weighed against the intra activity from the input's full-resolution moments: read as a luma SAD per pixel (`input_moments.rs`). |
 | `nc-encoder/src/spatial_encode.rs:next_layer_hme_seed` | Residual | the lower layer's 32x32 vectors, as search seeds. |
 | `nc-encoder/src/spatial_encode/layer_rate.rs:layer_share` | Scene | how much of the picture is static? |
 | `nc-encoder/src/spatial_encode/layer_rate.rs:prepare_upper_layer_budget` | Scene | how much of the lower layer's picture is static? |
@@ -1144,6 +1144,151 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/spatial_encode/upper_layers.rs:code_spatial_layer` | Scene | which blocks have been still for several frames? |
 | `nc-encoder/src/spatial_encode/upper_layers.rs:plan_spatial_reuse_and_aq` | Scene | which blocks have been still for several frames? |
 <!-- reader-table:end -->
+
+## The level is the unit (2026-12-03)
+
+**Decision (owner, 2026-12-03: "why not just accept that is what we are measuring").** The
+`Scene` view's measurements are half-level quantities and are handed out as such. A scene SAD
+is a level SAD `L`: the sum of |difference| of a luma 8x8 block's 4x4 half-level samples, at
+most 16 x 255 (`SceneSad::level`). The noise estimate is a level-sample sigma `sigma_L`
+(`noise.rs`). Nothing converts either to luma units; `LevelSad`, its `luma` conversion,
+`PreAnalysis::scene_scale`, `Scene::change_scale` and `static_block_limit` are deleted.
+
+**Why.** Every scene SAD used to be handed out as `4 L + 4 min(L, T / 8)`, `T` the frame's
+static limit: the part of a level SAD under an eighth of the limit counted twice, as noise
+the 2x2 mean had halved. `T` came from the noise estimate, and the noise estimate was
+measured from those converted SADs: a loop. On `pool_ducks_take_off` (HEVC medium) it held
+sigma at 4.9 on every frame against 2.4 before, the static limit doubled and the static
+share read 0.35 for 0.07. At the half level a change cannot be told correlated (motion,
+which the mean keeps) from uncorrelated (noise, which it halves), so no reading in luma
+units is right for both. The level's own reading assumes neither.
+
+**Noise.** `noise_sigma` everywhere is `sigma_L`; for sensor noise it is half the luma
+sigma. A frame that cannot measure (too few still flat blocks) holds the last measured
+value; before any measurement the first frame's spatial guess decays (`noise::update`). No
+limit the estimate sets enters its own measurement.
+
+**Limits, old -> new.** Each is the old limit re-expressed exactly at the noise floor, where
+the old reading per luma pixel was `l + min(l, 1/2)` for a level SAD of `l` per level sample
+(the static limit at its minimum). So a limit `X` per luma pixel becomes `X / 2` for
+`X <= 1` and `X - 1/2` above, per level sample (the judged value divides the level SAD by
+the visible blocks x 16); a limit on the sigma halves. The parameter keys keep their names
+(`*_sad_per_pixel`, `*_noise_sigma`) so presets and tools keep working.
+
+| limit | old | new | rule |
+|---|---|---|---|
+| static rule (`static_level_limit`) | converted SAD <= 64 clamp(1.5 x 1.128 sigma, 1, 10) | `L` <= 16 clamp(3.0 x 1.128 `sigma_L`, 1, 10) | exact with sigma = 2 `sigma_L` |
+| `analysis.static_sad_per_pixel` (default; H.264 fast, faster, veryfast) | 1 | 0.5 | X / 2 |
+| `analysis.one_position_sad_per_pixel` (same) | 4/3 | 5/6 | X - 1/2 |
+| `analysis.skip_hme_sad_per_pixel` (default, H.264 fast and faster; H.264 veryfast; VP9 veryfast) | 2; 4; 8 | 1.5; 3.5; 7.5 | X - 1/2 |
+| `analysis.quadrant_min_sad_per_pixel` | 4 | 3.5 | X - 1/2 |
+| `analysis.window_exit_sad_per_pixel` and its four `window_exit_shift_*` terms (H.264 medium: 0.349365, -0.0799899, -0.154972, 0.542458; HEVC and VVC medium: -0.103662, -0.291233, 0.394298, 0.444587) | X | X / 2 | the X <= 1 regime; its noise feature is unchanged |
+| `layers.adaptive_max_noise_residual` | 1.8 | 1.3 | X - 1/2 |
+| `decision.subpel_walk_max_noise_sigma` (default; AV1 and AV2 fast rungs; AV2 fast) | 255; 1; 82 | 127.5; 0.5; 41 | sigma / 2 |
+| `av1.transform_rd_uv_max_noise_sigma` (default; AV1 fast rungs) | 255; 1 | 127.5; 0.5 | sigma / 2 |
+| `av1.cdef_local_noise_full_search_sigma` (two AV1 presets; default 0 = off) | 1 | 0.5 | sigma / 2 |
+| `structure.depth_deep_max_noise` (engine and presets; AV1 and AV2 defaults) | 1.5; 0.75 | 0.75; 0.375 | sigma / 2 |
+| `av2.chroma_noise_scale` | 2 | 1 | sigma / 2 |
+
+Ranges move with their limits. 0 stays 0 (off).
+
+**Checked on the 29 `layergate_fit` clips** (H.264 medium, 60 frames, clip medians, main
+894f68b5f against this build, the benchmark's CBR command; scratch
+`level-scene/gates29.py`): no clip changes side of any frame-level limit, and every clip's
+layered-frame count is equal (29/29). Nearest clips below / above each limit on the new
+build: compensable 0.40: 0.371 / 0.415; noisy-still compensable 0.03: 0.010 / 0.038; static
+share 0.68: 0.671 / 0.693; camera motion 2.0: 1.82 / 2.31, 16: 12.99 / 16.46. Camera motion
+is identical on every clip; the compensable share moved on 14 clips by at most +0.014
+(lowlight_pp22_093 0.173 / 0.187); the static share on two, far under its limit (police
+0.276 / 0.220, foodvan_b 0.056 / 0.048). The noisy-still residual is not in the rate log: its
+limit (1.8 -> 1.3) is checked only through the equal layering.
+
+**What did not move, and why.** The zero-gate shift (`gates.scale(1 + linear + learned)`) is
+a ratio. The `*_shift_noise` terms of the zero gates and of the two sub-pel exits
+(`decision.skip_no_refine_shift_noise`, `decision.subpel_seed_shift_noise`) multiply the
+noise feature, which stays the luma sigma's (below), into a scale or a lambda count. The
+compensable share and its limits, the static share, the still run and `source_match`'s
+min(zero, match) are ratios or comparisons of two level SADs: unit-free. The noise skip's
+`MIN_SIGMA` and `CAP_TO_MEDIAN`, the reuse term's constants and `rate.noise_floor_scale`
+act on a luma sigma made at their meeting site (below).
+
+**Trained inputs take the luma reading at one site each** (trained on it; the gate network
+is off in every shipped preset; not refitted): `linear_threshold::noise_feature`
+(2 `sigma_L` / 5) and `GateInputs::new` (the noise and the zero SAD per sample, both
+doubled).
+
+**Meeting sites.** A reader that meets a coded or quantized luma quantity states
+`sigma_luma = 2 sigma_L` once, through the one constant
+`nc_analysis::noise::LUMA_SIGMA_PER_LEVEL_SIGMA` (also what `noise::first_frame` divides its
+luma estimate by):
+
+- `noise_skip.rs` `luma_sigma`: the map's sigma from `Scene::change`,
+  `2 L / 16 / 1.128`; its variance meets the zero-vector residual's squared error and the
+  step's codable variance.
+- `reuse.rs` `source_change`: the luma mean absolute change `2 L / 16`, against coded errors
+  and steps.
+- `quality_cap.rs` `luma_sigma` (`residual_sigma`): `2 median(L) / 16 / 1.128`, for the
+  noise-relative step floor; `COUNTED_SADS` is 64 (4 per level sample), the median exact.
+- `examples/still_probe.rs`: its oracle measures on the luma.
+
+**Readers of the input's own moments.** Four readers weigh a level SAD against the input's
+full-resolution moments: rate control's temporal hint (`rate_control.rs`, against the
+spatial hint), layer propagation (`layer_propagation.rs`, against the intra cost, and its
+noise quantile), the AQ refinements (`aq.rs` `scene_mean_abs`, against the block's standard
+deviation) and the scene-cut test (`scene.rs`, against the intra activity). They share one
+stated factor, `nc_encoder::input_moments::LUMA_SAD_PER_LEVEL_SAD` = 4, the plain triangle bound (a
+level sample is the mean of four luma samples; owner's ruling 2026-12-03: one constant, four
+readers, no re-fit; the propagation evidence above pointed at about 4). It exists only because the input's moments
+are still at full resolution; moving them to the level (the follow-up below) removes it.
+
+**No fallback under a scene limit ("do not exempt").** Where a scene match does not exist
+(an odd vector: the level is never interpolated, `scene_match.rs`), the block is not
+exempted and no SAD against the reconstruction stands in: the full-pel window is searched
+(no early exit) and the quadrant looks for its vector (`scene_match_under`). The zero-vector
+gates likewise read the scene's SADs wherever any gate is open; before, a preset with the
+skip-HME gate at 0 and the static gate open (VP9 slower) judged its static gate by the
+zero-vector SAD against the reconstruction.
+
+**Follow-up for the owner: the input's full-resolution measurements.** Moving these to the
+level removes `LUMA_SAD_PER_LEVEL_SAD`. Each with its readers and what they compare it
+with:
+
+- **Block moments** (`BlockStats` `sum`, `sum_sq_dev` per 8x8; `PrePass::run_strip_rows`).
+  Against a scene level SAD, through the factor: the temporal hint's partner, the spatial
+  hint (`rate_control.rs` `Complexity::from_preanalysis`, also the key model's size
+  prediction and the bootstrap's temporal / spatial ratio); layer propagation's intra cost
+  (`layer_propagation.rs` `intra_cost`); the AQ refinements' sigma (`aq.rs`
+  `apply_first_key_mc_refine`, `apply_base_mc_concentration`); the cut test's intra activity
+  (`scene.rs` `FrameCosts::of`). Against a SAD on the reconstruction: `aq.rs`
+  `apply_periodic_key_aq` (sigma), `cell_activity` (a key's weight is the moment, an inter
+  frame's the zero-vector SAD) and `in_frame_rate.rs` `superblock_weights`. Against the
+  frame's own mean: variance AQ (`aq.rs` `BlockAq::plan`), `psy.rs` `ActivityMap::plan`.
+  Against a quantizer step: `effort_class.rs` `KeyClassifier::proxy`. Against a fixed limit:
+  the noise estimate's flatness test and its first-frame guess (`noise.rs`
+  `FLAT_MAX_SUM_SQ_DEV`, `first_frame`, which already divides by 2 for the level), the
+  camera fit's texture test (`global.rs` `is_textured`). Against another input's moments,
+  exactly: the repeat test (`preanalysis.rs` `repeats`) and frame hold (`hold.rs`). Dumped
+  only: `labels.rs`, `key_oracle.rs`.
+- **Macroblock energies and `luma_energy`** (16x16 and larger `n x variance`, from the
+  moments). `decision/measurer.rs` `source_energy`: against the prediction's AC energy
+  (the psy penalty, `intra_choice.rs`), as DC intra's distortion against an inter cost,
+  and against the inter winner's cost (`final_stage.rs`); the gate network's variance
+  input (`motion.rs` `gate_evidence`).
+- **`mean_variance`** (frame mean of the block variances): `SearchConfig::runs_level1`,
+  against `analysis.hme_level1_max_variance` (off by default).
+- **Row marks** (`row_marks.rs`: a hash of each marked luma row): frame hold's exact-repeat
+  test, against the last coded frame's marks. An identity, not a magnitude.
+- **`cell_stats.rs`** (per-cell mean, variance, gradient, orientation histogram of the
+  source luma, with its residual): the label dump (`labels.rs`, `nc-cli`
+  `label_columns.rs`), for learned models.
+- **Psy / AC energies measured at coding time** (`psy.rs` `ac_energy`, `psy_rd.rs`): the
+  source block's AC energy against its prediction's or reconstruction's; `key_plan.rs`
+  `leaf_cost` (source variance against lambda x bits). Coded-resolution quantities by
+  nature: listed for completeness.
+- **`nc-av1` `cdef::picture_variance`** (a pass over the source luma): against
+  `av1.cdef_local_strong_variance_min`.
+- **`grain.rs`** (the film grain model): measured on the source luma alone, signalled in
+  the stream.
 
 ## One path (landed as 81c79b7a3, 2026-12-03)
 

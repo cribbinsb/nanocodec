@@ -275,9 +275,10 @@ pub(super) fn coded_frame(
 
 /// The motion search's band evidence (`threshold_control.rs`, `adapt.motion`):
 /// each superblock that searched past its one-position exit is a run when the
-/// zero-vector SAD per sample the gates judged was just above that exit, and a
-/// win when its best 64x64 prediction saves at least [`MOTION_WIN_SHARE`] of
-/// the zero vector's SAD, which the exit would have kept. The exit is the one
+/// zero-vector level SAD per level sample the gates judged was just above that
+/// exit, and a win when its best 64x64 prediction saves at least
+/// [`MOTION_WIN_SHARE`] of the zero vector's SAD against the reconstruction,
+/// which the exit would have kept. The exit is the one
 /// the superblock was judged against ([`SbStats::one_position_gate`]): with
 /// the zero-gate shifts (H.264, HEVC, VVC) it differs per superblock from the
 /// configured one.
@@ -296,7 +297,7 @@ pub(super) fn record_motion_evidence(motion: &MotionAnalysis, evidence: &mut Fra
         let best = stats.me_dist()[ME_DIST_64X64].luma() as f32;
         evidence.record_above(
             Tool::Motion,
-            stats.gated_per_pixel,
+            stats.gated_per_sample,
             stats.one_position_gate,
             best < zero * (1.0 - MOTION_WIN_SHARE),
         );

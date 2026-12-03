@@ -263,8 +263,8 @@ fn layered_links_search_against_the_named_slot() {
 #[test]
 fn a_small_mover_on_a_still_background_is_searched() {
     // A faint 16x16 patch moves 3 samples right over a still textured picture:
-    // its superblock's average zero-vector SAD per sample stays under the
-    // gates (1.0-2.0), its worst cell does not, so with the cell gates the
+    // its superblock's average zero-vector level SAD per level sample stays
+    // under the gates (0.5-1.5), its worst cell does not, so with the cell gates the
     // patch's blocks are searched and found (motion.rs, step 1).
     const SIZE: f64 = 16.0;
     let mover = |left: f64| {
@@ -313,7 +313,7 @@ fn each_superblock_reports_the_shifted_exit_it_was_judged_against() {
     let second = picture(|x, y| detailed(x + 2.0, y));
     let mut analyzer = chain(1);
     let mut search = SearchConfig::default();
-    let configured = search.gates.one_position_per_pixel;
+    let configured = search.gates.one_position_per_sample;
     // A bias of +0.5 scales every zero-vector gate by 1.5 (no features).
     search.zero_gate_shift = nc_analysis::linear_threshold::LinearThreshold::new(0.5, [0.0; 2]);
     analyzer.analyzer_mut().set_search_config(search);
@@ -375,7 +375,7 @@ fn the_scene_change_is_the_sources_own_whatever_the_reconstruction() {
     refs[0] = Some(&poor_key);
     let still = |pre: &nc_analysis::preanalysis::PreAnalysis| {
         let cells = pre.block_count();
-        assert!((0..cells).all(|cell| pre.scene().change(cell).map(SceneSad::luma) == Some(0)));
+        assert!((0..cells).all(|cell| pre.scene().change(cell).map(SceneSad::level) == Some(0)));
         assert!(pre.scene().all_static(0, 0, pre.cols(), pre.rows()));
         assert_eq!(pre.scene().static_share(), 1.0);
         // The reconstruction itself is far from the input.
@@ -403,14 +403,17 @@ fn the_scene_change_is_the_sources_own_whatever_the_reconstruction() {
     }
 }
 
-/// A panning camera's noise estimate is the source's noise: on flat blocks
-/// the source's change at the zero vector holds the pan (here 1.8 per
-/// sample over a ramp), which the best match takes out, so the estimate
-/// must not follow the zero vector alone.
+/// A panning camera's motion never reads as noise: on flat blocks the
+/// source's change at the zero vector holds the pan (here 1.8 per luma
+/// sample over a ramp), and the estimate measures only where the search
+/// accepted the zero vector. Every superblock of this pan is searched, so
+/// no frame measures: the first frame's spatial guess (about the level's
+/// noise sigma) decays instead of standing (`noise::update`), and the
+/// estimate never rises to the pan's change.
 #[test]
-fn a_pans_noise_estimate_is_the_sources_noise() {
+fn a_pans_motion_is_not_read_as_noise() {
     // A ramp (flat blocks, never saturated) moving 12 samples a frame
-    // under noise of +-2 (sigma 1.4).
+    // under noise of +-2 (sigma 1.4 on the luma, 0.7 at the level).
     let frames: Vec<Picture> = (0..10)
         .map(|i| {
             let shift = f64::from(12 * i);
@@ -420,14 +423,41 @@ fn a_pans_noise_estimate_is_the_sources_noise() {
             })
         })
         .collect();
+    let first = analyze_sequence(&frames[..1])
+        .scene()
+        .noise_sigma()
+        .unwrap();
+    assert!(first > 0.35 && first < 1.25, "{first}");
     let sigma = analyze_sequence(&frames).scene().noise_sigma().unwrap();
-    assert!(sigma > 0.5 && sigma < 2.5, "{sigma}");
+    assert!(sigma < first, "{sigma} after a first guess of {first}");
+}
+
+/// A noisy still's noise estimate is the LEVEL's sigma: the scene is
+/// measured at the half level, whose samples (the mean of four luma
+/// samples with independent noise) carry half the luma noise's sigma, and
+/// nothing converts the estimate to luma units.
+#[test]
+fn a_noisy_stills_noise_estimate_is_the_level_sigma() {
+    // A flat picture under white noise uniform on -3..=3: sigma 2 on the
+    // luma, so 1 at the level (a little more with the level's rounding).
+    const LUMA_SIGMA: f32 = 2.0;
+    let frames: Vec<Picture> = (0..10)
+        .map(|i| {
+            picture(|x, y| {
+                let grain = noise(x + 17.0 * f64::from(i), y + 31.0 * f64::from(i)) % 7.0 - 3.0;
+                100.0 + grain
+            })
+        })
+        .collect();
+    let sigma = analyze_sequence(&frames).scene().noise_sigma().unwrap();
+    let ratio = sigma / (LUMA_SIGMA / 2.0);
+    assert!((0.85..1.25).contains(&ratio), "{sigma}");
 }
 
 /// Rate control's temporal hint (`PreAnalysis::scene_change_sum`) on a
 /// layered stream reads the change against each frame's own reference,
-/// two and four inputs back on the base frames: close to the same sum over
-/// the full-resolution 8x8 SADs between the two SOURCES, not one input's
+/// two and four inputs back on the base frames: the same sum over the
+/// plain level SADs between the two SOURCES' half levels, not one input's
 /// change, and not the reconstruction's error.
 #[test]
 fn the_temporal_hint_of_a_layered_stream_is_against_each_frames_reference() {
@@ -444,16 +474,24 @@ fn the_temporal_hint_of_a_layered_stream_is_against_each_frames_reference() {
         })
         .collect();
     let per_sad = |sad: f64| 1.0 + sad.sqrt();
-    // The hint summed over the 8x8 luma SADs between two sources.
+    // The hint summed over the level SADs between two sources: each 8x8
+    // block's 4x4 of half-level samples (the rounded mean of a 2x2 box).
     let between = |a: &Picture, b: &Picture| -> f64 {
         let (a, b) = (a.plane(PlaneIndex::Y).view(), b.plane(PlaneIndex::Y).view());
+        let level = |p: &nc_common::PlaneView<'_>, x: usize, y: usize| {
+            let (upper, lower) = (&p.row(2 * y)[2 * x..2 * x + 2], &p.row(2 * y + 1)[2 * x..]);
+            let sum: u32 = [upper[0], upper[1], lower[0], lower[1]]
+                .iter()
+                .map(|&sample| u32::from(sample))
+                .sum();
+            (sum + 2) / 4
+        };
         let block = |col: usize, row: usize| -> f64 {
-            let rows = (8 * row..8 * row + 8).map(|y| {
-                let (ours, theirs) = (&a.row(y)[8 * col..8 * col + 8], &b.row(y)[8 * col..]);
-                let pairs = ours.iter().zip(theirs);
-                pairs.map(|(&p, &q)| f64::from(p.abs_diff(q))).sum::<f64>()
-            });
-            per_sad(rows.sum())
+            let samples = (0..16).map(|i| (4 * col + i % 4, 4 * row + i / 4));
+            let sad: u32 = samples
+                .map(|(x, y)| level(&a, x, y).abs_diff(level(&b, x, y)))
+                .sum();
+            per_sad(f64::from(sad))
         };
         (0..HEIGHT / 8)
             .flat_map(|row| (0..WIDTH / 8).map(move |col| (col, row)))
@@ -471,7 +509,7 @@ fn the_temporal_hint_of_a_layered_stream_is_against_each_frames_reference() {
         let got = analysis
             .pre()
             .scene()
-            .temporal_change(|sad| per_sad(sad.luma() as f64));
+            .temporal_change(|sad| per_sad(sad.level() as f64));
         analyzer.reconstruction_refreshed(link.refresh);
         for (slot, held) in refs.iter_mut().enumerate().take(2) {
             if link.refresh.contains(slot) {
@@ -480,9 +518,8 @@ fn the_temporal_hint_of_a_layered_stream_is_against_each_frames_reference() {
         }
         if i >= 2 {
             let expected = between(&sources[i], &sources[reference]);
-            let ratio = got / expected;
             assert!(
-                (0.85..1.2).contains(&ratio),
+                (got - expected).abs() <= 1e-9 * expected,
                 "frame {i} (distance {}): {got:.0} against the sources' {expected:.0}",
                 link.reference.distance
             );
@@ -567,8 +604,7 @@ fn tagged_structures() -> Vec<(&'static str, Vec<TaggedFrame>)> {
 /// then coded as a key is no exception, nor is the frame predicted from it.
 #[test]
 fn scene_readers_measure_against_the_source_in_the_reference_slot() {
-    use nc_analysis::preanalysis::static_block_limit;
-    use nc_analysis::scene_change::LevelSad;
+    use nc_analysis::scene_change::static_level_limit;
     use nc_analysis::{NoTimer, SlotMask};
     const TAGS: [u8; 9] = [20, 23, 28, 28, 50, 70, 29, 60, 95];
     let sources: Vec<Picture> = TAGS.iter().map(|&tag| flat(tag)).collect();
@@ -585,22 +621,21 @@ fn scene_readers_measure_against_the_source_in_the_reference_slot() {
                 nc_analysis::analyze_picture(&mut analyzer, &sources[i], link, &refs, &mut NoTimer);
             let pre = analysis.pre();
             if i >= 1 {
-                // 16 level samples a block, on the luma scale.
+                // The plain level SAD: 16 level samples a block.
                 let apart = u32::from(TAGS[i].abs_diff(TAGS[reference]));
-                let scale = LevelSad::new(static_block_limit(sigma));
-                let expected = scale.luma(16 * apart, 1) as u16;
+                let expected = 16 * apart;
                 let cells = pre.block_count();
                 assert!(
-                    (0..cells).all(|cell| pre.scene().change(cell).map(SceneSad::luma)
+                    (0..cells).all(|cell| pre.scene().change(cell).map(SceneSad::level)
                         == Some(u64::from(expected))),
                     "{name} frame {i}: not against input {reference} ({expected}): {:?}",
-                    pre.scene().change(0).map(SceneSad::luma)
+                    pre.scene().change(0).map(SceneSad::level)
                 );
                 // Still exactly when that change is within the limit of the
                 // source's noise (the tags' jumps read as noise here),
                 // whatever the reconstruction between the two looks like:
                 // against it every block would differ by 100 a sample.
-                let still = 16 * apart <= scale.static_limit();
+                let still = expected <= static_level_limit(sigma);
                 let scene = pre.scene();
                 let flagged = (0..pre.rows())
                     .flat_map(|row| (0..pre.cols()).map(move |col| (col, row)))
@@ -680,7 +715,7 @@ fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
     assert!(
         scene
             .iter()
-            .all(|b| b.mv == Mv::ZERO && b.sad().luma() == 0)
+            .all(|b| b.mv == Mv::ZERO && b.sad().level() == 0)
     );
 
     // No reader asked for the matches: no scene answer, never the field.
@@ -699,7 +734,7 @@ fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
     for (block, read) in found.cells().iter().zip(scene.iter()) {
         if exact(block) {
             assert_eq!(
-                (read.mv, read.sad().luma()),
+                (read.mv, read.sad().level()),
                 (block.mv, u64::from(block.sad().luma()))
             );
         }

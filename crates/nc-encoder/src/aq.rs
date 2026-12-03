@@ -28,8 +28,9 @@
 //! (`CodecBackend::SUPPORTS_BLOCK_QP`) receive non-zero offsets.
 
 use nc_analysis::preanalysis::{BlockMoments, PreAnalysis};
-use nc_analysis::{MotionAnalysis, ResidualSad};
+use nc_analysis::{MotionAnalysis, ResidualSad, SceneSad};
 
+use crate::input_moments::LUMA_SAD_PER_LEVEL_SAD;
 use crate::layer_propagation::{LayerFrame, LayerPropagation, Period};
 use crate::params::{LayerParams, ParamOverrides, PersistParams, RateParams};
 use crate::partition::Block;
@@ -48,6 +49,13 @@ const LOG2_VARIANCE_SPAN: f64 = 14.;
 /// Distinct offsets kept free for the reuse term (added after the grid)
 /// when the codec codes only a few per frame.
 const RESERVED_REUSE_OFFSETS: usize = 1;
+
+/// A block's match error per luma sample as the AQ refinements weigh it
+/// against the block's standard deviation, which is from the input's
+/// full-resolution moments (`input_moments.rs`).
+fn scene_mean_abs(sad: SceneSad) -> f64 {
+    f64::from(LUMA_SAD_PER_LEVEL_SAD) * sad.level() as f64 / CELL_SAMPLES
+}
 
 /// Per-frame block AQ state of one encoder.
 /// What one frame refining the first key does
@@ -399,7 +407,7 @@ impl BlockAq {
                 continue;
             }
             let sigma = (f64::from(moments.sum_sq_dev) / CELL_SAMPLES).sqrt();
-            let mc_mae = fine.sad().luma() as f64 / CELL_SAMPLES;
+            let mc_mae = scene_mean_abs(fine.sad());
             let good = if sigma < 4.0 {
                 if mc_mae <= 1.0 { 1.0 } else { 0.0 }
             } else {
@@ -520,7 +528,7 @@ impl BlockAq {
         for (i, b) in pre.block_moments().enumerate() {
             let m = fine_cells.get(i);
             let sigma = (f64::from(b.sum_sq_dev) / 64.0).sqrt();
-            let mc_mae = m.sad().luma() as f64 / 64.0;
+            let mc_mae = scene_mean_abs(m.sad());
             let mv_mag = (f64::from(m.mv.x).powi(2) + f64::from(m.mv.y).powi(2)).sqrt();
             let good = if sigma < 4.0 {
                 if mc_mae <= 1.0 { 1.0 } else { 0.0 }

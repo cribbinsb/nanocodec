@@ -989,10 +989,13 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // 150 f J -0.34 % [-0.70, +0.02] (n 108); quality alone -0.07 /
     // -0.08 / -0.16 %; key pulse guarded <= +0.00 dB. Fast, Faster,
     // Slow, Slower and Veryslow pin 0 (not screened).
-    ("analysis.window_exit_shift_bias", -0.103_662),
-    ("analysis.window_exit_shift_lambda", -0.291_233),
-    ("analysis.window_exit_shift_noise", 0.394_298),
-    ("analysis.window_exit_shift_nonbase", 0.444_587),
+    // The window exit is a level SAD per level sample since 2026-12-03
+    // (`nc_analysis::scene_change`: the level is the unit): the four terms
+    // are the tuned ones halved, the same exit at the noise floor.
+    ("analysis.window_exit_shift_bias", -0.051_831),
+    ("analysis.window_exit_shift_lambda", -0.145_616_5),
+    ("analysis.window_exit_shift_noise", 0.197_149),
+    ("analysis.window_exit_shift_nonbase", 0.222_293_5),
     ("analysis.zero_gate_shift_bias", -0.020_961_7),
     ("analysis.zero_gate_shift_lambda", 0.233_67),
     ("analysis.zero_gate_shift_neighbour_mv", -0.061_071),

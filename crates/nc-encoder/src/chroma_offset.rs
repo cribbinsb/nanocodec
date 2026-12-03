@@ -38,10 +38,13 @@ const ADAPTIVE_WEIGHT_MAX: f64 = 16.0;
 
 /// `base` (a chroma qindex offset, codec units) attenuated linearly to zero
 /// at noise sigma `scale`; a non-positive `scale` disables the adaptation.
-/// Callers round and clamp to their syntax range.
+/// `sigma` and `scale` are in one unit, a ratio: the analyzer's sigma is a
+/// half-level sample's, so the caller's scale is too. Callers round and
+/// clamp to their syntax range.
 ///
-/// AV1 evidence (scale 2): five TRAIN noise families sit above the cutoff,
-/// natural lowlight is 0.22–0.49; with base −24 the 15-natural-clip TRAIN
+/// AV1 evidence (scale 2 on the luma sigma, 1 on the level's): five TRAIN
+/// noise families sit above the cutoff, natural lowlight is 0.22–0.49 in
+/// luma sigma; with base −24 the 15-natural-clip TRAIN
 /// mean PSNR/VMAF-v1 BD-rate is −7.77%/−6.28% versus offset 0 (see
 /// docs/handoff/av1.md).
 #[must_use]

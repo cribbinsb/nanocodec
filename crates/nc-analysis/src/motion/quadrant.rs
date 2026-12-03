@@ -18,10 +18,12 @@
 //! Measured (H.264 medium fast loop, 12 clips, instructions): every
 //! quadrant searched, its vector and four neighbours tried: dJ -0.74 %,
 //! +5.0 % instructions (nearly all of it this search and its extra grid
-//! positions, `frame_cost`); gated at 4 per pixel, the vector alone: dJ
-//! -0.67 %, +1.08 %. Per-16x16 searches at full resolution (gate 12) scored
-//! worse: dJ -0.62 %, +2.61 %. Local screens at gate 4 (62 clips): H.264
-//! medium dJ -0.83 %, CPU +1.60 %; slower dJ -0.49 %, +1.45 %.
+//! positions, `frame_cost`); gated at 4 per luma pixel, the vector alone:
+//! dJ -0.67 %, +1.08 %. Per-16x16 searches at full resolution (gate 12)
+//! scored worse: dJ -0.62 %, +2.61 %. Local screens at gate 4 (62 clips):
+//! H.264 medium dJ -0.83 %, CPU +1.60 %; slower dJ -0.49 %, +1.45 %. (All
+//! in the luma reading of that time; the gate is now a level SAD per level
+//! sample, 3.5 for that 4: `scene_change.rs`.)
 //!
 //! The search reuses the HME's 16x16 even-row scan kernel (a 32x32
 //! quadrant is 16x16 at the half level HME level 1 reads), so it adds no
@@ -36,6 +38,8 @@ use crate::mv::Mv;
 const QUADRANT: usize = SB / 2;
 /// Quadrant edge at half resolution: the scan kernel's block.
 const HALF_QUADRANT: usize = QUADRANT / 2;
+/// Level samples of a quadrant: what its scene match sums over.
+const LEVEL_SAMPLES: usize = HALF_QUADRANT * HALF_QUADRANT;
 /// Half-resolution window: x in -8..=7, y in -4..=4 half samples around the
 /// SB's centre (±16 and ±8 luma): the vertical reach the full-pel window
 /// lacks, and the horizontal reach of its ±4 doubled.
@@ -51,11 +55,13 @@ const QUADRANTS: usize = 4;
 
 impl SbSearchContext<'_, '_> {
     /// Fold into `best` the full-pel positions from each quadrant inside the
-    /// picture whose best 32x32 SAD per pixel in `best` is at least the
-    /// config's `quadrant_min_sad_per_pixel`, searched on its own around
+    /// picture whose best 32x32 match in `best`, as the scene has it (a
+    /// level SAD per level sample, `scene_match.rs`), is not under the
+    /// config's `quadrant_min_per_sample`, searched on its own around
     /// `centre`, less those the window around `centre` or `tried` already
-    /// measured. Off without `hme_level1`, which keeps the half level's
-    /// border.
+    /// measured. A quadrant whose match the scene does not have (an odd
+    /// vector) is not exempted: it is searched. Off without `hme_level1`,
+    /// which keeps the half level's border.
     pub(super) fn quadrant_search(
         &self,
         src: &PlaneView<'_>,
@@ -65,8 +71,8 @@ impl SbSearchContext<'_, '_> {
         tried: &[Mv],
     ) {
         let config = self.inputs.config;
-        let min_sad_per_pixel = config.quadrant_min_sad_per_pixel;
-        if !config.hme_level1 || !min_sad_per_pixel.is_finite() {
+        let min_per_sample = config.quadrant_min_per_sample;
+        if !config.hme_level1 || !min_per_sample.is_finite() {
             return;
         }
         let (width, height) = self.inputs.size;
@@ -78,15 +84,11 @@ impl SbSearchContext<'_, '_> {
                 self.sb_row * SB + (q / 2) * QUADRANT,
             );
             let inside = x + QUADRANT <= width && y + QUADRANT <= height;
-            // Grid SADs are full scale (an even-row grid doubles its sums).
-            // Against a reconstruction, the quadrant's match as the scene
-            // has it (`scene_match.rs`), where its vector allows.
-            let found = best.block(AT_32 + q);
-            let sad = self
-                .scene_sad_at((x / 2, y / 2), HALF_QUADRANT, found.mv)
-                .unwrap_or(found.sad);
-            let per_pixel = sad as f32 / (QUADRANT * QUADRANT) as f32;
-            if !inside || per_pixel < min_sad_per_pixel {
+            // The quadrant's match as the scene has it, never the grid's
+            // SAD against the reconstruction.
+            let found = best.block(AT_32 + q).mv;
+            let level = ((x / 2, y / 2), HALF_QUADRANT);
+            if !inside || self.scene_match_under(level, found, min_per_sample, LEVEL_SAMPLES) {
                 continue;
             }
             let mv = self

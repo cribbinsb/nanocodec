@@ -96,7 +96,7 @@ vp9.intra_tx_depth = 0
 planner.intra_plan = 1
 # HME: range 8, skipped below SAD 8 per pixel; level 1 on (2026-11-23 retune, end of file).
 analysis.hme_range_x = 8
-analysis.skip_hme_sad_per_pixel = 8
+analysis.skip_hme_sad_per_pixel = 7.5
 # Half-sample vectors only.
 decision.subpel_half_only = 1
 # Non-base frames search a full-pel window of half width 1.

@@ -180,8 +180,8 @@ pub struct AdaptiveRule {
     /// but its worst 1% of windows lost 11%; up to a jitter of 2 the gain
     /// stayed (-6.8%) and the worst windows held (+0.6%).
     pub max_camera_jitter: f32,
-    /// Largest motion-compensated residual (`MotionSignal::residual`, SAD
-    /// per luma sample, running average) of a layered mini-GOP whose
+    /// Largest motion-compensated residual (`MotionSignal::residual`, a
+    /// level SAD per level sample, running average) of a layered mini-GOP whose
     /// compensable share is below [`AdaptiveRule::noise_compensable`]; at
     /// or above [`NOISE_RESIDUAL_OFF`] the gate is off. Such a scene is
     /// still but its frame difference is large temporal noise that no
@@ -190,7 +190,9 @@ pub struct AdaptiveRule {
     /// (residual 2.3-2.5, compensable 0.08) lost 1-10% `J_real` with L1T3
     /// in every gated preset, while the quieter `fit_static_otw399` (1.3-1.5,
     /// same compensable share) gained 5-15% (`docs/handoff/hierarchical-p.md`
-    /// "Layer gate re-fit").
+    /// "Layer gate re-fit"; residuals in the luma SAD per pixel of that
+    /// time, half a unit above today's level SAD per level sample at the
+    /// noise floor).
     pub max_noise_residual: f32,
     /// Largest inheritance loss (`inheritance.rs`: luma dB the other frames
     /// of a mini-GOP lose against its high-quality frame per QP unit
@@ -272,7 +274,7 @@ pub struct MotionSignal {
     /// predecessor (`None` over longer distances, where fewer blocks pass
     /// as static).
     pub static_fraction: Option<f32>,
-    /// The scene's motion-compensated residual per luma sample of a frame
+    /// The scene's motion-compensated residual per level sample of a frame
     /// analysed against its immediate predecessor
     /// (`Scene::noisy_still_residual`; `None` over longer distances,
     /// where it is not comparable).
@@ -880,7 +882,7 @@ mod tests {
             max_repeat_share: 1.0,
             max_static: 1.0,
             max_camera_jitter: CAMERA_JITTER_OFF,
-            max_noise_residual: 1.8,
+            max_noise_residual: 1.3,
             max_inheritance_loss: INHERITANCE_LOSS_OFF,
             noise_compensable: 0.2,
             enter_ratio: 0.9,
@@ -904,10 +906,10 @@ mod tests {
             layers[8..].iter().any(|&l| l > 0)
         };
         // Large uncompensable residual: temporal noise, kept flat.
-        assert!(!layered_after(0.05, 2.5));
+        assert!(!layered_after(0.05, 2.0));
         // A quieter still scene, and moving content with the same residual.
-        assert!(layered_after(0.05, 1.3));
-        assert!(layered_after(0.6, 2.5));
+        assert!(layered_after(0.05, 0.8));
+        assert!(layered_after(0.6, 2.0));
     }
 
     #[test]

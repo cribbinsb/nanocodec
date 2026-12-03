@@ -8,7 +8,8 @@
 //! The inputs are textured and all different, and coded poorly, so each
 //! pair of inputs has its own grid and no reconstruction equals a source:
 //! a frame's grid either is the half-level change between its input and one
-//! earlier input, cell for cell, or the reader is wrong. Which earlier
+//! earlier input, cell for cell (each cell's plain level SAD: the level is
+//! the unit, nothing scales it), or the reader is wrong. Which earlier
 //! input follows from the structure (the previous one on a flat stream, two
 //! or four back on a layered base frame, the key after a key, the last
 //! coded one after held repeats, the top spatial layer's own previous
@@ -27,7 +28,7 @@
 //! them ([`check_adaptive_structure`]).
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
-    Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, FrameType, LevelSad, ParamOverrides,
+    Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, FrameType, ParamOverrides,
     RateControlConfig, Scene, StreamSignal,
 };
 
@@ -94,13 +95,13 @@ fn halved(samples: &Samples) -> Samples {
 }
 
 /// Every 8x8 cell's change between inputs `a` and `b`, source against
-/// source at the half level, on the luma scale of `scale`: by plain sums.
-fn scene_grid(a: &Picture, b: &Picture, scale: LevelSad) -> Vec<u16> {
-    level_grid(&halved(&luma(a)), &halved(&luma(b)), scale)
+/// source at the half level: the level SAD of each 4x4, by plain sums.
+fn scene_grid(a: &Picture, b: &Picture) -> Vec<u16> {
+    level_grid(&halved(&luma(a)), &halved(&luma(b)))
 }
 
 /// [`scene_grid`] of two inputs given by their half levels `a` and `b`.
-fn level_grid(a: &Samples, b: &Samples, scale: LevelSad) -> Vec<u16> {
+fn level_grid(a: &Samples, b: &Samples) -> Vec<u16> {
     let (rows, cols) = (2 * a.len() / BLOCK, 2 * a[0].len() / BLOCK);
     let mut grid = Vec::new();
     for row in 0..rows {
@@ -111,7 +112,7 @@ fn level_grid(a: &Samples, b: &Samples, scale: LevelSad) -> Vec<u16> {
                     sad += a[y][x].abs_diff(b[y][x]);
                 }
             }
-            grid.push(scale.luma(sad, 1) as u16);
+            grid.push(sad as u16);
         }
     }
     grid
@@ -152,21 +153,19 @@ fn encoder<B: CodecBackend>(
     .unwrap()
 }
 
-/// The scene grid of the frame `encoder` analysed last, with its scale:
-/// every cell's change on the 8x8 grid of a `width` x `height` picture,
+/// The scene grid of the frame `encoder` analysed last: every cell's
+/// level SAD on the 8x8 grid of a `width` x `height` picture,
 /// where the frame measured one for each of them and for no cell past them.
 fn last_grid<B: CodecBackend>(
     encoder: &Encoder<B>,
     (width, height): (usize, usize),
-) -> Option<(Vec<u16>, LevelSad)> {
+) -> Option<Vec<u16>> {
     let scene = encoder.last_scene()?;
-    let scale = scene.change_scale()?;
     let cells = (width / BLOCK) * (height / BLOCK);
     let grid: Option<Vec<u16>> = (0..cells)
-        .map(|cell| scene.change(cell).map(|sad| sad.luma() as u16))
+        .map(|cell| scene.change(cell).map(|sad| sad.level() as u16))
         .collect();
     grid.filter(|_| scene.change(cells).is_none())
-        .map(|grid| (grid, scale))
 }
 
 /// Code [`FRAMES`] inputs of `size` with `codec`'s Default and `params` on
@@ -194,14 +193,12 @@ fn references<B: CodecBackend>(
         // Every cell's change, where the frame measured one.
         let grid = last_grid(&encoder, size);
         // A held input is not analysed again: the grid is the last one's.
-        let Some((grid, scale)) =
-            grid.filter(|(grid, _)| last.as_ref() != Some(grid) || repeats == 1)
-        else {
+        let Some(grid) = grid.filter(|grid| last.as_ref() != Some(grid) || repeats == 1) else {
             continue;
         };
         let of = (0..index)
             .rev()
-            .find(|&earlier| scene_grid(input, &inputs[earlier], scale) == grid);
+            .find(|&earlier| scene_grid(input, &inputs[earlier]) == grid);
         let of = of.unwrap_or_else(|| {
             panic!("{codec:?} {params:?}: frame {index}'s scene change is against no earlier input")
         });
@@ -593,10 +590,10 @@ fn the_scene_change_follows_a_coded_resize() {
         let coded = if size == SIZE { input } else { halved(&input) };
         let level = halved(&coded);
         if let Some(previous) = previous.as_ref() {
-            let (grid, scale) = last_grid(&encoder, size)
+            let grid = last_grid(&encoder, size)
                 .unwrap_or_else(|| panic!("frame {index}: no scene grid at {size:?}"));
             if !switched {
-                assert_eq!(grid, level_grid(&level, previous, scale), "frame {index}");
+                assert_eq!(grid, level_grid(&level, previous), "frame {index}");
             }
         }
         previous = Some(level);

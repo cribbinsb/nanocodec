@@ -80,7 +80,7 @@ nc_encoder::param_group! {
         chroma_delta_q_coarse_end: 180.0, [1.0, 255.0], "frame qindex from which the whole av2.chroma_delta_q_coarse applies",
         chroma_delta_gap_slope: 2.0, [0.0, 4.0], "chroma qindex offset change per dB that the previous frame's chroma was cleaner than its luma beyond av2.chroma_delta_gap_pivot (finer chroma above it, coarser below; at most 16 either way; 0 off). J_real TRAIN (k 0.1): 1 vs 0 -0.3% BETTER (PSNR-YUV -0.7%, NEG -0.1%, MS-SSIM -0.2%; pan -1.2%), 2 vs 1 -0.4% BETTER (full -0.4% / low -0.3%; PSNR-YUV -0.8%, NEG -0.2%, MS-SSIM -0.2%; pan -1.2%, static -1.0%, texture +0.4%), no guard, periodic-key pulse +0.05 / -0.07 dB; no extra work (the ratio is already measured for chroma_weight_adapt)",
         chroma_delta_gap_pivot: 10.0, [0.0, 30.0], "luma-chroma PSNR gap (dB) at which av2.chroma_delta_gap_slope leaves the chroma offset unchanged",
-        chroma_noise_scale: 2.0, [0.0, 32.0], "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma (as AV1's former av1.chroma_noise_scale): 0 disables adaptation; fractional values allowed",
+        chroma_noise_scale: 1.0, [0.0, 16.0], "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma (of a half-level sample, half the luma sigma: AV1's former av1.chroma_noise_scale 2 in luma units): 0 disables adaptation; fractional values allowed",
         key_dc_delta_q: -8.0, [-64.0, 63.0], "DC quantizer offset of every plane below its AC qindex on key frames (y_dc_delta_q; u_dc_delta_q is the chroma AC offset plus this; P frames code none): negative codes the DC coefficient finer. -8 since the 2026-12-01 key-frame bundle (alone -0.4% key bits at equal J; with the bundle J -0.17% on the 60-clip screen). Earlier -16 (vs 0): J_real TRAIN -0.6% BETTER (full -0.5% / low -0.7%; PSNR-YUV -0.8%, NEG -0.5%, MS-SSIM -0.2%, worst-1% NEG -1.1%; every class better), periodic-key pulse +0.05 dB, first key +0.04 dB",
         pre_tx_skip: 0.0, [0.0, 1.0], "inter luma pre-transform skip (SVT light-PD1, as av1.pre_tx_skip with av1.pre_tx_skip_model=1): a block whose score reaches pre_tx_skip_score codes no luma residual and skips its luma transform trials",
         pre_tx_skip_energy: 15.0, [0.0, 100.0], "pre-transform low-energy gate: 100*SSE < energy*area*qindex (AV2 qindex); higher skips more",
@@ -277,7 +277,8 @@ pub struct Av2Backend {
     qindex: u8,
     /// The current frame's quantizer offsets.
     quant_deltas: QuantDeltas,
-    /// The analyzer's latest sensor-noise estimate.
+    /// The analyzer's latest sensor-noise estimate (a half-level sample's
+    /// sigma, `nc_analysis::noise`).
     noise_sigma: f32,
     /// The engine chroma policy (`chroma.policy` 1): replaces
     /// `av2.chroma_delta_q`, its noise and gap adaptations, and the
@@ -925,7 +926,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     ("decision.seed_refine_ratio", 1.1),
     ("rate.cadence_leaf_penalty", 2.0),
     ("structure.depth_max", 1.35),
-    ("structure.depth_deep_max_noise", 0.75),
+    // A half-level sample's sigma (`nc_analysis::noise`): the luma 0.75.
+    ("structure.depth_deep_max_noise", 0.375),
     ("planner.inter_min_log2", 3.0),
     ("planner.fine_floor_bias", -0.05),
     ("planner.fine_floor_motion_gain", 1.0),

@@ -1097,10 +1097,13 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -0.75 % [-0.92, -0.56] (n 108); final check 1/150 J -1.13 %
     // [-1.31, -0.94] (n 36), 1/300 J -1.04 % [-1.33, -0.75] (n 28); no
     // guard. The other H.264 rungs pin 0 (not screened).
-    ("analysis.window_exit_shift_bias", 0.349_365),
-    ("analysis.window_exit_shift_lambda", -0.079_989_9),
-    ("analysis.window_exit_shift_noise", -0.154_972),
-    ("analysis.window_exit_shift_nonbase", 0.542_458),
+    // The window exit is a level SAD per level sample since 2026-12-03
+    // (`nc_analysis::scene_change`: the level is the unit): the four terms
+    // are the tuned ones halved, the same exit at the noise floor.
+    ("analysis.window_exit_shift_bias", 0.174_682_5),
+    ("analysis.window_exit_shift_lambda", -0.039_994_95),
+    ("analysis.window_exit_shift_noise", -0.077_486),
+    ("analysis.window_exit_shift_nonbase", 0.271_229),
     ("analysis.zero_gate_shift_bias", 0.124_463),
     ("analysis.zero_gate_shift_lambda", 0.087_152_5),
     ("analysis.zero_gate_shift_neighbour_mv", -0.221_902),

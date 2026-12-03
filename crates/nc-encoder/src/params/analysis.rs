@@ -26,8 +26,13 @@ param_group! {
         // -0.13], veryslow -0.32 [-0.46, -0.18]: all IMPROVE. H.264 fast does
         // not (+0.06 [-0.38, +0.48]: dJ -0.83 % for CPU +3.22 %), nor
         // veryfast (-0.24 [-0.79, +0.36]). VVC keeps 0 (its DEFAULT_PARAMS).
-        quadrant_min_sad_per_pixel: 4.0, [0.0, 64.0],
-            "each 32x32 quadrant of a searched superblock whose best SAD per pixel after the full-pel window is at least this searches its own vector at half resolution (±16 x ±8 luma), tried as an extra full-pel position (0 = off; needs `hme_level1`): finds movers over part of a superblock, at more motion search",
+        //
+        // The value is a level SAD per level sample since 2026-12-03
+        // (`nc_analysis::scene_change`: the level is the unit; the key keeps
+        // its name so presets and tools keep working): the screened 4 per
+        // luma pixel re-expressed at the noise floor, 4 - 0.5.
+        quadrant_min_sad_per_pixel: 3.5, [0.0, 63.5],
+            "each 32x32 quadrant of a searched superblock whose best match after the full-pel window, as the scene has it (level SAD per level sample), is not below this searches its own vector at half resolution (±16 x ±8 luma), tried as an extra full-pel position (0 = off; needs `hme_level1`): finds movers over part of a superblock, at more motion search",
         // Speed levers for the Fast preset search (engine-cpu, 2026-11-09);
         // defaults are the unchanged search. Measured P-frame instructions
         // (callgrind, crowd_mot17_09 720p, AV1 q180, analysis 8.76M of 104.3M):
@@ -36,28 +41,34 @@ param_group! {
         // crowd (its mean variance is below 1000). For comparison, the
         // existing levers (HEVC QP 36): window 8x3 -> 2x1 -2.3%, level 1 off
         // -0.13%, mixed motion off -0.23%. Quality: docs/handoff/engine-cpu.md.
-        window_exit_sad_per_pixel: 0.0, [0.0, 8.0],
-            "full-pel window stops after its centre when the 64x64 SAD per pixel there is below this (0 = never): higher is faster, worse vectors",
-        window_exit_shift_bias: 0.0, [-4.0, 4.0],
+        //
+        // The exit and its shifts are level SADs per level sample since
+        // 2026-12-03 (the keys keep their names): half the luma values.
+        window_exit_sad_per_pixel: 0.0, [0.0, 4.0],
+            "full-pel window stops after its centre when the superblock's match there, as the scene has it (level SAD per level sample), is below this (0 = never): higher is faster, worse vectors",
+        window_exit_shift_bias: 0.0, [-2.0, 2.0],
             "linear shift added to `window_exit_sad_per_pixel` (all 0 is the fixed exit)",
-        window_exit_shift_nonbase: 0.0, [-4.0, 4.0],
+        window_exit_shift_nonbase: 0.0, [-2.0, 2.0],
             "linear shift on `window_exit_sad_per_pixel` for non-base frames (frame role)",
-        window_exit_shift_lambda: 0.0, [-4.0, 4.0],
+        window_exit_shift_lambda: 0.0, [-2.0, 2.0],
             "linear shift on `window_exit_sad_per_pixel` per (ln(λ) - 3.5) / 4",
-        window_exit_shift_noise: 0.0, [-4.0, 4.0],
-            "linear shift on `window_exit_sad_per_pixel` per `noise_sigma` / 5",
+        window_exit_shift_noise: 0.0, [-2.0, 2.0],
+            "linear shift on `window_exit_sad_per_pixel` per luma noise sigma / 5 (the luma sigma is twice `noise_sigma`)",
         hme_range_x: 16.0, [1.0, 16.0],
             "HME window half-width in quarter-resolution samples (x4 luma): lower is faster, misses fast motion until it is seeded",
         hme_range_y: 4.0, [0.0, 4.0],
             "HME window half-height in quarter-resolution samples (x4 luma): lower is faster, misses vertical motion until it is seeded",
         hme_level1_max_variance: 0.0, [0.0, 10000.0],
             "HME level 1 only on frames whose mean 8x8 luma variance is below this (0 = every frame; SVT M12 uses 1000): lower is faster",
-        static_sad_per_pixel: nc_analysis::motion::STATIC_SAD_PER_PIXEL, [0.0, 4.0],
-            "superblocks whose zero-vector SAD per pixel is below this are static (no search): higher is faster",
-        one_position_sad_per_pixel: nc_analysis::motion::ONE_POSITION_SAD_PER_PIXEL, [0.0, 6.0],
-            "below this zero-vector SAD per pixel the full-pel search is the zero vector alone: higher is faster",
-        skip_hme_sad_per_pixel: nc_analysis::motion::SKIP_HME_SAD_PER_PIXEL, [0.0, 8.0],
-            "below this zero-vector SAD per pixel HME is skipped and the window centres on zero: higher is faster",
+        // The three zero-vector gates judge the scene's change, a level SAD
+        // per level sample since 2026-12-03 (`motion.rs`; the keys keep
+        // their names so presets and tools keep working).
+        static_sad_per_pixel: nc_analysis::motion::STATIC_SAD_PER_SAMPLE, [0.0, 3.5],
+            "superblocks whose zero-vector level SAD per level sample (the scene's change) is below this are static (no search): higher is faster",
+        one_position_sad_per_pixel: nc_analysis::motion::ONE_POSITION_SAD_PER_SAMPLE, [0.0, 5.5],
+            "below this zero-vector level SAD per level sample the full-pel search is the zero vector alone: higher is faster",
+        skip_hme_sad_per_pixel: nc_analysis::motion::SKIP_HME_SAD_PER_SAMPLE, [0.0, 7.5],
+            "below this zero-vector level SAD per level sample HME is skipped and the window centres on zero: higher is faster",
         zero_gate_shift_bias: 0.0, [-1.0, 2.0],
             "linear scale shift on the three zero-vector motion gates (`scale = (1 + shift).max(0)`; all 0 is the fixed gates)",
         zero_gate_shift_nonbase: 0.0, [-1.0, 2.0],
@@ -65,7 +76,7 @@ param_group! {
         zero_gate_shift_lambda: 0.0, [-1.0, 2.0],
             "linear scale shift on the three zero-vector motion gates per (ln(λ) - 3.5) / 4",
         zero_gate_shift_noise: 0.0, [-1.0, 2.0],
-            "linear scale shift on the three zero-vector motion gates per `noise_sigma` / 5",
+            "linear scale shift on the three zero-vector motion gates per luma noise sigma / 5 (the luma sigma is twice `noise_sigma`)",
         zero_gate_shift_neighbour_mv: 0.0, [-1.0, 2.0],
             "linear scale shift on the three zero-vector motion gates per moving-neighbour SB fraction [0, 1]",
         /// The zero-gate network's terms (`nc_analysis::gate_net`), added to
@@ -165,7 +176,7 @@ impl AnalysisParams {
         nc_analysis::motion::SearchConfig {
             window_half_width: self.window_half_width.round() as i16,
             window_half_height: self.window_half_height.round() as i16,
-            window_exit_sad_per_pixel: self.window_exit_sad_per_pixel,
+            window_exit_per_sample: self.window_exit_sad_per_pixel,
             hme_range_x: self.hme_range_x.round() as i16,
             hme_range_y: self.hme_range_y.round() as i16,
             hme_level1: self.hme_level1 >= 0.5,
@@ -175,15 +186,15 @@ impl AnalysisParams {
                 f32::INFINITY
             },
             mixed_motion: self.mixed_motion >= 0.5,
-            quadrant_min_sad_per_pixel: if self.quadrant_min_sad_per_pixel > 0.0 {
+            quadrant_min_per_sample: if self.quadrant_min_sad_per_pixel > 0.0 {
                 self.quadrant_min_sad_per_pixel
             } else {
                 f32::INFINITY
             },
             gates: nc_analysis::motion::ZeroVectorGates {
-                static_per_pixel: self.static_sad_per_pixel,
-                one_position_per_pixel: self.one_position_sad_per_pixel,
-                skip_hme_per_pixel: self.skip_hme_sad_per_pixel,
+                static_per_sample: self.static_sad_per_pixel,
+                one_position_per_sample: self.one_position_sad_per_pixel,
+                skip_hme_per_sample: self.skip_hme_sad_per_pixel,
                 cell: nc_analysis::motion::GateCell::from_side(self.zero_gate_cell),
             },
             // Frame-dependent: set per frame by `with_motion_shifts`.

@@ -112,7 +112,7 @@ fn summary_line(index: usize, a: &FrameAnalysis) -> String {
     ) {
         let _ = write!(
             line,
-            "  sad/px {residual:5.2}  compensable {compensable:4.2}  global ({:+6.1},{:+6.1}) zoom {:+.4}",
+            "  level sad/sample {residual:5.2}  compensable {compensable:4.2}  global ({:+6.1},{:+6.1}) zoom {:+.4}",
             camera.tx, camera.ty, camera.zoom,
         );
     }
@@ -128,9 +128,9 @@ fn run(args: &Args) -> Result<(), String> {
     let mut frame = Picture::new(args.width, args.height, 0).map_err(|e| e.to_string())?;
     let mut search = SearchConfig::default();
     search.gates.cell = args.gate_cell;
-    search.gates.static_per_pixel *= args.gate_scale;
-    search.gates.one_position_per_pixel *= args.gate_scale;
-    search.gates.skip_hme_per_pixel *= args.gate_scale;
+    search.gates.static_per_sample *= args.gate_scale;
+    search.gates.one_position_per_sample *= args.gate_scale;
+    search.gates.skip_hme_per_sample *= args.gate_scale;
     chain.analyzer_mut().set_search_config(search);
     let mut clock = WallClock::default();
     let mut sad_8x8_total = 0.0;

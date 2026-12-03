@@ -370,9 +370,12 @@ param_group! {
         // whose frame difference is large uncompensable temporal noise
         // (`static_otw_homes390`, residual 2.1-2.2) loses with layering in
         // every gated preset, the quieter `fit_static_otw399` (1.3) gains:
-        // one engine rule for every codec that layers adaptively.
-        adaptive_max_noise_residual: 1.8, [0.0, 64.0],
-            "adaptive: largest motion-compensated residual (distance-1 best-match SAD per luma sample, running average) of a layered mini-GOP whose compensable share is below `adaptive_noise_compensable` (64 = no gate): lower keeps more noisy still scenes flat",
+        // one engine rule for every codec that layers adaptively. Those
+        // residuals and the fitted 1.8 were luma SADs per pixel in the
+        // reading of that time; the value is a level SAD per level sample
+        // since 2026-12-03 (`nc_analysis::scene_change`): 1.8 - 0.5.
+        adaptive_max_noise_residual: 1.3, [0.0, 64.0],
+            "adaptive: largest motion-compensated residual (the scene's distance-1 level SAD per level sample less its compensable share, running average) of a layered mini-GOP whose compensable share is below `adaptive_noise_compensable` (64 = no gate): lower keeps more noisy still scenes flat",
         // Inheritance gate (unified structure stage 3, 2026-11-15,
         // `inheritance.rs`): layering pays only where the frames between
         // inherit the base frame. Gate A, 31 long-window clips, AV1: below
@@ -497,8 +500,8 @@ param_group! {
             "with `structure.depth_max > 1`: shortest key period (frames) at which the cadence strength may exceed 1.0",
         depth_deep_max_motion: 1.0, [0.0, 16.0],
             "with `structure.depth_max > 1`: camera displacement (luma samples per frame) at which the depth above 1.0 backs off to 0 (ramps down from half this value; 0 disables the motion gate)",
-        depth_deep_max_noise: 1.5, [0.0, 16.0],
-            "with `structure.depth_max > 1`: sensor noise sigma at which the depth above 1.0 backs off to 0 (ramps down from half this value; 0 disables the noise gate)",
+        depth_deep_max_noise: 0.75, [0.0, 16.0],
+            "with `structure.depth_max > 1`: sensor noise sigma (of a half-level sample: half the luma sigma) at which the depth above 1.0 backs off to 0 (ramps down from half this value; 0 disables the noise gate)",
     }
 }
 

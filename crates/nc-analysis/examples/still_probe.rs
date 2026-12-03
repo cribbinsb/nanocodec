@@ -23,6 +23,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::process::ExitCode;
 
+use nc_analysis::noise::LUMA_SIGMA_PER_LEVEL_SIGMA;
 use nc_analysis::still::{StillConfig, StillTracker};
 use nc_analysis::{Analyzer, SourceChain};
 use nc_common::{PlaneIndex, yuv};
@@ -34,8 +35,9 @@ const TREND_WEIGHT: f32 = 0.1;
 const HORIZON: usize = 8;
 const BLOCK: usize = 8;
 const QUARTER: usize = 4;
-/// Pre-analysis' static limits (`preanalysis::StaticLimits`), repeated here
-/// so the oracle uses the same notion of "unchanged".
+/// The oracle's notion of "unchanged" on the luma: the static rule
+/// (`scene_change::static_level_limit`) as it reads per luma sample for
+/// sensor noise.
 const MIN_PER_PIXEL: f32 = 1.0;
 const MAX_PER_PIXEL: f32 = 10.0;
 const NOISE_MARGIN: f32 = 1.5 * nc_analysis::noise::MEAN_ABS_DIFF_PER_SIGMA;
@@ -136,8 +138,10 @@ fn run(path: &str, width: usize, height: usize, frames: usize) -> Result<(), Str
     while index < frames && yuv::read_frame(&mut reader, &mut frame).map_err(|e| e.to_string())? {
         let analysis = chain.analyze(&frame).map_err(|e| e.to_string())?;
         let pre = analysis.pre().clone();
-        let per_pixel = (NOISE_MARGIN * analysis.scene().noise_sigma().unwrap())
-            .clamp(MIN_PER_PIXEL, MAX_PER_PIXEL);
+        // The oracle measures on the luma; the estimate is a level sample's
+        // sigma, half the luma's.
+        let luma_sigma = LUMA_SIGMA_PER_LEVEL_SIGMA * analysis.scene().noise_sigma().unwrap();
+        let per_pixel = (NOISE_MARGIN * luma_sigma).clamp(MIN_PER_PIXEL, MAX_PER_PIXEL);
         let luma = frame.plane(PlaneIndex::Y).view();
         let cur: Vec<u8> = luma
             .rows()

@@ -168,6 +168,18 @@ motion and cutting the wide search."
   noisy-still compensable limit 0.2 -> 0.03; the camera-motion limits unchanged at 2.0 and 16.
 - Static rule (3.8 M cells): `4 L <= T` false static 14.0 % / missed 0.04 %; `6 L` 4.15 /
   3.95 (unbiased); not changed until the noise estimate is fixed.
+- The level is the unit (owner: "why not just accept that is what we are measuring"). The
+  `Scene` view hands out what it measures: level SADs (16 half-level samples a block) and a
+  level-sample noise sigma, with no conversion to luma units and no noise or motion
+  assumption. Reason: the conversion `4 L + 4 min(L, T / 8)` took `T` from the noise
+  estimate, which was measured from the converted SADs (the ducks loop above), and at the
+  half level a change cannot be told correlated from uncorrelated. Every scene limit is
+  restated at the level, exactly at the noise floor (X / 2 up to 1 per luma pixel, X - 1/2
+  above; a sigma limit halves); a reader that meets a coded luma quantity states
+  `sigma_luma = 2 sigma_L` once (one constant); readers of the input's full-resolution
+  moments share one stated factor, 4 (the triangle bound; no re-fit), until those moments move to the level; where a scene
+  match does not exist the block is not exempted and no SAD against the reconstruction
+  stands in. Detail: docs/handoff/static-detect.md "The level is the unit".
 
 ## 4. Working rules restated by the owner today
 

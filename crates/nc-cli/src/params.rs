@@ -330,7 +330,7 @@ mod tests {
         // no cadence depth above 1 (inert here).
         expected.set("av1.cdef_key_sets", 2.0);
         expected.set("structure.depth_max", 1.0);
-        expected.set("structure.depth_deep_max_noise", 1.5);
+        expected.set("structure.depth_deep_max_noise", 0.75);
         // Fast keeps the plain 16x16 inter floor when the Default adopted the
         // 8x8 floor with its motion-gain gate (2026-11-30).
         expected.set("planner.inter_min_log2", 4.0);

@@ -68,6 +68,7 @@ mod held_slots;
 mod hold;
 mod in_frame_rate;
 mod inheritance;
+mod input_moments;
 mod interp_search;
 mod intra_candidates;
 mod intra_estimate;
@@ -208,8 +209,6 @@ pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
 pub use nc_analysis::Scene;
 pub use nc_analysis::grain;
 pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
-pub use nc_analysis::preanalysis::static_block_limit;
-pub use nc_analysis::scene_change::LevelSad;
 pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{
     AnalysisParams, ChromaParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamError,

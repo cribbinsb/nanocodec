@@ -331,6 +331,8 @@ pub struct Av1Backend {
     /// The per-superblock CDEF choice's outcome per filter block against
     /// the last picture's (`nc_encoder::FilterOutcome`).
     cdef_outcome: nc_encoder::OutcomeTracker<bool>,
+    /// The analyzer's latest sensor-noise estimate (a half-level sample's
+    /// sigma, `nc_analysis::noise`).
     noise_sigma: f32,
     /// The engine chroma policy (`chroma.policy`, 2 by default): the chroma
     /// step ratio and its error-gap shift; `None` codes chroma at luma's qindex.
@@ -479,8 +481,8 @@ nc_encoder::param_group! {
         /// (docs/handoff/engine-cpu.md "Disposable frames 2026-12-02").
         cdef_candidate_per_layer: 0.0, [0.0, 1.0],
             "per-superblock CDEF: 1 compares a frame's luma candidate with the last frame's of its own temporal layer when deciding whether to search again (layered streams then keep the search period); 0 with the previous frame's of any layer (flat streams: the same)",
-        cdef_local_noise_full_search_sigma: 0.0, [0.0, 32.0],
-            "noise sigma at which local CDEF searches every frame despite its period; 0 disables adaptation",
+        cdef_local_noise_full_search_sigma: 0.0, [0.0, 16.0],
+            "noise sigma (of a half-level sample: half the luma sigma) at which local CDEF searches every frame despite its period; 0 disables adaptation",
         cdef_local_strong_luma: 1.0, [0.0, 1.0],
             "local CDEF high-variance low-noise P-frame search: 1 tests off/the configured primary at its cadence, retaining QP-model UV",
         cdef_local_strong_primary: 15.0, [0.0, 15.0],
@@ -608,8 +610,8 @@ nc_encoder::param_group! {
             "reject near-MV luma before inverse using transform gain: 0 off, 1 current CDF rate, 2 SVT EOB proxy",
         transform_rd_skip_chroma: 0.0, [0.0, 1.0],
             "on transform-domain luma rejection, retain UV prediction and bypass UV residual work; ordinary zero luma is unaffected",
-        transform_rd_uv_max_noise_sigma: 255.0, [0.0, 255.0],
-            "allow transform-RD UV bypass only at or below this analyzed noise sigma; 255 keeps the unrestricted policy",
+        transform_rd_uv_max_noise_sigma: 127.5, [0.0, 127.5],
+            "allow transform-RD UV bypass only at or below this analyzed noise sigma (of a half-level sample: half the luma sigma); 127.5 keeps the unrestricted policy",
         transform_rd_gain_scale: 1.0, [0.25, 2.0],
             "estimated spatial distortion gain multiplier before inverse: higher retains more luma residuals",
         transform_rd_rate_scale: 1.0, [0.0, 4.0],
@@ -1023,7 +1025,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     ("rate.cadence_leaf_penalty", 2.0),
     ("av1.delta_q_res", 2.0),
     ("structure.depth_max", 1.35),
-    ("structure.depth_deep_max_noise", 0.75),
+    // A half-level sample's sigma (`nc_analysis::noise`): the luma 0.75.
+    ("structure.depth_deep_max_noise", 0.375),
     // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
     // times how still the scene is): its later frames inherit it. Pool
     // levels, draw 2026-11-14: L1 -0.57% [-1.24, -0.03]; L2 -1.87%

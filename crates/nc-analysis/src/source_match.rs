@@ -1,6 +1,7 @@
 //! A block's match at its vector as the scene has it, against a
-//! reconstruction: source against source at the half level, in luma SAD
-//! units ([`LevelSad`]). [`crate::MotionAnalysis::scene_blocks`] reads it.
+//! reconstruction: source against source at the half level, a level SAD
+//! like the zero term it is compared with (`scene_change.rs`).
+//! [`crate::MotionAnalysis::scene_blocks`] reads it.
 //!
 //! The field's own SADs are measured against the reconstruction, so each
 //! holds its reference's coding error: on a still textured block far more
@@ -50,7 +51,6 @@ use crate::motion::MotionBlock;
 use crate::mv::Mv;
 use crate::preanalysis::{BLOCK, PreAnalysis};
 use crate::pyramid::fill_half;
-use crate::scene_change::LevelSad;
 
 /// Edge of a luma 8x8 block at the half level.
 const LEVEL_BLOCK: usize = BLOCK / 2;
@@ -139,7 +139,7 @@ impl PhaseLevels {
     }
 }
 
-/// Each block of `fine` matched at its vector on `levels`, as a luma SAD in
+/// Each block of `fine` matched at its vector on `levels`, as a level SAD in
 /// `fine`'s order: the match where it is under the block's zero term
 /// (`pre`'s `scene_sads`), else the zero term (module docs; so is a block
 /// the reference's level does not wholly hold). `None` where `pre` holds no
@@ -151,7 +151,6 @@ pub(crate) fn scene_matches(
     (dsp, phases): (&Dsp, &mut PhaseLevels),
 ) -> Option<Vec<u16>> {
     let zero = pre.scene_sads.as_deref()?;
-    let scale = pre.scene_scale?;
     if zero.len() != fine.cells().len() {
         return None;
     }
@@ -176,7 +175,7 @@ pub(crate) fn scene_matches(
         let row_blocks = blocks.iter().zip(zeros).enumerate();
         matches.extend(row_blocks.map(|(col, (block, &zero))| {
             if measured(block, zero) {
-                levels.matched_under(&views, (col, row), block.mv, (scale, zero))
+                levels.matched_under(&views, (col, row), block.mv, zero)
             } else {
                 zero
             }
@@ -202,14 +201,14 @@ fn phase_block(
 }
 
 impl SourceLevels<'_> {
-    /// The luma SAD (`scale`'s) of luma block (`col`, `row`) matched at
-    /// `mv`, where it is under `limit`; else `limit`.
+    /// The level SAD of luma block (`col`, `row`) matched at `mv`, where
+    /// it is under `limit`; else `limit`.
     fn matched_under(
         &self,
         views: &PhaseViews<'_>,
         (col, row): (usize, usize),
         mv: Mv,
-        (scale, limit): (LevelSad, u16),
+        limit: u16,
     ) -> u16 {
         let (x, y) = (col * LEVEL_BLOCK, row * LEVEL_BLOCK);
         let (width, height) = (self.reference.width(), self.reference.height());
@@ -226,7 +225,7 @@ impl SourceLevels<'_> {
         let pairs = ours.as_flattened().iter().zip(moved.as_flattened());
         let level_sad: u32 = pairs.map(|(&a, &b)| u32::from(a.abs_diff(b))).sum();
         // The smaller is under `limit`, so within 16 bits.
-        scale.luma(level_sad, 1).min(u32::from(limit)) as u16
+        level_sad.min(u32::from(limit)) as u16
     }
 
     /// One line of level samples the input's luma makes from luma position
@@ -345,7 +344,7 @@ mod tests {
     fn matched(levels: &SourceLevels<'_>, block: (usize, usize), mv: Mv, limit: u16) -> u16 {
         let mut phases = PhaseLevels::default();
         let views = phases.build(&Dsp::new(), levels, [true; PHASES]);
-        levels.matched_under(&views, block, mv, (plain(), limit))
+        levels.matched_under(&views, block, mv, limit)
     }
 
     /// [`scene_matches`] on fresh scratch.
@@ -362,14 +361,9 @@ mod tests {
         )
     }
 
-    /// A conversion that counts a level SAD four times: nothing hidden.
-    fn plain() -> LevelSad {
-        LevelSad::new(0)
-    }
-
     /// A pre-analysis of the test picture whose blocks' zero terms are
     /// `scene`.
-    fn pre(scene: Option<Vec<u16>>, scale: Option<LevelSad>) -> PreAnalysis {
+    fn pre(scene: Option<Vec<u16>>) -> PreAnalysis {
         let blocks = Grid::filled(COLS, ROWS, BlockStats::new(0, 0, Some(0), false));
         PreAnalysis {
             macroblock_energy: macroblock_energies(&blocks),
@@ -377,7 +371,6 @@ mod tests {
             static_fraction: 0.0,
             row_marks: None,
             scene_sads: scene,
-            scene_scale: scale,
         }
     }
 
@@ -421,8 +414,9 @@ mod tests {
 
     #[test]
     fn an_even_vector_reads_the_inputs_own_level() {
-        // Two unrelated pictures: the SAD of the input's own level block
-        // against the reference's level block half the vector away.
+        // Two unrelated pictures: the plain level SAD of the input's own
+        // level block against the reference's level block half the vector
+        // away.
         let (input, other) = (luma(Mv::ZERO, 1), luma(Mv::ZERO, 2));
         let mv = Mv::new(4, -2);
         let (ours, theirs) = (levels_of(&input), levels_of(&other));
@@ -440,7 +434,7 @@ mod tests {
             reference: theirs,
         };
         let whole = matched(&levels, INSIDE, mv, u16::MAX);
-        assert_eq!(u32::from(whole), plain().luma(expected, 1));
+        assert_eq!(u32::from(whole), expected);
         // At or past a limit the match is the limit.
         assert_eq!(matched(&levels, INSIDE, mv, whole), whole);
         assert_eq!(matched(&levels, INSIDE, mv, 7), 7);
@@ -481,7 +475,7 @@ mod tests {
         *fine.get_mut(0, 0) = MotionBlock::default();
         let mut zero = vec![40u16; COLS * ROWS];
         zero[1] = 0;
-        let matched = all_matched(&fine, &pre(Some(zero.clone()), Some(plain())), &levels);
+        let matched = all_matched(&fine, &pre(Some(zero.clone())), &levels);
         // No made-up vector matches the still texture better than staying.
         assert_eq!(matched.as_ref(), Some(&zero));
 
@@ -493,15 +487,13 @@ mod tests {
             reference: moved.half().view(),
             ..levels
         };
-        let matched = all_matched(&fine, &pre(Some(zero.clone()), Some(plain())), &levels)
-            .expect("both grids");
+        let matched = all_matched(&fine, &pre(Some(zero)), &levels).expect("both grids");
         assert_eq!(matched[INSIDE_CELL], 0);
         assert_eq!((matched[0], matched[1]), (40, 0));
 
         // No scene grid, or one of another field: nothing to read.
-        assert_eq!(all_matched(&fine, &pre(None, Some(plain())), &levels), None);
-        assert_eq!(all_matched(&fine, &pre(Some(zero), None), &levels), None);
-        let short = pre(Some(vec![40; COLS]), Some(plain()));
+        assert_eq!(all_matched(&fine, &pre(None), &levels), None);
+        let short = pre(Some(vec![40; COLS]));
         assert_eq!(all_matched(&fine, &short, &levels), None);
     }
 }

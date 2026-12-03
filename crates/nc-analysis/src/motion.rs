@@ -4,18 +4,20 @@
 //! Per 64x64 superblock (SB), against the reference (its reconstruction at
 //! full resolution, its source's levels in the hierarchical search):
 //!
-//! 1. **Zero-vector gates.** The SB's zero-vector change ("zz SAD", from
-//!    pre-analysis: `zero_sads.rs`) decides how much searching it gets:
-//!    - below [`STATIC_SAD_PER_PIXEL`] (or every 8x8 block static in
+//! 1. **Zero-vector gates.** The SB's zero-vector change (the scene's own,
+//!    from pre-analysis: `zero_sads.rs`) decides how much searching it
+//!    gets. It is a level SAD per level sample (the level is the unit,
+//!    `scene_change.rs`), and so are the gates:
+//!    - below [`STATIC_SAD_PER_SAMPLE`] (or every 8x8 block static in
 //!      pre-analysis): static bypass, zero vector, no search at all;
-//!    - below [`SKIP_HME_SAD_PER_PIXEL`]: no hierarchical search, the
+//!    - below [`SKIP_HME_SAD_PER_SAMPLE`]: no hierarchical search, the
 //!      full-pel search centres on zero;
-//!    - below [`ONE_POSITION_SAD_PER_PIXEL`]: the full-pel search collapses
-//!      to the centre position alone.
+//!    - below [`ONE_POSITION_SAD_PER_SAMPLE`]: the full-pel search
+//!      collapses to the centre position alone.
 //!
-//!    Pre-analysis's static map is kept alongside SVT's 1-per-pixel test:
-//!    sensor noise alone often exceeds 1 per pixel on camera content, where
-//!    the noise-aware map still recognises still blocks.
+//!    Pre-analysis's static map is kept alongside SVT's test (1 per luma
+//!    pixel there): sensor noise alone often exceeds it on camera content,
+//!    where the noise-aware map still recognises still blocks.
 //!
 //!    With [`GateCell`] other than the SB (`analysis.zero_gate_cell`), an SB
 //!    whose average passes a gate is judged by its worst cell instead (the
@@ -73,6 +75,11 @@ pub const SB: usize = 64;
 pub const BLOCK: usize = 8;
 /// 8x8 blocks per SB edge.
 const BLOCKS_PER_SB: usize = SB / BLOCK;
+/// Level samples of an 8x8 block: what a scene SAD sums over
+/// (`scene_change.rs`).
+const LEVEL_SAMPLES: usize = crate::scene_change::LEVEL_SAMPLES as usize;
+/// 8x8 blocks of a 16x16 cell.
+const BLOCKS_PER_16: usize = 4;
 /// `SB` as a power of two.
 pub(crate) const SB_LOG2: u8 = 6;
 const _: () = assert!(1 << SB_LOG2 == SB);
@@ -134,9 +141,10 @@ pub struct SearchConfig {
     pub window_half_width: i16,
     /// Full-pel window half-height: y in `-h..=h` (0..=[`MAX_WINDOW_HALF_HEIGHT`]).
     pub window_half_height: i16,
-    /// The full-pel window stops after its centre when the SB's 64x64 SAD
-    /// per visible pixel there is below this (0: never stops early).
-    pub window_exit_sad_per_pixel: f32,
+    /// The full-pel window stops after its centre when the SB's match
+    /// there as the scene has it (`scene_match.rs`), a level SAD per
+    /// visible level sample, is below this (0: never stops early).
+    pub window_exit_per_sample: f32,
     /// HME window half-width, quarter-resolution samples (1..=[`HME_RANGE_X`]).
     pub hme_range_x: i16,
     /// HME window half-height, quarter-resolution samples (0..=[`HME_RANGE_Y`]).
@@ -148,9 +156,10 @@ pub struct SearchConfig {
     pub hme_level1_max_variance: f32,
     /// Extra full-pel positions for SBs with mixed motion.
     pub mixed_motion: bool,
-    /// Quadrants whose best SAD per pixel after the window is at least this
-    /// search their own vector (`quadrant.rs`); infinite: off.
-    pub quadrant_min_sad_per_pixel: f32,
+    /// Quadrants whose best match after the window, as the scene has it (a
+    /// level SAD per level sample), is not below this search their own
+    /// vector (`quadrant.rs`); infinite: off.
+    pub quadrant_min_per_sample: f32,
     /// zz SAD gates choosing each SB's search path.
     pub gates: ZeroVectorGates,
     /// The linear shift (`linear_threshold.rs`) on the scale of `gates`:
@@ -158,7 +167,7 @@ pub struct SearchConfig {
     /// [`ZERO_GATE_FEATURES`]; frame-constant terms are in its bias.
     /// `None` is the fixed gates.
     pub zero_gate_shift: Option<LinearThreshold<ZERO_GATE_FEATURES>>,
-    /// The linear shift added to `window_exit_sad_per_pixel` (clamped at
+    /// The linear shift added to `window_exit_per_sample` (clamped at
     /// 0), with features [`WINDOW_EXIT_FEATURES`]; frame-constant terms are
     /// in its bias. `None` is the fixed exit.
     pub window_exit_shift: Option<LinearThreshold<WINDOW_EXIT_FEATURES>>,
@@ -179,13 +188,13 @@ impl Default for SearchConfig {
         Self {
             window_half_width: MAX_WINDOW_HALF_WIDTH,
             window_half_height: MAX_WINDOW_HALF_HEIGHT,
-            window_exit_sad_per_pixel: 0.0,
+            window_exit_per_sample: 0.0,
             hme_range_x: HME_RANGE_X,
             hme_range_y: HME_RANGE_Y,
             hme_level1: true,
             hme_level1_max_variance: f32::INFINITY,
             mixed_motion: true,
-            quadrant_min_sad_per_pixel: f32::INFINITY,
+            quadrant_min_per_sample: f32::INFINITY,
             gates: ZeroVectorGates::default(),
             zero_gate_shift: None,
             window_exit_shift: None,
@@ -240,16 +249,17 @@ impl SearchConfig {
     }
 }
 
-/// zz SAD per pixel thresholds choosing an SB's search path (step 1 of the
-/// module notes). Raising them sends more SBs down the cheaper paths.
+/// Thresholds on an SB's zero-vector level SAD per level sample choosing
+/// its search path (step 1 of the module notes). Raising them sends more
+/// SBs down the cheaper paths.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ZeroVectorGates {
     /// Below this the SB is static: no search.
-    pub static_per_pixel: f32,
+    pub static_per_sample: f32,
     /// Below this the full-pel window is one position at zero.
-    pub one_position_per_pixel: f32,
+    pub one_position_per_sample: f32,
     /// Below this HME is skipped and the window centres on zero.
-    pub skip_hme_per_pixel: f32,
+    pub skip_hme_per_sample: f32,
     /// What the thresholds judge: the SB average or its worst cell.
     pub cell: GateCell,
 }
@@ -257,20 +267,31 @@ pub struct ZeroVectorGates {
 impl Default for ZeroVectorGates {
     fn default() -> Self {
         Self {
-            static_per_pixel: STATIC_SAD_PER_PIXEL,
-            one_position_per_pixel: ONE_POSITION_SAD_PER_PIXEL,
-            skip_hme_per_pixel: SKIP_HME_SAD_PER_PIXEL,
+            static_per_sample: STATIC_SAD_PER_SAMPLE,
+            one_position_per_sample: ONE_POSITION_SAD_PER_SAMPLE,
+            skip_hme_per_sample: SKIP_HME_SAD_PER_SAMPLE,
             cell: GateCell::default(),
         }
     }
 }
 
 impl ZeroVectorGates {
+    /// Whether any SAD can be under a gate: none is under one at 0.
+    fn any_open(&self) -> bool {
+        [
+            self.static_per_sample,
+            self.one_position_per_sample,
+            self.skip_hme_per_sample,
+        ]
+        .iter()
+        .any(|&gate| gate > 0.0)
+    }
+
     /// Scale the three thresholds by `factor` (the linear gate shift).
     fn scale(&mut self, factor: f32) {
-        self.static_per_pixel *= factor;
-        self.one_position_per_pixel *= factor;
-        self.skip_hme_per_pixel *= factor;
+        self.static_per_sample *= factor;
+        self.one_position_per_sample *= factor;
+        self.skip_hme_per_sample *= factor;
     }
 }
 
@@ -279,7 +300,7 @@ impl ZeroVectorGates {
 /// with the still area around it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GateCell {
-    /// The SB's average zz SAD per pixel (SVT-AV1's 64x64 test).
+    /// The SB's average zero-vector SAD per sample (SVT-AV1's 64x64 test).
     #[default]
     Superblock,
     /// The worst 16x16 block's.
@@ -311,15 +332,20 @@ impl GateCell {
     }
 }
 
-/// zz SAD per pixel below which an SB is static by default: no search
-/// (SVT's `me_static_b64_th`, 4096 for 64x64).
-pub const STATIC_SAD_PER_PIXEL: f32 = 1.0;
-/// zz SAD per pixel below which HME is skipped by default (SVT: 8192 for
-/// 64x64).
-pub const SKIP_HME_SAD_PER_PIXEL: f32 = 2.0;
-/// zz SAD per pixel below which the full-pel window is one position by
-/// default (SVT: 5461 for 64x64).
-pub const ONE_POSITION_SAD_PER_PIXEL: f32 = 4.0 / 3.0;
+/// Zero-vector level SAD per level sample below which an SB is static by
+/// default: no search. SVT's `me_static_b64_th` (4096 for 64x64) is 1 per
+/// luma pixel; the gates were 1, 4/3 and 2 in the luma reading this
+/// replaced, and each is that limit re-expressed exactly at the noise
+/// floor, where that reading counted a level SAD twice up to an eighth of
+/// the static limit and once beyond: X / 2 for X <= 1, X - 1/2 above
+/// (docs/handoff/static-detect.md "The level is the unit").
+pub const STATIC_SAD_PER_SAMPLE: f32 = 0.5;
+/// Zero-vector level SAD per level sample below which HME is skipped by
+/// default (SVT: 8192 for 64x64, 2 per luma pixel).
+pub const SKIP_HME_SAD_PER_SAMPLE: f32 = 1.5;
+/// Zero-vector level SAD per level sample below which the full-pel window
+/// is one position by default (SVT: 5461 for 64x64, 4/3 per luma pixel).
+pub const ONE_POSITION_SAD_PER_SAMPLE: f32 = 5.0 / 6.0;
 
 /// Which extra HME centres are tried (one quarter-resolution SAD each); the
 /// window centres on the best of zero and these. Measured (60 frames, final
@@ -426,7 +452,7 @@ pub struct SbStats {
     ///
     /// Private to the crate, with no accessor: they are source against
     /// source, so not a [`ResidualSad`](crate::views::ResidualSad), and sums over the even rows of a
-    /// quarter-level block, so not the luma SAD a
+    /// quarter-level block, so not the half-level SAD a
     /// [`SceneSad`](crate::views::SceneSad) is. Their one reader is the
     /// ratio in `MotionAnalysis::compensable_share`, which the `Scene` view
     /// hands out as a share.
@@ -435,10 +461,10 @@ pub struct SbStats {
     pub(crate) zz_sad: u32,
     /// Which search path the SB took.
     pub search: SbSearch,
-    /// The zz SAD per pixel the gates judged: the SB average, or its worst
-    /// cell's ([`GateCell`]).
-    pub gated_per_pixel: f32,
-    /// The one-position exit `gated_per_pixel` was judged against: the
+    /// The zero-vector level SAD per level sample the gates judged: the SB
+    /// average, or its worst cell's ([`GateCell`]).
+    pub gated_per_sample: f32,
+    /// The one-position exit `gated_per_sample` was judged against: the
     /// configured exit times this superblock's zero-gate shift
     /// (`analysis.zero_gate_shift_*`, the gate network), so that what the
     /// exit decided can be told apart afterwards (`adapt.motion`'s band).
@@ -501,8 +527,8 @@ pub struct MotionInputs<'a> {
     pub last_global: GlobalMotion,
     /// How much to search.
     pub config: SearchConfig,
-    /// The running source noise estimate (luma sigma, `noise.rs`): a
-    /// feature of the linear exit shifts.
+    /// The running source noise estimate (a level-sample sigma,
+    /// `noise.rs`): a feature of the linear exit shifts.
     pub noise_sigma: f32,
 }
 
@@ -752,7 +778,7 @@ impl SbSearchContext<'_, '_> {
     }
 
     /// What the zero-gate network reads at this SB (`gate_net.rs`).
-    fn gate_evidence(&self, zero_sad_per_pixel: f32) -> GateEvidence {
+    fn gate_evidence(&self, zero_sad_per_sample: f32) -> GateEvidence {
         // The mean vector length of the candidates present (`None`: none).
         let mean_length = |candidates: &[Option<Mv>]| {
             let (count, sum) = candidates
@@ -781,7 +807,7 @@ impl SbSearchContext<'_, '_> {
             .luma_energy(self.sb_col * SB, self.sb_row * SB, SB_LOG2)
             .map_or(0.0, |energy| energy as f32 / (SB * SB) as f32);
         GateEvidence {
-            zero_sad_per_pixel,
+            zero_sad_per_sample,
             noise_sigma: self.inputs.noise_sigma,
             moving_share: self.moving_neighbour_share(),
             neighbour_length: mean_length(&self.neighbours).unwrap_or(0.0),
@@ -804,21 +830,21 @@ impl SbSearchContext<'_, '_> {
         // a second time.
         let first = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
         let zz_sad = zero_sads::sad_from_pre(self.inputs.pre, first);
-        // The gates judge the scene's own change (`zero_sads.rs`), not the
-        // SADs that hold the reference's coding error. Nothing reads it
-        // where every gate is off (a scale keeps 0 at 0) and no gate
-        // network takes the zero SAD.
+        // The gates judge the scene's own change (`zero_sads.rs`), a level
+        // SAD, never the SADs that hold the reference's coding error.
+        // Nothing reads it where every gate is off (a scale keeps 0 at 0)
+        // and no gate network takes the zero SAD: it is then left at 0,
+        // which no gate is under.
         let config = self.inputs.config;
         let wants_inputs = config.gate_net.record_inputs || config.gate_net.network.is_some();
-        let judged = (config.gates.skip_hme_per_pixel > 0.0 || wants_inputs)
+        let judged = (config.gates.any_open() || wants_inputs)
             .then(|| JudgedSads::of(self.inputs.pre, first));
-        let judged_sad = judged.map_or(zz_sad, |judged| judged.sad());
-        // Pre-analysis sums only the blocks inside the picture: per pixel
-        // of those.
-        let pixels = self.visible_blocks() * BLOCK * BLOCK;
-        let per_pixel = judged_sad as f32 / pixels.max(1) as f32;
+        // Pre-analysis sums only the blocks inside the picture: per level
+        // sample of those.
+        let samples = self.visible_blocks() * LEVEL_SAMPLES;
+        let per_sample = judged.map_or(0.0, |judged| judged.sad() as f32 / samples.max(1) as f32);
 
-        let gate_inputs = wants_inputs.then(|| GateInputs::new(&self.gate_evidence(per_pixel)));
+        let gate_inputs = wants_inputs.then(|| GateInputs::new(&self.gate_evidence(per_sample)));
         let mut gates = config.gates;
         if config.zero_gate_shift.is_some() || config.gate_net.network.is_some() {
             let features = [
@@ -836,22 +862,21 @@ impl SbSearchContext<'_, '_> {
             gates.scale((1.0 + linear + learned).max(0.0));
         }
         // An SB whose average passes a gate is judged by its worst cell.
-        // The scene's SADs were read wherever a gate is open: `judged` is
-        // `None` only with the skip-HME gate at 0, which no SAD is under.
-        let judged_cells = judged
-            .filter(|_| gates.cell != GateCell::Superblock && per_pixel < gates.skip_hme_per_pixel);
-        let gated = judged_cells.map_or(per_pixel, |judged| {
-            self.worst_cell_per_pixel(&judged.grid(), gates.cell)
+        let judged_cells = judged.filter(|_| {
+            gates.cell != GateCell::Superblock && per_sample < gates.skip_hme_per_sample
+        });
+        let gated = judged_cells.map_or(per_sample, |judged| {
+            self.worst_cell_per_sample(&judged.grid(), gates.cell)
         });
         // An SB whose blocks pre-analysis finds all static is still
         // whatever its SADs (with `GateCell::Noise` its worst cell is then
         // 0, so this decides only at a gate scaled to 0).
-        let still = gated < gates.static_per_pixel || self.all_static();
+        let still = gated < gates.static_per_sample || self.all_static();
         let (search, (centre, hme_sads)) = if still {
             (SbSearch::Static, (Mv::ZERO, None))
-        } else if gated < gates.one_position_per_pixel {
+        } else if gated < gates.one_position_per_sample {
             (SbSearch::OnePosition, (Mv::ZERO, None))
-        } else if gated < gates.skip_hme_per_pixel {
+        } else if gated < gates.skip_hme_per_sample {
             (SbSearch::WindowAtZero, (Mv::ZERO, None))
         } else {
             (SbSearch::Hierarchical, self.hme_or_seed())
@@ -873,8 +898,8 @@ impl SbSearchContext<'_, '_> {
             hme_sads,
             zz_sad,
             search,
-            gated_per_pixel: gated,
-            one_position_gate: gates.one_position_per_pixel,
+            gated_per_sample: gated,
+            one_position_gate: gates.one_position_per_sample,
             me_dist,
             cost_variance_8x8,
             gate_inputs: gate_inputs.filter(|_| config.gate_net.record_inputs),
@@ -882,15 +907,18 @@ impl SbSearchContext<'_, '_> {
         (stats, centre, best)
     }
 
-    /// The largest zz SAD per pixel of `grid`'s `cell` blocks; with [`GateCell::Noise`]
-    /// only of the 8x8 blocks pre-analysis finds moving (0 when none does).
-    fn worst_cell_per_pixel(&self, grid: &SbBest, cell: GateCell) -> f32 {
-        let per_pixel = |sad: u16, side: usize| f32::from(sad) / (side * side) as f32;
-        let largest = |sads: &[u16]| sads.iter().copied().max().unwrap_or(0);
+    /// The largest level SAD per level sample of `grid`'s `cell` blocks
+    /// (the gates' zero-vector grid); with [`GateCell::Noise`] only of the
+    /// 8x8 blocks pre-analysis finds moving (0 when none does).
+    fn worst_cell_per_sample(&self, grid: &SbBest, cell: GateCell) -> f32 {
+        // A cell of `blocks` 8x8 blocks holds that many times their level
+        // samples.
+        let per_sample = |sad: u32, blocks: usize| sad as f32 / (blocks * LEVEL_SAMPLES) as f32;
+        let largest = |sads: &[u16]| u32::from(sads.iter().copied().max().unwrap_or(0));
         match cell {
-            GateCell::Superblock => grid.0.sad(AT_64) as f32 / (SB * SB) as f32,
-            GateCell::Block16 => per_pixel(largest(&grid.0.small[AT_16..AT_32]), 2 * BLOCK),
-            GateCell::Block8 => per_pixel(largest(&grid.0.small[..AT_16]), BLOCK),
+            GateCell::Superblock => per_sample(grid.0.sad(AT_64), BLOCKS_PER_SB * BLOCKS_PER_SB),
+            GateCell::Block16 => per_sample(largest(&grid.0.small[AT_16..AT_32]), BLOCKS_PER_16),
+            GateCell::Block8 => per_sample(largest(&grid.0.small[..AT_16]), 1),
             GateCell::Noise => {
                 let blocks = &self.inputs.pre.blocks;
                 let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
@@ -898,7 +926,8 @@ impl SbSearchContext<'_, '_> {
                     let (c, r) = (c0 + i % BLOCKS_PER_SB, r0 + i / BLOCKS_PER_SB);
                     c < blocks.cols() && r < blocks.rows() && !blocks.get(c, r).is_static()
                 });
-                per_pixel(moving.map(|i| grid.0.small[i]).max().unwrap_or(0), BLOCK)
+                let worst = moving.map(|i| grid.0.small[i]).max().unwrap_or(0);
+                per_sample(u32::from(worst), 1)
             }
         }
     }
@@ -1056,23 +1085,22 @@ impl SbSearchContext<'_, '_> {
         // skips: up to 23 grid positions per SB whose motion the HME result
         // already matches; measured effect in `AnalysisParams`.
         let window_exit = match config.window_exit_shift {
-            None => config.window_exit_sad_per_pixel,
-            Some(shift) => (config.window_exit_sad_per_pixel
+            None => config.window_exit_per_sample,
+            Some(shift) => (config.window_exit_per_sample
                 + shift.at(&[noise_feature(self.inputs.noise_sigma)]))
             .max(0.0),
         };
         let centre_only = window_exit > 0.0 && {
             let start = centre.clamped(FINE_LIMIT);
             self.evaluate(src, start, &visible, &mut best);
-            let pixels = visible.iter().filter(|&&v| v != 0).count() * BLOCK * BLOCK;
-            // Against a reconstruction the centre is judged by how well it
-            // matches the scene (`scene_match.rs`), not by a SAD that also
-            // holds the reference's coding error.
+            let samples = visible.iter().filter(|&&v| v != 0).count() * LEVEL_SAMPLES;
+            // The centre is judged by how well it matches the scene
+            // (`scene_match.rs`), a level SAD, never by the search's SAD,
+            // which also holds the reference's coding error. Where the
+            // scene has no match (an odd vector) the SB is not exempted:
+            // its window is searched.
             let half = (self.sb_col * HALF_BLOCK, self.sb_row * HALF_BLOCK);
-            let centre_sad = self
-                .scene_sad_at(half, HALF_BLOCK, start)
-                .unwrap_or_else(|| best.0.sad(AT_64));
-            (centre_sad as f32) < window_exit * pixels as f32
+            self.scene_match_under((half, HALF_BLOCK), start, window_exit, samples)
         };
         if !centre_only {
             // The early exit's centre is already measured.

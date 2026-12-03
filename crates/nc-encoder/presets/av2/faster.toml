@@ -58,7 +58,7 @@ rate.key_level_mean = 1
 # The engine's SVT coordinate-walk sub-sample search (as AV1 Fast / Faster):
 # lens W -0.85 / J -0.46 at -0.2 % time.
 decision.subpel_walk = 2
-decision.subpel_walk_max_noise_sigma = 1
+decision.subpel_walk_max_noise_sigma = 0.5
 # Non-base frames: wider residual-free skip and split-layout gates, one inter
 # luma layout (AV1 Faster's `av1.inter_tx_split` 0) and the pre-transform
 # skip's energy gate at AV1 Faster's light 100. Lens singles vs Fast: skip
@@ -174,7 +174,7 @@ decision.codec_fullpel_probe_min_lambdas = 0.0094
 decision.subpel_quarter_predict = 2
 analysis.zero_gate_cell = 32
 structure.depth_max = 1
-structure.depth_deep_max_noise = 1.5
+structure.depth_deep_max_noise = 0.75
 planner.inter_min_log2 = 4
 planner.fine_floor_bias = 0
 planner.fine_floor_motion_gain = 0

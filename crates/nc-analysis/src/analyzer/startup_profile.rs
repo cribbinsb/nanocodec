@@ -73,7 +73,7 @@ impl Analyzer {
             noise_sigma: first.noise_sigma,
         };
         let mut pass = ScenePass::new(blocks.cols(), &scene);
-        // Each block's change as a luma SAD: written by the pass, not read here.
+        // Each block's change (a level SAD): written by the pass, not read here.
         let mut changes = vec![0; blocks.cells().len()];
         let mut still = 0;
         for strip in 0..blocks.rows().div_ceil(STRIP_ROWS) {

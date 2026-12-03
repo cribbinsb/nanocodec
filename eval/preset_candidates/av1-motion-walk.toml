@@ -6,4 +6,4 @@
 # Host/ARM/WASM streams match, including optional CfL; decoder gates pass.
 # Evidence: external work/overnight/motion-agent/val-summary.json.
 decision.subpel_walk = 2
-decision.subpel_walk_max_noise_sigma = 1.0
+decision.subpel_walk_max_noise_sigma = 0.5

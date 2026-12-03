@@ -104,10 +104,13 @@ pub struct FrameAnalysis {
     pub(crate) pre: PreAnalysis,
     /// Motion against the reference frame (`None` when there is none yet).
     pub(crate) motion: Option<MotionAnalysis>,
-    /// Running estimate of the sensor-noise sigma after this frame, in luma
-    /// sample units (see `noise`). Already-compressed sources read close to
-    /// zero.
+    /// Running estimate of the sensor-noise sigma after this frame, in
+    /// half-level sample units (see `noise`). Already-compressed sources
+    /// read close to zero.
     pub(crate) noise_sigma: f32,
+    /// Whether a frame of this run has measured `noise_sigma` (until one
+    /// has, it is the first frame's spatial guess, decaying).
+    pub(crate) noise_measured: bool,
     /// Blocks that are reliably static (see `still`): static for several
     /// frames, with a static neighbourhood.
     pub(crate) still: StillMap,
@@ -706,8 +709,9 @@ impl Analyzer {
             }
         });
         self.measure_scene_matches(motion.as_mut(), &pre, slot, cur, timer);
-        let noise_sigma = frame_noise(
-            noise_hint,
+        let noise_measured = last.as_ref().is_some_and(|l| l.noise_measured);
+        let (noise_sigma, noise_measured) = frame_noise(
+            (noise_hint, noise_measured),
             &pre,
             motion.as_ref().filter(|_| link.reference.distance == 1),
             has_reference,
@@ -720,6 +724,7 @@ impl Analyzer {
             pre,
             motion,
             noise_sigma,
+            noise_measured,
             still,
             repeat,
             reconstruction_slot,
@@ -813,19 +818,20 @@ impl<'a> TemporalSeeds<'a> {
 /// it, `pool_lowlight_bdd100` 0.30 and 0.56, `pool_ducks_take_off` 2.51 and
 /// 3.99), so it is left out.
 fn frame_noise(
-    noise_hint: f32,
+    (noise_hint, measured_before): (f32, bool),
     pre: &PreAnalysis,
     adjacent_motion: Option<&MotionAnalysis>,
     has_reference: bool,
-) -> f32 {
-    if let Some(runs) = adjacent_motion.and_then(|m| m.still_changes(pre)) {
-        return noise::update_rows(noise_hint, runs);
+) -> (f32, bool) {
+    if !has_reference {
+        return (noise::first_frame(pre.blocks.cells()), false);
     }
-    if has_reference {
-        noise_hint
-    } else {
-        noise::first_frame(pre.blocks.cells())
-    }
+    let Some(runs) = adjacent_motion.and_then(|m| m.still_changes(pre)) else {
+        return (noise_hint, measured_before);
+    };
+    let measured = noise::frame_sigma(runs);
+    let sigma = noise::update(noise_hint, measured, measured_before);
+    (sigma, measured_before || measured.is_some())
 }
 
 fn timed<T>(timer: &mut impl StageTimer, stage: Stage, f: impl FnOnce() -> T) -> T {

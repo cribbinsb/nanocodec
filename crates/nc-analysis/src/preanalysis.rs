@@ -28,28 +28,14 @@ use nc_dsp::{Dsp, Moments};
 pub use nc_dsp::AnalysisBlock as BlockStats;
 
 use crate::grid::Grid;
-use crate::noise::MEAN_ABS_DIFF_PER_SIGMA;
 use crate::pyramid::fill_half;
 use crate::row_marks::RowMarks;
-use crate::scene_change::{LevelSad, ScenePass, SceneReference};
+use crate::scene_change::{ScenePass, SceneReference};
 
 /// Edge of an analysis block, in luma samples.
 pub const BLOCK: usize = 8;
 /// `BLOCK` as a power of two.
 pub(crate) const BLOCK_LOG2: u8 = 3;
-const BLOCK_PIXELS: u32 = (BLOCK * BLOCK) as u32;
-
-/// Minimum static SAD per pixel, for noise-free (e.g. already compressed)
-/// sources. Provisional.
-const STATIC_MIN_SAD_PER_PIXEL: f32 = 1.0;
-/// Static blocks may differ from the previous frame by this multiple of the
-/// mean difference noise alone produces. Provisional.
-const STATIC_NOISE_MARGIN: f32 = 1.5;
-/// Maximum static SAD per pixel, however noisy the estimate says the source
-/// is (noise of sigma ~6): beyond this, a textured block moving by a sample
-/// would also pass. The estimate comes from flat blocks only (`noise`), so
-/// texture does not inflate it. Provisional.
-const STATIC_MAX_SAD_PER_PIXEL: f32 = 10.0;
 
 /// One 8x8 luma block's moments: what the input alone says about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,16 +78,14 @@ pub struct PreAnalysis {
     pub(crate) static_fraction: f32,
     /// Each 8x8 block's zero-vector change between the input and the
     /// SOURCE of the frame in its reference slot, raster on the `blocks`
-    /// grid, as a luma 8x8 SAD (`scene_scale` of the block's 4x4 at the
-    /// half level). No coding error is in it and nothing is corrected:
-    /// `blocks`' static flags and the static share are read from it
-    /// (`scene_change.rs`). Filled row by row with `blocks`. `None` only
-    /// for a frame without a reference (a first frame, or one whose
-    /// reference slot holds nothing yet).
+    /// grid: the level SAD of the block's 4x4 at the half level, at most
+    /// `16 * 255` (`scene_change.rs`: the level is the unit, nothing
+    /// converts it). No coding error is in it and nothing is corrected:
+    /// `blocks`' static flags and the static share are read from it.
+    /// Filled row by row with `blocks`. `None` only for a frame without a
+    /// reference (a first frame, or one whose reference slot holds nothing
+    /// yet).
     pub(crate) scene_sads: Option<Vec<u16>>,
-    /// With `scene_sads`: how this frame reads a level SAD as a luma SAD,
-    /// for a reader that measures a match on the same levels itself.
-    pub(crate) scene_scale: Option<LevelSad>,
     /// The marks of the frame's marked luma block rows, where asked for
     /// ([`PrePass::new`]): frame hold's exact-repeat test compares them
     /// with the last coded frame's (`row_marks.rs`). Filled row by row
@@ -163,7 +147,7 @@ impl PreAnalysis {
     }
 
     /// Block `cell`'s (raster index) zero-vector change as the scene has
-    /// it, a luma 8x8 SAD ([`PreAnalysis::scene_sads`]): the source's own
+    /// it, a level SAD ([`PreAnalysis::scene_sads`]): the source's own
     /// change (sensor noise on still content), which the noise estimates
     /// and the reuse term read. `None` without a reference or outside the
     /// grid.
@@ -334,16 +318,6 @@ impl<'a> PreReference<'a> {
     }
 }
 
-/// The luma 8x8 SAD at or under which a block whose source noise is
-/// `noise_sigma` counts as static: the one static limit, which the scene
-/// pass reads at the half level (`scene_change.rs`).
-#[must_use]
-pub fn static_block_limit(noise_sigma: f32) -> u32 {
-    let per_pixel = (STATIC_NOISE_MARGIN * MEAN_ABS_DIFF_PER_SIGMA * noise_sigma)
-        .clamp(STATIC_MIN_SAD_PER_PIXEL, STATIC_MAX_SAD_PER_PIXEL);
-    (per_pixel * BLOCK_PIXELS as f32) as u32
-}
-
 /// Share of 8x8 blocks whose exact moments must equal the previous frame's
 /// for the frame to count as a repeat. Sensor noise makes equal moments
 /// rare elsewhere; the slack admits a repeat whose source refreshed a few
@@ -475,7 +449,6 @@ impl PrePass {
             // (`PrePass::so_far`).
             let pass = ScenePass::new(cols, &scene);
             self.analysis.scene_sads = Some(vec![0; cols * self.rows()]);
-            self.analysis.scene_scale = Some(pass.scale);
             self.scene = Some(pass);
         }
         let strips = self.rows().div_ceil(PAIR);
@@ -550,7 +523,6 @@ impl PrePass {
         assert_eq!(self.done(), self.rows(), "pre-analysis finished early");
         PreAnalysis {
             scene_sads: self.analysis.scene_sads,
-            scene_scale: self.analysis.scene_scale,
             row_marks: self.analysis.row_marks,
             ..whole_frame(
                 self.analysis.blocks,
@@ -615,7 +587,6 @@ fn whole_frame(
         blocks,
         macroblock_energy,
         scene_sads: None,
-        scene_scale: None,
         row_marks: None,
     }
 }
@@ -803,7 +774,6 @@ mod tests {
         let flat = |cols, rows| PreAnalysis {
             macroblock_energy: crate::grid::Grid::filled(0, 0, 0),
             scene_sads: None,
-            scene_scale: None,
             row_marks: None,
             blocks: Grid::filled(cols, rows, BlockStats::new(0, 0, None, false)),
             static_fraction: 1.,
@@ -819,7 +789,6 @@ mod tests {
         let against = |scene_sads| PreAnalysis {
             macroblock_energy: Grid::filled(0, 0, 0),
             scene_sads,
-            scene_scale: None,
             row_marks: None,
             blocks: Grid::filled(4, 4, BlockStats::new(0, 0, Some(100), false)),
             static_fraction: 0.,

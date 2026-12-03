@@ -17,7 +17,8 @@
 //! current frame's own vectors (which point into the previous T0); that is
 //! the forecast. Costs are the analysis's: intra from the cell's sum of
 //! squared deviations (Gaussian SAD estimate, as in the reuse forecast of
-//! `docs/handoff/block-aq.md`), inter the 8x8 motion-search SAD.
+//! `docs/handoff/block-aq.md`), inter the block's match as the scene has
+//! it (a level SAD, read as a luma SAD through `input_moments.rs`).
 //!
 //! **Offset** (one-sided): `strength · gate · top · (1 - forecast)`, where
 //! `top` is the ladder's top-layer offset: a block nothing reused goes up to
@@ -57,6 +58,7 @@
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::{MotionAnalysis, SceneBlock};
 
+use crate::input_moments::LUMA_SAD_PER_LEVEL_SAD;
 use crate::params::LayerParams;
 
 /// Side of a cell (the 8x8 analysis grid).
@@ -355,8 +357,10 @@ impl PeriodFrame {
         // and its forecast.
         let blocks = motion.and_then(|(m, pre)| m.scene(pre).blocks());
         let motion = blocks.map_or_else(Vec::new, |blocks| {
-            // An 8x8 block's SAD: 32 bits hold it.
-            let block = |b: SceneBlock| (b.mv.x, b.mv.y, b.sad().luma() as u32);
+            // The block's match is weighed against its intra cost, from
+            // the input's full-resolution moments (`input_moments.rs`).
+            let luma_sad = |b: SceneBlock| LUMA_SAD_PER_LEVEL_SAD * b.sad().level() as f32;
+            let block = |b: SceneBlock| (b.mv.x, b.mv.y, luma_sad(b) as u32);
             blocks.iter().map(block).collect()
         });
         let mut sads: Vec<u32> = motion.iter().map(|&(_, _, sad)| sad).collect();

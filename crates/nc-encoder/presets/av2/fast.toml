@@ -111,7 +111,7 @@ layers.adaptive_max_repeat_share = 0.25
 layers.adaptive_max_static = 0.68
 layers.adaptive_max_camera_jitter = 2
 decision.subpel_walk = 2
-decision.subpel_walk_max_noise_sigma = 82
+decision.subpel_walk_max_noise_sigma = 41
 
 # Effort by frame role, "base-only" (2026-11-17, docs/analysis/zen5-fixed-qp-goal.md
 # "Base-only on the other codecs"): keys and base frames code with the
@@ -196,7 +196,7 @@ rate.key_cap_buffer = 0.6
 # Free windows (150 f CBR, 20 dev clips x 4 rates, J BD vs head): J -0.82 [-0.84], callgrind instructions x1.049 (3 clips).
 # Between faster and medium, which both passed the adoption screen (monotone ladder): unscreened.
 structure.depth_max = 1
-structure.depth_deep_max_noise = 1.5
+structure.depth_deep_max_noise = 0.75
 planner.inter_min_log2 = 4
 planner.fine_floor_bias = 0
 planner.fine_floor_motion_gain = 0

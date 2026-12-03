@@ -16,6 +16,7 @@
 //! overflow the buffer even at the maximum quantizer ([`RateController::should_drop`]).
 //! With `rate.loss_aware` (default off), loss-aware CBR (`loss_rate.rs`) caps
 //! frame sizes for arrival over a lossy packet link.
+use crate::input_moments::LUMA_SAD_PER_LEVEL_SAD;
 use crate::loss_rate::LossRateControl;
 use crate::moving_camera::camera_motion_share;
 use crate::params::RateParams;
@@ -592,10 +593,13 @@ impl Complexity {
                     .block_moments()
                     .map(|b| 1. + f64::from(b.sum_sq_dev).sqrt())
                     .sum(),
-                // Scene: how much did the picture change, and how much is static?
-                temporal: pre
-                    .scene()
-                    .temporal_change(|sad| 1. + (sad.luma() as f64).sqrt()),
+                // Scene: how much did the picture change, and how much is
+                // static? The change is weighed against the spatial hint,
+                // from the input's full-resolution moments
+                // (`input_moments.rs`).
+                temporal: pre.scene().temporal_change(|sad| {
+                    1. + (f64::from(LUMA_SAD_PER_LEVEL_SAD) * sad.level() as f64).sqrt()
+                }),
                 static_fraction: f64::from(pre.scene().static_share()),
                 block_qp_offset: 0.,
                 key_reuse_offset: 0.,

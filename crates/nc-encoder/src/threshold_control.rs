@@ -153,9 +153,9 @@ impl ThresholdControl {
     pub fn apply_search(&self, role: FrameRole, search: &mut SearchConfig) {
         if let Some(scale) = self.adapted(role, Tool::Motion) {
             let gates = &mut search.gates;
-            gates.static_per_pixel *= scale;
-            gates.one_position_per_pixel *= scale;
-            gates.skip_hme_per_pixel *= scale;
+            gates.static_per_sample *= scale;
+            gates.one_position_per_sample *= scale;
+            gates.skip_hme_per_sample *= scale;
         }
     }
 

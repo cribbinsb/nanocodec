@@ -21,6 +21,7 @@ use crate::grid::Grid;
 use crate::motion::{AggregatedField, BLOCK, MotionBlock, SB, SbSearch, SbStats};
 use crate::mv::Mv;
 use crate::preanalysis::PreAnalysis;
+use crate::scene_change::LEVEL_SAMPLES;
 use crate::views::SceneSad;
 
 /// Motion results for a frame that has a predecessor.
@@ -39,7 +40,7 @@ pub struct MotionAnalysis {
     /// Camera motion model.
     pub(crate) global: GlobalMotion,
     /// Each 8x8 block's match at its vector measured source against source
-    /// (`source_match.rs`), as a luma SAD in `fine`'s order: the match where
+    /// (`source_match.rs`), as a level SAD in `fine`'s order: the match where
     /// it is under the block's zero term (`PreAnalysis::scene_sads`), else
     /// that term. Only on a frame a reader asked for
     /// ([`crate::Analyzer::set_scene_matches`]); `None` otherwise.
@@ -54,7 +55,8 @@ impl MotionAnalysis {
     /// superblocks' share of the frame's change on the scene grid
     /// (`PreAnalysis::scene_sads`). A superblock whose zero vector a gate
     /// accepted removes nothing. Near 0 for a still scene (even a noisy
-    /// one: noise is not compensable), towards 1 for moving content.
+    /// one: noise is not compensable), towards 1 for moving content. Two
+    /// ratios, each of SADs of one kind: no unit is in it.
     ///
     /// `None` where the frame holds no evidence: superblocks that searched
     /// from a lower spatial layer's vectors (`MotionInputs::external_hme`)
@@ -85,9 +87,9 @@ impl MotionAnalysis {
         Some(removed * (searched as f32 / frame as f32))
     }
 
-    /// The scene's change per luma sample that motion compensation leaves
-    /// (temporal noise in a still scene): the scene grid's change per
-    /// sample less its compensable share
+    /// The scene's change per level sample that motion compensation leaves
+    /// (temporal noise in a still scene): the scene grid's level SAD per
+    /// level sample less its compensable share
     /// ([`MotionAnalysis::compensable_share`]; `None` where that is). The
     /// structure's noisy-still gate reads it.
     #[must_use]
@@ -95,7 +97,7 @@ impl MotionAnalysis {
         let share = self.compensable_share(pre)?;
         let scene = pre.scene_sads.as_deref()?;
         let change: u64 = scene.iter().map(|&sad| u64::from(sad)).sum();
-        let samples = (scene.len().max(1) * BLOCK * BLOCK) as f32;
+        let samples = scene.len().max(1) as f32 * LEVEL_SAMPLES as f32;
         Some(change as f32 / samples * (1.0 - share))
     }
 
@@ -173,7 +175,7 @@ impl MotionAnalysis {
 pub struct SceneBlock {
     /// Vector, in luma samples; zero where it does not beat the zero term.
     pub mv: Mv,
-    /// Luma SAD at `mv` (32 bits: an 8x8 block's SAD).
+    /// Level SAD at `mv` (`scene_change.rs`; at most 16 * 255).
     sad: u32,
 }
 

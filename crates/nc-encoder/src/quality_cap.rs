@@ -12,7 +12,7 @@
 //! so a noisy still camera stops coding its noise.
 
 use nc_analysis::SceneSad;
-use nc_analysis::noise::MEAN_ABS_DIFF_PER_SIGMA;
+use nc_analysis::noise::{LUMA_SIGMA_PER_LEVEL_SIGMA, MEAN_ABS_DIFF_PER_SIGMA};
 
 use crate::bpp_curve;
 use crate::params::RateParams;
@@ -23,14 +23,14 @@ use crate::qp_cadence::step_ratio;
 const H264_STEP_AT_QP0: f64 = 0.625;
 /// `rate.max_quality_qp` value that disables the floor.
 const DISABLED: f64 = 0.;
-/// Samples in one 8x8 block of the analyzer's fine motion field.
-const FINE_BLOCK_SAMPLES: f64 = 64.;
+/// Half-level samples of one 8x8 block: what a scene SAD sums over.
+const LEVEL_SAMPLES: f64 = nc_analysis::scene_change::LEVEL_SAMPLES as f64;
 /// Least share of the frame's 8x8 blocks whose best match is the zero
 /// vector for `residual_sigma` to estimate the noise from them.
 const MIN_STILL_FRACTION: f64 = 0.25;
-/// 8x8 SADs below this are counted per value by [`residual_sigma`]: 4 per
-/// sample.
-const COUNTED_SADS: usize = 256;
+/// A block's level SADs below this are counted per value by
+/// [`residual_sigma`]: 4 per level sample.
+const COUNTED_SADS: usize = 64;
 
 /// The quality ceiling of rate control: the absolute floor
 /// (`rate.max_quality_qp`), the noise-relative one (`rate.noise_floor_scale`)
@@ -171,9 +171,10 @@ impl NoiseFloor {
 }
 
 /// Temporal noise of a frame, for the rate log: the median change per
-/// sample of the still blocks (`still_sads`, luma 8x8 SADs of the blocks
-/// whose superblock the search left at the zero vector, of the frame's
-/// `blocks`), as the sigma of the noise that would produce it. Unchanged
+/// sample of the still blocks (`still_sads`, the scene's level SADs of the
+/// blocks whose superblock the search left at the zero vector, of the
+/// frame's `blocks`), as the luma sigma of the noise that would produce
+/// it. Unchanged
 /// content predicts itself exactly, so what those blocks still differ by is
 /// noise (sensor and source compression); moving content is left out.
 /// Unlike the analyzer's sensor-noise estimate (flattest blocks only, which
@@ -183,14 +184,14 @@ pub(crate) fn residual_sigma(
     still_sads: impl Iterator<Item = SceneSad>,
     blocks: usize,
 ) -> Option<f64> {
-    // An 8x8 block's luma SAD: at most 64 * 255.
-    sigma_of_median(still_sads.map(|sad| sad.luma() as u32), blocks)
+    // A block's level SAD: at most 16 * 255.
+    sigma_of_median(still_sads.map(|sad| sad.level() as u32), blocks)
 }
 
-/// [`residual_sigma`] of the blocks' luma 8x8 SADs.
+/// [`residual_sigma`] of the blocks' level SADs.
 fn sigma_of_median(still_sads: impl Iterator<Item = u32>, blocks: usize) -> Option<f64> {
     // The median by counting, in the one pass that reads the blocks: SADs
-    // below `COUNTED_SADS` (4 per sample, far above any still block's
+    // below `COUNTED_SADS` (4 per level sample, far above any still block's
     // noise) are counted per value, the rare larger ones kept for a
     // selection that runs only when the median lies among them. Exact:
     // the same rank of the same values as selecting over all of them,
@@ -215,7 +216,16 @@ fn sigma_of_median(still_sads: impl Iterator<Item = u32>, blocks: usize) -> Opti
         let (_, &mut median, _) = large.select_nth_unstable(middle - counted_blocks);
         median
     });
-    Some(f64::from(median) / FINE_BLOCK_SAMPLES / f64::from(MEAN_ABS_DIFF_PER_SIGMA))
+    Some(luma_sigma(f64::from(median)))
+}
+
+/// The luma noise sigma that gives a still block the level SAD
+/// `level_sad`. The SAD gives the level's sigma; the floor is a quantizer
+/// step on luma samples, whose noise sigma is twice the level's: the one
+/// factor, stated here.
+fn luma_sigma(level_sad: f64) -> f64 {
+    let level_sigma = level_sad / LEVEL_SAMPLES / f64::from(MEAN_ABS_DIFF_PER_SIGMA);
+    f64::from(LUMA_SIGMA_PER_LEVEL_SIGMA) * level_sigma
 }
 
 /// The value at 0-based `rank` among the values `counts` counts
@@ -303,7 +313,9 @@ mod tests {
 
     #[test]
     fn residual_sigma_needs_enough_still_blocks() {
-        let sigma = sigma_of_median(std::iter::repeat_n(128, 30), 100).unwrap();
+        // A level SAD of 16 is 1 a level sample: a level sigma of
+        // 1 / 1.128, a luma sigma of twice that.
+        let sigma = sigma_of_median(std::iter::repeat_n(16, 30), 100).unwrap();
         assert!((sigma - 2. / f64::from(MEAN_ABS_DIFF_PER_SIGMA)).abs() < 1e-9);
         assert!(sigma_of_median(std::iter::empty(), 10).is_none());
     }
@@ -330,7 +342,7 @@ mod tests {
             sorted.sort_unstable();
             let median = f64::from(sorted[sorted.len() / 2]);
             let sigma = sigma_of_median(sads.iter().copied(), sads.len()).unwrap();
-            let expected = median / FINE_BLOCK_SAMPLES / f64::from(MEAN_ABS_DIFF_PER_SIGMA);
+            let expected = luma_sigma(median);
             assert_eq!(sigma, expected, "{count} SADs below {range}");
         }
     }

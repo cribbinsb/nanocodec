@@ -2,19 +2,21 @@
 //! search gates judge it by.
 //!
 //! The gates (`ZeroVectorGates`: static, one position, skip HME) ask
-//! whether the scene moved, in SAD per pixel of the source's own change.
-//! The zero-vector SAD against the reference picture, the encoder's
-//! reconstruction, also holds the reference's coding error, several times
-//! the change of a still block on an already-compressed source (MEVA
-//! school, H.264 veryfast at 283 kbps: change 0.33 SAD per pixel,
-//! zero-vector SAD against the reconstruction 4.5-5.0), so judged by it
+//! whether the scene moved, in level SAD per level sample of the source's
+//! own change. The zero-vector SAD against the reference picture, the
+//! encoder's reconstruction, also holds the reference's coding error,
+//! several times the change of a still block on an already-compressed
+//! source (MEVA school, H.264 veryfast at 283 kbps, in luma SAD per pixel:
+//! change 0.33, zero-vector SAD against the reconstruction 4.5-5.0), so
+//! judged by it
 //! every gate stayed shut: static superblocks 92.8 % -> 2.6 %, hierarchical
 //! 0.9 % -> 74.6 %. The gates therefore judge the scene's own change
 //! ([`PreAnalysis::scene_sads`]: each 8x8 block against the reference's
-//! source at the half level, in luma SAD units); larger cells sum their 8x8
-//! blocks. The SADs the search reports stay the ones against the reference
-//! picture: they are what a block predicted from it at the zero vector
-//! pays.
+//! source at the half level, a level SAD); larger cells sum their 8x8
+//! blocks. No SAD against the reconstruction ever stands in for it: a
+//! superblock is judged wherever a gate is open. The SADs the search
+//! reports stay the ones against the reference picture: they are what a
+//! block predicted from it at the zero vector pays.
 
 use nc_dsp::{GRID_BLOCKS, GRID_LARGE_BLOCKS, GRID_SMALL_BLOCKS, GridBest};
 
@@ -142,7 +144,6 @@ mod tests {
             static_fraction: 0.0,
             row_marks: None,
             scene_sads: scene,
-            scene_scale: None,
         }
     }
 

@@ -74,7 +74,7 @@ fn short_still_pictures_read_still_on_every_frame() {
         for frame in 1..=8 {
             let analysis = analyze_against(&mut analyzer, &grey, Some(&reconstruction));
             assert!(
-                analysis.scene().change_scale().is_some(),
+                analysis.scene().change(0).is_some(),
                 "{rows} rows, frame {frame}"
             );
             assert_eq!(
@@ -121,7 +121,7 @@ fn the_frame_after_a_resize_measures_its_scene_change() {
             assert!(analysis.motion().is_some(), "frame {index}");
             if still || index > 0 {
                 assert!(
-                    (0..cells).all(|cell| pre.scene().change(cell).map(SceneSad::luma) == Some(0))
+                    (0..cells).all(|cell| pre.scene().change(cell).map(SceneSad::level) == Some(0))
                 );
                 assert_eq!(pre.scene().static_share(), 1.0, "frame {index}");
             }

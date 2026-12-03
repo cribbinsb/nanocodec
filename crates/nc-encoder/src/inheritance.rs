@@ -101,7 +101,8 @@ struct DepthRule {
     deep_min_period: u64,
     /// `structure.depth_deep_max_motion`: camera motion backoff limit (samples/frame).
     deep_max_motion: f64,
-    /// `structure.depth_deep_max_noise`: sensor noise backoff limit (sigma).
+    /// `structure.depth_deep_max_noise`: sensor noise backoff limit (a
+    /// half-level sample's sigma, as the analyzer's estimate is).
     deep_max_noise: f64,
 }
 
@@ -148,7 +149,7 @@ pub(crate) struct Inheritance {
     loss: Option<f64>,
     /// Number of closed mini-GOPs folded into `loss`.
     samples: u32,
-    /// Latest frame's sensor noise estimate (luma sigma).
+    /// Latest frame's sensor noise estimate (a half-level sample's sigma).
     noise_sigma: f64,
 }
 
@@ -260,7 +261,7 @@ mod tests {
                 deep_loss: 0.10,
                 deep_min_period: 150,
                 deep_max_motion: 1.0,
-                deep_max_noise: 1.5,
+                deep_max_noise: 0.75,
             }),
             high_quality: None,
             open: (0., 0),
@@ -280,13 +281,13 @@ mod tests {
                 deep_loss: 0.10,
                 deep_min_period: 150,
                 deep_max_motion: 1.0,
-                deep_max_noise: 1.5,
+                deep_max_noise: 0.75,
             }),
             high_quality: None,
             open: (0., 0),
             loss: None,
             samples: 0,
-            noise_sigma: 0.2,
+            noise_sigma: 0.1,
         };
         // Fully inherited (0.05 dB/QP loss), 3 mini-GOPs.
         run(&mut m, 3, 0.2);
@@ -297,7 +298,7 @@ mod tests {
         // Camera motion -> backs off to 1.0.
         assert!((m.depth_for(300, Some(1.5)).unwrap() - 1.0).abs() < 1e-6);
         // High sensor noise -> backs off to 1.0.
-        m.set_noise_sigma(2.0);
+        m.set_noise_sigma(1.0);
         assert!((m.depth_for(300, Some(0.1)).unwrap() - 1.0).abs() < 1e-6);
     }
 

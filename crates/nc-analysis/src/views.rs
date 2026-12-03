@@ -8,7 +8,11 @@
 //!   levels of both). What the scene itself did: which blocks changed, how
 //!   much of the picture is static or still, the sensor noise, how the
 //!   camera moved, how much of the change motion compensation removes. No
-//!   coding error is in any of it.
+//!   coding error is in any of it. Its measurements are half-level
+//!   quantities and are handed out as such (owner, 2026-12-03: the level
+//!   is the unit, `scene_change.rs`): a level SAD, a level-sample noise
+//!   sigma. Nothing here converts one to luma units; a reader that meets a
+//!   full-resolution quantity states its factor where it meets it.
 //! - [`Residual`]: the input against the RECONSTRUCTION the encoder predicts
 //!   from. What is left to code: the motion field's vectors and match SADs
 //!   (search seeds), and each block's zero-vector SAD (skip and static
@@ -16,7 +20,8 @@
 //!
 //! [`SceneSad`] and [`ResidualSad`] do not convert into each other: a scene
 //! question cannot be answered from a SAD that holds coding error, nor a
-//! coding decision from one that holds none. The views are borrows of the
+//! coding decision from one that holds none, and the one sums half-level
+//! sample differences (16 a block), the other luma ones (64). The views are borrows of the
 //! frame's results: building one computes nothing.
 
 use crate::analyzer::{FrameAnalysis, MotionAnalysis, SceneBlocks};
@@ -25,26 +30,27 @@ use crate::grid::Grid;
 use crate::motion::{AggregatedBlock, BLOCK, MotionBlock, SB, SB_LOG2, SbSearch, SbStats};
 use crate::mv::Mv;
 use crate::preanalysis::{BLOCK_LOG2, BlockStats, PreAnalysis};
-use crate::scene_change::LevelSad;
 use crate::still::StillMap;
 
 /// log2 of the side of the smallest aggregated field's blocks (16x16).
 const AGGREGATED_MIN_LOG2: u8 = BLOCK_LOG2 + 1;
 
-/// A luma SAD of the input against its reference's source.
+/// A level SAD of the input against its reference's source: a sum of
+/// absolute differences of half-level samples, 16 to a luma 8x8 block (at
+/// most `16 * 255` a block).
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct SceneSad(u64);
 
 impl SceneSad {
-    pub(crate) const fn new(luma: u64) -> Self {
-        Self(luma)
+    pub(crate) const fn new(level: u64) -> Self {
+        Self(level)
     }
 
-    /// The SAD, in luma sample differences (64 bits: a frame's sum passes
-    /// 32 above 4K).
+    /// The SAD, in half-level sample differences (64 bits: the width the
+    /// readers sum in).
     #[must_use]
-    pub const fn luma(self) -> u64 {
+    pub const fn level(self) -> u64 {
         self.0
     }
 }
@@ -191,7 +197,8 @@ impl<'a> Scene<'a> {
         self.still
     }
 
-    /// The running estimate of the sensor-noise sigma, in luma samples.
+    /// The running estimate of the sensor-noise sigma, of a half-level
+    /// sample (`noise.rs`): for sensor noise, half the luma samples'.
     #[must_use]
     pub fn noise_sigma(self) -> Option<f32> {
         self.noise_sigma
@@ -212,23 +219,16 @@ impl<'a> Scene<'a> {
         self.motion.map(|motion| motion.global)
     }
 
-    /// The change per luma sample that motion compensation leaves: the
-    /// temporal noise of a still scene.
+    /// The level SAD per level sample that motion compensation leaves:
+    /// the temporal noise of a still scene.
     #[must_use]
     pub fn noisy_still_residual(self) -> Option<f32> {
         self.motion
             .and_then(|motion| motion.noisy_still_residual(self.pre))
     }
 
-    /// How the frame read a level SAD as the luma 8x8 SAD of
-    /// [`Scene::change`]; `None` without a reference.
-    #[must_use]
-    pub fn change_scale(self) -> Option<LevelSad> {
-        self.pre.scene_sads.as_ref().and(self.pre.scene_scale)
-    }
-
     /// The change at the zero vector of every block in a superblock whose
-    /// zero vector the search accepted, as luma 8x8 SADs (the still part of
+    /// zero vector the search accepted, as level SADs (the still part of
     /// the picture, whose change is temporal noise), and the frame's block
     /// count; `None` without a motion field or a scene grid.
     #[must_use]
@@ -453,9 +453,9 @@ fn bypassed(motion: &MotionAnalysis, log2: u8, col: isize, row: isize) -> bool {
 
 impl PreAnalysis {
     /// A frame's block statistics given as they are, `static_share` of them
-    /// static, as a reference coded without loss leaves them: the scene
-    /// changed by each block's SAD against the reference picture (no scene
-    /// change where a block has none). No row marks, no macroblock
+    /// static, as a reference coded without loss leaves them: each block's
+    /// SAD against the reference picture stands as its scene change, a
+    /// level SAD (no scene change where a block has none). No row marks, no macroblock
     /// energies. For readers' unit tests, which need no analyzer: compiled
     /// only into tests (feature `test-fixtures`, a dev-dependency), so no
     /// encoder can read a scene change made from a SAD against the
@@ -469,7 +469,6 @@ impl PreAnalysis {
             macroblock_energy: Grid::filled(0, 0, 0),
             static_fraction: static_share,
             scene_sads,
-            scene_scale: None,
             row_marks: None,
         }
     }

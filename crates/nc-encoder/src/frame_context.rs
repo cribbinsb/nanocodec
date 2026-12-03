@@ -26,7 +26,8 @@ pub struct FrameContext {
     /// (`rate.first_key_refine_frame`): backends may disable aggressive
     /// pre-transform and biased skips on this one reference-building frame.
     pub first_key_refine: bool,
-    /// The analyzer's running sensor-noise estimate.
+    /// The analyzer's running sensor-noise estimate: a half-level sample's
+    /// sigma (`nc_analysis::noise`), half the luma sigma for sensor noise.
     pub noise_sigma: f32,
     /// The intra-refresh window, or `None` (no refresh, or a key frame).
     /// Backends that choose vectors or intra modes themselves keep them

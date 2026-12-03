@@ -57,6 +57,7 @@
 //! in `docs/handoff/rate-control.md`.
 
 use nc_analysis::SceneSad;
+use nc_analysis::noise::LUMA_SIGMA_PER_LEVEL_SIGMA;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_common::{Picture, PlaneIndex, PlaneView, SourceFetch};
@@ -73,6 +74,8 @@ const CELL_LOG2: u8 = 3;
 const CELL: usize = 1 << CELL_LOG2;
 /// Samples per cell.
 const CELL_SAMPLES: f64 = (CELL * CELL) as f64;
+/// Half-level samples in a cell: what the scene's change of it sums over.
+const CELL_LEVEL_SAMPLES: f64 = nc_analysis::scene_change::LEVEL_SAMPLES as f64;
 /// Mean squared error of a uniform quantiser per squared step (`Δ²/12`):
 /// how fine a step stays above a cell's noise.
 const UNIFORM_NOISE_PER_SQUARED_STEP: f64 = 1. / 12.;
@@ -993,10 +996,15 @@ fn offset_to(to: f64, from: f64) -> f64 {
     QP_UNITS_PER_OCTAVE * (to / from).log2()
 }
 
-/// Mean squared frame-to-frame change of a cell's source, from its SAD
-/// against the previous source frame (0 without one).
+/// Mean squared frame-to-frame change of a cell's source in luma samples,
+/// from the scene's change of it (0 without one). That is a level SAD, so
+/// it gives the level's mean absolute change; the term weighs the change
+/// against coded errors and quantizer steps, which are the luma's, where
+/// the noise it stands for is twice the level's: the one factor, stated
+/// here.
 fn source_change(change: Option<SceneSad>) -> f64 {
-    let mean_abs = change.map_or(0, SceneSad::luma) as f64 / CELL_SAMPLES;
+    let level_mean_abs = change.map_or(0, SceneSad::level) as f64 / CELL_LEVEL_SAMPLES;
+    let mean_abs = f64::from(LUMA_SIGMA_PER_LEVEL_SIGMA) * level_mean_abs;
     GAUSSIAN_SQUARE_PER_SQUARED_ABS * mean_abs * mean_abs
 }
 
@@ -1117,17 +1125,17 @@ mod tests {
         let price = reuse_offset(3.);
         assert_eq!(t.offsets(), &[price, price, 0., 0.]);
         assert!((t.frame_offset() - price / 2.).abs() < 1e-12);
-        // Source noise no coding removes (a mean change of 3 per sample,
-        // 14 squared) keeps the gate shut on the first cell, and bounds how
-        // fine the second may go.
-        let noisy_source = pre(&[3 * 64; 4]);
+        // Source noise no coding removes (a mean change of 1.5 per level
+        // sample, 3 per luma sample, 14 squared) keeps the gate shut on the
+        // first cell, and bounds how fine the second may go.
+        let noisy_source = pre(&[24; 4]);
         let noisy = ReuseFrame {
             pre: &noisy_source,
             ..frame
         };
         t.plan(&noisy);
         let noise_floor = offset_to(
-            step_for_distortion(source_change(pre(&[192]).scene().change(0)) / 2.),
+            step_for_distortion(source_change(pre(&[24]).scene().change(0)) / 2.),
             16.,
         );
         assert_eq!(t.offsets(), &[0., noise_floor.max(price), 0., 0.]);
@@ -1252,9 +1260,9 @@ mod tests {
         assert_eq!(restore(3, 0), 1.);
         assert_eq!(restore(1, 0), f64::INFINITY);
         // ...or once the source moves by more than the old error (a mean
-        // change of 4 per sample, 25 squared).
+        // change of 2 per level sample, 4 per luma sample, 25 squared).
         assert_eq!(restore(3, 0), 1.);
-        assert_eq!(restore(3, 4 * 64), f64::INFINITY);
+        assert_eq!(restore(3, 2 * 16), f64::INFINITY);
     }
 
     #[test]

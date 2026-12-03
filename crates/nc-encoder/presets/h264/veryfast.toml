@@ -25,7 +25,7 @@ analysis.hme_range_x = 8
 # 2026-11-22 (k 0.6, base 292f0b725) both L3 J -3.45 % [-4.00, -2.91] n=108,
 # final-check -3.59 % [-4.09, -3.10] n=39, no guard; marginal window -2.07 / -2.29,
 # skip bound -0.95 / -0.94; cycles both +2.3 / +2.3 / +1.3 % (Graviton 3 / 4, Zen 5).
-analysis.skip_hme_sad_per_pixel = 4
+analysis.skip_hme_sad_per_pixel = 3.5
 analysis.window_half_width = 2
 decision.static_zero_vector = 1
 h264.exact_ranking = 0
@@ -90,13 +90,13 @@ decision.skip_no_refine_lambdas = 0.105
 # The one-position SAD exit at faster's 1.3333334 (was 0.667, below faster's: a checkerboard
 # along the ladder). nceval.quick --unify, draw 2026-11-30, 62 clips, c8i / c8g: mean +0.07
 # (upper +0.18 under the +0.3 allowance), dJ +0.13 %, dCPU -0.20 / -0.15 %, no worst-clip flag.
-analysis.one_position_sad_per_pixel = 1.3333334
+analysis.one_position_sad_per_pixel = 0.8333334
 decision.static_skip_chroma_scale = 1.56
 # Intra modes by coded cost (Default since 2026-11-13, study
 # h264-default-arms-2026-11-13) stay off here: pinned, byte-identical.
 h264.intra_rd = 0
 # Default dropped its motion-search shortcuts (2026-11-14, fixed-qp program); this preset keeps them.
-analysis.static_sad_per_pixel = 1
+analysis.static_sad_per_pixel = 0.5
 # H.264 Default's fixed-QP profile (2026-11-15) stays off here: pinned, byte-identical.
 rate.fixed_qp_profile = 0
 # The Default's split search without the uniform-vector exit (2026-11-15),
