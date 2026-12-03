@@ -10,62 +10,58 @@ use crate::resample::{
 };
 use crate::simd::{I16Lanes, I16Pairs, I16x8Shuffles, I32Lanes};
 
-/// Resample `src` into `dst` using the precomputed `plan` and its internal
-/// scratch buffers (zero heap allocations per call).
+/// The horizontal pass: input rows `first_row..` (the rows of `band`) into
+/// the plan's intermediate rows when a vertical pass follows, else straight
+/// into the same rows of `dst` (zero heap allocations per call).
+///
+/// # Safety
+///
+/// The caller must enable the target ISA of `V8`.
+#[inline(always)]
+pub(super) unsafe fn rows<V8>(
+    plan: &mut PlaneResampler,
+    band: &PlaneView<'_>,
+    first_row: usize,
+    dst: &mut PlaneViewMut<'_>,
+) where
+    V8: I16x8Shuffles + I16Pairs<Pairs = <V8 as I16x8Shuffles>::Wide>,
+{
+    let (in_w, out_w) = (plan.in_size().0, plan.out_size().0);
+    for (offset, y) in (first_row..first_row + band.height()).enumerate() {
+        let src_row = &band.row(offset)[..in_w];
+        let out_row = if plan.vertical.is_some() {
+            &mut plan.scratch_rows[y * out_w..(y + 1) * out_w]
+        } else {
+            &mut dst.row_mut(y)[..out_w]
+        };
+        match &plan.horizontal {
+            Some(horiz) => {
+                let padded = &mut plan.scratch_padded[..horiz.left_pad + in_w + horiz.right_pad];
+                horizontal_row::<V8>(horiz, src_row, in_w, out_w, padded, out_row);
+            }
+            None => out_row.copy_from_slice(src_row),
+        }
+    }
+}
+
+/// The vertical pass over the intermediate rows [`rows`] filled, into `dst`
+/// (nothing when the height does not change: the first pass wrote `dst`).
 ///
 /// # Safety
 ///
 /// The caller must enable the target ISA of `V4`, `V8`, and `VWide`.
 #[inline(always)]
-pub(super) unsafe fn resample<V4, V8, VWide>(
-    plan: &mut PlaneResampler,
-    src: &PlaneView<'_>,
-    dst: &mut PlaneViewMut<'_>,
-) where
+pub(super) unsafe fn finish<V4, V8, VWide>(plan: &PlaneResampler, dst: &mut PlaneViewMut<'_>)
+where
     V4: I16Lanes,
-    V8: I16x8Shuffles + I16Pairs<Pairs = <V8 as I16x8Shuffles>::Wide>,
+    V8: I16Lanes,
     VWide: I16Lanes,
 {
-    let (in_w, in_h) = plan.in_size();
-    let (out_w, out_h) = plan.out_size();
     let Some(vert) = &plan.vertical else {
-        match &plan.horizontal {
-            Some(horiz) => {
-                let padded = &mut plan.scratch_padded[..horiz.left_pad + in_w + horiz.right_pad];
-                for y in 0..out_h {
-                    horizontal_row::<V8>(
-                        horiz,
-                        &src.row(y)[..in_w],
-                        in_w,
-                        out_w,
-                        padded,
-                        &mut dst.row_mut(y)[..out_w],
-                    );
-                }
-            }
-            None => {
-                for y in 0..out_h {
-                    dst.row_mut(y)[..out_w].copy_from_slice(&src.row(y)[..out_w]);
-                }
-            }
-        }
         return;
     };
-
-    let rows = &mut plan.scratch_rows[..out_w * in_h];
-    match &plan.horizontal {
-        Some(horiz) => {
-            let padded = &mut plan.scratch_padded[..horiz.left_pad + in_w + horiz.right_pad];
-            for (y, out_row) in rows.chunks_exact_mut(out_w).enumerate() {
-                horizontal_row::<V8>(horiz, &src.row(y)[..in_w], in_w, out_w, padded, out_row);
-            }
-        }
-        None => {
-            for (y, row) in rows.chunks_exact_mut(out_w).enumerate() {
-                row.copy_from_slice(&src.row(y)[..out_w]);
-            }
-        }
-    }
+    let (in_h, (out_w, out_h)) = (plan.in_size().1, plan.out_size());
+    let rows = &plan.scratch_rows[..out_w * in_h];
     vertical_pass::<V4, V8, VWide>(vert, rows, out_w, out_h, dst);
 }
 

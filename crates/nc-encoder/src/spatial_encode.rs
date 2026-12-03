@@ -19,12 +19,12 @@ use crate::noise_skip::NoiseMap;
 use crate::params::{LayerParams, PersistParams, RateParams, RefParams, StructureParams};
 use crate::reuse::ReuseTerm;
 use crate::second_reference::{SecondReference, TierPlan};
-use crate::source_scale::PictureResampler;
+use crate::source_scale::{LumaUpscaler, PictureResampler};
 use crate::timeline::FrameTime;
 use nc_analysis::Analyzer;
 use nc_analysis::grid::Grid;
 use nc_analysis::mv::Mv;
-use nc_common::Picture;
+use nc_common::{Picture, RawFrame};
 
 use crate::backend::{CodecBackend, FramePlan, FrameType, PredictionMode, ReferenceChoice};
 use crate::encoder::construct::{
@@ -169,11 +169,10 @@ pub(super) struct SpatialSession {
     /// Each layer's visible reconstruction of its last coded picture, lent
     /// to the layer while it codes its next one.
     visible_recon: [Option<Picture>; MAX_SPATIAL_LAYERS],
-    full_source: Option<Picture>,
     /// Source downscalers for each adjacent step `s + 1 -> s` (`0..num_layers - 1`).
     down_resamplers: Vec<PictureResampler>,
     /// Inter-layer proxy upscalers for each adjacent step `s -> s + 1` (`0..num_layers - 1`).
-    up_resamplers: Vec<PictureResampler>,
+    up_resamplers: Vec<LumaUpscaler>,
     pub(super) combined_cbr: Option<CombinedCbrBuffer>,
     pub(super) rate_config: Option<RateControlConfig>,
     nominal_tu_dt: f64,
@@ -286,9 +285,7 @@ fn spatial_layer_state<B: CodecBackend>(
     Ok((state, last_visible_recon))
 }
 
-fn build_step_resamplers(
-    spatial: &SpatialConfig,
-) -> (Vec<PictureResampler>, Vec<PictureResampler>) {
+fn build_step_resamplers(spatial: &SpatialConfig) -> (Vec<PictureResampler>, Vec<LumaUpscaler>) {
     let steps = usize::from(spatial.layers).saturating_sub(1);
     let mut down_resamplers = Vec::with_capacity(steps);
     let mut up_resamplers = Vec::with_capacity(steps);
@@ -302,9 +299,9 @@ fn build_step_resamplers(
             PictureResampler::new(upper, lower)
         });
         up_resamplers.push(if spatial.proxy_bilinear && exact_2x {
-            PictureResampler::bilinear_upscale_2x(lower, upper)
+            LumaUpscaler::bilinear_2x(lower, upper)
         } else {
-            PictureResampler::new(lower, upper)
+            LumaUpscaler::lanczos(lower, upper)
         });
     }
     (down_resamplers, up_resamplers)
@@ -431,12 +428,6 @@ impl SpatialSession {
         spatial: SpatialConfig,
         flags: (bool, bool),
     ) -> Result<(Self, LayerState), ConfigError> {
-        let multiple = 1usize << backend.min_block_log2();
-        let bad_dims = |_| ConfigError::Dimensions {
-            width: config.width,
-            height: config.height,
-            multiple,
-        };
         let adaptive_rule = LayerParams::from_overrides(&config.params).adaptive_rule();
         let structure = SpatialStructure::with_layers(
             spatial.layers,
@@ -454,7 +445,6 @@ impl SpatialSession {
             flags,
         )?;
 
-        let full_source = Picture::new(config.width, config.height, 0).map_err(bad_dims)?;
         let (down_resamplers, up_resamplers) = build_step_resamplers(&spatial);
         let nominal_tu_dt =
             f64::from(config.frame_rate.den.max(1)) / f64::from(config.frame_rate.num.max(1));
@@ -466,7 +456,6 @@ impl SpatialSession {
             parked,
             active_spatial_id: top_spatial_id,
             visible_recon,
-            full_source: Some(full_source),
             down_resamplers,
             up_resamplers,
             combined_cbr: None,
@@ -525,12 +514,6 @@ impl SpatialSession {
             self.parked[usize::from(self.active_spatial_id)] = Some(prev);
             self.active_spatial_id = spatial_id;
         }
-    }
-
-    pub(super) fn source_mut(&mut self) -> &mut Picture {
-        self.full_source
-            .as_mut()
-            .expect("full_source is present between temporal units")
     }
 
     pub(super) fn output_reconstruction(&self) -> &Picture {
@@ -767,20 +750,15 @@ impl<B: CodecBackend> Encoder<B> {
         spatial.visible_recon[usize::from(spatial.active_spatial_id)] = Some(recon);
     }
 
+    /// Encode one temporal unit from the caller's stream-size frame
+    /// `full_src`, read in place for the duration of the call: the top
+    /// layer analyses and codes it where it lies, and each lower layer
+    /// codes its own smaller picture resampled from it.
     pub(super) fn encode_spatial_tu(
         &mut self,
-        input: Option<&Picture>,
+        full_src: RawFrame<'_>,
         timestamp_us: Option<i64>,
     ) -> EncodedFrame {
-        let own_full = input.is_none().then(|| {
-            self.spatial
-                .as_mut()
-                .expect("spatial mode")
-                .full_source
-                .take()
-                .expect("full_source present")
-        });
-        let full_src = input.unwrap_or_else(|| own_full.as_ref().expect("set above"));
         self.downscale_lower_sources(full_src);
 
         let tu_index = self
@@ -791,9 +769,6 @@ impl<B: CodecBackend> Encoder<B> {
             .next_tu_index();
         let scheduled_key = self.spatial_key_due(tu_index);
         if self.spatial_hold_due(tu_index, scheduled_key, full_src) {
-            if let Some(full) = own_full {
-                self.spatial.as_mut().expect("spatial mode").full_source = Some(full);
-            }
             return self.hold_spatial_tu(tu_index, timestamp_us);
         }
 
@@ -803,9 +778,6 @@ impl<B: CodecBackend> Encoder<B> {
         let (s1_due_sched, unit_drop) = self.plan_unit_drop(tu_index, scheduled_key, time.interval);
         let kept_layers = match unit_drop {
             SpatialUnitDrop::Unit => {
-                if let Some(full) = own_full {
-                    self.spatial.as_mut().expect("spatial mode").full_source = Some(full);
-                }
                 return self.drop_spatial_tu(tu_index, time, s1_due_sched);
             }
             SpatialUnitDrop::KeepLayers(k) => k,
@@ -868,7 +840,6 @@ impl<B: CodecBackend> Encoder<B> {
             out_quantizer,
             output_spatial_id,
             time,
-            own_full,
         )
     }
 
@@ -880,7 +851,6 @@ impl<B: CodecBackend> Encoder<B> {
         out_quantizer: u32,
         output_spatial_id: u8,
         time: FrameTime,
-        own_full: Option<Picture>,
     ) -> EncodedFrame {
         let layer_lengths: Vec<usize> = layers.iter().map(|l| l.byte_len).collect();
         self.backend.finish_spatial_tu(&mut data, &layer_lengths);
@@ -910,9 +880,6 @@ impl<B: CodecBackend> Encoder<B> {
         spatial.output_spatial_id = output_spatial_id;
         if let Some(cbr) = spatial.combined_cbr.as_mut() {
             cbr.observe_tu(tu_bits, time.interval, true);
-        }
-        if let Some(full) = own_full {
-            spatial.full_source = Some(full);
         }
         EncodedFrame {
             data,
@@ -956,7 +923,8 @@ fn union_tu_references(layers: &[LayerFrameMetadata]) -> ReferencedFrames {
     ReferencedFrames::from_pair(deps[0], deps[1])
 }
 
-/// The picture a lower layer's resampled source is written into.
+/// The picture a lower layer's source is resampled into: the layer's own,
+/// at its smaller size (a new picture, not a copy of the caller's frame).
 fn lower_source_mut(layer: &mut LayerState) -> &mut Picture {
     layer
         .input

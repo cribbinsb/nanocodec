@@ -5,9 +5,17 @@
 //! same picture handed over whole. A read outside the area fetched for a
 //! superblock panics (NV12 chroma holds only that area), and any other
 //! difference in the samples read changes the stream.
+//!
+//! A frame coded smaller than the stream (a source scaler) and the lower
+//! spatial layers are resampled from the caller's frame where it lies, NV12
+//! chroma a band at a time: `resampled_nv12_codes_as_the_picture` requires
+//! the stream of the same picture handed over whole, for each resampling
+//! method.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, RawFrame};
-use nc_encoder::{Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, StreamSignal};
+use nc_encoder::{
+    Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, StreamSignal,
+};
 
 /// Not a multiple of 8 either way: every codec pads both edges.
 const WIDTH: usize = 100;
@@ -19,7 +27,12 @@ const STRIDE_PAD: usize = 6;
 
 /// Frame `index`: a texture moving 2 samples a frame, chroma included.
 fn frame(index: usize) -> Picture {
-    let mut picture = Picture::new(WIDTH, HEIGHT, 0).unwrap();
+    frame_of((WIDTH, HEIGHT), index)
+}
+
+/// [`frame`] at any `(width, height)`.
+fn frame_of((width, height): (usize, usize), index: usize) -> Picture {
+    let mut picture = Picture::new(width, height, 0).unwrap();
     for (k, plane) in PlaneIndex::ALL.into_iter().enumerate() {
         let mut view = picture.plane_mut(plane).view_mut();
         for y in 0..view.height() {
@@ -53,6 +66,75 @@ fn nv12(picture: &Picture) -> (Vec<u8>, usize, Vec<u8>, usize) {
         }
     }
     (luma, y_stride, chroma, uv_stride)
+}
+
+/// The stream size of the resampled cases: three 64-row bands of luma, the
+/// last partial, and a half, three-quarter and two-thirds size AV1 codes.
+const RESAMPLED_SIZE: (usize, usize) = (192, 144);
+
+/// How a resampled case codes its frames smaller than the stream.
+#[derive(Debug, Clone, Copy)]
+enum Resampled {
+    /// A single layer coded at this size (`Encoder::set_coded_resolution`).
+    Coded(usize, usize),
+    /// Two spatial layers, the base at this scale (`spatial.base_scale`).
+    BaseLayer(f32),
+}
+
+/// An AV1 encoder of [`RESAMPLED_SIZE`] frames coded as `case` says.
+fn resampling_encoder(case: Resampled) -> Encoder<nc_av1::Av1Backend> {
+    let mut params = ParamOverrides::default();
+    if let Resampled::BaseLayer(scale) = case {
+        params.set("spatial.layers", 2.0);
+        params.set("spatial.base_scale", scale);
+    }
+    let mut encoder = Encoder::new(EncoderConfig {
+        codec: Codec::Av1,
+        width: RESAMPLED_SIZE.0,
+        height: RESAMPLED_SIZE.1,
+        frame_rate: FrameRate { num: 30, den: 1 },
+        quantizer: QUANTIZER,
+        intra_period: 1000,
+        block_log2: 4,
+        key_qp_offset: None,
+        temporal_layers: 1,
+        signal: StreamSignal::default(),
+        params,
+    })
+    .unwrap();
+    if let Resampled::Coded(width, height) = case {
+        encoder.set_coded_resolution(width, height).unwrap();
+    }
+    encoder
+}
+
+/// A stream-size NV12 frame resampled where it lies codes the stream of the
+/// same picture handed over whole: by the 2x2 mean (half size), by scalar
+/// Lanczos-3 (three quarters), and into a spatial base layer at half and at
+/// two thirds of the size (the top layer codes the frame in place).
+#[test]
+fn resampled_nv12_codes_as_the_picture() {
+    let (width, height) = RESAMPLED_SIZE;
+    let cases = [
+        Resampled::Coded(width / 2, height / 2),
+        Resampled::Coded(width * 3 / 4, height * 3 / 4),
+        Resampled::BaseLayer(0.5),
+        Resampled::BaseLayer(2.0 / 3.0),
+    ];
+    for case in cases {
+        let (mut whole, mut raw) = (resampling_encoder(case), resampling_encoder(case));
+        for index in 0..FRAMES {
+            let picture = frame_of(RESAMPLED_SIZE, index);
+            let (luma, y_stride, chroma, uv_stride) = nv12(&picture);
+            let frame = RawFrame::nv12(
+                PlaneView::new(&luma, y_stride, width, height).unwrap(),
+                PlaneView::new(&chroma, uv_stride, width, height.div_ceil(2)).unwrap(),
+            );
+            let expected = whole.encode(&picture);
+            let got = raw.encode_raw(&frame).unwrap();
+            assert_eq!(got.data, expected.data, "{case:?} frame {index}");
+        }
+    }
 }
 
 fn check<B: CodecBackend>(codec: Codec) {

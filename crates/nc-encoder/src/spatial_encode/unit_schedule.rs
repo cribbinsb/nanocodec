@@ -11,7 +11,7 @@ use crate::spatial::{
     EnhancementClock, LayerDropFacts, MAX_SPATIAL_LAYERS, SpatialUnitDrop, decide_unit_drop_layers,
 };
 use crate::timeline::FrameTime;
-use nc_common::{Picture, RawFrame};
+use nc_common::RawFrame;
 
 impl<B: CodecBackend> Encoder<B> {
     /// Whether temporal unit `tu_index` is a key unit: scheduled, requested,
@@ -42,7 +42,7 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         tu_index: u64,
         scheduled_key: bool,
-        full_src: &Picture,
+        full_src: RawFrame<'_>,
     ) -> bool {
         let enh_repair = self
             .spatial
@@ -101,15 +101,15 @@ impl<B: CodecBackend> Encoder<B> {
         if analyzer.analysis().is_none() {
             return false;
         }
-        // The top layer reads the stream-size frame in place.
-        let source = layer.input.as_ref().unwrap_or(full_src);
+        // The top layer reads the caller's frame in place.
+        let frame = layer
+            .input
+            .as_ref()
+            .map_or(full_src, RawFrame::from_picture);
         let refs = slot_pictures(layer.references.as_ref());
-        with_analysis_fetch(
-            &self.dsp,
-            &mut self.source_buffers,
-            RawFrame::from_picture(source),
-            |fetch| analyzer.pre_analyze_source_against(fetch, link, &refs),
-        );
+        with_analysis_fetch(&self.dsp, &mut self.source_buffers, frame, |fetch| {
+            analyzer.pre_analyze_source_against(fetch, link, &refs);
+        });
         let analyzer = &*analyzer;
         let repeat = match (analyzer.next_pre(), analyzer.analysis()) {
             (Some(next), Some(last)) => hold.repeats(next, last.pre(), steps),

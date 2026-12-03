@@ -46,7 +46,7 @@ use crate::scene::SceneDetector;
 use crate::second_reference::{
     SecondReference, TierPlan, second_reference_enabled, second_reference_steps_aside,
 };
-use crate::source_scale::SourceScaler;
+use crate::source_scale::PictureResampler;
 use crate::spatial::SpatialConfig;
 use crate::startup_lookahead::StartupLookahead;
 use crate::still_plan::StillPlan;
@@ -173,8 +173,8 @@ impl<B: CodecBackend> Encoder<B> {
         let (scaler, resolution) = if spatial.is_some() {
             (None, None)
         } else {
-            let scaler = SourceScaler::between((config.width, config.height), (width, height))
-                .map_err(bad_dims)?;
+            let scaler =
+                PictureResampler::of_stream_source((config.width, config.height), (width, height));
             let resolution = adaptive_resolution(&config, &backend, (width, height))?;
             (scaler, resolution)
         };
@@ -236,6 +236,7 @@ impl<B: CodecBackend> Encoder<B> {
             backend,
             layer,
             scaler,
+            written: None,
             resolution,
             resolution_probe,
             switched_recon: None,

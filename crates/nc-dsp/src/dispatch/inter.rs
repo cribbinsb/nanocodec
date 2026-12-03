@@ -975,16 +975,47 @@ impl Dsp {
             src.height(),
             plan.in_size()
         );
-        let (out_w, out_h) = plan.out_size();
-        assert!(
-            dst.width() >= out_w && dst.height() >= out_h,
-            "resample_plane_with destination {}x{} is smaller than plan {:?}",
-            dst.width(),
-            dst.height(),
-            plan.out_size()
-        );
-        // SAFETY: `self.resample` matches the validated CPU ISA, `src` matches
-        // `plan.in_size()`, and `dst` covers at least `plan.out_size()`.
-        unsafe { (self.resample)(plan, src, dst) }
+        self.resample_rows_with(plan, src, 0, dst);
+        self.resample_finish_with(plan, dst);
+    }
+
+    /// The first pass of [`Self::resample_plane_with`] over input rows
+    /// `first_row..` alone (the rows of `band`, at the input width): for an
+    /// input that exists only a band at a time. Every input row goes through
+    /// it once, in any order, before [`Self::resample_finish_with`]; `dst`
+    /// is the same destination in every call.
+    ///
+    /// # Panics
+    ///
+    /// If `band` is not rows of `plan.in_size()` or `dst` is smaller than
+    /// `plan.out_size()`.
+    pub fn resample_rows_with(
+        &self,
+        plan: &mut crate::resample::PlaneResampler,
+        band: &PlaneView<'_>,
+        first_row: usize,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        plan.check_rows(band, first_row, dst);
+        // SAFETY: `self.resample` matches the validated CPU ISA and the
+        // rows contract was just checked.
+        unsafe { (self.resample.rows)(plan, band, first_row, dst) }
+    }
+
+    /// The second pass of [`Self::resample_plane_with`], once every input
+    /// row has gone through [`Self::resample_rows_with`].
+    ///
+    /// # Panics
+    ///
+    /// If `dst` is smaller than `plan.out_size()`.
+    pub fn resample_finish_with(
+        &self,
+        plan: &crate::resample::PlaneResampler,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        plan.check_output(dst);
+        // SAFETY: `self.resample` matches the validated CPU ISA and `dst`
+        // covers the plan's output.
+        unsafe { (self.resample.finish)(plan, dst) }
     }
 }

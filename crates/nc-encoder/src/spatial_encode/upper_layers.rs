@@ -27,7 +27,7 @@ impl<B: CodecBackend> Encoder<B> {
         layer_plan: &mut SpatialLayerPlan,
         next_upper: Option<&SpatialLayerPlan>,
         external_hme: Option<&Grid<Mv>>,
-        full_src: &Picture,
+        full_src: RawFrame<'_>,
         layer_interval: Option<f64>,
         byte_offset: usize,
     ) -> (Vec<u8>, u32, LayerFrameMetadata, Option<Grid<Mv>>) {
@@ -105,7 +105,7 @@ impl<B: CodecBackend> Encoder<B> {
         layer_plan: &SpatialLayerPlan,
         layer_reset: bool,
         external_hme: Option<&Grid<Mv>>,
-        full_src: &Picture,
+        full_src: RawFrame<'_>,
     ) -> Option<Analyzer> {
         let sid = layer_plan.spatial_id;
         let run_motion = layer_plan.uses_temporal_motion(layer_reset);
@@ -140,23 +140,22 @@ impl<B: CodecBackend> Encoder<B> {
                 layer_reset,
             );
             let refs = slot_pictures(self.layer.references.as_ref());
-            // The top layer reads the stream-size frame in place.
-            let source = self.layer.input.as_ref().unwrap_or(full_src);
-            with_analysis_fetch(
-                &self.dsp,
-                &mut self.source_buffers,
-                RawFrame::from_picture(source),
-                |fetch| {
-                    a.analyze_source_spatial(
-                        fetch,
-                        link,
-                        &refs,
-                        external_hme,
-                        run_motion,
-                        &mut NoTimer,
-                    );
-                },
-            );
+            // The top layer reads the caller's frame in place.
+            let frame = self
+                .layer
+                .input
+                .as_ref()
+                .map_or(full_src, RawFrame::from_picture);
+            with_analysis_fetch(&self.dsp, &mut self.source_buffers, frame, |fetch| {
+                a.analyze_source_spatial(
+                    fetch,
+                    link,
+                    &refs,
+                    external_hme,
+                    run_motion,
+                    &mut NoTimer,
+                );
+            });
         }
         if layer_plan.layer_frame_index == 0
             && let (Some((full_peak, still)), Some(rc)) = (
@@ -200,25 +199,21 @@ impl<B: CodecBackend> Encoder<B> {
                 None => layer_plan.references.reference.slot,
             };
             let pool = self.layer.references.as_mut().expect("enhancement pool");
-            spatial.up_resamplers[step].scale_luma_only(
-                &self.dsp,
-                lower_visible,
-                pool.current_mut(),
-            );
+            spatial.up_resamplers[step].scale(&self.dsp, lower_visible, pool.current_mut());
             pool.store_proxy(nc_analysis::link::SlotMask::only(lower_slot));
         }
         recon_buf
     }
 
     /// Code one picture of the active spatial layer (its own resampled
-    /// source, or `full_src` read in place at the top layer), writing its
-    /// visible reconstruction into `visible_out`.
+    /// source, or the caller's frame `full_src` read in place at the top
+    /// layer), writing its visible reconstruction into `visible_out`.
     pub(super) fn code_spatial_layer(
         &mut self,
         key_unit: bool,
         layer_plan: &SpatialLayerPlan,
         mut analyzer: Option<Analyzer>,
-        (full_src, visible_out): (&Picture, &mut Picture),
+        (full_src, visible_out): (RawFrame<'_>, &mut Picture),
     ) -> (Vec<u8>, u32) {
         let own_input = self.layer.input.take();
         let index = layer_plan.layer_frame_index;
@@ -260,7 +255,7 @@ impl<B: CodecBackend> Encoder<B> {
 
         let padding = self.layer.padding.take();
         let coded_size = (self.layer.coded_width, self.layer.coded_height);
-        let frame = RawFrame::from_picture(own_input.as_ref().unwrap_or(full_src));
+        let frame = own_input.as_ref().map_or(full_src, RawFrame::from_picture);
         let mut buffers = std::mem::take(&mut self.source_buffers);
         let dsp = self.dsp;
         let deinterleave =

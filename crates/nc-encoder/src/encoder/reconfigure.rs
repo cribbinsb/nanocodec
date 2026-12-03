@@ -9,10 +9,10 @@ use crate::backend::CodecBackend;
 use crate::config::{ConfigError, EncoderConfig, FrameRate};
 use crate::refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshSweep};
 use crate::resolution::{CodedScale, half_size};
-use crate::source_scale::SourceScaler;
+use crate::source_scale::PictureResampler;
 use crate::structure::longest_reference_distance;
 use nc_analysis::link::MAX_REFERENCE_SLOTS;
-use nc_common::{Picture, SourceFetch};
+use nc_common::{Picture, PlaneView, SourceFetch};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Untimed frames from the next one on are one frame of `rate` apart
@@ -160,11 +160,11 @@ impl<B: CodecBackend> Encoder<B> {
             .resampled(coded.0, coded.1, RECON_BORDER)
             .map_err(bad_dims)?;
         let padding = padding_buffers(&picture, coded).map_err(bad_dims)?;
-        let scaler =
-            SourceScaler::between((self.config.width, self.config.height), (width, height))
-                .map_err(bad_dims)?;
-        // The resampled frame's picture; a buffer handed out by
-        // `source_mut` is made again at the new size when next asked for.
+        let scaler = PictureResampler::of_stream_source(
+            (self.config.width, self.config.height),
+            (width, height),
+        );
+        // The resampled frame's picture, at the new coded size.
         let input = match scaler {
             Some(_) => Some(Picture::new(width, height, 0).map_err(bad_dims)?),
             None => None,
@@ -204,12 +204,12 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Under `resolution.adaptive`, measure an inter frame's displayed
     /// error and the half size's floor when the policy asks for evidence
-    /// (`resolution_evidence.rs`). `stream_input` is the caller's
-    /// stream-size picture, if it passed one; `coded_source` and `recon`
+    /// (`resolution_evidence.rs`). `stream_luma` is the luma of the
+    /// caller's stream-size frame, read in place; `coded_source` and `recon`
     /// are the frame's coded-size source and reconstruction.
     pub(super) fn gather_resolution_evidence(
         &mut self,
-        stream_input: Option<&Picture>,
+        stream_luma: &PlaneView<'_>,
         coded_source: &mut SourceFetch<'_>,
         recon: &Picture,
     ) {
@@ -222,22 +222,18 @@ impl<B: CodecBackend> Encoder<B> {
             return;
         }
         let coded = (self.layer.width, self.layer.height);
-        let sample = match self.scaler.as_ref() {
+        let sample = match self.scaler {
             None => probe.full_size(
                 &self.dsp,
                 &visible_source_luma(coded_source, coded),
                 &visible_luma(recon, coded),
             ),
-            Some(scaler) => {
-                let stream = (self.config.width, self.config.height);
-                let source = stream_input.unwrap_or_else(|| scaler.input());
-                probe.half_size(
-                    &self.dsp,
-                    &visible_luma(source, stream),
-                    &visible_source_luma(coded_source, coded),
-                    &visible_luma(recon, coded),
-                )
-            }
+            Some(_) => probe.half_size(
+                &self.dsp,
+                stream_luma,
+                &visible_source_luma(coded_source, coded),
+                &visible_luma(recon, coded),
+            ),
         };
         policy.add_evidence(sample);
     }

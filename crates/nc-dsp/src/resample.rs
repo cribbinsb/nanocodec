@@ -14,6 +14,13 @@
 //! [`Dsp::resample_plane_with`](crate::Dsp::resample_plane_with) dispatch
 //! bit-identical AVX2, NEON and WASM SIMD128 kernels verified against the
 //! scalar reference by `nc-checkasm`.
+//!
+//! The filter runs in two passes, and a caller whose input exists only a few
+//! rows at a time (interleaved NV12 chroma, split band by band) drives them
+//! itself: the horizontal pass takes any band of input rows
+//! ([`Dsp::resample_rows_with`](crate::Dsp::resample_rows_with)) and keeps
+//! them, already at the output width, for the vertical pass over all of them
+//! ([`Dsp::resample_finish_with`](crate::Dsp::resample_finish_with)).
 
 pub(crate) mod kernels;
 
@@ -114,6 +121,62 @@ impl PlaneResampler {
     #[must_use]
     pub const fn out_size(&self) -> (usize, usize) {
         self.out_size
+    }
+
+    /// The scalar reference of
+    /// [`Dsp::resample_rows_with`](crate::Dsp::resample_rows_with).
+    ///
+    /// # Panics
+    ///
+    /// As it does.
+    pub fn scalar_rows(
+        &mut self,
+        band: &PlaneView<'_>,
+        first_row: usize,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        self.check_rows(band, first_row, dst);
+        rows_scalar(self, band, first_row, dst);
+    }
+
+    /// The scalar reference of
+    /// [`Dsp::resample_finish_with`](crate::Dsp::resample_finish_with).
+    ///
+    /// # Panics
+    ///
+    /// As it does.
+    pub fn scalar_finish(&self, dst: &mut PlaneViewMut<'_>) {
+        self.check_output(dst);
+        finish_scalar(self, dst);
+    }
+
+    /// The kernel contract of a rows pass: `band` holds whole input rows
+    /// `first_row..` inside the plan's input, and `dst` covers its output.
+    pub(crate) fn check_rows(
+        &self,
+        band: &PlaneView<'_>,
+        first_row: usize,
+        dst: &PlaneViewMut<'_>,
+    ) {
+        let (in_w, in_h) = self.in_size;
+        assert!(
+            band.width() == in_w && first_row + band.height() <= in_h,
+            "resample rows {first_row}.. of a {}x{} band do not lie in the plan's {in_w}x{in_h} input",
+            band.width(),
+            band.height()
+        );
+        self.check_output(dst);
+    }
+
+    /// The kernel contract of the output: `dst` covers the plan's output.
+    pub(crate) fn check_output(&self, dst: &PlaneViewMut<'_>) {
+        let (out_w, out_h) = self.out_size;
+        assert!(
+            dst.width() >= out_w && dst.height() >= out_h,
+            "resample destination {}x{} is smaller than the plan's {out_w}x{out_h} output",
+            dst.width(),
+            dst.height()
+        );
     }
 }
 
@@ -232,41 +295,43 @@ pub(crate) fn to_sample(sum: i32) -> u8 {
     ((sum + (WEIGHT_ONE >> 1)) >> WEIGHT_BITS).clamp(0, 255) as u8
 }
 
-/// Scalar reference execution of a precomputed [`PlaneResampler`].
-pub(crate) fn resample_scalar_with(
+/// The first pass of the scalar reference: input rows `first_row..` (the
+/// rows of `band`) filtered horizontally, into the plan's intermediate rows
+/// when a vertical pass follows, else straight into the same rows of `dst`.
+pub(crate) fn rows_scalar(
     plan: &mut PlaneResampler,
-    src: &PlaneView<'_>,
+    band: &PlaneView<'_>,
+    first_row: usize,
     dst: &mut PlaneViewMut<'_>,
 ) {
-    let (in_w, in_h) = plan.in_size;
-    let (out_w, out_h) = plan.out_size;
-    let Some(vert) = &plan.vertical else {
-        for y in 0..out_h {
-            let src_row = &src.row(y)[..in_w];
-            let dst_row = &mut dst.row_mut(y)[..out_w];
-            match &plan.horizontal {
-                Some(horiz) => {
-                    for (out, t) in dst_row.iter_mut().zip(&horiz.scalar) {
-                        *out = to_sample(filter(t, in_w, |i| i32::from(src_row[i])));
-                    }
-                }
-                None => dst_row.copy_from_slice(src_row),
-            }
-        }
-        return;
-    };
-    let rows = &mut plan.scratch_rows[..out_w * in_h];
-    for (y, row) in rows.chunks_exact_mut(out_w).enumerate() {
-        let src_row = &src.row(y)[..in_w];
+    let (in_w, out_w) = (plan.in_size.0, plan.out_size.0);
+    for (offset, y) in (first_row..first_row + band.height()).enumerate() {
+        let src_row = &band.row(offset)[..in_w];
+        let out_row = if plan.vertical.is_some() {
+            &mut plan.scratch_rows[y * out_w..(y + 1) * out_w]
+        } else {
+            &mut dst.row_mut(y)[..out_w]
+        };
         match &plan.horizontal {
             Some(horiz) => {
-                for (out, t) in row.iter_mut().zip(&horiz.scalar) {
+                for (out, t) in out_row.iter_mut().zip(&horiz.scalar) {
                     *out = to_sample(filter(t, in_w, |i| i32::from(src_row[i])));
                 }
             }
-            None => row.copy_from_slice(src_row),
+            None => out_row.copy_from_slice(src_row),
         }
     }
+}
+
+/// The second pass of the scalar reference: the intermediate rows
+/// [`rows_scalar`] filled, filtered vertically into `dst` (nothing when the
+/// height does not change: the first pass wrote `dst`).
+pub(crate) fn finish_scalar(plan: &PlaneResampler, dst: &mut PlaneViewMut<'_>) {
+    let Some(vert) = &plan.vertical else {
+        return;
+    };
+    let (in_h, (out_w, out_h)) = (plan.in_size.1, plan.out_size);
+    let rows = &plan.scratch_rows[..out_w * in_h];
     for (y, vtap) in vert.iter().enumerate().take(out_h) {
         let dst_row = &mut dst.row_mut(y)[..out_w];
         let t = &vtap.scalar;
@@ -281,7 +346,8 @@ pub(crate) fn resample_scalar_with(
 /// does not change is copied through.
 pub fn resample_plane(src: &PlaneView<'_>, dst: &mut PlaneViewMut<'_>) {
     let mut plan = PlaneResampler::new((src.width(), src.height()), (dst.width(), dst.height()));
-    resample_scalar_with(&mut plan, src, dst);
+    plan.scalar_rows(src, 0, dst);
+    plan.scalar_finish(dst);
 }
 
 #[cfg(test)]

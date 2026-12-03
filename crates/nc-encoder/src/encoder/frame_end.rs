@@ -27,7 +27,7 @@ use crate::timeline::FrameTime;
 use nc_analysis::FrameAnalysis;
 use nc_analysis::MotionAnalysis;
 use nc_analysis::motion::SbSearch;
-use nc_common::{Picture, SourceFetch};
+use nc_common::{Picture, PlaneView, SourceFetch};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Frame-end measurements of the coded frame: the unit committed, what
@@ -39,7 +39,7 @@ impl<B: CodecBackend> Encoder<B> {
         (start, decision, tools, reuse_frame): (&FrameStart, &FrameDecision, &FrameTools, bool),
         (plan, data): (&FramePlan, &[u8]),
         analysis: Option<&FrameAnalysis>,
-        (stream_input, coded_source, recon): (Option<&Picture>, &mut SourceFetch<'_>, &Picture),
+        (stream_luma, coded_source, recon): (&PlaneView<'_>, &mut SourceFetch<'_>, &Picture),
     ) {
         let index = start.index;
         let FrameDecision {
@@ -76,7 +76,7 @@ impl<B: CodecBackend> Encoder<B> {
             data,
         );
         if frame_type == FrameType::Inter && !self.repeating {
-            self.gather_resolution_evidence(stream_input, coded_source, recon);
+            self.gather_resolution_evidence(stream_luma, coded_source, recon);
         }
     }
 

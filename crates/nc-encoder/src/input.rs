@@ -1,10 +1,9 @@
-//! Camera-frame ingest: writes a borrowed [`RawFrame`] into the encoder's
-//! planar source picture.
+//! Writing a borrowed [`RawFrame`] into a planar picture: planar layouts
+//! are row copies and NV12 chroma is split by the `deinterleave_uv` kernel.
 //!
-//! This is the one copy every input makes (into the analyzer's bordered
-//! buffer, see [`Encoder::source_mut`](crate::Encoder::source_mut)); planar
-//! layouts are row copies and NV12 chroma is split by the
-//! `deinterleave_uv` kernel on the way, so no format needs a second pass.
+//! No encode reads its frame through this (frames are read in place); the
+//! start-up look-ahead alone still keeps its second frame this way
+//! (`Encoder::look_ahead`).
 
 use nc_common::{Picture, PlaneIndex, RawFrame};
 use nc_dsp::Dsp;

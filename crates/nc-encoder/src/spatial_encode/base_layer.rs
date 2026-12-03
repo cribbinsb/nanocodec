@@ -7,20 +7,22 @@ use crate::encoder::Encoder;
 use crate::encoder::frame_schedule::motion_signal;
 use crate::encoder::picture_coding::bit_count;
 use crate::encoder::recon_analysis::slot_pictures;
-use crate::encoder::staging::with_analysis_fetch;
+use crate::encoder::staging::{with_analysis_fetch, with_frame_fetch};
 use crate::rate_control::RateController;
 use crate::second_reference::SecondReference;
 use crate::spatial::{EnhancementClock, SpatialLayerPlan, TemporalUnitPlan};
 use crate::startup_lookahead::startup_scene_profile;
 use nc_analysis::{Analyzer, NoTimer};
-use nc_common::{Picture, RawFrame};
+use nc_common::{Picture, RawFrame, SourceFetch};
 
 impl<B: CodecBackend> Encoder<B> {
-    /// Downscale `full_src` through each spatial step, top down (`S2 -> S1
-    /// -> S0`), into every lower layer's source picture, leaving `S0`
-    /// active; every layer's analysis starts a new input.
-    pub(super) fn downscale_lower_sources(&mut self, full_src: &Picture) {
-        let dsp = &self.dsp;
+    /// Downscale the caller's frame `full_src`, read where it lies, through
+    /// each spatial step, top down (`S2 -> S1 -> S0`), into every lower
+    /// layer's source picture, leaving `S0` active; every layer's analysis
+    /// starts a new input. A lower layer's picture is its own, at its
+    /// smaller size: nothing here holds the frame at the stream size.
+    pub(super) fn downscale_lower_sources(&mut self, full_src: RawFrame<'_>) {
+        let dsp = self.dsp;
         let spatial = self.spatial.as_mut().expect("spatial mode");
         let top = usize::from(spatial.config.layers) - 1;
         for sid in 0..=top {
@@ -35,16 +37,18 @@ impl<B: CodecBackend> Encoder<B> {
         for s in (0..top).rev() {
             spatial.activate(&mut self.layer, s as u8);
             let dst = lower_source_mut(&mut self.layer);
-            let src: &Picture = if s + 1 == top {
-                full_src
+            let resampler = &mut spatial.down_resamplers[s];
+            if s + 1 == top {
+                with_frame_fetch(&dsp, &mut self.source_buffers, full_src, |fetch| {
+                    resampler.scale(&dsp, fetch, dst);
+                });
             } else {
-                lower_source_mut(
-                    spatial.parked[s + 1]
-                        .as_mut()
-                        .expect("upper layer is parked"),
-                )
-            };
-            spatial.down_resamplers[s].scale(dsp, src, dst);
+                let upper = spatial.parked[s + 1]
+                    .as_ref()
+                    .and_then(|layer| layer.input.as_ref())
+                    .expect("the parked layer above owns its source picture");
+                resampler.scale(&dsp, &mut SourceFetch::whole(upper.into()), dst);
+            }
         }
     }
 
@@ -205,7 +209,7 @@ impl<B: CodecBackend> Encoder<B> {
         tu_plan: &mut TemporalUnitPlan,
         s0_analyzer: Option<Analyzer>,
         mut s0_recon_buf: Picture,
-        (full_src, full_lookahead): (&Picture, Option<&Picture>),
+        (full_src, full_lookahead): (RawFrame<'_>, Option<&Picture>),
         interval: Option<f64>,
     ) -> (Vec<u8>, u32, LayerFrameMetadata) {
         if let Some(next_full) = full_lookahead {
@@ -304,7 +308,8 @@ impl<B: CodecBackend> Encoder<B> {
                 let (w, h) = spatial.config.layer_sizes[s];
                 let mut dst = Picture::new(w, h, 0).expect("valid layer dimensions");
                 let src = next.as_ref().unwrap_or(next_full);
-                spatial.down_resamplers[s].scale(&self.dsp, src, &mut dst);
+                let mut fetch = SourceFetch::whole(src.into());
+                spatial.down_resamplers[s].scale(&self.dsp, &mut fetch, &mut dst);
                 next = Some(dst);
             }
             (

@@ -1,7 +1,8 @@
 //! Input and staging: the public `encode*` entry points (the caller's
 //! frame is read in place; one coded smaller than the stream is resampled
-//! into the layer's own picture), the look-ahead frame, and the cropped
-//! reconstruction of a codec that codes a larger picture than it shows.
+//! from where it lies into the layer's own picture), the look-ahead frame,
+//! and the cropped reconstruction of a codec that codes a larger picture
+//! than it shows.
 
 use super::FrameStart;
 use super::{EncodedFrame, Encoder};
@@ -103,29 +104,24 @@ impl<B: CodecBackend> Encoder<B> {
             (self.config.width, self.config.height),
             "source picture does not match the encoder configuration"
         );
-        self.encode_frame((Some(source), None), timestamp_us)
+        self.encode_frame(RawFrame::from_picture(source), Some(source), timestamp_us)
     }
 
     /// The picture the next source frame can be written into (its visible
     /// area) before [`Encoder::encode_written`], for a caller with no frame
     /// of its own to lend (a pipe).
     pub fn source_mut(&mut self) -> &mut Picture {
-        if let Some(spatial) = self.spatial.as_mut() {
-            return spatial.source_mut();
-        }
-        if let Some(scaler) = self.scaler.as_mut() {
-            return scaler.input_mut();
-        }
-        let (width, height) = (self.layer.width, self.layer.height);
-        self.layer.input.get_or_insert_with(|| {
+        let (width, height) = (self.config.width, self.config.height);
+        self.written.get_or_insert_with(|| {
             Picture::new(width, height, 0).expect("the configured size was checked at construction")
         })
     }
 
     /// Encode a borrowed camera frame (I420, YV12 or NV12, any strides; see
     /// [`RawFrame`]). It is read in place for the duration of the call and
-    /// nothing of it is kept, unless it is resampled first (a stream coded
-    /// at another size, spatial layers).
+    /// nothing of it is kept; a stream coded at another size and the lower
+    /// spatial layers resample it, from where it lies, into their own
+    /// smaller pictures.
     ///
     /// # Errors
     ///
@@ -155,11 +151,7 @@ impl<B: CodecBackend> Encoder<B> {
         timestamp_us: Option<i64>,
     ) -> Result<EncodedFrame, nc_common::Error> {
         frame.check(self.config.width, self.config.height)?;
-        if self.scaler.is_some() || self.spatial.is_some() {
-            let dsp = self.dsp;
-            write_raw(&dsp, frame, self.source_mut());
-        }
-        Ok(self.encode_frame((None, Some(*frame)), timestamp_us))
+        Ok(self.encode_frame(*frame, None, timestamp_us))
     }
 
     /// Before the first frame: hand over the second source frame, which the
@@ -211,27 +203,51 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Encode the frame written into [`Encoder::source_mut`].
+    ///
+    /// # Panics
+    ///
+    /// If [`Encoder::source_mut`] was never called.
     pub fn encode_written(&mut self) -> EncodedFrame {
-        self.encode_frame((None, None), None)
+        self.encode_written_timed(None)
     }
 
     /// [`Encoder::encode_written`] for a frame captured at `timestamp_us`
     /// (see [`Encoder::encode_at`]).
+    ///
+    /// # Panics
+    ///
+    /// As [`Encoder::encode_written`].
     pub fn encode_written_at(&mut self, timestamp_us: i64) -> EncodedFrame {
-        self.encode_frame((None, None), Some(timestamp_us))
+        self.encode_written_timed(Some(timestamp_us))
     }
 
-    /// Resample `input`, or the frame written into the scaler's stream-size
-    /// buffer, into the buffer [`Encoder::encode_written`] codes.
-    pub(super) fn scale_source(&mut self, input: Option<&Picture>) {
-        let scaler = self.scaler.as_ref().expect("only with a source scaler");
-        let full = input.unwrap_or_else(|| scaler.input());
+    fn encode_written_timed(&mut self, timestamp_us: Option<i64>) -> EncodedFrame {
+        let written = self
+            .written
+            .take()
+            .expect("a frame was written into `source_mut`");
+        let frame = self.encode_frame(
+            RawFrame::from_picture(&written),
+            Some(&written),
+            timestamp_us,
+        );
+        self.written = Some(written);
+        frame
+    }
+
+    /// Resample the caller's stream-size `frame`, read where it lies, into
+    /// the layer's own picture at the coded size.
+    pub(super) fn scale_source(&mut self, frame: RawFrame<'_>) {
+        let scaler = self.scaler.as_mut().expect("only with a source scaler");
         let target = self
             .layer
             .input
             .as_mut()
             .expect("a scaled layer owns its source picture");
-        scale_source_picture(&self.dsp, full, target);
+        let dsp = self.dsp;
+        with_frame_fetch(&dsp, &mut self.source_buffers, frame, |fetch| {
+            scaler.scale(&dsp, fetch, target);
+        });
     }
 }
 
@@ -273,19 +289,37 @@ pub(crate) fn with_analysis_fetch<T>(
     frame: RawFrame<'_>,
     read: impl FnOnce(&mut SourceFetch<'_>) -> T,
 ) -> T {
-    let deinterleave = |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
-        dsp.deinterleave_uv(uv, u, v);
-    };
     let analysed = (
         frame.width().next_multiple_of(ANALYSIS_BLOCK),
         frame.height().next_multiple_of(ANALYSIS_BLOCK),
     );
-    read(&mut SourceFetch::new(
-        frame,
-        analysed,
-        buffers,
-        &deinterleave,
-    ))
+    with_fetch(dsp, buffers, frame, analysed, read)
+}
+
+/// Run `read` on the fetch of `frame` at its own size: how a resampler
+/// reads the frame it scales, in place (NV12 chroma a band at a time
+/// through `buffers`).
+pub(crate) fn with_frame_fetch<T>(
+    dsp: &Dsp,
+    buffers: &mut SourceBuffers,
+    frame: RawFrame<'_>,
+    read: impl FnOnce(&mut SourceFetch<'_>) -> T,
+) -> T {
+    with_fetch(dsp, buffers, frame, (frame.width(), frame.height()), read)
+}
+
+/// Run `read` on the fetch of `frame` at the `coded` size.
+fn with_fetch<T>(
+    dsp: &Dsp,
+    buffers: &mut SourceBuffers,
+    frame: RawFrame<'_>,
+    coded: (usize, usize),
+    read: impl FnOnce(&mut SourceFetch<'_>) -> T,
+) -> T {
+    let deinterleave = |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
+        dsp.deinterleave_uv(uv, u, v);
+    };
+    read(&mut SourceFetch::new(frame, coded, buffers, &deinterleave))
 }
 
 /// The padding buffers of pictures of `config`'s size coded at

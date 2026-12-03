@@ -8,11 +8,17 @@ use super::generic;
 use crate::resample::PlaneResampler;
 use crate::simd::simd128::{I16x4, I16x8};
 
-pub(super) unsafe fn resample(
+pub(super) unsafe fn rows(
     plan: &mut PlaneResampler,
-    src: &PlaneView<'_>,
+    band: &PlaneView<'_>,
+    first_row: usize,
     dst: &mut PlaneViewMut<'_>,
 ) {
     // SAFETY: SIMD128 is enabled for the whole module when `wasm` is compiled.
-    unsafe { generic::resample::<I16x4, I16x8, I16x8>(plan, src, dst) }
+    unsafe { generic::rows::<I16x8>(plan, band, first_row, dst) }
+}
+
+pub(super) unsafe fn finish(plan: &PlaneResampler, dst: &mut PlaneViewMut<'_>) {
+    // SAFETY: SIMD128 is enabled for the whole module when `wasm` is compiled.
+    unsafe { generic::finish::<I16x4, I16x8, I16x8>(plan, dst) }
 }

@@ -61,7 +61,7 @@ use crate::resolution_evidence::HalfSizeProbe;
 use crate::reuse::ReuseTerm;
 use crate::scene::SceneDetector;
 use crate::second_reference::SecondReference;
-use crate::source_scale::SourceScaler;
+use crate::source_scale::PictureResampler;
 use crate::startup_lookahead::StartupLookahead;
 use crate::still_plan::StillPlan;
 use crate::structure::{FrameReferences, TemporalStructure};
@@ -194,9 +194,8 @@ pub(super) struct LayerState {
     /// falls back to the zero vector).
     pub(super) analyzer: Option<Analyzer>,
     /// The layer's own source picture, when its frames are not the
-    /// caller's read in place: a frame resampled to this layer's size (a
-    /// source scaler, a lower spatial layer), or the buffer
-    /// [`Encoder::source_mut`] hands out once a caller asks for it.
+    /// caller's read in place: the caller's frame resampled to this
+    /// layer's smaller size (a source scaler, a lower spatial layer).
     pub(super) input: Option<Picture>,
     /// Rate control, when enabled ([`Encoder::set_rate_control`]).
     pub(super) rate_control: Option<RateController>,
@@ -249,9 +248,13 @@ pub struct Encoder<B: CodecBackend> {
     /// Engine state of the layer being coded: the stream itself, or one
     /// spatial layer while [`SpatialSession`] parks the other.
     layer: LayerState,
-    /// Present when the pictures are coded smaller than the stream: the
-    /// stream-size input, resampled to `width` x `height` per frame.
-    scaler: Option<SourceScaler>,
+    /// Present when the pictures are coded smaller than the stream: it
+    /// resamples each caller's frame, read in place, into the layer's
+    /// `width` x `height` picture (`LayerState::input`).
+    scaler: Option<PictureResampler>,
+    /// The stream-size picture [`Encoder::source_mut`] hands out, once a
+    /// caller with no frame of its own to lend asks for it.
+    written: Option<Picture>,
     /// Adaptive coded resolution (`resolution.adaptive`), under rate
     /// control with a backend that scales references.
     resolution: Option<ResolutionPolicy>,
@@ -522,38 +525,32 @@ struct FrameLight {
 }
 
 impl<B: CodecBackend> Encoder<B> {
-    /// Encode `input`, or the frame written into [`Encoder::source_mut`]
-    /// (`raw` is the caller's frame it was written from, if any: coding then
-    /// reads it in place), captured at `timestamp_us` if known.
+    /// Encode the caller's stream-size frame `given` (`picture` when it is
+    /// one), read in place and captured at `timestamp_us` if known.
     fn encode_frame(
         &mut self,
-        (input, raw): (Option<&Picture>, Option<RawFrame<'_>>),
+        given: RawFrame<'_>,
+        picture: Option<&Picture>,
         timestamp_us: Option<i64>,
     ) -> EncodedFrame {
         if self.spatial.is_some() {
-            return self.encode_spatial_tu(input, timestamp_us);
+            return self.encode_spatial_tu(given, timestamp_us);
         }
         // Input and staging: the caller's frame is read in place, in
         // whichever form it came; only a frame coded smaller than the stream
-        // is resampled into the layer's own picture first. Frame hold
-        // decides from the frame's pre-analysis.
-        let stream_input = input;
-        let given = raw.or_else(|| input.map(RawFrame::from_picture));
+        // is resampled, from where it lies, into the layer's own picture
+        // first. Frame hold decides from the frame's pre-analysis.
         if self.scaler.is_some() {
-            self.scale_source(input);
+            self.scale_source(given);
         }
         if let Some(analyzer) = self.layer.analyzer.as_mut() {
             analyzer.begin_input();
         }
         let own_input = self.layer.input.take();
-        // The frame, and the picture it is when it is one.
-        let (frame, picture) = if let Some(frame) = given.filter(|_| self.scaler.is_none()) {
-            (frame, input)
-        } else {
-            let staged = own_input
-                .as_ref()
-                .expect("a frame was resampled or written into the source buffer");
-            (RawFrame::from_picture(staged), Some(staged))
+        // The frame coded, and the picture it is when it is one.
+        let (frame, picture) = match own_input.as_ref() {
+            Some(scaled) => (RawFrame::from_picture(scaled), Some(scaled)),
+            None => (given, picture),
         };
         let start = match self.begin_frame(frame, timestamp_us) {
             Ok(start) => start,
@@ -621,7 +618,7 @@ impl<B: CodecBackend> Encoder<B> {
             (&start, &decision, &tools, blocks.reuse_frame),
             (&plan, &data),
             analysis,
-            (stream_input, &mut coded_source, &*recon),
+            (&given.luma(), &mut coded_source, &*recon),
         );
         self.source_buffers = buffers;
         self.layer.analyzer = analyzer;

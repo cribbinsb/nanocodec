@@ -33,7 +33,38 @@ encoder buffer and no hidden copy anywhere.
 | 2b2.4 | analyzer reads the caller's frame (since 2026-12-03 no input is kept: one path, against the reconstruction and source-built levels) | landed `f800f7825`, `eb193ee0e`, `4a8ed26ef` |
 | 3.1 | the analyzer keeps no input picture: its two bordered input pictures and one level pair are gone, every pass reads a `SourceFetch`; `encode(&Picture)` reads the picture in place; the top spatial layer reads the stream-size frame in place (2026-12-03) | landed |
 
+| 3.2 | a frame coded smaller than the stream (source scaler) and spatial SVC's lower layers are resampled from the caller's frame where it lies; the stream-size `SourceScaler.input` and `SpatialSession.full_source` are gone; the top spatial layer analyses and codes the caller's frame in place | branch `work/no-input-copy-234` |
+
 Every step leaves streams identical (`tools/dev/preset_identity.py`).
+
+## Step 3.2 (resampling in place)
+
+- `PictureResampler::scale` (`nc-encoder/src/source_scale.rs`) reads a `SourceFetch`
+  of the caller's frame at its own size, a 64-row band at a time: planar planes are
+  views of the caller's samples, NV12 chroma is the fetch's existing 32-row band
+  split (`SourceBuffers`, 2 x 640 x 32 bytes at 720p). Each band goes through the
+  plane's method: the 2x2 mean (`Dsp::downscale_2x`) writes its output rows at
+  once; Lanczos-3 runs its horizontal pass on the band
+  (`Dsp::resample_rows_with` / `PlaneResampler::scalar_rows`) and its vertical pass
+  once every band is in (`resample_finish_with`). The Lanczos kernels are the same
+  code as before, entered in two calls instead of one.
+- What is written is the layer's own picture at its coded size (`LayerState::input`:
+  a scaled single layer, or a lower spatial layer), a new downscaled picture, not a
+  copy of the input.
+- Kept as before, not an input copy but worth knowing: the Lanczos resampler's
+  intermediate rows between its two passes (`PlaneResampler::scratch_rows`, output
+  width x input height per plane: 854 x 720 luma for 1280x720 -> 854x480, 640 x 720
+  for a 2:1 Lanczos base layer), present only where both dimensions change by a
+  ratio other than an exact halving coded by the 2x2 mean. A single-layer scaler
+  built its tables and this scratch anew every frame; it now keeps them, as spatial
+  SVC always did.
+- `Encoder::source_mut` / `encode_written` keep one lazily made stream-size picture
+  of their own (`Encoder::written`) until that interface is removed.
+- Proof: `crates/nc-cli/tests/raw_input.rs` `resampled_nv12_codes_as_the_picture`
+  (NV12 with padded strides through the half-size and three-quarter-size scaler and
+  through two spatial layers at 1/2 and 2/3 gives the stream of the same picture
+  handed over whole); `source_scale.rs` tests (band-fed resampling equals the
+  whole-plane scalar reference; NV12 equals I420 per method).
 
 ## The types (nc-common `source.rs`)
 
