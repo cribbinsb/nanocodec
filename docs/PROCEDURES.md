@@ -607,8 +607,11 @@ cherry-picking your own commits onto the current `main`, never by `git reset --s
 after each landing when it is merely stale (`run/land-logs/integration-sync.log`).
 
 The pre-land cargo calls build into one of two shared, warm target dirs,
-`~/nanocodec-data/targets/land-shared-{1,2}`, never the lander's own: one lander at a time
-holds each (a flock on `locks/land-shared-N`; a third lander prints that it waits and takes
+`~/nanocodec-data/targets/land-tree-{1,2}`, never the lander's own, from that slot's own
+checkout of the candidate (`worktrees/land-tree-N`, moved by `git checkout`, which rewrites
+only the files whose content changed, so cargo rebuilds only the crates a change reaches:
+2026-12-03, a one-line nc-vp9 change's unit tests 117-153 s -> 3 s); one lander at a time
+holds each (a flock on `locks/land-tree-N`; a third lander prints that it waits and takes
 whichever frees first), with `CARGO_BUILD_JOBS=8` and each cargo call in a
 `systemd-run --user --scope` of `MemoryMax=15G`, `MemoryHigh=13G` (2026-11-27: several
 landers checking at once from cold target dirs, 4-6.6 GB of rustc each, ran the PC out of

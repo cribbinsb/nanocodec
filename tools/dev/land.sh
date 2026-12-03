@@ -57,7 +57,7 @@ set -euo pipefail
 MAX_ATTEMPTS=20
 DEFAULT_BUILD_JOBS=8  # the per-agent cap (CLAUDE.md "Working in parallel")
 #: The pre-land checks' shared target dir (under targets/), jobs and memory (header).
-LAND_TARGET_NAME=land-shared
+LAND_TARGET_NAME=land-tree
 LAND_SLOTS=2
 LAND_BUILD_JOBS=8
 # nc-dsp's test build needs about 8-10 GB; at 8G/7G it crawled in reclaim (14+ min per lander,
@@ -313,17 +313,35 @@ take_build_slot() {
         sleep "$SLOT_POLL_SECONDS"
     done
     export CARGO_TARGET_DIR=$data_root/targets/$LAND_TARGET_NAME-$slot
-    # The shared target holds another worktree's builds of the same crates, and cargo's
-    # freshness check compares source mtimes, not paths: a lander whose sources are older
-    # than the last build would reuse that tree's artifacts (2026-11-27: "no StreamRate in
-    # nc_encoder" in clippy after cargo check passed). Touching this tree's workspace
-    # sources inside the lock rebuilds the workspace crates; dependencies stay warm.
-    find crates -name '*.rs' -o -name Cargo.toml -o -name build.rs | xargs -r touch
+    # The checks build from the slot's own checkout of the candidate, not this worktree.
+    # Cargo's freshness check compares source mtimes: from a different tree, a lander whose
+    # sources were older than the last build reused that tree's artifacts (2026-11-27: "no
+    # StreamRate in nc_encoder" in clippy after cargo check passed), and touching every
+    # source instead rebuilt the whole workspace each landing (2026-12-03: 117-175 s of a
+    # one-crate change's 177-223 s landing recompiled nc-dsp and nc-encoder for the unit
+    # tests). `git checkout` rewrites only the files whose content differs from the slot's
+    # last candidate, so a changed file is newer than every build and an unchanged one
+    # keeps the artifacts built from that same content: cargo rebuilds exactly the crates
+    # whose sources changed.
+    slot_tree=$data_root/worktrees/$LAND_TARGET_NAME-$slot
+    checkout_slot_tree "$(git rev-parse HEAD)"
     # Inside the lock no other lander builds here: other worktrees' copies of the workspace
     # crates and their incremental sessions go (each worktree's path gives new hashes;
     # 2026-11-28: 16 GB a slot, 15 of it incremental). Capped at janitor.LAND_TARGET_CAP_GB.
     python3 tools/dev/janitor.py prune-target "$CARGO_TARGET_DIR" ||
         echo "== (pruning $CARGO_TARGET_DIR failed; the build goes on)"
+}
+
+# `checkout_slot_tree COMMIT`: the slot's checkout (slot_tree) moved to COMMIT, rewriting
+# only the files that differ (take_build_slot); made on first use.
+checkout_slot_tree() {
+    if [[ ! -e $slot_tree/.git ]]; then
+        git worktree prune
+        git worktree add --quiet --detach "$slot_tree" "$1"
+    else
+        git -C "$slot_tree" checkout --quiet --force --detach "$1"
+        git -C "$slot_tree" clean --quiet -fd
+    fi
 }
 
 # `lint NAME BASE CARGO-ARGS...`: a clippy call of the pre-land checks. A failure whose
@@ -345,17 +363,15 @@ lint() {
         return 1
     fi
     printf '== %s failed only in files this change does not touch: checking the base %s\n' "$name" "${base:0:9}"
-    local tree base_fails=0
-    tree=$(mktemp -d "${TMPDIR:-/tmp}/nanocodec-land-lintbase-XXXXXX")
-    git worktree add --quiet --detach "$tree" "$base"
-    (cd "$tree" && cargo "$@" --quiet -- -D warnings >/dev/null 2>&1) || base_fails=1
-    git worktree remove --force "$tree"
+    local candidate base_fails=0
+    candidate=$(git rev-parse HEAD)
+    checkout_slot_tree "$base"  # the files the candidate changes are rewritten both ways
+    cargo "$@" --quiet -- -D warnings >/dev/null 2>&1 || base_fails=1
+    checkout_slot_tree "$candidate"
     if ((base_fails)); then
         printf '!!! %s FAILS ON %s %s ITSELF (not this change): %s\n' "$name" "$target" "${base:0:9}" \
             "$(tr '\n' ' ' <<<"$flagged")"
         printf '!!! landing anyway; fix it forward (the verifier lists it in run/fix-forward)\n'
-        # the shared target now holds the base's build: rebuild this tree's crates next
-        find crates -name '*.rs' -o -name Cargo.toml -o -name build.rs | xargs -r touch
         return 0
     fi
     return 1
@@ -371,6 +387,7 @@ pre_land_checks() {
     # Python-only landing waited 15 min behind Rust landers).
     if [[ ${plan[rust]:-none} != none || -n "${plan[touched]:-}" ]]; then
         take_build_slot
+        pushd "$slot_tree" >/dev/null  # the checks run in the slot's checkout (take_build_slot)
     fi
     local began=$SECONDS key values budget=${NC_LAND_CHECK_BUDGET:-$DEFAULT_CHECK_BUDGET}
     [[ -z "${plan[python]:-}" ]] || timed "python byte-compile" python3 -m py_compile ${plan[python]} ||
@@ -450,8 +467,8 @@ pre_land_checks() {
         printf '== NC_LAND_MODE=full: every check, in this tree (target %s)\n' "$CARGO_TARGET_DIR"
         run_checks "$scope" || die "full checks failed: not landed"
     fi
-    # no slot taken (nothing to build): no lock to release
-    if [[ -n ${lock_fd:-} ]]; then exec {lock_fd}>&-; fi
+    # no slot taken (nothing to build): no lock to release, no checkout to leave
+    if [[ -n ${lock_fd:-} ]]; then exec {lock_fd}>&-; popd >/dev/null; fi
     printf -- '-- pre-land checks: %ds\n' $((SECONDS - began))
     (((SECONDS - began) <= budget)) ||
         printf '== note: the pre-land checks took over the %ds budget\n' "$budget"

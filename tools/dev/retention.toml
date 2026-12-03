@@ -688,6 +688,13 @@ regen = "made on first use"
 marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
 
 [[keep]]
+path = "worktrees/land-tree-*"
+class = "tool"
+reader = "land.sh pre-land checks (each shared target slot's checkout of the candidate)"
+regen = "made on first use"
+marker = false  # a marker in a worktree is an untracked file (git clean removes it)
+
+[[keep]]
 path = "worktrees/chart-build*"
 class = "tool"
 reader = "chart_refresh.py BUILD_TREE / SCORING_TREE"

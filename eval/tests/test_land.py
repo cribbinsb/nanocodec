@@ -157,3 +157,36 @@ def test_a_rebase_conflict_is_refused_and_leaves_the_branch_as_it_was(toy):
     [result] = land(toy, trees[1:])
     assert result.returncode == 1 and "rebase conflict" in result.stdout
     assert git(trees[1], "rev-parse", "HEAD") == head
+
+
+def test_rust_checks_build_from_the_slot_checkout_rewriting_only_changed_files(toy):
+    """The pre-land cargo calls run in the slot's own checkout of the candidate, which a
+    later candidate moves by rewriting only the files whose content differs: an unchanged
+    crate keeps its mtime (cargo keeps its artifacts), a changed one is newer than them."""
+    tmp, repo, env = toy
+    (repo / "tools/dev/land_scope.py").write_text(
+        'print("rust nanocodec-a\\ntouched nanocodec-a\\npython\\nshell")\n')
+    for crate in ("a", "b"):
+        (repo / f"crates/{crate}/src").mkdir(parents=True)
+        (repo / f"crates/{crate}/src/lib.rs").write_text(f"// {crate}\n")
+    log = tmp / "cargo.log"
+    fake = tmp / "fake-cargo"
+    fake.write_text(f'#!/usr/bin/env bash\necho "$PWD $1" >> {log}\n'
+                    '[[ $1 == metadata ]] && echo \'{"packages": []}\'\nexit 0\n')
+    fake.chmod(0o755)
+    env["CARGO"] = str(fake)
+    git(repo, "add", "-A")
+    subprocess.run(["git", "commit", "-qm", "crates"], cwd=repo, env=env, check=True)
+    slot = tmp / "data/worktrees/land-tree-1"
+
+    first = branch(toy, "first", "crates/a/src/lib.rs")
+    assert "landed" in land(toy, [first])[0].stdout
+    assert {line.split()[0] for line in log.read_text().splitlines()} == {str(slot)}
+    unchanged = (slot / "crates/b/src/lib.rs").stat().st_mtime_ns
+    changed = (slot / "crates/a/src/lib.rs").stat().st_mtime_ns
+
+    second = branch(toy, "second", "crates/a/src/lib.rs")
+    assert "landed" in land(toy, [second])[0].stdout
+    assert (slot / "crates/a/src/lib.rs").read_text() == "second"
+    assert (slot / "crates/b/src/lib.rs").stat().st_mtime_ns == unchanged
+    assert (slot / "crates/a/src/lib.rs").stat().st_mtime_ns > changed

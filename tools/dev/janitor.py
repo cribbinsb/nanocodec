@@ -13,7 +13,7 @@ systemd user timer (`install`):
     (never --force), then its target under targets/;
   - stale targets: targets/<name> no entry keeps, with no live worktree of that name, unused
     and idle for TARGET_IDLE_HOURS; a worktree's in-tree target/ the same way;
-  - the shared pre-land targets (land.sh's land-shared-N): `prune_target`, each under its
+  - the shared pre-land targets (land.sh's land-tree-N): `prune_target`, each under its
     slot lock so no lander builds in it meanwhile;
   - the tools' own caches: aws_measure's staging and kept GPU streams, aws_cpu_ab's builds,
     clips and leftovers, and the manifest's declared-regenerable paths (retention.sweep);
@@ -54,7 +54,7 @@ JANITOR_HOURS = 6
 WORKTREE_IDLE_HOURS = 6
 TARGET_IDLE_HOURS = 6
 #: The shared pre-land targets (land.sh LAND_TARGET_NAME-N, LAND_SLOTS) and their locks.
-LAND_TARGET_PREFIX = "land-shared-"
+LAND_TARGET_PREFIX = "land-tree-"
 #: A pre-land target's cap: one workspace's gate, gate-test and clippy builds take ~4 GB;
 #: every other worktree's copies of the workspace crates (their paths give new hashes) and
 #: their incremental sessions are dead weight (2026-11-28: 16 GB, 15 of it incremental).
