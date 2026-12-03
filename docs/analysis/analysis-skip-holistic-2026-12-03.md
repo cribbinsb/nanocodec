@@ -94,6 +94,20 @@ bits, R from the engine's existing models:
   reconstruction write on disposable frames where the codec allows it); quality variant:
   sub-pel refinement around the skip vector.
 
+**The static predicate (one definition, shared with the gate-proof agent's work; owner's
+"fully refined").** static(block) = the zero vector's RD cost is within 2 SAD-lambda bits of
+the best vector's AND the reference's coded MSE at the block is <= step^2 / 12 of the
+current frame (coding at this step would not improve it). Gate-time estimate: never static
+where that reference bound fails; else static where (zero SAD per sample against the
+reconstruction - sqrt(2/pi) x the reference's RMS coded error) / step < t (`refined` in
+`eval/nceval/gate_forms.py` on main; first table
+`~/nanocodec-data/scratch/planner-fit/gate-r800.txt`). The static check of this design, the
+skip accept on static blocks and the refinement path all read this one predicate. Note for
+this proposal's own tables: its "static" oracle class (section 0) is the weaker zero-good
+part only (zero within max(2 %, 16) SAD of the best); its static shares are therefore an
+upper bound on the predicate's (rung 800, H.264: the predicate's gate calls 3-11 % of blocks
+static at 0.1-0.3 % RD loss, against 31 % zero-good area here).
+
 **(5) Offline evidence, open-loop** (`me_policy.py sweep`, whole pool): compute vs J over the
 oracle.
 
