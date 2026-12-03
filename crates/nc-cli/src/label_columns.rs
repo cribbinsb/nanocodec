@@ -263,6 +263,7 @@ pub const LEAF: &[Spec<LeafLabel>] = &[
     col!("static_block", "|u1", [], |r, _| r.static_block),
     col!("search", "|u1", [], |r, _| r.search),
     col!("copied", "|u1", [], |r, _| r.copied),
+    col!("reuse_offset", "<f4", [], |r, _| r.reuse_offset),
     // `--label-intra-trials` (`IntraTrialLabel`): zero or NaN where absent.
     col!("has_intra_trial", "|u1", [], |r, _| r.intra_trial.is_some()),
     col!("trial_source_energy", "<f4", [], |r, _| trial(r, |t| t

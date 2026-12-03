@@ -58,7 +58,9 @@ impl<B: CodecBackend> Encoder<B> {
         // block coded finer than the frame (`refined`) may well code one.
         // Skip testing, motion ranking and pricing share one analysis verdict.
         let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, node));
-        let static_skip = (!refined)
+        // A forced skip (`forced_skip.rs`, a diagnostic) is coded whatever
+        // the block's quantizer: the skip carries no residual.
+        let static_skip = (!refined || self.forced_skips.wants(node))
             .then(|| {
                 let offer = (static_block, refresh);
                 self.try_static_skip(node, frame, (source, reference), recon, offer)

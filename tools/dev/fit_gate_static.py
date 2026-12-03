@@ -111,9 +111,10 @@ SCALES = (0.25, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0, 2.8, 4.0, 5.6, 8.0)
 CHROMA_SCALES = (0.5, 1.0, 1.56, 2.0)
 
 
-def derive(raw: dict) -> dict:
+def derive(raw: dict, context: bool = True) -> dict:
     """The replay's one-dimensional columns of a dump's covered leaves, with each leaf's loss
-    as a skip and its J as coded."""
+    as a skip and its J as coded; with `context`, openh264's skip context (`skip_context`: a
+    loop over the rows, about a minute a 1080p record)."""
     sads, limits, low = raw["sads"], raw["limits"], raw["low"]
     static = raw["mode"] == MODE_STATIC
     copy, lam = raw["copy_error"].astype(np.float64), raw["lambda"].astype(np.float64)
@@ -150,7 +151,8 @@ def derive(raw: dict) -> dict:
     for name in ("mv", "skip_mv", "analysis_mv"):
         rows[f"{name}_x"], rows[f"{name}_y"] = raw[name][:, 0], raw[name][:, 1]
     rows.update(at_skip_vector(raw, coded_j, rows["no_residual"]))
-    rows.update(skip_context(raw, rows))
+    if context:
+        rows.update(skip_context(raw, rows))
     return rows
 
 

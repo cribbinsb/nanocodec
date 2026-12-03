@@ -62,6 +62,7 @@ mod fine_floor;
 pub mod first_key_model;
 mod flip_guide;
 mod flip_trees;
+mod forced_skip;
 mod frame_context;
 mod frame_role;
 mod held_slots;
@@ -185,6 +186,7 @@ pub use filter_outcome::{
     FilterOutcome, FilterOutcomeStats, FilterTool, Given, OutcomeRole, OutcomeTracker, QUIET_SHARE,
     Tally,
 };
+pub use forced_skip::{AppliedSkip, FORCED_SKIP_LOG2, ForcedSkipMap};
 pub use frame_context::FrameContext;
 pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, KEY_PREFIX, NONBASE_PREFIX};
 pub use held_slots::{HeldSlots, scaled_reference_allowed};

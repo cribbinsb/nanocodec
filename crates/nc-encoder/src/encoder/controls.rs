@@ -7,6 +7,7 @@ use super::spatial_encode::SpatialSession;
 use crate::backend::CodecBackend;
 use crate::config::EncoderConfig;
 use crate::filter_outcome::FilterOutcomeStats;
+use crate::forced_skip::ForcedSkips;
 use crate::key_oracle::CellAnalysis;
 use crate::key_plan::KeyPlanMode;
 use crate::labels::{FrameLabels, LabelConfig, Labeller};
@@ -232,6 +233,21 @@ impl<B: CodecBackend> Encoder<B> {
     /// quantizers, and maps of another size, ignore it.
     pub fn set_next_key_offsets(&mut self, offsets: Option<Vec<f64>>) {
         self.key_offsets = offsets;
+    }
+
+    /// Code `blocks` (16x16 blocks by input frame) as the codec's skip at
+    /// its skip vector, whatever the encoder would have decided there
+    /// (`forced_skip.rs`). Diagnostic: an oracle for measuring what a skip
+    /// costs in the closed loop (`nanocodec encode --forced-skips`), not a
+    /// control. Read back which were coded so with
+    /// [`Encoder::take_applied_forced_skips`].
+    pub fn set_forced_skips(&mut self, blocks: crate::ForcedSkipMap) {
+        self.forced_skips = ForcedSkips::new(blocks);
+    }
+
+    /// The forced skips the kept codings coded so far, ending that log.
+    pub fn take_applied_forced_skips(&mut self) -> Vec<crate::AppliedSkip> {
+        self.forced_skips.take_applied()
     }
 
     /// Record the partition coded in every inter superblock from now on

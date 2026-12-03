@@ -37,6 +37,7 @@ use crate::effort_class::{LightOverlay, LightParams};
 use crate::encoder_info::EncoderInfo;
 use crate::feedback::{LossFeedback, ReferencedFrames};
 use crate::filter_outcome::FilterOutcomeStats;
+use crate::forced_skip::ForcedSkips;
 use crate::frame_context::FrameContext;
 use crate::frame_role::{EffortOverlay, FrameRole};
 use crate::hold::FrameHold;
@@ -369,6 +370,9 @@ pub struct Encoder<B: CodecBackend> {
     /// The early static test's verdict on the superblock being coded
     /// (`encoder/static_skip.rs`, "The early test").
     early_static: static_skip::EarlyStatic,
+    /// Blocks a diagnostic caller forces to the codec's skip
+    /// ([`Encoder::set_forced_skips`], `forced_skip.rs`); empty otherwise.
+    forced_skips: ForcedSkips,
     /// Scratch list of candidate vectors, reused for every inter block.
     decision_scratch: DecisionScratch,
     /// The planner's margins of the inter superblock being coded, the RD

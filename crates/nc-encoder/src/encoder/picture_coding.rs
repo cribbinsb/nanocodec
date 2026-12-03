@@ -258,6 +258,7 @@ impl<B: CodecBackend> Encoder<B> {
         // (`decision_replay.rs`); empty unless this coding replays.
         let replayed = self.replay.take_previous();
         self.begin_coding(plan, record && replays);
+        self.forced_skips.begin_coding(plan.index);
         self.begin_label_coding(plan, sb_log2);
         self.begin_in_frame(plan, sb_log2);
         let columns = self.layer.coded_width.div_ceil(1 << sb_log2);

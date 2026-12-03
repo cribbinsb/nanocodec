@@ -400,6 +400,11 @@ pub struct LeafLabel {
     /// reference at the zero vector (`CodecBackend::copied_reference`;
     /// false for codecs that do not report it).
     pub copied: bool,
+    /// The temporal-reuse term's planned offset for it (`reuse.rs`; QP
+    /// units, the finest over its 8x8 cells; 0 where the term is off or
+    /// plans none): negative where the term refines the block in this
+    /// frame, i.e. would spend bits on it at the frame's quantizer.
+    pub reuse_offset: f32,
     /// Its decision's intra trial, priced whether or not the gate opened
     /// (`LabelConfig::intra_trials`; `None` when off, for static skips and
     /// for leaves whose decision runs no trial).

@@ -193,6 +193,7 @@ engine's state, so only the kept leaves remain).
 | static_block | u1 | pre-analysis marks every 8x8 cell of it static: it was offered to the static skip (0 on key frames) (v8) |
 | search | u1 | the analysis motion search's path for the 64x64 superblock holding its top-left sample: 0 static bypass, 1 one position, 2 window at zero, 3 hierarchical, 255 none (key frames) (v8) |
 | copied | u1 | its coding left the luma an exact zero-vector copy of the primary reference, no luma residual (`CodecBackend::copied_reference`: H.264 and AV1 report it, others 0) (v8) |
+| reuse_offset | f4 | the temporal-reuse term's planned offset for the leaf (`persist.reuse`, `reuse.rs`): QP units, the finest over its 8x8 cells, 0 where the term is off or plans none; negative where it refines the block in this frame (would spend bits on it at the frame's quantizer) |
 | has_static_trial | u1 | with `--label-static-trials`: the leaf is on an inter frame and the shared static test covers it (whole 16x16 units inside the pictures); the `static_*` columns below are 0 or NaN without it |
 | static_sads | u4 [6] | zero-vector SADs against the reference the leaf predicts from: luma of the block, of its worst 8x8 cell, of its worst 4x4 block; chroma (both planes) of the block, of its worst 8x8 cell, of its worst 4x4 block (`nc_encoder::static_test::ZeroSads`) |
 | static_limits | u4 [3] | the codec's bounds for the test: luma 4x4 SAD, chroma 4x4 SAD, chroma 8x8 SAD (`CodecBackend::static_sad_limits`, before the preset's scale `decision.static_skip`; 0 where the codec reports none) |

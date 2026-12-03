@@ -445,6 +445,23 @@ impl ReuseTerm {
         ])
     }
 
+    /// The finest planned offset over the 8x8 cells of `block` (QP units;
+    /// 0 where none is planned), on a pre-analysis grid `cols` cells wide:
+    /// negative where the term refines the block in the planned frame.
+    pub fn finest_offset(&self, block: &crate::partition::Block, cols: usize) -> f64 {
+        let offsets = self.offsets();
+        if offsets.is_empty() || cols == 0 {
+            return 0.;
+        }
+        let rows = offsets.len() / cols;
+        let (col0, row0) = (block.x >> CELL_LOG2, block.y >> CELL_LOG2);
+        let col_end = (col0 + (block.width() >> CELL_LOG2).max(1)).min(cols);
+        let row_end = (row0 + (block.height() >> CELL_LOG2).max(1)).min(rows);
+        (row0..row_end)
+            .flat_map(|row| offsets[row * cols + col0.min(col_end)..row * cols + col_end].iter())
+            .fold(0., |finest: f64, &offset| finest.min(offset))
+    }
+
     /// The planned offsets as one offset for the whole frame (their mean),
     /// for codecs without block quantizers.
     pub fn frame_offset(&self) -> f64 {

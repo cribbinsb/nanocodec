@@ -412,6 +412,17 @@ const ENCODE_DEVELOPER_GROUPS: &[GroupDoc] = &[GroupDoc {
                  `frame N`, then one line of offsets per cell row).",
         ),
         opt(
+            "--forced-skips",
+            "FILE",
+            "Code these 16x16 blocks as the codec's skip at its skip vector, by input frame \
+                 (a diagnostic oracle: `frame N`, then one line `X Y` per block).",
+        ),
+        opt(
+            "--forced-skips-log",
+            "FILE",
+            "The forced skips the encode applied, as CSV frame,x,y,mv_x,mv_y.",
+        ),
+        opt(
             "--partition-record",
             "FILE",
             "Every inter superblock's coded partition (an oracle: the transplant log).",

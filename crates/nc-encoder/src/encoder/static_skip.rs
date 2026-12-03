@@ -208,7 +208,8 @@ impl<B: CodecBackend> Encoder<B> {
     /// was, [`Self::early_static_superblock`]), and where it passes armed
     /// in the backend with its reconstruction written. Returns the vector
     /// it is accepted at. `refresh`: the intra-refresh window its vector
-    /// must respect.
+    /// must respect. A block a diagnostic caller forces
+    /// (`forced_skip.rs`) is not tested: it is the skip at its candidate.
     pub(super) fn try_static_skip(
         &mut self,
         node: &Block,
@@ -217,11 +218,13 @@ impl<B: CodecBackend> Encoder<B> {
         recon: &mut Picture,
         (static_block, refresh): (bool, Option<&RefreshWindow>),
     ) -> Option<Mv> {
+        let forced = self.forced_skips.wants(node);
         let early = self
             .early_static
             .accepted
             .filter(|(sb, _)| sb.contains(node));
         let skip = match early {
+            _ if forced => self.forced_skip(node, reference, recon)?,
             Some((_, skip)) => skip,
             None if self.early_static.declined == Some(*node) => return None,
             None => {
@@ -233,10 +236,42 @@ impl<B: CodecBackend> Encoder<B> {
             return None;
         }
         let accepted = self.offer_static_skip(node, reference, recon, skip);
-        if accepted.is_some() {
+        if let Some(vector) = accepted {
             self.note_noise_skip(node, skip);
+            if forced {
+                self.forced_skips.applied(node, vector);
+            }
         }
         accepted
+    }
+
+    /// Diagnostic (`forced_skip.rs`): `node` as the codec's skip at its
+    /// skip vector, untested; a candidate that is not a whole-sample copy
+    /// predicted into `recon` by the codec, as the test would. `None`
+    /// where the codec has no skip vector here or does not predict it.
+    fn forced_skip(
+        &mut self,
+        node: &Block,
+        reference: &Picture,
+        recon: &mut Picture,
+    ) -> Option<AcceptedSkip> {
+        let vector = self.backend.skip_vector(node, 0)?;
+        let predicted = Displacement::of(vector).is_none();
+        if predicted {
+            for planes in [SkipPlanes::Luma, SkipPlanes::Chroma] {
+                if !self
+                    .backend
+                    .predict_at(node, vector, reference, planes, recon)
+                {
+                    return None;
+                }
+            }
+        }
+        Some(AcceptedSkip {
+            vector,
+            predicted,
+            within_noise: false,
+        })
     }
 
     /// Arm the backend's skip syntax for `node`, which the skip test

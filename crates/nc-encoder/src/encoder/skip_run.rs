@@ -92,7 +92,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// not apply: a key frame, a backend without them, a superblock larger
     /// than one leaf, or a frame whose leaves a tool decides otherwise or
     /// walks one by one (intra refresh, a second reference, labels, random
-    /// decisions, spatial layers, repeat frames, a
+    /// decisions, forced skips, spatial layers, repeat frames, a
     /// replayed or transplanted coding, a coding stopped halfway).
     pub(super) fn skip_runs(
         &self,
@@ -105,6 +105,7 @@ impl<B: CodecBackend> Encoder<B> {
             || replays
             || self.random.is_some()
             || self.labels.is_some()
+            || self.forced_skips.active()
             || self.spatial.is_some()
             || self.transplant.is_some()
             || self.repeating;

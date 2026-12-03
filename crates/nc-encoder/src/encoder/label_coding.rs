@@ -328,6 +328,13 @@ impl<B: CodecBackend> Encoder<B> {
                     .try_get((node.x / SB) as isize, (node.y / SB) as isize)
             })
             .map_or(crate::labels::SEARCH_NONE, |stats| stats.search as u8);
+        let reuse_offset = self
+            .layer
+            .reuse
+            .as_ref()
+            .filter(|_| self.reuse_frame.is_some())
+            .zip(inter.and_then(|frame| frame.pre))
+            .map_or(0., |(term, pre)| term.finest_offset(node, pre.cols()));
         let Some(labeller) = self.labels.as_mut() else {
             return;
         };
@@ -362,6 +369,7 @@ impl<B: CodecBackend> Encoder<B> {
             static_block,
             search,
             copied,
+            reuse_offset: reuse_offset as f32,
             intra_trial,
             static_trial,
         });

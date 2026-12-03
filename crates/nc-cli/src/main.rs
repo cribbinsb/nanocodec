@@ -36,6 +36,7 @@ mod colour;
 mod decode;
 mod display;
 mod extract;
+mod forced_skips;
 mod frame_boundary;
 mod framing;
 mod help;
@@ -102,6 +103,7 @@ const ENCODE_INPUT_FLAGS: &[&str] = &[
     "--qp-replay",
     "--key-offsets",
     "--partition-replay",
+    "--forced-skips",
 ];
 /// `encode`/`session` path options written, any one of which may be stdout (`-`).
 const ENCODE_OUTPUT_FLAGS: &[&str] = &[
@@ -115,6 +117,7 @@ const ENCODE_OUTPUT_FLAGS: &[&str] = &[
     "--rate-log",
     "--analysis-log",
     "--partition-record",
+    "--forced-skips-log",
     "--timestamps-out",
     "--display",
     "--rtp",
@@ -179,6 +182,11 @@ struct EncodeArgs {
     analysis_log: Option<PathBuf>,
     /// `--partition-record` / `--partition-replay`: the transplant oracle.
     transplant: Transplant,
+    /// `--forced-skips`: blocks coded as the codec's skip, by input frame
+    /// (`forced_skips.rs`, a diagnostic).
+    forced_skips: Option<nc_encoder::ForcedSkipMap>,
+    /// `--forced-skips-log`: where the applied forced skips go.
+    forced_skips_log: Option<PathBuf>,
     /// Input frame times (`--timestamps`), microseconds.
     timestamps: Option<Vec<i64>>,
     timestamps_out: Option<PathBuf>,
@@ -437,6 +445,10 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         key_offsets,
         analysis_log: get("--analysis-log").map(PathBuf::from),
         transplant: parse_transplant(get("--partition-record"), get("--partition-replay"))?,
+        forced_skips: get("--forced-skips")
+            .map(|path| forced_skips::parse(&read_text(&path)?))
+            .transpose()?,
+        forced_skips_log: get("--forced-skips-log").map(PathBuf::from),
         timestamps,
         timestamps_out: get("--timestamps-out").map(PathBuf::from),
         rtp: rtp::RtpOptions::parse(args, codec)?,
@@ -1105,6 +1117,9 @@ fn start_encoder<B: CodecBackend>(
     if let Some(log) = &args.transplant.replay {
         encoder.replay_partitions(log.clone());
     }
+    if let Some(blocks) = &args.forced_skips {
+        encoder.set_forced_skips(blocks.clone());
+    }
     let labels = LabelDump::start(
         args.label_dump.as_deref(),
         &args.label_tools,
@@ -1122,6 +1137,20 @@ fn write_partition_log<B: CodecBackend>(
     if let (Some(path), Some(log)) = (&args.transplant.record, encoder.take_partition_log()) {
         let mut out = stdio::create(path)?;
         out.write_all(&log.to_bytes())
+            .and_then(|()| out.flush())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// `--forced-skips-log`: the forced skips the encode applied (`forced_skips.rs`).
+fn write_forced_skips_log<B: CodecBackend>(
+    args: &EncodeArgs,
+    encoder: &mut Encoder<B>,
+) -> Result<(), String> {
+    if let Some(path) = &args.forced_skips_log {
+        let mut out = stdio::create(path)?;
+        forced_skips::write_log(&mut out, &encoder.take_applied_forced_skips())
             .and_then(|()| out.flush())
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
@@ -1235,6 +1264,7 @@ fn run<B: CodecBackend, S: FrameSink>(
         write_filter_stats(path, encoder.filter_outcome_stats())?;
     }
     write_partition_log(args, &mut encoder)?;
+    write_forced_skips_log(args, &mut encoder)?;
     labels.map_or(Ok(()), |dump| dump.finish(&mut encoder, args.codec))?;
     recon_out.finish()?;
     rtp_out.map_or(Ok(()), rtp::RtpOutput::finish)?;
