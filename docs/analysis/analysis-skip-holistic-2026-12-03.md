@@ -1,4 +1,11 @@
-# DRAFT - NOT REVIEWED: the analysis motion search and the fast skip as one whole, 2026-12-03
+# SUPERSEDED BY THE BUILD (predict-search, 2026-12-03): the analysis motion search and the fast skip as one whole
+
+**Status: superseded.** The owner had the design built in the encoder (worktree
+`predict-search`: free predictors, small refinement, trigger, coarse walk with the owner's
+grow rule, centre ties, distance scaling), judged by real encodes. This document is the
+offline record: read section 8 (the independent review and its answers) before any number
+here. Hand-over to the build:
+`~/nanocodec-data/scratch/analysis-design/handover-to-build.md`.
 
 Design proposal for the owner, before any encoder change. Status: offline evidence, first
 round. It goes to an independent clean-context review (coordinator) and then to the owner
@@ -261,7 +268,7 @@ the gains are about a point smaller there. Distance-4 frames: the same front, fr
 (vf) to -6.8 % (slow-walk, 15.3 positions) on the held half. Beyond ~13 positions the
 square windows flatten (-6.0 % at 13 -> -6.1 % at 28): the upward family (deeper and
 repeated walks, every predictor refined, a second pass) tests whether anything else buys
-more there (6.5, pending).
+more there (6.5: not run, superseded by the build).
 
 ### 6.4 The owner's coarse-space walk: does the first window point the right way?
 
@@ -336,7 +343,7 @@ centre ties; 9x3, 9x5, 17x5 + tile walk; 9x3 + grow; each alone and as the last 
 med-walk and slow-walk; and an oracle selector (per block the variant with the lowest J, at
 its cost). Runtime about 6 s a frame (one GPU job, one host thread): it runs on the 44-clip
 stratified subset (22 fitted, 22 held out, every class; `subset.txt`), about 2 h.
-(pending: results)
+Not run: stopped at the change of plan (the review's cost fixes came first; the build now answers it with real encodes).
 
 ### 6.6 Block sizes
 
@@ -395,7 +402,7 @@ the coding-time decision already does around its seeds (`decision/refine.rs`). S
 claimed -2.4 / -4.7 / -6.7 % are analysis-J figures with no established benchmark meaning.
 Done: `me_calibrate.py` now reports slope, intercept, Pearson, Spearman and sign agreement,
 and is re-run on the clean pair (records-main/ against records-narrow/, both main
-4607a5a09): CALIBRATION_CLEAN. Still needed: a pair in the GAIN direction on one base build;
+4607a5a09): the clean-pair table below (it confirms the review). Still needed: a pair in the GAIN direction on one base build;
 no existing parameter adds bit pricing or the free predictors, so that pair is the additive
 real-encode candidate below; the only existing gain-direction switch is widening a cheap
 rung's search to medium's (H.264 veryfast: `analysis.hme_range_x=16
@@ -414,7 +421,9 @@ pricing.
   the search alone is a 1-2 % CPU lever. The brief's speed-up on static and smooth content
   must come from the skip integration (the coding-time decision avoided), which has no
   measurement yet.
-Re-run: `cl-pool-v2.json` (whole pool, corrected charges): RERUN_V2.
+Re-run (`cl-pool-v2.json`, corrected charges): stopped unfinished at the owner's change of
+plan (the design is being built in the encoder, worktree `predict-search`); no corrected
+figures exist. The fixes stand in the tool.
 
 **F3, leaks: fixed.** The camera predictor is now the median of the policy's own previous
 field, scaled (`87914c7af`). The fallback still hands on today's recorded medium vector at
@@ -422,7 +431,7 @@ every rung: at veryfast that flatters the fallback (stated; a veryfast record wo
 
 **F4, the held-out half: agreed.** Triggers, floors and radii were chosen on the whole pool.
 Fix: thresholds are re-chosen on the fitted half only (fixed hash split) and every figure is
-read on the held half (RERUN_V2).
+read on the held half: not done (stopped with the rerun).
 
 **F5, the rung mapping: agreed, withdrawn.** The vf / med-walk / slow-walk ladder was hand
 placed. With no trustworthy conversion the rung score cannot be computed; no rung mapping is
@@ -453,3 +462,28 @@ not yet tested (R2 is still needed for the refinement state).
    reported separately; then HEVC and AV1 medium. Its results are also the gain-direction
    calibration of this simulator.
 The coarse-space walk, the deletions and the skip integration wait for it.
+
+### 8.1 Calibration on the clean pair
+
+`tools/dev/me_calibrate.py records-main records-narrow --base-recon recon-main` against the
+pool_ab per-clip dJ (H.264 medium, 162 clips; result
+`~/nanocodec-data/scratch/analysis-design/calibrate-clean.json`):
+
+| group | clips | analysis dJ | benchmark dJ | ratio of means | OLS slope | intercept | r | Spearman | same sign |
+|---|---|---|---|---|---|---|---|---|---|
+| pooled | 162 | +3.46 | +3.29 | 0.95 | 0.47 | +1.66 | 0.79 | 0.55 | 69 % |
+| bodycam | 11 | +23.8 | +14.5 | 0.61 | 0.68 | -1.70 | 0.89 | 0.94 | 100 % |
+| crowd | 29 | +4.72 | +3.10 | 0.66 | 0.19 | +2.19 | 0.60 | 0.68 | 83 % |
+| pan | 29 | +2.16 | +2.94 | 1.36 | 0.40 | +2.08 | 0.62 | 0.55 | 69 % |
+| videocall | 30 | +1.59 | +1.88 | 1.18 | 0.32 | +1.38 | 0.65 | 0.38 | 67 % |
+| texture | 7 | +3.56 | +2.28 | 0.64 | 0.19 | +1.59 | 0.30 | 0.32 | 100 % |
+| lowlight | 19 | +0.51 | +2.43 | 4.8 | -0.07 | +2.47 | -0.13 | -0.03 | 47 % |
+| static | 32 | +0.18 | +1.35 | 7.7 | 0.31 | +1.29 | 0.24 | 0.40 | 50 % |
+| drone | 5 | +2.21 | +7.40 | 3.4 | 1.18 | +4.79 | 0.51 | 0.90 | 100 % |
+| |analysis| < 5 % | 121 | | | | 0.37 | | 0.32 | 0.43 | |
+
+Same build on both sides now, and the picture holds: a slope near 0.5 with an intercept of
++1.7 % (the narrowed search loses ~1.7 % in the benchmark even where the analysis J barely
+moves: on static and lowlight the analysis J does not see the loss at all), weak agreement
+for small changes. Analysis J ranks large losses (bodycam) well and says little about small
+changes. Only real encodes convert; this pair is the loss direction only.
