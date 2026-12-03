@@ -24,3 +24,12 @@ SKIP_RECORDS_H264 = ROOT / "skip-records-h264-2026-12-03"
 #: medium: forced blocks' properties, every arm's per-frame logs, per-clip BD-J of each arm
 #: against its base (`tools/dev/forced_skip.py`, `tools/dev/forced_skip_fit.py`).
 FORCED_SKIP_H264 = ROOT / "forced-skip-h264-2026-12-03"
+#: Per 16x16 block what the shipped encode coded (copy, vector, residual, bits) and the static
+#: gate's normalisers (step, lambda, noise, reference coded error, zero SAD, reuse state): H.264
+#: and AV1 medium at rungs 300 / 800 / 1500, 162 clips, 30 frames (`tools/dev/mv_range.py
+#: record`, `copy`, `gate`; docs/handoff/planner-fit.md).
+GATE_RECORDS = ROOT / "gate-records-2026-12-03"
+#: The partition planner's ground truth: every planned node's cost terms and the coded cost of
+#: its leaf and split, AV1 medium / slow and HEVC medium at rung 800, 162 clips
+#: (`tools/dev/planner_capture.py`; docs/handoff/planner-fit.md).
+PLANNER_CAPTURE = ROOT / "planner-capture-2026-12-03"

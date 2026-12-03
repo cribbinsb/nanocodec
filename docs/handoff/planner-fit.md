@@ -94,3 +94,30 @@ form for every codec unless the data shows a codec reason, monotone across rungs
 size is not in this capture (the choice is inside each backend); `node/max_tx` and
 `tx_blocks` record what each candidate coded. Validation before any screen: one whole-pool
 `tools/dev/pool_ab.py` run of the fitted setting, its predicted change stated in advance.
+
+## 4. First fits (2026-12-03, `planner_capture.py fit`, dataset planner-capture-2026-12-03)
+
+The planner recomputed from the plan table matches the encoder's leaf cost exactly (median
+difference 0.00 %). RD is the truth trial's coded J of the plan's leaves over the oracle tree's
+(bottom-up cheaper of each node's coded leaf and its quadrants), summed over the clips; FIT 75
+clips, CHECK 86, by family. Grid: lambda_scale, split_rate_factor, dc_bits as 0.5-2x of shipped,
+bias x0.9-1.1, the static rule on/off.
+
+| rung | shipped CHECK | fitted (on FIT) | fitted CHECK | leaves / oracle shipped -> fitted |
+|---|---|---|---|---|
+| AV1 medium | 1.87 % | lambda_scale 3, split_rate_factor 1, static rule off | 1.78 % | 1.32 -> 1.47 |
+| AV1 slow | 1.97 % | lambda_scale 4, split_rate_factor 1, static rule off | 1.80 % | 1.31 -> 1.40 |
+| HEVC medium | 2.47 % | split_rate_factor 4.5, bias x1.1 | 2.62 % (worse: FIT gain 0.01) | 1.37 -> 1.39 |
+
+- AV1: a small, consistent gain on the held-out half (0.09 / 0.17 points of the trial's J), at
+  more leaves (more mode decisions); monotone in direction (slower rung, larger λ scale). By
+  content it is not uniform: drone loses (1.30 -> 1.45 %), pan, static, lowlight, videocall,
+  bodycam gain. The static rule off is part of the fitted point (the owner's static question).
+- HEVC: the shipped point is at this model's optimum; the grid's best on FIT does not hold.
+- The shipped planner codes 27-37 % more leaves than the oracle tree; part of that is the
+  capture's limit: 16x16 splits are mostly abandoned at the leaf's cost, so the oracle keeps the
+  16x16 leaf (a bias towards larger blocks in the oracle).
+- What it is not: the benchmark's dJ (no rate control, no later frames, a J in the trial's own
+  units), and no CPU figure beyond leaf counts and the trial's wall clock. Nothing is proposed
+  for a screen before one whole-pool `tools/dev/pool_ab.py` run of the fitted AV1 point with
+  its prediction stated in advance.

@@ -7,6 +7,7 @@ offline; it decides nothing.
     python3 tools/dev/planner_capture.py record --binary BIN --out DIR --codec av1 \\
         [--preset medium] [--rung 800] [--frames 30] [--period 4] [--clip-set JSON] \\
         [--clip-dir DIR] [--clips NAMES] [--workers N]
+    python3 tools/dev/planner_capture.py fit DIR [DIR ...] [--seed S]
 
 Each clip is coded once, the benchmark's CBR command at the rung's ladder rate and the preset's
 own layers, with the label dump's plan table (`--label-plan-terms`) and one label tool whose
@@ -16,6 +17,10 @@ node's leaf and quad split coded in full (static nodes' too), on one inter frame
 (`planner.rd_split_frame_period`). The written stream is the preset's own. Kept per clip
 (`DIR/records/<clip>.npz`): the frame table's context, the plan table, the trial's nodes and
 the kept coding's leaves; raw dumps are deleted.
+
+`fit` recomputes the planner from its terms under a grid of its cost-model parameters and scores
+each plan by the coded cost of its leaves against the oracle tree (`nceval.planner_fit`),
+fitted on half the families and reported on the other half, per codec and preset.
 """
 
 from __future__ import annotations
@@ -115,6 +120,19 @@ def record(a) -> None:
                 print(line, flush=True)
 
 
+def fit(a) -> None:
+    from nceval import devclips, planner_fit
+    clips = []
+    for directory in a.directories:
+        for path in sorted((directory / RECORDS).glob("*.npz")):
+            with np.load(path, allow_pickle=True) as z:
+                clip = planner_fit.load(dict(z))
+            # A clip whose truth trials met no planned superblock (all keys, too short).
+            if clip.terms["log2"].size:
+                clips.append(clip)
+    print("\n".join(planner_fit.report(clips, a.seed or devclips.default_seed())), flush=True)
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
@@ -132,8 +150,11 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--clip-dir", type=Path, default=fit_gate.DEV_CLIPS)
     r.add_argument("--workers", type=int, default=8)
     r.add_argument("--out", type=Path, required=True)
+    f = sub.add_parser("fit", help="the planner's cost model against the captured truth")
+    f.add_argument("directories", type=Path, nargs="+")
+    f.add_argument("--seed", help="the FIT/CHECK split's seed (default: the day's)")
     a = p.parse_args(argv)
-    {"record": record}[a.command](a)
+    {"record": record, "fit": fit}[a.command](a)
 
 
 if __name__ == "__main__":
