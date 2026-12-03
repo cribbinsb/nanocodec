@@ -113,7 +113,7 @@ clip), 76 of 162 at veryfast (worst +3.0 %), pooled better. Estimated saving: ~2
 
 ## 3. Refinement split and propagation (H.264 skip-test records)
 
-- Fully refined vs not (`tools/dev/skip_refined.py`): at veryfast the new form's extra
+- Fully refined vs not (`tools/dev/skip_refined.py RECORDS --preset veryfast,medium`, needs the skip-analysis branch's `fit_gate`/`skip_model`): at veryfast the new form's extra
   accepts are 19.8 % of area: 19.0 % blocks the full path itself codes residual-free (no
   first-order change), 0.8 % not, carrying all of the first-order loss; medium 18.9 / 0.6 %.
   Restricting to fully refined keeps ~96 % of the accepted area. Whether `reuse.rs`'s causal
