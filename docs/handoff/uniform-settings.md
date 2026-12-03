@@ -39,30 +39,51 @@ front slope, with the interval the tool prints.
 | `persist.reuse` | off at H.264 and AV1 veryfast and VP9 veryfast and faster (11-30); on elsewhere | HEVC faster screen stage 1 dJ +1.45 %, dCPU -3.65 %, +0.42; AV2 faster loop +0.51; VVC faster +1.01 |
 | `structure.unified` | codec rows (not an engine default: `encoder/construct.rs` reads the caller's own value, 88 of 387 streams change); off at H.264, AV1 but medium, VP9 veryfast, faster and slow, AV2 faster, and each slowest rung (the second reference on every frame instead) | AV1 fast loop +0.51; H.264 medium +0.49; VP9 faster screen -0.01 [-0.55, +0.49]; AV2 faster: streams unchanged |
 | `planner.rd_split_context` | on at each codec's first RD-search rung only | HEVC slower loop +0.75 (dJ +2.61 %, instructions -19.25 %); AV1 slower +0.29. Not inert with the search off: AV1 medium +0.02, HEVC medium -0.04 |
-| `planner.split_selector` | engine 1; pinned 0 at HEVC faster, slower, veryslow and the slowest rung of AV1, VP9, AV2, VVC | not yet screened there: see "Deferred" |
+| `planner.split_selector` | engine 1; pinned 0 at HEVC slower and veryslow and the slowest rung of AV1, VP9, AV2, VVC | not yet screened there: see "Deferred" |
 | `effort.regular_fraction` | 1 but HEVC fast 0.174, AV1 veryfast and faster 0, AV2 faster 0, VP9 fast 0 | HEVC fast without the overlay: loop +1.33 (instructions +9.10 %). VP9 fast: see "In the queue" |
 | `quant.rd_trim` (+ `_block`) | on where the trellis is off at AV1, VP9, VVC and HEVC faster | HEVC fast screen stage 1 +0.34; H.264 veryfast loop +0.26 (instructions +3.50 %); AV2 faster -0.09 (its own coefficient trim) |
 | `analysis.zero_gate_cell` | per codec: no common fast-end value | 32 in place of 64: H.264 veryfast +0.21, faster +0.37; HEVC faster +0.38, fast +0.41; AV1 veryfast +1.57. 64 at VP9 veryfast +0.93 (dJ +2.17 %), at HEVC medium +0.38. HEVC slow 0: +0.29 |
 | `analysis.zero_sads_from_pre` | on at every codec's fastest rung, nowhere else | VVC faster screen above |
 | pre-transform skip (AV1, AV2) | AV1 every frame to slow; AV2 non-base frames at faster and fast | AV2 with AV1's rule: loop +0.62 to +1.62 at every rung. AV1 with AV2's rule: see "In the queue" |
 
-## In the queue (uniform agent, 2026-12-03 night)
+## Screened on 2026-12-03 after this file was first written
 
-Each is one local screen; results go into the ledger and, when they pass, into a commit.
+| Arm | Screen (63 clips, draw 2026-12-03) | Outcome |
+|---|---|---|
+| VP9 fast `effort.regular_fraction` 1 with `quant.rd_trim_block` 1 | dJ -2.92 %, dCPU +9.43 %, score -1.29 [-2.13, -0.76]; CPU check time +4.67 % against instructions +6.71 %; worse reading per clip: upper bound -0.53 | landed eb8f662d6 (the light overlay is gone at VP9 fast; the rung is about 9 % slower, 1.57x medium's speed) |
+| AV1 `av1.pre_tx_skip` 0 at medium | dJ -1.37 %, dCPU +5.79 %, score -0.56 [-1.01, -0.22] | landed 3729739e7: default off, medium and slow |
+| AV1 fast `av1.pre_tx_skip` 0 with `nonbase.av1.pre_tx_skip` 1 | dJ -0.60 %, dCPU +1.20 %, score -0.41 [-0.59, -0.23] | landed 3729739e7 |
+| AV1 veryfast `chroma.feedback_disposable` 0 with `av1.cdef_candidate_per_layer` 1 (from the disposable-frames agent) | dJ +0.34 %, dCPU -2.53 %, score -1.12 [-1.53, -0.70]; one flagged clip on a flat curve | landed 1c676e634 |
+| HEVC faster `layers.count` 2, `layers.adaptive` 0 (from the disposable-frames agent) | dJ +1.14 %, dCPU -5.67 %, score -0.60 [-1.63, +0.34], upper bound +0.37; CPU check gap 2.13; pool_dancers +18.6 %, a dark videocall clip +11.6 %; 32 of 63 clips worse than +1 % | not landed (coordinator decides) |
 
-1. VP9 fast: `effort.regular_fraction` 1 with `quant.rd_trim_block` 1 (the light overlay goes).
-   Alone, before the selector ran there: screen dJ -3.37 %, dCPU +8.08 %, score -1.97
-   [-2.64, -1.55]. Bundle on the selector state: dJ -2.92 %, dCPU +8.40 %, score -1.47
-   [-2.32, -0.91], run at load 30 to 40 with its CPU check disagreeing (time +3.93 %,
-   instructions +6.72 %): being re-checked. It makes the rung about 8 % slower.
-2. AV1 `av1.pre_tx_skip` 0 at medium (loop dJ -1.38 %, instructions +4.97 %, score -0.68
-   [-1.67, +0.30]), then 0 with `nonbase.av1.pre_tx_skip` 1 at fast (loop -0.21). Slow loop
-   -0.95 [-1.56, -0.37], faster -0.32, veryfast +0.11.
-3. VP9 veryfast `analysis.zero_gate_cell` 32 (loop dJ +0.07 %, instructions -1.53 %, score -0.56
-   [-0.90, -0.28]).
-4. VVC faster `analysis.zero_gate_cell` 32 (loop -0.17 [-0.57, +0.18]; 64: -0.11).
-5. HEVC faster `planner.split_selector` 1 (loop dJ +0.33 %, instructions -0.24 %, score +0.26
-   [-0.14, +0.69]).
+HEVC faster `planner.split_selector` 1: screen dJ +0.04 %, dCPU +0.00 %, score +0.04
+[-0.14, +0.22] (`--unify`, upper bound +0.20): the pin is gone; HEVC now pins the selector off
+only at slower and veryslow.
+
+Still open from this group: AV1 veryfast and faster with the non-base pre-transform rule (loop
+-0.32 at faster, +0.11 at veryfast; they pin the old every-frame rule).
+
+## To redo on the single analysis path
+
+The owner ordered every codec and preset onto analysis on the reconstruction (2026-12-03), with
+the source path, sampled rows, even-row pre-analysis and the decimated pyramid deleted. Every
+`analysis.*` figure in this file was measured on the old path and is void for adoption. Nothing
+below was landed; redo each on the single path.
+
+| Arm | Old-path figure |
+|---|---|
+| VP9 veryfast `analysis.zero_gate_cell` 32 | screen dJ +0.23 %, dCPU -1.49 %, score -0.39 [-0.57, -0.20] (`--unify`, passed); loop -0.56 |
+| VP9 veryfast 64 | loop dJ +2.17 %, instructions -3.00 %, score +0.93; with `analysis.preanalysis_rows` 0: +0.87; worst clips two videocall (+9.61 %, +6.08 %) and one lowlight (+5.76 %) |
+| VP9 faster and fast 32 in place of 64 | loop +0.13 and -0.14 (the screen was started and cancelled: no figure) |
+| VVC faster 64 / 32 | loop -0.11 / -0.17 |
+| 32 in place of 64 at H.264 veryfast, faster | loop +0.21, +0.37 |
+| 32 in place of 64 at HEVC faster, fast; 32 at slow | loop +0.38, +0.41; +0.13 |
+| HEVC medium 64; HEVC slow 0 | loop +0.38 (dJ +0.63 %); +0.29 |
+| AV1 veryfast 32 in place of 64; AV1 medium 32 | loop +1.57 (instructions +2.44 %); -0.00 |
+| VP9 medium 32; AV2 medium 32; VVC fast 32 | loop -0.14; -0.19; -0.29 |
+
+`analysis.zero_sads_from_pre` at VVC faster (dc1cde9ea) landed before the order; the recon
+agent's rewrite of the `analysis.` preset lines supersedes it.
 
 ## Deferred (not run; the fast-loop figures are the only evidence)
 
