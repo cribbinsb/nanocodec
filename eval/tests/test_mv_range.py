@@ -93,3 +93,23 @@ def test_every_block_size_finds_the_translation():
         assert got["within"].shape[2] == len(mv_range.SIZE_CANDIDATES[size])
     # 8x8 blocks away from the wrapped edges match exactly
     assert (sized[8]["best"][2:-2, 2:-2] == 0).all()
+
+
+def test_coded_grid_marks_copies_residuals_and_vectors():
+    leaf = {"frame": np.array([1, 1, 1]), "x": np.array([0, 32, 32]),
+            "y": np.array([0, 0, 8]), "log2": np.array([[5, 5], [3, 3], [3, 3]]),
+            "mode": np.array([1, 1, 4]), "skip": np.array([1, 0, 0]),
+            "mv": np.array([[0, 0], [4, 0], [0, 0]]),
+            "static_coded_bits": np.array([np.nan, 12.0, np.nan])}
+    g = mv_range.coded_grid(leaf, 2, 2, 3)
+    assert g["copy"][1, :2, :2].all() and not g["residual"][1, :2, :2].any()
+    assert not g["copy"][1, 0, 2] and g["residual"][1, 0, 2]
+    assert g["mv"][1, 0, 2].tolist() == [4, 0] and g["min_log2"][1, 0, 2] == 3
+    assert g["bits"][1, 0, 2] == 12.0 and np.isnan(g["bits"][1, 0, 0])
+
+
+def test_zero_sads_read_the_reference_reconstruction():
+    source = np.full((2, 16, 32), 10, np.uint8)
+    recon = np.full((2, 16, 32), 7, np.uint8)
+    sads = mv_range.zero_sads(source, recon, np.array([-1, 0]))
+    assert sads[0].sum() == 0 and sads[1].tolist() == [[3 * 256, 3 * 256]]

@@ -33,7 +33,12 @@ the encoder used, and per
 sum of squared deviations from the block mean). They are computed from the clip and the
 reconstruction already at hand; the encode is the preset's own. `--codec` picks the codec
 whose reconstruction (and coded vectors) is recorded: the analysis is shared, the references
-it searches are each codec's own.
+it searches are each codec's own. Per 16x16 block of every frame the record also holds what
+the encode coded there (`mb_coded_copy`: a zero-vector copy of the primary reference with no
+residual; `mb_coded_mv`, `mb_coded_residual`, `mb_coded_min_log2`, `mb_coded_bits`), its luma
+SAD at the zero vector against its reference's reconstruction (`mb_zero_sad`) and the reuse
+term's refinement state (`mb_reuse`, the label dump's cell table averaged). `--no-recon` keeps
+no reconstruction (records only: the oracle cannot run on such a set).
 
 `oracle` (on a GPU) searches every `--every`-th inter frame exhaustively over whole samples,
 +-128 x +-64 luma per frame of reference distance, against the reference's reconstruction (what
@@ -138,6 +143,79 @@ def block_stats(source: np.ndarray, recon: np.ndarray) -> tuple[np.ndarray, np.n
     return sse, variance
 
 
+#: Leaf modes of a copy from the primary reference (labels.rs `MODE_INTER`, `MODE_STATIC_SKIP`).
+MODE_INTER, MODE_STATIC_SKIP = 1, 4
+
+
+def zero_sads(source: np.ndarray, recon: np.ndarray, reference: np.ndarray) -> np.ndarray:
+    """Per 16x16 block of each frame f, the luma SAD at the zero vector against the
+    reconstruction of frame `reference[f]` ([frames] indices; -1: none, SAD 0)."""
+    frames, h, w = source.shape
+    rows, cols = h // MB, w // MB
+    out = np.zeros((frames, rows, cols), np.uint32)
+    for f, r in enumerate(reference):
+        if r < 0:
+            continue
+        diff = np.abs(source[f, :rows * MB, :cols * MB].astype(np.int32)
+                      - recon[r, :rows * MB, :cols * MB].astype(np.int32))
+        out[f] = diff.reshape(rows, MB, cols, MB).sum(axis=(1, 3))
+    return out
+
+
+def coded_grid(leaf: dict, frames: int, rows: int, cols: int) -> dict[str, np.ndarray]:
+    """What the encode coded at each 16x16 block of each frame, from the leaf table:
+    `copy` every leaf over it a zero-vector copy of the primary reference with no residual,
+    `mv` the vector (quarter samples) of the leaf at its top-left sample, `residual` some
+    leaf over it coded a residual, `min_log2` its smallest leaf side, `bits` the leaves'
+    coded bits where the static trial recorded them (NaN elsewhere, shared by area)."""
+    copy = np.ones((frames, rows, cols), bool)
+    residual = np.zeros((frames, rows, cols), bool)
+    mv = np.zeros((frames, rows, cols, 2), np.int16)
+    min_log2 = np.full((frames, rows, cols), 255, np.uint8)
+    bits = np.full((frames, rows, cols), np.nan, np.float32)
+    columns = zip(leaf["frame"], leaf["x"], leaf["y"], leaf["log2"], leaf["mode"],
+                  leaf["skip"], leaf["mv"], leaf["static_coded_bits"])
+    for f, x, y, log2, mode, skip, vector, leaf_bits in columns:
+        f, x, y = int(f), int(x), int(y)
+        if f >= frames:
+            continue
+        w, h = 1 << int(log2[0]), 1 << int(log2[1])
+        r0, c0 = y // MB, x // MB
+        r1, c1 = min(rows, (y + h + MB - 1) // MB), min(cols, (x + w + MB - 1) // MB)
+        if r0 >= rows or c0 >= cols:
+            continue
+        cells = (f, slice(r0, r1), slice(c0, c1))
+        is_copy = (int(mode) == MODE_STATIC_SKIP
+                   or (int(mode) == MODE_INTER and bool(skip) and not vector.any()))
+        copy[cells] &= is_copy
+        residual[cells] |= not (bool(skip) or int(mode) == MODE_STATIC_SKIP)
+        min_log2[cells] = np.minimum(min_log2[cells], min(int(log2[0]), int(log2[1])))
+        if x % MB == 0 and y % MB == 0:
+            mv[f, r0, c0] = vector
+            if w >= MB and h >= MB:
+                mv[cells] = vector
+        if np.isfinite(leaf_bits):
+            share = float(leaf_bits) * MB * MB / (w * h) if w * h >= MB * MB else float(leaf_bits)
+            block = bits[cells]
+            bits[cells] = np.where(np.isnan(block), share, block + share)
+    return {"copy": copy, "mv": mv, "residual": residual, "min_log2": min_log2, "bits": bits}
+
+
+def cell_grid(cell: dict, frames: int, rows: int, cols: int) -> np.ndarray:
+    """The reuse term's per-8x8 state (`cell/reuse`: error, age, owed error, last coded error
+    and step, finest step held, flags, offset) averaged over each 16x16 block, NaN where no
+    cell was recorded."""
+    out = np.full((frames, rows, cols, 8), np.nan, np.float32)
+    total = np.zeros((frames, rows, cols, 8), np.float64)
+    count = np.zeros((frames, rows, cols, 1), np.float64)
+    f, r, c = cell["frame"].astype(int), cell["y"].astype(int) // MB, cell["x"].astype(int) // MB
+    keep = (f < frames) & (r < rows) & (c < cols)
+    np.add.at(total, (f[keep], r[keep], c[keep]), np.nan_to_num(cell["reuse"][keep]))
+    np.add.at(count, (f[keep], r[keep], c[keep]), 1.0)
+    np.divide(total, count, out=out, where=count > 0, casting="unsafe")
+    return out
+
+
 def record_one(a, clip: dict, scratch: Path) -> str:
     """Code one clip with the reconstruction and the dump; keep the compact record."""
     name = clip["name"]
@@ -161,7 +239,7 @@ def record_one(a, clip: dict, scratch: Path) -> str:
         argv += ["--param", p]
     dump = work / "dump"
     argv += ["--recon", str(work / "recon.yuv"), "--label-dump", str(dump),
-             "--label-tables", "frame,sb,leaf", "--label-static-trials"]
+             "--label-tables", "frame,sb,leaf,cell", "--label-static-trials", "--label-cells"]
     done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     if done.returncode != 0:
         shutil.rmtree(work)
@@ -172,23 +250,39 @@ def record_one(a, clip: dict, scratch: Path) -> str:
                             "skip_vector"))
     leaf = table(dump, "leaf", ("frame", "x", "y", "log2", "mode", "mv", "skip",
                                 "has_static_trial", "static_analysis_mv",
-                                "static_analysis_best_sad", "static_skip_mv"))
+                                "static_analysis_best_sad", "static_skip_mv", "static_coded_bits"))
+    rows, cols = h // MB, w // MB
+    coded = coded_grid(leaf, frames, rows, cols)
+    # No cell table where no frame recorded one (the term off): all NaN.
+    cell = table(dump, "cell", ("frame", "x", "y", "reuse")) if (dump / "cell").exists() \
+        else {"frame": np.zeros(0), "x": np.zeros(0), "y": np.zeros(0), "reuse": np.zeros((0, 8))}
+    cells = cell_grid(cell, frames, rows, cols)
+    leaf = {k: v for k, v in leaf.items() if k != "static_coded_bits"}
     # One row a macroblock: the leaf at its top-left sample.
     at_mb = (leaf["x"] % MB == 0) & (leaf["y"] % MB == 0)
     leaf = {k: v[at_mb] for k, v in leaf.items()}
-    coded_sse, variance = block_stats(read_luma(yuv, w, h, frames),
-                                      read_luma(work / "recon.yuv", w, h, frames))
+    source, reconstruction = read_luma(yuv, w, h, frames), read_luma(work / "recon.yuv", w, h,
+                                                                       frames)
+    coded_sse, variance = block_stats(source, reconstruction)
+    distance = np.zeros(frames, np.int64)
+    distance[frame["index"].astype(int)] = frame["reference_distance"]
+    reference = np.where(distance > 0, np.arange(frames) - distance, -1)
+    zero_sad = zero_sads(source, reconstruction, reference)
+    del source, reconstruction
     recon = work / "recon.yuv.zst"
-    subprocess.run(["zstd", "-q", "-3", "-T1", str(work / "recon.yuv"), "-o", str(recon)],
-                   check=True)
+    if a.keep_recon:
+        subprocess.run(["zstd", "-q", "-3", "-T1", str(work / "recon.yuv"), "-o", str(recon)],
+                       check=True)
     np.savez_compressed(
         target, clip=name, content_class=clip.get("content_class", ""), width=w, height=h,
         frames=frames, kbps=kbps, preset=a.preset, codec=a.codec, rung=a.rung,
         params=" ".join(a.param), mb_coded_sse=coded_sse, mb_variance=variance,
+        mb_zero_sad=zero_sad, mb_reuse=cells, **{f"mb_coded_{k}": v for k, v in coded.items()},
         **{f"frame_{k}": v for k, v in frame.items()},
         **{f"sb_{k}": v for k, v in sb.items()},
         **{f"leaf_{k}": v for k, v in leaf.items()})
-    shutil.move(str(recon), a.out / RECON / f"{name}.recon.yuv.zst")
+    if a.keep_recon:
+        shutil.move(str(recon), a.out / RECON / f"{name}.recon.yuv.zst")
     shutil.rmtree(work)
     return f"{name}: {frames} frames"
 
@@ -199,6 +293,8 @@ def record(a) -> None:
     # A machine without the pool's sources (the build box) takes the entries made here.
     clips = json.loads(a.clip_set.read_text())["clips"] if a.clip_set \
         else fit_gate.clip_entries(a.clips)
+    if a.clip_set and a.clips:
+        clips = [c for c in clips if c["name"] in a.clips]
     print(f"plan: {len(clips)} encodes, {a.workers} at once", flush=True)
     with tempdirs.temp_dir("mv-range") as scratch:
         with ThreadPoolExecutor(a.workers) as pool:
@@ -575,6 +671,8 @@ def main(argv: list[str] | None = None) -> None:
                    "({\"clips\": [...]}, made where the pool is: the build box has no pool)")
     r.add_argument("--clip-dir", type=Path, default=fit_gate.DEV_CLIPS)
     r.add_argument("--codec", default="h264", help="the codec whose reconstruction is recorded")
+    r.add_argument("--no-recon", dest="keep_recon", action="store_false",
+                   help="keep no reconstruction (the oracle cannot run on the set)")
     r.add_argument("--preset", default="medium")
     r.add_argument("--param", action="append", default=[], help="name=value, every encode")
     r.add_argument("--rung", type=int, default=800)
