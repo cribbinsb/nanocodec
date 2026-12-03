@@ -160,3 +160,48 @@ Build order, each with its check:
 - /home/mark/stuff/cribbinsb/nanocodec/crates/nc-encoder/src/encoder/static_skip.rs
 - /home/mark/stuff/cribbinsb/nanocodec/crates/nc-encoder/src/decision.rs
 - /home/mark/stuff/cribbinsb/nanocodec/crates/nc-encoder/src/backend.rs
+
+## Addendum to the inter-pipeline design: the skip-before-search proposal
+
+**Recommendation: adopt the implementer's proposal as the concrete form of option (a) in C(iii), with four conditions, and build it after the per-frame fixed work is cut.** Option (b), analysis one SB row ahead of coding, stays unbuilt. Nothing here was built or run; costs are the implementer's or the handoff docs'.
+
+## What I verified of its reading
+
+- **openh264's gate and order: confirmed.** `WelsMdInterJudgePskip` (`svc_base_layer_md.cpp:1906-1917`) runs when the reference picture's co-located MB was skip or background, or `bTrySkip`. It predicts a skip SAD from neighbours (`PredictSadSkip`) and calls `WelsMdPSkipEnc` (:1423), which motion-compensates into `pSkipMb`. `WelsMdP16x16` comes after (:1894).
+- **Not verified:** the transform details (max-level check, isolated ±1, chroma DC Hadamard) and the SVT description. The SVT description agrees with `docs/reference/svt-av1-m12-rtc.md` §3.
+- **"No per-block skip record": nearly true.** The reuse term already takes a per-block "copied at the zero vector" note (`reuse.rs:617`, fed from `static_skip.rs:463-468` and `skip_run.rs:185-189`), but only while the reuse term is on, and with no vector or SAD. The new record should replace that note, not sit beside it.
+- **Its measured figures** (band level 0.45 M Ir per HEVC frame; the 4x4 SAD rows before it 1.06 M) are in its branch handoff (`work/early-static2`, fast-analysis.md:799). The SAD rows cost more than twice the Hadamard level, which supports taking the SAD levels from analysis statistics.
+
+## Weighing against the alternatives
+
+| Option | Removes | Costs | Verdict |
+|---|---|---|---|
+| Proposal: one-position search at the co-located skip vector | HME and the 8x3 window on SBs that were skipped at a non-zero vector last time | One per-block record; a prediction, not the true skip vector | **Adopt, conditions below** |
+| (b) analysis a row ahead of coding | The same, with the true skip vector | Rate plan, global fit and structure lose whole-frame analysis (`encoder.rs:589` precedes `code_frame` at `:625`); leaves SVT's shape | No, unless a later profile demands it |
+| (c) skip test inside the analysis | The same | The engine test in two crates; needs codec prediction in nc-analysis | No |
+
+The proposal wins because it re-uses an existing search path (`SbSearch::OnePosition`, `motion.rs:820-821`) and its one record has three consumers:
+- the analysis gate;
+- the coding test's neighbour and co-located context gate;
+- the predicted-SAD accept.
+
+That is the justification the owner requires for a new central statistic.
+
+**Size of the prize, so it is sequenced honestly.** On the implementer's AV1 veryfast T1 profile the search proper is about 2 M of 20.0 M, and the zero-vector bypass already takes 63-83 % of static-clip area (fast-analysis, "Static blocks on disposable frames"). The proposal therefore reaches only SBs skipped at a moving vector: panning or merge-skip content. The 3.6 M no block exit reaches is nearly twice the whole search. Cut that first (`Fields::store` 0.90 M, trackers, the rate plan's readers); the gate comes after.
+
+## Conditions
+
+1. **The record is per reference slot, written at refresh, from the frame the slot holds**, as openh264 reads its reference picture's MB type. "Previous frame" is wrong under layers. A disposable frame writes none, which fits `PictureUse`.
+2. **The accept bound is not the zero gate's bound as it stands.** Those gates judge the scene SAD at the zero vector (`motion.rs:769-772`). At a displaced vector the scene SAD exists only for even vectors (`motion/scene_match.rs:44-48`). Compare like with like instead: this frame's one-position grid SAD against the same SB's analysis SAD from the frame that was skipped, within a ratio. This is openh264's predicted-SAD shape, and both SADs come from the same even-row kernel. The skip test's own SAD (full rows, possibly quarter-pel) serves the coding-side context gate only.
+3. **A guard against self-sustaining stale skips.** An SB that is never searched cannot discover that it started moving, and the coding-side free reject ("analysis found materially better") has nothing to compare on these SBs. Two measures:
+   - the SB's scene SADs must not have risen past the static limit's ratio since the skipped frame, else it takes the normal path;
+   - on these SBs the Hadamard level decides alone, and the label dump counts them separately so the fit sees them.
+4. **Whole SB at one vector, rescaled.** The gate fires only where every block of the SB was skipped at the same whole-sample vector, rescaled by the frame's `DistanceRatio` as seeds are (`analyzer.rs:1130-1131`). Anything else takes the normal path.
+
+## Changes to the design text
+
+- **C(i):** the `skipped` map / `skip_mv` row becomes one record per 16x16 per slot: skipped bit, skip vector, the test's SAD. Its consumers are the three above plus the reuse term's copy note, which it replaces.
+- **C(iii):** my "extend the bypass to `OnePosition`" is this proposal; replace my condition (scene SAD unchanged) with conditions 2 and 3.
+- **D row 6:** implementer 2 owns the record and writes it from the skip test. The analysis gate is build step 7, after implementer 1's typed views expose `Residual::search_path` and after the fixed-cost trims.
+- **Build step 7 check:** `frame_cost` on one panning clip and one static clip first. Run a fast loop only if the panning clip shows the search on previously skipped SBs is material; the loop must include a slow-start-of-motion clip for condition 3.
+- **E.1:** unchanged. Option (b) is decided on the profile after this gate, not now.
