@@ -31,6 +31,7 @@ use crate::motion::{AggregatedBlock, BLOCK, MotionBlock, SB, SB_LOG2, SbSearch, 
 use crate::mv::Mv;
 use crate::preanalysis::{BLOCK_LOG2, BlockStats, PreAnalysis};
 use crate::still::StillMap;
+use crate::still_change::StillChangeCounts;
 
 /// log2 of the side of the smallest aggregated field's blocks (16x16).
 const AGGREGATED_MIN_LOG2: u8 = BLOCK_LOG2 + 1;
@@ -227,15 +228,14 @@ impl<'a> Scene<'a> {
     }
 
     /// The change at the zero vector of every block in a superblock whose
-    /// zero vector the search accepted, as level SADs (the still part of
-    /// the picture, whose change is temporal noise), and the frame's block
-    /// count; `None` without a motion field or a scene grid.
+    /// zero vector the search accepted, as level SADs counted
+    /// (`still_change.rs`: the still part of the picture, whose change is
+    /// temporal noise), and the frame's block count; `None` without a
+    /// motion field or a scene grid.
     #[must_use]
-    pub fn still_changes(self) -> Option<(impl Iterator<Item = SceneSad> + 'a, usize)> {
-        let runs = self.motion?.still_changes(self.pre)?;
-        let blocks = self.pre.blocks.cells().len();
-        let sads = runs.flat_map(|run| run.map(|(_, sad)| SceneSad::new(u64::from(sad))));
-        Some((sads, blocks))
+    pub fn still_changes(self) -> Option<(&'a StillChangeCounts, usize)> {
+        let counts = self.motion?.still_change_counts(self.pre)?;
+        Some((counts, self.pre.blocks.cells().len()))
     }
 
     /// Each 8x8 block's motion as the scene has it (its vector judged

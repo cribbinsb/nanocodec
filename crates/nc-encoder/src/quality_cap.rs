@@ -11,8 +11,8 @@
 //! floor relative to the temporal noise of the still part of the picture,
 //! so a noisy still camera stops coding its noise.
 
-use nc_analysis::SceneSad;
 use nc_analysis::noise::{LUMA_SIGMA_PER_LEVEL_SIGMA, MEAN_ABS_DIFF_PER_SIGMA};
+use nc_analysis::still_change::StillChangeCounts;
 
 use crate::bpp_curve;
 use crate::params::RateParams;
@@ -28,9 +28,6 @@ const LEVEL_SAMPLES: f64 = nc_analysis::scene_change::LEVEL_SAMPLES as f64;
 /// Least share of the frame's 8x8 blocks whose best match is the zero
 /// vector for `residual_sigma` to estimate the noise from them.
 const MIN_STILL_FRACTION: f64 = 0.25;
-/// A block's level SADs below this are counted per value by
-/// [`residual_sigma`]: 4 per level sample.
-const COUNTED_SADS: usize = 64;
 
 /// The quality ceiling of rate control: the absolute floor
 /// (`rate.max_quality_qp`), the noise-relative one (`rate.noise_floor_scale`)
@@ -171,52 +168,21 @@ impl NoiseFloor {
 }
 
 /// Temporal noise of a frame, for the rate log: the median change per
-/// sample of the still blocks (`still_sads`, the scene's level SADs of the
-/// blocks whose superblock the search left at the zero vector, of the
-/// frame's `blocks`), as the luma sigma of the noise that would produce
-/// it. Unchanged
-/// content predicts itself exactly, so what those blocks still differ by is
-/// noise (sensor and source compression); moving content is left out.
-/// Unlike the analyzer's sensor-noise estimate (flattest blocks only, which
-/// already compressed sources leave clean), it also sees the grain and
-/// flicker of textured areas. `None` when too few blocks are still to tell.
-pub(crate) fn residual_sigma(
-    still_sads: impl Iterator<Item = SceneSad>,
-    blocks: usize,
-) -> Option<f64> {
-    // A block's level SAD: at most 16 * 255.
-    sigma_of_median(still_sads.map(|sad| sad.level() as u32), blocks)
-}
-
-/// [`residual_sigma`] of the blocks' level SADs.
-fn sigma_of_median(still_sads: impl Iterator<Item = u32>, blocks: usize) -> Option<f64> {
-    // The median by counting, in the one pass that reads the blocks: SADs
-    // below `COUNTED_SADS` (4 per level sample, far above any still block's
-    // noise) are counted per value, the rare larger ones kept for a
-    // selection that runs only when the median lies among them. Exact:
-    // the same rank of the same values as selecting over all of them,
-    // which cost more than reading the blocks (AV1 veryfast 720p, a static
-    // clip: 0.48 M instructions a frame, 0.22 M with the counts).
-    let mut counted = [0u32; COUNTED_SADS];
-    let mut large: Vec<u32> = Vec::new();
-    let mut still = 0usize;
-    for sad in still_sads {
-        still += 1;
-        match counted.get_mut(sad as usize) {
-            Some(count) => *count += 1,
-            None => large.push(sad),
-        }
-    }
-    if still == 0 || (still as f64) < MIN_STILL_FRACTION * blocks as f64 {
+/// sample of the still blocks (`still`, the scene's level SADs of the
+/// blocks whose superblock the search left at the zero vector, counted; of
+/// the frame's `blocks`), as the luma sigma of the noise that would produce
+/// it. Unchanged content predicts itself exactly, so what those blocks
+/// still differ by is noise (sensor and source compression); moving
+/// content is left out. Unlike the analyzer's sensor-noise estimate
+/// (flattest blocks only, which already compressed sources leave clean), it
+/// also sees the grain and flicker of textured areas. `None` when too few
+/// blocks are still to tell.
+pub(crate) fn residual_sigma(still: &StillChangeCounts, blocks: usize) -> Option<f64> {
+    if still.still() == 0 || (still.still() as f64) < MIN_STILL_FRACTION * blocks as f64 {
         return None;
     }
-    let middle = still / 2;
-    let median = value_at_rank(&counted, middle).unwrap_or_else(|| {
-        let counted_blocks = still - large.len();
-        let (_, &mut median, _) = large.select_nth_unstable(middle - counted_blocks);
-        median
-    });
-    Some(luma_sigma(f64::from(median)))
+    // A block's level SAD: at most 16 * 255.
+    still.median().map(|median| luma_sigma(f64::from(median)))
 }
 
 /// The luma noise sigma that gives a still block the level SAD
@@ -226,19 +192,6 @@ fn sigma_of_median(still_sads: impl Iterator<Item = u32>, blocks: usize) -> Opti
 fn luma_sigma(level_sad: f64) -> f64 {
     let level_sigma = level_sad / LEVEL_SAMPLES / f64::from(MEAN_ABS_DIFF_PER_SIGMA);
     f64::from(LUMA_SIGMA_PER_LEVEL_SIGMA) * level_sigma
-}
-
-/// The value at 0-based `rank` among the values `counts` counts
-/// (`counts[v]` of value `v`), or `None` when fewer are counted.
-fn value_at_rank(counts: &[u32], rank: usize) -> Option<u32> {
-    let mut below = 0usize;
-    for (value, &count) in counts.iter().enumerate() {
-        below += count as usize;
-        if rank < below {
-            return Some(value as u32);
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -315,35 +268,10 @@ mod tests {
     fn residual_sigma_needs_enough_still_blocks() {
         // A level SAD of 16 is 1 a level sample: a level sigma of
         // 1 / 1.128, a luma sigma of twice that.
-        let sigma = sigma_of_median(std::iter::repeat_n(16, 30), 100).unwrap();
+        let still = StillChangeCounts::of(std::iter::repeat_n(16, 30));
+        let sigma = residual_sigma(&still, 100).unwrap();
         assert!((sigma - 2. / f64::from(MEAN_ABS_DIFF_PER_SIGMA)).abs() < 1e-9);
-        assert!(sigma_of_median(std::iter::empty(), 10).is_none());
-    }
-
-    /// The counted median is the selected one, whichever side of
-    /// `COUNTED_SADS` it falls on.
-    #[test]
-    fn residual_sigma_is_the_median_of_the_still_sads() {
-        let mut state = 0x2545_f491u32;
-        let mut next = |range: u32| {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (state >> 8) % range
-        };
-        for (count, range) in [
-            (1, 300),
-            (2, 300),
-            (97, 64),
-            (500, 600),
-            (501, 4000),
-            (64, 2),
-        ] {
-            let sads: Vec<u32> = (0..count).map(|_| next(range)).collect();
-            let mut sorted = sads.clone();
-            sorted.sort_unstable();
-            let median = f64::from(sorted[sorted.len() / 2]);
-            let sigma = sigma_of_median(sads.iter().copied(), sads.len()).unwrap();
-            let expected = luma_sigma(median);
-            assert_eq!(sigma, expected, "{count} SADs below {range}");
-        }
+        assert!(residual_sigma(&still, 121).is_none());
+        assert!(residual_sigma(&StillChangeCounts::default(), 10).is_none());
     }
 }
