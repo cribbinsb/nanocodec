@@ -111,6 +111,14 @@ impl PlaneResampler {
         }
     }
 
+    /// Heap bytes of the plan's sample scratch: the horizontally resampled
+    /// rows awaiting the vertical pass (output width x input height, only
+    /// when the height changes) and one padded input row.
+    #[must_use]
+    pub fn scratch_bytes(&self) -> usize {
+        self.scratch_rows.capacity() + self.scratch_padded.capacity()
+    }
+
     /// Input dimensions `(width, height)` this plan expects.
     #[must_use]
     pub const fn in_size(&self) -> (usize, usize) {

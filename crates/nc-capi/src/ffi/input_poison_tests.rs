@@ -9,8 +9,11 @@
 //! after its call would read the poison (or the next input) and change the
 //! packets. It proves the encoder does not depend on the caller's memory
 //! after the call; it does not prove that no copy is kept (a copy made
-//! during the call codes the same packets), which `nc-cli`'s
-//! `encoder_heap_bound.rs` bounds. The safe-Rust half, with every codec
+//! during the call codes the same packets): that is `nc-cli`'s
+//! `retained_samples.rs` (the encoder's own account of what it keeps,
+//! `Encoder::retained_samples`) and the heap census of
+//! docs/handoff/zero-copy-input.md, "Proof". The safe-Rust half, with every
+//! codec
 //! and structure, is `nc-cli`'s `input_not_read_after_call.rs`.
 
 use std::ffi::CString;

@@ -53,6 +53,12 @@ impl HalfSizeProbe {
         })
     }
 
+    /// Heap bytes of the halved source and of the stream-size plane a
+    /// half-size picture is displayed into.
+    pub(crate) fn allocated_bytes(&self) -> (usize, usize) {
+        (self.half.allocated_bytes(), self.shown.allocated_bytes())
+    }
+
     /// A frame coded at the stream size: its `source` and reconstruction
     /// `recon` (stream-size luma views).
     pub(crate) fn full_size(

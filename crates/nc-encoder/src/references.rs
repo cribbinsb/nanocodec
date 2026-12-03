@@ -131,6 +131,12 @@ impl ReferencePool {
             .expect("one picture more than slots, so one is always free");
     }
 
+    /// Heap bytes of the pool's pictures (one per slot and the one being
+    /// coded).
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        self.pictures.iter().map(Picture::allocated_bytes).sum()
+    }
+
     /// The most recently finished picture (borders extended only if it
     /// became a reference, [`Self::finish`]).
     pub(crate) fn last(&self) -> &Picture {

@@ -278,6 +278,31 @@ fetches a superblock at a time. `PlaneErrorSums` adds any band in any order.
   SHA-256 for H.264, HEVC, VVC, AV1, VP9 and AV2 (12 of 12), and the same as the
   build before this step read from the pipe.
 
+## Proof
+
+What shows that no input is kept, and what each part does and does not show.
+
+- **The frame is read during the call only.** `crates/nc-cli/tests/input_not_read_after_call.rs`
+  (every codec and structure) and `crates/nc-capi/src/ffi/input_poison_tests.rs` (the C ABI,
+  the one interface handed raw pointers): the same stream from one buffer overwritten with
+  garbage after every `encode_raw` / `look_ahead` as from untouched buffers. A copy made
+  during the call would pass these.
+- **The encoder's own account.** `Encoder::retained_samples()` (`nc-encoder`
+  `encoder/retained.rs`) adds up, from the buffers themselves, the allocated bytes of every
+  picture, plane and level the engine and the analysis hold between frames, by category:
+  reference reconstructions, other reconstructions (visible crops, a switched picture, spatial
+  layers' visible pictures, proxy upscaler rows), downscaled input levels (analyzer, phase
+  levels, the look-ahead's pair), resampled input (a scaled or lower spatial layer's own
+  smaller picture and the resamplers' rows), the fetch's work buffers, the adaptive-resolution
+  probe's halved source, its stream-size displayed plane (`derived_stream_size`: derived from
+  the input, not a copy; AV1 only; to be removed), and `full_resolution_input`, which must be
+  0. A buffer added to either crate belongs in one category.
+  `crates/nc-cli/tests/retained_samples.rs` checks each category against its formula
+  (`tests/retained/model.rs`, sizes from real planes of the same geometry) at 1280x720: flat,
+  L1T3, AV1 with a source scaler and with two spatial layers, and the look-ahead held.
+- **Outside the account:** the codec backends' own buffers (mode grids, syntax stores, filter
+  scratch). They are covered by the heap census below, not by a test.
+
 ## Step 2b2.3 (engine)
 
 - `Encoder::encode_raw` codes from the caller's `RawFrame` in place (`CodedSource::Raw`,

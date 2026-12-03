@@ -202,6 +202,13 @@ impl<T: Sample> Picture<T> {
         })
     }
 
+    /// Heap bytes this picture holds ([`Plane::allocated_bytes`] of its
+    /// planes).
+    #[must_use]
+    pub fn allocated_bytes(&self) -> usize {
+        self.planes.iter().map(Plane::allocated_bytes).sum()
+    }
+
     /// Luma width.
     #[must_use]
     pub fn width(&self) -> usize {

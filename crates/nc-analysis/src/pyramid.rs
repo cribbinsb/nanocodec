@@ -76,6 +76,12 @@ impl Pyramid {
         })
     }
 
+    /// Heap bytes the two levels hold.
+    #[must_use]
+    pub fn allocated_bytes(&self) -> usize {
+        self.half.allocated_bytes() + self.quarter.allocated_bytes()
+    }
+
     /// Forget the levels: `luma` holds a new frame.
     pub fn invalidate(&mut self) {
         self.built = Levels::None;

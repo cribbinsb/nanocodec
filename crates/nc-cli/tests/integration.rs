@@ -23,6 +23,7 @@ mod rate_control_cli;
 mod raw_input;
 mod recode_identity;
 mod restoration_cli;
+mod retained_samples;
 mod scene_change;
 mod sse_log_cli;
 mod static_recovery;

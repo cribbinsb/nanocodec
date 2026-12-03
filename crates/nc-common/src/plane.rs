@@ -97,6 +97,13 @@ impl<T: Sample> Plane<T> {
         })
     }
 
+    /// Heap bytes this plane holds: its samples, borders and alignment
+    /// slack (what an account of an owner's memory adds up).
+    #[must_use]
+    pub fn allocated_bytes(&self) -> usize {
+        self.buf.allocated_bytes()
+    }
+
     /// Visible samples per row.
     #[must_use]
     pub fn width(&self) -> usize {

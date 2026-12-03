@@ -127,6 +127,18 @@ impl SourceBuffers {
         Self::default()
     }
 
+    /// Heap bytes these buffers hold between frames: the edge blocks of
+    /// each plane and the NV12 chroma band.
+    #[must_use]
+    pub fn allocated_bytes(&self) -> usize {
+        let edges = self
+            .edges
+            .iter()
+            .map(|plane| plane.right.samples.capacity() + plane.bottom.samples.capacity());
+        let band = self.band.planes.iter().map(Vec::capacity);
+        edges.chain(band).sum()
+    }
+
     /// Start reading `frame` (8-bit 4:2:0), padded as `padding` says: the
     /// edge blocks and the chroma band of the frame read before are
     /// forgotten, and those built of this one stay borrowed with it, so

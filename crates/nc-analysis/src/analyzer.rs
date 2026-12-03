@@ -351,6 +351,19 @@ impl Analyzer {
             .refresh(refresh, self.serial, &mut self.input_levels);
     }
 
+    /// Heap bytes of every sample buffer the analyzer keeps between
+    /// frames, all of them downscaled levels of inputs: the input's half
+    /// and quarter level, one pair per reference slot and one for the next
+    /// refresh, and the phase half levels of the scene matches once a frame
+    /// has asked for them. No input is kept at its own resolution.
+    #[must_use]
+    pub fn level_bytes(&self) -> usize {
+        let slots = self.levels.pyramids.iter();
+        self.input_levels.allocated_bytes()
+            + slots.map(Pyramid::allocated_bytes).sum::<usize>()
+            + self.phase_levels.allocated_bytes()
+    }
+
     /// Set how much the motion search does (default: SVT M12's search).
     /// Out-of-range window sizes are clamped.
     pub fn set_search_config(&mut self, config: SearchConfig) {

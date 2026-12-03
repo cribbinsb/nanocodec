@@ -11,6 +11,7 @@
 //! swaps the whole [`LayerState`] on layer switch so all layers share the exact
 //! partition planner, leaf mode decision, AQ, reuse term and recode machinery.
 
+use super::RetainedSamples;
 use crate::aq::BlockAq;
 use crate::config::{ConfigError, EncoderConfig, FrameRate};
 use crate::feedback::ReferencedFrames;
@@ -514,6 +515,26 @@ impl SpatialSession {
             self.parked[usize::from(self.active_spatial_id)] = Some(prev);
             self.active_spatial_id = spatial_id;
         }
+    }
+
+    /// What the session keeps beside the active layer: the parked layers'
+    /// buffers, every layer's visible reconstruction, and the scratch of
+    /// the source downscalers and of the proxy upscalers
+    /// (`RetainedSamples`).
+    pub(super) fn retained_samples(&self, stream: (usize, usize)) -> RetainedSamples {
+        let mut kept = RetainedSamples::default();
+        for layer in self.parked.iter().flatten() {
+            kept += layer.retained_samples(stream);
+        }
+        let visible = self.visible_recon.iter().flatten();
+        kept.other_reconstructions += visible.map(Picture::allocated_bytes).sum::<usize>();
+        let upscalers = self.up_resamplers.iter();
+        kept.other_reconstructions += upscalers.map(LumaUpscaler::scratch_bytes).sum::<usize>();
+        let downscalers = self.down_resamplers.iter();
+        kept.resampled_input += downscalers
+            .map(PictureResampler::scratch_bytes)
+            .sum::<usize>();
+        kept
     }
 
     pub(super) fn output_reconstruction(&self) -> &Picture {

@@ -168,6 +168,16 @@ impl PictureResampler {
     /// caller's frame is read where it lies) into the top-left `dst_size` of
     /// `dst` with zero heap allocations, edge-extending into `dst`'s
     /// right/bottom padding when `dst` is a padded coded-resolution buffer.
+    /// Heap bytes of the planes' resampling scratch (none for the 2x2 mean
+    /// or a copy).
+    pub(crate) fn scratch_bytes(&self) -> usize {
+        let scratch = |plane: &PlaneScale| match plane {
+            PlaneScale::Lanczos(resampler) => resampler.scratch_bytes(),
+            PlaneScale::Copy | PlaneScale::Box2x => 0,
+        };
+        self.planes.iter().map(scratch).sum()
+    }
+
     pub(crate) fn scale(&mut self, dsp: &Dsp, source: &mut SourceFetch<'_>, dst: &mut Picture) {
         let padded = (dst.width(), dst.height()) != self.dst_size;
         let (src_size, kernels) = (source.coded_size(), (dsp, self.kernels));
@@ -235,6 +245,17 @@ impl LumaUpscaler {
     /// Upscale the luma of `src` into the top-left `dst_size` of `dst`
     /// (with zero heap allocations), edge-extending into `dst`'s
     /// right/bottom padding when `dst` is a padded coded-resolution buffer.
+    /// Heap bytes of the upscaling scratch.
+    pub(crate) fn scratch_bytes(&self) -> usize {
+        match &self.method {
+            LumaUpscale::Lanczos(resampler) => resampler.scratch_bytes(),
+            LumaUpscale::Bilinear2x(rows) => {
+                let samples: usize = rows.iter().map(Vec::capacity).sum();
+                samples * size_of::<u16>()
+            }
+        }
+    }
+
     pub(crate) fn scale(&mut self, dsp: &Dsp, src: &Picture, dst: &mut Picture) {
         let (out_w, out_h) = self.dst_size;
         let padded = (dst.width(), dst.height()) != (out_w, out_h);

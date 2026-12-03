@@ -174,8 +174,8 @@ pub use config::{
 pub use csf::{CsfWeights, csf_weight};
 pub use effort_class::LIGHT_PREFIX;
 pub use encoder::{
-    EncodedFrame, Encoder, FrameMetadata, LayerFrameMetadata, SpatialReferenceStats,
-    validate_params,
+    EncodedFrame, Encoder, FrameMetadata, LayerFrameMetadata, RetainedSamples,
+    SpatialReferenceStats, validate_params,
 };
 pub use encoder_info::{ENCODER_INFO_UUID, ENCODER_NAME};
 pub use feedback::ReferencedFrames;

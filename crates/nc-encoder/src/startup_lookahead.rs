@@ -61,6 +61,14 @@ impl StartupLookahead {
         }
     }
 
+    /// Heap bytes of the levels held (0 once the first frame took them).
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        match self {
+            Self::On(Some(levels)) => levels.allocated_bytes(),
+            Self::On(None) | Self::Off => 0,
+        }
+    }
+
     /// The second source frame's levels, if it was handed over and not yet
     /// taken.
     pub(crate) fn take(&mut self) -> Option<Pyramid> {

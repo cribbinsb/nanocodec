@@ -93,6 +93,7 @@ mod receiver_reports;
 mod recon_analysis;
 mod reconfigure;
 mod reference_choice;
+mod retained;
 mod search_seeds;
 mod skip_run;
 #[path = "spatial_encode.rs"]
@@ -108,6 +109,7 @@ pub(crate) use search_seeds::{MAX_TILING_SQUARES, search_vector, search_vectors}
 use staging::{Padding, analysed_size, source_padding};
 
 pub use construct::validate_params;
+pub use retained::RetainedSamples;
 use spatial_encode::SpatialSession;
 pub use spatial_encode::{LayerFrameMetadata, SpatialReferenceStats};
 

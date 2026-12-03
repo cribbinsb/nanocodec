@@ -223,6 +223,17 @@ impl Padding {
         })
     }
 
+    /// Heap bytes of the cropped reconstruction (one picture, lent or
+    /// spare).
+    pub(super) fn allocated_bytes(&self) -> usize {
+        let lent = self.visible_recon.get();
+        let spare = self.spare_recon.borrow();
+        lent.into_iter()
+            .chain(spare.as_ref())
+            .map(Picture::allocated_bytes)
+            .sum()
+    }
+
     pub(super) fn reconstructed(&mut self) {
         if let Some(visible) = self.visible_recon.take() {
             *self.spare_recon.get_mut() = Some(visible);

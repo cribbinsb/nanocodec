@@ -99,6 +99,12 @@ fn phase_of(x: isize, y: isize) -> usize {
 }
 
 impl PhaseLevels {
+    /// Heap bytes of the levels made so far.
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        let planes = self.planes.iter().flatten();
+        planes.map(Plane::allocated_bytes).sum()
+    }
+
     /// Make the `needed` levels from the input's luma, by the level's own
     /// kernel, and lend them.
     fn build(
