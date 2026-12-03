@@ -1289,8 +1289,10 @@ Measured per layer and per frame, H.264, HEVC, VP9 and VVC under one forced stru
 - Compute: H.264 saves 16 % of instructions against its shipped flat arm, the others about
   4 %, because HEVC and VVC T0 frames cost a third more under layering (their residual path
   costs about twice H.264's instructions per coded byte).
-- VP9: every inter frame of a layered stream is error resilient (contexts reset each frame,
+- VP9: every inter frame of a layered stream was error resilient (contexts reset each frame,
   no previous-frame vectors), worth +10.8 % dJ by itself; without it (top layer no longer
-  droppable) layers are about neutral (+0.82 %).
+  droppable) layers are about neutral (+0.82 %). Since 2026-12-03 only frames that do not
+  predict from the frame before them carry the flag (the base frames; +10.18 %): the
+  standard allows no less for a droppable top layer.
 - HEVC faster: fixed L1T2 ranks -1.70 [-4.40, +0.77] against shipped, better than H.264's
   gate values there (+0.13 with two layers, +1.37 with three): a screen candidate.

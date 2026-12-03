@@ -703,7 +703,13 @@ Nothing is switched on in a preset. AV1 veryfast meets the rule on the timed fig
 no verdict; it needs the same arm again on a quiet PC (or the paid screen), and a look at the
 flagged clip:
 `python3 -m nceval.quick --local --codec av1 --commit main --arm
-veryfast:chroma.feedback_disposable=0,av1.cdef_candidate_per_layer=1`. AV1 faster stays off
+veryfast:chroma.feedback_disposable=0,av1.cdef_candidate_per_layer=1`.
+The flagged clip, looked at (`frame_cost --labels`, 90 frames, 800 kbps, base against the
+switch and against the bundle): luma error and bytes are the same within 0.1 to 0.2 % in
+every layer for both (mean inter luma MSE 5.531 -> 5.524 switch, 5.526 bundle; bytes +0.17 %
+/ +0.08 %; worst single frame +4.9 % MSE, frame 73, a T2), at qindex 73 / 119 / 137 and 41.5
+dB. Nothing visible in luma at this rate from either change; which metric or rate carries
+the +8.8 % is not known (chroma is not in the tool's table). AV1 faster stays off
 (monotone: a CPU-saving lever on from the fast end to veryfast only).
 
 ### Should HEVC faster, VP9 veryfast and VVC faster run gated layers? No (measured)
@@ -915,7 +921,24 @@ Defects found:
    L1T2 against shipped flat goes from +11.34 % to dJ +0.82 %, instructions -2.14 %, score
    -0.06 [-2.62, +2.49]. So VP9 can have layers as a coding structure (efficiency about
    neutral, a little compute) or as scalability (droppable, 11 % dearer), not both; which
-   the VP9 presets want is the owner's call. Nothing landed.
+   the VP9 presets want is the owner's call.
+   **Follow-up, landed (exact at every shipped preset):** only a frame that does not predict
+   from the frame coded before it is error resilient now (`begin_frame`,
+   `reference.distance != 1`): the leaves of a layered stream keep their reference's vectors
+   and lose the flag, the base frames keep it. It cannot go further within the standard:
+   `use_prev_frame_mvs` is derived, not signalled (our decoder, `decoder/mod.rs`: no flag,
+   same size, last frame shown), so a base frame without the flag reads the vectors of the
+   leaf decoded before it, which a base-layer receiver never decoded (probe 2 fails exactly
+   there: `vp9-medium-l1t2: max_t0` in ffmpeg), and the flag itself resets all four contexts
+   (`setup_past_independence`), so a context index per layer cannot survive a base frame.
+   With the change, landing conformance 242/242 and 242/242 with `layers.count=3
+   layers.adaptive=1` (every operating point, the base layer alone included, in vpxdec,
+   ffmpeg and ours). Fast loop, forced L1T2 against shipped flat: +11.34 % -> dJ +10.18 %,
+   instructions -3.61 %, score +8.69 [+3.80, +12.56] (against flat without cadence +6.55 %):
+   the base frames' reset is nearly all of the cost. AV1 and AV2 do not have the pattern:
+   each saves its CDFs per reference slot and an inter frame starts from its reference's
+   (`slot_cdfs`, `primary_ref_frame`; `slot_contexts`), nothing is reset on a layered frame
+   and no preset turns CDF adaptation off on one.
 2. **HEVC and VVC: the compute saving is a quarter of H.264's because the T0 frames cost a
    third more, not because the leaves are dear.** Layering moves bytes into T0 frames (1.8
    times a flat frame's), and these codecs pay about twice H.264's instructions per extra
@@ -927,7 +950,26 @@ Defects found:
    14 % instead of 6.5 %. The residual is transformed, quantized and bit-estimated in the
    decision and again in the coding. For the HEVC / VVC owners: the trial transforms of a
    leaf whose decision is not in doubt; this is not layer-specific (it prices every coarse
-   to fine change of rate).
+   to fine change of rate). The T0 frame's absolute self cost by stage (HEVC faster, M Ir a
+   frame, flat -> layered; names grouped by pattern, as the absolute profile):
+
+   | stage | static: flat -> L1T2 | moving: flat -> L1T2 |
+   |---|--:|--:|
+   | forward / inverse transforms, quantization, sign hiding, level shave | 7.26 -> 12.86 (+5.60) | 5.63 -> 10.12 (+4.49) |
+   | residual writing and bit estimation (CABAC) | 3.93 -> 6.77 (+2.84) | 3.57 -> 5.79 (+2.23) |
+   | residual and reconstruction sample work (difference, add, copies) | 1.65 -> 2.65 (+1.00) | 1.92 -> 2.95 (+1.03) |
+   | in-loop filters (deblocking, SAO) | 4.33 -> 5.79 (+1.47) | 4.96 -> 6.37 (+1.41) |
+   | mode decision (motion compensation, sub-pel, variance, ranking, intra) | 8.57 -> 10.31 (+1.74) | 13.12 -> 17.58 (+4.46) |
+   | analysis motion search | 3.35 -> 3.56 (+0.22) | 4.84 -> 5.28 (+0.44) |
+   | other | 10.19 -> 12.13 (+1.94) | 11.56 -> 14.45 (+2.89) |
+   | frame | 39.27 -> 54.08 (+14.80) | 45.59 -> 62.55 (+16.95) |
+
+   So it is more residual, not a longer search: the analysis search grows 0.2 to 0.4 M
+   (hierarchical searches 16.6 -> 22.9 % of superblocks static, 53.5 -> 60.0 % moving), the
+   residual path 9.4 M of the 14.8 M on the static clip (64 %) and 7.8 M of 17.0 M on the
+   moving one (46 %), where the mode decision adds 4.5 M (intra area 7.7 -> 13.8 %). The area
+   coded with a residual rises 43 -> 59 % (static) and 38 -> 51 % (moving) at a quantizer 0.6
+   to 0.9 lower.
 3. **The static skip does not carry the leaves outside H.264**, but it is not the missing
    lever either: forced L1T2 with `decision.static_skip=1` against without, HEVC faster dJ
    +0.15 %, instructions -1.15 %; VVC faster +0.25 % / -1.40 %. It is offered on a quarter
