@@ -20,9 +20,9 @@
 //!    where the noise-aware map still recognises still blocks.
 //!
 //!    With [`GateCell`] other than the SB (`analysis.zero_gate_cell`), an SB
-//!    whose average passes a gate is judged by its worst cell instead (the
-//!    zero-vector grid, which the static and one-position paths need anyway,
-//!    computed first), so a small mover on a still background is not averaged
+//!    whose average passes a gate is judged by its worst cell instead (that
+//!    cell size's maximum alone, read from the scene SADs in place), so a
+//!    small mover on a still background is not averaged
 //!    away by the still area around it and one motion gets one verdict
 //!    whatever the SB size (scene-sanity 2026-11-22: 160 small movers over
 //!    still paving gave many movers the zero vector unsearched).
@@ -913,7 +913,7 @@ impl SbSearchContext<'_, '_> {
             gates.cell != GateCell::Superblock && per_sample < gates.skip_hme_per_sample
         });
         let gated = judged_cells.map_or(per_sample, |judged| {
-            self.worst_cell_per_sample(&judged.grid(), gates.cell)
+            judged.worst_cell_per_sample(gates.cell)
         });
         // An SB whose blocks pre-analysis finds all static is still
         // whatever its SADs (with `GateCell::Noise` its worst cell is then
@@ -953,52 +953,6 @@ impl SbSearchContext<'_, '_> {
             gate_inputs: gate_inputs.filter(|_| config.gate_net.record_inputs),
         };
         (stats, centre, best)
-    }
-
-    /// The largest level SAD per level sample of `grid`'s `cell` blocks
-    /// (the gates' zero-vector grid); with [`GateCell::Noise`] only of the
-    /// 8x8 blocks pre-analysis finds moving (0 when none does).
-    fn worst_cell_per_sample(&self, grid: &SbBest, cell: GateCell) -> f32 {
-        // A cell of `blocks` 8x8 blocks holds that many times their level
-        // samples.
-        let per_sample = |sad: u32, blocks: usize| sad as f32 / (blocks * LEVEL_SAMPLES) as f32;
-        let largest = |sads: &[u16]| u32::from(sads.iter().copied().max().unwrap_or(0));
-        match cell {
-            GateCell::Superblock => per_sample(grid.0.sad(AT_64), BLOCKS_PER_SB * BLOCKS_PER_SB),
-            GateCell::Block16 => {
-                // A 16x16 cell across the picture's edge (the last block
-                // row of 1080p) sums only its 8x8 blocks inside: per level
-                // sample of those, as the SB's average counts its blocks
-                // inside, not of all four (half the change per sample).
-                let visible = self.visible();
-                let cells = grid.0.small[AT_16..AT_32].iter().enumerate();
-                cells
-                    .map(|(i, &sad)| {
-                        let (c, r) = (2 * (i % 4), 2 * (i / 4));
-                        let inside = [(c, r), (c + 1, r), (c, r + 1), (c + 1, r + 1)]
-                            .iter()
-                            .filter(|&&(c, r)| visible[r * BLOCKS_PER_SB + c] != 0)
-                            .count();
-                        if inside == 0 {
-                            0.0
-                        } else {
-                            per_sample(u32::from(sad), inside)
-                        }
-                    })
-                    .fold(0.0, f32::max)
-            }
-            GateCell::Block8 => per_sample(largest(&grid.0.small[..AT_16]), 1),
-            GateCell::Noise => {
-                let blocks = &self.inputs.pre.blocks;
-                let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
-                let moving = (0..AT_16).filter(|&i| {
-                    let (c, r) = (c0 + i % BLOCKS_PER_SB, r0 + i / BLOCKS_PER_SB);
-                    c < blocks.cols() && r < blocks.rows() && !blocks.get(c, r).is_static()
-                });
-                let worst = moving.map(|i| grid.0.small[i]).max().unwrap_or(0);
-                per_sample(u32::from(worst), 1)
-            }
-        }
     }
 
     /// Mask of the SB's 64 8x8 blocks inside the picture (`u16::MAX`) or

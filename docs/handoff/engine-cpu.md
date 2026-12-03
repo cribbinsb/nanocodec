@@ -1116,3 +1116,31 @@ not landed.
 - A test path would need qemu-user for correctness (earlier SVE2 checkasm runs under QEMU are
   recorded in `docs/handoff/h264-vs-openh264.md`; the command is not written down and the PC
   has no qemu on its PATH) and a paid Graviton4 box for timing (owner's decision).
+
+## Gate and pre-analysis exact fixes 2026-12-03 (review)
+
+An external review of main 92e929b30 and its linked x86 binary named four exact fixes; each
+claim was checked in the code and the binary first. Item 4 (AV2/AV1 CDEF NV12 band-local
+scoring) went to another agent.
+
+- **Zero-vector gate reads the scene SADs in place** (`motion/zero_sads.rs`). Confirmed:
+  `JudgedSads::of` made eight `memcpy` calls per SB into a 64-cell array, and on the cell
+  presets (`zero_gate_cell` 32: AV1 and AV2 fast, faster) `JudgedSads::grid` built a 528-byte
+  `GridBest` (vector tags, 32x32 and 64x64 sums) for one maximum. Now the SB sum adds whole
+  rows as fixed-width arrays, and the 16x16 maximum of a whole SB is one pass of row-pair
+  sums (one division: a constant divisor keeps the order); edge SBs keep the visible-block
+  denominator of 92e929b30. A first version that summed with `flat_map` over the rows'
+  slices did not vectorise and cost more than the copy (H.264 veryfast +28 k Ir/frame);
+  the first 16x16 version accumulated cell by cell with index checks (AV1 fast static
+  +45 k). 387/387 identical.
+- **Measuring it.** Callgrind on every affected rung showed the gate itself cheaper (H.264
+  veryfast / HEVC faster: `of` + its `memcpy` 57-62 k -> `sad` 33 k Ir per T0 frame; AV1/AV2
+  fast: `of` + `grid` + the cell code inside `run` 130-170 k -> 74 k), but the T0 totals of
+  H.264 and HEVC +0.06..+0.12 %: the rebuild changed the codegen of an untouched
+  function, `PrePass::new` (its 115,200-byte block grid fill became a `memset` call, `rep
+  stosb`), and callgrind counts each `rep stosb` byte as an instruction (+97..115 k "Ir" per
+  frame, exactly the grid's bytes). The hardware count (`perf stat -e instructions:u`, 60
+  frames, 3 runs, same binaries) is the check for that: H.264 veryfast crowd 2,281.75 M ->
+  2,277.44 M (-0.19 %), static -0.17 %; HEVC faster crowd -0.17 %, static -0.12 %. Callgrind
+  AV1 fast T0 -0.03 % crowd, -0.10 % static; AV2 fast T0 -0.01 % crowd, -0.06 % static
+  (base: main 609180c0d built in the same way on the build box).
