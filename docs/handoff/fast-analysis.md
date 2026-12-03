@@ -1088,8 +1088,9 @@ accept gate for luma); the 4x4 SAD rows are gone from the early path (they remai
 background's shipped test, `decision.static_skip`, H.264). The bounds are derived once a
 frame and settings class. **The switch is now `decision.early_skip`: the frequency threshold
 in dead zones (0 off, 1 = the form above; the old `decision.static_skip_early` value 3 was the
-SAD band's scale, which no longer decides anything).** `nonbase.decision.early_skip` is the
-role form.
+SAD band's scale, which no longer decides anything).** (A role form,
+`nonbase.decision.early_skip`, was screened once and is WITHDRAWN: see "State at 2026-12-03
+09:45" below.)
 
 **The three losers, per coded outcome** (HEVC faster, rec2, the frequencies form; every record
 frame is layer 0; shares of all area / of the frames' J):
@@ -1111,7 +1112,8 @@ frame is layer 0; shares of all area / of the frames' J):
 - The replayed loss is one frame's (0.04-0.16 % of J) while the loops lose about 2 % on these
   clips: the replay does not carry a skipped block's error into the frames that predict from
   it. Not measured which part of the loop's loss that is.
-- So the lever is the threshold itself (`decision.early_skip` under 1, and its role prefix),
+- So the lever is the threshold itself (`decision.early_skip` under 1; NOT a role prefix: struck
+  out by the owner, see "State at 2026-12-03 09:45"),
   ranked by loop: results below.
 
 **Design step "the reject ratio shared with `analysis_zero_prune`": measured, not shared.**
@@ -1173,14 +1175,156 @@ instructions, both sides `analysis.recon_reference=1`; ranking only;
   moving clips (fit_pan +5.2 %, mot20 +5.0 %, fit_crowd +4.1 %; not re-profiled since the
   SAD rows went).
 
+### State at 2026-12-03 09:45: on main, HEVC faster and fast pinned; what the next agent does
+
+**START HERE.** Everything above this heading in this section is the history of how the test
+was built; this is where it stands.
+
+**The owner's rules for this work (binding, the coordinator's wording of 2026-12-03):**
+- The design: a real skip test at the codec's skip vector, with a Hadamard-type residual
+  check, BEFORE search and mode decision, as ONE engine mechanism; the static-background test
+  is only its zero-vector case. "Stop inventing new mechanisms for everything, strongly prefer
+  single unified solutions done once, centrally, and re-using those statistics. A new or per
+  codec thing needs to have an explicit justification." No old code left beside new.
+- "how about ACTUALLY LOOKING at the details of where this is worse, figuring out the
+  decisions it got wrong and fixing in an offline test - STOP 'randomly guessing'": NO screen
+  of a variant that has not first been shown offline to fix identified wrong decisions.
+- "restricting to non base frames was a horror bodge"; "i already told you you can't 'randomly
+  special case' off things without a compelling written reason": no role-, frame-type-,
+  codec-, preset- or content-specific switch-off or threshold as a way to make a number pass.
+  If the analysis shows a real, explainable mechanism whose correct form depends on such a
+  property, it goes to the coordinator WITH the evidence and the written reason, for the owner
+  to decide; it is not something to try.
+- Anything that varies from the design above is brought to the coordinator first: no redesign
+  without asking.
+- Never run `land.sh` or cargo locally beside a timed screen (two screens were void for it):
+  land between screens.
+
+**On main:**
+
+| commit | what |
+|---|---|
+| 83c0592c6 | the mechanism, off in every preset (`decision.early_skip`, dead zones; H.264's own `P_Skip` test deleted; `predict_at` in all six codecs; AV2's armed skip writes syntax only). `Exact:` identity 387/387; forced on, conformance 732/732 |
+| bca073540 | HEVC faster: `decision.early_skip = 1` |
+| d6fd07695 | exact: an early offer at the zero candidate passes the shipped static test (`decision.static_skip`, H.264) first, the frequencies only on what it declines |
+| 0e4b866a7 | HEVC fast: `decision.early_skip = 1` (medium does not take it: the switch rung) |
+
+Branch history before the squash: tag `early-static2-pre-rebase`. Not done before the first
+pin: the long-window loop (`--fast-loop --long-window`, refused by the launch gate at 25 min;
+the coordinator: it can wait). `static_recovery` with the pin at HEVC faster: 13 passed.
+
+**Adoption screens, 2026-12-03** (`nceval.quick --local`, draw 2026-12-03, timed on the PC;
+dJ / timed dCPU / score [95 %]; JSON and logs `~/nanocodec-data/scratch/early-static2/sc-*`):
+
+| rung | arm | commit | clips | dJ | dCPU | score | verdict |
+|---|---|---|--:|--:|--:|---|---|
+| HEVC faster | early_skip=1 | 83c0592c6 | 63 | +0.09 % | -2.34 % | -0.63 [-1.00, -0.31] | IMPROVES (time -1.55 %, instructions -0.49 %, agree): pinned |
+| HEVC fast | early_skip=1 | d6fd07695 | 63 | +0.15 % | -3.20 % | -0.65 [-1.06, -0.29] | IMPROVES (time -1.93 %, instructions -2.63 %): pinned |
+| HEVC medium | early_skip=1 | d6fd07695 | 16 | +0.46 % | -2.39 % | +0.21 [-0.42, +1.05] | DOES NOT IMPROVE |
+| AV1 veryfast | early_skip=1 | 83c0592c6 | 16 | +0.24 % | -0.14 % | +0.16 [-0.74, +1.04] | DOES NOT IMPROVE |
+| AV1 veryfast | nonbase.decision.early_skip=1 | d6fd07695 | 16 | +0.53 % | -0.29 % | +0.36 [-0.67, +1.34] | DOES NOT IMPROVE; arm WITHDRAWN (a guess from a frame-type split; recorded as a negative, never to be screened or landed again) |
+| H.264 veryfast | early_skip=1 | 83c0592c6 | 16 | +0.30 % | +0.55 % | +0.49 [-0.75, +1.52] | no verdict by the tool (time -1.43 %, instructions +3.57 %); above 0 under either reading (rerun on a quiet machine; the first run, void, is `sc-h264-veryfast-void.*`) |
+| H.264 veryfast | early_skip=1, with d6fd07695 | d6fd07695 | 63 | +0.15 % | -2.30 % | -0.65 [-1.65, +0.21] | not adopted: upper bound above 0, and the CPU check disagrees (time +0.75 %, instructions +3.35 %) |
+| VVC faster | early_skip=1 | 83c0592c6 | 16 | +0.24 % | -0.74 % | +0.16 [-0.22, +0.60] | DOES NOT IMPROVE (rerun; first run void, `sc-vvc-faster-void.*`) |
+| AV2 faster | early_skip=1 | 83c0592c6 | 16 | +0.47 % | -0.81 % | +0.33 [-0.14, +0.83] | DOES NOT IMPROVE |
+| VP9 veryfast | early_skip=1 | 83c0592c6 | 16 | -0.00 % | +1.19 % | +0.49 [+0.09, +0.84] | DOES NOT IMPROVE (costs CPU) |
+
+HEVC faster's worst clips (dJ / dCPU): fit_pan_pp22_068 +1.96 / -4.7, volleyball +1.88 /
+-10.2, vc1k_android_indoor_slowmotion (dark) +1.69 / +0.1, crowd_pp22_027 +1.58 / -3.4.
+AV1 veryfast per clip (step 1 of the procedure, done), all frames: worst pool_otw_homes_00168
++3.49 / +0.9, external_nyc_crowd_720p +1.15 / -3.6, static_meva_hospital +0.91 / +1.6,
+vc1k_android_..._goodlight_720x1280 +0.66 / +0.0, crowd_mot20_06 +0.25 / +2.1; best
+static_chirla_s000c3 -2.29 / -3.1, pool_dancers -0.21 / -3.1. The withdrawn non-base arm:
+worst vc1k_android_..._darklight_1280x720 +5.09 / -1.5, pool_otw_homes_00168 +3.18 / +1.2,
+static_meva_hospital +1.87 / +0.3, external_nyc_crowd_720p +1.11 / -3.5; best
+static_chirla_s000c3 -3.19 / -3.1, pool_dancers -0.39 / -2.2.
+
+**Profiles** (`frame_cost.py`, build box, 24 frames, shipped settings, gate build of
+83c0592c6, `decision.early_skip` 1 against 0; Ir per frame; logs `scratch/early-static2/
+p1-{st,mv,or}-{av1,h264}.log`, data `remote-out/p1-*` in the worktree):
+
+| codec, clip | T0 | T1 | T2 | whole |
+|---|--:|--:|--:|--:|
+| AV1 veryfast, pool_vidyo1 (static) | +0.96 % | -1.69 % | -4.85 % | -0.77 % |
+| AV1 veryfast, fit_pan_pp22_068 (moving) | +1.88 % | -9.84 % | -1.22 % | -1.01 % |
+| AV1 veryfast, crowd_mot17_09 (ordinary) | +0.03 % | -0.04 % | -2.37 % | -0.48 % |
+| H.264 veryfast, pool_vidyo1 (every frame T0) | -2.54 % | | | -2.15 % |
+| H.264 veryfast, fit_pan_pp22_068 (every frame T0) | +1.42 % | | | +1.22 % |
+| H.264 veryfast, crowd_mot17_09 | +3.11 % | +4.20 % | +4.97 % | +3.39 % |
+
+- AV1, added per T0 frame (self): the 64-wide luma interpolation of predicted candidates
+  +0.13 M (static), +0.84 M (pan), +0.27 M (ordinary); the peaks kernel +0.13 to +0.29 M; a
+  second MV-stack build for the skip vector (`find_mv_stack`, its scans, `stack_for`) about
+  +0.2 M; `worst_analysis_cell` + `Residual::zero_sad` +0.18 M on the static clip. The largest
+  savings on T0 are -0.09 M (64-point forward transform) and -0.05 to -0.12 M (variance).
+  Offered against accepted area per frame type is NOT counted yet: whether the offer is gated
+  out or an accepted block still pays is not known.
+- H.264, before d6fd07695: on the static clip the frequencies replaced the shipped SAD test
+  on blocks it already accepted (3.4 M a frame: `frequencies_within` 1.60 M, the peaks kernel
+  1.57 M, its dispatch 0.27 M, against the 1.8 M of the SAD test); fixed exactly by d6fd07695.
+  Still there: on declined blocks, `static_skip_test` +0.39 M, `skip_vector` +0.36 M (+0.14 M
+  `skip_mv_from`), `search_bypassed` +0.14 M per T0 frame of crowd_mot17_09 (about 0.9 M).
+  Not re-profiled after the fix.
+
+**The procedure the next agent follows (the coordinator's, 09:30; AV1 veryfast first, then
+H.264 veryfast, AV2 faster, VVC faster, VP9 veryfast). No screens until step 5.**
+1. WHERE it is worse: from the screens' per-clip JSON, the clips with the largest dJ loss and
+   the clips where it gains; pick the three worst and two best. (AV1: listed above.)
+2. WHICH decisions: on each worst clip, at the screen's rate, record with the label dump
+   (`--label-static-trials`; `fit_gate.py --decision static --coded-as --frames`) every block
+   the early test ACCEPTED, with: what the full path (test off) coded for that same block
+   (skip at the same vector / skip or merge at another vector / coded residual, how many bits
+   / intra), the J the full path got against the J of the forced skip (same frame), the
+   test's evidence (candidate SAD, analysis SAD and vector, Hadamard peaks against the
+   threshold, chroma SADs, block size, frame layer, QP), and the same for blocks it REJECTED
+   that the full path coded as a residual-free skip at that vector (missed area). Then the
+   later-frame effect, which the replay cannot see and which was 10x the replayed loss once
+   before: per-frame luma error and bytes, on against off, over the clip (`frame_cost.py
+   --labels` / `report --frames`): does the loss sit in the frames where blocks are accepted
+   or accumulate afterwards (an accepted skip leaving a worse reference)?
+3. Classify the wrong accepts by cause with counts and J share (e.g. a small real residual the
+   Hadamard threshold lets through at this QP; chroma; a better merge candidate than index 0;
+   texture / detail refresh the full path would have coded; error accumulation on blocks
+   skipped many frames running), and say which cause carries the loss. Numbers, not a story.
+   SEND THE STEP-3 TABLE TO THE COORDINATOR BEFORE CHANGING ANY RULE.
+4. FIX in the offline replay: change the rule (threshold scaling with QP or layer, a per-block
+   consecutive-skip limit, chroma bound, candidate choice...) only as the classification
+   dictates, re-replay on the worst AND best clips, and show the wrong accepts fall while the
+   right ones stay; include the later-frame check by actually encoding the worst clip with the
+   changed rule (one encode, not a loop).
+5. Only then one screen of that rule.
+For H.264 veryfast the remaining cost is on DECLINED blocks (above): profile which declined
+blocks could have been rejected for free before computing the skip vector. If the label dump
+lacks a field, add it to the standard tool (tested), not a private script.
+
+**Tools and files.**
+- Replay: `tools/dev/fit_gate.py record|fit --decision static` (`fit_gate_static.py`;
+  `--skip-vector at --better 1.0 --unit superblock --offer bypassed --coded-as --frames`).
+  Its band option still replays "4x4 SADs first"; the frequencies-alone form shipped in
+  83c0592c6 was replayed in memory with the tool's `levels` pieces and is NOT yet an option of
+  the tool: add it there first. H.264 needs a new record for the `P_Skip` correction to show.
+  Records `remote-out/rec2` (worktree `~/nanocodec-data/worktrees/early-static2`) predate the
+  one-path bundle and `analysis.recon_reference` no longer exists.
+- Scratch `~/nanocodec-data/scratch/early-static2/`: `screens.sh` / `screen.sh` (the queue:
+  waits for no other local loop and load under 10), `check.sh` (lint, test, build, identity,
+  conformance on the build box; copy to `remote-out/` and pass with `--data`), `prof.sh`,
+  `perclip.py` (per-clip dJ / dCPU of a result JSON), `sc-*.json|log`, `tg-*` (targeted loops),
+  `p1-*.log`, `check*.log`, `targeted.json` (`NC_DEV_SET` for the 12-clip targeted loop).
+- Not done, parked by the coordinator until the test works everywhere: the ranking reading
+  the test's summary, the late / early parameter fold, the remaining hook and parameter
+  deletions of the design's C(vii), the renames (`static_skip.rs`, `EarlyStatic`), a VP9
+  block armed at a whole-sample candidate still predicted twice, AV2's instructions per armed
+  skip (not measured).
+
 ### Next steps (in order of expected value)
 
 0. The early test is landed and off; at SAD scale 2 it does not pass a screen (above). In
    order: (a) the targeted loop's dJ for the band and for the skip-predictor rule (free; the
    band branch); (b) if the six losing clips come back to about the SAD-1 level, the fused
    band kernel in nc-dsp, then `zero_skip_vector` answered by every codec from its first
-   skip / merge predictor; (c) screens, looser on non-base frames than on base frames through
-   the role prefix (HEVC: non-base frames hold 70 % of the saving and a quarter of the loss);
+   skip / merge predictor; (c) ~~screens, looser on non-base frames than on base frames through
+   the role prefix~~ (STRUCK OUT by the owner 2026-12-03: no role-, frame-type-, codec-, preset- or
+   content-specific switch-off or threshold as a way to make a number pass);
    (d) under analysis on the reconstruction, re-measure the test's cost: the exact gate
    accepts from `PreAnalysis::reference_sad` without reading luma; (e) AV2's forced skip
    (`block_coder/inter_search.rs`: it predicts and measures before `skip_next` is read);
