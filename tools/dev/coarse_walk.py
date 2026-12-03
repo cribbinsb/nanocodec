@@ -100,6 +100,20 @@ def maps(src, ref, rx: int, ry: int, sides: dict[str, int], t) -> dict[str, obje
     return out
 
 
+#: Tie-break scale: a SAD is multiplied by this and the position's distance (L1, coarse
+#: samples, below TIE) from the window centre added.
+TIE = 1024
+
+
+def tie_broken(m, cy, cx, t):
+    """`m` x TIE + each position's L1 distance from the block's centre (`cy`, `cx`)."""
+    B, ny, nx = m.shape
+    ys = t.arange(ny, device=m.device)[None, :, None]
+    xs = t.arange(nx, device=m.device)[None, None, :]
+    dist = (ys - cy[:, None, None]).abs() + (xs - cx[:, None, None]).abs()
+    return m * TIE + dist.to(m.dtype)
+
+
 def window_min(m, cy, cx, wy, wx, t):
     """Minimum of each block's map within its window [cy-wy..cy+wy] x [cx-wx..cx+wx] (map
     indices; `cy`, `cx` [B]): (sad, y, x)."""
@@ -250,7 +264,12 @@ def frame_tables(name: str, a, t, out: dict) -> None:
             for wname, (wx, wy) in WINDOWS.items():
                 ccx = cx.clamp(wx, 2 * rx - wx)
                 ccy = cy.clamp(wy, 2 * ry - wy)
-                s, by, bx = window_min(m, ccy, ccx, wy, wx, t)
+                # Ties go to the position nearest the window's centre (a raster-order first
+                # minimum, as the encoder's scan keeps, sends a flat block's minimum to the
+                # top-left corner and fakes left / top edge minima): SAD x TIE + distance.
+                mt = tie_broken(m, ccy, ccx, t)
+                s, by, bx = window_min(mt, ccy, ccx, wy, wx, t)
+                s = s // TIE
                 margin = t.maximum(SHARE * s.float(), t.full_like(s.float(), ABS * per))
                 outside = wide.float() < s.float() - margin
                 edge = ((bx - ccx).abs() == wx) | (((by - ccy).abs() == wy) & (wy > 0))
@@ -338,7 +357,8 @@ def frame_tables(name: str, a, t, out: dict) -> None:
                 lines["h_ok"] = outside & (tx != 0) & (px == tx)
                 lines["v_n"] = outside & (ty != 0)
                 lines["v_ok"] = outside & (ty != 0) & (py == ty)
-                s3, _, _, p3, k3 = grow(m, ccy, ccx, wy, wx, t)
+                s3, _, _, p3, k3 = grow(mt, ccy, ccx, wy, wx, t)
+                s3 = s3 // TIE
                 reached3 = s3.float() <= wide.float() + margin
                 lines["grow_reached_out"] = outside & reached3
                 lines["grow_pos_out"] = p3 * outside
@@ -346,7 +366,8 @@ def frame_tables(name: str, a, t, out: dict) -> None:
                 lines["grow_pos"] = p3
                 lines["grow_led_away"] = outside & ~reached3 & (k3 > 0)
                 for reading in ("tile", "step"):
-                    s2, _, _, p2, k2 = walk(m, ccy, ccx, wy, wx, reading, t)
+                    s2, _, _, p2, k2 = walk(mt, ccy, ccx, wy, wx, reading, t)
+                    s2 = s2 // TIE
                     reached = s2.float() <= wide.float() + margin
                     lines[f"{reading}_reached_out"] = outside & reached
                     lines[f"{reading}_pos_out"] = p2 * outside

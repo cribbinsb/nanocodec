@@ -47,3 +47,10 @@ def test_grow_adds_rows_then_side_blocks():
     s, y, x, pos, grows = cw.grow(m, torch.tensor([4]), torch.tensor([20]), 1, 4, torch)
     assert (y.item(), x.item()) == (1, 33) and s.item() == 5
     assert grows.item() >= 3
+
+
+def test_ties_go_to_the_centre():
+    m = torch.full((1, 5, 9), 7, dtype=torch.int32)
+    cy, cx = torch.tensor([2]), torch.tensor([4])
+    s, y, x = cw.window_min(cw.tie_broken(m, cy, cx, torch), cy, cx, 1, 4, torch)
+    assert (y.item(), x.item()) == (2, 4) and s.item() // cw.TIE == 7

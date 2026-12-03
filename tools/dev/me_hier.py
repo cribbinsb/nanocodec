@@ -79,6 +79,10 @@ def search(variant: Hier, cmap, s16, centres, t, window=(96, 48)):
     k = centres.shape[1]
     coarse_pos = t.full((sr * sc,), float((2 * variant.wx + 1) * (2 * variant.wy + 1) + k),
                         device=dev)
+    if variant.walk:
+        # The proposal's searches break ties toward the centre (`coarse_walk.tie_broken`);
+        # today's window keeps the raster-order first minimum, as the encoder's scan does.
+        m = cw.tie_broken(m, cy, cx, t)
     if variant.walk == "grow":
         _, by, bx, pos, _ = cw.grow(m, cy, cx, variant.wy, variant.wx, t, variant.max_tiles)
         coarse_pos = pos + k
