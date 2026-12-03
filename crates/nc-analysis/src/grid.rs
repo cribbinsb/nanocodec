@@ -78,6 +78,15 @@ impl<T> Grid<T> {
         &self.cells[start..start + len.min(self.cols - col)]
     }
 
+    /// [`Grid::row_run`], writable.
+    pub fn row_run_mut(&mut self, col: usize, row: usize, len: usize) -> &mut [T] {
+        if row >= self.rows || col >= self.cols {
+            return &mut [];
+        }
+        let start = row * self.cols + col;
+        &mut self.cells[start..start + len.min(self.cols - col)]
+    }
+
     /// The cells of `row`, writable.
     ///
     /// # Panics

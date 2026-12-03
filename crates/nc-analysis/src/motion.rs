@@ -621,13 +621,6 @@ const AT_32: usize = 80;
 const AT_64: usize = 84;
 
 impl SbBest {
-    fn block(&self, i: usize) -> MotionBlock {
-        MotionBlock {
-            mv: unpack(self.0.tag[i]),
-            sad: self.0.sad(i),
-        }
-    }
-
     /// [8x8, 16x16, 32x32, 64x64] sums of the blocks' best SADs.
     fn me_dist(&self) -> [u32; 4] {
         let (small, large) = (&self.0.small, &self.0.large);
@@ -1409,33 +1402,51 @@ impl Fields {
     /// Copy one SB's bests into the frame fields (blocks outside the
     /// picture are dropped).
     fn store(&mut self, sb_col: usize, sb_row: usize, best: &SbBest) {
-        // Whole rows of each block size at a time: one bounds check per row
-        // rather than per block (~20K blocks per 720p frame).
+        // Straight from the kernel's arrays, a row of each block size at a
+        // time: one clip per row, and no per-block choice between the
+        // 16-bit and 32-bit SADs (`GridBest::sad`), which cost 206
+        // instructions per SB on every frame, searched or not
+        // (docs/handoff/engine-cpu.md "Per-frame constants").
+        let GridBest { small, large, tag } = &best.0;
+        let (small_8, small_16) = small.split_at(AT_16);
+        let (large_32, large_64) = large.split_at(AT_64 - AT_32);
         for r in 0..BLOCKS_PER_SB {
-            store_row(&mut self.b8, (sb_col * 8, sb_row * 8 + r), 8, |c| {
-                best.block(r * 8 + c)
-            });
+            let at = r * BLOCKS_PER_SB;
+            let cells = self.b8.row_run_mut(sb_col * 8, sb_row * 8 + r, 8);
+            for ((cell, &sad), &tag) in cells.iter_mut().zip(&small_8[at..]).zip(&tag[at..]) {
+                *cell = MotionBlock {
+                    mv: unpack(tag),
+                    sad: u32::from(sad),
+                };
+            }
         }
-        let split = |kids: [usize; 4]| kids.iter().map(|&k| best.0.sad(k)).sum();
         for r in 0..4 {
-            store_row(&mut self.agg[0], (sb_col * 4, sb_row * 4 + r), 4, |c| {
-                let kids = [0, 1, 8, 9].map(|k| (2 * r) * 8 + 2 * c + k);
-                aggregated(best.block(AT_16 + r * 4 + c), split(kids))
-            });
+            let cells = self.agg[0].row_run_mut(sb_col * 4, sb_row * 4 + r, 4);
+            for (c, cell) in cells.iter_mut().enumerate() {
+                *cell = AggregatedBlock {
+                    mv: unpack(tag[AT_16 + r * 4 + c]),
+                    whole_sad: u32::from(small_16[r * 4 + c]),
+                    split_sad: quad_sum(small_8, 2 * r * BLOCKS_PER_SB + 2 * c, BLOCKS_PER_SB),
+                };
+            }
         }
         for r in 0..2 {
-            store_row(&mut self.agg[1], (sb_col * 2, sb_row * 2 + r), 2, |c| {
-                let kids = [0, 1, 4, 5].map(|k| AT_16 + (2 * r) * 4 + 2 * c + k);
-                aggregated(best.block(AT_32 + r * 2 + c), split(kids))
-            });
+            let cells = self.agg[1].row_run_mut(sb_col * 2, sb_row * 2 + r, 2);
+            for (c, cell) in cells.iter_mut().enumerate() {
+                *cell = AggregatedBlock {
+                    mv: unpack(tag[AT_32 + r * 2 + c]),
+                    whole_sad: large_32[r * 2 + c],
+                    split_sad: quad_sum(small_16, 2 * r * 4 + 2 * c, 4),
+                };
+            }
         }
-        let kids = [0, 1, 2, 3].map(|k| AT_32 + k);
-        set(
-            &mut self.agg[2],
-            sb_col,
-            sb_row,
-            aggregated(best.block(AT_64), split(kids)),
-        );
+        if let [cell] = self.agg[2].row_run_mut(sb_col, sb_row, 1) {
+            *cell = AggregatedBlock {
+                mv: unpack(tag[AT_64]),
+                whole_sad: large_64[0],
+                split_sad: large_32.iter().sum(),
+            };
+        }
     }
 
     /// The 64x64 vectors of the left, top and top-right SBs, where stored.
@@ -1467,34 +1478,13 @@ impl Fields {
     }
 }
 
-fn aggregated(block: MotionBlock, split_sad: u32) -> AggregatedBlock {
-    AggregatedBlock {
-        mv: block.mv,
-        whole_sad: block.sad,
-        split_sad,
-    }
-}
-
-/// Set `count` cells of `row` from `col` on to `value(i)` for the `i`-th,
-/// keeping only those inside the grid.
-fn store_row<T>(
-    grid: &mut Grid<T>,
-    (col, row): (usize, usize),
-    count: usize,
-    value: impl Fn(usize) -> T,
-) {
-    if row >= grid.rows() || col >= grid.cols() {
-        return;
-    }
-    for (i, cell) in grid.row_mut(row)[col..].iter_mut().take(count).enumerate() {
-        *cell = value(i);
-    }
-}
-
-fn set<T>(grid: &mut Grid<T>, col: usize, row: usize, value: T) {
-    if col < grid.cols() && row < grid.rows() {
-        *grid.get_mut(col, row) = value;
-    }
+/// The sum of the four SADs of a 2x2 group of blocks: `first`, its right
+/// neighbour and the two below them in a raster `stride` blocks wide.
+fn quad_sum(sads: &[u16], first: usize, stride: usize) -> u32 {
+    [first, first + 1, first + stride, first + stride + 1]
+        .iter()
+        .map(|&i| u32::from(sads[i]))
+        .sum()
 }
 
 #[cfg(test)]
