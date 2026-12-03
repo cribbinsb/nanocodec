@@ -182,7 +182,7 @@ decision.skip_no_refine_lambdas = 0
 # 2026-12-03: local screen (nceval.quick --local --unify, draw 2026-12-03, 63 clips, k 0.279)
 # dJ -2.02 %, dCPU +2.07 %, score -1.44 [-1.96, -0.99].
 # Set by the pick, not in the file it starts from:
-effort.light_nonbase_only = 1
+# (effort.light_nonbase_only 1 removed 2026-12-03: inert, the rung has no light overlay.)
 nonbase.vp9.partial_forward = 1
 
 # The trellis's cheap substitute (`quant.rd_trim`, docs/handoff/cheap-rdoq.md): trailing

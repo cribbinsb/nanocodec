@@ -13,11 +13,7 @@
 # refinement on the light frames (fast-decision, docs/handoff/fast-decision.md):
 # Jetson cycles -1.55%, x86 -1.72%; pool L3 J -0.69% [-0.81, -0.57] at k 0.6
 # (quality +0.3%), final-check quality +0.34% [+0.22, +0.44], no guards.
-light.decision.codec_subpel_seed_lambdas = 0.05
-light.decision.subpel_move_bias = 1.1
-light.decision.subpel_move_bias_nonzero = 1.1
-light.decision.subpel_fractional_bias = 1.1
-light.decision.subpel_quarter_needs_half_move = 1
+# (light.* settings retired with the light overlay, 2026-12-03: see "Effort" below.)
 # 32x32 transforms code only their low 16x16 frequencies (encoder-side
 # forward approximation; NEON computes only those): crowd 720p q230 Jetson
 # -3.9%, x86 +1.6% (full forward then zeroed there), weighted -2.1%; J_real
@@ -40,7 +36,7 @@ quant.trellis = 0
 # engine values.
 quant.trellis_key = 0
 nonbase.vp9.shave_gap = 8
-light.planner.depth_removal_min_quantizer = 0
+# (light.* settings retired with the light overlay, 2026-12-03: see "Effort" below.)
 # Tuned jointly (eval/nceval/tune_pool.py, study vp9-vp9-fast-eq2-2026-11-11,
 # trial #92, equal x86 CPU at most): a speed/quality trade at the Fast weight
 # (k 0.6). Study L3 J_real -0.71% [-0.96, -0.45] with x86 -1.4%, Jetson
@@ -53,12 +49,11 @@ nonbase.vp9.inter_tx_split_spread = 1.531264569929075
 vp9.inter_rounding_divisor = 4.501006167285609
 nonbase.vp9.tx_search_min_levels = 5
 nonbase.vp9.lambda_per_step_squared = 0.09828267012310973
-light.planner.lambda_scale = 1.972212232891943
-light.planner.depth_removal_qp_scale = 1.089173167562608
+# (light.* settings retired with the light overlay, 2026-12-03: see "Effort" below.)
 rate.cadence_scale = 1.3021137320565115
-light.planner.depth_removal_th_32_16 = 44.603320351213426
+# (light.* settings retired with the light overlay, 2026-12-03: see "Effort" below.)
 vp9.keyframe_step_permille = 277.3997809563062
-light.decision.intra_gate_variance = 49.0420171397338
+# (light.* settings retired with the light overlay, 2026-12-03: see "Effort" below.)
 # Pinned before VP9 Default's CPU cut (2026-11-14, study vp9-default-speed trial #23).
 quant.trellis_lambda_scale = 1
 vp9.filter_level_scale = 1
@@ -86,8 +81,18 @@ structure.inherited_depth = 0
 persist.reuse_level_price = 0
 # The engine's depth removal before 2026-11-15, pinned so this preset's
 # streams do not move with the engine default.
-light.planner.depth_removal_th_16_8 = 50
+# (light.* settings retired with the light overlay, 2026-12-03: see "Effort" below.)
 
+# Effort: every superblock of every frame takes the regular settings since 2026-12-03 (the
+# light overlay, effort.regular_fraction 0 with its light.* settings on non-base frames, is
+# gone; the rung inherits the engine's 1). Local screens (nceval.quick --local, draw 2026-12-03,
+# 63 clips, k 0.173): alone, before the split selector ran here, dJ -3.37 %, dCPU +8.08 %, score
+# -1.97 [-2.64, -1.55]; with quant.rd_trim_block 1 on the selector state, on quiet cores, dJ
+# -2.92 %, dCPU +9.43 %, score -1.29 [-2.13, -0.76] (CPU check: time +4.67 %, instructions
+# +6.71 %, gap 2.03; the verdict holds under either, worse reading per clip -1.09, upper bound
+# -0.53). The rung is about 9 % slower for it: from the benchmark front file (137.8 against
+# medium's 80.3 Mpx/CPU-s) fast stays about 1.57x medium's speed (was 1.72x). The history of
+# the retired overlay:
 # Effort by frame role, "base-only" (2026-11-17, docs/analysis/zen5-fixed-qp-goal.md
 # "Base-only on the other codecs"): keys and base frames code with the
 # Default's per-block tools (below); non-base frames keep Fast's, the
@@ -99,8 +104,6 @@ decision.subpel_fractional_bias = 1
 decision.subpel_move_bias = 1
 decision.subpel_move_bias_nonzero = 1
 decision.subpel_quarter_needs_half_move = 0
-effort.regular_fraction = 0
-effort.light_nonbase_only = 1
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
@@ -134,6 +137,9 @@ decision.subpel_quarter_predict = 1
 # n=34; cycles -0.4 / -0.4 / -0.6 % (Graviton 3 / 4, Zen 5). The trellis here: fixed QP
 # J -2.0 % at +11-16 % cycles; this rule -1.1 %.
 quant.rd_trim = 1
+# The whole-block rule too, as veryfast and faster (screened with the regular settings above;
+# alone, 63 clips: dJ -0.23 %, dCPU +0.54 %, score -0.14 [-0.59, +0.20]).
+quant.rd_trim_block = 1
 quant.rd_trim_key = 1
 # Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
 # (planner.key_rd_split: inherited since 2026-12-03, no pin.)
