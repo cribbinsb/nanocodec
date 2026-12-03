@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""How far the analysis motion search needs to reach: today's search, the candidates known
+before any search, and an exhaustive whole-sample oracle, per 16x16 block and 64x64
+superblock of the graded dev pool. Evidence for the analysis redesign; it decides nothing.
+
+    python3 tools/dev/mv_range.py record --binary BIN --out DIR [--clips NAMES] \\
+        [--clip-dir DIR] [--preset medium] [--rung 800] [--frames 30] [--workers N]
+    python3 tools/dev/mv_range.py oracle DIR --clip-dir DIR [--every 4] [--device cuda]
+    python3 tools/dev/mv_range.py report DIR [--json OUT]
+
+Why (owner, 2026-12-03): "please have your 'offline model' collect stats on required MV search
+range; the bigger picture will be to improve the analysis code".
+
+A dataset directory holds `records/`, `recon/` and `oracle/` (`/mldata/nanocodec-datasets/
+mv-oracle-*`, nceval.datasets). `record` codes each clip once (H.264 at `--preset`, the benchmark's CBR command at the rung's
+ladder rate, the preset's layers; the analysis is the shared engine's, so one codec stands for
+all) with `--recon` and the label dump, and keeps per clip: the reconstruction (zstd), and per
+macroblock of every inter frame the analysis' results (`sb/analysis_search`: the analysis
+superblock's search path, the quarter-level window's centre, the quarter-level and HME vectors,
+the camera model's vector; `sb/gated_per_sample`; the 16x16 field's vector and SAD,
+`leaf/static_analysis_*`) and the coded vector, with each frame's temporal layer and reference
+distance. Raw dumps are deleted.
+
+`oracle` (on a GPU) searches every `--every`-th inter frame exhaustively over whole samples,
++-128 x +-64 luma per frame of reference distance, against the reference's reconstruction (what
+the analysis searches against), and keeps per 16x16 block: the best vector and SAD; the SAD at
+each free candidate (zero, last frame's 16x16 vector scaled to this distance, the camera model,
+the left, top and top-right neighbours' vectors and their median, and today's vector); and the
+best SAD within radius r (0, 1, 2, 4, 8, 16, 32, 64, 128, the larger of the two directions)
+around each candidate. Per 64x64 superblock: the best vector and SAD, and the SAD at zero and
+at today's HME vector. A window is cut at the window's edge, never past it.
+
+`report` tabulates them, pooled and per content class.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "eval"))
+sys.path.insert(0, str(REPO / "tools" / "bench"))
+sys.path.insert(0, str(REPO / "tools" / "dev"))
+from nceval import fairness, rate_ladder, tempdirs  # noqa: E402
+import fit_gate  # noqa: E402  (the pool, the clip copies, the dump's tables)
+from plan import KEY_INTERVAL  # noqa: E402
+
+#: A dataset's parts (nceval.datasets; its README.md says what made them).
+RECORDS, RECON, ORACLE = "records", "recon", "oracle"
+#: Macroblock side, luma samples; the analysis superblock's.
+MB, SB = 16, 64
+#: Vector units of a coded H.264 vector per luma sample.
+QUARTER = 4
+#: The oracle's half-window per frame of reference distance, luma samples.
+ORACLE_X, ORACLE_Y = 128, 64
+#: Radii of the windows around each candidate (the larger of the two directions).
+RADII = (0, 1, 2, 4, 8, 16, 32, 64, 128)
+#: Samples of one batch of the search's difference tensor (int32): about 1.6 GiB with its
+#: block sums, so the oracle stays inside GPU_MEMORY on the shared GPU.
+BATCH_SAMPLES = 400_000_000
+#: The share of the GPU's memory the oracle may hold (the GPU is shared: the screens'
+#: scorer needs 8 GiB of 32, other projects use it too).
+GPU_MEMORY = 0.35
+#: The free candidates, in the oracle's column order.
+CANDIDATES = ("zero", "colocated", "camera", "left", "top", "top_right", "median", "today")
+#: `sb/analysis_search` columns.
+PATH, SEED, QX, QY, HX, HY, CX, CY = range(8)
+#: `nc_analysis::motion::SbSearch` as recorded.
+PATHS = ("static", "one position", "window at zero", "hierarchical")
+#: Today's reach around the window's centre (luma samples): the quarter level's window
+#: (+-16 x +-4 quarter samples), the half level's (+-4 x +-1 half samples) and the full-pel
+#: window (x -4..3, y -1..1) (`nc_analysis::motion`).
+HME_REACH = (16 * 4 + 4 * 2 + 4, 4 * 4 + 1 * 2 + 1)
+WINDOW_REACH = (4, 1)
+#: An inter frame's `leaf/mode`.
+MODE_INTER = 1
+#: `static_analysis_best_sad` where the field has no block.
+NO_SAD = np.iinfo(np.uint32).max
+
+
+# --- record ---------------------------------------------------------------------------------
+
+def table(dump: Path, name: str, columns: tuple[str, ...]) -> dict[str, np.ndarray]:
+    return {c: np.load(dump / name / f"{c}.npy") for c in columns}
+
+
+def record_one(a, clip: dict, scratch: Path) -> str:
+    """Code one clip with the reconstruction and the dump; keep the compact record."""
+    name = clip["name"]
+    target = a.out / RECORDS / f"{name}.npz"
+    if target.exists():
+        return f"{name}: kept"
+    work = scratch / name
+    work.mkdir()
+    yuv = work / "clip.yuv"
+    frames = min(a.frames, clip.get("frames_available") or a.frames)
+    w, h = clip["width"], clip["height"]
+    fit_gate.write_frames(a.clip_dir / f"{name}.yuv.zst", yuv, w * h * 3 // 2 * frames)
+    num, den = rate_ladder.frame_rate(clip["fps"])
+    kbps = rate_ladder.scaled_kbps(a.rung, w, h, clip["fps"])
+    argv = fairness.command(f"nanocodec-h264@{a.preset}", "cbr", {
+        "BIN": str(a.binary.parent), "INPUT": str(yuv), "OUTPUT": str(work / "out.bin"),
+        "W": w, "H": h, "FPS_NUM": num, "FPS_DEN": den, "N": frames, "KEYINT": KEY_INTERVAL,
+        "KBPS": kbps, "CFG": ""})
+    argv[0] = str(a.binary)
+    dump = work / "dump"
+    argv += ["--recon", str(work / "recon.yuv"), "--label-dump", str(dump),
+             "--label-tables", "frame,sb,leaf", "--label-static-trials"]
+    done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if done.returncode != 0:
+        shutil.rmtree(work)
+        return f"{name}: FAILED: {done.stderr[-300:]}"
+    frame = table(dump, "frame", ("index", "key", "temporal_layer", "reference_distance"))
+    sb = table(dump, "sb", ("frame", "x", "y", "analysis_search", "gated_per_sample", "zero_sad"))
+    leaf = table(dump, "leaf", ("frame", "x", "y", "mode", "mv", "has_static_trial",
+                                "static_analysis_mv", "static_analysis_best_sad"))
+    # One row a macroblock: the leaf at its top-left sample.
+    at_mb = (leaf["x"] % MB == 0) & (leaf["y"] % MB == 0)
+    leaf = {k: v[at_mb] for k, v in leaf.items()}
+    recon = work / "recon.yuv.zst"
+    subprocess.run(["zstd", "-q", "-3", "-T1", str(work / "recon.yuv"), "-o", str(recon)],
+                   check=True)
+    np.savez_compressed(
+        target, clip=name, content_class=clip.get("content_class", ""), width=w, height=h,
+        frames=frames, kbps=kbps, preset=a.preset,
+        **{f"frame_{k}": v for k, v in frame.items()},
+        **{f"sb_{k}": v for k, v in sb.items()},
+        **{f"leaf_{k}": v for k, v in leaf.items()})
+    shutil.move(str(recon), a.out / RECON / f"{name}.recon.yuv.zst")
+    shutil.rmtree(work)
+    return f"{name}: {frames} frames"
+
+
+def record(a) -> None:
+    for part in (RECORDS, RECON):
+        (a.out / part).mkdir(parents=True, exist_ok=True)
+    # A machine without the pool's sources (the build box) takes the entries made here.
+    clips = json.loads(a.clip_set.read_text())["clips"] if a.clip_set \
+        else fit_gate.clip_entries(a.clips)
+    print(f"plan: {len(clips)} encodes, {a.workers} at once", flush=True)
+    with tempdirs.temp_dir("mv-range") as scratch:
+        with ThreadPoolExecutor(a.workers) as pool:
+            for line in pool.map(lambda c: record_one(a, c, Path(scratch)), clips):
+                print(line, flush=True)
+
+
+# --- oracle ---------------------------------------------------------------------------------
+
+def read_frames(path: Path, w: int, h: int, frames: int) -> np.ndarray:
+    """Luma of the first `frames` frames of a zstd raw I420 file, [frames, h, w] uint8."""
+    raw = subprocess.run(["zstd", "-dcq", str(path)], capture_output=True, check=True).stdout
+    size = w * h * 3 // 2
+    data = np.frombuffer(raw[:size * frames], np.uint8).reshape(-1, size)
+    return data[:, :w * h].reshape(-1, h, w)
+
+
+def median3(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
+    return np.maximum(np.minimum(a, b), np.minimum(np.maximum(a, b), c))
+
+
+def field(rec: dict, frame: int, cols: int, rows: int, key: str) -> np.ndarray:
+    """A per-macroblock column of `frame` as a [rows, cols, ...] grid (zero where absent)."""
+    at = rec["leaf_frame"] == frame
+    values = rec[key][at]
+    out = np.zeros((rows, cols, *values.shape[1:]), values.dtype)
+    x, y = rec["leaf_x"][at] // MB, rec["leaf_y"][at] // MB
+    keep = (x < cols) & (y < rows)
+    out[y[keep], x[keep]] = values[keep]
+    return out
+
+
+def sb_grid(rec: dict, frame: int, cols: int, rows: int) -> np.ndarray:
+    """`sb/analysis_search` of `frame` per macroblock, [rows, cols, 8]."""
+    at = rec["sb_frame"] == frame
+    out = np.full((rows, cols, 8), -1, np.int16)
+    x, y = rec["sb_x"][at] // MB, rec["sb_y"][at] // MB
+    keep = (x < cols) & (y < rows)
+    out[y[keep], x[keep]] = rec["sb_analysis_search"][at][keep]
+    return out
+
+
+def candidates(rec: dict, frame: int, previous: int | None, distance: int, prev_distance: int,
+               cols: int, rows: int) -> np.ndarray:
+    """The free candidates of every macroblock of `frame`, [rows, cols, K, 2] whole samples."""
+    today = field(rec, frame, cols, rows, "leaf_static_analysis_mv").astype(np.int32) // QUARTER
+    out = np.zeros((rows, cols, len(CANDIDATES), 2), np.int32)
+    if previous is not None:
+        last = field(rec, previous, cols, rows, "leaf_static_analysis_mv").astype(np.float64)
+        out[:, :, 1] = np.rint(last / QUARTER * distance / max(prev_distance, 1))
+        out[:, :, 2] = sb_grid(rec, previous, cols, rows)[:, :, [CX, CY]]
+    left, top, right = np.zeros_like(today), np.zeros_like(today), np.zeros_like(today)
+    left[:, 1:] = today[:, :-1]
+    top[1:] = today[:-1]
+    right[1:, :-1] = today[:-1, 1:]
+    out[:, :, 3], out[:, :, 4], out[:, :, 5] = left, top, right
+    out[:, :, 6] = median3(left, top, right)
+    out[:, :, 7] = today
+    return out
+
+
+def search(src, ref, cands, distance: int, torch) -> dict[str, np.ndarray]:
+    """The exhaustive whole-sample search of one frame on the GPU (`src`, `ref`: [H, W] int16
+    tensors, multiples of 16): per macroblock the best vector and SAD, and per candidate the
+    best SAD within each radius; per superblock the best vector and SAD."""
+    dev = src.device
+    h, w = src.shape
+    rx, ry = ORACLE_X * distance, ORACLE_Y * distance
+    pad = torch.nn.functional.pad(ref[None, None].float(), (rx, rx, ry, ry), mode="replicate")
+    pad = pad[0, 0].to(torch.int16)
+    rows, cols = h // MB, w // MB
+    big = torch.iinfo(torch.int32).max
+    best = torch.full((rows, cols), big, dtype=torch.int32, device=dev)
+    best_mv = torch.zeros((rows, cols, 2), dtype=torch.int32, device=dev)
+    k = cands.shape[2]
+    radii = torch.tensor(RADII, device=dev)
+    within = torch.full((rows, cols, k, len(RADII)), big, dtype=torch.int32, device=dev)
+    sb_rows, sb_cols = h // SB, w // SB
+    sb_best = torch.full((sb_rows, sb_cols), big, dtype=torch.int64, device=dev)
+    sb_mv = torch.zeros((sb_rows, sb_cols, 2), dtype=torch.int32, device=dev)
+    cand = torch.as_tensor(cands, device=dev)
+    all_dxs = torch.arange(-rx, rx + 1, device=dev)
+    # Positions a batch: the difference tensor [h, chunk, w] stays within BATCH_SAMPLES.
+    chunk = max(1, BATCH_SAMPLES // (h * w))
+    for dy, first in ((dy, first) for dy in range(-ry, ry + 1)
+                      for first in range(0, all_dxs.numel(), chunk)):
+        dxs = all_dxs[first:first + chunk]
+        band = pad[ry + dy:ry + dy + h]                        # [h, w + 2 rx]
+        windows = band.unfold(1, w, 1)[:, first:first + chunk]  # [h, n, w]
+        diff = (src[:, None, :] - windows).abs().to(torch.int32)
+        sads = diff.reshape(rows, MB, -1, cols, MB).sum(dim=(1, 4))   # [rows, n, cols]
+        del diff
+        sads = sads.permute(0, 2, 1)                            # [rows, cols, n]
+        low, at = sads.min(dim=2)
+        better = low < best
+        best = torch.where(better, low, best)
+        best_mv[..., 0] = torch.where(better, dxs[at], best_mv[..., 0])
+        best_mv[..., 1] = torch.where(better, torch.full_like(at, dy), best_mv[..., 1])
+        # Each candidate's windows: the larger of the two distances, bucketed by radius.
+        far = torch.maximum((dxs[None, None, None, :] - cand[..., 0:1]).abs(),
+                            (dy - cand[..., 1:2]).abs())        # [rows, cols, k, nx]
+        bucket = torch.searchsorted(radii, far.contiguous())
+        for b in range(len(RADII)):
+            values = torch.where(bucket == b, sads[:, :, None, :], big).amin(dim=3)
+            within[..., b] = torch.minimum(within[..., b], values)
+        sb = sads[:sb_rows * 4, :sb_cols * 4].reshape(sb_rows, 4, sb_cols, 4, -1)
+        sb = sb.sum(dim=(1, 3), dtype=torch.int64)
+        low, at = sb.min(dim=2)
+        better = low < sb_best
+        sb_best = torch.where(better, low, sb_best)
+        sb_mv[..., 0] = torch.where(better, dxs[at].to(torch.int32), sb_mv[..., 0])
+        sb_mv[..., 1] = torch.where(better, torch.full_like(at, dy, dtype=torch.int32),
+                                    sb_mv[..., 1])
+    # A window of radius r holds every smaller one's positions.
+    within = torch.cummin(within, dim=3).values
+    return {"best": best.cpu().numpy(), "best_mv": best_mv.cpu().numpy(),
+            "within": within.cpu().numpy(), "sb_best": sb_best.cpu().numpy(),
+            "sb_mv": sb_mv.cpu().numpy()}
+
+
+def sad_at(src: np.ndarray, ref: np.ndarray, x: int, y: int, side: int, mv) -> int:
+    """SAD of the `side` block at (x, y) against `ref` displaced by `mv` (edges replicated)."""
+    h, w = ref.shape
+    ys = np.clip(np.arange(y, y + side) + int(mv[1]), 0, h - 1)
+    xs = np.clip(np.arange(x, x + side) + int(mv[0]), 0, w - 1)
+    block = ref[np.ix_(ys, xs)].astype(np.int32)
+    return int(np.abs(src[y:y + side, x:x + side].astype(np.int32) - block).sum())
+
+
+def oracle_one(path: Path, a, torch) -> str:
+    rec = dict(np.load(path, allow_pickle=True))
+    name = str(rec["clip"])
+    target = path.parent.parent / ORACLE / f"{name}.oracle.npz"
+    if target.exists():
+        return f"{name}: kept"
+    w, h, frames = int(rec["width"]), int(rec["height"]), int(rec["frames"])
+    source = read_frames(a.clip_dir / f"{name}.yuv.zst", w, h, frames)
+    recon = read_frames(path.parent.parent / RECON / f"{name}.recon.yuv.zst", w, h, frames)
+    h16, w16 = h // MB * MB, w // MB * MB
+    rows, cols = h16 // MB, w16 // MB
+    index, key = rec["frame_index"], rec["frame_key"].astype(bool)
+    distance = rec["frame_reference_distance"]
+    inter = [i for i in range(index.size) if not key[i] and distance[i] > 0]
+    out: dict[str, list] = {}
+    previous = None
+    for n, i in enumerate(inter):
+        frame, d = int(index[i]), int(distance[i])
+        if n % a.every == a.every - 1:
+            cands = candidates(rec, frame, previous[0] if previous else None, d,
+                               previous[1] if previous else 1, cols, rows)
+            src = torch.as_tensor(source[frame, :h16, :w16].astype(np.int16), device=a.device)
+            ref = torch.as_tensor(recon[frame - d, :h16, :w16].astype(np.int16), device=a.device)
+            found = search(src, ref, cands, d, torch)
+            sbs = sb_grid(rec, frame, cols, rows)
+            today_sad = field(rec, frame, cols, rows, "leaf_static_analysis_best_sad")
+            coded = field(rec, frame, cols, rows, "leaf_mv")
+            mode = field(rec, frame, cols, rows, "leaf_mode")
+            hme_sad = np.array([[sad_at(source[frame], recon[frame - d], sx * SB, sy * SB, SB,
+                                        sbs[sy * 4, sx * 4, [HX, HY]])
+                                 for sx in range(w16 // SB)] for sy in range(h16 // SB)])
+            line = {"frame": np.full((rows, cols), frame), "distance": np.full((rows, cols), d),
+                    "layer": np.full((rows, cols), int(rec["frame_temporal_layer"][i])),
+                    "candidates": cands, "today_sad": today_sad, "coded": coded,
+                    "mode": mode, "analysis": sbs,
+                    "gated": field_sb_gated(rec, frame, cols, rows),
+                    "hme_sad": hme_sad, **found}
+            for k, v in line.items():
+                out.setdefault(k, []).append(v)
+        previous = (frame, d)
+    if not out:
+        return f"{name}: no frames"
+    np.savez_compressed(target, clip=name, content_class=str(rec["content_class"]),
+                        width=w, height=h, **{k: np.stack(v) for k, v in out.items()})
+    return f"{name}: {len(out['frame'])} frames"
+
+
+def field_sb_gated(rec: dict, frame: int, cols: int, rows: int) -> np.ndarray:
+    at = rec["sb_frame"] == frame
+    out = np.full((rows, cols), np.nan, np.float32)
+    x, y = rec["sb_x"][at] // MB, rec["sb_y"][at] // MB
+    keep = (x < cols) & (y < rows)
+    # `gated_per_pixel`: the column's name in records made before 2026-12-03 16:00.
+    gated = rec.get("sb_gated_per_sample", rec.get("sb_gated_per_pixel"))
+    out[y[keep], x[keep]] = gated[at][keep]
+    return out
+
+
+def oracle(a) -> None:
+    import torch
+    (a.directory / ORACLE).mkdir(exist_ok=True)
+    paths = sorted((a.directory / RECORDS).glob("*.npz"))
+    print(f"plan: {len(paths)} clips, every {a.every}th inter frame, on {a.device}", flush=True)
+    if a.device.startswith("cuda"):
+        torch.cuda.set_per_process_memory_fraction(GPU_MEMORY)
+    with torch.no_grad():
+        for path in paths:
+            print(oracle_one(path, a, torch), flush=True)
+            if a.device.startswith("cuda"):
+                torch.cuda.empty_cache()
+
+
+# --- report ---------------------------------------------------------------------------------
+
+def load_oracles(directory: Path) -> list[dict]:
+    return [dict(np.load(p, allow_pickle=True))
+            for p in sorted((directory / ORACLE).glob("*.oracle.npz"))]
+
+
+def report(a) -> dict:
+    import mv_range_report
+    return mv_range_report.report(load_oracles(a.directory), a)
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    r = sub.add_parser("record", help="code the clips with the reconstruction and the dump")
+    r.add_argument("--binary", type=lambda s: Path(s).expanduser().resolve(), required=True)
+    r.add_argument("--clips", type=lambda s: s.split(","),
+                   help="named clips, DIAGNOSTIC only (default: the whole graded dev pool)")
+    r.add_argument("--clip-set", type=Path, help="the clips' entries as a JSON clip set "
+                   "({\"clips\": [...]}, made where the pool is: the build box has no pool)")
+    r.add_argument("--clip-dir", type=Path, default=fit_gate.DEV_CLIPS)
+    r.add_argument("--preset", default="medium")
+    r.add_argument("--rung", type=int, default=800)
+    r.add_argument("--frames", type=int, default=30)
+    r.add_argument("--workers", type=int, default=8)
+    r.add_argument("--out", type=Path, required=True)
+    o = sub.add_parser("oracle", help="the exhaustive search of the recorded clips (GPU)")
+    o.add_argument("directory", type=Path)
+    o.add_argument("--clip-dir", type=Path, default=fit_gate.DEV_CLIPS)
+    o.add_argument("--every", type=int, default=4, help="every Nth inter frame")
+    o.add_argument("--device", default="cuda")
+    t = sub.add_parser("report", help="the tables")
+    t.add_argument("directory", type=Path)
+    t.add_argument("--json", type=Path)
+    a = p.parse_args(argv)
+    {"record": record, "oracle": oracle, "report": report}[a.command](a)
+
+
+if __name__ == "__main__":
+    main()

@@ -20,6 +20,7 @@
 use crate::static_test::{LowFrequencies, ZeroSads};
 pub use nc_analysis::cell_stats::{self, CELL_FEATURES, CellStats};
 use nc_analysis::cell_stats::{CELL, cell_stats};
+use nc_analysis::motion::HmeSeed;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_analysis::{MotionAnalysis, Residual, ResidualSad};
@@ -165,6 +166,9 @@ pub struct FrameContext {
     pub min_block_log2: u8,
     /// Frames since the last key frame.
     pub key_distance: u32,
+    /// Frames between this frame and the reference it predicts from (1:
+    /// the previous frame).
+    pub reference_distance: u32,
     /// Rate control at the frame's start (NaN without it): buffer fullness
     /// (share of the buffer), the frame's bit budget, the level quantizer
     /// and the cadence offset of its plan.
@@ -196,6 +200,18 @@ pub struct SuperblockFeatures {
     pub motion: [f32; 4],
     /// The search vector of the superblock (quarter samples).
     pub search_vector: [i16; 2],
+    /// How the analysis searched the analysis superblock (64x64) holding
+    /// this one, for the study of the search's reach
+    /// (`tools/dev/mv_range.py`): its path (`nc_analysis::motion::SbSearch`
+    /// as `u8`), the quarter-level window's centre (0 zero, 1 last frame's
+    /// vector, 2 camera; -1 no quarter-level search), the quarter level's
+    /// vector, the HME vector after the half level, and the camera model's
+    /// vector at the superblock's centre (luma samples); -1 and zeros on a
+    /// frame with no motion field.
+    pub analysis_search: [i16; 8],
+    /// The zero-vector SAD per pixel its gates judged
+    /// (`SbStats::gated_per_sample`; NaN with no motion field).
+    pub gated_per_sample: f32,
     /// Residual at the search vector: mean square per sample.
     pub residual_energy: f32,
     /// Against the frame's second reference, where it carries one (0 otherwise):
@@ -543,6 +559,7 @@ impl Default for FrameContext {
             superblock_log2: 0,
             min_block_log2: 0,
             key_distance: 0,
+            reference_distance: 0,
             rate: [f32::NAN; 4],
         }
     }
@@ -758,6 +775,62 @@ pub(crate) struct FeatureInputs<'a> {
     pub motion: Option<&'a MotionAnalysis>,
 }
 
+/// [`SuperblockFeatures::analysis_search`] and `gated_per_sample` of the
+/// analysis superblock holding `sb`'s top-left sample.
+fn analysis_search(inputs: &FeatureInputs<'_>, sb: &Block, features: &mut SuperblockFeatures) {
+    features.analysis_search = [-1, -1, 0, 0, 0, 0, 0, 0];
+    features.gated_per_sample = f32::NAN;
+    let Some(motion) = inputs.motion else {
+        return;
+    };
+    let (col, row) = (
+        sb.x / nc_analysis::motion::SB,
+        sb.y / nc_analysis::motion::SB,
+    );
+    // Residual: how the search treated the superblock, and its HME vectors.
+    let found = motion.residual();
+    let Some(stats) = found
+        .superblocks()
+        .and_then(|grid| grid.try_get(col as isize, row as isize))
+    else {
+        return;
+    };
+    let hme = found.hme_vector(col, row).unwrap_or_default();
+    let (seed, quarter) = stats
+        .hme_trace
+        .map_or((-1, nc_analysis::Mv::default()), |trace| {
+            let seed = match trace.seed {
+                HmeSeed::Zero => 0,
+                HmeSeed::Temporal => 1,
+                HmeSeed::Global => 2,
+            };
+            (seed, trace.quarter)
+        });
+    let side = nc_analysis::motion::SB;
+    let centre = (
+        (col * side + side / 2) as f32,
+        (row * side + side / 2) as f32,
+    );
+    // Scene: the camera's motion at the superblock.
+    let camera = inputs
+        .pre
+        .and_then(|pre| motion.scene(pre).camera_motion())
+        .map_or_else(nc_analysis::Mv::default, |global| {
+            global.mv_at(centre.0, centre.1)
+        });
+    features.analysis_search = [
+        stats.search as i16,
+        seed,
+        quarter.x,
+        quarter.y,
+        hme.x,
+        hme.y,
+        camera.x,
+        camera.y,
+    ];
+    features.gated_per_sample = stats.gated_per_sample;
+}
+
 /// The record of superblock `sb` before it is coded (cost and time unset).
 pub(crate) fn superblock_record(
     inputs: &FeatureInputs<'_>,
@@ -813,6 +886,7 @@ pub(crate) fn superblock_record(
         }
     }
     grid_statistics(inputs, sb, &mut features);
+    analysis_search(inputs, sb, &mut features);
     let cell_stats = cell_grid(inputs, sb);
     // The analysis superblock, where it is this superblock.
     let gate = inputs

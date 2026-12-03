@@ -123,6 +123,8 @@ FAST_LOOP_WORKERS = 8
 RESERVED_CPUS = frozenset(TIMING_CPUS) | frozenset(HARNESS_CPUS)
 #: The instruction fast loop's record of an encode coded for quality only.
 FAST_LOOP_UNTIMED = "fast loop: not timed; CPU = instructions (perf, user space)"
+#: The record of an encode coded for quality alone (`fastloop --no-count`).
+QUALITY_ONLY = "quality only: not timed, not counted"
 #: The hardware counter the instruction fast loop reads: user-space instructions retired.
 PERF_EVENT = "instructions:u"
 NICE = 10
@@ -723,16 +725,20 @@ def check_perf() -> None:
         read_perf(Path(out.name))
 
 
-def fast_loop(run: Path, workers: int) -> None:
+def fast_loop(run: Path, workers: int, count: bool = True) -> None:
     """The instruction fast loop's run (module doc): every job not yet coded, coded untimed
-    under `perf stat` on `fast_loop_cpus`, one encode per CPU at a time."""
+    under `perf stat` on `fast_loop_cpus`, one encode per CPU at a time. Without `count`
+    (`--no-count`: a machine where perf may not count, the build box) the encodes carry no
+    CPU figure: quality only (`tools/dev/pool_ab.py`)."""
     cpus = fast_loop_cpus(workers)
     os.sched_setaffinity(0, set(cpus))
     base = series_dir(run)
     (base / "streams").mkdir(parents=True, exist_ok=True)
     SCRATCH.mkdir(parents=True, exist_ok=True)
-    check_perf()
-    coded = {r["id"] for r in read_records(base / "encodes.jsonl") if "instructions" in r}
+    if count:
+        check_perf()
+    done_field = "instructions" if count else "stream_sha256"
+    coded = {r["id"] for r in read_records(base / "encodes.jsonl") if done_field in r}
     tasks = [j for j in jobs_of(run) if j["id"] not in coded]
     print(f"instruction fast loop: {len(tasks)} untimed encodes counted by perf on CPUs {cpus}",
           flush=True)
@@ -755,9 +761,11 @@ def fast_loop(run: Path, workers: int) -> None:
             counted = work / "perf.csv"
             try:
                 rec = box.encode_job(job, cpu, None, {**own, "scratch": work}, base,
-                                     checked=False, wrap=perf_command(counted))
-                append({**rec, "instructions": read_perf(counted), "untimed": True,
-                        "untimed_reason": FAST_LOOP_UNTIMED})
+                                     checked=False,
+                                     wrap=perf_command(counted) if count else None)
+                counts = {"instructions": read_perf(counted)} if count else {}
+                append({**rec, **counts, "untimed": True,
+                        "untimed_reason": FAST_LOOP_UNTIMED if count else QUALITY_ONLY})
             except box.JobFailure as why:
                 append({"id": job["id"], "refused": str(why)})
             finally:
@@ -869,13 +877,15 @@ def main() -> None:
     f = sub.add_parser("fastloop", help="the instruction fast loop: counts and untimed encodes")
     f.add_argument("run", type=Path)
     f.add_argument("--workers", type=int, default=FAST_LOOP_WORKERS)
+    f.add_argument("--no-count", action="store_true",
+                   help="no instruction counts (quality only: a machine where perf cannot count)")
     a = ap.parse_args()
     # SIGTERM (a stopped scope or unit) exits through the `finally`s: scratch and leases go
     signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     if a.step == "encode":
         encode(a.run, tuple(int(c) for c in a.cpus.split(",")))
     elif a.step == "fastloop":
-        fast_loop(a.run, a.workers)
+        fast_loop(a.run, a.workers, count=not a.no_count)
     else:
         instructions(a.run, a.workers, a.clips)
 

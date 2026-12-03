@@ -110,7 +110,14 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
   (enforced by `eval/nceval/diskguard.py`). Keep only bitstreams; never write
   decoded/recon YUV files (measure through `nceval.point`, which streams);
   symlink clips, never copy them; delete scratch when done.
-- **Never write to `/mldata`.**
+- **Never write to `/mldata`**, except long-term nanocodec datasets under
+  `/mldata/nanocodec-datasets/<name>/` (owner, 2026-12-03: "you can put persistent data in a
+  folder on /mldata as long as it's well named. Anything that counts as a 'dataset' for long
+  term use can live there, it's not free space to crap on but it doesn't count against your
+  budget on the main disk"). Each dataset has a README.md: what it is, the exact commands and
+  commits that made it, its schema, size and date. It is listed in `eval/nceval/datasets.py`
+  and in `tools/dev/retention.toml`'s dataset comments. Reconstructions are kept compressed.
+  Nothing regenerable in minutes that nobody reuses, and no scratch or staging, goes there.
 - **Processes:** stop only your own, by PID. Never `pkill -f <pattern>`: it
   kills other agents' runs and your own shell.
 - **Memory:** run heavy jobs (sweeps, screens, sanity, land.sh) inside

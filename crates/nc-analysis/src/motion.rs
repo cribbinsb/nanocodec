@@ -441,6 +441,29 @@ pub struct HmeSads {
     pub best: u16,
 }
 
+/// Which centre the quarter-level search's window took ([`SEED_CANDIDATES`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HmeSeed {
+    /// The zero vector.
+    Zero,
+    /// Last frame's HME vector for the superblock.
+    Temporal,
+    /// Last frame's camera motion at the superblock's centre.
+    Global,
+}
+
+/// How the quarter-level search of a superblock reached its vector: the
+/// window's centre and the quarter level's best vector (luma samples,
+/// before the half-level refinement). Kept for the label dump's study of
+/// the search's reach (`tools/dev/mv_range.py`); nothing decides on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HmeTrace {
+    /// The window's centre.
+    pub seed: HmeSeed,
+    /// The quarter level's best vector, in luma samples.
+    pub quarter: Mv,
+}
+
 /// Per-SB motion statistics.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SbStats {
@@ -455,6 +478,9 @@ pub struct SbStats {
     /// ratio in `MotionAnalysis::compensable_share`, which the `Scene` view
     /// hands out as a share.
     pub(crate) hme_sads: Option<HmeSads>,
+    /// The quarter-level search's centre and vector; `None` where it ran
+    /// none, as `hme_sads`.
+    pub hme_trace: Option<HmeTrace>,
     /// Zero-vector SAD of the SB (every other row, doubled).
     pub(crate) zz_sad: u32,
     /// Which search path the SB took.
@@ -893,7 +919,7 @@ impl SbSearchContext<'_, '_> {
         // whatever its SADs (with `GateCell::Noise` its worst cell is then
         // 0, so this decides only at a gate scaled to 0).
         let still = gated < gates.static_per_sample || self.all_static();
-        let (search, (centre, hme_sads)) = if still {
+        let (search, (centre, hme)) = if still {
             (SbSearch::Static, (Mv::ZERO, None))
         } else if gated < gates.one_position_per_sample {
             (SbSearch::OnePosition, (Mv::ZERO, None))
@@ -916,7 +942,8 @@ impl SbSearchContext<'_, '_> {
             |best| (best.me_dist(), best.cost_variance_8x8()),
         );
         let stats = SbStats {
-            hme_sads,
+            hme_sads: hme.map(|(sads, _)| sads),
+            hme_trace: hme.map(|(_, trace)| trace),
             zz_sad,
             search,
             gated_per_sample: gated,
@@ -1104,7 +1131,7 @@ impl SbSearchContext<'_, '_> {
     /// seed is held within the HME's own reach: scaled to a larger layer it
     /// can pass it, and a window centred past [`FINE_LIMIT`] would clamp its
     /// positions onto the limit (the same one measured many times).
-    fn hme_or_seed(&self) -> (Mv, Option<HmeSads>) {
+    fn hme_or_seed(&self) -> (Mv, Option<(HmeSads, HmeTrace)>) {
         let seed = self
             .inputs
             .external_hme
@@ -1112,8 +1139,8 @@ impl SbSearchContext<'_, '_> {
         if let Some(&mv) = seed {
             return (mv.clamped(HME_REACH), None);
         }
-        let (mv, sads) = self.level_search().hme();
-        (mv, Some(sads))
+        let (mv, sads, trace) = self.level_search().hme();
+        (mv, Some((sads, trace)))
     }
 
     /// The 8x3 full-pel window around `centre`, every block keeping its own

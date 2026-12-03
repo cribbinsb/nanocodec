@@ -35,6 +35,7 @@ impl<B: CodecBackend> Encoder<B> {
             min_block_log2: self.backend.min_block_log2(),
             key_distance: u32::try_from(plan.index.saturating_sub(self.layer.last_key_index))
                 .unwrap_or(u32::MAX),
+            reference_distance: plan.references.reference.distance,
             rate: self
                 .layer
                 .rate_control

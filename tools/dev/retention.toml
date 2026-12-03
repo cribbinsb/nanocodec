@@ -17,6 +17,16 @@
 
 grace_hours = 24
 
+# Long-term datasets live outside the data root, under /mldata/nanocodec-datasets/ (owner,
+# 2026-12-03; eval/nceval/datasets.py; docs/PROCEDURES.md "Data retention"), so this manifest
+# does not sweep or judge them. Each has a README.md. Listed here so the keep list is one
+# place:
+#   mv-oracle-2026-12-03 (1.8 GB): MV-range records, oracle, reconstructions; read by
+#     tools/dev/mv_range.py report and the analysis-design agent; regen ~1 min build box
+#     plus ~1.5 h of the PC's GPU.
+#   skip-records-h264-2026-12-03 (2.6 GB): skip-test records with the test off, plus
+#     per-encode totals; read by tools/dev/fit_gate.py model; regen ~3 min build box.
+
 # --- published charts' point stores and streams -----------------------------------------
 
 [[keep]]

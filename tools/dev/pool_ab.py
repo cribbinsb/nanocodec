@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""A change against its base over the whole graded dev pool, with quality measured as the
+screens measure it: real encodes, the standard scorer, the screens' per-clip BD-J. It codes on
+the build box and scores on this PC's GPU, in minutes. It ranks and explains; it never adopts.
+
+    python3 tools/dev/pool_ab.py run --codec h264 --preset veryfast --param a.b=1 \\
+        [--base-param ...] [--binary BIN] [--base-binary BIN] [--frames 150] \\
+        [--screen SCREEN.json ...] [--name NAME] [--json OUT]
+    python3 tools/dev/pool_ab.py judge RUN [--screen SCREEN.json ...] [--json OUT]
+
+Why (owner, 2026-12-03: "it takes MOMENTS to collect the stats from 20 clips, or 100, or
+500"): a per-block replay of a rule predicts its CPU (rank r 0.82-0.93 against the screens)
+but not its quality (r about 0.1-0.3: what a skip does to the frames that predict from it is
+not in a single-frame record). The quality evaluator is a whole-pool pair of real encodes.
+First validation (2026-12-03, H.264 veryfast skip test, 162 clips at 150 frames, 9.4 min):
+against the 16 clips of its local screen, rank r +0.99, mean dJ +1.29 % here and +1.22 % there.
+
+- **Clips:** every usable clip of the graded dev pool (`fit_gate.clip_entries`), each at the
+  window `--frames` (the screens' short window, 150, by default).
+- **Jobs:** the screen's own (`devscreen.screen_jobs`): the benchmark's CBR command on the
+  ladder, with base and candidate twins and the candidate's `--param` on top of `--base-param`.
+  Both sides use one build (`--binary`, default the worktree's gate build) unless
+  `--base-binary` is given.
+- **Encodes (build box):** the fast loop's coder (`localscreen.py fastloop --no-count`, one
+  encode per CPU), untimed and uncounted. The box keeps its own store of the clips' first
+  frames (BOX_STORE). A clip it lacks is made here, sent, and deleted here at once.
+- **Scores (this PC):** `fleet.py score` (the screens' GPU scorer) in a memory-capped scope,
+  CHUNK clips a pass, so only a few raw clips are staged at a time. Each pass waits while a
+  local timed screen runs (QUIET_CHECK). Each pass is first checked against the disk floor
+  (`nceval.diskguard`) and this tool's cap (DISK_CAP_BYTES over its root).
+- **Judge:** the screens' per-clip quality (`devscreen.clip_quality`: BD-J over PSNR-YUV, VMAF
+  v1 and MS-SSIM, with the benchmark's view rules): pooled, per content class and the worst
+  clips. With `--screen`, it also gives the per-clip rank correlation with those screens' dJ.
+- **Where:** the runs live in ROOT, the agents' swept scratch (`tools/dev/retention.toml`).
+  A run keeps its streams and scores, about 0.5 GB.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "eval"))
+sys.path.insert(0, str(REPO / "tools" / "bench"))
+sys.path.insert(0, str(REPO / "tools" / "dev"))
+import devscreen  # noqa: E402
+import fit_gate  # noqa: E402
+import localscreen  # noqa: E402
+import skip_model  # noqa: E402  (screen_clips, spearman)
+from nceval import diskguard  # noqa: E402
+
+DATA = Path.home() / "nanocodec-data"
+#: The runs: the agents' scratch, swept when finished (retention.toml).
+ROOT = DATA / "scratch" / "pool-ab"
+REMOTE = DATA / "bin" / "nc-remote"
+#: The box's store of the clips' first frames, per window (under the box's home).
+BOX_STORE = "nanocodec-data/work/pool-ab/clips-{frames}"
+#: The worktree's gate build (`nc-remote` fetches it here).
+GATE_BUILD = REPO / "target" / "gate" / "nanocodec"
+#: The build box's disk floor for the coder's clip store (its disk is 193 GiB; nc-remote
+#: clears old job trees under 40 GiB free; the PC's 200 GiB floor is the PC's).
+BOX_MIN_FREE_GIB = 40
+#: Encodes at once on the build box (48 CPUs, two left to the harness).
+BOX_WORKERS = 46
+#: The scope the local scorer runs in (fleet.require_capped_scope).
+SCORE_MEMORY = "4G"
+#: Clips a scoring pass stages (raw, up to ~0.25 GB a 720p clip at 150 frames).
+CHUNK = 12
+#: This tool's own disk cap over ROOT and the scorer's staging.
+DISK_CAP_BYTES = 10 * 1024**3
+#: A local timed screen running: the scorer waits for it to end.
+QUIET_CHECK = ["pgrep", "-f", r"nceval\.quick .*--local"]
+QUIET_POLL_S = 30
+
+
+def pool_clips(frames: int) -> list[dict]:
+    """The whole pool's clip entries, each coded at `frames` (its own length if shorter)."""
+    return [{**c, "frames_available": min(frames, c["frames_available"])}
+            for c in fit_gate.clip_entries(None)]
+
+
+def make_run(a, clips: list[dict]) -> Path:
+    """The run directory: jobs (the screen's, its binaries inside the run), the clips (links to
+    the dev screen's raw clips, which the scorer reads here; the box links its own store) and
+    the arm."""
+    run = ROOT / a.name
+    (run / "stage" / "clips").mkdir(parents=True)
+    (run / "series" / localscreen.SERIES).mkdir(parents=True)
+    (run / "bin").mkdir()
+    names = {}
+    for side, binary in {"cand": a.binary, "base": a.base_binary or a.binary}.items():
+        names[side] = f"nanocodec-{devscreen.fleet.sha256(binary)[:12]}"
+        if not (run / "bin" / names[side]).exists():
+            shutil.copy2(binary, run / "bin" / names[side])
+    jobs = []
+    for job in devscreen.screen_jobs(a.codec, a.preset, a.param, a.base_param, clips):
+        side = "cand" if job["family"].endswith(devscreen.CAND_SUFFIX) else "base"
+        binary = run / "bin" / names[side]
+        jobs.append({**job, "id": f"{a.name}/{job['id']}",
+                     "argv": [f"{{BIN}}/{names[side]}", *job["argv"][1:]],
+                     "binary_source": str(binary),
+                     "binary_sha256": devscreen.fleet.sha256(binary)})
+    (run / "jobs.json").write_text(json.dumps(jobs, indent=0) + "\n")
+    for clip in clips:
+        name = f"{clip['name']}.yuv.zst"
+        (run / "stage" / "clips" / name).symlink_to(fit_gate.DEV_CLIPS / name)
+    (run / "arm.json").write_text(json.dumps({
+        "codec": a.codec, "preset": a.preset, "params": a.param, "base_params": a.base_param,
+        "binary": str(a.binary), "base_binary": str(a.base_binary or a.binary),
+        "frames": a.frames, "clips": len(clips)}, indent=1) + "\n")
+    return run
+
+
+def box_script(run: Path, frames: int) -> str:
+    """The box's job: the run's binaries and clips made the box's own, then every encode."""
+    relative = run.relative_to(Path.home())
+    store = BOX_STORE.format(frames=frames)
+    rebase = ("import json,os,sys; p,s=sys.argv[1],sys.argv[2]; "
+              "j=json.load(open(p+'/jobs.json')); "
+              "[x.update(binary_source=p+'/bin/'+os.path.basename(x['binary_source'])) "
+              "for x in j]; json.dump(j, open(p+'/jobs.json','w')); c=p+'/stage/clips'; "
+              "[(os.remove(c+'/'+n), os.symlink(s+'/'+n, c+'/'+n)) for n in os.listdir(c)]")
+    return (f"set -e; R=$HOME/{relative}; S=$HOME/{store}; "
+            f"python3 -c \"{rebase}\" $R $S; "
+            f"NC_MIN_FREE_GIB={BOX_MIN_FREE_GIB} python3 tools/bench/localscreen.py fastloop $R "
+            f"--workers {BOX_WORKERS} --no-count")
+
+
+def box_store_has(frames: int) -> set[str]:
+    """The clip names the box's store holds."""
+    store = BOX_STORE.format(frames=frames)
+    done = subprocess.run([str(REMOTE), "run", "--expect-minutes", "1", "--", "bash", "-c",
+                           f"mkdir -p ~/{store} && ls ~/{store}"],
+                          cwd=REPO, capture_output=True, text=True)
+    return {line.strip() for line in done.stdout.splitlines() if line.endswith(".yuv.zst")}
+
+
+def encode_on_box(run: Path, clips: list[dict], frames: int, expect_minutes: int) -> None:
+    """The run's encodes on the build box. Clips the box's store lacks are copied here (first
+    frames only), sent with the job, and deleted here right after; the series comes back."""
+    relative = run.relative_to(Path.home())
+    have = box_store_has(frames)
+    lacking = [c for c in clips if f"{c['name']}.yuv.zst" not in have]
+    sent = Path.home() / BOX_STORE.format(frames=frames)
+    data = []
+    if lacking:
+        sent.mkdir(parents=True, exist_ok=True)
+        check_cap(sent)
+        print(f"sending {len(lacking)} clips the box lacks", flush=True)
+        for clip in lacking:
+            size = clip["width"] * clip["height"] * 3 // 2 * clip["frames_available"]
+            copy_frames(fit_gate.DEV_CLIPS / f"{clip['name']}.yuv.zst",
+                        sent / f"{clip['name']}.yuv.zst", size)
+        data = ["--data", str(sent)]
+    try:
+        command = [str(REMOTE), "run", "--expect-minutes", str(expect_minutes), *data,
+                   "--data", str(run), "--fetch", f"~/{relative}/series",
+                   "--", "bash", "-c", box_script(run, frames)]
+        done = subprocess.run(command, cwd=REPO)
+    finally:
+        if lacking:
+            shutil.rmtree(sent)
+    if done.returncode:
+        raise SystemExit(f"the box's encodes failed (exit {done.returncode})")
+
+
+def copy_frames(source: Path, target: Path, size: int) -> None:
+    """The first `size` bytes of `source` (.yuv.zst) as `target` (.yuv.zst)."""
+    raw = target.with_suffix("")
+    fit_gate.write_frames(source, raw, size)
+    subprocess.run(["zstd", "-q", "-3", "-T2", "--rm", str(raw), "-o", str(target)], check=True)
+
+
+def check_cap(where: Path) -> None:
+    """The disk floor and this tool's cap, before anything is staged."""
+    diskguard.check_disk(where)
+    used = diskguard.directory_bytes(ROOT) if ROOT.exists() else 0
+    if used > DISK_CAP_BYTES:
+        raise SystemExit(f"refused: {ROOT} holds {used / 1e9:.1f} GB, over the "
+                         f"{DISK_CAP_BYTES / 1e9:.0f} GB cap: judge and remove finished runs")
+
+
+def wait_quiet() -> None:
+    """Wait while a local timed screen runs (its cores and the GPU scorer are its own)."""
+    while subprocess.run(QUIET_CHECK, capture_output=True).returncode == 0:
+        print("a local timed screen is running: scoring waits", flush=True)
+        time.sleep(QUIET_POLL_S)
+
+
+def score(run: Path) -> None:
+    """The screens' local scorer over the run, CHUNK clips a pass, in a capped scope."""
+    records = localscreen.read_records(run / "series" / localscreen.SERIES / "encodes.jsonl")
+    by_clip: dict[str, list[str]] = {}
+    for r in records:
+        if "stream_sha256" in r:
+            by_clip.setdefault(r["id"].split("|")[1], []).append(r["id"])
+    clips = sorted(by_clip)
+    for first in range(0, len(clips), CHUNK):
+        wait_quiet()
+        check_cap(run)
+        ids = [i for c in clips[first:first + CHUNK] for i in by_clip[c]]
+        with tempfile.NamedTemporaryFile("w", suffix=".json", dir=run) as chosen:
+            json.dump(ids, chosen)
+            chosen.flush()
+            subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "-p",
+                            f"MemoryMax={SCORE_MEMORY}", sys.executable,
+                            str(REPO / "tools" / "bench" / "fleet.py"), "score", str(run),
+                            "--series", localscreen.SERIES, "--ids", chosen.name],
+                           check=True, cwd=REPO)
+
+
+def judge(run: Path, screens: list[str]) -> dict:
+    """Per clip quality (BD-J, %), pooled, per class, worst, and against the screens."""
+    jobs = json.loads((run / "jobs.json").read_text())
+    base = next(j["family"] for j in jobs if not j["family"].endswith(devscreen.CAND_SUFFIX))
+    cand = base + devscreen.CAND_SUFFIX
+    quality, _ = devscreen.clip_quality(devscreen.load_points(run), base, cand)
+    classes = {j["input"]: j.get("class", "") for j in jobs}
+    clips = {c: {"dj_pct": devscreen.pct(v), "class": classes.get(c, "")}
+             for c, v in quality.items() if isinstance(v, float)}
+    missing = {c: v for c, v in quality.items() if not isinstance(v, float)}
+    out = {"run": str(run), "clips": clips, "missing": missing,
+           "pooled": summary(list(clips.values())),
+           "classes": {k: summary([v for v in clips.values() if v["class"] == k])
+                       for k in sorted({v["class"] for v in clips.values()})},
+           "worst": sorted(clips, key=lambda c: -clips[c]["dj_pct"])[:8], "screens": []}
+    pooled = out["pooled"]
+    print(f"{run.name}: {len(clips)} clips judged ({len(missing)} without a figure); dJ "
+          f"{pooled['dj_pct']:+.2f} % [{pooled['dj_low']:+.2f}, {pooled['dj_high']:+.2f}]")
+    for name, line in out["classes"].items():
+        print(f"  {name or '(no class)':10} {line['clips']:3} clips: dJ {line['dj_pct']:+.2f} %")
+    print("  worst: " + ", ".join(f"{c} {clips[c]['dj_pct']:+.2f}" for c in out["worst"]))
+    for screen in screens:
+        _, screened = skip_model.screen_clips(Path(screen))
+        both = [c for c in screened if c in clips]
+        line = {"screen": screen, "clips": len(both),
+                "spearman": skip_model.spearman([screened[c][0] for c in both],
+                                                [clips[c]["dj_pct"] for c in both]),
+                "screen_dj": float(np.mean([screened[c][0] for c in both])) if both else math.nan,
+                "pool_ab_dj": float(np.mean([clips[c]["dj_pct"] for c in both])) if both
+                else math.nan}
+        out["screens"].append(line)
+        print(f"  against {Path(screen).name}: {len(both)} clips, rank r {line['spearman']:+.2f}; "
+              f"screen dJ {line['screen_dj']:+.2f}, here {line['pool_ab_dj']:+.2f}")
+    return out
+
+
+def summary(lines: list[dict]) -> dict:
+    """Mean dJ (%) over `lines` and its 95 % interval."""
+    dj = np.array([v["dj_pct"] for v in lines])
+    if not dj.size:
+        return {"clips": 0, "dj_pct": math.nan, "dj_low": math.nan, "dj_high": math.nan}
+    half = 1.96 * dj.std(ddof=1) / math.sqrt(dj.size) if dj.size > 1 else math.nan
+    return {"clips": int(dj.size), "dj_pct": float(dj.mean()), "dj_low": float(dj.mean() - half),
+            "dj_high": float(dj.mean() + half)}
+
+
+def run(a) -> None:
+    started = time.monotonic()
+    a.name = a.name or time.strftime(f"%Y%m%d-%H%M%S-{a.codec}-{a.preset}")
+    clips = pool_clips(a.frames)
+    missing = [c for c in clips if not (fit_gate.DEV_CLIPS / f"{c['name']}.yuv.zst").exists()]
+    if missing:  # about 10 s a clip (one decode of its frames), as fit_gate's record does
+        print(f"making {len(missing)} raw clips in {fit_gate.DEV_CLIPS} first", flush=True)
+        devscreen.make_clips(missing)
+    # A run already made (an earlier call stopped after it) is taken up where it stopped.
+    run_dir = ROOT / a.name
+    if not (run_dir / "jobs.json").exists():
+        check_cap(ROOT.parent)
+        make_run(a, clips)
+    print(f"plan: {len(clips)} clips at {a.frames} frames, "
+          f"{len(json.loads((run_dir / 'jobs.json').read_text()))} encodes on the build box, "
+          f"scored on this PC's GPU {CHUNK} clips a pass", flush=True)
+    encode_on_box(run_dir, clips, a.frames, a.expect_minutes)
+    score(run_dir)
+    out = judge(run_dir, a.screen)
+    out["minutes"] = (time.monotonic() - started) / 60
+    print(f"{out['minutes']:.1f} min")
+    if a.json:
+        a.json.write_text(json.dumps(out, indent=1, default=float))
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    r = sub.add_parser("run", help="code, score and judge a change over the whole pool")
+    r.add_argument("--codec", required=True)
+    r.add_argument("--preset", required=True)
+    r.add_argument("--param", action="append", default=[])
+    r.add_argument("--base-param", action="append", default=[])
+    r.add_argument("--binary", type=Path, default=GATE_BUILD)
+    r.add_argument("--base-binary", type=Path)
+    r.add_argument("--frames", type=int, default=devscreen.SHORT)
+    r.add_argument("--name")
+    r.add_argument("--expect-minutes", type=int, default=12)
+    j = sub.add_parser("judge", help="judge a run already coded and scored")
+    j.add_argument("run_dir", type=Path)
+    for q in (r, j):
+        q.add_argument("--screen", action="append", default=[],
+                       help="a screen result: its per-clip dJ against this run's")
+        q.add_argument("--json", type=Path)
+    a = p.parse_args(argv)
+    if a.command == "run":
+        run(a)
+    else:
+        out = judge(a.run_dir, a.screen)
+        if a.json:
+            a.json.write_text(json.dumps(out, indent=1, default=float))
+
+
+if __name__ == "__main__":
+    main()

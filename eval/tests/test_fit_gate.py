@@ -330,3 +330,77 @@ def test_records_load_one_shared_string_a_row_and_skip_unselected_files(tmp_path
     assert fit_gate.load_records(tmp_path)["weight"].size == 6
     assert list(fit_gate_static.group_masks(fit_gate.load_records(tmp_path), ["codec", "rung"])) \
         == ["h264 800", "hevc 800"]
+
+
+def test_coverage_splits_the_area_by_leaf_size_and_by_what_was_coded_there():
+    rows = static_rows()
+    rows["layer"] = np.zeros(4, np.uint8)
+    got = fit_gate_static.coverage(rows, [])["0"]
+    # A static skip, a zero-vector skip CU, and two leaves coded with a residual (the
+    # moving one at its skip vector, but not residual-free).
+    assert got["16"]["area_pct"] == 100.0
+    assert got["all"]["skip test"] == 25.0
+    assert got["all"]["skip at candidate (zero)"] == 25.0
+    assert got["all"]["skip at candidate (moving)"] == 0.0
+    assert got["all"]["coded inter"] == 50.0
+
+
+def test_a_leaf_is_asked_at_its_skip_candidate_with_that_candidates_evidence():
+    asked = fit_gate_static.at_candidate(static_rows())
+    # Leaf 2's fractional candidate has no recorded evidence: it is left out.
+    assert list(asked["x"]) == [0, 16, 48]
+    # The moving leaf carries the SAD and loss at its skip vector, not at zero.
+    assert asked["luma_sad"][2] == 60
+    assert list(asked["skipped"]) == [True, True, False]
+    assert asked["candidate_loss"][2] == approx(520 + 10 - (500 + 80 * 10))
+
+
+def test_the_skip_rule_decides_each_block_at_its_first_level():
+    rows = static_rows()
+    rule = fit_gate_static.parse_rule
+    everything = fit_gate_static.skip_rule(rows, [], rule("gate=all"))["all"]
+    # No search SAD is under its candidate's, no SAD is over a level: the Hadamard (all
+    # zero here) accepts every block whose cells are over one bound.
+    assert everything["accept_pct"] == approx(100.0)
+    assert everything["levels"]["Hadamard"] == approx(100.0)
+    rows["analysis_best"] = np.array([40, 80, 50, 50], np.uint32)
+    better = fit_gate_static.skip_rule(rows, [], rule("gate=all"))["all"]
+    assert better["levels"]["search found better"] == approx(100 / 3)
+    assert better["accept_pct"] == approx(200 / 3)
+    # A margin of a tenth of a bound a 4x4 block (16 over the unit) forgives a SAD 10 over.
+    assert fit_gate_static.skip_rule(rows, [], rule("gate=all,margin=0.1"))["all"][
+        "accept_pct"] == approx(100.0)
+    # Total SADs of 40 and 80 over sixteen bounds of 10: 0.25 and 0.5 a 4x4 block.
+    tight = fit_gate_static.skip_rule(rows, [], rule("gate=all,better=none,total=0.3"))["all"]
+    assert tight["levels"]["total SAD rejects"] == approx(200 / 3)
+    # 4x4 SADs within the bounds accept without the Hadamard.
+    sads = fit_gate_static.skip_rule(rows, [], rule("gate=all,better=none,block_accept=1"))["all"]
+    assert sads["levels"]["SADs accept luma"] == approx(100.0)
+
+
+def test_the_cost_comparison_forgives_a_sad_within_the_search_vectors_rate():
+    rows = static_rows()
+    rows["analysis_best"] = np.array([40, 80, 50, 50], np.uint32)
+    rule = fit_gate_static.parse_rule
+    # The moving leaf's SAD (60) is 10 over the search's (50) at the same vector: two
+    # one-bit components at the square root of lambda 10 (6.3) do not cover it.
+    strict = fit_gate_static.skip_rule(rows, [], rule("gate=all,better=cost"))["all"]
+    assert strict["levels"]["search found better"] == approx(100 / 3)
+    rows["lambda"] = np.full(4, 100.0)
+    assert fit_gate_static.skip_rule(rows, [], rule("gate=all,better=cost"))["all"][
+        "levels"]["search found better"] == 0.0
+
+
+def test_an_analysis_sad_that_implies_the_error_rejects_before_anything_is_read():
+    rows = static_rows()
+    rule = fit_gate_static.parse_rule
+    # SADs of 40, 80 and 60 over 256 samples imply errors of 6.25, 25 and 14; one lambda
+    # of 10 a unit allows 10.
+    got = fit_gate_static.skip_rule(rows, [], rule("gate=all,better=none,error=1"))["all"]
+    assert got["levels"]["analysis SAD implies the error"] == approx(200 / 3)
+
+
+def test_the_skip_rule_refuses_an_unknown_level():
+    import pytest
+    with pytest.raises(SystemExit):
+        fit_gate_static.parse_rule("gate=all,cells=3")

@@ -1,0 +1,67 @@
+"""tools/dev/mv_range.py: the exhaustive search finds a known translation, the windows around
+the candidates hold what their radius reaches, and the report's tables add up."""
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tools" / "dev"))
+torch = pytest.importorskip("torch")
+import mv_range  # noqa: E402
+import mv_range_report  # noqa: E402
+
+H, W = 64, 128
+SHIFT = (5, -3)  # the scene moves by (x, y): the block at p matches the reference at p - SHIFT
+
+
+def frames():
+    rng = np.random.default_rng(1)
+    ref = rng.integers(0, 256, (H, W)).astype(np.int16)
+    src = np.roll(ref, shift=(SHIFT[1], SHIFT[0]), axis=(0, 1))
+    return src, ref
+
+
+def test_the_search_finds_the_translation_and_the_windows_reach_it():
+    src, ref = frames()
+    rows, cols = H // mv_range.MB, W // mv_range.MB
+    k = len(mv_range.CANDIDATES)
+    cands = np.zeros((rows, cols, k, 2), np.int32)
+    cands[:, :, mv_range.CANDIDATES.index("today")] = (-SHIFT[0], -SHIFT[1])
+    found = mv_range.search(torch.as_tensor(src), torch.as_tensor(ref), cands, 1, torch)
+    inner = (slice(1, rows - 1), slice(1, cols - 1))  # away from the wrapped edges
+    assert (found["best"][inner] == 0).all()
+    assert (found["best_mv"][inner] == (-SHIFT[0], -SHIFT[1])).all()
+    zero = found["within"][..., mv_range.CANDIDATES.index("zero"), :]
+    today = found["within"][..., mv_range.CANDIDATES.index("today"), :]
+    reach = mv_range.RADII.index(8)  # 5 samples away: radius 4 misses it, 8 holds it
+    assert (zero[inner][..., reach - 1] > 0).all()
+    assert (zero[inner][..., reach] == 0).all()
+    assert (today[inner][..., 0] == 0).all()
+    # A larger window never does worse than a smaller one.
+    assert (np.diff(found["within"], axis=-1) <= 0).all()
+
+
+def test_the_report_counts_every_block():
+    rows, cols, k, r = 2, 2, len(mv_range.CANDIDATES), len(mv_range.RADII)
+    within = np.full((1, rows, cols, k, r), 100, np.int32)
+    within[..., 0] = 120  # radius 0 is 20 % over the oracle, radius 1 is enough
+    record = {
+        "frame": np.ones((1, rows, cols)), "distance": np.ones((1, rows, cols), int),
+        "layer": np.zeros((1, rows, cols)), "best": np.full((1, rows, cols), 100),
+        "today_sad": np.full((1, rows, cols), 100), "gated": np.full((1, rows, cols), 0.5),
+        "best_mv": np.zeros((1, rows, cols, 2), int),
+        "candidates": np.zeros((1, rows, cols, k, 2), int), "within": within,
+        "analysis": np.full((1, rows, cols, 8), 3), "content_class": "static", "clip": "c",
+        "sb_best": np.full((1, 1, 1), 400), "hme_sad": np.full((1, 1, 1), 440),
+        "sb_mv": np.zeros((1, 1, 1, 2), int)}
+    out = mv_range_report.report([record], SimpleNamespace(json=None))
+    pooled = out["pooled"]
+    assert pooled["blocks"] == 4
+    assert pooled["sad lost % by radius around the best free predictor"][0] == pytest.approx(20)
+    assert pooled["radius needed around the best free predictor"][1] == pytest.approx(100)
+    assert pooled["radius 2 enough | static zero check (gated SAD per pixel < 1)"][
+        "precision %"] == pytest.approx(100)
+    assert out["superblocks"]["HME centre SAD over the oracle %"] == pytest.approx(10)

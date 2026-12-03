@@ -11,8 +11,8 @@ use nc_dsp::Dsp;
 
 use super::{
     HALF_BLOCK, HME_BLOCK, HME_LIMIT, HME_RANGE_X, HME_RANGE_Y, HME_ROW_POSITIONS, HME_SCALE,
-    HmeSads, L1_RANGE_X, L1_RANGE_Y, L1_REGION_HEIGHT, L1_REGION_WIDTH, L1_ROW_POSITIONS, L1_ROWS,
-    Level, SB, SEED_CANDIDATES, SearchConfig, to_quarter,
+    HmeSads, HmeSeed, HmeTrace, L1_RANGE_X, L1_RANGE_Y, L1_REGION_HEIGHT, L1_REGION_WIDTH,
+    L1_ROW_POSITIONS, L1_ROWS, Level, SB, SEED_CANDIDATES, SearchConfig, to_quarter,
 };
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
@@ -38,8 +38,9 @@ pub(super) struct LevelSearch<'a, 'b> {
 impl LevelSearch<'_, '_> {
     /// Quarter-resolution search: the best vector (in luma samples) over
     /// the window around the best of zero and the seed candidates, with the
-    /// SADs it measured at zero and at that vector.
-    pub(super) fn hme(&self) -> (Mv, HmeSads) {
+    /// SADs it measured at zero and at that vector, and its centre and
+    /// quarter-level vector.
+    pub(super) fn hme(&self) -> (Mv, HmeSads, HmeTrace) {
         let q = self.quarter;
         // A superblock overhanging the picture edge would match its padding
         // too; the HME block slides back inside the picture instead (it
@@ -51,7 +52,7 @@ impl LevelSearch<'_, '_> {
             inside(self.sb_row, q.cur.height()) as isize,
         );
         let src = q.source(x, y, HME_BLOCK);
-        let (centre, cost, zero) = self.hme_centre(&src, x, y);
+        let (seed, centre, cost, zero) = self.hme_centre(&src, x, y);
         let config = self.config;
         let (range_x, range_y) = (config.hme_range_x, config.hme_range_y);
         let mut positions = [0u32; HME_ROW_POSITIONS];
@@ -90,12 +91,17 @@ impl LevelSearch<'_, '_> {
             zero: zero as u16,
             best: best_sad as u16,
         };
+        let quarter_luma = Mv::new(quarter.x * HME_SCALE, quarter.y * HME_SCALE);
         let mv = if self.level1 {
             self.hme_level1(quarter)
         } else {
-            Mv::new(quarter.x * HME_SCALE, quarter.y * HME_SCALE)
+            quarter_luma
         };
-        (mv, sads)
+        let trace = HmeTrace {
+            seed,
+            quarter: quarter_luma,
+        };
+        (mv, sads, trace)
     }
 
     /// Half-resolution refinement of a quarter-resolution vector over an
@@ -169,8 +175,9 @@ impl LevelSearch<'_, '_> {
     }
 
     /// The HME window centre: zero, or a seed candidate if it matches better
-    /// (quarter-resolution vector), its SAD and the zero vector's.
-    fn hme_centre(&self, src: &PlaneView<'_>, x: isize, y: isize) -> (Mv, u32, u32) {
+    /// (which, and its quarter-resolution vector), its SAD and the zero
+    /// vector's.
+    fn hme_centre(&self, src: &PlaneView<'_>, x: isize, y: isize) -> (HmeSeed, Mv, u32, u32) {
         let q = self.quarter;
         let mut seeds = [None; 2];
         if SEED_CANDIDATES.temporal {
@@ -183,10 +190,15 @@ impl LevelSearch<'_, '_> {
             );
             seeds[1] = Some(self.last_global.mv_at(centre.0, centre.1));
         }
-        let mut best = (u32::MAX, Mv::ZERO);
+        let mut best = (u32::MAX, Mv::ZERO, HmeSeed::Zero);
         let mut zero = 0;
         let mut tried = 0;
-        for mv in std::iter::once(Mv::ZERO).chain(seeds.into_iter().flatten().map(to_quarter)) {
+        let kinds = [HmeSeed::Temporal, HmeSeed::Global];
+        let candidates = seeds
+            .into_iter()
+            .zip(kinds)
+            .filter_map(|(mv, kind)| mv.map(|mv| (to_quarter(mv), kind)));
+        for (mv, kind) in std::iter::once((Mv::ZERO, HmeSeed::Zero)).chain(candidates) {
             let mv = mv.clamped(HME_LIMIT - HME_RANGE_X.max(HME_RANGE_Y));
             if tried > 0 && mv == Mv::ZERO {
                 continue;
@@ -199,10 +211,10 @@ impl LevelSearch<'_, '_> {
             }
             tried += 1;
             if sad[0] < best.0 {
-                best = (sad[0], mv);
+                best = (sad[0], mv, kind);
             }
         }
-        (best.1, best.0, zero)
+        (best.2, best.1, best.0, zero)
     }
 }
 

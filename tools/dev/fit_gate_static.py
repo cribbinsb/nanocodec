@@ -128,7 +128,7 @@ def derive(raw: dict) -> dict:
         "log2": raw["sides"][:, 0] if raw["sides"].ndim == 2 else raw["sides"],
         "area": np.exp2(raw["sides"].astype(np.float64).sum(axis=1)) if raw["sides"].ndim == 2
         else np.exp2(2 * raw["sides"].astype(np.float64)),
-        "frame": raw["frame"], "qp_offset": raw["qp_offset"],
+        "frame": raw["frame"], "qp_offset": raw["qp_offset"], "x": raw["x"], "y": raw["y"],
         "static_block": raw["static_block"].astype(bool), "zero_skip": zero_skip,
         "search": raw["search"], "superblock": raw["superblock"],
         # What the full path coded: at another vector, and as a skip CU or with no residual.
@@ -144,7 +144,11 @@ def derive(raw: dict) -> dict:
         "dead_luma": raw["dead_zones"][:, 0], "dead_chroma": raw["dead_zones"][:, 1],
         "lambda": lam, "coded_j": coded_j, "loss": loss,
         "error": coded_error, "bits": bits, "static_skip": static,
+        "copy_error": copy, "chroma_sad": sads[:, 3],
     }
+    # The vectors, a column a component (a record keeps one-dimensional columns).
+    for name in ("mv", "skip_mv", "analysis_mv"):
+        rows[f"{name}_x"], rows[f"{name}_y"] = raw[name][:, 0], raw[name][:, 1]
     rows.update(at_skip_vector(raw, coded_j, rows["no_residual"]))
     rows.update(skip_context(raw, rows))
     return rows
@@ -233,7 +237,8 @@ def at_skip_vector(raw: dict, coded_j: np.ndarray, no_residual: np.ndarray) -> d
         "at_loss": np.where(coded_there, 0.0,
                             np.nan_to_num(copy, nan=0.0) + raw["lambda"] - coded_j),
         "luma_sad": raw["sads"][:, 0], "at_luma_sad": sads[:, 0],
-        "analysis_best": raw["analysis_best"],
+        "analysis_best": raw["analysis_best"], "at_copy_error": copy,
+        "at_chroma_sad": sads[:, 3], "coded_there": coded_there,
         "at_luma_cell": sads[:, 1], "at_luma_block": sads[:, 2],
         "at_chroma_cell": sads[:, 4], "at_chroma_block": sads[:, 5],
     }
@@ -544,6 +549,278 @@ def per_frame(rows: dict) -> None:
               f"{share(rows['static_skip']):>15.1f}{share(rows['intra']):>9.1f}")
 
 
+#: `--coverage`: what the full path made of a leaf, in the order shown.
+OUTCOMES = ("skip at candidate (zero)", "skip at candidate (moving)", "residual-free elsewhere",
+            "coded inter", "intra", "skip test")
+
+
+def outcomes(rows: dict) -> dict[str, np.ndarray]:
+    """Each leaf's outcome (`OUTCOMES`), one mask each: coded with no residual at the vector
+    of the codec's cheapest skip syntax (zero, or moving), with no residual at another
+    vector, inter with a residual, intra, or taken by the skip test itself (a record made
+    with the test on)."""
+    test, moves = rows["static_skip"], rows["skip_moves"]
+    at_zero = ~test & ~moves & rows["zero_skip"]
+    at_moving = ~test & moves & rows["coded_there"]
+    at_candidate = at_zero | at_moving
+    free = ~test & ~rows["intra"] & rows["no_residual"] & ~at_candidate
+    return dict(zip(OUTCOMES, (
+        at_zero, at_moving, free,
+        ~test & ~rows["intra"] & ~rows["no_residual"] & ~at_candidate, rows["intra"], test)))
+
+
+def coverage(rows: dict, by: list[str]) -> dict:
+    """`--coverage`: per group and frame layer, the covered area by the size of the leaf the
+    encoder coded and by what it coded there (`outcomes`), as shares of the group's covered
+    area (inter leaves of whole 16x16 units: smaller leaves and key frames are not in the
+    records). A record made with the test off shows the full path's own skips, the ceiling
+    of the test, at each size; one made with it on, what the test took."""
+    report = {}
+    kinds = outcomes(rows)
+    for group, mask in group_masks(rows, [*by, "layer"]).items():
+        w = np.where(mask, rows["weight"] * rows["area"], 0.0)
+        total = float(w.sum())
+        lines = {}
+        print(f"\ncoverage, {group}: {int(mask.sum())} leaves; % of the covered area")
+        print(f"  {'leaf':>6}{'area':>7}" + "".join(f"{name:>29}" for name in OUTCOMES))
+        for log2 in (*np.unique(rows["log2"][mask]), None):
+            sized = w if log2 is None else np.where(rows["log2"] == log2, w, 0.0)
+            name = "all" if log2 is None else str(1 << int(log2))
+            lines[name] = {"area_pct": float(sized.sum() / total * 100), **{
+                kind: float(sized[kinds[kind]].sum() / total * 100) for kind in OUTCOMES}}
+            print(f"  {name:>6}{lines[name]['area_pct']:>7.1f}"
+                  + "".join(f"{lines[name][kind]:>29.1f}" for kind in OUTCOMES))
+        report[group] = lines
+    return report
+
+
+#: `--hierarchy`: the bins of a SAD over its bound (upper edges; the last is open).
+SAD_BINS = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0)
+#: Luma 4x4 blocks of one 16x16 unit.
+BLOCKS_PER_UNIT = 16
+
+
+def at_candidate(rows: dict) -> dict:
+    """The rows the skip test can ask at the codec's skip candidate, every one carrying that
+    candidate's evidence and outcome: the zero-vector columns where the candidate is zero,
+    the `at_*` twins where it moves and was recorded (a moving candidate with no recorded
+    evidence is left out). Adds `skipped` (the full path coded the leaf residual-free at the
+    candidate) and `candidate_loss` (the J a skip there costs against the full path)."""
+    moves = rows["skip_moves"]
+    keep = ~moves | rows["skip_recorded"]
+    out = {k: v[keep] for k, v in rows.items()}
+    moves = moves[keep]
+    for name in (*EVIDENCE, "luma_sad", "chroma_sad"):
+        out[name] = np.where(moves, out[f"at_{name}"], out[name])
+    out["skipped"] = np.where(moves, out["coded_there"], out["zero_skip"])
+    out["candidate_loss"] = np.where(out["skipped"], 0.0,
+                                     np.where(moves, out["at_loss"], out["loss"]))
+    return out
+
+
+def frequencies_pass(rows: dict, threshold: float) -> np.ndarray:
+    """The Hadamard level alone: every cell's downscaled DC and AC within `threshold` dead
+    zones, luma and chroma (`static_test::frequencies_within`)."""
+    luma = threshold * LOW_FREQUENCY_GAIN * rows["dead_luma"]
+    chroma = threshold * LOW_FREQUENCY_GAIN * rows["dead_chroma"]
+    return (rows["luma_dc"] <= luma) & (rows["luma_ac"] <= luma) \
+        & (rows["chroma_dc"] <= chroma) & (rows["chroma_ac"] <= chroma)
+
+
+def sad_ratios(rows: dict) -> dict[str, np.ndarray]:
+    """Each SAD level's measure over its bound, in the codec's 4x4 luma bounds: the block's
+    luma SAD a 4x4 block (`total`), its worst 8x8 cell's a 4x4 block (`cell`), its worst 4x4
+    block's (`block`), and the worst of the chroma cell and 4x4 block over theirs
+    (`chroma`)."""
+    luma = np.maximum(rows["limit_luma"].astype(np.float64), 1.0)
+    blocks = rows["area"] / 16.0
+    chroma = np.maximum(
+        rows["chroma_block"] / np.maximum(rows["limit_chroma"].astype(np.float64), 1.0),
+        rows["chroma_cell"] / np.maximum(rows["limit_chroma_dc"].astype(np.float64), 1.0))
+    return {"total": rows["luma_sad"] / (blocks * luma),
+            "cell": rows["luma_cell"] / (BLOCKS_PER_CELL * luma),
+            "block": rows["luma_block"] / luma, "chroma": chroma}
+
+
+def hierarchy(rows: dict, by: list[str], threshold: float) -> dict:
+    """`--hierarchy T`: what each SAD level knows of the skip test's answer, per group. Every
+    leaf is asked at its codec's skip candidate (`at_candidate`); per bin of each SAD
+    measure over its bound (`sad_ratios`): the share of the leaves and of the area, the share
+    the full path coded residual-free at the candidate, the share the Hadamard level passes
+    at `T` dead zones, how the full path coded those it passes and those it fails, and the J
+    lost (% of the frames' J) by accepting the whole bin and by accepting what the Hadamard
+    passes. A bin the Hadamard passes or fails nearly whole needs no Hadamard."""
+    rows = at_candidate(rows)
+    passes = frequencies_pass(rows, threshold)
+    report = {}
+    for group, mask in group_masks(rows, by).items():
+        sub = {k: v[mask] for k, v in rows.items()}
+        ok, skipped, loss = passes[mask], sub["skipped"], sub["candidate_loss"]
+        w = sub["weight"] * sub["area"]
+        total_j = float((sub["weight"] * sub["coded_j"]).sum())
+        pct = lambda part, whole: float(w[part].sum() / max(w[whole].sum(), 1.0) * 100)
+        everything = np.ones(ok.size, bool)
+        print(f"\nhierarchy, {group}: {ok.size} leaves at their skip candidate, Hadamard at "
+              f"{threshold:g} dead zones: skipped by the full path {pct(skipped, everything):.1f} "
+              f"% of the area, Hadamard passes {pct(ok, everything):.1f} %")
+        report[group] = {}
+        for measure, ratio in sad_ratios(sub).items():
+            print(f"  {measure + ' SAD / bound':>20}{'area %':>8}{'skipped %':>10}{'had pass %':>11}"
+                  f"{'skipped | pass':>15}{'skipped | fail':>15}{'J lost all':>11}{'J lost had':>11}")
+            lines, low = [], 0.0
+            for high in (*SAD_BINS, np.inf):
+                bin_ = (ratio > low if low else ratio >= 0) & (ratio <= high)
+                line = {"over": low, "to": high, "area_pct": pct(bin_, everything),
+                        "skipped_pct": pct(bin_ & skipped, bin_),
+                        "pass_pct": pct(bin_ & ok, bin_),
+                        "skipped_of_pass_pct": pct(bin_ & ok & skipped, bin_ & ok),
+                        "skipped_of_fail_pct": pct(bin_ & ~ok & skipped, bin_ & ~ok),
+                        "j_lost_all_pct": float(loss[bin_ & (loss > 0)].sum() / total_j * 100),
+                        "j_lost_pass_pct": float(loss[bin_ & ok & (loss > 0)].sum()
+                                                 / total_j * 100)}
+                lines.append(line)
+                print(f"  {f'{low:g} - {high:g}':>20}{line['area_pct']:>8.1f}"
+                      f"{line['skipped_pct']:>10.1f}{line['pass_pct']:>11.1f}"
+                      f"{line['skipped_of_pass_pct']:>15.1f}{line['skipped_of_fail_pct']:>15.1f}"
+                      f"{line['j_lost_all_pct']:>11.3f}{line['j_lost_pass_pct']:>11.3f}")
+                low = high
+            report[group][measure] = lines
+    return report
+
+
+#: `--rule`: the levels of the skip test, in the order they decide a block.
+RULE_LEVELS = ("not offered", "analysis SAD implies the error", "search found better",
+               "error rejects", "total SAD rejects", "cell SAD rejects",
+               "SADs accept luma", "Hadamard")
+#: `analysis_best` of a leaf the analysis motion field has no block for.
+NO_ANALYSIS_SAD = np.iinfo(np.uint32).max
+
+
+def skip_rule(rows: dict, by: list[str], rule: dict) -> dict:
+    """`--rule`: the skip test as one hierarchy, replayed per group on every leaf at its
+    codec's skip candidate (`at_candidate`). `rule`:
+
+    - `gate`: `agree` offers a leaf whose analysis vector is the candidate to within a
+      sample, `all` every leaf;
+    - `better`: `all`, `moving` or `none`: the candidates rejected where the analysis
+      search's SAD at its own vector is under the candidate's luma SAD by more than
+      `margin` (in 4x4 bounds a 4x4 block); `cost`: every candidate, the margin being the
+      rate of the search's vector (`vector_bits` times the square root of lambda): the
+      skip must cost no more than the search's vector coded with no residual;
+    - `error`: the candidate's squared error (every plane), in the mode decision's lambdas a
+      16x16 unit, over which the block is rejected (0: not asked): a skip whose error is
+      under the bits any other coding spends cannot lose to it. In front of it, free: a
+      block whose analysis SAD already implies more error (its square over the samples);
+    - `total`: the block's luma SAD, in 4x4 bounds a 4x4 block, over which it is rejected;
+    - `cell_reject`, `cell_accept`: the worst 8x8 cell's luma SAD, in 4x4 bounds a 4x4
+      block, over which the block is rejected, and (in 4x4 bounds a cell) within which its
+      luma is accepted without the Hadamard;
+    - `block_accept`: the scale of the codec's 4x4 SAD bounds within which a plane set is
+      accepted without the Hadamard (0: not asked): every 4x4 luma SAD for luma; every 4x4
+      chroma SAD and each chroma cell's for chroma (`static_test::within_limits`);
+    - `threshold`: the Hadamard level's dead zones, luma where the cells did not accept it,
+      chroma always.
+
+    Per level: the area it decides (% of all), then what is accepted: its area, the falsely
+    accepted area (the full path coded something else at a lower J) and the J lost (% of the
+    frames' J). The Hadamard's value is shown against the two SAD-only rules for the blocks
+    that reach it: accepting them all (J lost) and rejecting them all (accepted area lost)."""
+    rows = at_candidate(rows)
+    ratios = sad_ratios(rows)
+    moves = rows["skip_moves"]
+    known = rows["analysis_best"] != NO_ANALYSIS_SAD
+    offered = rows["skip_agrees"] & known if rule["gate"] == "agree" else np.ones(moves.size, bool)
+    asked = {"all": True, "cost": True, "moving": moves, "none": False}[rule["better"]]
+    margin = rule["margin"] * rows["limit_luma"] * rows["area"] / 16.0
+    if rule["better"] == "cost":
+        margin = margin + np.sqrt(rows["lambda"]) * vector_bits(rows)
+    found = rows["analysis_best"].astype(np.float64)
+    better = known & asked & (found + margin < rows["luma_sad"])
+    allowed = rule["error"] * rows["lambda"] * rows["area"] / UNIT_SAMPLES
+    # A SAD implies a squared error of at least its square over the samples.
+    implied = known & (rule["error"] > 0) & (found * found > allowed * rows["area"])
+    luma_free = (rows["luma_cell"] <= rule["cell_accept"] * rows["limit_luma"]) \
+        | (rows["luma_block"] <= rule["block_accept"] * rows["limit_luma"])
+    chroma_free = (rule["block_accept"] > 0) \
+        & (rows["chroma_block"] <= rule["block_accept"] * rows["limit_chroma"]) \
+        & (rows["chroma_cell"] <= rule["block_accept"] * rows["limit_chroma_dc"])
+    luma = rule["threshold"] * LOW_FREQUENCY_GAIN * rows["dead_luma"]
+    chroma = rule["threshold"] * LOW_FREQUENCY_GAIN * rows["dead_chroma"]
+    luma_passes = (rows["luma_dc"] <= luma) & (rows["luma_ac"] <= luma)
+    chroma_passes = chroma_free | ((rows["chroma_dc"] <= chroma) & (rows["chroma_ac"] <= chroma))
+    left = offered
+    level = {"not offered": ~offered}
+    copy = np.where(moves, rows["at_copy_error"], rows["copy_error"])
+    costly = (copy > allowed) if rule["error"] else np.zeros(moves.size, bool)
+    for name, rejects in (("analysis SAD implies the error", implied),
+                          ("search found better", better), ("error rejects", costly),
+                          ("total SAD rejects", ratios["total"] > rule["total"]),
+                          ("cell SAD rejects", ratios["cell"] > rule["cell_reject"])):
+        level[name] = left & rejects
+        left = left & ~rejects
+    level["SADs accept luma"] = left & luma_free
+    level["Hadamard"] = left & ~luma_free
+    accept = left & (luma_free | luma_passes) & chroma_passes
+    report = {}
+    for group, mask in group_masks(rows, by).items():
+        w = np.where(mask, rows["weight"] * rows["area"], 0.0)
+        loss = np.where(mask, rows["weight"] * rows["candidate_loss"], 0.0)
+        total_j = float((rows["weight"] * rows["coded_j"])[mask].sum())
+        pct = lambda part: float(w[part].sum() / w.sum() * 100)
+        lost = lambda part: float(loss[part & (loss > 0)].sum() / total_j * 100)
+        false = accept & (rows["candidate_loss"] > 0)
+        reach = level["Hadamard"]
+        line = {"levels": {name: pct(level[name]) for name in RULE_LEVELS},
+                "skipped_pct": pct(rows["skipped"]), "accept_pct": pct(accept),
+                "accept_skipped_pct": pct(accept & rows["skipped"]),
+                "false_accept_pct": pct(false), "j_lost_pct": lost(accept),
+                "hadamard": {"reach_pct": pct(reach), "accept_pct": pct(reach & accept),
+                             "j_lost_pct": lost(reach & accept),
+                             "accept_all_j_lost_pct": lost(reach & chroma_passes),
+                             "accept_all_pct": pct(reach & chroma_passes)},
+                "chroma_rejects_pct": pct(left & (luma_free | luma_passes) & ~chroma_passes)}
+        report[group] = line
+        print(f"\nskip rule, {group}: the full path skips {line['skipped_pct']:.1f} % of the "
+              f"area at the candidate; the rule accepts {line['accept_pct']:.1f} % "
+              f"({line['accept_skipped_pct']:.1f} of those skips), falsely "
+              f"{line['false_accept_pct']:.2f} %, J lost {line['j_lost_pct']:.3f} %")
+        print("  decided by, % of the area: " + ", ".join(
+            f"{name} {line['levels'][name]:.1f}" for name in RULE_LEVELS)
+            + f"; chroma rejects {line['chroma_rejects_pct']:.1f} of what luma passed")
+        had = line["hadamard"]
+        print(f"  Hadamard on luma: reaches {had['reach_pct']:.1f} %, accepts "
+              f"{had['accept_pct']:.1f} % at {had['j_lost_pct']:.3f} % J; a SAD-only rule there "
+              f"accepts {had['accept_all_pct']:.1f} % at {had['accept_all_j_lost_pct']:.3f} % J, "
+              f"or none")
+    return report
+
+
+def vector_bits(rows: dict) -> np.ndarray:
+    """A stand-in for the bits of coding each leaf's analysis vector in place of its skip
+    vector: the signed exp-Golomb lengths of their difference in quarter samples (the
+    encoder prices the vectors with `CodecBackend::mode_bits`, which the records do not
+    hold)."""
+    none = rows["skip_mv_x"] == NO_SKIP_VECTOR
+    bits = np.zeros(none.size)
+    for axis in ("x", "y"):
+        skip = np.where(none, 0, rows[f"skip_mv_{axis}"]).astype(np.int64)
+        apart = np.abs(rows[f"analysis_mv_{axis}"].astype(np.int64) - skip)
+        bits += 2 * np.floor(np.log2(2 * apart + 1)) + 1
+    return bits
+
+
+def parse_rule(text: str) -> dict:
+    """`--rule gate=agree,better=all,margin=0,total=2,cell_reject=3,cell_accept=1,threshold=1`."""
+    rule = {"gate": "agree", "better": "all", "margin": 0.0, "error": 0.0, "total": 2.0, "cell_reject": 3.0,
+            "cell_accept": 1.0, "block_accept": 0.0, "threshold": 1.0}
+    for item in filter(None, text.split(",")):
+        key, value = item.split("=", 1)
+        if key not in rule:
+            raise SystemExit(f"--rule: no level {key!r} (have {', '.join(rule)})")
+        rule[key] = value if key in ("gate", "better") else float(value)
+    return rule
+
+
 def fit(rows: dict, a) -> dict:
     """The replay report of `rows` per `--by` group; the worst sub-group (clip and layer)
     bounds each line's loss."""
@@ -551,6 +828,12 @@ def fit(rows: dict, a) -> dict:
         per_frame(rows)
     by = [c for c in ("codec", "preset", *(a.by.split(",") if a.by else [])) if c in rows]
     by = list(dict.fromkeys(by))
+    if getattr(a, "coverage", False):
+        return {"decision": "static", "coverage": coverage(rows, by)}
+    if getattr(a, "rule", None) is not None:
+        return {"decision": "static", "rule": skip_rule(rows, by, parse_rule(a.rule))}
+    if getattr(a, "hierarchy", None):
+        return {"decision": "static", "hierarchy": hierarchy(rows, by, a.hierarchy)}
     level_ir = tuple(float(v) for v in a.level_ir.split(",")) if a.level_ir else None
     unit = getattr(a, "unit", "leaf")
     band = None

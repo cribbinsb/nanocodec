@@ -433,6 +433,18 @@ impl<'a> Residual<'a> {
             .map(|stats| stats.search)
     }
 
+    /// Superblock (`sb_col`, `sb_row`)'s HME vector (luma samples, after the
+    /// half-level refinement): the full-pel window's centre and the next
+    /// frame's temporal seed. `None` without a motion field or outside the
+    /// grid (zero where the superblock ran no HME).
+    #[must_use]
+    pub fn hme_vector(self, sb_col: usize, sb_row: usize) -> Option<Mv> {
+        self.motion?
+            .hme
+            .try_get(sb_col as isize, sb_row as isize)
+            .copied()
+    }
+
     /// Per-superblock search statistics.
     #[must_use]
     pub fn superblocks(self) -> Option<&'a Grid<SbStats>> {

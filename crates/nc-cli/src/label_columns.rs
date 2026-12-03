@@ -130,6 +130,7 @@ pub const FRAME: &[Spec<FrameContext>] = &[
     col!("key", "|u1", [], |r, _| r.key),
     col!("temporal_layer", "|u1", [], |r, _| r.temporal_layer),
     col!("key_distance", "<u4", [], |r, _| r.key_distance),
+    col!("reference_distance", "<u4", [], |r, _| r.reference_distance),
     col!("quantizer", "<u4", [], |r, _| r.quantizer),
     col!("lambda", "<f4", [], |r, _| r.lambda),
     col!("noise_sigma", "<f4", [], |r, _| r.noise_sigma),
@@ -160,6 +161,12 @@ pub const SB: &[Spec<SuperblockLabel>] = &[
     col!("best_sad", "<f4", [], |r, _| r.features.best_sad),
     col!("motion", "<f4", [4], |r, _| r.features.motion),
     col!("search_vector", "<i2", [2], |r, _| r.features.search_vector),
+    col!("analysis_search", "<i2", [8], |r, _| r
+        .features
+        .analysis_search),
+    col!("gated_per_sample", "<f4", [], |r, _| r
+        .features
+        .gated_per_sample),
     col!("residual_energy", "<f4", [], |r, _| r
         .features
         .residual_energy),

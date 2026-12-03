@@ -347,7 +347,8 @@ tools/  eval/  docs/
     rm with globs, variables, command substitution, loops or
     `find -delete` (each needs owner approval); for long lists, have a
     script remove its computed list path by path.
-  - Never write to `/mldata`.
+  - Never write to `/mldata`, except long-term nanocodec datasets under
+    `/mldata/nanocodec-datasets/` (owner, 2026-12-03; `nceval.datasets`).
   - **Keep vs delete is explicit (owner, 2026-11-21).** What is kept is listed in
     `tools/dev/retention.toml` and marked by a `NANOCODEC-KEEP.md` in its directory.
     Nothing under `~/nanocodec-data` is deleted unless `tools/dev/retention.py check`

@@ -57,7 +57,7 @@ import shutil
 import subprocess
 import sys
 import zlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -70,6 +70,7 @@ sys.path.insert(0, str(REPO / "tools" / "bench"))
 from nceval import devclips, fairness, rate_ladder, tempdirs  # noqa: E402
 import devscreen  # noqa: E402  (its raw clips)
 import fit_gate_static  # noqa: E402
+import skip_model  # noqa: E402
 from plan import KEY_INTERVAL  # noqa: E402  (the benchmark's: one key in 150 frames)
 
 DEV_CLIPS = devscreen.DEV_CLIPS
@@ -210,6 +211,20 @@ def write_frames(raw: Path, yuv: Path, size: int) -> None:
         decode.kill()
 
 
+def frame_totals(work: Path) -> dict[str, np.ndarray]:
+    """Each shown frame's squared error per plane (`--sse-log`) and each coded frame's bytes
+    and temporal layer (`--rate-log`), as 2-D record columns (`frame_*`; `load_records`
+    reads only the 1-D row columns)."""
+    sse = np.loadtxt(work / "sse.csv", delimiter=",", skiprows=1, ndmin=2)
+    with open(work / "rate.csv") as log:
+        header = log.readline().strip().split(",")
+        rate = [line.strip().split(",") for line in log if line.strip()]
+    column = lambda name: np.array([float(r[header.index(name)]) for r in rate])
+    return {"frame_sse": sse[:, 1:].reshape(-1, 3),
+            "frame_bytes": column("bytes").reshape(-1, 1),
+            "frame_layer": column("temporal_layer").reshape(-1, 1)}
+
+
 def record_one(a, decision: Decision, clip: dict, preset: str, layers: str, rung: int,
                scratch: Path) -> str:
     """Code one condition with the dump, keep its compact rows, delete the dump."""
@@ -217,7 +232,7 @@ def record_one(a, decision: Decision, clip: dict, preset: str, layers: str, rung
     target = a.out / f"{name}.npz"
     if target.exists():
         return f"{name}: kept"
-    raw = DEV_CLIPS / f"{clip['name']}.yuv.zst"
+    raw = a.clip_dir / f"{clip['name']}.yuv.zst"
     frames = min(a.frames, clip.get("frames_available") or a.frames)
     kbps = rate_ladder.scaled_kbps(rung, clip["width"], clip["height"], clip["fps"])
     num, den = rate_ladder.frame_rate(clip["fps"])
@@ -236,19 +251,27 @@ def record_one(a, decision: Decision, clip: dict, preset: str, layers: str, rung
         for p in [*LAYER_MODES[layers], *a.param]:
             argv += ["--param", p]
         argv += ["--label-dump", str(dump), "--label-tables", f"frame,{decision.table}",
-                 decision.flag]
+                 decision.flag, "--sse-log", str(work / "sse.csv"), "--sse-reference", str(yuv),
+                 "--rate-log", str(work / "rate.csv")]
         done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                               text=True)
         if done.returncode != 0:
-            shutil.rmtree(work)
-            raise SystemExit(f"{name}: encode failed: {done.stderr[-400:]}")
+            raise RuntimeError(f"encode failed: {done.stderr[-400:]}")
         return dump
 
     seed = zlib.crc32(name.encode())
-    rows = sampled(load_rows(dumped(work / "dump"), decision), decision, a.sample, seed)
+    try:
+        rows = sampled(load_rows(dumped(work / "dump"), decision), decision, a.sample, seed)
+    except (RuntimeError, OSError, ValueError) as error:
+        # One condition's failure is reported and the others go on: a whole-pool record
+        # must not be lost to one clip.
+        shutil.rmtree(work)
+        return f"{name}: FAILED: {error}"
     said = f"{rows['weight'].sum():.0f} trials, {int((rows['loss'] > 0).sum())} wins"
+    stream_bytes = (work / "out.bin").stat().st_size
     np.savez_compressed(target, **rows, clip=clip["name"], preset=preset, layers=layers,
-                        rung=rung, kbps=kbps, codec=a.codec)
+                        rung=rung, kbps=kbps, codec=a.codec, stream_bytes=stream_bytes,
+                        **frame_totals(work))
     shutil.rmtree(work)
     return f"{name}: {said}"
 
@@ -260,16 +283,26 @@ def record(a) -> None:
             for preset in a.preset for layers in a.layers for rung in a.rung]
     clips = {c["name"]: c for c, *_ in jobs}
     missing = [c for name, c in sorted(clips.items())
-               if not (DEV_CLIPS / f"{name}.yuv.zst").exists()]
+               if not (a.clip_dir / f"{name}.yuv.zst").exists()]
+    if missing and a.clip_dir != DEV_CLIPS:
+        raise SystemExit(f"no raw clip in {a.clip_dir} for {', '.join(c['name'] for c in missing)}")
     if missing:  # about 10 s a clip (one decode of its frames)
         print(f"making {len(missing)} raw clips in {DEV_CLIPS} first", flush=True)
         devscreen.make_clips(missing)
     print(f"plan: {len(jobs)} encodes with the {a.decision} trials priced over {len(clips)} "
           f"clips ({devclips.class_mix(list(clips.values()))}), {a.workers} at once")
     with tempdirs.temp_dir("fit-gate") as scratch:
-        with ThreadPoolExecutor(a.workers) as pool:
-            for line in pool.map(lambda j: record_one(a, decision, *j, Path(scratch)), jobs):
-                print(line, flush=True)
+        # Processes, not threads: each record's rows are derived in Python (the skip context
+        # is a loop over rows), which threads would serialise on the interpreter lock.
+        with ProcessPoolExecutor(a.workers) as pool:
+            done = [pool.submit(record_named, a, a.decision, *job, Path(scratch)) for job in jobs]
+            for future in as_completed(done):
+                print(future.result(), flush=True)
+
+
+def record_named(a, decision: str, *job) -> str:
+    """`record_one` of the decision named `decision` (a picklable call for a worker)."""
+    return record_one(a, DECISIONS[decision], *job)
 
 
 # --- fit ------------------------------------------------------------------------------------
@@ -278,7 +311,8 @@ def record(a) -> None:
 CONDITIONS = ("clip", "preset", "layers", "codec", "rung")
 
 
-def load_records(directory: Path, select: dict[str, str] | None = None) -> dict[str, np.ndarray]:
+def load_records(directory: Path, select: dict[str, str] | None = None,
+                 columns: tuple[str, ...] | None = None) -> dict[str, np.ndarray]:
     """Every record of `directory`, concatenated, with its condition per row; `select`
     ({condition: value}) leaves out the files of other conditions before their rows are read.
 
@@ -286,12 +320,18 @@ def load_records(directory: Path, select: dict[str, str] | None = None) -> dict[
     fixed-width strings the five columns took about 1 kB a row, 7 GB for one codec pair's
     records (2026-12-03: six such fits at once filled this PC's memory)."""
     parts = []
-    for path in sorted(directory.glob("*.npz")):
+    select = select or {}
+    # A record's name holds its clip and preset (`record_one`): read only those files.
+    narrow = "clip" in select or "preset" in select
+    pattern = f"*-{select.get('clip', '*')}-{select.get('preset', '*')}-*.npz" if narrow \
+        else "*.npz"
+    for path in sorted(directory.glob(pattern)):
         with np.load(path) as z:
             conditions = {key: str(z[key]) for key in CONDITIONS if key in z.files}
-            if any(conditions.get(key, value) != value for key, value in (select or {}).items()):
+            if any(conditions.get(key, value) != value for key, value in select.items()):
                 continue
-            rows = {k: z[k] for k in z.files if z[k].ndim == 1}
+            names = [k for k in z.files if columns is None or k in columns]
+            rows = {k: z[k] for k in names if z[k].ndim == 1}
             n = rows["weight"].size
             for key, value in conditions.items():
                 rows[key] = np.full(n, value, dtype=object)
@@ -380,6 +420,52 @@ def front_k(codec: str, preset: str) -> float:
     return float(entry["k"])
 
 
+def encode_totals(directory: Path, preset: str) -> dict[tuple[str, int], dict[str, float]]:
+    """{(clip, rung): the encode's squared error over every shown frame and plane, and its
+    stream bits} of `directory`'s records at `preset` (records without the frame columns: the
+    stream's bits alone)."""
+    totals = {}
+    for path in sorted(directory.glob("*.npz")):
+        with np.load(path) as z:
+            if str(z["preset"]) != preset or "stream_bytes" not in z.files:
+                continue
+            line = {"bits": 8.0 * float(z["stream_bytes"])}
+            if "frame_sse" in z.files:
+                line["error"] = float(z["frame_sse"].sum())
+            totals[(str(z["clip"]), int(z["rung"]))] = line
+    return totals
+
+
+def side_totals(a, side: str | None) -> dict | None:
+    """The per-encode totals of `side`: a records directory, or with `--totals` a set's name
+    in that file (a dataset's `encode-totals.json`: {"<set>/<preset>": {"clip|rung": ...}})."""
+    if not side:
+        return None
+    if not a.totals:
+        return encode_totals(Path(side), a.preset)
+    saved = json.loads(a.totals.read_text()).get(f"{side}/{a.preset}", {})
+    return {(key.rsplit("|", 1)[0], int(key.rsplit("|", 1)[1])): line
+            for key, line in saved.items()}
+
+
+def model(a) -> None:
+    """`model`: the skip test's forms on the records of one preset (skip_model.py)."""
+    totals = encode_totals(a.directory, a.preset)
+    measured = side_totals(a, a.on)
+    shipped = side_totals(a, a.shipped)
+    validate: dict[str, list[str]] = {}
+    for item in a.validate:
+        form, path = item.split("=", 1)
+        validate.setdefault(form, []).append(path)
+    a.validate = validate
+    clips = sorted({clip for clip, _ in totals})
+    rows = (load_records(a.directory, {"preset": a.preset, "clip": clip}, skip_model.COLUMNS)
+            for clip in clips)
+    out = skip_model.report(a, rows, totals, measured, shipped)
+    if a.json:
+        a.json.write_text(json.dumps(out, indent=1, default=float))
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
@@ -392,6 +478,9 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--rung", type=lambda s: [int(v) for v in s.split(",")], required=True)
     r.add_argument("--clips", type=lambda s: s.split(","),
                    help="named clips, DIAGNOSTIC only (default: the whole graded dev pool)")
+    r.add_argument("--clip-dir", type=Path, default=DEV_CLIPS,
+                   help="the raw clips (`NAME.yuv.zst`; default the dev screen's): a copy of "
+                   "their first frames on another machine")
     r.add_argument("--param", action="append", default=[], help="name=value, every encode")
     r.add_argument("--frames", type=int, default=KEY_INTERVAL)
     r.add_argument("--sample", type=float, default=0.1,
@@ -439,6 +528,16 @@ def main(argv: list[str] | None = None) -> None:
     f.add_argument("--gate", type=float, default=1.0,
                    help="static: the accept gate, in 4x4 bounds per 8x8 cell (1: exact)")
     f.add_argument("--level-ir", help="static: GATE,TEST,FULL instructions per 16x16 unit")
+    f.add_argument("--coverage", action="store_true",
+                   help="static: the covered area by coded leaf size and outcome, per layer "
+                        "(no replay)")
+    f.add_argument("--hierarchy", type=float, metavar="T",
+                   help="static: per bin of each SAD level over its bound, what the full "
+                        "path coded and what the Hadamard level at T dead zones says")
+    f.add_argument("--rule", metavar="LEVELS",
+                   help="static: replay the skip test as one hierarchy at the codec's skip "
+                        "candidate: gate=agree|all,better=all|moving|none,total=N,"
+                        "cell_reject=N,cell_accept=N,threshold=T (fit_gate_static.skip_rule)")
     f.add_argument("--coded-as", action="store_true",
                    help="static: what the full path coded in the accepted area")
     f.add_argument("--frames", action="store_true",
@@ -450,8 +549,33 @@ def main(argv: list[str] | None = None) -> None:
                    help="KEY=VALUE: only these rows (preset, layers, clip, layer)")
     f.add_argument("--show", type=int, default=3, help="lines shown per form, best first")
     f.add_argument("--json", type=Path)
+    m = sub.add_parser("model", help="static: the skip test's forms per clip, in distortion "
+                       "and bits against the full path's coding (skip_model.py)")
+    m.add_argument("directory", type=Path, help="test-off records (static_skip=0, early_skip=0)")
+    m.add_argument("--preset", required=True)
+    m.add_argument("--form", action="append", choices=skip_model.FORMS, required=True)
+    m.add_argument("--validate", action="append", default=[], metavar="FORM=SCREEN.json",
+                   help="a screen result of that form at this preset, compared per clip")
+    m.add_argument("--costs", type=lambda s: tuple(float(v) for v in s.split(",")),
+                   help="DECLINE,ACCEPT in shares of an average macroblock's encode cost "
+                        "(default: fitted on each validation screen)")
+    m.add_argument("--on", help="records of the same encodes with the test on (the form "
+                   "validated): their measured change beside the model's")
+    m.add_argument("--totals", type=Path, help="a dataset's encode-totals.json: `--on` and "
+                   "`--shipped` name its sets (e.g. pool-on, pool-ship)")
+    m.add_argument("--shipped", help="records of the same encodes as shipped (the "
+                   "static background's test on, the skip test off): `--on` is measured "
+                   "against them, as a screen measures it")
+    m.add_argument("--propagation", choices=skip_model.PROPAGATIONS, default="first",
+                   help="how a skip's distortion carries to later frames (skip_model."
+                        "reuse_horizon): the frame alone, its still run, or until refreshed")
+    m.add_argument("--propagation-weight", type=float, default=1.0,
+                   help="a in 1 + a R, the weight of each frame R a skip's distortion lives on")
+    m.add_argument("--json", type=Path)
     a = p.parse_args(argv)
-    if a.command == "record":
+    if a.command == "model":
+        model(a)
+    elif a.command == "record":
         bad = [m for m in a.layers if m not in LAYER_MODES]
         if bad:
             raise SystemExit(f"--layers: no mode {', '.join(bad)} (of {', '.join(LAYER_MODES)})")
