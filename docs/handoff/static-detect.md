@@ -567,20 +567,71 @@ the gate (mean better than main), CPU check agrees. Clips to look at: fast
 `pool_lowlight_cevo_inof_md_indoor_night_ohcam_0` dJ +8.5 %, medium
 `external_otw_portrait_crowd_1080p` +9.5 %: not looked at yet.
 
-The branch is one commit on main aaf8776c0 (`work/recon-main`; `work/recon-main-steps`
-keeps the WIP steps, `work/recon-only` the pre-rebase history); the two scene-match
-follow-ups are in it (`preset_identity` 387 / 387 against f77f1a83b with recon on).
-Landing waits on the coordinator's word (not-worse rule against the split CPU check).
+**Landed: 174319cec on main (2026-12-03 02:55)**, one commit (`work/recon-main-steps` keeps
+the WIP steps, `work/recon-only` the pre-rebase history; both can be deleted once nobody
+wants the steps). Its message carries `Reverts:` lines for the six commits whose mechanisms it
+replaces by design (the land guard reads the removals as reverts). `land.sh --verify streams`
+was started at 02:56 (`run/land-logs/verify-streams-174319cec.log`): read its end before
+quoting numbers from this head.
 
-Next: the switch, codec by codec. The H.264 screen (veryfast / medium / slower,
-`analysis.recon_reference=1` against source analysis, build f77f1a83b) started 02:44:
-`scratch/recon-hevc/screen-h264.{log,json}`. Then HEVC faster / medium / slow, AV1 veryfast
-/ slow, VVC, VP9, AV2; then delete `ReferenceSource::Source`, the source-frame copies and
-`analysis.recon_reference` (spatial SVC, scaler and skip-pyramid tests on the single path).
-Side arm after H.264: recon on with `decision.static_skip_early=2` at H.264 veryfast and
-HEVC faster. Queued exact trims: `docs/handoff/engine-cpu.md` "Per-frame constants"; the
-scene match (5.4 M Ir a frame on ducks at HEVC slow) and the scene pass's per-cell finish
-(13 Ir a cell).
+**The H.264 switch screen** (recon on against source analysis, build f77f1a83b, local timed
+screen, `scratch/recon-hevc/screen-h264.json`). Every line reads "NO VERDICT (paid screen
+required)": time and instructions disagree, time always the better.
+
+| rung | clips | dJ | dCPU (time) | score | CPU check: time / instructions |
+|---|---|---|---|---|---|
+| veryfast | 62 | -0.42 % | -7.03 % | -2.87 [-3.71, -2.18] | -11.83 % / -1.37 % (6 pairs) |
+| medium | 63 | -0.03 % | -4.08 % | -0.92 [-1.50, -0.35] | -4.44 % / +0.28 % |
+| slower | 16 (futile at stage 1) | +0.57 % | -2.74 % | +0.54 [-0.34, +1.80] | -2.89 % / -0.37 % (3 pairs) |
+
+Why the timed encodes are 3-12 % faster than their instruction counts with recon on is NOT
+MEASURED (the recon path keeps no source ring and copies no input frame;
+`tools/dev/concurrency_counters.py` is the tool that would show memory stalls). By the
+procedure this case goes to the paid both-chip screen (owner's go needed). The coordinator
+has the verdicts and decides the switch. Slower loses quality: LOOK
+`external_nyc_crowd_720p` dJ +8.6 %.
+
+**The LOOK clips: one reader, the static share.** Rate-log readers, main aaf8776c0 (its recon
+path) / f77f1a83b, 60 frames (`scratch/recon-hevc/readers/ab.py`, a scratch script over
+`--rate-log`):
+
+- `external_otw_portrait_crowd_1080p`, AV1 medium (dJ +9.5 %, dCPU +7.8 %; also +3.9 % dJ
+  at AV1 fast and +9.6 % at H.264 medium against source analysis): static share 0.327 /
+  0.483 in the mean (frame 8: 0.221 / 0.430, frame 16: 0.115 / 0.326); noise sigma 1.72 /
+  2.23; temporal hint +4.5 %; the first refinement frame after the key is coded at QP 157
+  against 123, 42,969 bytes against 102,394; the 60 frames total 423 kB against 458 kB.
+- `pool_lowlight_cevo_inof_md_indoor_night_ohcam_0`, AV1 fast (dJ +8.5 %, dCPU -11.8 %):
+  static share 0.974 / 0.989 in the mean, and 0.790 / 0.970 and 0.777 / 0.958 on frames 30
+  and 45; temporal hint +15 %; sigma 0.071 / 0.084.
+
+So where a crowd or a noisy scene moves a little, the 4 L rule flags 15-20 points more of
+the picture static than main's rule did. Which of that is wrong was not labelled (source
+analysis' flag on these two clips was not recorded). A candidate, not built: tell a smooth
+change from noise by the block's change of sum, which is exact at full resolution and free
+(pre-analysis has each block's `sum`; keep the reference source's sums per slot, a u16 a
+block): luma SAD about 8 L - |sum change| (4 L where the change has one sign, 8 L where it
+cancels), static where that is within T. `fit_gate.py --decision scene` needs a `sum` column
+in the cell table to fit it; crowd and lowlight clips belong in the record.
+
+Next, in order:
+1. the coordinator's decision on the H.264 switch (above); the same screen for HEVC faster /
+   medium / slow and AV1 veryfast / slow (fast loops before the rebase: all within +0.2 % dJ
+   and +1.8 % instructions), then VVC, VP9 (veryfast uses the even-row level: unmeasured),
+   AV2;
+2. the static rule on crowd and lowlight content (above), since slower rungs pay it in
+   quality;
+3. side arm: recon on with `decision.static_skip_early=2` at H.264 veryfast and HEVC faster
+   (the early test may accept from `PreAnalysis::reference_sad` without reading luma);
+4. exact trims: `docs/handoff/engine-cpu.md` "Per-frame constants" (grids reused in
+   `RowSearch::new` / `PrePass::new`, `frame_noise` without the unzip, `StillTracker` lending
+   its grids, the pre-pass summing the spatial hint); the scene match (5.4 M Ir a frame on
+   ducks at HEVC slow: `matched_under` self 2.1 M, `level_block` 2.0 M, the level builds'
+   scalar tails 0.6 M); the scene pass's per-cell finish (13 Ir a cell);
+5. the compensable share without the coding error (drone 0.377 on source analysis, 0.131
+   with recon);
+6. when every codec is switched: delete `ReferenceSource::Source`, the source-frame copies
+   and `analysis.recon_reference`; spatial SVC, the scaler and skip-pyramid paths need tests
+   on the single path first.
 
 ### The parked attempt (earlier on 2026-12-02), for the record
 
