@@ -105,7 +105,7 @@ def test_a_clip_already_staged_is_kept(tmp_path):
 
 
 def test_the_box_job_names_the_clips_its_store_lacks():
-    script = pool_ab.box_script(Path.home() / "x", 150, ["a", "b"])
+    script = pool_ab.box_script(Path.home() / "nanocodec-data" / "x", 150, ["a", "b"])
     assert "for c in a b" in script and pool_ab.MISSING in script
 
 
@@ -122,7 +122,7 @@ def test_up_to_turns_chunks_score_at_once(tmp_path, monkeypatch):
 
 def test_the_box_encodes_are_niced_so_other_slots_go_first():
     """2026-12-03: 46 encodes in one slot starved four other jobs on a 48-vCPU box."""
-    run = Path.home() / "x"
+    run = Path.home() / "nanocodec-data" / "x"
     research, landing = pool_ab.box_script(run, 150), pool_ab.box_script(run, 150, [], "landing")
     assert "echo 19 > /proc/self/autogroup" in research  # the box schedules by session
     assert "nice -n 19 python3 tools/bench/localscreen.py" in research
