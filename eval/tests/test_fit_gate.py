@@ -137,6 +137,8 @@ def static_raw():
         "coded_error": np.array([np.nan, 200, 200, 500], np.float32),
         "coded_bits": np.array([np.nan, 1, 6, 80], np.float32),
         "analysis_sad": np.array([40, 80, 120, 4000], np.uint32),
+        "superblock": np.array([0, 0, 1, 1], np.uint32),
+        "search": np.array([0, 0, 0, 3], np.uint8),
     }
 
 
@@ -214,3 +216,21 @@ def test_the_fitted_bound_skips_most_within_the_loss_allowed_and_the_summary_che
         assert "accept_pct" in str(error)
     else:
         raise AssertionError("a changed replay passed the check")
+
+
+def test_the_superblock_unit_skips_a_superblock_only_when_every_leaf_passes():
+    rows = static_rows()
+    rows["group"] = fit_gate_static.superblock_groups(rows)
+    rows["whole"] = fit_gate_static.whole_superblocks(rows)
+    # Superblock 0 (two leaves that pass) is skipped; superblock 1 holds the moving leaf,
+    # so its coded zero-vector leaf, which a leaf test accepts, is not skipped either.
+    got = fit_gate_static.replay(rows, 1.0, 1.0, "all", unit="superblock")
+    assert got["accept_frame_pct"] == approx(50.0) and got["j_lost_pct"] == 0.0
+    assert fit_gate_static.replay(rows, 1.0, 1.0, "all")["accept_frame_pct"] == approx(75.0)
+
+
+def test_the_bypassed_offer_adds_the_leaves_of_superblocks_the_search_bypassed():
+    rows = static_rows()
+    rows["static_block"] = np.array([True, False, False, False])
+    assert fit_gate_static.replay(rows, 1.0, 1.0, "static")["offered_pct"] == approx(25.0)
+    assert fit_gate_static.replay(rows, 1.0, 1.0, "bypassed")["offered_pct"] == approx(75.0)

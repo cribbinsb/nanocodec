@@ -361,6 +361,9 @@ pub struct Encoder<B: CodecBackend> {
     /// `hold.rs` "Repeat frames"): a held frame coded as a copy of its
     /// reference.
     repeating: bool,
+    /// The early static test's verdict on the superblock being coded
+    /// (`encoder/static_skip.rs`, "The early test").
+    early_static: static_skip::EarlyStatic,
     /// Scratch list of candidate vectors, reused for every inter block.
     decision_scratch: DecisionScratch,
     /// The planner's margins of the inter superblock being coded, the RD

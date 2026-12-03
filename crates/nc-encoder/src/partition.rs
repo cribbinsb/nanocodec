@@ -120,6 +120,15 @@ impl Block {
     pub fn is_inside(&self, width: usize, height: usize) -> bool {
         self.x + self.width() <= width && self.y + self.height() <= height
     }
+
+    /// Whether `other` lies wholly inside this block.
+    #[must_use]
+    pub fn contains(&self, other: &Block) -> bool {
+        self.x <= other.x
+            && self.y <= other.y
+            && other.x + other.width() <= self.x + self.width()
+            && other.y + other.height() <= self.y + self.height()
+    }
 }
 
 /// Split policy for intra bring-up: split down to `target_log2`, and further

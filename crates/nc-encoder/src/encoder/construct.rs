@@ -228,6 +228,7 @@ impl<B: CodecBackend> Encoder<B> {
             first_stop,
             hold: FrameHold::new(&config),
             repeating: false,
+            early_static: super::static_skip::EarlyStatic::default(),
             packet_loss_rate: None,
             recon: super::recon_analysis::ReconSettings::new(&AnalysisParams::from_overrides(
                 &config.params,

@@ -139,23 +139,56 @@ pub fn within_limits(
     limits: [u32; 3],
 ) -> Option<bool> {
     let [luma, u, v] = block_views(block, source, reference)?;
-    let passes = |luma: PlanePair<'_>, u: PlanePair<'_>, v: PlanePair<'_>| {
-        let sad = dsp.macroblock_sad((&luma.0, &luma.1), [(&u.0, &u.1), (&v.0, &v.1)], limits);
-        sad.luma_quadrants == ALL_QUADRANTS && sad.chroma == [true; 2]
-    };
-    // One unit (an H.264 macroblock): the block's own views.
+    // One unit (an H.264 macroblock): one fused kernel on the block's views.
     if block.width() == UNIT && block.height() == UNIT {
-        return Some(passes(luma, u, v));
+        let sad = dsp.macroblock_sad((&luma.0, &luma.1), [(&u.0, &u.1), (&v.0, &v.1)], limits);
+        return Some(sad.luma_quadrants == ALL_QUADRANTS && sad.chroma == [true; 2]);
     }
-    for (x, y) in unit_offsets(block) {
-        let luma = pair_at(&luma, (x, y), UNIT)?;
-        let u = pair_at(&u, (x / 2, y / 2), CELL)?;
-        let v = pair_at(&v, (x / 2, y / 2), CELL)?;
-        if !passes(luma, u, v) {
-            return Some(false);
-        }
-    }
-    Some(true)
+    // A larger block: one kernel call per row of cells, not one per unit
+    // with its sub-views (the same 4x4 SADs against the same bounds; a
+    // 64x64 block is 16 calls for 96 cells). Luma first: a moving block
+    // fails in its first rows, before chroma is read.
+    let [luma_limit, chroma_limit, dc_limit] = limits;
+    Some(
+        rows_within(dsp, &luma, luma_limit, None)
+            && rows_within(dsp, &u, chroma_limit, Some(dc_limit))
+            && rows_within(dsp, &v, chroma_limit, Some(dc_limit)),
+    )
+}
+
+/// The 8x8 cells in a row of the widest block the test is offered: a
+/// 128-sample superblock's luma.
+const MAX_ROW_CELLS: usize = 16;
+
+/// Whether every 4x4 block of the plane `pair` (whole 8x8 cells) has its
+/// SAD within `block_limit` and, with `cell_limit` (chroma: the DC bound),
+/// every 8x8 cell its SAD within that. Stops at the first row of cells
+/// that fails.
+fn rows_within(
+    dsp: &Dsp,
+    (src, from): &PlanePair<'_>,
+    block_limit: u32,
+    cell_limit: Option<u32>,
+) -> bool {
+    let width = src.width();
+    let mut quads = [[0u16; 4]; MAX_ROW_CELLS];
+    let Some(quads) = quads.get_mut(..width / CELL) else {
+        return false;
+    };
+    (0..src.height()).step_by(CELL).all(|y| {
+        let (Some(src), Some(from)) = (
+            src.sub_view(0, y, width, CELL),
+            from.sub_view(0, y, width, CELL),
+        ) else {
+            return false;
+        };
+        dsp.sad_quads_8x8_row(&src, &from, quads);
+        quads.iter().all(|cell| {
+            let within = |sad: &u16| u32::from(*sad) <= block_limit;
+            let total: u32 = cell.iter().copied().map(u32::from).sum();
+            cell.iter().all(within) && cell_limit.is_none_or(|limit| total <= limit)
+        })
+    })
 }
 
 /// 4x4 blocks of an 8x8 cell.
@@ -487,6 +520,38 @@ mod tests {
             block_error(&dsp, &block, &source, &reference),
             Some(9 * (1024 + 512))
         );
+    }
+
+    #[test]
+    fn a_large_block_passes_exactly_when_each_of_its_units_does() {
+        let dsp = Dsp::new();
+        let reference = picture(100);
+        let block = Block::square(0, 0, 6);
+        let limits = [12, 6, 20];
+        // One changed sample at a time, in each plane, at several strengths:
+        // the row form must find it wherever the per-unit form does.
+        for plane in PlaneIndex::ALL {
+            for (x, y, strength) in [
+                (0, 0, 5),
+                (17, 9, 7),
+                (31, 31, 13),
+                (5, 30, 21),
+                (20, 3, 40),
+            ] {
+                let mut source = picture(100);
+                source.plane_mut(plane).view_mut().row_mut(y)[x] += strength;
+                let source = Source::from(&source);
+                let by_unit = units(&block).all(|(x, y)| {
+                    let unit = Block::square(x, y, 4);
+                    within_limits(&dsp, &unit, &source, &reference, limits) == Some(true)
+                });
+                assert_eq!(
+                    within_limits(&dsp, &block, &source, &reference, limits),
+                    Some(by_unit),
+                    "{plane:?} ({x}, {y}) +{strength}"
+                );
+            }
+        }
     }
 
     #[test]

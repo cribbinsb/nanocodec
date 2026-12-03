@@ -7,9 +7,16 @@ Every inter leaf the test covers carries the test's inputs (the zero-vector SADs
 path made of it (its squared error and bits as coded, and the zero-vector copy's error). So a
 bound is replayed without coding anything:
 
-- accepted: offered (pre-analysis static, or every leaf with `--offer all`: the test before
-  the motion search) and every SAD within `scale` times the codec's bounds, chroma at
-  `scale * chroma_scale` (`decision.static_skip`, `decision.static_skip_chroma_scale`);
+- accepted: offered (pre-analysis static; with `--offer bypassed` also every leaf of a
+  superblock the analysis motion search bypassed on its zero-vector SAD
+  (`nc_analysis::motion::SbSearch::Static`); with `--offer near` also those it searched at the
+  zero position only (`OnePosition`); with `--offer all` every leaf) and every SAD
+  within `scale` times the codec's bounds, chroma at `scale * chroma_scale`
+  (`decision.static_skip`, `decision.static_skip_chroma_scale`);
+- `--unit superblock` replays the early test (`decision.static_skip_early`: the test at the
+  whole superblock, before the partition plan): a superblock is skipped only when every
+  leaf the full path made of it is offered and passes, and then all of it is; needs records
+  made with `--sample 1` (every leaf of a superblock);
 - its loss: `(copy error + lambda) - (coded error + lambda * coded bits)`, the J the skip costs
   against the full decision; 0 where the full path coded a zero-vector skip itself (a static
   skip, a skip CU at the zero vector, or a zero vector whose coded error is the copy's: H.264
@@ -49,9 +56,20 @@ COLUMNS = {
     "dead_zones": "static_dead_zones", "step": "static_step", "lambda": "static_lambda",
     "copy_error": "static_copy_error", "coded_error": "static_coded_error",
     "coded_bits": "static_coded_bits", "analysis_sad": "static_analysis_sad",
+    "superblock": "sb", "search": "search",
 }
 #: `leaf/mode`: inter from the primary reference; the static skip.
 MODE_INTER, MODE_STATIC = 1, 4
+#: `leaf/search`: the analysis motion search bypassed the leaf's superblock (zero-vector SAD
+#: gate, no search; `nc_analysis::motion::SbSearch::Static`).
+SEARCH_BYPASSED = 0
+#: `--offer`: which leaves the test is offered.
+OFFERS = ("static", "bypassed", "near", "all")
+#: `leaf/search`: the analysis search measured the zero position only (a tiny zero-vector SAD;
+#: `SbSearch::OnePosition`).
+SEARCH_ONE_POSITION = 1
+#: `--unit`: the block the test decides.
+UNITS = ("leaf", "superblock")
 #: Samples of the test's unit (16x16), the area unit of `--level-ir`.
 UNIT_SAMPLES = 256
 #: 4x4 luma blocks whose bounds one 8x8 cell's SAD is gated against (`static_test::luma_implied`).
@@ -81,6 +99,7 @@ def derive(raw: dict) -> dict:
         else np.exp2(2 * raw["sides"].astype(np.float64)),
         "frame": raw["frame"], "qp_offset": raw["qp_offset"],
         "static_block": raw["static_block"].astype(bool), "zero_skip": zero_skip,
+        "search": raw["search"], "superblock": raw["superblock"],
         # What the full path coded: at another vector, and as a skip CU or with no residual.
         "moving": ~static & ~zero_vector, "intra": raw["mode"] == 0,
         "no_residual": static | (raw["skip"] != 0) | (coded_error == copy),
@@ -95,41 +114,97 @@ def derive(raw: dict) -> dict:
     return rows
 
 
+def offered_leaves(rows: dict, offer: str) -> np.ndarray:
+    """The leaves `offer` offers the test (`OFFERS`)."""
+    if offer == "static":
+        return rows["static_block"]
+    if offer == "bypassed":
+        return rows["static_block"] | (rows["search"] == SEARCH_BYPASSED)
+    if offer == "near":
+        return rows["static_block"] | (rows["search"] <= SEARCH_ONE_POSITION)
+    return np.ones(rows["loss"].size, bool)
+
+
+def superblock_groups(rows: dict) -> np.ndarray:
+    """Per row, the index of its superblock among the records' (one per record, frame and
+    superblock), for `--unit superblock`."""
+    key = rows["frame"].astype(np.int64) << 32 | rows["superblock"].astype(np.int64)
+    record = np.zeros(key.size, np.int64)
+    for column in ("codec", "preset", "clip", "layers", "rung"):
+        if column in rows:
+            record = record * 4096 + np.unique(rows[column].astype(str), return_inverse=True)[1]
+    return np.unique(np.stack([record, key]), axis=1, return_inverse=True)[1].reshape(-1)
+
+
+def whole_superblocks(rows: dict) -> np.ndarray:
+    """Rows of the superblocks the records hold whole: their leaves' area is the codec's
+    superblock (the largest area any of its superblocks sums to). A superblock with a leaf
+    the test does not cover, or across the picture's edge, is not one the early test takes."""
+    if (rows["weight"] != 1).any():
+        raise SystemExit("--unit superblock needs records made with --sample 1")
+    group = rows["group"]
+    area = np.bincount(group, weights=rows["area"])
+    full = np.zeros(area.size)
+    codec = rows["codec"].astype(str) if "codec" in rows else np.full(group.size, "")
+    for name in np.unique(codec):
+        of_codec = np.unique(group[codec == name])
+        full[of_codec] = area[of_codec].max()
+    return (area == full)[group]
+
+
+def every(rows: dict, mask: np.ndarray) -> np.ndarray:
+    """Rows of the superblocks where `mask` holds for every row."""
+    return (np.bincount(rows["group"], weights=(~mask).astype(np.float64)) == 0)[rows["group"]]
+
+
 def levels(rows: dict, scale: float, chroma_scale: float, offer: str,
-           gate: float = 1.0) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+           gate: float = 1.0, unit: str = "leaf",
+           ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """The test at `scale` as masks `(offered, accepted, gate rejected, gate accepted)`.
 
     The bounds are the codec's at `scale` (as `static_test::scaled` rounds them). The gates
     read 8x8 cell SADs alone: a luma cell over four 4x4 bounds, or a chroma cell over its DC
     bound or four 4x4 bounds, rejects; cells within `gate` 4x4 bounds accept (`gate` 1: what
     the 4x4 test would find, exactly; up to 4: the cheap accept that leaves no middle). The
-    rest runs the 4x4 test."""
+    rest runs the 4x4 test. With `unit` "superblock" the block is the whole superblock
+    (rows carry `group`, `whole`): offered when every leaf is, rejected by its worst cell,
+    accepted when every cell is within the gate or every 4x4 block within its bound."""
     bound = lambda column, by: np.floor(rows[column].astype(np.float32) * np.float32(by))
-    offered = rows["static_block"] if offer == "static" else np.ones(rows["loss"].size, bool)
+    offered = offered_leaves(rows, offer)
     chroma = scale * chroma_scale
     luma, block, dc = (bound("limit_luma", scale), bound("limit_chroma", chroma),
                        bound("limit_chroma_dc", chroma))
-    reject = offered & ((rows["luma_cell"] > BLOCKS_PER_CELL * luma)
-                        | (rows["chroma_cell"] > np.minimum(dc, BLOCKS_PER_CELL * block)))
-    gate_accept = offered & ~reject & (rows["luma_cell"] <= gate * luma) \
+    over = (rows["luma_cell"] > BLOCKS_PER_CELL * luma) \
+        | (rows["chroma_cell"] > np.minimum(dc, BLOCKS_PER_CELL * block))
+    within_gate = (rows["luma_cell"] <= gate * luma) \
         & (rows["chroma_cell"] <= np.minimum(gate * block, dc))
     tested = (rows["luma_block"] <= luma) & (rows["chroma_block"] <= block) \
         & (rows["chroma_cell"] <= dc)
+    if unit == "superblock":
+        offered = rows["whole"] & every(rows, offered)
+        reject = offered & ~every(rows, ~over)
+        gate_accept = offered & every(rows, ~over & within_gate)
+        return offered, gate_accept | (offered & every(rows, ~over & tested)), reject, \
+            gate_accept
+    reject = offered & over
+    gate_accept = offered & ~reject & within_gate
     return offered, gate_accept | (offered & ~reject & tested), reject, gate_accept
 
 
 def accepted(rows: dict, scale: float, chroma_scale: float, offer: str,
-             gate: float = 1.0) -> np.ndarray:
+             gate: float = 1.0, unit: str = "leaf") -> np.ndarray:
     """Where the test at `scale` skips ([`levels`])."""
-    return levels(rows, scale, chroma_scale, offer, gate)[1]
+    return levels(rows, scale, chroma_scale, offer, gate, unit)[1]
 
 
 def replay(rows: dict, scale: float, chroma_scale: float, offer: str,
-           level_ir: tuple[float, float, float] | None = None, gate: float = 1.0) -> dict:
+           level_ir: tuple[float, float, float] | None = None, gate: float = 1.0,
+           unit: str = "leaf") -> dict:
     """One bound's outcome on `rows`: shares of the offered area, losses as shares of the
     frames' J."""
     w = rows["weight"] * rows["area"]
-    offered, skip, gate_reject, gate_accept = levels(rows, scale, chroma_scale, offer, gate)
+    offered, skip, gate_reject, gate_accept = levels(rows, scale, chroma_scale, offer, gate,
+                                                     unit)
     total_j = float((rows["weight"] * rows["coded_j"]).sum())
     offered_area = max(float(w[offered].sum()), 1.0)
     loss = rows["weight"] * rows["loss"]
@@ -140,6 +215,7 @@ def replay(rows: dict, scale: float, chroma_scale: float, offer: str,
         "scale": scale, "chroma_scale": chroma_scale, "gate": gate,
         "offered_pct": float(w[offered].sum() / w.sum() * 100),
         "accept_pct": share(skip),
+        "accept_frame_pct": float(w[skip].sum() / w.sum() * 100),
         "false_accept_pct": share(false_accept),
         "j_lost_pct": float(loss[false_accept].sum() / total_j * 100),
         "j_net_pct": float(loss[skip].sum() / total_j * 100),
@@ -208,6 +284,10 @@ def fit(rows: dict, a) -> dict:
     by = [c for c in ("codec", "preset", *(a.by.split(",") if a.by else [])) if c in rows]
     by = list(dict.fromkeys(by))
     level_ir = tuple(float(v) for v in a.level_ir.split(",")) if a.level_ir else None
+    unit = getattr(a, "unit", "leaf")
+    if unit == "superblock":
+        rows["group"] = superblock_groups(rows)
+        rows["whole"] = whole_superblocks(rows)
     report = {"decision": "static", "offer": a.offer, "max_loss_pct": a.max_loss_pct,
               "groups": {}}
     for group, mask in group_masks(rows, by).items():
@@ -216,18 +296,19 @@ def fit(rows: dict, a) -> dict:
         lines = []
         for chroma in CHROMA_SCALES:
             for scale in SCALES:
-                line = replay(sub, scale, chroma, a.offer, level_ir, a.gate)
+                line = replay(sub, scale, chroma, a.offer, level_ir, a.gate, unit)
                 line["worst_j_lost_pct"] = max(
                     replay({k: v[m] for k, v in sub.items()}, scale, chroma, a.offer,
-                           gate=a.gate)["j_lost_pct"] for m in parts.values())
+                           gate=a.gate, unit=unit)["j_lost_pct"] for m in parts.values())
                 lines.append(line)
         best = fitted(lines, a.max_loss_pct)
         report["groups"][group] = {"leaves": float(sub["weight"].sum()), "lines": lines,
                                    "fitted": best}
         print(f"\nstatic test, {group}: {sub['weight'].sum():.0f} leaves, offer {a.offer}, "
-              f"{lines[0]['offered_pct']:.1f} % of the area offered "
-              f"(shares of the offered area; J of the whole frames)")
-        print(f"  {'scale':>6}{'chroma':>7}{'accept%':>9}{'false acc%':>11}{'J lost%':>9}"
+              f"unit {unit}, {lines[0]['offered_pct']:.1f} % of the area offered "
+              f"(shares of the offered area, `frame%`: accepted share of the whole area; "
+              f"J of the whole frames)")
+        print(f"  {'scale':>6}{'chroma':>7}{'accept%':>9}{'frame%':>8}{'false acc%':>11}{'J lost%':>9}"
               f"{'worst%':>8}{'net%':>8}{'false rej%':>11}{'gate rej%':>10}{'gate acc%':>10}"
               f"{'middle%':>9}" + (f"{'Ir/frame':>11}" if level_ir else ""))
         for line in lines:
@@ -240,7 +321,7 @@ def fit(rows: dict, a) -> dict:
                     for kind in ("zero_skip", "moving_skip", "moving_coded", "zero_coded",
                                  "intra"))
             print(f"  {line['scale']:>6g}{line['chroma_scale']:>7g}{line['accept_pct']:>9.1f}"
-                  f"{line['false_accept_pct']:>11.2f}{line['j_lost_pct']:>9.3f}"
+                  f"{line['accept_frame_pct']:>8.1f}{line['false_accept_pct']:>11.2f}{line['j_lost_pct']:>9.3f}"
                   f"{line['worst_j_lost_pct']:>8.3f}{line['j_net_pct']:>8.3f}"
                   f"{line['false_reject_pct']:>11.1f}{line['gate_reject_pct']:>10.1f}"
                   f"{line['gate_accept_pct']:>10.1f}{line['middle_pct']:>9.1f}"

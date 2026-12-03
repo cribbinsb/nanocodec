@@ -11,15 +11,67 @@
 //! acceptance and the reconstruction are here (`offer_static_skip`). Where
 //! its skip vector is predicted, not zero (H.264 `P_Skip`), the block is
 //! left to the codec's own test of that vector's prediction.
+//!
+//! # The early test
+//!
+//! With `decision.static_skip_early` the same test is offered before any
+//! other work on a block, as real-time encoders test the skip first: to a
+//! whole superblock before its partition plan and mode decision
+//! (`early_static_superblock`), and to a leaf before its decision. The
+//! levels, cheapest first:
+//!
+//! 1. Free, from the analysis: pre-analysis marks every cell static, or
+//!    the analysis motion search bypassed the block's superblock on its
+//!    zero-vector SAD (`SbSearch::Static`). Anything else is not offered
+//!    and pays nothing.
+//! 2. The 4x4 SADs of the zero-vector residual against the reference the
+//!    block predicts from, a row of cells per kernel call, stopping at the
+//!    first row over the bounds (`static_test::within_limits`).
+//!
+//! An accepted superblock is coded as the codec's largest zero-vector
+//! skips with a copy of the reference: no plan, no candidate ranking, no
+//! prediction, transform or quantisation.
 
+use super::FramePictures;
 use super::{Encoder, FrameInputs};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode};
-use crate::decision::{PRE_ANALYSIS_BLOCK_LOG2, leaf_extent};
+use crate::decision::{PRE_ANALYSIS_BLOCK_LOG2, is_static, leaf_extent};
 use crate::mv::Mv;
 use crate::partition::Block;
+use crate::partition_plan::Partition;
 use crate::static_test;
 use crate::still_skip::{StaticSkipTest, copy_zero_vector_prediction};
+use nc_analysis::motion::{SB, SbSearch};
 use nc_common::{Picture, Source};
+
+/// The early static test's verdict on the superblock being coded.
+#[derive(Debug, Default)]
+pub(super) struct EarlyStatic {
+    /// The superblock the test accepted, with its verdict: its leaves take
+    /// the skip without being tested again.
+    accepted: Option<(Block, StaticSkipTest)>,
+    /// The superblock the test declined: the same block as one leaf is
+    /// not tested a second time.
+    declined: Option<Block>,
+}
+
+/// Whether the analysis motion search bypassed every analysis superblock
+/// `node` lies in on its zero-vector SAD (no search: the zero vector).
+fn search_bypassed(frame: &FrameInputs<'_>, node: &Block) -> bool {
+    let Some(motion) = frame.motion else {
+        return false;
+    };
+    let columns = node.x / SB..(node.x + node.width()).div_ceil(SB);
+    let mut rows = node.y / SB..(node.y + node.height()).div_ceil(SB);
+    rows.all(|row| {
+        columns.clone().all(|column| {
+            motion
+                .sb
+                .try_get(column as isize, row as isize)
+                .is_some_and(|stats| stats.search == SbSearch::Static)
+        })
+    })
+}
 
 impl<B: CodecBackend> Encoder<B> {
     /// Offer `node` to the backend's static skip when pre-analysis marks it
@@ -34,7 +86,15 @@ impl<B: CodecBackend> Encoder<B> {
         recon: &mut Picture,
         static_block: bool,
     ) -> Option<Mv> {
-        let test = self.static_skip_test(node, frame, (source, reference), (static_block, 0))?;
+        let early = self
+            .early_static
+            .accepted
+            .filter(|(sb, _)| sb.contains(node));
+        let test = match early {
+            Some((_, test)) => test,
+            None if self.early_static.declined == Some(*node) => return None,
+            None => self.static_skip_test(node, frame, (source, reference), (static_block, 0))?,
+        };
         let accepted = self.offer_static_skip(node, (source, reference), recon, test);
         if accepted.is_some() {
             self.note_noise_skip(node, test);
@@ -89,15 +149,19 @@ impl<B: CodecBackend> Encoder<B> {
                 params.noise_skip_chroma_ratio,
                 self.sample_step(self.frame_quantizer) as f32,
             );
-        if !within_noise && !static_block {
+        let scale = self.static_scale(node, frame, static_block);
+        if !within_noise && !static_block && scale.is_none() {
             return None;
         }
-        let limits = self.static_limits();
-        let zero_residual = limits
-            .filter(|_| static_block && !within_noise)
-            .and_then(|limits| {
-                self.zero_residual_verdict(node, frame, (source, reference), (limits, after_run))
-            });
+        let limits = scale.and_then(|scale| self.static_limits(scale));
+        let zero_residual = limits.filter(|_| !within_noise).and_then(|limits| {
+            self.zero_residual_verdict(node, frame, (source, reference), (limits, after_run))
+        });
+        // An early offer is the shared test's alone: a block it does not
+        // pass is not handed to a codec's own test of another vector.
+        if !within_noise && !static_block && zero_residual != Some(true) {
+            return None;
+        }
         Some(StaticSkipTest {
             zero_residual,
             limits,
@@ -106,22 +170,143 @@ impl<B: CodecBackend> Encoder<B> {
         })
     }
 
-    /// The shared static test's bounds on this frame: the codec's
-    /// (`CodecBackend::static_sad_limits`) at the preset's scales, or
-    /// `None` where the test is off (`decision.static_skip` 0) or the codec
-    /// reports no bounds.
-    pub(super) fn static_limits(&self) -> Option<[u32; 3]> {
+    /// The multiple of the codec's bounds `node` is tested at, or `None`
+    /// where the shared test is not offered: a block pre-analysis marks
+    /// static (`static_block`) at the larger of the preset's two scales
+    /// (`decision.static_skip`, `decision.static_skip_early`), any other
+    /// block at the early scale where the analysis motion search bypassed
+    /// it.
+    fn static_scale(
+        &self,
+        node: &Block,
+        frame: &FrameInputs<'_>,
+        static_block: bool,
+    ) -> Option<f32> {
         let params = &self.frame_decision_params;
-        if params.static_skip <= 0. {
-            return None;
-        }
-        let scales = [
-            params.static_skip,
-            params.static_skip * params.static_skip_chroma_scale,
-        ];
+        let early = params.static_skip_early;
+        let scale = if static_block {
+            params.static_skip.max(early)
+        } else if early > 0. && search_bypassed(frame, node) {
+            early
+        } else {
+            0.
+        };
+        (scale > 0.).then_some(scale)
+    }
+
+    /// Whether `node` may be offered a static skip at all: the free level
+    /// of the test, asked before anything is computed for the block.
+    pub(super) fn may_offer_static(
+        &self,
+        node: &Block,
+        frame: &FrameInputs<'_>,
+        static_block: bool,
+    ) -> bool {
+        static_block
+            || self.frame_decision_params.noise_skip > 0.
+            || self.static_scale(node, frame, false).is_some()
+    }
+
+    /// The shared static test's bounds on this frame at `scale` times the
+    /// codec's (`CodecBackend::static_sad_limits`), chroma at the preset's
+    /// chroma scale beside it, or `None` where the codec reports no bounds.
+    pub(super) fn static_limits(&self, scale: f32) -> Option<[u32; 3]> {
+        let chroma = scale * self.frame_decision_params.static_skip_chroma_scale;
         self.backend
             .static_sad_limits()
-            .map(|limits| static_test::scaled(limits, scales))
+            .map(|limits| static_test::scaled(limits, [scale, chroma]))
+    }
+
+    /// The late test's bounds (`decision.static_skip`), `None` while it is
+    /// off.
+    pub(super) fn late_static_limits(&self) -> Option<[u32; 3]> {
+        let scale = self.frame_decision_params.static_skip;
+        (scale > 0.).then(|| self.static_limits(scale)).flatten()
+    }
+
+    /// The early test of superblock `sb`, before its partition plan (`frame`:
+    /// its inter inputs, `None` where it is not offered at all: a key
+    /// frame, a replayed superblock): the verdict it is accepted with, or
+    /// `None` where it is not offered or declined. For codecs whose static skip is the engine's
+    /// zero-vector copy; a superblock that is one leaf (H.264) is tested
+    /// where it joins a skip run or is decided.
+    ///
+    /// Speed heuristic. What it skips: the partition plan, the candidate
+    /// ranking and the block coding (prediction, transform, quantisation)
+    /// of a superblock whose zero-vector residual is within the early
+    /// bounds. Why it is safe: the bounds are a multiple of the codec's
+    /// dead zones fitted offline on the J a skip loses against the full
+    /// decision (`tools/dev/fit_gate.py --decision static --unit
+    /// superblock`). Measured effect: docs/handoff/fast-analysis.md, "The
+    /// early test before the plan".
+    pub(super) fn early_static_superblock(
+        &mut self,
+        sb: &Block,
+        frame: Option<&FrameInputs<'_>>,
+        (source, reference): (&Source<'_>, &Picture),
+    ) -> Option<StaticSkipTest> {
+        self.early_static = EarlyStatic::default();
+        let frame = frame?;
+        let walked = self.window.is_some()
+            || self.random.is_some()
+            || self.spatial.is_some()
+            || self.transplant.is_some()
+            || self.repeating;
+        if self.frame_decision_params.static_skip_early <= 0.
+            || walked
+            || !B::ZERO_STATIC_SKIP
+            || !self.backend.takes_static_skips()
+            || sb.log2_size() <= self.backend.min_block_log2()
+            || !sb.is_inside(self.layer.coded_width, self.layer.coded_height)
+        {
+            return None;
+        }
+        let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, sb));
+        if !self.may_offer_static(sb, frame, static_block) {
+            return None;
+        }
+        let test = self
+            .static_skip_test(sb, frame, (source, reference), (static_block, 0))
+            .filter(StaticSkipTest::accepts_zero_skip);
+        if test.is_none() {
+            self.early_static.declined = Some(*sb);
+        }
+        test
+    }
+
+    /// Code superblock `sb`, which the early test accepted with `test`, as
+    /// the codec's largest leaves, each taking the static skip
+    /// (`try_static_skip`; a leaf coded finer than the frame is decided as
+    /// usual). The label dump records it as a superblock nothing was
+    /// searched or priced in.
+    pub(super) fn code_early_static_superblock(
+        &mut self,
+        sb: Block,
+        test: StaticSkipTest,
+        pictures: FramePictures<'_>,
+        frame: &FrameInputs<'_>,
+    ) {
+        let FramePictures {
+            source,
+            reference,
+            secondary,
+            recon,
+        } = pictures;
+        let labelled = self.open_superblock_label(&sb, (source, reference, secondary), Some(frame));
+        let started = labelled.map(|_| self.start_superblock_label(&sb, false, recon));
+        let plan = largest_leaves(sb.log2_size(), self.backend.max_leaf_log2());
+        let pictures = FramePictures {
+            source,
+            reference,
+            secondary,
+            recon: &mut *recon,
+        };
+        self.early_static.accepted = Some((sb, test));
+        self.code_node(sb, Some(&plan), pictures, Some(frame));
+        self.early_static.accepted = None;
+        if let Some(started) = started {
+            self.close_superblock_label((started, false), source, recon);
+        }
     }
 
     /// The shared static test of `node` at the zero vector
@@ -222,5 +407,16 @@ impl<B: CodecBackend> Encoder<B> {
                 (skip == Mv::ZERO, step),
             );
         }
+    }
+}
+
+/// A node of side `1 << log2` as the largest leaves a codec codes
+/// (`max_leaf_log2`), none with planner statistics.
+fn largest_leaves(log2: u8, max_leaf_log2: u8) -> Partition {
+    if log2 <= max_leaf_log2 {
+        Partition::Leaf(None)
+    } else {
+        let quadrant = || largest_leaves(log2 - 1, max_leaf_log2);
+        Partition::Split(Box::new([quadrant(), quadrant(), quadrant(), quadrant()]))
     }
 }

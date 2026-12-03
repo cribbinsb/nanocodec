@@ -255,7 +255,7 @@ impl<B: CodecBackend> Encoder<B> {
     ) -> bool {
         let repeat = StaticSkipTest {
             repeat: true,
-            limits: self.static_limits(),
+            limits: self.late_static_limits(),
             ..StaticSkipTest::default()
         };
         let accepted = self

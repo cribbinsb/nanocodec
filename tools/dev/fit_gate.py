@@ -385,7 +385,10 @@ def main(argv: list[str] | None = None) -> None:
     f.add_argument("--preset")
     f.add_argument("--by", help="size, qp, layer, preset or layers; static: comma-separated "
                    "columns (clip, layer, layers, rung) beside codec and preset")
-    f.add_argument("--offer", choices=("static", "all"), default="static",
+    f.add_argument("--unit", choices=fit_gate_static.UNITS, default="leaf",
+                   help="static: the block the test decides (superblock: the early test; "
+                        "records made with --sample 1)")
+    f.add_argument("--offer", choices=fit_gate_static.OFFERS, default="static",
                    help="static: the leaves offered the test (pre-analysis static, default) "
                    "or every covered leaf (the test before the motion search)")
     f.add_argument("--max-loss-pct", type=float, default=0.05,

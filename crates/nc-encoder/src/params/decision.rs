@@ -237,6 +237,11 @@ param_group! {
         // its bounds (`CodecBackend::static_sad_limits`) and skip syntax.
         static_skip: 0.0, [0.0, 8.0],
             "the shared static test of a block pre-analysis marks static: 0 = off, else the multiple of the codec's zero-residual SAD bounds within which the block is coded as a zero-vector skip before any search: higher skips more (faster, coarser)",
+        // The early test (`encoder/static_skip.rs`, "The early test"): the
+        // same test, offered before the partition plan and the mode
+        // decision on the analysis motion search's zero-vector verdict.
+        static_skip_early: 0.0, [0.0, 8.0],
+            "the shared static test offered early, to a whole superblock before its partition plan and mode decision, where pre-analysis marks it static or the analysis motion search bypassed it on its zero-vector SAD: 0 = off, else the multiple of the codec's zero-residual SAD bounds within which it is coded as zero-vector skips: higher skips more (faster, coarser)",
         static_skip_chroma_scale: 1.0, [0.25, 4.0],
             "the shared static test's chroma bounds, as a multiple of its luma scale (`decision.static_skip`): higher skips more",
         static_zero_vector: 0.0, [0.0, 1.0],

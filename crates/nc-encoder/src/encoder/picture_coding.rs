@@ -358,6 +358,13 @@ impl<B: CodecBackend> Encoder<B> {
                         }
                         _ => planner_params,
                     };
+                let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);
+                let replay = replayed
+                    .superblock(unit_index)
+                    .map(|steps| (steps, &replayed));
+                // The early static test, before the plan (`static_skip.rs`).
+                let offered = inter.filter(|_| replay.is_none());
+                let early = self.early_static_superblock(&sb, offered, (coded_source, reference));
                 let decision = &self.frame_decision_params;
                 let noise = (planner_params.noise_split >= 0.5 && decision.noise_skip > 0.)
                     .then_some(NoiseTest {
@@ -390,13 +397,11 @@ impl<B: CodecBackend> Encoder<B> {
                     selector_terms: crate::split_selector::selector_terms(planner_params),
                 };
                 let key_mode = KeyPlanMode::resolve(planner_params.intra_plan, &self.backend);
-                let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);
-                let replay = replayed
-                    .superblock(unit_index)
-                    .map(|steps| (steps, &replayed));
                 let plan = match inter {
                     // A replayed superblock codes its previous coding's tree.
                     _ if replay.is_some() => None,
+                    // A superblock the early static test accepted has none.
+                    _ if early.is_some() => None,
                     // Random decisions choose every split themselves.
                     _ if self.random.is_some() => None,
                     Some(frame) if splittable => {
@@ -429,13 +434,17 @@ impl<B: CodecBackend> Encoder<B> {
                 };
                 let light = light_params.is_some();
                 self.replay.begin_superblock(unit_index);
-                self.code_or_replay_superblock(
-                    sb,
-                    (plan.as_ref(), replay),
-                    pictures,
-                    inter,
-                    (planner_params, light),
-                );
+                if let Some((test, frame)) = early.zip(inter) {
+                    self.code_early_static_superblock(sb, test, pictures, frame);
+                } else {
+                    self.code_or_replay_superblock(
+                        sb,
+                        (plan.as_ref(), replay),
+                        pictures,
+                        inter,
+                        (planner_params, light),
+                    );
+                }
                 let unit = if row_watch {
                     y >> sb_log2
                 } else {
