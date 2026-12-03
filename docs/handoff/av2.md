@@ -1,5 +1,10 @@
 # AV2 handoff
 
+> Removed 2026-12-03 (dormant-parameter clean-up, `docs/handoff/uniform-settings.md`):
+> `av2.estimate_adaptation`, `av2.large_tx_rounding_delta_q7`, `av2.deblock_delta`,
+> `av2.intra_layouts_per_candidate` and `av2.key_plan_chroma`. `av2.dc_rounding_delta_q7`
+> stays (the Default ships `key.av2.dc_rounding_delta_q7` 8). Mentions below are history.
+
 Updated 2026-11-10. Owner: AV2 quality agent (worktree `av2-q4`).
 Objective (STATUS): AV2 no worse than our own AV1 (BD ≤ 0 vs `nanocodec-av1`,
 same preset class), CPU at AV1's bar (≤ SVT M12 `--rtc`).

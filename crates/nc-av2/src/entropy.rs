@@ -361,7 +361,7 @@ impl Writer {
     }
 
     /// Price rate estimates with the tile's live models as they stand,
-    /// without adapting them within a trial (`av2.estimate_adaptation` 0):
+    /// without adapting them within a trial:
     /// cheaper, and close because the live models already carry every
     /// coded block's adaptation.
     pub(crate) fn freeze_estimates(&mut self) {

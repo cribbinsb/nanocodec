@@ -206,11 +206,11 @@ struct CachedLuma {
 /// the only one the partition planner's statistics measure.
 const PRIMARY_RANK: u8 = 0;
 
-/// How RD-trial rate estimates use the tile's adaptive models.
+/// How RD-trial rate estimates use the tile's adaptive models. (Adapting a
+/// scratch copy symbol by symbol, `av2.estimate_adaptation`, was never
+/// shipped and was removed 2026-12-03.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EstimateModels {
-    /// Adapt a scratch copy symbol by symbol, as coding would.
-    Adapting,
     /// Price with the live models as they stand (cheaper).
     Frozen,
     /// As `Frozen`, with coefficient levels priced by the fitted model
@@ -260,8 +260,6 @@ pub(crate) struct CoderOptions {
     pub filter_search: FilterSearch,
     /// How intra modes and layouts are searched.
     pub intra: IntraSearch,
-    /// Key-frame planning costs chroma as well as luma.
-    pub plan_chroma: bool,
     /// An inter block tries the split luma layout only when its unsplit
     /// luma coding has at least this many nonzero levels (0: always).
     pub inter_split_min_nonzero: usize,
@@ -439,9 +437,6 @@ pub(crate) struct IntraSearch {
     pub delta_search: nc_encoder::AngleDeltaSearch,
     /// Leading entries of each chroma list ranked (13: all).
     pub chroma_candidates: usize,
-    /// Every RD candidate tries every transform layout (else candidates
-    /// after the first reuse the first one's winning layout).
-    pub layouts_per_candidate: bool,
 }
 
 /// The luma modes an intra block ranks.
@@ -676,7 +671,6 @@ impl BlockCoder {
                 models.tcq();
             }
             match options.estimates {
-                EstimateModels::Adapting => {}
                 EstimateModels::Frozen => writer.freeze_estimates(),
                 EstimateModels::Modelled => {
                     writer.freeze_estimates();

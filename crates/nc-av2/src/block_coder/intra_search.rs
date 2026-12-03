@@ -200,7 +200,7 @@ impl BlockCoder {
                     chroma_codings.push((pair.1, coding));
                     chroma_codings.len() - 1
                 };
-            if best.is_some() && !self.options.intra.layouts_per_candidate {
+            if best.is_some() {
                 // Later candidates reuse the first one's winning layout.
                 layouts = [best.as_ref().map(|(_, _, layout, _)| *layout), None];
             }
@@ -289,8 +289,9 @@ impl BlockCoder {
             result = tx_partition::write(&mut self.writer, block_log2, false, false);
         }
         let mut distortion = 0;
-        let planes = if self.options.plan_chroma { 3 } else { 1 };
-        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate().take(planes) {
+        // Luma only: planning that also costed chroma (`av2.key_plan_chroma`)
+        // was never shipped and was removed 2026-12-03.
+        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate().take(1) {
             if result.is_err() {
                 break;
             }

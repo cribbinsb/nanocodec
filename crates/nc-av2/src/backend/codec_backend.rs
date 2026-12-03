@@ -658,9 +658,7 @@ impl CodecBackend for Av2Backend {
             intra_split,
             intra_type_retry,
             cfl: cfl_search(&self.params),
-            estimates: if self.params.estimate_adaptation >= 0.5 {
-                EstimateModels::Adapting
-            } else if self.params.coeff_rate_model >= 0.5 {
+            estimates: if self.params.coeff_rate_model >= 0.5 {
                 EstimateModels::Modelled
             } else {
                 EstimateModels::Frozen
@@ -680,7 +678,6 @@ impl CodecBackend for Av2Backend {
                 psy_strength: self.psy_strength,
             },
             intra: self.intra_search(),
-            plan_chroma: self.params.key_plan_chroma >= 0.5,
             inter_split_min_nonzero: self.params.inter_split_min_nonzero.round() as usize,
             cdef: self.cdef_mode(),
             ccso: self.sequence.ccso,
@@ -818,15 +815,12 @@ impl CodecBackend for Av2Backend {
         let cdef = self.params.cdef >= 0.5;
         let measures_ratio = self.measures_chroma_error_ratio();
         let unread = !self.picture_use.read && !measures_ratio;
-        let delta = self.params.deblock_delta.round() as i8;
         self.deblock = if self.params.deblock < 0.5 || (!self.key && !self.filter_effort.deblock) {
             DeblockParams::OFF
         } else if self.params.deblock_chroma < 0.5 {
-            DeblockParams::from_qindex(self.qindex)
-                .with_delta(delta)
-                .luma_only()
+            DeblockParams::from_qindex(self.qindex).luma_only()
         } else {
-            DeblockParams::from_qindex(self.qindex).with_delta(delta)
+            DeblockParams::from_qindex(self.qindex)
         };
         if self.deblock.is_on() && !(unread && !cdef && !ccso) {
             let params = self.deblock;
