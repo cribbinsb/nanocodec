@@ -205,9 +205,10 @@ impl LayerPropagation {
             .motion
             // Residual: is the motion field on the block grid (its size only)?
             .filter(|m| {
-                m.residual()
-                    .fine()
-                    .is_some_and(|f| f.cols() == cols && f.cells().len() == intra.len())
+                let size = m.residual().field_size();
+                size.is_some_and(|(field_cols, rows)| {
+                    field_cols == cols && field_cols * rows == intra.len()
+                })
             })
             .filter(|_| !frame.key);
         let periodic = self.reads_motion(frame.period);

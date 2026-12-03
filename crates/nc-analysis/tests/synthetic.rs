@@ -2,8 +2,8 @@
 //! true motion is known exactly.
 
 use nc_analysis::SceneSad;
-use nc_analysis::motion::{GateCell, SearchConfig};
-use nc_analysis::{Analyzer, FrameAnalysis, Mv, SourceChain};
+use nc_analysis::motion::{GateCell, MotionBlock, SearchConfig};
+use nc_analysis::{Analyzer, FrameAnalysis, Grid, Mv, SourceChain};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
@@ -63,13 +63,21 @@ fn analyze_pair(first: &Picture, second: &Picture) -> FrameAnalysis {
     analyzer.analyze(second).unwrap().clone()
 }
 
+/// `analysis`' 8x8 field: each block's best vector and match SAD.
+fn fine(analysis: &FrameAnalysis) -> Grid<MotionBlock> {
+    let residual = analysis.residual();
+    let (cols, rows) = residual.field_size().expect("searched");
+    let blocks = residual.block_rows().expect("searched").flatten();
+    Grid::from_cells(cols, rows, blocks.collect())
+}
+
 /// Fraction of interior 8x8 blocks with exactly `expected` as vector and a
 /// perfect match. Interior: the block's whole 64x64 superblock (its part
 /// inside the picture) has its match inside the picture. The search works
 /// per superblock (SVT-AV1 style), so where part of a superblock's match
 /// leaves the picture, its other blocks are not guaranteed the exact vector.
 fn exact_fraction(analysis: &FrameAnalysis, expected: Mv) -> f64 {
-    let fine = analysis.residual().fine().unwrap();
+    let fine = fine(analysis);
     let matched_inside = |x: i64, y: i64, w: i64, h: i64| {
         let (rx, ry) = (x + i64::from(expected.x), y + i64::from(expected.y));
         rx >= 0 && ry >= 0 && rx + w <= WIDTH as i64 && ry + h <= HEIGHT as i64
@@ -180,12 +188,9 @@ fn static_sequence_is_static_with_zero_motion() {
             continue;
         }
         assert!((a.scene().static_share() - 1.0).abs() < f32::EPSILON);
-        let motion = a.motion().unwrap();
+        assert!(a.motion().is_some());
         assert!(
-            motion
-                .residual()
-                .fine()
-                .unwrap()
+            fine(a)
                 .cells()
                 .iter()
                 .all(|b| b.mv == Mv::ZERO && b.sad().luma() == 0)
@@ -326,7 +331,7 @@ fn a_small_mover_on_a_still_background_is_searched() {
         analyzer.analyzer_mut().set_search_config(search);
         analyzer.analyze(&first).unwrap();
         let analysis = analyzer.analyze(&second).unwrap().clone();
-        let fine = analysis.residual().fine().unwrap();
+        let fine = fine(&analysis);
         for (col, row) in patch {
             let block = fine.get(col, row);
             assert_eq!(
@@ -338,7 +343,7 @@ fn a_small_mover_on_a_still_background_is_searched() {
     }
     // The superblock average (the default) misses it: the zero vector, unsearched.
     let analysis = analyze_pair(&first, &second);
-    let fine = analysis.residual().fine().unwrap();
+    let fine = fine(&analysis);
     assert!(
         patch
             .iter()
@@ -715,21 +720,10 @@ fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
     // Still, against a key that lost its place: the field holds the key's
     // error, as a vector or as residual.
     let analysis = analysed(&still, &poor_key, true);
-    let motion = analysis.motion().expect("searched");
-    let cells = motion.residual().fine().unwrap().cells().len();
-    let wrong = |b: &&nc_analysis::motion::MotionBlock| b.mv != Mv::ZERO || b.sad().luma() > 0;
-    assert!(
-        motion
-            .residual()
-            .fine()
-            .unwrap()
-            .cells()
-            .iter()
-            .filter(wrong)
-            .count()
-            * 2
-            > cells
-    );
+    let found = fine(&analysis);
+    let cells = found.cells().len();
+    let wrong = |b: &&MotionBlock| b.mv != Mv::ZERO || b.sad().luma() > 0;
+    assert!(found.cells().iter().filter(wrong).count() * 2 > cells);
     let scene = analysis.scene().blocks().unwrap();
     assert_eq!(scene.len(), cells);
     assert!(
@@ -746,26 +740,12 @@ fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
     // A pan of 3 against an exact key: every block the search matched
     // exactly keeps its odd vector and reads no residual on the levels.
     let analysis = analysed(&pan, &exact_key, true);
-    let motion = analysis.motion().expect("searched");
     let scene = analysis.scene().blocks().unwrap();
-    let exact = |b: &nc_analysis::motion::MotionBlock| b.sad().luma() == 0 && b.mv.x % 2 != 0;
-    let matched = motion
-        .residual()
-        .fine()
-        .unwrap()
-        .cells()
-        .iter()
-        .filter(|b| exact(b))
-        .count();
+    let exact = |b: &MotionBlock| b.sad().luma() == 0 && b.mv.x % 2 != 0;
+    let found = fine(&analysis);
+    let matched = found.cells().iter().filter(|b| exact(b)).count();
     assert!(matched * 2 > cells, "{matched} of {cells} matched exactly");
-    for (block, read) in motion
-        .residual()
-        .fine()
-        .unwrap()
-        .cells()
-        .iter()
-        .zip(scene.iter())
-    {
+    for (block, read) in found.cells().iter().zip(scene.iter()) {
         if exact(block) {
             assert_eq!(
                 (read.mv, read.sad().luma()),

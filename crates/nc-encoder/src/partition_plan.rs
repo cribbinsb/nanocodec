@@ -144,10 +144,6 @@ use crate::partition::Block;
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 use crate::split_selector::{SelectorTerms, SplitEvidence};
 use crate::trial_inputs::TrialInputs;
-
-/// log2 of the smallest of the motion search's aggregated fields (16x16;
-/// [`nc_analysis::motion::MotionFields::aggregated`]).
-const AGGREGATED_MIN_LOG2: u8 = 4;
 /// Largest block when the 8x8 cost spread is high (32x32).
 const CAPPED_MAX_LOG2: u8 = 5;
 // The planner's tunable thresholds and multipliers are `PlannerParams`
@@ -725,17 +721,11 @@ impl<B: CodecBackend> Planner<'_, B> {
             return true;
         }
         let log2 = node.log2_size();
+        let (col, row) = ((node.x >> log2) as isize, (node.y >> log2) as isize);
         // Residual: the search's match SADs at the node's size.
-        let Some(field) = self.motion.and_then(|m| {
-            m.residual()
-                .aggregated()?
-                .get(usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?))
-        }) else {
-            return false;
-        };
-        field
-            .blocks
-            .try_get((node.x >> log2) as isize, (node.y >> log2) as isize)
+        self.motion
+            .zip(self.pre)
+            .and_then(|(motion, pre)| motion.residual_with(pre).aggregated_block(log2, col, row))
             .is_some_and(|b| b.split_sad().luma() as f32 <= ratio * b.whole_sad().luma() as f32)
     }
 
@@ -816,14 +806,9 @@ impl<B: CodecBackend> Planner<'_, B> {
             })
             .sum();
         // Residual: the search's whole and split match SADs of the node.
-        let search_sads = self.motion.and_then(|motion| {
-            let field = motion
-                .residual()
-                .aggregated()?
-                .get(usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?))?;
-            let block = field
-                .blocks
-                .try_get((node.x >> log2) as isize, (node.y >> log2) as isize)?;
+        let search_sads = self.motion.zip(self.pre).and_then(|(motion, pre)| {
+            let (col, row) = ((node.x >> log2) as isize, (node.y >> log2) as isize);
+            let block = motion.residual_with(pre).aggregated_block(log2, col, row)?;
             Some((block.whole_sad().luma(), block.split_sad().luma()))
         });
         SplitEvidence {

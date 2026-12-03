@@ -437,7 +437,10 @@ impl<B: CodecBackend> Encoder<B> {
         let found = square.then(|| {
             let (x, y, log2) = (node.x, node.y, node.log2_size());
             let vector = square_search_vector(frame.motion, x, y, log2);
-            (vector, square_search_sad(frame.motion, x, y, log2))
+            (
+                vector,
+                square_search_sad(frame.motion.zip(frame.pre), x, y, log2),
+            )
         });
         let (found, found_sad) = found?;
         (found_sad.is_some() && within_a_sample(found, vector)).then_some(SkipCandidate {

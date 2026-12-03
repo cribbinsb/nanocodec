@@ -809,6 +809,20 @@ Both together against 414f10986: T1 -1.71 % (AV1 static), -0.88 % (H.264 static)
 is 0.289 M after the second change: the 8x8 copy is 3.75 Ir a block, the rest is the SB
 context, `SbStats` and the aggregated rows.
 
+**A bypassed superblock stores nothing (2026-12-03, exact).** A superblock a zero-vector gate
+bypassed (`SbSearch::is_bypass`: static or one position) builds no zero grid and is not
+stored: the fields keep their initial zero vectors, its `me_dist` is its zero SAD at every
+size and its 8x8 cost variance comes from pre-analysis' SADs, and a reader's SAD there is
+resolved from pre-analysis by the `Residual` view (`block`, `block_rows`, `aggregated_block`;
+`fine()` and `aggregated()` are gone). `frame_cost.py`, e2120a246 against it, built alike,
+800 kbps, 16 frames, `layers.count=2 layers.adaptive=0`, streams identical: AV1 veryfast
+`pool_vidyo1` T1 17.376 -> 17.291 M (-0.49 %), T0 -0.09 %; H.264 veryfast `crowd_mot17_09` T1
+22.698 -> 22.612 M (-0.38 %), T0 -0.11 %. By function on the static clip (T1, self Ir):
+`search_row` -0.167 M, `zero_grid` -0.125 M (gone), `SbSearchContext::run` +0.106 M (the
+variance from pre-analysis), `Residual::aggregated_block` +0.095 M (the planner's reads now
+sum pre-analysis' SADs on a bypassed superblock). So the net is about 0.09 M a frame, not the
+0.5 M the two rows above suggested: what the store saved the readers now pay in part.
+
 ### Candidates, not landed
 
 Exact, in files the recon-only rewrite owns (`preanalysis.rs`, `analyzer.rs`, `noise.rs`,

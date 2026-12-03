@@ -129,7 +129,7 @@ impl<B: CodecBackend> Encoder<B> {
             Planned::Plan(_) => self.plan_margins.as_ref().and_then(|m| m.costs(node)),
             Planned::Below(_) => None,
         };
-        let search = labels::node_search(frame.and_then(|f| f.motion), node);
+        let search = labels::node_search(frame.and_then(|f| f.motion.zip(f.pre)), node);
         let pre = labels::node_pre(frame.and_then(|f| f.pre), frame.and_then(|f| f.still), node);
         let inputs = match planned {
             Planned::Plan(_) => self

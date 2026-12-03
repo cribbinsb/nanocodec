@@ -482,11 +482,11 @@ pub(super) fn sub_block_vectors(
     // `memset` call.
     for (r, out_row) in out[..count].chunks_exact_mut(per_side).enumerate() {
         // Residual: the 8x8 field's vectors, as search seeds.
-        let fine = motion.and_then(|m| m.residual().fine());
-        let cells = fine.map_or(&[][..], |f| f.row_run(col0, row0 + r, per_side));
-        for (i, v) in out_row.iter_mut().enumerate() {
-            *v = cells.get(i).map_or(Mv::ZERO, |b| {
-                Mv::from_full_pel(i32::from(b.mv.x), i32::from(b.mv.y))
+        let mut found = motion.map(|m| m.residual().block_vectors(col0, row0 + r, per_side));
+        for v in out_row.iter_mut() {
+            let mv = found.as_mut().and_then(Iterator::next);
+            *v = mv.map_or(Mv::ZERO, |mv| {
+                Mv::from_full_pel(i32::from(mv.x), i32::from(mv.y))
             });
         }
     }

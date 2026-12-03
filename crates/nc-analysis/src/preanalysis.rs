@@ -36,7 +36,7 @@ use crate::scene_change::{LevelSad, ScenePass, SceneReference};
 /// Edge of an analysis block, in luma samples.
 pub const BLOCK: usize = 8;
 /// `BLOCK` as a power of two.
-const BLOCK_LOG2: u8 = 3;
+pub(crate) const BLOCK_LOG2: u8 = 3;
 const BLOCK_PIXELS: u32 = (BLOCK * BLOCK) as u32;
 
 /// Minimum static SAD per pixel, for noise-free (e.g. already compressed)
@@ -103,6 +103,17 @@ impl PreAnalysis {
     #[must_use]
     pub(crate) fn reference_sad(&self, cell: usize) -> Option<u16> {
         self.blocks.cells().get(cell)?.sad_prev()
+    }
+
+    /// [`PreAnalysis::reference_sad`] summed over the `cells` x `cells`
+    /// blocks from block (`col`, `row`) that lie in the grid (0 without a
+    /// reference): what a larger block pays at the zero vector.
+    #[must_use]
+    pub(crate) fn reference_sad_sum(&self, col: usize, row: usize, cells: usize) -> u32 {
+        (row..row + cells)
+            .flat_map(|r| self.blocks.row_run(col, r, cells))
+            .map(|block| u32::from(block.sad_prev().unwrap_or(0)))
+            .sum()
     }
 
     /// [`PreAnalysis::scene_change`] summed over the `cells` x `cells` blocks

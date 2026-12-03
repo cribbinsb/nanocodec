@@ -22,11 +22,14 @@
 use crate::analyzer::{FrameAnalysis, MotionAnalysis, SceneBlocks};
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
-use crate::motion::{AggregatedBlock, AggregatedField, MotionBlock, SbSearch, SbStats};
+use crate::motion::{AggregatedBlock, BLOCK, MotionBlock, SB, SB_LOG2, SbSearch, SbStats};
 use crate::mv::Mv;
-use crate::preanalysis::{BlockStats, PreAnalysis};
+use crate::preanalysis::{BLOCK_LOG2, BlockStats, PreAnalysis};
 use crate::scene_change::LevelSad;
 use crate::still::StillMap;
+
+/// log2 of the side of the smallest aggregated field's blocks (16x16).
+const AGGREGATED_MIN_LOG2: u8 = BLOCK_LOG2 + 1;
 
 /// A luma SAD of the input against its reference's source.
 #[repr(transparent)]
@@ -284,16 +287,129 @@ impl<'a> Residual<'a> {
         Some(ResidualSad::new(u32::from(sad)))
     }
 
-    /// The 8x8 field: each block's best vector and its match SAD.
+    /// The 8x8 field's size in blocks, (columns, rows); `None` without a
+    /// motion field.
     #[must_use]
-    pub fn fine(self) -> Option<&'a Grid<MotionBlock>> {
-        self.motion.map(|motion| &motion.fine)
+    pub fn field_size(self) -> Option<(usize, usize)> {
+        self.motion
+            .map(|motion| (motion.fine.cols(), motion.fine.rows()))
     }
 
-    /// The 16x16, 32x32 and 64x64 fields.
+    /// The best vector of the square block of side `1 << log2` (8x8 to
+    /// 64x64) at (`col`, `row`) on that size's grid; `None` without a
+    /// motion field, at another size or outside the grid.
     #[must_use]
-    pub fn aggregated(self) -> Option<&'a [AggregatedField; 3]> {
-        self.motion.map(|motion| &motion.aggregated)
+    pub fn vector(self, log2: u8, col: isize, row: isize) -> Option<Mv> {
+        let motion = self.motion?;
+        match log2.checked_sub(BLOCK_LOG2)? {
+            0 => motion.fine.try_get(col, row).map(|block| block.mv),
+            level => {
+                let field = motion.aggregated.get(usize::from(level) - 1)?;
+                field.blocks.try_get(col, row).map(|block| block.mv)
+            }
+        }
+    }
+
+    /// The vectors of the up to `count` 8x8 blocks from (`col`, `row`)
+    /// along its row that lie in the field (none without one).
+    pub fn block_vectors(
+        self,
+        col: usize,
+        row: usize,
+        count: usize,
+    ) -> impl ExactSizeIterator<Item = Mv> + 'a {
+        let run = self
+            .motion
+            .map_or(&[][..], |motion| motion.fine.row_run(col, row, count));
+        run.iter().map(|block| block.mv)
+    }
+
+    /// `per_vector` of every vector of the field of square blocks of side
+    /// `1 << log2` (16x16 to 64x64), on that field's grid; `None` without
+    /// a motion field or at another size.
+    #[must_use]
+    pub fn map_vectors<T>(self, log2: u8, per_vector: impl Fn(Mv) -> T) -> Option<Grid<T>> {
+        let level = usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?);
+        let blocks = &self.motion?.aggregated.get(level)?.blocks;
+        let cells = blocks.cells().iter().map(|block| per_vector(block.mv));
+        Some(Grid::from_cells(
+            blocks.cols(),
+            blocks.rows(),
+            cells.collect(),
+        ))
+    }
+
+    /// 8x8 block (`col`, `row`)'s best vector and its match SAD. `None`
+    /// outside the field, and on a view without the frame's block
+    /// statistics ([`MotionAnalysis::residual`]): a bypassed superblock's
+    /// SADs are theirs ([`SbSearch::is_bypass`]).
+    #[must_use]
+    pub fn block(self, col: isize, row: isize) -> Option<MotionBlock> {
+        let (pre, motion) = (self.pre?, self.motion?);
+        let block = *motion.fine.try_get(col, row)?;
+        if !bypassed(motion, BLOCK_LOG2, col, row) {
+            return Some(block);
+        }
+        let zero = pre.blocks.try_get(col, row)?.sad_prev().unwrap_or(0);
+        Some(MotionBlock::matched(Mv::ZERO, u32::from(zero)))
+    }
+
+    /// Every 8x8 block's best vector and match SAD, a block row at a time
+    /// in raster order; `None` where [`Residual::block`] has none.
+    #[must_use]
+    pub fn block_rows(
+        self,
+    ) -> Option<impl Iterator<Item = impl Iterator<Item = MotionBlock> + 'a> + 'a> {
+        let (pre, motion) = (self.pre?, self.motion?);
+        let (cols, rows) = (motion.fine.cols(), motion.fine.rows());
+        if (pre.blocks.cols(), pre.blocks.rows()) != (cols, rows) {
+            return None;
+        }
+        let cells = SB / BLOCK;
+        Some((0..rows).map(move |row| {
+            // A superblock's part of the row at a time: its path is tested
+            // once, not at every block.
+            let found = motion.fine.row_run(0, row, cols).chunks(cells);
+            let zeros = pre.blocks.row_run(0, row, cols).chunks(cells);
+            let paths = motion.sb.row_run(0, row / cells, motion.sb.cols());
+            found
+                .zip(zeros)
+                .zip(paths)
+                .flat_map(|((found, zeros), path)| {
+                    let bypass = path.search.is_bypass();
+                    found.iter().zip(zeros).map(move |(&block, stats)| {
+                        if bypass {
+                            let zero = stats.sad_prev().unwrap_or(0);
+                            MotionBlock::matched(Mv::ZERO, u32::from(zero))
+                        } else {
+                            block
+                        }
+                    })
+                })
+        }))
+    }
+
+    /// The best single vector and the whole and split SADs of the square
+    /// block of side `1 << log2` (16x16 to 64x64) at (`col`, `row`) on
+    /// that size's grid. `None` at another size, outside the field, and
+    /// where [`Residual::block`] has none.
+    #[must_use]
+    pub fn aggregated_block(self, log2: u8, col: isize, row: isize) -> Option<AggregatedBlock> {
+        let (pre, motion) = (self.pre?, self.motion?);
+        let level = usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?);
+        let block = *motion.aggregated.get(level)?.blocks.try_get(col, row)?;
+        if !bypassed(motion, log2, col, row) {
+            return Some(block);
+        }
+        // Every block of a bypassed superblock keeps the zero vector, so
+        // the whole block and its four children both pay its 8x8 SADs.
+        let cells = 1usize << (log2 - BLOCK_LOG2);
+        let zero = pre.reference_sad_sum(col as usize * cells, row as usize * cells, cells);
+        Some(AggregatedBlock {
+            mv: Mv::ZERO,
+            whole_sad: zero,
+            split_sad: zero,
+        })
     }
 
     /// Which search path superblock (`sb_col`, `sb_row`) took (a zero-vector
@@ -312,6 +428,17 @@ impl<'a> Residual<'a> {
     pub fn superblocks(self) -> Option<&'a Grid<SbStats>> {
         self.motion.map(|motion| &motion.sb)
     }
+}
+
+/// Whether a zero-vector gate bypassed the search of the superblock that
+/// holds the square block of side `1 << log2` at (`col`, `row`) on that
+/// size's grid ([`SbSearch::is_bypass`]).
+fn bypassed(motion: &MotionAnalysis, log2: u8, col: isize, row: isize) -> bool {
+    let shift = SB_LOG2 - log2;
+    motion
+        .sb
+        .try_get(col >> shift, row >> shift)
+        .is_some_and(|stats| stats.search.is_bypass())
 }
 
 impl PreAnalysis {
@@ -413,12 +540,26 @@ impl MotionAnalysis {
         }
     }
 
-    /// The residual view of the motion field alone (no zero-vector SADs:
-    /// those are the block statistics', [`PreAnalysis::residual`]).
+    /// The residual view of the motion field alone: its vectors, search
+    /// paths and superblock statistics. No block SAD: the zero-vector SADs
+    /// are the block statistics', and so are a bypassed superblock's
+    /// matches ([`MotionAnalysis::residual_with`]).
     #[must_use]
     pub fn residual(&self) -> Residual<'_> {
         Residual {
             pre: None,
+            motion: Some(self),
+            slot: None,
+        }
+    }
+
+    /// The residual view of this motion with the frame's block statistics
+    /// `pre`: the motion field's SADs as well (no slot: that is the whole
+    /// frame's, [`FrameAnalysis::residual`]).
+    #[must_use]
+    pub fn residual_with<'a>(&'a self, pre: &'a PreAnalysis) -> Residual<'a> {
+        Residual {
+            pre: Some(pre),
             motion: Some(self),
             slot: None,
         }

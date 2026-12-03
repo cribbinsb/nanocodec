@@ -143,7 +143,8 @@ impl NoiseMap {
         }
     }
 
-    /// Learn from a frame's pre-analysis and its motion analysis: cells the
+    /// Learn from a frame's pre-analysis and its blocks' best matches
+    /// (`best`, a block row at a time, `Residual::block_rows`): cells the
     /// zero vector predicts about as well as the best match
     /// ([`zero_explains`], both against the frame's reference) are still and
     /// update their variance from their source's own change
@@ -158,7 +159,7 @@ impl NoiseMap {
     pub(crate) fn update(
         &mut self,
         pre: &PreAnalysis,
-        fine: &Grid<MotionBlock>,
+        best: impl Iterator<Item = impl Iterator<Item = MotionBlock>>,
         camera_still: bool,
     ) {
         let blocks = &pre.blocks;
@@ -169,7 +170,7 @@ impl NoiseMap {
         if self.cells.cols() != blocks.cols() || self.cells.rows() != blocks.rows() {
             self.cells = Grid::filled(blocks.cols(), blocks.rows(), Cell::default());
         }
-        self.read(pre, fine);
+        self.read(pre, best);
         let sigma = |sad: u32| sad as f32 / CELL_SAMPLES / MEAN_ABS_DIFF_PER_SIGMA;
         self.samples.clear();
         self.samples
@@ -208,19 +209,24 @@ impl NoiseMap {
 
     /// Fill [`Self::still`] with each cell's reading this frame, in raster
     /// order (a row at a time: no per-cell position iterator).
-    fn read(&mut self, pre: &PreAnalysis, fine: &Grid<MotionBlock>) {
+    fn read(
+        &mut self,
+        pre: &PreAnalysis,
+        mut best: impl Iterator<Item = impl Iterator<Item = MotionBlock>>,
+    ) {
         let blocks = &pre.blocks;
         let cols = blocks.cols();
         self.still.clear();
         for row in 0..blocks.rows() {
             let stats = blocks.row_run(0, row, cols);
+            let mut found = best.next();
             self.still.extend(stats.iter().enumerate().map(|(col, b)| {
+                let best = found.as_mut().and_then(Iterator::next);
                 // Stillness against the frame's reference, as the best
                 // match is measured; the reading is the source's own change.
                 // Residual: does the zero vector explain the block's best match?
                 let zero = Residual::zero_sad_of(b)?.luma();
-                let best = fine.try_get(col as isize, row as isize)?;
-                if !zero_explains(zero, best.sad().luma()) {
+                if !zero_explains(zero, best?.sad().luma()) {
                     return Some(Reading::Moved);
                 }
                 // Scene: how much did the still block's source change (its noise)?
@@ -391,6 +397,11 @@ mod tests {
         )
     }
 
+    /// `fine`'s blocks a row at a time, as the map reads them.
+    fn rows(fine: &Grid<MotionBlock>) -> impl Iterator<Item = impl Iterator<Item = MotionBlock>> {
+        (0..fine.rows()).map(|row| fine.row_run(0, row, fine.cols()).iter().copied())
+    }
+
     #[test]
     fn a_cell_is_trusted_after_a_still_run_and_forgets_when_it_moves() {
         let mut map = NoiseMap::new();
@@ -398,23 +409,23 @@ mod tests {
         // Zero SAD 72 per 64 samples (sigma about 1), a noise match at 64.
         let (pre, fine) = frame(4, 4, 72, 64);
         for _ in 1..MIN_RUN {
-            map.update(&pre, &fine, true);
+            map.update(&pre, rows(&fine), true);
         }
         assert!(!map.trusts(&block));
-        map.update(&pre, &fine, true);
+        map.update(&pre, rows(&fine), true);
         assert!(map.trusts(&block));
         let cell = *map.cells.get(1, 1);
         assert!((cell.variance - (72. / 64. / MEAN_ABS_DIFF_PER_SIGMA).powi(2)).abs() < 1e-4);
         // Texture moving: the zero vector is far worse than the best match.
         let (pre, fine) = frame(4, 4, 2000, 300);
-        map.update(&pre, &fine, true);
+        map.update(&pre, rows(&fine), true);
         assert!(!map.trusts(&block));
         // A moving camera forgets everything, still-looking cells included.
         let (pre, fine) = frame(4, 4, 72, 64);
         for _ in 0..MIN_RUN {
-            map.update(&pre, &fine, true);
+            map.update(&pre, rows(&fine), true);
         }
-        map.update(&pre, &fine, false);
+        map.update(&pre, rows(&fine), false);
         assert!(!map.trusts(&block));
     }
 
@@ -439,7 +450,7 @@ mod tests {
         // The scene changed by the same amounts.
         let pre = PreAnalysis::from_blocks(pre.blocks, 0.);
         let mut map = NoiseMap::new();
-        map.update(&pre, &fine, true);
+        map.update(&pre, rows(&fine), true);
         let median = 1. / MEAN_ABS_DIFF_PER_SIGMA;
         let capped = map.cells.get(2, 2).variance;
         assert!((capped - (CAP_TO_MEDIAN * median).powi(2)).abs() < 1e-3);

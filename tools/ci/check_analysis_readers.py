@@ -8,7 +8,7 @@ reader that takes a scene answer from a SAD against the reconstruction, or
 the reverse, is the defect this keeps out. Outside `nc-analysis` and `nc-dsp`:
 
 - every place that takes a view (`.scene()`, `.scene(pre)`, `.residual()`,
-  `Scene::block_is_static(`, `Residual::zero_sad_of(`) has, within the lines
+  `.residual_with(pre)`, `Scene::block_is_static(`, `Residual::zero_sad_of(`) has, within the lines
   just above it, a comment `// Scene: <question>` or `// Residual: <question>`
   naming that view (tests and examples are exempt);
 - none of the raw accessors the views replaced is called;
@@ -36,7 +36,7 @@ READER_CRATES = ("nc-encoder", "nc-cli")
 BEGIN, END = "<!-- reader-table:begin -->", "<!-- reader-table:end -->"
 
 ACQUISITION = re.compile(
-    r"\.(?P<method>scene|residual)\([^()]*\)"
+    r"\.(?P<method>scene|residual)(?:_with)?\([^()]*\)"
     r"|(?P<type>Scene|Residual)::(?:block_is_static|zero_sad_of)\b"
 )
 COMMENT = re.compile(r"^\s*// (?P<view>Scene|Residual): (?P<question>.+)$")

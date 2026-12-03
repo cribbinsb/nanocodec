@@ -20,10 +20,9 @@
 use crate::static_test::{LowFrequencies, ZeroSads};
 pub use nc_analysis::cell_stats::{self, CELL_FEATURES, CellStats};
 use nc_analysis::cell_stats::{CELL, cell_stats};
-use nc_analysis::motion::MotionBlock;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
-use nc_analysis::{Grid, MotionAnalysis, Residual, ResidualSad, Scene};
+use nc_analysis::{MotionAnalysis, Residual, ResidualSad, Scene};
 use nc_common::{Picture, PlaneIndex, Source};
 
 use crate::NodeTrialSummary;
@@ -1000,8 +999,9 @@ fn grid_statistics(inputs: &FeatureInputs<'_>, sb: &Block, f: &mut SuperblockFea
                 runs += f32::from(*still.runs.get(col, row));
             }
             // Residual: the block's best vector and match SAD (label dump).
-            if let Some(fine) = inputs.motion.and_then(|m| m.residual().fine())
-                && let Some(m) = fine.try_get(col as isize, row as isize)
+            let found = inputs.motion.zip(inputs.pre);
+            if let Some(m) =
+                found.and_then(|(m, pre)| m.residual_with(pre).block(col as isize, row as isize))
             {
                 best_sad += m.sad().luma() as f32 / samples;
                 mvx.push(f32::from(m.mv.x));
@@ -1033,15 +1033,15 @@ fn grid_statistics(inputs: &FeatureInputs<'_>, sb: &Block, f: &mut SuperblockFea
         f.best_sad = best_sad / mvx.len() as f32;
     }
     // Residual: each block's best vector and match SAD (label dump).
-    if let Some(fine) = inputs.motion.and_then(|m| m.residual().fine()) {
-        pool_motion(fine, (col0, row0, cells), f);
+    if let Some((motion, pre)) = inputs.motion.zip(inputs.pre) {
+        pool_motion(motion.residual_with(pre), (col0, row0, cells), f);
     }
 }
 
 /// The 8x8 motion field over `cells` square cells from (`col0`, `row0`),
 /// averaged down (or repeated up) to the [`MOTION_GRID`] square.
 fn pool_motion(
-    fine: &Grid<MotionBlock>,
+    fine: Residual<'_>,
     (col0, row0, cells): (usize, usize, usize),
     f: &mut SuperblockFeatures,
 ) {
@@ -1056,7 +1056,7 @@ fn pool_motion(
             let (mut sad, mut mv, mut n) = (0f32, [0f32; 2], 0f32);
             for r in r0..r0 + per {
                 for c in c0..c0 + per {
-                    if let Some(m) = fine.try_get(c as isize, r as isize) {
+                    if let Some(m) = fine.block(c as isize, r as isize) {
                         sad += m.sad().luma() as f32 / samples;
                         mv[0] += f32::from(m.mv.x);
                         mv[1] += f32::from(m.mv.y);
@@ -1108,23 +1108,20 @@ pub(crate) fn node_pre(
 }
 
 /// The motion search's aggregated field at `node`'s size ([`NodeLabel::search`]).
-pub(crate) fn node_search(motion: Option<&MotionAnalysis>, node: &Block) -> [f32; 4] {
+pub(crate) fn node_search(
+    analysis: Option<(&MotionAnalysis, &PreAnalysis)>,
+    node: &Block,
+) -> [f32; 4] {
+    let log2 = node.log2_size();
+    let (col, row) = ((node.x >> log2) as isize, (node.y >> log2) as isize);
     // Residual: the search's match at the node's size (label dump).
-    let Some(field) = motion.and_then(|m| {
-        m.residual()
-            .aggregated()?
-            .iter()
-            .find(|f| f.size == node.width() && node.width() == node.height())
-    }) else {
+    let Some(b) = analysis
+        .filter(|_| node.is_square())
+        .and_then(|(motion, pre)| motion.residual_with(pre).aggregated_block(log2, col, row))
+    else {
         return [0.0; 4];
     };
-    let Some(b) = field.blocks.try_get(
-        (node.x / field.size) as isize,
-        (node.y / field.size) as isize,
-    ) else {
-        return [0.0; 4];
-    };
-    let area = (field.size * field.size) as f32;
+    let area = node.area() as f32;
     [
         f32::from(b.mv.x),
         f32::from(b.mv.y),

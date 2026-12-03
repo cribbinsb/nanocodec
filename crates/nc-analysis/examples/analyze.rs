@@ -145,13 +145,9 @@ fn run(args: &Args) -> Result<(), String> {
         let analysis = chain
             .analyze_timed(&frame, FrameLink::PREVIOUS, &mut clock)
             .map_err(|e| e.to_string())?;
-        if let Some(m) = analysis.motion() {
-            sad_8x8_total += m
-                .residual()
-                .fine()
-                .unwrap()
-                .cells()
-                .iter()
+        if let Some(blocks) = analysis.residual().block_rows() {
+            sad_8x8_total += blocks
+                .flatten()
                 .map(|b| f64::from(b.sad().luma()))
                 .sum::<f64>();
         }

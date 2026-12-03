@@ -81,24 +81,20 @@ pub(super) fn sad_from_pre(pre: &PreAnalysis, (c0, r0): (usize, usize)) -> u32 {
         .sum()
 }
 
-/// The SB's zero-vector grid from the same SADs; larger blocks sum their
-/// 8x8 blocks.
-pub(super) fn grid_from_pre(pre: &PreAnalysis, (c0, r0): (usize, usize)) -> SbBest {
-    let mut cells = [0u16; CELLS];
-    for (r, out) in cells
-        .as_chunks_mut::<BLOCKS_PER_SB>()
-        .0
-        .iter_mut()
-        .enumerate()
-    {
-        for (sad, block) in out
-            .iter_mut()
-            .zip(pre.blocks.row_run(c0, r0 + r, BLOCKS_PER_SB))
-        {
-            *sad = block.sad_prev().unwrap_or(0);
+/// The variance of the SB's 64 zero-vector 8x8 SADs from pre-analysis
+/// (blocks outside the grid count as zero): `SbStats::cost_variance_8x8`
+/// of a bypassed SB, in the integers of `SbBest::cost_variance_8x8`.
+pub(super) fn cost_variance_from_pre(pre: &PreAnalysis, (c0, r0): (usize, usize)) -> f32 {
+    let (mut sum, mut sum_sq) = (0u64, 0u64);
+    for r in r0..r0 + BLOCKS_PER_SB {
+        for block in pre.blocks.row_run(c0, r, BLOCKS_PER_SB) {
+            let sad = u64::from(block.sad_prev().unwrap_or(0));
+            sum += sad;
+            sum_sq += sad * sad;
         }
     }
-    from_cells(cells)
+    let n = CELLS as u64;
+    ((n * sum_sq - sum * sum) as f64 / (n * n) as f64) as f32
 }
 
 /// The zero-vector grid whose 8x8 SADs are `cells`: 16x16 (at most four
@@ -174,6 +170,14 @@ mod tests {
     }
 
     #[test]
+    fn a_bypassed_superblocks_cost_variance_counts_blocks_outside_as_zero() {
+        let pre = pre(300, None);
+        assert_eq!(cost_variance_from_pre(&pre, (0, 0)), 0.0);
+        // 16 blocks of 300 and 48 of 0: mean 75, variance 300^2 * 3 / 16.
+        assert_eq!(cost_variance_from_pre(&pre, (8, 0)), 16_875.0);
+    }
+
+    #[test]
     fn a_still_block_on_a_coarse_reference_is_judged_still() {
         // Every block reads 300 against the reconstruction, all of it the
         // reference's own error, but block (1, 1), which also moved.
@@ -188,7 +192,6 @@ mod tests {
         assert_eq!(grid.0.small[AT_16 + 1], 0);
         assert_eq!(grid.0.sad(AT_64), 200);
         // The SADs the search reports are the measured ones.
-        assert_eq!(grid_from_pre(&pre, (0, 0)).0.small[0], 300);
         assert_eq!(sad_from_pre(&pre, (0, 0)), 64 * 300);
         // Outside the picture nothing is judged.
         assert_eq!(JudgedSads::of(&pre, (8, 8)).sad(), 0);

@@ -49,16 +49,12 @@ impl CellAnalysis {
     pub fn of(analysis: &FrameAnalysis) -> Self {
         let blocks = &analysis.pre().blocks;
         // Residual: each block's best match against the reference.
-        let fine = analysis
-            .residual()
-            .fine()
-            .filter(|f| f.cols() == blocks.cols() && f.rows() == blocks.rows());
+        let mut found = analysis.residual().block_rows().map(Iterator::flatten);
         let cells = blocks
             .cells()
             .iter()
-            .enumerate()
-            .map(|(i, b)| {
-                let motion = fine.map(|f| f.cells()[i]);
+            .map(|b| {
+                let motion = found.as_mut().and_then(Iterator::next);
                 AnalysisCell {
                     sum_sq_dev: b.sum_sq_dev,
                     motion_sad: motion.map(|m| m.sad().luma()),

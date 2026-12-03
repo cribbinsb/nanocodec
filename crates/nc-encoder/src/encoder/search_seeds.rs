@@ -3,10 +3,11 @@
 //! another distance, held within the picture and the codec's reach.
 
 use crate::backend::CodecBackend;
-use crate::decision::leaf_log2_min_side;
+use crate::decision::{PRE_ANALYSIS_BLOCK_LOG2, leaf_log2_min_side};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::partition::Block;
-use nc_analysis::MotionAnalysis;
+use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::{MotionAnalysis, Residual};
 
 /// The motion search's whole-sample vector for `block`: the field matching
 /// the block size (8x8 fine field, or the 16/32/64 aggregated fields); for a
@@ -59,43 +60,37 @@ pub(super) fn square_search_vector(
     };
     // Residual: the search's vector for this square, as a seed.
     let seeds = motion.residual();
-    let (col, row) = ((x >> log2) as isize, (y >> log2) as isize);
-    let mv = match log2 {
-        3 => seeds
-            .fine()
-            .and_then(|fine| fine.try_get(col, row))
-            .map(|b| b.mv),
-        4..=6 => seeds
-            .aggregated()
-            .and_then(|fields| fields[usize::from(log2 - 4)].blocks.try_get(col, row))
-            .map(|b| b.mv),
-        _ => None,
-    };
+    let mv = seeds.vector(log2, (x >> log2) as isize, (y >> log2) as isize);
     mv.map_or(Mv::ZERO, |v| {
         Mv::from_full_pel(i32::from(v.x), i32::from(v.y))
     })
 }
 
 /// The analysis motion field's luma SAD of the square of side `1 << log2`
-/// at (`x`, `y`) at its [`square_search_vector`]; `None` where the field
-/// has no block of that size there.
+/// at (`x`, `y`) at its [`square_search_vector`], from the frame's motion
+/// and block statistics (`analysis`); `None` where the field has no block
+/// of that size there.
 pub(super) fn square_search_sad(
-    motion: Option<&MotionAnalysis>,
+    analysis: Option<(&MotionAnalysis, &PreAnalysis)>,
     x: usize,
     y: usize,
     log2: u8,
 ) -> Option<u32> {
+    let (motion, pre) = analysis?;
     // Residual: the search's match SAD against the reconstruction.
-    let found = motion?.residual();
-    let (col, row) = ((x >> log2) as isize, (y >> log2) as isize);
-    match log2 {
-        3 => found.fine()?.try_get(col, row).map(|b| b.sad().luma()),
-        4..=6 => found.aggregated()?[usize::from(log2 - 4)]
-            .blocks
-            .try_get(col, row)
-            .map(|b| b.whole_sad().luma()),
-        _ => None,
+    let found = motion.residual_with(pre);
+    square_sad(found, log2, (x >> log2) as isize, (y >> log2) as isize)
+}
+
+/// The motion field's luma SAD of the square of side `1 << log2` at
+/// (`col`, `row`) on that size's grid: the 8x8 field's match, or a larger
+/// field's whole-block SAD.
+pub(super) fn square_sad(found: Residual<'_>, log2: u8, col: isize, row: isize) -> Option<u32> {
+    if log2 == PRE_ANALYSIS_BLOCK_LOG2 {
+        return found.block(col, row).map(|b| b.sad().luma());
     }
+    let block = found.aggregated_block(log2, col, row)?;
+    Some(block.whole_sad().luma())
 }
 
 /// `mv` scaled by `ratio` (to another reference distance), rounded to the

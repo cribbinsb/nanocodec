@@ -70,7 +70,7 @@ pub const BLOCK: usize = 8;
 /// 8x8 blocks per SB edge.
 const BLOCKS_PER_SB: usize = SB / BLOCK;
 /// `SB` as a power of two.
-const SB_LOG2: u8 = 6;
+pub(crate) const SB_LOG2: u8 = 6;
 const _: () = assert!(1 << SB_LOG2 == SB);
 /// Pyramid scale of the HME level (quarter resolution).
 pub const HME_SCALE: i16 = 4;
@@ -383,6 +383,19 @@ pub enum SbSearch {
     WindowAtZero,
     /// HME, then the full-pel window around its result.
     Hierarchical,
+}
+
+impl SbSearch {
+    /// Whether a zero-vector gate bypassed the search: every block of the
+    /// superblock, at every size, keeps the zero vector and pre-analysis'
+    /// zero-vector SAD (a larger block the sum of its 8x8 blocks'). The
+    /// frame's fields store nothing for such a superblock; a reader's SAD
+    /// there is resolved from pre-analysis
+    /// ([`Residual`](crate::views::Residual)).
+    #[must_use]
+    pub const fn is_bypass(self) -> bool {
+        matches!(self, Self::Static | Self::OnePosition)
+    }
 }
 
 /// The two SADs the quarter-level search of a superblock measures on the
@@ -760,8 +773,9 @@ impl SbSearchContext<'_, '_> {
         }
     }
 
-    /// Search the SB: its statistics, HME centre and per-block bests.
-    fn run(&self) -> (SbStats, Mv, SbBest) {
+    /// Search the SB: its statistics, HME centre and per-block bests
+    /// (`None` for a bypassed SB, [`SbSearch::is_bypass`]).
+    fn run(&self) -> (SbStats, Mv, Option<SbBest>) {
         let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
         let src = self.full.source(x, y, SB);
         // The zero-vector SADs the search reports are pre-analysis' exact
@@ -800,25 +814,18 @@ impl SbSearchContext<'_, '_> {
                 .map_or(0.0, |(network, inputs)| network.shift(self.dsp, inputs));
             gates.scale((1.0 + linear + learned).max(0.0));
         }
-        // Judged by its worst cell, an SB whose average passes a gate has its
-        // zero-vector grid first (the static and one-position paths reuse it).
-        let zero_grid = (gates.cell != GateCell::Superblock
-            && per_pixel < gates.skip_hme_per_pixel)
-            .then(|| self.zero_grid());
-        let (gated, still) = match &zero_grid {
-            Some(grid) => {
-                // An SB whose blocks pre-analysis finds all static is still
-                // whatever its SADs (with `GateCell::Noise` its worst cell is
-                // then 0, so this decides only at a gate scaled to 0).
-                let judged = judged.map_or(*grid, |judged| judged.grid());
-                let worst = self.worst_cell_per_pixel(&judged, gates.cell);
-                (worst, worst < gates.static_per_pixel || self.all_static())
-            }
-            None => (
-                per_pixel,
-                per_pixel < gates.static_per_pixel || self.all_static(),
-            ),
-        };
+        // An SB whose average passes a gate is judged by its worst cell.
+        // The scene's SADs were read wherever a gate is open: `judged` is
+        // `None` only with the skip-HME gate at 0, which no SAD is under.
+        let judged_cells = judged
+            .filter(|_| gates.cell != GateCell::Superblock && per_pixel < gates.skip_hme_per_pixel);
+        let gated = judged_cells.map_or(per_pixel, |judged| {
+            self.worst_cell_per_pixel(&judged.grid(), gates.cell)
+        });
+        // An SB whose blocks pre-analysis finds all static is still
+        // whatever its SADs (with `GateCell::Noise` its worst cell is then
+        // 0, so this decides only at a gate scaled to 0).
+        let still = gated < gates.static_per_pixel || self.all_static();
         let (search, (centre, hme_sads)) = if still {
             (SbSearch::Static, (Mv::ZERO, None))
         } else if gated < gates.one_position_per_pixel {
@@ -829,30 +836,29 @@ impl SbSearchContext<'_, '_> {
             (SbSearch::Hierarchical, self.hme_or_seed())
         };
 
-        let best = match search {
-            // One grid at zero: the SADs of the still blocks.
-            SbSearch::Static | SbSearch::OnePosition => {
-                zero_grid.unwrap_or_else(|| self.zero_grid())
-            }
-            SbSearch::WindowAtZero | SbSearch::Hierarchical => self.full_pel(&src, centre),
-        };
+        // A bypassed SB's blocks all keep the zero vector, at pre-analysis'
+        // SADs: nothing is made or stored for them (`SbSearch::is_bypass`),
+        // and a block of any size sums its 8x8 SADs, so every size's total
+        // is the SB's.
+        let best = (!search.is_bypass()).then(|| self.full_pel(&src, centre));
+        let (me_dist, cost_variance_8x8) = best.as_ref().map_or_else(
+            || {
+                let variance = zero_sads::cost_variance_from_pre(self.inputs.pre, first);
+                ([zz_sad; 4], variance)
+            },
+            |best| (best.me_dist(), best.cost_variance_8x8()),
+        );
         let stats = SbStats {
             hme_sads,
             zz_sad,
             search,
             gated_per_pixel: gated,
             one_position_gate: gates.one_position_per_pixel,
-            me_dist: best.me_dist(),
-            cost_variance_8x8: best.cost_variance_8x8(),
+            me_dist,
+            cost_variance_8x8,
             gate_inputs: gate_inputs.filter(|_| config.gate_net.record_inputs),
         };
         (stats, centre, best)
-    }
-
-    /// The SB's zero-vector grid, from pre-analysis' 8x8 SADs.
-    fn zero_grid(&self) -> SbBest {
-        let first = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
-        zero_sads::grid_from_pre(self.inputs.pre, first)
     }
 
     /// The largest zz SAD per pixel of `grid`'s `cell` blocks; with [`GateCell::Noise`]
@@ -1380,8 +1386,9 @@ impl Fields {
         }
     }
 
-    /// Copy one SB's bests into the frame fields (blocks outside the
-    /// picture are dropped).
+    /// Copy one searched SB's bests into the frame fields (blocks outside
+    /// the picture are dropped). A bypassed SB is never stored: its blocks
+    /// stay at the fields' initial zero vector (`SbSearch::is_bypass`).
     fn store(&mut self, sb_col: usize, sb_row: usize, best: &SbBest) {
         // Straight from the kernel's arrays, a row of each block size at a
         // time: one clip per row, and no per-block choice between the

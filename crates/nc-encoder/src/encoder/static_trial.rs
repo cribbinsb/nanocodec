@@ -94,7 +94,10 @@ impl<B: CodecBackend> Encoder<B> {
             Mv::ZERO
         };
         let analysis_best_sad = square
-            .then(|| square_search_sad(frame.motion, node.x, node.y, node.log2_size()))
+            .then(|| {
+                let analysis = frame.motion.zip(frame.pre);
+                square_search_sad(analysis, node.x, node.y, node.log2_size())
+            })
             .flatten();
         let label = StaticTrialLabel {
             sads,

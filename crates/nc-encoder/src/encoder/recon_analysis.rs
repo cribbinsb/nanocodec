@@ -18,6 +18,7 @@ use nc_analysis::{FrameAnalysis, MotionAnalysis, NO_REFERENCE_PICTURES, Referenc
 
 use super::FrameInputs;
 use super::rate_plan::BASE_MC_FIRST_FRAME;
+use super::search_seeds::square_sad;
 use crate::backend::CodecBackend;
 use crate::decision::{AnalysisSads, PRE_ANALYSIS_BLOCK_LOG2, is_square_leaf, leaf_log2_min_side};
 use crate::params::DecisionParams;
@@ -89,18 +90,10 @@ pub(crate) fn analysis_sads<B: CodecBackend>(
     }
     // Residual: the block's zero-vector and best-match SADs against the
     // reconstruction it is predicted from.
-    let (zeros, field) = (frame.pre?.residual(), frame.motion?.residual());
+    let field = frame.motion?.residual_with(frame.pre?);
     let log2 = leaf_log2_min_side::<B>(block);
     let (col, row) = ((block.x >> log2) as isize, (block.y >> log2) as isize);
-    let search = match log2 {
-        3 => field.fine()?.try_get(col, row)?.sad().luma(),
-        4..=6 => field.aggregated()?[usize::from(log2 - 4)]
-            .blocks
-            .try_get(col, row)?
-            .whole_sad()
-            .luma(),
-        _ => return None,
-    };
+    let search = square_sad(field, log2, col, row)?;
     let cells = 1isize << (log2 - PRE_ANALYSIS_BLOCK_LOG2);
     let (col0, row0) = (
         (block.x >> PRE_ANALYSIS_BLOCK_LOG2) as isize,
@@ -109,7 +102,7 @@ pub(crate) fn analysis_sads<B: CodecBackend>(
     let mut zero = 0;
     for r in row0..row0 + cells {
         for c in col0..col0 + cells {
-            zero += zeros.zero_sad_at(c, r)?.luma();
+            zero += field.zero_sad_at(c, r)?.luma();
         }
     }
     Some(AnalysisSads { zero, search })

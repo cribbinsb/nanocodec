@@ -936,6 +936,9 @@ fn lower_source_mut(layer: &mut LayerState) -> &mut Picture {
 /// (`next_layer_hme_seed`): an exact 2:1 step, where a lower layer's 32x32
 /// cell covers the same area as an upper layer's 64x64 superblock.
 const HME_SEED_STEP: u8 = 2;
+/// log2 of the side of the lower layer's blocks whose vectors seed the
+/// upper layer's superblocks: half a superblock.
+const SEED_FIELD_LOG2: u8 = 5;
 
 /// Whether `lower_size -> upper_size` is an exact 2:1 spatial step whose lower
 /// layer covers at least a full `HME_BLOCK` (`SB` luma samples) vertically and
@@ -967,15 +970,11 @@ fn next_layer_hme_seed(
     {
         return None;
     }
-    // `aggregated[1]` is the 32x32 field (as `TemporalSeeds`' `field_32x32`).
+    // The 32x32 field (as `TemporalSeeds`' `field_32x32`).
     // Residual: the lower layer's 32x32 vectors, as search seeds.
-    let blocks = &lower_analysis?.residual().aggregated()?[1].blocks;
     let limit = nc_analysis::motion::HME_LIMIT * nc_analysis::motion::HME_SCALE;
     let step = i16::from(HME_SEED_STEP);
-    let cells = blocks
-        .cells()
-        .iter()
-        .map(|b| b.mv.scaled(step).clamped(limit))
-        .collect();
-    Some(Grid::from_cells(blocks.cols(), blocks.rows(), cells))
+    lower_analysis?
+        .residual()
+        .map_vectors(SEED_FIELD_LOG2, |mv| mv.scaled(step).clamped(limit))
 }

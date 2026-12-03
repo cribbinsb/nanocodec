@@ -115,8 +115,8 @@ impl<B: CodecBackend> Encoder<B> {
             // Residual: each block's best match against the reference, which
             // the noise map's still test compares with the zero-vector SAD
             // (its noise reading is the scene's change, `noise_skip.rs`).
-            if let Some(fine) = motion.residual().fine() {
-                self.layer.noise_map.update(pre, fine, still);
+            if let Some(best) = motion.residual_with(pre).block_rows() {
+                self.layer.noise_map.update(pre, best, still);
             }
         }
 

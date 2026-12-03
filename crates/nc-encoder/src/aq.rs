@@ -28,7 +28,7 @@
 //! (`CodecBackend::SUPPORTS_BLOCK_QP`) receive non-zero offsets.
 
 use nc_analysis::preanalysis::{BlockStats, PreAnalysis};
-use nc_analysis::{Grid, MotionAnalysis, Residual, ResidualSad};
+use nc_analysis::{MotionAnalysis, Residual, ResidualSad};
 
 use crate::layer_propagation::{LayerFrame, LayerPropagation, Period};
 use crate::params::{LayerParams, ParamOverrides, PersistParams, RateParams};
@@ -355,8 +355,8 @@ impl BlockAq {
         } = *plan;
         let pre_cells = pre.blocks.cells();
         // Residual: is the motion field on the block grid (its size only)?
-        let fine_cells = motion.residual().fine()?.cells();
-        if pre_cells.len() != fine_cells.len() || pre_cells.is_empty() || refine_qp <= 0. {
+        let (field_cols, field_rows) = motion.residual().field_size()?;
+        if pre_cells.len() != field_cols * field_rows || pre_cells.is_empty() || refine_qp <= 0. {
             return None;
         }
         // How well the scene predicts itself: against the reconstruction
@@ -487,10 +487,10 @@ impl BlockAq {
     ) {
         let pre_cells = pre.blocks.cells();
         // Residual: is the motion field on the block grid (its size only)?
-        let Some(fine_cells) = motion.residual().fine().map(Grid::cells) else {
+        let Some((field_cols, field_rows)) = motion.residual().field_size() else {
             return;
         };
-        if pre_cells.len() != fine_cells.len() || pre_cells.is_empty() || strength_qp <= 0. {
+        if pre_cells.len() != field_cols * field_rows || pre_cells.is_empty() || strength_qp <= 0. {
             return;
         }
         let cam_decay = (-(camera_motion - 1.0).max(0.) / 2.0).exp();

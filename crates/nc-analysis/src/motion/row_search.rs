@@ -83,7 +83,9 @@ impl RowSearch {
             }
             *self.sb_stats.get_mut(sb_col, sb_row) = stats;
             *self.hme.get_mut(sb_col, sb_row) = centre;
-            self.fields.store(sb_col, sb_row, &grid_best);
+            if let Some(best) = &grid_best {
+                self.fields.store(sb_col, sb_row, best);
+            }
         }
         self.next_row += 1;
     }
