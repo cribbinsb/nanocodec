@@ -1188,3 +1188,18 @@ scoring) went to another agent.
   instructions), inside the net fall. H.264, HEVC, VP9, AV2 and VVC read the same shared
   view through the same schedulers: the same saving applies to every codec and preset with
   motion analysis; nothing codec-local exists.
+- **A fractional skip candidate the search beats is declined at once**
+  (`static_skip.rs` `predicted_within`, same review). Confirmed: after `found_better` found
+  the analysis vector better, the luma frequencies (or 4x4 SADs) were still measured before
+  the rejection. Now it returns there; the luma prediction already written is unchanged,
+  chroma was never predicted on that path, and a plane test that would have been `None`
+  ended in the same decline. 387/387 identical. Callgrind crowd_pp22_189_1080p, 20 frames,
+  base 65ecd11c8: HEVC faster T0 136.79 M -> 136.57 M (-0.16 %; `frequencies_within`
+  110.7 k -> 92.2 k, `predicted_within` 26.5 k -> 24.3 k), HEVC fast T0 -0.11 %; H.264
+  veryfast +0.00 % (its moving candidates are rare there). The reviewer's second point (check
+  the displacement before `worst_analysis_cell` scans the cells) was tried and dropped:
+  it saved nothing measurable on HEVC and raised H.264 veryfast T0 +0.02 %, T2 +0.05 %
+  (`samples_within` +10 k, the scan +9 k Ir a frame: worse codegen of the zero-vector path
+  the static test takes almost always). AV1, VP9, AV2 and VVC run the same shared engine test
+  (`decision.early_skip` presets take the saving where they offer fractional candidates);
+  nothing codec-local.

@@ -677,8 +677,13 @@ impl<B: CodecBackend> Encoder<B> {
                 return None;
             }
             let predicted = (source, &*recon);
-            let better = planes == SkipPlanes::Luma
-                && self.found_better(node, predicted, Displacement::ZERO, candidate.found_sad)?;
+            // The search found a better vector: declined without the
+            // plane's own test.
+            if planes == SkipPlanes::Luma
+                && self.found_better(node, predicted, Displacement::ZERO, candidate.found_sad)?
+            {
+                return Some(false);
+            }
             let dsp = &self.dsp;
             let within = match bounds.band {
                 Some((_, dead_zones)) => {
@@ -689,7 +694,7 @@ impl<B: CodecBackend> Encoder<B> {
                 }
                 None => static_test::planes_within(dsp, node, source, recon, planes, bounds.sad),
             };
-            if better || !within? {
+            if !within? {
                 return Some(false);
             }
         }
