@@ -997,3 +997,108 @@ Defects found:
   label-only change).
 - nc-av2: an unread picture still deblocks whole and probes CDEF (the probe reads sampled
   rows only; deblocking only those rows would be exact).
+
+## ME kernels 2026-12-03
+
+An external review of the analysis motion search and its pyramid kernels (HME scans, grid
+SADs, AVX-512 and SVE2 notes), each claim checked against the code and the linked binary
+before anything was built. One item landed; the rest are recorded so they are not retried.
+
+### Profile before (callgrind Ir per T0 frame, AVX2 tier, crowd_mot17_09 720p, 40 frames, 84c83ff6)
+
+Callgrind cannot run the AVX-512 tier (valgrind has no AVX-512), so AVX-512-only kernels have
+no row; they were read in the linked binary instead.
+
+| function | HEVC faster (T0 50.15 M) | AV1 veryfast (T0 59.66 M) |
+|---|---|---|
+| `sad_grid_best_64x64::<2>` with `keep_min`, four-position calls | 1.73 M (3.45 %) | 2.08 M (3.48 %) |
+| same, single-position calls | 0.11 M (0.22 %) | 0.15 M (0.25 %) |
+| `keep_min` (inside the above) | 0.30 M (0.60 %) | 0.37 M (0.61 %) |
+| unbounded scans, inclusive (`hme_level1` 12 per SB, `hme_centre`) | 0.51 M (1.01 %) | 0.59 M (0.99 %) |
+| of which `scan_short` | 0.34 M (0.69 %) | 0.40 M (0.67 %) |
+| bounded scans, inclusive (`hme` rows) | 0.43 M (0.87 %) | 0.53 M (0.89 %) |
+| of which the `sad_scan_bounded` kernel | 0.36 M (0.71 %) | 0.44 M (0.74 %) |
+| `SbSearchContext::run` self (`hme`, `hme_level1`, `full_pel` inlined) | 0.76 M (1.52 %) | 0.84 M (1.42 %) |
+| `sample::avx2::downscale_2x` | 0.20 M (0.41 %) | 0.20 M (0.34 %) |
+
+### Landed (exact)
+
+- **x86 SAD scan takes the sliding path from 8 positions** (`68f3f3f73`, `pixel/avx2.rs`
+  `SLIDING_GROUP`): the level-1 refinement's 8-position scans went to the per-position short
+  path because of a `< 16` guard. 387/387 identical; T0 Ir per frame HEVC faster crowd
+  49,972,740 -> 49,792,017 (-0.36 %), AV1 veryfast pan_jaad_0117 T0 -0.40 %, T1 -0.75 %,
+  T2 -0.96 %. No timing was taken.
+
+### Built, measured, not landed (all exact, 387/387 or identical arms)
+
+Figures are Ir per T0 frame, HEVC faster crowd, against the build with the item above
+(49.79 M), summed over the functions the change touches.
+
+| item | kernels | driver and dispatch | net |
+|---|---|---|---|
+| HME and quadrant rows from the centre row outwards (tighter bound for the halfway exit) | `sad_scan_bounded` -8,641 | shared walk +143,319, `run` -102,626 | +0.06 % |
+| `hme_level1` row by row, a row stopping once its quadrant sums cannot win | scans -16,255 | +122,244 | +0.21 % |
+| `sad_scan_min`: the scan returns (minimum, first position) by `vphminposuw` instead of a row of 33 u32 | +50,367 | dispatch +25,625, `run` -66,708 | +0.02 % (H.264 medium: +5,895 of 101.8 M) |
+
+- Why the bound ideas do nothing: the HME rows are already bounded by the window centre's
+  SAD from row 0, so the order of rows changes the halfway exits by 2 % of the kernel; and a
+  level-1 row's four quadrant sums rarely differ enough for three of them to exceed the best
+  row's four.
+- Why the fused minimum does nothing: the kernel's extra six instructions per group of eight
+  equal the driver's two (vectorised) passes over the row.
+- The tie rule, for whoever revisits the order: the result is the smallest (SAD, row,
+  column); with rows in any order a row replaces the best below its SAD, or at its SAD when
+  the row is above the best's row or is the still-unmeasured seed's own row; a zero bound
+  skips the row, it does not end the search. A property test (random and every 3x3 tie
+  pattern, bounded-kernel groups reported as exact, the bound, or above it) agreed with the
+  raster scan.
+- **Reading these A/Bs:** a gate build (no LTO, 16 codegen units) of a tree that differs in
+  nc-dsp or nc-analysis sources moves 0.2-0.4 % of a frame's instructions in functions the
+  change does not touch (the same set in all three: `global::is_textured` -133,920 inlined
+  elsewhere as +94,504 and +38,940, `sad_grid_best_64x64_at` +228,603 against
+  `sad_grid_best_x4_at` -90,739, `transpose_square` +70,719). The frame totals of the three
+  rows above read +0.15 %, +0.31 % and +0.37 % for that reason; sum the touched functions.
+
+The AVX-512 keep-minimum's masked stores (`keep_min_small_x4`, `keep_min_large_x4`,
+`keep_min`: a masked store to `best.small` / `best.large` that the next update loads, a
+suspected store-forwarding stall) were replaced by whole stores of the minimum and timed, as
+instruction counts cannot show a stall: `nc-checkasm --bench --isa avx512` on the build box
+(Xeon 8488C, one pinned core, a shared machine; two alternating rounds; back-to-back calls on
+one `GridBest`, the worst case for a stall), ns per call base / candidate:
+`sad_grid_best_x4` 146.69, 147.05 / 147.36, 146.84; `sad_grid_best_x4_even` 99.40, 103.02 /
+101.40, 102.19; single-position `sad_grid_best` 46.73, 46.75 / 53.53, 47.96 and
+`sad_grid_best_even` 30.01-30.74 / 31.19-32.30 (it gains a `vpminuw`). No stall to remove;
+not landed.
+
+### Dropped after reading the linked binary (not built)
+
+- AVX-512 `sad_narrow_x4::<16>` "masked loads": already plain `vmovdqu` /
+  `vbroadcasti32x4` loads; the all-ones mask is folded.
+- AVX-512 single-position `grid::<STEP>` "stack round trip": 282 straight-line instructions,
+  three stack references, nothing materialised; and single-position calls are 0.22 % of a
+  frame.
+- AVX-512 scans from one 64-byte row load: about 24 of ~280 instructions per 33-position row,
+  ~0.06 % of a frame, for a second scan body beside the shared x86 one.
+- Note for disassembly reviews: the `nc-dsp` library's own assembly (`cargo rustc --emit asm`)
+  shows out-of-line `array::map` closure calls in the AVX-512 grid kernels that the linked
+  binary does not have. Read the linked binary.
+
+### SVE2 (facts, nothing built)
+
+- `Isa::Sve2` exists and is dispatched on aarch64 Linux (`cpu.rs`, HWCAP2): the NEON table
+  plus SVE2 forms of the 8x8 SATD tiles, the diff and transform families and high-bit-depth
+  MC, film grain and SAO. The ME kernels (grid SADs, scans, `downscale_2x`) are the NEON +
+  dot-product ones.
+- Our SVE2 code is inline assembly on the low 128 bits (`simd/sve2.rs`; stable Rust has no
+  SVE types). c8g (Graviton4, Neoverse V2) has 128-bit SVE2; the Jetson's Cortex-A78AE has
+  none. No machine we measure on has 256-bit SVE2, so wide-load designs have nothing to run
+  on.
+- The 128-bit proposals have no instruction case: two loads and seven `vext` are nine
+  instructions for the present eight loads; `UABALB`/`UABALT` is two instructions per 16
+  bytes, as `UABD` + `UDOT` is now (and `pixel/neon_dotprod.rs` records `udot` beating the
+  widening accumulate on the A78).
+- No per-kernel c8g profile of these kernels exists in the docs; the Jetson's are the 2026-11-17
+  sample shares (`docs/analysis/encode-kernel-sharing.md`) and 172 ns per 33-position scan.
+- A test path would need qemu-user for correctness (earlier SVE2 checkasm runs under QEMU are
+  recorded in `docs/handoff/h264-vs-openh264.md`; the command is not written down and the PC
+  has no qemu on its PATH) and a paid Graviton4 box for timing (owner's decision).
