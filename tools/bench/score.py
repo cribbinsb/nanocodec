@@ -294,11 +294,18 @@ def gpu_metrics(source: Path, raw: Path, shown: YuvFormat, fps: float) -> dict:
     return {"pooled": pooled, "per_frame": per_frame, "metrics_backend": VMAFX_BACKEND}
 
 
-#: "1": the vmafx backend runs VMAFx once per stream on the decoded file itself, PSNR included
+#: The vmafx backend runs VMAFx once per stream on the decoded file itself, PSNR included
 #: (libvmaf's psnr: per-plane SSE, capped at 60 dB for 8 bits, the same values as ours to the
 #: last digit), so no frame passes through Python (2026-11-26: the frame pumping and the Python
-#: PSNR held local scoring to ~260 frames/s on 16 cores).
+#: PSNR held local scoring to ~260 frames/s on 16 cores). The default since 2026-12-03 (only
+#: the dev screens set it before; pool_ab, the history and standalone `fleet.py score` pumped
+#: frames); "0" selects the frame pipe (`gpu_metrics`).
 DIRECT_ENV = "NC_SCORE_DIRECT"
+
+
+def direct_metrics() -> bool:
+    """Whether the vmafx backend scores the decoded file directly (DIRECT_ENV)."""
+    return os.environ.get(DIRECT_ENV, "1") != "0"
 #: libvmaf's psnr feature names, as the records name the planes.
 VMAFX_PSNR_FEATURES = {"psnr_y": "psnr_y", "psnr_cb": "psnr_u", "psnr_cr": "psnr_v"}
 
@@ -389,7 +396,7 @@ def score(encode: dict, job: dict, clips: Path, out: Path, cross: bool,
         source = clips / f"{job['input']}.yuv"
         if backend == VMAFX_BACKEND:
             num, den = (int(x) for x in job["fps"].split("/"))
-            if os.environ.get(DIRECT_ENV) == "1":
+            if direct_metrics():
                 rec.update(gpu_metrics_direct(source, raw, shown, job["frames"], work))
             else:
                 rec.update(gpu_metrics(source, raw, shown, num / den))

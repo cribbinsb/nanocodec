@@ -67,3 +67,12 @@ def test_a_dropped_slot_counts_zero_bytes_over_the_whole_duration():
     assert score.bytes_per_slot([40, 10, 20], [0, 1, 3], 5) == [40, 10, 0, 20, 0]
     with pytest.raises(score.StreamRefusal):
         score.bytes_per_slot([40, 10], [0, 1, 3], 5)
+
+
+def test_the_pc_scores_directly_unless_opted_out(monkeypatch):
+    """2026-12-03: only the dev screens set NC_SCORE_DIRECT=1, so pool_ab, the history and a
+    standalone `fleet.py score` pumped every frame through Python; direct is now the default."""
+    monkeypatch.delenv(score.DIRECT_ENV, raising=False)
+    assert score.direct_metrics()
+    monkeypatch.setenv(score.DIRECT_ENV, "0")
+    assert not score.direct_metrics()
