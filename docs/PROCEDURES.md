@@ -378,6 +378,49 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   `~/nanocodec-data/clips`, sent once and kept by size and time; the box deletes
   them before it shuts itself down, `nc-remote stop` before it terminates the box;
   owner, 2026-11-20: clips may go to our AWS boxes). `/mldata` is never sent.
+- **Fast builds (2026-12-03).** Build with `--profile gate` (binaries; streams identical
+  to `release`) and `--profile gate-test` (tests), never `--release` unless the shipped
+  build itself is the point (timing, PGO: `--allow-release` silences `run`'s warning).
+  Every `--name` from one worktree shares that worktree's target on the box
+  (`~/ncbox/trees/KEY`; `--tree KEY` to share one across throwaway worktrees, as
+  aws_cpu_ab and the verifier do), so `x`, `x-gate`, `x-test` are one incremental build,
+  not four cold ones; two builds in it queue on cargo's lock. Chain the steps of one task
+  in one job (`cargo build --profile gate ... && target/gate/nanocodec ...`) rather than
+  one job each: every job waits for a slot. A long job that runs `target/...` binaries
+  while you rebuild in the same worktree sees the new binary: copy it under
+  `remote-out/` first. Measured on the live box (c7i.12xlarge, -j8, load 35-90 from other
+  jobs, one build at a time):
+
+  | Build | cold | no change | 2nd name, same worktree (before: cold) | after an nc-encoder edit, 2nd name |
+  |---|---:|---:|---:|---:|
+  | `cargo build --profile gate -p nanocodec-cli` | 202 s | 0.1 s | 24 s | 168 s |
+  | `cargo test --profile gate-test --workspace --no-run` | 537 s | | 29 s | 131 s |
+
+  A different worktree is cold in its own target. Seeding it from another worktree's
+  target (copying 6.7 GB: 123 s) then built the gate CLI with one crate edited in 124 s
+  and the tests in 175 s: the copy eats most of the gain, so it is not done. sccache 0.10
+  (local disk, incremental off) is not used. It never hit: 0 of 13 cacheable crates,
+  both from another worktree's path and from the same path with a new target (its Rust
+  key takes in the working directory and the output paths), and its cold build took 401 s
+  against 202 s incremental.
+  **Why (the job records, 2026-11-24 to 12-03):** 10,366 jobs held slots for 526 h
+  (~235 box-h, ~$116 of instance time, overflow included) and waited 18.6 h for slots.
+  Of the 2,398 agent compile jobs the launch ledger names (it starts 2026-11-28), 828
+  (35 %) used `--release` (78 slot-h); 425 of them (40 slot-h) were not timing, PGO or
+  landed-binary builds. A pure `--release` build took 3.9-4.9 min median where a `gate`
+  build took 1.3-1.9 min. Swapping those for `gate` builds would have saved roughly
+  15-25 slot-h. Per-name targets cost a cold build for every new name of a worktree
+  (717 cold name-profile pairs, at least 73 of them second names of one worktree by
+  name alone), roughly 4-15 slot-h more. That is about 20-40 slot-h of 526 (4-8 %),
+  only $1-3 at the box's ~$0.05-0.07 per slot-hour, because the box runs anyway. The
+  real cost is time: agents wait on their build jobs, so it is about 20-40 h of agent
+  wall time plus a matching share of the 18.6 h of queueing. The logs cannot show
+  commands before 2026-11-28 (2,992 jobs) or past their first 80 characters. They also
+  cannot show which builds were really cold (baked images carry targets), which
+  worktree a name came from, or how a job's time split between building and running.
+  Slots: with the 2 verifier slots kept and 4 agent jobs at -j16, the box's 48 vCPU were
+  95-98 % busy (vmstat, 2026-12-03 18:2x) while 5-7 jobs queued, so more slots or a
+  higher -j would only time-slice the same cores; less compile work is the lever.
 - **The exit status is your command line's** (checked 2026-11-22: a failing
   `cargo test -p <wrong-name>` returns 101, as argv, `bash -c '...'` or one line).
   A list's status is its last command's and a pipeline's its last stage's, so

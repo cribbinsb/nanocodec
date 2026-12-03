@@ -47,6 +47,10 @@ instantiations. All times are wall clock, cold target, `-p nanocodec-cli` unless
   (`~/ncbox/jobs/NAME/src`) never hit each other's entries (tested: 0 hits across two
   copies of the same commit). It also refuses incremental crates, which rules out
   `gate` and `gate-test`.
+  Measured again on the build box 2026-12-03 (sccache 0.10, incremental off, gate CLI):
+  0 hits of 13 even from the same path into a new target; cold 401 s against 202 s
+  incremental. Instead each worktree has one target shared by all its job names
+  (docs/PROCEDURES.md "Fast builds": a second name 24 s against 202 s cold).
 - **De-monomorphising `Encoder<B>`.** In nc-cli's IR (790k lines) 76 % is generic over
   a backend, but the codec-agnostic top level is small (`encode_frame` ~2k lines per
   backend); the bulk is the decision search, which calls the backend. Expected gain
@@ -59,6 +63,10 @@ instantiations. All times are wall clock, cold target, `-p nanocodec-cli` unless
   slower on every codec (wall, 150 frames 720p, best of 5, core 14; callgrind
   instructions +0.0 % to +1.2 %), decode -0.7 % to +0.5 %. An owner's call: ~0.9 %
   encode CPU for 3 min a cold release build.
+- **Seeding a fresh worktree's target from another's** (2026-12-03, build box): copying
+  the 6.7 GB target took 123 s, and the gate CLI with one crate edited then built in 124 s
+  (tests 175 s), against 202 s (537 s) cold: the copy eats most of the gain. nc-remote's
+  stamps (one mtime per content across a worktree's copies) would make it safe; not built.
 - **Seeding a fresh job's target from a warm one.** Cargo's fingerprints are
   path-independent (a copied gate target at the same commit was fresh in another
   directory, only nc-cli rebuilt), but freshness is by mtime, and rsync and checkouts
