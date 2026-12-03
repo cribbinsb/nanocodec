@@ -60,7 +60,7 @@ import sys
 import tempfile
 import time
 import zlib
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from pathlib import Path
 
 import numpy as np
@@ -92,9 +92,15 @@ LEVEL_KEEP = 0.6
 #: loop over every row).
 RECORD_DECISION = dataclasses.replace(
     fit_gate.DECISIONS["static"], derive=functools.partial(static.derive, context=False))
-#: Records made at once on the build box (each holds a decoded clip, its dump and its rows:
-#: up to about 1 GB of disk and 1 GB of memory at 1080p).
+#: Records made at once on the build box, at most.
 RECORD_WORKERS = 24
+#: The records' memory on the build box (92 GB, shared with other jobs): each runs while the
+#: estimates of those running stay within it. An encode with the label dump peaked at 8.1 GB
+#: at 1080p (2.07 Mpx, 150 frames; `time -v`, 2026-12-03), its reduction at 1.0 GB: 24 at
+#: once were killed (exit -9).
+RECORD_MEMORY_GB = 44.0
+RECORD_GB_PER_MEGAPIXEL = 4.0
+RECORD_GB_FIXED = 1.2
 #: Draws of a mask's level subsets before one holding the mask's count is taken anyway.
 SUBSET_TRIES = 20
 #: The real test-on arm's parameter (`decision.early_skip`, the skip test; static_skip.rs).
@@ -406,17 +412,30 @@ def box(a) -> None:
     (run / "logs").mkdir(exist_ok=True)
     union_clips = set(plan["union_clips"])
     workers = min(a.workers, RECORD_WORKERS)
-    print(f"recording {len(base_jobs)} base jobs, {workers} at once", flush=True)
+    print(f"recording {len(base_jobs)} base jobs, up to {workers} at once within "
+          f"{RECORD_MEMORY_GB:g} GB", flush=True)
     failed = []
+    memory = lambda job: RECORD_GB_FIXED + RECORD_GB_PER_MEGAPIXEL * job["w"] * job["h"] / 1e6
+    waiting = sorted(base_jobs, key=memory, reverse=True)
+    running: dict = {}
+    finished = 0
     with ProcessPoolExecutor(workers) as pool:
-        done = [pool.submit(record_job, run, job, plan["masks"], plan["density"], plan["seed"],
-                            job["input"] in union_clips) for job in base_jobs]
-        for i, future in enumerate(as_completed(done)):
-            line = future.result()
-            if "FAILED" in line:
-                failed.append(line)
-            if i % 50 == 0 or "FAILED" in line:
-                print(f"{i + 1}/{len(done)} {line}", flush=True)
+        while waiting or running:
+            while waiting and len(running) < workers and (
+                    not running or sum(running.values()) + memory(waiting[0]) <= RECORD_MEMORY_GB):
+                job = waiting.pop(0)
+                future = pool.submit(record_job, run, job, plan["masks"], plan["density"],
+                                     plan["seed"], job["input"] in union_clips)
+                running[future] = memory(job)
+            done, _ = wait(running, return_when=FIRST_COMPLETED)
+            for future in done:
+                running.pop(future)
+                line = future.result()
+                finished += 1
+                if "FAILED" in line:
+                    failed.append(line)
+                if finished % 50 == 0 or "FAILED" in line:
+                    print(f"{finished}/{len(base_jobs)} {line}", flush=True)
     if failed:
         print(f"{len(failed)} records failed; their clips have no forced arms", flush=True)
     arms = {"base": [], "null": [], "on": ["--param", ON_PARAM],

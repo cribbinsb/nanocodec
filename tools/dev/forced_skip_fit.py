@@ -304,6 +304,10 @@ def report(a) -> dict:
         print(f"  additivity: {len(add)} clips, union of m1 and m2 against their sum: slope "
               f"{out['additivity']['slope']:.3f}, r {out['additivity']['r_with_dark']:+.3f}; "
               f"means {s.mean():+.3f} (sum) and {uu.mean():+.3f} (union)")
+    out["split"] = rate_and_error(clips)
+    for arm, line in out["split"].items():
+        print(f"  {arm:7} {line['encodes']:4} encodes: bytes {line['d_bytes_pct']:+.3f} %, error "
+              f"{line['d_error_pct']:+.3f} % (mean over encodes, the encodes' own logs)")
     out["models"] = {}
     for model in MODELS:
         rows = clip_regressors(clips, model)
@@ -323,6 +327,31 @@ def report(a) -> dict:
         predicted = predicted_on(clips, model, beta)
         out["models"][model]["validation"] = validation(clips, predicted, a.seed, on)
     return out
+
+
+def rate_and_error(clips: dict) -> dict[str, dict]:
+    """Per arm, the mean change against the base of the stream's bytes and of its summed
+    squared error, %: whether rate control re-spends what a skip saves (bytes near 0, the
+    change all in the error) or keeps it."""
+    changes: dict[str, list[tuple[float, float]]] = {}
+    for line in clips.values():
+        for d in line["rungs"].values():
+            if not d["frame_sse"].size:
+                continue
+            arms = [str(a) for a in d["log_arms"]]
+            if "base" not in arms:
+                continue
+            b = arms.index("base")
+            error_b = d["frame_sse"][b].sum()
+            bytes_b = d["frame_bytes"][b][:, 1].sum()
+            for i, arm in enumerate(arms):
+                if arm != "base":
+                    changes.setdefault(arm, []).append(
+                        (100 * (d["frame_bytes"][i][:, 1].sum() / bytes_b - 1),
+                         100 * (d["frame_sse"][i].sum() / error_b - 1)))
+    return {arm: {"encodes": len(v), "d_bytes_pct": float(np.mean([x[0] for x in v])),
+                  "d_error_pct": float(np.mean([x[1] for x in v]))}
+            for arm, v in sorted(changes.items())}
 
 
 def hypothesis(line: dict, boots: np.ndarray) -> dict:

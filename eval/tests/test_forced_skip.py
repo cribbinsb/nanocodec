@@ -89,3 +89,47 @@ def test_every_histogram_cell_has_its_bins():
     bins = forced_skip_fit.cell_bins()
     index = forced_skip.cell_index(bins)
     assert np.array_equal(index, np.arange(forced_skip.histogram_cells()))
+
+
+def synthetic_clip(rng, truth: np.ndarray, model: str) -> dict:
+    """One clip's two rung records whose arms' dJ follow `truth` exactly."""
+    cells = forced_skip.histogram_cells()
+    bins = forced_skip_fit.cell_bins()
+    cost = forced_skip_fit.row_design(bins, model) @ truth
+    rungs = {}
+    for rung in (300, 800):
+        n = 400
+        feats = features(frames=10, cols=10, rows=4, seed=int(rng.integers(1 << 30)))
+        rows = rng.choice(feats["frame"].size, n, replace=False)
+        forced = {k: v[rows] for k, v in feats.items()}
+        arms = ["m1", "m2", "m3", "m4"]
+        member = rng.random((n, len(arms))) < 0.3
+        new = rng.integers(0, 20, cells).astype(float)
+        rungs[rung] = {**{f"forced_{k}": v for k, v in forced.items()},
+                       "arms": np.array(arms), "forced_arms": member,
+                       "applied_arms": np.array([]), "applied": np.zeros(0),
+                       "blocks": np.array(4000), "hist_new": new,
+                       "frame_sse": np.zeros(0), "frame_bytes": np.zeros(0),
+                       "log_arms": np.array([]), "eligible": np.array(3000)}
+    return {"rungs": rungs}, cost
+
+
+def test_the_cross_fit_predicts_the_test_on_change_from_forced_arms():
+    rng = np.random.default_rng(5)
+    model = "main"
+    truth = rng.normal(0.5, 0.2, len(forced_skip_fit.design_columns(model)))
+    clips = {}
+    for c in range(40):
+        line, cost = synthetic_clip(rng, truth, model)
+        shares = [forced_skip_fit.forced_shares(d, model) for d in line["rungs"].values()]
+        line["dj"] = {arm: float(np.mean([s[arm] for s in shares], axis=0) @ truth)
+                      for arm in shares[0]}
+        line["dj"]["on"] = float(np.mean([d["hist_new"] @ cost / float(d["blocks"]) * 100
+                                          for d in line["rungs"].values()]))
+        line["family"], line["class"] = f"f{c}", "x"
+        clips[f"c{c}"] = line
+    from nceval import refit_forced_skip
+    fit, _ = refit_forced_skip.tools()
+    predicted = refit_forced_skip.cross_predictions(fit, clips)
+    for clip, line in clips.items():
+        assert abs(predicted[clip] - line["dj"]["on"]) < 1e-6 * max(1.0, abs(line["dj"]["on"]))

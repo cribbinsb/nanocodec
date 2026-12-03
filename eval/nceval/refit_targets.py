@@ -10,7 +10,7 @@ and mode-cost calibration, the partition planner's cost model.
 
 from __future__ import annotations
 
-from . import datasets, refit, refit_mv, refit_skip
+from . import datasets, refit, refit_forced_skip, refit_mv, refit_skip
 from .refit import Dataset, Model, Target, Validation
 
 #: What makes the analysis records stale: the analysis, its parameters, and the H.264 coding
@@ -40,6 +40,11 @@ DATASETS = [
             "veryfast,medium --layers shipped --rung 300,800 --frames 30 --sample 1 --param "
             "decision.early_skip=0 --param decision.static_skip=0 --out DIR (build box)",
             "about 3 build-box min", ("test-off/*.npz", 4 * POOL_CLIPS)),
+    Dataset("forced-skip-h264", datasets.FORCED_SKIP_H264, "01e72a1c2", SKIP_INPUTS,
+            "python3 tools/dev/forced_skip.py run --codec h264 --preset veryfast --base-param "
+            "persist.reuse=1 --masks 4 --name NAME, then collect NAME --out DIR",
+            "about 50 build-box min (memory-bound records) and about 40 GPU min",
+            ("encodes/h264-veryfast-*.npz", 4 * POOL_CLIPS)),
     Dataset("propagation-dump", datasets.ROOT / "propagation-dump",
             "unknown", ("crates/nc-encoder/src/layer_propagation.rs",
                         "crates/nc-encoder/src/reuse.rs", "crates/nc-analysis/src"),
@@ -125,6 +130,26 @@ SKIP = Target(
     model=Model(load=refit_skip.load, fit=refit_skip.fit, evaluate=refit_skip.evaluate,
                 shipped=refit_skip.SHIPPED, objective="model dJ %",
                 cost="% MBs newly skipped", emit=refit_skip.emit, minutes=3),
+)
+
+SKIP_FORCED = Target(
+    name="skip-cost-forced",
+    summary="the skip test's quality side from forced skips (H.264)",
+    parameters=(refit_forced_skip.PARAMETER,),
+    datasets=("forced-skip-h264",),
+    ground_truth="the closed-loop BD-J of random separated blocks forced to the skip, per "
+                 "clip and arm, regressed on the blocks' properties",
+    objective="the test's new accepts priced by the measured marginal cost (cross-fitted)",
+    form="additive cost per property level (forced_skip_fit MODELS 'main')",
+    uniform="one engine form; other codecs need their own capture",
+    monotone="accept limits non-decreasing towards faster rungs",
+    validation=Validation("per clip, the cross-fitted prediction of switching the test on "
+                          "against the dataset's real test-on arm, Pearson r without the dark "
+                          "clip", measure=refit_forced_skip.validate),
+    model=Model(load=refit_forced_skip.load, fit=refit_forced_skip.fit,
+                evaluate=refit_forced_skip.evaluate, shipped=refit_forced_skip.SHIPPED,
+                objective="predicted dJ %", cost="% MBs newly skipped",
+                emit=refit_forced_skip.emit, minutes=1),
 )
 
 PROPAGATION = Target(
@@ -243,4 +268,4 @@ PLANNER = Target(
           "inputs changed: " + "; ".join(PLANNER_ANALYSIS_READERS),
 )
 
-refit.register(DATASETS, [ZERO_GATES, WINDOW, SKIP, PROPAGATION, STRUCTURE, LAMBDA, PLANNER])
+refit.register(DATASETS, [ZERO_GATES, WINDOW, SKIP, SKIP_FORCED, PROPAGATION, STRUCTURE, LAMBDA, PLANNER])
