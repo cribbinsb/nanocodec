@@ -295,3 +295,9 @@ analysis.quadrant_min_sad_per_pixel = 0
 # kbps; +0.05 at 1200): nothing wrong in the points, adopted.
 chroma.feedback_disposable = 0
 av1.cdef_candidate_per_layer = 1
+
+# The pre-transform skip on every frame, as screened (the AV1 default is off since 2026-12-03).
+av1.pre_tx_skip = 1
+# (The non-base value is the same; stated so the ladder of fast's non-base pin reads on from
+# the fast end.)
+nonbase.av1.pre_tx_skip = 1

@@ -87,3 +87,7 @@ av1.interp_switchable = 0
 # The per-quadrant motion search (AV1 medium to slower, 2026-12-02) stays off
 # until this preset is screened (docs/handoff/hierarchical-p.md "Quadrant search").
 analysis.quadrant_min_sad_per_pixel = 0
+
+# The pre-transform skip on every frame: pinned when the AV1 default went off (2026-12-03),
+# so the layered streams do not move; not screened here.
+av1.pre_tx_skip = 1

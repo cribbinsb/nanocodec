@@ -620,7 +620,12 @@ nc_encoder::param_group! {
         /// bodycam_antare +2.10%/+0.34% (SVT's energy 30 / RD 100 lost
         /// +10.3% PSNR there: low-energy texture on clean video); host P-frame
         /// instructions crowd/bodycam −4.1%/−6.9% (J = dBD + 0.6 dCPU ≈ −2.5).
-        pre_tx_skip: 1.0, [0.0, 1.0],
+        /// Off by default since 2026-12-03, AV2's rule (off from medium, non-base
+        /// frames only at fast): local screens (`nceval.quick --local`, 63 clips)
+        /// medium off dJ -1.37 %, dCPU +5.79 %, score -0.56 [-1.01, -0.22]; fast
+        /// non-base only dJ -0.60 %, dCPU +1.20 %, score -0.41 [-0.59, -0.23].
+        /// Veryfast and faster pin 1 (fast loop -0.32 / +0.11, not screened).
+        pre_tx_skip: 0.0, [0.0, 1.0],
             "enable SVT light-PD1 luma pre-transform skip using prediction SSE and current syntax costs",
         pre_tx_skip_energy: 15.0, [0.0, 100.0],
             "pre-transform energy threshold: 100*SSE < energy*area*qindex; higher skips more",
@@ -1459,7 +1464,7 @@ mod parameter_tests {
 
     #[test]
     fn pre_transform_controls_are_optional_and_range_checked() {
-        assert_eq!(Av1Params::default().pre_tx_skip, 1.0);
+        assert_eq!(Av1Params::default().pre_tx_skip, 0.0);
         for (name, low, high) in [
             ("av1.pre_tx_skip", 0.0, 1.0),
             ("av1.pre_tx_skip_energy", 0.0, 100.0),

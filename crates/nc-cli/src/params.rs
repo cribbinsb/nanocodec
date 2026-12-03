@@ -343,6 +343,8 @@ mod tests {
         // Fast keeps the single-centre motion search when the Default adopted
         // the per-quadrant search (2026-12-02).
         expected.set("analysis.quadrant_min_sad_per_pixel", 0.0);
+        // Fast runs the pre-transform skip on non-base frames only (2026-12-03).
+        expected.set("nonbase.av1.pre_tx_skip", 1.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected

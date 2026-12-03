@@ -200,3 +200,8 @@ av1.interp_switchable = 0
 # The per-quadrant motion search (AV1 medium to slower, 2026-12-02) stays off
 # until this preset is screened (docs/handoff/hierarchical-p.md "Quadrant search").
 analysis.quadrant_min_sad_per_pixel = 0
+
+# The pre-transform skip on non-base frames only, AV2's rule at its fast rungs (the AV1 default
+# is off since 2026-12-03). Local screen (nceval.quick --local, draw 2026-12-03, 63 clips, k
+# 0.152): dJ -0.60 %, dCPU +1.20 %, score -0.41 [-0.59, -0.23].
+nonbase.av1.pre_tx_skip = 1
