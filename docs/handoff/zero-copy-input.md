@@ -590,10 +590,54 @@ throughput. The owner's expectation (C degrades less with N than A) holds only i
 sense above on this machine: a 1-2 point smaller rise for H.264 and AV1, none for HEVC, never
 enough to turn a per-frame or throughput loss into a win. Causes are not measured here.
 
-### PC (5950X)
+### PC (5950X): no valid result yet
 
-Not yet measured: back-to-back local screens of other agents held the PC for the whole
-window (the PC cells run only when no local screen runs).
+The PC cells (150 frames, cores 2 / 2-5 / 0,2-8 / 0,2-12, events cycles, instructions,
+`l2_dc_miss`, `l2pf_l3miss`, `dram_fill`) ran 15:47-15:54 with no local screen, but at load
+6-7 beside other agents' GPU scoring (`pool_ab.py`, a VMAF server) and remote-job syncs.
+They are not reported: the same cell repeated moved by far more than the effects asked
+about (H.264 veryfast N = 8, cycles per frame A 28.71 then 21.96, C 25.61 then 21.07; the
+same main binary at N = 1 gave 22.9 and 35.2 M cycles per frame in two cells; one 1080p
+encode ranged 41-66 M cycles per frame across builds). A rerun needs the PC quiet: no
+`nceval.quick`, `devscreen.py`, `pool_ab.py` or busy VMAF server and load below about 2
+before each cell. Instruction counts (exact) from those cells agree with the Jetson's per
+clip and are used below.
+
+### Why AV1 medium executes more instructions on main (asked by the coordinator)
+
+Instructions per frame per clip, from the counters above (deterministic per binary and
+clip; Jetson 90 frames / PC 150 frames from frame 0), v0.12.0 against main:
+
+| Clip | AV1 medium B -> C | H.264 veryfast B -> C (Jetson) |
+| --- | --- | --- |
+| vc1k darklight 720x1280 | +12.0 % / +11.1 % | +3.7 % |
+| ducks 1280x720 | +3.6 % / +2.2 % | 0.0 % |
+| crowd_mot20_04 772x540 | +2.4 % / +3.6 % | +8.8 % |
+| drone c004 1280x720 | +14.4 % / +8.5 % | -12.3 % |
+| crowd_pp22_189 1080p | +22.6 % / +22.1 % | +2.2 % |
+
+Quality: the local screen `nceval.quick --local --stage1-only --codec av1 --preset medium`,
+main `d7b60ff64` against v0.12.0 `bc39d6fb2`, the day's 16-clip draw: dJ -2.23 %, dCPU
++11.66 %, score -0.58 [-1.98, +0.61] (stage 1 passes; local CPU check: time +5.86 %,
+instructions +5.61 % on its 3-pair subset). Main codes better at the same rate and costs
+more CPU; at k = 0.141 the stage-1 score is a gain whose upper bound is above 0.
+
+Where (`tools/dev/frame_cost.py --labels`, build box, 30 frames, a DIAGNOSTIC on one clip):
+on `hires:crowd_pp22_189_1080p` the inter-frame (T0) instructions per frame are v0.12.0
+252.7 M, `81c79b7a3` (one analysis path) 318.4 M (+26.0 %), `7a7882b7d` 317.5 M,
+`0195463b8` (level-unit Scene) 325.0 M (+2.3 %), `92e929b30` 325.0 M, main 325.0 M (streams
+identical from `92e929b30` to main). The key frame is within 0.6 % throughout. The step is
+`81c79b7a3`: its decision shares of the coded area move from the static search (38.4 % ->
+6.3 %; static-offered 56.6 % -> 14.1 %) to the hierarchical search (61.5 % -> 88.2 %), and
+the added instructions are spread over coding (forward transforms 64/32/16 +3.4 / +2.3 /
++1.1 M, trellis +2.5 M, quantize +2.5 M, `code_block` +2.4 M, `code_plane` +2.6 M,
+variance kernels +2.7 M) plus new analysis work (`Measurer::new` +1.2 M, `ScenePass::strip`
++1.2 M, `compensable_share` +1.0 M); T0 bytes 7,873 -> 7,681, luma PSNR 35.55 -> 35.50 on
+this clip. On `pool:pool_drone_rounda_roundabouthd_c004` (the pool's rotated start, 30
+frames) the same step goes the other way (T0 181.5 -> 175.7 M, static search 24 -> 75 %),
+so the per-clip direction depends on the content. H.264 veryfast: `frame_cost.py` refuses
+v0.11.0 (its rate log predates the `temporal_layer` column), so the v0.11.0 -> v0.12.0
+step was not attributed; v0.12.0 -> main on the drone clip is T0 -8.5 % instructions.
 
 ## Proof
 
