@@ -283,3 +283,15 @@ analysis.recon_reference = 0
 # The per-quadrant motion search (AV1 medium to slower, 2026-12-02) stays off
 # until this preset is screened (docs/handoff/hierarchical-p.md "Quadrant search").
 analysis.quadrant_min_sad_per_pixel = 0
+
+# Cheap disposable frames (disposable-frames agent, docs/handoff/engine-cpu.md):
+# frames no later frame references feed no chroma statistics forward
+# (`chroma.feedback_disposable` 0) and each temporal layer keeps its own CDEF candidate
+# (`av1.cdef_candidate_per_layer`). Local screen (nceval.quick --local, draw 2026-12-03, 63
+# clips, k 0.573): dJ +0.34 %, dCPU -2.53 %, score -1.12 [-1.53, -0.70] (time -3.35 %,
+# instructions -2.96 %, agree). One clip flagged, vc1k_android_indoor_slowmotion_darklight
+# 1280x720 (dJ +8.8 %): its curve is nearly flat (PSNR-Y 40.65 to 40.82 dB and MS-SSIM 0.987
+# from 300 to 1200 kbps), and the arms differ by at most 0.02 dB PSNR-Y and 0.41 VMAF (at 300
+# kbps; +0.05 at 1200): nothing wrong in the points, adopted.
+chroma.feedback_disposable = 0
+av1.cdef_candidate_per_layer = 1
