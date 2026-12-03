@@ -69,6 +69,7 @@ sys.path.insert(0, str(REPO / "tools" / "dev"))
 import devscreen  # noqa: E402
 import fit_gate  # noqa: E402
 import localscreen  # noqa: E402
+import refcache  # noqa: E402
 import skip_model  # noqa: E402  (screen_clips, spearman)
 from nceval import diskguard  # noqa: E402
 
@@ -446,17 +447,16 @@ def score(run: Path, priority: str = "research") -> None:
 def score_chunk(run: Path, jobs: dict, chunk: list[str], ids: list[str]) -> None:
     """One chunk through `fleet.py score`: its clips' coded frames staged for it alone."""
     # The scorer reads the reference from the run's stage: the coded frames only (a
-    # longer source is refused, "frame counts differ"), copied for this chunk alone.
-    with tempfile.TemporaryDirectory(dir=run) as staged, \
-            tempfile.NamedTemporaryFile("w", suffix=".json", dir=run) as chosen:
+    # longer source is refused, "frame counts differ"), raw, from the prepared references
+    # every run shares (refcache: decoded once per clip and window, never re-compressed).
+    with tempfile.NamedTemporaryFile("w", suffix=".json", dir=run) as chosen:
         for clip in chunk:
             job = jobs[clip]
-            copy = Path(staged) / f"{clip}.yuv.zst"
-            copy_frames(fit_gate.DEV_CLIPS / f"{clip}.yuv.zst", copy,
-                        job["w"] * job["h"] * 3 // 2 * job["frames"])
-            link = run / "stage" / "clips" / f"{clip}.yuv.zst"
+            ref = refcache.prepared(fit_gate.DEV_CLIPS / f"{clip}.yuv.zst",
+                                    job["w"] * job["h"] * 3 // 2 * job["frames"])
+            link = run / "stage" / "clips" / f"{clip}.yuv"
             link.unlink(missing_ok=True)
-            link.symlink_to(copy)
+            link.symlink_to(ref)
         json.dump(ids, chosen)
         chosen.flush()
         subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "-p",

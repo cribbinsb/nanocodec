@@ -501,6 +501,14 @@ regen = "made on demand"
 evicted_by = ["chart_refresh"]
 
 [[keep]]
+path = "cache/score-refs"
+class = "cache"
+reader = "tools/bench/refcache.py (pool_ab's scoring passes): each clip's first frames decoded once, raw, keyed by the compressed clip's SHA-256 and the bytes kept"
+regen = "zstd -dc of the dev screen's clips, about 1 s a clip"
+evicted_by = ["refcache"]
+cap_gb = 32  # refcache.CAP_BYTES, least recently used out; the whole pool at 150 frames is 29.5 GB
+
+[[keep]]
 path = "cache/preset-identity"
 class = "cache"
 reader = "tools/dev/preset_identity.py (preset_identity_cache.CACHE_DIR): stream hashes keyed by content, one JSON per binary sha256; uploaded to the build box with --data and fetched back"

@@ -199,6 +199,10 @@ def stage_clips(run: Path, clips: set[str], target: Path) -> None:
         out = target / f"{name}.yuv"
         if out.exists():
             continue
+        prepared = run / "stage" / "clips" / f"{name}.yuv"
+        if prepared.exists():  # a raw reference the caller prepared (pool_ab, refcache)
+            out.symlink_to(prepared.resolve())
+            continue
         source = (run / "stage" / "clips" / f"{name}.yuv.zst").resolve()
         if cache is None:
             subprocess.run(["zstd", "-d", "-q", "-f", str(source), "-o", str(out)], check=True)
