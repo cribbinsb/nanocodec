@@ -20,7 +20,7 @@ planner.rd_split_deepen_context = 3
 # is not screened here.
 filter.usage_quiet_share = 0
 # Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
-planner.key_rd_split = 0
+# (planner.key_rd_split: inherited since 2026-12-03, no pin.)
 rate.key_level_finer = 0
 
 # G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23)

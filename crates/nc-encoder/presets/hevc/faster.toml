@@ -15,11 +15,9 @@ hevc.inter_tu_split = 0
 # +3.3 / +0.9%); pool L3 (draw 2026-11-19, n 108, ladder, k 0.6 with that
 # CPU) J -0.06% [-0.27, +0.15] BETTER, quality -0.90%, worst-1% VMAF
 # -2.2%, worst-1% Y -1.2%, no guard (bodycam -3.6%, static +0.5%).
-hevc.inter_intra_dc_only = 0
+# (hevc.inter_intra_dc_only: inherited since 2026-12-03, no pin.)
 hevc.tu16_chroma_concentration = 0.5
 hevc.sao_stats_row_step = 4
-hevc.fast_forward16 = 1
-hevc.fast_forward32 = 1
 decision.refine_cheap_vector = 0
 decision.codec_fullpel_probe = 0
 decision.subpel_move_bias = 1.1
@@ -27,7 +25,6 @@ decision.subpel_move_bias_nonzero = 1.1
 decision.subpel_fractional_bias = 1.1
 planner.depth_removal_min_quantizer = 0
 hevc.early_merge_lambdas = 0.03
-hevc.chroma_qp_offset = -3
 hevc.intra_leaf_cost = 0
 hevc.intra_nxn = 0
 hevc.intra_tu_depth = 0
@@ -55,7 +52,7 @@ decision.exact_rank_margin = 1.5
 planner.depth_removal_qp_scale = 4
 # Inter residuals skipped before the transform below 2x the zero bound, as
 # the Default and Fast (2026-11-19 ladder spacing, below; was 3).
-hevc.pre_transform_zero_scale = 2
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # Sub-pel refinement skipped below 0.3 lambda of seed residual (Fast 0.05;
 # +4.7 / -6.5%).
 decision.codec_subpel_seed_lambdas = 0.3

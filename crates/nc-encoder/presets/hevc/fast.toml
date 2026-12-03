@@ -42,7 +42,7 @@
 # Evidence: work/overnight/hevc-packed-prezero-agent/control-val/summary.json
 # and native/three-pairs.json. Continuous TRAIN tuning continues; not an optimum.
 # Inter transform trees by RD as the Default (2026-11-16 re-point, top of file).
-hevc.inter_tu_split = 1
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # P-frame intra CUs coded DC-only, no coarse mode search, and exact-rank
 # pruning 1.1 (2026-11-09; toolset survey, docs/handoff/preset-toolsets.md):
 # P instructions -3.4% (QP 36) / -4.8% (QP 42) vs the previous Fast;
@@ -59,11 +59,8 @@ light.decision.exact_rank_margin = 0
 # The TU16 chroma heuristic off, as in the Default (2026-11-19): pool L3 (k 0.6, dCPU -3.3 %
 # callgrind) J -3.10 % [-3.41, -2.81], quality -1.12 %, no guard; static +0.11. Keys every 2 s:
 # pool_otw_homes_00004's late keys lose 1-2.5 dB (rate control's key budget on static content).
-hevc.tu16_chroma_concentration = 0
+# (hevc.tu16_chroma_concentration: inherited since 2026-12-03, no pin.)
 hevc.sao_stats_row_step = 4
-hevc.fast_forward16 = 1
-hevc.fast_forward32 = 1
-hevc.pre_transform_zero_scale = 2
 nonbase.hevc.pre_transform_zero_scale = 3.74
 light.hevc.partial_forward = 1
 hevc.sao_chroma = 0
@@ -80,10 +77,9 @@ decision.subpel_fractional_bias = 1.1
 # Default's depth removal threshold (+3.1% instructions) stays off.
 light.planner.depth_removal_min_quantizer = 0
 light.hevc.early_merge_lambdas = 0.019
-hevc.chroma_qp_offset = -3
 # Default's intra bundle (planned key CUs, PART_NxN, intra transform splits;
 # key frames 2.2x instructions) stays off on the speed point.
-hevc.intra_leaf_cost = 1
+# (hevc.intra_leaf_cost: inherited since 2026-12-03, no pin.)
 hevc.intra_nxn = 0
 hevc.intra_tu_depth = 1
 # hevc.key_intra_coarse (key-frame coarse intra) passes the SVT bar but fails
@@ -114,8 +110,6 @@ light.planner.split_rate_factor = 2.53
 # here; its depth removal thresholds (0, no removal) are taken (2026-11-16
 # re-point, top of file).
 nonbase.hevc.merge_candidates = 4
-planner.depth_removal_th_32_16 = 0
-planner.depth_removal_th_16_8 = 0
 # HEVC Default's fixed-QP profile (2026-11-14) stays off here: pinned, byte-identical.
 rate.fixed_qp_profile = 0
 # The Default's sub-sample refinement gates before 2026-11-15, pinned so this
@@ -130,20 +124,7 @@ light.decision.refine_cheap_min_lambdas = 0.05
 # trellis stay off on every frame (with them on keys and base frames the
 # candidate cost x1.24 instructions for no gain over the Fast -> Default line),
 # and frame-level settings (rounding, SAO) stay Fast's.
-decision.codec_fullpel_probe = 1
-decision.codec_subpel_seed_lambdas = 0
-decision.exact_rank_margin = 0
-decision.intra_directional = 1
-decision.refine_cheap_min_lambdas = 0
-decision.refine_cheap_vector = 1
-decision.skip_no_refine_lambdas = 0
-hevc.early_merge_lambdas = 0
-hevc.inter_intra_dc_only = 0
-hevc.merge_candidates = 4
-hevc.partial_forward = 0
-planner.depth_removal_min_quantizer = 0.86
-planner.lambda_scale = 2.58125
-planner.split_rate_factor = 2.2625
+# (decision.codec_fullpel_probe, decision.codec_subpel_seed_lambdas, decision.exact_rank_margin, decision.intra_directional, decision.refine_cheap_min_lambdas, decision.refine_cheap_vector, decision.skip_no_refine_lambdas, hevc.early_merge_lambdas, hevc.inter_intra_dc_only, hevc.merge_candidates, hevc.partial_forward, planner.depth_removal_min_quantizer, planner.lambda_scale, planner.split_rate_factor: inherited since 2026-12-03, no pin.)
 effort.regular_fraction = 0.174
 effort.light_nonbase_only = 1
 

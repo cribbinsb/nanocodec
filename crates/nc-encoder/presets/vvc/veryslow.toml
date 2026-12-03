@@ -23,7 +23,6 @@
 #
 # The winner walk: three quarter-sample moves along the row and column.
 decision.winner_walk_steps = 3
-decision.winner_walk_square = 0
 # The sub-sample search: no seed gates, the coordinate walk.
 decision.codec_subpel_seed_lambdas = 0
 decision.skip_no_refine_lambdas = 0
@@ -43,7 +42,7 @@ decision.intra_gate_variance = 16
 vvc.fast_forward = 0
 vvc.pre_transform_zero_scale = 1
 # 8x8 inter CUs, rectangular shapes confirmed by coded cost.
-planner.inter_min_log2 = 3
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # Non-monotone: planner.fine_floor_bias, planner.fine_floor_motion_gain, planner.fine_floor_camera
 # (the gate on at medium and slow, off here): this rung codes 8x8 inter CUs on every superblock,
 # the ungated, stronger form of the same feature, so the 8x8 share is monotone along the ladder;
@@ -95,7 +94,6 @@ planner.key_rd_split = 1
 planner.key_rd_margin = 1.5
 planner.key_rd_deeper = 2
 planner.key_rd_shallower = 2
-rate.key_level_finer = 3
 
 # G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23)
 # pinned off here, not screened on this rung.

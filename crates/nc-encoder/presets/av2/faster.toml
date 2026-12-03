@@ -18,7 +18,6 @@ av2.deblock_chroma = 0
 av2.cdef_check_row_period = 16
 quant.trellis = 0
 av2.cdef = 1
-planner.depth_removal_qp_scale = 1
 av2.inter_chroma_rounding_delta_q7 = 0
 av2.inter_rounding_q7 = 32
 nonbase.av2.lambda_per_step_squared = 0.135
@@ -35,14 +34,6 @@ light.planner.depth_removal_th_16_8 = 50
 # accepted state with the key cap below: dJ -0.57 %, dCPU +1.35 / +0.62 %, score -0.35 / -0.47.
 light.planner.depth_removal_min_quantizer = 0.5
 structure.unified = 0
-av2.lambda_per_step_squared = 0.125
-av2.parity_hiding = 1
-av2.pre_tx_skip = 0
-av2.skip_estimate = 4
-decision.exact_rank_margin = 0
-planner.depth_removal_th_16_8 = 0
-planner.depth_removal_th_32_16 = 0
-planner.lambda_scale = 2.58125
 effort.regular_fraction = 0
 effort.light_nonbase_only = 1
 
@@ -105,7 +96,7 @@ av2.intra_flat_gate_size_scale = 3
 # (n 78); final-check quality +0.79 % [+0.40, +1.01] (a speed rung's cost),
 # periodic-key pulse balanced +0.01 dB, worst clip +0.88 dB (meva_admin static,
 # its first key -0.10 dB). Long single-key run: no drift (within 0.08 dB).
-av2.coeff_rate_model = 1
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
@@ -142,7 +133,7 @@ analysis.zero_sads_from_pre = 1
 layers.propagation = 0
 # Medium's key RD search and finer periodic keys (2026-11-21) and key trellis
 # (2026-11-22) were screened on medium only.
-planner.key_rd_split = 0
+# (planner.key_rd_split: inherited since 2026-12-03, no pin.)
 rate.key_level_finer = 0
 quant.trellis_key = 0
 
@@ -178,7 +169,7 @@ adapt.quarter = 1
 # J -1.35 [-1.17], callgrind instructions x1.015 (3 clips).
 # Adoption screen (draw 2026-12-01, 60 clips, both chips): IMPROVES, mean -1.06 [upper -0.76];
 # dJ -1.00 %, dCPU -0.39 / -0.53 % (c8i / c8g).
-decision.refine_cheap_vector = 1
+# (decision.refine_cheap_vector: inherited since 2026-12-03, no pin.)
 light.decision.refine_cheap_vector = 0
 light.decision.seed_refine_ratio = 0
 adapt.subpel = 1

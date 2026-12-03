@@ -36,7 +36,6 @@ layers.adaptive_max_compensable = 1
 layers.adaptive_max_repeat_share = 0.25
 layers.adaptive_max_static = 0.68
 layers.adaptive_max_camera_jitter = 2
-decision.nonbase_disposable_only = 1
 nonbase.decision.subpel_half_only = 1
 nonbase.analysis.window_half_width = 1
 nonbase.decision.intra_gate_variance = 1024
@@ -52,7 +51,7 @@ nonbase.analysis.hme_from_seed = 0
 # nceval.quick --local, draw 2026-12-02: veryfast IMPROVES -0.21 [-0.37, -0.07], dJ -0.20 %;
 # faster dJ -0.18 %, stage 1 +0.14 on +1.1 % time with identical instructions (timing noise);
 # fast IMPROVES -0.19 [-0.30, -0.08], dJ -0.19 %. Medium and slower already deblock them.
-nonbase.h264.inter_zero_luma_scale = 3
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # The Default's QP cadence scale 1.4 (2026-11-11) lost here on worst-1%
 # windows (held-out / VAL); Fast keeps the engine's.
 rate.cadence_scale = 1

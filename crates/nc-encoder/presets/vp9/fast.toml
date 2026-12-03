@@ -51,7 +51,6 @@ light.planner.depth_removal_min_quantizer = 0
 # static key pulse -1.37 dB. (Earlier: QP cadence 1.4, J_real TRAIN -1.9%.)
 nonbase.vp9.inter_tx_split_spread = 1.531264569929075
 vp9.inter_rounding_divisor = 4.501006167285609
-rate.aq_strength = 0
 nonbase.vp9.tx_search_min_levels = 5
 nonbase.vp9.lambda_per_step_squared = 0.09828267012310973
 light.planner.lambda_scale = 1.972212232891943
@@ -92,24 +91,12 @@ light.planner.depth_removal_th_16_8 = 50
 # Default's per-block tools (below); non-base frames keep Fast's, the
 # `light.*` / `nonbase.*` values above (same values as before). Frame-level
 # settings (rounding, chroma offsets, loop filter, key step) stay Fast's.
-decision.codec_subpel_seed_lambdas = 0
+# (decision.codec_subpel_seed_lambdas: inherited since 2026-12-03, no pin.)
 decision.intra_gate_variance = 6.857
 decision.subpel_fractional_bias = 1
 decision.subpel_move_bias = 1
 decision.subpel_move_bias_nonzero = 1
 decision.subpel_quarter_needs_half_move = 0
-planner.depth_removal_min_quantizer = 0.86
-planner.depth_removal_qp_scale = 2
-planner.depth_removal_th_16_8 = 0
-planner.depth_removal_th_32_16 = 0
-planner.lambda_scale = 2.379
-vp9.inter_intra_dc_only = 1
-vp9.inter_tx_split_spread = 1.047
-vp9.intra_mode_estimate = 1
-vp9.lambda_per_step_squared = 0.1006
-vp9.partial_forward = 0
-vp9.shave_gap = 0
-vp9.tx_search_min_levels = 4
 effort.regular_fraction = 0
 effort.light_nonbase_only = 1
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
@@ -147,7 +134,7 @@ decision.subpel_quarter_predict = 1
 quant.rd_trim = 1
 quant.rd_trim_key = 1
 # Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
-planner.key_rd_split = 0
+# (planner.key_rd_split: inherited since 2026-12-03, no pin.)
 rate.key_level_finer = 0
 
 # The zero-vector gates' superblock average (analysis.zero_gate_cell, engine

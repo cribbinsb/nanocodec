@@ -32,8 +32,6 @@ layers.propagation_prekey = 1
 # 2026-11-22, k 0.1), L3 J -0.83% [-1.35, -0.32], final check (600 f) -0.57%
 # [-0.88, -0.28], no guard; Zen 5 cycles +4.08% [+3.64, +4.52].
 planner.key_rd_margin = 1.2
-planner.key_rd_deeper = 1
-planner.key_rd_shallower = 1
 # The key-frame searches medium had (2026-11-22) stay on this rung, which
 # screened them in its own window; medium reverted them (chart-timing cost).
 planner.key_rd_split = 1

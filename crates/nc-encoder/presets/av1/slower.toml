@@ -14,7 +14,6 @@
 #
 # The winner walk: three quarter-sample moves along the row and column.
 decision.winner_walk_steps = 3
-decision.winner_walk_square = 0
 # Inter-frame intra: every block searched, all seven candidates costed, the
 # DC intra gate lower; key frames cost more candidates and every angle delta.
 av1.inter_intra_search = 2
@@ -26,7 +25,7 @@ decision.intra_gate_variance = 16
 av1.pre_tx_skip = 0
 av1.skip_bias_pct = 100
 # Trellis on key frames too, with four survivors.
-quant.trellis_key = 1
+# (quant.trellis_key: inherited since 2026-12-03, no pin.)
 quant.trellis_states = 4
 # The RD partition search (2026-11-21, docs/handoff/av1.md "RD partition
 # search"): each inter node decided by coding the leaf and the quad split one
@@ -56,8 +55,6 @@ layers.propagation_prekey = 1
 # pool_chad_3_086 +6.3 %).
 planner.key_rd_split = 1
 planner.key_rd_margin = 1.2
-planner.key_rd_deeper = 1
-planner.key_rd_shallower = 1
 # Replayed 2026-11-29 (monotone ladder, timed dev screen c8i / c8g) and taken from the Default:
 # cold-start temporal scaling with in-frame rate steering (slower -1.71 / -1.69); the stillness
 # key cap at 0.7, first and still at 1 (slow -0.09 / -0.09, slower +0.14 / +0.15, under the

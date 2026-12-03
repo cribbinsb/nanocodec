@@ -25,7 +25,6 @@ refs.second_hold_moving = 1
 # above-medium): L3 J -0.39% [-1.05, +0.27] (k 0.1, Zen 5 cycles +2.56 % charged), final check
 # (600 f) -0.24% [-0.41, -0.06], no guard. One-frame key BD-J -5.0 %.
 planner.key_rd_split = 1
-rate.key_level_finer = 2
 # The key-frame searches medium had (2026-11-22) stay on this rung, which
 # screened them in its own window; medium reverted them (chart-timing cost).
 planner.key_rd_margin = 1.1
@@ -33,7 +32,7 @@ planner.key_rd_margin = 1.1
 # 0.85 cap, backend DEFAULT_PARAMS):
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-0.82 / -0.25 %).
-rate.key_cap_buffer_first = 0.8
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 
 # Zero-centred MC-confidence QP concentration on cadence base frames (rate.base_mc_aq_qp 4,
 # e26b2447d), replayed 2026-11-29 on the 11-23 baseline plus startup_temporal_ref through the

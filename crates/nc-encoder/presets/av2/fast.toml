@@ -52,7 +52,7 @@ av2.cdef_check_row_period = 11
 # short strength ladder; nc-encoder cdef_model.rs), not the search's sets.
 # Probe vs the model alone (cdef-model-fix, 2026-11-18): VC-1K fixed QP J
 # -14.0%, lens J -1.0, CBR L1 -3.4%, c8a +3.8% (search: -14.1%, ~+6%).
-quant.trellis = 1
+# (quant.trellis: inherited since 2026-12-03, no pin.)
 av2.cdef = 1
 # Kept from the Default because they cost more than they save: deblocking
 # (off: +3.2% for -4.9%, and +8% J_real against AV1 Fast in the bundle),
@@ -67,7 +67,7 @@ av2.cdef = 1
 # single-point deltas trended with the rung, t -4.3) J -1.32% [-1.65, -0.97]
 # on the 79 disjoint clips, L2 (ladder) -1.30% [-1.67, -0.96], no guard. CPU
 # x86 +0.8%, Jetson cycles +0.2%.
-planner.depth_removal_qp_scale = 1
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # The Default's chroma P-frame rounding (48/128) is a Default quality arm;
 # Fast keeps chroma at luma's 32/128.
 av2.inter_chroma_rounding_delta_q7 = 18
@@ -118,15 +118,7 @@ decision.subpel_walk_max_noise_sigma = 82
 # Default's per-block tools (below); non-base frames keep Fast's, the
 # `light.*` / `nonbase.*` values above (same values as before). Frame-level
 # settings (rounding, chroma offsets, loop filter, key step) stay Fast's.
-av2.lambda_per_step_squared = 0.125
-av2.parity_hiding = 1
-av2.pre_tx_skip = 0
-av2.skip_estimate = 4
-decision.exact_rank_margin = 0
-planner.depth_removal_th_16_8 = 0
-planner.depth_removal_th_32_16 = 0
-planner.lambda_scale = 2.58125
-effort.regular_fraction = 1
+# (av2.lambda_per_step_squared, av2.parity_hiding, av2.pre_tx_skip, av2.skip_estimate, decision.exact_rank_margin, planner.depth_removal_th_16_8, planner.depth_removal_th_32_16, planner.lambda_scale, effort.regular_fraction: inherited since 2026-12-03, no pin.)
 effort.light_nonbase_only = 1
 
 # Mode-decision trials price coefficient levels with the fitted model
@@ -137,7 +129,7 @@ effort.light_nonbase_only = 1
 # only), L2 -3.27 %, L3 -3.30 % [-3.55, -3.04] BETTER (n 78); final-check
 # quality +0.74 % [+0.45, +0.89], pulse balanced +0.01 dB, worst clip +0.75 dB.
 # Long single-key run: within 0.11 dB, no drift.
-av2.coeff_rate_model = 1
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
@@ -167,7 +159,7 @@ rate.fixed_qp_moving_key = 0
 decision.static_zero_vector = 0
 # The Default's reference MV bank and four-entry DRL (2026-11-21) stay off here: pool
 # L1 at k 0.6 +0.95% [+0.56, +1.33] at whole-encode +4.7% (quality alone gains, the CPU does not pay at this rung).
-av2.ref_mv_bank = 1
+# (av2.ref_mv_bank: inherited since 2026-12-03, no pin.)
 av2.max_drl_bits = 2
 
 # Layer propagation (the codec Default's flat-stream form, docs/handoff/temporal-lambda.md)
@@ -175,7 +167,7 @@ av2.max_drl_bits = 2
 layers.propagation = 0
 # Medium's key RD search and finer periodic keys (2026-11-21) and key trellis
 # (2026-11-22) were screened on medium only.
-planner.key_rd_split = 0
+# (planner.key_rd_split: inherited since 2026-12-03, no pin.)
 rate.key_level_finer = 0
 quant.trellis_key = 0
 

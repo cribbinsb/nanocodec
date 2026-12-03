@@ -16,8 +16,7 @@
 # Jetson -13% / -17% user time vs Default (crowd_mot17_09 / bodycam_bc1).
 vvc.inter_intra_dc_only = 1
 # HEVC Default's staged 16/32 forward; SAD zero bound 3 (third round below).
-vvc.fast_forward = 1
-vvc.pre_transform_zero_scale = 2
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # Key frames: full RD for the 2 cheapest directions by the proxy (third
 # round below); chroma derived from luma (no chroma direction RD).
 vvc.rd_candidates = 2
@@ -50,7 +49,7 @@ vvc.isp = 0
 vvc.alf = 0
 # Temporal MVP and six merge candidates are a Default quality arm (+6.9%
 # weighted CPU); not screened for Fast.
-vvc.temporal_mvp = 1
+# (vvc.temporal_mvp: inherited since 2026-12-03, no pin.)
 vvc.merge_candidates = 2
 # Third round (vvc-cpu5, after VVC Default took the SAO, intra, zero-bound
 # and seed levers above): the SAD zero bound 2 -> 3, key RD directions
@@ -80,7 +79,7 @@ decision.intra_directional = 0
 # / -7.9% crowd / bodycam, CBR 300) TRAIN BETTER, -2.4% (full -0.4%, low
 # -0.8%), but VAL proxy-5 (full gate) WORSE, +1.7%: bodycam_airport +18.3% /
 # +19.3% (class guard). The Default loses the same clip (+15.3% / +13.8%).
-vvc.tx64 = 1
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # Pinned at the values before VVC Default's joint re-tune (2026-11-13,
 # study vvc-default-eq2-2026-11-11 trial #3), so Fast stays byte-identical;
 # Fast has its own study.
@@ -88,7 +87,6 @@ vvc.sao_luma_lambda_scale = 1.4
 # Pinned at the values before VVC Default's 2026-11-13 CPU cut (study
 # vvc-default-speed-2026-11-13 trial #2), so Fast stays byte-identical.
 decision.lambda_scale = 0.8
-vvc.inter_rounding = 95
 # Default's per-unit keep/drop check (2026-11-14, fixed-qp program) stays off
 # here: pinned, byte-identical.
 vvc.unit_zero_rd = 0
@@ -191,7 +189,7 @@ quant.rd_trim_interior_hf_bits = 8
 # stays off here: its k 0.6 charge on +3.3-4.0 % CPU (Graviton3 / Zen 5) outweighs the quick gain (L1 -0.51 %, probe -0.58 %).
 layers.propagation = 0
 # Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
-planner.key_rd_split = 0
+# (planner.key_rd_split: inherited since 2026-12-03, no pin.)
 rate.key_level_finer = 0
 
 # G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23)

@@ -23,7 +23,6 @@ av2.tcq = 2
 av2.coeff_rate_model = 0
 # The winner walk: three quarter-sample moves along the row and column.
 decision.winner_walk_steps = 3
-decision.winner_walk_square = 0
 # The sub-sample search: no seed gates, the coordinate walk.
 decision.codec_subpel_seed_lambdas = 0
 decision.skip_no_refine_lambdas = 0
@@ -31,7 +30,7 @@ decision.refine_cheap_min_lambdas = 0
 decision.subpel_walk = 1
 # More predicted vectors: the reference MV bank, the largest DRL and skip
 # mode with its whole list ranked.
-av2.ref_mv_bank = 1
+# (av2.ref_mv_bank: inherited since 2026-12-03, no pin.)
 av2.max_drl_bits = 5
 av2.skip_mode = 1
 av2.skip_mode_candidates = 6
@@ -62,7 +61,6 @@ planner.rd_split = 1
 # every frame keeps the old period 8, byte-identical.
 key.av2.cdef_search_row_period = 8
 av2.cdef_search_row_period = 8
-nonbase.av2.cdef_search_row_period = 8
 
 # The zero-trial split selector (planner.split_selector, engine default 1) is still pinned off
 # here: fast loop 2026-12-02 (12 DEV clips, instructions; its adoption screen is pending)
@@ -81,8 +79,6 @@ planner.key_rd_split = 1
 planner.key_rd_margin = 1.5
 planner.key_rd_deeper = 2
 planner.key_rd_shallower = 2
-quant.trellis_key = 1
-rate.key_level_finer = 2
 
 # Takes the Default's stillness-adaptive periodic-key cap (e0b983f17: rate.key_cap_buffer 0.4,
 # key_cap_buffer_still 1): timed front gate 2026-11-29 on the accepted slower state, c8i / c8g:

@@ -255,7 +255,6 @@ mod tests {
         )
         .unwrap();
         expected.set("decision.codec_subpel_seed_lambdas", 0.1);
-        expected.set("decision.codec_fullpel_probe", 1.0);
         expected.set("decision.codec_fullpel_probe_min_lambdas", 0.0094);
         expected.set("av1.inter_tx_split", 0.0);
         // Fast keeps the plain quantiser when the Default adopted the trellis.
@@ -269,8 +268,6 @@ mod tests {
         // directional estimate and its intra search.
         expected.set("decision.intra_directional", 0.0);
         expected.set("av1.inter_intra_search", 0.0);
-        // Fast's P-frame deadzone (L3 2026-11-11: J -2.2 %, faster).
-        expected.set("av1.inter_rounding_q7", 41.0);
         // Fast's key frames rank DC, smooth, Paeth, V and H by SATD and a
         // modelled RD instead of the full search (DC-only from 2026-11-13,
         // the cheap ranking by owner decision 2026-11-19).
@@ -299,6 +296,16 @@ mod tests {
         // and RD, and deblocking (light pipeline, 2026-11-16): no overrides.
         expected.remove("av1.pre_tx_skip_energy");
         expected.remove("av1.pre_tx_skip_rd");
+        // The historical file's settings that are the AV1 defaults today are not pinned
+        // (2026-12-03: a preset pins only what differs from what it inherits).
+        for inherited in [
+            "av1.pre_tx_luma_dominant",
+            "av1.pre_tx_skip",
+            "av1.pre_tx_skip_score",
+            "av1.residual_rd_max_mv",
+        ] {
+            expected.remove(inherited);
+        }
         // Fast keeps the rank margin, CDEF search rows and key-frame CfL it
         // was screened with when the Default adopted Slow's (2026-11-16).
         expected.set("decision.exact_rank_margin", 1.1);
@@ -308,10 +315,9 @@ mod tests {
         // docs/handoff/cheap-rdoq.md).
         expected.set("quant.rd_trim", 1.0);
         expected.set("quant.rd_trim_block", 1.0);
-        // Fast keeps keys without the RD search when the Default adopted it
+        // Fast keeps keys without the trellis when the Default adopted it
         // (2026-11-22); it takes the Default's finer periodic keys since keys are
         // capped at 1.0 buffers (fast-end, 2026-11-22).
-        expected.set("planner.key_rd_split", 0.0);
         expected.set("quant.trellis_key", 0.0);
         // Fast takes faster's worst-cell zero gate (2026-11-29 replay).
         expected.set("analysis.zero_gate_cell", 32.0);
