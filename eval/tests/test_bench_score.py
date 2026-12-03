@@ -76,3 +76,18 @@ def test_the_pc_scores_directly_unless_opted_out(monkeypatch):
     assert score.direct_metrics()
     monkeypatch.setenv(score.DIRECT_ENV, "0")
     assert not score.direct_metrics()
+
+
+def test_ffmpegs_graph_log_proves_one_frame_size_or_names_the_change():
+    """The scoring decode's verbose log (ffmpeg 8.0.1, the pinned build) replaces the second,
+    ffprobe decode of every AV1/VP9 stream when it shows a single size (2026-12-03)."""
+    fixed = ("[graph -1 input from stream 0:0 @ 0x7425b0002e80] w:1280 h:720 pixfmt:yuv420p "
+             "tb:1/30 fr:30/1 sar:1/1 csp:unknown range:tv\n"
+             "[graph -1 input from stream 0:0 @ 0x7425b0002e80] video frame properties congruent")
+    switched = fixed + (
+        "\n[vf#0:0 @ 0x1] Reconfiguring filter graph because video parameters changed to "
+        "yuv420p(tv, unknown), 640x360\n[graph -1 input from stream 0:0 @ 0x7425b0003280] "
+        "w:640 h:360 pixfmt:yuv420p tb:1/30 fr:30/1 sar:1/1 csp:unknown range:tv")
+    assert score.graph_sizes(fixed) == [(1280, 720)]
+    assert score.graph_sizes(switched) == [(1280, 720), (640, 360)]
+    assert score.graph_sizes("") == []

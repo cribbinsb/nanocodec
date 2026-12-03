@@ -45,6 +45,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import threading
@@ -149,8 +150,39 @@ def frame_sizes(stream: Path) -> list[tuple[int, int]]:
     return [tuple(int(v) for v in line.split(",")[:2]) for line in out.stdout.split()]
 
 
+#: ffmpeg's (verbose) line for each configuration of the decode's filter graph: the size of
+#: the first frame, and again at every change of the frames' parameters, size included.
+GRAPH_INPUT = re.compile(r"^\[graph [-\d]+ input from stream [\d:]+ @ \S+\] w:(\d+) h:(\d+) ")
+
+
+def graph_sizes(log: str) -> list[tuple[int, int]]:
+    """The frame sizes ffmpeg configured its filter graph for, in order (GRAPH_INPUT)."""
+    return [(int(m[1]), int(m[2])) for m in map(GRAPH_INPUT.match, log.splitlines()) if m]
+
+
+def decode_fixed_size(stream: Path, shown: YuvFormat, raw: Path) -> bool:
+    """The standard decoder's (ffmpeg's) scoring decode, and whether its log proves every
+    frame was coded at the shown size: ffmpeg configures its filter graph for the first
+    frame and again whenever the frames' size changes, logging each configuration's size.
+    When it does not prove it, the caller probes the sizes and decodes per size as before.
+    Until 2026-12-03 every AV1 and VP9 stream was first decoded by `ffprobe -show_entries
+    frame=width,height` (single-threaded: 0.36 s against the 0.17 s decode of a 150-frame
+    720p AV1 stream)."""
+    argv = decode_argv(["ffmpeg"], stream, raw)
+    argv[argv.index("-v") + 1] = "verbose"
+    proc = subprocess.run([argv[0], "-nostats", *argv[1:]], capture_output=True, text=True)
+    if proc.returncode:
+        raise StreamRefusal(f"ffmpeg exit {proc.returncode}: {proc.stderr[-300:]}")
+    sizes = graph_sizes(proc.stderr)
+    return bool(sizes) and all(size == (shown.width, shown.height) for size in sizes)
+
+
 def decode(stream: Path, codec: Codec, shown: YuvFormat, raw: Path) -> list[tuple[int, int]]:
-    """Decode for scoring at the shown size; returns the coded frame sizes."""
+    """Decode for scoring at the shown size; returns the coded frame sizes ([] where they
+    are not probed: H.26x, and AV1/VP9 streams whose decode proved one size throughout)."""
+    if codec in SIZED_DECODERS and not os.environ.get(OURS_DECODER_ENV) and \
+            decode_fixed_size(stream, shown, raw):
+        return []
     sizes = frame_sizes(stream) if codec in SIZED_DECODERS else []
     if any(size != (shown.width, shown.height) for size in sizes):
         run(decode_argv([f"{{BIN}}/{SIZED_DECODERS[codec]}"], stream, raw))
