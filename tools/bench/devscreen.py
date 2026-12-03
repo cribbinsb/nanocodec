@@ -367,9 +367,21 @@ def arms_of(a) -> list[Arm]:
     return arms
 
 
-def series_for(local: bool) -> dict[str, tuple[str, str]]:
-    """The screen's series: the two chips' pools, or with `--local` this PC alone."""
-    return LOCAL_SERIES if local else SERIES
+def series_for(local: bool, chips: tuple[str, ...] = tuple(SERIES)
+               ) -> dict[str, tuple[str, str]]:
+    """The screen's series: the chips' pools (`--chips`, both by default), or with `--local`
+    this PC alone."""
+    return LOCAL_SERIES if local else {chip: SERIES[chip] for chip in chips}
+
+
+def parse_chips(text: str) -> tuple[str, ...]:
+    """`--chips`: a comma-separated subset of SERIES, in SERIES' order."""
+    named = {c.strip() for c in text.split(",") if c.strip()}
+    unknown = named - set(SERIES)
+    if unknown or not named:
+        raise argparse.ArgumentTypeError(f"--chips takes some of {', '.join(SERIES)}, "
+                                         f"not {text!r}")
+    return tuple(c for c in SERIES if c in named)
 
 
 def primary(runs: dict[str, Path]) -> Path:
@@ -515,7 +527,9 @@ def resume(a) -> dict:
     by_commit: dict[tuple, list] = {}
     for name in names:
         a.local = (RUNS / f"{name}-{LOCAL}").exists()
-        runs = {s: RUNS / f"{name}-{s}" for s in series_for(a.local)}
+        # the chips the screen was submitted on (`--chips`): those whose runs exist
+        a.chips = tuple(s for s in SERIES if (RUNS / f"{name}-{s}").exists()) or tuple(SERIES)
+        runs = {s: RUNS / f"{name}-{s}" for s in series_for(a.local, a.chips)}
         arm = read_arm(primary(runs))
         for series, run in runs.items():  # a pool that restarts codes them again
             if not a.local:
@@ -525,7 +539,7 @@ def resume(a) -> dict:
             (Arm(arm["preset"], tuple(arm["params"]), tuple(arm["base_params"]),
                  arm.get("key_period")), runs))
     pool = pool_settings(a)
-    series = series_for(a.local)
+    series = series_for(a.local, a.chips)
     results = []
     for (commit, base_commit), submitted in by_commit.items():
         commit = build_cache.canonical(commit)
@@ -1379,7 +1393,7 @@ def submit_arm(a, arm: Arm, commit: str, name: str, jobs: list[dict], builds: di
     """One arm's runs on both chips, written and (unless --dry-run) submitted to the pools,
     their clips added to the pools' stage."""
     runs = {}
-    for series, (machine, _) in series_for(a.local).items():
+    for series, (machine, _) in series_for(a.local, a.chips).items():
         base = (a.base_commit_canonical, a.base_builds[machine]) if a.base_builds else None
         chip = chip_jobs(jobs, name, commit, builds[machine], base)
         runs[series] = make_run(name, series, chip)
@@ -1485,7 +1499,7 @@ def screen(a) -> dict:
     encodes = sum(len(j) for j in planned.values())
     long_cost = LONG_WINDOW_COST if a.long_window else 1.0
     sizing = f"at most {a.pool_boxes}" if a.pool_boxes else "auto-sized"
-    series = series_for(a.local)
+    series = series_for(a.local, a.chips)
     if a.instruction_fast_loop:
         launch.gate(f"local fast loop {a.codec} (CPU = instructions, ranking only): "
                     f"{len(arms)} arm(s), {encodes} untimed encodes of {len(clips)} clips, "
@@ -1545,7 +1559,7 @@ def screen(a) -> dict:
              "sides": arm.sides(commit, a.base_commit_canonical), "runs": {
                 s: str(r) for s, r in runs.items()}} for arm, runs in submitted]}
     if not a.local:
-        for chip in SERIES:
+        for chip in series:
             devpool.ensure(chip, **pool)
     results = judge_all(a, submitted, commit, builds, pool)
     wall = round(time.monotonic() - started)
@@ -1668,6 +1682,10 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
                         "devpool.MAX_BOXES; the pool sizes itself below it)")
     p.add_argument("--idle-minutes", type=float, default=devpool.IDLE_MINUTES,
                    help="a pool this call starts stops after this long with no work")
+    p.add_argument("--chips", type=parse_chips, default=tuple(SERIES), metavar="c8i[,c8g]",
+                   help="the chips whose pools time the screen (default both); `--chips c8i "
+                        "--pool-boxes 8`: the x86 pool alone, each clip's pairs on one box, "
+                        "the adoption rule on that chip's mean (owner, 2026-12-03)")
     add_local_arguments(p)
     launch.add_arguments(p)
 

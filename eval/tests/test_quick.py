@@ -875,3 +875,45 @@ def test_distinct_fast_loops_get_distinct_ledger_rows(tmp_path, monkeypatch):
     with pytest.raises(levers.LedgerCollision, match=rows[0]["id"]):
         levers.append([{**rows[0], "j": 1.5}, rows[1]], path)  # a different one: never silent
     assert levers.append(rows[1:2], path) == 0  # the rows beside it were written
+
+
+def test_chips_choose_the_pools_a_screen_runs_on():
+    """--chips c8i: the x86 pool alone (owner, 2026-12-03: eight c8i.2xlarge boxes)."""
+    p = argparse.ArgumentParser()
+    devscreen.add_screen_arguments(p)
+    assert p.parse_args(["--codec", "av1"]).chips == ("c8i", "c8g")
+    a = p.parse_args(["--codec", "av1", "--chips", "c8i", "--pool-boxes", "8"])
+    assert a.chips == ("c8i",) and a.pool_boxes == 8
+    assert p.parse_args(["--codec", "av1", "--chips", "c8g,c8i"]).chips == ("c8i", "c8g")
+    for bad in ("pc", "c8i,zen5", ""):
+        with pytest.raises(SystemExit):
+            p.parse_args(["--codec", "av1", "--chips", bad])
+    assert devscreen.series_for(False, ("c8i",)) == {"c8i": devscreen.SERIES["c8i"]}
+    assert devscreen.series_for(False) == devscreen.SERIES
+    assert devscreen.series_for(True, ("c8i",)) == devscreen.LOCAL_SERIES
+
+
+def test_a_c8i_screen_submits_one_run_to_the_x86_pool(tmp_path, monkeypatch):
+    submitted, staged = [], []
+    monkeypatch.setattr(devscreen, "make_run", lambda name, series, jobs: tmp_path / series)
+    monkeypatch.setattr(devscreen, "write_arm", lambda *args, **kw: None)
+    monkeypatch.setattr(devscreen, "chip_jobs", lambda jobs, *rest: jobs)
+    monkeypatch.setattr(devpool, "stage", lambda series, *rest: staged.append(series))
+    monkeypatch.setattr(devpool, "submit", lambda series, *rest: submitted.append(series))
+    a = argparse.Namespace(local=False, chips=("c8i",), dry_run=False, base_builds=None,
+                           base_commit_canonical=None, codec="av1")
+    runs = devscreen.submit_arm(a, devscreen.Arm("medium", ("a.b=1",)), "c" * 40, "n", [],
+                                {"x86_64": Path("x"), "aarch64": Path("y")}, None, [])
+    assert list(runs) == ["c8i"] and submitted == staged == ["c8i"]
+
+
+def test_a_c8i_screen_is_one_costed_row_saying_why_arm_was_not_timed():
+    chip = {"clips": 64, "dj_pct": -0.5, "dj_low": -0.9, "dj_high": -0.1, "dcpu_pct": 1.0,
+            "score_low": -1, "score_high": 0}
+    result = {"arms": [{"codec": "av1", "preset": "fast", "params": ["a.b=1"],
+                        "base_params": [], "k": 0.2, "verdict": quick.IMPROVES, "commit": "c" * 40,
+                        "chips": {"c8i": chip},
+                        "draw": {"seed": "2026-12-03", "families": [], "clips": []}}]}
+    [row] = quick.ledger_rows(result, "test")
+    assert row["x86_pct"] == 1.0 and row["jetson_how"] == quick.C8I_ONLY_ARM_HOW
+    assert levers.costed(row) and row["level"] == quick.LEVEL

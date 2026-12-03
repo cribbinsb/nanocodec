@@ -5,7 +5,8 @@
         [--commit HEAD] [--base-commit SHA] [--k K] [--key-size | --unify] [--draw SEED] \\
         [--disjoint-from RESULT.json] [--fast-loop [--loop-clips N | --clips A,B] [--timed-fast-loop]
         [--long-window]] [--json OUT]
-        [--pool-boxes MAX] [--dry-run] [--local [--timing-cpus 14,15]] [--instruction-workers N]
+        [--pool-boxes MAX] [--chips c8i[,c8g]] [--idle-minutes M] [--dry-run]
+        [--local [--timing-cpus 14,15]] [--instruction-workers N]
     python3 -m nceval.quick --codec av1 --resume RUN [RUN ...] [--json OUT]
 
 The one adoption path for a stream-changing change (owner, 2026-11-28: a dev screen IS a
@@ -57,6 +58,12 @@ benchmark run; 2026-11-29: "improve the methodology so it's reliable"). It runs
     gives "NO VERDICT (paid screen required)". It costs nothing. SIMD kernels, ISA dispatch,
     memory-bound changes and milestone confirmations stay on the paid chips
     (docs/PROCEDURES.md "Local screen").
+  - `--chips c8i --pool-boxes 8` (owner, 2026-12-03: "ok lets go for 8 small machines") times
+    the screen on the x86 pool alone, at most eight c8i.2xlarge spot boxes: every clip of the
+    draw, each clip's base and candidate pairs on one box (box bias cancels), units longest
+    first across the boxes (fleet.WorkQueue), quality from those same encodes' streams. The
+    adoption rule's "each chip's mean" is then that one chip's; the row's Arm field says it was
+    not measured. `--idle-minutes 20` keeps the pool warm between a session's screens.
 
 `--resume` takes up screens already submitted whose calling process is gone (a crash, a timeout,
 a closed session): it waits for their pool requests to be routed into the named runs (names or
@@ -110,6 +117,9 @@ CPU_FIELDS = {"c8i": ("x86_pct", "x86_how"), "c8g": ("jetson_pct", "jetson_how")
 #: A local row's Arm field: why it has no Arm figure.
 LOCAL_ARM_HOW = ("not measured: local screen (owner, 2026-12-01: a shared, non-SIMD change is "
                  "timed on one representative machine; streams are identical across ISAs)")
+#: A c8i-only screen's (`--chips c8i`) Arm field: why it has no Arm figure.
+C8I_ONLY_ARM_HOW = ("not measured: x86 pool screen (--chips c8i; owner, 2026-12-03: eight "
+                    "c8i.2xlarge timing boxes; streams are identical across ISAs)")
 #: Options of the retired packed screen, refused with what replaced them.
 RETIRED = {"--cpu-plan": "CPU now comes from the screen's own timed encodes",
            "--cpu-summary": "CPU now comes from the screen's own timed encodes",
@@ -168,6 +178,8 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
             check = arm.get("local_cpu") or {}
             cpu["x86_how"] += f"; instruction check: {check.get('reason', 'none')}"
             cpu["jetson_how"] = LOCAL_ARM_HOW
+        elif "c8g" not in chips:
+            cpu["jetson_how"] = C8I_ONLY_ARM_HOW
         levels = (LOCAL_LEVEL, LOCAL_FAST_LOOP_LEVEL) if local else (LEVEL, FAST_LOOP_LEVEL)
         if arm.get("cpu_measure") == "instructions":  # devscreen.CPU_INSTRUCTIONS
             cpu["x86_how"] = INSTRUCTION_CPU_HOW
