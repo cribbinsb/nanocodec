@@ -1,5 +1,10 @@
 # VP9 handoff
 
+> Removed 2026-12-03 (dormant-parameter clean-up, `docs/handoff/uniform-settings.md`):
+> `vp9.high_precision_qindex` (1/8-sample vectors stay under random decisions only),
+> `vp9.filter_sharpness` and `vp9.chroma_delta_q_coarse` (with `_start` / `_end`; AV2's
+> ramp stays). Mentions below are history.
+
 Updated 2026-11-09 (decoder conformance: VP9 decoder agent, branch
 `vp9-dec`). Owner: the VP9 quality agent (worktree
 `~/nanocodec-data/worktrees/vp9-quality`, branch `vp9-quality`).

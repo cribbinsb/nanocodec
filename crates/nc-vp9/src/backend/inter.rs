@@ -22,10 +22,10 @@ impl Vp9Backend {
     /// With 1/8 precision allowed near the block's reference vector, the
     /// engine's vector (quarter-sample) or one of its 1/8 neighbours,
     /// whichever predicts luma best (SSE plus lambda-weighted mode and
-    /// vector bits; regular filter). Off by default
-    /// (`vp9.high_precision_qindex` 0): 30 frames with it below qindex 200
-    /// gave crowd q120 +0.1 dB at -0.75% bytes, but `bodycam_airport` q160
-    /// -0.14 dB at +4.9%, for +1-4% instructions.
+    /// vector bits; regular filter). Only under random decisions: a
+    /// `vp9.high_precision_qindex` gate (removed 2026-12-03) with it below
+    /// qindex 200 gave crowd q120 +0.1 dB at -0.75% bytes, but
+    /// `bodycam_airport` q160 -0.14 dB at +4.9%, for +1-4% instructions.
     fn refine_high_precision(
         &mut self,
         source: &Source<'_>,
@@ -268,8 +268,8 @@ impl Vp9Backend {
     /// quarter-sample candidate ([`Self::engine_candidate`]); that
     /// candidate stands for the reference vector itself, so it is priced
     /// and coded as NEARESTMV / NEARMV. (Converting it as a plain vector
-    /// made it a NEWMV one eighth away: with `vp9.high_precision_qindex`
-    /// 256 the cheap modes of blocks next to 1/8 vectors were lost,
+    /// made it a NEWMV one eighth away: with 1/8 vectors on every
+    /// frame the cheap modes of blocks next to 1/8 vectors were lost,
     /// `bodycam_airport` fixed QP BD-rate PSNR-YUV +7.2%.)
     /// The zero vector stays ZEROMV.
     pub(super) fn coded_vector(&self, refs: &MvRefs, mv: EngineMv) -> Mv {

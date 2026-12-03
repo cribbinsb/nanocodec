@@ -18,7 +18,6 @@ vp9.lambda_per_step_squared
 vp9.keyframe_step_permille
 vp9.chroma_delta_q int
 vp9.filter_level_scale
-vp9.filter_sharpness int
 vp9.inter_rounding_divisor
 vp9.chroma_rounding int
 vp9.inter_tx_split_spread

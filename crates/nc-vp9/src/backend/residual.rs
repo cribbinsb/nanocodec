@@ -222,18 +222,11 @@ impl Vp9Backend {
     }
 
     /// The frame's `delta_q_uv` without the engine policy:
-    /// `vp9.chroma_delta_q`, plus the coarse-quantizer extra ramped in by
-    /// `qindex`, moved by the previous frame's luma/chroma error gap
-    /// (AV2's controls; `nc_encoder::chroma_offset`).
-    pub(super) fn own_chroma_delta(&self, qindex: u8) -> i8 {
+    /// `vp9.chroma_delta_q`, moved by the previous frame's luma/chroma
+    /// error gap (AV2's control; `nc_encoder::chroma_offset`).
+    pub(super) fn own_chroma_delta(&self) -> i8 {
         let p = &self.params;
         let delta = p.chroma_delta_q
-            + nc_encoder::coarse_chroma_extra(
-                f32::from(qindex),
-                p.chroma_delta_q_coarse,
-                p.chroma_delta_q_coarse_start,
-                p.chroma_delta_q_coarse_end,
-            )
             + nc_encoder::error_gap_offset(
                 self.grids.chroma_error_ratio,
                 p.chroma_delta_gap_slope,

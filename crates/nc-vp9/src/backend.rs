@@ -190,12 +190,6 @@ nc_encoder::param_group! {
             "fixed-QP key frame AC step relative to the inter step, per mille (AV1's value)",
         chroma_delta_q: -8.0, [-15.0, 15.0],
             "chroma DC/AC qindex offset from the frame qindex (negative is finer)",
-        chroma_delta_q_coarse: 0.0, [-15.0, 0.0],
-            "extra chroma qindex offset reached at vp9.chroma_delta_q_coarse_end, ramped linearly from zero at vp9.chroma_delta_q_coarse_start (0 off; AV2's): coarse frames take finer chroma, fine-quantizer frames keep vp9.chroma_delta_q",
-        chroma_delta_q_coarse_start: 150.0, [0.0, 255.0],
-            "frame qindex at which vp9.chroma_delta_q_coarse starts to apply",
-        chroma_delta_q_coarse_end: 210.0, [1.0, 255.0],
-            "frame qindex from which the whole vp9.chroma_delta_q_coarse applies",
         chroma_delta_gap_slope: 0.0, [0.0, 4.0],
             "chroma qindex offset change per dB that the previous frame's chroma was cleaner than its luma beyond vp9.chroma_delta_gap_pivot (finer above it, coarser below; 0 off; AV2's)",
         chroma_delta_gap_pivot: 10.0, [0.0, 30.0],
@@ -204,8 +198,6 @@ nc_encoder::param_group! {
             "multiplies the quantizer-derived loop-filter level (libvpx LPF_PICK_FROM_Q)",
         interp_filter: 3.0, [0.0, 3.0],
             "inter frames' interpolation filter: 0 smooth, 1 regular, 2 sharp, 3 switchable per block",
-        high_precision_qindex: 0.0, [0.0, 256.0],
-            "inter frames below this qindex allow 1/8-sample vectors (libvpx HIGH_PRECISION_MV_QTHRESH)",
         /// 1 hands the engine VP9's own 8-tap filter (`luma_filter`), as
         /// H.264's `h264.exact_ranking` does: inter candidates are ranked
         /// on exact predictions (the engine's light-PD1 flow) and the
@@ -240,8 +232,6 @@ nc_encoder::param_group! {
         /// TRAIN.
         inter_rounding_divisor: 4.0, [2.0, 6.0],
             "inter luma quantizer rounding offset 1/n of the step (HM 6; HEVC's encoder uses 4)",
-        filter_sharpness: 0.0, [0.0, 7.0],
-            "loop-filter sharpness (VP9 sharpness_level): higher filters textured edges less",
         chroma_rounding: 2.0, [0.0, 2.0],
             "chroma quantizer rounding: 0 the block's (1/3 intra, 1/6 inter), 1 at least 1/3, 2 nearest (1/2)",
         coef_updates: 1.0, [0.0, 1.0],
@@ -848,15 +838,18 @@ impl Vp9Backend {
             size_from_ref,
             refresh,
             interp_filter,
+            // 1/8-sample vectors and a loop-filter sharpness only under
+            // random decisions (syntax coverage); the encoder's own frames
+            // keep quarter-sample vectors and sharpness 0.
             allow_hp: !key
-                && match &mut self.random {
-                    Some(random) => random.allow_hp(),
-                    None => f64::from(qindex) < f64::from(self.params.high_precision_qindex),
-                },
-            sharpness: match &mut self.random {
-                Some(random) => random.sharpness(),
-                None => self.params.filter_sharpness.round() as u8,
-            },
+                && self
+                    .random
+                    .as_mut()
+                    .is_some_and(crate::stress::RandomSyntax::allow_hp),
+            sharpness: self
+                .random
+                .as_mut()
+                .map_or(0, crate::stress::RandomSyntax::sharpness),
             filter_level: match (&mut self.random, self.lossless) {
                 (_, true) => 0,
                 (None, false) if !key && !self.filter_effort.deblock => 0,
@@ -875,7 +868,7 @@ impl Vp9Backend {
                     policy.after_error_ratio(self.grids.chroma_error_ratio),
                     qindex,
                 ),
-                (false, None) => self.own_chroma_delta(qindex),
+                (false, None) => self.own_chroma_delta(),
             },
             colour: self.colour,
         }
