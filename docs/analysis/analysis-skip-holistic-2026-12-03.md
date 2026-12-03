@@ -142,6 +142,123 @@ label dump and test-off records with `persist.reuse = 1`; R3 `mv_range` records 
 veryfast and slow; R4 oracle at 8x8 and 32x32; R5 HEVC fast and AV1 veryfast skip/merge
 vectors per block.
 
-## 6. Closed loop, distance scaling, walks, block sizes
+## 6. Closed loop, recovery, distance, block sizes (whole pool)
 
-(in progress)
+Tool: `tools/dev/me_closed_loop.py run` (GPU, one host thread; inputs default to the dataset
+`/mldata/nanocodec-datasets/mv-oracle-2026-12-03`), tables `... report RUN.json`. Output of
+this section: `~/nanocodec-data/scratch/analysis-design/cl-pool.json` (162 clips, every inter
+frame, 4,698 frames).
+
+**What the replay is.** Per frame, the 8x8 whole-sample SAD of every position within +-96 x
++-48 luma against the reconstruction (the dataset's reconstructions, identical to the
+oracle's) is computed once; 16x16/32x32/64x64 SADs are its sums. Blocks are decided in
+dependency order (anti-diagonal waves): the spatial predictors and the vector predictor are
+the policy's OWN left/top/top-right results; the co-located predictor is the policy's OWN
+field of the previous inter frame scaled to the distance (closed in space and time); a block
+that falls back to today's search hands today's vector on. The search prices vector bits
+(J = SAD + sqrt(lambda) x H.264 mvd bins against the policy's own median predictor):
+without it the closed loop drifts to noise vectors (first smoke: the slow policy +8 % J
+against today). Controls without pricing are reported. Limits: today's vectors are the
+recorded H.264 medium ones (today at veryfast is only costed, not re-searched); vectors past
++-96 x +-48 are clamped (blocks where today's vector lies outside are left out of the scores:
+`outside` lines); whole samples only; the analysis J is not the benchmark's J (calibration
+pair scheduled: section 7).
+
+### 6.1 Closed-loop results, pooled (positions a 16x16, J over the bit-priced oracle in the
+window, J against today)
+
+| point | positions | J over oracle | J vs today | fell back to today's search |
+|---|---|---|---|---|
+| today (H.264 medium vectors) | 21.55 (veryfast gates: 8.98) | +11.06 % | 0 | |
+| `vf` (free stage, fallback on the trigger 1.5) | 2.76 | +8.41 % | -2.38 % | 5.0 % |
+| `med-walk` (+ descent walk 4 on the trigger 1.25) | 4.82 | +5.85 % | -4.69 % | 7.7 % |
+| `slow-walk` (refine r1, walk 8) | 13.05 | +3.65 % | -6.67 % | 8.1 % |
+| `med-walk-unpriced` (control, SAD-only search) | 4.95 | +8.67 % | -2.15 % | 7.4 % |
+| `slow-walk-unpriced` (control) | 14.06 | +10.37 % | -0.62 % | 7.7 % |
+| `med-walk-nofb` (walk is the only recovery) | 2.79 | +8.10 % | -2.66 % | 0 |
+| `slow-walk-nofb` | 10.94 | +4.81 % | -5.63 % | 0 |
+
+- The open-loop picture survives the closed loop. Of the medium gain, about half is bit
+  pricing and half the structure (unpriced control -2.15 % at 4.95 positions); at slow the
+  unpriced refinement drifts to noise vectors (-0.6 %).
+- Final-step walk against square window: walk 4.82 positions / -4.69 %, square +-2 6.03 /
+  -3.82 % (medium); slow 13.05 / -6.67 % against 18.60 / -5.85 %. The walk in the direction
+  of motion ("line") behaves like the descent walk. NOTE: the owner's walk is a coarse-space
+  tile walk (6.3-6.4), not this final-step walk.
+- **Owner question 3, final-step form:** the walk as the only recovery is measurably worse
+  than keeping today's search as the last rung, and much worse on bodycam: `med-walk-nofb`
+  is worse than today on 32 clips, bodycam class +6.9 % (worst +19.2 %,
+  pool_external_antare_intruder_bwc); `med-walk` (today's search on 7.7 % of blocks) is
+  worse on 4 clips, worst +0.72 %. The coarse-space walk is the form that could replace
+  today's search: 6.4.
+
+Per content class (J against today / positions as a share of today's):
+
+| policy | bodycam | crowd | drone | lowlight | pan | static | texture | videocall |
+|---|---|---|---|---|---|---|---|---|
+| vf | +1.04 / 26 % | -1.01 / 13 % | -1.69 / 3 % | -6.03 / 9 % | -3.94 / 15 % | -1.95 / 6 % | +2.62 / 19 % | -5.00 / 14 % |
+| med-walk | -4.31 / 42 % | -2.91 / 24 % | -2.13 / 8 % | -8.02 / 14 % | -6.76 / 26 % | -2.73 / 13 % | -0.35 / 42 % | -7.44 / 20 % |
+| slow-walk | -7.92 / 78 % | -4.69 / 60 % | -2.34 / 60 % | -10.29 / 57 % | -8.72 / 64 % | -3.32 / 59 % | -2.96 / 78 % | -10.22 / 53 % |
+| med-walk-nofb | +6.92 / 27 % | -1.28 / 13 % | +0.52 / 3 % | -5.71 / 8 % | -5.64 / 15 % | -2.54 / 6 % | +0.78 / 23 % | -5.13 / 14 % |
+
+(`report RUN.json --worst vf,med-walk,slow-walk,med-walk-nofb`.)
+
+Worst clips: `vf` worse than today on 33 clips (worst +3.8 %, a videocall clip and bodycam);
+`med-walk` on 4 (worst +0.72 %); `slow-walk` on none.
+
+### 6.2 Cadence (J against today)
+
+| frames | today positions / J over oracle | vf | med-walk | med-walk-scaled | slow-walk |
+|---|---|---|---|---|---|
+| d1 base | 19.95 / +10.3 % | 2.24 / -3.04 % | 4.03 / -5.12 % | | 12.21 / -6.81 % |
+| d1 top (disposable) | 24.60 / +10.7 % | | 6.01 / -4.39 % | | 14.31 / -6.34 % |
+| d2 | 25.12 / +12.4 % | 3.84 / -1.41 % | 6.43 / -4.14 % | | 14.79 / -6.73 % |
+| d4 | 25.35 / +15.1 % | 4.55 / +0.96 % | 7.59 / -3.15 % | 8.12 / -3.74 % | 15.94 / -6.42 % |
+
+At distance 4 the cheapest point is worse than today (+0.96 %); scaling the final-step walk
+with distance buys 0.6 points for 0.5 positions there; scaling the square window costs
+158 positions for 1 point (not worth it).
+
+### 6.3 The front, fitted half and held-out half
+
+Clips split by a fixed hash of their name (64 fitted, 98 held out). The front (lower
+envelope over policies of positions against J vs today) is chosen on the fitted half and read
+on both:
+
+| point on the fitted front | fitted: positions / J | held out: positions / J |
+|---|---|---|
+| vf | 3.04 / -2.96 % | 2.56 / -1.93 % |
+| med-walk-nofb | 3.06 / -3.18 % | 2.59 / -2.26 % |
+| vf-line | 3.41 / -3.70 % | 2.89 / -2.30 % |
+| med-walk | 5.31 / -5.49 % | 4.47 / -4.05 % |
+| med-walk-scaled | 5.37 / -5.56 % | 4.52 / -4.14 % |
+| slow-walk-nofb | 11.23 / -6.34 % | 10.74 / -5.07 % |
+| slow-walk | 13.58 / -7.52 % | 12.68 / -6.00 % |
+| slow-square-scaled | 33.05 / -7.55 % | 28.19 / -6.07 % |
+
+The held-out half reproduces the order and the front (its own front: the same policies);
+the gains are about a point smaller there. Distance-4 frames: the same front, from +0.7 %
+(vf) to -6.8 % (slow-walk, 15.3 positions) on the held half. Beyond ~13 positions the
+square windows flatten (-6.0 % at 13 -> -6.1 % at 28): the upward family (deeper and
+repeated walks, every predictor refined, a second pass) tests whether anything else buys
+more there (6.5, pending).
+
+### 6.4 The owner's coarse-space walk: does the first window point the right way?
+
+Tool: `tools/dev/coarse_walk.py` (pending table: COARSE_TABLE).
+
+### 6.5 Hierarchical variants and the upward family in the closed loop
+
+(pending: HIER_TABLE)
+
+### 6.6 Block sizes
+
+32x32 and 64x64 are the sums of their 16x16s at one vector; per policy the best of its
+children's vectors at the larger size against the oracle at that size (`report`, lines
+`32x32` / `64x64`). 8x8 waits for R4.
+
+### 6.7 Noise against real misses (complex class)
+
+Of today's complex blocks 94.4 % miss the oracle in SAD but 76.8 % in bit-priced J: 21 % of
+complex blocks (12 % of all) are the exhaustive search fitting noise, not misses. Static
+blocks: 2.6 % SAD misses, 12.5 % J misses (today picks noise vectors that cost bits).
