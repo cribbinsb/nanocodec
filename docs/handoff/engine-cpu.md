@@ -668,3 +668,117 @@ presets or rejected in the ledger (cheaper HME, parabola sub-pel, skip admission
 
 The quality loss is the larger term in all three. Why the leaves lose more here than in
 H.264: not known. These runs are without the candidate above (VP9 has no such switch yet).
+
+## Per-frame constants 2026-12-03
+
+Work a frame pays whatever its blocks do, which no coding-side static exit reaches: the
+analysis and the rate plan. Measured with `tools/dev/frame_cost.py` (callgrind Ir per frame,
+user space, exact; not time) and `report --by fn|line` plus `--by call` (65f5aefb1 on
+`work/early-static`, not on main yet), profiling build of 414f10986,
+800 kbps, 720p, 16 frames, `layers.count=2 layers.adaptive=0`, T1 means. Static clip
+`pool:pool_vidyo1`, moving clip `quick:crowd_mot17_09`.
+
+| inclusive M Ir per T1 frame | av1 vf static | h264 vf static | av1 vf moving | h264 vf moving |
+|---|--:|--:|--:|--:|
+| T1 frame | 18.28 | 13.90 | 27.12 | 21.96 |
+| analysis (`analyze_with` + `pre_analyze_inner`) | 4.59 | 3.63 | 6.64 | 4.64 |
+| rate plan (`plan_rate`) | 0.67 | 0.19 | 0.59 | 0.17 |
+| pre-pass (`PrePass::run_to`) | 1.18 | 1.18 | 1.19 | 1.19 |
+| `RowSearch::search_row`, all of it | 2.14 | 1.43 | 4.28 | 2.50 |
+| of it `search_row` self (`Fields::store` and the per-SB set-up, inlined) | 0.338 | 0.338 | 0.338 | 0.338 |
+| of it `SbSearchContext::run` self | 0.558 | 0.473 | 0.911 | 0.687 |
+| of it `zero_grid` | 0.170 | 0.170 | 0.094 | 0.094 |
+| `temporal_noise` (rate plan) | 0.483 | 0.133 | 0.402 | 0.105 |
+| `frame_noise` (`noise::update`) | 0.298 | 0.164 | 0.286 | 0.198 |
+| `global::fit` | 0.212 | 0.060 | 0.215 | 0.061 |
+| `StillTracker::update` | 0.186 | 0.177 | 0.181 | 0.173 |
+| `RowSearch::new` (memset) | 0.175 | 0.175 | 0.175 | 0.175 |
+| `Complexity::from_preanalysis` (rate plan) | 0.164 | 0.047 | 0.164 | 0.047 |
+| `PrePass::new` (memset, calloc) | 0.133 | 0.133 | 0.133 | 0.133 |
+| `MotionAnalysis::residual_per_sample` (two callers) | 0.073 | 0.027 | 0.073 | 0.027 |
+| `TemporalSeeds::of` | 0.051 | 0.051 | 0.051 | 0.051 |
+| `code_picture` self (per-superblock set-up, and on H.264 the inlined skip-run copies) | 0.119 | 1.310 | 0.120 | 1.387 |
+
+Why H.264's `temporal_noise`, `from_preanalysis` and `global::fit` cost about a third of
+AV1's: not read (both read `RowSample` rows; the presets' sampling was not compared).
+
+What each computes and whether it has to (a: repeated work that could be incremental or
+skipped, b: a store, copy or clear that better ownership removes, c: every block where only
+some are needed, d: needed):
+
+- **`Fields::store`** (b, partly fixed): copies each SB's bests from the kernel's layout
+  (`GridBest`: u16 and u32 SADs and packed vectors, by block size) into the frame's 8x8,
+  16x16, 32x32 and 64x64 grids that every later reader uses. The same cost on every frame,
+  searched or static.
+- **`temporal_noise`** (a, fixed): the median zero-vector 8x8 SAD, for rate control's
+  quality floor; it collected every SAD and selected.
+- **`frame_noise` / `noise::update_from`** (a): the flattest tenth's median SAD, the
+  analyzer's noise estimate, read by this frame's static limits and gates. Its cost is the
+  passes over the blocks (self 0.244 M of 0.298 M), not the two selections (0.05 M), so a
+  histogram median gains little.
+- **`global::fit`** (c): `is_textured` sums 64 8x8 variances for each 64x64 block of the
+  sampled rows (0.16 M of the 0.21 M on AV1).
+- **`StillTracker::update`** (a/b): advances the static runs and returns three fresh grids
+  (and three more against the reconstruction) every frame. Readers per preset: not read.
+- **`RowSearch::new`, `PrePass::new`** (b): clear freshly allocated grids that the frame then
+  overwrites. Their callgrind figures are one instruction per byte of `rep stosb`
+  (`RowSearch::new`: 172,423 Ir of memset for 172,080 bytes of grids at 720p), so in time
+  they are far smaller than 0.31 M Ir reads.
+- **`Complexity::from_preanalysis`** (a): two `1 + sqrt` sums over the sampled blocks
+  (spatial and temporal hints); both are read every frame (rate log, start-up feedback,
+  frame budget).
+- **`zero_grid`, `SbSearchContext::run`** (c, not changed): a bypassed SB still builds its
+  85-block zero grid from pre-analysis (610 Ir per SB self) and its statistics; `run`'s
+  static path walks the SB's 64 pre-analysis blocks up to five times (`zero_sad_from_pre`,
+  `zero_grid_from_pre`, `worst_cell_per_pixel`, `all_static`, then `me_dist` and
+  `cost_variance_8x8` over the grid). Their split inside `run` was not measured.
+- **Pre-pass** (d on these presets as they stand): every block's moments and zero SAD.
+
+### Landed (exact)
+
+Each against the build before it, built alike, streams identical in all four encodes;
+`preset_identity` for both together.
+
+| change | av1 vf static T1 | h264 vf static T1 | av1 vf moving T1 | h264 vf moving T1 |
+|---|--:|--:|--:|--:|
+| `residual_sigma`: median by counting in the pass that reads the blocks (SADs below 256 counted per value, larger ones kept for a selection that runs only when the median is among them) | -0.262 M (-1.43 %) | -0.074 M (-0.53 %) | -0.201 M (-0.74 %) | -0.047 M (-0.22 %) |
+| `Fields::store`: rows copied straight from the kernel's arrays (`Grid::row_run_mut`) | -0.050 M (-0.28 %) | -0.049 M (-0.35 %) | -0.049 M (-0.18 %) | -0.049 M (-0.22 %) |
+
+Both together against 414f10986: T1 -1.71 % (AV1 static), -0.88 % (H.264 static), -0.92 % and
+-0.44 % (moving); T0 -0.58 %, -0.37 %, -0.46 %, -0.23 %; key frames unchanged. `search_row` self
+is 0.289 M after the second change: the 8x8 copy is 3.75 Ir a block, the rest is the SB
+context, `SbStats` and the aggregated rows.
+
+### Candidates, not landed
+
+Exact, in files the recon-only rewrite owns (`preanalysis.rs`, `analyzer.rs`, `noise.rs`,
+`still.rs`), written up for that agent:
+
+- **Grid reuse** (`RowSearch::new` 0.175 M, `PrePass::new` 0.133 M, both mostly callgrind's
+  per-byte count): the analyzer keeps the grids of the frame before last and hands them to
+  `RowSearch` / `PrePass` (every cell inside the picture is overwritten by `Fields::store`
+  and the pre-pass rows; check the cells nobody writes before dropping the clear).
+- **`frame_noise`** (0.30 M AV1): `analyzer::frame_noise` unzips the sample into two Vecs,
+  then `noise::update_from` builds a bucket Vec, a SAD Vec and a key Vec. Passing the
+  sample's iterator through and counting buckets in the first pass removes the unzip; size
+  not measured.
+- **`StillTracker::update`** (0.18 M): `advance` builds `still`, `still_runs` and a copy of
+  the runs every frame, twice against the reconstruction; grids kept in the tracker and
+  lent out would remove six allocations and copies. Skipping it where no preset reads the
+  runs needs the readers listed first.
+- **Hints from the pre-pass** (`from_preanalysis` 0.16 M, `is_textured` 0.16 M on AV1): the
+  pre-pass can accumulate the per-row `1 + sqrt(sum_sq_dev)` sum in the same order (exact)
+  and a per-SB variance sum for the global fit.
+
+In `motion.rs` (free to take): one walk of the SB's pre-analysis blocks in `run`'s static
+path instead of up to five; size inside `run` not measured.
+
+Stream-changing (not tried here): analysis on a share of the blocks or rows of a disposable
+frame, the noise and still updates skipped on disposable frames (the ledger's "cheaper
+shared analysis on disposable frames", 2026-12-01).
+
+Reviewed and left: the per-superblock set-up in `picture_coding.rs` is inside
+`code_picture`'s self cost, 0.12 M on AV1 (500 Ir per superblock, everything inlined there
+included); the per-leaf `[Mv::ZERO; MAX_SUB_BLOCKS]` in `inter_leaf.rs` is 256 bytes on H.264
+leaves with `partition_search` only; no function of `layer_propagation.rs` appears in
+these T1 profiles.
