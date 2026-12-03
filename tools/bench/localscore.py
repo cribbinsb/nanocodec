@@ -562,8 +562,10 @@ def record_proven(identity: str, proof: str) -> None:
 
 def merge_pass(base: Path, scores: Path) -> int:
     """A passed pass's records appended to the series' (a later record for an id wins)."""
+    import fcntl
     lines = [line for line in scores.read_text().splitlines() if line.strip()]
     with open(base / "scores.jsonl", "a") as out:
+        fcntl.flock(out, fcntl.LOCK_EX)  # passes of one series may merge at once (pool_ab)
         out.write("\n".join(lines) + "\n")
     return len(lines)
 
@@ -744,7 +746,7 @@ def copy_known(base: Path, series: str, todo: list[dict]) -> list[dict]:
                    copied_from=f"{origin.parent.parent.name}/{origin.name}")
         copies.append(rec)
     if copies:
-        path = base / f"scores-copied-{int(time.time())}.jsonl"
+        path = base / f"scores-copied-{os.getpid()}-{int(time.time())}.jsonl"
         path.write_text("".join(json.dumps(c) + "\n" for c in copies))
         print(f"copied {merge_pass(base, path)} scores by stream SHA-256 (dedupe)", flush=True)
         path.unlink()

@@ -50,6 +50,7 @@ against the 16 clips of its local screen, rank r +0.99, mean dJ +1.29 % here and
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
@@ -432,19 +433,28 @@ def score(run: Path, priority: str = "research") -> None:
     clips = sorted(by_clip)
     jobs = {j["input"]: j for j in json.loads((run / "jobs.json").read_text())}
     done = scored_ids(run)
-    for first in range(0, len(clips), CHUNK):
-        chunk = [c for c in clips[first:first + CHUNK]
-                 if any(i not in done for i in by_clip[c])]
-        if not chunk:
-            continue
+    chunks = [[c for c in clips[first:first + CHUNK] if any(i not in done for i in by_clip[c])]
+              for first in range(0, len(clips), CHUNK)]
+
+    def one(index: int) -> None:
         wait_quiet(priority)
         check_cap(run, priority)
-        ids = [i for c in chunk for i in by_clip[c]]
+        ids = [i for c in chunks[index] for i in by_clip[c]]
         with ScorerTurn(priority):
-            score_chunk(run, jobs, chunk, ids)
+            score_chunk(run, jobs, chunks[index], ids, tag=f"c{index}")
+
+    with ThreadPoolExecutor(RUN_PASSES) as pool:
+        list(pool.map(one, [i for i, chunk in enumerate(chunks) if chunk]))
 
 
-def score_chunk(run: Path, jobs: dict, chunk: list[str], ids: list[str]) -> None:
+#: A run's chunks scored at once (each its own turn and pass). The PC scores two passes at a
+#: time (localscore.LOCAL_PASSES), which together keep the card near its ~1,400 frames/s
+#: (2026-12-03: 500-1,100 frames/s a pass); one chunk at a time left half of it idle between
+#: a lone run's chunks.
+RUN_PASSES = 2
+
+
+def score_chunk(run: Path, jobs: dict, chunk: list[str], ids: list[str], tag: str = "") -> None:
     """One chunk through `fleet.py score`: its clips' coded frames staged for it alone."""
     # The scorer reads the reference from the run's stage: the coded frames only (a
     # longer source is refused, "frame counts differ"), raw, from the prepared references
@@ -462,7 +472,8 @@ def score_chunk(run: Path, jobs: dict, chunk: list[str], ids: list[str]) -> None
         subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "-p",
                         f"MemoryMax={SCORE_MEMORY}", sys.executable,
                         str(REPO / "tools" / "bench" / "fleet.py"), "score", str(run),
-                        "--series", localscreen.SERIES, "--ids", chosen.name],
+                        "--series", localscreen.SERIES, "--ids", chosen.name,
+                        *(["--tag", tag] if tag else [])],
                        check=True, cwd=REPO, env=score_env())
 
 
