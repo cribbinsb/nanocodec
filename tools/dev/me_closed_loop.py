@@ -298,6 +298,7 @@ def replay(frame, policies, cands, distance: int, today_mv, today_cost, price, t
     mv = t.zeros((P, n, 2), dtype=t.long, device=dev)
     sad = t.zeros((P, n), dtype=t.long, device=dev)
     cost = t.zeros((P, n), device=dev)
+    fb_charged = t.zeros((P, n), device=dev)
     recovered = t.zeros((P, n), dtype=t.bool, device=dev)
     fell = t.zeros((P, n), dtype=t.bool, device=dev)
     cols = frame.cols
@@ -322,7 +323,10 @@ def replay(frame, policies, cands, distance: int, today_mv, today_cost, price, t
         pred = median3(*spatial, t)
         zero = t.zeros_like(spatial[0])
         free = t.stack([zero, cands[:, b, mp.COLOCATED], cands[:, b, mp.CAMERA], *spatial])
-        c = t.zeros((P, nb), device=dev)
+        # The zero vector's SAD against the reconstruction is a full-resolution position:
+        # pre-analysis' zero SAD is a half-level scene SAD, a different quantity
+        # (`zero_sads.rs`), so it is charged (review F2).
+        c = t.ones((P, nb), device=dev)
         for k in range(1, free.shape[0]):
             dup = (free[k] == 0).all(-1)
             for j_ in range(1, k):
@@ -403,6 +407,7 @@ def replay(frame, policies, cands, distance: int, today_mv, today_cost, price, t
             ts = frame.sad(b[None].expand(P, -1), tm)
             tj = price.j(ts, tm, pred)
             c += fb * tc
+            fb_charged[:, b] = fb * tc
             take = fb & (tj < best_j)
             best_mv = t.where(take[..., None], tm, best_mv)
             best_sad = t.where(take, ts, best_sad)
@@ -418,7 +423,27 @@ def replay(frame, policies, cands, distance: int, today_mv, today_cost, price, t
         mv[:, b], sad[:, b], cost[:, b] = best_mv, best_sad, c
     if second.any():
         mv, sad, cost = second_pass(frame, mv, sad, cost, second, price, t)
+    cost = per_superblock_fallback(cost, fb_charged, fell, today_cost, frame, t)
     return {"mv": mv, "sad": sad, "cost": cost, "recovered": recovered, "fell": fell}
+
+
+def per_superblock_fallback(cost, charged, fell, last_cost, frame, t):
+    """Re-charge fallbacks per 64x64 superblock (review F2): the last rung is a superblock
+    search, so a superblock with any block falling back pays the whole search (its blocks'
+    shares summed), once, spread over its blocks; the per-block shares charged during the
+    replay are taken back."""
+    rows, cols = frame.rows, frame.cols
+    dev = cost.device
+    P, n = cost.shape
+    sr, sc = (rows + 3) // 4, (cols + 3) // 4
+    sb = ((t.arange(rows, device=dev)[:, None] // 4) * sc
+          + t.arange(cols, device=dev)[None, :] // 4).reshape(-1)
+    share = last_cost if last_cost.dim() == 2 else last_cost[None].expand(P, -1)
+    whole = t.zeros((P, sr * sc), device=dev).index_add_(1, sb, share.float())
+    blocks = t.zeros(sr * sc, device=dev).index_add_(0, sb, t.ones(n, device=dev))
+    any_fb = t.zeros((P, sr * sc), device=dev).index_add_(1, sb, fell.float()) > 0
+    spread = t.where(any_fb, whole / blocks.clamp(min=1), 0.0)[:, sb]
+    return cost - charged + spread
 
 
 def second_pass(frame, mv, sad, cost, on, price, t):
@@ -602,6 +627,12 @@ def run_clip(name: str, a, torch) -> dict:
         pc = cands[None].repeat(len(a.policies), 1, 1, 1)
         if own_mv is not None:
             pc[:, :, mp.COLOCATED] = t.round(own_mv.double() * d / max(own_d, 1)).long()
+            # The camera predictor from the policy's own previous field (its median vector,
+            # scaled), not today's camera model (review F3).
+            pc[:, :, mp.CAMERA] = t.round(own_mv.double().median(dim=1).values[:, None, :]
+                                          * d / max(own_d, 1)).long()
+        else:
+            pc[:, :, mp.CAMERA] = 0
         r = replay(frame, a.policies, pc, d, today_mv, today_cost, price, t)
         own_mv, own_d = r["mv"], d
         pred = mvp_of(r["mv"], rows, cols, t)
@@ -686,6 +717,10 @@ def run_hier(v: dict, t) -> None:
     own = v["hier_own"].get("all")
     if own is not None:
         pc[:, :, mp.COLOCATED] = t.round(own[0].double() * d / max(own[1], 1)).long()
+        pc[:, :, mp.CAMERA] = t.round(own[0].double().median(dim=1).values[:, None, :]
+                                      * d / max(own[1], 1)).long()
+    else:
+        pc[:, :, mp.CAMERA] = 0
     r = replay(frame, batch, pc, d, t.stack(fb_mv), t.stack(fb_cost), price, t)
     v["hier_own"]["all"] = (r["mv"], d)
     jj = price.j(r["sad"], r["mv"], mvp_of(r["mv"], rows, cols, t))

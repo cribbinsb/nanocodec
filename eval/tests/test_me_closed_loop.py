@@ -117,3 +117,20 @@ def test_upward_options_never_worse_and_cost_more():
     j = price.j(r["sad"], r["mv"], cl.mvp_of(r["mv"], frame.rows, frame.cols, torch))
     assert j[1].sum() <= j[0].sum()
     assert r["cost"][1].sum() > r["cost"][0].sum()
+
+
+def test_fallback_is_charged_per_superblock():
+    class F:
+        rows, cols = 4, 8                      # two superblocks side by side
+    n = 32
+    cost = torch.zeros((1, n))
+    charged = torch.zeros((1, n))
+    fell = torch.zeros((1, n), dtype=torch.bool)
+    fell[0, 0] = True                          # one block of the left superblock
+    charged[0, 0] = 2.0
+    cost[0, 0] = 2.0
+    last = torch.full((n,), 2.0)               # 2 a block: 32 for a whole superblock
+    out = cl.per_superblock_fallback(cost, charged, fell, last, F, torch)
+    left = [y * 8 + x for y in range(4) for x in range(4)]
+    assert torch.allclose(out[0, left], torch.full((16,), 2.0))
+    assert out[0].sum().item() == 32.0
