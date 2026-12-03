@@ -109,6 +109,9 @@ def search(variant: Hier, cmap, s16, centres, t, window=(96, 48)):
     y = cand[..., 1].clamp(-wyl, wyl) + wyl
     flat = s16.reshape(rows * cols, -1)
     sads = flat.gather(1, y * nx + x)
+    if variant.walk or variant.centre_ties:
+        # Full-pel ties toward the coarse vector too.
+        sads = sads.long() * cw.TIE + offs.abs().sum(1)[None]
     at = sads.argmin(1, keepdim=True)
     mv = cand.gather(1, at[..., None].expand(-1, 1, 2))[:, 0]
     cost = coarse_pos[sb_of] * COARSE_UNIT + HALF_LEVEL + len(offs) * FULL_UNIT
