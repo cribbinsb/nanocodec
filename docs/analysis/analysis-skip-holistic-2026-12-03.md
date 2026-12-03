@@ -27,9 +27,9 @@ J). They are an upper bound until the closed-loop replay (section 6) says otherw
 | What | Where | Reproduce |
 |---|---|---|
 | Records: H.264 medium, rung 800, 30 frames, all 162 graded dev clips; per macroblock the analysis path, gated scene SAD, today's 16x16 vector and SAD | `~/nanocodec-data/worktrees/skip-analysis/remote-out/mv-pool/*.npz` | `tools/dev/mv_range.py record` (skip-analysis branch) |
-| Oracle: every 4th inter frame (7 a clip, 1,134 frames, 2.95 M 16x16 blocks), exhaustive whole-sample search +-128 x +-64 per frame of distance against the reconstruction; SAD at 8 free candidates; best SAD within radius 0..128 of each | `.../mv-pool/*.oracle.npz` (copy: `~/nanocodec-data/scratch/analysis-design/oracle`) | `tools/dev/mv_range.py oracle` |
+| Oracle: every 4th inter frame (7 a clip, 1,134 frames, 2.95 M 16x16 blocks), exhaustive whole-sample search +-128 x +-64 per frame of distance against the reconstruction; SAD at 8 free candidates; best SAD within radius 0..128 of each | `.../mv-pool/*.oracle.npz` (now in `/mldata/nanocodec-datasets/mv-oracle-2026-12-03/oracle`) | `tools/dev/mv_range.py oracle` |
 | Skip-test records, H.264, test off / on / shipped, veryfast..slow, rungs 300 and 800, 162 clips | `.../remote-out/pool-{off,on,ship}` | `tools/dev/fit_gate.py record --decision static` |
-| This proposal's model | `tools/dev/me_policy.py classes|sweep|confusion DIR [--workers 16]`, test `eval/tests/test_me_policy.py`; outputs `remote-out/{sweep.json,classes.txt,confusion-*.txt}` in this worktree | build box, 81 s |
+| This proposal's model | `tools/dev/me_policy.py classes|sweep|confusion DIR [--workers 16]`, test `eval/tests/test_me_policy.py`; outputs `~/nanocodec-data/scratch/analysis-design/me-policy-out/{sweep.json,classes.txt,confusion-*.txt}` | build box, 81 s |
 
 - **Positions**: one 16x16 whole-sample SAD over all rows (256 absolute differences). Today's
   superblock search shares one 64x64 even-row position among its sixteen 16x16s: 0.5 a block.
