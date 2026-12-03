@@ -74,6 +74,50 @@ CfL streams `cfl_streams_decode_on_the_subset_path` decodes. `av1.still_skip` /
 `hevc.still_skip` were already gone. The superblock re-open path left from the wind-back
 went separately (fbb2e18d0, exact).
 
+## Deleted, round 3 (full review)
+
+From `docs/analysis/full-review-2026-12-02.md` (1.1, 1.2, 1.4, 1.5, 1.13, 1.14, 2.20). Each
+switch was checked off (0) in every codec's `DEFAULT_PARAMS`, every preset file (l2/l3,
+`slowest.toml`), the candidates and the still-camera set; its ledger ideas are rejected,
+unclear, or adopted earlier and since measured off (reset 11-28, replays failed). Each
+commit is exact: `preset_identity` 387/387, clippy `-D warnings` and the touched crates'
+unit tests on the build box.
+
+| Module / parameters | What went | Lines (+/-) | Commit |
+|---|---|---|---|
+| `split_override.rs`: `planner.split_override` (+ 5 companions) | the survey/owed plumbing of the planner, H.264's `split_forced` and the `split` flag of `sub_block_motion` and the decision replay | +26 / -539 | 0b6deec80 |
+| `trial_gate.rs`: `planner.key_rd_gate`, `_ln_interval` | the fitted gate, the key plan's per-node leaf estimates | +8 / -462 | a451b2eca |
+| `leaf_rd.rs`: `decision.intra_rd_*` (6), `planner.key_rd_leaf_pass` | `IntraChoice`, the two alternatives hooks, the leaf pass, HEVC `leaf_alternatives.rs`, AV1's key luma ranking | +78 / -811 | 5250d68c9 |
+| `shape_gradient.rs`: `planner.key_rd_shape_gradient` | the key-shape direction gate | +9 / -125 | 616a930b4 |
+| `h264.rd_refine` (+ 3) | H.264 RD vector refinement, its coded motion cost, `choose_partition`'s split alternative (the shared walk `rd_refine.rs` stays: the winner walk uses it) | +36 / -363 | f04589bb6 |
+| `persistence.rs`: `persist.strength`, `persist.memory` | the AQ persistence term (the reuse term stays) | +23 / -172 | dd84b1829 |
+| `rate.refine_cost` | `RefineCost` (still_refine.rs keeps `KeyQuality`) | +4 / -165 | 5015b64a4 |
+| `refinement_gain.rs`: `rate.min_refinement_gain` | the refinement-gain hold; `luma_mse` (shared with the inheritance measure) moved to `block_error.rs` | +51 / -246 | 704ea5492 |
+| `rate.recode_overflow_inter` | the inter-only re-code ceiling | +22 / -66 | 5dc0245ac |
+| `rate.recode_early` (+ 2) | early re-code: `EarlyRecode`, `Verdict`, `StopRule::InFrame` (`debug.stop_identity` keeps the stopped-coding test) | +50 / -167 | c408dd2c5 |
+| `decision.intra_frame_skip_me_dist` | the frame-level intra skip | +0 / -16 | 244ea6831 |
+| `decision.cu_price_error_lambdas`, `_intra_ratio`, `_screen_ratio` | the error-gated and screened halves of CU pricing (`cu_price_intra_lambdas` stays) | +22 / -133 | cd5077ee2 |
+| `adapt.refine` (+ target), `adapt.confidence` | `Tool::Refine`, `record_saving_above`, the sequential rule | +14 / -181 | ede059cd0 |
+| `hevc.sao_skip_unchanged`, `vvc.sao_skip_unchanged`, `vvc.alf_skip_unchanged` | switches only: on in every cell, now unconditional (VVC's unused mode 2 went) | +28 / -100 | 41d9a526a |
+| `intra_stage.rs`: `decision.intra_stage_*`, `inter_intra_stage_*` | `IntraStage`, `IntraCut`, each codec's cut branch, VVC's always-0 proxy margin | +39 / -381 | e6b047b39 |
+| `presets/candidates/` | moved to `eval/preset_candidates/` (the crate ships only ladders) | +8 / -10 | fbbec2f1b |
+
+Total: 16 commits, +418 / -3937 lines (net -3519); 42 registered parameters.
+
+Not deleted, with the reason:
+- `scene.detect` (`scene.rs`): an adopted bug-fix idea (11-22) and a user-facing option (the C
+  API's example, AV2 tests).
+- `noise_skip.rs` (`decision.noise_skip`): the still-camera set turns it on.
+- `hold.code_skip`: adopted as an option (repeat frames, 11-23), conformance-tested on.
+- `moving_camera.rs`: `rate.fixed_qp_moving_key` is live (6 at medium and slower); round 2
+  took the cadence half.
+- `first_key_model.rs` (`rate.first_key_model`): kept as a switch by owner decision
+  (`docs/handoff/key-frame-size.md`, "pending the recalibration result").
+- Keep list (owner): `flip_guide.rs`, `flip_trees.rs`, `stop_value*.rs`, `stop_inputs.rs`,
+  `gate_net*.rs`, `psy.rs`, `psy_rd.rs`, `skip_budget`, `planner.noise_split`, VVC/AV1/AV2
+  codec tools, `decision.bi_pair` (`decision/compound.rs`, the four pair hooks in
+  `backend.rs`, HEVC's `codec_backend.rs` and `hevc.b_slice_*`).
+
 ## Qualified but not deleted (for a decision)
 
 All rows rejected in the ledger, off everywhere; kept for the reason given.
