@@ -9,6 +9,7 @@ superblock of the graded dev pool. Evidence for the analysis redesign; it decide
     python3 tools/dev/mv_range.py oracle DIR --clip-dir DIR [--every 4] [--device cuda]
     python3 tools/dev/mv_range.py report DIR [--json OUT]
     python3 tools/dev/mv_range.py gate DIR [DIR ...] [--loss-budget 0.001] [--seed S]
+    python3 tools/dev/mv_range.py copy DIR [DIR ...] [--seed S]
     python3 tools/dev/mv_range.py backfill DIR --skip-records DIR --clip-dir DIR --out DIR
 
 Why (owner, 2026-12-03): "please have your 'offline model' collect stats on required MV search
@@ -646,6 +647,21 @@ def backfill(a) -> None:
         print(f"{name}: backfilled", flush=True)
 
 
+def copy(a) -> None:
+    from nceval import devclips, static_copy
+    families = {c["name"]: c.get("family", c["name"]) for c in fit_gate.clip_entries(None)}
+    blocks = []
+    for directory in a.directories:
+        for path in sorted((directory / RECORDS).glob("*.npz")):
+            with np.load(path, allow_pickle=True) as r:
+                record = dict(r)
+            if "mb_coded_copy" not in record:
+                raise SystemExit(f"{path}: recorded before the coded-decision columns")
+            name = str(record["clip"])
+            blocks.append(static_copy.clip_blocks(record, families.get(name, name)))
+    print("\n".join(static_copy.report(blocks, a.seed or devclips.default_seed())))
+
+
 def gate(a) -> None:
     from nceval import devclips, gate_forms
     families = {c["name"]: c.get("family", c["name"]) for c in fit_gate.clip_entries(None)}
@@ -695,6 +711,9 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--loss-budget", type=float, default=0.001,
                    help="RD cost the FIT threshold may lose, a fraction of the oracle's")
     g.add_argument("--seed", help="the FIT/CHECK split's seed (default: the day's)")
+    c = sub.add_parser("copy", help="a pre-search predicate of the blocks coded as static copies")
+    c.add_argument("directories", type=Path, nargs="+")
+    c.add_argument("--seed", help="the FIT/CHECK split's seed (default: the day's)")
     b = sub.add_parser("backfill", help="the normaliser columns for an older dataset")
     b.add_argument("directory", type=Path)
     b.add_argument("--skip-records", type=Path, required=True)
@@ -702,7 +721,7 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
     {"record": record, "oracle": oracle, "report": report, "gate": gate,
-     "backfill": backfill}[a.command](a)
+     "backfill": backfill, "copy": copy}[a.command](a)
 
 
 if __name__ == "__main__":
