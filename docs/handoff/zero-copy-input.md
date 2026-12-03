@@ -519,6 +519,82 @@ fetch of the frame moving from the kernel's copy into our first readers; it is a
 streamed. Open: c8i and c8g (2 MiB L2) are not measured; tonight's history point will show
 whether a gap to the day before 0.12.0 remains.
 
+## Under load (concurrent encodes, 2026-12-03)
+
+The question (owner): the in-place input and analysis on the reconstruction should use far
+less memory bandwidth and cache; does main beat the older builds under real load (many
+encodes at once), and by more than it does alone? Builds: **A = v0.11.0** (`c6e29916d`, the
+last release before both pieces of work: `09228fe07` CLI input read in place and the analysis
+on the reconstruction commits landed between v0.11.0 and v0.12.0), **B = v0.12.0**
+(`bc39d6fb2`), **C = main** (`d7b60ff64`, same binary as `a4e318f37`); gate builds (x86:
+`binary_for.sh`; aarch64: `aws_cpu_ab.py prebuild`). Streams differ between A, B and C, so
+these are per-frame and throughput figures, not a pure-CPU verdict.
+
+Method: `tools/dev/concurrency_counters.py`, the benchmark's CBR command, file input (B and C
+map the clip, A reads it into its buffer), N encodes at once pinned one per
+core, arms interleaved, 3 rounds (5 at N = 1 so every clip is coded). Clips: the first four
+of `eval/configs/fast-loop-fixed.json` at native size (vc1k darklight 720x1280, ducks
+1280x720, crowd_mot20_04 772x540, drone c004 1280x720) plus `hires:crowd_pp22_189_1080p`,
+from frame 0, staged as raw files (`--clip-root`). Per-frame figures are the mean over the
+five clips of each clip's median (1080p weighs most); aggregate fps is all frames over the
+summed round walls (first start to last end: short clips finish early, so the tail of a round
+runs below N); summed peak RSS is the median round's sum of `ru_maxrss` (mapped input pages
+read count in it: B and C map the clip, A does not, so RSS is not the encoder's own memory;
+item 5 above has the stdin figures). The tool gained `--stdin-arm` (same binary fed the file
+on stdin), aggregate fps and summed RSS for this.
+
+### Jetson Orin Nano (6x A78AE), 90 frames, cores 0..N-1, `jetson-timed.sh`
+
+Events: user-space cycles, instructions, `L3D_CACHE_REFILL` (k per frame); scaling is
+cycles per frame at N over at N = 1, per build.
+
+| Codec | N | Mcycles/frame A / B / C | Minstr/frame A / B / C | k L3 refills/frame A / B / C | aggregate fps A / B / C | scaling A / B / C | summed RSS MiB A / B / C |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| H.264 veryfast | 1 | 18.08 / 19.24 / 19.30 | 42.39 / 44.37 / 44.36 | 265 / 240 / 208 | 90 / 86 / 86 | 1 / 1 / 1 | 51 / 141 / 136 |
+| | 3 | 18.90 / 19.85 / 19.93 | | 287 / 254 / 229 | 195 / 196 / 194 | 1.045 / 1.031 / 1.033 | 155 / 354 / 340 |
+| | 6 | 19.28 / 20.28 / 20.22 | | 286 / 256 / 232 | 285 / 281 / 271 | 1.066 / 1.054 / 1.048 | 317 / 941 / 906 |
+| HEVC faster | 1 | 29.33 / 30.66 / 29.46 | 61.62 / 61.99 / 60.55 | 479 / 503 / 419 | 56 / 54 / 57 | 1 / 1 / 1 | 50 / 148 / 143 |
+| | 3 | 30.52 / 31.84 / 30.90 | | 524 / 533 / 494 | 128 / 126 / 127 | 1.041 / 1.038 / 1.049 | 155 / 369 / 359 |
+| | 6 | 31.12 / 32.35 / 31.24 | | 519 / 526 / 488 | 186 / 181 / 182 | 1.061 / 1.055 / 1.060 | 331 / 981 / 955 |
+| AV1 medium | 1 | 68.89 / 66.41 / 73.92 | 149.74 / 142.78 / 161.65 | 605 / 620 / 596 | 25 / 26 / 23 | 1 / 1 / 1 | 50 / 144 / 143 |
+| | 3 | 71.22 / 68.48 / 75.79 | | 709 / 729 / 682 | 57 / 59 / 54 | 1.034 / 1.031 / 1.025 | 157 / 363 / 360 |
+| | 6 | 71.06 / 68.62 / 75.63 | | 709 / 725 / 695 | 80 / 87 / 73 | 1.031 / 1.033 / 1.023 | 318 / 960 / 956 |
+
+Instructions per frame do not change with N (same streams per build). Noise: the H.264 N = 6
+cell repeated gave cycles per frame A 19.36 (+0.4 %), B 20.25 (-0.1 %), C 20.20 (-0.1 %),
+aggregate fps 283 / 280 / 270: cell-to-cell noise is a few tenths of a percent in cycles and
+about 1 % in aggregate fps.
+
+**Input path alone** (C file in place against C on stdin, streams IDENTICAL; user-space
+counts, so the stdin arm's kernel copy is in neither its cycles nor its refills, only in its
+CPU time and fps):
+
+| Codec | N | Mcycles/frame file / stdin | k L3 refills/frame file / stdin | CPU ms/frame file / stdin | aggregate fps file / stdin |
+| --- | --- | --- | --- | --- | --- |
+| H.264 veryfast | 1 | 19.34 / 18.83 (-2.6 %) | 205 / 192 | 11.60 / 11.35 | 86 / 87 |
+| | 6 | 20.26 / 20.23 (-0.1 %) | 229 / 227 | 12.17 / 12.22 | 271 / 267 |
+| HEVC faster | 1 | 29.58 / 28.96 (-2.1 %) | 436 / 400 | 17.63 / 17.30 | 56 / 57 |
+| | 6 | 31.25 / 31.27 (+0.1 %) | 485 / 489 | 18.67 / 18.72 | 181 / 182 |
+
+**What the Jetson data shows.** Cycles per frame rise 2-7 % from 1 to 6 encodes for every
+build. C's rise is smaller than A's for H.264 (4.8 against 6.6 %) and AV1 (2.3 against
+3.1 %) and the same for HEVC (6.0 against 6.1 %); these differences are 1-2 points, a few
+times the repeat noise, and they do not change the ranking: no build's per-frame cost moves
+against another's by more than about 1.5 points between N = 1 and N = 6. C has fewer L3
+refills per frame than A at every N (H.264 -19..-22 %, HEVC -6..-13 %, AV1 -1.5..-4 %), yet its
+cycles per frame track its instructions: H.264 C is +5.5 % instructions, +6.7 % cycles at
+N = 1, +4.9 % at N = 6 against A. Aggregate fps at N = 6 is C below A for H.264 (271 against
+285) and AV1 (73 against 80), equal for HEVC. In the input-path pair the in-place file costs
+2-2.6 % more user cycles than stdin alone and nothing at 6 encodes (within noise), with equal
+throughput. The owner's expectation (C degrades less with N than A) holds only in the small
+sense above on this machine: a 1-2 point smaller rise for H.264 and AV1, none for HEVC, never
+enough to turn a per-frame or throughput loss into a win. Causes are not measured here.
+
+### PC (5950X)
+
+Not yet measured: back-to-back local screens of other agents held the PC for the whole
+window (the PC cells run only when no local screen runs).
+
 ## Proof
 
 What shows that no input is kept, and what each part does and does not show.

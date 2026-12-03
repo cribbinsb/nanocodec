@@ -1686,6 +1686,9 @@ python3 tools/bench/fastfront.py auto      # the scheduler's run: main against i
 
     PC: never the timing cores (refused); Jetson: under `jetson-timed.sh`, from a repo
     copy; Mac: under `caffeinate -i`, `--clip-root` on the RAM disk, `--concurrency 3`.
+    `--stdin-arm NAME` feeds that arm the clip on stdin (copied) instead of the mapped file:
+    two arms of one binary isolate the input path with identical streams. The report adds
+    each arm's aggregate frames/s and summed peak RSS (Linux) under the load.
   - **Long-window quality (keys, rate control):** `nceval.quick --fast-loop --long-window`
     ("Three-stage checks", "Long windows"; both key shares); never a private window scorer.
   - **Whole-encode instruction counts of a screen's encodes:** the local screen's

@@ -5,7 +5,7 @@
         --arm base=BIN_A --arm cand=BIN_B[,name=value,...] [--param name=value ...] \\
         --clips quick:crowd_mot17_09,quick:pan_jaad_0117,quick:lowlight_pp22_004,quick:bodycam_airport \\
         --frames 60 --concurrency 4 --rounds 3 [--cores 0,1,2,3] [--events cycles,instructions,...] \\
-        [--rung 500 | --kbps N] [--clip-root /Volumes/RAM] [--json OUT]
+        [--rung 500 | --kbps N] [--clip-root /Volumes/RAM] [--stdin-arm NAME] [--json OUT]
 
 THE way to measure cycles, instructions and cache refills of our encoder under concurrency
 (owner, 2026-12-02: no private measurement scripts; this replaces jbound.py, jmem.py,
@@ -23,6 +23,10 @@ Method:
   - **Stream identity:** every encode's stream is hashed; the report says whether the arms'
     streams are IDENTICAL per clip (the difference is pure CPU) or DIFFER; with a clip
     missing on any arm it gives no verdict.
+  - **Input path:** every arm reads the clip's file as the benchmark does (the CLI maps it
+    and codes the frames in place); an arm named by `--stdin-arm` is fed the same file on its
+    standard input (`--input -`: each frame copied into the CLI's buffer). Two arms of one
+    binary, one of them `--stdin-arm`, code identical streams and isolate the input path.
   - **No partial runs:** every input (the benchmark's command record, the binaries, the
     clips' raw files and their rates against the 50 % source cap) and the plan's coverage of
     every clip on every arm are checked before the first encode; any encode's error stops
@@ -51,7 +55,11 @@ Method:
 
 Report: per arm and event, the mean over clips of the per-clip median per frame, and the
 change against the first arm as the mean over clips of the ratio of medians; wall and CPU
-seconds beside them. Every figure is labelled with what it is.
+seconds beside them. Per arm under load: the aggregate frames per second (all its rounds'
+frames over the sum of its rounds' walls, each round's wall from its first start to its last
+end, so every clip counts) and the median over its rounds of the sum of the round's encodes'
+peak resident sets (Linux ru_maxrss; a mapped input's pages read count in it). Every figure
+is labelled with what it is.
 """
 
 from __future__ import annotations
@@ -65,6 +73,7 @@ import statistics
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -89,6 +98,8 @@ ZEN3_DEFAULT = ("cycles", "instructions", "l2_dc_miss", "l2pf_l3hit", "l2pf_l3mi
 GENERIC_EVENTS = {"cycles": jperf.CYCLES, "instructions": jperf.INSTRUCTIONS}
 #: macOS: what proc_pid_rusage gives (box.darwin_reap).
 DARWIN_EVENTS = ("cycles", "instructions")
+#: The CLI's name for standard input (nc-cli `stdio::STDIO_PATH`).
+STDIN_INPUT = "-"
 #: How long a round's slots wait for each other to start together.
 BARRIER_TIMEOUT_S = 60
 #: The PC's timing cores and their SMT siblings (docs/PROCEDURES.md "Measure speed").
@@ -122,9 +133,10 @@ def chosen_events(names: str | None) -> dict[str, tuple[int, int]]:
     return {n: table[n] for n in names.split(",")}
 
 
-def measure_linux(argv: list[str], core: int, events: dict) -> dict:
-    run = jperf.measure(argv, core, events)
-    return {**run.counts, "cpu_s": run.user_s + run.system_s, "wall_s": run.wall_s}
+def measure_linux(argv: list[str], core: int, events: dict, stdin: Path | None = None) -> dict:
+    run = jperf.measure(argv, core, events, stdin)
+    return {**run.counts, "cpu_s": run.user_s + run.system_s, "wall_s": run.wall_s,
+            "max_rss_kib": run.max_rss_kib}
 
 
 def measure_darwin(argv: list[str]) -> dict:
@@ -199,9 +211,11 @@ def peak_overlap(intervals: list[tuple[float, float]]) -> int:
     return peak
 
 
-def run_round(jobs: list[tuple[int, str, list[str], Path]], measure) -> tuple[list[dict], int]:
+def run_round(jobs: list[tuple[int, str, list[str], Path]],
+              measure) -> tuple[list[dict], int, float]:
     """Run one round's encodes at once: [(slot, clip, argv, stream)] -> (records in slot
-    order, peak encodes running at once). `measure(slot, argv)` gives one encode's counts.
+    order, peak encodes running at once, the round's wall seconds from its first encode's
+    start to its last one's end). `measure(slot, argv)` gives one encode's counts.
     Any slot's error stops the run, never a round with a slot missing."""
     start = threading.Barrier(len(jobs))
     got: dict[int, dict] = {}
@@ -228,7 +242,22 @@ def run_round(jobs: list[tuple[int, str, list[str], Path]], measure) -> tuple[li
         raise SystemExit("encode failed, run stopped:\n  " + "\n  ".join(
             errors or [f"{len(jobs) - len(got)} slots gave no result"]))
     spans = [got[s].pop("span") for s in sorted(got)]
-    return [got[s] for s in sorted(got)], peak_overlap(spans)
+    wall = max(end for _, end in spans) - min(start for start, _ in spans)
+    return [got[s] for s in sorted(got)], peak_overlap(spans), wall
+
+
+def load_summary(round_log: list[dict]) -> dict:
+    """{arm: {"aggregate_fps": its rounds' frames over the sum of their walls (rounds code
+    different clips: a median would pick one clip's rate), "rss_sum_kib": median over its
+    rounds of the summed peak resident sets (None where a machine gives none)}}."""
+    out = {}
+    for arm in dict.fromkeys(r["arm"] for r in round_log):
+        mine = [r for r in round_log if r["arm"] == arm]
+        rss = [r["rss_sum_kib"] for r in mine if r.get("rss_sum_kib")]
+        out[arm] = {"aggregate_fps": sum(r["frames"] for r in mine)
+                    / sum(r["wall_s"] for r in mine),
+                    "rss_sum_kib": statistics.median(rss) if rss else None}
+    return out
 
 
 def summarise(records: list[dict], base: str, events: list[str], frames: int) -> dict:
@@ -315,6 +344,13 @@ def format_report(result: dict) -> str:
                       and v["change_pct"] is not None else "")
             cells.append(f"{event}={value}{change}")
         lines.append(f"  {arm:10s} " + " ".join(cells))
+    lines.append("under load: aggregate frames/s (all rounds' frames over their walls, first "
+                 "start to last end) and the median round's summed peak RSS")
+    for arm, row in result["load"].items():
+        rss = f"{row['rss_sum_kib'] / 1024:.0f}MiB" if row["rss_sum_kib"] else "n/a"
+        lines.append(f"  {arm:10s} aggregate_fps={row['aggregate_fps']:.1f} "
+                     f"rss_sum={rss}" + (" (stdin input)" if arm in result["stdin_arms"]
+                                          else ""))
     if any(v["per_frame"] is None for row in result["summary"].values() for v in row.values()):
         lines.append("n/a: the kernel multiplexed the event (too many at once: give fewer "
                      "--events) or does not offer it here")
@@ -338,11 +374,17 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--events", help="comma-separated subset of this machine's events")
     p.add_argument("--rung", type=int)
     p.add_argument("--kbps", type=int)
+    p.add_argument("--stdin-arm", action="append", default=[], metavar="NAME",
+                   help="this arm reads the clip on stdin (copied) instead of the file in place")
     p.add_argument("--json", type=Path, help="also write every record and the summary here")
     a = p.parse_args(argv)
     arms = {arm.name: arm for arm in a.arm}
     if len(arms) != len(a.arm):
         p.error("arm names must differ")
+    if set(a.stdin_arm) - set(arms):
+        p.error(f"--stdin-arm {sorted(set(a.stdin_arm) - set(arms))}: no such --arm")
+    if a.stdin_arm and DARWIN:
+        p.error("--stdin-arm: Linux only")
     clips = {c.name: c for c in (frame_cost.find_clip(s, a.clip_root)
                                  for s in a.clips.split(","))}
     cores: list[int] = []
@@ -360,9 +402,6 @@ def main(argv: list[str] | None = None) -> None:
             p.error(f"cores {sorted(PC_TIMING_CPUS & set(cores))} are the PC's timing cores")
     rates = preflight(a.arm, clips, a)
 
-    def measure(slot: int, argv: list[str]) -> dict:
-        return measure_darwin(argv) if DARWIN else measure_linux(argv, cores[slot], table)
-
     records: list[dict] = []
     round_log: list[dict] = []
     with tempdirs.temp_dir("concurrency") as scratch:
@@ -370,15 +409,28 @@ def main(argv: list[str] | None = None) -> None:
                                               a.concurrency):
             arm = arms[arm_name]
             jobs = []
+            stdin_of: dict[int, Path] = {}
             for slot, clip_name in slots:
                 stream = Path(scratch) / f"{arm_name}.{slot}.bin"
+                clip = clips[clip_name]
+                if arm_name in a.stdin_arm:
+                    stdin_of[slot] = clip.yuv
+                    clip = replace(clip, yuv=Path(STDIN_INPUT))
                 jobs.append((slot, clip_name, frame_cost.encode_argv(
-                    arm, a.codec, a.preset, clips[clip_name], a.frames, rates[clip_name],
-                    a.param, stream), stream))
-            got, peak = run_round(jobs, measure)
+                    arm, a.codec, a.preset, clip, a.frames, rates[clip_name], a.param,
+                    stream), stream))
+
+            def measure(slot: int, argv: list[str], stdin_of=stdin_of) -> dict:
+                if DARWIN:
+                    return measure_darwin(argv)
+                return measure_linux(argv, cores[slot], table, stdin_of.get(slot))
+
+            got, peak, wall = run_round(jobs, measure)
             records += [{"round": r, "arm": arm_name, **g} for g in got]
             round_log.append({"round": r, "arm": arm_name, "encodes": len(got),
-                              "peak_concurrent": peak})
+                              "peak_concurrent": peak, "wall_s": wall,
+                              "frames": len(got) * a.frames,
+                              "rss_sum_kib": sum(g.get("max_rss_kib") or 0 for g in got)})
             print(f"round {r} {arm_name}: {len(got)} encodes, {peak} at once at peak",
                   flush=True)
             if peak < a.concurrency:
@@ -391,6 +443,7 @@ def main(argv: list[str] | None = None) -> None:
               "machine": f"{platform.node()} {platform.machine()}", "codec": a.codec,
               "preset": a.preset, "frames": a.frames, "params": a.param,
               "concurrency": a.concurrency, "cores": cores, "rounds": a.rounds,
+              "stdin_arms": a.stdin_arm, "load": load_summary(round_log),
               "events": events, "base": base, "arms": list(arms),
               "round_log": round_log,
               "identical": identity(records, list(arms), list(clips)),
