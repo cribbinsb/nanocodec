@@ -20,6 +20,10 @@ for slot in $(seq 0 $(( $(nproc) / @JOBS_PER_SLOT@ - 1 ))); do
 done
 # The idle clock starts at boot.
 install -o ubuntu -g ubuntu -m 644 /dev/null "$BOX/activity"
+# A user manager for ubuntu from boot, whether or not anyone is logged in: the jobs' memory
+# caps are `systemd-run --user --scope` units (land.sh --verify, cargo-capped.sh), which
+# failed with "Failed to connect to user scope bus" on a box without it (2026-12-03).
+loginctl enable-linger ubuntu
 
 # The idle check itself: nc_remote_idle.sh, substituted here.
 cat > /usr/local/sbin/ncbox-idle <<'NCBOX_IDLE_EOF'

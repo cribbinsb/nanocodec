@@ -265,3 +265,9 @@ def test_a_release_build_is_warned_about_and_profile_builds_are_not():
     assert not warned("cargo build --profile gate -p nanocodec-cli")
     assert not warned("cargo build --profile release-lto && ./run --release")
     assert not warned("python3 tools/dev/frame_cost.py run --release-notes x")
+
+
+def test_user_data_gives_ubuntu_a_user_manager_from_boot():
+    """2026-12-03: `systemd-run --user` failed on a box without linger ("Failed to connect to
+    user scope bus"); the user-data runs on every launch, the baked AMI's too."""
+    assert "loginctl enable-linger ubuntu" in (nc_remote.HERE / "nc_remote_box.sh").read_text()
