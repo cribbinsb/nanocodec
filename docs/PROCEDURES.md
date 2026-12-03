@@ -344,8 +344,8 @@ apt libraries and Noto Sans; 20/20 page tests passed there on 2026-11-21) and th
 eval suite here (it needs this repository's git history; ~20 s). The page tests run
 only when the page, the browser module's crate or the page-test tooling changed. Measured 2026-11-21 on one head: local landing conformance 584/584
 in 169 s (8 workers, PC at load ~50); on the shared 64-vCPU build box 584/584 in
-835-858 s with 4-8 workers while other jobs held half its slots (now nproc/4
-workers there); every stream and decoded frame hash identical (494 streams). The
+835-858 s with 4-8 workers while other jobs held half its slots (now nproc/2
+workers there; at nproc/4 a free box took 109-131 s, 2026-12-03); every stream and decoded frame hash identical (494 streams). The
 box's verified-stream cache is keyed by the box's own decoder builds, so its first
 verify decodes everything once. The box is one shared AWS box:
 `~/nanocodec-data/bin/nc-remote` (`tools/dev/nc_remote.py`).

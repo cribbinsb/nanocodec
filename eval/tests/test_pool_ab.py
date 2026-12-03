@@ -1,4 +1,5 @@
 """tools/dev/pool_ab.py: the pooled summary, the clip windows and the box's command."""
+import json
 import math
 import os
 import sys
@@ -8,6 +9,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "dev"))
+import localscreen  # noqa: E402
 import pool_ab  # noqa: E402
 
 
@@ -127,3 +129,29 @@ def test_the_box_encodes_are_niced_so_other_slots_go_first():
     assert "echo 19 > /proc/self/autogroup" in research  # the box schedules by session
     assert "nice -n 19 python3 tools/bench/localscreen.py" in research
     assert "echo 10 > /proc/self/autogroup" in landing and "nice -n 10 " in landing
+
+
+def test_a_refused_stream_is_scored_again(tmp_path):
+    """2026-12-03: 392 refused VP9 streams stayed "done" and were never scored again."""
+    series = tmp_path / "series" / localscreen.SERIES
+    series.mkdir(parents=True)
+    (series / "scores.jsonl").write_text("".join(json.dumps(r) + "\n" for r in [
+        {"id": "a", "refused": "ffmpeg exit 8"}, {"id": "b", "per_frame": {}},
+        {"id": "c", "per_frame": {}}, {"id": "c", "refused": "later"},
+        {"id": "d", "refused": "first"}, {"id": "d", "per_frame": {}}]))
+    assert pool_ab.scored_ids(tmp_path) == {"b", "d"}
+
+
+def test_the_judge_names_every_clip_without_a_figure_and_gives_no_table(
+        tmp_path, monkeypatch, capsys):
+    (tmp_path / "jobs.json").write_text(json.dumps(
+        [{"family": "base", "input": c, "class": "k"} for c in ("x", "y", "z")]))
+    monkeypatch.setattr(pool_ab.devscreen, "load_points", lambda run: None)
+    monkeypatch.setattr(pool_ab.devscreen, "clip_quality",
+                        lambda points, base, cand: ({"x": 0.01, "y": "no rates"}, None))
+    out = pool_ab.judge(tmp_path, [])
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first.startswith("NO TABLE") and "2 of 3 clips missing: y, z" in first
+    assert not out["complete"] and set(out["missing"]) == {"y", "z"}
+    pool_ab.judge(tmp_path, [], allow_partial=True)
+    assert capsys.readouterr().out.startswith("PARTIAL")

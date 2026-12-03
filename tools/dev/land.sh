@@ -681,7 +681,7 @@ verify_part() {
         --sync "$verified" --fetch "~/$cache" "${corpora[@]}" \
         "${clips[@]}" "${binaries[@]}" \
         --fetch-to "$fetched" -- "NC_VERIFIED_DIR=\$HOME/$cache NC_CHECK_GROUPS='rust conformance' \
-NC_CONFORMANCE_WORKERS=\$(( \$(nproc) / 4 )) \
+NC_CONFORMANCE_WORKERS=\$(( \$(nproc) / 2 )) \
 bash tools/dev/land.sh --run-part $part" || status=$?
     if [[ "$part" == tests ]]; then  # the eval suite needs this repository's git history
         (cd "$tree" && NC_CHECK_GROUPS=python run_part tests "$scope") || status=$?

@@ -489,13 +489,18 @@ def score_env() -> dict[str, str]:
 
 
 def scored_ids(run: Path) -> set[str]:
-    """The stream ids the run's series already has scores for."""
+    """The stream ids the run's series has a valid score for: an id whose last record is a
+    refusal is scored again (2026-12-03: 392 VP9 streams refused while the scorer was broken
+    stayed "done", and 48 clips silently fell out of the judged table)."""
     path = run / "series" / localscreen.SERIES / "scores.jsonl"
-    return {r["id"] for r in localscreen.read_records(path) if "id" in r}
+    last = {r["id"]: r for r in localscreen.read_records(path) if "id" in r}
+    return {i for i, r in last.items() if "per_frame" in r and "refused" not in r}
 
 
-def judge(run: Path, screens: list[str]) -> dict:
-    """Per clip quality (BD-J, %), pooled, per class, worst, and against the screens."""
+def judge(run: Path, screens: list[str], allow_partial: bool = False) -> dict:
+    """Per clip quality (BD-J, %), pooled, per class, worst, and against the screens. Every
+    clip of the run without a figure is named; unless every clip has one (or
+    `allow_partial`), there is no table: its first line says NO TABLE."""
     jobs = json.loads((run / "jobs.json").read_text())
     base = next(j["family"] for j in jobs if not j["family"].endswith(devscreen.CAND_SUFFIX))
     cand = base + devscreen.CAND_SUFFIX
@@ -503,13 +508,19 @@ def judge(run: Path, screens: list[str]) -> dict:
     classes = {j["input"]: j.get("class", "") for j in jobs}
     clips = {c: {"dj_pct": devscreen.pct(v), "class": classes.get(c, "")}
              for c, v in quality.items() if isinstance(v, float)}
-    missing = {c: v for c, v in quality.items() if not isinstance(v, float)}
-    out = {"run": str(run), "clips": clips, "missing": missing,
+    missing = {c: (quality[c] if c in quality else "no scores")
+               for c in sorted(classes) if c not in clips}
+    out = {"run": str(run), "clips": clips, "missing": missing, "complete": not missing,
            "pooled": summary(list(clips.values())),
            "classes": {k: summary([v for v in clips.values() if v["class"] == k])
                        for k in sorted({v["class"] for v in clips.values()})},
            "worst": sorted(clips, key=lambda c: -clips[c]["dj_pct"])[:8], "screens": []}
     pooled = out["pooled"]
+    if missing:
+        print(f"{'PARTIAL' if allow_partial else 'NO TABLE'}: {run.name}: {len(missing)} of "
+              f"{len(classes)} clips missing: {', '.join(missing)}")
+        if not allow_partial:
+            return out
     print(f"{run.name}: {len(clips)} clips judged ({len(missing)} without a figure); dJ "
           f"{pooled['dj_pct']:+.2f} % [{pooled['dj_low']:+.2f}, {pooled['dj_high']:+.2f}]")
     for name, line in out["classes"].items():
@@ -563,12 +574,14 @@ def run(a) -> None:
     if a.encode_only:  # several builds coded while the scorer waits; `run` again scores
         return
     score(run_dir, a.priority)
-    out = judge(run_dir, a.screen)
+    out = judge(run_dir, a.screen, a.allow_partial)
     out["minutes"] = (time.monotonic() - started) / 60
     print(f"{out['minutes']:.1f} min")
     if a.json:
         a.json.write_text(json.dumps(out, indent=1, default=float))
-    if not a.keep_streams:  # judged: the scores and the result stay, the streams go
+    # judged in full: the scores and the result stay, the streams go; a run with clips
+    # missing keeps them, so `run` again scores what is left
+    if not a.keep_streams and out["complete"]:
         shutil.rmtree(run_dir / "series" / localscreen.SERIES / "streams", ignore_errors=True)
         shutil.rmtree(run_dir / "bin", ignore_errors=True)
     (run_dir / OWNER).unlink(missing_ok=True)
@@ -599,11 +612,13 @@ def main(argv: list[str] | None = None) -> None:
         q.add_argument("--screen", action="append", default=[],
                        help="a screen result: its per-clip dJ against this run's")
         q.add_argument("--json", type=Path)
+        q.add_argument("--allow-partial", action="store_true",
+                       help="judge even with clips missing a figure (the first line says so)")
     a = p.parse_args(argv)
     if a.command == "run":
         run(a)
     else:
-        out = judge(a.run_dir, a.screen)
+        out = judge(a.run_dir, a.screen, a.allow_partial)
         if a.json:
             a.json.write_text(json.dumps(out, indent=1, default=float))
 
