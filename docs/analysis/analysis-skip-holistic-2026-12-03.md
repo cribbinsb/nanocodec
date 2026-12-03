@@ -4,7 +4,13 @@ Design proposal for the owner, before any encoder change. Status: offline eviden
 round. It goes to an independent clean-context review (coordinator) and then to the owner
 before anything is built. Nothing here changes encoder behaviour.
 
-**The main caveat first: sections 2-3's policy results are OPEN-LOOP** (a policy's left /
+**Read section 8 first.** The independent review
+(`~/nanocodec-data/scratch/design-review/review-2026-12-03.md`) found that the conversion of
+the analysis J into benchmark dJ does not hold, that the simulator under-charged its cost
+and leaked today's camera vector, and that the held-out half was not held out for the
+parameters. Every "J vs today" in sections 2-6 is ANALYSIS J, not a benchmark result.
+
+**The earlier caveat: sections 2-3's policy results are OPEN-LOOP** (a policy's left /
 top / top-right predictors are today's vectors, which today paid ~21.7 positions a block to
 find; with only zero / co-located / camera every policy is far worse than today, +19 to +37 %
 J). They are an upper bound until the closed-loop replay (section 6) says otherwise.
@@ -374,3 +380,76 @@ H.264 medium. Benchmark: whole-pool real encodes (171 clips, 150 frames), dJ +3.
   that shows. Fix: one `mv_range.py record` of plain main 4607a5a09 (`records-main/`,
   `recon-main/`). The 150-frame benchmark against 30-frame records is a second difference.
 - dCPU of the pair is owed; it checks the 38 Ir a position estimate.
+
+## 8. Response to the independent review (2026-12-03)
+
+Review: `~/nanocodec-data/scratch/design-review/review-2026-12-03.md` (re-ran 6.1-6.3 from
+the saved JSON; the numbers reproduce). I agree with its findings; each is answered with
+the fix or with the evidence that is still missing.
+
+**F1, the conversion to benchmark terms: agreed, withdrawn.** "Factor 1.04" was a ratio of
+means. On the same file the OLS slope is 0.46 with intercept +1.8 % (0.26 without bodycam),
+r 0.34 for |analysis dJ| < 5 %, and 78 % of the 59 clips the analysis J calls better are
+worse in the benchmark. The pair only tests narrowing (a loss) and never bit pricing, which
+the coding-time decision already does around its seeds (`decision/refine.rs`). So the
+claimed -2.4 / -4.7 / -6.7 % are analysis-J figures with no established benchmark meaning.
+Done: `me_calibrate.py` now reports slope, intercept, Pearson, Spearman and sign agreement,
+and is re-run on the clean pair (records-main/ against records-narrow/, both main
+4607a5a09): CALIBRATION_CLEAN. Still needed: a pair in the GAIN direction on one base build;
+no existing parameter adds bit pricing or the free predictors, so that pair is the additive
+real-encode candidate below; the only existing gain-direction switch is widening a cheap
+rung's search to medium's (H.264 veryfast: `analysis.hme_range_x=16
+analysis.window_half_width=4 analysis.mixed_motion=1`), which calibrates search reach, not
+pricing.
+
+**F2, the CPU side: agreed, fixed in the simulator, re-run.** (`87914c7af`)
+- The zero vector's SAD against the reconstruction is now charged one position a block
+  (pre-analysis' zero SAD is a half-level scene SAD, `zero_sads.rs`).
+- A fallback is charged per 64x64 superblock: a superblock with any block falling back pays
+  the whole superblock search once (`per_superblock_fallback`, tested).
+- Still not charged: control (dedup, medians, wavefront), scattered per-16x16 SADs against
+  today's batched grid kernel. These need an implementation's instruction count; the
+  simulator cannot give them.
+- The analysis search is about 3.5 M of 100 M Ir a 720p medium frame: whatever the policy,
+  the search alone is a 1-2 % CPU lever. The brief's speed-up on static and smooth content
+  must come from the skip integration (the coding-time decision avoided), which has no
+  measurement yet.
+Re-run: `cl-pool-v2.json` (whole pool, corrected charges): RERUN_V2.
+
+**F3, leaks: fixed.** The camera predictor is now the median of the policy's own previous
+field, scaled (`87914c7af`). The fallback still hands on today's recorded medium vector at
+every rung: at veryfast that flatters the fallback (stated; a veryfast record would fix it).
+
+**F4, the held-out half: agreed.** Triggers, floors and radii were chosen on the whole pool.
+Fix: thresholds are re-chosen on the fitted half only (fixed hash split) and every figure is
+read on the held half (RERUN_V2).
+
+**F5, the rung mapping: agreed, withdrawn.** The vf / med-walk / slow-walk ladder was hand
+placed. With no trustworthy conversion the rung score cannot be computed; no rung mapping is
+claimed until real encodes give dJ and dCPU.
+
+**F6, distance 4, texture, bodycam: agreed** (the cheapest point is worse there; the
+walk-only recovery is unsafe on bodycam).
+
+**F7-F9: agreed** (the policy's objective matches the scoring metric; only 16x16 is
+decided; no non-H.264 candidate semantics; the coarse walk has direction evidence but no RD
+result yet).
+
+**F10, skip integration and "fully refined": agreed, not established.** The shared static
+predicate (2(4)) is now defined with the gate-proof agent; its gate-time form exists on main
+(`gate_forms.py`); its use in the skip and refinement decisions, and the reuse weighting, are
+not yet tested (R2 is still needed for the refinement state).
+
+**The reviewer's first build (c): I agree it is the right first build**, with these details:
+1. Additive: the free predictors (co-located own field scaled to the distance; left, top,
+   top-right 16x16 results; zero) as extra full-pel candidates beside today's search, at
+   every rung; nothing deleted.
+2. Today's hierarchical search skipped on a superblock only when EVERY 16x16 of it passes the
+   trigger (refined SAD within `trigger` x the median of its neighbours' SADs, floor per
+   sample), so no isolated fallback exists and the saving is a whole superblock's HME.
+3. Bit pricing of the analysis's choice behind its own switch, screened separately.
+4. Judged by whole-pool real encodes (dJ and dCPU from the same encodes) at H.264 veryfast,
+   medium, slow, rungs 300 and 800, with distance-4 frames, bodycam, texture and pan
+   reported separately; then HEVC and AV1 medium. Its results are also the gain-direction
+   calibration of this simulator.
+The coarse-space walk, the deletions and the skip integration wait for it.
