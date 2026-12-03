@@ -231,3 +231,9 @@ planner.inter_min_log2 = 4
 planner.fine_floor_bias = 0
 planner.fine_floor_motion_gain = 0
 planner.fine_floor_camera = 0
+
+# The zero-vector gates and the static zero grid read the pre-analysis 8x8 SADs
+# (`analysis.zero_sads_from_pre`), as at every other codec's fastest rung. Local screen
+# (nceval.quick --local --unify, draw 2026-12-02, 62 clips, k 0.101): dJ -0.04 %, dCPU +0.10 %,
+# score -0.03 [-0.17, +0.11] (mean -0.02, upper bound +0.10): neutral, taken as the uniform rule.
+analysis.zero_sads_from_pre = 1
