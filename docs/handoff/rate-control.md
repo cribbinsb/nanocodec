@@ -188,7 +188,7 @@ Effort (CPU) on keys:
 | Decision | Where | Knows N? | Term |
 |---|---|---|---|
 | `planner.key_rd_split` on/off, `key_rd_deeper` / `shallower` / `shapes`, `key_rd_leaf_first` | `rd_split.rs` `of_key` | no | discrete, a per-rung choice; screened at both shares (below) |
-| `planner.key_rd_margin`, `key_rd_merge_margin` | as above | weight only | `planner.key_rd_margin_ln_interval` (5e9ba6a5b; now applied in `key_interval::key_search_params`) |
+| `planner.key_rd_margin` (`key_rd_merge_margin` removed 2026-12-03) | as above | weight only | `planner.key_rd_margin_ln_interval` (5e9ba6a5b; now applied in `key_interval::key_search_params`) |
 | `effort.key_regular_fraction` (share of key superblocks at regular effort) | `effort_class.rs` 285 | no | `effort.key_regular_fraction_ln_interval` (new): + w·ln within 0..1, while below 1 |
 | `planner.intra_plan` | planner | no | not built: ranking cuts below the leaf search; queued |
 | `quant.trellis_key`, `quant.rd_trim_key` | `trellis.rs` 60, `rate_trim.rs` 76 | no | binary, per rung, screened at both shares |

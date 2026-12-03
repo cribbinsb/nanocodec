@@ -719,7 +719,7 @@ key, which is 6.6 % of a 150-frame encode):
   key (1.0 % of the encode).
 - Key plan without the chroma planes (two of the three `residual_cost` calls a node):
   about a third of planning, 15 % of the key (1.0 % of the encode).
-- Key plan that stops early (`planner.intra_flat_stop`, 0 today, or top-down with a variance
+- Key plan that stops early (`planner.intra_flat_stop` was removed 2026-12-03 unshipped; or top-down with a variance
   pre-selection): 17.8 k nodes are costed for 5.8 k leaves; halving the nodes is 20 % of the
   key (1.4 % of the encode).
 - Unread-filter skip on unreferenced frames (fast-front, -1.8 %): not exact under CBR

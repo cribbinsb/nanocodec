@@ -57,13 +57,11 @@ fn shifted(value: f32, weight: f32, ln: f64) -> f32 {
 }
 
 /// A key frame's search settings at key interval feature `ln`: the RD
-/// partition search's margins (`planner.key_rd_margin`,
-/// `planner.key_rd_merge_margin`) shifted by
+/// partition search's margin (`planner.key_rd_margin`) shifted by
 /// `planner.key_rd_margin_ln_interval`.
 pub(crate) fn key_search_params(mut planner: PlannerParams, ln: f64) -> PlannerParams {
     let margin_weight = planner.key_rd_margin_ln_interval;
     planner.key_rd_margin = shifted(planner.key_rd_margin, margin_weight, ln);
-    planner.key_rd_merge_margin = shifted(planner.key_rd_merge_margin, margin_weight, ln);
     planner
 }
 

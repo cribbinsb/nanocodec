@@ -70,7 +70,6 @@ use crate::threshold_control::ThresholdControl;
 use crate::timeline::{FrameTime, Timeline};
 use crate::transplant::Transplant;
 use decision_replay::DecisionReplay;
-use rd_split::LeafTally;
 
 mod block_plan;
 mod block_walk;
@@ -381,10 +380,6 @@ pub struct Encoder<B: CodecBackend> {
     /// The coded leaf sizes the RD partition search's context gate reads
     /// (`depth_context.rs`).
     depths: DepthContext,
-    /// Leaves the RD partition search coded and kept (a discarded trial's
-    /// are undone, `engine_trial.rs`) and how many were skips, for
-    /// `planner.rd_split_merge_skipped` (`rd_split.rs`).
-    rd_leaf_tally: LeafTally,
     /// Finished nodes' kept-state buffers, reused by the next nodes
     /// (`engine_trial.rs`): one per search depth once warm.
     kept_pool: Vec<engine_trial::EngineKept<B::LeafChoices>>,

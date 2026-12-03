@@ -286,18 +286,14 @@ impl<B: CodecBackend> Encoder<B> {
         let mut run = SkipRun::default();
         // Taken for the frame (and put back for a recode).
         let light = self.frame_light.take();
-        // The fine-floor gate's frame features (`fine_floor.rs`).
-        let fine_floor_frame = inter.map_or((0.0, 0.0), |frame| {
-            (
-                // Scene: how far did the camera move?
-                frame
-                    .motion
-                    .zip(frame.pre)
-                    .and_then(|(motion, pre)| motion.scene(pre).camera_motion())
-                    .map_or(0.0, |camera| camera_displacement(camera, self.layer.width)),
-                // Scene: how much of the picture is static?
-                frame.pre.map_or(0.0, |p| p.scene().static_share()),
-            )
+        // The fine-floor gate's frame feature (`fine_floor.rs`). Scene: how
+        // far did the camera move?
+        let fine_floor_frame = inter.map_or(0.0, |frame| {
+            frame
+                .motion
+                .zip(frame.pre)
+                .and_then(|(motion, pre)| motion.scene(pre).camera_motion())
+                .map_or(0.0, |camera| camera_displacement(camera, self.layer.width))
         });
         let mut light_superblocks = light.iter().flat_map(|l| l.map.iter().copied());
         // The frame's luma error, measured as its lines settle (`row_filter.rs`).
@@ -425,7 +421,7 @@ impl<B: CodecBackend> Encoder<B> {
                         let planner = planner(frame.motion, frame.pre);
                         let record_margins = planner_params.rd_split >= 0.5
                             && (planner_params.rd_split_margin > 1.0
-                                || rd_split::context_reads_margins(planner_params))
+                                || rd_split::stop_reads_margins(planner_params))
                             && self.rd_split_applies()
                             && !self.replays_partitions();
                         let partition = planner.plan(sb, record_margins);

@@ -59,8 +59,6 @@ param_group! {
             "the fine-floor gate's score where every feature is 0: per inter superblock the floor `planner.inter_min_log2` holds where the score (with the other `fine_floor_*` terms) is at least 0, else it is one level higher (all terms 0: off, the floor everywhere): higher allows the smallest blocks on more superblocks, at more planning and trial work",
         fine_floor_camera: 0.0, [-4.0, 4.0],
             "fine-floor score per unit of ln(1 + the frame's camera motion, luma samples per frame, from the global motion fit)",
-        fine_floor_static: 0.0, [-4.0, 4.0],
-            "fine-floor score per unit of the frame's static-block share (pre-analysis, 0..1)",
         fine_floor_motion_gain: 0.0, [-4.0, 4.0],
             "fine-floor score per unit of ln(best 16x16 motion-search SAD sum / best 8x8 SAD sum) over the superblock: what finer vectors predict better",
         fine_floor_residual: 0.0, [-4.0, 4.0],
@@ -98,8 +96,6 @@ param_group! {
         /// declaring key-frame shapes (VVC `vvc.intra_mtt`).
         key_shape_ratio: 0.0, [0.0, 2.0],
             "key frames, transform planning: a planned leaf becomes the backend's cheapest rectangular shape where the shape's estimated cost (its parts' leaf costs and shape bits) is below this fraction of the leaf's (0: no shapes): higher plans more rectangles; with the key RD search they are then coded against the leaf",
-        intra_flat_stop: 0.0, [0.0, 16.0],
-            "key frames: a node whose leaf costs at most this many λ per 8x8 of its area is kept whole without planning its quadrants (0: off): higher is faster, keeping smooth areas in large blocks",
         /// Rectangular leaves (`partition_plan.rs` "Rectangular shapes"),
         /// only for backends declaring shapes.
         rect_min_log2: 3.0, [2.0, 6.0],
@@ -184,33 +180,6 @@ param_group! {
             "with the RD partition search on, it runs on one inter frame in this many (rounded; the others code their plan): higher is faster",
         rd_split_deepen_residual: 0.0, [0.0, 4.0],
             "with the RD partition search on, a planned leaf tries the split only where its residual variance per sample (at its search vector, from planning) is at least this many λ (0: everywhere): higher is faster",
-        rd_split_merge_skipped: 0.0, [0.0, 1.0],
-            "with the RD partition search on, 1 has a planned split try the leaf only where every leaf of its coded split is a skip: faster",
-        /// The context gate's thresholds as linear functions of the node's
-        /// features (`rd_split.rs` `ContextShift`, `linear_threshold.rs`):
-        /// all 0 is the fixed thresholds above exactly. Tuned on encodes.
-        rd_split_deepen_shift_bias: 0.0, [-3.0, 3.0],
-            "with the context gate on, added to `rd_split_deepen_context` (with the other deepen shift terms): higher tries the split at more planned leaves",
-        rd_split_deepen_shift_neighbours: 0.0, [-3.0, 3.0],
-            "deepen threshold shift per level of the neighbours' leaf log2 relative to the node (clamped to +-2)",
-        rd_split_deepen_shift_co_located: 0.0, [-3.0, 3.0],
-            "deepen threshold shift per level of the last frame's co-located leaf log2 relative to the node (clamped to +-2)",
-        rd_split_deepen_shift_size: 0.0, [-3.0, 3.0],
-            "deepen threshold shift per level of the node's log2 size above 16x16",
-        rd_split_deepen_shift_margin: 0.0, [-3.0, 3.0],
-            "deepen threshold shift per unit of ln(planner margin) (clamped to [0, 2]; the planner then records its margins)",
-        rd_split_deepen_shift_residual: 0.0, [-3.0, 3.0],
-            "deepen threshold shift per unit of log2(the planned leaf's residual variance per sample / λ) (clamped to +-4)",
-        rd_split_merge_shift_bias: 0.0, [-3.0, 3.0],
-            "with the context gate on, added to `rd_split_merge_context` (with the other merge shift terms): higher tries the leaf at fewer planned splits",
-        rd_split_merge_shift_neighbours: 0.0, [-3.0, 3.0],
-            "merge threshold shift per level of the neighbours' leaf log2 relative to the node (clamped to +-2)",
-        rd_split_merge_shift_co_located: 0.0, [-3.0, 3.0],
-            "merge threshold shift per level of the last frame's co-located leaf log2 relative to the node (clamped to +-2)",
-        rd_split_merge_shift_size: 0.0, [-3.0, 3.0],
-            "merge threshold shift per level of the node's log2 size above 16x16",
-        rd_split_merge_shift_margin: 0.0, [-3.0, 3.0],
-            "merge threshold shift per unit of ln(planner margin) (clamped to [0, 2]; the planner then records its margins)",
         /// The post-trial stop (`rd_split.rs` `FirstTrialStop`): a planned
         /// inter node skips its alternatives where `bias + w · features` of
         /// its planned candidate's coding is above 0; all 0 never stops.
@@ -290,8 +259,6 @@ param_group! {
         /// margins. Measured in docs/analysis/intra-selection-2026-11-21.md.
         key_rd_margin: 0.0, [0.0, 4.0],
             "with the key-frame RD partition search on, a planned key node is also coded the other way only where the key plan's cost of that alternative is below this multiple of its choice's (0: everywhere): lower is faster, searches only the nodes the transform estimate nearly tied",
-        key_rd_merge_margin: 0.0, [0.0, 4.0],
-            "with the key-frame RD partition search on, the margin gate's value for planned splits trying the leaf (0: `planner.key_rd_margin` for both directions): a plan that over-splits can search its merges wider than its splits",
         /// The key margins as a function of the key interval
         /// (`key_interval.rs`): 0 is the constant margins.
         key_rd_margin_ln_interval: 0.0, [-2.0, 2.0],

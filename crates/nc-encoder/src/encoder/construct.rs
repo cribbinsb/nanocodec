@@ -4,7 +4,6 @@
 //! [`Encoder`] starts with.
 
 use super::decision_replay::DecisionReplay;
-use super::rd_split::LeafTally;
 use super::spatial_encode::SpatialSession;
 use super::staging::{Padding, padding_buffers};
 use super::{CHROMA_SUBSAMPLING, Encoder, LayerState, RECON_BORDER, StopRule};
@@ -280,7 +279,6 @@ impl<B: CodecBackend> Encoder<B> {
             decision_scratch: DecisionScratch::default(),
             plan_margins: None,
             depths: DepthContext::default(),
-            rd_leaf_tally: LeafTally::default(),
             kept_pool: Vec::new(),
             labels: None,
             filter_outcomes: FilterOutcomeStats::default(),

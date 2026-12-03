@@ -233,7 +233,7 @@ bit-exact (AV2 29/29, HEVC 33/33, VVC 25/25), `static_recovery` 13/13.
   AV1); a residual + context tree keeps 31-68 % at 10 % of the area against 15-19 % for the
   context rule. For merges no cheap feature beats the context (tree 0.20-0.29 vs context
   0.17-0.22 at 10 %; oracle 0.73-0.80).
-- `planner.rd_split_merge_skipped`: a planned split tries the leaf only where every leaf of
+- `planner.rd_split_merge_skipped` (removed 2026-12-03, never shipped): a planned split tries the leaf only where every leaf of
   its coded split is a skip (the post-coding signal; the planned-leaf skip exit already
   exists, `rd_split_skip_exit`).
 

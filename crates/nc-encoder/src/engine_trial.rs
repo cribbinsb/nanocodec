@@ -4,20 +4,19 @@
 //! Why one place: every `Encoder` field that coding a leaf changes is a
 //! record of that coding, and a discarded coding must leave none of it
 //! behind (b852424e5: a discarded coding polluted history; the 2026-12-01
-//! review found the realised block offsets, the noise-skipped area and the
-//! leaf tally missed here, docs/analysis/engine-review-2026-12-01.md). Each
+//! review found the realised block offsets and the noise-skipped area
+//! missed here, docs/analysis/engine-review-2026-12-01.md). Each
 //! operation below destructures [`EngineMark`] or [`EngineKept`] in full,
 //! so a field added to them does not compile until every operation handles
 //! it. A new trial-mutated field of `Encoder` belongs here.
 //!
 //! Two kinds of state: append-only records (offsets, label leaves, reuse
 //! blocks, the decision log), marked by their length and kept as the tail
-//! after the mark; and running totals (evidence, the noise-skipped area,
-//! the leaf tally), marked and kept by value.
+//! after the mark; and running totals (evidence, the noise-skipped area),
+//! marked and kept by value.
 
 use super::Encoder;
 use super::decision_replay::{LogKept, LogMark};
-use super::rd_split::LeafTally;
 use crate::backend::CodecBackend;
 use crate::labels::LeafLabel;
 use crate::reuse::{CodedBlock, ReuseTerm};
@@ -35,7 +34,6 @@ pub(super) struct EngineMark {
     reuse: Option<usize>,
     evidence: FrameEvidence,
     noise_skipped_area: usize,
-    leaf_tally: LeafTally,
     /// The decision log's steps (`decision_replay.rs`), while it records.
     log: LogMark,
 }
@@ -58,7 +56,6 @@ pub(super) struct EngineKept<C> {
     reuse: Vec<CodedBlock>,
     evidence: FrameEvidence,
     noise_skipped_area: usize,
-    leaf_tally: LeafTally,
     log: LogKept<C>,
 }
 
@@ -72,7 +69,6 @@ impl<C> Default for EngineKept<C> {
             reuse: Vec::new(),
             evidence: FrameEvidence::default(),
             noise_skipped_area: 0,
-            leaf_tally: LeafTally::default(),
             log: LogKept::default(),
         }
     }
@@ -101,7 +97,6 @@ impl<B: CodecBackend> Encoder<B> {
             reuse: self.layer.reuse.as_ref().map(ReuseTerm::coded_count),
             evidence: self.decision_scratch.evidence,
             noise_skipped_area: self.layer.noise_skipped_area,
-            leaf_tally: self.rd_leaf_tally,
             log: self.replay.mark(),
         }
     }
@@ -116,7 +111,6 @@ impl<B: CodecBackend> Encoder<B> {
             reuse,
             evidence: _,
             noise_skipped_area: _,
-            leaf_tally: _,
             log,
         } = *mark;
         keep_tail(&self.block_offsets, block_offsets, &mut kept.block_offsets);
@@ -144,7 +138,6 @@ impl<B: CodecBackend> Encoder<B> {
         }
         kept.evidence = self.decision_scratch.evidence;
         kept.noise_skipped_area = self.layer.noise_skipped_area;
-        kept.leaf_tally = self.rd_leaf_tally;
         self.replay.keep(log, &mut kept.log);
     }
 
@@ -157,7 +150,6 @@ impl<B: CodecBackend> Encoder<B> {
             reuse,
             evidence,
             noise_skipped_area,
-            leaf_tally,
             log,
         } = kept;
         restore_tail(&mut self.block_offsets, mark.block_offsets, block_offsets);
@@ -178,7 +170,6 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.decision_scratch.evidence = *evidence;
         self.layer.noise_skipped_area = *noise_skipped_area;
-        self.rd_leaf_tally = *leaf_tally;
         self.replay.restore(mark.log, log);
     }
 
@@ -192,7 +183,6 @@ impl<B: CodecBackend> Encoder<B> {
             reuse,
             evidence,
             noise_skipped_area,
-            leaf_tally,
             log,
         } = *mark;
         self.block_offsets.truncate(block_offsets);
@@ -206,7 +196,6 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.decision_scratch.evidence = evidence;
         self.layer.noise_skipped_area = noise_skipped_area;
-        self.rd_leaf_tally = leaf_tally;
         self.replay.undo(log);
     }
 
@@ -283,14 +272,13 @@ pub(crate) mod tests {
     }
 
     /// Everything a leaf coding records in the engine.
-    type Records = (Vec<(f64, f64)>, Vec<(f64, f64)>, usize, LeafTally, usize);
+    type Records = (Vec<(f64, f64)>, Vec<(f64, f64)>, usize, usize);
 
     fn records(encoder: &Encoder<Inert>) -> Records {
         (
             encoder.block_offsets.clone(),
             encoder.in_frame_offsets.clone(),
             encoder.layer.noise_skipped_area,
-            encoder.rd_leaf_tally,
             encoder
                 .layer
                 .reuse
@@ -304,7 +292,6 @@ pub(crate) mod tests {
         encoder.block_offsets.push((1.0, offset));
         encoder.in_frame_offsets.push((256.0, offset));
         encoder.layer.noise_skipped_area += 256;
-        encoder.rd_leaf_tally.add(offset > 0.0);
         if let Some(term) = encoder.layer.reuse.as_mut() {
             term.coded_block((0, 0), (16, 16), (false, offset));
         }

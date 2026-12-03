@@ -2846,7 +2846,7 @@ Fast 0.30G. A P frame is ~0.14G (crowd), so a key costs ~10 P frames.
   - `vvc.rd_proxy_margin` (‰): full RD only for shortlisted directions
     whose SATD proxy is within the margin of the cheapest. 200: +0.17% /
     -9.1% (pan -7.8%); 100: +0.63% / -13.4%. The best point per CPU.
-  - `planner.intra_flat_stop` (λ per 8x8): a key-plan node whose leaf is
+  - `planner.intra_flat_stop` (λ per 8x8; removed 2026-12-03, never shipped): a key-plan node whose leaf is
     this cheap is not split further. 4: +0.03% / -3.4% (pan -1.5%); 6:
     +0.22% / -7.4%; 8: +0.45% / -9.4%.
   - Combined: margin 200 + flat-stop 4: +0.23% / -12.4%; margin 200 +

@@ -1,5 +1,5 @@
 //! A node's candidate shapes: how far each may reach, which are planned,
-//! the gates that admit them, the bounded candidate list and the leaf tally.
+//! the gates that admit them and the bounded candidate list.
 
 use super::RdSplit;
 use crate::partition_plan::Partition;
@@ -77,45 +77,16 @@ impl Candidates {
 /// rest loses: below it the estimate's sampling is not worth its cost.
 pub(super) const TAIL_SATD_MIN_SPENT: f32 = 0.75;
 
-/// Leaves the search has coded and how many of them were skips
-/// (`planner.rd_split_merge_skipped`).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(in crate::encoder) struct LeafTally {
-    pub(super) coded: u64,
-    pub(super) skipped: u64,
-}
-
-impl LeafTally {
-    /// Count one coded leaf, a skip or not.
-    pub(in crate::encoder) fn add(&mut self, skipped: bool) {
-        self.coded += 1;
-        self.skipped += u64::from(skipped);
-    }
-}
-
 /// Whether `candidate` is left out before it is coded: a ternary shape
 /// whose binary shape of the same direction came above `bound` by more
-/// than `rd_split_tt_margin`, or, with `rd_split_merge_skipped`, a leaf or
-/// shape after a planned split whose coded leaves were not all skips
-/// (`split_coded_residual`). What the latter skips: the leaf and shapes
-/// where the split's parts code residual the leaf would have to match.
-/// Measured: docs/handoff/rd-split-gate.md.
-pub(super) fn pruned(
-    candidate: Candidate,
-    rd: RdSplit,
-    bound: f32,
-    binary: [f32; 2],
-    split_coded_residual: bool,
-) -> bool {
+/// than `rd_split_tt_margin`.
+pub(super) fn pruned(candidate: Candidate, rd: RdSplit, bound: f32, binary: [f32; 2]) -> bool {
     match candidate {
-        Candidate::Shape(shape)
-            if shape.part_count() == 3
+        Candidate::Shape(shape) => {
+            shape.part_count() == 3
                 && rd.tt_margin < 1.0
-                && binary[usize::from(!shape.is_horizontal())] > bound * (1.0 + rd.tt_margin) =>
-        {
-            true
+                && binary[usize::from(!shape.is_horizontal())] > bound * (1.0 + rd.tt_margin)
         }
-        Candidate::Leaf | Candidate::Shape(_) => rd.merge_skipped && split_coded_residual,
-        Candidate::Split => false,
+        Candidate::Leaf | Candidate::Split => false,
     }
 }
