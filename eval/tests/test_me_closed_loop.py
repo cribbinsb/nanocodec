@@ -102,3 +102,18 @@ def test_batched_policies_match_single_runs():
                         torch)
         for key in ("mv", "sad", "cost", "fell"):
             assert torch.equal(both[key][k], one[key][0]), (p.name, key)
+
+
+def test_upward_options_never_worse_and_cost_more():
+    src, ref = shifted()
+    frame = cl.Frame(cl.merge4(cl.surface(src, ref, torch), torch), torch)
+    n = frame.rows * frame.cols
+    today = torch.tensor([[5, 2]]).repeat(n, 1)
+    price = cl.Pricing(14.7, "cpu", torch)
+    base = cl.Policy("b", 0, 1.25, 1.0, "walk", 2, False)
+    up = cl.Policy("u", 0, cl.ALWAYS, 1.0, "walk", 2, False, start_steps=2, second=True)
+    cands = torch.zeros((2, n, 8, 2), dtype=torch.long)
+    r = cl.replay(frame, [base, up], cands, 1, today, torch.full((n,), 20.0), price, torch)
+    j = price.j(r["sad"], r["mv"], cl.mvp_of(r["mv"], frame.rows, frame.cols, torch))
+    assert j[1].sum() <= j[0].sum()
+    assert r["cost"][1].sum() > r["cost"][0].sum()

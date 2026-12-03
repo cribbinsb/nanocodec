@@ -78,7 +78,17 @@ class Policy:
     #: The search prices vector bits (J); False compares SADs only, as today's analysis
     #: does, to separate the pricing's share of a gain from the structure's.
     priced: bool = True
+    #: Upward (slow-end) options. `start_steps` > 0: a descent of that many moves from EVERY
+    #: distinct free predictor, not only the best; `fb_walk`: a descent from the fallback's
+    #: result; `second`: a second pass offering each block its finished right, bottom-left,
+    #: bottom and bottom-right neighbours' vectors (the raster pass could not see them).
+    start_steps: int = 0
+    fb_walk: int = 0
+    second: bool = False
 
+
+#: Trigger 0: recover on every block (spend the budget everywhere).
+ALWAYS = 0.0
 
 POLICIES = (
     Policy("vf", 0, 1.5, 4.0, "none", 0, True),
@@ -97,6 +107,15 @@ POLICIES = (
     Policy("slow-walk-nofb", 1, 1.25, 4.0, "walk", 8, False),
     Policy("med-walk-unpriced", 0, 1.25, 4.0, "walk", 4, True, priced=False),
     Policy("slow-walk-unpriced", 1, 1.25, 4.0, "walk", 8, True, priced=False),
+    Policy("up-walk16-scaled", 1, 1.25, 4.0, "walk", 16, True, True),
+    Policy("up-always8", 1, ALWAYS, 4.0, "walk", 8, False),
+    Policy("up-multi4", 1, 1.25, 4.0, "walk", 8, True, start_steps=4),
+    Policy("up-multi4-2nd", 1, 1.25, 4.0, "walk", 8, True, start_steps=4, second=True),
+    Policy("up-always8-2nd", 1, ALWAYS, 4.0, "walk", 8, False, True, start_steps=4,
+           second=True),
+    Policy("up-today-walk", 1, 1.25, 4.0, "walk", 8, True, fb_walk=4),
+    Policy("up-always-today", 1, ALWAYS, 4.0, "walk", 8, True, True, start_steps=4,
+           fb_walk=4, second=True),
 )
 
 
@@ -255,6 +274,9 @@ def replay(frame, policies, cands, distance: int, today_mv, today_cost, price, t
     kind = par(lambda p: RECOVERY.index(p.recover), t.long)
     steps = par(lambda p: p.steps * (distance if p.scaled else 1), t.long)
     fallback = par(lambda p: p.fallback, t.bool)
+    starts = par(lambda p: p.start_steps, t.long)
+    fb_walk = par(lambda p: p.fb_walk, t.long)
+    second = par(lambda p: p.second, t.bool)
     price = Pricing(par(lambda p: price.sl if p.priced else 0.0)[:, None], dev, t)
     mv = t.zeros((P, n, 2), dtype=t.long, device=dev)
     sad = t.zeros((P, n), dtype=t.long, device=dev)
@@ -291,6 +313,20 @@ def replay(frame, policies, cands, distance: int, today_mv, today_cost, price, t
                 dup |= (free[k] == free[j_]).all(-1)
             c += ~dup
         best_mv, best_sad, best_j = best_of(frame, b, free, pred, price, t)
+        if starts.any():
+            for k in range(free.shape[0]):
+                dup = t.zeros((P, nb), dtype=t.bool, device=dev)
+                for j_ in range(k):
+                    dup |= (free[k] == free[j_]).all(-1)
+                moves = t.where(dup, 0, starts[:, None].expand(P, nb))
+                s0 = frame.sad(b[None].expand(P, -1), free[k])
+                m1, s1, j1, c1 = descent(frame, b, free[k], s0, price.j(s0, free[k], pred),
+                                          moves, pred, price, t)
+                c += c1
+                gain = j1 < best_j
+                best_mv = t.where(gain[..., None], m1, best_mv)
+                best_sad = t.where(gain, s1, best_sad)
+                best_j = t.where(gain, j1, best_j)
         if r_max:
             cand = best_mv[None] + ref_offs[:, None, None, :]
             allowed = ref_ok[:, :, None].expand(-1, -1, nb)
@@ -349,9 +385,44 @@ def replay(frame, policies, cands, distance: int, today_mv, today_cost, price, t
             take = fb & (tj < best_j)
             best_mv = t.where(take[..., None], tm, best_mv)
             best_sad = t.where(take, ts, best_sad)
+            best_j = t.where(take, tj, best_j)
             fell[:, b] = fb
+            if fb_walk.any():
+                m1, s1, j1, c1 = descent(frame, b, tm, ts, tj, fb * fb_walk[:, None], pred,
+                                          price, t)
+                c += c1
+                gain = fb & (j1 < best_j)
+                best_mv = t.where(gain[..., None], m1, best_mv)
+                best_sad = t.where(gain, s1, best_sad)
         mv[:, b], sad[:, b], cost[:, b] = best_mv, best_sad, c
+    if second.any():
+        mv, sad, cost = second_pass(frame, mv, sad, cost, second, price, t)
     return {"mv": mv, "sad": sad, "cost": cost, "recovered": recovered, "fell": fell}
+
+
+def second_pass(frame, mv, sad, cost, on, price, t):
+    """Offer each block its finished right, bottom-left, bottom and bottom-right neighbours'
+    vectors (policies where `on`), priced against its pass-one predictor."""
+    rows, cols = frame.rows, frame.cols
+    P, n = sad.shape
+    dev = mv.device
+    b = t.arange(n, device=dev)
+    x, y = b % cols, b // cols
+    pred = mvp_of(mv, rows, cols, t)
+    j = price.j(sad, mv, pred)
+    for ok, i in ((x < cols - 1, b + 1), ((y < rows - 1) & (x > 0), b + cols - 1),
+                  (y < rows - 1, b + cols), ((y < rows - 1) & (x < cols - 1), b + cols + 1)):
+        i = t.where(ok, i, b)
+        cand = mv[:, i]
+        new = on[:, None] & ok[None] & (cand != mv).any(-1)
+        s = frame.sad(b[None].expand(P, -1), cand)
+        cj = price.j(s, cand, pred)
+        cost = cost + new
+        better = new & (cj < j)
+        mv = t.where(better[..., None], cand, mv)
+        sad = t.where(better, s, sad)
+        j = t.where(better, cj, j)
+    return mv, sad, cost
 
 
 def mvp_of(mv, rows, cols, t):
@@ -503,14 +574,14 @@ def run_clip(name: str, a, torch) -> dict:
                 sad_miss=sad_miss, j_miss=j_miss, noise=sad_miss & ~j_miss,
                 vf_cost=t.as_tensor(vf_cost, device=a.device))
         add("outside|all", ~inside)
-        pc = cands[None].repeat(len(POLICIES), 1, 1, 1)
+        pc = cands[None].repeat(len(a.policies), 1, 1, 1)
         if own_mv is not None:
             pc[:, :, mp.COLOCATED] = t.round(own_mv.double() * d / max(own_d, 1)).long()
-        r = replay(frame, POLICIES, pc, d, today_mv, today_cost, price, t)
+        r = replay(frame, a.policies, pc, d, today_mv, today_cost, price, t)
         own_mv, own_d = r["mv"], d
         pred = mvp_of(r["mv"], rows, cols, t)
         j = price.j(r["sad"], r["mv"], pred)
-        for k, p in enumerate(POLICIES):
+        for k, p in enumerate(a.policies):
             for gname, m in groups.items():
                 add(f"{p.name}|{gname}", m, cost=r["cost"][k], j=j[k], oj=oj, tj=t_j,
                     recovered=r["recovered"][k], fell=r["fell"][k])
@@ -622,6 +693,126 @@ def worst_clips(done: dict, policy: str, count: int = 8) -> None:
               f"{100 * c[2] / max(c[3], 1):5.0f} % of today's")
 
 
+#: Instructions per 16x16 block of a whole H.264 encode, per rung (T0 frames, 720p): medium
+#: 101.8 M a frame (engine-cpu.md "ME kernels", crowd), veryfast 33-42 M (engine-cpu.md
+#: "Disposable frames", vidyo1 and crowd: 37 M), slow scaled from medium by the benchmark's
+#: speed ratio (front_k.json fps 137.95 / 104.37): estimates for converting positions.
+IR_PER_BLOCK = {"veryfast": 37.4e6 / 3600, "medium": 101.8e6 / 3600,
+                "slow": 101.8e6 * 137.95 / 104.37 / 3600}
+FRONT_K = Path(__file__).resolve().parents[2] / "eval" / "configs" / "front_k.json"
+
+
+def score(done: dict, conversion: float) -> None:
+    """Per rung and group, each policy's score against today: `conversion` x the analysis
+    J change (%) + k x dCPU (%), dCPU from the positions saved at `me_policy.IR_PER_POSITION`
+    over the rung's instructions a block. The analysis J is not the benchmark's J: its
+    `conversion` to benchmark dJ is unknown until a real encode pair calibrates it."""
+    k_of = {r: v["k"] for r, v in json.loads(FRONT_K.read_text())["rungs"]["h264"].items()}
+    groups: dict = {}
+    for clip in done.values():
+        for g in ["all", "cad:d4", f"class:{clip['class'] or '-'}"]:
+            key = g if not g.startswith("cad") else "cad:d4"
+            src = clip["lines"]
+            names = [k.split("|")[0] for k in src if k.endswith("|all") and "|" in k]
+            for name in names:
+                line = src.get(f"{name}|{'all' if g.startswith('class') else g}")
+                if line is None:
+                    continue
+                d = groups.setdefault(key, {}).setdefault(name, {})
+                for kk, v in line.items():
+                    d[kk] = d.get(kk, 0) + v
+    for rung in ("veryfast", "medium", "slow"):
+        k = k_of[rung]
+        print(f"{rung} (k {k}, {IR_PER_BLOCK[rung]:.0f} Ir a block, conversion {conversion}):")
+        for g in ["all", "cad:d4", *sorted(x for x in groups if x.startswith("class:"))]:
+            T = groups[g]["today"]
+            tpos = (T["vf_cost"] if rung == "veryfast" else T["cost"]) / T["blocks"]
+            rows = []
+            for name, L in groups[g].items():
+                if name in ("today", "outside") or "tj" not in L:
+                    continue
+                dj = 100 * (L["j"] / L["tj"] - 1)
+                dcpu = 100 * (L["cost"] / L["blocks"] - tpos) * mp.IR_PER_POSITION \
+                    / IR_PER_BLOCK[rung]
+                rows.append((conversion * dj + k * dcpu, name, dj, dcpu))
+            rows.sort()
+            best = rows[0]
+            print(f"  {g:16s} best {best[1]:20s} score {best[0]:+6.2f} (dJ {best[2]:+.2f} %, "
+                  f"dCPU {best[3]:+.2f} %); "
+                  + ", ".join(f"{n} {sc:+.2f}" for sc, n, _, _ in rows[1:4]))
+
+
+def half_of(name: str) -> str:
+    """A clip's fixed half of the pool: 'fit' or 'held' (by a hash of its name)."""
+    import hashlib
+    return "fit" if hashlib.sha1(name.encode()).digest()[0] % 2 == 0 else "held"
+
+
+def merged(paths: list[Path]) -> dict:
+    """Several runs' clips, their lines merged (each run may hold other policies)."""
+    done: dict = {}
+    for path in paths:
+        for name, clip in json.loads(path.read_text()).items():
+            have = done.setdefault(name, {"clip": name, "class": clip["class"], "lines": {}})
+            have["lines"].update(clip["lines"])
+    return done
+
+
+def points(done: dict, clips: set[str], group: str) -> dict[str, tuple[float, float]]:
+    """{policy or today: (positions a block, J against today's in %)} over `clips`."""
+    tot: dict = {}
+    for name in clips:
+        for key, line in done[name]["lines"].items():
+            if key.endswith(f"|{group}"):
+                d = tot.setdefault(key.split("|")[0], {})
+                for k, v in line.items():
+                    d[k] = d.get(k, 0) + v
+    out = {}
+    if "today" in tot:
+        T = tot["today"]
+        out["today medium"] = (T["cost"] / T["blocks"], 0.0)
+        out["today veryfast*"] = (T["vf_cost"] / T["blocks"], 0.0)
+    for name, L in tot.items():
+        if "tj" in L and L["blocks"]:
+            out[name] = (L["cost"] / L["blocks"], 100 * (L["j"] / L["tj"] - 1))
+    return out
+
+
+def envelope(pts: dict[str, tuple[float, float]]) -> list[str]:
+    """Names on the lower-left front of (positions, J): each strictly better in J than every
+    cheaper one."""
+    keep, best = [], float("inf")
+    for name, (c, j) in sorted(pts.items(), key=lambda kv: (kv[1][0], kv[1][1])):
+        if j < best:
+            keep.append(name)
+            best = j
+    return keep
+
+
+def front(done: dict) -> None:
+    """The front chosen on the fitted half and read on both halves, pooled, on distance-4
+    frames and per content class."""
+    halves = {h: {n for n in done if half_of(n) == h} for h in ("fit", "held")}
+    classes = sorted({c["class"] or "-" for c in done.values()})
+    for label, group, select in [("pooled", "all", None), ("distance 4", "cad:d4", None),
+                                 *[(f"class {c}", "all", c) for c in classes]]:
+        sets = {h: {n for n in names if select is None or (done[n]["class"] or "-") == select}
+                for h, names in halves.items()}
+        fit = points(done, sets["fit"], group)
+        held = points(done, sets["held"], group)
+        if not fit:
+            continue
+        chosen = envelope(fit)
+        print(f"{label}: front chosen on the fitted half ({len(sets['fit'])} clips), read on "
+              f"both (held {len(sets['held'])}): positions / J against today, %")
+        for name in chosen:
+            f, h = fit[name], held.get(name, (float("nan"), float("nan")))
+            print(f"  {name:22s} fit {f[0]:6.2f} {f[1]:+6.2f}   held {h[0]:6.2f} {h[1]:+6.2f}")
+        held_front = envelope(held)
+        if held_front != chosen:
+            print(f"  (the held half's own front: {', '.join(held_front)})")
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
@@ -636,17 +827,25 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--device", default="cuda")
     r.add_argument("--clips", type=lambda s: s.split(","))
     r.add_argument("--sqrt-lambda", type=float, default=mp.SQRT_LAMBDA)
+    r.add_argument("--policies", type=lambda v: v.split(","),
+                   help="names (default: every policy)")
     r.add_argument("--polite", action="store_true",
                    help="before each clip, wait while a PC-timed screen runs")
-    q = sub.add_parser("report", help="the tables of a finished (or partial) run")
-    q.add_argument("json", type=Path)
+    q = sub.add_parser("report", help="the tables of finished (or partial) runs")
+    q.add_argument("json", type=Path, nargs="+")
     q.add_argument("--worst", default="vf,med-walk,slow-walk")
+    q.add_argument("--conversion", type=float, default=1.0,
+                   help="benchmark dJ per analysis-J %% (unknown; 1 = read them as equal)")
     a = p.parse_args(argv)
+    if a.command == "run":
+        a.policies = [p for p in POLICIES if not a.policies or p.name in a.policies]
     if a.command == "report":
-        done = json.loads(a.json.read_text())
+        done = merged(a.json)
         report(done)
+        front(done)
         for policy in a.worst.split(","):
             worst_clips(done, policy)
+        score(done, a.conversion)
         return
     run(a)
 
