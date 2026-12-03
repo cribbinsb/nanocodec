@@ -678,7 +678,7 @@ impl CodecBackend for HevcBackend {
 
     /// Merge candidate 0 (`final_cost.rs`): the winner walk keeps it, and
     /// the final decision stage sets it against the ranking's winner.
-    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+    fn skip_vector(&mut self, block: &Block, _after_run: usize) -> Option<Mv> {
         self.merge_skip_vector(block)
     }
 
@@ -686,18 +686,29 @@ impl CodecBackend for HevcBackend {
         self.first_merge_vector(block)
     }
 
-    /// A static skip is a merge CU at the zero vector with no residual
-    /// (HEVC §7.3.8.5), whatever the merge candidates are; also the engine's
-    /// noise skip.
-    const ZERO_STATIC_SKIP: bool = true;
+    fn predict_at(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
+        recon: &mut Picture,
+    ) -> bool {
+        self.predict_skip_planes(block, mv, reference, planes, recon);
+        true
+    }
 
     /// None under the syntax stress test, which draws its own decisions.
     fn takes_static_skips(&self) -> bool {
         self.random.is_none()
     }
 
-    fn arm_static_skip(&mut self, block: &Block) {
+    /// A static skip is a merge CU at the zero vector with no residual
+    /// (HEVC §7.3.8.5), whatever the merge candidates are; also the engine's
+    /// noise skip.
+    fn arm_skip(&mut self, block: &Block, _mv: Mv) -> bool {
         self.still_skipped = Some((block.x, block.y));
+        true
     }
 
     fn dead_zones(&self) -> Option<[f32; 2]> {

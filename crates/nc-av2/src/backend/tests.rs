@@ -559,6 +559,63 @@ fn coded_sequence(
     (packets, recons, encoder.rate_control_stats())
 }
 
+/// A smooth picture drifting one luma sample (half a chroma sample) a
+/// frame: its blocks' skip candidate is then no whole-sample copy.
+fn drifting(width: usize, height: usize, frame: usize) -> Picture {
+    let mut picture = Picture::new(width, height, 0).unwrap();
+    for plane in PlaneIndex::ALL {
+        let scale = 1 + usize::from(plane != PlaneIndex::Y);
+        let mut view = picture.plane_mut(plane).view_mut();
+        for y in 0..view.height() {
+            for (x, sample) in view.row_mut(y).iter_mut().enumerate() {
+                let (u, v) = ((x * scale + frame) as f32, (y * scale) as f32);
+                let wave = 60. * (u * 0.13).sin() + 40. * (v * 0.11 + u * 0.05).cos();
+                *sample = (128. + wave + 8. * plane as usize as f32) as u8;
+            }
+        }
+    }
+    picture
+}
+
+/// The engine's skip test (`decision.early_skip`) on a drifting picture,
+/// predicts (`CodecBackend::predict_at`), and on a held one, whose blocks
+/// are copies; with a frame filter, switchable filters and skip mode: the
+/// stream decodes to the reconstruction.
+#[test]
+fn armed_skips_decode_to_the_reconstruction() {
+    let cases: [&[(&str, f32)]; 3] = [
+        &[],
+        &[("av2.interp_switchable", 2.0)],
+        &[("av2.skip_mode", 1.0), ("av2.skip_mode_candidates", 6.0)],
+    ];
+    for (case, drift) in cases.into_iter().flat_map(|case| [(case, 1), (case, 0)]) {
+        let coded = || {
+            let mut config = config();
+            (config.width, config.height, config.quantizer) = (192, 128, 160);
+            config.params.set("decision.early_skip", 1.0);
+            for &(name, value) in case {
+                config.params.set(name, value);
+            }
+            let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+            let (mut packets, mut recons) = (Vec::new(), Vec::new());
+            for frame in 0..10 {
+                packets.push(encoder.encode(&drifting(192, 128, frame * drift)).data);
+                recons.push(bytes(encoder.reconstruction()));
+            }
+            (packets, recons)
+        };
+        let (packets, recons) = coded();
+        let mut decoder = crate::Decoder::default();
+        for (packet, recon) in packets.iter().zip(&recons) {
+            assert_eq!(
+                &bytes(decoder.decode_ref(packet).unwrap()),
+                recon,
+                "{case:?} drift {drift}"
+            );
+        }
+    }
+}
+
 /// The recode contract (`CodecBackend::RECODE`): coding every frame
 /// twice (`debug.recode_identity`) leaves the stream and the
 /// reconstruction unchanged, with keys, a requested key and rate control.

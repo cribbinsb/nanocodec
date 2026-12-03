@@ -24,10 +24,7 @@ use crate::predict::{
 };
 mod residual_skip;
 mod trellis;
-pub use residual_skip::{
-    ResidualSkip, inter_residual_skip, inter_residual_skip_views, residual_skip_views,
-    residual_skip_within,
-};
+pub use residual_skip::{ResidualSkip, inter_residual_skip, inter_residual_skip_views};
 #[cfg(test)]
 pub(crate) use trellis::scale_4x4;
 pub(crate) use trellis::scale_8x8;
@@ -1070,7 +1067,17 @@ pub fn copy_prediction_views(
 
 /// Copy the prediction into `recon` unchanged (`P_Skip`).
 pub fn write_prediction(recon: &mut Picture, pred: &Prediction, x: usize, y: usize) {
+    write_luma_prediction(recon, pred, x, y);
+    write_chroma_prediction(recon, pred, x, y);
+}
+
+/// The luma half of [`write_prediction`].
+pub fn write_luma_prediction(recon: &mut Picture, pred: &Prediction, x: usize, y: usize) {
     copy_prediction::<MB>(recon.plane_mut(PlaneIndex::Y), (x, y), &pred.luma);
+}
+
+/// The chroma half of [`write_prediction`].
+pub fn write_chroma_prediction(recon: &mut Picture, pred: &Prediction, x: usize, y: usize) {
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
         copy_prediction::<MB_CHROMA>(recon.plane_mut(plane), (x / 2, y / 2), &pred.chroma[c]);
     }

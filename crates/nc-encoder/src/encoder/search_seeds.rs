@@ -76,6 +76,28 @@ pub(super) fn square_search_vector(
     })
 }
 
+/// The analysis motion field's luma SAD of the square of side `1 << log2`
+/// at (`x`, `y`) at its [`square_search_vector`]; `None` where the field
+/// has no block of that size there.
+pub(super) fn square_search_sad(
+    motion: Option<&MotionAnalysis>,
+    x: usize,
+    y: usize,
+    log2: u8,
+) -> Option<u32> {
+    // Residual: the search's match SAD against the reconstruction.
+    let found = motion?.residual();
+    let (col, row) = ((x >> log2) as isize, (y >> log2) as isize);
+    match log2 {
+        3 => found.fine()?.try_get(col, row).map(|b| b.sad),
+        4..=6 => found.aggregated()?[usize::from(log2 - 4)]
+            .blocks
+            .try_get(col, row)
+            .map(|b| b.whole_sad),
+        _ => None,
+    }
+}
+
 /// `mv` scaled by `ratio` (to another reference distance), rounded to the
 /// nearest whole sample: it seeds a search that refines it.
 pub(super) fn scaled_vector(mv: Mv, ratio: f32) -> Mv {

@@ -39,6 +39,7 @@ use quantizer::{Quantizer, quantizer_settings};
 
 mod leaf_choices;
 pub use leaf_choices::Av2LeafChoices;
+mod armed_skip;
 mod inter_coding;
 mod inter_prediction;
 mod inter_search;
@@ -633,9 +634,9 @@ pub(crate) struct BlockCoder {
     node_trials: node_trial::NodeTrials,
     /// The block last coded is an inter block without residual.
     last_inter_skipped: bool,
-    /// The next inter block is coded without a residual: a repeat frame's
-    /// block ([`Self::skip_next_inter`]).
-    skip_next: bool,
+    /// The block armed as a skip, with its vector ([`Self::arm_skip`]):
+    /// its coding writes syntax and records state only.
+    armed_skip: Option<((usize, usize), (i32, i32))>,
 }
 
 /// A symbol the block coder defers until the frame's filters are chosen.
@@ -738,7 +739,7 @@ impl BlockCoder {
             deferred: Vec::new(),
             node_trials: node_trial::NodeTrials::default(),
             last_inter_skipped: false,
-            skip_next: false,
+            armed_skip: None,
         })
     }
 

@@ -4,7 +4,7 @@
 //! as a leaf: it only extends a run, written when the next superblock is not
 //! such a skip or the row ends ([`CodecBackend::code_skip_run`]), with its
 //! reconstruction copied from the reference one sample row of the whole run
-//! at a time ([`CodecBackend::copy_skip_run`]).
+//! at a time.
 //!
 //! Exact: a member is decided by the same static-skip test, offered under
 //! the same conditions, as the leaf walk would decide it
@@ -25,6 +25,7 @@ use super::decision_replay::{Node, Step};
 use super::{Encoder, FrameInputs};
 use crate::backend::CodecBackend;
 use crate::decision::{is_static, leaf_extent};
+use crate::mv::Mv;
 use crate::partition::Block;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 
@@ -122,8 +123,8 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Whether superblock `sb` joins `run`: coded at the frame quantizer
-    /// (a finer block may well code a residual, as in the leaf walk), with a
-    /// zero skip vector, offered the static skip and accepted by the backend.
+    /// (a finer block may well code a residual, as in the leaf walk) and
+    /// accepted by the skip test at a zero skip vector.
     pub(super) fn joins_skip_run(
         &mut self,
         sb: &Block,
@@ -138,16 +139,13 @@ impl<B: CodecBackend> Encoder<B> {
             return false;
         }
         let offer = (static_block, run.count);
-        let Some(test) = self.static_skip_test(sb, frame, (source, reference), offer) else {
+        let pictures = (source, reference, None);
+        let Some(skip) = self.static_skip_test(sb, frame, pictures, offer) else {
             return false;
         };
-        let joins = self
-            .backend
-            .joins_skip_run(sb, (source, reference), test, run.count);
-        if joins {
-            self.note_noise_skip(sb, test);
-        }
-        joins
+        debug_assert_eq!(skip.vector, Mv::ZERO, "a run member is a zero-vector skip");
+        self.note_noise_skip(sb, skip);
+        true
     }
 
     /// Superblock `sb` joins `run`, its partition and decision recorded for
@@ -175,7 +173,7 @@ impl<B: CodecBackend> Encoder<B> {
         };
         self.backend.code_skip_run(&start, count);
         if runs.deferred.is_empty() {
-            self.backend.copy_skip_run(&start, count, reference, recon);
+            copy_run(&start, count, reference, recon);
         } else {
             let first = runs.unit(&start);
             runs.deferred[first..first + count].fill(Edge::ALL);
@@ -237,6 +235,23 @@ impl<B: CodecBackend> Encoder<B> {
             for (member, edge) in pending.iter().flatten() {
                 copy_edge(member, *edge, shift, &from, &mut to);
             }
+        }
+    }
+}
+
+/// The reconstruction of `count` zero-vector skips from `start` rightwards:
+/// `reference`'s co-located samples copied into `recon`, one copy per
+/// sample row of the whole run (4:2:0).
+fn copy_run(start: &Block, count: usize, reference: &Picture, recon: &mut Picture) {
+    for plane in PlaneIndex::ALL {
+        let shift = usize::from(plane != PlaneIndex::Y);
+        let side = start.size() >> shift;
+        let (x, y) = (start.x >> shift, start.y >> shift);
+        let columns = x..x + side * count;
+        let from = reference.plane(plane).view();
+        let mut to = recon.plane_mut(plane).view_mut();
+        for row in y..y + side {
+            to.row_mut(row)[columns.clone()].copy_from_slice(&from.row(row)[columns.clone()]);
         }
     }
 }

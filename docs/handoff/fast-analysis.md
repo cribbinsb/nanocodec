@@ -771,6 +771,408 @@ it needs its own loop.
 - The Hadamard middle: the 4x4 SADs come out of the same kernel call as the cell SADs, so
   there is no undecided middle left to refine at the fitted scale.
 
+### The skip test at the codec's skip vector (early-static2 agent, 2026-12-03 04:30; in progress, not landed)
+
+Owner's direction (2026-12-03): ONE engine skip test, "does the codec's skip candidate leave
+a residual that quantises to zero"; the static case is that test with a zero candidate (its
+free gate is the static flag / bypass); no refusal rule; statistics the analysis has are
+re-used; a transform-type level is required for non-zero candidates. Modelled on openh264
+(read: `svc_base_layer_md.cpp` `WelsMdInterMb` / `WelsMdPSkipEnc`, `svc_encode_mb.cpp`
+`WelsTryPYskip` / `WelsTryPUVskip`): context gate (a neighbour or the co-located MB was a
+skip), real MC at the quarter-pel skip vector into a buffer that becomes the reconstruction,
+SAD accept against the SAD predicted from neighbouring skips, then the real DCT + quantiser
+with a max per 4x4 (isolated +-1 levels tolerated), all before its motion search. SVT-AV1
+RTC (read: `product_coding_loop.c` `lpd1_should_perform_tx`, `fast_loop_core_light_pd1`,
+`motion_estimation.c` `me_static_b64_bypass`): the test is an energy score
+(`100 * SSE < th * area * qp_index`, neighbour skip / NEAREST context, an RD estimate) on the
+MDS0 winner, after ME and after every candidate's prediction.
+
+Branch `work/early-static2` (worktree `~/nanocodec-data/worktrees/early-static2`, WIP commits
+on top of the band branch rebased on main 5f9f325b1). Scratch
+`~/nanocodec-data/scratch/early-static2/`.
+
+Built so far:
+
+- **`Dsp::half_hadamard_row_peaks`** (`nc-dsp/src/pixel/hadamard_peaks/`: scalar, AVX2,
+  AVX-512, NEON, simd128; checkasm passes on AVX2, AVX-512 and simd128; NEON compiles,
+  not run on the Jetson yet; the hot loop's disassembly not reviewed yet): a row of 8x8
+  cells of source and prediction at full resolution, the rounded 2x2 means made in-register,
+  4x4 Hadamard of the difference, max |DC| and max |AC|. No reference half level is stored:
+  the level is by construction that of the samples the block predicts from, at any
+  whole-sample displacement, so the temporal-structure question and VP9 veryfast's decimated
+  pyramid do not arise. `static_test::low_frequencies_within` calls it a row of cells at a
+  time (`strips_within`); a unit test holds it to the labels' slow `low_frequencies`.
+- **Cost** (`frame_cost.py`, band 3 against early 0, 24 frames, 800 kbps; zero-vector engine
+  as on the band branch): pool_vidyo1 HEVC faster T0 -4.41 % a frame (slow form +30.1 %),
+  H.264 veryfast T0 +1.83 % / T1 -2.34 % (slow T0 +54.3 %), AV1 veryfast T0 +1.73 % / T1
+  -4.82 % (slow +46.1 / +41.2); crowd_mot17_09 HEVC -0.36 %, H.264 +0.05 / -0.65, AV1 -0.93 /
+  -3.10. The band level is 0.45 M Ir a HEVC frame; the 4x4 SAD rows before it 1.06 M.
+  (`remote-out/k1-*` in the worktree; before the `array::map` fix in the kernel.)
+- **`static_test::Displacement`**: every evidence function reads the reference at a
+  whole-sample displacement (even, so chroma is whole too). The engine still passes zero.
+- **Labels** (`--label-static-trials`): `static_skip_mv`, `static_analysis_mv`,
+  `static_analysis_best_sad`, `static_skip_sads`, `static_skip_low`,
+  `static_skip_copy_error` (docs/analysis/nn-dataset-schema.md).
+- **Replay** (`fit_gate.py fit --decision static`): `--skip-vector zero|refuse|at`,
+  `--context analysis|skip|either` (openh264's neighbour / co-located skip gate),
+  `--sad-accept` (its predicted-skip-SAD accept), `--better M` (the owner's free reject:
+  the analysis search's SAD times M under the candidate's). Records: `remote-out/rec`
+  (HEVC faster, AV1 veryfast, 13 clips, rungs 300 and 800, 90 frames, every leaf,
+  `analysis.recon_reference=1`). Recording needs the clips in a `eval/clipset/dev-*.json`
+  (a temporary untracked file was used) and runs on the build box with `--data` clips.
+
+**The design both implementers build to: `docs/handoff/inter-pipeline-design.md`** (with its
+addendum): one test at the codec's skip vector, one scale, one residual summary the ranking
+reads, five codec hooks (`skip_vector`, `predict_at`, `dead_zones`, the skip syntax,
+`max_leaf_log2`), the per-slot 16x16 skip record later (its main consumer is the analysis-side
+one-position gate).
+
+**Replay, 2026-12-03 04:35** (`scratch/early-static2/rp-{hevc,av1}-*.txt|json`, table script
+`rptab.py`; records `remote-out/rec`: 13 clips, rungs 300 + 800, 90 frames, every leaf,
+`analysis.recon_reference=1`; superblock unit, band 3 / T 1; accepted % of all area / falsely
+accepted % / J lost %):
+
+- *Where the candidate is* (share of area, HEVC faster; AV1 veryfast in brackets):
+  crowd_pp22_027 not zero 52.9 (66.8), of it a whole-sample copy 0.9 (1.9), fractional 52.0
+  (64.9), fractional and coded residual-free there by the full path 21.5 (39.1); fit_pan 82.2
+  (83.8) / 10.3 (13.9) / 72.0 (69.9) / 36.0 (40.4); fit_crowd 58.4 / 1.7 / 56.7 / 26.1 (33.5);
+  mot20_06 52.8 / 6.0 / 46.7 / 13.1 (17.6); vidyo1_pristine 28.0 / 1.9 / 26.1 / 5.2;
+  volleyball 12.1 / 0.6 / 11.5 / 2.2 (4.9); the five CCTV clips 0.8-6.9 not zero. So the
+  value is behind FRACTIONAL candidates: `predict_at`.
+- *Test at the candidate, whole-sample only, gate "analysis vector == candidate"*: the
+  refusal rule's numbers (crowd_pp22 22.6 / 0.8 / 0.054 against 32.5 / 7.8 / 0.321 at zero),
+  +2.5 points of area on fit_pan only.
+- *openh264's context gate* (a neighbour or the co-located area was a skip) is true on
+  94-99 % of all area here: not a gate. Behind our test it adds area on static-ish clips at
+  no loss (otw399 22.1 -> 52.0 at 0.009) but loses 0.18-0.31 % J on the four crowd / pan
+  clips; alone at the zero candidate it is "offer everything" (fit_pan 6.1 % J). Not used for
+  the zero candidate (the Scene gate stays).
+- *openh264's predicted-SAD accept*: +8 to +12 points on CCTV at 0.15-0.19 % J (chirla
+  0.005 -> 0.155). Not taken.
+- *"Analysis found materially better" reject* (ratio 1.5, 2): no change behind the analysis
+  gate; to be fitted on fractional candidates.
+
+**Engine, on the branch (WIP, early switch 0 in every preset):** the test runs at the
+codec's skip candidate (`Encoder::skip_candidate`): a whole-sample candidate reads the
+reference at the displacement and an accepted block is one copy
+(`still_skip::copy_skip_prediction`); any other candidate is predicted by the codec into the
+reconstruction (`CodecBackend::predict_at`, luma first, chroma only on a luma pass,
+`static_test::planes_within`) and an accepted block keeps it. Gate at a moving candidate:
+the analysis vector is the candidate to within a sample. `predict_at` exists for HEVC
+(`predict_skip_planes`, the CU's luma / chroma interpolation), AV1 (regular filter, which
+an armed skip then codes: `choose_interp_filter`; not under the syntax stress test nor
+against a held, scaled reference) and VVC (`inter::predict_cu_view` straight into the
+reconstruction; its armed CU still predicts once more in `code_unit`: a trim left). Not
+yet: VP9 (its coded vector is refined to high precision and its filter and mode are chosen
+inside `predict_inter_block`: the hook must return the prediction that function will code)
+and AV2 (`BlockCoder::predict_inter` chooses the block's filter in a switchable frame; its
+forced skip also still predicts and measures before `skip_next`): both default to "not
+offered" for candidates that are not a whole-sample copy. H.264 still tests `P_Skip` in its
+backend (`static_skip_holds`); folding it in needs `skip_vector(block, after_run)`.
+NEON checkasm: ok on the Jetson (5,647,916 cases).
+
+When implementer 1's typed views land (`nc_analysis::views`, branch `work/recon-main`
+686464a0d), three reads swap to them, one line each: `worst_analysis_cell`
+(`pre.reference_sad(cell)` -> `Residual::zero_sad(cell)`), `EarlyStatic::begin_frame`
+(`motion.sb` search paths -> `Residual::search_path(col, row)`), `square_search_vector` /
+`square_search_sad` (`motion.fine` / `aggregated` -> `Residual::fine()` / `aggregated()`).
+
+**Landed:** the kernel, 84c83ff63 (exact, no caller on main). Everything else is on
+`work/early-static2` (one squashed WIP commit on main + small ones), which lands only after
+implementer 1's single-path bundle. Checked there (before H.264's hook): `preset_identity`
+387/387 against main, landing conformance with `decision.static_skip_early=3` forced
+732/732, encoder 435 tests. `predict_at` also exists for H.264 now (the labels use it; its
+backend test is not folded in yet).
+
+**First loop of the test AT the candidate** (HEVC faster, early 3, moving candidates gated by
+"analysis vector within one sample", predicted path on; targeted 12 clips, instructions;
+`scratch/early-static2/tg-hevc-e3.json`): dJ +1.33 %, dCPU -7.27 %, score -0.91
+[-2.36, +0.39]. Per clip dJ / dCPU: fit_pan +5.10 / -4.1, crowd_pp22_027 +3.52 / -2.8,
+volleyball +2.27 / -9.7, chad +1.26 / -14.2, fit_crowd +1.17 / -6.3, otw399 +1.14 / -6.9,
+vidyo1_pristine +1.04 / -4.7, mot20 +0.65 / +0.6, caucafall +0.40 / -5.8, drone -0.01 /
+-8.5, chirla -0.23 / -8.3, meva -0.25 / -15.5. No better than the zero-vector band (+1.31 %;
++0.71 % with the refusal rule) and fit_pan worse (+2.6 / +0.6 before): the gate for
+fractional candidates is too loose (it also lets sub-sample candidates past the scene gate).
+frame_cost (`remote-out/k2-*`): pool_vidyo1 T0 -3.58 % a frame, crowd_mot17_09 -0.18 %; the
+predicted path's test is 0.13-0.22 M Ir a frame. NEXT: the second record
+(`remote-out/rec2`: evidence at fractional candidates through `predict_at`; HEVC faster, AV1
+veryfast, H.264 veryfast) and its replay (`scratch/early-static2/replay2.sh`, tables with
+`RP=rq python3 rptab.py CODEC VARIANT...`): fit the gate (`--analysis-reject`, `--better`,
+scene gate for sub-sample candidates) BEFORE another loop.
+
+**Second replay, 2026-12-03 05:35** (`remote-out/rec2`, with the evidence at fractional
+candidates; `scratch/early-static2/rq-*`; HEVC faster; accepted % of all area / falsely
+accepted % / J lost %):
+
+| clip | refuse | at the candidate, gate = analysis vector within a sample | + reject where the analysis SAD x 1.1 < the candidate's | + reject where the analysis SAD < the candidate's (ratio 1.0) |
+|---|--:|--:|--:|--:|
+| fit_pan_pp22_068 | 6.8 / 0.4 / 0.017 | 44.5 / 8.3 / 1.306 | 41.0 / 6.2 / 0.478 | 26.3 / 2.5 / 0.173 |
+| fit_crowd_pp22_039 | 7.6 / 0.3 / 0.009 | 28.9 / 4.4 / 0.445 | 28.0 / 3.9 / 0.226 | 18.9 / 1.3 / 0.060 |
+| crowd_pp22_027 | 23.2 / 1.0 / 0.043 | 37.8 / 3.8 / 0.347 | 36.6 / 3.0 / 0.155 | 32.8 / 1.9 / 0.079 |
+| crowd_mot20_06 | 12.5 / 0.3 / 0.011 | 18.3 / 2.0 / 0.243 | 17.3 / 1.3 / 0.077 | 14.6 / 0.4 / 0.016 |
+| volleyball | 70.4 / 1.2 / 0.038 | 73.0 / 2.4 / 0.328 | 72.5 / 1.9 / 0.083 | 71.5 / 1.3 / 0.044 |
+| vidyo1_pristine | 42.8 / 0.3 / 0.008 | 46.1 / 1.6 / 0.133 | 45.6 / 1.3 / 0.071 | 43.6 / 0.4 / 0.014 |
+| CCTV (5 clips) | 50-53.5 / <= 0.3 / <= 0.007 | +0.2-0.5 points, <= 0.072 | <= 0.025 | as refuse |
+
+- The fractional candidates are reachable: +10 to +20 points of the picture on the moving
+  clips. The analysis-vector gate alone is far too loose (the first loop's result); the
+  owner's free reject ("the analysis search found better") is what makes it safe, and the
+  ratio is 1.0: the candidate's luma SAD must not exceed the search's. Under 1 it also
+  rejects every static block (the search's SAD at zero IS the zero SAD): 0.9 accepts nothing.
+- `--analysis-reject` (the analysis SAD against 1 or 2 bounds a block): no effect at all.
+  A band threshold of 0.5 dead zones: halves the static clips' area. Neither taken.
+- AV1 veryfast: the same pattern (`rq-av1-*`; fit_pan 5.2 -> 42.6 at 0.837 % J ungated,
+  40.3 at 0.248 with ratio 1.1).
+- `--scene-small` (scene gate for candidates under a sample) could not be replayed: the
+  records keep no vector magnitudes (`skip_small` is derived at record time; record again
+  to use it).
+
+In the engine since then (`Encoder::found_better`): a moving candidate is offered only with
+analysis on the reconstruction (`frame.on_reference`: the search's SAD is against the picture
+the block predicts from), where the analysis vector is within a sample of it, and is
+rejected where its luma SAD (one `Dsp::sad` of the block: on the reference at the
+displacement, or on the codec's luma prediction) is over the search's. The design doc wants
+this ratio shared with `analysis_zero_prune`: not done (the ratio is the constant 1.0 in
+`found_better` for now). **Loop with the reject**
+(`scratch/early-static2/tg-hevc-e3b.{log,json}`; HEVC faster, early 3, targeted 12 clips,
+`--both-param analysis.recon_reference=1`, instructions): dJ +0.45 %, dCPU -7.27 %, score
+-1.79 [-3.20, -0.61]. Per clip dJ / dCPU: crowd_pp22_027 +2.24 / -2.4, fit_pan +1.84 / -3.1,
+volleyball +1.83 / -9.1, mot20 +0.56 / +0.2, vidyo1_pristine +0.44 / -3.7, otw399 +0.30 /
+-6.5, chirla +0.15 / -7.6, caucafall +0.03 / -5.9, fit_crowd -0.20 / -4.5, meva -0.36 /
+-13.9, chad -0.45 / -17.3, drone -0.97 / -11.9. Volleyball's loss is the zero candidate's
+(it was +2.5 under the refusal rule); crowd_pp22 and fit_pan are the fractional path's
+remaining false accepts. **AV1 veryfast, same loop** (`tg-av1-e3b.{log,json}`): dJ +0.16 %,
+dCPU -1.90 %, score -0.93 [-1.89, -0.18]; per clip otw399 +1.50 / -2.9, fit_crowd +0.36 /
+-1.6, chirla +0.28 / +1.6, vidyo1_pristine +0.22 / -0.8, fit_pan +0.12 / -1.5, volleyball
++0.11 / -4.5, crowd_pp22 -0.19 / -0.3, chad -0.15 / -8.5, meva -0.34 / -1.7 (shipped
+layering: few disposable frames on these clips).
+
+Ratio 1.0 in the replay for the other two codecs (`rq-{av1,h264}-at-b10`): AV1 veryfast as
+HEVC (fit_pan 5.2 -> 25.4 % of the area at 0.083 % J, crowd_pp22 14.3 -> 30.0 at 0.044,
+fit_crowd 5.2 -> 14.3 at 0.025, the static clips as under refusal). **H.264 veryfast does
+NOT fit this gate** (its unit is the 16x16 macroblock; record made with its shipped
+`decision.static_skip` off): against "refuse" the test at `P_Skip`'s vector with band 3 and
+ratio 1.0 LOSES area on the static clips (volleyball 88.0 -> 84.7 %, vidyo1_pristine 69.5 ->
+64.9: the reject also drops zero-candidate macroblocks whose 16x16 search found a better
+vector) and still loses on the moving ones (fit_pan 25.8 % at 0.674 % J against 20.6 at
+0.023; crowd_pp22 0.245 against 0.129). So folding H.264's `P_Skip` test into the engine
+test needs its own fit first (the reject only for moving candidates, as the engine does it,
+which this replay variant did not separate; and a 16x16 block's band scale), not a straight
+port of the 64x64 codecs' gate.
+
+**Branch head checked (build box, 05:52):** fmt, clippy `--workspace --all-targets -D
+warnings`, encoder 435 tests, `preset_identity` 387/387 against main, landing conformance
+732/732 with `decision.static_skip_early=3` forced, and 732/732 with
+`analysis.recon_reference=1` forced beside it (the moving candidates' path, which only runs
+with analysis on the reconstruction). `scratch/early-static2/check3.log`.
+
+Not built yet, in order: `predict_at` for VP9 / AV2 and H.264's test folded in
+(`skip_vector(block, after_run)`); a record with the fractional candidates' evidence and its
+replay (gate: candidate rounded to the pel grid equals the analysis vector and its SAD under
+the reject level; the better-reject ratio, shared with `analysis_zero_prune`; H.264 in it);
+one scale and one verdict per largest block (the late / early split and the top-down
+re-offer go); the residual summary read by the ranking (`skip_no_refine_lambdas`, AV1's
+`pre_tx_skip` onto dead-zone units, identity-checked first); renames (`decision.early_skip`,
+"skip test"); THIRD_PARTY.md (openh264 flow); targeted loop with crowd_pp22_027, volleyball
+and vidyo1_pristine in it; screens; the per-slot record and the analysis gate last.
+Kernel landing (exact) still needs: NEON checkasm on the Jetson, `preset_identity`.
+Disassembly (AVX2, gate binary): the step loop is register-only (no calls, no stack use
+inside; three load forms for 4 / 2 / 1 cells sharing one fold); the loop function was not
+inlined into its two callers (maxima through the stack): now `inline(always)`.
+
+**H.264 and the gate: measured, 2026-12-03 06:30** (records `remote-out/rec2`, H.264 veryfast,
+13 clips, shipped layers, `decision.static_skip` off in the record; macroblock unit, band 3,
+SAD scale 1, chroma scale 1; accepted % of all area / falsely accepted % / J lost %). The
+"does not fit" above was two faults of the replay, not of H.264:
+
+| clip | refuse | at `P_Skip`'s vector, ratio 1.0, as replayed before | reject for moving candidates only | and a `P_Skip` the full path coded counted as one | no reject | ratio 1.1 |
+|---|--:|--:|--:|--:|--:|--:|
+| fit_pan_pp22_068 | 20.6 / 0.2 / 0.023 | 25.8 / 7.4 / 0.674 | 31.4 / 7.4 / 0.679 | 31.4 / 0.4 / 0.073 | 47.5 / 1.8 / 0.630 | 40.8 / 0.8 / 0.147 |
+| fit_crowd_pp22_039 | 29.3 / 0.1 / 0.011 | 25.7 / 3.2 / 0.175 | 35.0 / 3.2 / 0.178 | 35.0 / 0.3 / 0.066 | 40.6 / 0.9 / 0.360 | 38.7 / 0.5 / 0.118 |
+| crowd_pp22_027 | 51.4 / 0.6 / 0.129 | 48.2 / 2.2 / 0.245 | 55.8 / 2.3 / 0.252 | 55.8 / 0.7 / 0.168 | 59.8 / 1.3 / 0.378 | 58.2 / 0.9 / 0.214 |
+| crowd_mot20_06 | 26.8 / 0.0 / 0.001 | 20.8 / 0.9 / 0.057 | 28.9 / 0.9 / 0.057 | 28.9 / 0.1 / 0.013 | 33.9 / 0.5 / 0.192 | 31.5 / 0.1 / 0.027 |
+| volleyball | 88.0 / 0.3 / 0.076 | 84.7 / 0.3 / 0.088 | 88.3 / 0.3 / 0.095 | 88.3 / 0.3 / 0.091 | 88.8 / 0.4 / 0.180 | 88.6 / 0.3 / 0.115 |
+| vidyo1_pristine | 69.5 / 0.1 / 0.018 | 64.9 / 0.4 / 0.052 | 70.6 / 0.5 / 0.060 | 70.6 / 0.1 / 0.034 | 72.8 / 0.3 / 0.114 | 72.1 / 0.2 / 0.053 |
+| otw399 | 42.7 / 0.1 / 0.012 | 42.0 / 1.6 / 0.042 | 44.7 / 1.6 / 0.043 | 44.7 / 0.1 / 0.014 | 45.2 / 0.2 / 0.033 | 45.1 / 0.2 / 0.019 |
+| chirla, caucafall, chad, drone, meva | 79.3-81.0 / <= 0.1 / <= 0.019 | 1.2-3.6 points less | as refuse | +0.0-0.2 points, <= 0.021 | <= 0.050 | <= 0.022 |
+
+- *The area lost on static clips* (volleyball 88.0 -> 84.7) was the replay's `--better`
+  applied to ZERO candidates too: a macroblock whose 16x16 search preferred another vector
+  has a search SAD under its zero SAD. The engine asks the reject of moving candidates only
+  (`found_better`); the replay now does the same, and the loss is gone (88.3).
+- *The J lost on moving clips* (fit_pan 0.674 %) was 0.605 points an accounting fault: the
+  label dump has no skip flag for H.264 and its CAVLC `P_Skip` writes no bits when coded, so
+  a `P_Skip` the full path coded itself AT that vector (coded error = the skip copy's error,
+  0 bits) was charged a whole lambda as a false accept (7.0 of the 7.3 falsely accepted
+  points of area). `at_skip_vector` now counts a block coded at the skip vector with the
+  displaced copy's own error as residual-free there (the zero vector's rule). In-memory
+  correction on rec2 for the table above; a new record reproduces it from the tool.
+- *The unit* (16x16 against the superblock's cells): with the two faults gone H.264 at ratio
+  1.0 is in the 64x64 codecs' range (fit_pan +10.8 points of area for 0.050 points of J;
+  HEVC +19.5 for 0.156), so the unit needs no rule of its own.
+- *The chroma bound* (H.264 veryfast ships chroma scale 1.56): no effect in the replay
+  (chroma scale 1.56 against 1.0 moves accepted area by at most 0.4 points on chirla and J
+  lost by at most 0.005 on any clip).
+- *The analysis vector at 16x16 against 8x8, and `P_Skip`'s vector inside skip runs*: not
+  separable in these records (the record was made with the test off, so its skip vectors
+  are the full path's; with the test on, more left neighbours are zero-vector skips). The
+  targeted loop below is the measurement of the whole.
+- *The late test's SAD-only accept* (H.264's own `static_skip_holds`: a block pre-analysis
+  marks static, at a moving `P_Skip` vector, on the 4x4 SADs alone, no gate, no reject): not
+  in the record (`decision.static_skip` was off in it). It is gone from the code: with the
+  early switch on, every moving candidate takes the one gate and reject.
+
+**H.264 folded in (06:30).** H.264's `P_Skip` test is the engine's: `try_static_skip`,
+`static_skip_holds`, `SkipPrediction`, `zero_skip_vector`, `joins_skip_run`,
+`copy_skip_run`, `static_skip_vector` and the `ZERO_STATIC_SKIP` constant are deleted, and
+`StaticSkipTest` (what the engine told a backend's own test) became the engine-internal
+`AcceptedSkip` (vector, predicted, within noise). Hooks now: `skip_vector(block, after_run)`
+(H.264: zero right of a zero-vector skip still to be written, else its predicted vector),
+`predict_at`, `dead_zones`, `arm_skip(block, mv) -> bool` (H.264 arms only its predicted
+vector: `P_Skip` carries none) and `code_skip_run` (H.264 only: one skip symbol per
+macroblock; reason in its doc). A skip-run member is a zero candidate; the run's copy is the
+engine's. With the early switch off the late test is as before (a static block, at the
+candidate, SADs alone): identity. Behaviour that changes only under switches no preset
+ships: `h264.skip_pred_sad` no longer screens the skip test (only the coded macroblock's
+zero test), and a noise skip (`decision.noise_skip`) of an H.264 block whose `P_Skip` vector
+is not zero is no longer re-tested at that vector (it is decided as usual).
+
+**H.264 targeted loop, 85efcc3b5** (`scratch/early-static2/tg-h264-e3.{log,json}`, old switch
+value 3 = band 3 behind the 4x4 SADs; 12 targeted clips, instructions, both sides
+`analysis.recon_reference=1`): veryfast dJ +0.70 %, dCPU -6.14 %, score -1.44 [-4.03, +0.75];
+medium +0.37 / -12.10, -2.27 [-4.44, -0.68]. Per clip dJ / dCPU, veryfast: volleyball +4.14 /
+-7.1, fit_pan +1.78 / +5.3, fit_crowd +1.40 / +4.1, crowd_pp22 +0.97 / +0.8, chirla +0.82 /
+-11.1, vidyo1 +0.52 / +1.3, otw399 +0.33 / -2.6, mot20 +0.12 / +4.3, chad +0.07 / -28.0,
+caucafall -0.07 / -8.4, meva -0.14 / -17.6, drone -1.41 / -8.5; medium: volleyball +2.16 /
+-11.6, fit_pan +1.64 / -0.6, crowd_pp22 +0.86 / -2.7, otw399 +0.73 / -5.3, the rest within
++0.40, meva -0.74 / -33.6. On the moving clips the test COSTS instructions at veryfast.
+Profile (`frame_cost.py`, fit_pan, 24 frames, `remote-out/k3-pan-h264`, log
+`scratch/early-static2/k3-pan-h264.log`): T0 +4.64 % a frame (42.82 M -> 44.81 M), T1 +4.15 %.
+Added per T0 frame, self: `static_skip_test` +0.54 M, `rows_within` +0.51 M,
+`sad_quads_8x8_row` +0.49 M (+0.16 M in its dispatch), `row_peaks_avx2` +0.39 M,
+`planes_within` +0.35 M, `skip_vector` +0.35 M (+0.15 M `skip_mv_from`), `sad::<16>` +
+`luma_sad` 0.30 M, `scaled` 0.13 M and `zero_dc_threshold_4x4` 0.11 M (the bounds, derived per
+macroblock); saved: sub-pel variance -0.31 M, `choose_inter_mode` -0.26 M, `code_macroblock`
+-0.22 M and smaller. So about 1.2 M of the 3.5 M added was the 4x4 SAD rows and 0.24 M the
+per-block bounds.
+
+**The test without the 4x4 SAD rows (replay, then built).** Replay of rec2 (in memory, the
+tool's own `levels` pieces; HEVC faster, AV1 veryfast, H.264 veryfast with its `P_Skip`
+counted; gate = at the candidate, ratio 1.0, moving only): "frequencies alone" (each cell's
+Hadamard DC and AC within one dead zone, luma and chroma; no SAD decides) against "4x4 SADs
+first, frequencies only over them" (the form looped above), accepted % of all area / J lost %:
+
+| clip | HEVC SADs first | HEVC frequencies | AV1 SADs first | AV1 frequencies | H.264 SADs first | H.264 frequencies |
+|---|--:|--:|--:|--:|--:|--:|
+| fit_pan_pp22_068 | 26.3 / 0.174 | 25.9 / 0.161 | 25.4 / 0.083 | 24.7 / 0.074 | 31.4 / 0.073 | 31.2 / 0.059 |
+| crowd_pp22_027 | 32.9 / 0.080 | 32.1 / 0.062 | 30.0 / 0.044 | 29.4 / 0.044 | 55.8 / 0.168 | 54.8 / 0.159 |
+| fit_crowd_pp22_039 | 18.9 / 0.060 | 18.6 / 0.056 | 14.3 / 0.025 | 14.1 / 0.023 | 35.0 / 0.066 | 34.9 / 0.047 |
+| volleyball | 71.5 / 0.044 | 71.2 / 0.041 | 66.5 / 0.015 | 66.1 / 0.014 | 88.3 / 0.091 | 88.1 / 0.092 |
+| vidyo1_pristine | 43.6 / 0.014 | 42.6 / 0.008 | 34.0 / 0.004 | 33.4 / 0.003 | 70.6 / 0.034 | 69.4 / 0.030 |
+| caucafall | 53.5 / 0.007 | 52.5 / 0.002 | 49.5 / 0.003 | 48.5 / 0.002 | 79.4 / 0.007 | 78.0 / 0.005 |
+| meva | 50.1 / 0.000 | 50.3 / 0.000 | 43.7 / 0.000 | 43.4 / 0.000 | 80.2 / 0.007 | 80.9 / 0.017 |
+
+(the other six clips: area within 0.9 points, J lost within 0.008 points, either way.)
+A cell accept gate at 1 or 2 SAD bounds changes the accepted area by at most 0.3 points and
+J lost by at most 0.008: every block it passes passes the frequencies, so it is only a free
+shortcut where the analysis already holds the cell SADs. A cell reject at 12 bounds (scale 3)
+moves area by under 0.05 points; at 8 bounds (scale 2) by up to 1.7 (H.264 meva); at 4 bounds
+(scale 1) it halves the static clips' area. A threshold of 0.75 dead zones: fit_pan HEVC
+0.161 -> 0.074 % J, crowd_pp22 0.062 -> 0.023, volleyball 0.041 -> 0.010, but chirla 50.3 ->
+30.9 % of the area, meva 50.3 -> 27.4.
+
+Built on that: an early offer is decided by the frequencies alone
+(`static_test::frequencies_within`, luma then chroma), behind two free levels where the
+analysis measured the zero candidate (`cell_rejects` at scale 3, `cell_accepts` at the
+accept gate for luma); the 4x4 SAD rows are gone from the early path (they remain the static
+background's shipped test, `decision.static_skip`, H.264). The bounds are derived once a
+frame and settings class. **The switch is now `decision.early_skip`: the frequency threshold
+in dead zones (0 off, 1 = the form above; the old `decision.static_skip_early` value 3 was the
+SAD band's scale, which no longer decides anything).** `nonbase.decision.early_skip` is the
+role form.
+
+**The three losers, per coded outcome** (HEVC faster, rec2, the frequencies form; every record
+frame is layer 0; shares of all area / of the frames' J):
+
+| clip | zero candidate, static flag: area, J lost | zero candidate, search bypass only | moving candidate | the J lost, by what the full path coded |
+|---|--:|--:|--:|---|
+| volleyball | 62.4, 0.033 | 7.8, 0.007 | 1.0, 0.001 | a skip at another vector 0.027, a coded block at another vector 0.012, other 0.002 |
+| crowd_pp22_027 | 8.3, 0.006 | 14.7, 0.028 | 9.0, 0.028 | a skip at another vector 0.051, coded at another vector 0.010 |
+| fit_pan | 4.6, 0.001 | 2.2, 0.014 | 19.1, 0.146 | a skip at another vector 0.142, coded at another vector 0.018 |
+
+- The false accepts are residual-free blocks the full path codes at ANOTHER vector than the
+  candidate (82-88 % of the J lost on the two moving clips, 66 % on volleyball): the
+  ranking's choice among skip candidates, as the design's C(ii).3 says.
+- Gate evidence that exists and separates them: the frequencies' own margin. Falsely accepted
+  zero-candidate leaves sit nearer the dead zone (luma DC / zone median 0.59-0.62 against
+  0.31-0.42 for the true ones, luma AC 0.66-0.71 against 0.35-0.40; cell SAD 1.9-2.7 bounds
+  against 0.95-1.6). The analysis search does not separate them (its SAD over the zero SAD:
+  median 1.00 for both kinds), nor the co-located skip context (0.87-0.99 for both).
+- The replayed loss is one frame's (0.04-0.16 % of J) while the loops lose about 2 % on these
+  clips: the replay does not carry a skipped block's error into the frames that predict from
+  it. Not measured which part of the loop's loss that is.
+- So the lever is the threshold itself (`decision.early_skip` under 1, and its role prefix),
+  ranked by loop: results below.
+
+**Design step "the reject ratio shared with `analysis_zero_prune`": measured, not shared.**
+The skip reject's ratio is 1.0 by the replay (1.1 doubles the J lost; under 1 rejects every
+static block). One shared parameter would switch the ranking's zero prune on at 1.0 wherever
+the skip test is on, so that was looped alone (targeted 12 clips, instructions, both sides
+`analysis.recon_reference=1`, commit 85efcc3b5; `scratch/early-static2/tg-{hevc,av1}-zp1.*`):
+`decision.analysis_zero_prune=1` at HEVC faster dJ +0.14 %, dCPU +0.71 %, score +0.36 [+0.08,
++0.58], FAST LOOP WORSE (11 of 12 clips cost instructions); AV1 veryfast dJ -0.14 %, dCPU
++1.06 %, score +0.47 [-0.16, +1.05]. Gathering the two SADs per leaf costs more than the
+pruned candidate saves. So the ratio stays the constant in `found_better`, and
+`decision.analysis_zero_prune` (0 in every preset) is a candidate for deletion with
+`analysis_sads`, not a home for the ratio. Not deleted on this branch (decision.rs is the
+ranking's; one exact change of its own).
+
+**Design step "the ranking reads the test's summary; `skip_no_refine_lambdas` and AV1's
+`pre_tx_skip` energy rule on dead-zone units, identity-checked": read, not built.**
+- No stream-identical conversion exists, by the code: the ranking's rule is `variance <
+  c * lambda * area` with lambda a continuous function of the quantizer; H.264's dead zone is
+  an integer threshold per QP (`H264Quantizer::zero_dc_threshold_4x4`: `((1 << qbits) - offset
+  - 1) / mf`, over 4), so `c * lambda / zone^2` is not one constant across QPs. AV1's energy
+  rule is `100 * sse < energy * area * q_index` (`nc-av1/src/backend/residual.rs:777`): linear
+  in the quantizer index, where a dead-zone square is quadratic in the step. A per-quantizer
+  constant would be identical and say nothing. The other codecs' lambda and dead-zone
+  definitions were not read.
+- The measures differ too: the test's summary is cell SADs and downscaled Hadamard peaks,
+  the ranking's is the block's variance at each candidate plus lambda times bits. Handing the
+  ranking the summary for the skip candidate changes its comparison with the other candidates
+  (which stay variances) unless every candidate is measured the same way: a stream-changing
+  rewrite of `choose_inter_mode`'s cost, to be looped, not an identity step.
+- What is exact and still open: a block the test DECLINED has had its candidate predicted
+  (`predict_at` wrote luma into the reconstruction) and its luma SAD taken; the ranking
+  predicts and measures that candidate again. Passing the declined candidate's prediction to
+  the ranking's cache (`Measurer`'s exact-luma cache) removes one prediction per declined
+  block with identical streams. Not built.
+
+**Targeted loops of `decision.early_skip`, ddd2be984** (the frequencies form; 12 targeted clips,
+instructions, both sides `analysis.recon_reference=1`; ranking only;
+`scratch/early-static2/tg-{hevc,av1,h264}-es.{log,json}`, per clip with `perclip.py`):
+
+| rung | early_skip | dJ | dCPU | score | the 4x4-SADs-first form |
+|---|--:|--:|--:|---|---|
+| HEVC faster | 1 | +0.35 % | -8.64 % | -2.30 [-3.83, -1.12] | -1.79 [-3.20, -0.61] |
+| HEVC faster | 0.75 | +0.28 % | -3.11 % | -0.68 [-1.33, -0.07] | |
+| AV1 veryfast | 1 | -0.01 % | -3.24 % | -1.86 [-3.11, -0.86] | -0.93 [-1.89, -0.18] |
+| AV1 veryfast | 0.75 | -0.03 % | -0.58 % | -0.36 [-1.04, +0.19] | |
+| H.264 veryfast | 1 | +0.32 % | -9.37 % | -2.95 [-6.31, -0.13] | -1.44 [-4.03, +0.75] |
+| H.264 medium | 1 | +0.25 % | -14.26 % | -2.87 [-5.52, -1.01] | -2.27 [-4.44, -0.68] |
+
+- Per clip dJ / dCPU at 1, HEVC faster: volleyball +1.88 / -12.1, crowd_pp22 +1.58 / -3.0,
+  fit_pan +1.52 / -3.3, otw399 +0.59 / -7.3, the rest within +0.34, drone -0.70 / -12.8.
+  AV1 veryfast: none over +0.46 (fit_pan). H.264 veryfast: volleyball +4.50 / -8.2, fit_pan
+  +1.48 / +5.2, fit_crowd +1.21 / +4.1, the rest within +0.60, otw399 -2.09 / -5.0; medium:
+  volleyball +2.76 / -12.6, fit_pan +1.21 / -0.6, crowd_pp22 +0.87 / -3.2.
+- The threshold 0.75 gives back most of the saving for little J (HEVC: fit_pan +0.15,
+  volleyball +0.84, crowd_pp22 still +1.05): not the losers' fix.
+- Still open: volleyball on every codec but AV1 (H.264 veryfast +4.50; its loss in the replay
+  is zero candidates with the static flag); H.264 veryfast still costs instructions on the
+  moving clips (fit_pan +5.2 %, mot20 +5.0 %, fit_crowd +4.1 %; not re-profiled since the
+  SAD rows went).
+
 ### Next steps (in order of expected value)
 
 0. The early test is landed and off; at SAD scale 2 it does not pass a screen (above). In

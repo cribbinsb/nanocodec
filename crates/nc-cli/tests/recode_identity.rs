@@ -12,7 +12,7 @@
 //! A re-code that replays the previous coding's decisions
 //! (`debug.replay_identity`: at the same plan, as `rate.recode_replay`
 //! does at a coarser one) must code them exactly as the coding it replays.
-//! Each holds with the early static test on (`decision.static_skip_early`,
+//! Each holds with the early static test on (`decision.early_skip`,
 //! on a still scene): a superblock it skipped before the partition plan is
 //! decided again by a replay, by the same test.
 use nc_common::{Picture, PlaneIndex};
@@ -75,9 +75,9 @@ const IDENTITY_MODES: [&str; 3] = [
     "debug.replay_identity",
 ];
 
-/// The early static test's scale in the cases that run it: wide enough to
-/// take the noisy static half.
-const EARLY_SCALE: f32 = 4.;
+/// The early skip test's threshold (dead zones) in the cases that run it:
+/// wide enough to take the noisy static half.
+const EARLY_SCALE: f32 = 2.;
 
 /// The stream and reconstructions of `codec`'s Default coded in `mode`,
 /// every frame once or, under an `identity` mode, twice; `early`: with the
@@ -104,7 +104,7 @@ fn coded<B: CodecBackend>(
         params.set(name, 1.);
     }
     if early {
-        params.set("decision.static_skip_early", EARLY_SCALE);
+        params.set("decision.early_skip", EARLY_SCALE);
     }
     let mut encoder = Encoder::<B>::new(EncoderConfig {
         codec,

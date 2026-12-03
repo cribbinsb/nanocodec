@@ -2,7 +2,7 @@
 //! (configuration, frame and macroblock calls, row filtering, frame end), each
 //! delegating to the coding modules beside this one.
 
-use super::inter::{SkipPrediction, inter_mv_bits};
+use super::inter::inter_mv_bits;
 use super::residual::H264Trellis;
 use super::stress::RandomSyntax;
 use super::{
@@ -15,9 +15,7 @@ use crate::cabac::{BinCosts, CabacEncoder, SliceKind};
 use crate::cavlc::{CavlcEncoder, CavlcScratch};
 use crate::chroma_offsets::{ChromaOffsets, pps_id};
 use crate::deblock::{DeblockControl, Deblocking, deblock_mb_row};
-use crate::macroblock::{
-    MbQuantizers, Prediction, Residual, ResidualKind, write_prediction, write_prediction_views,
-};
+use crate::macroblock::{MbQuantizers, Prediction, Residual, ResidualKind};
 use crate::mbqp::QpTracker;
 use crate::mc::McKernels;
 use crate::params::{Entropy, StreamParams, idr_slice_header, p_slice_header};
@@ -27,13 +25,13 @@ use crate::syntax::{CodedMb, write_skip_run};
 use crate::{H264Params, deblock};
 use core::cell::Cell;
 use nc_common::nal::{SEI_USER_DATA_UNREGISTERED, sei_rbsp, write_nal_unit};
-use nc_common::{BitWriter, Picture, PlaneIndex};
+use nc_common::{BitWriter, Picture};
 use nc_dsp::Dsp;
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, DecisionParams, EncoderConfig, FramePlan,
-    FrameType, Mv, PredictionMode, QuantParams, ReferenceChoice, RowFilter, StaticSkipTest,
-    long_term_slot, reference_slots, uses_long_term_slot,
+    FrameType, Mv, PredictionMode, QuantParams, ReferenceChoice, RowFilter, long_term_slot,
+    reference_slots, uses_long_term_slot,
 };
 
 impl CodecBackend for H264Backend {
@@ -374,47 +372,49 @@ impl CodecBackend for H264Backend {
         out.push(predicted.mvp);
     }
 
-    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        self.skip_mv_of(block)
+    /// Both predicted vectors from one read of the neighbours.
+    fn ranking_vectors(&mut self, block: &Block, out: &mut Vec<Mv>) -> Option<Mv> {
+        let predicted = self.predicted_vectors(block);
+        out.extend(predicted.skip);
+        out.push(predicted.mvp);
+        predicted.skip
     }
 
-    /// `P_Skip` takes the predicted vector, not zero (H.264 §8.4.1.1), so
-    /// the static skip is not the engine's zero-vector copy
-    /// (`CodecBackend::ZERO_STATIC_SKIP` stays false): the backend tests
-    /// that vector's prediction itself and the engine's shared test decides
-    /// only the blocks whose predicted vector is zero (`zero_skip_vector`).
-    //
-    // Inline hint: once the engine's leaf walk grew (rectangular leaves),
-    // LLVM stopped inlining this into the static-skip test of
-    // `decide_inter_leaf`. Without the hint H.264 Fast costs 0.1% more
-    // x86 instructions and 0.3-0.7% more Jetson cycles (crowd and bodycam
-    // 720p, 60 frames).
-    #[inline]
-    fn try_static_skip(
+    /// `P_Skip`'s vector is predicted from the neighbours (§8.4.1.1), so
+    /// it is the one vector the skip test can be asked at. Right of a
+    /// zero-vector `P_Skip` still to be written (`after_run`) it is zero:
+    /// neighbour A is available with reference 0 and a zero vector. `None`
+    /// where the selected reference does not allow `P_Skip`.
+    fn skip_vector(&mut self, block: &Block, after_run: usize) -> Option<Mv> {
+        if after_run > 0 {
+            return self.usable_skip(Mv::ZERO);
+        }
+        self.usable_skip(self.static_skip_mv(block))
+    }
+
+    /// The macroblock's prediction at `mv` (§8.4.2.2), as `P_Skip` at
+    /// that vector reconstructs it.
+    fn predict_at(
         &mut self,
         block: &Block,
-        source: &nc_common::Source<'_>,
+        mv: Mv,
         reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
         recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> Option<Mv> {
-        let forced = test.within_noise || test.repeat;
-        if !forced && test.limits.is_none() {
-            return None;
+    ) -> bool {
+        self.predict_skip_planes(block, mv, reference, planes, recon)
+    }
+
+    /// The skip syntax is `P_Skip` (§7.3.5, `mb_skip_flag` / `mb_skip_run`),
+    /// which carries no vector: only a block whose predicted skip vector
+    /// is `mv` is armed. The next `encode_block` writes it and nothing
+    /// else; the engine's skip test wrote its reconstruction.
+    fn arm_skip(&mut self, block: &Block, mv: Mv) -> bool {
+        let armed = self.skip_vector(block, 0) == Some(mv);
+        if armed {
+            self.static_skip = Some(Self::mb_index(block));
         }
-        let pos = (block.x, block.y);
-        let skip = self.static_skip_mv(block);
-        let prediction = self.static_skip_holds(pos, skip, (source, reference), test)?;
-        match prediction {
-            SkipPrediction::Reference(luma, chroma) => {
-                write_prediction_views(recon, pos, &luma, &chroma);
-            }
-            SkipPrediction::Interpolated => {
-                write_prediction(recon, &self.static_pred, pos.0, pos.1);
-            }
-        }
-        self.static_skip = Some(Self::mb_index(block));
-        Some(skip)
+        armed
     }
 
     fn dead_zones(&self) -> Option<[f32; 2]> {
@@ -428,46 +428,13 @@ impl CodecBackend for H264Backend {
     }
 
     /// Skip runs need the neighbour SAD screen off (`h264.skip_pred_sad`):
-    /// it records each tested macroblock's SAD, which a run's members,
-    /// tested without side effects, would leave out.
+    /// it records each coded macroblock's SAD, which a run's members,
+    /// never coded one by one, would leave out. One skip symbol per
+    /// macroblock (CABAC `mb_skip_flag` with the neighbours' contexts,
+    /// §9.3.3.1.1.1; CAVLC `mb_skip_run`, §7.3.4) is what makes a run
+    /// cheaper to write than its members.
     fn codes_skip_runs(&self) -> bool {
         self.tuning.skip_pred_sad <= 0.0 && self.random.is_none()
-    }
-
-    /// A macroblock right of a zero-vector `P_Skip` has a zero skip vector
-    /// (§8.4.1.1: neighbour A is available with reference 0 and a zero
-    /// vector); the first of a run asks its coded neighbours. Never with
-    /// the neighbour SAD screen on (`h264.skip_pred_sad`): it reads and
-    /// records each tested macroblock's SAD in the backend's own test, so
-    /// the shared test must not decide the block.
-    fn zero_skip_vector(&mut self, block: &Block, after_run: usize) -> bool {
-        self.tuning.skip_pred_sad <= 0.0
-            && (after_run > 0 || self.static_skip_mv(block) == Mv::ZERO)
-    }
-
-    fn joins_skip_run(
-        &mut self,
-        block: &Block,
-        (source, reference): (&nc_common::Source<'_>, &Picture),
-        test: StaticSkipTest,
-        after_run: usize,
-    ) -> bool {
-        if !(test.within_noise || test.repeat) && test.limits.is_none() {
-            return false;
-        }
-        if !self.zero_skip_vector(block, after_run) {
-            return false;
-        }
-        // The engine's shared static test already decided the zero vector.
-        if let Some(verdict) = test
-            .zero_residual
-            .filter(|_| !(test.within_noise || test.repeat))
-        {
-            return verdict;
-        }
-        let pos = (block.x, block.y);
-        self.static_skip_holds(pos, Mv::ZERO, (source, reference), test)
-            .is_some()
     }
 
     fn code_skip_run(&mut self, start: &Block, count: usize) {
@@ -484,23 +451,6 @@ impl CodecBackend for H264Backend {
                 for i in 0..count {
                     self.write_coded(&CodedMb::Skip(Mv::ZERO), (col + i, row));
                 }
-            }
-        }
-    }
-
-    fn copy_skip_run(&self, start: &Block, count: usize, reference: &Picture, recon: &mut Picture) {
-        for (plane, side) in [
-            (PlaneIndex::Y, MB_SIZE),
-            (PlaneIndex::U, MB_SIZE / 2),
-            (PlaneIndex::V, MB_SIZE / 2),
-        ] {
-            let scale = MB_SIZE / side;
-            let (x, y) = (start.x / scale, start.y / scale);
-            let columns = x..x + side * count;
-            let from = reference.plane(plane).view();
-            let mut to = recon.plane_mut(plane).view_mut();
-            for r in y..y + side {
-                to.row_mut(r)[columns.clone()].copy_from_slice(&from.row(r)[columns.clone()]);
             }
         }
     }

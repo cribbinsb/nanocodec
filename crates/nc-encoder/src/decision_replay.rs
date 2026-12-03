@@ -457,8 +457,9 @@ impl<B: CodecBackend> Encoder<B> {
         // The label dump's record of the leaf: no decision ran, so no
         // search positions.
         let positions = self.decision_scratch.search_positions();
-        let static_trial =
-            inter.and_then(|frame| self.open_static_trial(&node, frame, (source, reference)));
+        let static_trial = inter.and_then(|frame| {
+            self.open_static_trial(&node, frame, (source, reference, &mut *recon))
+        });
         let selected: Option<&Picture> = inter.map(|_| match decision.reference {
             ReferenceChoice::Secondary => {
                 secondary.expect("only frames with a secondary reference choose it")

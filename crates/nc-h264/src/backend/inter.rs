@@ -4,17 +4,17 @@
 use super::{H264Backend, MB_SIZE, MbChoice, PredictedVectors, PredictionCache};
 use crate::macroblock::{
     Prediction, Residual, ResidualSkip, copy_prediction_views, inter_residual_skip,
-    inter_residual_skip_views, predict_inter, predict_inter_chroma, residual_skip_views,
-    residual_skip_within, write_prediction_views,
+    inter_residual_skip_views, predict_inter, predict_inter_chroma, write_chroma_prediction,
+    write_luma_prediction, write_prediction_views,
 };
 use crate::mbinfo::{MbPartition, Neighbours};
-use crate::mc::{MacroblockViews, whole_sample_macroblock};
+use crate::mc::MacroblockViews;
 use crate::mvpred::{predict_16x16, skip_mv_from};
 use crate::partition::{SplitSearch, choose_partition, mvd_bits};
 use crate::syntax::{CodedMb, ref_idx_ctx, ref_idx_first_inc};
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;
-use nc_encoder::{Block, CodecBackend, Mv, PredictionMode, StaticSkipTest};
+use nc_encoder::{Block, CodecBackend, Mv, PredictionMode};
 
 #[inline]
 pub(super) fn inter_mv_bits(mv: Mv, mvp: Mv, overhead: f32) -> f32 {
@@ -257,7 +257,7 @@ impl H264Backend {
     }
 
     /// `skip` where the selected reference allows `P_Skip` (index 0).
-    fn usable_skip(&self, skip: Mv) -> Option<Mv> {
+    pub(super) fn usable_skip(&self, skip: Mv) -> Option<Mv> {
         (self.selected_ref == 0).then_some(skip)
     }
 
@@ -340,57 +340,34 @@ impl H264Backend {
         skip
     }
 
-    /// The static skip's test of the macroblock at `pos` with skip vector
-    /// `skip` (`CodecBackend::try_static_skip`): its prediction where the
-    /// skip codes no residual, else `None`. A block within the camera's
-    /// noise, of a repeat frame, or that the engine's shared static test
-    /// accepted (`test.zero_residual`) passes at a whole-sample zero vector;
-    /// at another skip vector the block passes the same SAD bounds here, on
-    /// that vector's prediction (`P_Skip`'s vector is predicted, §8.4.1.1). A
-    /// whole-sample vector is tested and later copied straight from the
-    /// reference: no prediction buffer, one copy instead of two.
-    pub(super) fn static_skip_holds<'r>(
+    /// The prediction of `planes` of macroblock `block` at `mv`, written
+    /// into `recon` (`CodecBackend::predict_at`); `false` for a block that
+    /// is not one macroblock.
+    pub(super) fn predict_skip_planes(
         &mut self,
-        pos: (usize, usize),
-        skip: Mv,
-        (source, reference): (&Source<'_>, &'r Picture),
-        test: StaticSkipTest,
-    ) -> Option<SkipPrediction<'r>> {
-        // The engine's shared test of the zero vector found a residual.
-        if test.zero_residual == Some(false) && skip == Mv::ZERO && !test.within_noise {
-            return None;
+        block: &Block,
+        mv: Mv,
+        reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
+        recon: &mut Picture,
+    ) -> bool {
+        if block.width() != MB_SIZE || block.height() != MB_SIZE {
+            return false;
         }
-        let views = whole_sample_macroblock(reference, pos, skip);
-        let accepted = test.within_noise || test.repeat || test.zero_residual == Some(true);
-        if accepted && skip == Mv::ZERO {
-            // The engine's noise skip and static test tested the zero vector
-            // (a repeat frame copies it); P_Skip codes it only where the
-            // skip vector predicted from the neighbours (§8.4.1.1) is zero,
-            // as it is throughout a repeat frame's all-skip picture.
-            if let Some((luma, chroma)) = views {
-                return Some(SkipPrediction::Reference(luma, chroma));
+        let (x, y) = (block.x, block.y);
+        match planes {
+            nc_encoder::SkipPlanes::Luma => {
+                let luma = reference.plane(PlaneIndex::Y);
+                self.mc
+                    .luma_16x16(luma, x, y, mv, &mut self.static_pred.luma);
+                write_luma_prediction(recon, &self.static_pred, x, y);
+            }
+            nc_encoder::SkipPlanes::Chroma => {
+                predict_inter_chroma(&self.mc, reference, x, y, mv, &mut self.static_pred);
+                write_chroma_prediction(recon, &self.static_pred, x, y);
             }
         }
-        let limits = test.limits?;
-        if let Some((luma, chroma)) = views {
-            let zero = residual_skip_views(&self.dsp, source, pos, &luma, &chroma, limits);
-            let zero = self.screen_luma(pos, zero, limits[0]);
-            zero.all()
-                .then_some(SkipPrediction::Reference(luma, chroma))
-        } else {
-            predict_inter(
-                &self.mc,
-                reference,
-                pos.0,
-                pos.1,
-                &[skip; 4],
-                &mut self.static_pred,
-            );
-            let zero =
-                residual_skip_within(&self.dsp, source, &self.static_pred, pos.0, pos.1, limits);
-            let zero = self.screen_luma(pos, zero, limits[0]);
-            zero.all().then_some(SkipPrediction::Interpolated)
-        }
+        true
     }
 
     #[inline(never)]
@@ -423,13 +400,4 @@ impl H264Backend {
         let (col, row) = Self::mb_index(block);
         Neighbours::of(&self.mbs, self.params.mb_cols, col, row)
     }
-}
-
-/// Where an accepted static skip's prediction is
-/// ([`H264Backend::static_skip_holds`]).
-pub(super) enum SkipPrediction<'r> {
-    /// The reference's own blocks (a whole-sample vector).
-    Reference(PlaneView<'r>, [PlaneView<'r>; 2]),
-    /// Interpolated into the backend's `static_pred`.
-    Interpolated,
 }

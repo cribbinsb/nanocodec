@@ -4,9 +4,11 @@
 
 use super::intra::RankedLuma;
 use super::mode_info::ModeCosts;
-use super::residual::copy_block_in;
+use super::residual::{copy_block_in, copy_plane_in, plane_area};
 use super::residual_skip::TrialPlanes;
-use super::{MIN_INTER_INTRA_DC_AREA, MV_PER_ENGINE_MV, MV_UNITS_PER_SAMPLE, Vp9Backend};
+use super::{
+    ArmedSkip, MIN_INTER_INTRA_DC_AREA, MV_PER_ENGINE_MV, MV_UNITS_PER_SAMPLE, Vp9Backend,
+};
 use crate::inter_pred::BlockPosition;
 use crate::mvref::MvRefs;
 use crate::transform::Rounding;
@@ -14,7 +16,7 @@ use crate::types::{InterMode, MI_SIZE, Mv};
 use crate::{contexts, inter_pred, motion, recon};
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_encoder::Mv as EngineMv;
-use nc_encoder::{Block, CodecBackend, ReferenceChoice};
+use nc_encoder::{Block, CodecBackend, ReferenceChoice, SkipPlanes};
 
 impl Vp9Backend {
     /// With 1/8 precision allowed near the block's reference vector, the
@@ -319,15 +321,140 @@ impl Vp9Backend {
         inside.then_some(stats)
     }
 
+    /// What an armed skip of `block` at the engine's `mv` codes where its
+    /// reconstruction is the skip candidate's prediction
+    /// ([`Self::predict_skip_planes`]): the inter mode, the vector, the
+    /// block's reference vectors and the filter, as
+    /// [`Self::predict_inter_block`] returns them. `None` where no mode
+    /// codes the vector ([`new_mv_codable`]).
+    ///
+    /// The vector is the one `mv` codes ([`Self::coded_vector`]) in its
+    /// cheapest mode, without the 1/8 refinement; the filter is the
+    /// frame's, or on a switchable frame the regular one (the block's
+    /// `inter_mode` and `interp_filter`, VP9 §6.4.16, as
+    /// `write_mode_info` writes them). Both searches weigh luma errors
+    /// against the source ([`Self::refine_high_precision`],
+    /// [`Self::choose_filter`]), which the skip test does not hand over
+    /// with its candidate, and the block must code exactly what was
+    /// predicted; AV1 codes its armed skips with the regular filter for
+    /// the same reason.
+    pub(super) fn skip_coding(
+        &mut self,
+        block: &Block,
+        mv: EngineMv,
+    ) -> Option<(InterMode, Mv, MvRefs, nc_dsp::Vp9Filter)> {
+        let refs = self.refs_for(block);
+        let mv = self.coded_vector(&refs, mv);
+        let allow_hp = self.header.allow_hp;
+        let mode = cheapest_inter_mode(&self.mode_costs, &refs, mv, allow_hp).0;
+        if mode == InterMode::New && !new_mv_codable(&refs, mv, allow_hp) {
+            return None;
+        }
+        let filter = self
+            .header
+            .interp_filter
+            .unwrap_or(nc_dsp::Vp9Filter::Regular);
+        Some((mode, mv, refs, filter))
+    }
+
+    /// The prediction of `planes` of `block` at the skip candidate `mv`
+    /// from `reference`, written into `recon`: what the block armed at
+    /// `mv` then codes with no residual ([`Self::skip_coding`];
+    /// `CodecBackend::predict_at`). `false`, with nothing written, where
+    /// that does not hold:
+    /// - under the syntax stress test, which draws its own modes, vectors
+    ///   and filters;
+    /// - under spatial layers, whose reference may be another layer's
+    ///   picture at another size ([`Self::active_reference`]), not the
+    ///   picture the engine hands over;
+    /// - while the engine has selected another reference than the primary
+    ///   one its skip test reads;
+    /// - where no mode codes the vector.
+    pub(super) fn predict_skip_planes(
+        &mut self,
+        block: &Block,
+        mv: EngineMv,
+        reference: &Picture,
+        planes: SkipPlanes,
+        recon: &mut Picture,
+    ) -> bool {
+        let previous = self.skip_prediction.take();
+        if self.random.is_some()
+            || self.spatial.is_some()
+            || self.active_ref != ReferenceChoice::Primary
+        {
+            return false;
+        }
+        let Some((_, coded, _, filter)) = self.skip_coding(block, mv) else {
+            return false;
+        };
+        let position = self.position(block);
+        let ref_size = (position.width, position.height);
+        // The packed prediction no longer holds the block last measured.
+        self.scratch.prediction_luma = None;
+        // Packed as the block's saved prediction: luma, then chroma.
+        let mut offset = match planes {
+            SkipPlanes::Luma => 0,
+            SkipPlanes::Chroma => plane_area(block, PlaneIndex::Y),
+        };
+        for &plane in planes.planes() {
+            let area = plane_area(block, plane);
+            let samples = &mut self.scratch.prediction[offset..offset + area];
+            inter_pred::predict_with_ref_size(
+                &self.dsp,
+                reference,
+                ref_size,
+                plane,
+                &position,
+                coded,
+                filter,
+                &mut self.inter,
+                samples,
+            );
+            copy_plane_in(&self.dsp, block, plane, samples, recon);
+            offset += area;
+        }
+        // Chroma completes the luma just predicted for the same candidate.
+        let origin = (block.x, block.y);
+        let complete =
+            planes == SkipPlanes::Luma || previous == Some((origin, mv, SkipPlanes::Luma));
+        self.skip_prediction = complete.then_some((origin, mv, planes));
+        true
+    }
+
+    /// Take the arming of `block`, if it is the block armed as a skip
+    /// (`CodecBackend::arm_skip`). Its coding, like any block's, ends the
+    /// skip candidate's prediction in the reconstruction.
+    pub(super) fn take_armed_skip(&mut self, block: &Block) -> Option<ArmedSkip> {
+        self.skip_prediction = None;
+        self.armed_skip
+            .take()
+            .filter(|armed| armed.origin == (block.x, block.y))
+    }
+
+    /// Predict inter `block` at the engine's `mv` (or as `replayed`) into
+    /// `recon` and the saved prediction, choosing its coded vector, mode
+    /// and filter, which are returned with its reference vectors.
+    ///
+    /// An `armed` skip whose candidate the skip test predicted keeps that
+    /// prediction, already in `recon`, and only reports what it codes
+    /// ([`Self::skip_coding`]): it codes no residual, so nothing reads the
+    /// saved prediction.
     pub(super) fn predict_inter_block(
         &mut self,
         block: &Block,
         position: &BlockPosition,
-        (mv, replayed): (EngineMv, Option<(Mv, nc_dsp::Vp9Filter)>),
+        (mv, replayed, armed): (EngineMv, Option<(Mv, nc_dsp::Vp9Filter)>, Option<ArmedSkip>),
         source: &Source<'_>,
         engine_ref: &Picture,
         recon: &mut Picture,
     ) -> (InterMode, Mv, MvRefs, nc_dsp::Vp9Filter) {
+        let kept = armed
+            .filter(|armed| armed.predicted && self.active_ref == ReferenceChoice::Primary)
+            .and_then(|_| self.skip_coding(block, mv));
+        if let Some(kept) = kept {
+            return kept;
+        }
         let refs = self.refs_for(block);
         let (held_pic, ref_size) = self.active_reference();
         let ref_pic = held_pic.as_deref().unwrap_or(engine_ref);

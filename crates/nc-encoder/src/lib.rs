@@ -152,7 +152,7 @@ mod zero_residual;
 pub use backend::{
     BlockDecision, CodecBackend, DEFAULT_LOOP_FILTER_REACH, FilterWork, FinalCandidate, FramePlan,
     FrameType, NodeTrialParts, NodeTrialSummary, PictureUse, PredictionMode, ReferenceChoice,
-    SpatialLayerFrame,
+    SkipPlanes, SpatialLayerFrame,
 };
 pub use block_error::{block_sse, block_sse_rect, quadrant_sse};
 pub use cdef_model::{
@@ -236,7 +236,6 @@ pub use session_switches::SessionSwitches;
 pub use shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 pub use source_reach::SourceReach;
 pub use still_camera::still_camera_params;
-pub use still_skip::StaticSkipTest;
 pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
 pub use timeline::MICROS_PER_SECOND;
 pub use transplant::{PartitionLog, PartitionLogError};

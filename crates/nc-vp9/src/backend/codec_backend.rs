@@ -9,10 +9,11 @@ use super::references::{BackendSpatial, BlockRefs, HeldReference, LayerGrids, Re
 use super::residual::Vp9Trellis;
 use super::residual_skip::{QUAD_SADS, ResidualDrop, TrialPlanes};
 use super::{
-    AC_Q_PER_SAMPLE_STEP, BLOCK_QP_LOG2, ContextUse, DEFAULT_PARAMS, KEY_STEP_SCALE_DENOMINATOR,
-    LeafPrediction, MAX_BLOCK_AREA, MAX_BLOCK_SAMPLES, MAX_TX_AREA, MAX_TX_BLOCKS, QINDEX_MAX,
-    QuantizerMode, RATE_MODEL, Scratch, THREE_LAYER_S0_MIN_SEGMENT_OFFSET, VISIBLE_MULTIPLE,
-    Vp9Backend, Vp9LeafChoices, coded_size, final_cost, node_trial, scaled_qindex,
+    AC_Q_PER_SAMPLE_STEP, ArmedSkip, BLOCK_QP_LOG2, ContextUse, DEFAULT_PARAMS,
+    KEY_STEP_SCALE_DENOMINATOR, LeafPrediction, MAX_BLOCK_AREA, MAX_BLOCK_SAMPLES, MAX_TX_AREA,
+    MAX_TX_BLOCKS, QINDEX_MAX, QuantizerMode, RATE_MODEL, Scratch,
+    THREE_LAYER_S0_MIN_SEGMENT_OFFSET, VISIBLE_MULTIPLE, Vp9Backend, Vp9LeafChoices, coded_size,
+    final_cost, node_trial, scaled_qindex,
 };
 use crate::backend::Vp9Params;
 use crate::bool_coder::BitSink;
@@ -227,7 +228,8 @@ impl CodecBackend for Vp9Backend {
             dsp: nc_dsp::Dsp::new(),
             node_trials: node_trial::NodeTrials::default(),
             last_block_skipped: false,
-            repeat_block: None,
+            armed_skip: None,
+            skip_prediction: None,
             filter_effort: FilterEffort::FULL,
         })
     }
@@ -645,21 +647,40 @@ impl CodecBackend for Vp9Backend {
 
     /// `NEARESTMV` (`final_cost.rs`): the winner walk keeps it, and the
     /// final decision stage sets it against the ranking's winner.
-    fn skip_vector(&mut self, block: &Block) -> Option<EngineMv> {
+    fn skip_vector(&mut self, block: &Block, _after_run: usize) -> Option<EngineMv> {
         Some(self.nearest_vector(block))
     }
-
-    /// A static skip is `ZEROMV` with no residual, a skip block (VP9
-    /// §6.4.6), whatever the candidates are; so are a repeat frame's blocks.
-    const ZERO_STATIC_SKIP: bool = true;
 
     /// None under the syntax stress test, which draws its own decisions.
     fn takes_static_skips(&self) -> bool {
         self.random.is_none()
     }
 
-    fn arm_static_skip(&mut self, block: &Block) {
-        self.repeat_block = Some((block.x, block.y));
+    /// The engine's skip: the block at `mv` with no residual, a skip block
+    /// (VP9 §6.4.6), whatever the candidates are; so are a repeat frame's
+    /// blocks, at the zero vector. A block whose candidate this backend
+    /// just predicted into the reconstruction, luma and chroma
+    /// (`predict_at`), keeps that prediction (`ArmedSkip::predicted`).
+    fn arm_skip(&mut self, block: &Block, mv: EngineMv) -> bool {
+        let origin = (block.x, block.y);
+        let predicted =
+            self.skip_prediction.take() == Some((origin, mv, nc_encoder::SkipPlanes::Chroma));
+        self.armed_skip = Some(ArmedSkip { origin, predicted });
+        true
+    }
+
+    /// The prediction an armed skip at `mv` then codes, with the frame's
+    /// filter or the regular one (`predict_skip_planes`, which says where
+    /// it does not predict).
+    fn predict_at(
+        &mut self,
+        block: &Block,
+        mv: EngineMv,
+        reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
+        recon: &mut Picture,
+    ) -> bool {
+        self.predict_skip_planes(block, mv, reference, planes, recon)
     }
 
     /// The inter dead zones of the luma and chroma 8x8 transforms
@@ -862,7 +883,8 @@ impl CodecBackend for Vp9Backend {
         // Per-block state of the last frame: a repeat decision belongs to
         // one block of the frame that made it.
         self.final_scratch.begin_frame();
-        self.repeat_block = None;
+        self.armed_skip = None;
+        self.skip_prediction = None;
         self.ranked_luma = None;
         self.planned_luma = None;
         self.scratch.prediction_luma = None;
@@ -956,6 +978,7 @@ impl CodecBackend for Vp9Backend {
         let tx = self.largest_tx(block, decision);
         let replayed = self.replay_choices.take();
         let (forced_inter, forced_modes) = LeafPrediction::forced(replayed);
+        let armed = self.take_armed_skip(block);
         let inter = match decision.mode {
             PredictionMode::IntraDc => None,
             PredictionMode::Inter(mv) => {
@@ -963,7 +986,7 @@ impl CodecBackend for Vp9Backend {
                 Some(self.predict_inter_block(
                     block,
                     &position,
-                    (mv, forced_inter),
+                    (mv, forced_inter, armed),
                     source,
                     engine_ref,
                     recon,
@@ -973,8 +996,7 @@ impl CodecBackend for Vp9Backend {
         let intra_modes = inter
             .is_none()
             .then(|| forced_modes.unwrap_or_else(|| self.intra_modes(block, tx, source, recon)));
-        let repeat = self.repeat_block.take() == Some((block.x, block.y));
-        let drop_residual = repeat
+        let drop_residual = armed.is_some()
             || self
                 .random
                 .as_mut()

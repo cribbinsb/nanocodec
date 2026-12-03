@@ -16,7 +16,7 @@ use crate::obu::FrameKind;
 use crate::tx_partition::TxSplit;
 use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::av1_mc::filter::Av1Filter;
-use nc_encoder::{Block, BlockDecision, PredictionMode, ReferenceChoice};
+use nc_encoder::{Block, BlockDecision, Mv, PredictionMode, ReferenceChoice};
 
 impl Av1Backend {
     /// Code `block` at `block_q_idx` with its chosen prediction: residuals,
@@ -229,6 +229,27 @@ impl Av1Backend {
 
     #[allow(clippy::inline_always)]
     #[inline(always)]
+    /// The single-reference prediction of `planes` of `block` at `mv`
+    /// with the regular filter, written into `recon`
+    /// (`CodecBackend::predict_at`).
+    pub(super) fn predict_skip_planes(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
+        recon: &mut Picture,
+    ) {
+        let prediction = Prediction::Inter {
+            reference,
+            mv: to_av1_mv(mv),
+            filter: Av1Filter::Regular,
+        };
+        for &plane in planes.planes() {
+            self.predict_plane(block, plane, &prediction, recon);
+        }
+    }
+
     pub(super) fn choose_block_prediction<'a>(
         &mut self,
         block: &Block,

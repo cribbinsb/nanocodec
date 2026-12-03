@@ -54,18 +54,15 @@ impl<B: CodecBackend> Encoder<B> {
             self.window = window;
             return None;
         }
-        // The static skip proves a zero residual at the frame quantizer; a
+        // The skip test proves a zero residual at the frame quantizer; a
         // block coded finer than the frame (`refined`) may well code one.
-        let skip_allowed = !refined
-            && refresh.is_none_or(|w| {
-                self.backend
-                    .static_skip_vector(node)
-                    .is_some_and(|mv| w.allows(node, mv))
-            });
         // Skip testing, motion ranking and pricing share one analysis verdict.
         let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, node));
-        let static_skip = skip_allowed
-            .then(|| self.try_static_skip(node, frame, (source, reference), recon, static_block))
+        let static_skip = (!refined)
+            .then(|| {
+                let offer = (static_block, refresh);
+                self.try_static_skip(node, frame, (source, reference), recon, offer)
+            })
             .flatten();
         let mode = if let Some(skip) = static_skip {
             self.code_static_skip(node, skip, (source, reference), recon);

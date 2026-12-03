@@ -205,10 +205,8 @@ impl BlockCoder {
 
     /// The switchable filter of an inter block coding its filter in
     /// `context` ([`FilterSearch`]), with every plane predicted by it into
-    /// `self.prediction` and their errors. A vector that is whole-sample in
-    /// every plane predicts alike with every filter, so it takes the
-    /// cheapest symbol; one that is whole-sample in luma only keeps regular
-    /// (only its chroma could differ: not worth a search).
+    /// `self.prediction` and their errors. A whole-sample vector is not
+    /// searched ([`whole_sample_filter`]).
     #[allow(
         clippy::too_many_lines,
         reason = "the candidate search uses the same source window and prediction scratch"
@@ -232,15 +230,8 @@ impl BlockCoder {
                 .expect("switchable candidates");
             f64::from(bits[symbol])
         };
-        if mv.0 % CHROMA_WHOLE_SAMPLE == 0 && mv.1 % CHROMA_WHOLE_SAMPLE == 0 {
-            let cheapest = InterpFilter::SWITCHABLE
-                .into_iter()
-                .min_by(|&a, &b| symbol_cost(a).total_cmp(&symbol_cost(b)))
-                .expect("switchable filters");
-            return Ok((cheapest, plane_sse));
-        }
-        if mv.0 % LUMA_WHOLE_SAMPLE == 0 && mv.1 % LUMA_WHOLE_SAMPLE == 0 {
-            return Ok((InterpFilter::Regular, plane_sse));
+        if let Some(filter) = whole_sample_filter(mv, &bits) {
+            return Ok((filter, plane_sse));
         }
         let lambda = self.lambda();
         let search = self.options.filter_search;
@@ -347,4 +338,23 @@ impl BlockCoder {
         }
         Ok(())
     }
+}
+
+/// The switchable filter of a block at a whole-sample vector `mv`, which
+/// no search chooses (`bits`: each symbol's, in [`InterpFilter::SWITCHABLE`]
+/// order). A vector that is whole-sample in every plane predicts alike
+/// with every filter, so it takes the cheapest symbol; one that is
+/// whole-sample in luma only keeps regular (only its chroma could differ:
+/// not worth a search). `None` for any other vector.
+pub(super) fn whole_sample_filter(mv: (i32, i32), bits: &[f32]) -> Option<InterpFilter> {
+    let whole = |unit: i32| mv.0 % unit == 0 && mv.1 % unit == 0;
+    if whole(CHROMA_WHOLE_SAMPLE) {
+        let cheapest = InterpFilter::SWITCHABLE
+            .into_iter()
+            .zip(bits)
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .expect("switchable filters");
+        return Some(cheapest.0);
+    }
+    whole(LUMA_WHOLE_SAMPLE).then_some(InterpFilter::Regular)
 }

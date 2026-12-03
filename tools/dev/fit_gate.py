@@ -412,6 +412,23 @@ def main(argv: list[str] | None = None) -> None:
                         "records made with --sample 1)")
     f.add_argument("--band", help="static: HI,T,low|ac: also accept within HI bounds where the "
                                   "low frequencies are within T dead zones")
+    f.add_argument("--skip-vector", choices=fit_gate_static.SKIP_VECTORS, default="zero",
+                   help="static: where the codec's skip vector is not zero: test the zero "
+                        "vector, do not offer, or test at that vector (fit_gate_static.py)")
+    f.add_argument("--context", choices=fit_gate_static.CONTEXTS, default="analysis",
+                   help="static: the free gate at a skip vector that is not zero: the analysis "
+                        "vector agrees, openh264's skip context, or either")
+    f.add_argument("--better", type=float, default=0.0,
+                   help="static: do not offer a leaf whose analysis SAD times this is under its "
+                        "skip candidate's luma SAD (the search found a materially better match)")
+    f.add_argument("--analysis-reject", type=float, default=0.0,
+                   help="static: a leaf offered on its analysis vector stays offered only "
+                        "where its analysis SAD is within this many 4x4 luma bounds a 4x4 block")
+    f.add_argument("--scene-small", action="store_true",
+                   help="static: a skip candidate under a sample is offered by the --offer "
+                        "rule (the scene gate), not by the analysis vector")
+    f.add_argument("--sad-accept", action="store_true",
+                   help="static: openh264's cheap accept (SAD under the neighbours' skip SAD)")
     f.add_argument("--offer", choices=fit_gate_static.OFFERS, default="static",
                    help="static: the leaves offered the test (pre-analysis static, default) "
                    "or every covered leaf (the test before the motion search)")

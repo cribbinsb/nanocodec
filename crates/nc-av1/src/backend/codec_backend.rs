@@ -686,18 +686,36 @@ impl CodecBackend for Av1Backend {
         Some(cost + self.lambda() * mode_bits)
     }
 
-    /// A static skip is a block at the zero vector with no residual,
-    /// whatever the candidates are; also the engine's noise skip.
-    const ZERO_STATIC_SKIP: bool = true;
-
     /// None against a held reference, which predicts scaled, not from the
     /// picture the engine tests and copies.
     fn takes_static_skips(&self) -> bool {
         self.held_reference().is_none()
     }
 
-    fn arm_static_skip(&mut self, block: &Block) {
+    /// A static skip is a block at the zero vector with no residual,
+    /// whatever the candidates are; also the engine's noise skip.
+    fn arm_skip(&mut self, block: &Block, _mv: Mv) -> bool {
         self.still_skipped = Some((block.x, block.y));
+        true
+    }
+
+    /// With the regular filter, which an armed skip then codes
+    /// (`choose_interp_filter`). Not under the syntax stress test, which
+    /// draws its own filters, nor against a held reference, which predicts
+    /// scaled.
+    fn predict_at(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
+        recon: &mut Picture,
+    ) -> bool {
+        if self.random.is_some() || self.held_reference().is_some() {
+            return false;
+        }
+        self.predict_skip_planes(block, mv, reference, planes, recon);
+        true
     }
 
     fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
@@ -746,7 +764,7 @@ impl CodecBackend for Av1Backend {
 
     /// `NEARESTMV` (`final_cost.rs`): the winner walk keeps it, and the
     /// final decision stage sets it against the ranking's winner.
-    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+    fn skip_vector(&mut self, block: &Block, _after_run: usize) -> Option<Mv> {
         Some(self.nearest_vector(block))
     }
 

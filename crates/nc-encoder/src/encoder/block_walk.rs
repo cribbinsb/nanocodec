@@ -197,12 +197,6 @@ impl<B: CodecBackend> Encoder<B> {
                 PricingHint::NONE,
             ),
             Some(frame) => {
-                let pictures = FramePictures {
-                    source,
-                    reference,
-                    secondary,
-                    recon: &mut *recon,
-                };
                 let clean = region == RefreshRegion::Clean;
                 // Rank modes with the λ of the quantizer the block is coded
                 // at: λ scales with the squared step (one frame λ would rank
@@ -217,7 +211,13 @@ impl<B: CodecBackend> Encoder<B> {
                 if self.decision_params.ssim_rd_strength > 0.0 {
                     self.frame_decision_params.lambda_scale *= self.activity_map.block_scale(&node);
                 }
-                static_trial = self.open_static_trial(&node, frame, (source, reference));
+                static_trial = self.open_static_trial(&node, frame, (source, reference, recon));
+                let pictures = FramePictures {
+                    source,
+                    reference,
+                    secondary,
+                    recon: &mut *recon,
+                };
                 let decided =
                     self.decide_inter_leaf(&node, planned, frame, pictures, clean, qp_offset < 0);
                 if self.spatial.is_some() {

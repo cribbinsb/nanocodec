@@ -1004,3 +1004,41 @@ fn rd_split_spatial_layers_round_trip() {
         );
     }
 }
+
+/// A smooth picture drifting one luma sample (half a chroma sample) a
+/// frame: its blocks' skip candidate is then no whole-sample copy.
+fn drifting(width: usize, height: usize, frame: usize) -> Picture {
+    let mut picture = Picture::new(width, height, 0).unwrap();
+    for plane in PlaneIndex::ALL {
+        let scale = 1 + usize::from(plane != PlaneIndex::Y);
+        let mut view = picture.plane_mut(plane).view_mut();
+        for y in 0..view.height() {
+            for (x, sample) in view.row_mut(y).iter_mut().enumerate() {
+                let (u, v) = ((x * scale + frame) as f32, (y * scale) as f32);
+                let wave = 60. * (u * 0.13).sin() + 40. * (v * 0.11 + u * 0.05).cos();
+                *sample = (128. + wave + 8. * plane as usize as f32) as u8;
+            }
+        }
+    }
+    picture
+}
+
+/// The engine's skip test at a candidate the codec predicts
+/// (`decision.early_skip`;
+/// `CodecBackend::predict_at`), with a frame filter and switchable ones:
+/// the stream decodes to the reconstruction.
+#[test]
+fn skips_at_predicted_candidates_decode_exactly() {
+    for filter in [1., 3.] {
+        let params = [("vp9.interp_filter", filter), ("decision.early_skip", 1.)];
+        let (packets, recons, _) = coded_sequence_of(drifting, (192, 128), 1, &params, None);
+        let mut decoder = Decoder::new();
+        for (packet, recon) in packets.iter().zip(&recons) {
+            assert_eq!(
+                &bytes(&decoder.decode(packet).unwrap()),
+                recon,
+                "filter {filter}"
+            );
+        }
+    }
+}

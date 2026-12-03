@@ -29,7 +29,7 @@
 //! mode costs to signal. *How* a vector is signalled (AV1 NEAREST/NEAR/NEW,
 //! HEVC merge/AMVP, H.264 predicted MV) is the backend's business.
 
-use nc_common::{Picture, Source, SourceFetch};
+use nc_common::{Picture, PlaneIndex, Source, SourceFetch};
 
 use crate::source_reach::SourceReach;
 
@@ -38,7 +38,6 @@ use crate::mv::Mv;
 pub use crate::node_trial::{NodeTrialParts, NodeTrialSummary};
 use crate::partition::Block;
 pub use crate::spatial::SpatialLayerFrame;
-use crate::still_skip::StaticSkipTest;
 use crate::structure::FrameReferences;
 
 /// [`CodecBackend::loop_filter_reach`] of codecs whose filters modify at
@@ -229,6 +228,26 @@ pub enum FilterWork {
     /// Only signal the filters: nothing reads the picture, and every
     /// filter syntax element is known without filtered samples.
     SignalledOnly,
+}
+
+/// The planes [`CodecBackend::predict_at`] predicts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipPlanes {
+    /// Luma only.
+    Luma,
+    /// Both chroma planes.
+    Chroma,
+}
+
+impl SkipPlanes {
+    /// The planes named.
+    #[must_use]
+    pub fn planes(self) -> &'static [PlaneIndex] {
+        match self {
+            Self::Luma => &[PlaneIndex::Y],
+            Self::Chroma => &[PlaneIndex::U, PlaneIndex::V],
+        }
+    }
 }
 
 /// A codec as seen by the engine.
@@ -798,7 +817,7 @@ pub trait CodecBackend {
     /// full inter decision. Backends that derive them from the same motion
     /// list can build that list once.
     fn ranking_vectors(&mut self, block: &Block, out: &mut Vec<Mv>) -> Option<Mv> {
-        let skip = self.skip_vector(block);
+        let skip = self.skip_vector(block, 0);
         self.mv_candidates(block, out);
         skip
     }
@@ -994,7 +1013,7 @@ pub trait CodecBackend {
     /// codec's cheapest-to-signal inter vector). The default is
     /// [`CodecBackend::skip_vector`].
     fn cu_trial_skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        self.skip_vector(block)
+        self.skip_vector(block, 0)
     }
 
     /// Whether the codec implements node trials
@@ -1083,48 +1102,59 @@ pub trait CodecBackend {
         false
     }
 
-    /// The vector this block would get in the codec's skip mode (H.264
-    /// `P_Skip`), if the codec wants the engine's skip shortcut: when that
-    /// vector wins candidate ranking with a residual negligible against λ,
-    /// sub-sample refinement is not run (see `decision.rs`,
-    /// `SKIP_NO_REFINE_LAMBDAS`). `None` (the default) disables it.
-    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        let _ = block;
+    /// The vector of the codec's cheapest skip syntax for `block` (H.264
+    /// `P_Skip`'s predicted vector, HEVC and VVC merge candidate 0, the
+    /// AV1 family's nearest vector), given that `after_run` zero-vector
+    /// skips are still to be written right before it in its row
+    /// ([`CodecBackend::code_skip_run`]; 0 outside runs). The engine's
+    /// skip test asks the block at this vector before any search
+    /// (`encoder/static_skip.rs`), and where it wins candidate ranking
+    /// with a residual negligible against λ, sub-sample refinement is not
+    /// run (`decision.rs`, `SKIP_NO_REFINE_LAMBDAS`). `None` (the default)
+    /// where the codec has no such vector here: the skip test then asks
+    /// the zero vector.
+    fn skip_vector(&mut self, block: &Block, after_run: usize) -> Option<Mv> {
+        let _ = (block, after_run);
         None
     }
 
-    /// Whether the codec's static skip codes the zero vector whatever the
-    /// block's neighbours are. The engine then owns the static skip
-    /// (`encoder/static_skip.rs`: acceptance, reconstruction, bounds) and
-    /// the codec only arms its syntax ([`CodecBackend::arm_static_skip`]).
-    /// `false` (the default) where the skip vector is predicted (H.264
-    /// `P_Skip`): such a codec decides in [`CodecBackend::try_static_skip`].
-    const ZERO_STATIC_SKIP: bool = false;
+    /// The codec's inter prediction of `block` at `mv` from `reference`,
+    /// for `planes`, written into `recon`: exactly what coding the block
+    /// at `mv` with no residual reconstructs there. The engine's skip test
+    /// (`encoder/static_skip.rs`) tests a skip candidate that is not a
+    /// whole-sample copy on it, luma first and chroma only where luma
+    /// passes, and an accepted block's reconstruction is this prediction:
+    /// it is not predicted again. Returns `false` where the backend does
+    /// not predict here (the default: such candidates are not offered).
+    fn predict_at(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        reference: &Picture,
+        planes: SkipPlanes,
+        recon: &mut Picture,
+    ) -> bool {
+        let _ = (block, mv, reference, planes, recon);
+        false
+    }
 
-    /// Whether a [`CodecBackend::ZERO_STATIC_SKIP`] codec takes static
-    /// skips in its current state: not where its prediction is not the
-    /// engine's zero-vector copy or its decisions are not the engine's.
+    /// Whether the codec takes the engine's skips in its current state:
+    /// not where its prediction is not the picture the engine tests and
+    /// copies, or its decisions are not the engine's.
     fn takes_static_skips(&self) -> bool {
         true
     }
 
-    /// Code the next [`CodecBackend::encode_block`] of `block` as the
-    /// codec's zero-vector skip with no residual: the syntax of a static
-    /// skip the engine accepted and reconstructed
-    /// ([`CodecBackend::ZERO_STATIC_SKIP`] codecs only).
-    fn arm_static_skip(&mut self, block: &Block) {
-        let _ = block;
-    }
-
-    /// The vector a static skip of `block` would code, `None` when the
-    /// backend takes none: zero for a [`CodecBackend::ZERO_STATIC_SKIP`]
-    /// codec, else [`CodecBackend::skip_vector`] (H.264 `P_Skip`).
-    fn static_skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        if Self::ZERO_STATIC_SKIP {
-            Some(Mv::ZERO)
-        } else {
-            self.skip_vector(block)
-        }
+    /// The skip syntax: code the next [`CodecBackend::encode_block`] of
+    /// `block` as an inter block at `mv` with no residual, in the codec's
+    /// cheapest syntax for that. The engine's skip test accepted the
+    /// block and wrote its reconstruction (`encoder/static_skip.rs`).
+    /// Returns `false` (the default) where the codec cannot code that here
+    /// (H.264 `P_Skip` carries no vector, so only its predicted one): the
+    /// block is then decided as usual.
+    fn arm_skip(&mut self, block: &Block, mv: Mv) -> bool {
+        let _ = (block, mv);
+        false
     }
 
     /// Whether the [`CodecBackend::encode_block`] just made of inter `block`
@@ -1136,33 +1166,6 @@ pub trait CodecBackend {
     fn copied_reference(&self, block: &Block) -> bool {
         let _ = block;
         false
-    }
-
-    /// The static skip of a codec whose skip vector is predicted (not
-    /// [`CodecBackend::ZERO_STATIC_SKIP`]), offered for inter blocks
-    /// pre-analysis marks static, before any mode decision.
-    /// `test.zero_residual` is the shared static test's verdict at the zero
-    /// vector where the engine ran it: `Some(true)` accepts, `Some(false)`
-    /// declines, and on `None` the backend's own test of its skip vector's
-    /// prediction decides ([`StaticSkipTest`] has the other fields). Return
-    /// the block's [`CodecBackend::static_skip_vector`] to code it in the
-    /// codec's skip mode, which the engine passes to
-    /// [`CodecBackend::encode_block`] without measuring candidates. The
-    /// test accepts only residuals the frame quantizer would leave uncoded
-    /// (the forced static skip removed in `ac3cd9d` hurt clean content). An
-    /// accepting backend writes the block's reconstruction into `recon`; a
-    /// declining one may also have (the normal path overwrites it). The
-    /// default declines.
-    fn try_static_skip(
-        &mut self,
-        block: &Block,
-        source: &Source<'_>,
-        reference: &Picture,
-        recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> Option<Mv> {
-        let _ = (block, source, reference, recon, test);
-        None
     }
 
     /// The frame quantizer's inter dead zones `[luma, chroma]`: the largest
@@ -1196,50 +1199,13 @@ pub trait CodecBackend {
         false
     }
 
-    /// Whether a static skip of `block` would code the zero vector, given
-    /// that `after_run` zero-vector skips are still to be written right
-    /// before it in its row ([`CodecBackend::code_skip_run`]; 0 outside
-    /// runs). Where it would, the engine's shared static test decides the
-    /// block (`encoder/static_skip.rs`); the default is
-    /// [`CodecBackend::ZERO_STATIC_SKIP`], which for a codec with a
-    /// predicted skip vector leaves every block to the backend.
-    fn zero_skip_vector(&mut self, block: &Block, after_run: usize) -> bool {
-        let _ = (block, after_run);
-        Self::ZERO_STATIC_SKIP
-    }
-
-    /// [`CodecBackend::try_static_skip`]'s verdict on `block` without its
-    /// side effects (no reconstruction written, nothing armed for
-    /// [`CodecBackend::encode_block`]), true only for a skip at the zero
-    /// vector, given that `after_run` such skips are still to be written
-    /// right before it in its row ([`CodecBackend::code_skip_run`]; the
-    /// codec's skip vector may depend on them).
-    fn joins_skip_run(
-        &mut self,
-        block: &Block,
-        (source, reference): (&Source<'_>, &Picture),
-        test: StaticSkipTest,
-        after_run: usize,
-    ) -> bool {
-        let _ = (block, source, reference, test, after_run);
-        false
-    }
-
     /// Write `count` blocks of `start`'s size, `start` and the ones right of
     /// it in its row, as skips at the zero vector, with the state later
-    /// blocks read from them; their reconstruction is left to
-    /// [`CodecBackend::copy_skip_run`]. Only called after
-    /// [`CodecBackend::joins_skip_run`] accepted each of them.
+    /// blocks read from them; their reconstruction is the engine's copy
+    /// of the reference (`encoder/skip_run.rs`). Only called for blocks the
+    /// engine's skip test accepted at a zero [`CodecBackend::skip_vector`].
     fn code_skip_run(&mut self, start: &Block, count: usize) {
         let _ = (start, count);
-        unreachable!("skip runs are only formed where codes_skip_runs");
-    }
-
-    /// The reconstruction of `count` zero-vector skips from `start`
-    /// rightwards: `reference`'s co-located samples copied into `recon`,
-    /// one copy per sample row of the run.
-    fn copy_skip_run(&self, start: &Block, count: usize, reference: &Picture, recon: &mut Picture) {
-        let _ = (start, count, reference, recon);
         unreachable!("skip runs are only formed where codes_skip_runs");
     }
 

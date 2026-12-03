@@ -13,7 +13,7 @@ bound is replayed without coding anything:
   zero position only (`OnePosition`); with `--offer all` every leaf) and every SAD
   within `scale` times the codec's bounds, chroma at `scale * chroma_scale`
   (`decision.static_skip`, `decision.static_skip_chroma_scale`);
-- `--unit superblock` replays the early test (`decision.static_skip_early`: the test at the
+- `--unit superblock` replays the early test (`decision.early_skip`: the test at the
   whole superblock, before the partition plan): a superblock is skipped only when every
   leaf the full path made of it is offered and passes, and then all of it is; needs records
   made with `--sample 1` (every leaf of a superblock);
@@ -28,6 +28,19 @@ bound is replayed without coding anything:
 - `--band HI,T,WHICH` adds the band test to each scale: a leaf over the bounds at the scale
   but within `HI` times them is also accepted when its low frequencies predict an all-zero
   block (`band_passes`); the `false fr%` column is the falsely accepted share of ALL the area;
+- `--skip-vector` says what the test does where the codec's cheapest skip syntax predicts a
+  vector that is not zero (`leaf/static_skip_mv`: merge candidate 0, the nearest vector):
+  `zero` (the default) tests the zero vector whatever the predictor is; `refuse` does not
+  offer such a leaf; `at` tests it AT that vector: against the reference displaced by it
+  (`leaf/static_skip_sads`, `static_skip_low`, recorded where the vector is a copy in every
+  plane: a multiple of two luma samples), offered where the analysis motion field's vector
+  for the leaf is that vector, with the loss of the displaced copy against what the full
+  path coded (0 where it coded a residual-free block at that vector); a fractional or odd
+  skip vector is not offered. The report then adds the shares of the area by skip vector;
+- `--context skip|either` replays openh264's free gate (a neighbour or the co-located area
+  was coded with no residual: `skip_context`) in place of, or beside, the analysis vector,
+  and `--sad-accept` its cheap accept (the candidate's SAD under the SAD predicted from those
+  skips);
 - `--coded-as` splits the accepted area by what the full path coded there (a zero-vector
   skip, a skip or residual-free block at another vector, a coded block at another vector, a
   coded block at the zero vector, intra) with the loss in each;
@@ -60,7 +73,22 @@ COLUMNS = {
     "copy_error": "static_copy_error", "coded_error": "static_coded_error",
     "coded_bits": "static_coded_bits", "analysis_sad": "static_analysis_sad",
     "superblock": "sb", "search": "search",
+    "skip_mv": "static_skip_mv", "analysis_mv": "static_analysis_mv",
+    "skip_sads": "static_skip_sads", "skip_low": "static_skip_low",
+    "skip_copy_error": "static_skip_copy_error", "x": "x", "y": "y",
+    "analysis_best": "static_analysis_best_sad", "skip_predicted": "static_skip_predicted",
 }
+#: Side of the cells the skip context is kept on (the smallest leaf any codec's test covers).
+CONTEXT_CELL = 8
+#: `leaf/static_skip_mv` of a codec that reports no skip vector (`labels::NO_SKIP_VECTOR`).
+NO_SKIP_VECTOR = -32768
+#: Vector units (quarter samples) of one luma sample.
+MV_UNITS = 4
+#: `--skip-vector`: the test where the codec's skip vector is not zero.
+SKIP_VECTORS = ("zero", "refuse", "at")
+#: The evidence columns the test reads, each with its twin measured at the skip vector.
+EVIDENCE = ("luma_cell", "luma_block", "chroma_cell", "chroma_block", "luma_dc", "luma_low",
+            "luma_ac", "chroma_dc", "chroma_low", "chroma_ac")
 #: `leaf/mode`: inter from the primary reference; the static skip.
 MODE_INTER, MODE_STATIC = 1, 4
 #: `leaf/search`: the analysis motion search bypassed the leaf's superblock (zero-vector SAD
@@ -117,18 +145,212 @@ def derive(raw: dict) -> dict:
         "lambda": lam, "coded_j": coded_j, "loss": loss,
         "error": coded_error, "bits": bits, "static_skip": static,
     }
+    rows.update(at_skip_vector(raw, coded_j, rows["no_residual"]))
+    rows.update(skip_context(raw, rows))
     return rows
+
+
+def skip_context(raw: dict, rows: dict) -> dict:
+    """openh264's free gate and SAD accept, replayed (`WelsMdInterJudgePskip`,
+    `PredictSadSkip`): per leaf, whether a left, top, top-left or top-right neighbour coded
+    before it in its frame, or its co-located area in the record's previous frame, was coded
+    with no residual (`ctx_neighbour`, `ctx_colocated`), and the SAD per sample such skips
+    had at their own vectors (`pred_sad`: the median of left, top and top-right, or the one
+    of them that is a skip; `colocated_sad`), 0 where there is none. A skip's SAD is known
+    where its vector is zero or its evidence at the skip vector was recorded.
+
+    The co-located frame is the one coded before (the reference on a flat stream; with
+    layers a nearer frame than a base frame's reference)."""
+    n = raw["frame"].size
+    x, y = raw["x"].astype(np.int64) // CONTEXT_CELL, raw["y"].astype(np.int64) // CONTEXT_CELL
+    sides = raw["sides"] if raw["sides"].ndim == 2 else np.stack([raw["sides"]] * 2, axis=1)
+    w = (1 << sides[:, 0].astype(np.int64)) // CONTEXT_CELL
+    h = (1 << sides[:, 1].astype(np.int64)) // CONTEXT_CELL
+    area = (w * h * CONTEXT_CELL * CONTEXT_CELL).astype(np.float64)
+    zero = (raw["mv"] == 0).all(axis=1)
+    there = rows["skip_recorded"] & (raw["mv"] == raw["skip_mv"]).all(axis=1)
+    total = lambda sads: sads[:, 0].astype(np.float64) + sads[:, 3]
+    sad = np.where(zero, total(raw["sads"]), np.where(there, total(raw["skip_sads"]), -1.0)) / area
+    skipped = rows["no_residual"] & ~rows["intra"]
+    cols, grid_rows = int((x + w).max()), int((y + h).max())
+    out = {"ctx_neighbour": np.zeros(n, bool), "ctx_colocated": np.zeros(n, bool),
+           "pred_sad": np.zeros(n), "colocated_sad": np.zeros(n),
+           "sad_per_sample": total(raw["sads"]) / area,
+           "at_sad_per_sample": total(raw["skip_sads"]) / area}
+    previous = None
+    for frame in np.unique(raw["frame"]):
+        # A padded map of the cells coded so far in this frame: the SAD per sample of the
+        # skip covering each (-1: a skip whose SAD is not known), NaN where none.
+        coded = np.full((grid_rows + 1, cols + 2), np.nan)
+        for i in np.flatnonzero(raw["frame"] == frame):
+            cx, cy = int(x[i]) + 1, int(y[i]) + 1
+            left, top = coded[cy, cx - 1], coded[cy - 1, cx]
+            corner = coded[cy - 1, cx + int(w[i])]
+            if np.isnan(corner):
+                corner = coded[cy - 1, cx - 1]
+            near = [v for v in (left, top, corner) if not np.isnan(v)]
+            out["ctx_neighbour"][i] = bool(near) or not np.isnan(coded[cy - 1, cx - 1])
+            known = [max(v, 0.0) for v in near]
+            if len(known) == 1:
+                out["pred_sad"][i] = known[0]
+            elif known:
+                out["pred_sad"][i] = float(np.median(known + [0.0] * (3 - len(known))))
+            if previous is not None:
+                under = previous[cy:cy + int(h[i]), cx:cx + int(w[i])]
+                if (~np.isnan(under)).mean() >= 0.5:
+                    out["ctx_colocated"][i] = True
+                    out["colocated_sad"][i] = max(float(np.nanmean(under)), 0.0)
+            if skipped[i]:
+                coded[cy:cy + int(h[i]), cx:cx + int(w[i])] = sad[i]
+        previous = coded
+    return out
+
+
+def at_skip_vector(raw: dict, coded_j: np.ndarray, no_residual: np.ndarray) -> dict:
+    """The replay's columns of each leaf's codec skip vector: whether it moves, whether the
+    evidence against the reference displaced by it was recorded (`at_*`: the twins of
+    `EVIDENCE`), whether the analysis vector agrees with it, and the loss of a skip there."""
+    skip_mv, sads, low = raw["skip_mv"], raw["skip_sads"], raw["skip_low"]
+    copy = raw["skip_copy_error"].astype(np.float64)
+    moves = (skip_mv != 0).any(axis=1) & (skip_mv != NO_SKIP_VECTOR).all(axis=1)
+    # A residual-free block at the skip vector: flagged as a skip, or coded with the displaced
+    # copy's own error (H.264 reports no skip flag and its CAVLC `P_Skip` writes no bits of
+    # its own, so the copy's error is the only mark: the zero vector's rule in `derive`).
+    # Without the second form a `P_Skip` the full path coded itself was charged a whole
+    # lambda as a false accept (2026-12-03, H.264 veryfast, a pan clip: 0.605 of the 0.656 %
+    # of J the moving candidates seemed to lose).
+    there = (raw["mv"] == skip_mv).all(axis=1)
+    coded_error = np.where(raw["mode"] == MODE_STATIC, raw["copy_error"],
+                           raw["coded_error"]).astype(np.float64)
+    coded_there = there & (no_residual | (coded_error == copy))
+    out = {
+        "skip_moves": moves, "skip_recorded": moves & np.isfinite(copy),
+        "skip_predicted": raw["skip_predicted"].astype(bool),
+        # A candidate under a sample in both directions: the block has not moved a sample.
+        "skip_small": moves & (np.abs(skip_mv.astype(np.int32)) < MV_UNITS).all(axis=1),
+        # The analysis vector (whole samples) is the skip vector to within a sample.
+        "skip_agrees": (np.abs(raw["analysis_mv"].astype(np.int32) - skip_mv) <= MV_UNITS).all(axis=1),
+        "at_loss": np.where(coded_there, 0.0,
+                            np.nan_to_num(copy, nan=0.0) + raw["lambda"] - coded_j),
+        "luma_sad": raw["sads"][:, 0], "at_luma_sad": sads[:, 0],
+        "analysis_best": raw["analysis_best"],
+        "at_luma_cell": sads[:, 1], "at_luma_block": sads[:, 2],
+        "at_chroma_cell": sads[:, 4], "at_chroma_block": sads[:, 5],
+    }
+    for i, name in enumerate(("luma_dc", "luma_low", "luma_ac", "chroma_dc", "chroma_low",
+                              "chroma_ac")):
+        out[f"at_{name}"] = low[:, i]
+    return out
+
+
+#: `--context`: the free gate of a leaf tested at a skip vector that is not zero.
+CONTEXTS = ("analysis", "skip", "either")
+
+
+def retargeted(rows: dict, skip_vector: str, context: str = "analysis",
+               sad_accept: bool = False, better: float = 0.0,
+               analysis_reject: float = 0.0, scene_small: bool = False) -> dict:
+    """`rows` as `--skip-vector` tests them: `offer_rule` per leaf is -1 (never offered), 0
+    (the `--offer` rule), 1 (offered), 2 (the `--offer` rule or the skip context) or 3 (the
+    `--offer` rule, tested at the skip vector: `scene_small`, a candidate under a sample); with
+    `at`, a leaf tested at its skip vector carries that vector's evidence and loss.
+
+    `context` is the free gate at a skip vector that is not zero: the analysis vector for
+    the leaf is that vector (`analysis`), a neighbour or the co-located area was a skip
+    (`skip`: openh264's gate, which then also offers the zero-vector leaves), or either.
+    `sad_accept` adds openh264's cheap accept: an offered leaf whose SAD per sample at its
+    candidate is under the neighbours' predicted skip SAD or the co-located skip's.
+    `better` (0: off) is the free reject on the analysis search's own result: a leaf with a
+    moving candidate whose analysis luma SAD times `better` is under its candidate's luma SAD
+    is not offered.
+    `analysis_reject` (0: off) keeps a leaf offered on its analysis vector only where its
+    analysis SAD is within that many 4x4 luma bounds a 4x4 block."""
+    if skip_vector == "zero" and context == "analysis" and not sad_accept and not better \
+            and not analysis_reject:
+        return rows
+    if "skip_moves" not in rows:
+        raise SystemExit("--skip-vector needs records with the leaf/static_skip_* columns")
+    rows = dict(rows)
+    moves = rows["skip_moves"]
+    in_context = rows["ctx_neighbour"] | rows["ctx_colocated"]
+    by_context = np.where(in_context, 2, 0).astype(np.int8) if context != "analysis" \
+        else np.zeros(moves.size, np.int8)
+    if skip_vector == "zero":
+        rows["offer_rule"] = by_context
+    elif skip_vector == "refuse":
+        rows["offer_rule"] = np.where(moves, -1, by_context).astype(np.int8)
+    else:
+        gate = {"analysis": rows["skip_agrees"], "skip": in_context,
+                "either": rows["skip_agrees"] | in_context}[context]
+        there = rows["skip_recorded"] & gate
+        rule = np.where(there, 1, np.where(moves, -1, by_context))
+        if scene_small:
+            # A sub-sample candidate keeps the zero candidate's scene gate (`--offer`).
+            rule = np.where(there & rows["skip_small"], 3, rule)
+        rows["offer_rule"] = rule.astype(np.int8)
+        for name in (*EVIDENCE, "sad_per_sample", "luma_sad"):
+            rows[name] = np.where(there, rows[f"at_{name}"], rows[name])
+        rows["loss"] = np.where(there, rows["at_loss"], rows["loss"])
+    if analysis_reject:
+        # The analysis SAD of the leaf over the reject level: this many 4x4 luma bounds a
+        # 4x4 block (`analysis_best` is the leaf's luma SAD at the analysis vector).
+        blocks = rows["area"] / 16.0
+        over = rows["analysis_best"].astype(np.float64) > analysis_reject * blocks * rows["limit_luma"]
+        gated = rows["offer_rule"] == 1
+        rows["offer_rule"] = np.where(gated & over, -1, rows["offer_rule"])
+    if better:
+        # The free reject: the analysis search already found a materially better match
+        # than the candidate (its luma SAD times `better` is under the candidate's).
+        # Moving candidates only, as the engine asks it (`Encoder::found_better`): at the
+        # zero candidate the search's SAD at any vector it preferred is under the zero
+        # SAD, and the reject would drop static blocks (H.264 veryfast, 2026-12-03: 88.0 ->
+        # 84.7 % of a static clip's area).
+        found = rows["analysis_best"].astype(np.float64) * better < rows["luma_sad"]
+        rows["found_better"] = found & moves \
+            & (rows["analysis_best"] != np.iinfo(np.uint32).max)
+        rows["offer_rule"] = np.where(rows["found_better"], -1, rows["offer_rule"])
+    if sad_accept:
+        sad = rows["sad_per_sample"]
+        rows["sad_accept"] = (sad == 0) | (sad < rows["pred_sad"]) | (sad < rows["colocated_sad"])
+    return rows
+
+
+def skip_vector_shares(rows: dict) -> str:
+    """The area by codec skip vector, as shares of all of it (`--skip-vector at`)."""
+    w = rows["weight"] * rows["area"]
+    share = lambda mask: float(w[mask].sum() / w.sum() * 100)
+    moves, predicted = rows["skip_moves"], rows["skip_recorded"] & rows["skip_predicted"]
+    recorded = rows["skip_recorded"] & ~rows["skip_predicted"]
+    unread = moves & ~rows["skip_recorded"]
+    in_context = rows["ctx_neighbour"] | rows["ctx_colocated"]
+    coded_there = rows["at_loss"] == 0
+    return (f"skip vector not zero {share(moves):.1f} % of the area: a copy in every plane "
+            f"{share(recorded):.1f} (the analysis vector agrees {share(recorded & rows['skip_agrees']):.1f}, "
+            f"skip context {share(recorded & in_context):.1f}, the full path coded a "
+            f"residual-free block there {share(recorded & coded_there):.1f}); the codec's "
+            f"prediction (fractional or odd) {share(predicted):.1f} (the analysis vector "
+            f"within a sample {share(predicted & rows['skip_agrees']):.1f}, coded "
+            f"residual-free there {share(predicted & coded_there):.1f}, both "
+            f"{share(predicted & coded_there & rows['skip_agrees']):.1f}); not recorded "
+            f"{share(unread):.1f} (coded residual-free there {share(unread & coded_there):.1f}); "
+            f"skip context over all the area {share(in_context):.1f}")
 
 
 def offered_leaves(rows: dict, offer: str) -> np.ndarray:
     """The leaves `offer` offers the test (`OFFERS`)."""
     if offer == "static":
-        return rows["static_block"]
-    if offer == "bypassed":
-        return rows["static_block"] | (rows["search"] == SEARCH_BYPASSED)
-    if offer == "near":
-        return rows["static_block"] | (rows["search"] <= SEARCH_ONE_POSITION)
-    return np.ones(rows["loss"].size, bool)
+        offered = rows["static_block"]
+    elif offer == "bypassed":
+        offered = rows["static_block"] | (rows["search"] == SEARCH_BYPASSED)
+    elif offer == "near":
+        offered = rows["static_block"] | (rows["search"] <= SEARCH_ONE_POSITION)
+    else:
+        offered = np.ones(rows["loss"].size, bool)
+    # `--skip-vector` (`retargeted`): leaves never offered, and leaves offered on their vector.
+    rule = rows.get("offer_rule")
+    if rule is None:
+        return offered
+    return (offered & (rule >= 0)) | (rule == 1) | (rule == 2)
 
 
 def codes(column: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -216,6 +438,9 @@ def levels(rows: dict, scale: float, chroma_scale: float, offer: str,
         & (rows["chroma_cell"] <= np.minimum(gate * block, dc))
     tested = (rows["luma_block"] <= luma) & (rows["chroma_block"] <= block) \
         & (rows["chroma_cell"] <= dc)
+    if "sad_accept" in rows:
+        tested = tested | rows["sad_accept"]
+        over = over & ~tested
     if band is not None:
         hi, threshold, which = band
         tested = tested | band_passes(rows, hi, hi * chroma_scale, threshold, which)
@@ -335,6 +560,10 @@ def fit(rows: dict, a) -> dict:
     if unit == "superblock":
         rows["group"] = superblock_groups(rows)
         rows["whole"] = whole_superblocks(rows)
+    skip_vector = getattr(a, "skip_vector", "zero")
+    rows = retargeted(rows, skip_vector, getattr(a, "context", "analysis"),
+                      getattr(a, "sad_accept", False), getattr(a, "better", 0.0),
+                      getattr(a, "analysis_reject", 0.0), getattr(a, "scene_small", False))
     report = {"decision": "static", "offer": a.offer, "max_loss_pct": a.max_loss_pct,
               "groups": {}}
     for group, mask in group_masks(rows, by).items():
@@ -356,6 +585,8 @@ def fit(rows: dict, a) -> dict:
               f"unit {unit}, {lines[0]['offered_pct']:.1f} % of the area offered "
               f"(shares of the offered area, `frame%`: accepted share of the whole area; "
               f"J of the whole frames)")
+        if "skip_moves" in sub and "offer_rule" in sub:
+            print(f"  --skip-vector {skip_vector}: {skip_vector_shares(sub)}")
         print(f"  {'scale':>6}{'chroma':>7}{'accept%':>9}{'frame%':>8}{'false fr%':>10}{'false acc%':>11}{'J lost%':>9}"
               f"{'worst%':>8}{'net%':>8}{'false rej%':>11}{'gate rej%':>10}{'gate acc%':>10}"
               f"{'middle%':>9}" + (f"{'Ir/frame':>11}" if level_ir else ""))

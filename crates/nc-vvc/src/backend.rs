@@ -444,7 +444,7 @@ pub struct VvcBackend {
     /// (`filter.usage_*`, `nc_encoder::UsageGate`).
     filter_usage: Option<nc_encoder::UsageGate>,
     /// The CU of a repeat frame `try_static_skip` accepted
-    /// (`StaticSkipTest::repeat`), coded next with no residual.
+    /// (`CodecBackend::arm_skip`), coded next with no residual.
     repeat_block: Option<(usize, usize)>,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,

@@ -168,8 +168,9 @@ nc_encoder::param_group! {
             "drop inter chroma AC costing less: higher drops more",
         /// Static macroblocks (pre-analysis, noise-aware) are offered
         /// The neighbour screen of the zero-residual luma test (`skip_pred.rs`)
-        /// on the static skip and the 16x16 inter test: a macroblock's luma
-        /// passes or fails as a whole beside its neighbours' SADs.
+        /// on the 16x16 inter test of a coded macroblock: its luma passes or
+        /// fails as a whole beside its neighbours' SADs. Not on the skip
+        /// test, which is the engine's.
         skip_pred_sad: 0.0, [0.0, 8.0],
             "above 0 passes or fails a macroblock's luma residual as a whole when its 16x16 SAD is well below or above its left/top/top-right neighbours' (the 4x4 zero test decides the rest): higher decides more blocks that way (0: off)",
         /// Rate-distortion pruning of inter luma residuals (`residual_rd`):
@@ -433,9 +434,10 @@ pub struct H264Backend {
     /// The 4x4-transform alternative of a coded inter macroblock
     /// (`h264.transform_size_rd`), allocated on first use.
     alt_residual: Option<Box<Residual>>,
-    /// The macroblock accepted by `try_static_skip` and its skip
-    /// prediction, consumed by its `encode_block`.
+    /// The macroblock armed as a `P_Skip` (`CodecBackend::arm_skip`),
+    /// consumed by its `encode_block`.
     static_skip: Option<(usize, usize)>,
+    /// The prediction of a skip candidate (`CodecBackend::predict_at`).
     static_pred: Box<Prediction>,
     /// The frame's 16x16 luma SADs for `h264.skip_pred_sad`.
     neighbour_sads: NeighbourSads,

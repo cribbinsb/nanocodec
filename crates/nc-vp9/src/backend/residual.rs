@@ -866,21 +866,34 @@ pub(super) fn copy_block_in(
 ) {
     let mut offset = 0;
     for plane in PlaneIndex::ALL.into_iter().filter(|&p| planes.includes(p)) {
-        let ss = usize::from(plane != PlaneIndex::Y);
-        let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
-        let mut view = picture.plane_mut(plane).view_mut();
-        let mut dst = view
-            .sub_view_mut(x, y, n, n)
-            .expect("block inside the picture");
-        let ds = dst.stride();
-        dsp.block_copies().copy_rect(
-            &packed[offset..offset + n * n],
-            n,
-            dst.data_mut(),
-            ds,
-            (n, n),
-            false,
-        );
-        offset += n * n;
+        let area = plane_area(block, plane);
+        copy_plane_in(dsp, block, plane, &packed[offset..offset + area], picture);
+        offset += area;
     }
+}
+
+/// Samples of `plane` of `block` (4:2:0).
+pub(super) fn plane_area(block: &Block, plane: PlaneIndex) -> usize {
+    let n = block.size() >> usize::from(plane != PlaneIndex::Y);
+    n * n
+}
+
+/// Write the `samples` of `plane` of `block`, tightly packed, into
+/// `picture`.
+pub(super) fn copy_plane_in(
+    dsp: &nc_dsp::Dsp,
+    block: &Block,
+    plane: PlaneIndex,
+    samples: &[u8],
+    picture: &mut Picture,
+) {
+    let ss = usize::from(plane != PlaneIndex::Y);
+    let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
+    let mut view = picture.plane_mut(plane).view_mut();
+    let mut dst = view
+        .sub_view_mut(x, y, n, n)
+        .expect("block inside the picture");
+    let ds = dst.stride();
+    dsp.block_copies()
+        .copy_rect(&samples[..n * n], n, dst.data_mut(), ds, (n, n), false);
 }

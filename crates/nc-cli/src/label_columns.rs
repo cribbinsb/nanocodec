@@ -8,7 +8,8 @@
 use nc_encoder::labels::cell_stats;
 use nc_encoder::labels::{
     CANDIDATE_SLOTS, CellGrid, FrameContext, GATE_INPUTS, IntraTrialLabel, LeafLabel, MOTION_GRID,
-    NodeLabel, PATCH_SIDE, STOP_INPUTS, StaticTrialLabel, SuperblockLabel, TRIAL_INPUTS,
+    NO_SKIP_VECTOR, NodeLabel, PATCH_SIDE, STOP_INPUTS, SkipVectorEvidence, StaticTrialLabel,
+    SuperblockLabel, TRIAL_INPUTS,
 };
 
 /// A row shape entry standing for the shard's tool-slot count (`labels.json`
@@ -326,7 +327,49 @@ pub const LEAF: &[Spec<LeafLabel>] = &[
     col!("static_analysis_sad", "<u4", [], |r, _| r
         .static_trial
         .map_or(u32::MAX, |t| t.analysis_sad)),
+    // The codec's skip vector and the evidence against the reference
+    // displaced by it (`StaticTrialLabel::at_skip`; NaN error where absent).
+    col!("static_skip_mv", "<i2", [2], |r, _| r
+        .static_trial
+        .map_or(NO_SKIP_VECTOR, |t| t.skip_mv)),
+    col!("static_analysis_mv", "<i2", [2], |r, _| r
+        .static_trial
+        .map_or([0; 2], |t| t.analysis_mv)),
+    col!("static_analysis_best_sad", "<u4", [], |r, _| r
+        .static_trial
+        .map_or(u32::MAX, |t| t.analysis_best_sad)),
+    col!("static_skip_sads", "<u4", [6], |r, _| at_skip(r).map_or(
+        [0; 6],
+        |t| [
+            t.sads.luma,
+            t.sads.luma_cell,
+            t.sads.luma_block,
+            t.sads.chroma,
+            t.sads.chroma_cell,
+            t.sads.chroma_block
+        ]
+    )),
+    col!("static_skip_low", "<u4", [6], |r, _| at_skip(r).map_or(
+        [0; 6],
+        |t| [
+            t.low.luma_dc,
+            t.low.luma_low,
+            t.low.luma_ac,
+            t.low.chroma_dc,
+            t.low.chroma_low,
+            t.low.chroma_ac
+        ]
+    )),
+    col!("static_skip_copy_error", "<f4", [], |r, _| at_skip(r)
+        .map_or(f32::NAN, |t| t.copy_error)),
+    col!("static_skip_predicted", "|u1", [], |r, _| at_skip(r)
+        .is_some_and(|t| t.predicted)),
 ];
+
+/// A leaf's static evidence at its codec's skip vector, where recorded.
+fn at_skip(leaf: &LeafLabel) -> Option<SkipVectorEvidence> {
+    leaf.static_trial.and_then(|t| t.at_skip)
+}
 
 /// A float field of a leaf's intra trial, NaN without one.
 fn trial(leaf: &LeafLabel, field: impl Fn(&IntraTrialLabel) -> f32) -> f32 {

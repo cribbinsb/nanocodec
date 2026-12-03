@@ -4,12 +4,14 @@
 //! (`tools/dev/fit_gate.py`, decision `static`). Measures only: the leaf is
 //! decided and coded as the preset does.
 
+use super::search_seeds::{square_search_sad, square_search_vector};
 use super::{Encoder, FrameInputs};
-use crate::backend::{BlockDecision, CodecBackend};
+use crate::backend::{BlockDecision, CodecBackend, SkipPlanes};
 use crate::decision::PRE_ANALYSIS_BLOCK_LOG2;
-use crate::labels::StaticTrialLabel;
+use crate::labels::{NO_SKIP_VECTOR, SkipVectorEvidence, StaticTrialLabel};
+use crate::mv::Mv;
 use crate::partition::Block;
-use crate::static_test;
+use crate::static_test::{self, Displacement};
 use nc_common::{Picture, Source};
 
 /// A static trial begun before its leaf is decided: the evidence, and the
@@ -25,13 +27,15 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// The static test's evidence for inter leaf `node` against
     /// `reference`, before the leaf is decided; `None` with the trials off
-    /// or for a leaf the test does not cover.
+    /// or for a leaf the test does not cover. `recon` may be left holding
+    /// the codec's prediction of the leaf at its skip vector (the leaf's
+    /// coding overwrites it).
     #[inline]
     pub(super) fn open_static_trial(
         &mut self,
         node: &Block,
         frame: &FrameInputs<'_>,
-        pictures: (&Source<'_>, &Picture),
+        pictures: (&Source<'_>, &Picture, &mut Picture),
     ) -> Option<OpenStaticTrial> {
         if !self.records_static_trials() {
             return None;
@@ -47,14 +51,51 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         node: &Block,
         frame: &FrameInputs<'_>,
-        (source, reference): (&Source<'_>, &Picture),
+        (source, reference, recon): (&Source<'_>, &Picture, &mut Picture),
     ) -> Option<OpenStaticTrial> {
         if !static_test::covers(node) {
             return None;
         }
-        let sads = static_test::zero_sads(&self.dsp, node, source, reference)?;
-        let low = static_test::low_frequencies(&self.dsp, node, source, reference)?;
-        let copy_error = static_test::block_error(&self.dsp, node, source, reference)?;
+        let dsp = self.dsp;
+        let evidence = |prediction: &Picture, at| {
+            let sads = static_test::zero_sads(&dsp, node, source, prediction, at)?;
+            let low = static_test::low_frequencies(&dsp, node, source, prediction, at)?;
+            let copy_error = static_test::block_error(&dsp, node, source, prediction, at)?;
+            Some((sads, low, copy_error as f32))
+        };
+        let (sads, low, copy_error) = evidence(reference, Displacement::ZERO)?;
+        let skip_mv = self.backend.skip_vector(node, 0);
+        // At a moving skip vector: against the reference displaced by it
+        // where that is a copy, else against the codec's own prediction.
+        let moving = skip_mv.filter(|&mv| mv != Mv::ZERO);
+        let (at_skip, skip_predicted) = match moving.map(|mv| (mv, Displacement::of(mv))) {
+            None => (None, false),
+            Some((_, Some(at))) => (evidence(reference, at), false),
+            Some((mv, None)) => {
+                let predicted = [SkipPlanes::Luma, SkipPlanes::Chroma]
+                    .into_iter()
+                    .all(|planes| self.backend.predict_at(node, mv, reference, planes, recon));
+                let found = predicted
+                    .then(|| evidence(recon, Displacement::ZERO))
+                    .flatten();
+                (found, found.is_some())
+            }
+        };
+        let at_skip = at_skip.map(|(sads, low, copy_error)| SkipVectorEvidence {
+            sads,
+            low,
+            copy_error,
+            predicted: skip_predicted,
+        });
+        let square = node.is_square();
+        let analysis_mv = if square {
+            square_search_vector(frame.motion, node.x, node.y, node.log2_size())
+        } else {
+            Mv::ZERO
+        };
+        let analysis_best_sad = square
+            .then(|| square_search_sad(frame.motion, node.x, node.y, node.log2_size()))
+            .flatten();
         let label = StaticTrialLabel {
             sads,
             low,
@@ -62,10 +103,14 @@ impl<B: CodecBackend> Encoder<B> {
             dead_zones: self.backend.dead_zones().unwrap_or([f32::NAN; 2]),
             step: self.sample_step(self.frame_quantizer) as f32,
             lambda: self.backend.lambda(),
-            copy_error: copy_error as f32,
+            copy_error,
             coded_error: f32::NAN,
             coded_bits: f32::NAN,
             analysis_sad: analysis_zero_sad(frame, node).unwrap_or(u32::MAX),
+            skip_mv: skip_mv.map_or(NO_SKIP_VECTOR, |mv| [mv.x, mv.y]),
+            analysis_mv: [analysis_mv.x, analysis_mv.y],
+            analysis_best_sad: analysis_best_sad.unwrap_or(u32::MAX),
+            at_skip,
         };
         Some((label, self.backend.coded_bits()))
     }
@@ -92,7 +137,9 @@ impl<B: CodecBackend> Encoder<B> {
         node: &Block,
         (source, recon): (&Source<'_>, &Picture),
     ) -> StaticTrialLabel {
-        if let Some(error) = static_test::block_error(&self.dsp, node, source, recon) {
+        if let Some(error) =
+            static_test::block_error(&self.dsp, node, source, recon, Displacement::ZERO)
+        {
             label.coded_error = error as f32;
         }
         if let Some((before, after)) = bits_before.zip(self.backend.coded_bits()) {

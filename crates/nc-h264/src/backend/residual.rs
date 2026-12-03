@@ -179,8 +179,8 @@ impl H264Backend {
         if self.static_skip.take() == Some((col, row))
             && let PredictionMode::Inter(mv) = decision.mode
         {
-            // Accepted by `try_static_skip`, which already wrote the
-            // reconstruction: P_Skip (§7.4.4) with nothing else to do.
+            // Armed by the engine's skip test (`arm_skip`), which already
+            // wrote the reconstruction: P_Skip (§7.4.4), nothing else to do.
             self.write_coded(&CodedMb::Skip(mv), (col, row));
             return;
         }

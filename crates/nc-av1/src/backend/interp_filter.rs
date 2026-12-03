@@ -106,6 +106,12 @@ impl Av1Backend {
             // Only chroma could differ: not worth a search.
             return Av1Filter::Regular;
         }
+        if self.still_skipped == Some((block.x, block.y)) {
+            // An armed skip's reconstruction is the engine's skip test's
+            // prediction, made with the regular filter
+            // (`CodecBackend::predict_at`).
+            return Av1Filter::Regular;
+        }
         self.search_filter(block, (reference, mv), source, &bits, candidates)
     }
 

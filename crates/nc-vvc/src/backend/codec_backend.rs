@@ -501,17 +501,28 @@ impl CodecBackend for VvcBackend {
     /// A static skip is a CU at the zero vector with no residual, a skip CU
     /// where a merge candidate is zero (H.266 §7.3.11.5), whatever the
     /// candidates are; so are a repeat frame's CUs.
-    const ZERO_STATIC_SKIP: bool = true;
-
-    fn arm_static_skip(&mut self, block: &Block) {
+    fn arm_skip(&mut self, block: &Block, _mv: Mv) -> bool {
         self.repeat_block = Some((block.x, block.y));
+        true
+    }
+
+    fn predict_at(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
+        recon: &mut Picture,
+    ) -> bool {
+        self.predict_skip_planes(block, mv, reference, planes, recon);
+        true
     }
 
     fn dead_zones(&self) -> Option<[f32; 2]> {
         Some(self.quantizers().inter_dead_zones())
     }
 
-    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+    fn skip_vector(&mut self, block: &Block, _after_run: usize) -> Option<Mv> {
         let ref_idx = self.active_ref;
         self.cache_predictors(block)
             .merge

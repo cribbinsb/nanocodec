@@ -379,7 +379,8 @@ impl<B: CodecBackend> Encoder<B> {
                     .map(|steps| (steps, &replayed));
                 // The early static test, before the plan (`static_skip.rs`).
                 let offered = inter.filter(|_| replay.is_none());
-                let early = self.early_static_superblock(&sb, offered, (coded_source, reference));
+                let early_pictures = (coded_source, reference, &mut *recon);
+                let early = self.early_static_superblock(&sb, offered, early_pictures);
                 let decision = &self.frame_decision_params;
                 let noise = (planner_params.noise_split >= 0.5 && decision.noise_skip > 0.)
                     .then_some(NoiseTest {

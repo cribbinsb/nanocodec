@@ -448,6 +448,17 @@ impl LeafPrediction {
     }
 }
 
+/// A block the engine's skip test armed (`CodecBackend::arm_skip`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ArmedSkip {
+    /// The block's origin.
+    origin: (usize, usize),
+    /// Its reconstruction is this backend's prediction of the skip
+    /// candidate (`Vp9Backend::predict_skip_planes`), which its coding
+    /// keeps; otherwise the block is predicted as any inter block.
+    predicted: bool,
+}
+
 /// VP9 encoder backend.
 pub struct Vp9Backend {
     /// The frame's [`FramePlan::lambda_scale`], applied to every λ.
@@ -537,9 +548,13 @@ pub struct Vp9Backend {
     /// Whether the block last coded is an inter block without residual
     /// predicted from a candidate vector (`CodecBackend::last_cu_skipped`).
     last_block_skipped: bool,
-    /// The block of a repeat frame `try_static_skip` accepted
-    /// (`StaticSkipTest::repeat`), coded next with no residual.
-    repeat_block: Option<(usize, usize)>,
+    /// The block armed as a skip (`CodecBackend::arm_skip`), coded next
+    /// with no residual.
+    armed_skip: Option<ArmedSkip>,
+    /// The skip candidate last predicted into the reconstruction
+    /// (`CodecBackend::predict_at`): the block's origin, the engine's
+    /// vector and the planes reached (luma, then chroma).
+    skip_prediction: Option<((usize, usize), nc_encoder::Mv, nc_encoder::SkipPlanes)>,
     /// The engine's loop-filter decision for this frame (`filter_effort.rs`;
     /// VP9 reads whether an inter frame is deblocked).
     filter_effort: FilterEffort,

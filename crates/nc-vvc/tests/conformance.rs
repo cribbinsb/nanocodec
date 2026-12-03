@@ -194,7 +194,7 @@ fn explicit_motion_and_mixed_intra_match_standard_decoders() {
                     let mode = if frame == 0 || i % 7 == 0 {
                         PredictionMode::IntraDc
                     } else if i % 3 == 0 {
-                        PredictionMode::Inter(backend.skip_vector(&block).unwrap())
+                        PredictionMode::Inter(backend.skip_vector(&block, 0).unwrap())
                     } else {
                         PredictionMode::Inter(Mv {
                             x: ((i * 17) % 67) as i16 - 33,

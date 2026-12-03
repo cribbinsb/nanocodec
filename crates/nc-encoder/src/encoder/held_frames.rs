@@ -11,7 +11,7 @@ use crate::ltr::LongTermReference;
 use crate::mv::Mv;
 use crate::partition::Block;
 use crate::row_filter::FilterPass;
-use crate::still_skip::StaticSkipTest;
+use crate::still_skip::AcceptedSkip;
 use crate::structure::FrameReferences;
 use crate::timeline::FrameTime;
 use nc_common::{Picture, PlaneView, PlaneViewMut, RawFrame, Source, SourceFetch};
@@ -183,7 +183,7 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Code repeat frame `plan` (`hold.rs` "Repeat frames"): every leaf at
     /// the largest size the picture allows, each the backend's skip at the
-    /// zero vector ([`StaticSkipTest::repeat`]); a leaf the backend declines
+    /// zero vector ([`CodecBackend::arm_skip`]); a leaf the backend declines
     /// is decided as usual. Never stopped or re-coded.
     pub(super) fn code_repeat_picture(
         &mut self,
@@ -238,20 +238,16 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Code leaf `node` of a repeat frame as the backend's skip at the zero
-    /// vector ([`StaticSkipTest::repeat`]), unless the backend declines.
+    /// vector, a copy of its reference, unless the backend declines
+    /// ([`CodecBackend::arm_skip`]).
     pub(super) fn code_repeat_leaf(
         &mut self,
         node: &Block,
         (source, reference): (&Source<'_>, &Picture),
         recon: &mut Picture,
     ) -> bool {
-        let repeat = StaticSkipTest {
-            repeat: true,
-            limits: self.late_static_limits(),
-            ..StaticSkipTest::default()
-        };
         let accepted = self
-            .offer_static_skip(node, (source, reference), recon, repeat)
+            .offer_static_skip(node, reference, recon, AcceptedSkip::default())
             .is_some();
         if accepted {
             self.code_static_skip(node, Mv::ZERO, (source, reference), recon);

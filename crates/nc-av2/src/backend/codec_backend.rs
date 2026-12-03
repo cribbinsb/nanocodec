@@ -390,7 +390,7 @@ impl CodecBackend for Av2Backend {
     /// The first derived reference vector (`NEARMV` at index 0), else the
     /// zero (global) vector: the cheapest to signal. The winner walk keeps
     /// it, and the final decision stage sets it against the winner.
-    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+    fn skip_vector(&mut self, block: &Block, _after_run: usize) -> Option<Mv> {
         let candidates = self
             .coder()
             .candidates(block.x, block.y, block.size())
@@ -403,18 +403,44 @@ impl CodecBackend for Av2Backend {
         )
     }
 
-    /// A static skip is a skipped block at the zero vector with no
-    /// residual, whatever the candidates are; so are a repeat frame's blocks.
-    const ZERO_STATIC_SKIP: bool = true;
-
     /// None under the syntax stress test, which draws its own decisions.
     fn takes_static_skips(&self) -> bool {
         self.random.is_none()
     }
 
-    fn arm_static_skip(&mut self, _block: &Block) {
-        // The block coder skips whichever inter block it codes next.
-        self.coder().skip_next_inter();
+    /// The engine's skip: the block at `mv` with no residual, its
+    /// reconstruction already written (`block_coder/armed_skip.rs`); also
+    /// a repeat frame's blocks, at the zero vector. Declined where no
+    /// syntax expresses the vector.
+    fn arm_skip(&mut self, block: &Block, mv: Mv) -> bool {
+        self.coder()
+            .arm_skip((block.x, block.y), block.size(), to_av2(mv))
+            .unwrap_or(false)
+    }
+
+    /// The prediction an armed skip at `mv` then codes, with a filter no
+    /// search chooses (`BlockCoder::predict_skip_planes`, which says where
+    /// it does not predict). Nor at a vector the predictor rejects (out of
+    /// range).
+    fn predict_at(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
+        recon: &mut Picture,
+    ) -> bool {
+        let position = (block.x, block.y);
+        self.coder()
+            .predict_skip_planes(
+                position,
+                block.size(),
+                to_av2(mv),
+                reference,
+                planes.planes(),
+                recon,
+            )
+            .unwrap_or(false)
     }
 
     /// The inter AC dead zones of the luma and chroma 8x8 transforms

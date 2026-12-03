@@ -463,6 +463,43 @@ pub struct StaticTrialLabel {
     /// (`u32::MAX` otherwise): what the test reads instead of
     /// `sads.luma` with analysis on the reconstruction.
     pub analysis_sad: u32,
+    /// The vector of the codec's cheapest skip syntax for the leaf as it
+    /// was about to be decided (`CodecBackend::skip_vector`, quarter
+    /// samples; [`NO_SKIP_VECTOR`] where the codec reports none).
+    pub skip_mv: [i16; 2],
+    /// The analysis motion field's vector for the leaf (quarter samples;
+    /// zero where the field has no block of its size).
+    pub analysis_mv: [i16; 2],
+    /// The analysis motion field's luma SAD of the leaf at `analysis_mv`
+    /// (`u32::MAX` where the field has no block of its size): against the
+    /// reference's reconstruction with analysis on the reconstruction.
+    pub analysis_best_sad: u32,
+    /// The same evidence against the reference displaced by `skip_mv`,
+    /// where that vector is not zero and its prediction is a whole-sample
+    /// copy in every plane (`static_test::Displacement`) inside the
+    /// reference's padded area; for any other moving vector against the
+    /// codec's prediction at it, where the codec predicts one
+    /// (`CodecBackend::predict_at`).
+    pub at_skip: Option<SkipVectorEvidence>,
+}
+
+/// [`StaticTrialLabel::skip_mv`] of a codec that reports no skip vector.
+pub const NO_SKIP_VECTOR: [i16; 2] = [i16::MIN; 2];
+
+/// The static test's evidence for a leaf at its codec's skip vector
+/// ([`StaticTrialLabel::at_skip`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkipVectorEvidence {
+    /// Levels 1 and 2 against the displaced reference.
+    pub sads: ZeroSads,
+    /// Level 3 against the displaced reference.
+    pub low: LowFrequencies,
+    /// Squared error of the displaced copy, every plane.
+    pub copy_error: f32,
+    /// Whether the vector is not a whole-sample copy: the evidence is
+    /// against the codec's own prediction at it
+    /// (`CodecBackend::predict_at`).
+    pub predicted: bool,
 }
 
 /// [`LeafLabel::search`]: no motion analysis (key frames, first frame).

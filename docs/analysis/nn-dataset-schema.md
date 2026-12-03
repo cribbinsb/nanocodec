@@ -202,6 +202,12 @@ engine's state, so only the kept leaves remain).
 | static_copy_error | f4 | squared error of the zero-vector copy, every plane |
 | static_coded_error, static_coded_bits | f4 | squared error (every plane, before the loop filters) and bits (`CodecBackend::coded_bits`) of the leaf as coded; NaN for a static skip (mode 4), and bits NaN where the codec reports none |
 | static_analysis_sad | u4 | pre-analysis' zero-vector luma SAD of the block (`PreAnalysis::reference_sad`, summed) where it measured the reference the leaf predicts from; 0xFFFFFFFF elsewhere |
+| static_skip_mv | i2 [2] | the vector of the codec's cheapest skip syntax for the leaf as it was about to be decided (`CodecBackend::skip_vector`: HEVC / VVC merge candidate 0, AV1 / VP9 / AV2 the nearest vector, H.264 `P_Skip`'s), quarter samples; -32768 where the codec reports none |
+| static_analysis_mv | i2 [2] | the analysis motion field's vector for a square leaf of 8 to 64 samples, quarter samples (whole-sample vectors); 0 otherwise |
+| static_analysis_best_sad | u4 | the analysis motion field's luma SAD of that leaf at `static_analysis_mv` (against the reference's reconstruction with `analysis.recon_reference`); 0xFFFFFFFF where the field has no block of its size |
+| static_skip_sads, static_skip_low | u4 [6] | `static_sads` and `static_low` against the reference displaced by `static_skip_mv`, where that vector is not zero: against the reference displaced by it where it is a multiple of two luma samples in both directions (a copy in every plane) inside the reference's padded area, else against the codec's prediction at it (`static_skip_predicted`); 0 where neither was recorded |
+| static_skip_copy_error | f4 | squared error of that displaced copy, every plane; NaN where the evidence at the skip vector was not recorded |
+| static_skip_predicted | u1 | the evidence at the skip vector is against the codec's own inter prediction at it (`CodecBackend::predict_at`: a fractional or odd vector), not a whole-sample copy of the reference; 0 where no evidence was recorded (a codec without the hook) |
 
 ### Medium's inter search
 
