@@ -378,10 +378,15 @@ def replay(frame, policies, cands, distance: int, today_mv, today_cost, price, t
             bad = bad & (best_sad > trigger[:, None] * expected)
         fb = bad & fallback[:, None]
         if fb.any():
-            tm = today_mv[b][None].expand(P, -1, -1)
+            # The last rung's vector and cost: one for every policy ([n, 2], [n]) or one
+            # a policy ([P, n, 2], [P, n]).
+            if today_mv.dim() == 3:
+                tm, tc = today_mv[:, b], today_cost[:, b]
+            else:
+                tm, tc = today_mv[b][None].expand(P, -1, -1), today_cost[b][None]
             ts = frame.sad(b[None].expand(P, -1), tm)
             tj = price.j(ts, tm, pred)
-            c += fb * today_cost[b][None]
+            c += fb * tc
             take = fb & (tj < best_j)
             best_mv = t.where(take[..., None], tm, best_mv)
             best_sad = t.where(take, ts, best_sad)
@@ -502,7 +507,8 @@ def run_clip(name: str, a, torch) -> dict:
     dist, layer = rec["frame_reference_distance"], rec["frame_temporal_layer"]
     inter = [i for i in range(index.size) if not key[i] and dist[i] > 0]
     frames = [int(index[i]) for i in inter]
-    src = read_luma(a.clip_dir / f"{name}.yuv.zst", w, h, frames)
+    src = read_luma(a.clip_dir / f"{name}.yuv.zst", w, h,
+                    sorted(set(frames) | {int(index[i] - dist[i]) for i in inter}))
     recon = read_luma(a.recon_dir / f"{name}.recon.yuv.zst", w, h,
                       sorted({int(index[i] - dist[i]) for i in inter}))
     oracle_at = {int(f): n for n, f in enumerate(o["frame"][:, 0, 0])}
@@ -513,6 +519,9 @@ def run_clip(name: str, a, torch) -> dict:
     rows, cols = h16 // MB, w16 // MB
     own_mv, own_d = None, 1
     price = Pricing(sl, a.device, t)
+    hier_prev: dict[str, object] = {}
+    hier_own: dict[str, object] = {}
+    fb_policies = [p for p in POLICIES if p.name in HIER_FALLBACK_POLICIES]
     previous = None
     top_layer = int(layer.max())
     for i in inter:
@@ -593,10 +602,73 @@ def run_clip(name: str, a, torch) -> dict:
                 line["sad"] = line.get("sad", 0) + ps.float().sum()
                 line["today_sad"] = line.get("today_sad", 0) + ts_.float().sum()
                 line["oracle_sad"] = line.get("oracle_sad", 0) + ob.float().sum()
+        if a.hier:
+            run_hier(locals(), t)
         previous = (f, d)
         del frame, s16
     lines = {g: {k: float(v) for k, v in line.items()} for g, line in out.items()}
     return {"clip": name, "class": str(rec["content_class"]), "lines": lines}
+
+
+#: The policies replayed again with each emulated hierarchical search as their last rung.
+HIER_FALLBACK_POLICIES = ("vf", "med-walk", "slow-walk", "up-multi4-2nd")
+
+
+def run_hier(v: dict, t) -> None:
+    """The hierarchical variants (`me_hier.VARIANTS`) on this frame: each alone (its own J
+    and positions) and as the last rung of `HIER_FALLBACK_POLICIES` (their co-located
+    predictor their own, per variant)."""
+    import me_hier
+    a, f, d, rows, cols, n = v["a"], v["f"], v["d"], v["rows"], v["cols"], v["n"]
+    frame, s16, price, add, groups = v["frame"], v["s16"], v["price"], v["add"], v["groups"]
+    rec, previous, src = v["rec"], v["previous"], v["src"]
+    h16, w16 = v["h16"], v["w16"]
+    cmap = me_hier.coarse_map(src[f][:h16, :w16], src[f - d][:h16, :w16], t, a.device)
+    sr, sc = cmap.shape[:2]
+    camera = t.zeros((sr, sc, 2), dtype=t.long, device=a.device)
+    if previous is not None:
+        g = grid(rec, previous[0], rows, cols, "sb_analysis_search", 0)[::4, ::4, 6:8]
+        camera[:g.shape[0], :g.shape[1]] = t.as_tensor(g[:sr, :sc].astype(np.int64),
+                                                       device=a.device)
+    all_b = t.arange(n, device=a.device)
+    pols = v["fb_policies"]
+    fb_mv, fb_cost, labels = [], [], []
+    for hv in me_hier.VARIANTS:
+        last = hier_prev_of(v, hv.name, sr, sc, d, t)
+        centres = t.stack([t.zeros_like(camera), camera, last], 2).reshape(sr * sc, 3, 2)
+        mv, cost, cmv = me_hier.search(hv, cmap, s16, centres, t, (WINDOW_X, WINDOW_Y))
+        v["hier_prev"][hv.name] = (cmv.reshape(sr, sc, 2), d)
+        sad = frame.sad(all_b, mv)
+        j = price.j(sad, mv, mvp_of(mv, rows, cols, t))
+        for gname, m in groups.items():
+            add(f"{hv.name}|{gname}", m, cost=cost, j=j, oj=v["oj"], tj=v["t_j"],
+                recovered=t.zeros_like(m), fell=t.zeros_like(m))
+        for p in pols:
+            fb_mv.append(mv)
+            fb_cost.append(cost)
+            labels.append((p, hv.name))
+    # Every (variant, policy) pair in one batched replay; each keeps its own co-located field.
+    batch = [p for p, _ in labels]
+    pc = v["cands"][None].repeat(len(batch), 1, 1, 1)
+    own = v["hier_own"].get("all")
+    if own is not None:
+        pc[:, :, mp.COLOCATED] = t.round(own[0].double() * d / max(own[1], 1)).long()
+    r = replay(frame, batch, pc, d, t.stack(fb_mv), t.stack(fb_cost), price, t)
+    v["hier_own"]["all"] = (r["mv"], d)
+    jj = price.j(r["sad"], r["mv"], mvp_of(r["mv"], rows, cols, t))
+    for k, (p, hname) in enumerate(labels):
+        for gname, m in groups.items():
+            add(f"{p.name}+{hname}|{gname}", m, cost=r["cost"][k], j=jj[k], oj=v["oj"],
+                tj=v["t_j"], recovered=r["recovered"][k], fell=r["fell"][k])
+
+
+def hier_prev_of(v: dict, name: str, sr: int, sc: int, d: int, t):
+    """Last frame's coarse result of variant `name`, scaled to this distance (zero at first)."""
+    prev = v["hier_prev"].get(name)
+    if prev is None:
+        return t.zeros((sr, sc, 2), dtype=t.long, device=v["a"].device)
+    mv, pd = prev
+    return t.round(mv.double() * d / max(pd, 1)).long()
 
 
 def timed_screen_running() -> bool:
@@ -650,7 +722,8 @@ def report(done: dict) -> None:
               f"J +{100 * (L['j'] / L['oj'] - 1):.2f} %  SAD-miss {100 * L['sad_miss'] / n:.1f} %"
               f"  J-miss {100 * L['j_miss'] / n:.1f} %  noise {100 * L['noise'] / n:.1f} %")
     print("policies, closed loop: positions / J over J-oracle / J against today / recovered / fell back")
-    ran = [p for p in POLICIES if f"{p.name}|all" in t]
+    ran = [Policy(k[:-4], 0, 0, 0, "none", 0, False) for k in sorted(t)
+           if k.endswith("|all") and k.split("|")[0] not in ("today", "outside")]
     for p in ran:
         for g in groups:
             L = t[f"{p.name}|{g}"]
@@ -659,6 +732,8 @@ def report(done: dict) -> None:
                   f"{100 * (L['j'] / L['tj'] - 1):+6.2f} % {100 * L['recovered'] / n:5.1f} "
                   f"{100 * L['fell'] / n:5.1f}")
         for size in (32, 64):
+            if f"{p.name}|size{size}" not in t:
+                continue
             L = t[f"{p.name}|size{size}"]
             print(f"  {p.name:20s} {size}x{size}: SAD over oracle {100 * (L['sad'] / L['oracle_sad'] - 1):+.2f} %"
                   f", today's children {100 * (L['today_sad'] / L['oracle_sad'] - 1):+.2f} %")
@@ -827,6 +902,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--device", default="cuda")
     r.add_argument("--clips", type=lambda s: s.split(","))
     r.add_argument("--sqrt-lambda", type=float, default=mp.SQRT_LAMBDA)
+    r.add_argument("--hier", action="store_true",
+                   help="also the emulated hierarchical searches (me_hier.VARIANTS)")
     r.add_argument("--policies", type=lambda v: v.split(","),
                    help="names (default: every policy)")
     r.add_argument("--polite", action="store_true",

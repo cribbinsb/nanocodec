@@ -17,7 +17,7 @@ that map's minimum.
 
 The first window is centred on the best of zero, last frame's HME vector at this superblock
 (scaled to the distance) and last frame's camera vector, as today's centre; its half-sizes
-(wx, wy) are `WINDOWS`: today's 16 x 4, a small 4 x 1, a single ring 1 x 1. A block is
+(wx, wy) are `WINDOWS` (from a single ring to today's 16 x 4). A block is
 *outside* when the wide minimum beats the window's by more than max(2 %, `ABS` per sample).
 
 Measured per window, pooled, by content class and by distance:
@@ -51,7 +51,12 @@ SCALE = 4
 #: The wide range per frame of distance, coarse samples (the oracle's, / SCALE).
 RANGE_X, RANGE_Y = 32, 16
 #: First windows: half-sizes (wx, wy) in coarse samples.
-WINDOWS = {"today 33x9": (16, 4), "small 9x3": (4, 1), "ring 3x3": (1, 1)}
+WINDOWS = {"ring 3x3": (1, 1), "9x3": (4, 1), "9x5": (4, 2), "13x5": (6, 2), "17x5": (8, 2),
+           "17x7": (8, 3), "today 33x9": (16, 4)}
+#: The owner's adaptive growth bound (rows or side blocks added).
+MAX_GROWS = 12
+#: Sides for the per-side likelihood ratios: (name, axis, sign).
+SIDES = (("L", 0, -1), ("R", 0, 1), ("T", 1, -1), ("B", 1, 1))
 #: Outside margin: the wide minimum beats the window's by more than 2 % and this per sample.
 SHARE, ABS = 0.02, 1.0
 #: Walk bound (tiles or steps added).
@@ -115,8 +120,9 @@ def t_sign(v):
     return (v > 0).long() - (v < 0).long()
 
 
-def walk(m, cy, cx, wy, wx, reading: str, t):
-    """Rule E from the first window: (sad, y, x, positions, tiles) per block."""
+def walk(m, cy, cx, wy, wx, reading: str, t, max_tiles: int | None = None):
+    """Rule E from the first window, up to `max_tiles` (default `MAX_TILES[reading]`):
+    (sad, y, x, positions, tiles) per block."""
     B, ny, nx = m.shape
     dev = m.device
     ys = t.arange(ny, device=dev)[None, :, None]
@@ -130,7 +136,7 @@ def walk(m, cy, cx, wy, wx, reading: str, t):
     pos = searched.reshape(B, -1).sum(1).float()
     tiles = t.zeros(B, dtype=t.long, device=dev)
     active = t.ones(B, dtype=t.bool, device=dev)
-    for _ in range(MAX_TILES[reading]):
+    for _ in range(MAX_TILES[reading] if max_tiles is None else max_tiles):
         # The minimum on the last tile's edge, on a side not past the range: step that way.
         sy = t.where((by - ty) == wy, 1, t.where((by - ty) == -wy, -1, 0)) if wy else \
             t.zeros_like(by)
@@ -159,6 +165,43 @@ def walk(m, cy, cx, wy, wx, reading: str, t):
         tx = t.where(move, nx_, tx)
         active = better
     return s, by, bx, pos, tiles
+
+
+def grow(m, cy, cx, wy, wx, t, bound: int = MAX_GROWS):
+    """The owner's adaptive growth from the first window: a minimum on the top or bottom row
+    adds one row on that side; on the left or right column, a whole block of the first
+    window's width on that side (a corner does both); repeated until the minimum is interior
+    or `bound` growths. (sad, y, x, positions, growths) per block."""
+    B, ny, nx = m.shape
+    dev = m.device
+    ys = t.arange(ny, device=dev)[None, :, None]
+    xs = t.arange(nx, device=dev)[None, None, :]
+    y0, y1, x0, x1 = cy - wy, cy + wy, cx - wx, cx + wx
+    big = t.iinfo(t.int32).max
+
+    def rect_min():
+        r = (ys >= y0[:, None, None]) & (ys <= y1[:, None, None]) & \
+            (xs >= x0[:, None, None]) & (xs <= x1[:, None, None])
+        v, at = t.where(r, m, big).reshape(B, -1).min(1)
+        return v, at // nx, at % nx
+    s, by, bx = rect_min()
+    grows = t.zeros(B, dtype=t.long, device=dev)
+    for _ in range(bound):
+        top = (by == y0) & (y0 > 0) & (wy > 0)
+        bottom = (by == y1) & (y1 < ny - 1) & (wy > 0)
+        left = (bx == x0) & (x0 > 0)
+        right = (bx == x1) & (x1 < nx - 1)
+        move = top | bottom | left | right
+        if not move.any():
+            break
+        y0 = t.where(top, y0 - 1, y0)
+        y1 = t.where(bottom, y1 + 1, y1)
+        x0 = t.where(left, (x0 - (2 * wx + 1)).clamp(min=0), x0)
+        x1 = t.where(right, (x1 + (2 * wx + 1)).clamp(max=nx - 1), x1)
+        grows += move
+        s, by, bx = rect_min()
+    pos = ((y1 - y0 + 1) * (x1 - x0 + 1)).float()
+    return s, by, bx, pos, grows
 
 
 def frame_tables(name: str, a, t, out: dict) -> None:
@@ -255,6 +298,53 @@ def frame_tables(name: str, a, t, out: dict) -> None:
                 lines["grad8_out"] = outside & (gx == tx) & (gy == ty)
                 lines["grad4_out"] = outside & right4(gx, gy)
                 lines["window_pos"] = t.full_like(s.float(), (2 * wx + 1) * (2 * wy + 1))
+                # Baselines. The prior: the true 4-way side of outside bests.
+                for side, axis, sg in SIDES:
+                    true_s = outside & t.where(dom_x, tx == sg, False) if axis == 0 else \
+                        outside & t.where(~dom_x, ty == sg, False)
+                    lines[f"true4_{side}"] = true_s
+                    # Per side: the minimum on that edge, given the best outside on that side
+                    # (any axis) and given the best inside.
+                    on_edge = ((bx - ccx) == sg * wx) if axis == 0 else \
+                        (((by - ccy) == sg * wy) & (wy > 0))
+                    out_side = outside & ((tx == sg) if axis == 0 else (ty == sg))
+                    lines[f"edge_{side}_out"] = on_edge & out_side
+                    lines[f"n_{side}_out"] = out_side
+                    lines[f"edge_{side}_in"] = on_edge & ~outside
+                # Geometry: a uniformly placed minimum's direction (same dead zones).
+                gx_ = t.arange(-wx, wx + 1, device=a.device)
+                gy_ = t.arange(-wy, wy + 1, device=a.device)
+                ppx = sign_dead(gx_, wx / 3)[None, :].expand(2 * wy + 1, -1).reshape(-1)
+                ppy = (sign_dead(gy_, wy / 3) if wy else t.zeros_like(gy_))[:, None] \
+                    .expand(-1, 2 * wx + 1).reshape(-1)
+                npos = ppx.numel()
+                share = lambda mask: mask.float().sum() / npos
+                fx = {v_: share(ppx == v_) for v_ in (-1, 1)}
+                fy = {v_: share(ppy == v_) for v_ in (-1, 1)}
+                geo4 = t.where(dom_x, t.where(tx == 1, fx[1], t.where(tx == -1, fx[-1], 0.)),
+                               t.where(ty == 1, fy[1], t.where(ty == -1, fy[-1], 0.)))
+                geo8 = t.zeros_like(s.float())
+                for vx in (-1, 0, 1):
+                    for vy in (-1, 0, 1):
+                        geo8 = t.where((tx == vx) & (ty == vy),
+                                       share((ppx == vx) & (ppy == vy)), geo8)
+                lines["geo4_out"] = geo4 * outside
+                lines["geo8_out"] = geo8 * outside
+                lines["geo_edge"] = t.full_like(s.float(), float(
+                    ((gx_.abs() == wx)[None, :] | ((gy_.abs() == wy) & (wy > 0))[:, None])
+                    .float().mean()))
+                # Horizontal-only and vertical-only accuracy of the minimum's side.
+                lines["h_n"] = outside & (tx != 0)
+                lines["h_ok"] = outside & (tx != 0) & (px == tx)
+                lines["v_n"] = outside & (ty != 0)
+                lines["v_ok"] = outside & (ty != 0) & (py == ty)
+                s3, _, _, p3, k3 = grow(m, ccy, ccx, wy, wx, t)
+                reached3 = s3.float() <= wide.float() + margin
+                lines["grow_reached_out"] = outside & reached3
+                lines["grow_pos_out"] = p3 * outside
+                lines["grow_pos_in"] = p3 * ~outside
+                lines["grow_pos"] = p3
+                lines["grow_led_away"] = outside & ~reached3 & (k3 > 0)
                 for reading in ("tile", "step"):
                     s2, _, _, p2, k2 = walk(m, ccy, ccx, wy, wx, reading, t)
                     reached = s2.float() <= wide.float() + margin
@@ -266,6 +356,7 @@ def frame_tables(name: str, a, t, out: dict) -> None:
                     lines[f"{reading}_one_tile_out"] = outside & reached & (k2 == 1)
                     # Led away: walked and stopped short of the wide answer.
                     lines[f"{reading}_led_away"] = outside & ~reached & (k2 > 0)
+                    lines[f"{reading}_pos"] = p2
                 for g in key_groups:
                     tab = out.setdefault(f"{level}|{wname}|{g}", {})
                     for k_, v in lines.items():
@@ -295,6 +386,41 @@ def print_table(out: dict, group: str) -> None:
               f"{100 * L['tile_led_away'] / no:5.1f}")
 
 
+def print_baselines(out: dict, group: str) -> None:
+    """The owner's checks: geometric edge share, the direction rules against their baselines,
+    horizontal and vertical accuracy, per-side likelihood ratios, and the three extensions'
+    coarse positions (every block), coverage and led-away rate (outside blocks)."""
+    print(f"{'level':5s} {'window':10s} {'group':14s} {'geoEdge':>7s} {'edge|out':>8s} "
+          f"{'edge|in':>7s} {'min4':>5s} {'unif4':>5s} {'prior4':>6s} {'geo4':>5s} "
+          f"{'min8':>5s} {'geo8':>5s} {'horiz':>5s} {'vert':>5s} "
+          f"{'LR L':>5s} {'LR R':>5s} {'LR T':>5s} {'LR B':>5s} "
+          f"{'tile pos/cov/led':>17s} {'grow pos/cov/led':>17s}")
+    for key in sorted(out):
+        level, wname, g = key.split("|")
+        if g != group or "geo_edge" not in out[key]:
+            continue
+        L = out[key]
+        n, no = L["blocks"], max(L["outside"], 1)
+        ni = max(n - L["outside"], 1)
+        prior = max(L[f"true4_{sd}"] for sd, _, _ in SIDES) / no
+        lr = []
+        for sd, _, _ in SIDES:
+            num = L[f"edge_{sd}_out"] / max(L[f"n_{sd}_out"], 1)
+            den = L[f"edge_{sd}_in"] / ni
+            lr.append(num / den if den > 0 else float("inf"))
+        print(f"{level:5s} {wname:10s} {g:14s} {100 * L['geo_edge'] / n:7.1f} "
+              f"{100 * L['edge_out'] / no:8.1f} {100 * L['edge_in'] / ni:7.1f} "
+              f"{100 * L['min4_out'] / no:5.1f} {25.0:5.1f} {100 * prior:6.1f} "
+              f"{100 * L['geo4_out'] / no:5.1f} {100 * L['min8_out'] / no:5.1f} "
+              f"{100 * L['geo8_out'] / no:5.1f} "
+              f"{100 * L['h_ok'] / max(L['h_n'], 1):5.1f} {100 * L['v_ok'] / max(L['v_n'], 1):5.1f} "
+              + " ".join(f"{v:5.1f}" for v in lr)
+              + f" {L['tile_pos'] / n:6.1f}/{100 * L['tile_reached_out'] / no:4.1f}/"
+              f"{100 * L['tile_led_away'] / no:4.1f}"
+              f" {L['grow_pos'] / n:6.1f}/{100 * L['grow_reached_out'] / no:4.1f}/"
+              f"{100 * L['grow_led_away'] / no:4.1f}")
+
+
 def run(a) -> None:
     import torch
     torch.set_num_threads(1)
@@ -319,6 +445,7 @@ def run(a) -> None:
                 torch.cuda.empty_cache()
     for g in ("all", "d1", "d2", "d4"):
         print_table(out, g)
+        print_baselines(out, g)
     print_table(out, "*")
 
 
@@ -343,7 +470,9 @@ def main(argv: list[str] | None = None) -> None:
         print(f"{len(state['clips'])} clips")
         for g in ("all", "d1", "d2", "d4"):
             print_table(out, g)
-        print_table(out, "*")
+            print_baselines(out, g)
+        for g in sorted({k.split("|")[2] for k in out if "|class:" in k}):
+            print_baselines(out, g)
 
 
 if __name__ == "__main__":

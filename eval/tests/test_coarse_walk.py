@@ -40,3 +40,10 @@ def test_step_walk_moves_one_column_at_a_time():
     s2, y2, x2, pos, tiles = cw.walk(m, torch.tensor([4]), torch.tensor([20]), 1, 4, "step",
                                      torch)
     assert x2.item() == 26 and tiles.item() == 3 and pos.item() == 27 + 3 * 3
+
+
+def test_grow_adds_rows_then_side_blocks():
+    m = bowl(ny=9, nx=41, at=(1, 33))
+    s, y, x, pos, grows = cw.grow(m, torch.tensor([4]), torch.tensor([20]), 1, 4, torch)
+    assert (y.item(), x.item()) == (1, 33) and s.item() == 5
+    assert grows.item() >= 3
