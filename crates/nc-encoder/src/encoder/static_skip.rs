@@ -155,7 +155,8 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let limits = scale.and_then(|scale| self.static_limits(scale));
         let zero_residual = limits.filter(|_| !within_noise).and_then(|limits| {
-            self.zero_residual_verdict(node, frame, (source, reference), (limits, after_run))
+            let offer = (limits, after_run, !static_block);
+            self.zero_residual_verdict(node, frame, (source, reference), offer)
         });
         // An early offer is the shared test's alone: a block it does not
         // pass is not handed to a codec's own test of another vector.
@@ -309,11 +310,36 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// The shared static test of `node` at the zero vector
-    /// (`static_test::within_limits`) against `limits`, or `None` where it
-    /// does not apply: a block the test does not cover, a block whose skip
-    /// would not code the zero vector (asked last: H.264 predicts the
-    /// vector from the neighbours).
+    /// The shared static test of `node` at the zero vector against `limits`
+    /// ([`Self::samples_within`]), or `None` where it does not apply: a
+    /// block the test does not cover, a block whose skip would not code
+    /// the zero vector (H.264 predicts the vector from the neighbours).
+    /// `early`: an offer that only counts when it passes, so the samples
+    /// are tested first and a block that fails never has its skip vector
+    /// predicted (H.264: about 300 instructions a macroblock, callgrind).
+    fn zero_residual_verdict(
+        &mut self,
+        node: &Block,
+        frame: &FrameInputs<'_>,
+        pictures: (&Source<'_>, &Picture),
+        (limits, after_run, early): ([u32; 3], usize, bool),
+    ) -> Option<bool> {
+        if !static_test::covers(node) {
+            return None;
+        }
+        if early {
+            let passes = self.samples_within(node, frame, pictures, limits) == Some(true);
+            return (passes && self.backend.zero_skip_vector(node, after_run)).then_some(true);
+        }
+        if !self.backend.zero_skip_vector(node, after_run) {
+            return None;
+        }
+        self.samples_within(node, frame, pictures, limits)
+    }
+
+    /// Whether `node`'s zero-vector residual is within `limits`
+    /// (`static_test::within_limits`); `None` where the pictures do not
+    /// hold the block.
     ///
     /// Where the analysis measured the reference the block predicts from,
     /// on every row, its 8x8 SADs settle most blocks before a sample is
@@ -321,16 +347,13 @@ impl<B: CodecBackend> Encoder<B> {
     /// fails the test (exact), and cells all within the accept gate pass
     /// its luma half, leaving the chroma cells' SADs; only blocks between
     /// the two run the 4x4 test.
-    fn zero_residual_verdict(
-        &mut self,
+    fn samples_within(
+        &self,
         node: &Block,
         frame: &FrameInputs<'_>,
         (source, reference): (&Source<'_>, &Picture),
-        (limits, after_run): ([u32; 3], usize),
+        limits: [u32; 3],
     ) -> Option<bool> {
-        if !static_test::covers(node) || !self.backend.zero_skip_vector(node, after_run) {
-            return None;
-        }
         let test = || static_test::within_limits(&self.dsp, node, source, reference, limits);
         let implied = self
             .worst_analysis_cell(frame, node)
