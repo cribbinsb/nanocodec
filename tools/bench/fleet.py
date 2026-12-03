@@ -121,9 +121,11 @@ EXCLUDED_FAMILIES = ("c7a",)
 #: $12 for the uniform first-key R2 screens, so $977; owner via the coordinator, 2026-11-30:
 #: about $29 for the perceptual-audit uniformity screens and the key-frame work's $12 within
 #: one line, so $1010; owner via the coordinator, 2026-12-01: about $10 for the VP9 fast-end and
-#: VVC slow-end fast-front regressions, so $1020; pre-tax ledger basis):
+#: VVC slow-end fast-front regressions, so $1020; pre-tax ledger basis);
+#: owner, 2026-12-03 evening: "you can raise by $30" for the pool of eight c8i.2xlarge timing
+#: boxes (no Graviton pool) and the build boxes, so $86.54 on the ledger's current basis):
 #: no box is launched, and no preflight passes, whose worst case would take the ledger past it.
-ACCOUNT_STOP_USD = 56.54
+ACCOUNT_STOP_USD = 86.54
 STOP_LINE = re.compile(r"^ACCOUNT_STOP_USD = ([0-9.]+)$", re.M)
 
 
