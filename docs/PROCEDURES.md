@@ -596,6 +596,25 @@ Gotchas: a new `tests/*.rs` must be added as a `mod` in its crate's
 pytest-xdist (no shared fixed paths). Gate builds use `--profile gate`, so run
 `tools/web/build.sh` without `WEB_PROFILE` before timing `web/pkg`.
 
+### How to go fast
+
+The pace targets (CLAUDE.md): first answer ~2 min, decision ~15 min, landed ~30 min. The
+fastest correct command for each step, with what it took on 2026-12-03:
+
+| step | command | time |
+|---|---|---|
+| a landed commit's binary | `tools/dev/binary_for.sh COMMIT` (never compile) | 1 s cached; a fresh head's first call builds it on the box (389 s) |
+| exact refactor proof | `tools/dev/preset_identity.py BASE NEW [--changed-only]` | 169 s with the base's hashes cached (content-keyed, `cache/preset-identity`); `--changed-only` codes only the codecs the crate graph reaches |
+| land | `tools/dev/land.sh` | docs/Python 5-15 s; a one-crate change ~60-70 s (the slot checkout rebuilds only changed crates) |
+| conformance | `land.sh --verify streams` (beside landing, nothing waits on it) | 2-4 min on a free box |
+| quality over the pool | `tools/dev/pool_ab.py run ... --priority landing` | a second candidate against the same base scores only its own arm (copy by stream hash); references are prepared once (`cache/score-refs`) |
+| timed adoption screen | `nceval.quick ... --chips c8i --pool-boxes 8` | the paired c8i.2xlarge pool |
+| per-frame instruction costs | `tools/dev/frame_cost.py run ... --remote` | 260 s, most of it the build box's queue |
+
+What still costs minutes is waiting for a build-box slot (a queued job is not moved to the
+overflow box) and a cold build in a fresh target; read a job's `[nc-remote]` lines for the
+wait before blaming the tool.
+
 ### Landing
 
 **Land first, verify beside; no lock, no queue, no train (owner, 2026-11-15: the queue cost
