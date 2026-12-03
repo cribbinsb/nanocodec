@@ -3,16 +3,17 @@
 //! Moments: `vpsadbw` against zero gives row sums; squares come from widening
 //! to 16 bits and `vpmaddwd` with itself. Downscale: `vpmaddubsw` with ones
 //! sums horizontal pairs, the two rows are added, rounded and packed; 32
-//! outputs per iteration, with the scalar row function for the tail.
+//! outputs per iteration, then one of 16 where the tail holds it, with the scalar
+//! row function for the rest.
 //!
 //! Kernel contract: see the `sample` module docs.
 
 use core::arch::x86_64::{
-    __m256i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_shuffle_epi32, _mm256_add_epi16,
-    _mm256_add_epi32, _mm256_add_epi64, _mm256_castsi256_si128, _mm256_cvtepu8_epi16,
-    _mm256_extracti128_si256, _mm256_hadd_epi32, _mm256_loadu_si256, _mm256_madd_epi16,
-    _mm256_maddubs_epi16, _mm256_packus_epi16, _mm256_permute4x64_epi64, _mm256_sad_epu8,
-    _mm256_set1_epi8, _mm256_set1_epi16, _mm256_setr_epi64x, _mm256_setzero_si256,
+    __m256i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_shuffle_epi32, _mm_storeu_si128,
+    _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64, _mm256_castsi256_si128,
+    _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_hadd_epi32, _mm256_loadu_si256,
+    _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_packus_epi16, _mm256_permute4x64_epi64,
+    _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_setr_epi64x, _mm256_setzero_si256,
     _mm256_srli_epi16, _mm256_storeu_si256,
 };
 
@@ -20,6 +21,12 @@ use super::{Moments, SampleFns, scalar};
 
 /// Outputs produced per iteration of the downscale loop.
 const DOWNSCALE_STEP: usize = 32;
+/// Outputs of the downscale's half step, for a tail of at least that many
+/// (`box_means_16` once): the tail left to the scalar row is then under 16
+/// outputs, as in the 16-wide tiers (NEON, simd128). A 540-wide level row
+/// (1080-wide input) left 28 outputs a row to the scalar code, 0.36 M
+/// instructions of an H.264 veryfast frame (callgrind, 2026-12-03).
+const DOWNSCALE_HALF_STEP: usize = DOWNSCALE_STEP / 2;
 
 /// The AVX2 kernel table.
 ///
@@ -141,6 +148,8 @@ unsafe fn downscale_2x(
     h: usize,
 ) {
     let simd_width = w - w % DOWNSCALE_STEP;
+    let half_step = w - simd_width >= DOWNSCALE_HALF_STEP;
+    let tail = simd_width + if half_step { DOWNSCALE_HALF_STEP } else { 0 };
     for y in 0..h {
         let top = &src[2 * y * src_stride..];
         let bottom = &src[(2 * y + 1) * src_stride..];
@@ -164,11 +173,21 @@ unsafe fn downscale_2x(
             // SAFETY: outputs x..x + 32 are inside the w-wide output row.
             unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(x).cast(), packed) };
         }
-        scalar::downscale_2x_row(
-            &top[2 * simd_width..],
-            &bottom[2 * simd_width..],
-            &mut out[simd_width..],
-        );
+        if half_step {
+            let x = simd_width;
+            // SAFETY: input bytes 2x .. 2x + 32 lie within the 2w-wide
+            // source rows, since x + 16 <= w (kernel contract).
+            let means =
+                unsafe { box_means_16(top.as_ptr().add(2 * x), bottom.as_ptr().add(2 * x)) };
+            // packus of the means with themselves: [m0-7, m0-7, m8-15,
+            // m8-15]; quadwords 0 and 2 are the 16 means in order.
+            let packed = _mm256_castsi256_si128(_mm256_permute4x64_epi64::<0b00_00_10_00>(
+                _mm256_packus_epi16(means, means),
+            ));
+            // SAFETY: outputs x..x + 16 are inside the w-wide output row.
+            unsafe { _mm_storeu_si128(out.as_mut_ptr().add(x).cast(), packed) };
+        }
+        scalar::downscale_2x_row(&top[2 * tail..], &bottom[2 * tail..], &mut out[tail..]);
     }
 }
 
