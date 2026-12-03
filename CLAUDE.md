@@ -390,8 +390,12 @@ tools/  eval/  docs/
   - Published numbers come from verified heads (builds that passed the
     landing conformance check).
 
-- Platforms: this PC (Ryzen 9 5950X, AVX2) and the Jetson Orin Nano
-  (`ssh $NC_JETSON`, Cortex-A78AE NEON). WASM is tested on the PC.
+- Platforms: this PC (Ryzen 9 5950X, AVX2), the Jetson Orin Nano
+  (`ssh $NC_JETSON`, Cortex-A78AE NEON) and the Mac mini M4 (`ssh mac-mini-2`:
+  4 P + 6 E cores, work directory `~/nanocodec-bench`; the owner's machine: check
+  `uptime` first, P-cores only, clean up after). The Jetson and the Mac are timing
+  machines for speed checks (docs/PROCEDURES.md "Timing machines"). WASM is tested
+  on the PC.
 - Test clips: `/mldata/video`, `/mldata/tracking_original`. Many are already
   compressed, so **only encode a clip at ≤ 50% of its source bitrate**.
 - Compare against openh264 (the baseline) using BD-rate on VMAF, XPSNR,

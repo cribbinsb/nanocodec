@@ -258,6 +258,31 @@ grade (A clean: any size; B mediocre: only downscaled 2-3x; C poor: never;
 ungraded clips are not used) plus its dataset, and one crop per accepted clip
 goes to the contact sheets in `~/nanocodec-data/work/pool-sheets/`.
 
+### Timing machines
+
+Besides the rented timing boxes ("Measure speed"), two machines of ours time encodes. Both
+are aarch64; streams are identical across ISAs, so only their CPU figures are new.
+
+- **Jetson Orin Nano** (`ssh $NC_JETSON`, 6 Cortex-A78AE cores; target in `local.env`,
+  above). Binary: the commit's aarch64 build from the cache or the build box, never a
+  local compile: `python3 tools/dev/aws_cpu_ab.py prebuild COMMIT` (gate, streams) prints
+  `~/nanocodec-data/work/cpu-ab/builds/aarch64-gate/<12-hex>/nanocodec`; release builds
+  for timing land in `.../builds/aarch64/<12-hex>/` (`aws_cpu_ab.release_build`). Copy:
+  `ssh $NC_JETSON mkdir -p nanocodec-data/bins && scp BIN $NC_JETSON:nanocodec-data/bins/<name>` (delete it when done). A timed encode holds the board's timing
+  lock and one core: `ssh $NC_JETSON 'cd ~/nanocodec-data && ./jetson-timed.sh taskset -c 3
+  bins/<name> encode ... --output /dev/null'`; counters: `jperf.py` ("Measure speed").
+- **Mac mini M4** (`ssh mac-mini-2`, 4 P + 6 E cores, macOS arm64, work directory
+  `~/nanocodec-bench`). The owner's machine: `uptime` first (its idle load is ~2), P-cores
+  only, delete what you copied. Binary: built there from a source copy
+  (`~/nanocodec-bench/ours-src`, rsynced from the commit) with `tools/dev/pgo_build.sh`, as
+  `~/nanocodec-bench/jobs/ours-build.cmd` records (`NC_BUILD_COMMIT=<sha> JOBS=10 bash
+  tools/dev/pgo_build.sh . ~/nanocodec-bench/target-ours ~/nanocodec-bench/bin-ours/nanocodec`;
+  drop the PGO variables for a plain build). Timed encodes: under `caffeinate -i`, input on
+  the RAM disk, at most 3 at once (the fourth P-core and the E-cores hold the OS), speed as
+  P-core cycles at a 4.0 GHz reference clock, not wall or CPU time (the clock moves 1.7-4.0
+  GHz with load): `~/nanocodec-data/bench/bp4-mac/TIMING-METHOD.md`;
+  `tools/dev/concurrency_counters.py` (`--concurrency 3`) and `jframe_mac.py` implement it.
+
 ### Build and check
 
 Build for what you measure. Screens, tune, sweeps and identity checks score
