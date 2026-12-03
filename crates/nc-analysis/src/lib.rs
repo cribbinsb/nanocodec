@@ -18,8 +18,8 @@
 //!   the half level (static flags, static share, the temporal hint).
 //! - [`link`]: which reference slot a frame is searched against.
 //! - [`Analyzer`]: runs all of the above frame by frame.
-//! - [`source_chain`]: drives an analyzer where no encoder does (the
-//!   start-up look-ahead, tools, tests).
+//! - `source_chain` (feature `source-chain`, off in every encoder build):
+//!   drives an analyzer where no encoder does (tools, tests).
 //!
 //! All vectors here are whole-sample and measured against the encoder's
 //! reconstruction in the frame's reference slot (one path, every codec and
@@ -46,6 +46,7 @@ pub mod preanalysis;
 pub mod pyramid;
 pub mod row_marks;
 pub mod scene_change;
+#[cfg(feature = "source-chain")]
 pub mod source_chain;
 mod source_match;
 pub mod still;
@@ -53,12 +54,13 @@ mod views;
 
 pub use analyzer::{
     Analyzer, FrameAnalysis, MotionAnalysis, NO_REFERENCE_PICTURES, NoTimer, ReferencePictures,
-    SceneBlocks, Stage, StageTimer,
+    SceneBlocks, Stage, StageTimer, StartupProfile,
 };
 pub use grid::Grid;
 pub use link::{FrameLink, ReferenceLink, SlotMask};
 pub use motion_analysis::SceneBlock;
 pub use mv::Mv;
 pub use picture_input::{analyze_picture, pre_analyze_picture, with_picture_input};
+#[cfg(feature = "source-chain")]
 pub use source_chain::SourceChain;
 pub use views::{Residual, ResidualSad, Scene, SceneSad};

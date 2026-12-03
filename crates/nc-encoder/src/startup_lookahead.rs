@@ -4,25 +4,30 @@
 //! scene (`rate.first_key_lookahead`, `rate.key_still_boost`).
 //!
 //! The caller hands the second frame over early ([`crate::Encoder::look_ahead`])
-//! and still encodes it in turn; the cost is one frame of start-up latency
-//! in the caller and one extra analysis of the two frames, once per stream.
+//! and still encodes it in turn. Only its 2x2-mean levels are kept
+//! ([`StartupLookahead::hold`]); the first frame's own analysis supplies
+//! the other side, so the cost is one frame of start-up latency in the
+//! caller, one pass over the second frame's luma to build its levels and one
+//! quarter-level search, once per stream.
 //! `rate.startup_lookahead` 0 turns it off in every codec and rate mode: the
 //! first frame is then coded as it arrives, as encoders without lookahead
 //! do (benchmark parity).
 
-use nc_analysis::{Analyzer, SourceChain};
-use nc_common::Picture;
+use nc_analysis::Analyzer;
+use nc_analysis::pyramid::Pyramid;
+use nc_common::PlaneView;
 use nc_dsp::Dsp;
 
 use crate::config::EncoderConfig;
 use crate::params::{AnalysisParams, RateParams};
 
 /// The start-up lookahead's state: off (`rate.startup_lookahead` 0), or on,
-/// with the second source frame once the caller has handed it over.
+/// with the levels of the second source frame once the caller has handed
+/// it over.
 #[derive(Debug)]
 pub(crate) enum StartupLookahead {
     Off,
-    On(Option<Box<Picture>>),
+    On(Option<Box<Pyramid>>),
 }
 
 impl StartupLookahead {
@@ -40,48 +45,43 @@ impl StartupLookahead {
         matches!(self, Self::On(_))
     }
 
-    /// Keep `next`, the second source frame (ignored when off).
-    pub(crate) fn hold(&mut self, next: Picture) {
+    /// Keep the levels of `luma`, the second source frame's luma at the
+    /// size the first frame will be analysed at, read in place: its 2x2-mean
+    /// half level and the quarter level under it, all that is ever kept of
+    /// the frame. Ignored when off, or where the picture is too small for
+    /// the levels (no analysis runs on it either).
+    pub(crate) fn hold(&mut self, dsp: &Dsp, luma: &PlaneView<'_>) {
         if let Self::On(held) = self {
-            *held = Some(Box::new(next));
+            *held = Pyramid::new(luma.width(), luma.height())
+                .ok()
+                .map(|mut levels| {
+                    levels.build_view(dsp, luma);
+                    Box::new(levels)
+                });
         }
     }
 
-    /// The second source frame, if one was handed over and not yet taken.
-    pub(crate) fn take(&mut self) -> Option<Picture> {
+    /// The second source frame's levels, if it was handed over and not yet
+    /// taken.
+    pub(crate) fn take(&mut self) -> Option<Pyramid> {
         match self {
             Self::Off => None,
-            Self::On(held) => held.take().map(|next| *next),
+            Self::On(held) => held.take().map(|levels| *levels),
         }
     }
 }
 
-/// Peak camera displacement (`GlobalMotion::peak_displacement`, luma samples)
-/// and stationary block fraction (`PreAnalysis::static_fraction`, `[0.0, 1.0]`)
-/// between `first` and `next` from a single throwaway analysis pass, so the
-/// encoder's own analysis state is untouched. `None` when the picture is too
-/// small for the analysis pyramid. `(width, height)` is the coded picture
-/// size, which `first` and `next` have.
+/// Peak camera displacement (luma samples of the analysed size) and
+/// stationary block fraction (`[0.0, 1.0]`) between the first frame, which
+/// `analyzer` has just analysed, and the frame whose levels are `next`
+/// (`Analyzer::startup_profile`: both measured on the two frames' levels).
+/// `None` where they cannot be compared.
 pub(crate) fn startup_scene_profile(
     config: &EncoderConfig,
-    (width, height): (usize, usize),
-    first: &Picture,
-    next: &Picture,
+    analyzer: &mut Analyzer,
+    next: &mut Pyramid,
 ) -> Option<(f64, f32)> {
-    // Nothing is coded yet, so `first` stands for its own reconstruction
-    // (`nc_analysis::SourceChain`).
-    let mut chain = SourceChain::new(Analyzer::new(width, height, Dsp::new()).ok()?);
-    chain
-        .analyzer_mut()
-        .set_search_config(AnalysisParams::from_overrides(&config.params).search_config());
-    chain.analyze(first).ok()?;
-    let analysis = chain.analyze(next).ok()?;
-    // Scene: how far does the camera move, and how much of the picture is
-    // static, between the first two frames?
-    let scene = analysis.scene();
-    let camera = scene.camera_motion()?;
-    Some((
-        f64::from(camera.peak_displacement(width, height)),
-        scene.static_share(),
-    ))
+    let search = AnalysisParams::from_overrides(&config.params).search_config();
+    let profile = analyzer.startup_profile(next, search)?;
+    Some((f64::from(profile.peak_displacement), profile.static_share))
 }

@@ -1,6 +1,6 @@
 //! A whole picture the caller owns, read in place as an analysis input: the
-//! tools, the tests and [`SourceChain`](crate::SourceChain), whose frames
-//! are pictures rather than a camera's planes.
+//! tools, the tests and `SourceChain` (feature `source-chain`), whose
+//! frames are pictures rather than a camera's planes.
 //!
 //! The [`Analyzer`](crate::Analyzer) keeps no input: every pass reads the
 //! frame through a [`SourceFetch`]. This builds that fetch over a picture,

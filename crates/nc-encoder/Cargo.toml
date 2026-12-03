@@ -21,8 +21,9 @@ nc-analysis.workspace = true
 nc-rtp.workspace = true
 
 [dev-dependencies]
-# The unit tests build analysis results without an analyzer.
-nc-analysis = { workspace = true, features = ["test-fixtures"] }
+# The unit tests build analysis results without an analyzer, and `aq.rs`
+# needs a second frame's analysis without an encoder (`SourceChain`).
+nc-analysis = { workspace = true, features = ["test-fixtures", "source-chain"] }
 
 [lints]
 workspace = true

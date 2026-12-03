@@ -14,14 +14,23 @@ categories.workspace = true
 [lib]
 name = "nc_analysis"
 
-[dependencies]
-nc-common.workspace = true
-nc-dsp.workspace = true
-
 [features]
 # Constructors of analysis results for other crates' unit tests
 # (`PreAnalysis::from_blocks`): never part of an encoder build.
 test-fixtures = []
+# `SourceChain`: an analyzer driven over pictures with no encoder behind it,
+# each slot keeping a bordered full-resolution copy of its picture. For the
+# tools (`examples/`) and tests only: the encoder never enables it, so no
+# encoder build holds that code or those copies.
+source-chain = []
+
+[dependencies]
+nc-common.workspace = true
+nc-dsp.workspace = true
+
+[dev-dependencies]
+# This crate's own examples and tests drive the analyzer through `SourceChain`.
+nc-analysis = { workspace = true, features = ["source-chain"] }
 
 [lints]
 workspace = true

@@ -306,20 +306,9 @@ fn upscale_2x_bilinear(from: &PlaneView<'_>, to: &mut PlaneViewMut<'_>, rows: &m
     }
 }
 
-/// The source frame `src` at the size of `dst`: [`Dsp::downscale_2x`]
-/// for planes exactly twice the destination, else scalar Lanczos-3.
-pub(crate) fn scale_source_picture(dsp: &Dsp, src: &Picture, dst: &mut Picture) {
-    for plane in PlaneIndex::ALL {
-        scale_source_plane(
-            dsp,
-            &src.plane(plane).view(),
-            &mut dst.plane_mut(plane).view_mut(),
-        );
-    }
-}
-
-/// One plane of [`scale_source_picture`]: all of `from` resampled into all
-/// of `to`.
+/// All of the source plane `from` resampled into all of `to`:
+/// [`Dsp::downscale_2x`] for a plane exactly twice the destination, else
+/// scalar Lanczos-3 (the rule of [`PictureResampler::of_stream_source`]).
 pub(crate) fn scale_source_plane(dsp: &Dsp, from: &PlaneView<'_>, to: &mut PlaneViewMut<'_>) {
     if (from.width(), from.height()) == (2 * to.width(), 2 * to.height()) {
         dsp.downscale_2x(from, to);
@@ -373,8 +362,8 @@ mod tests {
     /// [`PictureResampler`], fed band by band, matches the whole-plane
     /// scalar [`scale_picture`] at every ratio spatial SVC uses (including
     /// 1.5:1, 2:1 upscaling, and odd chroma), and a stream source's
-    /// resampler matches [`scale_source_picture`] (`Dsp::downscale_2x` for
-    /// exact 2:1 plane halvings).
+    /// resampler matches [`scale_source_plane`] plane by plane
+    /// (`Dsp::downscale_2x` for exact 2:1 plane halvings).
     #[test]
     fn picture_resampler_matches_scale_picture() {
         let dsp = Dsp::new();
@@ -398,7 +387,10 @@ mod tests {
             resampler.scale(&dsp, &mut SourceFetch::whole((&src).into()), &mut actual);
             assert_same(&expected, &actual, &format!("{src_size:?} -> {dst_size:?}"));
             let (mut expected, mut actual) = (picture(), picture());
-            scale_source_picture(&dsp, &src, &mut expected);
+            for plane in PlaneIndex::ALL {
+                let from = src.plane(plane).view();
+                scale_source_plane(&dsp, &from, &mut expected.plane_mut(plane).view_mut());
+            }
             let mut resampler =
                 PictureResampler::of_stream_source(src_size, dst_size).expect("the sizes differ");
             resampler.scale(&dsp, &mut SourceFetch::whole((&src).into()), &mut actual);

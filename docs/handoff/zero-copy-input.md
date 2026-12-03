@@ -34,8 +34,10 @@ encoder buffer and no hidden copy anywhere.
 | 3.1 | the analyzer keeps no input picture: its two bordered input pictures and one level pair are gone, every pass reads a `SourceFetch`; `encode(&Picture)` reads the picture in place; the top spatial layer reads the stream-size frame in place (2026-12-03) | landed |
 
 | 3.2 | a frame coded smaller than the stream (source scaler) and spatial SVC's lower layers are resampled from the caller's frame where it lies; the stream-size `SourceScaler.input` and `SpatialSession.full_source` are gone; the top spatial layer analyses and codes the caller's frame in place | branch `work/no-input-copy-234` |
+| 3.3 | start-up look-ahead on levels: `Encoder::look_ahead` keeps only the second frame's half and quarter luma levels; `SourceChain` is out of every encoder build (nc-analysis feature `source-chain`, tools and tests only); `write_raw` deleted | branch `work/no-input-copy-234` |
 
-Every step leaves streams identical (`tools/dev/preset_identity.py`).
+Every step leaves streams identical (`tools/dev/preset_identity.py`); 3.3 may change a
+first key (see its section), and changed none of the 387.
 
 ## Step 3.2 (resampling in place)
 
@@ -167,6 +169,45 @@ methods read inside their superblock plus 1 line above and 1 column left (and VV
 planner neighbourhood); a row filter fetches its row and the one above; a frame-wide
 pass (AV1 CDEF/LR/grain, AV2 CDEF/CCSO, VVC ALF luma, `plane_error_ratio` sums)
 fetches a superblock at a time. `PlaneErrorSums` adds any band in any order.
+
+## Step 3.3 (start-up look-ahead on levels)
+
+- Before: `look_ahead(next)` copied the whole second frame into a `Picture` (plus a
+  resampled one under a scaler), the first frame was copied too when it came as a
+  `RawFrame`, and a throwaway `Analyzer` behind `SourceChain` kept a bordered
+  full-resolution copy of the first frame as its "reconstruction".
+- Now: `look_ahead(next)` builds the second frame's levels from its luma in place
+  (`Pyramid::build_view`, the pyramid's own 2x2 mean) and keeps only them
+  (`StartupLookahead::On(Pyramid)`: half 640x360 and quarter 320x180 with their search
+  borders at 720p). A stream coded smaller, or spatial SVC's base layer, first
+  resamples the frame into the layer's own picture (which the first frame then
+  overwrites) and takes the levels of that. Luma only: neither measurement reads
+  chroma.
+- At the first frame, `Analyzer::startup_profile` (`nc-analysis/src/analyzer/
+  startup_profile.rs`) measures between the first frame's own levels (the ones its
+  pre-analysis just filled: no second pass) and the kept ones: the static share by the
+  scene pass (`scene_change.rs`) on the two half levels, the camera's motion by
+  `global::fit` over the quarter-level search's vectors (`motion/level_search.rs`:
+  `hme`, `hme_level1` and `hme_centre` moved out of `SbSearchContext` unchanged, so
+  they also run without a full-resolution picture), zero for a superblock whose blocks
+  are all static. No new kernel, no new parameter.
+- What differs from the old measurement: the first frame is the one searched (its
+  block statistics judge texture; the vectors point the other way, only their size
+  is read), and the full search's per-pixel zero-vector gates are not run (a speed
+  heuristic of the full-pel stage, partly fed by full-pel neighbours): every
+  superblock that is not all static is searched.
+- Measured, old against new, the first two frames of all 54 clips in
+  `~/nanocodec-data/clips/main` (H.264 and AV1 medium give the same numbers): the
+  static share is identical on every clip; the peak displacement differs by 0.73
+  luma samples on average (largest: `static_chirla_s024c2` 4.2 -> 13.2, a noisy clip
+  with a static share of 0.10); no clip crosses the one-sample threshold the
+  first-key cap and the fixed-QP offset step at (27 of 54 moving, before and
+  after). `preset_identity` 387/387 identical with the look-ahead on.
+- Cost of the look-ahead (callgrind, two frames of crowd_mot17_09 720p, look-ahead on
+  minus `rate.startup_lookahead=0`): H.264 veryfast 9.27 M -> 2.85 M instructions,
+  AV1 medium 14.35 M -> 3.44 M.
+- The benchmark's CBR conditions pass `rate.first_key_lookahead_off=1`: no benchmark
+  or dev-screen encode runs the look-ahead at all.
 
 ## Step 2b2.3 (engine)
 

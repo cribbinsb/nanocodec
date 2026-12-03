@@ -525,14 +525,9 @@ struct FrameLight {
 }
 
 impl<B: CodecBackend> Encoder<B> {
-    /// Encode the caller's stream-size frame `given` (`picture` when it is
-    /// one), read in place and captured at `timestamp_us` if known.
-    fn encode_frame(
-        &mut self,
-        given: RawFrame<'_>,
-        picture: Option<&Picture>,
-        timestamp_us: Option<i64>,
-    ) -> EncodedFrame {
+    /// Encode the caller's stream-size frame `given`, read in place and
+    /// captured at `timestamp_us` if known.
+    fn encode_frame(&mut self, given: RawFrame<'_>, timestamp_us: Option<i64>) -> EncodedFrame {
         if self.spatial.is_some() {
             return self.encode_spatial_tu(given, timestamp_us);
         }
@@ -547,11 +542,8 @@ impl<B: CodecBackend> Encoder<B> {
             analyzer.begin_input();
         }
         let own_input = self.layer.input.take();
-        // The frame coded, and the picture it is when it is one.
-        let (frame, picture) = match own_input.as_ref() {
-            Some(scaled) => (RawFrame::from_picture(scaled), Some(scaled)),
-            None => (given, picture),
-        };
+        // The frame coded: the layer's resampled picture, else the caller's.
+        let frame = own_input.as_ref().map_or(given, RawFrame::from_picture);
         let start = match self.begin_frame(frame, timestamp_us) {
             Ok(start) => start,
             Err(not_coded) => {
@@ -574,9 +566,12 @@ impl<B: CodecBackend> Encoder<B> {
             self.pre_pass(analyzer.as_mut(), fetch, start.index, &schedule);
         });
         let decision = self.decide_structure(&start, &schedule, analyzer.as_ref());
+        let analysed = analyzer.as_ref().and_then(Analyzer::analysis);
+        self.observe_planned_motion(analysed, &schedule.planned);
+        // The look-ahead builds levels in the analyzer: before its analysis
+        // is lent to the rest of the frame.
+        self.observe_startup_scene(analyzer.as_mut());
         let analysis = analyzer.as_ref().and_then(Analyzer::analysis);
-        self.observe_planned_motion(analysis, &schedule.planned);
-        self.observe_startup_scene(frame, picture);
         // Per-block analysis, then the frame's quantizer and rate plan.
         let blocks = self.plan_blocks(start.index, &decision, analysis);
         let plan = self.plan_rate(

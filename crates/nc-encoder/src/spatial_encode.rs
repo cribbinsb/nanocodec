@@ -796,12 +796,12 @@ impl<B: CodecBackend> Encoder<B> {
                 s1,
             )
         });
-        let full_lookahead = self.lookahead.take();
+        let lookahead = self.lookahead.take();
         let (mut data, mut out_quantizer, s0_meta) = self.encode_s0_layer(
             &mut tu_plan,
             s0_analyzer,
             s0_recon_buf,
-            (full_src, full_lookahead.as_ref()),
+            (full_src, lookahead),
             time.interval,
         );
         let mut layers = vec![s0_meta];

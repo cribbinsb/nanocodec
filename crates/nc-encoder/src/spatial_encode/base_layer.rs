@@ -12,6 +12,7 @@ use crate::rate_control::RateController;
 use crate::second_reference::SecondReference;
 use crate::spatial::{EnhancementClock, SpatialLayerPlan, TemporalUnitPlan};
 use crate::startup_lookahead::startup_scene_profile;
+use nc_analysis::pyramid::Pyramid;
 use nc_analysis::{Analyzer, NoTimer};
 use nc_common::{Picture, RawFrame, SourceFetch};
 
@@ -21,7 +22,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// layer's source picture, leaving `S0` active; every layer's analysis
     /// starts a new input. A lower layer's picture is its own, at its
     /// smaller size: nothing here holds the frame at the stream size.
-    pub(super) fn downscale_lower_sources(&mut self, full_src: RawFrame<'_>) {
+    pub(crate) fn downscale_lower_sources(&mut self, full_src: RawFrame<'_>) {
         let dsp = self.dsp;
         let spatial = self.spatial.as_mut().expect("spatial mode");
         let top = usize::from(spatial.config.layers) - 1;
@@ -207,13 +208,13 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn encode_s0_layer(
         &mut self,
         tu_plan: &mut TemporalUnitPlan,
-        s0_analyzer: Option<Analyzer>,
+        mut s0_analyzer: Option<Analyzer>,
         mut s0_recon_buf: Picture,
-        (full_src, full_lookahead): (RawFrame<'_>, Option<&Picture>),
+        (full_src, lookahead): (RawFrame<'_>, Option<Pyramid>),
         interval: Option<f64>,
     ) -> (Vec<u8>, u32, LayerFrameMetadata) {
-        if let Some(next_full) = full_lookahead {
-            self.observe_s0_startup_lookahead(next_full);
+        if let (Some(next), Some(analyzer)) = (lookahead, s0_analyzer.as_mut()) {
+            self.observe_s0_startup_lookahead(analyzer, next);
         }
         self.apply_planned_spatial_second(
             tu_plan.key_unit,
@@ -295,44 +296,23 @@ impl<B: CodecBackend> Encoder<B> {
         (s0_bytes, s0_quantizer, meta)
     }
 
-    fn observe_s0_startup_lookahead(&mut self, next_full: &Picture) {
+    /// The start-up look-ahead on the base layer: `analyzer` has just
+    /// analysed `S0`'s first picture and `next` holds the levels of the
+    /// second frame at `S0`'s size (`Encoder::look_ahead`).
+    fn observe_s0_startup_lookahead(&mut self, analyzer: &mut Analyzer, mut next: Pyramid) {
         if self.layer.rate_control.is_none() {
             return;
         }
-        let (next_base, scale_x) = {
-            let spatial = self.spatial.as_mut().expect("spatial mode");
-            // The base layer's look-ahead picture, through the same steps as
-            // its source (`downscale_lower_sources`).
-            let mut next: Option<Picture> = None;
-            for s in (0..usize::from(spatial.config.layers) - 1).rev() {
-                let (w, h) = spatial.config.layer_sizes[s];
-                let mut dst = Picture::new(w, h, 0).expect("valid layer dimensions");
-                let src = next.as_ref().unwrap_or(next_full);
-                let mut fetch = SourceFetch::whole(src.into());
-                spatial.down_resamplers[s].scale(&self.dsp, &mut fetch, &mut dst);
-                next = Some(dst);
-            }
-            (
-                next.expect("at least two spatial layers"),
-                spatial.config.full_size.0 as f64 / spatial.config.base_size.0.max(1) as f64,
-            )
+        let Some((peak, static_fraction)) =
+            startup_scene_profile(&self.config, analyzer, &mut next)
+        else {
+            return;
         };
-        let s0_src = self
-            .layer
-            .input
-            .as_ref()
-            .expect("a lower layer owns its source picture");
-        if let Some((peak, static_fraction)) = startup_scene_profile(
-            &self.config,
-            (self.layer.width, self.layer.height),
-            s0_src,
-            &next_base,
-        ) {
-            if let Some(rc) = self.layer.rate_control.as_mut() {
-                rc.observe_startup_scene(peak, f64::from(static_fraction));
-            }
-            self.spatial.as_mut().expect("spatial mode").startup_profile =
-                Some((peak * scale_x, static_fraction));
+        if let Some(rc) = self.layer.rate_control.as_mut() {
+            rc.observe_startup_scene(peak, f64::from(static_fraction));
         }
+        let spatial = self.spatial.as_mut().expect("spatial mode");
+        let scale_x = spatial.config.full_size.0 as f64 / spatial.config.base_size.0.max(1) as f64;
+        spatial.startup_profile = Some((peak * scale_x, static_fraction));
     }
 }

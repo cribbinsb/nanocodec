@@ -1,6 +1,8 @@
-//! Analysis of a sequence of pictures with no encoder behind it: the
-//! start-up look-ahead (`nc_encoder::startup_lookahead`, which runs before
-//! anything is coded), the tools and the tests.
+//! Analysis of a sequence of pictures with no encoder behind it: the tools
+//! (`examples/`) and the tests. Compiled only with the `source-chain`
+//! feature, which no encoder build enables: it keeps full-resolution
+//! copies of its pictures, which an encoder must never do (its start-up
+//! look-ahead measures on levels instead, `analyzer/startup_profile.rs`).
 //!
 //! The [`Analyzer`] matches every frame against the encoder's
 //! reconstruction in its reference slot. Here there is none, so each
@@ -17,8 +19,8 @@
 //! deleted: keeping it for these callers would keep that path. The
 //! encoder's `ReferencePool` lives in nc-encoder, which this crate cannot
 //! depend on (dependencies run one way), and holds reconstructions a codec
-//! backend wrote, while the start-up look-ahead runs before anything is
-//! coded. So the callers without an encoder share this one driver instead
+//! backend wrote, while these callers code nothing. So the callers
+//! without an encoder share this one driver instead
 //! of each keeping its own slot pictures.
 
 use nc_common::{Picture, PlaneIndex, Result};

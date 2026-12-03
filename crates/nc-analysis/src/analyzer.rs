@@ -39,10 +39,12 @@ use crate::still::{StillConfig, StillMap, StillTracker};
 mod frame_motion;
 mod pre_rows;
 mod scene_matches;
+mod startup_profile;
 #[cfg(test)]
 mod tests;
 use frame_motion::search_frame_motion;
 use pre_rows::{PendingPre, PreState, RowMotion};
+pub use startup_profile::StartupProfile;
 
 /// The encoder's picture in each reference slot (`None` past the slots in
 /// use), which every frame is matched against. A picture may be larger

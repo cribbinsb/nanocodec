@@ -1080,7 +1080,6 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/spatial_encode/upper_layers.rs:code_spatial_layer` | Scene | the sensor noise level. |
 | `nc-encoder/src/spatial_encode/upper_layers.rs:code_spatial_layer` | Scene | which blocks have been still for several frames? |
 | `nc-encoder/src/spatial_encode/upper_layers.rs:plan_spatial_reuse_and_aq` | Scene | which blocks have been still for several frames? |
-| `nc-encoder/src/startup_lookahead.rs:startup_scene_profile` | Scene | how far does the camera move, and how much of the picture is static, between the first two frames? |
 <!-- reader-table:end -->
 
 ## One path (landed as 81c79b7a3, 2026-12-03)
@@ -1114,6 +1113,15 @@ so the first frame at the new size measures its scene change like any other. Tho
 are resampled sources, not built from the new-size input.
 
 **Frame hold** holds exact repeats only (`crates/nc-encoder/src/hold.rs`).
+- `nc_analysis::SourceChain` (`source_chain.rs`, about 115 lines): drives an analyzer where no
+  encoder runs, each picture standing for its own reconstruction. Needed because the
+  start-up look-ahead (`startup_lookahead.rs`) analyses the first two inputs before
+  anything is coded; the examples and the tests use it too. It calls the analyzer exactly
+  as the encoder does and replaces the five no-reference entry points.
+  Since the no-input-copy job (2026-12-03) the look-ahead no longer uses it (it measures
+  on the two frames' levels, `nc-analysis/src/analyzer/startup_profile.rs`), and
+  `SourceChain` is compiled only with nc-analysis' `source-chain` feature, which the
+  examples and tests switch on and no encoder build does.
 
 **Limits in the scalars' unit** ("The compensable limits" above):
 `layers.adaptive_max_compensable` and `rate.cadence_max_compensable` 0.40,

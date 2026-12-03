@@ -9,10 +9,9 @@ use super::{EncodedFrame, Encoder};
 use crate::backend::CodecBackend;
 use crate::config::EncoderConfig;
 use crate::hold::FrameHold;
-use crate::input::write_raw;
 use crate::rate_control::RateController;
-use crate::source_scale::scale_source_picture;
 use crate::startup_lookahead::startup_scene_profile;
+use nc_analysis::Analyzer;
 use nc_analysis::motion::SB as ANALYSIS_BLOCK;
 use nc_common::{
     Picture, PlaneIndex, PlaneView, PlaneViewMut, RawFrame, SourceBuffers, SourceFetch,
@@ -49,29 +48,15 @@ impl<B: CodecBackend> Encoder<B> {
         Ok(FrameStart { index, time, held })
     }
 
-    /// The startup look-ahead: the first frame (`frame`; `picture` when it
-    /// is one) and the second frame, handed over before it, profile the
-    /// opening scene for the moving-camera structure and rate control.
-    pub(super) fn observe_startup_scene(&mut self, frame: RawFrame<'_>, picture: Option<&Picture>) {
-        let Some(next) = self.lookahead.take() else {
+    /// The startup look-ahead: the first frame, which `analyzer` has just
+    /// analysed, and the levels of the second frame, handed over before it,
+    /// profile the opening scene for the moving-camera structure and rate
+    /// control.
+    pub(super) fn observe_startup_scene(&mut self, analyzer: Option<&mut Analyzer>) {
+        let (Some(mut next), Some(analyzer)) = (self.lookahead.take(), analyzer) else {
             return;
         };
-        let mut owned = None;
-        let first = if let Some(picture) = picture {
-            picture
-        } else {
-            let Ok(mut pic) = Picture::new(self.layer.width, self.layer.height, 0) else {
-                return;
-            };
-            write_raw(&self.dsp, &frame, &mut pic);
-            owned.insert(pic)
-        };
-        if let Some((peak, still)) = startup_scene_profile(
-            &self.config,
-            (self.layer.width, self.layer.height),
-            first,
-            &next,
-        ) {
+        if let Some((peak, still)) = startup_scene_profile(&self.config, analyzer, &mut next) {
             self.moving_camera.observe_startup(peak, f64::from(still));
             if let Some(controller) = self.layer.rate_control.as_mut() {
                 controller.observe_startup_scene(peak, f64::from(still));
@@ -104,7 +89,7 @@ impl<B: CodecBackend> Encoder<B> {
             (self.config.width, self.config.height),
             "source picture does not match the encoder configuration"
         );
-        self.encode_frame(RawFrame::from_picture(source), Some(source), timestamp_us)
+        self.encode_frame(RawFrame::from_picture(source), timestamp_us)
     }
 
     /// The picture the next source frame can be written into (its visible
@@ -151,7 +136,7 @@ impl<B: CodecBackend> Encoder<B> {
         timestamp_us: Option<i64>,
     ) -> Result<EncodedFrame, nc_common::Error> {
         frame.check(self.config.width, self.config.height)?;
-        Ok(self.encode_frame(*frame, None, timestamp_us))
+        Ok(self.encode_frame(*frame, timestamp_us))
     }
 
     /// Before the first frame: hand over the second source frame, which the
@@ -160,8 +145,11 @@ impl<B: CodecBackend> Encoder<B> {
     /// (`rate.first_key_lookahead`), and a fixed-QP stream offsets it
     /// (`rate.fixed_qp_moving_key`); ignored when the one in force is off,
     /// or after the first frame. The caller waits one frame
-    /// longer before the first; the encoder spends one extra source
-    /// analysis.
+    /// longer before the first. The frame is read in place during this
+    /// call and only its 2x2-mean levels are kept (at the size the frames
+    /// are analysed at: a stream coded smaller, or the base spatial layer,
+    /// resamples it into the layer's own picture first, which the first
+    /// frame then overwrites).
     ///
     /// # Errors
     ///
@@ -169,16 +157,20 @@ impl<B: CodecBackend> Encoder<B> {
     /// have the configured size.
     pub fn look_ahead(&mut self, next: &RawFrame<'_>) -> Result<(), nc_common::Error> {
         next.check(self.config.width, self.config.height)?;
-        if self.wants_look_ahead() {
-            let mut picture = Picture::new(self.config.width, self.config.height, 0)?;
-            write_raw(&self.dsp, next, &mut picture);
-            if self.scaler.is_some() {
-                let mut scaled = Picture::new(self.layer.width, self.layer.height, 0)?;
-                scale_source_picture(&self.dsp, &picture, &mut scaled);
-                picture = scaled;
-            }
-            self.lookahead.hold(picture);
+        if !self.wants_look_ahead() {
+            return Ok(());
         }
+        if self.spatial.is_some() {
+            self.downscale_lower_sources(*next);
+        } else if self.scaler.is_some() {
+            self.scale_source(*next);
+        }
+        // The frame as the (base) layer analyses it.
+        let luma = match self.layer.input.as_ref() {
+            Some(resampled) => resampled.plane(PlaneIndex::Y).view(),
+            None => next.luma(),
+        };
+        self.lookahead.hold(&self.dsp, &luma);
         Ok(())
     }
 
@@ -226,11 +218,7 @@ impl<B: CodecBackend> Encoder<B> {
             .written
             .take()
             .expect("a frame was written into `source_mut`");
-        let frame = self.encode_frame(
-            RawFrame::from_picture(&written),
-            Some(&written),
-            timestamp_us,
-        );
+        let frame = self.encode_frame(RawFrame::from_picture(&written), timestamp_us);
         self.written = Some(written);
         frame
     }
