@@ -17,7 +17,8 @@ encoder buffer and no hidden copy anywhere.
   gone).
 - The CLI memory-maps a regular input file and passes pointers into the mapping
   (`nc-cli/src/input/mapped.rs`, the one documented `unsafe` call outside nc-dsp
-  and nc-capi); a pipe is read once into the encoder's buffer.
+  and nc-capi); a pipe is read once into the CLI's own packed frame buffer
+  (`nc-cli/src/input/streamed.rs`) and handed over the same way.
 
 ## Steps
 
@@ -35,6 +36,7 @@ encoder buffer and no hidden copy anywhere.
 
 | 3.2 | a frame coded smaller than the stream (source scaler) and spatial SVC's lower layers are resampled from the caller's frame where it lies; the stream-size `SourceScaler.input` and `SpatialSession.full_source` are gone; the top spatial layer analyses and codes the caller's frame in place | branch `work/no-input-copy-234` |
 | 3.3 | start-up look-ahead on levels: `Encoder::look_ahead` keeps only the second frame's half and quarter luma levels; `SourceChain` is out of every encoder build (nc-analysis feature `source-chain`, tools and tests only); `write_raw` deleted | branch `work/no-input-copy-234` |
+| 3.4 | `Encoder::source_mut` / `encode_written` / `encode_written_at` deleted; the CLI's pipe reader owns one reused packed frame buffer and calls `encode_raw` | branch `work/no-input-copy-234` |
 
 Every step leaves streams identical (`tools/dev/preset_identity.py`); 3.3 may change a
 first key (see its section), and changed none of the 387.
@@ -60,8 +62,8 @@ first key (see its section), and changed none of the 387.
   ratio other than an exact halving coded by the 2x2 mean. A single-layer scaler
   built its tables and this scratch anew every frame; it now keeps them, as spatial
   SVC always did.
-- `Encoder::source_mut` / `encode_written` keep one lazily made stream-size picture
-  of their own (`Encoder::written`) until that interface is removed.
+- `Encoder::source_mut` / `encode_written` kept one lazily made stream-size picture
+  of their own until step 3.4 removed the interface.
 - Proof: `crates/nc-cli/tests/raw_input.rs` `resampled_nv12_codes_as_the_picture`
   (NV12 with padded strides through the half-size and three-quarter-size scaler and
   through two spatial layers at 1/2 and 2/3 gives the stream of the same picture
@@ -208,6 +210,30 @@ fetches a superblock at a time. `PlaneErrorSums` adds any band in any order.
   AV1 medium 14.35 M -> 3.44 M.
 - The benchmark's CBR conditions pass `rate.first_key_lookahead_off=1`: no benchmark
   or dev-screen encode runs the look-ahead at all.
+
+## Step 3.4 (no encoder-owned input buffer)
+
+- `Encoder::source_mut`, `encode_written` and `encode_written_at` are gone, with
+  the stream-size picture behind them. The encoder's entry points are
+  `encode_raw` / `encode_raw_at` (a borrowed `RawFrame`) and `encode` / `encode_at`
+  (a `&Picture`, the same path through `RawFrame::from_picture`).
+  `LayerState::input` exists only for a scaled layer and the lower spatial layers.
+- The CLI's pipe reader (`nc-cli/src/input/streamed.rs`) owns one reused frame
+  buffer, tightly packed in the input's layout (I420, YV12 or NV12 as it arrives:
+  nothing is converted at read time), reads each frame into it and calls
+  `encode_raw` exactly as the mapped path does (`input.rs` `packed_frame`).
+- Read-ahead for the look-ahead: the first frame is read into the frame buffer
+  and the second into a buffer of its own, which becomes the frame buffer when
+  its turn comes (the first's is freed): two frames are held only while the first
+  is encoded, one from then on. The replay cursor and its two-frame `Vec`, kept
+  for the whole encode, are gone.
+- Proof: a pipe against the mapped file gives the same stream for all six codecs,
+  the three layouts, CBR (look-ahead on) and fixed QP
+  (`crates/nc-cli/tests/stdio_cli.rs` `a_piped_input_codes_the_mapped_files_stream`,
+  192x128); by hand at 1280x720, 6 frames of `pan_jaad_0101`, `head -c ... |
+  nanocodec encode --input -` against `--input file`, CBR 800 and QP 32: the same
+  SHA-256 for H.264, HEVC, VVC, AV1, VP9 and AV2 (12 of 12), and the same as the
+  build before this step read from the pipe.
 
 ## Step 2b2.3 (engine)
 

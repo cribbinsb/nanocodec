@@ -20,10 +20,11 @@ reconstruction).
   each plane with its own stride (V4L2, Android, AVFoundation, WebCodecs
   layouts). Dimensions are the visible size; odd sizes round chroma up.
   The frame-size agent builds visible-size/padding on this (one input type).
-- `Encoder::encode_raw(&RawFrame)` converts straight into the visible-size
-  `source_mut()` buffer: luma and planar chroma are row copies, NV12 chroma
-  goes through `Dsp::deinterleave_uv` (nc-dsp `convert` family; scalar,
-  AVX2, NEON, SIMD128; checkasm-verified). No extra full-frame copy.
+- `Encoder::encode_raw(&RawFrame)` reads the frame in place for the
+  duration of the call and keeps nothing of it (docs/handoff/zero-copy-input.md;
+  the `source_mut()` buffer it once converted into is removed). NV12 chroma
+  is split a 32-row band at a time by `Dsp::deinterleave_uv` (nc-dsp
+  `convert` family; scalar, AVX2, NEON, SIMD128; checkasm-verified).
 - CLI `--input-format i420|yv12|nv12` (packed files). NV12/YV12 give
   byte-identical streams to the same I420 input.
 - Kernel cost per 64x32 chroma block: AVX2 92 ns (scalar 2.2 µs) on the
@@ -47,7 +48,7 @@ reconstruction).
 
 ## Timestamps and variable frame rate (landed)
 
-- `Encoder::encode_at` / `encode_raw_at` / `encode_written_at` take the
+- `Encoder::encode_at` / `encode_raw_at` take the
   capture time in microseconds; `FrameMetadata::timestamp_us` carries it
   to the packet (untimed frames: previous + one nominal duration, from 0).
 - Rate control budgets each frame for the time since the previous frame

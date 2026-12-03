@@ -1252,7 +1252,9 @@ code_residual and more SAD/variance.
 
 **Second exact batch:** shave scan skips empty sub-blocks; inlined
 `PlaneView::row`/`row_mut`; the CLI reads frames straight into the analyzer
-buffer (`Encoder::source_mut` + `encode_written`; `encode()` unchanged).
+buffer (`Encoder::source_mut` + `encode_written`; `encode()` unchanged;
+that interface was removed 2026-12-03, frames are read in place:
+docs/handoff/zero-copy-input.md).
 Host instructions now city 7.511G (−7.4% vs start), crowd 8.772G (−6.6%).
 Early-merge skipped CUs then reuse the fixed-width copies: city 7.493G
 (−7.6%), crowd 8.732G (−7.0%). Tried and dropped (exact but no gain): copying

@@ -5,8 +5,8 @@
 //! [`Encoder::encode_raw`] as a borrowed [`RawFrame`] pointing into the
 //! mapping, the same path a camera capture loop uses: the CLI copies
 //! nothing. A pipe or FIFO (the evaluation harness streams decoded clips
-//! through one) cannot be mapped; it is read once, straight into the
-//! encoder's source buffer ([`streamed`]).
+//! through one) cannot be mapped; each frame is read once into the reader's
+//! one packed frame buffer ([`streamed`]) and handed over the same way.
 
 mod mapped;
 mod streamed;
@@ -55,9 +55,8 @@ pub struct FrameReader {
 enum Input {
     /// A regular file, read in place.
     Mapped(MappedInput),
-    /// A pipe, FIFO or stdin, read in order (boxed: it carries the NV12
-    /// kernels' dispatch table).
-    Streamed(Box<StreamedInput>),
+    /// A pipe, FIFO or stdin, read in order.
+    Streamed(StreamedInput),
 }
 
 impl FrameReader {
@@ -66,7 +65,7 @@ impl FrameReader {
     pub fn open(path: &Path, format: InputFormat) -> Result<Self, String> {
         let input = match MappedInput::open(path)? {
             Some(mapped) => Input::Mapped(mapped),
-            None => Input::Streamed(Box::new(StreamedInput::new(stdio::open_raw(path)?, format))),
+            None => Input::Streamed(StreamedInput::new(stdio::open_raw(path)?)),
         };
         Ok(Self { input, format })
     }
@@ -80,21 +79,21 @@ impl FrameReader {
         timestamp_us: Option<i64>,
     ) -> Result<Option<EncodedFrame>, String> {
         let size = (encoder.config().width, encoder.config().height);
-        match &mut self.input {
-            Input::Streamed(streamed) => streamed.encode_next(encoder, size, timestamp_us),
-            Input::Mapped(mapped) => {
-                let Some(data) = mapped.next_frame(frame_bytes(size))? else {
-                    return Ok(None);
-                };
-                let frame = packed_frame(self.format, data, size)?;
-                match timestamp_us {
-                    Some(t) => encoder.encode_raw_at(&frame, t),
-                    None => encoder.encode_raw(&frame),
-                }
-                .map(Some)
-                .map_err(|e| e.to_string())
-            }
+        let bytes = frame_bytes(size);
+        let next = match &mut self.input {
+            Input::Mapped(mapped) => mapped.next_frame(bytes)?,
+            Input::Streamed(streamed) => streamed.next_frame(bytes)?,
+        };
+        let Some(data) = next else {
+            return Ok(None);
+        };
+        let frame = packed_frame(self.format, data, size)?;
+        match timestamp_us {
+            Some(t) => encoder.encode_raw_at(&frame, t),
+            None => encoder.encode_raw(&frame),
         }
+        .map(Some)
+        .map_err(|e| e.to_string())
     }
 
     /// Hand the second frame to `encoder` before the first is encoded
@@ -112,9 +111,7 @@ impl FrameReader {
         let bytes = frame_bytes(size);
         let second = match &mut self.input {
             Input::Mapped(mapped) => mapped.peek_frame(1, bytes),
-            Input::Streamed(streamed) => {
-                streamed.read_ahead(2, bytes)?.map(|ahead| &ahead[bytes..])
-            }
+            Input::Streamed(streamed) => streamed.read_ahead(bytes)?,
         };
         let Some(data) = second else {
             return Ok(());

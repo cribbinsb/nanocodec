@@ -92,16 +92,6 @@ impl<B: CodecBackend> Encoder<B> {
         self.encode_frame(RawFrame::from_picture(source), timestamp_us)
     }
 
-    /// The picture the next source frame can be written into (its visible
-    /// area) before [`Encoder::encode_written`], for a caller with no frame
-    /// of its own to lend (a pipe).
-    pub fn source_mut(&mut self) -> &mut Picture {
-        let (width, height) = (self.config.width, self.config.height);
-        self.written.get_or_insert_with(|| {
-            Picture::new(width, height, 0).expect("the configured size was checked at construction")
-        })
-    }
-
     /// Encode a borrowed camera frame (I420, YV12 or NV12, any strides; see
     /// [`RawFrame`]). It is read in place for the duration of the call and
     /// nothing of it is kept; a stream coded at another size and the lower
@@ -192,35 +182,6 @@ impl<B: CodecBackend> Encoder<B> {
                 || self.moving_camera.enabled(),
                 RateController::wants_startup_motion,
             )
-    }
-
-    /// Encode the frame written into [`Encoder::source_mut`].
-    ///
-    /// # Panics
-    ///
-    /// If [`Encoder::source_mut`] was never called.
-    pub fn encode_written(&mut self) -> EncodedFrame {
-        self.encode_written_timed(None)
-    }
-
-    /// [`Encoder::encode_written`] for a frame captured at `timestamp_us`
-    /// (see [`Encoder::encode_at`]).
-    ///
-    /// # Panics
-    ///
-    /// As [`Encoder::encode_written`].
-    pub fn encode_written_at(&mut self, timestamp_us: i64) -> EncodedFrame {
-        self.encode_written_timed(Some(timestamp_us))
-    }
-
-    fn encode_written_timed(&mut self, timestamp_us: Option<i64>) -> EncodedFrame {
-        let written = self
-            .written
-            .take()
-            .expect("a frame was written into `source_mut`");
-        let frame = self.encode_frame(RawFrame::from_picture(&written), timestamp_us);
-        self.written = Some(written);
-        frame
     }
 
     /// Resample the caller's stream-size `frame`, read where it lies, into

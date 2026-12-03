@@ -236,7 +236,6 @@ impl<B: CodecBackend> Encoder<B> {
             backend,
             layer,
             scaler,
-            written: None,
             resolution,
             resolution_probe,
             switched_recon: None,

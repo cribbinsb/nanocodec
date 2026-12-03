@@ -28,22 +28,23 @@ fn bytes(picture: &Picture) -> Vec<u8> {
     bytes
 }
 #[test]
-fn shared_engine_keyframes_and_written_input() {
-    let mut encoder = Encoder::<Av2Backend>::new(config()).unwrap();
+fn shared_engine_keyframes() {
+    let config = config();
+    let mut picture = Picture::new(config.width, config.height, 0).unwrap();
+    let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
     let mut decoder = crate::Decoder::default();
     for frame in 0..4 {
-        let picture = encoder.source_mut();
         for plane in PlaneIndex::ALL {
             let mut view = picture.plane_mut(plane).view_mut();
             for y in 0..view.height() {
                 view.row_mut(y).fill(60 + frame * 4);
             }
         }
-        let source = bytes(encoder.source_mut());
+        let source = bytes(&picture);
         if frame == 2 {
             encoder.request_keyframe();
         }
-        let encoded = encoder.encode_written();
+        let encoded = encoder.encode(&picture);
         assert_eq!(
             encoded.metadata.frame_type == FrameType::Key,
             frame == 0 || frame == 2
@@ -225,21 +226,21 @@ fn shared_scene_controls_insert_keys_without_changing_disabled_packets() {
             plain.params.set("rate.cadence_fixed_qp", 0.0);
             baseline = Encoder::<Av2Backend>::new(plain).unwrap();
         }
+        let mut source = Picture::new(config.width, config.height, 0).unwrap();
         let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
         let mut decoder = crate::Decoder::default();
         for frame in 0..12 {
             for plane in PlaneIndex::ALL {
-                let mut view = encoder.source_mut().plane_mut(plane).view_mut();
+                let mut view = source.plane_mut(plane).view_mut();
                 for y in 0..view.height() {
                     view.row_mut(y).fill(if frame < 8 { 40 } else { 210 });
                 }
             }
-            let source = encoder.source_mut().clone();
             if frame == 11 {
                 encoder.request_keyframe();
                 baseline.request_keyframe();
             }
-            let encoded = encoder.encode_written();
+            let encoded = encoder.encode(&source);
             assert_eq!(
                 encoded.metadata.frame_type == FrameType::Key,
                 frame == 0 || frame == 11 || (enabled && frame == 8)
@@ -268,6 +269,7 @@ fn scene_analysis_preserves_references_across_drops_and_forced_keys() {
     config.height = 64;
     config.params.set("scene.detect", 1.0);
     config.params.set("scene.min_key_interval", 300.0);
+    let mut source = Picture::new(config.width, config.height, 0).unwrap();
     let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
     let mut decoder = crate::Decoder::default();
     let mut rc = RateControlConfig::new(1_000);
@@ -280,7 +282,7 @@ fn scene_analysis_preserves_references_across_drops_and_forced_keys() {
     let mut previous = Vec::new();
     for frame in 0..10 {
         for plane in PlaneIndex::ALL {
-            let mut view = encoder.source_mut().plane_mut(plane).view_mut();
+            let mut view = source.plane_mut(plane).view_mut();
             for y in 0..view.height() {
                 for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
                     *pixel = (x * 17 + y * 31 + (x * y + 1) * (frame + 1) * 53) as u8;
@@ -290,7 +292,7 @@ fn scene_analysis_preserves_references_across_drops_and_forced_keys() {
         if frame == 6 {
             encoder.request_keyframe();
         }
-        let encoded = encoder.encode_written();
+        let encoded = encoder.encode(&source);
         if frame == 6 {
             assert!(!encoded.metadata.dropped);
             assert_eq!(encoded.metadata.frame_type, FrameType::Key);

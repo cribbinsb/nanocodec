@@ -252,9 +252,6 @@ pub struct Encoder<B: CodecBackend> {
     /// resamples each caller's frame, read in place, into the layer's
     /// `width` x `height` picture (`LayerState::input`).
     scaler: Option<PictureResampler>,
-    /// The stream-size picture [`Encoder::source_mut`] hands out, once a
-    /// caller with no frame of its own to lend asks for it.
-    written: Option<Picture>,
     /// Adaptive coded resolution (`resolution.adaptive`), under rate
     /// control with a backend that scales references.
     resolution: Option<ResolutionPolicy>,
