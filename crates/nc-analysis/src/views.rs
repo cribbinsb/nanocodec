@@ -317,7 +317,11 @@ impl PreAnalysis {
     /// static, as a reference coded without loss leaves them: the scene
     /// changed by each block's SAD against the reference picture (no scene
     /// change where a block has none). No row marks, no macroblock
-    /// energies. For readers' unit tests, which need no analyzer.
+    /// energies. For readers' unit tests, which need no analyzer: compiled
+    /// only into tests (feature `test-fixtures`, a dev-dependency), so no
+    /// encoder can read a scene change made from a SAD against the
+    /// reconstruction.
+    #[cfg(any(test, feature = "test-fixtures"))]
     #[must_use]
     pub fn from_blocks(blocks: Grid<BlockStats>, static_share: f32) -> Self {
         let scene_sads = blocks.cells().iter().map(BlockStats::sad_prev).collect();

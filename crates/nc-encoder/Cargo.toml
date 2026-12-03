@@ -20,5 +20,9 @@ nc-dsp.workspace = true
 nc-analysis.workspace = true
 nc-rtp.workspace = true
 
+[dev-dependencies]
+# The unit tests build analysis results without an analyzer.
+nc-analysis = { workspace = true, features = ["test-fixtures"] }
+
 [lints]
 workspace = true

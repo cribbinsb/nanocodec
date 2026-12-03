@@ -18,5 +18,10 @@ name = "nc_analysis"
 nc-common.workspace = true
 nc-dsp.workspace = true
 
+[features]
+# Constructors of analysis results for other crates' unit tests
+# (`PreAnalysis::from_blocks`): never part of an encoder build.
+test-fixtures = []
+
 [lints]
 workspace = true
