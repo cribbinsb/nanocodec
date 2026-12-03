@@ -271,3 +271,13 @@ def test_user_data_gives_ubuntu_a_user_manager_from_boot():
     """2026-12-03: `systemd-run --user` failed on a box without linger ("Failed to connect to
     user scope bus"); the user-data runs on every launch, the baked AMI's too."""
     assert "loginctl enable-linger ubuntu" in (nc_remote.HERE / "nc_remote_box.sh").read_text()
+
+
+def test_the_box_venv_packages_are_one_list_installed_at_every_launch():
+    """2026-12-03: a replacement box from the baked AMI lacked orjson (tools/bench/report.py)."""
+    user_data = (nc_remote.HERE / "nc_remote_box.sh").read_text()
+    provision = (nc_remote.HERE / "nc_remote_provision.sh").read_text()
+    listed = user_data.split("<<'NCBOX_REQUIREMENTS_EOF'\n")[1].split("NCBOX_REQUIREMENTS_EOF")[0]
+    assert "orjson" in listed.split() and "numpy" in listed.split()
+    assert 'pip" install -q -r "$BOX/requirements.txt"' in user_data
+    assert 'install -q -r "$HOME/ncbox/requirements.txt"' in provision
