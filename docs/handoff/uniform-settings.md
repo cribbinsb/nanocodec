@@ -14,7 +14,7 @@ front slope, with the interval the tool prints.
 
 ## What landed
 
-> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 | Commit | Change | Evidence |
 |---|---|---|
@@ -29,8 +29,6 @@ front slope, with the interval the tool prints.
 | 861fd718c | The "pinned before ..." comments carry their figures | comments only |
 
 ## The rule each lever ended with
-
-> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
 
 | Lever | Rule now | Measured reason for what differs |
 |---|---|---|
@@ -47,7 +45,6 @@ front slope, with the interval the tool prints.
 | `effort.regular_fraction` | 1 but HEVC fast 0.174, AV1 veryfast and faster 0, AV2 faster 0, VP9 fast 0 | HEVC fast without the overlay: loop +1.33 (instructions +9.10 %). VP9 fast: see "In the queue" |
 | `quant.rd_trim` (+ `_block`) | on where the trellis is off at AV1, VP9, VVC and HEVC faster | HEVC fast screen stage 1 +0.34; H.264 veryfast loop +0.26 (instructions +3.50 %); AV2 faster -0.09 (its own coefficient trim) |
 | `analysis.zero_gate_cell` | per codec: no common fast-end value | 32 in place of 64: H.264 veryfast +0.21, faster +0.37; HEVC faster +0.38, fast +0.41; AV1 veryfast +1.57. 64 at VP9 veryfast +0.93 (dJ +2.17 %), at HEVC medium +0.38. HEVC slow 0: +0.29 |
-| `analysis.zero_sads_from_pre` | on at every codec's fastest rung, nowhere else | VVC faster screen above |
 | pre-transform skip (AV1, AV2) | AV1 every frame to slow; AV2 non-base frames at faster and fast | AV2 with AV1's rule: loop +0.62 to +1.62 at every rung. AV1 with AV2's rule: see "In the queue" |
 
 ## Screened on 2026-12-03 after this file was first written
@@ -69,15 +66,15 @@ Still open from this group: AV1 veryfast and faster with the non-base pre-transf
 
 ## To redo on the single analysis path
 
-The owner ordered every codec and preset onto analysis on the reconstruction (2026-12-03), with
-the source path, sampled rows, even-row pre-analysis and the decimated pyramid deleted. Every
-`analysis.*` figure in this file was measured on the old path and is void for adoption. Nothing
-below was landed; redo each on the single path.
+Since 81c79b7a3 (2026-12-03) every codec and preset analyses on the reconstruction, whole frame,
+on 2x2-mean levels; there is no other analysis path. Every `analysis.*` figure in this file was
+measured before that and is void for adoption. Nothing below was landed; redo each on the
+single path.
 
 | Arm | Old-path figure |
 |---|---|
 | VP9 veryfast `analysis.zero_gate_cell` 32 | screen dJ +0.23 %, dCPU -1.49 %, score -0.39 [-0.57, -0.20] (`--unify`, passed); loop -0.56 |
-| VP9 veryfast 64 | loop dJ +2.17 %, instructions -3.00 %, score +0.93; with `analysis.preanalysis_rows` 0: +0.87; worst clips two videocall (+9.61 %, +6.08 %) and one lowlight (+5.76 %) |
+| VP9 veryfast 64 | loop dJ +2.17 %, instructions -3.00 %, score +0.93; with even-row pre-analysis off (an option since removed): +0.87; worst clips two videocall (+9.61 %, +6.08 %) and one lowlight (+5.76 %) |
 | VP9 faster and fast 32 in place of 64 | loop +0.13 and -0.14 (the screen was started and cancelled: no figure) |
 | VVC faster 64 / 32 | loop -0.11 / -0.17 |
 | 32 in place of 64 at H.264 veryfast, faster | loop +0.21, +0.37 |
@@ -85,9 +82,6 @@ below was landed; redo each on the single path.
 | HEVC medium 64; HEVC slow 0 | loop +0.38 (dJ +0.63 %); +0.29 |
 | AV1 veryfast 32 in place of 64; AV1 medium 32 | loop +1.57 (instructions +2.44 %); -0.00 |
 | VP9 medium 32; AV2 medium 32; VVC fast 32 | loop -0.14; -0.19; -0.29 |
-
-`analysis.zero_sads_from_pre` at VVC faster (dc1cde9ea) landed before the order; the recon
-agent's rewrite of the `analysis.` preset lines supersedes it.
 
 ## Deferred (not run; the fast-loop figures are the only evidence)
 
@@ -107,16 +101,15 @@ If the six selector screens pass, the pins and the `slowest`-rung exception go a
 
 ## Left as found, with the reason
 
-> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
-
 - The HEVC `analysis.zero_gate_cell` ladder (64 64 0 64 0 0) and VVC's (0 everywhere) stay
   checkerboards with figures: every uniform alternative tried lost or was neutral in the loop.
 - `rate.cadence_startup_period` 8 stays pinned at the AV1, VP9 and AV2 fast rungs although it
   equals the engine default: those codecs' fixed-QP profile sets 0 beneath the preset.
 - About 75 pins equal to their inherited value remain on purpose: fixed-QP-profile names,
   `layers.*`, `resolution.adaptive`, and the levers other agents were changing
-  (`analysis.recon_reference`, `decision.static_skip`, `decision.static_zero_vector`,
-  `analysis.frame_sample_rows`, `analysis.preanalysis_rows`, the intra gate, the sub-pel search).
+  (`decision.static_skip`, `decision.static_zero_vector`, the intra gate, the sub-pel search).
+  The count was taken before 81c79b7a3, which removed every pin of the analysis-path
+  parameters it deleted; it has not been re-counted.
 - `av1.pre_tx_luma_dominant` 1 and `av1.pre_tx_texture_scale` 8 equal AV2's at every rung but are
   two registered codec parameters: making them one engine parameter is a rename across both
   backends (sharing work, not done here).

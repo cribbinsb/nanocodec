@@ -48,6 +48,8 @@ Untracked files (profiles, logs, local scripts) were scratch and went with the w
 
 ## `parked/intra-map`: the analysis intra table and possible-intra map (2026-12-02)
 
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
 The possible-intra map (`decision.intra_map_lambdas`, `intra_map.rs`) was removed from main
 (off in every preset). `parked/intra-map` (3d7484dba) holds its last form: one per-frame table of
 16x16 cells, open where the analysis residual (SAD^2 / 256) exceeds `decision.intra_analysis_ratio`

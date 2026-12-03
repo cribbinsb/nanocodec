@@ -375,7 +375,7 @@ reference luma, ~14 k more last-level read misses per frame than M13.
 
 ## Round 8: border extension and level store (hevc-faster-r8 agent, 2026-11-12)
 
-> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 Data `~/nanocodec-data/work/hevc-faster-r8/` (`tri.py ROUNDS HEAD CAND`: the
 chart's fixed-QP commands of two HEVC Faster builds and SVT M13 back to back

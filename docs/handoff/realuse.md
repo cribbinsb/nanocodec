@@ -147,21 +147,20 @@ reconstruction).
     J_real there, with PSNR-YUV and VMAF v1 BD within ±1.5%.
 - **Decision.** Against the last *coded* frame's source, never the
   previous input, so slow change cannot creep through a run of holds; from
-  the frame's pre-analysis, computed ahead (`Analyzer::pre_analyze_next`)
-  and reused by its analysis, so the test adds no pass over the picture
-  (callgrind, crowd_mot17_09 720p 30 frames 600 kbps: +8.6k instructions of
-  1.73G for H.264, +9k of 4.46G for AV1, i.e. noise; streams identical
-  except the H.264 SPS flag below). Flat chain (the reference is the last
-  coded frame): every 8x8 block's SAD at most `hold.change` (0.5) × the
-  inter step (no coefficient of the change reaches half a step) and at most
-  `hold.max_mean_abs` (1) per sample, whatever the step (a sample-energy
-  bound of half a step alone held `static_london_bus` frames with small
-  moving details at H.264 QP 51: J_real +4.7%). Layered frames predicted
-  from further back: exact repeats only (every block's sum and spread
-  equal). Not held: the first frame, a requested key, a pending LTR
-  recovery, or when the last key / high-quality frame was coded more than
-  `hold.refine_octaves` (1) coarser than the inter level (a starved key must
-  be refined by coded frames, `static_recovery.rs`).
+  the frame's pre-analysis, computed ahead and reused by its analysis, so
+  the test adds no pass over the picture (callgrind at landing, 2026-11-11,
+  crowd_mot17_09 720p 30 frames 600 kbps: +8.6k instructions of 1.73G for
+  H.264, +9k of 4.46G for AV1, i.e. noise). Only an exact repeat is held
+  (since 81c79b7a3, 2026-12-03: the analysis' SADs are measured against the
+  reconstruction and hold its coding error, so they do not say whether the
+  source changed): every 8x8 block's sum and spread equal the last coded
+  frame's, and the marks of its marked luma rows (a 64-bit hash of one
+  8-line block row in four, `nc_analysis::row_marks`) equal that frame's
+  too. No pixels of an input are kept for the test. Only a recurring repeat
+  is held (`hold.recur_frames`), and a frame is coded instead when the last
+  key or high-quality frame was coded much coarser than the inter level (a
+  starved key must be refined by coded frames, `static_recovery.rs`). The
+  rules are in the module doc of `crates/nc-encoder/src/hold.rs`.
 - **Signalling.** Nothing, in every codec (simplest, and AV1/VP9/AV2
   `show_existing_frame` would need the last frame in a slot, which a
   top-layer frame never is). `TimingSignal::Constant` turns holds off; H.264
@@ -183,15 +182,15 @@ reconstruction).
 ## Scene-cut key frames (landed)
 
 - `scene.*` params (`scene.rs`; off by default, `--param scene.detect=1`).
-  A scheduled inter frame becomes a key when motion-compensated SAD per
-  pixel (analysis `fine` 8x8 field) exceeds `scene.cut_ratio` (1.8) × the
+  A scheduled inter frame becomes a key when the change motion
+  compensation leaves per pixel (`Scene::noisy_still_residual`, since
+  81c79b7a3) exceeds `scene.cut_ratio` (1.8) × the
   intra-activity estimate (pre-analysis deviation as a SAD against block
   means) and jumps `scene.history_ratio` (3) × above the running average
   for the same reference distance, at least `scene.min_key_interval` (8)
   frames after the last key. No extra analysis pass.
 - The frame type is now decided after analysis: `TemporalStructure::peek`
-  gives the inter link for analysis, and a cut re-plans the frame as a key
-  (`Analyzer::refresh_current` makes its source every slot's reference).
+  gives the inter link for analysis, and a cut re-plans the frame as a key.
 - False positives (39 cut-free TRAIN+VAL clips, 11,001 frames, flat and
   L1T3): two fires, both in `bodycam_antare_0815` (frames 47 and 140: an
   abrupt exposure change and a whip pan, motion SAD 3.6–9.8× intra);

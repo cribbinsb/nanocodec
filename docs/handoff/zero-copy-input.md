@@ -170,24 +170,28 @@ fetches a superblock at a time. `PlaneErrorSums` adds any band in any order.
 
 ## Step 2b2.4 (analyzer)
 
-> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
-
 - `encode_raw` no longer writes the frame into the analyzer's buffer (`write_raw`)
   unless a source scaler or spatial SVC is active; `Analyzer::begin_input` starts the
   input instead. Pre-analysis (`PrePass::run_to`), the source change and the motion
   search (`motion::search_fetch`, `RowMotion::search_by_rows`) read the current frame
   strip by strip / superblock row by row through `SourceFetch`; the pyramid's half
   level is filled from those strips.
-- The analyzer copies the input into its own buffer while it reads each strip
-  (`Analyzer::retains_input`) only when later frames search against it (a reference
-  on the source path). Frame hold's exact repeat test (`Analyzer::next_repeats_last`,
-  `430e1865f`) reads the source change's kept rows (one 8-line luma block row in four,
-  phase stepping per input) against the same rows of the input before, SAD 0 on every
-  block; on the source path those rows are now kept for hold too. No whole input is
-  kept for hold. Blind spot (owner accepts as pathological): a change confined to the
-  24 lines between kept rows that keeps every 8x8 block's sum and spread; a change that
-  stays is not seen by later inputs either (each input is compared with the one
-  before), one that keeps changing is seen within four inputs.
+- Since the one-path bundle (81c79b7a3, 2026-12-03) no source picture is a reference:
+  every frame is matched against the encoder's reconstruction in its reference slot, and
+  the scene's own change reads the half level of the reference's source, kept per slot
+  (`SlotLevels`). Frame hold's exact repeat test compares each 8x8 block's sum and
+  spread and the marks of the marked luma rows (a 64-bit hash of one 8-line block row
+  in four, `nc_analysis::row_marks`) with the last coded frame's; no pixels of an input
+  are kept for it. Blind spot (owner accepts as pathological): a block-preserving
+  change confined to the rows between marked rows.
+- Open (the auditor's Phase 2 list, `docs/handoff/static-detect.md`): the analyzer
+  still owns two full-resolution input buffers (`INPUT_FRAMES`) and `SourceChain`
+  keeps a bordered copy of each slot's picture.
+
+### Measurements before the one-path bundle (2026-12-02)
+
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
 - 2b2.4 with the copy made while reading (`4a8ed26ef` vs `425afc54c`, streams
   identical): x86 callgrind, crowd_mot17_09 720p 30 frames 800 kbps, H.264 veryfast
   -0.04 % Ir, AV1 medium -0.07 %. Jetson `concurrency_counters.py` (4 encodes at once on

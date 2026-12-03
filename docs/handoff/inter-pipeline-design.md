@@ -118,16 +118,18 @@ Five hooks and nothing else:
 
 ### (vii) Deleted when this is in place
 
+The analysis-path parameters and the search's own zero-vector SAD, which were on this list, went with the one-path bundle (81c79b7a3, 2026-12-03).
+
 - **Hooks:** `ZERO_STATIC_SKIP`, `takes_static_skips`, `arm_static_skip`, `static_skip_vector`, `try_static_skip`, `static_sad_limits`, `zero_skip_vector`, `joins_skip_run`, `copy_skip_run` (the engine copies), `prefer_cached_inter`, `cu_trial_skip_vector` if nothing else reads it (not checked).
-- **Parameters:** `decision.static_skip_early`, `static_skip_chroma_scale`, `static_zero_vector`, `analysis_zero_prune` (into the reject ratio), `analysis.recon_reference` and the owner's bundle list, `h264.skip_pred_sad` if the neighbour-context gate replaces it (needs its loop), `av1.pre_tx_skip_energy`.
-- **Code:** `EarlyStatic.bypassed` and `declined`; the 4x4 SAD test (`static_test::within_limits`) once the three-level test replaces it; H.264's own `P_Skip` residual test; `ZeroSads::Measured` and the even-row zero SAD; the scene-match pass (`source_match.rs`, 527 lines) unless (i)'s cell-granularity reason holds; `zero_residual.rs` Parseval variants if unread (not checked).
+- **Parameters:** `decision.static_skip_early`, `static_skip_chroma_scale`, `static_zero_vector`, `analysis_zero_prune` (into the reject ratio), `h264.skip_pred_sad` if the neighbour-context gate replaces it (needs its loop), `av1.pre_tx_skip_energy`.
+- **Code:** `EarlyStatic.bypassed` and `declined`; the 4x4 SAD test (`static_test::within_limits`) once the three-level test replaces it; H.264's own `P_Skip` residual test; the scene-match pass (`source_match.rs`, 527 lines) unless (i)'s cell-granularity reason holds; `zero_residual.rs` Parseval variants if unread (not checked).
 
 ## D. Conflicts, instructions and build order
 
 | # | Conflict or gap | Instruction |
 |---|---|---|
 | 1 | Implementer 1's `Scene` view lists motion scalars "from the HME's SADs", but the HME drops them (`motion.rs:1071`, `1150`) | Implementer 1: return and store `hme_sad` and `hme_zero_sad` per SB from the existing loops; no new search, kernel or pass. State in the commit that after a resize those levels are not source-built (`analyzer.rs:262`) |
-| 2 | Implementer 2's gate "analysis zero-vector bypass" reads `SbSearch::Static`, which implementer 1's types may hide; `worst_analysis_cell` requires `on_reference && StatRows::All` (`static_skip.rs:415`), both going away | Implementer 1 lands first and exposes `Residual::zero_sad(cell)` and `Residual::search_path(sb)`. Implementer 2 rebases on those names and adds no accessor of its own |
+| 2 | Implementer 2's gate "analysis zero-vector bypass" reads `SbSearch::Static`, which implementer 1's types may hide | Implementer 1 lands first and exposes `Residual::zero_sad(cell)` and `Residual::search_path(sb)`. Implementer 2 rebases on those names and adds no accessor of its own |
 | 3 | Implementer 2 has a fused Hadamard kernel in five ISA tiers (aa7c2bba5) that needs a downscaled reconstruction; implementer 1 guarantees the slot's half level is the source's | Implementer 2: the kernel downsamples the difference itself, per offered block. Neither adds a reconstruction level to `ReconLevels` |
 | 4 | Two threshold families would exist after implementer 2: dead-zone multiples for the early test, lambda variance for the ranking's skip rule | Implementer 2: the test returns its summary and the ranking reads it for the skip candidate. Convert `skip_no_refine_lambdas` to the family as an identity-checked step before any tuning |
 | 5 | "Static test" and "skip test" as two offers at two scales (`static_scale`, `static_skip.rs:217-238`) | Implementer 2: one test, one scale, the static case being the zero candidate with the Scene gate. Remove the late/early split and the top-down re-offer; one verdict per largest block, then per leaf |

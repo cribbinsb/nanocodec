@@ -1733,7 +1733,7 @@ across all 11 clips (`+7.0% -> +1.3%`) and **`-7.9 pp`** on the 8 chart clips
 
 ### 15.2 Task 1 — AV1 and VP9 `L3T1_KEY` encode CPU (`356a37fb`)
 
-> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 1. **Diffing SVC presets against post-`88a246f4` / `c9d12db4` / `c4ede4f2` single-layer Defaults:**
    - **AV1 (AV1 L2 Medium, AV1 L2 Fast, AV1 L3 Medium, AV1 L3 Fast):** Unpinned

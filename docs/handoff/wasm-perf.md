@@ -166,6 +166,8 @@ one module (`bench-runner --rgba-input`, 3 rounds, 720p crowd, 90 frames) gave:
 
 ## Demo end-to-end (2026-11-13, demo-wasm-speed)
 
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
 Fresh look at the live demo's whole pipeline, not the codec kernels. Worktree
 `~/nanocodec-data/worktrees/demo-wasm-speed`; tools and evidence in
 `~/nanocodec-data/work/demo-wasm-speed/` (scratch, not in the repo):

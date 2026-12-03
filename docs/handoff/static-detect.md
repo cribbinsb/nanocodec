@@ -174,7 +174,7 @@ to confirm). Not adopted; the params stay registered for the preset search.
 
 ## Against the reconstruction at HEVC (2026-12-02, reopened: readers fixed one by one)
 
-> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 `analysis.recon_reference=1` is on for AV1 fast and medium only. The owner's ruling
 (2026-12-02): a loss with it on is a defect in a reader, never a reason to stay on source
@@ -287,7 +287,7 @@ fixed.)
 
 ### The scene rule, fitted offline, and the fixed costs (branch `work/recon-only`, 2026-12-02 late)
 
-> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 Branch `work/recon-only` (worktree `recon-hevc`, on main e4410100f) holds the scene grid, the
 H.264 lead's gates and thresholds (`recon-h264` c22aee187) and what follows.
@@ -363,7 +363,7 @@ frame class T0 / T1 / T2 (65 / 38 / 25 M Ir):
 
 ### State of `work/recon-only` at 401484d27 (2026-12-03 00:50): what is in, what the loops say, what is next
 
-> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 In, on main e4410100f (NOT landed; check, clippy, analysis 81, encoder 458, CLI integration
 76 tests pass; `preset_identity` against main: 369 of 387 streams identical, the 18 that
@@ -486,6 +486,8 @@ H.264 veryfast fast loop, recon on against source analysis: dJ +0.02 %, dCPU +0.
 
 ### Blocker (2) and the static rule (2026-12-03 02:00, successor agent)
 
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
 **Branch now: `work/recon-main`** (worktree `recon-hevc`): `work/recon-only` squashed onto main
 aaf8776c0 as one WIP commit (f77f1a83b; ten conflict files resolved: main's `PictureUse`,
 the `luma_sum` removal, `SbBest::block` restored for `quadrant.rs`, AQ persistence gone).
@@ -545,7 +547,7 @@ faster (the early test may accept from `PreAnalysis::reference_sad` without read
 
 ### Rebased state and checks (2026-12-03 02:20)
 
-> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 `work/recon-main`: f77f1a83b is the squashed mechanism on main aaf8776c0 (the screened and
 checked build); on top, two exact commits to the scene match (phase levels built before the
@@ -731,6 +733,22 @@ the scene pass's per-cell finish (13 Ir a cell). Side arm waiting: the early sta
 (`decision.static_skip_early=2`) accepting from the zero-vector residual SAD.
 
 ### The bundle in progress (state at 04:50, 2026-12-03; successor: resume here)
+
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
+**Landed (2026-12-03 07:37): the bundle is 81c79b7a3 on main**, one commit (landing
+conformance 732 / 732; `preset_identity` against 6f86ef877 15 of 387 streams identical).
+The branches, merge order and open lists below are the record of how it was built, not
+work to resume. What is open now is the auditor's Phase 2 list:
+
+1. full-resolution input retention in the analyzer (`INPUT_FRAMES`) and `SourceChain`;
+2. `SceneBlocks`' raw-field arm;
+3. the second static rule in pre-analysis (the full-resolution rule the scene pass
+   overwrites);
+4. raw SAD access through `PreAnalysis.blocks` and the grids;
+5. SAD newtypes on the motion structs;
+6. the fast-loop table against v0.12.0;
+7. the static-share over-read.
 
 **Branches** (none landed; main is untouched):
 
@@ -1022,92 +1040,54 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/startup_lookahead.rs:startup_scene_profile` | Scene | how far does the camera move, and how much of the picture is static, between the first two frames? |
 <!-- reader-table:end -->
 
-## One path: built (2026-12-03, branch `work/recon-onepath`; not landed)
+## One path (landed as 81c79b7a3, 2026-12-03)
 
-The owner order above, items 1 and 3 (and item 2's "no sampled rows"), is built on
-`work/recon-onepath`. Items 4, 5 and 7 (typed views on every reader, per-codec reasons,
-measuring and fixing forward) are other branches' work. Gates and exact state: "One-path branch state" below.
+The current state of the analysis. The commit message of 81c79b7a3 lists the 19
+mechanisms it removed and the 3 it added; the sections of this file and of the other
+handoff docs that name the removed ones are marked "Historical".
 
-**What every codec, preset and layer now does.** A frame's pre-analysis and motion search
-read the encoder's reconstruction in its reference slot; the scene's own change (static
-flags, static share, temporal hint, noise, the search's gates) reads the input's 2x2-mean
-half level against the half level of the reference's SOURCE, which each frame's
-pre-analysis fills from its own input and leaves in the slots its reconstruction refreshes
-(`SlotLevels`). Whole frame, every row. No input picture is kept for analysis, no mode
-selects anything.
+**What every codec, preset and layer does.** A frame's pre-analysis and full-pel motion
+search read the encoder's reconstruction in its reference slot; the scene's own change
+(static flags, static share, still runs, noise, the temporal hint, the search's gates)
+reads the input's 2x2-mean half level against the half level of the reference's SOURCE,
+which each frame's pre-analysis fills from its own input and leaves in the slots its
+reconstruction refreshes (`SlotLevels`). Whole frame, every row. No source picture is a
+reference and no mode selects anything.
 
-**Removed** (crates, presets, tests, tools; docs sections that describe them are marked
-"Historical, removed 2026-12-03"):
+**Readers.** A frame's analysis is read through two views (`crates/nc-analysis/src/views.rs`):
+`Scene` (source against source) and `Residual` (against the reconstruction), with
+`SceneSad` / `ResidualSad` and no conversion. The frame scalars (`compensable_share`,
+`camera_motion`, `noisy_still_residual`, `noise_sigma`, `static_share`, `temporal_change`)
+are `Scene` methods, one implementation each. `tools/ci/check_analysis_readers.py` (in
+`tools/ci/check.sh`) checks every reader and the "Reader table" above.
 
-- parameters `analysis.recon_reference`, `analysis.frame_sample_rows`,
-  `analysis.preanalysis_rows`, `analysis.pyramid_downsample`, `analysis.zero_sads_from_pre`
-  (pre-analysis' SADs are the search's zero-vector SADs everywhere: inter-pipeline design,
-  build step 3), `hold.change`, `hold.max_mean_abs`, with their preset lines;
-- `ReferenceSource`, the per-slot source ring and its copies, `PreReference::Source`,
-  `RowSample` (`row_sample.rs`), `StatRows` and the even-row statistics, the `Downsample`
-  enum (the half level is `pyramid::fill_half`, the 2x2 mean), `ZeroSads` and the search's
-  even-row 64x64 zero SAD, `Analyzer::analyze` / `analyze_linked` / `analyze_timed` /
-  `analyze_written` / `analyze_written_timed` / `pre_analyze_next` / `references_last` (every
-  entry takes the reference pictures), `noise::update`,
-  `MotionAnalysis::residual_per_sample` / `sampled_fine` / `sample`, the sampled accessors
-  of `PreAnalysis`, the "field as it is" fallbacks of `scene_rows`, `scene_residual_sum`,
-  `temporal_noise` and `scene_residual`, frame hold's SAD-comparing arm, the encoder's
-  `analysis_rows`;
-- nc-dsp kernels only the removed modes used: `moments_8x4_row`, `pairs_2x`;
-- tools: `tools/dev/fit_gate_scene.py` and `fit_gate.py --decision scene` (they fitted the
-  level rule against source analysis' flag, a label that no longer exists).
+**`nc_analysis::SourceChain`** (`source_chain.rs`) drives an analyzer where no encoder runs,
+each picture standing for its own reconstruction: the start-up look-ahead
+(`startup_lookahead.rs`) analyses the first inputs before anything is coded; the examples
+and the tests use it too. Its module doc carries the justification.
 
-**Added, with the reason** (nothing else was added):
+**After a resize** each slot's source half level is resampled once (`SlotLevels::resized`),
+so the first frame at the new size measures its scene change like any other. Those levels
+are resampled sources, not built from the new-size input.
 
-- `nc_analysis::SourceChain` (`source_chain.rs`, about 115 lines): drives an analyzer where no
-  encoder runs, each picture standing for its own reconstruction. Needed because the
-  start-up look-ahead (`startup_lookahead.rs`) analyses the first two inputs before
-  anything is coded; the examples and the tests use it too. It calls the analyzer exactly
-  as the encoder does and replaces the five no-reference entry points.
+**Frame hold** holds exact repeats only (`crates/nc-encoder/src/hold.rs`).
 
-**Spatial layers.** Each layer's analyzer is handed its own pool's slot pictures
-(`slot_pictures`, as the single-layer pre-pass and frame hold) and its source levels
-follow the pool's refresh after coding (`reconstruction_refreshed` beside `pool.finish` in
-`code_spatial_layer`, as `update_references` does for a single layer). A slot that holds
-the layer below's upscaled proxy is never refreshed by the layer itself, so the analyzer
-holds no levels for it and nothing is analysed against a proxy; a key or repair picture is
-analysed against the layer's own last picture, as before.
+**Limits in the scalars' unit** ("The compensable limits" above):
+`layers.adaptive_max_compensable` and `rate.cadence_max_compensable` 0.40,
+`layers.adaptive_noise_compensable` 0.03, `layers.adaptive_max_noise_residual` 1.8 as the
+engine default.
 
-**After a resize** each slot's source half level is resampled once
-(`SlotLevels::resized`, `nc_dsp::resample`), so the first frame at the new size measures
-its scene change like any other (`tests/frame_state.rs`); the after-resize "no scene
-grid" case is gone. Those levels are resampled sources, not built from the new-size input.
-
-**Kept, with the reason** (for the audit):
-
-- `PreAnalysis::scene_sads` / `scene_scale` stay `Option`: `None` only for a frame
-  without a reference (a first frame, or a slot holding nothing yet). A frame is searched
-  only where they are measured (`Analyzer::analyze_with`), so `MotionAnalysis::scene_rows`
-  and the search's `JudgedSads` no longer return options.
-- `MotionAnalysis::scene_matches` and `SceneBlocks`' raw-field arm stay: the match pass
-  is asked for frame by frame (`set_scene_matches`), and on a frame no reader asked for
-  the view hands out the field. The readers' branch (`work/recon-readers`) owns that.
-- The analyzer keeps two input buffers (`INPUT_FRAMES`): the one the next input is
-  written into and the last analysed one, which the encoder codes from. Neither is a
-  reference.
-- Pre-analysis still computes the full-resolution static rule (8x8, quarters, chroma) in
-  `Dsp::analysis_stats_row`, and the scene pass then overwrites every flag from the level
-  rule. The chroma strip SADs feed only that overwritten flag. Removing it is an exact trim
-  of the kernel on four ISA tiers; not done here.
-- The scene probe (`scene_probe.rs`, `--label-scene-cells`) still dumps each block's level
-  SADs; its fitting tool is gone, so it has no reader. Remove or re-purpose: undecided.
-- `Fields::store` for static-bypassed superblocks (inter-pipeline design, build step 3):
-  not touched.
-
-**Readers changed only as far as a deletion forced** (the readers' branch owns the rest):
-`compensable_share` and `mean_me_dist` iterate every superblock instead of the sample;
-`scene_residual_per_sample` divides by the field's block count; `frame_noise` reads
-`scene_rows` without the option; `global::fit` lost its sample argument;
-`motion_signal`'s residual is `None` without the frame's analysis (it read the raw field
-there, a value its one such caller did not read); `temporal_noise` is `None` without the
-pre-analysis; `scene.rs` and the still share read every block.
+**Open** (the auditor's Phase 2 list, as under "The bundle in progress"): the analyzer's two
+full-resolution input buffers (`INPUT_FRAMES`) and `SourceChain`'s slot copies; `SceneBlocks`'
+raw-field arm; the full-resolution static rule pre-analysis still computes in
+`Dsp::analysis_stats_row` and the scene pass overwrites; raw SAD access through
+`PreAnalysis.blocks` and the grids; SAD newtypes on the motion structs; the fast-loop table
+against v0.12.0 (not measured yet: CPU and quality of the bundle against the release are
+unknown until it exists); the static-share over-read on crowd and low-light clips.
 
 ### One-path branch state (work/recon-onepath)
+
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 Written 2026-12-03 06:20 for a successor. Nothing is landed or pushed; the branch has not
 been rebased (it stands on main 54d5c023d plus f588a85a8 and 6e78a39ff).
@@ -1138,13 +1118,13 @@ tools, docs), then this state note.
   `levers.jsonl`: nc-web's own `SourceFrame` type and its mentions (crates/nc-web,
   tools/web, four docs), "Decimated enhancement" (spatial SVC intervals:
   `stress_matrix.py`, spatial-svc.md), the recorded parameters of past runs in
-  `docs/results/bd-vs-speed-plan.json`, and the "One path: built" section above. None is
+  `docs/results/bd-vs-speed-plan.json`, and the "One path: built" section above (since rewritten as "One path"). None is
   the removed path.
 
 **Not run:** `static_recovery` as its own long run beyond the workspace tests, any fast
 loop or screen (owner item 7), the Jetson.
 
-**Unfinished** (reasons in "One path: built", "Kept"): the full-resolution static rule
+**Unfinished** (reasons were in "One path: built", "Kept"; that section is now "One path", "Open"): the full-resolution static rule
 and chroma SADs still computed and then overwritten; the scene probe without a reader;
 `SceneBlocks`' raw-field arm; `Fields::store` for static-bypassed superblocks; the
 auditor's reader list, per-codec settings without reasons and `last_scene_sads`.
@@ -1160,7 +1140,7 @@ recon-main's versions and re-apply only the removal of `sample` / `RowSample`.
 
 ### The parked attempt (earlier on 2026-12-02), for the record
 
-> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 `analysis.recon_reference=1` is on for AV1 fast and medium only. At HEVC medium every
 variant tried lost on the 12-clip fast loop (`nceval.quick --local --fast-loop`; score =
@@ -1204,7 +1184,7 @@ What is known:
 
 ## Against the reconstruction: diagnosis, the measured error grid, and what is next (recon-others, 2026-12-02)
 
-> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 State on main: `analysis.recon_reference` is on at AV1 fast and medium only. Each reference's
 coding error is measured per 8x8 block (a16f6825a, live in real encodes since 4b094f6ab) but
@@ -1215,7 +1195,7 @@ reader switch that would replace them is built and measured on branch `work/reco
 
 ### Diagnosis (all measured on main 4a8ed26ef unless said)
 
-> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 - The parked VVC / AV2 medium results (+7.54 / +5.69, dJ +6.2 / +5.2 %) were run with
   `recon_reference=1` alone; both steps were 0 in the engine then. With the steps: VVC medium
@@ -1236,6 +1216,8 @@ reader switch that would replace them is built and measured on branch `work/reco
 
 ### The grid (`nc_analysis::reference_error`)
 
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
 `E = SAD(reconstruction, its own source)` per 8x8 block as four 4x4 quarter SADs, over the
 rows pre-analysis reads, measured strip by strip in the row filter pass
 (`nc_encoder::reference_error::ErrorPass`) and carried with the reconstruction into its slots.
@@ -1252,6 +1234,8 @@ rows pre-analysis reads, measured strip by strip in the row filter pass
   moved out of it while a frame is coded); only the end-to-end test catches that.
 
 ### The reader switch (`work/recon-land`, not landed)
+
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 `reference_error::without_error(sad, error) = sqrt(sad^2 - error^2)`; `PreAnalysis::blocks`
 (`sad_prev`, the static flag) hold the corrected change with `reference_sad` keeping the SAD
@@ -1329,7 +1313,7 @@ Tools used: `nceval.quick --fast-loop` / `--local`, the encoder's `--rate-log` a
 
 ## Against the reconstruction at H.264 (2026-12-02; branch `recon-h264`)
 
-> **Historical, removed 2026-12-03.** This section predates the one-path bundle and names what it deleted: source analysis and its switch (`analysis.recon_reference`, `ReferenceSource`, the kept source frames), row sampling (`analysis.frame_sample_rows`), even-row statistics (`analysis.preanalysis_rows`), the non-mean pyramid levels (`analysis.pyramid_downsample`), the search's own zero-vector SADs (`analysis.zero_sads_from_pre` is now the only behaviour) and the two-path scene fit. Every codec and preset now analyses against the reconstruction, whole frame, on 2x2-mean levels (docs/handoff/static-detect.md, "One path: built").
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 Hand-over to the scene-grid work (`work/recon-hevc`): two commits on its aa2d73c4f, to be
 merged with it. Not landed; static_recovery and the local screen not run.
