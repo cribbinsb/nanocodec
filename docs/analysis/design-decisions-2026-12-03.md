@@ -202,3 +202,33 @@ motion and cutting the wide search."
   once, centrally, and re-using those statistics. A new or per codec thing needs to have an
   explicit justification."
 - "It doesn't need to be perfect we can improve it later."
+
+## 5. The analysis search and the fast skip as one whole (owner's answers, 2026-12-03)
+
+Answers to the open questions of the analysis + skip proposal
+(`docs/analysis/analysis-skip-holistic-2026-12-03.md`, draft, under review):
+
+1. **The background-refinement model runs at every codec and every rung**: "yes use the model
+   ALWAYS, make the model cheap, getting static right is so important it should pay for
+   itself". No rung runs with `reuse.rs`'s state off (H.264 veryfast ships
+   `persist.reuse = 0` today); the design states its per-block cost and how it is made cheap,
+   and the evidence shows it pays for itself at veryfast.
+2. **Search reach against reference distance, radii, recovery depth**: "the answer is the
+   same as any other, yes, if it improves the overall score for those settings? We already have
+   a way of understanding compute/quality trade off, why not use it?" Every such setting is a
+   candidate judged by the rung's score dJ + k x dCPU (k from `eval/configs/front_k.json`),
+   offline first, then confirmed; per rung the setting that minimises the score, not a menu.
+3. **Recovery for complex blocks**: "I assume b is better but that's something to test": the
+   stepping walk as the only recovery (today's hierarchical search deleted) against keeping
+   today's search as the last rung, in the closed-loop replay, on the whole pool and on the
+   hardest content (bodycam, pan, lowlight, texture, distance-4 frames); the walk wins unless
+   it is measurably worse there.
+4. **"Fully refined"**: "means it would not be chosen to be improved at the current QP anyway
+   (I assume)": one predicate, the refinement decision evaluated at the current frame's
+   quantiser (the refinement model would not spend bits on the block now), shared by the static
+   check, the skip accept and the refinement path, so they cannot disagree.
+5. **One static rule** (coordinator, from the planner-fit agent's measurement): the static
+   check is the same rule as the static / zero-vector gate whose normaliser (reference coded
+   error, step, noise) the planner-fit agent is proving on the whole pool; the one-path switch
+   replaced AV1 medium's rate-relative rule by a rate-blind scene rule and moved the static
+   share in opposite directions by content (drone 41 -> 88 %, crowd 19 -> 3 %).
