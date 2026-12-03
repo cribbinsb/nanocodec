@@ -32,3 +32,10 @@ def test_evidence_and_a_perfect_rule_on_a_still_half():
     p, r, share = static_copy.score(rule, b.features, b.truth)
     assert p == 1.0 and r == 1.0 and share == 0.5
     assert static_copy.false_positive_lines([b], rule) == ["  false positives: none"]
+
+
+def test_border_copies_look_outside_the_superblock_only():
+    copy = np.zeros((8, 8), bool)
+    copy[:, 3] = True  # the column just left of the second superblock column
+    border = static_copy.border_copies(copy)
+    assert border[0, 4] == 1 and border[5, 7] == 1 and border[0, 3] == 0 and border[0, 0] == 0

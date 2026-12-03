@@ -659,7 +659,8 @@ def copy(a) -> None:
                 raise SystemExit(f"{path}: recorded before the coded-decision columns")
             name = str(record["clip"])
             blocks.append(static_copy.clip_blocks(record, families.get(name, name)))
-    print("\n".join(static_copy.report(blocks, a.seed or devclips.default_seed())))
+    print("\n".join(static_copy.report(blocks, a.seed or devclips.default_seed(),
+                                        a.neighbours)))
 
 
 def gate(a) -> None:
@@ -714,6 +715,9 @@ def main(argv: list[str] | None = None) -> None:
     c = sub.add_parser("copy", help="a pre-search predicate of the blocks coded as static copies")
     c.add_argument("directories", type=Path, nargs="+")
     c.add_argument("--seed", help="the FIT/CHECK split's seed (default: the day's)")
+    c.add_argument("--neighbours", choices=("neighbours", "border"), default="neighbours",
+                   help="this frame's left/top blocks (a per-block test) or only those outside "
+                        "the superblock (a per-superblock test before the plan)")
     b = sub.add_parser("backfill", help="the normaliser columns for an older dataset")
     b.add_argument("directory", type=Path)
     b.add_argument("--skip-records", type=Path, required=True)

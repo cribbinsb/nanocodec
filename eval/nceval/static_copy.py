@@ -19,7 +19,10 @@ Evidence per block, all known before the block's search:
 - `refined`: the reference's coded MSE within step^2/12 (the owner's "fully refined");
 - `persist`: how many frames in a row the block was coded as a copy just before this one;
 - `rise`: this frame's zero SAD over the previous frame's at the block (its own history);
-- `neighbours`: the left and top blocks of this frame coded as copies (coded before it);
+- `neighbours`: the left and top blocks of this frame coded as copies (coded before it in a
+  per-block test);
+- `border`: the same, but the blocks just outside the block's 64x64 superblock in its row and
+  column (known to a test that runs per superblock before its plan, as the shipped one does);
 - `camera_zero`: the analysis' camera model vector at the superblock is zero;
 - `prev_zero_mv`: the previous frame's vector at the block is zero.
 
@@ -100,7 +103,8 @@ def clip_blocks(record: dict, family: str) -> Blocks:
     for f in range(1, frames):
         persist[f] = np.where(copy[f - 1], persist[f - 1] + 1, 0)
     out: dict[str, list] = {k: [] for k in ("z_step", "beyond_ref", "refined", "persist", "rise",
-                                            "neighbours", "camera_zero", "prev_zero_mv")}
+                                            "neighbours", "border", "camera_zero",
+                                            "prev_zero_mv")}
     truth, layers, mvs, residual, bits = [], [], [], [], []
     for f in range(2, frames):
         if key[f] or distance[f] <= 0 or not np.isfinite(step[f]):
@@ -119,6 +123,7 @@ def clip_blocks(record: dict, family: str) -> Blocks:
         out["persist"].append(persist[f])
         out["rise"].append(z[f] / np.maximum(z[f - 1], 1.0 / BLOCK_SAMPLES))
         out["neighbours"].append(left + top)
+        out["border"].append(border_copies(copy[f]))
         out["camera_zero"].append((camera[..., CAMERA_X] == 0) & (camera[..., CAMERA_Y] == 0))
         out["prev_zero_mv"].append(~record["mb_coded_mv"][f - 1].any(axis=-1))
         truth.append(copy[f])
@@ -134,6 +139,23 @@ def clip_blocks(record: dict, family: str) -> Blocks:
                   flat(residual).astype(bool), flat(bits))
 
 
+#: 16x16 blocks per 64x64 superblock side.
+MB_PER_SB_SIDE = 4
+
+
+def border_copies(copy: np.ndarray) -> np.ndarray:
+    """Per 16x16 block, how many of the blocks just left of its superblock (its row) and just
+    above it (its column) were coded as copies (0-2)."""
+    rows, cols = copy.shape
+    r = np.arange(rows)[:, None] // MB_PER_SB_SIDE * MB_PER_SB_SIDE - 1
+    c = np.arange(cols)[None, :] // MB_PER_SB_SIDE * MB_PER_SB_SIDE - 1
+    rr, cc = np.broadcast_to(np.arange(rows)[:, None], (rows, cols)), \
+        np.broadcast_to(np.arange(cols)[None, :], (rows, cols))
+    left = np.where(c >= 0, copy[rr, np.maximum(c, 0)], False)
+    top = np.where(r >= 0, copy[np.maximum(r, 0), cc], False)
+    return left.astype(np.int64) + top.astype(np.int64)
+
+
 @dataclass(frozen=True)
 class Rule:
     z_step: float
@@ -144,11 +166,13 @@ class Rule:
     refined: bool
     camera_zero: bool
     prev_zero_mv: bool
+    #: `neighbours` (this frame's left/top) or `border` (outside the superblock).
+    neighbour_feature: str = "neighbours"
 
     def select(self, f: dict[str, np.ndarray]) -> np.ndarray:
         s = (f["z_step"] < self.z_step) & (f["beyond_ref"] < self.beyond) \
             & (f["persist"] >= self.persist) & (f["rise"] <= self.rise) \
-            & (f["neighbours"] >= self.neighbours)
+            & (f[self.neighbour_feature] >= self.neighbours)
         if self.refined:
             s &= f["refined"]
         if self.camera_zero:
@@ -166,7 +190,9 @@ class Rule:
         if np.isfinite(self.rise):
             parts.append(f"z rise <= x{self.rise:g}")
         if self.neighbours:
-            parts.append(f">= {self.neighbours} of left/top copies")
+            where = "left/top" if self.neighbour_feature == "neighbours" else \
+                "left/top outside the superblock"
+            parts.append(f">= {self.neighbours} of {where} copies")
         parts += [name for name, on in (("refined", self.refined),
                                         ("camera zero", self.camera_zero),
                                         ("previous vector zero", self.prev_zero_mv)) if on]
@@ -186,7 +212,8 @@ def score(rule: Rule, feats: dict, truth: np.ndarray) -> tuple[float, float, flo
             float((sel & truth).sum() / max(truth.sum(), 1)), float(n / max(sel.size, 1)))
 
 
-def fit(blocks: list[Blocks], precision: float = PRECISION) -> Rule:
+def fit(blocks: list[Blocks], precision: float = PRECISION,
+        neighbour_feature: str = "neighbours") -> Rule:
     """The grid rule with the most recall at `precision` or better on `blocks`."""
     feats, truth = pooled(blocks)
     if truth.size > FIT_SAMPLE:
@@ -195,7 +222,7 @@ def fit(blocks: list[Blocks], precision: float = PRECISION) -> Rule:
     best, best_recall = None, -1.0
     for values in itertools.product(Z_STEP, BEYOND, PERSIST, RISE, NEIGHBOURS, FLAGS, FLAGS,
                                     FLAGS):
-        rule = Rule(*values)
+        rule = Rule(*values, neighbour_feature=neighbour_feature)
         p, r, _ = score(rule, feats, truth)
         if np.isfinite(p) and p >= precision and r > best_recall:
             best, best_recall = rule, r
@@ -225,7 +252,7 @@ def false_positive_lines(blocks: list[Blocks], rule: Rule) -> list[str]:
     return lines
 
 
-def report(blocks: list[Blocks], seed: str) -> list[str]:
+def report(blocks: list[Blocks], seed: str, neighbour_feature: str = "neighbours") -> list[str]:
     halves = {h: [b for b in blocks if half_of(b.family, seed) == h] for h in ("FIT", "CHECK")}
     lines = []
     for codec in sorted({b.codec for b in blocks}):
@@ -233,7 +260,7 @@ def report(blocks: list[Blocks], seed: str) -> list[str]:
         check = [b for b in halves["CHECK"] if b.codec == codec]
         if not fit_set or not check:
             continue
-        rule = fit(fit_set)
+        rule = fit(fit_set, neighbour_feature=neighbour_feature)
         feats, truth = pooled(check)
         p, r, share = score(rule, feats, truth)
         lines += [f"\n{codec}: rule fitted on FIT ({len(fit_set)} clip sets) at precision >= "
