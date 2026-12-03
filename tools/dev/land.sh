@@ -66,6 +66,9 @@ LAND_MEM_MAX=15G
 LAND_MEM_HIGH=13G
 DEFAULT_CHECK_BUDGET=90
 DEFAULT_PYTEST_WORKERS=4
+#: Seconds any one eval test may take (pytest-timeout), and the whole eval step without it.
+PYTEST_TEST_TIMEOUT=120
+PYTEST_STEP_TIMEOUT=15m
 #: Seconds the revert guard may take (git blame of the touched files).
 GUARD_TIMEOUT=${NC_LAND_GUARD_TIMEOUT:-60}
 #: Seconds between a waiting lander's tries for a free shared target slot.
@@ -92,6 +95,9 @@ main() {
     export BUILD_JOBS=${BUILD_JOBS:-$CARGO_BUILD_JOBS}
     pytest_parallel=(-n "${NC_LAND_PYTEST_WORKERS:-$DEFAULT_PYTEST_WORKERS}")
     python3 -c 'import xdist' 2>/dev/null || pytest_parallel=()  # serial without pytest-xdist
+    # A hung test fails loudly instead of stalling the verifier (2026-12-03: one waited 52 min).
+    pytest_timeout=(--timeout "$PYTEST_TEST_TIMEOUT")
+    python3 -c 'import pytest_timeout' 2>/dev/null || pytest_timeout=()
     mkdir -p "$logs"
     prune_logs
     if [[ "${1:-}" == --verify ]]; then verify_target "${2:-}"; exit $?; fi
@@ -547,7 +553,17 @@ verify_target() {
     return "$status"
 }
 
+# The streams lock (fd 8, and fd 6 of a waiting caller) is held only while the streams step
+# runs: `--verify` (both) goes on to the tests, which held it before 2026-12-03 (a test hung
+# 52 min and the next landing's stream check queued behind it).
 verify_streams() {
+    local status=0
+    verify_streams_locked || status=$?
+    exec 8>&- 6>&-
+    return "$status"
+}
+
+verify_streams_locked() {
     local state=$data_root/run/verified-streams-head failed=$data_root/run/verify-failed
     local head base log scope tree status=0
     exec 8>>"$data_root/run/verify-streams.lock"
@@ -821,7 +837,8 @@ python_checks() {
     fi
     if [[ "${p[eval]}" == 1 ]]; then
         (cd eval && timed "eval tests (${pytest_parallel[*]:-serial})" \
-            python3 -m pytest -q -p no:cacheprovider "${pytest_parallel[@]}" tests \
+            timeout "$PYTEST_STEP_TIMEOUT" python3 -m pytest -q -p no:cacheprovider \
+                "${pytest_parallel[@]}" "${pytest_timeout[@]}" tests \
                 $(for skipped in ${p[eval_skip]:-}; do printf -- '--ignore=tests/%s ' "$skipped"; done)) ||
             return 1
     fi

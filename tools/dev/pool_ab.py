@@ -373,7 +373,7 @@ class ScorerTurn:
 
     def __enter__(self) -> "ScorerTurn":
         import fcntl
-        self.ticket.touch()
+        self.ticket.write_text(process_start(os.getpid()) or "")
         OWN_TICKETS.add(self.ticket)
         said = False
         while True:
@@ -427,20 +427,34 @@ def live_tickets() -> list[str]:
     for ticket in (QUEUE.iterdir() if QUEUE.exists() else []):
         if not ticket.name[0].isdigit():
             continue
-        if ticket_owner_alive(int(ticket.name.rsplit("-", 1)[1])):
+        try:
+            started = ticket.read_text().strip()
+        except FileNotFoundError:
+            continue  # its owner finished meanwhile
+        if ticket_owner_alive(int(ticket.name.rsplit("-", 1)[1]), started):
             live.append(ticket.name)
         else:
             ticket.unlink(missing_ok=True)
     return sorted(live)
 
 
-def ticket_owner_alive(pid: int, proc: Path = Path("/proc")) -> bool:
-    """Whether `pid` runs and is a Python process (a ticket's owner); a reused PID of
-    another program does not keep a dead ticket."""
+def process_start(pid: int, proc: Path = Path("/proc")) -> str | None:
+    """The kernel's start time of `pid` (/proc/PID/stat field 22), None when it is gone:
+    with the PID it names one process, whatever it calls itself (pytest-xdist workers
+    retitle themselves, so a command-line check removed a live worker's own ticket and its
+    test waited forever, 2026-12-03)."""
     try:
-        return b"python" in (proc / str(pid) / "cmdline").read_bytes()
+        stat = (proc / str(pid) / "stat").read_text()
     except OSError:
-        return False
+        return None
+    return stat.rsplit(")", 1)[1].split()[19]
+
+
+def ticket_owner_alive(pid: int, started: str, proc: Path = Path("/proc")) -> bool:
+    """Whether the ticket's owner still runs: `pid` exists and, when the ticket recorded
+    its start time, started then (a reused PID does not keep a dead ticket)."""
+    now = process_start(pid, proc)
+    return now is not None and (not started or now == started)
 
 
 def pid_alive(pid: int) -> bool:

@@ -65,3 +65,17 @@ def fresh_launch_plan(monkeypatch):
     for name in (launch.EXPECT_ENV, launch.JUSTIFY_ENV, launch.PLANNED_ENV):
         monkeypatch.setenv(name, "")  # recorded first, so the delete is undone after the test
         monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
+def private_queues(monkeypatch, tmp_path):
+    """The machine's GPU scoring queue and pool_ab's scorer queue live under
+    ~/nanocodec-data/run: tests use their own (2026-12-03: a test waiting on a queue held
+    the verifier for 52 min)."""
+    import sys
+
+    from nceval import gpuscore
+    monkeypatch.setattr(gpuscore, "queue_dir", lambda: tmp_path / "gpu-score")
+    pool_ab = sys.modules.get("pool_ab")
+    if pool_ab is not None:
+        monkeypatch.setattr(pool_ab, "QUEUE", tmp_path / "pool-ab-queue")

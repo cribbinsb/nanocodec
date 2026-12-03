@@ -9,7 +9,6 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "dev"))
-import localscreen  # noqa: E402
 import pool_ab  # noqa: E402
 
 
@@ -133,7 +132,7 @@ def test_the_box_encodes_are_niced_so_other_slots_go_first():
 
 def test_a_refused_stream_is_scored_again(tmp_path):
     """2026-12-03: 392 refused VP9 streams stayed "done" and were never scored again."""
-    series = tmp_path / "series" / localscreen.SERIES
+    series = tmp_path / "series" / pool_ab.localscreen.SERIES
     series.mkdir(parents=True)
     (series / "scores.jsonl").write_text("".join(json.dumps(r) + "\n" for r in [
         {"id": "a", "refused": "ffmpeg exit 8"}, {"id": "b", "per_frame": {}},
@@ -175,3 +174,13 @@ def test_a_killed_run_drops_its_own_tickets(tmp_path, monkeypatch):
         assert turn.ticket.exists()
         pool_ab.drop_own_tickets()  # what the SIGTERM/SIGHUP handler and atexit do
         assert not turn.ticket.exists()
+
+
+def test_a_ticket_names_its_owner_by_pid_and_start_time(tmp_path, monkeypatch):
+    """A reused PID does not keep a dead ticket; a retitled live owner (a pytest-xdist
+    worker) keeps its own (2026-12-03: the command-line check hung the verifier 52 min)."""
+    monkeypatch.setattr(pool_ab, "QUEUE", tmp_path)
+    me = os.getpid()
+    (tmp_path / f"0-1.000000-{me}").write_text(pool_ab.process_start(me))
+    (tmp_path / f"0-2.000000-{me}").write_text("1")  # the same PID, started at another time
+    assert pool_ab.live_tickets() == [f"0-1.000000-{me}"]
