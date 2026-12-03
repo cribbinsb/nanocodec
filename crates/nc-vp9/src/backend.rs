@@ -667,7 +667,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -0.26 dB; achieved/target max 1.000 -> 1.000; re-codes on the 22 static
     // and crowd points 10.8 -> 15.7 per 1000 frames.
     // On from fast to the slow end; veryfast pins the key rate set off (its file has the screen).
-    ("rate.key_still_boost", 6.0),
+    // `rate.key_still_boost` 6 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     // The unified structure's reference plan (`structure.unified`,
     // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
     // (key, cadence base) also predict from the high-quality frame before
@@ -696,7 +697,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -0.56% [-0.95, -0.16], no guard (lowlight -1.3%, crowd -0.7%,
     // static +0.2%). Jetson cycles +0.5% (instructions +0.7%). The other
     // VP9 presets pin both off.
-    ("structure.inherited_depth", 1.0),
+    // `structure.inherited_depth` 1 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     ("persist.reuse_level_price", 1.0),
     ("decision.codec_subpel_seed_lambdas", 0.0),
     ("planner.depth_removal_min_quantizer", 0.86),

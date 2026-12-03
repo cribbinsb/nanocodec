@@ -1007,7 +1007,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // (final-check 2026-11-19, 600 f, keys every 10 s, n 36): 6 against 4
     // J -0.14 % [-0.36, +0.09], no guard (static -1.4 %): 6, the other
     // Defaults' value. AV2 Faster pins it off; Fast and Slow pin 4.
-    ("rate.key_still_boost", 6.0),
+    // `rate.key_still_boost` 6 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     // The QP cadence at least as strong as the frames between measurably
     // inherit the high-quality frame (`structure.inherited_depth`,
     // `nc-encoder` `inheritance.rs`), beside the static share: it adds
@@ -1020,7 +1021,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // keys every 10 s) J -0.51% [-0.76, -0.27], no guard. Jetson cycles
     // -0.8% (instructions +0.3%). static_recovery passes. The other AV2
     // presets pin it off.
-    ("structure.inherited_depth", 1.0),
+    // `structure.inherited_depth` 1 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     // The unified structure's reference plan (`structure.unified`,
     // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
     // (key, cadence base) also predict from the high-quality frame before

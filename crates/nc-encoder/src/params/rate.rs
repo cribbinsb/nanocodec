@@ -421,7 +421,9 @@ param_group! {
         /// `key_qp.rs`; H.264, AV1, VP9 and AV2 use a constant). 0 is that.
         fixed_qp_key_ln_interval: 0.0, [-6.0, 6.0],
             "fixed QP: QP units finer a key frame is coded per unit of ln(key period / 300 frames) (open-ended GOPs count as 10 s; not with an explicit key QP offset): positive codes keys that more frames predict from finer (0: constant)",
-        key_still_boost: 0.0, [0.0, 18.0],
+        // 6 since 2026-12-03 (uniform settings: five codecs set it; HEVC sets 4 with its
+        // measured reason in `DEFAULT_PARAMS`).
+        key_still_boost: 6.0, [0.0, 18.0],
             "QP units finer a key frame is coded on a fixed camera (scaled by how still the scene is: the running unchanged-block share, or the start-up lookahead's for the first key, from 0.8 to 1), its loan repaid on schedule by the frames after it (0 = off): higher invests more in the picture a still scene's later frames inherit",
         key_hold_still: 0.0, [0.0, 4.0],
             "buffers a periodic key of a still scene (running unchanged-block share at least `rate.key_repay_still_from`) may take whatever the debt, planned at the quality the inter frames hold rather than by its repay phase or the debt correction (0 = off): the frames after it repay it",

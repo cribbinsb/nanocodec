@@ -920,7 +920,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // version that gave unmeasured content the full cadence tripped the
     // worst-1% guards on pans (`docs/handoff/unified-structure.md` 13.4).
     // Every HEVC rung runs it.
-    ("structure.inherited_depth", 1.0),
+    // `structure.inherited_depth` 1 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     ("decision.intra_gate_variance", 0.0),
     // `PART_NxN` only on 8x8 CUs whose 2Nx2N cost exceeds 2 λ per
     // sample (the shared intra gate, `nc-encoder` `intra_gate.rs`; was

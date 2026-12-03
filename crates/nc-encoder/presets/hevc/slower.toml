@@ -10,6 +10,9 @@
 # veryslow -13.52 on the same build), within 0.41 of the slow-veryslow log-speed chord.
 #
 planner.rd_split = 1
+# The context gate stays on the first RD-search rung only: with it on here, fast loop 2026-12-02
+# (12 DEV clips, instructions, k 0.097) dJ +2.61 %, instructions -19.25 %, score +0.75
+# [-0.67, +1.77]; AV1 slower dJ +1.81 %, instructions -19.32 %, score +0.29 [-0.37, +0.63].
 planner.rd_split_context = 0
 # Set by the pick, not in the file it starts from:
 decision.final_intra_candidate = 1

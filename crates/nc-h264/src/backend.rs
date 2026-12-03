@@ -834,6 +834,11 @@ impl H264Params {
 /// H.264's values for shared engine parameters ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with
 /// its measured reason. Kept in this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // The inherited cadence depth (`structure.inherited_depth`, engine default 1) does not
+    // gain on H.264: local screen 2026-12-02 (`nceval.quick --local --unify`, 62 clips)
+    // medium dJ +0.04 %, dCPU +0.07 %, score +0.06 [-0.17, +0.28]; slower dJ +0.16 %, dCPU
+    // +0.02 %, score +0.16 [-0.05, +0.43] DOES NOT IMPROVE; veryfast fast loop +0.03.
+    ("structure.inherited_depth", 0.0),
     // The shared static test at H.264's own bounds (its static skip since the
     // first presets; the other codecs' bounds are not yet fitted and screened).
     ("decision.static_skip", 1.0),
@@ -1075,9 +1080,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // 600-frame L3 (keys every 10 s) -1.58% [-2.19, -1.05], no guard; static
     // -5.8%, crowd -0.5%, pan and lowlight unchanged; achieved/target max
     // 0.993 -> 0.997; re-codes on the 22 static and crowd points 8.0 -> 9.7
-    // per 1000 frames.
-    // The other H.264 presets pin it off.
-    ("rate.key_still_boost", 6.0),
+    // per 1000 frames. Every H.264 rung runs it.
+    // `rate.key_still_boost` 6 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     // No key-frame Intra_8x8 RD search or trellis at medium (adopted
     // 1c9442eaf, reverted 2026-11-22): on the chart timing (150 f, one
     // key) it cost Zen 5 cycles +2.5 % against the same head with it off,

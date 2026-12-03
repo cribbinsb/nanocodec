@@ -1007,7 +1007,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // points 11.0 -> 15.8 per 1000 frames (still scenes only). 10 QP:
     // -2.63% but the periodic-key pulse guard trips (+0.52 dB). The other
     // AV1 presets pin it off.
-    ("rate.key_still_boost", 6.0),
+    // `rate.key_still_boost` 6 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     // The unified structure's reference plan (`structure.unified`,
     // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
     // (key, cadence base) also predict from the high-quality frame before
@@ -1038,7 +1039,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -1.5%, static -1.1%, crowd -0.3%; worst clip +1.0%). Jetson cycles
     // +0.1% (instructions +1.0%). static_recovery passes. The other AV1
     // presets pin it off.
-    ("structure.inherited_depth", 1.0),
+    // `structure.inherited_depth` 1 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     // Start-up QP cadence (period 8, base frames 4 QP finer, for the
     // first 100 frames after a key, then the engine's period 4 / -3 / +1)
     // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,

@@ -689,7 +689,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // 0.999 -> 0.999; re-codes on the 22 static and crowd points 6.7 -> 10.8
     // per 1000 frames.
     // Every VVC rung runs it.
-    ("rate.key_still_boost", 6.0),
+    // `rate.key_still_boost` 6 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     // The QP cadence at least as strong as the frames between measurably
     // inherit the high-quality frame (`structure.inherited_depth`,
     // `nc-encoder` `inheritance.rs`), beside the static share: it adds
@@ -702,7 +703,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // keys every 10 s) J -0.62% [-0.95, -0.30], no guard. Jetson cycles
     // -0.0% (instructions +0.7%). static_recovery passes. Every VVC
     // rung runs it.
-    ("structure.inherited_depth", 1.0),
+    // `structure.inherited_depth` 1 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     // The unified structure's reference plan (`structure.unified`,
     // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
     // (key, cadence base) also predict from the high-quality frame before
