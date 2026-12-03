@@ -692,11 +692,6 @@ impl MotionGrid {
         (self.cols.div_ceil(side), self.cells.len() / self.cols)
     }
 
-    /// The number of CTUs.
-    pub(crate) fn ctu_count(&self) -> usize {
-        self.all_ctus().len()
-    }
-
     /// The raster indices of every CTU.
     fn all_ctus(&self) -> Range<usize> {
         let (ctu_cols, rows) = self.ctu_layout();

@@ -167,11 +167,9 @@ impl HevcBackend {
             .collect();
         let rows = self.sao_rows.as_mut().expect("SAO rows begun at row 0");
         let cols = shares.len();
-        let units = cols * recon.height().div_ceil(1 << LOG2_CTB);
         let usage = self.sao_usage.filter(|_| predicted).map(|gate| {
-            let outcome = &self.sao_outcome;
             (shares.iter().enumerate())
-                .map(|(col, &share)| outcome.usage_skip(&gate, units, row * cols + col, share))
+                .map(|(col, &share)| gate.skips(row * cols + col, share))
                 .collect()
         });
         let own = predicted.then(|| {

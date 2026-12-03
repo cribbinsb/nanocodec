@@ -130,17 +130,6 @@ impl AlfSearch {
         }
     }
 
-    /// The CTBs the usage `gate` skips this picture (`skip_shares`: each
-    /// CTB's skipped share of its area).
-    pub(super) fn usage_skips(
-        &self,
-        gate: &nc_encoder::UsageGate,
-        skip_shares: &[f32],
-    ) -> Vec<bool> {
-        self.outcome
-            .usage_skips(gate, skip_shares.len(), |ctb| skip_shares[ctb])
-    }
-
     /// This picture's outcome, when its ALF was decided.
     pub(super) fn outcome(&self) -> Option<nc_encoder::FilterOutcome> {
         self.outcome.frame()

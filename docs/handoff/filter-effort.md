@@ -16,7 +16,7 @@ outcome is predictable?
 - **Gate** (`nc_encoder::UsageGate`, `filter_effort.rs`; params `filter.usage_*`): on
   inter frames (non-base only unless `filter.usage_base` 1), a CTB with a skip share of at
   least `filter.usage_quiet_share` (0: off) keeps SAO / ALF off without statistics,
-  optionally only after `filter.usage_off_runs` searches in a row ended off; every CTB is
+  (`filter.usage_off_runs`, an extra off-run condition, was never shipped: removed 2026-12-03); every CTB is
   searched once per `filter.usage_refresh` frames (staggered by CTB index) and on keys.
   The engine decides per frame (`FilterEffort::usage`, `FrameContext::filter_effort`); HEVC SAO and
   VVC SAO + ALF merge its mask with their own all-skip rules (`merge_skips`). Default off:

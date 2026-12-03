@@ -388,9 +388,6 @@ pub struct Av1Backend {
     /// `quant.rd_trim`: rate-aware trimming of coded luma blocks' plain
     /// levels while the trellis is off.
     rd_trim: Option<nc_encoder::RateTrim>,
-    /// `quant.rd_trim_chroma`: the rate check on inter chroma's plain
-    /// levels, which no trellis prices while `quant.trellis_chroma` is 0.
-    chroma_trim: Option<nc_encoder::RateTrim>,
     /// While the frame has light superblocks (`set_light_params`), the
     /// per-block settings not in use.
     alternate: Option<Alternate>,

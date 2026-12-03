@@ -12,8 +12,6 @@ param_group! {
             "a non-base inter frame is not deblocked when the previous frame coded at least this share of its area without residual (SVT: 0.75; 1: never): lower skips the deblocking pass on more static frames",
         usage_quiet_share: 0.0, [0.0, 1.0],
             "filter-search effort by usage (`filter_effort.rs` `UsageGate`; HEVC SAO, VVC SAO and ALF): an inter-frame CTB coded without residual over at least this share of its area keeps the filter off without statistics (0: never): lower skips more searches",
-        usage_off_runs: 0.0, [0.0, 8.0],
-            "with `filter.usage_quiet_share`: a CTB skips only after its last this many searches ended off (0: content alone decides): higher skips fewer, safer",
         usage_refresh: 8.0, [1.0, 64.0],
             "with `filter.usage_quiet_share`: every this many frames each CTB is searched regardless (staggered across CTBs): lower recovers sooner, skips less",
         usage_base: 0.0, [0.0, 1.0],
@@ -137,10 +135,6 @@ param_group! {
             "with `quant.rd_trim`, 1 empties a transform block whose levels' static bit estimate (end of block included) is worth more than the error they remove",
         rd_trim_key: 0.0, [0.0, 1.0],
             "with `quant.rd_trim`, 1 also trims key frames (0: P frames only)",
-        rd_trim_chroma: 0.0, [0.0, 4.0],
-            "multiple of the mode-decision λ, over chroma error's PSNR-YUV worth (4/6 of the last frame's `MSE_Y` / `MSE_C`), at which the plain quantiser's inter chroma levels must pay for themselves (`rate_trim.rs` trailing and whole-block rules; 0 off, the default): higher drops more chroma residual",
-        rd_trim_csf: 0.0, [0.0, 2.0],
-            "with `quant.rd_trim`, psychovisual CSF frequency tilt (0 = flat/off): weights low-frequency AC distortion higher and high-frequency diagonal distortion lower (MS-SSIM, VMAF)",
     }
 }
 

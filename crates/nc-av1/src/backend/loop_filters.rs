@@ -171,8 +171,7 @@ impl Av1Backend {
     /// those that feed later frames (`PictureUse::feeds_later_frames`).
     fn measures_chroma_error_ratio(&self) -> bool {
         self.picture_use.feeds_later_frames
-            && (self.chroma_trim.is_some()
-                || self.chroma_policy.is_some_and(|p| p.reads_error_ratio()))
+            && self.chroma_policy.is_some_and(|p| p.reads_error_ratio())
     }
 
     /// Whether nothing reads this frame's filtered picture: the engine

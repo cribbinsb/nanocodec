@@ -147,11 +147,11 @@ impl VvcBackend {
     fn sao_usage_skips(&self, row: usize) -> Option<Vec<bool>> {
         let gate = self.filter_usage.filter(|_| self.inter)?;
         let shares = self.motion.skip_shares_in_row(row);
-        let (units, start) = (self.motion.ctu_count(), row * shares.len());
+        let start = row * shares.len();
         let skips = shares
             .iter()
             .enumerate()
-            .map(|(i, &share)| self.sao_outcome.usage_skip(&gate, units, start + i, share));
+            .map(|(i, &share)| gate.skips(start + i, share));
         Some(skips.collect())
     }
 
@@ -205,7 +205,7 @@ impl VvcBackend {
         let usage = self
             .filter_usage
             .filter(|_| self.inter)
-            .map(|gate| self.alf_search.usage_skips(&gate, &skip_shares));
+            .map(|gate| gate.skipped_units(&skip_shares));
         let skipped = nc_encoder::merge_skips(own, usage);
         self.alf = self.alf_search.filter(
             &self.dsp,

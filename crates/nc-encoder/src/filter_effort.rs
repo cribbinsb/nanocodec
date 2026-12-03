@@ -71,8 +71,7 @@ impl FilterEffort {
 /// keep the filter off without gathering statistics.
 ///
 /// What it skips: the SAO / ALF statistics of a unit coded mostly without
-/// residual (`quiet_share` of its area or more), optionally only after its
-/// last `off_runs` searches ended off. Why safe: such a unit mostly copies
+/// residual (`quiet_share` of its area or more). Why safe: such a unit mostly copies
 /// reference samples that were filtered already, so the filter rarely pays
 /// there; measured 2026-11-21 (each codec's medium, CBR 600, 120 frames,
 /// 5 classes; `--filter-stats` "quiet"), 74-92 % of those HEVC SAO CTBs,
@@ -86,8 +85,6 @@ impl FilterEffort {
 pub struct UsageGate {
     /// Smallest residual-free share of a unit's area that may skip.
     pub quiet_share: f32,
-    /// Searches that must have ended off in a row before a unit may skip.
-    pub off_runs: u8,
     /// Every unit searches once per this many frames (0: never).
     pub refresh: u64,
     /// The frame's index (the refresh phase).
@@ -98,19 +95,26 @@ impl UsageGate {
     /// Every unit skips, on every frame.
     pub const EVERY_UNIT: Self = Self {
         quiet_share: 0.,
-        off_runs: 0,
         refresh: 0,
         frame: 0,
     };
 
     /// Whether unit `unit`, with `residual_free` share of its area coded
-    /// without residual and its last `off_run` searches off, skips.
+    /// without residual, skips.
     #[must_use]
-    pub fn skips(&self, unit: usize, residual_free: f32, off_run: Option<u8>) -> bool {
+    pub fn skips(&self, unit: usize, residual_free: f32) -> bool {
         let refreshing =
             self.refresh > 0 && (self.frame + unit as u64).is_multiple_of(self.refresh);
-        let off_enough = self.off_runs == 0 || off_run.is_some_and(|run| run >= self.off_runs);
-        !refreshing && off_enough && residual_free >= self.quiet_share
+        !refreshing && residual_free >= self.quiet_share
+    }
+
+    /// The units this gate skips (raster order): `residual_free[i]` is unit
+    /// `i`'s share of its area coded without residual.
+    #[must_use]
+    pub fn skipped_units(&self, residual_free: &[f32]) -> Vec<bool> {
+        (residual_free.iter().enumerate())
+            .map(|(unit, &share)| self.skips(unit, share))
+            .collect()
     }
 }
 
@@ -143,7 +147,6 @@ pub(crate) fn usage_gate(params: &FilterParams, role: FrameRole, frame: u64) -> 
     let gated_role = role == FrameRole::NonBase || params.usage_base >= 0.5;
     (params.usage_quiet_share > 0.0 && gated_role).then(|| UsageGate {
         quiet_share: params.usage_quiet_share,
-        off_runs: params.usage_off_runs.round() as u8,
         refresh: params.usage_refresh.round() as u64,
         frame,
     })
@@ -209,10 +212,9 @@ mod tests {
     }
 
     #[test]
-    fn the_usage_gate_skips_quiet_units_off_long_enough_outside_their_refresh() {
+    fn the_usage_gate_skips_quiet_units_outside_their_refresh() {
         let params = FilterParams {
             usage_quiet_share: 0.75,
-            usage_off_runs: 1.0,
             usage_refresh: 4.0,
             ..FilterParams::default()
         };
@@ -222,11 +224,9 @@ mod tests {
         );
         assert_eq!(usage_gate(&params, FrameRole::Base, 1), None);
         let gate = usage_gate(&params, FrameRole::NonBase, 1).unwrap();
-        assert!(gate.skips(0, 0.8, Some(1)));
-        assert!(!gate.skips(0, 0.7, Some(1)));
-        assert!(!gate.skips(0, 0.8, Some(0)));
-        assert!(!gate.skips(0, 0.8, None));
+        assert!(gate.skips(0, 0.8));
+        assert!(!gate.skips(0, 0.7));
         // Unit 3 refreshes at frame 1 (1 + 3 is a multiple of 4).
-        assert!(!gate.skips(3, 1.0, Some(5)));
+        assert!(!gate.skips(3, 1.0));
     }
 }

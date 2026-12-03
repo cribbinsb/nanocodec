@@ -117,6 +117,12 @@ impl Av1Backend {
         f64::from(self.params.keyframe_step_permille) / KEY_STEP_SCALE_DENOMINATOR
     }
 
+    /// The trellis inputs of the transform block covering `block` in
+    /// `plane`, or `None` while `quant.trellis` is off. `fills_block` is
+    /// false for the leaves of a luma transform tree: their `all_zero`
+    /// context then reads the neighbour contexts as they stand, before the
+    /// earlier leaves of the same tree have written theirs (an
+    /// approximation of the coded-block flag's price only).
     pub(super) fn trellis_block(
         &self,
         block: &Block,

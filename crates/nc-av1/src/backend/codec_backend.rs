@@ -340,9 +340,6 @@ impl CodecBackend for Av1Backend {
             final_scratch: final_cost::FinalScratch::default(),
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
-            chroma_trim: nc_encoder::RateTrim::chroma_from_params(&QuantParams::from_overrides(
-                &config.params,
-            )),
             alternate: None,
             filter_effort: FilterEffort::FULL,
             first_key_refine: false,

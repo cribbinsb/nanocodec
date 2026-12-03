@@ -162,7 +162,7 @@ and moving crowds (pp22 detail crowd +9..+14, jaad pans +9..+16): moving cameras
 the held frame is useless and displaces the last-HQ reference the full decision used;
 the long-window crowd gain needs more than 150 frames to show. `refs.second_hold_moving`
 and `refs.second_hold_engage` (no hold after a key until an HQ frame is coded as well as
-the key) are the two rules tested against it (next table).
+the key; never shipped, removed 2026-12-03) are the two rules tested against it (next table).
 
 Short (L3, 150 f single-point, n 108) and long (600 f ladder, n 34) windows with the
 moving release and the engage rule, Slower, hold 5 s + rearm + moving (`hrm`):

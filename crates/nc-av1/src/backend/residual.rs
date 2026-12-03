@@ -486,9 +486,7 @@ impl Av1Backend {
         let quantizer = self.plane_quantizer(plane, tx);
         let trellis = self.trellis_block(block, plane, prediction, true);
         // The rate trim is a square-transform tool.
-        let rd_trim = self
-            .rd_trim_for(plane, prediction)
-            .filter(|_| tx.is_square());
+        let rd_trim = self.rd_trim_for(plane).filter(|_| tx.is_square());
         let planned_min_level = if headroom {
             self.planned_min_level(plane)
         } else {
@@ -812,44 +810,14 @@ impl Av1Backend {
         )
     }
 
-    /// The trellis inputs of the transform block covering `block` in
-    /// `plane`, or `None` while `quant.trellis` is off. `fills_block` is
-    /// false for the leaves of a luma transform tree: their `all_zero`
-    /// context then reads the neighbour contexts as they stand, before the
-    /// earlier leaves of the same tree have written theirs (an
-    /// approximation of the coded-block flag's price only).
-    /// The rate-aware trimming of a transform block of `plane` and its λ:
-    /// luma while the trellis is off (`quant.rd_trim`), inter chroma while
-    /// no chroma trellis prices it (`quant.rd_trim_chroma`). Chroma's λ is
-    /// divided by what its squared error is worth against luma's under
-    /// PSNR-YUV at the last frame's plane errors
-    /// (`nc_encoder::adaptive_error_weight`): at the ladder's rates chroma
-    /// is far cleaner than luma and each unit of its error is worth several
-    /// of luma's, at fine quantisers the two approach each other.
-    fn rd_trim_for(
-        &self,
-        plane: PlaneIndex,
-        prediction: &Prediction<'_>,
-    ) -> Option<(nc_encoder::RateTrim, f64)> {
+    /// The rate-aware trimming of a luma transform block and its λ while
+    /// the trellis is off (`quant.rd_trim`); chroma is not trimmed.
+    fn rd_trim_for(&self, plane: PlaneIndex) -> Option<(nc_encoder::RateTrim, f64)> {
         let key = self.kind == FrameKind::Key;
-        let lambda = f64::from(self.lambda());
-        if plane == PlaneIndex::Y {
-            let trim = self
-                .rd_trim
-                .filter(|t| self.trellis.is_none() && t.covers(key))?;
-            return Some((trim, lambda));
-        }
-        let inter = matches!(
-            prediction,
-            Prediction::Inter { .. } | Prediction::Compound(_) | Prediction::Warped(_)
-        );
-        let chroma_trellis = self.trellis.is_some_and(|t| t.chroma_scale.is_some());
         let trim = self
-            .chroma_trim
-            .filter(|t| inter && !chroma_trellis && t.covers(key))?;
-        let ratio = self.grids.chroma_error_ratio?;
-        let weight = nc_encoder::adaptive_error_weight(nc_encoder::PSNR_YUV_CHROMA_GAIN, ratio);
-        Some((trim, lambda / weight))
+            .rd_trim
+            .filter(|t| plane == PlaneIndex::Y && self.trellis.is_none() && t.covers(key))?;
+        Some((trim, f64::from(self.lambda())))
     }
 
     /// The transform type of `plane`'s transform `tx` of the block being
