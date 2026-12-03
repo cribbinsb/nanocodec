@@ -257,3 +257,11 @@ def test_a_target_fetch_follows_the_link_to_the_worktrees_target(tmp_path, monke
                      (nc_remote.FETCH_MODE, ("ncbox/jobs/x/src/remote-out/r",
                                              f"{tmp_path}/remote-out/"))]
 
+
+def test_a_release_build_is_warned_about_and_profile_builds_are_not():
+    warned = nc_remote.release_warning
+    assert warned("cargo build --release -p nanocodec-cli")
+    assert warned("set -e; cargo +stable test -q --release --workspace && echo done")
+    assert not warned("cargo build --profile gate -p nanocodec-cli")
+    assert not warned("cargo build --profile release-lto && ./run --release")
+    assert not warned("python3 tools/dev/frame_cost.py run --release-notes x")

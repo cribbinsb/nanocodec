@@ -77,7 +77,8 @@ def test_nc_remote_run_refuses_before_touching_aws(monkeypatch):
     spec.loader.exec_module(nc_remote)
     monkeypatch.setattr(nc_remote, "Aws", lambda: pytest.fail("AWS touched before the gate"))
     args = argparse.Namespace(command=["bash tools/ci/nightly_checks.sh x86"],
-                              expect_minutes=None, justify=None, worktree=".", name=None)
+                              expect_minutes=None, justify=None, worktree=".", name=None,
+                              allow_release=False)
     with pytest.raises(launch.Refused):
         nc_remote.cmd_run(args)
 

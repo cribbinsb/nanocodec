@@ -1491,9 +1491,28 @@ def overflow_paused() -> bool:
     return datetime.datetime.now(datetime.timezone.utc) < until
 
 
+#: `cargo <anything> --release`, not a `--profile` build (release_warning).
+RELEASE_BUILD = re.compile(r"\bcargo\b[^;&|]*\s--release\b")
+
+
+def release_warning(command: str) -> str | None:
+    """A one-line warning for a cargo `--release` build: fat LTO in one codegen unit,
+    10-14 min cold on the box and minutes again after any change, when the `gate`
+    profiles build the same streams incrementally (Cargo.toml)."""
+    if not RELEASE_BUILD.search(command):
+        return None
+    return ("warning: `cargo ... --release` is fat LTO in one unit (10-14 min cold here, "
+            "minutes after any edit); `--profile gate` (binaries, identical streams) and "
+            "`--profile gate-test` (tests) build incrementally in seconds. --allow-release "
+            "when the shipped build itself is the point (timing, PGO)")
+
+
 def cmd_run(args) -> int:
     if not args.command:
         raise SystemExit("nc-remote run: no command (put it after --)")
+    warning = None if args.allow_release else release_warning(job_command(args.command))
+    if warning:
+        say(warning)
     minutes = launch.expected_minutes(args.expect_minutes, job_command(args.command))
     worktree = Path(args.worktree).expanduser().resolve()
     name = args.name or worktree.name
@@ -1840,6 +1859,9 @@ def main() -> int:
     run.add_argument("--fetch-to", type=Path, help="local root for --fetch (default: worktree)")
     run.add_argument("--env", action="append", default=[], help="KEY=VALUE for the command")
     run.add_argument("--jobs", type=int, default=JOBS_PER_SLOT, help="CARGO_BUILD_JOBS")
+    run.add_argument("--allow-release", action="store_true",
+                     help="no warning for a `cargo ... --release` build (the shipped build is "
+                          "the point: timing, PGO)")
     run.add_argument("--require-data", action="store_true",
                      help=f"stop with status {box_data.INCOMPLETE_EXIT} unless the box holds "
                           "the anchors and corpora (restored from the PC when missing)")
