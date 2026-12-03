@@ -577,7 +577,8 @@ impl BlockAq {
         if pre_cells.is_empty() || pre_cells.len() != runs.len() || strength_qp <= 0. {
             return;
         }
-        // Require temporal sad_prev to be present (not frame 0).
+        // Require the zero SAD to be present (not frame 0). Asked of the
+        // residual, like the similarity below.
         // Residual: does the frame have a reference at all?
         if Residual::zero_sad_of(&pre_cells[0]).is_none() {
             return;
@@ -600,6 +601,10 @@ impl BlockAq {
         for i in 0..n {
             let b = &pre_cells[i];
             let sigma = (f64::from(b.sum_sq_dev) / 64.0).sqrt();
+            // The scene's change was tried in its place and ranked marginally
+            // worse on long windows (HEVC medium, key share 1/150: dJ +0.12 %,
+            // score +0.13 [-0.10, +0.40]; 1/300: +0.08 %; 2026-12-03), so the
+            // similarity stays what the key's reference leaves in place.
             // Residual: how well does the reference predict the block in place?
             let zero = Residual::zero_sad_of(b).map_or(0, ResidualSad::luma);
             let mae = f64::from(zero) / 64.0;

@@ -148,6 +148,9 @@ impl<B: CodecBackend> Encoder<B> {
             if let Some(aq) = self.layer.aq.as_mut().filter(|aq| aq.active()) {
                 if aq.reuse_only() {
                     // The cells' bit weights summed (`BlockAq::set_total_weight`).
+                    // Asked of the residual with periodic-key AQ's test
+                    // (`BlockAq::apply_periodic_key_aq`): moved to the scene
+                    // together they ranked no better (2026-12-03).
                     // Residual: does the frame have a reference at all?
                     let previous = pre.is_some_and(|p| p.residual().zero_sad(0).is_some());
                     aq.set_total_weight(if previous {

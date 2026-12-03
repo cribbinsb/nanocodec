@@ -749,11 +749,79 @@ accessors, `SceneBlock` with `SceneSad`; 387 / 387 identical), 29c7fa1a0 (one st
 pre-analysis' full-resolution flag, chroma SADs and `StaticLimits` deleted in every ISA
 tier; 387 / 387 identical), 2fa6227f3 (`scene_change.rs`: the frame scalars on a pan, a
 noisy still and a cut in six codecs; `Encoder::last_scene` typed), 7d145e80b (another
-agent: the analyzer keeps no input picture). On branch `work/recon-follow` (worktree
-`recon-hevc`), gating: `PreAnalysis::from_blocks` test-only (feature `test-fixtures`),
-`SceneBlocks` scene answers or `None` (never the raw field), no raw scene SAD out of the
-views (`temporal_change`, `still_changes` typed, `change_grid` gone) with the reader check
-extended.
+agent: the analyzer keeps no input picture), 0460be874 (`PreAnalysis::from_blocks` test-only,
+feature `test-fixtures`), 9bfedebbc (`SceneBlocks` scene answers or `None`, never the raw
+field), 290aa600d (no raw scene SAD out of the views: `temporal_change`, `still_changes`
+typed, `change_grid` gone, the reader check extended), 7a7882b7d (a bypassed superblock
+stores nothing in the motion fields; `Residual::block` / `block_rows` / `aggregated_block`
+resolve its SADs from pre-analysis; T1 -0.49 % and -0.38 % instructions,
+docs/handoff/engine-cpu.md).
+
+**State at 11:30, 2026-12-03 (successor: resume here).** The owner decided the same day that
+the Scene view works in half-level units ("The level is the unit" below, branch
+`work/level-scene`); the measurements that led there:
+
+- **The noise estimate starved, and the conversion was a loop.** `frame_noise` measures only
+  on superblocks whose zero vector the search accepted and needs 320 of their blocks; on
+  `pool_ducks_take_off` (HEVC medium, 60 frames) it had a median of 144 of 14,400 blocks and
+  measured on 1 frame of 59, so the first frame's spatial guess stood: sigma 4.91 on every
+  frame against 2.42 on v0.12.0 (whose estimate was the flattest tenth of ALL blocks'
+  full-resolution best-match SADs, source against source). Lowlight, meva, chad, pan and
+  drone_c004 agree with v0.12.0 (0.25 / 0.29, 0.01 / 0.01, 0.01 / 0.01, 0.00 / 0.00, 0.03 /
+  0.02). Every source-against-source candidate over moving blocks read 5.1-5.9 on ducks (all
+  blocks' zero change 5.87, less the superblock's HME share 5.06, the phase-exact half-level
+  match 5.21): `LevelSad::luma` counted the part of a level SAD under T / 8 twice and T came
+  from the estimate, which settles a correlated change at twice its value.
+- **Camera-motion limits do not move** (29 `layergate_fit` clips, H.264 medium, clip medians,
+  v0.12.0 / main): the 20 clips at or under 2.0 read at most 1.82 (bwc116 1.52 / 1.82), the 9
+  above at least 2.31 (lowlight_bdd_still2 2.37 / 2.31); under 16: at most 12.98, above:
+  16.46. Ducks (2.25 -> 1.87) sits on the cadence gate's soft limit; new / old over the 14
+  clips above 0.5 runs 0.59-1.20, median 0.98.
+- **Layer propagation's feed** (dump of `PeriodFrame::new` and of each base's plan, 150
+  frames): on meva (AV1 slower) the same in both builds (same vector in 99.5 % of cells,
+  un-reused share per base 0.031 / 0.032, mean offset 0.223 / 0.225 QP), so that loss is not
+  the propagation's input; on drone_c004 (VVC medium) the zero-vector cells' SAD read x1.38
+  (un-reused 0.083 -> 0.111, offset 0.39 -> 0.53 QP). Read as `4 L` the un-reused share is
+  0.075 (drone) and 0.019 (meva); a candidate feeding `4 L` (branch `scratch/prop-plain`,
+  fast loop against 7a7882b7d): AV1 slower dJ -0.29 %, score -0.33 [-0.84, +0.05], meva
+  -2.10 %; VVC medium dJ -0.11 %, drone_c004 -0.40 %; HEVC slow -0.07 %.
+- **Do the readers of scene matches need cell granularity?** Candidates on e2120a246 (fast
+  loop, 12 clips, instructions; branches `scratch/sb-prop`, `sb-basemc`, `sb-firstkey`), each
+  reader alone reading the superblock's HME vector and the cell's zero term times the
+  superblock's best / zero SAD ratio, without the match pass (dJ / dCPU / score): layer
+  propagation AV1 faster +0.21 / -1.99 / -0.64, slow -0.18 / -2.11 / -0.36, slower +0.01 /
+  -0.47 / -0.02, HEVC slow -0.23 / -1.49 / -0.33, veryslow -0.04 / -0.43 / -0.10, VVC medium
+  0.00 / -1.73 / -0.31, slow +0.08 / -1.10 / -0.03, AV2 medium +0.16 / -2.30 / -0.13; base MC
+  concentration HEVC medium +0.04 / -0.83 / -0.04, slower -0.06 / -0.43 / -0.10, VVC faster
+  -0.13 / -1.13 / -0.24, medium -0.04 / +0.19 / -0.01, VP9 slow 0.00 / -0.88 / -0.08, slower
+  +0.02 / -0.37 / -0.01; first-key refinement H.264 medium -0.27 / +0.06 / -0.25, slower
+  -0.13 / +0.19 / -0.13, HEVC faster -0.14 / -0.10 / -0.17, medium -0.22 / -0.15 / -0.23,
+  AV1 medium +0.05 / -0.14 / +0.03, slower +0.06 / -0.25 / +0.04, VP9 medium +0.02 / -0.23 /
+  -0.02, AV2 medium +0.09 / +0.01 / +0.09, VVC medium +0.15 / +0.08 / +0.17. Superblock
+  granularity serves the first two; first-key refinement is mixed. Not landed (the
+  coordinator's call; to be re-run in level units). If all three move, `source_match.rs` and
+  `set_scene_matches` go.
+- **The four noise producers are four quantities**: `noise::frame_sigma` (flattest tenth of
+  the still superblocks' blocks: the sensor sigma); `noise::first_frame` (the flattest
+  blocks' spatial variance: no reference exists yet); `quality_cap::residual_sigma` (the
+  median over ALL still-superblock blocks, textured too: grain and flicker, for the quality
+  floor; the same input, `Scene::still_changes`, another population);
+  `noise_skip`'s map (a per-cell variance, on cells whose zero SAD explains their best
+  match); layer propagation's floor (the 25th percentile of a frame's scene-block SADs: a
+  SAD floor, not a sigma; 0 on meva and drone_c004 in both builds). None merged.
+- **The residual-as-scene readers** (periodic-key AQ's "has a reference" and similarity,
+  `rate_plan.rs`' "has a reference") moved to `Scene` (candidate 750f9889b): HEVC medium
+  dJ -0.03 %, slower 0.00 %; long windows HEVC medium, key share 1/150 +0.12 %, score +0.13
+  [-0.10, +0.40], 1/300 +0.08 %. Ruled: they stay on `Residual`, the reason beside each.
+- **Open, unexplained:** meva (AV1 slower) lost with layer propagation on main and gained
+  before the switch, on an identical propagation input. Not to be chased before the level
+  build lands.
+
+Scratch for all of it: `~/nanocodec-data/scratch/recon-hevc/follow/` (`ratecols.py`: rate-log
+columns and TMPDIAG lines per clip; `chain.sh`: fast loops one at a time; the diagnostic
+binaries; `noise-*.json`, `cam-*.json`, `est-*.json`, `p2-*.txt`). Diagnostic branches
+`scratch/noise-diag`, `scratch/noise-est`, `scratch/prop-plain-diag` and the worktrees
+`recon-v012n`, `recon-main-diag`, `recon-hevc-base` are disposable.
 
 **The whole against the released build** (`nceval.quick --local --fast-loop`, base
 v0.12.0 = bc39d6fb2, candidate 81c79b7a3, 12 DEV clips, CPU = instructions, ranking only;
@@ -778,19 +846,13 @@ AV2 +0.9 / +4.1 / +6.0, VVC +0.6 / +2.2 / +3.4, VP9 +0.8 / +2.1 / +2.4),
 three but AV2's), `pool_chad_4_109` (H.264 +4.2 / +0.8 / +0.4, AV2 +3.2 / +1.4 / +1.5).
 Their causes are not measured.
 
-Open, in order: (1) the static-share over-read (per-cell numbers first; lowlight 0.40 ->
-0.63, otw399 0.54 -> 0.68, crowd 0.32 -> 0.41 against v0.12.0; the scene probe that dumped
-cells is deleted, so the numbers need a reader of `Scene::change` in the label dump or a
-temporary print); (2) the four worst clips above; (3) the auditor's item (2): the three
-producers of the match at the analysis vector (`motion.rs` against the reconstruction,
-`scene_match.rs` half level, `source_match.rs` phase-exact scalar with up to four phase
-levels a frame) and the four noise producers (`noise.rs`, `noise_skip.rs`,
-`quality_cap.rs`, `layer_propagation.rs`): which readers still need `source_match.rs` is
-not read yet; (4) the four readers taking a scene answer from the residual zero SAD
-(`aq.rs` periodic-key AQ's "has a reference" and similarity, `rate_plan.rs` "has a
-reference"; `bit_weight` and `cell_activity` are bit forecasts, a residual question, and
-stay unless ruled otherwise); (5) `Fields::store` on static-bypassed superblocks; (6)
-`scene_change.rs` on spatial layers and seeded frames.
+Open, in order: (1) the level-unit Scene (below) to its gates, evidence and landing; (2)
+the static-share over-read, to be re-measured on it (v0.12.0 / main medians: lowlight 0.40 /
+0.64, chad 0.70 / 0.86, meva 0.91 / 0.96; the 4 L rule reads 14.0 % false static, 0.04 %
+missed; 6 L is unbiased); (3) the reader moves above, on the coordinator's word; (4) H.264
+veryfast's first key, 1 QP coarser since the every-4th-row frame sample went (chad,
+drone_c004); (5) `scene_change.rs` on spatial layers and seeded frames and
+`PreAnalysis.blocks` private (branch `work/recon-blocks`).
 
 **Branches** (none landed; main is untouched):
 
