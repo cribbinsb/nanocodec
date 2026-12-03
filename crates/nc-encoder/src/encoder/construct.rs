@@ -9,7 +9,7 @@ use super::spatial_encode::SpatialSession;
 use super::staging::{Padding, padding_buffers};
 use super::{CHROMA_SUBSAMPLING, Encoder, LayerState, RECON_BORDER, StopRule};
 use crate::aq::BlockAq;
-use crate::backend::CodecBackend;
+use crate::backend::{CodecBackend, PictureUse};
 use crate::config::{Codec, ConfigError, EncoderConfig};
 use crate::decision::DecisionScratch;
 use crate::depth_context::DepthContext;
@@ -27,10 +27,10 @@ use crate::ltr::{LongTermReference, long_term_slot};
 use crate::moving_camera::MovingCamera;
 use crate::noise_skip::NoiseMap;
 use crate::params::{
-    AdaptParams, AnalysisParams, DebugParams, DecisionParams, EffortParams, FilterParams,
-    LayerParams, LtrParams, ParamOverrides, PersistParams, PlannerParams, RateParams, RefParams,
-    RefreshParams, ResolutionParams, SceneParams, SpatialParams, StillParams, StructureParams,
-    engine_specs,
+    AdaptParams, AnalysisParams, ChromaParams, DebugParams, DecisionParams, EffortParams,
+    FilterParams, LayerParams, LtrParams, ParamOverrides, PersistParams, PlannerParams, RateParams,
+    RefParams, RefreshParams, ResolutionParams, SceneParams, SpatialParams, StillParams,
+    StructureParams, engine_specs,
 };
 use crate::psy::ActivityMap;
 use crate::psy_rd::{PsyParams, SourceEnergies};
@@ -232,6 +232,9 @@ impl<B: CodecBackend> Encoder<B> {
             recon: super::recon_analysis::ReconSettings::new(&AnalysisParams::from_overrides(
                 &config.params,
             )),
+            disposable_feed_statistics: ChromaParams::from_overrides(&config.params)
+                .feedback_disposable
+                >= 0.5,
             reference_errors: super::recon_analysis::ReferenceErrors::new(layer.analyzer.as_ref()),
             config,
             backend,
@@ -243,6 +246,7 @@ impl<B: CodecBackend> Encoder<B> {
             source_buffers: nc_common::SourceBuffers::new(),
             reconstruction_read: true,
             frame_reconstruction_unread: false,
+            frame_picture_use: PictureUse::KEPT,
             frame_disposable: false,
             structure,
             caller_temporal_layers,

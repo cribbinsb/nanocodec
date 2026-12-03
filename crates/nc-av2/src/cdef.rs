@@ -729,14 +729,31 @@ pub(crate) fn skipped_or_set(
     (!passes_over_skipped || !state.skips_transform(x, y)).then_some(set)
 }
 
-/// [`apply`] after a search, from the unfiltered planes it copied.
+/// What the encoder's CDEF does to the picture once its strengths are
+/// chosen ([`choose_and_filter`], [`search_and_filter`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CdefOutput {
+    /// Filter it: the picture becomes what a decoder outputs.
+    Filtered,
+    /// Leave it deblocked: nothing reads the picture. The strengths and
+    /// indices are chosen and coded the same, so a decoder filters as it
+    /// would have; the choice itself read only trial filterings of the
+    /// deblocked picture, never the filtered one.
+    ChosenOnly,
+}
+
+/// [`apply`] after a search, from the unfiltered planes it copied, where
+/// `output` asks for the filtered picture.
 fn apply_searched(
     picture: &mut Picture,
     units: &[Unit],
-    params: CdefParams,
+    (params, output): (CdefParams, CdefOutput),
     dsp: &Dsp,
     unfiltered: &mut UnfilteredPlanes,
 ) {
+    if output == CdefOutput::ChosenOnly {
+        return;
+    }
     for plane in PlaneIndex::ALL {
         if params.filters_plane(plane) {
             let input = unfiltered.plane(picture, plane);
@@ -887,7 +904,7 @@ fn probe_units(units: &[Unit], period: usize) -> Vec<Unit> {
 /// with the least squared error against `source` on every
 /// `check_row_period`-th row of units (more where few units are coded,
 /// [`probe_units`]); then filter `picture` (deblocked, it becomes the
-/// reference) with them.
+/// reference) with them, unless `output` says nothing reads it.
 ///
 /// `step` is the frame's AC quantiser step on AV1's `ac_qlookup` scale.
 /// Skipping the probe on the other rows saves most of the trial filtering
@@ -898,6 +915,7 @@ pub(crate) fn choose_and_filter(
     picture: &mut Picture,
     (state, indices): (&BlockState, &StrengthIndices),
     (step, intra, check_row_period): (f32, bool, usize),
+    output: CdefOutput,
     dsp: &Dsp,
     scratch: &mut CdefScratch,
 ) -> CdefParams {
@@ -972,7 +990,13 @@ pub(crate) fn choose_and_filter(
         return CdefParams::OFF;
     }
     let params = CdefParams::with_sets(damping, &[set]).expect("strengths within syntax range");
-    apply_searched(picture, &units, params, dsp, &mut scratch.unfiltered);
+    apply_searched(
+        picture,
+        &units,
+        (params, output),
+        dsp,
+        &mut scratch.unfiltered,
+    );
     params
 }
 
@@ -1065,7 +1089,8 @@ impl CdefScratch {
 /// filter block on every `row_period`-th row of units, choose up to
 /// `max_sets` sets and each filter block's index (stored in `indices`, whose
 /// coded filter blocks hold placeholders) by distortion plus `lambda`
-/// (squared error per bit) times the index and header bits, and filter `picture` with them.
+/// (squared error per bit) times the index and header bits, and filter
+/// `picture` with them, unless `output` says nothing reads it.
 ///
 /// Sampling rows of units scales the trial filtering down by `row_period`;
 /// whole rows keep each filter block's sample spread over its content.
@@ -1076,7 +1101,7 @@ pub(crate) fn search_and_filter(
     indices: &mut StrengthIndices,
     step: f32,
     intra: bool,
-    options: SearchOptions,
+    (options, output): (SearchOptions, CdefOutput),
     lambda: f64,
     dsp: &Dsp,
     scratch: &mut CdefScratch,
@@ -1159,7 +1184,13 @@ pub(crate) fn search_and_filter(
             .expect("filtered units have an index");
     }
     let params = CdefParams::with_sets(damping, &sets).expect("strengths within syntax range");
-    apply_searched(picture, &units, params, dsp, &mut scratch.unfiltered);
+    apply_searched(
+        picture,
+        &units,
+        (params, output),
+        dsp,
+        &mut scratch.unfiltered,
+    );
     params
 }
 

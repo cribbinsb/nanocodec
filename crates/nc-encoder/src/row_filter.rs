@@ -31,7 +31,7 @@
 use nc_common::{Picture, PlaneIndex, SourceFetch};
 use nc_dsp::Dsp;
 
-use crate::backend::{CodecBackend, FramePlan};
+use crate::backend::{CodecBackend, FilterWork, FramePlan, PictureUse};
 use crate::reference_error::ErrorPass;
 use nc_analysis::reference_error::ReferenceError;
 
@@ -57,8 +57,8 @@ pub struct RowFilter {
 pub(crate) struct FilterPass {
     rows: Option<RowPass>,
     /// Nothing reads the picture and its backend signals the filters
-    /// without running them (`CodecBackend::signals_unseen_filters`):
-    /// nothing runs.
+    /// without running them (`CodecBackend::set_picture_use`): nothing
+    /// runs.
     signalled_only: bool,
     /// The luma error being measured, if asked for.
     error: Option<LumaError>,
@@ -150,11 +150,10 @@ impl FilterPass {
     /// The pass of the picture `backend` codes at `plan`, `coded_height`
     /// luma lines high. A picture some slot takes is a reference: its
     /// borders are extended for prediction (`ReferencePool::finish`).
-    /// `unread`: nothing reads the filtered reconstruction (no slot takes
-    /// it, the caller does not read it, and no engine measurement does), so
-    /// a backend that can signal its filters runs none.
+    /// `picture`: who reads the finished picture; the backend is told, and
+    /// where nothing does and it can signal its filters it runs none.
     /// `error`: the luma error to measure as lines settle. It is a reader
-    /// of the filtered picture, so it never comes with `unread`: measured on
+    /// of the filtered picture, so it never comes with an unread picture: measured on
     /// the unfiltered lines it would depend on whether the caller reads the
     /// reconstruction, and feed that into the stream (rate control,
     /// inheritance).
@@ -163,13 +162,21 @@ impl FilterPass {
     /// further behind: its lines are read once either way, and a pass after
     /// coding would read them all cold).
     pub(crate) fn new<B: CodecBackend>(
-        backend: &B,
+        backend: &mut B,
         plan: &FramePlan,
         coded_height: usize,
-        (unread, error, reference_error): (bool, Option<LumaError>, Option<ErrorPass>),
+        (picture, error, reference_error): (PictureUse, Option<LumaError>, Option<ErrorPass>),
     ) -> Self {
-        debug_assert!(!(unread && error.is_some()), "a measured picture is read");
-        if unread && plan.references.refresh.is_empty() && backend.signals_unseen_filters() {
+        debug_assert!(
+            picture.read || error.is_none(),
+            "a measured picture is read"
+        );
+        debug_assert!(
+            picture.read || plan.references.refresh.is_empty(),
+            "a reference is read"
+        );
+        if backend.set_picture_use(picture) == FilterWork::SignalledOnly {
+            debug_assert!(!picture.read, "a read picture is filtered");
             return Self {
                 rows: None,
                 signalled_only: true,

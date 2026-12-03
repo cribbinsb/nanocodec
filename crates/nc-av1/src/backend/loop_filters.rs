@@ -17,7 +17,7 @@
 //! the film-grain plan always run at frame end.
 
 use super::{Av1Backend, Av1Params, SUPERBLOCK_LOG2, coded_picture_size};
-use crate::cdef::{BandCdef, BandLuma, CdefParams, CdefStrengthSets, LumaChoice};
+use crate::cdef::{BandCdef, BandLuma, CdefParams, CdefStrengthSets, FilteredPlanes, LumaChoice};
 use crate::cdef_map::CdefMap;
 use crate::loopfilter::LoopFilterParams;
 use crate::modeinfo::MI_LOG2;
@@ -27,7 +27,7 @@ use crate::restoration::{FrameRestoration, SearchSettings, WienerReferences};
 use crate::tables::AC_QLOOKUP;
 use crate::{cdef, loopfilter, restoration};
 use nc_common::{Picture, SourceFetch};
-use nc_encoder::{Block, CdefEffort, CodecBackend, FramePlan};
+use nc_encoder::{Block, CdefEffort, CodecBackend, FilterWork, FramePlan};
 
 /// `av1.restoration` value that restores key frames only: the key's bits
 /// are the scarcest and every later frame inherits its quality, while inter
@@ -79,8 +79,10 @@ pub(super) struct CdefFrameChoice {
 pub(super) struct CdefMemory {
     /// Per-filter-block on/off of the last per-superblock search.
     cached_selection: Vec<bool>,
-    /// Luma candidate of the previous per-superblock frame.
-    previous_candidate: Option<(u8, u8)>,
+    /// Luma candidate of the previous per-superblock frame, per memory
+    /// ([`Av1Backend::cdef_memory_layer`]: one for the stream, or one per
+    /// temporal layer with `av1.cdef_candidate_per_layer`).
+    previous_candidate: [Option<(u8, u8)>; nc_encoder::MAX_TEMPORAL_LAYERS as usize],
     /// Chroma strength chosen on the last searched frame (`cdef_uv_search_primary`).
     uv_choice: Option<(u8, u8)>,
     /// Luma CDEF strength chosen on the last searched frame, reused until
@@ -103,6 +105,12 @@ pub(super) struct CdefPass {
 }
 
 impl CdefPass {
+    /// Whether the pass measures the filtered picture: a per-superblock
+    /// luma search compares filtered and unfiltered samples with the source.
+    fn searches(&self) -> bool {
+        self.bands.searches()
+    }
+
     /// CDEF of band `band` of `recon` ([`BandCdef::filter_band`]).
     pub(super) fn filter_band(
         &mut self,
@@ -157,6 +165,65 @@ impl Av1Backend {
             && !self.cdef_needs_frame_search()
     }
 
+    /// Whether this frame's luma/chroma error ratio is measured on its
+    /// filtered picture, for the chroma controls of the frames after it:
+    /// a control reads the ratio and the engine counts this frame among
+    /// those that feed later frames (`PictureUse::feeds_later_frames`).
+    fn measures_chroma_error_ratio(&self) -> bool {
+        self.picture_use.feeds_later_frames
+            && (self.chroma_trim.is_some()
+                || self.chroma_policy.is_some_and(|p| p.reads_error_ratio()))
+    }
+
+    /// Whether nothing reads this frame's filtered picture: the engine
+    /// reads none of it (`PictureUse::read`) and no frame-end stage of the
+    /// backend measures it (loop restoration, superres, the chroma error
+    /// ratio, the film-grain plan).
+    fn filtered_picture_unread(&self) -> bool {
+        !self.picture_use.read
+            && !self.restoration.frame
+            && self.superres.is_none()
+            && !self.measures_chroma_error_ratio()
+            && self.grain.is_none()
+    }
+
+    /// The planes this frame's band-by-band CDEF filters: luma alone where
+    /// nothing reads the filtered picture, as only the luma search (if the
+    /// frame runs one) measures filtered samples; the chroma strength
+    /// search measures its own trial filtering of the deblocked picture.
+    pub(super) fn cdef_planes(&self) -> FilteredPlanes {
+        if self.filtered_picture_unread() {
+            FilteredPlanes::LumaOnly
+        } else {
+            FilteredPlanes::All
+        }
+    }
+
+    /// What this frame's filters do to the picture. A picture nothing
+    /// reads ([`Self::filtered_picture_unread`]) can stay unfiltered:
+    /// the frame header's deblocking levels (from the quantizer, §5.9.11)
+    /// and CDEF strengths (the quantizer model's or the last search's,
+    /// §5.9.19) and each filter block's `cdef_idx` are written exactly as
+    /// on a read frame, a decoder filters from them, and only the
+    /// encoder's unread copy differs from its output
+    /// (`CodecBackend::set_picture_use`). AV1 cannot promise that for
+    /// every frame before coding it, because a
+    /// luma search measures the deblocked and filtered luma; so it holds
+    /// only when this frame's in-row CDEF reuses its strengths. A searched
+    /// frame still drops the chroma filtering ([`Self::cdef_planes`]), and
+    /// so does a frame whose CDEF runs at frame end ([`Self::apply_cdef`]),
+    /// which filters no band at all when it reuses its strengths. Exact: streams identical
+    /// (`preset_identity`, read against unread). Measured:
+    /// `docs/handoff/engine-cpu.md`, "Disposable frames 2026-12-02".
+    pub(super) fn frame_filter_work(&self) -> FilterWork {
+        let reused = self.cdef_pass.as_ref().is_some_and(|pass| !pass.searches());
+        if self.filtered_picture_unread() && reused {
+            FilterWork::SignalledOnly
+        } else {
+            FilterWork::Samples
+        }
+    }
+
     /// Whether this frame's CDEF searches its strengths on the whole
     /// picture: a key frame's one strength, or its strength sets.
     fn cdef_needs_frame_search(&self) -> bool {
@@ -197,7 +264,7 @@ impl Av1Backend {
         if (recon.width(), recon.height()) != size {
             recon.replicate_beyond(size.0, size.1);
         }
-        if self.chroma_trim.is_some() || self.chroma_policy.is_some_and(|p| p.reads_error_ratio()) {
+        if self.measures_chroma_error_ratio() {
             self.grids.frame_chroma_error_ratio =
                 nc_encoder::plane_error_ratio(&self.dsp, source, recon);
         }
@@ -318,15 +385,27 @@ impl Av1Backend {
         (params, luma_model)
     }
 
+    /// The memory this frame's luma candidate is compared with
+    /// ([`CdefMemory`]): its temporal layer's with
+    /// `av1.cdef_candidate_per_layer`, else the stream's one.
+    fn cdef_memory_layer(&self) -> usize {
+        if self.frame_params().cdef_candidate_per_layer >= 0.5 {
+            usize::from(self.references.position.layer)
+        } else {
+            0
+        }
+    }
+
     /// Begin this frame's CDEF band by band when its strengths need no
     /// search of the whole picture ([`Self::cdef_needs_frame_search`]):
     /// a per-superblock frame's luma search or cached selection, or one
     /// fixed strength. `recon` is read only for the chroma strength search,
-    /// which runs at frame end.
+    /// which runs at frame end. `planes`: the planes the pass filters.
     pub(super) fn band_cdef(
         &mut self,
         source: &mut SourceFetch<'_>,
         recon: &Picture,
+        planes: FilteredPlanes,
     ) -> Option<CdefPass> {
         if self.cdef_needs_frame_search() {
             return None;
@@ -338,7 +417,7 @@ impl Av1Backend {
             let bands = BandCdef::new(
                 recon,
                 &mut self.grids.cdef_map,
-                params,
+                (params, planes),
                 LumaChoice::Fixed,
                 &mut self.cdef_scratch,
             );
@@ -366,7 +445,8 @@ impl Av1Backend {
         (params.y_pri, params.y_sec) = candidate;
         let must_search = self.cdef_frame.search
             || (strong_enabled && !strong)
-            || self.grids.cdef_memory.previous_candidate != Some(candidate);
+            || self.grids.cdef_memory.previous_candidate[self.cdef_memory_layer()]
+                != Some(candidate);
         (params.uv_pri, params.uv_sec) =
             self.chroma_strength(source, recon, params, chroma, must_search);
         let luma = if must_search {
@@ -377,7 +457,7 @@ impl Av1Backend {
         let bands = BandCdef::new(
             recon,
             &mut self.grids.cdef_map,
-            params,
+            (params, planes),
             luma,
             &mut self.cdef_scratch,
         );
@@ -392,7 +472,8 @@ impl Av1Backend {
     /// reuse.
     fn finish_band_cdef(&mut self, pass: CdefPass) {
         if let Some(candidate) = pass.candidate {
-            self.grids.cdef_memory.previous_candidate = Some(candidate);
+            let layer = self.cdef_memory_layer();
+            self.grids.cdef_memory.previous_candidate[layer] = Some(candidate);
         }
         let params = pass.bands.params();
         match pass.bands.finish() {
@@ -411,8 +492,15 @@ impl Av1Backend {
     /// Choose and apply this frame's CDEF strengths on the whole deblocked
     /// picture (the in-loop filter), at frame end.
     pub(super) fn apply_cdef(&mut self, source: &mut SourceFetch<'_>, recon: &mut Picture) {
-        if let Some(mut pass) = self.band_cdef(source, recon) {
-            for band in 0..self.grids.cdef_map.bands() {
+        let planes = self.cdef_planes();
+        if let Some(mut pass) = self.band_cdef(source, recon, planes) {
+            // A picture nothing reads is filtered only for the luma search.
+            let bands = if planes == FilteredPlanes::LumaOnly && !pass.searches() {
+                0
+            } else {
+                self.grids.cdef_map.bands()
+            };
+            for band in 0..bands {
                 pass.filter_band(
                     &self.dsp,
                     (&mut *source, recon),

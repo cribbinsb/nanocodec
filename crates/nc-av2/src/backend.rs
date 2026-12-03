@@ -323,6 +323,8 @@ pub struct Av2Backend {
     /// The current frame's ratio, committed with the frame (a recoded
     /// frame must not see its own first coding).
     frame_chroma_error_ratio: Option<f64>,
+    /// Who reads the frame once finished (`CodecBackend::set_picture_use`).
+    picture_use: nc_encoder::PictureUse,
     /// Kernels of the frame-level measurements.
     dsp: nc_dsp::Dsp,
     /// Test-only random syntax source, lent to each frame's coder.
@@ -600,6 +602,20 @@ const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
 };
 
 impl Av2Backend {
+    /// Whether this frame's luma/chroma error ratio is measured on its
+    /// filtered picture: a chroma control reads it, the frame is lossy, and
+    /// the engine counts it among the frames that feed later frames
+    /// (`PictureUse::feeds_later_frames`).
+    fn measures_chroma_error_ratio(&self) -> bool {
+        let read = match self.chroma_policy {
+            Some(policy) => policy.reads_error_ratio(),
+            None => {
+                self.params.chroma_weight_adapt > 0.0 || self.params.chroma_delta_gap_slope > 0.0
+            }
+        };
+        read && self.qindex != 0 && self.picture_use.feeds_later_frames
+    }
+
     /// The registered fixed interpolation filter (`av2.interp_filter`).
     fn fixed_filter(&self) -> InterpFilter {
         match self.params.interp_filter.round() as u8 {

@@ -320,6 +320,14 @@ pub struct Av1Backend {
     /// (`loop_filters.rs`), from the first superblock row's filtering to
     /// the last.
     cdef_pass: Option<CdefPass>,
+    /// Who reads this frame's finished picture
+    /// (`CodecBackend::set_picture_use`): filters whose choices need no
+    /// filtered samples leave an unseen picture unfiltered
+    /// (`loop_filters.rs`).
+    picture_use: nc_encoder::PictureUse,
+    /// What this frame's filters do to the picture, decided when its first
+    /// superblock row is filtered.
+    filter_work: nc_encoder::FilterWork,
     /// The per-superblock CDEF choice's outcome per filter block against
     /// the last picture's (`nc_encoder::FilterOutcome`).
     cdef_outcome: nc_encoder::OutcomeTracker<bool>,
@@ -457,6 +465,20 @@ nc_encoder::param_group! {
             "on key frames with per-superblock CDEF, search up to this many strength sets over the shared luma x chroma grid (AV2's multi-set search; 0 or 1: the luma off/model choice): more key-frame filter trials for strengths fitted per 64x64 block",
         cdef_local_search_period: 1.0, [1.0, 16.0],
             "local CDEF search period: higher reuses the previous block choices between searched frames to save work",
+        /// Stream-changing, off by default. A change of luma candidate
+        /// restarts the per-superblock search, and the candidate follows
+        /// the frame's quantizer: with temporal layers the quantizers
+        /// alternate by the ladder's offsets, so the one memory of a stream
+        /// saw a new candidate on nearly every frame and the search ran on
+        /// them all, whatever `cdef_local_search_period` (frame_cost, AV1
+        /// veryfast forced L1T2, crowd 720p: the search's `filter_band` on
+        /// T1 frames 184 K -> 17 K Ir a frame with 1; with
+        /// `chroma.feedback_disposable` 0 a T1 frame -9.4 %). Fast loop,
+        /// 1 against 0 beside that switch: veryfast dJ +0.39 %, instructions
+        /// -1.09 %; faster +0.21 % / -0.32 %
+        /// (docs/handoff/engine-cpu.md "Disposable frames 2026-12-02").
+        cdef_candidate_per_layer: 0.0, [0.0, 1.0],
+            "per-superblock CDEF: 1 compares a frame's luma candidate with the last frame's of its own temporal layer when deciding whether to search again (layered streams then keep the search period); 0 with the previous frame's of any layer (flat streams: the same)",
         cdef_local_noise_full_search_sigma: 0.0, [0.0, 32.0],
             "noise sigma at which local CDEF searches every frame despite its period; 0 disables adaptation",
         cdef_local_strong_luma: 1.0, [0.0, 1.0],

@@ -340,6 +340,18 @@ pub enum LumaChoice {
     Search { row_step: usize },
 }
 
+/// The planes a [`BandCdef`] filters. The frame's strengths
+/// ([`BandCdef::params`]) are signalled in full either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilteredPlanes {
+    /// Luma and chroma: the picture becomes what a decoder outputs.
+    All,
+    /// Luma only, for a picture nothing reads once its luma choice is
+    /// searched (the search measures filtered luma; the chroma strengths
+    /// are the model's, measured nowhere).
+    LumaOnly,
+}
+
 /// What a [`BandCdef`] chose once its last band is filtered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BandLuma {
@@ -380,11 +392,14 @@ impl BandCdef {
     pub fn new(
         recon: &Picture,
         map: &mut CdefMap,
-        params: CdefParams,
+        (params, planes): (CdefParams, FilteredPlanes),
         luma: LumaChoice,
         scratch: &mut CdefScratch<u8>,
     ) -> Self {
-        let model = band_strengths(params);
+        let mut model = band_strengths(params);
+        if planes == FilteredPlanes::LumaOnly {
+            (model.chroma_primary, model.chroma_secondary) = (0, 0);
+        }
         let off = nc_dsp::CdefStrengths {
             luma_primary: 0,
             luma_secondary: 0,
@@ -416,6 +431,12 @@ impl BandCdef {
             gains,
             blocks: Vec::new(),
         }
+    }
+
+    /// Whether the luma choice is searched: [`Self::filter_band`] then
+    /// measures the samples it filters.
+    pub fn searches(&self) -> bool {
+        matches!(self.luma, LumaChoice::Search { .. })
     }
 
     /// The frame's strengths (luma: the model a filter block may turn off).
@@ -493,7 +514,13 @@ pub fn choose_superblocks(
     row_step: usize,
     scratch: &mut CdefScratch<u8>,
 ) -> LumaChoices {
-    let mut cdef = BandCdef::new(recon, map, params, LumaChoice::Search { row_step }, scratch);
+    let mut cdef = BandCdef::new(
+        recon,
+        map,
+        (params, FilteredPlanes::All),
+        LumaChoice::Search { row_step },
+        scratch,
+    );
     for band in 0..map.bands() {
         cdef.filter_band(dsp, (&mut *source, recon), map, band, scratch);
     }

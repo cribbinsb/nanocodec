@@ -232,6 +232,7 @@ impl CodecBackend for Av2Backend {
             deblock_map: crate::deblock::EdgeMap::default(),
             chroma_error_ratio: None,
             frame_chroma_error_ratio: None,
+            picture_use: nc_encoder::PictureUse::KEPT,
             dsp: nc_dsp::Dsp::new(),
             random: None,
             psy_rd: None,
@@ -769,9 +770,28 @@ impl CodecBackend for Av2Backend {
         coder.select_reference(0);
     }
 
+    fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> nc_encoder::FilterWork {
+        self.picture_use = picture;
+        nc_encoder::FilterWork::Samples
+    }
+
     /// Deblock, then CDEF, then CCSO, the finished reconstruction (it
     /// becomes the reference); CDEF strengths are measured against `source`.
+    ///
+    /// A picture nothing reads (`PictureUse::read` false, and no chroma
+    /// control measuring its error) keeps every filter decision and syntax
+    /// element and leaves out the sample work no decision reads: the
+    /// deblocking levels come from the quantizer, so with no CDEF or CCSO
+    /// to choose on deblocked samples it is not deblocked at all; the CDEF
+    /// strengths are chosen on trial filterings of the deblocked picture,
+    /// so the filtering itself is left out unless CCSO chooses on its
+    /// output. Decoders filter from the same syntax either way, and only
+    /// the encoder's unread copy differs from their output.
     fn filter_frame(&mut self, source: &mut nc_common::SourceFetch<'_>, recon: &mut Picture) {
+        let ccso = self.sequence.ccso && self.qindex != 0;
+        let cdef = self.params.cdef >= 0.5;
+        let measures_ratio = self.measures_chroma_error_ratio();
+        let unread = !self.picture_use.read && !measures_ratio;
         let delta = self.params.deblock_delta.round() as i8;
         self.deblock = if self.params.deblock < 0.5 || (!self.key && !self.filter_effort.deblock) {
             DeblockParams::OFF
@@ -782,19 +802,23 @@ impl CodecBackend for Av2Backend {
         } else {
             DeblockParams::from_qindex(self.qindex).with_delta(delta)
         };
-        if self.deblock.is_on() {
+        if self.deblock.is_on() && !(unread && !cdef && !ccso) {
             let params = self.deblock;
             let coder = self.coder.as_mut().expect("filtering runs inside a frame");
             coder.deblock(recon, params, &mut self.deblock_map);
         }
-        let ccso = self.sequence.ccso && self.qindex != 0;
         if ccso {
             self.ccso_source
                 .fill_from(&recon.plane(nc_common::PlaneIndex::Y).view());
         }
-        self.cdef = if self.params.cdef >= 0.5 {
+        self.cdef = if cdef {
+            let output = if unread && !ccso {
+                cdef::CdefOutput::ChosenOnly
+            } else {
+                cdef::CdefOutput::Filtered
+            };
             let coder = self.coder.as_mut().expect("filtering runs inside a frame");
-            let params = coder.cdef(source, recon, self.key, &mut self.cdef_scratch);
+            let params = coder.cdef(source, recon, (self.key, output), &mut self.cdef_scratch);
             let (sets, searched, filtered) = coder.cdef_choices();
             // A filter block with no unit to filter costs the search
             // nothing: it is not counted as searched.
@@ -814,13 +838,7 @@ impl CodecBackend for Av2Backend {
         } else {
             CcsoParams::OFF
         };
-        let measures_ratio = match self.chroma_policy {
-            Some(policy) => policy.reads_error_ratio(),
-            None => {
-                self.params.chroma_weight_adapt > 0.0 || self.params.chroma_delta_gap_slope > 0.0
-            }
-        };
-        if measures_ratio && self.qindex != 0 {
+        if measures_ratio {
             self.frame_chroma_error_ratio = nc_encoder::plane_error_ratio(&self.dsp, source, recon);
         }
     }

@@ -242,12 +242,15 @@ impl Vp9Backend {
         (delta.round() as i32).clamp(-CHROMA_DELTA_LIMIT, CHROMA_DELTA_LIMIT) as i8
     }
 
-    /// Whether a chroma control reads the luma/chroma error ratio.
+    /// Whether this frame's luma/chroma error ratio is measured: a chroma
+    /// control reads it and the engine counts the frame among those that
+    /// feed later frames (`PictureUse::feeds_later_frames`).
     pub(super) fn measures_chroma_error_ratio(&self) -> bool {
-        match self.chroma_policy {
-            Some(policy) => policy.reads_error_ratio(),
-            None => self.params.chroma_delta_gap_slope > 0.0,
-        }
+        self.picture_use.feeds_later_frames
+            && match self.chroma_policy {
+                Some(policy) => policy.reads_error_ratio(),
+                None => self.params.chroma_delta_gap_slope > 0.0,
+            }
     }
 
     /// SSE of the block's reconstruction and of its saved prediction

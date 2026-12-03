@@ -51,10 +51,10 @@ use nc_common::{BitWriter, Picture, PlaneIndex};
 use nc_dsp::{Av1TxType, CdefSource, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{
-    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
-    FrameReferences, GateParams, MAX_REFERENCE_SLOTS, Mv, PartitionShape, PredictionMode,
-    QuantParams, ReferenceChoice, RowFilter, ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame,
-    TrellisSettings,
+    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FilterWork,
+    FramePlan, FrameReferences, GateParams, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
+    PredictionMode, QuantParams, ReferenceChoice, RowFilter, ShapeSet, SlotMask, SpatialConfig,
+    SpatialLayerFrame, TrellisSettings,
 };
 use std::rc::Rc;
 
@@ -312,6 +312,8 @@ impl CodecBackend for Av1Backend {
                 index_bits: 1,
             },
             cdef_pass: None,
+            picture_use: nc_encoder::PictureUse::KEPT,
+            filter_work: FilterWork::Samples,
             cdef_outcome: nc_encoder::OutcomeTracker::default(),
             noise_sigma: 0.0,
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
@@ -1164,6 +1166,14 @@ impl CodecBackend for Av1Backend {
         })
     }
 
+    /// Always called to filter: whether an unread picture's filters need
+    /// samples is known only once its CDEF choice is made
+    /// (`Av1Backend::frame_filter_work`).
+    fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> FilterWork {
+        self.picture_use = picture;
+        FilterWork::Samples
+    }
+
     fn filter_superblock_row(
         &mut self,
         source: &mut nc_common::SourceFetch<'_>,
@@ -1172,6 +1182,24 @@ impl CodecBackend for Av1Backend {
     ) {
         let band = row << SUPERBLOCK_LOG2..((row + 1) << SUPERBLOCK_LOG2).min(recon.height());
         let last = band.end == recon.height();
+        if row == 0 {
+            // Before the row is deblocked: in-row CDEF chooses from the
+            // source and earlier frames, never from this picture's samples
+            // (`band_cdef`), and its choice says whether an unseen picture
+            // needs any filtering.
+            self.cdef_pass = None;
+            if self.cdef_in_rows() {
+                let planes = self.cdef_planes();
+                self.cdef_pass = self.band_cdef(source, recon, planes);
+            }
+            self.filter_work = self.frame_filter_work();
+        }
+        if self.filter_work == FilterWork::SignalledOnly {
+            if last {
+                self.finish_filters(source, recon);
+            }
+            return;
+        }
         loopfilter::apply(
             &self.dsp,
             recon,
@@ -1181,12 +1209,6 @@ impl CodecBackend for Av1Backend {
             band,
             &mut self.filter_scratch,
         );
-        if row == 0 {
-            self.cdef_pass = None;
-            if self.cdef_in_rows() {
-                self.cdef_pass = self.band_cdef(source, recon);
-            }
-        }
         if let Some(pass) = self.cdef_pass.as_mut() {
             let map = &self.grids.cdef_map;
             // The row above, and the last row itself once nothing follows.

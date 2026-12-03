@@ -992,12 +992,14 @@ impl BlockCoder {
 
     /// Choose this tile's CDEF parameters (and, in search mode, each filter
     /// block's strength index) and filter the deblocked reconstruction
-    /// `recon` with them. Random-decision tiles take random choices instead.
+    /// `recon` with them, or only choose them where `output` says nothing
+    /// reads the picture. Random-decision tiles take random choices instead
+    /// (and always filter).
     pub fn cdef(
         &mut self,
         source: &mut nc_common::SourceFetch<'_>,
         recon: &mut Picture,
-        intra: bool,
+        (intra, output): (bool, cdef::CdefOutput),
         scratch: &mut cdef::CdefScratch,
     ) -> CdefParams {
         if self.lossless() {
@@ -1030,6 +1032,7 @@ impl BlockCoder {
                 recon,
                 (&self.state, &self.cdef_indices),
                 (step, intra, check_row_period),
+                output,
                 dsp,
                 scratch,
             ),
@@ -1040,7 +1043,7 @@ impl BlockCoder {
                 &mut self.cdef_indices,
                 step,
                 intra,
-                options,
+                (options, output),
                 lambda,
                 dsp,
                 scratch,

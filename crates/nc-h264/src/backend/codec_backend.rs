@@ -750,10 +750,16 @@ impl CodecBackend for H264Backend {
         })
     }
 
-    /// The slice header signals the deblocking (§7.3.3) whether or not the
-    /// encoder runs it, so an unseen frame needs no filter work at all.
-    fn signals_unseen_filters(&self) -> bool {
-        true
+    /// The slice header signals the deblocking (§7.3.3) before any block
+    /// is coded, whether or not the encoder runs it, and nothing here
+    /// measures the finished picture: a picture nothing reads needs no
+    /// filter work at all.
+    fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> nc_encoder::FilterWork {
+        if picture.read {
+            nc_encoder::FilterWork::Samples
+        } else {
+            nc_encoder::FilterWork::SignalledOnly
+        }
     }
 
     fn filter_superblock_row(

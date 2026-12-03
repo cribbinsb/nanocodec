@@ -485,6 +485,8 @@ pub struct Vp9Backend {
     /// The segment features in force before the current frame's header.
     segment_state: SegmentFeatures,
     lossless: bool,
+    /// Who reads the frame once finished (`CodecBackend::set_picture_use`).
+    picture_use: nc_encoder::PictureUse,
     /// The engine chroma policy (`chroma.policy` 1): replaces
     /// `vp9.chroma_delta_q` and `vp9.chroma_sse_weight`.
     chroma_policy: Option<nc_encoder::chroma_policy::ChromaPolicy>,

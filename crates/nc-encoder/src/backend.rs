@@ -191,6 +191,46 @@ impl BlockDecision {
     }
 }
 
+/// Who reads the frame being coded once it is finished
+/// ([`CodecBackend::set_picture_use`]): the one place the engine tells a
+/// backend what a frame nothing depends on need not pay for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PictureUse {
+    /// Something reads the finished (filtered) picture: a later frame
+    /// predicts from it, the caller reads the reconstruction
+    /// (`Encoder::set_reconstruction_read`) or the engine measures it. It
+    /// must then be what a decoder outputs. `false`: only the frame's
+    /// bitstream matters.
+    pub read: bool,
+    /// Later frames read the statistics a backend measures on this frame's
+    /// finished picture for them (the luma/chroma error ratio behind the
+    /// chroma step and weight, `plane_error_ratio`). `false` on a frame no
+    /// later frame references when `chroma.feedback_disposable` is 0: the
+    /// next frame keeps the last kept frame's statistics. It follows from
+    /// the frame's references alone, never from who reads the
+    /// reconstruction, so the stream does not depend on the caller.
+    pub feeds_later_frames: bool,
+}
+
+impl PictureUse {
+    /// A picture everything reads (the state before the first frame).
+    pub const KEPT: Self = Self {
+        read: true,
+        feeds_later_frames: true,
+    };
+}
+
+/// What a frame's in-loop filters do in the encoder
+/// ([`CodecBackend::set_picture_use`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterWork {
+    /// Filter the picture: it becomes what a decoder outputs.
+    Samples,
+    /// Only signal the filters: nothing reads the picture, and every
+    /// filter syntax element is known without filtered samples.
+    SignalledOnly,
+}
+
 /// A codec as seen by the engine.
 pub trait CodecBackend {
     /// The backend's own tunable parameters (declared with
@@ -1319,15 +1359,30 @@ pub trait CodecBackend {
         unreachable!("a backend with a row filter filters its rows");
     }
 
-    /// Whether the in-loop filters of an unseen frame (no slot keeps it and
-    /// the caller does not read its reconstruction,
-    /// `Encoder::set_reconstruction_read`) may be left to decoders: the
-    /// backend signals them without running them. Decoders still apply what
-    /// is signalled; only the encoder's own copy stays unfiltered, and
-    /// nothing reads it. `false` (the default) filters as usual, which suits
-    /// a backend whose filter choice measures the filtered picture (AV1 CDEF).
-    fn signals_unseen_filters(&self) -> bool {
-        false
+    /// Before each coding of a frame: who reads it once finished. The
+    /// backend answers what its in-loop filters do in the encoder.
+    ///
+    /// A picture nothing reads (`!picture.read`) need not be filtered here:
+    /// a decoder filters it from the syntax alone, so the stream stays
+    /// conformant as long as every filter syntax element is written exactly
+    /// as on a read frame; only the encoder's own copy of the picture stops
+    /// being what a decoder outputs, and nothing reads that copy. A backend
+    /// whose filter syntax needs no filtered samples for this frame returns
+    /// [`FilterWork::SignalledOnly`] and the engine calls none of its
+    /// filter hooks (H.264: the slice header's deblocking; VP9: the frame
+    /// header's level, where no chroma control reads the picture's error).
+    /// A backend whose syntax is still being chosen from samples (a
+    /// strength search) returns [`FilterWork::Samples`], is called as
+    /// usual, and leaves out by itself the sample work no choice reads
+    /// (AV1, AV2: the CDEF application behind a reused or probed strength).
+    ///
+    /// A backend that measures statistics for later frames on the finished
+    /// picture skips them where `!picture.feeds_later_frames`; such a
+    /// measurement is a reader of the picture, so it comes before the rule
+    /// above. The default ignores `picture` and filters.
+    fn set_picture_use(&mut self, picture: PictureUse) -> FilterWork {
+        let _ = picture;
+        FilterWork::Samples
     }
 
     /// In-loop filtering, in place, of the finished picture by a backend

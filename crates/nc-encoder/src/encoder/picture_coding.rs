@@ -289,10 +289,10 @@ impl<B: CodecBackend> Encoder<B> {
             .then(|| LumaError::new((self.layer.coded_width, self.layer.coded_height)));
         let reference_error = self.reference_error_pass(plan);
         let mut filter = FilterPass::new(
-            &self.backend,
+            &mut self.backend,
             plan,
             self.layer.coded_height,
-            (self.frame_reconstruction_unread, error, reference_error),
+            (self.frame_picture_use, error, reference_error),
         );
         // The class the settings are in: they change only where the class
         // does (H.264 classes every macroblock; copying the decision

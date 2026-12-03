@@ -33,7 +33,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// A caller that writes only the bitstream sets `false`: a frame no
     /// later frame references is then never displayed by this encoder, so a
     /// backend that can leaves its in-loop filters signalled but not run
-    /// (`CodecBackend::signals_unseen_filters`; decoders still apply them).
+    /// (`CodecBackend::set_picture_use`; decoders still apply them).
     /// The bitstream is the same either way; only [`Encoder::reconstruction`]
     /// of such frames stops being what a decoder outputs.
     pub fn set_reconstruction_read(&mut self, read: bool) {

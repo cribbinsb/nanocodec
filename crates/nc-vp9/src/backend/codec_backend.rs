@@ -36,9 +36,9 @@ use nc_encoder::Mv as EngineMv;
 use nc_encoder::segment_quantizers::SegmentQuantizers;
 use nc_encoder::spatial::layer_slot_offset;
 use nc_encoder::{
-    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
-    FrameType, MAX_REFERENCE_SLOTS, MAX_SPATIAL_LAYERS, PredictionMode, QuantParams,
-    ReferenceChoice, RowFilter, SlotMask, SpatialConfig, SpatialLayerFrame,
+    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FilterEffort,
+    FilterWork, FramePlan, FrameType, MAX_REFERENCE_SLOTS, MAX_SPATIAL_LAYERS, PredictionMode,
+    QuantParams, ReferenceChoice, RowFilter, SlotMask, SpatialConfig, SpatialLayerFrame,
 };
 use std::rc::Rc;
 
@@ -188,6 +188,7 @@ impl CodecBackend for Vp9Backend {
             },
             colour,
             lossless: qindex == 0,
+            picture_use: nc_encoder::PictureUse::KEPT,
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
             context: FrameContext::default(),
             mode_costs: ModeCosts::new(&FrameContext::default()),
@@ -1088,6 +1089,21 @@ impl CodecBackend for Vp9Backend {
             lag: 1,
             reach_above: loopfilter::REACH_ABOVE,
         })
+    }
+
+    /// The frame header carries the loop filter's level and sharpness
+    /// (VP9 §6.2.8), chosen from the quantizer before any block is coded,
+    /// and the per-block filter masks follow from the coded block and
+    /// transform sizes: a decoder filters from those alone. So a picture
+    /// nothing reads, whose error no chroma control measures, is left
+    /// unfiltered here with an unchanged stream.
+    fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> FilterWork {
+        self.picture_use = picture;
+        if picture.read || (self.measures_chroma_error_ratio() && !self.lossless) {
+            FilterWork::Samples
+        } else {
+            FilterWork::SignalledOnly
+        }
     }
 
     fn filter_superblock_row(

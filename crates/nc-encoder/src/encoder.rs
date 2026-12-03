@@ -29,7 +29,7 @@ use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, RawFrame, Source, 
 use nc_dsp::Dsp;
 
 use crate::aq::BlockAq;
-use crate::backend::{CodecBackend, FrameType};
+use crate::backend::{CodecBackend, FrameType, PictureUse};
 use crate::config::{EncoderConfig, FrameRate};
 use crate::decision::DecisionScratch;
 use crate::depth_context::DepthContext;
@@ -267,6 +267,13 @@ pub struct Encoder<B: CodecBackend> {
     /// The frame is unseen and the engine reads none of its
     /// reconstruction (`Encoder::reads_frame_reconstruction`).
     frame_reconstruction_unread: bool,
+    /// Who reads the frame's finished picture (`Encoder::picture_use`):
+    /// where nothing does, its in-loop filters need not produce samples
+    /// (`row_filter.rs`).
+    frame_picture_use: PictureUse,
+    /// `chroma.feedback_disposable`: frames no later frame references feed
+    /// the backends' statistics for later frames too.
+    disposable_feed_statistics: bool,
     /// The frame is disposable: no slot keeps it, so its luma error feeds
     /// no distortion reader (`Encoder::observes_frame_distortion`).
     frame_disposable: bool,

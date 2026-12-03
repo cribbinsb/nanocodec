@@ -207,11 +207,13 @@ impl<B: CodecBackend> Encoder<B> {
         let sb_log2 = self.backend.superblock_log2();
         let sb = 1usize << sb_log2;
         let reference_error = self.reference_error_pass(plan);
+        // The engine measures nothing of a held frame's picture.
+        let picture = self.picture_use(plan.references.refresh.is_empty(), false);
         let mut filter = FilterPass::new(
-            &self.backend,
+            &mut self.backend,
             plan,
             self.layer.coded_height,
-            (self.unseen_frames(), None, reference_error),
+            (picture, None, reference_error),
         );
         let reach = self.superblock_reach();
         // As `code_picture`: the whole input once where every fetch is it.

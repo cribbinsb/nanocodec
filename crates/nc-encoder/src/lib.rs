@@ -151,8 +151,9 @@ mod work_gate;
 mod zero_residual;
 
 pub use backend::{
-    BlockDecision, CodecBackend, DEFAULT_LOOP_FILTER_REACH, FinalCandidate, FramePlan, FrameType,
-    NodeTrialParts, NodeTrialSummary, PredictionMode, ReferenceChoice, SpatialLayerFrame,
+    BlockDecision, CodecBackend, DEFAULT_LOOP_FILTER_REACH, FilterWork, FinalCandidate, FramePlan,
+    FrameType, NodeTrialParts, NodeTrialSummary, PictureUse, PredictionMode, ReferenceChoice,
+    SpatialLayerFrame,
 };
 pub use block_error::{block_sse, block_sse_rect, quadrant_sse};
 pub use cdef_model::{

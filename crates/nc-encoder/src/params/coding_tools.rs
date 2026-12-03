@@ -185,5 +185,13 @@ param_group! {
         /// error per unit of `MSE_Y / MSE_C`, `nc_encoder::PSNR_YUV_CHROMA_GAIN`).
         weight_adapt: 0.67, [0.0, 4.0],
             "`chroma.policy` 2, codecs that measure plane errors (VP9, AV2): chroma error weight from the previous frame's `MSE_Y / MSE_C` times this gain in place of the squared step ratio (0: the step weight)",
+        /// The error ratio is a statistic for the next frame, and
+        /// measuring it reads the whole filtered picture, which on a frame
+        /// nothing references keeps the in-loop filters running in the
+        /// encoder. One engine switch for every backend that measures the
+        /// ratio, whichever parameters read it (this policy's, AV2's and
+        /// VP9's own): `PictureUse::feeds_later_frames`.
+        feedback_disposable: 1.0, [0.0, 1.0],
+            "luma/chroma error feedback, any codec that measures plane errors (AV1, VP9, AV2): 1 measures every frame; 0 leaves out frames no later frame references (the next frame keeps the last kept frame's ratio), so their in-loop filters need not run in the encoder when nobody reads the reconstruction",
     }
 }

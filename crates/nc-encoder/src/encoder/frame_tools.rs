@@ -76,9 +76,12 @@ impl<B: CodecBackend> Encoder<B> {
             self.frame_params(index, &references, (role, key), analysis);
         self.frame_decision_params = decision_params;
         self.frame_disposable = references.refresh.is_empty();
-        self.frame_reconstruction_unread = self.unseen_frames()
-            && references.refresh.is_empty()
-            && !self.reads_frame_reconstruction(frame_type);
+        let unseen = self.unseen_frames() && references.refresh.is_empty();
+        self.frame_reconstruction_unread = unseen && !self.reads_frame_reconstruction(frame_type);
+        self.frame_picture_use = self.picture_use(
+            self.frame_disposable,
+            self.reads_finished_picture(frame_type),
+        );
         self.frame_psy_rd = PsyRd::for_frame(&self.psy_params, key, references.position.layer);
         self.frame_context.psy_rd = self.frame_psy_rd;
         self.psy_source.clear();
