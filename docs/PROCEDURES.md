@@ -1208,6 +1208,20 @@ FASTBD_CLIPS, frame_cost's `--clip`) are diagnosis only: those tools print "DIAG
 hand-picked clips, not evidence" and their JSON carries `evidence: false`. The clips come from
 one place, `eval/nceval/devclips.py`.
 
+**The hard check (tools/bench/hardcheck.py; coordinator's decision, 2026-12-03).** Every
+adoption screen, local and paid, first judges the 8 fixed hard clips (the first 8 of
+`eval/configs/fast-loop-fixed.json`) apart from the draw: it prints each one's dJ, dCPU and
+score and the half's score, names LOOK clips (dJ above +2 %), and stops the screen early only
+when the change is clearly broken on them: their chip-averaged mean score above +1.0, or one
+clip's dJ above +5 % (the flat-curve clip, the vc1k android indoor darklight call, is never a
+stop by itself and is always shown with its per-metric BD-rates). Local mode then codes
+nothing more; on the paid chips stage 1, submitted beside it, is shown and nothing more is
+coded. The hard clips are never counted in the stage-1 or stage-2 mean, bound or verdict, and
+the rotating draw is exactly what it was without them. A hard clip the draw also holds is
+coded once, in the hard run, and counts in its stage as the draw clip it is. An early stop's
+ledger row is the hard clips' (level `devscreen-hard` or `devscreen-local-hard`, draw
+`hard:<seed>`). `--no-hard-check` leaves it out (exact or identity-only checks).
+
 **Every stream-changing adoption goes through one sized screen (owner, 2026-11-29: "improve
 the methodology so it's reliable"; docs/analysis/screen-reliability-2026-11-29.md).**
 `python3 -m nceval.quick` runs `tools/bench/devscreen.py screen`, the benchmark's own tools in
@@ -1225,7 +1239,8 @@ python3 -m nceval.quick --codec av1 --preset medium --param rate.x=1 --fast-loop
 # 2. adoption: the day's draw, 16 clips then 48 more (--key-size for a key-frame-size change)
 python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--base-param c.d=2] \
     [--arm fast:a.b=1,e.f=2 ...] [--plan ARMS.json] [--commit HEAD] [--key-size] \
-    [--draw SEED] [--json OUT] [--pool-boxes MAX] [--idle-minutes 20] [--dry-run]
+    [--draw SEED] [--json OUT] [--pool-boxes MAX] [--idle-minutes 20] [--dry-run] \
+    [--no-hard-check]
 # 2b. a code change (two builds): --both-param forces a condition on BOTH builds; --arm and
 #     --param values reach the candidate only (the header and the result's "sides" show each)
 python3 -m nceval.quick --codec h264 --arm fast: --base-commit SHA --commit HEAD \

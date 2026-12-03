@@ -92,6 +92,9 @@ INSTRUCTION_FAST_LOOP_LEVEL = "devscreen-local-fastloop-instr"
 #: A long-window fast loop's rows (one per key share; tools/bench/longwindow.py): its level is
 #: the fast loop's with this suffix, its draw the long set and the share.
 LONG_WINDOW_SUFFIX = "-long"
+#: An adoption screen stopped by its hard check before the draw (tools/bench/hardcheck.py):
+#: its row is the hard clips', at the screen's level with this suffix, draw `hard:<seed>`.
+HARD_SUFFIX = "-hard"
 INSTRUCTION_CPU_HOW = ("fast loop, CPU = instructions, not time: perf instructions:u of every "
                        "encode over the ladder on the PC (ranking only, never an adoption)")
 #: The screen's verdicts (nceval.adoption's).
@@ -147,6 +150,10 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
     rows = []
     for arm in result["arms"]:
         chips = arm.get("chips", {})
+        hard = arm.get("hard_check") or {}
+        stopped_early = bool(hard.get("stop"))
+        if stopped_early:  # the hard check stopped it: the row is the figures that decided
+            chips = hard["chips"]
         if not chips:
             continue  # no verdict: nothing measured to record (its reasons are in the JSON)
         quality = next(iter(chips.values()))
@@ -168,6 +175,8 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
         level = levels[0] if draw else levels[1]
         loop = arm.get("loop") or {}
         draw_name = f"adoption:{draw['seed']}" if draw else loop.get("draw", "dev-screen")
+        if stopped_early:
+            level, draw_name = level + HARD_SUFFIX, f"hard:{draw['seed']}"
         if arm.get("key_period"):  # tools/bench/longwindow.py
             level += LONG_WINDOW_SUFFIX
             draw_name += f":1/{arm['key_period']}"

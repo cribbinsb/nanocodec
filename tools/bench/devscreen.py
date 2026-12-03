@@ -107,6 +107,7 @@ import aws_cpu_ab  # noqa: E402
 import build_cache  # noqa: E402
 import devpool  # noqa: E402  (beside this file)
 import fleet  # noqa: E402
+import hardcheck  # noqa: E402
 import localscreen  # noqa: E402
 import longwindow  # noqa: E402
 import plan  # noqa: E402
@@ -442,6 +443,8 @@ ARM_FILE = "arm.json"
 
 #: The suffix of an adoption screen's stage-2 runs (stage 1's name plus this).
 STAGE2_SUFFIX = "-s2"
+#: The suffix of an adoption screen's hard-check runs, and their stage (hardcheck.py).
+HARD_SUFFIX, HARD_STAGE = "-hard", "hard"
 #: `--stage1-only`'s verdict for a check whose stage-1 mean is within the allowance.
 STAGE1_PASS = "STAGE 1 PASS"
 
@@ -998,6 +1001,8 @@ def describe(result: dict) -> str:
         for flag in sequential["flags"]:
             lines.append(f"  LOOK: {flag['clip']} ({flag['class']}) dJ {flag['dj_pct']:+.1f} % "
                          f"(worse than +{adoption.WORST_CLIP_DJ_PCT:g} % on one clip)")
+    if result.get("hard_check"):
+        lines += hardcheck.describe(result["hard_check"])
     for look in result.get("look", []):
         lines.append(f"  LOOK: {look['reason']} (dropped from the view: NO VERDICT)")
     if result.get("local_cpu"):
@@ -1182,7 +1187,8 @@ def stage2_runs(a, arm: Arm, commit: str, runs: dict[str, Path], stage: dict,
         return existing
     clips = stage["next"]
     make_clips(clips)
-    jobs = screen_jobs(a.codec, arm.preset, list(arm.params), list(arm.base_params), clips)
+    jobs = drop_hard(screen_jobs(a.codec, arm.preset, list(arm.params), list(arm.base_params),
+                                 clips), stage)
     print(f"dev screen {name}: stage 2, {len(jobs)} encodes per chip over {len(clips)} clips",
           flush=True)
     return submit_arm(a, arm, commit, name, jobs, builds, {**stage, "stage": 2, "next": []},
@@ -1191,19 +1197,35 @@ def stage2_runs(a, arm: Arm, commit: str, runs: dict[str, Path], stage: dict,
 
 def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
                      builds: dict[str, Path], pool: dict) -> dict:
-    """An adoption screen's arm (`nceval.adoption`): stage 1, its futility check, then stage 2
-    and the decision over every clip of both."""
+    """An adoption screen's arm (`nceval.adoption`): its hard check (hardcheck.py: judged
+    first, apart, never counted), stage 1, its futility check, then stage 2 and the decision
+    over every clip of both. A hard clip the draw holds is coded once, in the hard run, and
+    counts in its stage as the draw clip it is."""
     started = time.monotonic()
     stage = stage_of(runs)
     allowance = adoption.allowance_for(stage)
     k, k_source = front_k.resolve(a.codec, arm.preset, a.k)
     base = f"nanocodec-{a.codec}@{arm.preset}"
+    hard, hard_points = judge_hard(a, arm, runs, stage, builds, pool, k)
+    stages = {"1": {s: str(r) for s, r in runs.items()}}
+    draw_record = {"seed": stage["seed"], "families": stage["families"]}
+    if hard and hard["stop"] and LOCAL in runs:  # nothing of the draw coded yet: stop here
+        judged = {"verdict": hardcheck.HARD_STOP, "chips": {}, "missing": {}, "k": k,
+                  "decision": None, "retried": False, "stages": {}, "hard_check": hard,
+                  "draw": {**draw_record, "clips": []}}
+        return arm_result(a, arm, commit, runs, judged, k, k_source, {}, started)
     points, failures, retried = gather(a, arm, runs, builds, pool, k)
-    planned, classes = run_clips(primary(runs)), run_classes(primary(runs))
+    in_stage1, in_stage2 = hard_in_stages(stage)
+    points = with_shared(points, hard_points, in_stage1)
+    planned = run_clips(primary(runs)) + in_stage1
+    classes = {**run_classes(primary(runs)), **hard_classes(stage, in_stage1)}
     series = tuple(runs)
     judged = verdict(points, base, base + CAND_SUFFIX, k, planned, series)
-    stages = {"1": {s: str(r) for s, r in runs.items()}}
     decision = None
+    if hard and hard["stop"]:  # the paid chips coded stage 1 beside it: shown, nothing more
+        judged.update(verdict=hardcheck.HARD_STOP, retried=retried, stages=stages,
+                      hard_check=hard, draw={**draw_record, "clips": sorted(planned)})
+        return arm_result(a, arm, commit, runs, judged, k, k_source, failures, started)
     if not judged["missing"]:
         decision = adoption.decide(judged["chips"], k, final=False, allowance=allowance,
                                    classes=classes)
@@ -1211,8 +1233,8 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
     if decision is not None and decision.continues and getattr(a, "stage1_only", False):
         judged["verdict"] = STAGE1_PASS
         judged.update({"decision": decision.as_dict(), "retried": retried, "stages": stages,
-                       "draw": {"seed": stage["seed"], "families": stage["families"],
-                                "clips": sorted(planned)}})
+                       "draw": {**draw_record, "clips": sorted(planned)},
+                       **({"hard_check": hard} if hard else {})})
         if LOCAL in runs:
             local_check(judged, [runs[LOCAL]], points)
         return arm_result(a, arm, commit, runs, judged, k, k_source, failures, started)
@@ -1222,8 +1244,9 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
         more, more_failures, more_retried = gather(a, arm, later, builds, pool, k)
         failures.update({f"stage 2 {s}": why for s, why in more_failures.items()})
         retried |= more_retried
-        planned += run_clips(primary(later))
-        classes.update(run_classes(primary(later)))
+        planned += run_clips(primary(later)) + in_stage2
+        classes.update({**run_classes(primary(later)), **hard_classes(stage, in_stage2)})
+        more = with_shared(more, hard_points, in_stage2)
         points = {s: {**points.get(s, {}), **more.get(s, {})} for s in series}
         judged = verdict(points, base, base + CAND_SUFFIX, k, sorted(planned), series)
         decision = None if judged["missing"] else adoption.decide(
@@ -1231,11 +1254,73 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
     judged["verdict"] = decision.verdict if decision is not None else NO_VERDICT
     judged.update({"decision": decision.as_dict() if decision is not None else None,
                    "retried": retried, "stages": stages,
-                   "draw": {"seed": stage["seed"], "families": stage["families"],
-                            "clips": sorted(planned)}})
+                   "draw": {**draw_record, "clips": sorted(planned)},
+                   **({"hard_check": hard} if hard else {})})
     if LOCAL in runs:
         local_check(judged, [Path(r[LOCAL]) for r in stages.values()], points)
     return arm_result(a, arm, commit, runs, judged, k, k_source, failures, started)
+
+
+def hard_in_stages(stage: dict) -> tuple[list[str], list[str]]:
+    """The hard clips the draw holds, by stage: coded in the hard run, left out of the
+    stage's own jobs (`drop_hard`), counted in that stage."""
+    shared = stage.get("hard_in_draw") or []
+    later = {c["name"] for c in stage.get("next", [])}
+    return [n for n in shared if n not in later], [n for n in shared if n in later]
+
+
+def drop_hard(jobs: list[dict], stage: dict | None) -> list[dict]:
+    """A stage's jobs without the hard clips the hard run codes for it."""
+    shared = set((stage or {}).get("hard_in_draw") or [])
+    return [j for j in jobs if j["input"] not in shared]
+
+
+def hard_classes(stage: dict, names: list[str]) -> dict[str, str]:
+    return {c["name"]: c["content_class"] for c in stage.get("hard", []) if c["name"] in names}
+
+
+def with_shared(points: dict[str, dict], hard_points: dict[str, dict],
+                names: list[str]) -> dict[str, dict]:
+    """A stage's points with the hard run's points of `names` (the same jobs: one encode)."""
+    if not names:
+        return points
+    return {s: {**p, **{i: q for i, q in hard_points.get(s, {}).items() if q["input"] in names}}
+            for s, p in points.items()}
+
+
+def judge_hard(a, arm: Arm, runs: dict[str, Path], stage: dict, builds: dict[str, Path],
+               pool: dict, k: float) -> tuple[dict | None, dict[str, dict]]:
+    """Stage 1's hard check (hardcheck.py), judged before stage 1 on its own runs, and its
+    points (the draw's shared clips take theirs); (None, {}) when the screen has none
+    (`--no-hard-check`, or a screen from before it)."""
+    if stage.get("stage") != 1 or not stage.get("hard"):
+        return None, {}
+    first = primary(runs)
+    name = first.name.removesuffix("-" + first.name.rsplit("-", 1)[1]) + HARD_SUFFIX
+    hard_runs = {s: RUNS / f"{name}-{s}" for s in runs}
+    for series, run in hard_runs.items():
+        if series != LOCAL:
+            devpool.adopt(series, run)
+    points, _, _ = gather(a, arm, hard_runs, builds, pool, k)
+    base = f"nanocodec-{a.codec}@{arm.preset}"
+    judged = verdict(points, base, base + CAND_SUFFIX, k, run_clips(primary(hard_runs)),
+                     tuple(hard_runs))
+    summary = hardcheck.summarise(judged, k, flat_metrics(points, base))
+    summary.update(runs={s: str(r) for s, r in hard_runs.items()},
+                   in_draw=stage.get("hard_in_draw") or [])
+    for line in hardcheck.describe(summary):
+        print(f"{arm.preset} {' '.join(arm.params)}:{line}", flush=True)
+    return summary, points
+
+
+def flat_metrics(points: dict[str, dict], base: str) -> dict[str, float] | None:
+    """The flat-curve clip's per-metric BD-rates from the first series that coded it."""
+    for series_points in points.values():
+        found = hardcheck.metric_bds(series_points, base, base + CAND_SUFFIX,
+                                     hardcheck.FLAT_CURVE_CLIP)
+        if found:
+            return found
+    return None
 
 
 def local_check(judged: dict, runs: list[Path], points: dict[str, dict]) -> None:
@@ -1359,11 +1444,19 @@ def screen_clips(a) -> tuple[list[dict], dict | None]:
     exclude = set().union(*(families_of(p) for p in a.disjoint_from)) if a.disjoint_from \
         else set()
     seed = a.draw or devclips.default_seed()
-    first, rest = draw(pool_clips(), seed, exclude)
+    pool = pool_clips()
+    first, rest = draw(pool, seed, exclude)
     print(f"draw {seed!r}: {len(first)} + {len(rest)} clips, one per family"
           + (f", none of {len(exclude)} families coded before" if exclude else ""), flush=True)
-    return first, {"stage": 1, "seed": seed, "key_size": a.key_size, "unify": a.unify,
-                   "families": sorted(c["family"] for c in first + rest), "next": rest}
+    stage = {"stage": 1, "seed": seed, "key_size": a.key_size, "unify": a.unify,
+             "families": sorted(c["family"] for c in first + rest), "next": rest}
+    if not a.no_hard_check:  # after the draw, which it never changes (hardcheck.py)
+        hard, in_draw = hardcheck.plan(pool, prepared_frames(), first + rest)
+        stage.update(hard=hard, hard_in_draw=in_draw)
+        print(f"hard check: {len(hard)} fixed hard clips judged first, never counted in the "
+              f"verdict" + (f"; {len(in_draw)} of them also in the draw: coded once, counted "
+                            "there as draw clips" if in_draw else ""), flush=True)
+    return first, stage
 
 
 def screen(a) -> dict:
@@ -1418,7 +1511,8 @@ def screen(a) -> dict:
                     f"the warm pools ({sizing} boxes)", EXPECTED_MINUTES * long_cost,
                     EXPECTED_USD * long_cost,
                     a.justify)
-    make_clips(clips)
+    hard = (stage or {}).get("hard") or []
+    make_clips(clips + hard)
     builds = binaries(commit, series)
     a.base_builds = (binaries(a.base_commit_canonical, series) if a.base_commit_canonical
                      else None)
@@ -1429,10 +1523,18 @@ def screen(a) -> dict:
                                  levers.pairs_to_dict([*arm.base_params, *arm.params]))
     RUNS.mkdir(parents=True, exist_ok=True)
     pool = pool_settings(a)
-    clip_files = sorted(DEV_CLIPS / f"{c['name']}.yuv.zst" for c in clips)
+    clip_files = sorted(DEV_CLIPS / f"{c['name']}.yuv.zst" for c in clips + hard)
     submitted = []
     for arm, jobs in planned.items():
         name = run_name(a.codec, arm, commit, a.base_commit_canonical)
+        if hard:  # submitted first, so the pools code it first (hardcheck.py)
+            hard_jobs = screen_jobs(a.codec, arm.preset, list(arm.params), list(arm.base_params),
+                                    hard)
+            submit_arm(a, arm, commit, name + HARD_SUFFIX, hard_jobs, builds,
+                       {**stage, "stage": HARD_STAGE, "next": []}, clip_files)
+            print(f"dev screen {name}{HARD_SUFFIX}: hard check, {len(hard_jobs)} encodes per "
+                  f"chip over {len(hard)} clips", flush=True)
+        jobs = drop_hard(jobs, stage)
         submitted.append((arm, submit_arm(a, arm, commit, name, jobs, builds, stage,
                                           clip_files)))
         print(f"dev screen {name}: {len(jobs)} encodes per chip over {len(clips)} clips",
@@ -1520,6 +1622,10 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--key-size", action="store_true",
                    help="a change that makes key frames smaller: accepted up to a score of "
                         f"+{adoption.KEY_SIZE_ALLOWANCE} (owner, 2026-11-29)")
+    p.add_argument("--no-hard-check", action="store_true",
+                   help="leave out the adoption screen's hard check (hardcheck.py: the fixed "
+                        "hard clips judged before stage 1, never counted in the verdict); for "
+                        "exact or identity-only checks")
     p.add_argument("--stage1-only", action="store_true",
                    help="an adoption screen's stage 1 alone (an end-rung check of a change already "
                         "adopted at medium): its clips' mean against the allowance, STAGE 1 PASS or "

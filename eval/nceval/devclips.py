@@ -181,22 +181,30 @@ def fixed_list() -> list[dict]:
     return json.loads(FIXED_LIST.read_text())["clips"]
 
 
-def loop_sample(n: int = LOOP_CLIPS, seed: str | None = None, pool: list | None = None,
-                made: dict[str, int] | None = None, min_frames: int = SHORT) -> list[dict]:
-    """The fast loop's clips: n // 2 of the fixed list (the first usable with `min_frames`)
-    and a `day_sample` of the rest from the other families, each tagged with its half."""
-    pool = load_graded_pool() if pool is None else pool
+def fixed_half(n: int, pool: list, made: dict[str, int] | None = None,
+               min_frames: int = SHORT) -> list[dict]:
+    """The first `n` usable clips (with `min_frames`) of the fixed hard list, as clip entries
+    tagged FIXED: the fast loop's fixed half and the adoption screen's hard check."""
     by_name = {c.name: c for c in pool}
     missing = [e["name"] for e in fixed_list() if e["name"] not in by_name]
     if missing:
         raise SystemExit(f"{FIXED_LIST}: not in the graded dev pool: {missing}")
     fixed = [by_name[e["name"]] for e in fixed_list()
-             if usable(by_name[e["name"]], min_frames)][:n // 2]
-    made = made or {}
-    fixed_entries = [{**clip_entry(c, coded_frames(c, made)), "half": FIXED} for c in fixed]
-    check_unsealed(fixed_entries)
-    rest = day_sample(n - len(fixed), seed, pool, {c.family for c in fixed}, made, min_frames)
-    return fixed_entries + [{**e, "half": RANDOM} for e in rest]
+             if usable(by_name[e["name"]], min_frames)][:n]
+    entries = [{**clip_entry(c, coded_frames(c, made or {})), "half": FIXED} for c in fixed]
+    check_unsealed(entries)
+    return entries
+
+
+def loop_sample(n: int = LOOP_CLIPS, seed: str | None = None, pool: list | None = None,
+                made: dict[str, int] | None = None, min_frames: int = SHORT) -> list[dict]:
+    """The fast loop's clips: `fixed_half(n // 2)` and a `day_sample` of the rest from the
+    other families, each tagged with its half."""
+    pool = load_graded_pool() if pool is None else pool
+    fixed = fixed_half(n // 2, pool, made, min_frames)
+    rest = day_sample(n - len(fixed), seed, pool, {c["family"] for c in fixed}, made,
+                      min_frames)
+    return fixed + [{**e, "half": RANDOM} for e in rest]
 
 
 def graded_dev_pool(made: dict[str, int] | None = None) -> list[dict]:
