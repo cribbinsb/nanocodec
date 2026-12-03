@@ -134,7 +134,7 @@ impl<B: CodecBackend> Encoder<B> {
         // The free level first: a superblock that is not offered the skip
         // needs no quantizer offset computed for the join.
         let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, sb));
-        if !self.may_offer_static(sb, frame, static_block) || self.leaf_qp_offset(sb) < 0 {
+        if !self.may_offer_static(sb, static_block) || self.leaf_qp_offset(sb) < 0 {
             return false;
         }
         let offer = (static_block, run.count);

@@ -12,6 +12,9 @@
 //! A re-code that replays the previous coding's decisions
 //! (`debug.replay_identity`: at the same plan, as `rate.recode_replay`
 //! does at a coarser one) must code them exactly as the coding it replays.
+//! Each holds with the early static test on (`decision.static_skip_early`,
+//! on a still scene): a superblock it skipped before the partition plan is
+//! decided again by a replay, by the same test.
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
@@ -27,8 +30,9 @@ const TARGET_BPS: u64 = 40_000;
 
 /// Frame `index`: a fixed texture with a little temporal noise on the
 /// left (copied, refined and re-measured by the reuse term), a texture
-/// moving 3 samples per frame on the right.
-fn frame(index: usize) -> Picture {
+/// moving 3 samples per frame on the right; `still`: the right texture
+/// does not move (a still camera, which the early static test needs).
+fn frame(index: usize, still: bool) -> Picture {
     let mut picture = Picture::new(WIDTH, HEIGHT, 0).unwrap();
     for plane in PlaneIndex::ALL {
         let mut view = picture.plane_mut(plane).view_mut();
@@ -42,7 +46,7 @@ fn frame(index: usize) -> Picture {
                     (120. + 40. * (xf * 0.7 + yf * 0.3).sin() + 30. * (yf * 1.1).sin() + noise)
                         as u8
                 } else {
-                    let moved = x + 3 * index;
+                    let moved = if still { x } else { x + 3 * index };
                     (128. + 50. * (moved as f64 * 0.5).sin() + ((moved * 53 + y * 17) % 29) as f64)
                         as u8
                 };
@@ -71,11 +75,16 @@ const IDENTITY_MODES: [&str; 3] = [
     "debug.replay_identity",
 ];
 
+/// The early static test's scale in the cases that run it: wide enough to
+/// take the noisy static half.
+const EARLY_SCALE: f32 = 4.;
+
 /// The stream and reconstructions of `codec`'s Default coded in `mode`,
-/// every frame once or, under an `identity` mode, twice.
+/// every frame once or, under an `identity` mode, twice; `early`: with the
+/// early static test on.
 fn coded<B: CodecBackend>(
     codec: Codec,
-    mode: Mode,
+    (mode, early): (Mode, bool),
     identity: Option<&str>,
 ) -> (Vec<u8>, Vec<Picture>) {
     let quantizer = match (mode, codec) {
@@ -93,6 +102,9 @@ fn coded<B: CodecBackend>(
     let mut params = ParamOverrides::default();
     if let Some(name) = identity {
         params.set(name, 1.);
+    }
+    if early {
+        params.set("decision.static_skip_early", EARLY_SCALE);
     }
     let mut encoder = Encoder::<B>::new(EncoderConfig {
         codec,
@@ -116,7 +128,7 @@ fn coded<B: CodecBackend>(
     let mut stream = Vec::new();
     let mut recons = Vec::new();
     for index in 0..FRAMES {
-        stream.extend(encoder.encode(&frame(index)).data);
+        stream.extend(encoder.encode(&frame(index, early)).data);
         recons.push(encoder.reconstruction().clone());
     }
     (stream, recons)
@@ -131,23 +143,25 @@ fn same(a: &Picture, b: &Picture) -> bool {
 }
 
 fn check<B: CodecBackend>(codec: Codec) {
-    for (mode, identity) in [Mode::Fixed, Mode::Coarsest, Mode::Cbr]
-        .into_iter()
-        .flat_map(|mode| IDENTITY_MODES.map(|identity| (mode, identity)))
-    {
-        let (once, once_recons) = coded::<B>(codec, mode, None);
-        let (twice, twice_recons) = coded::<B>(codec, mode, Some(identity));
+    let modes = [Mode::Fixed, Mode::Coarsest, Mode::Cbr];
+    for (mode, early, identity) in modes.into_iter().flat_map(|mode| {
+        [false, true]
+            .into_iter()
+            .flat_map(move |early| IDENTITY_MODES.map(move |identity| (mode, early, identity)))
+    }) {
+        let (once, once_recons) = coded::<B>(codec, (mode, early), None);
+        let (twice, twice_recons) = coded::<B>(codec, (mode, early), Some(identity));
         let first_difference = once_recons
             .iter()
             .zip(&twice_recons)
             .position(|(a, b)| !same(a, b));
         assert_eq!(
             first_difference, None,
-            "{codec:?} {mode:?} {identity}: reconstruction differs from frame"
+            "{codec:?} {mode:?} early {early} {identity}: reconstruction differs from frame"
         );
         assert!(
             once == twice,
-            "{codec:?} {mode:?} {identity}: streams differ"
+            "{codec:?} {mode:?} early {early} {identity}: streams differ"
         );
     }
 }

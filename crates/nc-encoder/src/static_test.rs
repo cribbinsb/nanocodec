@@ -140,6 +140,10 @@ pub fn within_limits(
 ) -> Option<bool> {
     let [luma, u, v] = block_views(block, source, reference)?;
     // One unit (an H.264 macroblock): one fused kernel on the block's views.
+    // (A luma SAD of the unit in front of it, rejecting over sixteen 4x4
+    // bounds, was measured and removed: failing units are rarely that far
+    // over, so it cost H.264 veryfast +1.0 % of a base frame and +2.6 % of
+    // a disposable one, streams identical, callgrind.)
     if block.width() == UNIT && block.height() == UNIT {
         let sad = dsp.macroblock_sad((&luma.0, &luma.1), [(&u.0, &u.1), (&v.0, &v.1)], limits);
         return Some(sad.luma_quadrants == ALL_QUADRANTS && sad.chroma == [true; 2]);

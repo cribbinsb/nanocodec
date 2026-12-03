@@ -38,6 +38,14 @@ impl<B: CodecBackend> Encoder<B> {
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
     ) -> (FramePlan, Vec<u8>) {
+        // The early static test's free level, the same for every coding of
+        // the frame; a repeat frame has none.
+        self.early_static.begin_frame(
+            inter
+                .filter(|_| !self.repeating)
+                .and_then(|frame| frame.motion),
+            (self.layer.width, self.layer.height),
+        );
         let data = if self.repeating {
             self.code_repeat_picture(&plan, pictures, inter)
         } else {

@@ -22,8 +22,8 @@
 //!
 //! 1. Free, from the analysis: pre-analysis marks every cell static, or
 //!    the analysis motion search bypassed the block's superblock on its
-//!    zero-vector SAD (`SbSearch::Static`). Anything else is not offered
-//!    and pays nothing.
+//!    zero-vector SAD (`SbSearch::Static`) while the camera is still.
+//!    Anything else is not offered and pays nothing.
 //! 2. The 4x4 SADs of the zero-vector residual against the reference the
 //!    block predicts from, a row of cells per kernel call, stopping at the
 //!    first row over the bounds (`static_test::within_limits`).
@@ -37,16 +37,26 @@ use super::{Encoder, FrameInputs};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode};
 use crate::decision::{PRE_ANALYSIS_BLOCK_LOG2, is_static, leaf_extent};
 use crate::mv::Mv;
+use crate::noise_skip::camera_is_still;
 use crate::partition::Block;
 use crate::partition_plan::Partition;
 use crate::static_test;
 use crate::still_skip::{StaticSkipTest, copy_zero_vector_prediction};
-use nc_analysis::motion::{SB, SbSearch};
+use nc_analysis::MotionAnalysis;
+use nc_analysis::motion::{SB, SbSearch, SbStats};
 use nc_common::{Picture, Source};
 
-/// The early static test's verdict on the superblock being coded.
+/// The early static test's state over one coding: the free level of the
+/// frame, and the verdict on the superblock being coded.
 #[derive(Debug, Default)]
 pub(super) struct EarlyStatic {
+    /// Per analysis superblock, raster order: whether the analysis motion
+    /// search bypassed it on its zero-vector SAD (no search: the zero
+    /// vector). Empty on a frame with no motion analysis or a moving
+    /// camera.
+    bypassed: Vec<bool>,
+    /// Analysis superblock columns of `bypassed`.
+    columns: usize,
     /// The superblock the test accepted, with its verdict: its leaves take
     /// the skip without being tested again.
     accepted: Option<(Block, StaticSkipTest)>,
@@ -55,22 +65,47 @@ pub(super) struct EarlyStatic {
     declined: Option<Block>,
 }
 
-/// Whether the analysis motion search bypassed every analysis superblock
-/// `node` lies in on its zero-vector SAD (no search: the zero vector).
-fn search_bypassed(frame: &FrameInputs<'_>, node: &Block) -> bool {
-    let Some(motion) = frame.motion else {
-        return false;
-    };
-    let columns = node.x / SB..(node.x + node.width()).div_ceil(SB);
-    let mut rows = node.y / SB..(node.y + node.height()).div_ceil(SB);
-    rows.all(|row| {
-        columns.clone().all(|column| {
-            motion
-                .sb
-                .try_get(column as isize, row as isize)
-                .is_some_and(|stats| stats.search == SbSearch::Static)
-        })
-    })
+impl EarlyStatic {
+    /// Read the free level of a frame from its motion analysis (pictures
+    /// of `dimensions`), once: asked per macroblock it cost H.264 veryfast
+    /// 0.33 M instructions a frame (callgrind). A moving camera offers
+    /// nothing: a flat area passes the zero-vector SAD gate while it
+    /// moves, and a skip there keeps stale content (the noise skip's pan,
+    /// `noise_skip::camera_is_still`).
+    pub(super) fn begin_frame(
+        &mut self,
+        motion: Option<&MotionAnalysis>,
+        dimensions: (usize, usize),
+    ) {
+        self.bypassed.clear();
+        self.columns = 0;
+        let Some(motion) = motion.filter(|motion| camera_is_still(motion, dimensions, true)) else {
+            return;
+        };
+        self.columns = motion.sb.cols();
+        let bypassed = |stats: &SbStats| stats.search == SbSearch::Static;
+        self.bypassed.extend(motion.sb.cells().iter().map(bypassed));
+    }
+
+    /// Forget the verdict on the previous superblock.
+    fn begin_superblock(&mut self) {
+        self.accepted = None;
+        self.declined = None;
+    }
+
+    /// Whether the analysis motion search bypassed every analysis
+    /// superblock `node` lies in, on a frame whose camera is still.
+    fn search_bypassed(&self, node: &Block) -> bool {
+        let columns = node.x / SB..(node.x + node.width()).div_ceil(SB);
+        let mut rows = node.y / SB..(node.y + node.height()).div_ceil(SB);
+        columns.end <= self.columns
+            && rows.all(|row| {
+                let cells = row * self.columns + columns.start..row * self.columns + columns.end;
+                self.bypassed
+                    .get(cells)
+                    .is_some_and(|cells| cells.iter().all(|&bypassed| bypassed))
+            })
+    }
 }
 
 impl<B: CodecBackend> Encoder<B> {
@@ -149,7 +184,7 @@ impl<B: CodecBackend> Encoder<B> {
                 params.noise_skip_chroma_ratio,
                 self.sample_step(self.frame_quantizer) as f32,
             );
-        let scale = self.static_scale(node, frame, static_block);
+        let scale = self.static_scale(node, static_block);
         if !within_noise && !static_block && scale.is_none() {
             return None;
         }
@@ -178,12 +213,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// largest blocks a codec codes that are marked static or that the
     /// analysis motion search bypassed. A block both take is tested at
     /// the larger scale.
-    fn static_scale(
-        &self,
-        node: &Block,
-        frame: &FrameInputs<'_>,
-        static_block: bool,
-    ) -> Option<f32> {
+    fn static_scale(&self, node: &Block, static_block: bool) -> Option<f32> {
         let params = &self.frame_decision_params;
         let late = if static_block { params.static_skip } else { 0. };
         // Only the largest blocks: a smaller leaf of a superblock the test
@@ -196,7 +226,7 @@ impl<B: CodecBackend> Encoder<B> {
             .min(self.backend.max_leaf_log2());
         let early = if params.static_skip_early > 0.
             && node.log2_size() >= largest
-            && (static_block || search_bypassed(frame, node))
+            && (static_block || self.early_static.search_bypassed(node))
         {
             params.static_skip_early
         } else {
@@ -208,15 +238,10 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Whether `node` may be offered a static skip at all: the free level
     /// of the test, asked before anything is computed for the block.
-    pub(super) fn may_offer_static(
-        &self,
-        node: &Block,
-        frame: &FrameInputs<'_>,
-        static_block: bool,
-    ) -> bool {
+    pub(super) fn may_offer_static(&self, node: &Block, static_block: bool) -> bool {
         static_block
             || self.frame_decision_params.noise_skip > 0.
-            || self.static_scale(node, frame, false).is_some()
+            || self.static_scale(node, false).is_some()
     }
 
     /// The shared static test's bounds on this frame at `scale` times the
@@ -257,7 +282,7 @@ impl<B: CodecBackend> Encoder<B> {
         frame: Option<&FrameInputs<'_>>,
         (source, reference): (&Source<'_>, &Picture),
     ) -> Option<StaticSkipTest> {
-        self.early_static = EarlyStatic::default();
+        self.early_static.begin_superblock();
         let frame = frame?;
         let walked = self.window.is_some()
             || self.random.is_some()
@@ -274,7 +299,7 @@ impl<B: CodecBackend> Encoder<B> {
             return None;
         }
         let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, sb));
-        if !self.may_offer_static(sb, frame, static_block) {
+        if !self.may_offer_static(sb, static_block) {
             return None;
         }
         let test = self
