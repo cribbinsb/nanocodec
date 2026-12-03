@@ -18,8 +18,7 @@ use crate::rate_control::{
     RateModel,
 };
 use crate::transplant::{PartitionLog, Transplant};
-use nc_analysis::Analyzer;
-use nc_analysis::scene_change::LevelSad;
+use nc_analysis::{Analyzer, Scene};
 use nc_common::Picture;
 
 impl<B: CodecBackend> Encoder<B> {
@@ -46,18 +45,15 @@ impl<B: CodecBackend> Encoder<B> {
         !self.reconstruction_read && self.spatial.is_none()
     }
 
-    /// The last analysed frame's change against the SOURCE of the frame in
-    /// its reference slot, per 8x8 luma cell as a luma SAD
-    /// (`nc_analysis` `PreAnalysis::scene_sads`), on a stream analysed
-    /// against its reconstructions: what its static flags and static share
-    /// were read from. `None` otherwise, for a frame without a reference,
-    /// and where the slot's level was not made from its frame's input.
-    /// With it, how that frame read a level SAD as a luma SAD.
+    /// The scene view of the last analysed frame of the layer coded last
+    /// (`nc_analysis::Scene`): its change against the SOURCE of the frame
+    /// in its reference slot, per cell and as the frame scalars. `None`
+    /// before the first frame and without an analyzer.
     #[must_use]
-    pub fn last_scene_sads(&self) -> Option<(&[u16], LevelSad)> {
+    pub fn last_scene(&self) -> Option<Scene<'_>> {
         let analysis = self.layer.analyzer.as_ref().and_then(Analyzer::analysis)?;
-        // Scene: every block's change against its reference's source.
-        analysis.scene().change_grid()
+        // Scene: the whole view, for a caller's diagnostics and the tests.
+        Some(analysis.scene())
     }
 
     /// The reconstruction of the most recently encoded frame: exactly what a

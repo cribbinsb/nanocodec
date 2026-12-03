@@ -188,7 +188,7 @@ pub struct SuperblockFeatures {
     pub static_share: f32,
     /// Share of 8x8 cells the still map marks still, and their mean run.
     pub still: [f32; 2],
-    /// Zero-vector SAD per sample against the last source frame.
+    /// Zero-vector SAD per sample against the reference's reconstruction.
     pub zero_sad: f32,
     /// The motion search's best 8x8 SAD per sample.
     pub best_sad: f32,

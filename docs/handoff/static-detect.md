@@ -982,7 +982,7 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/encoder/block_plan.rs:cadence_depth` | Scene | how does the picture move, and how much of it is static? |
 | `nc-encoder/src/encoder/block_plan.rs:plan_blocks` | Scene | which blocks have been still for several frames? |
 | `nc-encoder/src/encoder/block_walk.rs:sub_block_vectors` | Residual | the 8x8 field's vectors, as search seeds. |
-| `nc-encoder/src/encoder/controls.rs:last_scene_sads` | Scene | every block's change against its reference's source. |
+| `nc-encoder/src/encoder/controls.rs:last_scene` | Scene | the whole view, for a caller's diagnostics and the tests. |
 | `nc-encoder/src/encoder/frame_end.rs:finish_coded_frame_feedback` | Scene | which blocks have been still for several frames? |
 | `nc-encoder/src/encoder/frame_end.rs:record_motion_evidence` | Residual | each superblock's search path and gate evidence. |
 | `nc-encoder/src/encoder/frame_schedule.rs:decide_structure` | Scene | how does the picture move, and how much of it is static? |
@@ -1005,6 +1005,7 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/encoder/recon_analysis.rs:analysis_sads` | Residual | the block's zero-vector and best-match SADs against the reconstruction it is predicted from. |
 | `nc-encoder/src/encoder/recon_analysis.rs:measured_against` | Residual | which slot's reconstruction were the SADs measured against? |
 | `nc-encoder/src/encoder/recon_analysis.rs:temporal_noise` | Scene | how much do the still blocks change (their temporal noise)? |
+| `nc-encoder/src/encoder/search_seeds.rs:square_search_sad` | Residual | the search's match SAD against the reconstruction. |
 | `nc-encoder/src/encoder/search_seeds.rs:square_search_vector` | Residual | the search's vector for this square, as a seed. |
 | `nc-encoder/src/encoder/static_skip.rs:worst_analysis_cell` | Residual | the worst zero-vector SAD of the node's blocks. |
 | `nc-encoder/src/encoder/static_trial.rs:analysis_zero_sad` | Residual | the node's summed zero-vector SAD. |

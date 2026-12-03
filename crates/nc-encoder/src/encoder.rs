@@ -702,11 +702,12 @@ struct StoppedCoding {
 /// Per-frame inputs to the inter-frame block decision.
 #[derive(Debug, Clone, Copy)]
 struct FrameInputs<'a> {
-    /// Motion search against the reference's source frame (`None` without
-    /// an analyzer or on the first frame).
+    /// Motion search against the reference's reconstruction (`None`
+    /// without an analyzer or on the first frame).
     motion: Option<&'a MotionAnalysis>,
-    /// Pre-analysis (static map) against the reference's source frame;
-    /// `None` on the first frame or without an analyzer.
+    /// Pre-analysis: SADs against the reference's reconstruction, static
+    /// flags from the scene's change against its source; `None` on the
+    /// first frame or without an analyzer.
     pre: Option<&'a PreAnalysis>,
     /// Reliably static blocks (`nc_analysis::still`); `None` as `pre`.
     still: Option<&'a StillMap>,

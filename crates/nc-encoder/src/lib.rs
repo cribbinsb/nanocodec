@@ -206,6 +206,7 @@ pub use loss_rate::MAX_PACKET_LOSS_RATE;
 pub use ltr::{MAX_REFERENCE_AGE, long_term_requested, long_term_slot, reference_reach};
 pub use luma_level::{LumaLevel, luma_level};
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
+pub use nc_analysis::Scene;
 pub use nc_analysis::grain;
 pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 pub use nc_analysis::preanalysis::static_block_limit;
