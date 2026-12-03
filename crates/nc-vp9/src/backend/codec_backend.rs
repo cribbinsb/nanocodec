@@ -799,10 +799,23 @@ impl CodecBackend for Vp9Backend {
                 index: 0,
                 refresh: false,
             },
+            // A frame that does not predict from the frame coded before it
+            // is error resilient: that frame may be one a receiver dropped
+            // (a higher temporal layer's, or a lost one), and without the
+            // flag this frame would read its vectors (`use_prev_frame_mvs`
+            // is derived, not signalled, VP9 §7.2) and the contexts it
+            // adapted. A frame at distance 1 needs no flag, layered or not:
+            // whoever decodes it decoded its reference, the frame before
+            // it, and the contexts it loads were last reset by an error
+            // resilient frame or written by frames between that one and
+            // this, each the reference of the next. A frame nothing
+            // references is always followed by an error resilient frame
+            // (the next one predicts from an older frame), which resets
+            // whatever it adapted. So a layered stream pays the reset on
+            // its base frames only, and the layers above stay droppable
+            // (landing conformance decodes every operating point).
             None => ContextUse {
-                error_resilient: !key
-                    && (plan.references.position.layers > 1
-                        || plan.references.reference.distance != 1),
+                error_resilient: !key && plan.references.reference.distance != 1,
                 index: 0,
                 refresh: true,
             },
