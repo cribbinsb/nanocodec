@@ -829,6 +829,14 @@ def pct(log_ratio: float) -> float:
     return 100 * math.expm1(log_ratio)
 
 
+def aggregate(j: np.ndarray, t: np.ndarray, k: float) -> tuple[float, float, float]:
+    """(dJ %, dCPU %, score) of clips' log ratios: each mean of logs, then as a percentage.
+    The one aggregation of a set of clips (a chip's, and a fast loop's halves: 2026-12-03, a
+    half's arithmetic mean of percentages read +2.00 where the overall said -0.40)."""
+    d_j, d_cpu = pct(float(np.mean(j))), pct(float(np.mean(t)))
+    return d_j, d_cpu, d_j + k * d_cpu
+
+
 def chip_score(quality: dict, cpu: dict, clips: list[str], k: float) -> dict:
     """One chip's figures over `clips` (each with both halves): dJ, dCPU, the score and a
     bootstrap interval of the score over clips."""
@@ -840,8 +848,8 @@ def chip_score(quality: dict, cpu: dict, clips: list[str], k: float) -> dict:
     bounds = [(1 - INTERVAL) / 2, (1 + INTERVAL) / 2]
     lo, hi = np.quantile(combined[resample].mean(axis=1), bounds)
     j_lo, j_hi = np.quantile((100 * j)[resample].mean(axis=1), bounds)
-    d_j, d_cpu = pct(float(j.mean())), pct(float(t.mean()))
-    return {"clips": len(clips), "dj_pct": d_j, "dcpu_pct": d_cpu, "score": d_j + k * d_cpu,
+    d_j, d_cpu, score = aggregate(j, t, k)
+    return {"clips": len(clips), "dj_pct": d_j, "dcpu_pct": d_cpu, "score": score,
             "score_low": float(lo), "score_high": float(hi),
             "dj_low": float(j_lo), "dj_high": float(j_hi),
             "per_clip": {c: {"dj_pct": pct(quality[c]), "dcpu_pct": pct(cpu[c])} for c in clips}}
@@ -1148,11 +1156,13 @@ def loop_result(loop: dict, result: dict, k: float) -> dict:
     by_half: dict[str, dict[str, dict]] = {}
     for series, chip in result.get("chips", {}).items():
         for half in sorted(set(halves.values())):
-            scores = [c["dj_pct"] + k * c["dcpu_pct"] for name, c in chip["per_clip"].items()
-                      if halves.get(name) == half]
-            if scores:
-                by_half.setdefault(half, {})[series] = {"clips": len(scores),
-                                                        "score": float(np.mean(scores))}
+            # per_clip holds percentages: back to the log ratios `aggregate` averages
+            mine = [c for name, c in chip["per_clip"].items() if halves.get(name) == half]
+            if mine:
+                j = np.log1p(np.array([c["dj_pct"] for c in mine]) / 100)
+                t = np.log1p(np.array([c["dcpu_pct"] for c in mine]) / 100)
+                by_half.setdefault(half, {})[series] = {"clips": len(mine),
+                                                        "score": aggregate(j, t, k)[2]}
     return {"loop": {key: value for key, value in loop.items() if key != "halves"},
             "clip_halves": halves, "halves": by_half,
             **({"evidence": False} if loop.get("evidence") is False else {})}
@@ -1324,7 +1334,17 @@ def loop_clips(a) -> tuple[list[dict], dict]:
         halves = {c["name"]: halves[c["source"]] for c in clips}
     else:
         clips = sources
-    return clips, {**record, "halves": halves}
+    return clips, {**loop_record(record, clips), "halves": halves}
+
+
+def loop_record(record: dict, clips: list[dict]) -> dict:
+    """`record` with its ledger draw: the seed (or `diagnostic`), the clip count and a hash
+    of the clips and windows coded, so distinct fast loops never share a ledger row
+    (2026-12-03: an 8- and a 16-clip loop of one seed did, and the second was dropped)."""
+    coded = sorted((c["name"], c["frames_available"]) for c in clips)
+    digest = hashlib.sha256(json.dumps(coded).encode()).hexdigest()[:8]
+    head = f"fast-loop:{record['seed']}" if record.get("seed") else "diagnostic"
+    return {**record, "draw": f"{head}:n{len(clips)}:{digest}"}
 
 
 def screen_clips(a) -> tuple[list[dict], dict | None]:

@@ -117,17 +117,21 @@ def class_quotas(available: dict[str, int], weights: dict[str, int], total: int)
 
 def draw(pool: list, seed: str, exclude_families: set[str] = frozenset(),
          stages: tuple[int, ...] = adoption.STAGES, made: dict[str, int] | None = None,
-         min_frames: int = SHORT) -> list[list[dict]]:
+         min_frames: int = SHORT, exact: bool = False) -> list[list[dict]]:
     """The adoption screen's clips, one list per stage: one clip per source family (none of
     `exclude_families`), drawn by `seed`, classes in the pool's clip mix (each stage too), every
-    ladder rung within the 50 % cap, never sealed or held out; each coded at `coded_frames`."""
+    ladder rung within the 50 % cap, never sealed or held out; each coded at `coded_frames`.
+    `exact` (the samples): clips short of `min_frames` are left out before the quotas, so
+    every stage holds exactly its size, or the draw is refused."""
     rng = random.Random(f"nanocodec-adoption-draw:{seed}")
     made = made or {}
-    # a clip short of the short window is left out after the draw (below), so the adoption
-    # draw's sequence stays the one it has always been; a longer `min_frames` filters first
+    # the adoption draw leaves a clip short of the short window out after the draw (below), so
+    # its sequence stays the one it has always been (one clip fewer); a sample filters first
+    # (2026-12-03 review: loop_sample(16, "2026-12-04") gave 15 clips)
+    filter_first = exact or min_frames > SHORT
     candidates = [c for c in sorted(pool, key=lambda c: c.name) if whole_ladder(c)
                   and c.name not in SHORT_DECODES
-                  and (min_frames <= SHORT or c.frames >= min_frames)]
+                  and (not filter_first or c.frames >= max(min_frames, SHORT))]
     weights: dict[str, int] = {}
     families: dict[str, dict[str, list]] = {}
     for clip in candidates:
@@ -155,6 +159,8 @@ def draw(pool: list, seed: str, exclude_families: set[str] = frozenset(),
                 if clip.frames >= SHORT:
                     stage.append(clip_entry(clip, coded_frames(clip, made)))
             taken[content_class] += n
+        if exact and len(stage) != size:
+            raise SystemExit(f"the draw {seed!r} gave {len(stage)} clips, not {size}")
         check_unsealed(stage)
         out.append(stage)
     return out
@@ -167,7 +173,7 @@ def day_sample(n: int, seed: str | None = None, pool: list | None = None,
     if n <= 0:
         return []
     return draw(load_graded_pool() if pool is None else pool, seed or default_seed(),
-                exclude_families, (n,), made, min_frames)[0]
+                exclude_families, (n,), made, min_frames, exact=True)[0]
 
 
 def fixed_list() -> list[dict]:

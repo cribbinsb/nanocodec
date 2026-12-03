@@ -162,6 +162,8 @@ def test_a_long_window_arm_is_one_ledger_row_per_share():
                             "dj_low": -0.5, "dj_high": -0.1}}}
     [row] = quick.ledger_rows({"arms": [arm]}, "test")
     assert row["level"] == quick.INSTRUCTION_FAST_LOOP_LEVEL + quick.LONG_WINDOW_SUFFIX
-    assert row["draw"] == "diagnostic:1/300"
-    [row] = quick.ledger_rows({"arms": [{**arm, "loop": {"seed": "2026-12-03"}}]}, "test")
-    assert row["draw"] == "fast-loop:2026-12-03:1/300"
+    loop = devscreen.loop_record({"seed": "2026-12-03"}, [{"name": "c-w900",
+                                                           "frames_available": 900}])
+    [row] = quick.ledger_rows({"arms": [{**arm, "loop": loop}]}, "test")
+    assert row["draw"] == loop["draw"] + ":1/300"
+    assert row["draw"].startswith("fast-loop:2026-12-03:n1:")

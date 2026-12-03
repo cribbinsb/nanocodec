@@ -92,3 +92,26 @@ def test_the_checked_in_fixed_list_covers_every_class_in_its_first_half():
     first = devclips.fixed_list()[:devclips.LOOP_CLIPS // 2]
     assert len(first) == devclips.LOOP_CLIPS // 2 and all(e["why"] for e in first)
     devclips.check_unsealed([{"name": e["name"], "family": e["name"]} for e in first])
+
+
+def test_the_drawn_half_never_runs_short_on_the_real_pool():
+    """2026-12-03 review: a short clip took a family's quota and was then dropped (15 of 16)."""
+    try:
+        pool = devclips.load_graded_pool()
+    except (OSError, SystemExit, KeyError):
+        pytest.skip("no graded dev pool on this machine")
+    if not pool:
+        pytest.skip("no graded dev pool on this machine")
+    for day in ("2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05",
+                "2026-12-06", "2026-12-07"):
+        for n in (8, 16, 24):
+            assert len(devclips.loop_sample(n, day, pool)) == n, (day, n)
+
+
+def test_a_short_sample_is_an_error_not_a_shortfall(pool, monkeypatch):
+    short = [SimpleNamespace(**{**vars(c), "frames": 100}) if c.name.startswith("pan_") else c
+             for c in pool]
+    sample = devclips.loop_sample(16, "2026-12-03", short)
+    assert len(sample) == 16 and not any(c["content_class"] == "pan" for c in sample)
+    with pytest.raises(SystemExit, match="usable families"):
+        devclips.day_sample(len(CLASSES) * 20, "2026-12-03", short)

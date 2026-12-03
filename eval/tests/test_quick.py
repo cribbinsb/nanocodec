@@ -17,7 +17,7 @@ import box  # noqa: E402
 import devpool  # noqa: E402
 import devscreen  # noqa: E402
 import fleet  # noqa: E402
-from nceval import checkrun, devclips, levels, quick, screen  # noqa: E402
+from nceval import checkrun, devclips, levels, levers, quick, screen  # noqa: E402
 
 BASE, CAND = "nanocodec-av1@faster", "nanocodec-av1@faster~cand"
 RUNGS = (300, 500, 800, 1200)
@@ -258,8 +258,10 @@ def test_the_fast_loop_records_each_clips_half_and_scores_each_half():
                          "b": {"dj_pct": -1.0, "dcpu_pct": -2.0},
                          "c": {"dj_pct": -3.0, "dcpu_pct": 0.0}}}
     got = devscreen.loop_result(loop, {"chips": {"pc": chip}}, 0.5)
-    assert got["halves"][devclips.FIXED]["pc"] == {"clips": 1, "score": 1.0}
-    assert got["halves"][devclips.RANDOM]["pc"] == {"clips": 2, "score": -2.5}
+    assert got["halves"][devclips.FIXED]["pc"] == {"clips": 1, "score": pytest.approx(1.0)}
+    # the mean of log ratios, as the overall score (dJ -2.005 %, dCPU -1.005 %)
+    assert got["halves"][devclips.RANDOM]["pc"] == {"clips": 2,
+                                                    "score": pytest.approx(-2.508, abs=1e-3)}
     assert got["clip_halves"] == loop["halves"] and "evidence" not in got
     named = devscreen.loop_result({"choice": "diagnostic", "evidence": False,
                                    "halves": {"a": "named"}}, {"chips": {}}, 0.5)
@@ -832,3 +834,44 @@ def test_the_local_screens_instruction_check_counts_with_perf_not_callgrind(tmp_
     rec = localscreen.count_instructions(job, tmp_path / "c.yuv", tmp_path / "w")
     assert rec["instructions"] == 1234 and rec["stream_sha256"]
     assert "perf" in seen[0] and not any("valgrind" in a or "callgrind" in a for a in seen[0])
+
+
+def test_each_half_is_aggregated_as_the_overall_score_is():
+    """2026-12-03 review: -20 % and +24 % in dJ, CPU unchanged: overall -0.40 %, and the half
+    report said +2.00 % for the same two clips (arithmetic mean of percentages)."""
+    import math
+    quality = {"a": math.log(0.8), "b": math.log(1.24)}
+    cpu = {"a": 0.0, "b": 0.0}
+    overall = devscreen.chip_score(quality, cpu, ["a", "b"], 0.5)
+    assert overall["score"] == pytest.approx(-0.40, abs=0.005)
+    loop = {"choice": "loop sample", "seed": "s", "halves": {"a": devclips.FIXED,
+                                                             "b": devclips.FIXED}}
+    got = devscreen.loop_result(loop, {"chips": {"pc": overall}}, 0.5)
+    assert got["halves"][devclips.FIXED]["pc"]["score"] == pytest.approx(overall["score"])
+
+
+def test_distinct_fast_loops_get_distinct_ledger_rows(tmp_path, monkeypatch):
+    """2026-12-03 review: an 8- and a 16-clip loop on one seed shared a row id, and every
+    named diagnostic run was `diagnostic`; the second was dropped silently."""
+    def arm(loop):
+        return {"codec": "av1", "preset": "medium", "params": ["a.b=1"], "base_params": [],
+                "verdict": devscreen.FAST_BETTER_INSTR, "k": 0.4, "commit": "c" * 40,
+                "cpu_measure": devscreen.CPU_INSTRUCTIONS, "loop": loop, "missing": {},
+                "chips": {"pc": {"score": -0.2, "dj_pct": -0.3, "dcpu_pct": 0.25, "clips": 8,
+                                 "dj_low": -0.5, "dj_high": -0.1}}}
+    clips = lambda n: [{"name": f"c{i}", "frames_available": 150} for i in range(n)]
+    loops = [devscreen.loop_record({"choice": "loop sample", "seed": "2026-12-03"}, clips(8)),
+             devscreen.loop_record({"choice": "loop sample", "seed": "2026-12-03"}, clips(16)),
+             devscreen.loop_record({"choice": "diagnostic", "evidence": False}, clips(2)),
+             devscreen.loop_record({"choice": "diagnostic", "evidence": False},
+                                   [{"name": "x", "frames_available": 150}])]
+    rows = [quick.ledger_rows({"arms": [arm(loop)]}, "t")[0] for loop in loops]
+    assert len({r["id"] for r in rows}) == 4
+    assert rows[0]["draw"].startswith("fast-loop:2026-12-03:n8:")
+    assert rows[2]["draw"].startswith("diagnostic:n2:")
+    path = tmp_path / "levers.jsonl"
+    assert levers.append(rows[:1], path) == 1
+    assert levers.append(rows[:1], path) == 0  # the same measurement again: kept once
+    with pytest.raises(levers.LedgerCollision, match=rows[0]["id"]):
+        levers.append([{**rows[0], "j": 1.5}, rows[1]], path)  # a different one: never silent
+    assert levers.append(rows[1:2], path) == 0  # the rows beside it were written

@@ -167,8 +167,7 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
             levels = (None, INSTRUCTION_FAST_LOOP_LEVEL)
         level = levels[0] if draw else levels[1]
         loop = arm.get("loop") or {}
-        draw_name = (f"adoption:{draw['seed']}" if draw else
-                     f"fast-loop:{loop['seed']}" if loop.get("seed") else "diagnostic")
+        draw_name = f"adoption:{draw['seed']}" if draw else loop.get("draw", "dev-screen")
         if arm.get("key_period"):  # tools/bench/longwindow.py
             level += LONG_WINDOW_SUFFIX
             draw_name += f":1/{arm['key_period']}"

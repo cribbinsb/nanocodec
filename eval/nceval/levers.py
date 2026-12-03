@@ -167,22 +167,49 @@ def read_rows(path: Path) -> list[dict]:
     return rows
 
 
+class LedgerCollision(ValueError):
+    """Rows whose id the ledger holds with a different measurement: never dropped silently."""
+
+
+#: What a row's measurement is, for telling a re-record from a collision (`append`).
+MEASUREMENT_FIELDS = (*MEASURED, "n", "verdict")
+
+
+def measurement(row: dict) -> tuple:
+    stored = compact(row)
+    return tuple(stored.get(f) for f in MEASUREMENT_FIELDS)
+
+
 def append(rows: list[dict], path: Path | None = None) -> int:
-    """Append rows whose id the file lacks (under a lock); returns how many were new."""
+    """Append rows whose id the file lacks (under a lock); returns how many were new. A row
+    whose id is there with the same measurement is a re-record (a resumed judge) and is kept
+    once; one with a different measurement is a collision: the other rows are written, then
+    LedgerCollision names it (the first row stays; 2026-12-03: two fast loops of one seed
+    shared an id and the second was dropped without a word)."""
     path = path or spool_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+") as out:
         fcntl.flock(out, fcntl.LOCK_EX)
         out.seek(0)
-        seen = {json.loads(line)["id"] for line in out if line.strip()}
-        new = []
+        seen = {}
+        for line in out:
+            if line.strip():
+                stored = json.loads(line)
+                seen[stored["id"]] = measurement(stored)
+        new, collisions = [], []
         for row in rows:
             if row["id"] not in seen:
-                seen.add(row["id"])
+                seen[row["id"]] = measurement(row)
                 new.append(row)
+            elif seen[row["id"]] != measurement(row):
+                collisions.append(row["id"])
         out.seek(0, os.SEEK_END)
         for row in new:
             out.write(json.dumps(compact(row), separators=(",", ":")) + "\n")
+    if collisions:
+        raise LedgerCollision(f"{len(collisions)} row(s) not recorded: the ledger {path} "
+                              f"holds their id with a different measurement (the first is "
+                              f"kept): {', '.join(collisions)}")
     return len(new)
 
 
