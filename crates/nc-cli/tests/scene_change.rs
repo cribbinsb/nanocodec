@@ -11,29 +11,38 @@
 //! earlier input, cell for cell, or the reader is wrong. Which earlier
 //! input follows from the structure (the previous one on a flat stream, two
 //! or four back on a layered base frame, the key after a key, the last
-//! coded one after held repeats), and each structure asserts its own.
+//! coded one after held repeats, the top spatial layer's own previous
+//! input), and each structure asserts its own. A change of the coded size
+//! ([`the_scene_change_follows_a_coded_resize`]) keeps the grid: on the new
+//! geometry at once, and exact again from the second frame.
 //!
 //! The frame scalars read from the same levels are asserted on three
 //! contents per codec ([`check_scalars`]): a pan (the camera's motion at
 //! the reference's distance, and a change that motion compensation
 //! removes), a noisy still (a change that it does not) and a cut (the key).
+//! A frame that ran no quarter-level search of its own (its search centres
+//! were seeds: a disposable frame under `analysis.hme_from_seed`, a spatial
+//! enhancement layer) has no evidence for the two scalars read from that
+//! search, and they are `None` ([`check_seeded`], [`check_spatial`]): the
+//! adaptive structure then keeps its average and the cut test has no cost.
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, FrameType, LevelSad, ParamOverrides,
     RateControlConfig, Scene, StreamSignal,
 };
 
-const WIDTH: usize = 128;
-const HEIGHT: usize = 64;
+/// Size of the grid streams' inputs.
+const SIZE: (usize, usize) = (128, 64);
 const FRAMES: usize = 13;
 /// Low enough that the reconstructions differ visibly from their sources.
 const TARGET_BPS: u64 = 40_000;
 const BLOCK: usize = 8;
 
-/// Input `index`: a texture with temporal noise on the left, a texture
-/// moving 3 samples a frame on the right, and a level of its own.
-fn frame(index: usize) -> Picture {
-    let mut picture = Picture::new(WIDTH, HEIGHT, 0).unwrap();
+/// Input `index` of `width` x `height`: a texture with temporal noise on
+/// the left, a texture moving 3 samples a frame on the right, and a level
+/// of its own.
+fn frame((width, height): (usize, usize), index: usize) -> Picture {
+    let mut picture = Picture::new(width, height, 0).unwrap();
     for plane in PlaneIndex::ALL {
         let mut view = picture.plane_mut(plane).view_mut();
         for y in 0..view.height() {
@@ -41,7 +50,7 @@ fn frame(index: usize) -> Picture {
                 let noise = ((x * 31 + y * 17 + index * 101) % 7) as f64 / 3.;
                 *v = if plane != PlaneIndex::Y {
                     128
-                } else if x < WIDTH / 2 {
+                } else if x < width / 2 {
                     let (xf, yf) = (x as f64, y as f64);
                     (100. + 2. * index as f64 + 40. * (xf * 0.7 + yf * 0.3).sin() + noise) as u8
                 } else {
@@ -55,13 +64,26 @@ fn frame(index: usize) -> Picture {
     picture
 }
 
-/// The half level of `picture`'s luma: the rounded mean of each 2x2 box.
-fn half_level(picture: &Picture) -> Vec<Vec<u32>> {
-    let luma = picture.plane(PlaneIndex::Y).view();
-    let at = |x: usize, y: usize| u32::from(luma.row(y)[x]);
-    (0..HEIGHT / 2)
+/// Samples, row by row.
+type Samples = Vec<Vec<u32>>;
+
+/// The luma of `picture`.
+fn luma(picture: &Picture) -> Samples {
+    let view = picture.plane(PlaneIndex::Y).view();
+    (0..picture.height())
         .map(|y| {
-            (0..WIDTH / 2)
+            let row = &view.row(y)[..picture.width()];
+            row.iter().map(|&v| u32::from(v)).collect()
+        })
+        .collect()
+}
+
+/// `samples` at half the size: the rounded mean of each 2x2 box.
+fn halved(samples: &Samples) -> Samples {
+    let at = |x: usize, y: usize| samples[y][x];
+    (0..samples.len() / 2)
+        .map(|y| {
+            (0..samples[0].len() / 2)
                 .map(|x| {
                     let sum = at(2 * x, 2 * y) + at(2 * x + 1, 2 * y);
                     (sum + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1) + 2) / 4
@@ -74,10 +96,15 @@ fn half_level(picture: &Picture) -> Vec<Vec<u32>> {
 /// Every 8x8 cell's change between inputs `a` and `b`, source against
 /// source at the half level, on the luma scale of `scale`: by plain sums.
 fn scene_grid(a: &Picture, b: &Picture, scale: LevelSad) -> Vec<u16> {
-    let (a, b) = (half_level(a), half_level(b));
+    level_grid(&halved(&luma(a)), &halved(&luma(b)), scale)
+}
+
+/// [`scene_grid`] of two inputs given by their half levels `a` and `b`.
+fn level_grid(a: &Samples, b: &Samples, scale: LevelSad) -> Vec<u16> {
+    let (rows, cols) = (2 * a.len() / BLOCK, 2 * a[0].len() / BLOCK);
     let mut grid = Vec::new();
-    for row in 0..HEIGHT / BLOCK {
-        for col in 0..WIDTH / BLOCK {
+    for row in 0..rows {
+        for col in 0..cols {
             let mut sad = 0;
             for y in row * 4..row * 4 + 4 {
                 for x in col * 4..col * 4 + 4 {
@@ -125,43 +152,53 @@ fn encoder<B: CodecBackend>(
     .unwrap()
 }
 
-/// Code [`FRAMES`] inputs of `codec`'s Default with `params` on top (each input `repeats` times in a row), and after
-/// every frame that reports a scene grid find the one earlier input the
-/// grid was measured against: `(frame, that input)` for each such frame.
-/// Panics on a grid that is no earlier input's.
+/// The scene grid of the frame `encoder` analysed last, with its scale:
+/// every cell's change on the 8x8 grid of a `width` x `height` picture,
+/// where the frame measured one for each of them and for no cell past them.
+fn last_grid<B: CodecBackend>(
+    encoder: &Encoder<B>,
+    (width, height): (usize, usize),
+) -> Option<(Vec<u16>, LevelSad)> {
+    let scene = encoder.last_scene()?;
+    let scale = scene.change_scale()?;
+    let cells = (width / BLOCK) * (height / BLOCK);
+    let grid: Option<Vec<u16>> = (0..cells)
+        .map(|cell| scene.change(cell).map(|sad| sad.luma() as u16))
+        .collect();
+    grid.filter(|_| scene.change(cells).is_none())
+        .map(|grid| (grid, scale))
+}
+
+/// Code [`FRAMES`] inputs of `size` with `codec`'s Default and `params` on
+/// top (each input `repeats` times in a row), and after every frame that
+/// reports a scene grid find the one earlier input the grid was measured
+/// against: `(frame, that input)` for each such frame. Panics on a grid
+/// that is no earlier input's.
 fn references<B: CodecBackend>(
     codec: Codec,
+    size: (usize, usize),
     params: &[(&str, f32)],
     (temporal_layers, repeats, intra_period): (u8, usize, u32),
 ) -> Vec<(usize, usize)> {
-    let mut encoder = encoder::<B>(
-        codec,
-        (WIDTH, HEIGHT),
-        params,
-        temporal_layers,
-        intra_period,
-    );
+    let mut encoder = encoder::<B>(codec, size, params, temporal_layers, intra_period);
     encoder
         .set_rate_control(RateControlConfig::new(TARGET_BPS))
         .unwrap();
-    let inputs: Vec<Picture> = (0..FRAMES).map(|i| frame(i / repeats * repeats)).collect();
+    let inputs: Vec<Picture> = (0..FRAMES)
+        .map(|i| frame(size, i / repeats * repeats))
+        .collect();
     let mut found = Vec::new();
-    let mut last_grid: Option<Vec<u16>> = None;
+    let mut last: Option<Vec<u16>> = None;
     for (index, input) in inputs.iter().enumerate() {
         encoder.encode(input);
-        let scene = encoder.last_scene();
-        let scale = scene.and_then(Scene::change_scale);
         // Every cell's change, where the frame measured one.
-        let grid: Option<Vec<u16>> = scale.and(scene).and_then(|scene| {
-            (0..(WIDTH / BLOCK) * (HEIGHT / BLOCK))
-                .map(|cell| scene.change(cell).map(|sad| sad.luma() as u16))
-                .collect()
-        });
+        let grid = last_grid(&encoder, size);
         // A held input is not analysed again: the grid is the last one's.
-        if grid.is_none() || grid == last_grid && repeats > 1 {
+        let Some((grid, scale)) =
+            grid.filter(|(grid, _)| last.as_ref() != Some(grid) || repeats == 1)
+        else {
             continue;
-        }
-        let (grid, scale) = (grid.unwrap(), scale.expect("a grid has its scale"));
+        };
         let of = (0..index)
             .rev()
             .find(|&earlier| scene_grid(input, &inputs[earlier], scale) == grid);
@@ -169,7 +206,7 @@ fn references<B: CodecBackend>(
             panic!("{codec:?} {params:?}: frame {index}'s scene change is against no earlier input")
         });
         found.push((index, of));
-        last_grid = Some(grid);
+        last = Some(grid);
     }
     found
 }
@@ -179,7 +216,7 @@ fn check_codec<B: CodecBackend>(codec: Codec) {
     let name = format!("{codec:?}");
     // A codec's Default may layer or hold by itself (H.264's does).
     let flat = [("layers.count", 1.), ("hold.enable", 0.)];
-    let chain = references::<B>(codec, &flat, (1, 1, 1000));
+    let chain = references::<B>(codec, SIZE, &flat, (1, 1, 1000));
     assert!(chain.len() >= FRAMES - 3, "{name} flat: {chain:?}");
     assert!(
         chain.iter().all(|&(i, of)| of + 1 == i),
@@ -187,11 +224,11 @@ fn check_codec<B: CodecBackend>(codec: Codec) {
     );
 
     let twice = [flat[0], flat[1], ("debug.recode_identity", 1.)];
-    let recoded = references::<B>(codec, &twice, (1, 1, 1000));
+    let recoded = references::<B>(codec, SIZE, &twice, (1, 1, 1000));
     assert_eq!(recoded, chain, "{name} re-coded");
 
     // Keys every 4 frames: the frame after a key is measured against it.
-    let keyed = references::<B>(codec, &flat, (1, 1, 4));
+    let keyed = references::<B>(codec, SIZE, &flat, (1, 1, 4));
     assert!(keyed.len() >= FRAMES / 2, "{name} keys: {keyed:?}");
     assert!(
         keyed.iter().all(|&(i, of)| of + 1 == i),
@@ -204,7 +241,7 @@ fn check_codec<B: CodecBackend>(codec: Codec) {
             ("layers.adaptive", 0.),
             ("hold.enable", 0.),
         ];
-        let found = references::<B>(codec, &layered, (layers, 1, 1000));
+        let found = references::<B>(codec, SIZE, &layered, (layers, 1, 1000));
         assert!(found.len() >= FRAMES / 2, "{name} L1T{layers}: {found:?}");
         // A base frame is measured against the base frame before it, a
         // whole period back; the frames between against a nearer one.
@@ -227,15 +264,48 @@ fn check_codec<B: CodecBackend>(codec: Codec) {
     // The codec's own Default structure (adaptive layers where it has
     // them), and held repeats: whatever it chooses, each grid is one
     // earlier input's.
-    let own = references::<B>(codec, &[], (1, 1, 1000));
+    let own = references::<B>(codec, SIZE, &[], (1, 1, 1000));
     assert!(own.len() >= FRAMES / 3, "{name} default structure: {own:?}");
     let held = [
         ("layers.count", 1.),
         ("hold.enable", 1.),
         ("hold.code_skip", 1.),
     ];
-    let repeated = references::<B>(codec, &held, (1, 2, 1000));
+    let repeated = references::<B>(codec, SIZE, &held, (1, 2, 1000));
     assert!(repeated.len() >= FRAMES / 4, "{name} repeats: {repeated:?}");
+}
+
+/// Spatial layers of `codec` (`layers` of them, each twice the one below):
+/// the encoder's last scene is the top layer's, which reads the stream-size
+/// input in place and is measured against its own previous input's source,
+/// never against the lower layer it also predicts from.
+fn check_spatial<B: CodecBackend>(codec: Codec, layers: u8) {
+    let name = format!("{codec:?} L{layers}T1");
+    let size = (SIZE.0 << (layers - 1), SIZE.1 << (layers - 1));
+    let spatial = [
+        ("spatial.layers", f32::from(layers)),
+        ("layers.count", 1.),
+        ("hold.enable", 0.),
+    ];
+    let chain = references::<B>(codec, size, &spatial, (1, 1, 1000));
+    assert!(chain.len() >= FRAMES - 3, "{name}: {chain:?}");
+    assert!(
+        chain.iter().all(|&(i, of)| of + 1 == i),
+        "{name}: {chain:?}"
+    );
+
+    // The top layer's search centres are the lower layer's vectors
+    // (`Analyzer::analyze_source_spatial`): it runs no quarter-level search
+    // of its own, so on a pan (every superblock searched) the two scalars
+    // read from that search have no evidence.
+    let pan = scalars::<B>(codec, (Content::Pan, FRAMES), &spatial, 1);
+    for (index, frame) in pan.iter().enumerate() {
+        assert_eq!(
+            (frame.compensable, frame.residual),
+            (None, None),
+            "{name} pan {index}: {pan:?}"
+        );
+    }
 }
 
 /// Size of the scalar contents: 5 x 3 superblocks of 64, so the frame
@@ -248,6 +318,11 @@ const WIDE_BPS: u64 = 150_000;
 const PAN: usize = 4;
 /// The cut's frame.
 const CUT: usize = 7;
+/// The first moving frame of [`Content::StillThenPan`].
+const PAN_START: usize = 8;
+/// Frames of the adaptive structure's streams: the pan lasts long enough
+/// for the structure's slow average to pass its limit.
+const LONG_FRAMES: usize = 64;
 
 /// What the scalar streams show.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -258,6 +333,9 @@ enum Content {
     NoisyStill,
     /// A fixed scene, another one from frame [`CUT`] on.
     Cut,
+    /// A fixed texture, moving as [`Content::Pan`] from frame
+    /// [`PAN_START`] on.
+    StillThenPan,
 }
 
 /// A smooth two-dimensional texture, visible at the quarter level.
@@ -275,6 +353,9 @@ fn wide_frame(content: Content, index: usize) -> Picture {
             for (x, v) in view.row_mut(y).iter_mut().enumerate() {
                 *v = match (plane, content) {
                     (PlaneIndex::Y, Content::Pan) => texture(x + PAN * index, y) as u8,
+                    (PlaneIndex::Y, Content::StillThenPan) => {
+                        texture(x + PAN * index.saturating_sub(PAN_START - 1), y) as u8
+                    }
                     (PlaneIndex::Y, Content::NoisyStill) => {
                         let noise = (x * 31 + y * 17 + index * 101) % 7;
                         (texture(x, y) + noise as f64 - 3.) as u8
@@ -293,14 +374,23 @@ fn wide_frame(content: Content, index: usize) -> Picture {
     picture
 }
 
-/// One coded frame's type and scalars: the camera's horizontal motion, the
-/// compensable share and the noisy-still residual.
-type Scalars = (FrameType, Option<f32>, Option<f32>, Option<f32>);
+/// One coded frame's type, temporal layer and scalars.
+#[derive(Debug, Clone, Copy)]
+struct Scalars {
+    frame_type: FrameType,
+    layer: u8,
+    /// The camera's horizontal motion.
+    camera: Option<f32>,
+    /// `Scene::compensable_share`.
+    compensable: Option<f32>,
+    /// `Scene::noisy_still_residual`.
+    residual: Option<f32>,
+}
 
-/// Code [`FRAMES`] inputs of `content` and report each frame's scalars.
+/// Code `frames` inputs of `content` and report each frame's scalars.
 fn scalars<B: CodecBackend>(
     codec: Codec,
-    content: Content,
+    (content, frames): (Content, usize),
     params: &[(&str, f32)],
     temporal_layers: u8,
 ) -> Vec<Scalars> {
@@ -308,16 +398,17 @@ fn scalars<B: CodecBackend>(
     encoder
         .set_rate_control(RateControlConfig::new(WIDE_BPS))
         .unwrap();
-    (0..FRAMES)
+    (0..frames)
         .map(|index| {
             let coded = encoder.encode(&wide_frame(content, index));
             let scene = encoder.last_scene();
-            (
-                coded.metadata.frame_type,
-                scene.and_then(Scene::camera_motion).map(|camera| camera.tx),
-                scene.and_then(Scene::compensable_share),
-                scene.and_then(Scene::noisy_still_residual),
-            )
+            Scalars {
+                frame_type: coded.metadata.frame_type,
+                layer: coded.metadata.temporal_layer,
+                camera: scene.and_then(Scene::camera_motion).map(|camera| camera.tx),
+                compensable: scene.and_then(Scene::compensable_share),
+                residual: scene.and_then(Scene::noisy_still_residual),
+            }
         })
         .collect()
 }
@@ -329,18 +420,20 @@ fn check_scalars<B: CodecBackend>(codec: Codec) {
 
     // A pan: the camera moves by the pan, and most of the change is
     // compensated (the structure's limit on the share is 0.40).
-    let pan = scalars::<B>(codec, Content::Pan, &flat, 1);
-    for (index, &(_, camera, share, residual)) in pan.iter().enumerate().skip(1) {
-        let camera = camera.unwrap_or_else(|| panic!("{name} pan {index}: no camera motion"));
+    let pan = scalars::<B>(codec, (Content::Pan, FRAMES), &flat, 1);
+    for (index, frame) in pan.iter().enumerate().skip(1) {
+        let camera = frame
+            .camera
+            .unwrap_or_else(|| panic!("{name} pan {index}: no camera motion"));
         assert!(
             (camera.abs() - PAN as f32).abs() < 1.,
             "{name} pan {index}: {pan:?}"
         );
         assert!(
-            share.is_some_and(|s| s > 0.40),
+            frame.compensable.is_some_and(|s| s > 0.40),
             "{name} pan {index}: {pan:?}"
         );
-        assert!(residual.is_some(), "{name} pan {index}: {pan:?}");
+        assert!(frame.residual.is_some(), "{name} pan {index}: {pan:?}");
     }
 
     // The same pan in two layers: a base frame measures two frames' motion.
@@ -349,10 +442,10 @@ fn check_scalars<B: CodecBackend>(codec: Codec) {
         ("layers.adaptive", 0.),
         ("hold.enable", 0.),
     ];
-    let pan = scalars::<B>(codec, Content::Pan, &layered, 2);
+    let pan = scalars::<B>(codec, (Content::Pan, FRAMES), &layered, 2);
     let moved = |frames: usize| {
         pan.iter()
-            .filter_map(|&(_, camera, ..)| camera)
+            .filter_map(|frame| frame.camera)
             .filter(|camera| (camera.abs() - (frames * PAN) as f32).abs() < 1.)
             .count()
     };
@@ -364,18 +457,18 @@ fn check_scalars<B: CodecBackend>(codec: Codec) {
 
     // A noisy still: no camera motion, and nothing is compensated (the
     // noisy-still gate's limit on the share is 0.03).
-    let still = scalars::<B>(codec, Content::NoisyStill, &flat, 1);
-    for (index, &(_, camera, share, residual)) in still.iter().enumerate().skip(1) {
+    let still = scalars::<B>(codec, (Content::NoisyStill, FRAMES), &flat, 1);
+    for (index, frame) in still.iter().enumerate().skip(1) {
         assert!(
-            camera.is_some_and(|c| c.abs() < 0.5),
+            frame.camera.is_some_and(|c| c.abs() < 0.5),
             "{name} still {index}: {still:?}"
         );
         assert!(
-            share.is_some_and(|s| s < 0.03),
+            frame.compensable.is_some_and(|s| s < 0.03),
             "{name} still {index}: {still:?}"
         );
         assert!(
-            residual.is_some_and(|r| r > 0.),
+            frame.residual.is_some_and(|r| r > 0.),
             "{name} still {index}: {still:?}"
         );
     }
@@ -387,11 +480,121 @@ fn check_scalars<B: CodecBackend>(codec: Codec) {
         ("scene.detect", 1.),
         ("scene.min_key_interval", 1.),
     ];
-    let cut = scalars::<B>(codec, Content::Cut, &detect, 1);
-    let keys: Vec<usize> = (0..FRAMES)
-        .filter(|&index| cut[index].0 == FrameType::Key)
-        .collect();
-    assert_eq!(keys, [0, CUT], "{name} cut: {cut:?}");
+    let cut = scalars::<B>(codec, (Content::Cut, FRAMES), &detect, 1);
+    assert_eq!(keys(&cut), [0, CUT], "{name} cut: {cut:?}");
+}
+
+/// The frames of `stream` coded as keys.
+fn keys(stream: &[Scalars]) -> Vec<usize> {
+    (0..stream.len())
+        .filter(|&index| stream[index].frame_type == FrameType::Key)
+        .collect()
+}
+
+/// The disposable-frame lever (`params/analysis.rs`): the frames nothing
+/// references are the non-base frames (at any quantizer: VP9's Default
+/// makes every frame base at a fine one), and centre their search on the
+/// previous frame's vectors instead of a quarter-level search of their own
+/// (`Analyzer::reuses_hme_seeds`).
+const SEEDED: [(&str, f32); 3] = [
+    ("decision.nonbase_disposable_only", 1.),
+    ("decision.nonbase_min_quantizer", 0.),
+    ("nonbase.analysis.hme_from_seed", 1.),
+];
+
+/// `params` with the lever on.
+fn seeded(params: &[(&'static str, f32)]) -> Vec<(&'static str, f32)> {
+    [params, &SEEDED[..]].concat()
+}
+
+/// `codec`'s seeded frames: their two scalars and what the engine does
+/// without them.
+fn check_seeded<B: CodecBackend>(codec: Codec) {
+    let name = format!("{codec:?}");
+    let layered = [
+        ("layers.count", 2.),
+        ("layers.adaptive", 0.),
+        ("hold.enable", 0.),
+    ];
+
+    // A pan in two fixed layers: a top-layer frame after a searched frame
+    // is seeded, every superblock of a pan is searched, and a search from a
+    // seed measured nothing at the quarter level
+    // (`MotionAnalysis::compensable_share`): no share, no residual. The
+    // base frames search their own levels and have both.
+    let pan = scalars::<B>(codec, (Content::Pan, FRAMES), &seeded(&layered), 2);
+    for (index, frame) in pan.iter().enumerate().skip(2) {
+        let measured = (frame.compensable.is_some(), frame.residual.is_some());
+        let base = frame.layer == 0;
+        assert_eq!(measured, (base, base), "{name} seeded pan {index}: {pan:?}");
+    }
+    assert!(
+        pan.iter().skip(2).filter(|frame| frame.layer > 0).count() >= FRAMES / 3,
+        "{name} seeded pan: {pan:?}"
+    );
+
+    // A cut on a seeded frame: the cut test reads the residual
+    // (`FrameCosts::of`), so that frame has no cost and is coded as
+    // planned; the base frame after it searches its own levels, sees the
+    // cut and is the key.
+    assert_eq!(CUT % 2, 1, "the cut is on a top-layer frame");
+    let detect = [
+        layered[0],
+        layered[1],
+        layered[2],
+        ("scene.detect", 1.),
+        ("scene.min_key_interval", 1.),
+    ];
+    let cut = scalars::<B>(codec, (Content::Cut, FRAMES), &seeded(&detect), 2);
+    assert_eq!(keys(&cut), [0, CUT + 1], "{name} seeded cut: {cut:?}");
+
+    check_seeded_structure::<B>(codec);
+}
+
+/// The adaptive structure with only its compensable-share gate live
+/// (`TemporalStructure::choose_pattern`), on a still scene that starts to
+/// pan. Its running average of the share takes a frame's value only where
+/// the frame has one (`TemporalStructure::observe`). Searched, the
+/// top-layer frames of the pan raise the average past the limit and the
+/// stream turns flat. Seeded, they have no share (and the base frames, two
+/// frames from their reference, never carry one): the average stays where
+/// the still scene left it and the stream stays layered.
+fn check_seeded_structure<B: CodecBackend>(codec: Codec) {
+    let name = format!("{codec:?}");
+    let adaptive = [
+        ("layers.count", 2.),
+        ("layers.adaptive", 1.),
+        ("layers.adaptive_max_compensable", 0.40),
+        ("layers.adaptive_max_camera_motion", 64.),
+        ("layers.adaptive_max_camera_jitter", 64.),
+        ("layers.adaptive_max_noise_residual", 64.),
+        ("layers.adaptive_max_inheritance_loss", 4.),
+        ("layers.adaptive_max_repeat_share", 1.),
+        ("layers.adaptive_max_static", 1.),
+        ("layers.adaptive_min_still", 0.),
+        ("layers.adaptive_min_quantizer", 0.),
+        ("hold.enable", 0.),
+    ];
+    let content = (Content::StillThenPan, LONG_FRAMES);
+    let top_layer = |stream: &[Scalars], frames: std::ops::Range<usize>| {
+        frames.filter(|&index| stream[index].layer > 0).count()
+    };
+    let end = LONG_FRAMES - FRAMES..LONG_FRAMES;
+    let searched = scalars::<B>(codec, content, &adaptive, 2);
+    assert!(
+        top_layer(&searched, 0..PAN_START) > 0,
+        "{name} searched: never layered: {searched:?}"
+    );
+    assert_eq!(
+        top_layer(&searched, end.clone()),
+        0,
+        "{name} searched: still layered: {searched:?}"
+    );
+    let seeded = scalars::<B>(codec, content, &seeded(&adaptive), 2);
+    assert!(
+        top_layer(&seeded, end.clone()) >= end.len() / 2,
+        "{name} seeded: not layered to the end: {seeded:?}"
+    );
 }
 
 #[test]
@@ -402,6 +605,70 @@ fn the_frame_scalars_follow_the_scene_in_every_codec() {
     check_scalars::<nc_av1::Av1Backend>(Codec::Av1);
     check_scalars::<nc_vp9::Vp9Backend>(Codec::Vp9);
     check_scalars::<nc_av2::Av2Backend>(Codec::Av2);
+}
+
+#[test]
+fn seeded_frames_have_no_search_scalars_in_every_codec() {
+    check_seeded::<nc_h264::H264Backend>(Codec::H264);
+    check_seeded::<nc_hevc::HevcBackend>(Codec::Hevc);
+    check_seeded::<nc_vvc::VvcBackend>(Codec::Vvc);
+    check_seeded::<nc_av1::Av1Backend>(Codec::Av1);
+    check_seeded::<nc_vp9::Vp9Backend>(Codec::Vp9);
+    check_seeded::<nc_av2::Av2Backend>(Codec::Av2);
+}
+
+/// Spatial layers are AV1's (two or three) and VP9's (two):
+/// `CodecBackend::max_spatial_layers`.
+#[test]
+fn the_top_spatial_layer_is_measured_against_its_own_previous_input() {
+    check_spatial::<nc_av1::Av1Backend>(Codec::Av1, 2);
+    check_spatial::<nc_av1::Av1Backend>(Codec::Av1, 3);
+    check_spatial::<nc_vp9::Vp9Backend>(Codec::Vp9, 2);
+}
+
+/// The frames the coded size changes at: to half the stream size, and back.
+const HALVED_AT: usize = 4;
+const RESTORED_AT: usize = 9;
+
+/// `Encoder::set_coded_resolution` (scaled references: AV1's) resamples
+/// the analyzer's stored source levels to the new size
+/// (`Analyzer::resize`), so the frame at the switch still has a reference
+/// to measure against: a grid on the new geometry at once, a resampled
+/// level's (not asserted cell for cell). From the next frame on both
+/// levels are the coded-size sources' own, and the grid is exact again: at
+/// half size the coded source is the input's 2x2 means
+/// (`Dsp::downscale_2x`).
+#[test]
+fn the_scene_change_follows_a_coded_resize() {
+    let flat = [("layers.count", 1.), ("hold.enable", 0.)];
+    let mut encoder = encoder::<nc_av1::Av1Backend>(Codec::Av1, SIZE, &flat, 1, 1000);
+    encoder
+        .set_rate_control(RateControlConfig::new(TARGET_BPS))
+        .unwrap();
+    let half = (SIZE.0 / 2, SIZE.1 / 2);
+    let mut size = SIZE;
+    // The coded source's half level of the previous input.
+    let mut previous: Option<Samples> = None;
+    for index in 0..FRAMES {
+        let switched = index == HALVED_AT || index == RESTORED_AT;
+        if switched {
+            size = if index == HALVED_AT { half } else { SIZE };
+            encoder.set_coded_resolution(size.0, size.1).unwrap();
+        }
+        let input = frame(SIZE, index);
+        encoder.encode(&input);
+        let input = luma(&input);
+        let coded = if size == SIZE { input } else { halved(&input) };
+        let level = halved(&coded);
+        if let Some(previous) = previous.as_ref() {
+            let (grid, scale) = last_grid(&encoder, size)
+                .unwrap_or_else(|| panic!("frame {index}: no scene grid at {size:?}"));
+            if !switched {
+                assert_eq!(grid, level_grid(&level, previous, scale), "frame {index}");
+            }
+        }
+        previous = Some(level);
+    }
 }
 
 #[test]
