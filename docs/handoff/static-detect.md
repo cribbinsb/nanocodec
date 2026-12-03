@@ -649,61 +649,78 @@ the three frame-level motion scalars (structure residual, compensable share, the
 fit's vectors) from source-level matches (`scene_matches`) on the sampled rows only (a
 whole frame costs about 370 Ir a moving block).
 
-**Ordered by the coordinator at 03:50, NOT STARTED (hand-over point: this agent's context
-ran out): the three frame-level motion scalars read source against source.** The noisy-still
-gate's residual (`MotionAnalysis::scene_residual_per_sample`), the compensable share
-(`compensable_share`, today from `sb` SADs against the reconstruction) and the global fit's
-camera motion (`global::fit` on `aggregated[2]`) are "did the scene move" readers. Design
-worked out, with the measured facts it rests on:
+**OWNER ORDER, 2026-12-03 03:50-04:05: ONE BUNDLE, NOT STARTED (hand-over point: this
+agent's context ran out at 04:10). It replaces every plan above it in this file**, the
+codec-by-codec switch, the screens gating it and the sampled-rows design included. The
+queued HEVC / AV1 switch screens are cancelled. Nothing of the bundle is in the tree; the
+worktree `recon-hevc` (branch `work/recon-main`) is clean at main.
 
-- One sparse sample for all three, in `source_match.rs`: on every frame against a
-  reconstruction with a scene grid, match the blocks of ONE block row per sampled superblock
-  row (`RowSample`, the first 8x8 row of each sampled SB row) source against source, by the
-  existing `matched_under`. The whole-frame `scene_matches` stays for the frames a per-block
-  reader asks for; the sparse sample is its subset (keep which rows are measured beside the
-  vector, e.g. a `rows: RowSample`-like field, and let `SceneBlocks` refuse a sparse one).
-- Cost: a match is about 370 Ir a moving block with phase levels, 890 without. 720p, H.264
-  veryfast (`analysis.frame_sample_rows = 4`: 3 SB rows): 480 blocks, at most 0.18 M Ir
-  plus the levels; where the preset samples every row (the default) 12 rows, 1,920 blocks,
-  0.7 M. The input side of a match lies within the block's own rows plus one luma line (the
-  reference side carries the displacement), so `PhaseLevels::build` needs only those bands:
-  about 8 k Ir a band and phase. Target from the coordinator: under 0.5 % of a frame at
-  H.264 veryfast and AV1 fast; state the row share and the Ir.
-- The scalars from it: residual = sum of the matches (each already the smaller of match and
-  zero term) per sample; compensable = sum(zero - match) / sum(zero) over the same blocks
-  (source analysis sums per superblock, `me_dist[0].min(zz_sad)`: compare, do not assume);
-  the global fit takes a block's vector as zero where no sampled cell under it beats its
-  zero term (the fit's field is 32x32: decide the mapping by measurement).
-- Acceptance (coordinator): on the crowd clip, a moving-camera clip and a still noisy one,
-  each scalar within a few percent of source analysis' at reference distances 1, 2 and 4
-  (`layers.count=3 layers.adaptive=0`), and the adaptive structure frame by frame equal to
-  source analysis' (`scratch/recon-hevc/readers/layers.py` prints the layers; the residual
-  and camera motion need a rate-log column or the label dump); a synthetic test where it
-  can be. Then H.264 medium dJ on the crowd clip; the AV1 medium reader behind that clip's
-  +9.5 % (static share 0.33 / 0.48; first refinement frame QP 157 against 123: which reader
-  sets that QP); fast loops at H.264 slow / slower and AV1 medium; screens at H.264
-  veryfast and medium and AV1 medium before landing (their streams change); if H.264 slow
-  and slower recover, screen and switch them.
+1. **One analysis path.** Every codec and preset analyses on the reconstruction. Delete
+   `analysis.recon_reference` (25 lines of crates, 27 files with docs and tools), its pins
+   (AV1 veryfast / faster / slow / slower, H.264 slow / slower) and defaults,
+   `ReferenceSource` (41 lines, 9 files), the source-frame copies (`SourceFrame`,
+   `retains_input`, `copy_into`: 50 lines, 20 files), every `self.recon` / `against_recon`
+   branch (45 lines, 11 files). No fallback mode. Do not hold it for screens.
+2. **One answer to each question, whole frame, from the downscaled levels.** Scene change:
+   the grid (landed). Frame-level motion scalars (the noisy-still gate's residual,
+   compensable share, the global fit's vectors): from statistics ALREADY computed, first
+   choice the HME / pyramid search's own vectors and SADs (the slots' levels are
+   source-built since 174319cec, so a level search may already be source against source:
+   READ which picture each level's search matches and say so; this agent did not read it);
+   only if that cannot serve, a match on the QUARTER level, whole frame. No new producer,
+   kernel, parameter or pass without the written, measured reason an existing statistic
+   cannot serve. No sampled rows.
+3. **Delete the alternatives:** `analysis.frame_sample_rows` / `RowSample` (55 lines, 23
+   files), `analysis.preanalysis_rows` / `StatRows` (54 lines, 14 files), the `Downsample`
+   modes but the 2x2 mean (`EvenRowsMean` set nowhere, `Decimated` at VP9 veryfast only: 23
+   lines, 11 files), `scene_residual_per_sample`'s min-with-recon-match form and the
+   `residual_per_sample` variants (31 lines, 11 files), the after-resize special case if
+   one build of the level removes it, any "did the scene change or move" reader on a SAD
+   against the reconstruction. Coding-decision readers (residual, search seeds, skip tests)
+   keep SADs against the reconstruction.
+4. **The reader mess, fixed by types.** The analysis result exposes exactly two views and
+   nothing raw: `Scene` (source against source: per-cell change, static flag and share,
+   still runs, noise, the temporal hint's input, and named frame scalars
+   `compensable_share`, `camera_motion`, `noisy_still_residual`, `static_share`,
+   `temporal_change`, one implementation each) and `Residual` (against the reconstruction:
+   the field's vectors and match SADs, zero-vector SADs for skip / static tests and seeds),
+   with newtypes `SceneSad` / `ResidualSad` and no conversion; `AnalysisBlock`'s raw SAD
+   accessors private; `PrePass::so_far` hands out the same two views. Every reader in
+   nc-encoder, nc-analysis, the six backends and nc-cli names its view, with a one-line doc
+   comment of the question it asks (today: `sad_prev()` / `reference_sad` / `scene_sad` /
+   `scene_change(` 95 lines in 28 files; `is_static()` / `static_fraction` 116 lines in 39
+   files). A re-packaging, not new measurements. One table (reader, view, question) in this
+   file, generated or checked by a test.
+5. **Per-codec things** in analysis and its readers become the engine's one behaviour or
+   carry a written syntax reason, listed here: H.264's noisy-still gate
+   (`layers.adaptive_max_noise_residual` 1.8), the per-codec zero-gate settings, VP9
+   veryfast's even rows and decimated pyramid.
+6. **Gates before landing are correctness only:** clippy, tests (the six-codec
+   `scene_change.rs` extended to the motion scalars; static_recovery; spatial SVC, the
+   scaler and held frames on the single path), `preset_identity` listing what changes,
+   landing conformance 732 / 732. Two or three commits within the hour are allowed (readers
+   on levels; presets switched; old code deleted), never both paths on main overnight. Each
+   commit message counts mechanisms removed and added.
+7. **Then measure and fix forward:** fast loops per codec at fastest / medium / slowest,
+   then local screens (one timed at a time), base arm the RELEASED build
+   (`tools/dev/binary_for.sh v0.12.0`, bc39d6fb2 / 7408bb243), which is also the reference
+   for reader equality (its rate log and label dump are what source analysis read). A
+   regression is a reader to fix, never a mode restored or a preset pinned back. The crowd
+   clip (structure and scalars equal to source analysis') is a test target, not a gate.
+8. An independent agent audits main afterwards for leftovers: dead parameters, unreachable
+   branches, comments or docs describing two paths, tests of removed modes.
 
-Next, in order:
-1. the crowd clips (item 2) first, then the same screen and rule (both CPU readings, not
-   worse under either) for HEVC faster / medium / slow and AV1 veryfast / slow (fast loops before the rebase: all within +0.2 % dJ
-   and +1.8 % instructions), then VVC, VP9 (veryfast uses the even-row level: unmeasured),
-   AV2;
-2. the static rule on crowd and lowlight content (above), since slower rungs pay it in
-   quality;
-3. side arm: recon on with `decision.static_skip_early=2` at H.264 veryfast and HEVC faster
-   (the early test may accept from `PreAnalysis::reference_sad` without reading luma);
-4. exact trims: `docs/handoff/engine-cpu.md` "Per-frame constants" (grids reused in
-   `RowSearch::new` / `PrePass::new`, `frame_noise` without the unzip, `StillTracker` lending
-   its grids, the pre-pass summing the spatial hint); the scene match (5.4 M Ir a frame on
-   ducks at HEVC slow: `matched_under` self 2.1 M, `level_block` 2.0 M, the level builds'
-   scalar tails 0.6 M); the scene pass's per-cell finish (13 Ir a cell);
-5. the compensable share without the coding error (drone 0.377 on source analysis, 0.131
-   with recon);
-6. when every codec is switched: delete `ReferenceSource::Source`, the source-frame copies
-   and `analysis.recon_reference`; spatial SVC, the scaler and skip-pyramid paths need tests
-   on the single path first.
+Size, from the counts above (not a design): about 60-70 files, the analyzer and
+pre-analysis (3,400 lines) restructured, several hundred lines out; this agent's estimate
+of 3-5 hours to a first landing is a guess, not a measurement.
+
+Known reader defects the bundle must end (measured above): the noisy-still residual, the
+compensable share (drone 0.377 on source analysis, 0.131 against the reconstruction), the
+global fit (camera motion 0.000 / 0.2-0.6 on the crowd clip), the static share on crowd
+and low-light clips (4 L rule: 0.33 / 0.48, 0.79 / 0.97), the noise sigma 30-35 % high on
+drone and chad. Exact trims waiting: `docs/handoff/engine-cpu.md` "Per-frame constants";
+the scene pass's per-cell finish (13 Ir a cell). Side arm waiting: the early static test
+(`decision.static_skip_early=2`) accepting from the zero-vector residual SAD.
 
 ### The parked attempt (earlier on 2026-12-02), for the record
 
