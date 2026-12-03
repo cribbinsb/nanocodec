@@ -579,7 +579,8 @@ def report(done: dict) -> None:
               f"J +{100 * (L['j'] / L['oj'] - 1):.2f} %  SAD-miss {100 * L['sad_miss'] / n:.1f} %"
               f"  J-miss {100 * L['j_miss'] / n:.1f} %  noise {100 * L['noise'] / n:.1f} %")
     print("policies, closed loop: positions / J over J-oracle / J against today / recovered / fell back")
-    for p in POLICIES:
+    ran = [p for p in POLICIES if f"{p.name}|all" in t]
+    for p in ran:
         for g in groups:
             L = t[f"{p.name}|{g}"]
             n = L["blocks"]
@@ -595,10 +596,30 @@ def report(done: dict) -> None:
     for c in cads:
         L = t[f"today|{c}"]
         print(f"  {c:10s} today {L['cost'] / L['blocks']:6.2f} {100 * (L['j'] / L['oj'] - 1):+6.2f} %")
-        for p in POLICIES:
+        for p in ran:
             L = t[f"{p.name}|{c}"]
             print(f"  {c:10s} {p.name:20s} {L['cost'] / L['blocks']:6.2f} "
                   f"{100 * (L['j'] / L['oj'] - 1):+6.2f} % {100 * (L['j'] / L['tj'] - 1):+6.2f} %")
+
+
+def worst_clips(done: dict, policy: str, count: int = 8) -> None:
+    """Per clip J of `policy` against today's, worst first, and per content class."""
+    rows = []
+    by_class: dict = {}
+    for name, clip in done.items():
+        L, T = clip["lines"][f"{policy}|all"], clip["lines"]["today|all"]
+        rows.append((100 * (L["j"] / L["tj"] - 1), name, clip["class"],
+                     L["cost"] / max(L["blocks"], 1), T["cost"] / max(T["blocks"], 1)))
+        c = by_class.setdefault(clip["class"] or "-", [0.0, 0.0, 0.0, 0.0])
+        c[0] += L["j"]; c[1] += L["tj"]; c[2] += L["cost"]; c[3] += T["cost"]
+    rows.sort(reverse=True)
+    worse = sum(r[0] > 0 for r in rows)
+    print(f"{policy}: {worse} of {len(rows)} clips worse in J than today; worst:")
+    for r in rows[:count]:
+        print(f"  {r[0]:+6.2f} %  {r[1]} [{r[2]}]  positions {r[3]:.1f} against {r[4]:.1f}")
+    for k, c in sorted(by_class.items()):
+        print(f"  class {k:10s} J {100 * (c[0] / c[1] - 1):+6.2f} %  positions "
+              f"{100 * c[2] / max(c[3], 1):5.0f} % of today's")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -617,7 +638,16 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--sqrt-lambda", type=float, default=mp.SQRT_LAMBDA)
     r.add_argument("--polite", action="store_true",
                    help="before each clip, wait while a PC-timed screen runs")
+    q = sub.add_parser("report", help="the tables of a finished (or partial) run")
+    q.add_argument("json", type=Path)
+    q.add_argument("--worst", default="vf,med-walk,slow-walk")
     a = p.parse_args(argv)
+    if a.command == "report":
+        done = json.loads(a.json.read_text())
+        report(done)
+        for policy in a.worst.split(","):
+            worst_clips(done, policy)
+        return
     run(a)
 
 
