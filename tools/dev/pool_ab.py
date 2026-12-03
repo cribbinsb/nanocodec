@@ -91,8 +91,12 @@ SCORE_MEMORY = "4G"
 CHUNK = 12
 #: This tool's own disk cap over ROOT and the scorer's staging.
 DISK_CAP_BYTES = 10 * 1024**3
-#: How often the scorer looks again while a local screen runs.
+#: How often the scorer looks again while a local screen runs, and the longest a landing
+#: candidate waits for one.
 QUIET_POLL_S = 30
+LANDING_WAIT_S = 300
+#: A run's owner process (`prune_dead_runs`).
+OWNER = "owner.pid"
 
 
 #: Box minutes per 1,000 encodes of 150 frames (measured 2026-12-03 on the 48-CPU box:
@@ -158,7 +162,7 @@ def make_run(a, clips: list[dict]) -> Path:
     return run
 
 
-def box_script(run: Path, frames: int) -> str:
+def box_script(run: Path, frames: int, clips: list[str] = ()) -> str:
     """The box's job: the run's binaries and clips made the box's own, then every encode."""
     relative = run.relative_to(Path.home())
     store = BOX_STORE.format(frames=frames)
@@ -167,70 +171,141 @@ def box_script(run: Path, frames: int) -> str:
               "[x.update(binary_source=p+'/bin/'+os.path.basename(x['binary_source'])) "
               "for x in j]; json.dump(j, open(p+'/jobs.json','w')); c=p+'/stage/clips'; "
               "[(os.remove(c+'/'+n), os.symlink(s+'/'+n, c+'/'+n)) for n in os.listdir(c)]")
-    return (f"set -e; R=$HOME/{relative}; S=$HOME/{store}; "
+    names = " ".join(clips)
+    check = (f"mkdir -p $S; M=''; for c in {names}; do [ -f $S/$c.yuv.zst ] || M=\"$M $c\"; "
+             f"done; if [ -n \"$M\" ]; then echo {MISSING}$M; exit 3; fi; ") if clips else ""
+    return (f"set -e; R=$HOME/{relative}; S=$HOME/{store}; {check}"
             f"python3 -c \"{rebase}\" $R $S; "
             f"NC_MIN_FREE_GIB={BOX_MIN_FREE_GIB} python3 tools/bench/localscreen.py fastloop $R "
             f"--workers {BOX_WORKERS} --no-count")
 
 
-def box_store_has(frames: int) -> set[str]:
-    """The clip names the box's store holds."""
-    store = BOX_STORE.format(frames=frames)
-    done = subprocess.run([str(REMOTE), "run", "--expect-minutes", "1", "--", "bash", "-c",
-                           f"mkdir -p ~/{store} && ls ~/{store}"],
-                          cwd=REPO, capture_output=True, text=True)
-    return {line.strip() for line in done.stdout.splitlines() if line.endswith(".yuv.zst")}
+#: The box job's word for clips its store lacks (`box_script`): the caller sends them.
+MISSING = "POOL_AB_MISSING"
+#: One sender at a time builds and uploads the shared copy of the clips' first frames.
+SEND_LOCK = DATA / "run" / "pool-ab-send.lock"
+#: nc-remote refuses a job over 15 min without a reason; a whole-pool run gives this one.
+JUSTIFY = ("pool_ab.py: one whole-pool A/B (every graded dev clip, base and candidate), the "
+           "quality evaluator for landing candidates and research; the box's own CPUs")
+
+
+def run_on_box(command: list[str]) -> tuple[int, str]:
+    """Run an nc-remote command, echoing and keeping its output."""
+    lines = []
+    with subprocess.Popen(command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True) as job:
+        for line in job.stdout:
+            print(line, end="", flush=True)
+            lines.append(line)
+    return job.returncode, "".join(lines)
 
 
 def encode_on_box(run: Path, clips: list[dict], frames: int, expect_minutes: int) -> None:
-    """The run's encodes on the build box. Clips the box's store lacks are copied here (first
-    frames only), sent with the job, and deleted here right after; the series comes back."""
+    """The run's encodes on the build box. The box job first checks its clip store; clips it
+    lacks (a new or an overflow box) are copied here once, under a lock, sent with the job, and
+    deleted here right after. The series comes back. A refusal or failure stops the run loudly."""
     relative = run.relative_to(Path.home())
-    have = box_store_has(frames)
-    lacking = [c for c in clips if f"{c['name']}.yuv.zst" not in have]
+    by_name = {c["name"]: c for c in clips}
     sent = Path.home() / BOX_STORE.format(frames=frames)
-    data = []
-    if lacking:
+    for _ in range(3):
+        command = [str(REMOTE), "run", "--expect-minutes", str(expect_minutes),
+                   "--justify", JUSTIFY, "--data", str(run), "--fetch", f"~/{relative}/series",
+                   "--", "bash", "-c", box_script(run, frames, sorted(by_name))]
+        code, output = run_on_box(command)
+        lacking = [n for line in output.splitlines() if line.startswith(MISSING)
+                   for n in line.split()[1:]]
+        if not lacking:
+            if code:
+                raise SystemExit(f"refused or failed on the box (exit {code}): see the lines "
+                                 "above")
+            return
+        print(f"the box lacks {len(lacking)} clips: sending them once", flush=True)
+        send_clips([by_name[n] for n in lacking if n in by_name], sent, expect_minutes)
+    raise SystemExit("the box still lacks clips after three sends")
+
+
+def send_clips(clips: list[dict], sent: Path, expect_minutes: int) -> None:
+    """Copy `clips`' first frames to `sent` and upload them to the box's store, under the
+    send lock (concurrent runs send once), then delete the copies here."""
+    import fcntl
+    SEND_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with open(SEND_LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         sent.mkdir(parents=True, exist_ok=True)
-        check_cap(sent)
-        print(f"sending {len(lacking)} clips the box lacks", flush=True)
-        for clip in lacking:
-            size = clip["width"] * clip["height"] * 3 // 2 * clip["frames_available"]
-            copy_frames(fit_gate.DEV_CLIPS / f"{clip['name']}.yuv.zst",
-                        sent / f"{clip['name']}.yuv.zst", size)
-        data = ["--data", str(sent)]
-    try:
-        command = [str(REMOTE), "run", "--expect-minutes", str(expect_minutes), *data,
-                   "--data", str(run), "--fetch", f"~/{relative}/series",
-                   "--", "bash", "-c", box_script(run, frames)]
-        done = subprocess.run(command, cwd=REPO)
-    finally:
-        if lacking:
-            shutil.rmtree(sent)
-    if done.returncode:
-        raise SystemExit(f"the box's encodes failed (exit {done.returncode})")
+        try:
+            for n, clip in enumerate(clips, 1):
+                target = sent / f"{clip['name']}.yuv.zst"
+                size = clip["width"] * clip["height"] * 3 // 2 * clip["frames_available"]
+                copy_frames(fit_gate.DEV_CLIPS / f"{clip['name']}.yuv.zst", target, size)
+                if n % 20 == 0 or n == len(clips):
+                    print(f"  copied {n} of {len(clips)} clips", flush=True)
+            code, _ = run_on_box([str(REMOTE), "run", "--expect-minutes", str(expect_minutes),
+                                  "--justify", JUSTIFY, "--data", str(sent), "--", "true"])
+            if code:
+                raise SystemExit(f"uploading the clips failed (exit {code})")
+        finally:
+            shutil.rmtree(sent, ignore_errors=True)
 
 
 def copy_frames(source: Path, target: Path, size: int) -> None:
-    """The first `size` bytes of `source` (.yuv.zst) as `target` (.yuv.zst)."""
-    raw = target.with_suffix("")
-    fit_gate.write_frames(source, raw, size)
-    subprocess.run(["zstd", "-q", "-3", "-T2", "--rm", str(raw), "-o", str(target)], check=True)
+    """The first `size` bytes of `source` (.yuv.zst) as `target` (.yuv.zst), made under this
+    process's own name and renamed into place (two runs staging one clip at once no longer
+    collide); a target already there is kept."""
+    if target.exists():
+        return
+    part = target.with_name(f".{target.name}.{os.getpid()}")
+    raw = part.with_suffix(".yuv")
+    try:
+        fit_gate.write_frames(source, raw, size)
+        subprocess.run(["zstd", "-q", "-3", "-T2", "-f", "--rm", str(raw), "-o", str(part)],
+                       check=True)
+        os.replace(part, target)
+    finally:
+        raw.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
 
 
-def check_cap(where: Path) -> None:
-    """The disk floor and this tool's cap, before anything is staged."""
+def check_cap(where: Path, priority: str = "research") -> None:
+    """The disk floor and this tool's cap, before anything is staged: dead runs' streams are
+    pruned first; a landing candidate is never refused by the cap (only by the floor)."""
     diskguard.check_disk(where)
+    prune_dead_runs()
     used = diskguard.directory_bytes(ROOT) if ROOT.exists() else 0
     if used > DISK_CAP_BYTES:
-        raise SystemExit(f"refused: {ROOT} holds {used / 1e9:.1f} GB, over the "
-                         f"{DISK_CAP_BYTES / 1e9:.0f} GB cap: judge and remove finished runs")
+        why = (f"{ROOT} holds {used / 1e9:.1f} GB, over the {DISK_CAP_BYTES / 1e9:.0f} GB "
+               "cap (live runs' streams)")
+        if priority == "landing":
+            print(f"note: {why}; a landing candidate goes on", flush=True)
+            return
+        raise SystemExit(f"refused: {why}: wait for them to be judged")
+
+
+def prune_dead_runs() -> None:
+    """Remove the streams, binaries and staging of runs whose owner process is gone (judged
+    runs drop theirs at judge time): their jobs, scores and result stay."""
+    if not ROOT.exists():
+        return
+    for run in ROOT.iterdir():
+        owner = run / OWNER
+        if not owner.exists():
+            continue
+        try:
+            alive = pid_alive(int(owner.read_text().split()[0]))
+        except ValueError:
+            alive = False
+        if alive:
+            continue
+        for part in (run / "series" / localscreen.SERIES / "streams", run / "bin"):
+            shutil.rmtree(part, ignore_errors=True)
+        for staged in run.glob("tmp*"):
+            shutil.rmtree(staged, ignore_errors=True)
+        owner.unlink(missing_ok=True)
 
 
 def local_screen_running(proc: Path = Path("/proc")) -> bool:
-    """Whether a local screen runs: a Python process of `nceval.quick ... --local` or of
-    `localscreen.py encode`. Only interpreters count: a shell whose command line merely
-    names them (an agent's wait loop, days old) does not."""
+    """Whether a timed local screen runs: a Python process of `nceval.quick ... --local`
+    (not `--fast-loop`, not `--chips`) or of `localscreen.py encode`. Only interpreters
+    count: a shell whose command line merely names them (an agent's wait loop) does not."""
     for entry in proc.iterdir():
         if not entry.name.isdigit():
             continue
@@ -241,7 +316,10 @@ def local_screen_running(proc: Path = Path("/proc")) -> bool:
         args = [a.decode(errors="replace") for a in args if a]
         if not args or not Path(args[0]).name.startswith("python"):
             continue
-        quick = "nceval.quick" in args and "--local" in args
+        # A timed local screen only: an instruction fast loop (`--fast-loop`) is untimed and
+        # perf-counted, a pool screen (`--chips`) times on the boxes.
+        quick = ("nceval.quick" in args and "--local" in args and "--fast-loop" not in args
+                 and "--chips" not in args)
         timed = any(a.endswith("localscreen.py") for a in args) and "encode" in args
         if quick or timed:
             return True
@@ -296,10 +374,16 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
-def wait_quiet() -> None:
-    """Wait while a local screen runs (its cores and the GPU scorer are its own)."""
+def wait_quiet(priority: str = "research") -> None:
+    """Wait while a timed local screen runs (its cores and the GPU are its own); a landing
+    candidate waits at most LANDING_WAIT_S, then scores anyway."""
+    started = time.monotonic()
     while local_screen_running():
-        print("a local screen is running: scoring waits", flush=True)
+        if priority == "landing" and time.monotonic() - started > LANDING_WAIT_S:
+            print(f"a timed local screen still runs after {LANDING_WAIT_S // 60} min: "
+                  "a landing candidate scores anyway", flush=True)
+            return
+        print("a timed local screen is running: scoring waits", flush=True)
         time.sleep(QUIET_POLL_S)
 
 
@@ -318,8 +402,8 @@ def score(run: Path, priority: str = "research") -> None:
                  if any(i not in done for i in by_clip[c])]
         if not chunk:
             continue
-        wait_quiet()
-        check_cap(run)
+        wait_quiet(priority)
+        check_cap(run, priority)
         ids = [i for c in chunk for i in by_clip[c]]
         with ScorerTurn(priority):
             score_chunk(run, jobs, chunk, ids)
@@ -411,8 +495,9 @@ def run(a) -> None:
     # A run already made (an earlier call stopped after it) is taken up where it stopped.
     run_dir = ROOT / a.name
     if not (run_dir / "jobs.json").exists():
-        check_cap(ROOT.parent)
+        check_cap(ROOT.parent, a.priority)
         make_run(a, clips)
+    (run_dir / OWNER).write_text(f"{os.getpid()}\n")
     encodes = len(json.loads((run_dir / "jobs.json").read_text()))
     print(f"plan: {a.name}: {len(clips)} clips at {a.frames} frames, {encodes} encodes on the "
           f"build box (about {box_minutes(a.preset, encodes):.0f} min), scored on this PC's "
@@ -430,6 +515,7 @@ def run(a) -> None:
     if not a.keep_streams:  # judged: the scores and the result stay, the streams go
         shutil.rmtree(run_dir / "series" / localscreen.SERIES / "streams", ignore_errors=True)
         shutil.rmtree(run_dir / "bin", ignore_errors=True)
+    (run_dir / OWNER).unlink(missing_ok=True)
 
 
 def main(argv: list[str] | None = None) -> None:

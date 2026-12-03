@@ -1,5 +1,6 @@
 """tools/dev/pool_ab.py: the pooled summary, the clip windows and the box's command."""
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -61,3 +62,48 @@ def test_a_shorter_window_rewrites_the_job():
     assert short["frames"] == 30 and short["windows"] == [30]
     assert short["argv"][short["argv"].index("--frames") + 1] == "30"
     assert pool_ab.window(job, 150) is job
+
+
+def test_fast_loops_and_pool_screens_do_not_hold_the_scorer(tmp_path):
+    def process(pid, *args):
+        (tmp_path / str(pid)).mkdir()
+        (tmp_path / str(pid) / "cmdline").write_bytes(b"\0".join(a.encode() for a in args))
+
+    process(20, "python3", "-m", "nceval.quick", "--local", "--fast-loop", "--codec", "h264")
+    process(21, "python3", "-m", "nceval.quick", "--local", "--chips", "c8i", "--codec", "av1")
+    assert not pool_ab.local_screen_running(tmp_path)
+    process(22, "/usr/bin/python3", "tools/bench/localscreen.py", "encode", "RUN")
+    assert pool_ab.local_screen_running(tmp_path)
+
+
+def test_a_landing_candidate_waits_a_bounded_time(monkeypatch):
+    monkeypatch.setattr(pool_ab, "local_screen_running", lambda: True)
+    monkeypatch.setattr(pool_ab, "LANDING_WAIT_S", 0)
+    monkeypatch.setattr(pool_ab, "QUIET_POLL_S", 0)
+    pool_ab.wait_quiet("landing")  # returns instead of waiting forever
+
+
+def test_dead_runs_lose_their_streams_and_live_ones_keep_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(pool_ab, "ROOT", tmp_path)
+    for name, pid in (("dead", 999_999_999), ("live", os.getpid())):
+        streams = tmp_path / name / "series" / pool_ab.localscreen.SERIES / "streams"
+        streams.mkdir(parents=True)
+        (streams / "s.264").write_bytes(b"x")
+        (tmp_path / name / "scores.jsonl").write_text("{}\n")
+        (tmp_path / name / pool_ab.OWNER).write_text(f"{pid}\n")
+    pool_ab.prune_dead_runs()
+    assert not (tmp_path / "dead" / "series" / pool_ab.localscreen.SERIES / "streams").exists()
+    assert (tmp_path / "dead" / "scores.jsonl").exists()
+    assert (tmp_path / "live" / "series" / pool_ab.localscreen.SERIES / "streams").exists()
+
+
+def test_a_clip_already_staged_is_kept(tmp_path):
+    target = tmp_path / "c.yuv.zst"
+    target.write_bytes(b"kept")
+    pool_ab.copy_frames(tmp_path / "missing.yuv.zst", target, 10)
+    assert target.read_bytes() == b"kept"
+
+
+def test_the_box_job_names_the_clips_its_store_lacks():
+    script = pool_ab.box_script(Path.home() / "x", 150, ["a", "b"])
+    assert "for c in a b" in script and pool_ab.MISSING in script
