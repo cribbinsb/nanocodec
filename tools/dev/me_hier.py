@@ -40,16 +40,16 @@ class Hier:
     name: str
     wx: int
     wy: int
-    walk: str = ""        # "" (none) | "tile" | "step"
+    walk: str = ""        # "" (none) | "tile" | "step" | "grow" (the owner's rows / side blocks)
     max_tiles: int = 0
 
 
 VARIANTS = (
     Hier("hier-33x9", 16, 4),
-    Hier("hier-9x3", 4, 1),
     Hier("hier-9x3-E", 4, 1, "tile", 4),
-    Hier("hier-3x3-E", 1, 1, "tile", 8),
-    Hier("hier-33x9-E", 16, 4, "tile", 2),
+    Hier("hier-9x5-E", 4, 2, "tile", 4),
+    Hier("hier-17x5-E", 8, 2, "tile", 2),
+    Hier("hier-9x3-grow", 4, 1, "grow", 12),
 )
 
 
@@ -79,7 +79,10 @@ def search(variant: Hier, cmap, s16, centres, t, window=(96, 48)):
     k = centres.shape[1]
     coarse_pos = t.full((sr * sc,), float((2 * variant.wx + 1) * (2 * variant.wy + 1) + k),
                         device=dev)
-    if variant.walk:
+    if variant.walk == "grow":
+        _, by, bx, pos, _ = cw.grow(m, cy, cx, variant.wy, variant.wx, t, variant.max_tiles)
+        coarse_pos = pos + k
+    elif variant.walk:
         _, by, bx, pos, _ = cw.walk(m, cy, cx, variant.wy, variant.wx, variant.walk, t,
                                     variant.max_tiles)
         coarse_pos = pos + k

@@ -611,7 +611,7 @@ def run_clip(name: str, a, torch) -> dict:
 
 
 #: The policies replayed again with each emulated hierarchical search as their last rung.
-HIER_FALLBACK_POLICIES = ("vf", "med-walk", "slow-walk", "up-multi4-2nd")
+HIER_FALLBACK_POLICIES = ("vf", "med-walk", "slow-walk")
 
 
 def run_hier(v: dict, t) -> None:
