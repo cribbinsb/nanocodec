@@ -181,6 +181,23 @@ def waves(rows: int, cols: int) -> list[np.ndarray]:
 
 
 NEIGHBOURS_8 = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]
+#: Device tensors made once (a host-to-device copy per wave or per call cost a third of the
+#: replay's time): the waves of each frame size and the 3x3 ring.
+_CACHE: dict = {}
+
+
+def device_waves(rows: int, cols: int, device, t) -> list:
+    key = ("waves", rows, cols, str(device))
+    if key not in _CACHE:
+        _CACHE[key] = [t.as_tensor(w, device=device) for w in waves(rows, cols)]
+    return _CACHE[key]
+
+
+def ring(device, t):
+    key = ("ring", str(device))
+    if key not in _CACHE:
+        _CACHE[key] = t.tensor(NEIGHBOURS_8, device=device)[:, None, None, :]
+    return _CACHE[key]
 
 
 class Pricing:
@@ -220,7 +237,7 @@ def descent(frame, blocks, mv, sad, j, moves, pred, price, t):
     """Up to `moves` [P, n] moves of the 3x3 descent (in J); positions spent [P, n]."""
     active = moves > 0
     cost = t.zeros(moves.shape, device=mv.device)
-    offs = t.tensor(NEIGHBOURS_8, device=mv.device)[:, None, None, :]
+    offs = ring(mv.device, t)
     limit = int(moves.max().item()) if moves.numel() else 0
     for step in range(limit):
         if not active.any():
@@ -293,8 +310,7 @@ def replay(frame, policies, cands, distance: int, today_mv, today_cost, price, t
                         for dx in range(-sq_max, sq_max + 1)], device=dev)
     sq_r = t.where(kind == 1, steps.clamp(max=16), -1)
     sq_ok = sq_offs.abs().max(dim=1).values[:, None] <= sq_r[None]               # [k, P]
-    for wave in waves(frame.rows, frame.cols):
-        b = t.as_tensor(wave, device=dev)
+    for b in device_waves(frame.rows, frame.cols, dev, t):
         nb = b.numel()
         x, y = b % cols, b // cols
         spatial, nsad = [], []
@@ -365,7 +381,7 @@ def replay(frame, policies, cands, distance: int, today_mv, today_cost, price, t
                 direction = m0.sign()
                 none = ln & (direction == 0).all(-1)
                 if none.any():
-                    offs = t.tensor(NEIGHBOURS_8, device=dev)[:, None, None, :]
+                    offs = ring(dev, t)
                     nm, _, _ = best_of(frame, b, m0[None] + offs, pred, price, t)
                     direction = t.where(none[..., None], (nm - m0).sign(), direction)
                     c += none * 8.0
@@ -524,7 +540,7 @@ def run_clip(name: str, a, torch) -> dict:
     fb_policies = [p for p in POLICIES if p.name in HIER_FALLBACK_POLICIES]
     previous = None
     top_layer = int(layer.max())
-    for i in inter:
+    for i in inter[:a.max_frames or None]:
         f, d = int(index[i]), int(dist[i])
         s_src = t.as_tensor(src[f][:h16, :w16].astype(np.int16), device=a.device)
         s_ref = t.as_tensor(recon[f - d][:h16, :w16].astype(np.int16), device=a.device)
@@ -925,6 +941,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--device", default="cuda")
     r.add_argument("--clips", type=lambda s: s.split(","))
     r.add_argument("--sqrt-lambda", type=float, default=mp.SQRT_LAMBDA)
+    r.add_argument("--max-frames", type=int, default=0,
+                   help="replay only the first N inter frames of each clip (profiling)")
     r.add_argument("--hier", action="store_true",
                    help="also the emulated hierarchical searches (me_hier.VARIANTS)")
     r.add_argument("--policies", type=lambda v: v.split(","),
