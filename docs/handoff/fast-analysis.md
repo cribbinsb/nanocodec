@@ -1514,7 +1514,7 @@ records and replays as any encode does and labels the kept coding as it is repla
 (`code_or_replay_superblock`). `crates/nc-cli/tests/label_dump_cli.rs` has a rate-controlled
 case that re-codes frames on all six codecs.
 
-## Predictive search (predict-search agent, 2026-12-03; off, being judged)
+## Predictive search (predict-search agent, 2026-12-03; on at H.264 medium)
 
 The owner's analysis redesign for superblocks on the hierarchical path, built as one engine
 search (`nc-analysis` `motion/predict.rs`, `analysis.predict`, off by default; module doc for
@@ -1567,6 +1567,23 @@ bits (sqrt(lambda) a bit) at most the hierarchical one's. FIT half, 97 clips, 60
   frame schedule's layer decision) fell to about zero on still scenes, and base frames went
   from 21 to 44 of 59 (+7.7 % bytes). Fixed in ec5fcf988 (the 9x3 first window's minimum):
   21 / 13 / 25 frames per layer as main, Ir T0 -0.58 %, T1 -1.63 %, T2 -2.51 %.
+- With the fix (analysis.predict=1, default settings), the evidence and verdicts:
+
+| rung | pool_ab (171 clips) dJ | fast loop (16 clips) | c8i screen (draw 2026-12-03) |
+|---|---|---|---|
+| H.264 medium | -0.14 % [-0.48, +0.21], bodycam -2.62 % | dJ +0.08 %, Ir -2.23 %, score -0.41 [-0.82, -0.03] | IMPROVES: 63 clips, score -0.23 [-0.43, -0.02], dJ -0.00 %, CPU -1.04 % |
+| H.264 slow | -0.12 % [-0.47, +0.22], bodycam -2.60 % | dJ -0.14 %, Ir -1.40 %, score -0.27 [-0.57, +0.02] | does not improve: futile at stage 1, score +0.18 [-0.24, +0.70] |
+| AV1 medium | -0.05 % [-0.46, +0.36], bodycam -3.63 % | dJ -0.34 %, Ir -1.63 %, score -0.57 [-1.31, +0.06] | does not improve: 63 clips, score -0.20 [-0.48, +0.06], CPU -1.58 % |
+
+- **Landed 2026-12-03 (3ab9302de):** on at H.264 medium (DEFAULT_PARAMS); every other
+  H.264 rung pins 0 (slow, slower by the slow screen; veryfast, faster, fast unscreened:
+  at veryfast the full-pel windows are 4x3 / 2x3, so the search saves no instructions);
+  off on every other codec (engine default 0). preset_identity against main: 378/387,
+  the 9 differing streams all H.264 medium.
+- Next: AV1 medium missed by 0.05 (upper bound +0.05): the always-walk form (M4:
+  `predict_trigger = 0`, `predict_floor_per_sample = 0`) had the better quality at H.264
+  medium (pool dJ -0.23 %) for less CPU saving; untried at AV1 on real encodes. The fast
+  rungs need their own screen before they can join.
 
 ## Non-exact candidates
 
