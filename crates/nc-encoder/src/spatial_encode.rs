@@ -25,13 +25,14 @@ use crate::timeline::FrameTime;
 use nc_analysis::Analyzer;
 use nc_analysis::grid::Grid;
 use nc_analysis::mv::Mv;
-use nc_common::{Picture, RawFrame};
+use nc_common::{FrameSource, Picture, PlaneView, PlaneViewMut, RawFrame};
 
 use crate::backend::{CodecBackend, FramePlan, FrameType, PredictionMode, ReferenceChoice};
 use crate::encoder::construct::{
     check_dimensions, configured_cadence, frame_analyzer, frame_buffers,
 };
 use crate::encoder::picture_coding::bit_count;
+use crate::encoder::staging::source_padding;
 use crate::encoder::{EncodedFrame, Encoder, FrameMetadata, LayerState};
 use crate::rate_control::{
     RateControlConfig, RateControlStats, RateController, RecodeRule, quantizer_for_step,
@@ -771,6 +772,34 @@ impl<B: CodecBackend> Encoder<B> {
         spatial.visible_recon[usize::from(spatial.active_spatial_id)] = Some(recon);
     }
 
+    /// Run `passes` (the active layer's analysis, then its coding) on the
+    /// layer's picture, started once on the source buffers, as a single
+    /// layer's frame is (`Encoder::encode_frame`): every pass reads it in
+    /// place and shares the edge blocks and NV12 band built of it. The
+    /// picture is the layer's own (a lower layer's resampled source), else
+    /// the caller's `full_src` (the top layer); the layer's input is lent
+    /// to the frame for the passes' duration.
+    fn with_layer_frame<T>(
+        &mut self,
+        full_src: RawFrame<'_>,
+        passes: impl FnOnce(&mut Self, &mut FrameSource<'_>) -> T,
+    ) -> T {
+        let own_input = self.layer.input.take();
+        let frame = own_input.as_ref().map_or(full_src, RawFrame::from_picture);
+        let mut buffers = std::mem::take(&mut self.source_buffers);
+        let dsp = self.dsp;
+        let deinterleave =
+            move |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
+                dsp.deinterleave_uv(uv, u, v);
+            };
+        let coded_size = (self.layer.coded_width, self.layer.coded_height);
+        let edges = source_padding(&self.backend, coded_size);
+        let done = passes(self, &mut buffers.frame(frame, edges, &deinterleave));
+        self.source_buffers = buffers;
+        self.layer.input = own_input;
+        done
+    }
+
     /// Encode one temporal unit from the caller's stream-size frame
     /// `full_src`, read in place for the duration of the call: the top
     /// layer analyses and codes it where it lies, and each lower layer
@@ -804,27 +833,34 @@ impl<B: CodecBackend> Encoder<B> {
             SpatialUnitDrop::KeepLayers(k) => k,
         };
 
-        let (s0_recon_buf, s0_analyzer, mut tu_plan, s1_interval_for_code) =
-            self.analyze_and_commit_s0(tu_index, scheduled_key, kept_layers);
-        let mut prev_layer_hme = tu_plan.upper[0].as_ref().and_then(|s1| {
-            let scfg = &self.spatial.as_ref().expect("spatial mode").config;
-            next_layer_hme_seed(
-                s0_analyzer.as_ref().and_then(Analyzer::analysis),
-                scfg.base_size,
-                tu_plan.base.references.reference.distance,
-                scfg.layer_sizes[1],
-                tu_plan.key_unit,
-                s1,
-            )
-        });
-        let lookahead = self.lookahead.take();
-        let (mut data, mut out_quantizer, s0_meta) = self.encode_s0_layer(
-            &mut tu_plan,
-            s0_analyzer,
-            s0_recon_buf,
-            (full_src, lookahead),
-            time.interval,
-        );
+        let s0_recon_buf = self.activate_spatial_layer(0);
+        // `S0`'s picture is started once for its analysis and its coding.
+        let (mut tu_plan, s1_interval_for_code, mut prev_layer_hme, s0_coded) = self
+            .with_layer_frame(full_src, |encoder, frame| {
+                let (s0_analyzer, mut tu_plan, s1_interval) =
+                    encoder.analyze_and_commit_s0(frame, tu_index, scheduled_key, kept_layers);
+                let hme = tu_plan.upper[0].as_ref().and_then(|s1| {
+                    let scfg = &encoder.spatial.as_ref().expect("spatial mode").config;
+                    next_layer_hme_seed(
+                        s0_analyzer.as_ref().and_then(Analyzer::analysis),
+                        scfg.base_size,
+                        tu_plan.base.references.reference.distance,
+                        scfg.layer_sizes[1],
+                        tu_plan.key_unit,
+                        s1,
+                    )
+                });
+                let lookahead = encoder.lookahead.take();
+                let coded = encoder.encode_s0_layer(
+                    &mut tu_plan,
+                    s0_analyzer,
+                    s0_recon_buf,
+                    (frame, lookahead),
+                    time.interval,
+                );
+                (tu_plan, s1_interval, hme, coded)
+            });
+        let (mut data, mut out_quantizer, s0_meta) = s0_coded;
         let mut layers = vec![s0_meta];
         let mut output_spatial_id = 0u8;
         for s in 0..tu_plan.upper.len() {

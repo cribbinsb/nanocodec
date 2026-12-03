@@ -7,14 +7,14 @@ use crate::encoder::Encoder;
 use crate::encoder::frame_schedule::motion_signal;
 use crate::encoder::picture_coding::bit_count;
 use crate::encoder::recon_analysis::slot_pictures;
-use crate::encoder::staging::{with_analysis_fetch, with_frame_fetch};
+use crate::encoder::staging::{analysed_size, with_frame_fetch};
 use crate::rate_control::RateController;
 use crate::second_reference::SecondReference;
 use crate::spatial::{EnhancementClock, SpatialLayerPlan, TemporalUnitPlan};
 use crate::startup_lookahead::startup_scene_profile;
 use nc_analysis::pyramid::Pyramid;
 use nc_analysis::{Analyzer, NoTimer};
-use nc_common::{Picture, RawFrame, SourceFetch};
+use nc_common::{FrameSource, Picture, RawFrame, SourceFetch};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Downscale the caller's frame `full_src`, read where it lies, through
@@ -53,35 +53,29 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// Swap `S0` into `self`, run base-layer analysis and scene-cut detection,
-    /// and commit the temporal unit schedule.
+    /// With `S0` active, run its analysis on its picture `frame` (started
+    /// for its coding too) and scene-cut detection, and commit the temporal
+    /// unit schedule.
     pub(super) fn analyze_and_commit_s0(
         &mut self,
+        frame: &mut FrameSource<'_>,
         tu_index: u64,
         scheduled_key: bool,
         mut kept_layers: u8,
-    ) -> (Picture, Option<Analyzer>, TemporalUnitPlan, Option<f64>) {
-        let (s0_recon_buf, planned_base, base_coded_idx, num_layers) = {
-            let spatial = self.spatial.as_mut().expect("spatial mode");
+    ) -> (Option<Analyzer>, TemporalUnitPlan, Option<f64>) {
+        let (planned_base, base_coded_idx, num_layers) = {
+            let spatial = self.spatial.as_ref().expect("spatial mode");
             let planned = spatial.structure.peek_base(scheduled_key);
             let idx = spatial.structure.layer_coded_count(0);
-            let nl = spatial.config.layers;
-            (self.activate_spatial_layer(0), planned, idx, nl)
+            (planned, idx, spatial.config.layers)
         };
 
         let mut s0_analyzer = self.layer.analyzer.take();
         if let Some(a) = s0_analyzer.as_mut() {
             self.apply_search_role(a, base_coded_idx, &planned_base, scheduled_key);
             let refs = slot_pictures(self.layer.references.as_ref());
-            let source = self
-                .layer
-                .input
-                .as_ref()
-                .expect("a lower layer owns its source picture");
-            let frame = RawFrame::from_picture(source);
-            with_analysis_fetch(&self.dsp, &mut self.source_buffers, frame, |fetch| {
-                a.analyze_source_against(fetch, planned_base.link(), &refs, &mut NoTimer);
-            });
+            let mut fetch = frame.fetch(analysed_size(frame.frame()));
+            a.analyze_source_against(&mut fetch, planned_base.link(), &refs, &mut NoTimer);
         }
         let cut = !scheduled_key
             && self.is_scene_cut(base_coded_idx, &planned_base, s0_analyzer.as_ref());
@@ -158,7 +152,7 @@ impl<B: CodecBackend> Encoder<B> {
             .expect("spatial mode")
             .structure
             .next_tu_index();
-        (s0_recon_buf, s0_analyzer, tu_plan, s1_interval_for_code)
+        (s0_analyzer, tu_plan, s1_interval_for_code)
     }
 
     /// Apply `structure.unified` (`SecondReference::is_planned`) to the active
@@ -204,13 +198,14 @@ impl<B: CodecBackend> Encoder<B> {
             .update_layer_references(layer_plan, refs);
     }
 
-    /// Encode `S0` (the active layer), and commit its reference.
+    /// Encode `S0` (the active layer) from its picture `frame`, and commit
+    /// its reference.
     pub(super) fn encode_s0_layer(
         &mut self,
         tu_plan: &mut TemporalUnitPlan,
         mut s0_analyzer: Option<Analyzer>,
         mut s0_recon_buf: Picture,
-        (full_src, lookahead): (RawFrame<'_>, Option<Pyramid>),
+        (frame, lookahead): (&mut FrameSource<'_>, Option<Pyramid>),
         interval: Option<f64>,
     ) -> (Vec<u8>, u32, LayerFrameMetadata) {
         if let (Some(next), Some(analyzer)) = (lookahead, s0_analyzer.as_mut()) {
@@ -243,7 +238,7 @@ impl<B: CodecBackend> Encoder<B> {
             tu_plan.key_unit,
             &tu_plan.base,
             s0_analyzer,
-            (full_src, &mut s0_recon_buf),
+            (frame, &mut s0_recon_buf),
         );
         let s0_bits = bit_count(&s0_bytes);
         self.backend.commit_spatial_reference(
