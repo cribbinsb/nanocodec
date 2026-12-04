@@ -605,6 +605,46 @@ impl core::fmt::Debug for SourceFetch<'_> {
     }
 }
 
+/// The source of a frame's fetches that lie inside the input
+/// ([`SourceFetch::in_place`]): such a fetch hands out exactly
+/// [`InPlace::source`], so a caller that tests [`InPlace::holds`] first
+/// needs no fetch for it.
+#[derive(Debug, Clone, Copy)]
+pub struct InPlace<'a> {
+    source: Source<'a>,
+    /// The input's luma size.
+    input: (usize, usize),
+    /// The coded luma size fetched areas are clipped to.
+    coded: (usize, usize),
+}
+
+impl<'a> InPlace<'a> {
+    /// The planes read in place.
+    #[must_use]
+    #[inline]
+    pub fn source(&self) -> &Source<'a> {
+        &self.source
+    }
+
+    /// Whether every fetch hands out [`Self::source`]: the coded size is
+    /// the input's, so no area reaches past it.
+    #[must_use]
+    #[inline]
+    pub fn is_every_fetch(&self) -> bool {
+        self.input == self.coded
+    }
+
+    /// Whether a fetch of an area ending before luma column `x_end` and row
+    /// `y_end` (its chroma area within its luma one) hands out
+    /// [`Self::source`]: the area, clipped to the coded size, lies inside
+    /// the input ([`SourceFetch::fetch_split`]'s test).
+    #[must_use]
+    #[inline]
+    pub fn holds(&self, x_end: usize, y_end: usize) -> bool {
+        x_end.min(self.coded.0) <= self.input.0 && y_end.min(self.coded.1) <= self.input.1
+    }
+}
+
 /// Plane `index` of `frame`, read in place in a plane coded at the size
 /// `coded` gives it, continued by `edges`.
 fn plane_in_place<'a>(
@@ -640,19 +680,39 @@ impl<'a> SourceFetch<'a> {
         self.coded
     }
 
-    /// The source every fetch hands out whatever its (nonempty) area, if
-    /// there is one: a whole source, or a planar frame at the coded size
-    /// (every clipped area then lies inside it and is read in place). A
-    /// caller that fetches once per small area (H.264: every macroblock)
-    /// takes it once instead.
+    /// The source a fetch hands out without further work when its area
+    /// lies inside the input ([`InPlace::holds`]), if there is one: a whole
+    /// source, or a planar frame's planes read in place. A caller that
+    /// fetches once per small area (H.264: every macroblock) takes it once
+    /// and fetches only the areas past the input's edge, which at 540 lines
+    /// (coded at 544) are one macroblock row in 34.
     #[must_use]
-    pub fn every_fetch(&self) -> Option<Source<'a>> {
+    pub fn in_place(&self) -> Option<InPlace<'a>> {
         match &self.input {
-            Input::Whole(source) => Some(*source),
+            Input::Whole(source) => Some(InPlace {
+                source: *source,
+                input: self.coded,
+                coded: self.coded,
+            }),
             Input::Frame {
                 frame, resident, ..
-            } => resident.filter(|_| self.coded == (frame.width(), frame.height())),
+            } => resident.map(|source| InPlace {
+                source,
+                input: (frame.width(), frame.height()),
+                coded: self.coded,
+            }),
         }
+    }
+
+    /// The source every fetch hands out whatever its (nonempty) area, if
+    /// there is one: a whole source, or a planar frame at the coded size.
+    /// A frame coded larger than the input has none (its edge fetches are
+    /// padded); see [`Self::in_place`] for the areas inside the input.
+    #[must_use]
+    pub fn every_fetch(&self) -> Option<Source<'a>> {
+        self.in_place()
+            .filter(InPlace::is_every_fetch)
+            .map(|in_place| in_place.source)
     }
 
     /// Whether a reader of the input's chroma reads it in place (a whole
@@ -726,6 +786,7 @@ impl<'a> SourceFetch<'a> {
                     x.end <= frame.width() && y.end <= frame.height()
                 };
                 // Chroma rows and columns are covered by the luma ones (4:2:0).
+                // `InPlace::holds` is the same test, for callers that skip the fetch.
                 if let Some(source) = (*resident).filter(|_| inside(&luma) && inside(&chroma)) {
                     return source;
                 }
@@ -954,7 +1015,7 @@ mod tests {
 
     use super::{EDGE_BLOCK, SourceBuffers, SourceCopies, SourcePadding};
     use crate::view::{PlaneView, PlaneViewMut};
-    use crate::{Picture, PlaneIndex, RawFrame, SourcePlane};
+    use crate::{Picture, PlaneIndex, RawFrame, Source, SourcePlane};
 
     /// The scalar NV12 chroma split.
     fn deinterleave(uv: &PlaneView<'_>, cb: &mut PlaneViewMut<'_>, cr: &mut PlaneViewMut<'_>) {
@@ -1061,33 +1122,52 @@ mod tests {
         assert_eq!(buffers.copies(), SourceCopies::default());
     }
 
-    /// A planar frame at the coded size hands out its whole planes for every
-    /// area, as every fetch does; a larger coded size or NV12 does not.
+    /// The planes `in_place` hands out are those of every fetch it holds:
+    /// all areas at the coded size, the areas inside the input at a larger
+    /// coded size (and none past it); NV12 has none. `every_fetch` is them
+    /// only at the coded size.
     #[test]
-    fn every_fetch_is_the_whole_input_only_at_the_coded_size() {
+    fn in_place_is_what_the_fetches_it_holds_hand_out() {
         let p = picture(128, 72);
+        // The same planes: the same samples for the fetched 16x16 luma block
+        // at (112, 56) and the 8x8 chroma blocks it covers, at the same size.
+        let same = |a: &Source<'_>, b: &Source<'_>| {
+            PlaneIndex::ALL.iter().all(|&i| {
+                let (first, second) = (a.plane(i), b.plane(i));
+                let (column, row, side) = if i == PlaneIndex::Y {
+                    (112, 56, 16)
+                } else {
+                    (56, 28, 8)
+                };
+                let at =
+                    |plane: &SourcePlane<'_>| plane.block(column, row, side, side).row(0).as_ptr();
+                at(first) == at(second)
+                    && (first.width(), first.height()) == (second.width(), second.height())
+            })
+        };
         let mut buffers = SourceBuffers::new();
         let mut source = buffers.frame(RawFrame::from_picture(&p), PADDING, &deinterleave);
         let mut fetch = source.fetch((128, 72));
-        let whole = fetch.every_fetch().expect("planar at the coded size");
-        let fetched = fetch.fetch(112..128, 56..72);
-        for i in PlaneIndex::ALL {
-            assert_eq!(
-                whole.plane(i).view().data().as_ptr(),
-                fetched.plane(i).view().data().as_ptr(),
-                "plane {i:?}"
-            );
-        }
+        let whole = fetch.in_place().expect("planar");
+        assert!(whole.is_every_fetch() && whole.holds(200, 200));
+        assert!(same(
+            &fetch.every_fetch().expect("planar at the coded size"),
+            whole.source()
+        ));
+        assert!(same(whole.source(), &fetch.fetch(112..128, 56..72)));
         let mut buffers = SourceBuffers::new();
         let mut source = buffers.frame(RawFrame::from_picture(&p), PADDING, &deinterleave);
-        let larger = source.fetch((128, 80));
-        assert!(larger.every_fetch().is_none());
+        let mut larger = source.fetch((128, 80));
+        let inside = larger.in_place().expect("planar");
+        assert!(!inside.is_every_fetch() && larger.every_fetch().is_none());
+        assert!(inside.holds(128, 72) && !inside.holds(128, 73));
+        assert!(same(inside.source(), &larger.fetch(112..200, 56..72)));
         let packed = nv12(&p);
         let frame = RawFrame::packed_nv12(&packed, 128, 72).unwrap();
         let mut buffers = SourceBuffers::new();
         let mut source = buffers.frame(frame, PADDING, &deinterleave);
         let nv12 = source.fetch((128, 72));
-        assert!(nv12.every_fetch().is_none());
+        assert!(nv12.in_place().is_none() && nv12.every_fetch().is_none());
     }
 
     /// The padding of the 100x72 test frames coded at 112x80: luma edge

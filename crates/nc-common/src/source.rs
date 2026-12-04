@@ -30,8 +30,8 @@ mod fetch;
 
 use fetch::PlaneEdges;
 pub use fetch::{
-    DeinterleaveFn, EDGE_BLOCK, FrameSource, SOURCE_BAND, SourceBuffers, SourceCopies, SourceFetch,
-    SourcePadding, plane_rows,
+    DeinterleaveFn, EDGE_BLOCK, FrameSource, InPlace, SOURCE_BAND, SourceBuffers, SourceCopies,
+    SourceFetch, SourcePadding, plane_rows,
 };
 
 use core::ops::Range;

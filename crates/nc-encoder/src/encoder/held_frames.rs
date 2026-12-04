@@ -1,7 +1,7 @@
 //! Frames not coded normally: held frames (`hold.rs`), frames rate control
 //! drops, and repeat frames coded as a copy of their reference.
 
-use super::picture_coding::superblock_source;
+use super::picture_coding::{reads_in_place, superblock_source};
 use super::recon_analysis::slot_pictures;
 use super::staging::analysed_size;
 use super::{CodingPictures, EncodedFrame, Encoder, FrameInputs, FrameMetadata, FramePictures};
@@ -16,7 +16,7 @@ use crate::still_skip::AcceptedSkip;
 use crate::structure::FrameReferences;
 use crate::timeline::FrameTime;
 use nc_analysis::NoTimer;
-use nc_common::{FrameSource, Picture, Source};
+use nc_common::{FrameSource, InPlace, Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Whether the next input, `frame` read in place, is held (`hold.rs`). Never the first frame, a requested key frame or a loss
@@ -193,15 +193,22 @@ impl<B: CodecBackend> Encoder<B> {
             (picture, None),
         );
         let reach = self.superblock_reach();
-        // As `code_picture`: the whole input once where every fetch is it.
-        let every_fetch = source.every_fetch();
+        // As `code_picture`: the input read in place taken once, only the
+        // superblocks reaching past it fetched.
+        let in_place = source.in_place();
+        let every_fetch = in_place.filter(InPlace::is_every_fetch);
         for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
                 let node = Block::square(x, y, sb_log2);
                 let fetched;
-                let superblock = if let Some(whole) = &every_fetch {
-                    whole
+                let read_in_place = every_fetch.as_ref().or_else(|| {
+                    in_place
+                        .as_ref()
+                        .filter(|p| reads_in_place(p, &node, reach))
+                });
+                let superblock = if let Some(in_place) = read_in_place {
+                    in_place.source()
                 } else {
                     fetched = superblock_source(&mut *source, &node, reach);
                     &fetched

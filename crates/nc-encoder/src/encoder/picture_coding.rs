@@ -23,7 +23,7 @@ use crate::source_reach::SourceReach;
 use crate::threshold_control::{Switch, ThresholdControl};
 use crate::transplant::Transplant;
 use nc_analysis::FrameAnalysis;
-use nc_common::{Source, SourceFetch};
+use nc_common::{InPlace, Source, SourceFetch};
 use std::cell::{OnceCell, RefCell};
 
 impl<B: CodecBackend> Encoder<B> {
@@ -320,10 +320,14 @@ impl<B: CodecBackend> Encoder<B> {
         // does (H.264 classes every macroblock; copying the decision
         // parameters per superblock cost ~1.5 % there).
         let mut coded_light = false;
-        // The source when every fetch is the whole input (no copy, the
-        // common case): taken once, not per superblock, which for H.264's
-        // macroblock superblocks was ~100 instructions per macroblock.
-        let every_fetch = frame_source.every_fetch();
+        // The input read in place, taken once, not fetched per superblock
+        // (for H.264's macroblock superblocks a fetch was ~100 instructions
+        // per macroblock): only the superblocks reaching past the input are
+        // fetched (at 540 lines, coded at 544, the last row).
+        let in_place = frame_source.in_place();
+        // The input when every superblock is read in place (the coded size
+        // is the input's): tested once per picture, not per superblock.
+        let every_fetch = in_place.filter(InPlace::is_every_fetch);
         'rows: for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
@@ -339,10 +343,18 @@ impl<B: CodecBackend> Encoder<B> {
                     self.backend.use_light_params(coded_light);
                 }
                 let fetched;
-                let coded_source = if let Some(source) = &every_fetch {
-                    source
+                // The reach, asked for only where the input is padded, once.
+                let mut reach = None;
+                let read_in_place = every_fetch.as_ref().or_else(|| {
+                    in_place.as_ref().filter(|p| {
+                        let reach = *reach.get_or_insert_with(|| self.superblock_reach());
+                        reads_in_place(p, &sb, reach)
+                    })
+                });
+                let coded_source = if let Some(in_place) = read_in_place {
+                    in_place.source()
                 } else {
-                    let reach = self.superblock_reach();
+                    let reach = reach.unwrap_or_else(|| self.superblock_reach());
                     fetched = superblock_source(&mut *frame_source, &sb, reach);
                     &fetched
                 };
@@ -582,6 +594,16 @@ pub(super) fn frame_inputs<'a>(
 /// Bits of a coded unit.
 pub(super) fn bit_count(data: &[u8]) -> u64 {
     (data.len() as u64).saturating_mul(8)
+}
+
+/// Whether superblock `sb`, with the lines and columns around it that its
+/// readers `reach`, is read in place: a fetch of it ([`superblock_source`])
+/// would hand out `in_place`'s planes.
+pub(super) fn reads_in_place(in_place: &InPlace<'_>, sb: &Block, reach: SourceReach) -> bool {
+    in_place.holds(
+        sb.x + sb.width() + reach.right,
+        sb.y + sb.height() + reach.below,
+    )
 }
 
 /// The source superblock `sb` codes from, with the lines and columns around
