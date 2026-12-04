@@ -78,7 +78,7 @@ def test_current_source_skips_only_the_base_comparison():
 
 
 # The files the checker reads, copied into a tree of their own.
-CHECKED = ["tools/ci/check_backend_defaults.py", "tools/ci/check_analysis_readers.py",
+CHECKED = ["tools/ci/check_backend_defaults.py", "tools/ci/rust_source.py",
            "tools/ci/backend_defaults_allowlist.txt",
            "crates/nc-encoder/src"] + [f"crates/nc-{codec}/src/backend/codec_backend.rs"
                                        for codec in defaults.CODECS]

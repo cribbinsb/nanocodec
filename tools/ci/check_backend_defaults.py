@@ -48,7 +48,7 @@ from pathlib import Path
 
 # The one Rust-aware masking of comments (nested block comments too) and literals (raw
 # strings too), offsets kept: a name only in a comment or a message is no code.
-from check_analysis_readers import code_only
+from rust_source import code_only
 
 ROOT = Path(__file__).resolve().parents[2]
 TRAIT_FILE = ROOT / "crates/nc-encoder/src/backend.rs"
