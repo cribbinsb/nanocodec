@@ -1252,6 +1252,14 @@ unchanged: the gates do not act on it); with `h264.inter_zero_luma_scale` 1 on b
 (medium's base-frame value; fast has 1.25) it loses +2.86 % at -24.5 % instructions. The test's
 bounds are the codec's dead zones, so fast's 1.25x luma zone widens the early test on base
 frames: about half the loss. The rest is not found.
+The early test's SAD levels on the dead zone instead (`decision.early_skip_quantizer_zone=0`,
+044698cca) do not reach it: fast loops with `decision.early_skip=1` and the zone at 0, against
+main, fast dJ +0.33 %, instructions -6.42 %, score -1.44 [-2.94, -0.31], meva_hospital +5.79 %
+(+5.78 with the zone at 1); faster -1.51 [-3.54, +0.12]; veryfast -0.95 [-2.72, +0.57]: the
+same as the widened zone within 0.1. So the half that `h264.inter_zero_luma_scale` explains is
+outside the early form's SAD levels: in the static background's test the early offer runs
+first at a zero candidate (`static_background`, the quantiser's zone at
+`decision.static_skip`) or in the quantiser itself. Not screened.
 
 **The other codecs (2026-12-04).** Fast loops of `decision.early_skip=1` (16 clips,
 instructions, ranking only; base fe882a070 unless noted), score [95 %] and dJ: AV1 medium
