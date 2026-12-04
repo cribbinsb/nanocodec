@@ -235,22 +235,41 @@ impl Quantizer {
     /// (the same verdict; only an undecided residual reads its samples).
     /// The one predicate the coder and the inter skip estimate share, so
     /// the estimate settles no plane the coder would transform.
-    pub(super) fn dct_zero_without_transform(
+    pub(super) fn dct_zero_without_transform<'v>(
         &self,
         plane: PlaneIndex,
         tx: TxSize,
-        (source, prediction): (&PlaneView<'_>, &PlaneView<'_>),
+        views: impl FnOnce() -> (PlaneView<'v>, PlaneView<'v>),
         (sse, sum): (u64, Option<i32>),
     ) -> bool {
-        let qindex = self.qindex.of(plane);
-        let rounding = self.rounding.of(plane, tx);
+        if !self.sse_zero_test_applies(plane) {
+            return false;
+        }
+        if sse < self.zero_sse[plane as usize][tx.index()] {
+            return true;
+        }
+        // The texture test, where enabled at this size; only it reads the
+        // samples, so the views are built here.
+        let side = tx.width();
+        let Some(scale) = self
+            .texture_zero_scale
+            .filter(|_| side >= TEXTURE_ZERO_MIN_SIDE)
+        else {
+            return false;
+        };
         let known = sum.map(|sum| Variance {
             sse: u32::try_from(sse).expect("SSE of a transform at most 64x64"),
             sum,
         });
-        self.sse_zero_test_applies(plane)
-            && (sse < self.zero_sse[plane as usize][tx.index()]
-                || self.texture_zero(tx, (qindex, rounding), (source, prediction), known))
+        let (source, prediction) = views();
+        residual_quantises_to_zero_known(
+            &self.dsp,
+            side,
+            (&source, &prediction),
+            crate::pre_tx_skip::zero_limits(self.qindex.of(plane), self.rounding.of(plane, tx)),
+            scale,
+            known,
+        )
     }
 
     /// Quantize at `settings` from now on (a block's own qindex).
@@ -338,7 +357,7 @@ impl Quantizer {
                     self.dct_zero_without_transform(
                         plane,
                         tx,
-                        (&source, prediction),
+                        || (source, *prediction),
                         (u64::from(sse), sum),
                     )
                 };
@@ -583,30 +602,6 @@ impl Quantizer {
         );
         Ok(())
     }
-
-    /// The texture-aware zero test for a `DCT_DCT` residual whose SSE did
-    /// not already settle it.
-    fn texture_zero(
-        &self,
-        tx: TxSize,
-        (qindex, rounding): (Qindices, transform::Rounding),
-        (source, prediction): (&PlaneView<'_>, &PlaneView<'_>),
-        known: Option<Variance>,
-    ) -> bool {
-        let side = tx.width();
-        self.texture_zero_scale
-            .filter(|_| side >= TEXTURE_ZERO_MIN_SIDE)
-            .is_some_and(|scale| {
-                residual_quantises_to_zero_known(
-                    &self.dsp,
-                    side,
-                    (source, prediction),
-                    crate::pre_tx_skip::zero_limits(qindex, rounding),
-                    scale,
-                    known,
-                )
-            })
-    }
 }
 
 /// The plain `levels` (end of block `eob`) of a `tx` transform at
@@ -751,10 +746,12 @@ mod tests {
         quantizer.dct_zero_without_transform(
             plane,
             tx,
-            (
-                &PlaneView::new(&source, side, side, side).unwrap(),
-                &PlaneView::new(&prediction, side, side, side).unwrap(),
-            ),
+            || {
+                (
+                    PlaneView::new(&source, side, side, side).unwrap(),
+                    PlaneView::new(&prediction, side, side, side).unwrap(),
+                )
+            },
             (sse, None),
         )
     }

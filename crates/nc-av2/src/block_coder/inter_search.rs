@@ -749,18 +749,17 @@ impl BlockCoder {
                     return true;
                 }
                 let tx = layout.tx(index);
-                let prediction = PlaneView::new(&self.prediction[index], side, side, side)
-                    .expect("square prediction");
-                let source = source.plane(plane).block(px, py, side, side);
                 if tx.log2() != layout.plane_log2(index) {
                     return false;
                 }
-                let zero = self.quantizer.dct_zero_without_transform(
-                    plane,
-                    tx,
-                    (&source, &prediction),
-                    (sse, sum),
-                );
+                let views = || {
+                    let prediction = PlaneView::new(&self.prediction[index], side, side, side)
+                        .expect("square prediction");
+                    (source.plane(plane).block(px, py, side, side), prediction)
+                };
+                let zero = self
+                    .quantizer
+                    .dct_zero_without_transform(plane, tx, views, (sse, sum));
                 verdicts[index - 1] = Some(zero);
                 zero
             })
