@@ -313,7 +313,6 @@ impl<B: CodecBackend> Encoder<B> {
             return;
         };
         let light = overlay.params(role);
-        let overrides = overlay.backend_overrides(role).clone();
         let (decision, planner) = self.adjusted_for_frame(
             (light.decision, light.planner),
             index,
@@ -324,7 +323,8 @@ impl<B: CodecBackend> Encoder<B> {
             params: LightParams { decision, planner },
             map,
         });
-        self.backend.set_light_params(Some(&overrides));
+        self.backend
+            .set_light_params(Some(overlay.backend_overrides(role)));
     }
 
     /// Before coding a frame of `role`, the backend's loop-filter effort
