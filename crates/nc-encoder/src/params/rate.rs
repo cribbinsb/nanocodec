@@ -354,8 +354,11 @@ param_group! {
         // until screened (docs/handoff/rate-control.md "Still-picture chaos").
         still_level_damping: 0.5, [0.0, 1.0],
             "rate control: the per-frame inter-level limit is scaled by 1 - this x the running unchanged-block share: on a still picture frame bits respond to the level only by refining past the quality the picture holds, a cliff the level otherwise crosses at full speed, so the refinement's size (and the stream's trajectory) jumps with tiny perturbations (0 = off)",
-        cadence_scale: 0.0, [0.0, 2.0],
-            "QP cadence offsets multiplied by this (0 = the backend's own scale): lower gives a gentler cadence",
+        // Each codec's own value sits in its `DEFAULT_PARAMS` (AV1 1.4, HEVC 1.2, VP9 1.2, H.264
+        // 1.4) where the parameter system and the settings matrix see it; until 2026-12-04 a 0
+        // here silently took a hidden per-codec `RateModel::cadence_scale` instead.
+        cadence_scale: 1.0, [0.0, 2.0],
+            "QP cadence offsets multiplied by this: lower gives a gentler cadence (0 flattens it)",
         cadence_static_scaling: 1.0, [0.0, 1.0],
             "1 scales cadence offsets by the frame's static-block share: higher removes the cadence under camera motion",
         // Fixed-QP TRAIN, staged proxy-6 (150 f) vs 0, PSNR-YUV / VMAF v1 BD:

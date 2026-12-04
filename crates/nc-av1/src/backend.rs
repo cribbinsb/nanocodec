@@ -126,22 +126,11 @@ const QINDEX_MAX: u32 = 255;
 /// under camera motion. `J_real` TRAIN, 150 f, vs off: -0.5% (pan -1.9%,
 /// bodycam -0.9%, lowlight -0.8%, texture +0.5%, worst-1% Y -1.2%; crowd
 /// and static byte-identical, no guard tripped).
-///
-/// QP cadence 1.4x the engine's, re-tuned once MS-SSIM was scored on every
-/// frame instead of every 4th (mostly base frames). `J_real` (k 0.1) vs 1:
-/// TRAIN -1.5%, VAL -0.8%; 1.8 WORSE (worst-1% +6..+9%), 0.5 WORSE (+3%).
-/// AV1 Fast TRAIN -1.4% / VAL -0.4%, AV1 Faster -0.2% / -0.7% (k 0.6).
-/// Pool L3 (79 clips, native 10-30 fps): J -0.81% [-1.24, -0.39]. The 10 fps
-/// clips are neutral (+0.3%), so the held-out 10 fps bodycam loss (+7.6%) is
-/// that clip's alone; a cadence shortened to keep its duration at low frame
-/// rates did worse there (H.264 10 fps +0.5%). The periodic-key pulse rises
-/// +0.29 dB (guard 0.25; a 15 fps lowlight clip +0.8 dB).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     // The first key's prior (2026-11-30): 0.03 x the first key's median spend of its plan,
     // 0.93 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
     // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
     first_key_bits_per_pixel: 0.028,
-    cadence_scale: 1.4,
     first_key_lookahead: 0.3,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
         weights: [
@@ -880,6 +869,16 @@ const SUPERBLOCK_PARAMS: &[&str] = &[
 /// AV1's values for shared engine parameters ([`CodecBackend::DEFAULT_PARAMS`]), each with
 /// its measured reason. Kept in this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // Measured: CBR Default, 2026-11-11 (predates the idea ledger): QP cadence 1.4x the
+    // engine's (`rate.cadence_scale`; the hidden `RateModel::cadence_scale` until 2026-12-04),
+    // re-tuned once MS-SSIM was scored on every frame instead of every 4th (mostly base
+    // frames). `J_real` (k 0.1) vs 1: TRAIN -1.5%, VAL -0.8%; 1.8 WORSE (worst-1% +6..+9%), 0.5
+    // WORSE (+3%). AV1 Fast TRAIN -1.4% / VAL -0.4%, AV1 Faster -0.2% / -0.7% (k 0.6). Pool L3
+    // (79 clips, native 10-30 fps): J -0.81% [-1.24, -0.39]. The 10 fps clips are neutral
+    // (+0.3%), so the held-out 10 fps bodycam loss (+7.6%) is that clip's alone; a cadence
+    // shortened to keep its duration at low frame rates did worse there (H.264 10 fps +0.5%).
+    // The periodic-key pulse rises +0.29 dB (guard 0.25; a 15 fps lowlight clip +0.8 dB).
+    ("rate.cadence_scale", 1.4),
     // Layer propagation on the flat stream's QP-cadence cycles (`layer_propagation.rs`, the
     // engine's measured carried share; the same bundle as slow and slower). Adoption screen
     // at medium, c8i, 63 clips (2026-12-04, on db4e7fe14): IMPROVES THE FRONT, dJ -0.87 %,

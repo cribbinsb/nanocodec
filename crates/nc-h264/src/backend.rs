@@ -831,7 +831,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // GOP (900 f, one key, CBR 300): chirla Y 38.14 -> 38.18, pan_bdd
     // 27.04 -> 27.06.
     ("rate.cadence_startup_base_boost", 4.0),
-    // QP cadence 1.4x the engine's (base -4.2 QP, leaves +1.4, start-up
+    // Measured: CBR Default, 2026-11-11 (predates the idea ledger): QP cadence 1.4x the
+    // engine's (base -4.2 QP, leaves +1.4, start-up
     // base -5.6), re-tuned once MS-SSIM was scored on every frame
     // instead of every 4th (mostly base frames). J_real (k 0.1) vs 1:
     // TRAIN -0.5%, VAL -0.8%, held-out `broad_independent_v1` (13
@@ -841,8 +842,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // 1200 kbps: 6 frames ~1 dB lower after a +2 dB base frame, mean
     // +0.16 dB) and noise-level worst windows on a 10 fps bodycam
     // (within 0.26 dB). 900-frame single-key runs within 0.00..+0.14
-    // dB Y per third. H.264 Fast and H.264 Faster keep 1 (held-out
-    // worst-1% VMAF +6.6%; VAL worst-1% +4%).
+    // dB Y per third. The fast rungs take it too since 6309d6349 (their files have the
+    // record).
     ("rate.cadence_scale", 1.4),
     ("decision.skip_no_refine_lambdas", 0.209_950_97),
     ("decision.subpel_move_bias", 1.201_243_3),

@@ -35,7 +35,7 @@ use crate::psy::ActivityMap;
 use crate::psy_rd::{PsyParams, SourceEnergies};
 use crate::qp_cadence::QpCadence;
 use crate::random_decisions::{DebugRng, RandomDecisions};
-use crate::rate_control::cadence_scale;
+use crate::rate_control::rate_cadence;
 use crate::references::ReferencePool;
 use crate::refresh::IntraRefresh;
 use crate::resolution::{ResolutionPolicy, half_size};
@@ -102,7 +102,7 @@ impl<B: CodecBackend> Encoder<B> {
         let ltr = long_term_reference(&config, &backend)?;
         let second = second_reference(&config, &backend, ltr.is_some())?;
         let (quantizer_steps, rate_steps) = quantizer_step_tables(&backend, &config);
-        let cadence = configured_cadence(&config, &backend);
+        let cadence = configured_cadence(&config);
         let (qp_log2, qp_offsets) = backend.block_qp_grid();
         let aq = BlockAq::new(&config.params, qp_log2, qp_offsets).filter(|_| B::SUPPORTS_BLOCK_QP);
         let persist = PersistParams::from_overrides(&config.params);
@@ -691,13 +691,9 @@ pub(super) fn validated_params<B: CodecBackend>(
     Ok((effort, light))
 }
 
-/// The QP cadence of `config`, scaled for `backend` (`RateModel::cadence_scale`).
-pub(super) fn configured_cadence<B: CodecBackend>(
-    config: &EncoderConfig,
-    backend: &B,
-) -> QpCadence {
-    let params = RateParams::from_overrides(&config.params);
-    QpCadence::from_params(&params).scaled(cadence_scale(&params, &backend.rate_model()))
+/// The QP cadence of `config`, scaled by `rate.cadence_scale`.
+pub(super) fn configured_cadence(config: &EncoderConfig) -> QpCadence {
+    rate_cadence(&RateParams::from_overrides(&config.params))
 }
 
 /// The frame analyzer for `config`, serving `slots` reference slots and

@@ -559,12 +559,8 @@ codecs rate.cadence_leaf_penalty faster av1,av2
 codecs rate.cadence_leaf_penalty medium av1,av2
 codecs rate.cadence_leaf_penalty slow av1,av2
 codecs rate.cadence_leaf_penalty slower av1,av2
-codecs rate.cadence_scale fast h264,vp9
-codecs rate.cadence_scale faster av2,h264,vp9
-codecs rate.cadence_scale medium h264
-codecs rate.cadence_scale slow h264
-codecs rate.cadence_scale slower h264
-codecs rate.cadence_scale veryfast av1
+codecs rate.cadence_scale fast vp9
+codecs rate.cadence_scale faster av2
 codecs rate.cadence_startup_base_boost fast av2,hevc,vvc
 codecs rate.cadence_startup_base_boost faster av2,hevc,vvc
 codecs rate.cadence_startup_base_boost medium av2,hevc,vvc

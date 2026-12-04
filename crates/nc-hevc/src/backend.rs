@@ -90,25 +90,11 @@ const MAX_BLOCK_LOG2: u8 = LOG2_CTB as u8;
 /// under camera motion, looser than H.264's 0.3. `J_real` TRAIN, 150 f, vs
 /// off: 0.5 -0.1% (pan -0.6%, worst-1% Y -0.5%, no clip worse); 0.3 -0.1%
 /// with 5 of 18 clips worse at low rate (texture +0.2%).
-///
-/// QP cadence 1.2x the engine's, re-tuned once MS-SSIM was scored on every
-/// frame instead of every 4th (which saw mostly base frames). `J_real`
-/// (k 0.1) vs 1.0: TRAIN 18 clips -1.9%, VAL 11 clips -1.1%, held-out
-/// (`broad_independent_v1`, 13 clips, every class) -0.3%, no guard; 1.4
-/// gains more on the mean but trips worst-1% VMAF (+8% proxy-6:
-/// `static_cam22` +27%), 0.5 WORSE (+6%). HEVC Fast (k 0.6): TRAIN -1.3%,
-/// VAL -1.1%; the old hevc-better preset: TRAIN -0.1%, VAL -0.6%. Both VALs sit on the
-/// worst-1% VMAF guard (+2.0 / +2.1%): the stronger cadence's coarser leaf
-/// windows (`lowlight_pp22_049`, `pan_bdd_00cef86b` +7%), with 8 of 11 clips
-/// better on the mean and no flicker or pulse change; adopted. Long GOP
-/// (900 f, one key): chirla, crowd and pan within -0.01..+0.21 dB Y per
-/// third.
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     // The first key's prior (2026-11-30): 0.08 x the first key's median spend of its plan,
     // 0.78 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
     // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
     first_key_bits_per_pixel: 0.062,
-    cadence_scale: 1.2,
     first_key_lookahead: 0.5,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
         weights: [
@@ -801,6 +787,18 @@ nc_encoder::param_group! {
 /// ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with its measured reason. Kept in
 /// this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // Measured: CBR Default, 2026-11-11 (predates the idea ledger): QP cadence 1.2x the
+    // engine's (`rate.cadence_scale`; the hidden `RateModel::cadence_scale` until 2026-12-04),
+    // re-tuned once MS-SSIM was scored on every frame instead of every 4th (which saw mostly
+    // base frames). `J_real` (k 0.1) vs 1.0: TRAIN 18 clips -1.9%, VAL 11 clips -1.1%, held-out
+    // (`broad_independent_v1`, 13 clips, every class) -0.3%, no guard; 1.4 gains more on the
+    // mean but trips worst-1% VMAF (+8% proxy-6: `static_cam22` +27%), 0.5 WORSE (+6%). HEVC
+    // Fast (k 0.6): TRAIN -1.3%, VAL -1.1%; the old hevc-better preset: TRAIN -0.1%, VAL -0.6%.
+    // Both VALs sit on the worst-1% VMAF guard (+2.0 / +2.1%): the stronger cadence's coarser
+    // leaf windows (`lowlight_pp22_049`, `pan_bdd_00cef86b` +7%), with 8 of 11 clips better on
+    // the mean and no flicker or pulse change; adopted. Long GOP (900 f, one key): chirla,
+    // crowd and pan within -0.01..+0.21 dB Y per third.
+    ("rate.cadence_scale", 1.2),
     // MC-confidence QP concentration on cadence base frames (e26b2447d), on
     // R2 and the start-up scaling: medium dJ -0.30 %, dCPU +1.45 / +1.49 %,
     // score -0.15 [-0.74, +0.49] / -0.14 [-0.74, +0.49]; slower -0.45 / -0.44.

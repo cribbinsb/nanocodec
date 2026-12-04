@@ -103,21 +103,12 @@ const CODED_INTRA_MODES: [IntraMode; 10] = [
 /// under camera motion. `J_real` TRAIN, 150 f, vs off: -0.2% (pan -0.9%,
 /// lowlight -0.9%, bodycam -0.5%, texture +0.3%, worst-1% Y -1.2%; crowd
 /// and static byte-identical, no guard tripped).
-///
-/// QP cadence 1.2x the engine's, re-tuned once MS-SSIM was scored on every
-/// frame instead of every 4th (mostly base frames). `J_real` (k 0.1) vs 1:
-/// TRAIN -1.3%, VAL -0.6%, held-out `broad_independent_v1` (13 clips, every
-/// class) -1.5%; worst-1% VMAF +2.6% there (a 60 fps pan's start-up
-/// transient). 1.4 gains more (TRAIN -2.0%, VAL -1.4%, held-out -2.1%) but
-/// its held-out worst-1% VMAF is +3.8% (the same pan +44%). `VP9 Fast`
-/// takes 1.4 (TRAIN -1.9%, VAL -1.7%, no guard).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     // The first key's prior (2026-11-30): 0.03 x the first key's median spend of its plan,
     // 1.04 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium)
     // (docs/analysis/key-size-regression-2026-11-30.md section 6); screened with the uniform
     // first key (DEFAULT_PARAMS).
     first_key_bits_per_pixel: 0.031,
-    cadence_scale: 1.2,
     first_key_lookahead: 0.3,
     first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
         weights: [
@@ -608,6 +599,15 @@ fn coded_size(width: usize, height: usize) -> (usize, usize) {
 /// 720p 20 f CBR 400, callgrind): +1.7%, +0.1%, +0.8%. VP9 Fast keeps
 /// the engine values.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // Measured: CBR Default, 2026-11-11 (predates the idea ledger): QP cadence 1.2x the
+    // engine's (`rate.cadence_scale`; the hidden `RateModel::cadence_scale` until 2026-12-04),
+    // re-tuned once MS-SSIM was scored on every frame instead of every 4th (mostly base
+    // frames). `J_real` (k 0.1) vs 1: TRAIN -1.3%, VAL -0.6%, held-out `broad_independent_v1`
+    // (13 clips, every class) -1.5%; worst-1% VMAF +2.6% there (a 60 fps pan's start-up
+    // transient). 1.4 gains more (TRAIN -2.0%, VAL -1.4%, held-out -2.1%) but its held-out
+    // worst-1% VMAF is +3.8% (the same pan +44%). `VP9 Fast` takes 1.4 (TRAIN -1.9%, VAL -1.7%,
+    // no guard).
+    ("rate.cadence_scale", 1.2),
     // The first key at 0.8
     // (`rate.key_cap_buffer_first`): cap 1.0 on the first key too was ejected on L3 at medium
     // and faster (+0.10 / +0.23 %, the larger first key at 150 f with one key). nceval.train at

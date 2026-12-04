@@ -14,9 +14,9 @@ The worklist is `docs/analysis/uniform-settings-worklist-2026-12-04.md`.
 - differ only along the ladder, the same in every codec and monotone: 6
 - non-uniform (differ between codecs at a rung, or non-monotone): 192
 - class A (codec reason, tagged): 1; A? (comment names a syntax or tool difference, untagged, to confirm): 1
-- class B (measured, outside noise): 44; B(noise) (cited figure inside noise, counts as C): 15
-- class C (unexplained): 131
-- differences: 810 (15 explained by a tag or the slowest-rung bundle)
+- class B (measured, outside noise): 46; B(noise) (cited figure inside noise, counts as C): 14
+- class C (unexplained): 130
+- differences: 806 (27 explained by a tag or the slowest-rung bundle)
 - codec identity in shared code: `crates/nc-encoder/src/encoder/construct.rs` 3 line(s) (codec reason); `crates/nc-encoder/src/encoder_info.rs` 6 line(s) (codec reason); `crates/nc-encoder/src/presets.rs` 6 line(s) (codec reason); `crates/nc-encoder/src/still_camera.rs` 1 line(s) (UNEXPLAINED)
 
 Legend: `*` the rung file pins it; `^` slowest.toml; `c` codec `DEFAULT_PARAMS`; `b` a
@@ -144,8 +144,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | `quant.trellis_lambda_scale` | C | fast, faster, medium, slow, slower, veryfast | - |
 | `rate.base_mc_aq_qp` | C | fast, faster, medium, slow, slower | hevc |
 | `rate.cadence_leaf_penalty` | C | fast, faster, medium, slow, slower | - |
-| `rate.cadence_scale` | C | fast, faster, medium, slow, slower, veryfast | - |
 | `rate.cadence_startup_base_boost` | C | fast, faster, medium, slow, slower | - |
+| `rate.first_key_bits_per_pixel` | C | faster, veryfast | - |
 | `rate.first_key_boost_scale` | C | fast, faster, medium, slow, slower | - |
 | `rate.in_frame` | C | fast, faster, medium, slow, slower, veryfast | - |
 | `rate.in_frame_proactive` | C | fast, faster, medium, slow, slower, veryfast | - |
@@ -157,10 +157,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | `structure.depth_deep_max_noise` | C | medium, slow, slower | - |
 | `structure.depth_max` | C | medium, slow, slower | - |
 | `structure.inherited_depth` | C | fast, faster, medium, slow, slower | - |
-| `structure.unified` | C | fast, faster, medium, slow, slower | av1, av2, vp9 |
 | `analysis.quadrant_min_sad_per_pixel` | B(noise) | medium, slow, slower, veryslow | - |
 | `analysis.window_half_width` | B(noise) | fast, faster, veryfast | - |
-| `decision.early_skip` | B(noise) | fast, faster, medium, slow | h264 |
 | `decision.exact_rank_margin` | B(noise) | fast, faster, veryfast | - |
 | `decision.max_cheap_vectors` | B(noise) | fast, faster | - |
 | `decision.seed_refine_ratio` | B(noise) | fast, faster, medium, slow, slower | - |
@@ -182,6 +180,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | `analysis.static_sad_per_pixel` | B | medium, slow, slower | - |
 | `chroma.feedback_disposable` | B | veryfast | - |
 | `chroma.policy` | B | fast, faster, medium, slow, slower, veryfast | - |
+| `decision.early_skip` | B | fast, faster, medium, slow, veryfast | - |
 | `decision.final_intra_candidate` | B | veryslow | - |
 | `decision.final_intra_energy_ratio` | B | slow, slower | - |
 | `decision.final_stage` | B | medium, slow, slower | - |
@@ -202,7 +201,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | `quant.rd_trim_lambda_scale` | B | faster | vp9 |
 | `quant.trellis_chroma` | B | slower, veryslow | hevc |
 | `quant.trellis_states` | B | slower, veryslow | - |
-| `rate.first_key_bits_per_pixel` | B | fast, faster, veryfast | - |
+| `rate.cadence_scale` | B | fast, faster, medium, slow, slower, veryslow | - |
 | `rate.first_key_cold_learn_damp` | B | faster | - |
 | `rate.first_key_keep_loan` | B | faster | - |
 | `rate.first_key_refine_qp` | B | faster | - |
@@ -217,6 +216,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | `refs.second_hold` | B | slow | av1, vp9 |
 | `refs.second_hold_moving` | B | slow | av1, vp9 |
 | `refs.second_hold_rearm` | B | slow | av1, vp9 |
+| `structure.unified` | B | fast, faster, medium, slow, slower | - |
 | `resolution.adaptive` | A? | fast, faster, medium, slow, slower, veryfast | - |
 | `decision.rank_dc_weight` | A | fast, faster, medium, slow, slower | - |
 
@@ -253,7 +253,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 
 - B `crates/nc-encoder/presets/av1/faster.toml:194`: Adaptive tool thresholds (2026-11-17, docs/handoff/light-pipeline.md "Adaptive tool thresholds"): the sub-pel seed gate, the exact-rank margin and the integer-probe gate each move per clip and frame role (x0.5 to x4 of the values above) towards the win rate their engine targets set, from the blocks just inside each gate. Against Faster (draw 2026-11-17, dCPU -2.0 % at k 0.6): L1 quality J -0.33 %; L2 J -1.58 % [-1.85...
 - B `crates/nc-encoder/presets/av2/faster.toml:155`: Adaptive tool thresholds (threshold_control.rs, docs/analysis/adaptive-thresholds-2026-12-01.md): depth removal, the motion search's zero-vector exits and the walk's quarter stage adapt per clip and frame role, as at AV1 faster. Adoption screen 2026-12-01 (draw 2026-12-01, 60 clips, k 0.166): dJ -0.33 %, dCPU -0.10 / +0.09 %, score -0.35 [-0.55, -0.16] / -0.32 [-0.54, -0.11] (c8i / c8g): IMPROVES. At fast the same bu...
-- ledger: 280 idea(s) name `motion`, codecs av1, av2, h264, hevc, vp9, vvc
+- ledger: 281 idea(s) name `motion`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### adapt.probe  (engine 0; class B)
 
@@ -362,7 +362,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0c! | 0.833333 | 0.833333 | 0*! | 0.833333 | 0.833333 |
 | veryslow | - | 0.833333 | - | - | - | 0.833333 |
 
-- C `crates/nc-h264/src/backend.rs:897`: (no comment)
+- C `crates/nc-h264/src/backend.rs:898`: (no comment)
 - C `crates/nc-encoder/presets/vp9/slower.toml:29`: VP9 slower (`--preset slower`; `slow` until 2026-11-21): the shared slower bundle (presets/slower.toml, applied first: the second reference with the full decision) plus VP9's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets") once VP9 handed the engine its own 8-tap filter (`vp9.exact_ranking`): exact candidate ranking lets the winner walk run, VP9's largest Slow lever as for the other codecs. Fixe...
 - ledger: 11 idea(s) name `one_position_sad_per_pixel`, codecs av1, av2, h264, hevc, vp9, vvc
 
@@ -378,8 +378,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1* | 1* | 1* | 1* | 1* | 1* |
 | veryslow | - | 1* | - | - | - | 1* |
 
-- B `crates/nc-h264/src/backend.rs:884`: The predictive analysis search (nc-analysis motion/predict.rs): free candidates, a short descent, and the coarse walk only where the result is unexpectedly bad. c8i screen 2026-12-03 (63 clips, draw 2026-12-03): score -0.23 [-0.43, -0.02], dJ -0.00 %, CPU -1.04 %; whole pool (pool_ab, 171 clips) dJ -0.14 % [-0.48, +0.21], bodycam -2.62 %; instructions -2.23 % (fast loop). slow and slower pin its always-walk form, the...
-- ledger: 316 idea(s) name `predict`, codecs av1, av2, h264, hevc, vp9, vvc
+- B `crates/nc-h264/src/backend.rs:885`: The predictive analysis search (nc-analysis motion/predict.rs): free candidates, a short descent, and the coarse walk only where the result is unexpectedly bad. c8i screen 2026-12-03 (63 clips, draw 2026-12-03): score -0.23 [-0.43, -0.02], dJ -0.00 %, CPU -1.04 %; whole pool (pool_ab, 171 clips) dJ -0.14 % [-0.48, +0.21], bodycam -2.62 %; instructions -2.23 % (fast loop). slow and slower pin its always-walk form, the...
+- ledger: 317 idea(s) name `predict`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### analysis.quadrant_min_sad_per_pixel  (engine 3.5; class B(noise))
 
@@ -393,7 +393,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 3.5 | 3.5 | 3.5 | 3.5 | 3.5 | 0c! |
 | veryslow | - | 3.5 | - | - | - | 0c! |
 
-- B(noise) `crates/nc-vvc/src/backend.rs:652`: The engine's per-quadrant motion search stays off: VVC medium's fast loop (12 DEV clips, 2026-12-02) was neutral, dJ -0.17 % at +0.89 % instructions, score -0.01 [-0.33, +0.38], where every other codec gained -0.20 to -0.56 (docs/handoff/hierarchical-p.md "Quadrant search").
+- B(noise) `crates/nc-vvc/src/backend.rs:655`: The engine's per-quadrant motion search stays off: VVC medium's fast loop (12 DEV clips, 2026-12-02) was neutral, dJ -0.17 % at +0.89 % instructions, score -0.01 [-0.33, +0.38], where every other codec gained -0.20 to -0.56 (docs/handoff/hierarchical-p.md "Quadrant search").
 - ledger: 1 idea(s) name `quadrant_min_sad_per_pixel`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### analysis.skip_hme_sad_per_pixel  (engine 1.5; class C)
@@ -408,7 +408,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0c! | 1.5 | 1.5 | 0*! | 1.5 | 1.5 |
 | veryslow | - | 1.5 | - | - | - | 1.5 |
 
-- C `crates/nc-h264/src/backend.rs:898`: (no comment)
+- C `crates/nc-h264/src/backend.rs:899`: (no comment)
 - C `crates/nc-encoder/presets/vp9/slower.toml:30`: VP9 slower (`--preset slower`; `slow` until 2026-11-21): the shared slower bundle (presets/slower.toml, applied first: the second reference with the full decision) plus VP9's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets") once VP9 handed the engine its own 8-tap filter (`vp9.exact_ranking`): exact candidate ranking lets the winner walk run, VP9's largest Slow lever as for the other codecs. Fixe...
 - ledger: 12 idea(s) name `skip_hme_sad_per_pixel`, codecs av1, av2, h264, hevc, vp9, vvc
 
@@ -424,7 +424,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0c! | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 |
 | veryslow | - | 0.5 | - | - | - | 0.5 |
 
-- B `crates/nc-h264/src/backend.rs:896`: Motion search without its zero-vector shortcuts (no static superblocks, no zero-only window, HME always run) and DC intra tried from residual variance 16 (was 25): what they skip is whole superblocks whose zero-vector SAD looked small, where H.264's 16x16 macroblocks still find better vectors (HEVC and VVC: no effect). Fixed QP, matched QP, 14 pool clips (nceval.fixedqp, draw fixedqp-2026-11-14): J -1.0% [-1.9, -0.2]...
+- B `crates/nc-h264/src/backend.rs:897`: Motion search without its zero-vector shortcuts (no static superblocks, no zero-only window, HME always run) and DC intra tried from residual variance 16 (was 25): what they skip is whole superblocks whose zero-vector SAD looked small, where H.264's 16x16 macroblocks still find better vectors (HEVC and VVC: no effect). Fixed QP, matched QP, 14 pool clips (nceval.fixedqp, draw fixedqp-2026-11-14): J -1.0% [-1.9, -0.2]...
 - ledger: 11 idea(s) name `static_sad_per_pixel`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### analysis.window_exit_shift_bias  (engine 0; class C)
@@ -439,18 +439,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- B `crates/nc-h264/src/backend.rs:1065`: The target as a ceiling over every key period (`rate.period_ceiling`, `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes), with the key reserve sized by the last key and the still share. 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14): J -0.19% [-0.41, +0.00] BETTER, no guard; static -0.75%, the moving classes unchanged; periodic-key pulse -0.36 dB; achieved/target max 0.997 -...
-- B `crates/nc-hevc/src/backend.rs:1060`: Motion and sub-pel exits as linear threshold shifts (G2, `linear_threshold.rs`; docs/analysis/g2-motion-thresholds-2026-11-22.md): exits looser on non-base frames, zero-vector seeds and noisy sources, base frames slightly stricter. Tuned for HEVC medium on 600 f windows (trial hevc_600f_t15); other codecs: AV1 medium's tuned point was flat (held-out L3 +0.01 %, 600 f -0.05 %). Judged at the front slope k 0.1827, with...
-- B `crates/nc-vvc/src/backend.rs:994`: Motion and sub-pel exits as linear threshold shifts (G2, `linear_threshold.rs`): HEVC medium's values (hevc_600f_t15, docs/analysis/g2-motion-thresholds-2026-11-22.md), which a VVC medium study (g2y-vvc-medium, 29 trials from them, both key shares) kept on its front; one shared setting, no VVC reason to differ. Judged at the front slope k 0.1604 with the smaller CPU saving of Zen 5 / Graviton 4 per share (1/150 -1.14...
-- C `crates/nc-encoder/presets/h264/veryfast.toml:143`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:96`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:95`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- B `crates/nc-h264/src/backend.rs:1080`: The target as a ceiling over every key period (`rate.period_ceiling`, `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes), with the key reserve sized by the last key and the still share. 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14): J -0.19% [-0.41, +0.00] BETTER, no guard; static -0.75%, the moving classes unchanged; periodic-key pulse -0.36 dB; achieved/target max 0.997 -...
+- B `crates/nc-hevc/src/backend.rs:1061`: Motion and sub-pel exits as linear threshold shifts (G2, `linear_threshold.rs`; docs/analysis/g2-motion-thresholds-2026-11-22.md): exits looser on non-base frames, zero-vector seeds and noisy sources, base frames slightly stricter. Tuned for HEVC medium on 600 f windows (trial hevc_600f_t15); other codecs: AV1 medium's tuned point was flat (held-out L3 +0.01 %, 600 f -0.05 %). Judged at the front slope k 0.1827, with...
+- B `crates/nc-vvc/src/backend.rs:1000`: Motion and sub-pel exits as linear threshold shifts (G2, `linear_threshold.rs`): HEVC medium's values (hevc_600f_t15, docs/analysis/g2-motion-thresholds-2026-11-22.md), which a VVC medium study (g2y-vvc-medium, 29 trials from them, both key shares) kept on its front; one shared setting, no VVC reason to differ. Judged at the front slope k 0.1604 with the smaller CPU saving of Zen 5 / Graviton 4 per share (1/150 -1.14...
+- C `crates/nc-encoder/presets/h264/veryfast.toml:136`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:92`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:91`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:30`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:53`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:153`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:191`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:46`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:51`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:50`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:88`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:197`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:73`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -471,18 +471,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1066`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1061`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:995`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:144`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:97`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:96`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1081`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1062`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1001`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:137`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:93`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:92`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:31`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:54`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:154`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:192`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:47`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:52`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:51`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:89`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:198`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:74`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -503,18 +503,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1067`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1062`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:996`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:145`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:98`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:97`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1082`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1063`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1002`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:138`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:94`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:93`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:32`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:55`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:155`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:193`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:48`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:53`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:52`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:90`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:199`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:75`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -535,18 +535,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1068`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1063`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:997`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:146`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:99`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:98`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1083`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1064`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1003`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:139`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:95`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:94`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:33`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:56`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:156`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:194`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:49`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:54`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:53`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:91`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:200`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:76`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -567,8 +567,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 4c | 4 | 4 | 4 | 4 | 4 |
 | veryslow | - | 4 | - | - | - | 4 |
 
-- B `crates/nc-encoder/presets/h264/fast.toml:20`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
-- B `crates/nc-encoder/presets/h264/faster.toml:18`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
+- B `crates/nc-encoder/presets/h264/fast.toml:19`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
+- B `crates/nc-encoder/presets/h264/faster.toml:17`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
 - B(noise) `crates/nc-encoder/presets/h264/veryfast.toml:26`: H.264 Fastest: the speed point below Faster (h264-fastest agent, 2026-11-11; docs/handoff/h264-fastest.md). h264-faster plus the four levers that buy Jetson time at the least compression; the cuts measured beyond them (CAVLC, deblocking off in P frames, DC-only intra test, narrower search, SAD-threshold static gates) cost far more bits than their speed is worth, decay over long GOPs, or buy no time. h264-faster's set...
 - ledger: 17 idea(s) name `window_half_width`, codecs av1, av2, h264, hevc, vp9, vvc
 
@@ -607,18 +607,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1069`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1064`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:998`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:147`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:100`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:99`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1084`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1065`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1004`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:140`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:96`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:95`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:34`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:57`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:157`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:195`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:50`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:55`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:54`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:92`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:201`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:77`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -639,18 +639,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1070`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1065`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:999`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:148`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:101`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:100`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1085`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1066`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1005`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:141`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:97`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:96`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:35`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:58`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:158`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:196`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:51`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:56`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:55`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:93`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:202`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:78`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -671,18 +671,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1071`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1066`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:1000`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:149`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:102`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:101`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1086`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1067`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1006`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:142`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:98`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:97`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:36`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:59`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:159`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:197`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:52`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:57`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:56`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:94`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:203`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:79`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -703,18 +703,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1072`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1067`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:1001`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:150`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:103`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:102`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1087`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1068`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1007`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:143`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:99`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:98`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:37`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:60`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:160`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:198`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:53`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:58`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:57`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:95`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:204`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:80`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -735,18 +735,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1073`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1068`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:1002`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:151`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:104`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:103`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1088`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1069`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1008`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:144`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:100`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:99`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:38`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:61`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:161`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:199`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:54`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:59`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:58`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:96`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:205`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:81`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -782,7 +782,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 0 | 2c! | 0 | 0 | 0 |
 | veryslow | - | 0 | - | - | - | 0 |
 
-- B `crates/nc-av1/src/backend.rs:902`: The engine chroma policy (`nc_encoder::chroma_policy`, 2: chroma's step 2^`chroma.octaves` times luma's at every rate, moved by the previous frame's luma/chroma error gap) in place of AV1's own -32 qindex offset, its noise fade and its key-frame rescaling, which it retires. Adoption screen, --unify, stage 1 (draw 2026-12-01, 16 clips, both chips): veryfast score -0.58 (upper bound +0.22), medium -1.20 (-0.44), slower...
+- B `crates/nc-av1/src/backend.rs:899`: The engine chroma policy (`nc_encoder::chroma_policy`, 2: chroma's step 2^`chroma.octaves` times luma's at every rate, moved by the previous frame's luma/chroma error gap) in place of AV1's own -32 qindex offset, its noise fade and its key-frame rescaling, which it retires. Adoption screen, --unify, stage 1 (draw 2026-12-01, 16 clips, both chips): veryfast score -0.58 (upper bound +0.22), medium -1.20 (-0.44), slower...
 - ledger: 32 idea(s) name `policy`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### decision.codec_fullpel_probe  (engine 1; class C)
@@ -797,7 +797,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1c | 1 | 1 | 1 | 1 | 1 |
 | veryslow | - | 1 | - | - | - | 1 |
 
-- B(noise) `crates/nc-encoder/presets/h264/faster.toml:14`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
+- B(noise) `crates/nc-encoder/presets/h264/faster.toml:13`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
 - B(noise) `crates/nc-encoder/presets/hevc/faster.toml:22`: HEVC Faster: the speed point below HEVC Fast, against SVT-AV1 M13 (--rtc) (hevc-faster agent, 2026-11-11; docs/handoff/hevc-faster.md). hevc-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~15%), so the speed comes from many small cuts; past about -10% time each further 1% costs about 1% in bit...
 - C `crates/nc-encoder/presets/h264/veryfast.toml:10`: H.264 Fastest: the speed point below Faster (h264-fastest agent, 2026-11-11; docs/handoff/h264-fastest.md). h264-faster plus the four levers that buy Jetson time at the least compression; the cuts measured beyond them (CAVLC, deblocking off in P frames, DC-only intra test, narrower search, SAD-threshold static gates) cost far more bits than their speed is worth, decay over long GOPs, or buy no time. h264-faster's set...
 - ledger: 19 idea(s) name `codec_fullpel_probe`, codecs av1, av2, h264, hevc, vp9, vvc
@@ -832,13 +832,13 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 0c | - | - | - | 0*~ |
 
 - C `crates/nc-encoder/presets/av1/fast.toml:33`: Seed gate .1 versus .05: native CPU -2.688% body/-3.911% crowd (4 rounds). Incremental TRAIN PSNR/V1 BD +0.975%/+1.279%; held-out +1.018%/+1.109%. Worst held-out V1 clip: crowd +4.035%; fixed noise loss .0282 V1 points. Current Fast vs Default VAL: +4.384% PSNR/+3.451% V1; versus SVT +12.600% PSNR/-.690% V1. This remains a speed/quality tradeoff. Evidence: work/av1-post-demo-speed/seed010-val12/verification.json. Ear...
-- C `crates/nc-h264/src/backend.rs:856`: With `h264.exact_ranking` (default 1): skip refining the search vector when its whole-sample residual variance is under 0.1·λ per sample, where refinement rarely changes the coded result. Seed 0.2 halves the crowd instruction cost (+2.5% vs +7.3% at QP37) but keeps only about two thirds of the BD gain (150-frame screen, 5 TRAIN clips: −6.9/−2.8% vs −9.7/−6.5% PSNR/VMAF v1).
+- C `crates/nc-h264/src/backend.rs:857`: With `h264.exact_ranking` (default 1): skip refining the search vector when its whole-sample residual variance is under 0.1·λ per sample, where refinement rarely changes the coded result. Seed 0.2 halves the crowd instruction cost (+2.5% vs +7.3% at QP37) but keeps only about two thirds of the BD gain (150-frame screen, 5 TRAIN clips: −6.9/−2.8% vs −9.7/−6.5% PSNR/VMAF v1).
 - C `crates/nc-encoder/presets/vvc/fast.toml:16`: VVC fast (`--preset fast`): the rung between medium and faster on VVC's front (docs/handoff/presets.md "The ladder"): VVC faster (presets/vvc/faster.toml, VVC's fast until 2026-11-21, with every parameter repeated here so it does not move when faster does) plus the two of the Default's levers with the most J per instruction that faster leaves out (ladder-spacing's per-lever screens on VVC Fast, 2026-11-20: ALF qualit...
 - C `crates/nc-encoder/presets/av1/faster.toml:81`: AV1 Faster: the speed point below AV1 Fast, at SVT-AV1 M12 (--rtc) speed or better (av1-faster agent, 2026-11-11; docs/handoff/av1-faster.md). av1-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~20%), so the speed comes from many small cuts; past about -10% time each further 1% costs 1.5-2% in...
 - C `crates/nc-encoder/presets/vp9/faster.toml:35`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): VP9 faster and veryfast were 1.13x apart. The gap study pl-s11t-vp9-faster (trial 59; seeded from this rung, fast and veryfast) moved faster toward fast (values set in place below). ff40ad7bf, against medium: whole-encode 1.22x the old faster's time (224.9 fps combined: veryfast 1.38x faster than this rung, fast 1.38x slower; Graviton 3/4 an...
-- C `crates/nc-hevc/src/backend.rs:915`: Sub-sample refinement without its early exits (seed residual, negligible skip residual, cheap-vector residual): each skips refining blocks whose residual looked small, where HEVC's exact 8-tap ranking still finds better quarter-sample vectors. Fixed QP (with exact_rank_margin 0, draw fixedqp-2026-11-14) J -0.4% for +0.6% Jetson cycles. Adoption screen (k 0.1, dCPU +0.6%, pool draw 2026-11-15): L1 J -0.93% [-1.28, -0....
-- C `crates/nc-vp9/src/backend.rs:710`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:918`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:916`: Sub-sample refinement without its early exits (seed residual, negligible skip residual, cheap-vector residual): each skips refining blocks whose residual looked small, where HEVC's exact 8-tap ranking still finds better quarter-sample vectors. Fixed QP (with exact_rank_margin 0, draw fixedqp-2026-11-14) J -0.4% for +0.6% Jetson cycles. Adoption screen (k 0.1, dCPU +0.6%, pool draw 2026-11-15): L1 J -0.93% [-1.28, -0....
+- C `crates/nc-vp9/src/backend.rs:713`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:924`: (no comment)
 - C `crates/nc-encoder/presets/vvc/slower.toml:18`: VVC slower (`--preset slower`): the rung between slow and veryslow on VVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s3k-vvc-slow (trial 78; seeded from both neighbours): slow (presets/vvc/slow.toml, below) with the RD partition search ungated, 8x8-minimum inter CUs, a wider intra search (10 RD and 5 angular candidates), SAO searched on every CTB and no second reference (values set in place...
 - B `crates/nc-encoder/presets/av1/veryfast.toml:82`: AV1 Veryfast: the speed point below AV1 Faster, at SVT-AV1 M13 (--rtc) speed (av1-veryfast agent, 2026-11-16; docs/handoff/av1-veryfast.md). AV1 Faster plus the six levers with the least quality lost per time saved, picked from a single-lever ablation on Faster (lever ledger, base faster: `python3 -m nceval.levers table --codec av1 --base faster --rate lens`): c8a.large chart-path time, Jetson cycles, the fixed-QP le...
 - B `crates/nc-encoder/presets/vp9/veryfast.toml:28`: VP9 Fastest: the speed point below VP9 Faster (vp9-faster agent, 2026-11-12; docs/handoff/vp9-faster.md). Against libvpx VP9 rt 9 (chart 2026-11-12: BD-J -5.7%, 47.8 / 113 fps). vp9-faster plus the cheapest remaining cuts; bundle vs vp9-fast: J_real quality +30% (L1 draw of 2026-11-12, 24 clips; bodycam and lowlight lose most), Jetson -41.6% (CBR 600, chart clips), x86 instructions -41.7%. Long GOP (900 f, one key, 6...
@@ -859,30 +859,26 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 0.1c! | - | - | - | 0 |
 
 - C `crates/nc-encoder/presets/hevc/fast.toml:142`: No adaptive tool thresholds (2026-12-01, docs/analysis/adaptive-thresholds-2026-12-01.md): the 2026-11-17 adoption adapted the light seed gate and exact-rank margin, but since the base-only split the seed controller is off here and both margins are 0 and the probe gate 0, so adapt.rank and adapt.probe had nothing to scale (streams identical without them). Whole-CU pricing of intra leaves (Default, 2026-11-19) was not...
-- B `crates/nc-hevc/src/backend.rs:999`: Whole-CU pricing of intra leaves (engine `cu_pricing.rs`): an intra leaf (not pre-analysis static) that beat inter by under 0.1 λ per sample is also coded at merge candidate 0, and the cheaper coded CU (all planes) is kept; trial intra takes the full search. The shadow RD log found intra -> inter worth 1.2 % of the coded cost on the six worst VC-1K clips, 69 % of it within 0.05 λ. Worst six (fixed QP, matched QP) J -...
+- B `crates/nc-hevc/src/backend.rs:1000`: Whole-CU pricing of intra leaves (engine `cu_pricing.rs`): an intra leaf (not pre-analysis static) that beat inter by under 0.1 λ per sample is also coded at merge candidate 0, and the cheaper coded CU (all planes) is kept; trial intra takes the full search. The shadow RD log found intra -> inter worth 1.2 % of the coded cost on the six worst VC-1K clips, 69 % of it within 0.05 λ. Worst six (fixed QP, matched QP) J -...
 - ledger: 5 idea(s) name `cu_price_intra_lambdas`, codecs av1, av2, hevc, vp9, vvc
 
-### decision.early_skip  (engine 0; class B(noise))
+### decision.early_skip  (engine 0; class B)
 
 | rung | h264 | hevc | av1 | vp9 | av2 | vvc |
 |---|---|---|---|---|---|---|
-| veryfast | 0*~ | - | 0 | 0 | - | - |
-| faster | 0*~ | 1*! | 0 | 0 | 0 | 1c! |
-| fast | 0*~ | 1*! | 0 | 0 | 0 | 1c! |
-| medium | 1c!~ | 0 | 0 | 0 | 0 | 1c! |
-| slow | 1c!~ | 0 | 0 | 0 | 0 | 0* |
-| slower | 0*~ | 0 | 0 | 0 | 0 | 0* |
+| veryfast | 1c! | - | 0 | 0 | - | - |
+| faster | 1c! | 1*! | 0 | 0 | 0 | 1c! |
+| fast | 1c! | 1*! | 0 | 0 | 0 | 1c! |
+| medium | 1c! | 0 | 0 | 0 | 0 | 1c! |
+| slow | 1c! | 0 | 0 | 0 | 0 | 0* |
+| slower | 0* | 0 | 0 | 0 | 0 | 0* |
 | veryslow | - | 0 | - | - | - | 0* |
 
-- B `crates/nc-encoder/presets/hevc/fast.toml:247`: The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs`), as HEVC faster. Local screen 2026-12-03 (`nceval.quick --local`, 63 clips, k 0.252, commit d6fd07695): dJ +0.15 %, timed dCPU -3.20 %, score -0.65 [-1.06, -0.29], IMPROVES THE FRONT (mean -0.62, upper bound -0.31; CPU check on 6 pairs: time -1.93 %, instructions -2.63 %, agree). HEVC medium does not take it: stage 1 (16 clips, k 0.106) d...
-- B `crates/nc-vvc/src/backend.rs:647`: The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs` "The early test"), as H.264 medium and slow and HEVC fast and faster. c8i screen 2026-12-04 (63 clips, k 0.184, base fe882a070): dJ +0.14 %, dCPU -2.20 %, score -0.27 [-0.45, -0.10], IMPROVES THE FRONT (fast loop: dJ -0.03 %, instructions -4.66 %, score -0.89). Worst clips dJ / dCPU: crowd_pp22_051 +2.08 / -7.8, otw_homes_00015 +1.96 / -9....
-- B `crates/nc-encoder/presets/hevc/faster.toml:208`: The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs`): a superblock whose skip candidate (merge candidate 0) leaves low frequencies within one dead zone is coded as skips before any plan or ranking. Local screen 2026-12-03 (`nceval.quick --local`, 63 clips, k 0.308, commit 83c0592c6): dJ +0.09 %, timed dCPU -2.34 %, score -0.63 [-1.00, -0.31], IMPROVES THE FRONT (mean -0.61, upper bound -0.3...
 - B `crates/nc-h264/src/backend.rs:799`: The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs` "The early test"), as HEVC fast and faster: a macroblock whose skip candidate leaves low frequencies within one dead zone is coded as `P_Skip` before any search. c8i screen 2026-12-04 (63 clips, k 0.218, base 91960d8a7): dJ +0.08 %, dCPU -3.90 %, score -0.77 [-1.30, -0.32], IMPROVES THE FRONT. Worst clips dJ / dCPU: portrait crowd +3.58 / ...
-- B(noise) `crates/nc-encoder/presets/h264/veryfast.toml:212`: Non-monotone: decision.early_skip (on at medium and slow) stays off here: not screened, since the next slower rung, fast, does not improve with it (its comment). Fast loop 2026-12-04 (16 clips, instructions): score -0.91 [-2.63, +0.58].
-- B(noise) `crates/nc-encoder/presets/h264/faster.toml:149`: Non-monotone: decision.early_skip (on at medium and slow) stays off here: not screened, since the next slower rung, fast, does not improve with it (its comment). Fast loop 2026-12-04 (16 clips, instructions): score -1.55 [-3.55, +0.11].
-- B(noise) `crates/nc-encoder/presets/h264/fast.toml:141`: Non-monotone: decision.early_skip is on at medium and slow, off at slower and here. Its c8i screen 2026-12-04 (16 clips, k 0.276) DOES NOT IMPROVE: dJ +0.03 %, dCPU -2.46 %, score -0.65 [-1.88, +0.34], and the hard check stops it on pool_meva_hospital_g301 (dJ +5.78 %, dCPU -11.7 %; the same clip gains at medium, -0.90 %, and slow, -0.73 %): an interaction with this rung's other settings, not yet explained. Fast loop...
-- B(noise) `crates/nc-encoder/presets/h264/slower.toml:105`: The skip test before the plan (decision.early_skip, on at medium) is off here until this rung is screened (fast loop 2026-12-04, 16 clips, instructions: dJ +0.26 %, instructions -10.58 %, score +0.13 [-0.20, +0.49], worse).
-- ledger: 14 idea(s) name `early_skip`, codecs av1, av2, h264, hevc, vp9, vvc
+- B `crates/nc-encoder/presets/hevc/fast.toml:247`: The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs`), as HEVC faster. Local screen 2026-12-03 (`nceval.quick --local`, 63 clips, k 0.252, commit d6fd07695): dJ +0.15 %, timed dCPU -3.20 %, score -0.65 [-1.06, -0.29], IMPROVES THE FRONT (mean -0.62, upper bound -0.31; CPU check on 6 pairs: time -1.93 %, instructions -2.63 %, agree). HEVC medium does not take it: stage 1 (16 clips, k 0.106) d...
+- B `crates/nc-vvc/src/backend.rs:650`: The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs` "The early test"), as H.264 medium and slow and HEVC fast and faster. c8i screen 2026-12-04 (63 clips, k 0.184, base fe882a070): dJ +0.14 %, dCPU -2.20 %, score -0.27 [-0.45, -0.10], IMPROVES THE FRONT (fast loop: dJ -0.03 %, instructions -4.66 %, score -0.89). Worst clips dJ / dCPU: crowd_pp22_051 +2.08 / -7.8, otw_homes_00015 +1.96 / -9....
+- B `crates/nc-encoder/presets/hevc/faster.toml:208`: The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs`): a superblock whose skip candidate (merge candidate 0) leaves low frequencies within one dead zone is coded as skips before any plan or ranking. Local screen 2026-12-03 (`nceval.quick --local`, 63 clips, k 0.308, commit 83c0592c6): dJ +0.09 %, timed dCPU -2.34 %, score -0.63 [-1.00, -0.31], IMPROVES THE FRONT (mean -0.61, upper bound -0.3...
+- ledger: 15 idea(s) name `early_skip`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### decision.exact_finalists  (engine 0; class C)
 
@@ -961,8 +957,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0.1* | 0.1 | 0.1 | 0.1 | 0.1 | 0.02475*!~ |
 | veryslow | - | 0.1 | - | - | - | 0.1*~ |
 
-- C `crates/nc-h264/src/backend.rs:927`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:943`: (no comment)
+- C `crates/nc-h264/src/backend.rs:928`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:949`: (no comment)
 - B `crates/nc-encoder/presets/vvc/slower.toml:19`: VVC slower (`--preset slower`): the rung between slow and veryslow on VVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s3k-vvc-slow (trial 78; seeded from both neighbours): slow (presets/vvc/slow.toml, below) with the RD partition search ungated, 8x8-minimum inter CUs, a wider intra search (10 RD and 5 angular candidates), SAO searched on every CTB and no second reference (values set in place...
 - C `crates/nc-encoder/presets/vvc/veryslow.toml:59`: VVC veryslow (`--preset veryslow`; `slow` until 2026-11-21, then `slower`): the shared bundle of the slowest rung (presets/slowest.toml, applied first: the second reference with the full decision) plus VVC's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets"): everything heavy on at once, then cut back by component cost. Alone on the Default (fixed QP J, 24 clips / x86 callgrind P instructions): the...
 - ledger: 13 idea(s) name `final_margin_lambdas`, codecs av1, av2, h264, hevc, vp9, vvc
@@ -979,8 +975,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0* | 0 | 0 | 0 | 0 | 1c! |
 | veryslow | - | 0 | - | - | - | 0* |
 
-- C `crates/nc-h264/src/backend.rs:928`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:944`: (no comment)
+- C `crates/nc-h264/src/backend.rs:929`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:950`: (no comment)
 - ledger: 3 idea(s) name `final_max_winner_lambdas`, codecs h264, vp9, vvc
 
 ### decision.final_stage  (engine 0; class B)
@@ -995,8 +991,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1c! | 1*! | 0 | 0 | 0 | 1c! |
 | veryslow | - | 1* | - | - | - | 1c |
 
-- B `crates/nc-h264/src/backend.rs:926`: The final decision stage (nc_encoder `final_stage.rs`, docs/handoff/rd-mode-decision.md): the ranking's winner, the skip vector and Intra_16x16 decided by coded luma cost where they screen within 0.03 λ per sample, on blocks whose winner's error is at most 1 λ per sample. Against the landed Default (58ee4154d): VC-1K worst six, fixed QP, J -9.8 % (PSNR -12.5, VMAF -3.4, MS-SSIM -13.5); pool L1 -3.80 % [-5.86, -1.99],...
-- B `crates/nc-vvc/src/backend.rs:942`: The final decision stage (`final_stage.rs`, VVC's pricing in `backend/final_cost.rs`): the walked winner, merge candidate 0 and the best core-mode intra decided by coded luma cost where they screen within 0.03 λ per sample and the winner's error is under 1 λ per sample (H.264's Default values). Fixed QP (quick draw fixedqp-2026-11-20, n 24) J -1.5 % [-1.9, -1.2] (engine values -1.7 %); whole encode +8.3 / +7.5 / +8.7...
+- B `crates/nc-h264/src/backend.rs:927`: The final decision stage (nc_encoder `final_stage.rs`, docs/handoff/rd-mode-decision.md): the ranking's winner, the skip vector and Intra_16x16 decided by coded luma cost where they screen within 0.03 λ per sample, on blocks whose winner's error is at most 1 λ per sample. Against the landed Default (58ee4154d): VC-1K worst six, fixed QP, J -9.8 % (PSNR -12.5, VMAF -3.4, MS-SSIM -13.5); pool L1 -3.80 % [-5.86, -1.99],...
+- B `crates/nc-vvc/src/backend.rs:948`: The final decision stage (`final_stage.rs`, VVC's pricing in `backend/final_cost.rs`): the walked winner, merge candidate 0 and the best core-mode intra decided by coded luma cost where they screen within 0.03 λ per sample and the winner's error is under 1 λ per sample (H.264's Default values). Fixed QP (quick draw fixedqp-2026-11-20, n 24) J -1.5 % [-1.9, -1.2] (engine values -1.7 %); whole encode +8.3 / +7.5 / +8.7...
 - B `crates/nc-encoder/presets/hevc/slower.toml:19`: HEVC slower (`--preset slower`): the rung between slow and veryslow on HEVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s2-hevc-slow (trial 39; seeded from both neighbours): slow (presets/hevc/slow.toml, below) with the RD partition search ungated, the final decision stage, a two-step winner walk, a wider intra search (6 RD candidates, NxN), SAO band offsets searched every 4th CTB, trellis o...
 - ledger: 16 idea(s) name `final_stage`, codecs av1, av2, h264, hevc, vp9, vvc
 
@@ -1012,9 +1008,9 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0! | 1c | 1c | 0! | 1* | 1c |
 | veryslow | - | 1c | - | - | - | 1c |
 
-- C `crates/nc-hevc/src/backend.rs:933`: Directional P-frame intra estimate (`decision.intra_directional`, engine `intra_estimate.rs`) with this backend's SATD fallback (`inter_fallback`), estimated only where DC intra costs under 2x inter: J_real staged TRAIN (18 clips, k 0.1) BETTER, quality -0.4% full / -0.4% low (PSNR-YUV -0.6%, NEG -0.0%, VMAF v1 -0.2%), 5/18 clips worse (lowlight_city_night +1.1%), no guard, periodic-key pulse -0.04 dB. Fixed QP 60 f ...
-- C `crates/nc-av1/src/backend.rs:1104`: Directional P-frame intra estimate (`decision.intra_directional`, engine `intra_estimate.rs`) with the inter-frame intra search and fallback for the blocks it sends to intra (`av1.inter_intra_search` 1, `p_intra.rs`): inter frames used to code intra DC only. J_real (k 0.1, dCPU 1.1): TRAIN (18 clips) BETTER -0.2%, quality -0.3% full / -0.3% low (PSNR -0.3%, NEG -0.3%, VMAF v1 -0.3%), 5/18 clips worse (at most +0.3%),...
-- C `crates/nc-vvc/src/backend.rs:928`: Directional P-frame intra estimate (`decision.intra_directional`, engine `intra_estimate.rs`), estimated only where DC intra costs under 2x inter, with this backend's RD fallback (`inter_fallback`). J_real (k 0.1, dCPU 0.8): TRAIN (18 clips) BETTER -0.3%, quality -0.3% full / -0.3% low (PSNR -0.5%, NEG -0.2%, VMAF v1 +0.1%), 5/18 clips worse (static_meva_hospital +0.9% / +1.9%), pulse +0.01 dB; VAL proxy-5 BETTER -1....
+- C `crates/nc-hevc/src/backend.rs:934`: Directional P-frame intra estimate (`decision.intra_directional`, engine `intra_estimate.rs`) with this backend's SATD fallback (`inter_fallback`), estimated only where DC intra costs under 2x inter: J_real staged TRAIN (18 clips, k 0.1) BETTER, quality -0.4% full / -0.4% low (PSNR-YUV -0.6%, NEG -0.0%, VMAF v1 -0.2%), 5/18 clips worse (lowlight_city_night +1.1%), no guard, periodic-key pulse -0.04 dB. Fixed QP 60 f ...
+- C `crates/nc-av1/src/backend.rs:1101`: Directional P-frame intra estimate (`decision.intra_directional`, engine `intra_estimate.rs`) with the inter-frame intra search and fallback for the blocks it sends to intra (`av1.inter_intra_search` 1, `p_intra.rs`): inter frames used to code intra DC only. J_real (k 0.1, dCPU 1.1): TRAIN (18 clips) BETTER -0.2%, quality -0.3% full / -0.3% low (PSNR -0.3%, NEG -0.3%, VMAF v1 -0.3%), 5/18 clips worse (at most +0.3%),...
+- C `crates/nc-vvc/src/backend.rs:934`: Directional P-frame intra estimate (`decision.intra_directional`, engine `intra_estimate.rs`), estimated only where DC intra costs under 2x inter, with this backend's RD fallback (`inter_fallback`). J_real (k 0.1, dCPU 0.8): TRAIN (18 clips) BETTER -0.3%, quality -0.3% full / -0.3% low (PSNR -0.5%, NEG -0.2%, VMAF v1 +0.1%), 5/18 clips worse (static_meva_hospital +0.9% / +1.9%), pulse +0.01 dB; VAL proxy-5 BETTER -1....
 - ledger: 11 idea(s) name `intra_directional`, codecs av1, av2, h264, hevc, vvc
 
 ### decision.intra_directional_dc_ratio  (engine 4; class C)
@@ -1029,8 +1025,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 4 | 2c! | 4 | 4 | 4 | 2c! |
 | veryslow | - | 2c | - | - | - | 2c |
 
-- C `crates/nc-hevc/src/backend.rs:934`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:929`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:935`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:935`: (no comment)
 - ledger: 3 idea(s) name `intra_directional_dc_ratio`, codecs av1, av2, h264, hevc, vvc
 
 ### decision.intra_gate_variance  (engine 64; class C)
@@ -1045,11 +1041,11 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 16c | 0c! | 16* | 6.857c! | 16* | 59*! |
 | veryslow | - | 0c | - | - | - | 16*! |
 
-- C `crates/nc-h264/src/backend.rs:899`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:898`: The QP cadence at least as strong as the frames between measurably inherit the high-quality frame (`structure.inherited_depth`, `nc-encoder` `inheritance.rs`), beside the static share: it adds the cadence on moving content that inherits (pans, crowds) and leaves noise alone. Build 51b0ec30, pool levels of draw 2026-11-15: L1 -1.19% [-2.86, -0.02]; L2 -1.86% [-3.54, -0.48]; L3 (single point, 126 clips) J -1.33% [-2.74...
+- C `crates/nc-h264/src/backend.rs:900`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:899`: The QP cadence at least as strong as the frames between measurably inherit the high-quality frame (`structure.inherited_depth`, `nc-encoder` `inheritance.rs`), beside the static share: it adds the cadence on moving content that inherits (pans, crowds) and leaves noise alone. Build 51b0ec30, pool levels of draw 2026-11-15: L1 -1.19% [-2.86, -0.02]; L2 -1.86% [-3.54, -0.48]; L3 (single point, 126 clips) J -1.33% [-2.74...
 - C `crates/nc-encoder/presets/vp9/fast.toml:102`: Effort: every superblock of every frame takes the regular settings since 2026-12-03 (the light overlay, effort.regular_fraction 0 with its light.* settings on non-base frames, is gone; the rung inherits the engine's 1). Local screens (nceval.quick --local, draw 2026-12-03, 63 clips, k 0.173): alone, before the split selector ran here, dJ -3.37 %, dCPU +8.08 %, score -1.97 [-2.64, -1.55]; with quant.rd_trim_block 1 on...
 - C `crates/nc-encoder/presets/vp9/faster.toml:164`: The Default's cheap levers (2026-11-20 ladder spacing, docs/handoff/h264-fast.md method): its P-frame intra gate (variance 6.857, was 64), its rate set (quiet second before a key, key-period ceiling, key still boost 6), the intra mode estimate and its chroma offsets (-14 with the error-gap slope 3, was -8). Single levers on the pool L1 draw (2026-11-20, k 0.6, quality J + 0.6 x callgrind dCPU with a key every 10 s, a...
-- C `crates/nc-vp9/src/backend.rs:758`: (no comment)
+- C `crates/nc-vp9/src/backend.rs:761`: (no comment)
 - C `crates/nc-encoder/presets/vvc/slower.toml:20`: VVC slower (`--preset slower`): the rung between slow and veryslow on VVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s3k-vvc-slow (trial 78; seeded from both neighbours): slow (presets/vvc/slow.toml, below) with the RD partition search ungated, 8x8-minimum inter CUs, a wider intra search (10 RD and 5 angular candidates), SAO searched on every CTB and no second reference (values set in place...
 - C `crates/nc-encoder/presets/vp9/veryfast.toml:147`: The Default's cheap levers (2026-11-20 ladder spacing, docs/handoff/h264-fast.md method): its P-frame intra gate (variance 6.857, was 256), chroma offsets (-14 with the error-gap slope 3, was -8) and planner lambda (2.379, was 2). Single levers on the pool L1 draw (2026-11-20, k 0.6, quality J + 0.6 x callgrind dCPU with a key every 10 s, against Veryfast): intra gate -5.10 (+0.2%), chroma -0.27 (+1.4%), planner lamb...
 - B `crates/nc-encoder/presets/vvc/veryslow.toml:40`: VVC veryslow (`--preset veryslow`; `slow` until 2026-11-21, then `slower`): the shared bundle of the slowest rung (presets/slowest.toml, applied first: the second reference with the full decision) plus VVC's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets"): everything heavy on at once, then cut back by component cost. Alone on the Default (fixed QP J, 24 clips / x86 callgrind P instructions): the...
@@ -1067,10 +1063,10 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0.46c!~ | 1 | 1 | 1 | 1 | 1 |
 | veryslow | - | 1 | - | - | - | 1 |
 
-- C `crates/nc-h264/src/backend.rs:1101`: (no comment)
-- B `crates/nc-encoder/presets/h264/veryfast.toml:198`: The key frames' intra settings, the cheap form (2026-12-01): SATD-ranked block modes over all nine (one RD candidate), the I_NxN gate at 0.7 of the stream's on keys, key deblocking -2, no Intra_8x8 trellis (key.h264.trellis_i8x8 0 above), the first-key estimate 0.0738 (medium's 0.0664 recalibration applied to this rung's 0.08). Key x1.04 instructions (one 960x540 key, QP 32), about -4 % key bits at equal J. nceval.qu...
-- C `crates/nc-encoder/presets/h264/faster.toml:132`: The key frames' intra settings of medium and slower (DEFAULT_PAR0S, 2026-12-01: SATD-ranked block modes over all nine, the I_NxN gate at 0.46 of the stream's on keys, Intra_8x8 trellis at 0.4, key deblocking -2, the first-key estimate 0.0664) are not taken here: veryfast failed its stage-1 check on CPU (+0.29: dJ -0.30 %, dCPU +1.32 / +2.04 %), and the rungs between it and medium wait for the cheaper form (monotone: ...
-- C `crates/nc-encoder/presets/h264/fast.toml:122`: The key frames' intra settings of medium and slower (DEFAULT_PAR1S, 2026-12-01: SATD-ranked block modes over all nine, the I_NxN gate at 0.46 of the stream's on keys, Intra_8x8 trellis at 0.4, key deblocking -2, the first-key estimate 0.0664) are not taken here: veryfast failed its stage-1 check on CPU (+0.29: dJ -0.30 %, dCPU +1.32 / +2.04 %), and the rungs between it and medium wait for the cheaper form (monotone: ...
+- C `crates/nc-h264/src/backend.rs:1116`: (no comment)
+- B `crates/nc-encoder/presets/h264/veryfast.toml:190`: The key frames' intra settings, the cheap form (2026-12-01): SATD-ranked block modes over all nine (one RD candidate), the I_NxN gate at 0.7 of the stream's on keys, key deblocking -2, no Intra_8x8 trellis (key.h264.trellis_i8x8 0 above), the first-key estimate 0.0738 (medium's 0.0664 recalibration applied to this rung's 0.08). Key x1.04 instructions (one 960x540 key, QP 32), about -4 % key bits at equal J. nceval.qu...
+- C `crates/nc-encoder/presets/h264/faster.toml:128`: The key frames' intra settings of medium and slower (DEFAULT_PAR0S, 2026-12-01: SATD-ranked block modes over all nine, the I_NxN gate at 0.46 of the stream's on keys, Intra_8x8 trellis at 0.4, key deblocking -2, the first-key estimate 0.0664) are not taken here: veryfast failed its stage-1 check on CPU (+0.29: dJ -0.30 %, dCPU +1.32 / +2.04 %), and the rungs between it and medium wait for the cheaper form (monotone: ...
+- C `crates/nc-encoder/presets/h264/fast.toml:118`: The key frames' intra settings of medium and slower (DEFAULT_PAR1S, 2026-12-01: SATD-ranked block modes over all nine, the I_NxN gate at 0.46 of the stream's on keys, Intra_8x8 trellis at 0.4, key deblocking -2, the first-key estimate 0.0664) are not taken here: veryfast failed its stage-1 check on CPU (+0.29: dJ -0.30 %, dCPU +1.32 / +2.04 %), and the rungs between it and medium wait for the cheaper form (monotone: ...
 - ledger: 3 idea(s) name `intra_split_key_scale`, codecs h264
 
 ### decision.intra_split_lambdas  (engine 0; class C)
@@ -1085,8 +1081,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0.651c! | 1*! | 0 | 0 | 0 | 0 |
 | veryslow | - | 0* | - | - | - | 0 |
 
-- C `crates/nc-h264/src/backend.rs:965`: The shared λ-scaled I_NxN gate (`nc_encoder::IntraGate`) in place of the fixed SATD gates above, from faster to slower (veryfast keeps the fixed form and no P-frame Intra_8x8): 0.651 is 9.6 SATD/sample over the SATD-domain λ at QP 36, the fixed gate where it was tuned. nceval.quick --unify (draw 2026-11-30, 62 clips, c8i and c8g timed): faster with P-frame Intra_8x8 -1.13 (upper -0.80), medium -0.46 (-0.20), slow +0....
-- C `crates/nc-hevc/src/backend.rs:905`: `PART_NxN` only on 8x8 CUs whose 2Nx2N cost exceeds 2 λ per sample (the shared intra gate, `nc-encoder` `intra_gate.rs`; was `hevc.intra_nxn_min_cost`). 2 vs 0 (with planned keys and intra depth 2): key-frame BD-YUV -7.61% vs -7.67% (6 clips, frame 0, QP 22-37) for -11% key instructions (crowd09 QP 42: 1184M -> 1049M). HEVC Slower pins 1, Veryslow 0.
+- C `crates/nc-h264/src/backend.rs:966`: The shared λ-scaled I_NxN gate (`nc_encoder::IntraGate`) in place of the fixed SATD gates above, from faster to slower (veryfast keeps the fixed form and no P-frame Intra_8x8): 0.651 is 9.6 SATD/sample over the SATD-domain λ at QP 36, the fixed gate where it was tuned. nceval.quick --unify (draw 2026-11-30, 62 clips, c8i and c8g timed): faster with P-frame Intra_8x8 -1.13 (upper -0.80), medium -0.46 (-0.20), slow +0....
+- C `crates/nc-hevc/src/backend.rs:906`: `PART_NxN` only on 8x8 CUs whose 2Nx2N cost exceeds 2 λ per sample (the shared intra gate, `nc-encoder` `intra_gate.rs`; was `hevc.intra_nxn_min_cost`). 2 vs 0 (with planned keys and intra depth 2): key-frame BD-YUV -7.61% vs -7.67% (6 clips, frame 0, QP 22-37) for -11% key instructions (crowd09 QP 42: 1184M -> 1049M). HEVC Slower pins 1, Veryslow 0.
 - B `crates/nc-encoder/presets/hevc/slower.toml:22`: HEVC slower (`--preset slower`): the rung between slow and veryslow on HEVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s2-hevc-slow (trial 39; seeded from both neighbours): slow (presets/hevc/slow.toml, below) with the RD partition search ungated, the final decision stage, a two-step winner walk, a wider intra search (6 RD candidates, NxN), SAO band offsets searched every 4th CTB, trellis o...
 - ledger: 7 idea(s) name `intra_split_lambdas`, codecs av1, h264, hevc, vp9
 
@@ -1102,7 +1098,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1 | 1 | 0c! | 1 | 1 | 1 |
 | veryslow | - | 1 | - | - | - | 1 |
 
-- C `crates/nc-av1/src/backend.rs:1055`: (no comment)
+- C `crates/nc-av1/src/backend.rs:1052`: (no comment)
 - ledger: 10 idea(s) name `intra_test_dc`, codecs av1, av2, h264, hevc, vp9
 
 ### decision.lambda_scale  (engine 1; class C)
@@ -1117,10 +1113,10 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0.6625c! | 1 | 1 | 1 | 1 | 0.9125c! |
 | veryslow | - | 1 | - | - | - | 0.9125c! |
 
-- C `crates/nc-h264/src/backend.rs:981`: (no comment)
+- C `crates/nc-h264/src/backend.rs:982`: (no comment)
 - C `crates/nc-encoder/presets/vvc/fast.toml:26`: VVC fast (`--preset fast`): the rung between medium and faster on VVC's front (docs/handoff/presets.md "The ladder"): VVC faster (presets/vvc/faster.toml, VVC's fast until 2026-11-21, with every parameter repeated here so it does not move when faster does) plus the two of the Default's levers with the most J per instruction that faster leaves out (ladder-spacing's per-lever screens on VVC Fast, 2026-11-20: ALF qualit...
 - C `crates/nc-encoder/presets/vvc/faster.toml:89`: VVC faster (`--preset faster`; `fast` until 2026-11-21, when a rung between it and medium took the name): the speed point (docs/PROCEDURES.md "Preset roles"). Bars (coordinator, 2026-11-10): CPU <= ~1.3x our HEVC Fast (Jetson:x86 2:1), J_real vs our HEVC Fast (board row); each lever judged at Fast's k 0.6 with every guard. Staged J_real vs Default (k 0.6, dCPU -27%): TRAIN BETTER, -15.4% (quality full +0.8% / low +0....
-- C `crates/nc-vvc/src/backend.rs:736`: Re-tuned 2026-11-13 as a CPU cut at equal quality (CPU-capped study vvc-default-speed-2026-11-13, trial #2): mode-decision lambda 0.8 -> 0.9125 and a coarser luma inter dead zone, 133 -> 95. Disjoint L3 at head 0f2a708b (79 clips, single-point) J -0.27% [-0.57, +0.03], no guard; x86 instructions -3.2%, Jetson cycles -1.3%. VVC Fast pins the old values.
+- C `crates/nc-vvc/src/backend.rs:742`: Re-tuned 2026-11-13 as a CPU cut at equal quality (CPU-capped study vvc-default-speed-2026-11-13, trial #2): mode-decision lambda 0.8 -> 0.9125 and a coarser luma inter dead zone, 133 -> 95. Disjoint L3 at head 0f2a708b (79 clips, single-point) J -0.27% [-0.57, +0.03], no guard; x86 instructions -3.2%, Jetson cycles -1.3%. VVC Fast pins the old values.
 - ledger: 50 idea(s) name `lambda_scale`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### decision.max_cheap_vectors  (engine 16; class B(noise))
@@ -1152,7 +1148,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0* | 0 | 0 | 0 | 0 | 0 |
 | veryslow | - | 0 | - | - | - | 0 |
 
-- B `crates/nc-h264/src/backend.rs:1026`: Disposable frames (the top layer) run two of Fast's cheap settings (2026-12-02): half-sample vectors and a wider luma zero bound. Adopted with all four of the Fast rungs' cuts on shipped adaptive layering (draw 2026-12-02, 62 clips: dJ -0.10 %, dCPU -0.47 %, score -0.20 [-0.40, -0.01]), where disposable frames are rare. Under real two-layer coding (`layers.count=2 layers.adaptive=0` on both sides) the narrow window (...
+- B `crates/nc-h264/src/backend.rs:1041`: Disposable frames (the top layer) run two of Fast's cheap settings (2026-12-02): half-sample vectors and a wider luma zero bound. Adopted with all four of the Fast rungs' cuts on shipped adaptive layering (draw 2026-12-02, 62 clips: dJ -0.10 %, dCPU -0.47 %, score -0.20 [-0.40, -0.01]), where disposable frames are rare. Under real two-layer coding (`layers.count=2 layers.adaptive=0` on both sides) the narrow window (...
 - ledger: 6 idea(s) name `nonbase_disposable_only`, codecs av1, av2, h264, hevc, vp9
 
 ### decision.nonbase_min_quantizer  (engine 0; class B)
@@ -1167,8 +1163,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0~ | 0 | 0 | 0.5c! | 0 | 0 |
 | veryslow | - | 0 | - | - | - | 0 |
 
-- B `crates/nc-vp9/src/backend.rs:629`: Periodic keys at a stillness-adaptive cap (e0b983f17's mechanism): 0.85 buffers on moving scenes, lifted towards 1.0 on fixed-camera ones. Replayed 2026-11-29 on the 11-23 baseline through the timed front gate under the key-frame exception (a change that only makes keys smaller may cost up to +0.3; docs/analysis/remediation-2026-11-28.md "VP9 replay chain"), score c8i / c8g: faster +0.05 / +0.11, fast +0.28 / +0.29, ...
-- B `crates/nc-encoder/presets/h264/faster.toml:122`: Front replay 2026-11-29 (timed gate, c8i / c8g, each group on the 11-23 state): the scaling lists -1.62 / -1.96 come from the Default; the first key takes the engine's uniform setup. Non-monotone: h264.split_gate_lambda and decision.nonbase_min_quantizer on at faster only: -0.22 / -0.22 here (and -0.34 / -0.40 on the replay chain) against +0.12 / +0.21 at fast and +0.03 / +0.09 at veryfast, so 0.34 / 0.43 apart at th...
+- B `crates/nc-vp9/src/backend.rs:632`: Periodic keys at a stillness-adaptive cap (e0b983f17's mechanism): 0.85 buffers on moving scenes, lifted towards 1.0 on fixed-camera ones. Replayed 2026-11-29 on the 11-23 baseline through the timed front gate under the key-frame exception (a change that only makes keys smaller may cost up to +0.3; docs/analysis/remediation-2026-11-28.md "VP9 replay chain"), score c8i / c8g: faster +0.05 / +0.11, fast +0.28 / +0.29, ...
+- B `crates/nc-encoder/presets/h264/faster.toml:118`: Front replay 2026-11-29 (timed gate, c8i / c8g, each group on the 11-23 state): the scaling lists -1.62 / -1.96 come from the Default; the first key takes the engine's uniform setup. Non-monotone: h264.split_gate_lambda and decision.nonbase_min_quantizer on at faster only: -0.22 / -0.22 here (and -0.34 / -0.40 on the replay chain) against +0.12 / +0.21 at fast and +0.03 / +0.09 at veryfast, so 0.34 / 0.43 apart at th...
 - ledger: 12 idea(s) name `nonbase_min_quantizer`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### decision.rank_dc_weight  (engine 0; class A)
@@ -1198,8 +1194,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0c | 0c | 0.05! | 0* | 0* | 0.05! |
 | veryslow | - | 0c | - | - | - | 0* |
 
-- C `crates/nc-h264/src/backend.rs:871`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:917`: (no comment)
+- C `crates/nc-h264/src/backend.rs:872`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:918`: (no comment)
 - ledger: 1 idea(s) name `refine_cheap_min_lambdas`, codecs av1, h264, hevc
 
 ### decision.refine_cheap_vector  (engine 1; class C)
@@ -1215,7 +1211,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 1 | - | - | - | 1 |
 
 - B `crates/nc-encoder/presets/vvc/fast.toml:17`: VVC fast (`--preset fast`): the rung between medium and faster on VVC's front (docs/handoff/presets.md "The ladder"): VVC faster (presets/vvc/faster.toml, VVC's fast until 2026-11-21, with every parameter repeated here so it does not move when faster does) plus the two of the Default's levers with the most J per instruction that faster leaves out (ladder-spacing's per-lever screens on VVC Fast, 2026-11-20: ALF qualit...
-- B(noise) `crates/nc-encoder/presets/h264/faster.toml:15`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
+- B(noise) `crates/nc-encoder/presets/h264/faster.toml:14`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
 - B(noise) `crates/nc-encoder/presets/hevc/faster.toml:21`: HEVC Faster: the speed point below HEVC Fast, against SVT-AV1 M13 (--rtc) (hevc-faster agent, 2026-11-11; docs/handoff/hevc-faster.md). hevc-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~15%), so the speed comes from many small cuts; past about -10% time each further 1% costs about 1% in bit...
 - B(noise) `crates/nc-encoder/presets/vvc/faster.toml:37`: VVC faster (`--preset faster`; `fast` until 2026-11-21, when a rung between it and medium took the name): the speed point (docs/PROCEDURES.md "Preset roles"). Bars (coordinator, 2026-11-10): CPU <= ~1.3x our HEVC Fast (Jetson:x86 2:1), J_real vs our HEVC Fast (board row); each lever judged at Fast's k 0.6 with every guard. Staged J_real vs Default (k 0.6, dCPU -27%): TRAIN BETTER, -15.4% (quality full +0.8% / low +0....
 - ledger: 12 idea(s) name `refine_cheap_vector`, codecs av1, av2, h264, hevc, vp9, vvc
@@ -1232,7 +1228,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 0 | 1.1c! | 0 | 1.1c! | 0 |
 | veryslow | - | 0 | - | - | - | 0 |
 
-- B(noise) `crates/nc-av1/src/backend.rs:953`: Each sub-sample seed refined only when its whole-sample distortion is within 1.1x the other's (`decision.seed_refine_ratio`, the engine's seed gate from vvc-default-prune): a CPU cut at equal quality. Head 91c6823e, pool levels of rotation 2026-11-14: disjoint L3 (79 clips, single-point) J +0.07% [-0.23, +0.38], pooled +0.03%, no guard; x86 instructions -2.9%, Jetson cycles -2.4%. The other AV1 presets pin 0 (both se...
+- B(noise) `crates/nc-av1/src/backend.rs:950`: Each sub-sample seed refined only when its whole-sample distortion is within 1.1x the other's (`decision.seed_refine_ratio`, the engine's seed gate from vvc-default-prune): a CPU cut at equal quality. Head 91c6823e, pool levels of rotation 2026-11-14: disjoint L3 (79 clips, single-point) J +0.07% [-0.23, +0.38], pooled +0.03%, no guard; x86 instructions -2.9%, Jetson cycles -2.4%. The other AV1 presets pin 0 (both se...
 - B(noise) `crates/nc-av2/src/backend.rs:913`: AV1 parity (docs/analysis/av2-av1-parity-2026-12-01.md): the engine's cheap-vector refinement (`decision.refine_cheap_vector`, engine default 1; AV2 had taken 0 as a speed arm on 2026-11-11) with AV1's seed gate, the cadence's odd-position penalty, AV1's cadence depth on inherited scenes, the 8x8 inter floor with its motion-gain gate, and in-frame rate steering, all at AV1's values. Free windows (150 f CBR, 20 dev cl...
 - ledger: 5 idea(s) name `seed_refine_ratio`, codecs av1, av2, h264, hevc, vvc
 
@@ -1248,11 +1244,11 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0.209951c! | 0c | 0.25! | 0*~ | 0* | 0.25! |
 | veryslow | - | 0c | - | - | - | 0* |
 
-- C `crates/nc-h264/src/backend.rs:847`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:916`: (no comment)
+- C `crates/nc-h264/src/backend.rs:848`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:917`: (no comment)
 - C `crates/nc-encoder/presets/vp9/fast.toml:118`: Not screened with the Default's exact ranking and winner walk (2026-11-20). The bilinear ranking's skip shortcut (`decision.skip_no_refine_lambdas`) became live when VP9 gained its skip vector (NEARESTMV, 2026-11-20); pinned off, as before, until screened on this rung.
 - C `crates/nc-encoder/presets/vp9/faster.toml:179`: Not screened with the Default's exact ranking and winner walk (2026-11-20). Still blocks (`still.*` detector) take the zero vector with no candidate, sub-sample or intra trial (`decision.static_zero_vector`; fast-paths agent, 2026-11-20, docs/handoff/fast-paths.md). Jetson cycles (90 f CBR 600) pan -0.8%, crowd +0.1%, bodycam -5.2%, lowlight +0.2%. CBR pool at k 0.6, dCPU -1.45%: L1 -0.81%, L2 -0.79%, L3 -1.29% [-1.3...
-- B `crates/nc-encoder/presets/h264/veryfast.toml:86`: H.264 Faster's jointly tuned decision values (2026-11-12), screened for this preset on 2026-11-14 (equal-CPU study h264-fastest-eq-2026-11-14, trial #4): mode-decision lambda 0.775, intra gate 25.2 (was 50.4), the refinement skip at 0.105 lambdas, the one-position SAD exit at 0.667 per sample and the static-skip chroma scale 1.56. Disjoint L3 (79 clips, single-point) J -3.88% [-4.53, -3.28], no guard, every class bet...
+- B `crates/nc-encoder/presets/h264/veryfast.toml:79`: H.264 Faster's jointly tuned decision values (2026-11-12), screened for this preset on 2026-11-14 (equal-CPU study h264-fastest-eq-2026-11-14, trial #4): mode-decision lambda 0.775, intra gate 25.2 (was 50.4), the refinement skip at 0.105 lambdas, the one-position SAD exit at 0.667 per sample and the static-skip chroma scale 1.56. Disjoint L3 (79 clips, single-point) J -3.88% [-4.53, -3.28], no guard, every class bet...
 - B `crates/nc-encoder/presets/vp9/veryfast.toml:167`: Not screened with the Default's exact ranking and winner walk (2026-11-20). Still blocks (`still.*` detector) take the zero vector with no candidate, sub-sample or intra trial (`decision.static_zero_vector`, as H.264 Faster/Veryfast; fast-paths agent, 2026-11-20, docs/handoff/fast-paths.md). Jetson cycles (90 f CBR 600) pan -1.1%, crowd +0.6%, bodycam -6.1%, lowlight -0.9%; x86 P instructions static -1.4%, bodycam -5...
 - B `crates/nc-encoder/presets/vp9/slower.toml:26`: VP9 slower (`--preset slower`; `slow` until 2026-11-21): the shared slower bundle (presets/slower.toml, applied first: the second reference with the full decision) plus VP9's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets") once VP9 handed the engine its own 8-tap filter (`vp9.exact_ranking`): exact candidate ranking lets the winner walk run, VP9's largest Slow lever as for the other codecs. Fixe...
 - ledger: 10 idea(s) name `skip_no_refine_lambdas`, codecs av1, av2, h264, hevc, vp9, vvc
@@ -1269,18 +1265,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1074`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1069`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:1003`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:152`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:105`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:104`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1089`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1070`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1009`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:145`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:101`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:100`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:39`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:62`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:162`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:200`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:55`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:60`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:59`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:97`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:206`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:82`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -1301,18 +1297,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1075`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1070`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:1004`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:153`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:106`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:105`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1090`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1071`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1010`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:146`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:102`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:101`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:40`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:63`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:163`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:201`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:56`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:61`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:60`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:98`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:207`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:83`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -1333,18 +1329,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1076`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1071`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:1005`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:154`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:107`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:106`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1091`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1072`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1011`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:147`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:103`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:102`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:41`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:64`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:164`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:202`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:57`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:62`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:61`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:99`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:208`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:84`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -1365,18 +1361,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1077`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1072`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:1006`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:155`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:108`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:107`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1092`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1073`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1012`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:148`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:104`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:103`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:42`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:65`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:165`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:203`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:58`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:63`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:62`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:100`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:209`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:85`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -1426,7 +1422,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1 | 1 | 1 | 1 | 1 | 1 |
 | veryslow | - | 1 | - | - | - | 1 |
 
-- B `crates/nc-encoder/presets/h264/veryfast.toml:91`: H.264 Faster's jointly tuned decision values (2026-11-12), screened for this preset on 2026-11-14 (equal-CPU study h264-fastest-eq-2026-11-14, trial #4): mode-decision lambda 0.775, intra gate 25.2 (was 50.4), the refinement skip at 0.105 lambdas, the one-position SAD exit at 0.667 per sample and the static-skip chroma scale 1.56. Disjoint L3 (79 clips, single-point) J -3.88% [-4.53, -3.28], no guard, every class bet...
+- B `crates/nc-encoder/presets/h264/veryfast.toml:84`: H.264 Faster's jointly tuned decision values (2026-11-12), screened for this preset on 2026-11-14 (equal-CPU study h264-fastest-eq-2026-11-14, trial #4): mode-decision lambda 0.775, intra gate 25.2 (was 50.4), the refinement skip at 0.105 lambdas, the one-position SAD exit at 0.667 per sample and the static-skip chroma scale 1.56. Disjoint L3 (79 clips, single-point) J -3.88% [-4.53, -3.28], no guard, every class bet...
 - ledger: 4 idea(s) name `static_skip_chroma_scale`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### decision.static_zero_vector  (engine 0; class C)
@@ -1457,11 +1453,11 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1.1c! | 1.1c! | 1 | 1 | 1 | 1 |
 | veryslow | - | 1.1c! | - | - | - | 1 |
 
-- C `crates/nc-h264/src/backend.rs:859`: The legacy sub-sample move biases (the engine defaults moved to AV1's quality point).
+- C `crates/nc-h264/src/backend.rs:860`: The legacy sub-sample move biases (the engine defaults moved to AV1's quality point).
 - C `crates/nc-encoder/presets/hevc/fast.toml:76`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
 - C `crates/nc-encoder/presets/hevc/faster.toml:25`: HEVC Faster: the speed point below HEVC Fast, against SVT-AV1 M13 (--rtc) (hevc-faster agent, 2026-11-11; docs/handoff/hevc-faster.md). hevc-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~15%), so the speed comes from many small cuts; past about -10% time each further 1% costs about 1% in bit...
 - C `crates/nc-encoder/presets/vp9/faster.toml:38`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): VP9 faster and veryfast were 1.13x apart. The gap study pl-s11t-vp9-faster (trial 59; seeded from this rung, fast and veryfast) moved faster toward fast (values set in place below). ff40ad7bf, against medium: whole-encode 1.22x the old faster's time (224.9 fps combined: veryfast 1.38x faster than this rung, fast 1.38x slower; Graviton 3/4 an...
-- C `crates/nc-hevc/src/backend.rs:920`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:921`: (no comment)
 - ledger: 2 idea(s) name `subpel_fractional_bias`, codecs av1, av2
 
 ### decision.subpel_half_only  (engine 0; class B)
@@ -1491,11 +1487,11 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1.20124c! | 1.1c! | 1 | 1 | 1 | 1 |
 | veryslow | - | 1.1c! | - | - | - | 1 |
 
-- C `crates/nc-h264/src/backend.rs:848`: (no comment)
+- C `crates/nc-h264/src/backend.rs:849`: (no comment)
 - C `crates/nc-encoder/presets/hevc/fast.toml:74`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
 - C `crates/nc-encoder/presets/hevc/faster.toml:23`: HEVC Faster: the speed point below HEVC Fast, against SVT-AV1 M13 (--rtc) (hevc-faster agent, 2026-11-11; docs/handoff/hevc-faster.md). hevc-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~15%), so the speed comes from many small cuts; past about -10% time each further 1% costs about 1% in bit...
 - C `crates/nc-encoder/presets/vp9/faster.toml:36`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): VP9 faster and veryfast were 1.13x apart. The gap study pl-s11t-vp9-faster (trial 59; seeded from this rung, fast and veryfast) moved faster toward fast (values set in place below). ff40ad7bf, against medium: whole-encode 1.22x the old faster's time (224.9 fps combined: veryfast 1.38x faster than this rung, fast 1.38x slower; Graviton 3/4 an...
-- C `crates/nc-hevc/src/backend.rs:918`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:919`: (no comment)
 - ledger: 8 idea(s) name `subpel_move_bias`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### decision.subpel_move_bias_nonzero  (engine 1; class C)
@@ -1510,11 +1506,11 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1.06673c! | 1.1c! | 1 | 1 | 1 | 1 |
 | veryslow | - | 1.1c! | - | - | - | 1 |
 
-- C `crates/nc-h264/src/backend.rs:849`: (no comment)
+- C `crates/nc-h264/src/backend.rs:850`: (no comment)
 - C `crates/nc-encoder/presets/hevc/fast.toml:75`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
 - C `crates/nc-encoder/presets/hevc/faster.toml:24`: HEVC Faster: the speed point below HEVC Fast, against SVT-AV1 M13 (--rtc) (hevc-faster agent, 2026-11-11; docs/handoff/hevc-faster.md). hevc-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~15%), so the speed comes from many small cuts; past about -10% time each further 1% costs about 1% in bit...
 - C `crates/nc-encoder/presets/vp9/faster.toml:37`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): VP9 faster and veryfast were 1.13x apart. The gap study pl-s11t-vp9-faster (trial 59; seeded from this rung, fast and veryfast) moved faster toward fast (values set in place below). ff40ad7bf, against medium: whole-encode 1.22x the old faster's time (224.9 fps combined: veryfast 1.38x faster than this rung, fast 1.38x slower; Graviton 3/4 an...
-- C `crates/nc-hevc/src/backend.rs:919`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:920`: (no comment)
 - ledger: 4 idea(s) name `subpel_move_bias_nonzero`, codecs av1, h264, hevc
 
 ### decision.subpel_quarter_needs_half_move  (engine 0; class C)
@@ -1529,7 +1525,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 0 | 0 | 0 | 0 | 0 |
 | veryslow | - | 0 | - | - | - | 0 |
 
-- B `crates/nc-encoder/presets/h264/fast.toml:15`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
+- B `crates/nc-encoder/presets/h264/fast.toml:14`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
 - B `crates/nc-encoder/presets/hevc/fast.toml:222`: The quarter-sample stage only after a half-sample move, and where it is skipped the predicted quarter step taken unmeasured, as HEVC faster does (20b47cce9, 2026-11-23), replayed through the timed front gate on 2026-11-29 (dev screen, 12 clips, CBR ladder, 150 f and 600 f, k 0.252): c8i dJ +0.14 % dCPU -2.83 %, score -0.57 [-0.91, -0.20]; c8g dJ +0.14 % dCPU -2.51 %, score -0.49 [-0.83, -0.12].
 - B `crates/nc-encoder/presets/vvc/fast.toml:37`: VVC fast (`--preset fast`): the rung between medium and faster on VVC's front (docs/handoff/presets.md "The ladder"): VVC faster (presets/vvc/faster.toml, VVC's fast until 2026-11-21, with every parameter repeated here so it does not move when faster does) plus the two of the Default's levers with the most J per instruction that faster leaves out (ladder-spacing's per-lever screens on VVC Fast, 2026-11-20: ALF qualit...
 - ledger: 8 idea(s) name `subpel_quarter_needs_half_move`, codecs av1, av2, hevc, vvc
@@ -1567,18 +1563,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1078`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1073`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:1007`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:156`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:109`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:108`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1093`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1074`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1013`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:149`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:105`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:104`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:43`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:66`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:166`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:204`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:59`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:64`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:63`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:101`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:210`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:86`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -1599,18 +1595,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1079`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1074`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:1008`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:157`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:110`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:109`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1094`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1075`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1014`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:150`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:106`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:105`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:44`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:67`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:167`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:205`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:60`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:65`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:64`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:102`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:211`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:87`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -1631,18 +1627,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1080`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1075`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:1009`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:158`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:111`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:110`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1095`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1076`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1015`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:151`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:107`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:106`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:45`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:68`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:168`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:206`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:61`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:66`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:65`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:103`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:212`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:88`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -1663,18 +1659,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1081`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1076`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:1010`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:159`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:112`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:111`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1096`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1077`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1016`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:152`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:108`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:107`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:46`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:69`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:169`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:207`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:62`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:67`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:66`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:104`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:213`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:89`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -1695,18 +1691,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1082`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1077`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:1011`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:160`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:113`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:112`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1097`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1078`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1017`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:153`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:109`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:108`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:47`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:70`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:170`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:208`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:63`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:68`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:67`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:105`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:214`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:90`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -1727,18 +1723,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0*~ | 0*~ | 0 | 0 | 0 | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-h264/src/backend.rs:1083`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1078`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:1012`: (no comment)
-- C `crates/nc-encoder/presets/h264/veryfast.toml:161`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/faster.toml:114`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/h264/fast.toml:113`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-h264/src/backend.rs:1098`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1079`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1018`: (no comment)
+- C `crates/nc-encoder/presets/h264/veryfast.toml:154`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/faster.toml:110`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/h264/fast.toml:109`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slow.toml:48`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/h264/slower.toml:71`: G2 motion / sub-pel exit shifts: H.264 medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/faster.toml:171`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/fast.toml:209`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/slow.toml:64`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
-- C `crates/nc-encoder/presets/hevc/slower.toml:69`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
+- C `crates/nc-encoder/presets/hevc/slower.toml:68`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:106`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/faster.toml:215`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
 - C `crates/nc-encoder/presets/vvc/fast.toml:91`: G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23) pinned off here, not screened on this rung.
@@ -1763,7 +1759,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 - C `crates/nc-encoder/presets/av2/fast.toml:113`: AV1 Faster's gated temporal layers (L1T3 where the camera is steady and the scene neither mostly static nor repeated; shared engine) and the engine's coordinate-walk sub-sample search (av2-fast-rungs, 2026-11-18). Lens vs the previous Fast: W -16.1 -> -18.1, J -24.7 -> -25.1 at -18.5 % c8a fixed-QP time (568.2 against 463.3 fps, M12 893.8); CBR pool L1 quality -0.28 % at -1.3 % x86 instructions (the gates keep the ch...
 - C `crates/nc-encoder/presets/av1/faster.toml:22`: AV1 Faster: the speed point below AV1 Fast, at SVT-AV1 M12 (--rtc) speed or better (av1-faster agent, 2026-11-11; docs/handoff/av1-faster.md). av1-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~20%), so the speed comes from many small cuts; past about -10% time each further 1% costs 1.5-2% in...
 - C `crates/nc-encoder/presets/av2/faster.toml:60`: Temporal layers (shared engine): fixed L1T3 with AV1 Veryfast's camera gates (jitter 8, camera motion 64, compensable 1) and the layered key planned against its mini-GOP's mean step (`rate.key_level_mean`), plus AV1 Faster's static-scene gate (0.68). Codec reason for the static gate: AV2's layered keys on static scenes dip far below the P frames before them (chirla 1080x720, keys every 2 s, CBR 400: key PSNR-Y 30.7 d...
-- C `crates/nc-h264/src/backend.rs:872`: (no comment)
+- C `crates/nc-h264/src/backend.rs:873`: (no comment)
 - B `crates/nc-encoder/presets/av1/veryfast.toml:30`: AV1 Veryfast: the speed point below AV1 Faster, at SVT-AV1 M13 (--rtc) speed (av1-veryfast agent, 2026-11-16; docs/handoff/av1-veryfast.md). AV1 Faster plus the six levers with the least quality lost per time saved, picked from a single-lever ablation on Faster (lever ledger, base faster: `python3 -m nceval.levers table --codec av1 --base faster --rate lens`): c8a.large chart-path time, Jetson cycles, the fixed-QP le...
 - B `crates/nc-encoder/presets/vvc/veryslow.toml:30`: VVC veryslow (`--preset veryslow`; `slow` until 2026-11-21, then `slower`): the shared bundle of the slowest rung (presets/slowest.toml, applied first: the second reference with the full decision) plus VVC's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets"): everything heavy on at once, then cut back by component cost. Alone on the Default (fixed QP J, 24 clips / x86 callgrind P instructions): the...
 - C `crates/nc-encoder/presets/av2/slower.toml:30`: AV2 slower (`--preset slower`; `slow` until 2026-11-21): the shared slower bundle (presets/slower.toml, applied first: the second reference with the full decision) plus AV2's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets"): everything heavy on at once, then cut back by component cost. Alone on the Default (fixed QP J, 24 clips / x86 callgrind P instructions): TCQ on inter frames -2.7% / +63%, th...
@@ -1800,9 +1796,9 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1 | 1 | 0c! | 0c! | 0c! | 1 |
 | veryslow | - | 0*! | - | - | - | 1 |
 
-- A `crates/nc-av1/src/backend.rs:937`: Where the winner walk runs (Slow), it also walks a winner at the skip vector (NEARESTMV, `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip and HEVC cu_skip_flag tie residual-free coding to the inherited vector, so moving it off costs the skip syntax; in AV1 any vector may skip its residual and a moved NEARESTMV costs only its vector bits. Kept unwalked, fixed QP (draw fixedqp-2026-11-20, quick): AV1 Sl...
+- A `crates/nc-av1/src/backend.rs:934`: Where the winner walk runs (Slow), it also walks a winner at the skip vector (NEARESTMV, `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip and HEVC cu_skip_flag tie residual-free coding to the inherited vector, so moving it off costs the skip syntax; in AV1 any vector may skip its residual and a moved NEARESTMV costs only its vector bits. Kept unwalked, fixed QP (draw fixedqp-2026-11-20, quick): AV1 Sl...
 - A `crates/nc-av2/src/backend.rs:902`: Where the winner walk runs (Slow), it also walks a winner at the skip vector (the first reference vector, `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip and HEVC cu_skip_flag tie residual-free coding to the inherited vector; in AV2, as in AV1, any vector may skip its residual and a moved reference vector costs only its vector bits. Kept unwalked, fixed QP (draw fixedqp-2026-11-20, quick): AV2 Slow J...
-- A `crates/nc-vp9/src/backend.rs:784`: The winner walk also walks a winner at the skip vector (NEARESTMV, `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip and HEVC cu_skip_flag tie residual-free coding to the inherited vector, so moving it off costs the skip syntax; in VP9 any vector may skip its residual and a moved NEARESTMV costs only its vector bits. Kept unwalked, fixed QP (draw fixedqp-2026-11-20, quick): VP9 Default J +0.3 % [+0.1, ...
+- A `crates/nc-vp9/src/backend.rs:787`: The winner walk also walks a winner at the skip vector (NEARESTMV, `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip and HEVC cu_skip_flag tie residual-free coding to the inherited vector, so moving it off costs the skip syntax; in VP9 any vector may skip its residual and a moved NEARESTMV costs only its vector bits. Kept unwalked, fixed QP (draw fixedqp-2026-11-20, quick): VP9 Default J +0.3 % [+0.1, ...
 - B `crates/nc-encoder/presets/hevc/veryslow.toml:22`: HEVC veryslow (`--preset veryslow`; `slow` until 2026-11-21, then `slower`): the shared bundle of the slowest rung (presets/slowest.toml, applied first: the second reference with the full decision) plus HEVC's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets"): everything heavy on at once, then cut back by component cost. Alone on the Default (fixed QP J, 21 clips / x86 callgrind P instructions): t...
 - ledger: 1 idea(s) name `winner_walk_keeps_skip`, codecs av1, av2, hevc, vp9
 
@@ -1818,8 +1814,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0* | 0 | 0 | 0* | 0 | 0 |
 | veryslow | - | 0 | - | - | - | 0 |
 
-- C `crates/nc-h264/src/backend.rs:914`: (no comment)
-- C `crates/nc-vp9/src/backend.rs:776`: (no comment)
+- C `crates/nc-h264/src/backend.rs:915`: (no comment)
+- C `crates/nc-vp9/src/backend.rs:779`: (no comment)
 - ledger: 4 idea(s) name `winner_walk_min_lambdas`, codecs av1, av2, h264, vp9
 
 ### decision.winner_walk_square  (engine 0; class B)
@@ -1850,8 +1846,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 3* | 2*! | 3* | 3c | 3* | 0! |
 | veryslow | - | 3* | - | - | - | 3* |
 
-- C `crates/nc-vp9/src/backend.rs:775`: (no comment)
-- C `crates/nc-h264/src/backend.rs:913`: The ranking's winner walked over its quarter-sample neighbours (two cross moves, only where its residual is at least 0.25 λ per sample; never the skip vector or a static block): our vectors were 59 % whole-sample on VC-1K phone calls against x264's 14 % (docs/handoff/rd-depth.md). Pool L3 (2026-11-18 draw, ladder, n=108): J -0.33 % [-0.50, -0.18] BETTER (videocall -0.9, pan -2.1, static -0.3; fit_static_otw283 +6.9 t...
+- C `crates/nc-vp9/src/backend.rs:778`: (no comment)
+- C `crates/nc-h264/src/backend.rs:914`: The ranking's winner walked over its quarter-sample neighbours (two cross moves, only where its residual is at least 0.25 λ per sample; never the skip vector or a static block): our vectors were 59 % whole-sample on VC-1K phone calls against x264's 14 % (docs/handoff/rd-depth.md). Pool L3 (2026-11-18 draw, ladder, n=108): J -0.33 % [-0.50, -0.18] BETTER (videocall -0.9, pan -2.1, static -0.3; fit_static_otw283 +6.9 t...
 - C `crates/nc-encoder/presets/h264/slow.toml:16`: H.264 slow (`--preset slow`): the Default plus two of slower's decision components, the ones with the most J per instruction there (presets/h264/slower.toml): the final decision stage widened (pricing margin, no winner limit or energy gate, chroma priced) and the winner walk (three square steps on every winner). H.264 has no quadtree below the macroblock, so no RD partition search (the other codecs' slow). The rung b...
 - B `crates/nc-encoder/presets/hevc/slower.toml:20`: HEVC slower (`--preset slower`): the rung between slow and veryslow on HEVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s2-hevc-slow (trial 39; seeded from both neighbours): slow (presets/hevc/slow.toml, below) with the RD partition search ungated, the final decision stage, a two-step winner walk, a wider intra search (6 RD candidates, NxN), SAO band offsets searched every 4th CTB, trellis o...
 - ledger: 12 idea(s) name `winner_walk_steps`, codecs av1, av2, h264, hevc, vp9, vvc
@@ -1921,11 +1917,11 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
 - C `crates/nc-encoder/presets/hevc/fast.toml:177`: The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21) is not screened here.
-- C `crates/nc-vvc/src/backend.rs:954`: Filter-search effort by usage (`nc_encoder::UsageGate`): on non-base P pictures, CTUs coded as skip over at least 3/4 of their area keep SAO and ALF off without statistics (each CTU refreshed every 8 pictures). VVC reason: its SAO and ALF are wired to the gate (with HEVC's SAO). nceval.train (k 0.1, base 1cb80965c): L3 (n 108) -0.05 % [-0.16, +0.05] BETTER, final-check (n 34) -0.24 % [-0.37, -0.02] BETTER; whole enco...
-- C `crates/nc-hevc/src/backend.rs:1020`: Filter-search effort by usage (`nc_encoder::UsageGate`): on non-base P frames, CTUs coded as skip over at least 3/4 of their area keep SAO off without statistics (each CTU refreshed every 8 frames). HEVC reason: its SAO is wired to the gate (with VVC's SAO and ALF). nceval.train (k 0.1, base 1cb80965c): L3 (n 108) -0.17 % [-0.44, +0.09] BETTER, final-check (n 34) -0.01 % [-0.15, +0.19] AMBIGUOUS; whole encode cycles ...
+- C `crates/nc-vvc/src/backend.rs:960`: Filter-search effort by usage (`nc_encoder::UsageGate`): on non-base P pictures, CTUs coded as skip over at least 3/4 of their area keep SAO and ALF off without statistics (each CTU refreshed every 8 pictures). VVC reason: its SAO and ALF are wired to the gate (with HEVC's SAO). nceval.train (k 0.1, base 1cb80965c): L3 (n 108) -0.05 % [-0.16, +0.05] BETTER, final-check (n 34) -0.24 % [-0.37, -0.02] BETTER; whole enco...
+- C `crates/nc-hevc/src/backend.rs:1021`: Filter-search effort by usage (`nc_encoder::UsageGate`): on non-base P frames, CTUs coded as skip over at least 3/4 of their area keep SAO off without statistics (each CTU refreshed every 8 frames). HEVC reason: its SAO is wired to the gate (with VVC's SAO and ALF). nceval.train (k 0.1, base 1cb80965c): L3 (n 108) -0.17 % [-0.44, +0.09] BETTER, final-check (n 34) -0.01 % [-0.15, +0.19] AMBIGUOUS; whole encode cycles ...
 - C `crates/nc-encoder/presets/hevc/faster.toml:139`: The zero-trial split selector (planner.split_selector, engine default 1) runs here since 2026-12-03: local screen (nceval.quick --local --unify, draw 2026-12-03, 63 clips, k 0.308) dJ +0.04 %, dCPU +0.00 %, score +0.04 [-0.14, +0.22]: neutral, taken as the uniform rule. The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21) is not screened here.
 - C `crates/nc-encoder/presets/hevc/slow.toml:16`: HEVC slow (`--preset slow`): the Default plus the RD partition search with its context gate (`nc_encoder` `rd_split.rs`, `depth_context.rs`; docs/handoff/rd-split-gate.md): inter nodes decided by coding the plan's alternative where the neighbours' and co-located leaf sizes suggest it. The rung between medium and slower on HEVC's front (docs/handoff/presets.md "The ladder"). Against medium, preset-ladder 2026-11-21 (1...
-- C `crates/nc-encoder/presets/hevc/slower.toml:38`: HEVC slower (`--preset slower`): the rung between slow and veryslow on HEVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s2-hevc-slow (trial 39; seeded from both neighbours): slow (presets/hevc/slow.toml, below) with the RD partition search ungated, the final decision stage, a two-step winner walk, a wider intra search (6 RD candidates, NxN), SAO band offsets searched every 4th CTB, trellis o...
+- C `crates/nc-encoder/presets/hevc/slower.toml:37`: HEVC slower (`--preset slower`): the rung between slow and veryslow on HEVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s2-hevc-slow (trial 39; seeded from both neighbours): slow (presets/hevc/slow.toml, below) with the RD partition search ungated, the final decision stage, a two-step winner walk, a wider intra search (6 RD candidates, NxN), SAO band offsets searched every 4th CTB, trellis o...
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:65`: The zero-trial split selector (planner.split_selector, engine default 1) is still pinned off here: fast loop 2026-12-02 (12 DEV clips, instructions; its adoption screen is pending) dJ +0.12 %, instructions -5.51 %, score -0.68 [-1.28, -0.09]. The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21) is not screened here.
 - C `crates/nc-encoder/presets/vvc/faster.toml:175`: The zero-trial split selector (planner.split_selector, engine default 1) runs here since 2026-12-03: local screen (nceval.quick --local --unify, draw 2026-12-03, 63 clips, k 0.101) dJ +0.01 %, dCPU -0.16 %, score -0.00 [-0.23, +0.24]: neutral, taken as the uniform rule. The Default's SAO statistics density on key and base pictures (2026-11-21) is not screened here: every picture keeps every 4th row. The Default's fil...
 - C `crates/nc-encoder/presets/vvc/slow.toml:21`: VVC slow (`--preset slow`): the Default plus the RD partition search with its context gate (`nc_encoder` `rd_split.rs`, `depth_context.rs`; docs/handoff/rd-split-gate.md): inter nodes decided by coding the plan's alternative where the neighbours' and co-located leaf sizes suggest it. Deeper splits ungated (planner.rd_split_deepen_context 3): VVC's D -1 gate lost 1.2 J for 7 points of CPU. The rung between medium and ...
@@ -1945,7 +1941,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1 | 1 | 0.25c! | 1 | 1 | 1 |
 | veryslow | - | 1 | - | - | - | 1 |
 
-- C `crates/nc-av1/src/backend.rs:914`: (no comment)
+- C `crates/nc-av1/src/backend.rs:911`: (no comment)
 - ledger: 2 idea(s) name `interp_search_max_gain`, codecs av1, av2
 
 ### gate.partial_transform_min_quantizer  (engine 0; class B)
@@ -1976,11 +1972,11 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 64 | - | - | - | 64 |
 
 - B `crates/nc-encoder/presets/av2/fast.toml:112`: AV1 Faster's gated temporal layers (L1T3 where the camera is steady and the scene neither mostly static nor repeated; shared engine) and the engine's coordinate-walk sub-sample search (av2-fast-rungs, 2026-11-18). Lens vs the previous Fast: W -16.1 -> -18.1, J -24.7 -> -25.1 at -18.5 % c8a fixed-QP time (568.2 against 463.3 fps, M12 893.8); CBR pool L1 quality -0.28 % at -1.3 % x86 instructions (the gates keep the ch...
-- B `crates/nc-encoder/presets/h264/fast.toml:41`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
+- B `crates/nc-encoder/presets/h264/fast.toml:40`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
 - C `crates/nc-encoder/presets/av1/faster.toml:106`: AV1 Faster: the speed point below AV1 Fast, at SVT-AV1 M12 (--rtc) speed or better (av1-faster agent, 2026-11-11; docs/handoff/av1-faster.md). av1-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~20%), so the speed comes from many small cuts; past about -10% time each further 1% costs 1.5-2% in...
 - C `crates/nc-encoder/presets/av2/faster.toml:55`: Temporal layers (shared engine): fixed L1T3 with AV1 Veryfast's camera gates (jitter 8, camera motion 64, compensable 1) and the layered key planned against its mini-GOP's mean step (`rate.key_level_mean`), plus AV1 Faster's static-scene gate (0.68). Codec reason for the static gate: AV2's layered keys on static scenes dip far below the P frames before them (chirla 1080x720, keys every 2 s, CBR 400: key PSNR-Y 30.7 d...
-- C `crates/nc-encoder/presets/h264/faster.toml:38`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
-- C `crates/nc-h264/src/backend.rs:1005`: (no comment)
+- C `crates/nc-encoder/presets/h264/faster.toml:37`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
+- C `crates/nc-h264/src/backend.rs:1020`: (no comment)
 - B(noise) `crates/nc-encoder/presets/av1/veryfast.toml:148`: AV1 Veryfast: the speed point below AV1 Faster, at SVT-AV1 M13 (--rtc) speed (av1-veryfast agent, 2026-11-16; docs/handoff/av1-veryfast.md). AV1 Faster plus the six levers with the least quality lost per time saved, picked from a single-lever ablation on Faster (lever ledger, base faster: `python3 -m nceval.levers table --codec av1 --base faster --rate lens`): c8a.large chart-path time, Jetson cycles, the fixed-QP le...
 - B(noise) `crates/nc-encoder/presets/h264/veryfast.toml:48`: H.264 Fastest: the speed point below Faster (h264-fastest agent, 2026-11-11; docs/handoff/h264-fastest.md). h264-faster plus the four levers that buy Jetson time at the least compression; the cuts measured beyond them (CAVLC, deblocking off in P frames, DC-only intra test, narrower search, SAD-threshold static gates) cost far more bits than their speed is worth, decay over long GOPs, or buy no time. h264-faster's set...
 - ledger: 2 idea(s) name `adaptive_max_camera_jitter`, codecs av1, h264
@@ -1998,11 +1994,11 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 2 | - | - | - | 2 |
 
 - B `crates/nc-encoder/presets/av2/fast.toml:108`: AV1 Faster's gated temporal layers (L1T3 where the camera is steady and the scene neither mostly static nor repeated; shared engine) and the engine's coordinate-walk sub-sample search (av2-fast-rungs, 2026-11-18). Lens vs the previous Fast: W -16.1 -> -18.1, J -24.7 -> -25.1 at -18.5 % c8a fixed-QP time (568.2 against 463.3 fps, M12 893.8); CBR pool L1 quality -0.28 % at -1.3 % x86 instructions (the gates keep the ch...
-- B `crates/nc-encoder/presets/h264/fast.toml:37`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
+- B `crates/nc-encoder/presets/h264/fast.toml:36`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
 - C `crates/nc-encoder/presets/av1/faster.toml:102`: AV1 Faster: the speed point below AV1 Fast, at SVT-AV1 M12 (--rtc) speed or better (av1-faster agent, 2026-11-11; docs/handoff/av1-faster.md). av1-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~20%), so the speed comes from many small cuts; past about -10% time each further 1% costs 1.5-2% in...
 - C `crates/nc-encoder/presets/av2/faster.toml:53`: Temporal layers (shared engine): fixed L1T3 with AV1 Veryfast's camera gates (jitter 8, camera motion 64, compensable 1) and the layered key planned against its mini-GOP's mean step (`rate.key_level_mean`), plus AV1 Faster's static-scene gate (0.68). Codec reason for the static gate: AV2's layered keys on static scenes dip far below the P frames before them (chirla 1080x720, keys every 2 s, CBR 400: key PSNR-Y 30.7 d...
-- C `crates/nc-encoder/presets/h264/faster.toml:34`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
-- C `crates/nc-h264/src/backend.rs:1001`: (no comment)
+- C `crates/nc-encoder/presets/h264/faster.toml:33`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
+- C `crates/nc-h264/src/backend.rs:1016`: (no comment)
 - B(noise) `crates/nc-encoder/presets/av1/veryfast.toml:146`: AV1 Veryfast: the speed point below AV1 Faster, at SVT-AV1 M13 (--rtc) speed (av1-veryfast agent, 2026-11-16; docs/handoff/av1-veryfast.md). AV1 Faster plus the six levers with the least quality lost per time saved, picked from a single-lever ablation on Faster (lever ledger, base faster: `python3 -m nceval.levers table --codec av1 --base faster --rate lens`): c8a.large chart-path time, Jetson cycles, the fixed-QP le...
 - B(noise) `crates/nc-encoder/presets/h264/veryfast.toml:44`: H.264 Fastest: the speed point below Faster (h264-fastest agent, 2026-11-11; docs/handoff/h264-fastest.md). h264-faster plus the four levers that buy Jetson time at the least compression; the cuts measured beyond them (CAVLC, deblocking off in P frames, DC-only intra test, narrower search, SAD-threshold static gates) cost far more bits than their speed is worth, decay over long GOPs, or buy no time. h264-faster's set...
 - ledger: 3 idea(s) name `adaptive_max_camera_motion`, codecs av1, h264, hevc, vp9
@@ -2020,11 +2016,11 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 0.4 | - | - | - | 0.4 |
 
 - B `crates/nc-encoder/presets/av2/fast.toml:109`: AV1 Faster's gated temporal layers (L1T3 where the camera is steady and the scene neither mostly static nor repeated; shared engine) and the engine's coordinate-walk sub-sample search (av2-fast-rungs, 2026-11-18). Lens vs the previous Fast: W -16.1 -> -18.1, J -24.7 -> -25.1 at -18.5 % c8a fixed-QP time (568.2 against 463.3 fps, M12 893.8); CBR pool L1 quality -0.28 % at -1.3 % x86 instructions (the gates keep the ch...
-- B `crates/nc-encoder/presets/h264/fast.toml:38`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
+- B `crates/nc-encoder/presets/h264/fast.toml:37`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
 - C `crates/nc-encoder/presets/av1/faster.toml:103`: AV1 Faster: the speed point below AV1 Fast, at SVT-AV1 M12 (--rtc) speed or better (av1-faster agent, 2026-11-11; docs/handoff/av1-faster.md). av1-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~20%), so the speed comes from many small cuts; past about -10% time each further 1% costs 1.5-2% in...
 - C `crates/nc-encoder/presets/av2/faster.toml:54`: Temporal layers (shared engine): fixed L1T3 with AV1 Veryfast's camera gates (jitter 8, camera motion 64, compensable 1) and the layered key planned against its mini-GOP's mean step (`rate.key_level_mean`), plus AV1 Faster's static-scene gate (0.68). Codec reason for the static gate: AV2's layered keys on static scenes dip far below the P frames before them (chirla 1080x720, keys every 2 s, CBR 400: key PSNR-Y 30.7 d...
-- C `crates/nc-encoder/presets/h264/faster.toml:35`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
-- C `crates/nc-h264/src/backend.rs:1002`: (no comment)
+- C `crates/nc-encoder/presets/h264/faster.toml:34`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
+- C `crates/nc-h264/src/backend.rs:1017`: (no comment)
 - ledger: 1 idea(s) name `adaptive_max_compensable`, codecs av1, h264, hevc
 
 ### layers.adaptive_max_repeat_share  (engine 1; class C)
@@ -2040,10 +2036,10 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 1 | - | - | - | 1 |
 
 - B `crates/nc-encoder/presets/av2/fast.toml:110`: AV1 Faster's gated temporal layers (L1T3 where the camera is steady and the scene neither mostly static nor repeated; shared engine) and the engine's coordinate-walk sub-sample search (av2-fast-rungs, 2026-11-18). Lens vs the previous Fast: W -16.1 -> -18.1, J -24.7 -> -25.1 at -18.5 % c8a fixed-QP time (568.2 against 463.3 fps, M12 893.8); CBR pool L1 quality -0.28 % at -1.3 % x86 instructions (the gates keep the ch...
-- B `crates/nc-encoder/presets/h264/fast.toml:39`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
+- B `crates/nc-encoder/presets/h264/fast.toml:38`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
 - B `crates/nc-encoder/presets/av1/faster.toml:104`: AV1 Faster: the speed point below AV1 Fast, at SVT-AV1 M12 (--rtc) speed or better (av1-faster agent, 2026-11-11; docs/handoff/av1-faster.md). av1-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~20%), so the speed comes from many small cuts; past about -10% time each further 1% costs 1.5-2% in...
-- B `crates/nc-encoder/presets/h264/faster.toml:36`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
-- C `crates/nc-h264/src/backend.rs:1003`: (no comment)
+- B `crates/nc-encoder/presets/h264/faster.toml:35`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
+- C `crates/nc-h264/src/backend.rs:1018`: (no comment)
 - B(noise) `crates/nc-encoder/presets/h264/veryfast.toml:46`: H.264 Fastest: the speed point below Faster (h264-fastest agent, 2026-11-11; docs/handoff/h264-fastest.md). h264-faster plus the four levers that buy Jetson time at the least compression; the cuts measured beyond them (CAVLC, deblocking off in P frames, DC-only intra test, narrower search, SAD-threshold static gates) cost far more bits than their speed is worth, decay over long GOPs, or buy no time. h264-faster's set...
 - ledger: 1 idea(s) name `adaptive_max_repeat_share`, codecs h264
 
@@ -2060,11 +2056,11 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 1 | - | - | - | 1 |
 
 - B `crates/nc-encoder/presets/av2/fast.toml:111`: AV1 Faster's gated temporal layers (L1T3 where the camera is steady and the scene neither mostly static nor repeated; shared engine) and the engine's coordinate-walk sub-sample search (av2-fast-rungs, 2026-11-18). Lens vs the previous Fast: W -16.1 -> -18.1, J -24.7 -> -25.1 at -18.5 % c8a fixed-QP time (568.2 against 463.3 fps, M12 893.8); CBR pool L1 quality -0.28 % at -1.3 % x86 instructions (the gates keep the ch...
-- B `crates/nc-encoder/presets/h264/fast.toml:40`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
+- B `crates/nc-encoder/presets/h264/fast.toml:39`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
 - C `crates/nc-encoder/presets/av1/faster.toml:105`: AV1 Faster: the speed point below AV1 Fast, at SVT-AV1 M12 (--rtc) speed or better (av1-faster agent, 2026-11-11; docs/handoff/av1-faster.md). av1-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~20%), so the speed comes from many small cuts; past about -10% time each further 1% costs 1.5-2% in...
 - C `crates/nc-encoder/presets/av2/faster.toml:56`: Temporal layers (shared engine): fixed L1T3 with AV1 Veryfast's camera gates (jitter 8, camera motion 64, compensable 1) and the layered key planned against its mini-GOP's mean step (`rate.key_level_mean`), plus AV1 Faster's static-scene gate (0.68). Codec reason for the static gate: AV2's layered keys on static scenes dip far below the P frames before them (chirla 1080x720, keys every 2 s, CBR 400: key PSNR-Y 30.7 d...
-- C `crates/nc-encoder/presets/h264/faster.toml:37`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
-- C `crates/nc-h264/src/backend.rs:1004`: (no comment)
+- C `crates/nc-encoder/presets/h264/faster.toml:36`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
+- C `crates/nc-h264/src/backend.rs:1019`: (no comment)
 - B(noise) `crates/nc-encoder/presets/h264/veryfast.toml:47`: H.264 Fastest: the speed point below Faster (h264-fastest agent, 2026-11-11; docs/handoff/h264-fastest.md). h264-faster plus the four levers that buy Jetson time at the least compression; the cuts measured beyond them (CAVLC, deblocking off in P frames, DC-only intra test, narrower search, SAD-threshold static gates) cost far more bits than their speed is worth, decay over long GOPs, or buy no time. h264-faster's set...
 - ledger: 8 idea(s) name `adaptive_max_static`, codecs av1, h264
 
@@ -2073,20 +2069,18 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | rung | h264 | hevc | av1 | vp9 | av2 | vvc |
 |---|---|---|---|---|---|---|
 | veryfast | 3* | - | 3* | 1! | - | - |
-| faster | 3*! | 1 | 3*! | 1 | 3*! | 1 |
-| fast | 3*! | 1 | 1 | 1 | 3*! | 1 |
+| faster | 3* | 1 | 3*! | 1 | 3*! | 1 |
+| fast | 3* | 1 | 1 | 1 | 3*! | 1 |
 | medium | 3c! | 1 | 1 | 1 | 1 | 1 |
 | slow | 3c! | 1 | 1 | 1 | 1 | 1 |
 | slower | 3c! | 1 | 1 | 1 | 1 | 1 |
 | veryslow | - | 1 | - | - | - | 1 |
 
 - B `crates/nc-encoder/presets/av2/fast.toml:106`: AV1 Faster's gated temporal layers (L1T3 where the camera is steady and the scene neither mostly static nor repeated; shared engine) and the engine's coordinate-walk sub-sample search (av2-fast-rungs, 2026-11-18). Lens vs the previous Fast: W -16.1 -> -18.1, J -24.7 -> -25.1 at -18.5 % c8a fixed-QP time (568.2 against 463.3 fps, M12 893.8); CBR pool L1 quality -0.28 % at -1.3 % x86 instructions (the gates keep the ch...
-- B `crates/nc-encoder/presets/h264/fast.toml:35`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
 - C `crates/nc-encoder/presets/av1/faster.toml:100`: AV1 Faster: the speed point below AV1 Fast, at SVT-AV1 M12 (--rtc) speed or better (av1-faster agent, 2026-11-11; docs/handoff/av1-faster.md). av1-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~20%), so the speed comes from many small cuts; past about -10% time each further 1% costs 1.5-2% in...
 - C `crates/nc-encoder/presets/av2/faster.toml:52`: Temporal layers (shared engine): fixed L1T3 with AV1 Veryfast's camera gates (jitter 8, camera motion 64, compensable 1) and the layered key planned against its mini-GOP's mean step (`rate.key_level_mean`), plus AV1 Faster's static-scene gate (0.68). Codec reason for the static gate: AV2's layered keys on static scenes dip far below the P frames before them (chirla 1080x720, keys every 2 s, CBR 400: key PSNR-Y 30.7 d...
-- C `crates/nc-encoder/presets/h264/faster.toml:32`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
-- B `crates/nc-h264/src/backend.rs:999`: Gated temporal layers (docs/handoff/hierarchical-p.md "Layer gate", fitted on 44 clips in neither TRAIN nor VAL): L1T3 unless the running averages show repeated inputs (share > 0.25), a mostly static scene (static fraction > 0.68), a shaking camera (jitter > 2) or motion past the search reach (16 px/frame); the engine's CBR layer step ratios. An explicit `--temporal-layers` replaces these; `--param layers.count=1` ke...
-- ledger: 176 idea(s) name `count`, codecs av1, av2, h264, hevc, vp9, vvc
+- B `crates/nc-h264/src/backend.rs:1014`: Measured: layers lose where other codecs take them and win here: H.264 gate on HEVC faster dJ +2.11 % score +1.37 [+0.18, +2.83], VVC faster +3.89 % / +3.76 [+1.71, +5.92], VP9 veryfast +6.92 % / +5.53 [+1.56, +9.73] (fast loop 2026-12-02, idea-1864b183adda6305); HEVC medium +3.35 % / +3.09 [+0.71, +6.05], AV1 medium +4.50 % / +4.12 [+1.13, +7.26] (idea-6e6126db2e542ed6); here flat loses (62 clips, 2026-11-29, idea-2...
+- ledger: 177 idea(s) name `count`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### layers.propagation  (engine 0; class C)
 
@@ -2100,10 +2094,10 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 0~ | 0.8*! | 0 | 0.8c! | 0*~ |
 | veryslow | - | 0.8*!~ | - | - | - | 0*~ |
 
-- B `crates/nc-av1/src/backend.rs:891`: Layer propagation on the flat stream's QP-cadence cycles (`layer_propagation.rs`, the engine's measured carried share; the same bundle as slow and slower). Adoption screen at medium, c8i, 63 clips (2026-12-04, on db4e7fe14): IMPROVES THE FRONT, dJ -0.87 %, dCPU +2.00 %, score -0.59 [-1.13, -0.10]; at fast IMPROVES, dJ -0.73 %, dCPU +2.16 %, score -0.40 [-0.75, -0.08]. Veryfast pins it off; faster keeps its layered fo...
+- B `crates/nc-av1/src/backend.rs:888`: Layer propagation on the flat stream's QP-cadence cycles (`layer_propagation.rs`, the engine's measured carried share; the same bundle as slow and slower). Adoption screen at medium, c8i, 63 clips (2026-12-04, on db4e7fe14): IMPROVES THE FRONT, dJ -0.87 %, dCPU +2.00 %, score -0.59 [-1.13, -0.10]; at fast IMPROVES, dJ -0.73 %, dCPU +2.16 %, score -0.40 [-0.75, -0.08]. Veryfast pins it off; faster keeps its layered fo...
 - B `crates/nc-encoder/presets/av1/faster.toml:215`: Adaptive tool thresholds (2026-11-17, docs/handoff/light-pipeline.md "Adaptive tool thresholds"): the sub-pel seed gate, the exact-rank margin and the integer-probe gate each move per clip and frame role (x0.5 to x4 of the values above) towards the win rate their engine targets set, from the blocks just inside each gate. Against Faster (draw 2026-11-17, dCPU -2.0 % at k 0.6): L1 quality J -0.33 %; L2 J -1.58 % [-1.85...
 - C `crates/nc-av2/src/backend.rs:1103`: Layer propagation on the flat stream's QP-cadence cycles (`layer_propagation.rs`, `layers.propagation_flat`): base blocks the last cycle's chain reused little go up to the leaf quantizer; rate control only. Codec reason for a per-codec value: the shared mechanism, adopted where the pool screens pass. nceval.train (k 0.1, base f953cd97d): L3 (n 108) -0.37 % [-0.82, +0.02] BETTER, final-check (n 34) -0.82 % [-1.19, -0....
-- C `crates/nc-vvc/src/backend.rs:966`: Layer propagation on the flat stream's QP-cadence cycles (`layer_propagation.rs`, `layers.propagation_flat`): base blocks the last cycle's chain reused little go up to the leaf quantizer; rate control only. Codec reason for a per-codec value: the shared mechanism, adopted where the pool screens pass. nceval.train (k 0.1, base f953cd97d): L3 (n 108) -0.28 % [-0.72, +0.15] BETTER, final-check (n 34) -0.84 % [-1.27, -0....
+- C `crates/nc-vvc/src/backend.rs:972`: Layer propagation on the flat stream's QP-cadence cycles (`layer_propagation.rs`, `layers.propagation_flat`): base blocks the last cycle's chain reused little go up to the leaf quantizer; rate control only. Codec reason for a per-codec value: the shared mechanism, adopted where the pool screens pass. nceval.train (k 0.1, base f953cd97d): L3 (n 108) -0.28 % [-0.72, +0.15] BETTER, final-check (n 34) -0.84 % [-1.27, -0....
 - C `crates/nc-encoder/presets/av1/slower.toml:47`: Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs, docs/handoff/temporal-lambda.md). nceval.train (k 0, base f953cd97d): L3 (n 108) -0.86 % [-1.39, -0.35] BETTER, final-check (n 34) -1.27 % [-1.82, -0.81] BETTER; whole encode cycles Graviton3 +2.70 %, Zen 5 +3.39 % (AV1 slow). 0.8, the engine-wide value (2026-12-03): the measured carried share at main's offset scale (docs/handoff/static-d...
 - B `crates/nc-encoder/presets/hevc/veryslow.toml:72`: Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs, docs/handoff/temporal-lambda.md). nceval.train (k 0, base f953cd97d, this rung then named slower): L3 (n 108) -0.76 % [-1.28, -0.28] BETTER, final-check (n 34) -0.49 % [-0.98, -0.04] BETTER; whole encode cycles Graviton3 +2.32 %, Zen 5 +2.82 % (HEVC Default). 0.8, the engine-wide value (2026-12-03): the measured carried share at main's of...
 - B `crates/nc-encoder/presets/hevc/slow.toml:23`: Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs, docs/handoff/temporal-lambda.md). nceval.train (k 0.1, base f953cd97d): L3 (n 108) -0.67 % [-1.32, -0.09] BETTER, final-check (n 34) -1.27 % [-2.07, -0.78] BETTER; whole encode cycles Graviton3 +2.32 %, Zen 5 +2.82 % (HEVC Default). 0.8, the engine-wide value (2026-12-03): the measured carried share at main's offset scale (docs/handoff/st...
@@ -2125,9 +2119,9 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 0~ | 1*!~ | 0 | 1c! | 1c! |
 | veryslow | - | 1*~ | - | - | - | 1c |
 
-- C `crates/nc-av1/src/backend.rs:892`: (no comment)
+- C `crates/nc-av1/src/backend.rs:889`: (no comment)
 - C `crates/nc-av2/src/backend.rs:1104`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:967`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:973`: (no comment)
 - C `crates/nc-encoder/presets/av1/slower.toml:48`: Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs, docs/handoff/temporal-lambda.md). nceval.train (k 0, base f953cd97d): L3 (n 108) -0.86 % [-1.39, -0.35] BETTER, final-check (n 34) -1.27 % [-1.82, -0.81] BETTER; whole encode cycles Graviton3 +2.70 %, Zen 5 +3.39 % (AV1 slow). 0.8, the engine-wide value (2026-12-03): the measured carried share at main's offset scale (docs/handoff/static-d...
 - C `crates/nc-encoder/presets/av1/faster.toml:219`: Adaptive tool thresholds (2026-11-17, docs/handoff/light-pipeline.md "Adaptive tool thresholds"): the sub-pel seed gate, the exact-rank margin and the integer-probe gate each move per clip and frame role (x0.5 to x4 of the values above) towards the win rate their engine targets set, from the blocks just inside each gate. Against Faster (draw 2026-11-17, dCPU -2.0 % at k 0.6): L1 quality J -0.33 %; L2 J -1.58 % [-1.85...
 - C `crates/nc-encoder/presets/av1/slow.toml:29`: Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs, docs/handoff/temporal-lambda.md). nceval.train (k 0.1, base f953cd97d): L3 (n 108) -0.68 % [-1.34, -0.08] BETTER, final-check (n 34) -1.51 % [-2.09, -0.98] BETTER; whole encode cycles Graviton3 +2.70 %, Zen 5 +3.39 % (AV1 slow). 0.8, the engine-wide value (2026-12-03): the measured carried share at main's offset scale (docs/handoff/static...
@@ -2147,9 +2141,9 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1 | 1~ | 3*! | 1 | 3c! | 3c! |
 | veryslow | - | 3*~ | - | - | - | 3c |
 
-- C `crates/nc-av1/src/backend.rs:893`: (no comment)
+- C `crates/nc-av1/src/backend.rs:890`: (no comment)
 - C `crates/nc-av2/src/backend.rs:1105`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:968`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:974`: (no comment)
 - C `crates/nc-encoder/presets/av1/faster.toml:216`: Adaptive tool thresholds (2026-11-17, docs/handoff/light-pipeline.md "Adaptive tool thresholds"): the sub-pel seed gate, the exact-rank margin and the integer-probe gate each move per clip and frame role (x0.5 to x4 of the values above) towards the win rate their engine targets set, from the blocks just inside each gate. Against Faster (draw 2026-11-17, dCPU -2.0 % at k 0.6): L1 quality J -0.33 %; L2 J -1.58 % [-1.85...
 - C `crates/nc-encoder/presets/av1/slower.toml:49`: Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs, docs/handoff/temporal-lambda.md). nceval.train (k 0, base f953cd97d): L3 (n 108) -0.86 % [-1.39, -0.35] BETTER, final-check (n 34) -1.27 % [-1.82, -0.81] BETTER; whole encode cycles Graviton3 +2.70 %, Zen 5 +3.39 % (AV1 slow). 0.8, the engine-wide value (2026-12-03): the measured carried share at main's offset scale (docs/handoff/static-d...
 - B `crates/nc-encoder/presets/hevc/slow.toml:25`: Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs, docs/handoff/temporal-lambda.md). nceval.train (k 0.1, base f953cd97d): L3 (n 108) -0.67 % [-1.32, -0.09] BETTER, final-check (n 34) -1.27 % [-2.07, -0.78] BETTER; whole encode cycles Graviton3 +2.32 %, Zen 5 +2.82 % (HEVC Default). 0.8, the engine-wide value (2026-12-03): the measured carried share at main's offset scale (docs/handoff/st...
@@ -2168,9 +2162,9 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 0~ | 1*! | 0 | 1c! | 1c! |
 | veryslow | - | 1*~ | - | - | - | 1c |
 
-- C `crates/nc-av1/src/backend.rs:894`: (no comment)
+- C `crates/nc-av1/src/backend.rs:891`: (no comment)
 - C `crates/nc-av2/src/backend.rs:1106`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:969`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:975`: (no comment)
 - C `crates/nc-encoder/presets/av1/faster.toml:217`: Adaptive tool thresholds (2026-11-17, docs/handoff/light-pipeline.md "Adaptive tool thresholds"): the sub-pel seed gate, the exact-rank margin and the integer-probe gate each move per clip and frame role (x0.5 to x4 of the values above) towards the win rate their engine targets set, from the blocks just inside each gate. Against Faster (draw 2026-11-17, dCPU -2.0 % at k 0.6): L1 quality J -0.33 %; L2 J -1.58 % [-1.85...
 - C `crates/nc-encoder/presets/av1/slower.toml:50`: Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs, docs/handoff/temporal-lambda.md). nceval.train (k 0, base f953cd97d): L3 (n 108) -0.86 % [-1.39, -0.35] BETTER, final-check (n 34) -1.27 % [-1.82, -0.81] BETTER; whole encode cycles Graviton3 +2.70 %, Zen 5 +3.39 % (AV1 slow). 0.8, the engine-wide value (2026-12-03): the measured carried share at main's offset scale (docs/handoff/static-d...
 - B `crates/nc-encoder/presets/hevc/slow.toml:26`: Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs, docs/handoff/temporal-lambda.md). nceval.train (k 0.1, base f953cd97d): L3 (n 108) -0.67 % [-1.32, -0.09] BETTER, final-check (n 34) -1.27 % [-2.07, -0.78] BETTER; whole encode cycles Graviton3 +2.32 %, Zen 5 +2.82 % (HEVC Default). 0.8, the engine-wide value (2026-12-03): the measured carried share at main's offset scale (docs/handoff/st...
@@ -2190,7 +2184,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 1 | - | - | - | 1 |
 
 - B `crates/nc-encoder/presets/hevc/fast.toml:71`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
-- B(noise) `crates/nc-encoder/presets/h264/faster.toml:14`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
+- B(noise) `crates/nc-encoder/presets/h264/faster.toml:13`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
 - B(noise) `crates/nc-encoder/presets/hevc/faster.toml:22`: HEVC Faster: the speed point below HEVC Fast, against SVT-AV1 M13 (--rtc) (hevc-faster agent, 2026-11-11; docs/handoff/hevc-faster.md). hevc-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~15%), so the speed comes from many small cuts; past about -10% time each further 1% costs about 1% in bit...
 - ledger: 19 idea(s) name `codec_fullpel_probe`, codecs av1, av2, h264, hevc, vp9, vvc
 
@@ -2207,13 +2201,13 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 0b | - | - | - | 0b~ |
 
 - C `crates/nc-encoder/presets/hevc/fast.toml:67`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
-- C `crates/nc-vp9/src/backend.rs:710`: (no comment)
+- C `crates/nc-vp9/src/backend.rs:713`: (no comment)
 - C `crates/nc-encoder/presets/vvc/fast.toml:16`: VVC fast (`--preset fast`): the rung between medium and faster on VVC's front (docs/handoff/presets.md "The ladder"): VVC faster (presets/vvc/faster.toml, VVC's fast until 2026-11-21, with every parameter repeated here so it does not move when faster does) plus the two of the Default's levers with the most J per instruction that faster leaves out (ladder-spacing's per-lever screens on VVC Fast, 2026-11-20: ALF qualit...
 - C `crates/nc-encoder/presets/av1/faster.toml:81`: AV1 Faster: the speed point below AV1 Fast, at SVT-AV1 M12 (--rtc) speed or better (av1-faster agent, 2026-11-11; docs/handoff/av1-faster.md). av1-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~20%), so the speed comes from many small cuts; past about -10% time each further 1% costs 1.5-2% in...
-- C `crates/nc-h264/src/backend.rs:856`: With `h264.exact_ranking` (default 1): skip refining the search vector when its whole-sample residual variance is under 0.1·λ per sample, where refinement rarely changes the coded result. Seed 0.2 halves the crowd instruction cost (+2.5% vs +7.3% at QP37) but keeps only about two thirds of the BD gain (150-frame screen, 5 TRAIN clips: −6.9/−2.8% vs −9.7/−6.5% PSNR/VMAF v1).
+- C `crates/nc-h264/src/backend.rs:857`: With `h264.exact_ranking` (default 1): skip refining the search vector when its whole-sample residual variance is under 0.1·λ per sample, where refinement rarely changes the coded result. Seed 0.2 halves the crowd instruction cost (+2.5% vs +7.3% at QP37) but keeps only about two thirds of the BD gain (150-frame screen, 5 TRAIN clips: −6.9/−2.8% vs −9.7/−6.5% PSNR/VMAF v1).
 - C `crates/nc-encoder/presets/vp9/faster.toml:35`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): VP9 faster and veryfast were 1.13x apart. The gap study pl-s11t-vp9-faster (trial 59; seeded from this rung, fast and veryfast) moved faster toward fast (values set in place below). ff40ad7bf, against medium: whole-encode 1.22x the old faster's time (224.9 fps combined: veryfast 1.38x faster than this rung, fast 1.38x slower; Graviton 3/4 an...
-- C `crates/nc-hevc/src/backend.rs:915`: Sub-sample refinement without its early exits (seed residual, negligible skip residual, cheap-vector residual): each skips refining blocks whose residual looked small, where HEVC's exact 8-tap ranking still finds better quarter-sample vectors. Fixed QP (with exact_rank_margin 0, draw fixedqp-2026-11-14) J -0.4% for +0.6% Jetson cycles. Adoption screen (k 0.1, dCPU +0.6%, pool draw 2026-11-15): L1 J -0.93% [-1.28, -0....
-- C `crates/nc-vvc/src/backend.rs:918`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:916`: Sub-sample refinement without its early exits (seed residual, negligible skip residual, cheap-vector residual): each skips refining blocks whose residual looked small, where HEVC's exact 8-tap ranking still finds better quarter-sample vectors. Fixed QP (with exact_rank_margin 0, draw fixedqp-2026-11-14) J -0.4% for +0.6% Jetson cycles. Adoption screen (k 0.1, dCPU +0.6%, pool draw 2026-11-15): L1 J -0.93% [-1.28, -0....
+- C `crates/nc-vvc/src/backend.rs:924`: (no comment)
 - C `crates/nc-encoder/presets/vvc/slower.toml:18`: VVC slower (`--preset slower`): the rung between slow and veryslow on VVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s3k-vvc-slow (trial 78; seeded from both neighbours): slow (presets/vvc/slow.toml, below) with the RD partition search ungated, 8x8-minimum inter CUs, a wider intra search (10 RD and 5 angular candidates), SAO searched on every CTB and no second reference (values set in place...
 - B `crates/nc-encoder/presets/av1/veryfast.toml:82`: AV1 Veryfast: the speed point below AV1 Faster, at SVT-AV1 M13 (--rtc) speed (av1-veryfast agent, 2026-11-16; docs/handoff/av1-veryfast.md). AV1 Faster plus the six levers with the least quality lost per time saved, picked from a single-lever ablation on Faster (lever ledger, base faster: `python3 -m nceval.levers table --codec av1 --base faster --rate lens`): c8a.large chart-path time, Jetson cycles, the fixed-QP le...
 - B `crates/nc-encoder/presets/vp9/veryfast.toml:28`: VP9 Fastest: the speed point below VP9 Faster (vp9-faster agent, 2026-11-12; docs/handoff/vp9-faster.md). Against libvpx VP9 rt 9 (chart 2026-11-12: BD-J -5.7%, 47.8 / 113 fps). vp9-faster plus the cheapest remaining cuts; bundle vs vp9-fast: J_real quality +30% (L1 draw of 2026-11-12, 24 clips; bodycam and lowlight lose most), Jetson -41.6% (CBR 600, chart clips), x86 instructions -41.7%. Long GOP (900 f, one key, 6...
@@ -2256,9 +2250,9 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0! | 1b | 1b | 0! | 1b | 1b |
 | veryslow | - | 1b | - | - | - | 1b |
 
-- C `crates/nc-av1/src/backend.rs:1104`: Directional P-frame intra estimate (`decision.intra_directional`, engine `intra_estimate.rs`) with the inter-frame intra search and fallback for the blocks it sends to intra (`av1.inter_intra_search` 1, `p_intra.rs`): inter frames used to code intra DC only. J_real (k 0.1, dCPU 1.1): TRAIN (18 clips) BETTER -0.2%, quality -0.3% full / -0.3% low (PSNR -0.3%, NEG -0.3%, VMAF v1 -0.3%), 5/18 clips worse (at most +0.3%),...
-- C `crates/nc-hevc/src/backend.rs:933`: Directional P-frame intra estimate (`decision.intra_directional`, engine `intra_estimate.rs`) with this backend's SATD fallback (`inter_fallback`), estimated only where DC intra costs under 2x inter: J_real staged TRAIN (18 clips, k 0.1) BETTER, quality -0.4% full / -0.4% low (PSNR-YUV -0.6%, NEG -0.0%, VMAF v1 -0.2%), 5/18 clips worse (lowlight_city_night +1.1%), no guard, periodic-key pulse -0.04 dB. Fixed QP 60 f ...
-- C `crates/nc-vvc/src/backend.rs:928`: Directional P-frame intra estimate (`decision.intra_directional`, engine `intra_estimate.rs`), estimated only where DC intra costs under 2x inter, with this backend's RD fallback (`inter_fallback`). J_real (k 0.1, dCPU 0.8): TRAIN (18 clips) BETTER -0.3%, quality -0.3% full / -0.3% low (PSNR -0.5%, NEG -0.2%, VMAF v1 +0.1%), 5/18 clips worse (static_meva_hospital +0.9% / +1.9%), pulse +0.01 dB; VAL proxy-5 BETTER -1....
+- C `crates/nc-av1/src/backend.rs:1101`: Directional P-frame intra estimate (`decision.intra_directional`, engine `intra_estimate.rs`) with the inter-frame intra search and fallback for the blocks it sends to intra (`av1.inter_intra_search` 1, `p_intra.rs`): inter frames used to code intra DC only. J_real (k 0.1, dCPU 1.1): TRAIN (18 clips) BETTER -0.2%, quality -0.3% full / -0.3% low (PSNR -0.3%, NEG -0.3%, VMAF v1 -0.3%), 5/18 clips worse (at most +0.3%),...
+- C `crates/nc-hevc/src/backend.rs:934`: Directional P-frame intra estimate (`decision.intra_directional`, engine `intra_estimate.rs`) with this backend's SATD fallback (`inter_fallback`), estimated only where DC intra costs under 2x inter: J_real staged TRAIN (18 clips, k 0.1) BETTER, quality -0.4% full / -0.4% low (PSNR-YUV -0.6%, NEG -0.0%, VMAF v1 -0.2%), 5/18 clips worse (lowlight_city_night +1.1%), no guard, periodic-key pulse -0.04 dB. Fixed QP 60 f ...
+- C `crates/nc-vvc/src/backend.rs:934`: Directional P-frame intra estimate (`decision.intra_directional`, engine `intra_estimate.rs`), estimated only where DC intra costs under 2x inter, with this backend's RD fallback (`inter_fallback`). J_real (k 0.1, dCPU 0.8): TRAIN (18 clips) BETTER -0.3%, quality -0.3% full / -0.3% low (PSNR -0.5%, NEG -0.2%, VMAF v1 +0.1%), 5/18 clips worse (static_meva_hospital +0.9% / +1.9%), pulse +0.01 dB; VAL proxy-5 BETTER -1....
 - ledger: 11 idea(s) name `intra_directional`, codecs av1, av2, h264, hevc, vvc
 
 ### light.decision.refine_cheap_min_lambdas  (engine 0.05; class C)
@@ -2273,8 +2267,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0b | 0b | 0.05! | 0b | 0b | 0.05! |
 | veryslow | - | 0b | - | - | - | 0b |
 
-- C `crates/nc-h264/src/backend.rs:871`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:917`: (no comment)
+- C `crates/nc-h264/src/backend.rs:872`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:918`: (no comment)
 - ledger: 1 idea(s) name `refine_cheap_min_lambdas`, codecs av1, h264, hevc
 
 ### light.decision.refine_cheap_vector  (engine 1; class C)
@@ -2304,7 +2298,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 0 | 1.1b! | 0 | 1.1b! | 0 |
 | veryslow | - | 0 | - | - | - | 0 |
 
-- B(noise) `crates/nc-av1/src/backend.rs:953`: Each sub-sample seed refined only when its whole-sample distortion is within 1.1x the other's (`decision.seed_refine_ratio`, the engine's seed gate from vvc-default-prune): a CPU cut at equal quality. Head 91c6823e, pool levels of rotation 2026-11-14: disjoint L3 (79 clips, single-point) J +0.07% [-0.23, +0.38], pooled +0.03%, no guard; x86 instructions -2.9%, Jetson cycles -2.4%. The other AV1 presets pin 0 (both se...
+- B(noise) `crates/nc-av1/src/backend.rs:950`: Each sub-sample seed refined only when its whole-sample distortion is within 1.1x the other's (`decision.seed_refine_ratio`, the engine's seed gate from vvc-default-prune): a CPU cut at equal quality. Head 91c6823e, pool levels of rotation 2026-11-14: disjoint L3 (79 clips, single-point) J +0.07% [-0.23, +0.38], pooled +0.03%, no guard; x86 instructions -2.9%, Jetson cycles -2.4%. The other AV1 presets pin 0 (both se...
 - B(noise) `crates/nc-av2/src/backend.rs:913`: AV1 parity (docs/analysis/av2-av1-parity-2026-12-01.md): the engine's cheap-vector refinement (`decision.refine_cheap_vector`, engine default 1; AV2 had taken 0 as a speed arm on 2026-11-11) with AV1's seed gate, the cadence's odd-position penalty, AV1's cadence depth on inherited scenes, the 8x8 inter floor with its motion-gain gate, and in-frame rate steering, all at AV1's values. Free windows (150 f CBR, 20 dev cl...
 - ledger: 5 idea(s) name `seed_refine_ratio`, codecs av1, av2, h264, hevc, vvc
 
@@ -2320,12 +2314,12 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0.209951b! | 0b~ | 0.25! | 0b~ | 0b | 0.25! |
 | veryslow | - | 0b~ | - | - | - | 0b |
 
-- C `crates/nc-h264/src/backend.rs:847`: (no comment)
+- C `crates/nc-h264/src/backend.rs:848`: (no comment)
 - C `crates/nc-encoder/presets/hevc/fast.toml:117`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
 - C `crates/nc-encoder/presets/vp9/fast.toml:118`: Not screened with the Default's exact ranking and winner walk (2026-11-20). The bilinear ranking's skip shortcut (`decision.skip_no_refine_lambdas`) became live when VP9 gained its skip vector (NEARESTMV, 2026-11-20); pinned off, as before, until screened on this rung.
 - C `crates/nc-encoder/presets/vp9/faster.toml:179`: Not screened with the Default's exact ranking and winner walk (2026-11-20). Still blocks (`still.*` detector) take the zero vector with no candidate, sub-sample or intra trial (`decision.static_zero_vector`; fast-paths agent, 2026-11-20, docs/handoff/fast-paths.md). Jetson cycles (90 f CBR 600) pan -0.8%, crowd +0.1%, bodycam -5.2%, lowlight +0.2%. CBR pool at k 0.6, dCPU -1.45%: L1 -0.81%, L2 -0.79%, L3 -1.29% [-1.3...
-- C `crates/nc-hevc/src/backend.rs:916`: (no comment)
-- B `crates/nc-encoder/presets/h264/veryfast.toml:86`: H.264 Faster's jointly tuned decision values (2026-11-12), screened for this preset on 2026-11-14 (equal-CPU study h264-fastest-eq-2026-11-14, trial #4): mode-decision lambda 0.775, intra gate 25.2 (was 50.4), the refinement skip at 0.105 lambdas, the one-position SAD exit at 0.667 per sample and the static-skip chroma scale 1.56. Disjoint L3 (79 clips, single-point) J -3.88% [-4.53, -3.28], no guard, every class bet...
+- C `crates/nc-hevc/src/backend.rs:917`: (no comment)
+- B `crates/nc-encoder/presets/h264/veryfast.toml:79`: H.264 Faster's jointly tuned decision values (2026-11-12), screened for this preset on 2026-11-14 (equal-CPU study h264-fastest-eq-2026-11-14, trial #4): mode-decision lambda 0.775, intra gate 25.2 (was 50.4), the refinement skip at 0.105 lambdas, the one-position SAD exit at 0.667 per sample and the static-skip chroma scale 1.56. Disjoint L3 (79 clips, single-point) J -3.88% [-4.53, -3.28], no guard, every class bet...
 - B `crates/nc-encoder/presets/vp9/veryfast.toml:167`: Not screened with the Default's exact ranking and winner walk (2026-11-20). Still blocks (`still.*` detector) take the zero vector with no candidate, sub-sample or intra trial (`decision.static_zero_vector`, as H.264 Faster/Veryfast; fast-paths agent, 2026-11-20, docs/handoff/fast-paths.md). Jetson cycles (90 f CBR 600) pan -1.1%, crowd +0.6%, bodycam -6.1%, lowlight -0.9%; x86 P instructions static -1.4%, bodycam -5...
 - C `crates/nc-encoder/presets/hevc/faster.toml:114`: HEVC Faster: the speed point below HEVC Fast, against SVT-AV1 M13 (--rtc) (hevc-faster agent, 2026-11-11; docs/handoff/hevc-faster.md). hevc-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~15%), so the speed comes from many small cuts; past about -10% time each further 1% costs about 1% in bit...
 - B `crates/nc-encoder/presets/vp9/slower.toml:26`: VP9 slower (`--preset slower`; `slow` until 2026-11-21): the shared slower bundle (presets/slower.toml, applied first: the second reference with the full decision) plus VP9's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets") once VP9 handed the engine its own 8-tap filter (`vp9.exact_ranking`): exact candidate ranking lets the winner walk run, VP9's largest Slow lever as for the other codecs. Fixe...
@@ -2343,9 +2337,9 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1.1b! | 1.1b! | 1 | 1 | 1 | 1 |
 | veryslow | - | 1.1b! | - | - | - | 1 |
 
-- C `crates/nc-h264/src/backend.rs:859`: The legacy sub-sample move biases (the engine defaults moved to AV1's quality point).
+- C `crates/nc-h264/src/backend.rs:860`: The legacy sub-sample move biases (the engine defaults moved to AV1's quality point).
 - C `crates/nc-encoder/presets/hevc/fast.toml:76`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
-- C `crates/nc-hevc/src/backend.rs:920`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:921`: (no comment)
 - ledger: 2 idea(s) name `subpel_fractional_bias`, codecs av1, av2
 
 ### light.decision.subpel_move_bias  (engine 1; class C)
@@ -2360,9 +2354,9 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1.20124b! | 1.1b! | 1 | 1 | 1 | 1 |
 | veryslow | - | 1.1b! | - | - | - | 1 |
 
-- C `crates/nc-h264/src/backend.rs:848`: (no comment)
+- C `crates/nc-h264/src/backend.rs:849`: (no comment)
 - C `crates/nc-encoder/presets/hevc/fast.toml:74`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
-- C `crates/nc-hevc/src/backend.rs:918`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:919`: (no comment)
 - ledger: 8 idea(s) name `subpel_move_bias`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### light.decision.subpel_move_bias_nonzero  (engine 1; class C)
@@ -2377,9 +2371,9 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1.06673b! | 1.1b! | 1 | 1 | 1 | 1 |
 | veryslow | - | 1.1b! | - | - | - | 1 |
 
-- C `crates/nc-h264/src/backend.rs:849`: (no comment)
+- C `crates/nc-h264/src/backend.rs:850`: (no comment)
 - C `crates/nc-encoder/presets/hevc/fast.toml:75`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
-- C `crates/nc-hevc/src/backend.rs:919`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:920`: (no comment)
 - ledger: 4 idea(s) name `subpel_move_bias_nonzero`, codecs av1, h264, hevc
 
 ### light.planner.depth_removal_min_quantizer  (engine 0; class C)
@@ -2394,12 +2388,12 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 0.86b! | 0.8b! | 0.86b! | 0 | 0.8b! |
 | veryslow | - | 0.86b! | - | - | - | 0.8b |
 
-- C `crates/nc-av1/src/backend.rs:1056`: (no comment)
-- C `crates/nc-vp9/src/backend.rs:711`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:720`: (no comment)
+- C `crates/nc-av1/src/backend.rs:1053`: (no comment)
+- C `crates/nc-vp9/src/backend.rs:714`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:726`: (no comment)
 - C `crates/nc-encoder/presets/av2/faster.toml:38`: AV2 Faster: the rung below AV2 Fast (av2-fast-rungs agent, 2026-11-18; docs/handoff/vp9-av2.md "AV2 Faster and Veryfast"). AV2 Fast plus AV1 Veryfast's temporal structure with Faster's static-scene gate, the engine's coordinate-walk sub-sample search, wider non-base skip and split gates, one non-base inter layout and the key planner's 16x16 floor. Lens (vs x264 medium) W -13.3 / J -22.2 against Fast's -16.1 / -24.7, ...
 - C `crates/nc-encoder/presets/vp9/faster.toml:76`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): VP9 faster and veryfast were 1.13x apart. The gap study pl-s11t-vp9-faster (trial 59; seeded from this rung, fast and veryfast) moved faster toward fast (values set in place below). ff40ad7bf, against medium: whole-encode 1.22x the old faster's time (224.9 fps combined: veryfast 1.38x faster than this rung, fast 1.38x slower; Graviton 3/4 an...
-- C `crates/nc-hevc/src/backend.rs:921`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:922`: (no comment)
 - ledger: 18 idea(s) name `depth_removal_min_quantizer`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### light.planner.depth_removal_qp_scale  (engine 2; class B(noise))
@@ -2479,12 +2473,12 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 
 - C `crates/nc-encoder/presets/av2/fast.toml:80`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): AV2 faster and fast were 1.13x apart. The gap study pl-s10k-av2-fast (trial 56; seeded from this rung and medium) moved fast toward medium: trellis quantisation, CDEF checked every 11th row, the MV bank with DRL 2, light effort on non-base frames only, and smaller per-role shifts (values set in place below). ff40ad7bf, against medium: whole-...
 - C `crates/nc-encoder/presets/hevc/fast.toml:107`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
-- C `crates/nc-vp9/src/backend.rs:742`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:737`: (no comment)
+- C `crates/nc-vp9/src/backend.rs:745`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:743`: (no comment)
 - C `crates/nc-encoder/presets/hevc/faster.toml:85`: HEVC Faster: the speed point below HEVC Fast, against SVT-AV1 M13 (--rtc) (hevc-faster agent, 2026-11-11; docs/handoff/hevc-faster.md). hevc-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~15%), so the speed comes from many small cuts; past about -10% time each further 1% costs about 1% in bit...
 - C `crates/nc-encoder/presets/vp9/faster.toml:82`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): VP9 faster and veryfast were 1.13x apart. The gap study pl-s11t-vp9-faster (trial 59; seeded from this rung, fast and veryfast) moved faster toward fast (values set in place below). ff40ad7bf, against medium: whole-encode 1.22x the old faster's time (224.9 fps combined: veryfast 1.38x faster than this rung, fast 1.38x slower; Graviton 3/4 an...
 - C `crates/nc-av2/src/backend.rs:942`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:946`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:947`: (no comment)
 - ledger: 50 idea(s) name `lambda_scale`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### light.planner.split_rate_factor  (engine 2; class C)
@@ -2500,7 +2494,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 2.2625b!~ | - | - | - | 2 |
 
 - B `crates/nc-encoder/presets/hevc/fast.toml:108`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
-- C `crates/nc-hevc/src/backend.rs:947`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:948`: (no comment)
 - C `crates/nc-encoder/presets/hevc/faster.toml:86`: HEVC Faster: the speed point below HEVC Fast, against SVT-AV1 M13 (--rtc) (hevc-faster agent, 2026-11-11; docs/handoff/hevc-faster.md). hevc-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~15%), so the speed comes from many small cuts; past about -10% time each further 1% costs about 1% in bit...
 - ledger: 4 idea(s) name `split_rate_factor`, codecs av1, hevc, vp9
 
@@ -2516,8 +2510,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 4* | 4 | 4 | 4 | 4 | 4 |
 | veryslow | - | 4 | - | - | - | 4 |
 
-- B `crates/nc-encoder/presets/h264/fast.toml:43`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
-- B `crates/nc-encoder/presets/h264/faster.toml:40`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
+- B `crates/nc-encoder/presets/h264/fast.toml:42`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
+- B `crates/nc-encoder/presets/h264/faster.toml:39`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
 - ledger: 17 idea(s) name `window_half_width`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### nonbase.decision.codec_subpel_seed_lambdas  (engine 0.03; class C)
@@ -2534,15 +2528,15 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 
 - C `crates/nc-encoder/presets/av1/fast.toml:33`: Seed gate .1 versus .05: native CPU -2.688% body/-3.911% crowd (4 rounds). Incremental TRAIN PSNR/V1 BD +0.975%/+1.279%; held-out +1.018%/+1.109%. Worst held-out V1 clip: crowd +4.035%; fixed noise loss .0282 V1 points. Current Fast vs Default VAL: +4.384% PSNR/+3.451% V1; versus SVT +12.600% PSNR/-.690% V1. This remains a speed/quality tradeoff. Evidence: work/av1-post-demo-speed/seed010-val12/verification.json. Ear...
 - C `crates/nc-encoder/presets/av2/fast.toml:29`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): AV2 faster and fast were 1.13x apart. The gap study pl-s10k-av2-fast (trial 56; seeded from this rung and medium) moved fast toward medium: trellis quantisation, CDEF checked every 11th row, the MV bank with DRL 2, light effort on non-base frames only, and smaller per-role shifts (values set in place below). ff40ad7bf, against medium: whole-...
-- C `crates/nc-h264/src/backend.rs:856`: With `h264.exact_ranking` (default 1): skip refining the search vector when its whole-sample residual variance is under 0.1·λ per sample, where refinement rarely changes the coded result. Seed 0.2 halves the crowd instruction cost (+2.5% vs +7.3% at QP37) but keeps only about two thirds of the BD gain (150-frame screen, 5 TRAIN clips: −6.9/−2.8% vs −9.7/−6.5% PSNR/VMAF v1).
+- C `crates/nc-h264/src/backend.rs:857`: With `h264.exact_ranking` (default 1): skip refining the search vector when its whole-sample residual variance is under 0.1·λ per sample, where refinement rarely changes the coded result. Seed 0.2 halves the crowd instruction cost (+2.5% vs +7.3% at QP37) but keeps only about two thirds of the BD gain (150-frame screen, 5 TRAIN clips: −6.9/−2.8% vs −9.7/−6.5% PSNR/VMAF v1).
 - C `crates/nc-encoder/presets/vvc/fast.toml:16`: VVC fast (`--preset fast`): the rung between medium and faster on VVC's front (docs/handoff/presets.md "The ladder"): VVC faster (presets/vvc/faster.toml, VVC's fast until 2026-11-21, with every parameter repeated here so it does not move when faster does) plus the two of the Default's levers with the most J per instruction that faster leaves out (ladder-spacing's per-lever screens on VVC Fast, 2026-11-20: ALF qualit...
 - B(noise) `crates/nc-encoder/presets/av1/faster.toml:81`: AV1 Faster: the speed point below AV1 Fast, at SVT-AV1 M12 (--rtc) speed or better (av1-faster agent, 2026-11-11; docs/handoff/av1-faster.md). av1-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~20%), so the speed comes from many small cuts; past about -10% time each further 1% costs 1.5-2% in...
 - B(noise) `crates/nc-encoder/presets/hevc/faster.toml:58`: HEVC Faster: the speed point below HEVC Fast, against SVT-AV1 M13 (--rtc) (hevc-faster agent, 2026-11-11; docs/handoff/hevc-faster.md). hevc-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~15%), so the speed comes from many small cuts; past about -10% time each further 1% costs about 1% in bit...
 - B(noise) `crates/nc-encoder/presets/vp9/faster.toml:35`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): VP9 faster and veryfast were 1.13x apart. The gap study pl-s11t-vp9-faster (trial 59; seeded from this rung, fast and veryfast) moved faster toward fast (values set in place below). ff40ad7bf, against medium: whole-encode 1.22x the old faster's time (224.9 fps combined: veryfast 1.38x faster than this rung, fast 1.38x slower; Graviton 3/4 an...
 - B(noise) `crates/nc-encoder/presets/vvc/faster.toml:31`: VVC faster (`--preset faster`; `fast` until 2026-11-21, when a rung between it and medium took the name): the speed point (docs/PROCEDURES.md "Preset roles"). Bars (coordinator, 2026-11-10): CPU <= ~1.3x our HEVC Fast (Jetson:x86 2:1), J_real vs our HEVC Fast (board row); each lever judged at Fast's k 0.6 with every guard. Staged J_real vs Default (k 0.6, dCPU -27%): TRAIN BETTER, -15.4% (quality full +0.8% / low +0....
-- C `crates/nc-hevc/src/backend.rs:915`: Sub-sample refinement without its early exits (seed residual, negligible skip residual, cheap-vector residual): each skips refining blocks whose residual looked small, where HEVC's exact 8-tap ranking still finds better quarter-sample vectors. Fixed QP (with exact_rank_margin 0, draw fixedqp-2026-11-14) J -0.4% for +0.6% Jetson cycles. Adoption screen (k 0.1, dCPU +0.6%, pool draw 2026-11-15): L1 J -0.93% [-1.28, -0....
-- C `crates/nc-vp9/src/backend.rs:710`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:918`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:916`: Sub-sample refinement without its early exits (seed residual, negligible skip residual, cheap-vector residual): each skips refining blocks whose residual looked small, where HEVC's exact 8-tap ranking still finds better quarter-sample vectors. Fixed QP (with exact_rank_margin 0, draw fixedqp-2026-11-14) J -0.4% for +0.6% Jetson cycles. Adoption screen (k 0.1, dCPU +0.6%, pool draw 2026-11-15): L1 J -0.93% [-1.28, -0....
+- C `crates/nc-vp9/src/backend.rs:713`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:924`: (no comment)
 - C `crates/nc-encoder/presets/vvc/slower.toml:18`: VVC slower (`--preset slower`): the rung between slow and veryslow on VVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s3k-vvc-slow (trial 78; seeded from both neighbours): slow (presets/vvc/slow.toml, below) with the RD partition search ungated, 8x8-minimum inter CUs, a wider intra search (10 RD and 5 angular candidates), SAO searched on every CTB and no second reference (values set in place...
 - B `crates/nc-encoder/presets/av1/veryfast.toml:82`: AV1 Veryfast: the speed point below AV1 Faster, at SVT-AV1 M13 (--rtc) speed (av1-veryfast agent, 2026-11-16; docs/handoff/av1-veryfast.md). AV1 Faster plus the six levers with the least quality lost per time saved, picked from a single-lever ablation on Faster (lever ledger, base faster: `python3 -m nceval.levers table --codec av1 --base faster --rate lens`): c8a.large chart-path time, Jetson cycles, the fixed-QP le...
 - B `crates/nc-encoder/presets/vp9/veryfast.toml:28`: VP9 Fastest: the speed point below VP9 Faster (vp9-faster agent, 2026-11-12; docs/handoff/vp9-faster.md). Against libvpx VP9 rt 9 (chart 2026-11-12: BD-J -5.7%, 47.8 / 113 fps). vp9-faster plus the cheapest remaining cuts; bundle vs vp9-fast: J_real quality +30% (L1 draw of 2026-11-12, 24 clips; bodycam and lowlight lose most), Jetson -41.6% (CBR 600, chart clips), x86 instructions -41.7%. Long GOP (900 f, one key, 6...
@@ -2561,13 +2555,13 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 16* | 0b! | 16b | 6.857b! | 16b | 59b! |
 | veryslow | - | 0b | - | - | - | 16b! |
 
-- B `crates/nc-encoder/presets/h264/fast.toml:44`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
-- B `crates/nc-hevc/src/backend.rs:898`: The QP cadence at least as strong as the frames between measurably inherit the high-quality frame (`structure.inherited_depth`, `nc-encoder` `inheritance.rs`), beside the static share: it adds the cadence on moving content that inherits (pans, crowds) and leaves noise alone. Build 51b0ec30, pool levels of draw 2026-11-15: L1 -1.19% [-2.86, -0.02]; L2 -1.86% [-3.54, -0.48]; L3 (single point, 126 clips) J -1.33% [-2.74...
+- B `crates/nc-encoder/presets/h264/fast.toml:43`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
+- B `crates/nc-hevc/src/backend.rs:899`: The QP cadence at least as strong as the frames between measurably inherit the high-quality frame (`structure.inherited_depth`, `nc-encoder` `inheritance.rs`), beside the static share: it adds the cadence on moving content that inherits (pans, crowds) and leaves noise alone. Build 51b0ec30, pool levels of draw 2026-11-15: L1 -1.19% [-2.86, -0.02]; L2 -1.86% [-3.54, -0.48]; L3 (single point, 126 clips) J -1.33% [-2.74...
 - B `crates/nc-encoder/presets/vp9/fast.toml:102`: Effort: every superblock of every frame takes the regular settings since 2026-12-03 (the light overlay, effort.regular_fraction 0 with its light.* settings on non-base frames, is gone; the rung inherits the engine's 1). Local screens (nceval.quick --local, draw 2026-12-03, 63 clips, k 0.173): alone, before the split selector ran here, dJ -3.37 %, dCPU +8.08 %, score -1.97 [-2.64, -1.55]; with quant.rd_trim_block 1 on...
-- B `crates/nc-encoder/presets/h264/faster.toml:41`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
+- B `crates/nc-encoder/presets/h264/faster.toml:40`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
 - B `crates/nc-encoder/presets/vp9/faster.toml:164`: The Default's cheap levers (2026-11-20 ladder spacing, docs/handoff/h264-fast.md method): its P-frame intra gate (variance 6.857, was 64), its rate set (quiet second before a key, key-period ceiling, key still boost 6), the intra mode estimate and its chroma offsets (-14 with the error-gap slope 3, was -8). Single levers on the pool L1 draw (2026-11-20, k 0.6, quality J + 0.6 x callgrind dCPU with a key every 10 s, a...
-- C `crates/nc-h264/src/backend.rs:899`: (no comment)
-- C `crates/nc-vp9/src/backend.rs:758`: (no comment)
+- C `crates/nc-h264/src/backend.rs:900`: (no comment)
+- C `crates/nc-vp9/src/backend.rs:761`: (no comment)
 - C `crates/nc-encoder/presets/h264/slow.toml:58`: Disposable frames' cheap settings: medium's (DEFAULT_PARAMS, 2026-12-02) pinned off here (Slow's local screen did not improve: score +0.11 over 16 clips).
 - C `crates/nc-encoder/presets/vvc/slower.toml:20`: VVC slower (`--preset slower`): the rung between slow and veryslow on VVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s3k-vvc-slow (trial 78; seeded from both neighbours): slow (presets/vvc/slow.toml, below) with the RD partition search ungated, 8x8-minimum inter CUs, a wider intra search (10 RD and 5 angular candidates), SAO searched on every CTB and no second reference (values set in place...
 - B(noise) `crates/nc-encoder/presets/h264/veryfast.toml:57`: H.264 Fastest: the speed point below Faster (h264-fastest agent, 2026-11-11; docs/handoff/h264-fastest.md). h264-faster plus the four levers that buy Jetson time at the least compression; the cuts measured beyond them (CAVLC, deblocking off in P frames, DC-only intra test, narrower search, SAD-threshold static gates) cost far more bits than their speed is worth, decay over long GOPs, or buy no time. h264-faster's set...
@@ -2588,10 +2582,10 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 1.1b! | - | - | - | 1 |
 
 - C `crates/nc-encoder/presets/av2/fast.toml:32`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): AV2 faster and fast were 1.13x apart. The gap study pl-s10k-av2-fast (trial 56; seeded from this rung and medium) moved fast toward medium: trellis quantisation, CDEF checked every 11th row, the MV bank with DRL 2, light effort on non-base frames only, and smaller per-role shifts (values set in place below). ff40ad7bf, against medium: whole-...
-- C `crates/nc-h264/src/backend.rs:859`: The legacy sub-sample move biases (the engine defaults moved to AV1's quality point).
+- C `crates/nc-h264/src/backend.rs:860`: The legacy sub-sample move biases (the engine defaults moved to AV1's quality point).
 - C `crates/nc-encoder/presets/hevc/fast.toml:76`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
 - B `crates/nc-encoder/presets/av1/faster.toml:173`: Effort by frame role, "base-only" (2026-11-16, docs/handoff/light-pipeline.md "Faster base-only"): keys and base frames code with Fast's per-block tools (below); non-base frames keep Faster's, the `light.*` values above. The base frames are the references the frames between them predict from, so their finer coding is spent once and paid back by every frame after. Against the previous Faster: c8a chart path x1.094 tim...
-- C `crates/nc-hevc/src/backend.rs:920`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:921`: (no comment)
 - ledger: 2 idea(s) name `subpel_fractional_bias`, codecs av1, av2
 
 ### nonbase.decision.subpel_half_only  (engine 0; class C)
@@ -2606,9 +2600,9 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0* | 0 | 0 | 0 | 0 | 0 |
 | veryslow | - | 0 | - | - | - | 0 |
 
-- B `crates/nc-encoder/presets/h264/fast.toml:42`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
-- B `crates/nc-encoder/presets/h264/faster.toml:39`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
-- C `crates/nc-h264/src/backend.rs:1027`: (no comment)
+- B `crates/nc-encoder/presets/h264/fast.toml:41`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
+- B `crates/nc-encoder/presets/h264/faster.toml:38`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
+- C `crates/nc-h264/src/backend.rs:1042`: (no comment)
 - ledger: 8 idea(s) name `subpel_half_only`, codecs av1, av2, h264, hevc, vvc
 
 ### nonbase.decision.subpel_move_bias  (engine 1; class C)
@@ -2624,10 +2618,10 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 1.1b! | - | - | - | 1 |
 
 - C `crates/nc-encoder/presets/av2/fast.toml:30`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): AV2 faster and fast were 1.13x apart. The gap study pl-s10k-av2-fast (trial 56; seeded from this rung and medium) moved fast toward medium: trellis quantisation, CDEF checked every 11th row, the MV bank with DRL 2, light effort on non-base frames only, and smaller per-role shifts (values set in place below). ff40ad7bf, against medium: whole-...
-- C `crates/nc-h264/src/backend.rs:848`: (no comment)
+- C `crates/nc-h264/src/backend.rs:849`: (no comment)
 - C `crates/nc-encoder/presets/hevc/fast.toml:74`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
 - C `crates/nc-encoder/presets/av1/faster.toml:171`: Effort by frame role, "base-only" (2026-11-16, docs/handoff/light-pipeline.md "Faster base-only"): keys and base frames code with Fast's per-block tools (below); non-base frames keep Faster's, the `light.*` values above. The base frames are the references the frames between them predict from, so their finer coding is spent once and paid back by every frame after. Against the previous Faster: c8a chart path x1.094 tim...
-- C `crates/nc-hevc/src/backend.rs:918`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:919`: (no comment)
 - ledger: 8 idea(s) name `subpel_move_bias`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### nonbase.decision.subpel_move_bias_nonzero  (engine 1; class C)
@@ -2643,10 +2637,10 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 1.1b! | - | - | - | 1 |
 
 - C `crates/nc-encoder/presets/av2/fast.toml:31`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): AV2 faster and fast were 1.13x apart. The gap study pl-s10k-av2-fast (trial 56; seeded from this rung and medium) moved fast toward medium: trellis quantisation, CDEF checked every 11th row, the MV bank with DRL 2, light effort on non-base frames only, and smaller per-role shifts (values set in place below). ff40ad7bf, against medium: whole-...
-- C `crates/nc-h264/src/backend.rs:849`: (no comment)
+- C `crates/nc-h264/src/backend.rs:850`: (no comment)
 - C `crates/nc-encoder/presets/hevc/fast.toml:75`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
 - C `crates/nc-encoder/presets/av1/faster.toml:172`: Effort by frame role, "base-only" (2026-11-16, docs/handoff/light-pipeline.md "Faster base-only"): keys and base frames code with Fast's per-block tools (below); non-base frames keep Faster's, the `light.*` values above. The base frames are the references the frames between them predict from, so their finer coding is spent once and paid back by every frame after. Against the previous Faster: c8a chart path x1.094 tim...
-- C `crates/nc-hevc/src/backend.rs:919`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:920`: (no comment)
 - ledger: 4 idea(s) name `subpel_move_bias_nonzero`, codecs av1, h264, hevc
 
 ### persist.reuse  (engine 1; class B)
@@ -2676,7 +2670,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 0 | 0 | 1c! | 0 | 0 |
 | veryslow | - | 0 | - | - | - | 0 |
 
-- B `crates/nc-vp9/src/backend.rs:709`: The QP cadence at least as strong as the frames between measurably inherit the high-quality frame (`structure.inherited_depth`, `nc-encoder` `inheritance.rs`), beside the static share, with still-block refinements priced against the inter level (`persist.reuse_level_price`, `reuse.rs`): the frame after a key is a cadence leaf, and with the stronger cadence alone the starved key's still half recovered 0.85 dB short (`...
+- B `crates/nc-vp9/src/backend.rs:712`: The QP cadence at least as strong as the frames between measurably inherit the high-quality frame (`structure.inherited_depth`, `nc-encoder` `inheritance.rs`), beside the static share, with still-block refinements priced against the inter level (`persist.reuse_level_price`, `reuse.rs`): the frame after a key is a cadence leaf, and with the stronger cadence alone the starved key's still half recovered 0.85 dB short (`...
 - ledger: 4 idea(s) name `reuse_level_price`, codecs av1, h264, hevc, vp9
 
 ### planner.depth_removal_min_quantizer  (engine 0; class C)
@@ -2691,10 +2685,10 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 0.86c! | 0.8c! | 0.86c! | 0 | 0.8c! |
 | veryslow | - | 0.86c! | - | - | - | 0.8c |
 
-- C `crates/nc-av1/src/backend.rs:1056`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:921`: (no comment)
-- C `crates/nc-vp9/src/backend.rs:711`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:720`: (no comment)
+- C `crates/nc-av1/src/backend.rs:1053`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:922`: (no comment)
+- C `crates/nc-vp9/src/backend.rs:714`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:726`: (no comment)
 - C `crates/nc-encoder/presets/vp9/faster.toml:76`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): VP9 faster and veryfast were 1.13x apart. The gap study pl-s11t-vp9-faster (trial 59; seeded from this rung, fast and veryfast) moved faster toward fast (values set in place below). ff40ad7bf, against medium: whole-encode 1.22x the old faster's time (224.9 fps combined: veryfast 1.38x faster than this rung, fast 1.38x slower; Graviton 3/4 an...
 - ledger: 18 idea(s) name `depth_removal_min_quantizer`, codecs av1, av2, h264, hevc, vp9, vvc
 
@@ -2763,16 +2757,16 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | -0.05c!~ | -0.05c! | 0~ | -0.05c! | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-av1/src/backend.rs:926`: (no comment)
+- C `crates/nc-av1/src/backend.rs:923`: (no comment)
 - C `crates/nc-av2/src/backend.rs:919`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1094`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1095`: (no comment)
 - C `crates/nc-encoder/presets/hevc/faster.toml:181`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung. MC-confidence QP concentration (the Default's rate.base_mc_aq_qp 4, e26b2447d) is off here: timed front gate (2026-11-29) score c8i +0.12 [-0.18, +0.39] on R2 and the start-up scaling (c8g not measured). Temporal-persistence AQ on later keys (the Default's rate.key_aq_qp 4, ec23bf15f) is off here: t...
 - C `crates/nc-encoder/presets/hevc/fast.toml:233`: The quarter-sample stage only after a half-sample move, and where it is skipped the predicted quarter step taken unmeasured, as HEVC faster does (20b47cce9, 2026-11-23), replayed through the timed front gate on 2026-11-29 (dev screen, 12 clips, CBR ladder, 150 f and 600 f, k 0.252): c8i dJ +0.14 % dCPU -2.83 %, score -0.57 [-0.91, -0.20]; c8g dJ +0.14 % dCPU -2.51 %, score -0.49 [-0.83, -0.12]. MC-confidence QP conce...
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:55`: HEVC veryslow (`--preset veryslow`; `slow` until 2026-11-21, then `slower`): the shared bundle of the slowest rung (presets/slowest.toml, applied first: the second reference with the full decision) plus HEVC's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets"): everything heavy on at once, then cut back by component cost. Alone on the Default (fixed QP J, 21 clips / x86 callgrind P instructions): t...
 - B `crates/nc-encoder/presets/vp9/slow.toml:49`: Zero-centred MC-confidence QP concentration on cadence base frames (rate.base_mc_aq_qp 4, e26b2447d), replayed 2026-11-29 on the 11-23 baseline plus startup_temporal_ref through the timed front gate (docs/analysis/remediation-2026-11-28.md "VP9 replay chain"); it does not pay at VP9's faster rungs, so it is pinned here, not made the codec default. k 0.091, J -0.19 %, CPU +0.51 % (c8i) / +0.23 % (c8g), score -0.15 [-0...
 - C `crates/nc-encoder/presets/vvc/faster.toml:229`: The stillness-adaptive key cap at VVC's DEFAULT_PARAMS value (0.7, still 1.0) passes here under the key-frame allowance (2026-11-29 replay chain, timed dev screen, c8i / c8g): score +0.21 / +0.21 (dJ +0.25 %, dCPU -0.34 / -0.34 %; 0.4 scored +0.49 / +0.48). The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at medium only; this rung keeps the plain 16x16 floor.
 - C `crates/nc-encoder/presets/vvc/fast.toml:102`: Replay chain (2026-11-29), monotone ladder (owner rule, CLAUDE.md "Monotone ladder"): - base-frame MC AQ (rate.base_mc_aq_qp 4) is on, as on faster, medium and slow: here it scored -0.10 / -0.08 (c8i / c8g), at the threshold, between passing faster (-0.12 / -0.12) and medium (-0.25 / -0.26). - the stillness key cap (0.7, first 1, still 1) is VVC's DEFAULT_PARAMS value: +0.23 / +0.23 here, under the key-frame allowanc...
-- C `crates/nc-vvc/src/backend.rs:1035`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1041`: (no comment)
 - C `crates/nc-encoder/presets/vvc/slower.toml:26`: VVC slower (`--preset slower`): the rung between slow and veryslow on VVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s3k-vvc-slow (trial 78; seeded from both neighbours): slow (presets/vvc/slow.toml, below) with the RD partition search ungated, 8x8-minimum inter CUs, a wider intra search (10 RD and 5 angular candidates), SAO searched on every CTB and no second reference (values set in place...
 - C `crates/nc-encoder/presets/vvc/veryslow.toml:50`: VVC veryslow (`--preset veryslow`; `slow` until 2026-11-21, then `slower`): the shared bundle of the slowest rung (presets/slowest.toml, applied first: the second reference with the full decision) plus VVC's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets"): everything heavy on at once, then cut back by component cost. Alone on the Default (fixed QP J, 24 clips / x86 callgrind P instructions): the...
 - ledger: 4 idea(s) name `fine_floor_bias`, codecs av1, av2, h264, hevc, vp9, vvc
@@ -2789,16 +2783,16 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | -1c!~ | -1c! | 0~ | -1c! | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-av1/src/backend.rs:928`: (no comment)
+- C `crates/nc-av1/src/backend.rs:925`: (no comment)
 - C `crates/nc-av2/src/backend.rs:921`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1096`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1097`: (no comment)
 - C `crates/nc-encoder/presets/hevc/faster.toml:183`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung. MC-confidence QP concentration (the Default's rate.base_mc_aq_qp 4, e26b2447d) is off here: timed front gate (2026-11-29) score c8i +0.12 [-0.18, +0.39] on R2 and the start-up scaling (c8g not measured). Temporal-persistence AQ on later keys (the Default's rate.key_aq_qp 4, ec23bf15f) is off here: t...
 - C `crates/nc-encoder/presets/hevc/fast.toml:235`: The quarter-sample stage only after a half-sample move, and where it is skipped the predicted quarter step taken unmeasured, as HEVC faster does (20b47cce9, 2026-11-23), replayed through the timed front gate on 2026-11-29 (dev screen, 12 clips, CBR ladder, 150 f and 600 f, k 0.252): c8i dJ +0.14 % dCPU -2.83 %, score -0.57 [-0.91, -0.20]; c8g dJ +0.14 % dCPU -2.51 %, score -0.49 [-0.83, -0.12]. MC-confidence QP conce...
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:57`: HEVC veryslow (`--preset veryslow`; `slow` until 2026-11-21, then `slower`): the shared bundle of the slowest rung (presets/slowest.toml, applied first: the second reference with the full decision) plus HEVC's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets"): everything heavy on at once, then cut back by component cost. Alone on the Default (fixed QP J, 21 clips / x86 callgrind P instructions): t...
 - B `crates/nc-encoder/presets/vp9/slow.toml:51`: Zero-centred MC-confidence QP concentration on cadence base frames (rate.base_mc_aq_qp 4, e26b2447d), replayed 2026-11-29 on the 11-23 baseline plus startup_temporal_ref through the timed front gate (docs/analysis/remediation-2026-11-28.md "VP9 replay chain"); it does not pay at VP9's faster rungs, so it is pinned here, not made the codec default. k 0.091, J -0.19 %, CPU +0.51 % (c8i) / +0.23 % (c8g), score -0.15 [-0...
 - C `crates/nc-encoder/presets/vvc/faster.toml:231`: The stillness-adaptive key cap at VVC's DEFAULT_PARAMS value (0.7, still 1.0) passes here under the key-frame allowance (2026-11-29 replay chain, timed dev screen, c8i / c8g): score +0.21 / +0.21 (dJ +0.25 %, dCPU -0.34 / -0.34 %; 0.4 scored +0.49 / +0.48). The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at medium only; this rung keeps the plain 16x16 floor.
 - C `crates/nc-encoder/presets/vvc/fast.toml:104`: Replay chain (2026-11-29), monotone ladder (owner rule, CLAUDE.md "Monotone ladder"): - base-frame MC AQ (rate.base_mc_aq_qp 4) is on, as on faster, medium and slow: here it scored -0.10 / -0.08 (c8i / c8g), at the threshold, between passing faster (-0.12 / -0.12) and medium (-0.25 / -0.26). - the stillness key cap (0.7, first 1, still 1) is VVC's DEFAULT_PARAMS value: +0.23 / +0.23 here, under the key-frame allowanc...
-- C `crates/nc-vvc/src/backend.rs:1037`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1043`: (no comment)
 - C `crates/nc-encoder/presets/vvc/slower.toml:28`: VVC slower (`--preset slower`): the rung between slow and veryslow on VVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s3k-vvc-slow (trial 78; seeded from both neighbours): slow (presets/vvc/slow.toml, below) with the RD partition search ungated, 8x8-minimum inter CUs, a wider intra search (10 RD and 5 angular candidates), SAO searched on every CTB and no second reference (values set in place...
 - C `crates/nc-encoder/presets/vvc/veryslow.toml:52`: VVC veryslow (`--preset veryslow`; `slow` until 2026-11-21, then `slower`): the shared bundle of the slowest rung (presets/slowest.toml, applied first: the second reference with the full decision) plus VVC's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets"): everything heavy on at once, then cut back by component cost. Alone on the Default (fixed QP J, 24 clips / x86 callgrind P instructions): the...
 - ledger: 3 idea(s) name `fine_floor_camera`, codecs av1, av2, h264, hevc, vp9, vvc
@@ -2815,16 +2809,16 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 1c!~ | 1c! | 0~ | 1c! | 0*~ |
 | veryslow | - | 0*~ | - | - | - | 0*~ |
 
-- C `crates/nc-av1/src/backend.rs:927`: (no comment)
+- C `crates/nc-av1/src/backend.rs:924`: (no comment)
 - C `crates/nc-av2/src/backend.rs:920`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:1095`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1096`: (no comment)
 - C `crates/nc-encoder/presets/hevc/faster.toml:182`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung. MC-confidence QP concentration (the Default's rate.base_mc_aq_qp 4, e26b2447d) is off here: timed front gate (2026-11-29) score c8i +0.12 [-0.18, +0.39] on R2 and the start-up scaling (c8g not measured). Temporal-persistence AQ on later keys (the Default's rate.key_aq_qp 4, ec23bf15f) is off here: t...
 - C `crates/nc-encoder/presets/hevc/fast.toml:234`: The quarter-sample stage only after a half-sample move, and where it is skipped the predicted quarter step taken unmeasured, as HEVC faster does (20b47cce9, 2026-11-23), replayed through the timed front gate on 2026-11-29 (dev screen, 12 clips, CBR ladder, 150 f and 600 f, k 0.252): c8i dJ +0.14 % dCPU -2.83 %, score -0.57 [-0.91, -0.20]; c8g dJ +0.14 % dCPU -2.51 %, score -0.49 [-0.83, -0.12]. MC-confidence QP conce...
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:56`: HEVC veryslow (`--preset veryslow`; `slow` until 2026-11-21, then `slower`): the shared bundle of the slowest rung (presets/slowest.toml, applied first: the second reference with the full decision) plus HEVC's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets"): everything heavy on at once, then cut back by component cost. Alone on the Default (fixed QP J, 21 clips / x86 callgrind P instructions): t...
 - B `crates/nc-encoder/presets/vp9/slow.toml:50`: Zero-centred MC-confidence QP concentration on cadence base frames (rate.base_mc_aq_qp 4, e26b2447d), replayed 2026-11-29 on the 11-23 baseline plus startup_temporal_ref through the timed front gate (docs/analysis/remediation-2026-11-28.md "VP9 replay chain"); it does not pay at VP9's faster rungs, so it is pinned here, not made the codec default. k 0.091, J -0.19 %, CPU +0.51 % (c8i) / +0.23 % (c8g), score -0.15 [-0...
 - C `crates/nc-encoder/presets/vvc/faster.toml:230`: The stillness-adaptive key cap at VVC's DEFAULT_PARAMS value (0.7, still 1.0) passes here under the key-frame allowance (2026-11-29 replay chain, timed dev screen, c8i / c8g): score +0.21 / +0.21 (dJ +0.25 %, dCPU -0.34 / -0.34 %; 0.4 scored +0.49 / +0.48). The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at medium only; this rung keeps the plain 16x16 floor.
 - C `crates/nc-encoder/presets/vvc/fast.toml:103`: Replay chain (2026-11-29), monotone ladder (owner rule, CLAUDE.md "Monotone ladder"): - base-frame MC AQ (rate.base_mc_aq_qp 4) is on, as on faster, medium and slow: here it scored -0.10 / -0.08 (c8i / c8g), at the threshold, between passing faster (-0.12 / -0.12) and medium (-0.25 / -0.26). - the stillness key cap (0.7, first 1, still 1) is VVC's DEFAULT_PARAMS value: +0.23 / +0.23 here, under the key-frame allowanc...
-- C `crates/nc-vvc/src/backend.rs:1036`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:1042`: (no comment)
 - C `crates/nc-encoder/presets/vvc/slower.toml:27`: VVC slower (`--preset slower`): the rung between slow and veryslow on VVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s3k-vvc-slow (trial 78; seeded from both neighbours): slow (presets/vvc/slow.toml, below) with the RD partition search ungated, 8x8-minimum inter CUs, a wider intra search (10 RD and 5 angular candidates), SAO searched on every CTB and no second reference (values set in place...
 - C `crates/nc-encoder/presets/vvc/veryslow.toml:51`: VVC veryslow (`--preset veryslow`; `slow` until 2026-11-21, then `slower`): the shared bundle of the slowest rung (presets/slowest.toml, applied first: the second reference with the full decision) plus VVC's levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets"): everything heavy on at once, then cut back by component cost. Alone on the Default (fixed QP J, 24 clips / x86 callgrind P instructions): the...
 - ledger: 2 idea(s) name `fine_floor_motion_gain`, codecs av1, h264, hevc, vp9, vvc
@@ -2898,11 +2892,11 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0! | 1.5*~ | 1.2*! | 1.5* | 1.5* | 1.5* |
 | veryslow | - | 1.5*~ | - | - | - | 1.5* |
 
-- C `crates/nc-hevc/src/backend.rs:1043`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:1044`: (no comment)
 - B `crates/nc-encoder/presets/vp9/slow.toml:30`: VP9 slow (`--preset slow`): the Default plus the RD partition search with its context gate (`nc_encoder` `rd_split.rs`, `depth_context.rs`; docs/handoff/rd-split-gate.md): inter nodes decided by coding the plan's alternative where the neighbours' and co-located leaf sizes suggest it. The rung between medium and slower on VP9's front (docs/handoff/presets.md "The ladder"). Against medium, preset-ladder 2026-11-21 (16a...
 - B `crates/nc-encoder/presets/av1/slower.toml:58`: Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs, docs/handoff/temporal-lambda.md). nceval.train (k 0, base f953cd97d): L3 (n 108) -0.86 % [-1.39, -0.35] BETTER, final-check (n 34) -1.27 % [-1.82, -0.81] BETTER; whole encode cycles Graviton3 +2.70 %, Zen 5 +3.39 % (AV1 slow). 0.8, the engine-wide value (2026-12-03): the measured carried share at main's offset scale (docs/handoff/static-d...
 - C `crates/nc-encoder/presets/hevc/slow.toml:31`: Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs, docs/handoff/temporal-lambda.md). nceval.train (k 0.1, base f953cd97d): L3 (n 108) -0.67 % [-1.32, -0.09] BETTER, final-check (n 34) -1.27 % [-2.07, -0.78] BETTER; whole encode cycles Graviton3 +2.32 %, Zen 5 +2.82 % (HEVC Default). 0.8, the engine-wide value (2026-12-03): the measured carried share at main's offset scale (docs/handoff/st...
-- C `crates/nc-encoder/presets/hevc/slower.toml:45`: HEVC slower (`--preset slower`): the rung between slow and veryslow on HEVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s2-hevc-slow (trial 39; seeded from both neighbours): slow (presets/hevc/slow.toml, below) with the RD partition search ungated, the final decision stage, a two-step winner walk, a wider intra search (6 RD candidates, NxN), SAO band offsets searched every 4th CTB, trellis o...
+- C `crates/nc-encoder/presets/hevc/slower.toml:44`: HEVC slower (`--preset slower`): the rung between slow and veryslow on HEVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s2-hevc-slow (trial 39; seeded from both neighbours): slow (presets/hevc/slow.toml, below) with the RD partition search ungated, the final decision stage, a two-step winner walk, a wider intra search (6 RD candidates, NxN), SAO band offsets searched every 4th CTB, trellis o...
 - C `crates/nc-encoder/presets/hevc/veryslow.toml:82`: Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs, docs/handoff/temporal-lambda.md). nceval.train (k 0, base f953cd97d, this rung then named slower): L3 (n 108) -0.76 % [-1.28, -0.28] BETTER, final-check (n 34) -0.49 % [-0.98, -0.04] BETTER; whole encode cycles Graviton3 +2.32 %, Zen 5 +2.82 % (HEVC Default). 0.8, the engine-wide value (2026-12-03): the measured carried share at main's of...
 - ledger: 11 idea(s) name `key_rd_margin`, codecs av1, av2, h264, hevc, vp9, vvc
 
@@ -2948,7 +2942,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0! | 1c | 1* | 1* | 1* | 1* |
 | veryslow | - | 1c | - | - | - | 1* |
 
-- B `crates/nc-hevc/src/backend.rs:1042`: The key-frame RD partition search in its cheap form: only nodes whose key-plan margin is under 1.85 try the alternative (margin gate, depths one level either way). Found by a long-window tune study at two key shares (hevc-medium-keyrd-w2 trial 2: 600 f, keys every 10 s with CPU at 1 in 300, keys every 5 s at 1 in 150; front k), judged held out (long-window L3 at 1 key in 150 and in 300 frames, CPU per share on Gravit...
+- B `crates/nc-hevc/src/backend.rs:1043`: The key-frame RD partition search in its cheap form: only nodes whose key-plan margin is under 1.85 try the alternative (margin gate, depths one level either way). Found by a long-window tune study at two key shares (hevc-medium-keyrd-w2 trial 2: 600 f, keys every 10 s with CPU at 1 in 300, keys every 5 s at 1 in 150; front k), judged held out (long-window L3 at 1 key in 150 and in 300 frames, CPU per share on Gravit...
 - ledger: 13 idea(s) name `key_rd_split`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### planner.lambda_scale  (engine 2; class C)
@@ -2964,9 +2958,9 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 2.58125c | - | - | - | 4c! |
 
 - C `crates/nc-av2/src/backend.rs:942`: (no comment)
-- C `crates/nc-hevc/src/backend.rs:946`: (no comment)
-- C `crates/nc-vp9/src/backend.rs:742`: (no comment)
-- C `crates/nc-vvc/src/backend.rs:737`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:947`: (no comment)
+- C `crates/nc-vp9/src/backend.rs:745`: (no comment)
+- C `crates/nc-vvc/src/backend.rs:743`: (no comment)
 - C `crates/nc-encoder/presets/hevc/faster.toml:85`: HEVC Faster: the speed point below HEVC Fast, against SVT-AV1 M13 (--rtc) (hevc-faster agent, 2026-11-11; docs/handoff/hevc-faster.md). hevc-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~15%), so the speed comes from many small cuts; past about -10% time each further 1% costs about 1% in bit...
 - C `crates/nc-encoder/presets/vp9/faster.toml:82`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): VP9 faster and veryfast were 1.13x apart. The gap study pl-s11t-vp9-faster (trial 59; seeded from this rung, fast and veryfast) moved faster toward fast (values set in place below). ff40ad7bf, against medium: whole-encode 1.22x the old faster's time (224.9 fps combined: veryfast 1.38x faster than this rung, fast 1.38x slower; Graviton 3/4 an...
 - ledger: 50 idea(s) name `lambda_scale`, codecs av1, av2, h264, hevc, vp9, vvc
@@ -3064,7 +3058,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 2 | 2.2625c! | 2 | 2 | 2 | 2 |
 | veryslow | - | 2.2625c! | - | - | - | 2 |
 
-- C `crates/nc-hevc/src/backend.rs:947`: (no comment)
+- C `crates/nc-hevc/src/backend.rs:948`: (no comment)
 - ledger: 4 idea(s) name `split_rate_factor`, codecs av1, hevc, vp9
 
 ### planner.split_selector  (engine 1; class C)
@@ -3095,8 +3089,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 
 - B `crates/nc-encoder/presets/hevc/slower.toml:33`: HEVC slower (`--preset slower`): the rung between slow and veryslow on HEVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s2-hevc-slow (trial 39; seeded from both neighbours): slow (presets/hevc/slow.toml, below) with the RD partition search ungated, the final decision stage, a two-step winner walk, a wider intra search (6 RD candidates, NxN), SAO band offsets searched every 4th CTB, trellis o...
 - B `crates/nc-encoder/presets/vvc/slower.toml:30`: VVC slower (`--preset slower`): the rung between slow and veryslow on VVC's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s3k-vvc-slow (trial 78; seeded from both neighbours): slow (presets/vvc/slow.toml, below) with the RD partition search ungated, 8x8-minimum inter CUs, a wider intra search (10 RD and 5 angular candidates), SAO searched on every CTB and no second reference (values set in place...
-- B `crates/nc-hevc/src/backend.rs:956`: The zero-trial split selector at half its fitted shift (engine `split_selector.rs`, docs/handoff/planner-selector.md): fixed QP J -0.6% [-0.9, -0.4] (quick draw, n 24); pool k 0.1 (dCPU +0.35%): L1 -0.24% [-0.48, -0.01], L3 -0.30% [-0.51, -0.10] BETTER, final-check (600 f) -0.61% [-0.90, -0.43] BETTER, no guard. Fast to slow run it; faster, slower and veryslow pin it off with their figures. `planner.split_selector` 1...
-- B `crates/nc-vvc/src/backend.rs:729`: The zero-trial split selector at half its fitted shift (engine `split_selector.rs`, docs/handoff/planner-selector.md). nceval.train against 9ac0fd130 (draw 2026-11-21, k 0.1): L3 J -0.20% [-0.38, -0.03], final-check (600 f) -0.19% [-0.41, -0.00], BETTER, no guard; cycles zen5 / graviton3 / graviton4 -1.2 / -0.2 / 0.0%. On from faster to slower since 2026-12-03 (screens in the preset files); veryslow pins it off. `pla...
+- B `crates/nc-hevc/src/backend.rs:957`: The zero-trial split selector at half its fitted shift (engine `split_selector.rs`, docs/handoff/planner-selector.md): fixed QP J -0.6% [-0.9, -0.4] (quick draw, n 24); pool k 0.1 (dCPU +0.35%): L1 -0.24% [-0.48, -0.01], L3 -0.30% [-0.51, -0.10] BETTER, final-check (600 f) -0.61% [-0.90, -0.43] BETTER, no guard. Fast to slow run it; faster, slower and veryslow pin it off with their figures. `planner.split_selector` 1...
+- B `crates/nc-vvc/src/backend.rs:735`: The zero-trial split selector at half its fitted shift (engine `split_selector.rs`, docs/handoff/planner-selector.md). nceval.train against 9ac0fd130 (draw 2026-11-21, k 0.1): L3 J -0.20% [-0.38, -0.03], final-check (600 f) -0.19% [-0.41, -0.00], BETTER, no guard; cycles zen5 / graviton3 / graviton4 -1.2 / -0.2 / 0.0%. On from faster to slower since 2026-12-03 (screens in the preset files); veryslow pins it off. `pla...
 - ledger: 1 idea(s) name `split_selector_scale`, codecs av1, av2, hevc, vp9, vvc
 
 ### quant.rd_trim  (engine 0; class C)
@@ -3287,9 +3281,9 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1.3c! | 1 | 0.8c! | 1.139c! | 1 | 1 |
 | veryslow | - | 1 | - | - | - | 1 |
 
-- B `crates/nc-av1/src/backend.rs:1089`: The trellis trades bits at 0.8 of the mode-decision lambda (was 0.6): every top trial of the joint medium study ar-av1-medium (2026-11-23) moved it to 0.74-0.89. nceval.train against bd7aa2af4 (draw 2026-11-23, k 0.1277): L3 J -0.66% [-1.13, -0.17], final check (600 f, both key shares) -0.99% [-1.21, -0.78], no guard; cycles 1/150, 1/300: Zen 5 +2.30 / +2.98%, Graviton 3/4 +1.34..1.41 / +2.28..2.30%. 1.0 gained less ...
-- C `crates/nc-h264/src/backend.rs:929`: (no comment)
-- C `crates/nc-vp9/src/backend.rs:757`: (no comment)
+- B `crates/nc-av1/src/backend.rs:1086`: The trellis trades bits at 0.8 of the mode-decision lambda (was 0.6): every top trial of the joint medium study ar-av1-medium (2026-11-23) moved it to 0.74-0.89. nceval.train against bd7aa2af4 (draw 2026-11-23, k 0.1277): L3 J -0.66% [-1.13, -0.17], final check (600 f, both key shares) -0.99% [-1.21, -0.78], no guard; cycles 1/150, 1/300: Zen 5 +2.30 / +2.98%, Graviton 3/4 +1.34..1.41 / +2.28..2.30%. 1.0 gained less ...
+- C `crates/nc-h264/src/backend.rs:930`: (no comment)
+- C `crates/nc-vp9/src/backend.rs:760`: (no comment)
 - ledger: 12 idea(s) name `trellis_lambda_scale`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### quant.trellis_states  (engine 1; class B)
@@ -3320,8 +3314,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 4c!~ | 0 | 4*! | 0 | 0* |
 | veryslow | - | 0*~ | - | - | - | 0* |
 
-- C `crates/nc-vvc/src/backend.rs:1017`: MC-confidence QP concentration on cadence base frames (e26b2447d), on the above: medium dJ -0.34 %, dCPU +0.50 / +0.46 %, score -0.25 [-0.58, +0.04] / -0.26 [-0.57, +0.02]. Fast fails the gate (score -0.10 / -0.08) and pins 0, as do the unscreened Faster, Slow, Slower and Veryslow.
-- C `crates/nc-hevc/src/backend.rs:809`: MC-confidence QP concentration on cadence base frames (e26b2447d), on R2 and the start-up scaling: medium dJ -0.30 %, dCPU +1.45 / +1.49 %, score -0.15 [-0.74, +0.49] / -0.14 [-0.74, +0.49]; slower -0.45 / -0.44. faster (+0.20 / +0.22), fast (+0.45 / +0.39) and veryslow (+0.24 / +0.21) fail and pin it off. Slow (+0.06 / +0.05, near the threshold) takes it so the ladder has one band, medium to slower (owner, 2026-11-2...
+- C `crates/nc-vvc/src/backend.rs:1023`: MC-confidence QP concentration on cadence base frames (e26b2447d), on the above: medium dJ -0.34 %, dCPU +0.50 / +0.46 %, score -0.25 [-0.58, +0.04] / -0.26 [-0.57, +0.02]. Fast fails the gate (score -0.10 / -0.08) and pins 0, as do the unscreened Faster, Slow, Slower and Veryslow.
+- C `crates/nc-hevc/src/backend.rs:810`: MC-confidence QP concentration on cadence base frames (e26b2447d), on R2 and the start-up scaling: medium dJ -0.30 %, dCPU +1.45 / +1.49 %, score -0.15 [-0.74, +0.49] / -0.14 [-0.74, +0.49]; slower -0.45 / -0.44. faster (+0.20 / +0.22), fast (+0.45 / +0.39) and veryslow (+0.24 / +0.21) fail and pin it off. Slow (+0.06 / +0.05, near the threshold) takes it so the ladder has one band, medium to slower (owner, 2026-11-2...
 - C `crates/nc-encoder/presets/vp9/slow.toml:41`: Zero-centred MC-confidence QP concentration on cadence base frames (rate.base_mc_aq_qp 4, e26b2447d), replayed 2026-11-29 on the 11-23 baseline plus startup_temporal_ref through the timed front gate (docs/analysis/remediation-2026-11-28.md "VP9 replay chain"); it does not pay at VP9's faster rungs, so it is pinned here, not made the codec default. k 0.091, J -0.19 %, CPU +0.51 % (c8i) / +0.23 % (c8g), score -0.15 [-0...
 - B(noise) `crates/nc-encoder/presets/vp9/slower.toml:74`: Zero-centred MC-confidence QP concentration on cadence base frames (rate.base_mc_aq_qp 4, e26b2447d), replayed 2026-11-29 on the 11-23 baseline plus startup_temporal_ref through the timed front gate (docs/analysis/remediation-2026-11-28.md "VP9 replay chain"); it does not pay at VP9's faster rungs, so it is pinned here, not made the codec default. k 0.084, J -0.13 %, CPU +0.02 / +0.02 %, score -0.13 [-0.27, +0.01] / ...
 - B(noise) `crates/nc-encoder/presets/hevc/faster.toml:174`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung. MC-confidence QP concentration (the Default's rate.base_mc_aq_qp 4, e26b2447d) is off here: timed front gate (2026-11-29) score c8i +0.12 [-0.18, +0.39] on R2 and the start-up scaling (c8g not measured).
@@ -3341,31 +3335,29 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1 | 1 | 2c! | 1 | 2c! | 1 |
 | veryslow | - | 1 | - | - | - | 1 |
 
-- C `crates/nc-av1/src/backend.rs:996`: Cadence leaf penalty 2 (6405c86c4): faster -0.83 / -0.87, medium -0.58 / -0.62, slower -0.51 / -0.51; veryfast +0.49 / +0.50 pins 1. delta_q_res 2 (53620f8dd): faster -0.33 / -0.31, fast -0.34 / -0.32, slower -0.26 / -0.25, medium +0.02 / +0.02 (taken for a monotone ladder); veryfast +0.70 / +0.68 pins 0. Cadence depth above 1 (60610ba58): medium -1.41 / -1.42, slow -1.67, slower -1.51; inert at fast and faster (dJ 0...
+- C `crates/nc-av1/src/backend.rs:993`: Cadence leaf penalty 2 (6405c86c4): faster -0.83 / -0.87, medium -0.58 / -0.62, slower -0.51 / -0.51; veryfast +0.49 / +0.50 pins 1. delta_q_res 2 (53620f8dd): faster -0.33 / -0.31, fast -0.34 / -0.32, slower -0.26 / -0.25, medium +0.02 / +0.02 (taken for a monotone ladder); veryfast +0.70 / +0.68 pins 0. Cadence depth above 1 (60610ba58): medium -1.41 / -1.42, slow -1.67, slower -1.51; inert at fast and faster (dJ 0...
 - C `crates/nc-av2/src/backend.rs:914`: (no comment)
 - ledger: 9 idea(s) name `cadence_leaf_penalty`, codecs av1, av2, h264, hevc, vp9, vvc
 
-### rate.cadence_scale  (engine 0; class C)
+### rate.cadence_scale  (engine 1; class B)
 
 | rung | h264 | hevc | av1 | vp9 | av2 | vvc |
 |---|---|---|---|---|---|---|
-| veryfast | 1*! | - | 0 | 1.4*! | - | - |
-| faster | 1*! | 0 | 0 | 1.4*! | 0.7*! | 0 |
-| fast | 1*! | 0 | 0 | 1.30211*! | 0 | 0 |
-| medium | 1.4c! | 0 | 0 | 0 | 0 | 0 |
-| slow | 1.4c! | 0 | 0 | 0 | 0 | 0 |
-| slower | 1.4c! | 0 | 0 | 0 | 0 | 0 |
-| veryslow | - | 0 | - | - | - | 0 |
+| veryfast | 1.4c | - | 1.4c | 1.4* | - | - |
+| faster | 1.4c | 1.2c | 1.4c | 1.4* | 0.7*! | 1 |
+| fast | 1.4c | 1.2c | 1.4c | 1.30211*! | 1 | 1 |
+| medium | 1.4c! | 1.2c! | 1.4c! | 1.2c! | 1 | 1 |
+| slow | 1.4c! | 1.2c! | 1.4c! | 1.2c! | 1 | 1 |
+| slower | 1.4c! | 1.2c! | 1.4c! | 1.2c! | 1 | 1 |
+| veryslow | - | 1.2c! | - | - | - | 1 |
 
-- B `crates/nc-encoder/presets/h264/fast.toml:54`: H.264 fast (`--preset fast`): the rung between medium and faster on H.264's front (docs/handoff/presets.md "The ladder"), from the gap study pl-s8k-h264-fast (trial 5; seeded from both neighbours). It is H.264 faster (the old fast, below) with trellis quantisation, the cheap-vector refinement and the full-pel probe on, all nine Intra_4x4 modes, both 8x8 intra sizes and no HME from the seed on non-base frames. preset-...
 - B `crates/nc-encoder/presets/vp9/fast.toml:53`: VP9 Fast: the speed point (docs/PROCEDURES.md "Preset roles"). Bars (coordinator, 2026-11-09): CPU <= ~1.4x our HEVC Fast on the Jetson, and J_real vs our HEVC Fast with no class guard failing; judged at Fast's k 0.6.  Smaller inter transforms only for locally concentrated residual (HEVC's inter_tu_split_spread): crowd 720p q230, Jetson -7.2% / x86 -3.9% CPU; J_real TRAIN quality vs Default +1.6% full / +1.2% low (pr...
 - B `crates/nc-encoder/presets/av2/faster.toml:24`: AV2 Faster: the rung below AV2 Fast (av2-fast-rungs agent, 2026-11-18; docs/handoff/vp9-av2.md "AV2 Faster and Veryfast"). AV2 Fast plus AV1 Veryfast's temporal structure with Faster's static-scene gate, the engine's coordinate-walk sub-sample search, wider non-base skip and split gates, one non-base inter layout and the key planner's 16x16 floor. Lens (vs x264 medium) W -13.3 / J -22.2 against Fast's -16.1 / -24.7, ...
-- B `crates/nc-encoder/presets/h264/faster.toml:51`: H.264 faster (`--preset faster`; `fast` until 2026-11-21, when the old faster was retired and a rung between this one and medium took the name): the Default without trellis quantisation, plus the two speed levers that pass the J_real screen and the long-GOP trend (2026-11-09; docs/handoff/h264-fast.md). Against the Default without trellis, CBR ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full / +0.7...
-- B `crates/nc-encoder/presets/vp9/faster.toml:79`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): VP9 faster and veryfast were 1.13x apart. The gap study pl-s11t-vp9-faster (trial 59; seeded from this rung, fast and veryfast) moved faster toward fast (values set in place below). ff40ad7bf, against medium: whole-encode 1.22x the old faster's time (224.9 fps combined: veryfast 1.38x faster than this rung, fast 1.38x slower; Graviton 3/4 an...
-- C `crates/nc-h264/src/backend.rs:846`: QP cadence 1.4x the engine's (base -4.2 QP, leaves +1.4, start-up base -5.6), re-tuned once MS-SSIM was scored on every frame instead of every 4th (mostly base frames). J_real (k 0.1) vs 1: TRAIN -0.5%, VAL -0.8%, held-out `broad_independent_v1` (13 clips, every class) -1.0%. The held-out guard misses are tenths (worst-1% Y +2.19, VMAF +2.06, flicker +0.06 dB): per-frame checks show a start-up transient on a 60 fps p...
-- B(noise) `crates/nc-encoder/presets/h264/veryfast.toml:58`: H.264 Fastest: the speed point below Faster (h264-fastest agent, 2026-11-11; docs/handoff/h264-fastest.md). h264-faster plus the four levers that buy Jetson time at the least compression; the cuts measured beyond them (CAVLC, deblocking off in P frames, DC-only intra test, narrower search, SAD-threshold static gates) cost far more bits than their speed is worth, decay over long GOPs, or buy no time. h264-faster's set...
-- B(noise) `crates/nc-encoder/presets/vp9/veryfast.toml:61`: VP9 Fastest: the speed point below VP9 Faster (vp9-faster agent, 2026-11-12; docs/handoff/vp9-faster.md). Against libvpx VP9 rt 9 (chart 2026-11-12: BD-J -5.7%, 47.8 / 113 fps). vp9-faster plus the cheapest remaining cuts; bundle vs vp9-fast: J_real quality +30% (L1 draw of 2026-11-12, 24 clips; bodycam and lowlight lose most), Jetson -41.6% (CBR 600, chart clips), x86 instructions -41.7%. Long GOP (900 f, one key, 6...
-- ledger: 5 idea(s) name `cadence_scale`, codecs av2
+- B `crates/nc-av1/src/backend.rs:881`: Measured: CBR Default, 2026-11-11 (predates the idea ledger): QP cadence 1.4x the engine's (`rate.cadence_scale`; the hidden `RateModel::cadence_scale` until 2026-12-04), re-tuned once MS-SSIM was scored on every frame instead of every 4th (mostly base frames). `J_real` (k 0.1) vs 1: TRAIN -1.5%, VAL -0.8%; 1.8 WORSE (worst-1% +6..+9%), 0.5 WORSE (+3%). AV1 Fast TRAIN -1.4% / VAL -0.4%, AV1 Faster -0.2% / -0.7% (k 0....
+- B `crates/nc-h264/src/backend.rs:847`: Measured: CBR Default, 2026-11-11 (predates the idea ledger): QP cadence 1.4x the engine's (base -4.2 QP, leaves +1.4, start-up base -5.6), re-tuned once MS-SSIM was scored on every frame instead of every 4th (mostly base frames). J_real (k 0.1) vs 1: TRAIN -0.5%, VAL -0.8%, held-out `broad_independent_v1` (13 clips, every class) -1.0%. The held-out guard misses are tenths (worst-1% Y +2.19, VMAF +2.06, flicker +0.06...
+- B `crates/nc-hevc/src/backend.rs:801`: Measured: CBR Default, 2026-11-11 (predates the idea ledger): QP cadence 1.2x the engine's (`rate.cadence_scale`; the hidden `RateModel::cadence_scale` until 2026-12-04), re-tuned once MS-SSIM was scored on every frame instead of every 4th (which saw mostly base frames). `J_real` (k 0.1) vs 1.0: TRAIN 18 clips -1.9%, VAL 11 clips -1.1%, held-out (`broad_independent_v1`, 13 clips, every class) -0.3%, no guard; 1.4 gai...
+- B `crates/nc-vp9/src/backend.rs:610`: Measured: CBR Default, 2026-11-11 (predates the idea ledger): QP cadence 1.2x the engine's (`rate.cadence_scale`; the hidden `RateModel::cadence_scale` until 2026-12-04), re-tuned once MS-SSIM was scored on every frame instead of every 4th (mostly base frames). `J_real` (k 0.1) vs 1: TRAIN -1.3%, VAL -0.6%, held-out `broad_independent_v1` (13 clips, every class) -1.5%; worst-1% VMAF +2.6% there (a 60 fps pan's start-...
+- ledger: 6 idea(s) name `cadence_scale`, codecs av2, h264
 
 ### rate.cadence_startup_base_boost  (engine 0; class C)
 
@@ -3381,28 +3373,25 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 
 - C `crates/nc-av2/src/backend.rs:995`: Start-up QP cadence (period 8, base frames 5 QP finer before AV2's 0.7 cadence scale, for the first 100 frames after a key) and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md, qp-cascade). J_real (k 0.1, dCPU 0) TRAIN (18 clips): boost 4 BETTER -1.5%, boost 5 BETTER -2.5% (lowlight -5.4%, static -4.0%, crowd -3.6%, bodycam +0.3%), worst-1% Y -1.2%, pulse -0.22 dB; VAL (val-proxy-5, full gate) BETTER -5...
 - C `crates/nc-encoder/presets/hevc/fast.toml:96`: 2026-11-16 re-point (fixed-QP goal, docs/analysis/zen5-fixed-qp-goal.md): the Default's depth removal (thresholds 0) and inter transform tree, plus Faster's settings that are harmless or cheap in CBR (a pool L1 split of Faster's groups against Fast, J quality only: inter rounding 85 -0.52%, SAO chroma off +0.06%, partial forward + zero scales +2.65%; motion +7.36%, max transform 16 +2.06%, planner +2.00%, coarse key ...
-- C `crates/nc-vvc/src/backend.rs:673`: Start-up QP cadence (period 8, base frames 6 QP finer, for the first 100 frames after a key, then the engine's period 4 / -3 / +1) and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md, qp-cascade). J_real (k 0.1, dCPU 0): proxy-6 BETTER -4.2% (static -7.2%, crowd -6.1%, pan -3.5%, bodycam +0.1%); VAL BETTER -11.3% (static_otw_homes390 -34%, crowd -15.7%; pulse +0.08 dB); conference (adv12 Johnny / FourPe...
+- C `crates/nc-vvc/src/backend.rs:676`: Start-up QP cadence (period 8, base frames 6 QP finer, for the first 100 frames after a key, then the engine's period 4 / -3 / +1) and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md, qp-cascade). J_real (k 0.1, dCPU 0): proxy-6 BETTER -4.2% (static -7.2%, crowd -6.1%, pan -3.5%, bodycam +0.1%); VAL BETTER -11.3% (static_otw_homes390 -34%, crowd -15.7%; pulse +0.08 dB); conference (adv12 Johnny / FourPe...
 - C `crates/nc-encoder/presets/hevc/faster.toml:32`: HEVC Faster: the speed point below HEVC Fast, against SVT-AV1 M13 (--rtc) (hevc-faster agent, 2026-11-11; docs/handoff/hevc-faster.md). hevc-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~15%), so the speed comes from many small cuts; past about -10% time each further 1% costs about 1% in bit...
-- C `crates/nc-hevc/src/backend.rs:839`: Start-up QP cadence (period 8, base frames 6 QP finer, for the first 100 frames after a key, then the engine's period 4 / -3 / +1) and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md, qp-cascade). J_real (k 0.1, dCPU 0): proxy-6 BETTER -4.5% (static -8.1%, crowd -6.4%, pan -3.4%, bodycam +0.6%); VAL J_real -9.7% (static_otw_homes390 -29.8%, crowd -14.6%), periodic-key pulse +0.27 dB against the 0.25 gua...
+- C `crates/nc-hevc/src/backend.rs:840`: Start-up QP cadence (period 8, base frames 6 QP finer, for the first 100 frames after a key, then the engine's period 4 / -3 / +1) and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md, qp-cascade). J_real (k 0.1, dCPU 0): proxy-6 BETTER -4.5% (static -8.1%, crowd -6.4%, pan -3.4%, bodycam +0.6%); VAL J_real -9.7% (static_otw_homes390 -29.8%, crowd -14.6%), periodic-key pulse +0.27 dB against the 0.25 gua...
 - ledger: 4 idea(s) name `cadence_startup_base_boost`, codecs av1, av2, h264, hevc, vp9, vvc
 
-### rate.first_key_bits_per_pixel  (engine 0; class B)
+### rate.first_key_bits_per_pixel  (engine 0; class C)
 
 | rung | h264 | hevc | av1 | vp9 | av2 | vvc |
 |---|---|---|---|---|---|---|
-| veryfast | 0.0738*! | - | 0.03* | 0.03* | - | - |
-| faster | 0.072*! | 0 | 0 | 0.03*! | 0 | 0 |
-| fast | 0.072*! | 0 | 0 | 0 | 0 | 0 |
+| veryfast | 0! | - | 0.03* | 0.03* | - | - |
+| faster | 0 | 0 | 0 | 0.03*! | 0 | 0 |
+| fast | 0 | 0 | 0 | 0 | 0 | 0 |
 | medium | 0 | 0 | 0 | 0 | 0 | 0 |
 | slow | 0 | 0 | 0 | 0 | 0 | 0 |
 | slower | 0 | 0 | 0 | 0 | 0 | 0 |
 | veryslow | - | 0 | - | - | - | 0 |
 
-- B `crates/nc-encoder/presets/h264/fast.toml:125`: The key frames' intra settings of medium and slower (DEFAULT_PAR1S, 2026-12-01: SATD-ranked block modes over all nine, the I_NxN gate at 0.46 of the stream's on keys, Intra_8x8 trellis at 0.4, key deblocking -2, the first-key estimate 0.0664) are not taken here: veryfast failed its stage-1 check on CPU (+0.29: dJ -0.30 %, dCPU +1.32 / +2.04 %), and the rungs between it and medium wait for the cheaper form (monotone: ...
-- B `crates/nc-encoder/presets/h264/faster.toml:135`: The key frames' intra settings of medium and slower (DEFAULT_PAR0S, 2026-12-01: SATD-ranked block modes over all nine, the I_NxN gate at 0.46 of the stream's on keys, Intra_8x8 trellis at 0.4, key deblocking -2, the first-key estimate 0.0664) are not taken here: veryfast failed its stage-1 check on CPU (+0.29: dJ -0.30 %, dCPU +1.32 / +2.04 %), and the rungs between it and medium wait for the cheaper form (monotone: ...
 - B `crates/nc-encoder/presets/vp9/faster.toml:217`: The engine's uniform first key (63684dafb, docs/handoff/key-frame-size.md) was screened at medium only. Its stage-1 end-rung check (2026-12-01, --key-size, 16 clips, c8i / c8g, the uniform setup against these values on c12fbec31) scored +0.38 / +0.37 (dJ +0.29 %, dCPU +0.32 / +0.31 %), over the +0.3 key-size allowance (the 12-01 fast front had flagged this rung at dJ +1.41 %). This rung keeps its earlier first key: n...
-- B `crates/nc-encoder/presets/h264/veryfast.toml:172`: The engine's uniform first key (docs/handoff/key-frame-size.md) does not pay at veryfast: its stage-1 end-rung check (2026-11-30, 15 clips, c8i / c8g, the landed build against the one before) scored +0.83 / +0.82 (dJ +0.66 %, dCPU +0.46 / +0.43 %), over the +0.3 key-size allowance. This rung keeps its earlier first key: no frame cap and no refinement, the codec's earlier prior.
-- ledger: 5 idea(s) name `first_key_bits_per_pixel`, codecs av1, av2, h264, hevc, vp9, vvc
+- ledger: 6 idea(s) name `first_key_bits_per_pixel`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### rate.first_key_boost_scale  (engine 2.5; class C)
 
@@ -3476,9 +3465,9 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 0 | 1c! | 0 | 1c! | 0 |
 | veryslow | - | 0 | - | - | - | 0 |
 
-- C `crates/nc-av1/src/backend.rs:970`: The target as a ceiling over every key period (`rate.period_ceiling`, `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes). 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14): J -1.27% [-2.23, -0.49] BETTER, no guard; static -5.0%, crowd -0.1%, pan and lowlight 0.0%; periodic-key pulse -0.10 dB; achieved/target max 1.033 -> 1.000 (static median 0.993 -> 0.977); re-codes on the 22 ...
+- C `crates/nc-av1/src/backend.rs:967`: The target as a ceiling over every key period (`rate.period_ceiling`, `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes). 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14): J -1.27% [-2.23, -0.49] BETTER, no guard; static -5.0%, crowd -0.1%, pan and lowlight 0.0%; periodic-key pulse -0.10 dB; achieved/target max 1.033 -> 1.000 (static median 0.993 -> 0.977); re-codes on the 22 ...
 - C `crates/nc-av2/src/backend.rs:922`: (no comment)
-- ledger: 11 idea(s) name `in_frame`, codecs av1, av2, h264, hevc, vp9, vvc
+- ledger: 12 idea(s) name `in_frame`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### rate.in_frame_proactive  (engine 0; class C)
 
@@ -3492,9 +3481,9 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 0 | 1c! | 0 | 1c! | 0 |
 | veryslow | - | 0 | - | - | - | 0 |
 
-- C `crates/nc-av1/src/backend.rs:971`: (no comment)
+- C `crates/nc-av1/src/backend.rs:968`: (no comment)
 - C `crates/nc-av2/src/backend.rs:923`: (no comment)
-- ledger: 3 idea(s) name `in_frame_proactive`, codecs av1, h264, hevc
+- ledger: 4 idea(s) name `in_frame_proactive`, codecs av1, h264, hevc, vp9
 
 ### rate.key_aq_qp  (engine 0; class B)
 
@@ -3508,7 +3497,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 4c! | 0 | 0 | 0 | 0 |
 | veryslow | - | 4c! | - | - | - | 0 |
 
-- B `crates/nc-hevc/src/backend.rs:817`: Temporal-persistence QP concentration on non-initial keys (ec23bf15f), on the state above: medium dJ -0.07 %, dCPU -0.15 / -0.26 %, score -0.09 [-0.19, -0.01] / -0.10 [-0.19, -0.03]; veryslow -0.07 [-0.15, -0.01] / -0.09 [-0.18, -0.02]. Every other rung is near 0 (faster -0.06 / +0.01, fast +0.03 / +0.02, slow -0.07 / -0.07, slower +0.01 / +0.01): one switch point (owner, 2026-11-29: monotone on/off patterns), on fro...
+- B `crates/nc-hevc/src/backend.rs:818`: Temporal-persistence QP concentration on non-initial keys (ec23bf15f), on the state above: medium dJ -0.07 %, dCPU -0.15 / -0.26 %, score -0.09 [-0.19, -0.01] / -0.10 [-0.19, -0.03]; veryslow -0.07 [-0.15, -0.01] / -0.09 [-0.18, -0.02]. Every other rung is near 0 (faster -0.06 / +0.01, fast +0.03 / +0.02, slow -0.07 / -0.07, slower +0.01 / +0.01): one switch point (owner, 2026-11-29: monotone on/off patterns), on fro...
 - ledger: 8 idea(s) name `key_aq_qp`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### rate.key_cap_buffer  (engine 1; class C)
@@ -3525,12 +3514,12 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 
 - C `crates/nc-encoder/presets/av2/fast.toml:191`: The Default's stillness-adaptive periodic-key cap (e0b983f17) at a looser cap: periodic keys take 0.6 of the buffer (the Default's 0.4 was +0.57 % dJ, score +0.40 / +0.43, over the key-frame exception's +0.3), lifted to the Default's key_cap_buffer_still 1 on still scenes. Timed front gate 2026-11-29 on the accepted fast state, c8i / c8g: dJ +0.35 %, dCPU -0.89 / -0.97 %, score +0.19 / +0.17 (the key-frame exception,...
 - C `crates/nc-h264/src/backend.rs:808`: Stillness-adaptive periodic-key cap at 0.85 buffers, lifted to 1.0 on fixed-camera scenes (the shared mechanism, e0b983f17; VP9 holds 0.85 too): a key-size repair under the owner's key-frame allowance (a change that only makes keys smaller may score up to +0.3; docs/analysis/remediation-2026-11-28.md "High priority: key-frame size repairs"). Timed screens on eed4ca3f7, score c8i / c8g: veryfast +0.21 / +0.12, fast +0...
-- C `crates/nc-vp9/src/backend.rs:630`: (no comment)
+- C `crates/nc-vp9/src/backend.rs:633`: (no comment)
 - C `crates/nc-encoder/presets/av2/faster.toml:146`: The Default's stillness-adaptive periodic-key cap (e0b983f17) at a looser cap, as at fast: periodic keys take 0.6 of the buffer (the Default's 0.4 was +0.72 % dJ, score +0.56 / +0.57, over the key-frame exception's +0.3), lifted to the Default's key_cap_buffer_still 1 on still scenes. Timed front gate 2026-11-29 on the accepted faster state, c8i / c8g: dJ +0.40 %, dCPU -0.97 / -0.83 %, score +0.24 / +0.26 (the key-fr...
 - C `crates/nc-av2/src/backend.rs:893`: Stillness-adaptive periodic-key cap (e0b983f17, replayed 2026-11-29 through the timed front gate; key-frame exception up to +0.3): periodic keys take 0.4 of the buffer, lifted to 1.0 on still scenes. Medium score +0.26 / +0.26 (c8i / c8g; dJ +0.33 %, dCPU -0.55 %). The other rungs pin the old cap 1.0 until screened. The first key's setup is the engine's uniform one (docs/handoff/key-frame-size.md).
-- C `crates/nc-av1/src/backend.rs:977`: The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers, replayed 2026-11-29 on the 11-23 baseline (timed dev screen, 12 clips, c8i / c8g) under the key-frame exception (kept up to +0.3): alone score +0.07 / +0.06 (at 0.4 buffers +0.33 / +0.32). The first key's setup is the engine's uniform one (docs/handoff/key-frame-size.md).
+- C `crates/nc-av1/src/backend.rs:974`: The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers, replayed 2026-11-29 on the 11-23 baseline (timed dev screen, 12 clips, c8i / c8g) under the key-frame exception (kept up to +0.3): alone score +0.07 / +0.06 (at 0.4 buffers +0.33 / +0.32). The first key's setup is the engine's uniform one (docs/handoff/key-frame-size.md).
 - C `crates/nc-encoder/presets/av2/slow.toml:31`: The Default's stillness-adaptive periodic-key cap (e0b983f17) does not pay here: the old cap. Non-monotone: rate.key_cap_buffer and rate.key_cap_buffer_still are on (cap 0.4 or 0.6 with the stillness lift) at every other rung, off here: timed front gate 2026-11-29, c8i / c8g, cap 0.4 dJ +0.73 %, score +0.69 / +0.68, cap 0.6 on the accepted slow state (with layer propagation) dJ +0.75 %, score +0.69 / +0.69, both well...
-- C `crates/nc-vvc/src/backend.rs:1024`: The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers in place of its 0.4, rising to 1.0 on fixed-camera scenes. Timed dev screen on the above: medium dJ +0.34 %, dCPU -0.44 / -0.44 %, score +0.26 / +0.26 (0.4: +0.53 / +0.56), kept under the owner's key-frame allowance (smaller keys, at most +0.3). Fast sets the same; Faster, Slow, Slower and Veryslow pin the old cap. The first key's setup is the engine'...
+- C `crates/nc-vvc/src/backend.rs:1030`: The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers in place of its 0.4, rising to 1.0 on fixed-camera scenes. Timed dev screen on the above: medium dJ +0.34 %, dCPU -0.44 / -0.44 %, score +0.26 / +0.26 (0.4: +0.53 / +0.56), kept under the owner's key-frame allowance (smaller keys, at most +0.3). Fast sets the same; Faster, Slow, Slower and Veryslow pin the old cap. The first key's setup is the engine'...
 - B(noise) `crates/nc-encoder/presets/vp9/veryfast.toml:198`: The trellis's cheap substitute (`quant.rd_trim`, docs/handoff/cheap-rdoq.md): trailing, interior (4 -> 8 bits) and whole-block rules. nceval.train (6fbb722d59, base f953cd97d, draw 2026-11-21, k 0.6): L3 J -0.11 % [-0.35, +0.14] n=108, final check J -0.34 % [-0.57, -0.04] n=34; cycles +0.7 / +0.5 / +0.8 % (Graviton 3 / 4, Zen 5). Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only...
 - B(noise) `crates/nc-encoder/presets/hevc/veryslow.toml:124`: G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22) pinned off here, not screened on this rung. MC-confidence QP concentration (the Default's rate.base_mc_aq_qp 4, e26b2447d) is off here: timed front gate (2026-11-29) score +0.24 [-0.17, +0.73] / +0.21 [-0.20, +0.71] on R2 and the start-up scaling. Non-monotone: rate.base_mc_aq_qp off here while slower takes it: slower scored -0.45 / -0.44 on ...
 - ledger: 36 idea(s) name `key_cap_buffer`, codecs av1, av2, h264, hevc, vp9, vvc
@@ -3548,7 +3537,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | veryslow | - | 0.8 | - | - | - | 0.8 |
 
 - B(noise) `crates/nc-encoder/presets/vp9/fast.toml:160`: The zero-vector gates' superblock average (analysis.zero_gate_cell, engine default 0 since the 2026-11-22 bundle): not screened on this rung. Pinned before medium's fixed-QP cadence (period 8, base boost 4, no start-up cadence; 2026-11-22): screened on medium, slow and slower only. The first key at rate.key_cap_buffer 1.0 too, over VP9's first-key 0.8 (backend DEFAULT_PARAMS): nceval.train at both key shares (base df...
-- C `crates/nc-vp9/src/backend.rs:614`: The first key at 0.8 (`rate.key_cap_buffer_first`): cap 1.0 on the first key too was ejected on L3 at medium and faster (+0.10 / +0.23 %, the larger first key at 150 f with one key). nceval.train at both key shares (base 29f3c5a22, front k): L3 byte-identical (one-key streams keep their first key), final check BETTER at 1/150 and 1/300: medium -0.99 / -0.38 %, faster -1.09 / -0.39 %. VP9 fast sets the first key at 1....
+- C `crates/nc-vp9/src/backend.rs:617`: The first key at 0.8 (`rate.key_cap_buffer_first`): cap 1.0 on the first key too was ejected on L3 at medium and faster (+0.10 / +0.23 %, the larger first key at 150 f with one key). nceval.train at both key shares (base 29f3c5a22, front k): L3 byte-identical (one-key streams keep their first key), final check BETTER at 1/150 and 1/300: medium -0.99 / -0.38 %, faster -1.09 / -0.39 %. VP9 fast sets the first key at 1....
 - ledger: 13 idea(s) name `key_cap_buffer_first`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### rate.key_cap_buffer_still  (engine 1; class B(noise))
@@ -3594,10 +3583,10 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0! | 2c | 0! | 2c | 2c | 3c!~ |
 | veryslow | - | 2c | - | - | - | 3c!~ |
 
-- B `crates/nc-hevc/src/backend.rs:1029`: Periodic keys planned 2 QP units finer than the inter level, adopted with the key-frame RD partition search (3ebca4466). The search itself is off at medium (reverted 2026-11-22): on the published front's chart timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2 +9.1 %, VVC +5.9 % against the same head with the search, these finer keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which outw...
-- B `crates/nc-vvc/src/backend.rs:978`: Periodic keys planned 3 QP units finer than the inter level, adopted with the key-frame RD partition search (3ebca4466). The search itself is off at medium (reverted 2026-11-22): on the published front's chart timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2 +9.1 %, VVC +5.9 % against the same head with the search, these finer keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which outw...
+- B `crates/nc-hevc/src/backend.rs:1030`: Periodic keys planned 2 QP units finer than the inter level, adopted with the key-frame RD partition search (3ebca4466). The search itself is off at medium (reverted 2026-11-22): on the published front's chart timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2 +9.1 %, VVC +5.9 % against the same head with the search, these finer keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which outw...
+- B `crates/nc-vvc/src/backend.rs:984`: Periodic keys planned 3 QP units finer than the inter level, adopted with the key-frame RD partition search (3ebca4466). The search itself is off at medium (reverted 2026-11-22): on the published front's chart timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2 +9.1 %, VVC +5.9 % against the same head with the search, these finer keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which outw...
 - B `crates/nc-av2/src/backend.rs:1115`: Periodic keys planned 2 QP units finer than the inter level, adopted with the key-frame RD partition search (3ebca4466). The search itself is off at medium (reverted 2026-11-22): on the published front's chart timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2 +9.1 %, VVC +5.9 % against the same head with the search, these finer keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which outw...
-- B `crates/nc-vp9/src/backend.rs:793`: Periodic keys planned 2 QP units finer than the inter level, adopted with the key-frame RD partition search (3ebca4466). The search itself is off at medium (reverted 2026-11-22): on the published front's chart timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2 +9.1 %, VVC +5.9 % against the same head with the search, these finer keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which outw...
+- B `crates/nc-vp9/src/backend.rs:796`: Periodic keys planned 2 QP units finer than the inter level, adopted with the key-frame RD partition search (3ebca4466). The search itself is off at medium (reverted 2026-11-22): on the published front's chart timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2 +9.1 %, VVC +5.9 % against the same head with the search, these finer keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which outw...
 - B `crates/nc-encoder/presets/vvc/faster.toml:193`: Layer propagation (the codec Default's flat-stream form, docs/handoff/temporal-lambda.md) stays off here: its k 0.6 charge on +3.3-4.0 % CPU (Graviton3 / Zen 5) outweighs the quick gain (L1 -0.51 %, probe -0.58 %). Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only. (planner.key_rd_split: inherited since 2026-12-03, no pin.)
 - B `crates/nc-encoder/presets/vvc/slow.toml:24`: VVC slow (`--preset slow`): the Default plus the RD partition search with its context gate (`nc_encoder` `rd_split.rs`, `depth_context.rs`; docs/handoff/rd-split-gate.md): inter nodes decided by coding the plan's alternative where the neighbours' and co-located leaf sizes suggest it. Deeper splits ungated (planner.rd_split_deepen_context 3): VVC's D -1 gate lost 1.2 J for 7 points of CPU. The rung between medium and ...
 - ledger: 7 idea(s) name `key_level_finer`, codecs av1, av2, h264, hevc, vp9, vvc
@@ -3630,7 +3619,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 6 | 4c! | 6 | 6 | 6 | 6 |
 | veryslow | - | 4c! | - | - | - | 6 |
 
-- B `crates/nc-hevc/src/backend.rs:867`: A fixed camera's key coded finer (`rate.key_still_boost`, QP units times how still the scene is): its later frames inherit it. Pool levels, draw 2026-11-14: L1 -1.64% [-1.88, -0.28]; L2 -1.02% [-1.57, -0.52]; 600-frame L3 (keys every 10 s) -0.42% [-0.90, -0.00], no guard; static -1.75%, crowd +0.07%, pan and lowlight unchanged; achieved/target max 0.993 -> 0.994; re-codes on the 22 static and crowd points 8.0 -> 10.6...
+- B `crates/nc-hevc/src/backend.rs:868`: A fixed camera's key coded finer (`rate.key_still_boost`, QP units times how still the scene is): its later frames inherit it. Pool levels, draw 2026-11-14: L1 -1.64% [-1.88, -0.28]; L2 -1.02% [-1.57, -0.52]; 600-frame L3 (keys every 10 s) -0.42% [-0.90, -0.00], no guard; static -1.75%, crowd +0.07%, pan and lowlight unchanged; achieved/target max 0.993 -> 0.994; re-codes on the 22 static and crowd points 8.0 -> 10.6...
 - B `crates/nc-encoder/presets/vp9/veryfast.toml:118`: VP9 Fastest: the speed point below VP9 Faster (vp9-faster agent, 2026-11-12; docs/handoff/vp9-faster.md). Against libvpx VP9 rt 9 (chart 2026-11-12: BD-J -5.7%, 47.8 / 113 fps). vp9-faster plus the cheapest remaining cuts; bundle vs vp9-fast: J_real quality +30% (L1 draw of 2026-11-12, 24 clips; bodycam and lowlight lose most), Jetson -41.6% (CBR 600, chart clips), x86 instructions -41.7%. Long GOP (900 f, one key, 6...
 - ledger: 29 idea(s) name `key_still_boost`, codecs av1, av2, h264, hevc, vp9, vvc
 
@@ -3676,8 +3665,8 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0.5 | 0c! | 0.5 | 0c! | 0.5 | 0.5 |
 | veryslow | - | 0c! | - | - | - | 0.5 |
 
-- B `crates/nc-hevc/src/backend.rs:855`: The target as a ceiling over every key period (`rate.period_ceiling`, `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes). 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14): on top of the quiet second before a key (`rate.prekey_quiet`): J -0.20% [-0.40, -0.00] BETTER, no guard; static -0.78%, moving classes unchanged; re-codes on the 22 static and crowd points 6.8 -> 8.0 per 100...
-- B `crates/nc-vp9/src/backend.rs:668`: The target as a ceiling over every key period (`rate.period_ceiling`, `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes). 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14): J -1.33% [-2.53, -0.32] BETTER, no guard; static -5.5%, crowd +0.2%, pan and lowlight unchanged; achieved/target max 1.007 -> 1.000; re-codes on the 22 static and crowd points 5.5 -> 10.8 per 1000 frames. In...
+- B `crates/nc-hevc/src/backend.rs:856`: The target as a ceiling over every key period (`rate.period_ceiling`, `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes). 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14): on top of the quiet second before a key (`rate.prekey_quiet`): J -0.20% [-0.40, -0.00] BETTER, no guard; static -0.78%, moving classes unchanged; re-codes on the 22 static and crowd points 6.8 -> 8.0 per 100...
+- B `crates/nc-vp9/src/backend.rs:671`: The target as a ceiling over every key period (`rate.period_ceiling`, `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes). 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14): J -1.33% [-2.53, -0.32] BETTER, no guard; static -5.5%, crowd +0.2%, pan and lowlight unchanged; achieved/target max 1.007 -> 1.000; re-codes on the 22 static and crowd points 5.5 -> 10.8 per 1000 frames. In...
 - ledger: 14 idea(s) name `still_level_damping`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### refs.second  (engine 0; class B)
@@ -3689,13 +3678,13 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | fast | 0 | 0 | 0 | 0 | 0 | 0 |
 | medium | 0 | 0 | 0 | 0 | 0 | 0 |
 | slow | 0 | 0 | 2*! | 2*! | 0 | 0 |
-| slower | 0*! | 2* | 2^ | 2^ | 2^ | 0! |
+| slower | 0* | 0 | 2^! | 2^! | 2^! | 0 |
 | veryslow | - | 2^ | - | - | - | 2^ |
 
 - B `crates/nc-encoder/presets/av1/slow.toml:18`: AV1 slow (`--preset slow`): the Default plus the RD partition search with its context gate (`nc_encoder` `rd_split.rs`, `depth_context.rs`; docs/handoff/rd-split-gate.md): inter nodes decided by coding the plan's alternative where the neighbours' and co-located leaf sizes suggest it. The rung between medium and slower on AV1's front (docs/handoff/presets.md "The ladder"). Against medium, preset-ladder 2026-11-21 (16a...
 - B `crates/nc-encoder/presets/vp9/slow.toml:18`: VP9 slow (`--preset slow`): the Default plus the RD partition search with its context gate (`nc_encoder` `rd_split.rs`, `depth_context.rs`; docs/handoff/rd-split-gate.md): inter nodes decided by coding the plan's alternative where the neighbours' and co-located leaf sizes suggest it. The rung between medium and slower on VP9's front (docs/handoff/presets.md "The ladder"). Against medium, preset-ladder 2026-11-21 (16a...
-- B `crates/nc-encoder/presets/h264/slower.toml:20`: H.264 slower (`--preset slower`; `slow` until 2026-11-21): Default plus the decision work that buys the most J per instruction, picked from an all-on bundle (h264-spacing, 2026-11-19; docs/handoff/presets.md "Slow presets"). x86 callgrind P-frame instructions against Default (cost clips, fixed QP): this bundle x1.87 (+87%); the all-on bundle x5.7 for fixed QP J -5.6% [-6.9, -4.3] (47 clips), CBR L1 -5.58% / L2 -4.22%...
-- ledger: 138 idea(s) name `second`, codecs av1, av2, h264, hevc, vp9, vvc
+- B `crates/nc-encoder/presets/slowest.toml:16`: The shared bundle of each codec's slowest rung (`veryslow` where the codec has one, else `slower`): applied by the engine (nc_encoder::presets) before that rung's presets/<codec>/<rung>.toml, which adds the levers that pass for that codec. A lever is in this bundle when its measured J gain pays for its CPU at k 0.025 (docs/analysis/lever-gradients-2026-11-15.md); this file holds the one that passes for every codec th...
+- ledger: 139 idea(s) name `second`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### refs.second_full  (engine 0; class B)
 
@@ -3772,7 +3761,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 0 | 1c! | 0 | 0 | 0 |
 | veryslow | - | 0 | - | - | - | 0 |
 
-- A? `crates/nc-av1/src/backend.rs:1113`: Adaptive coded resolution (`nc-encoder` `resolution.rs`): half size per dimension, no key frame, while rate control plans past qindex 255. 720p CBR 100 kbps, 300 f, scored at 720p as displayed (PSNR-Y / MS-SSIM): CrowdRun 20.40 / 0.622 -> 20.50 / 0.636, ParkJoy 19.86 / 0.612 -> 20.02 / 0.625 (VMAF v1 5.4 -> 2.3, both near zero), FoodMarket unswitched; at 300 kbps nothing switches (streams identical). docs/handoff/ada...
+- A? `crates/nc-av1/src/backend.rs:1110`: Adaptive coded resolution (`nc-encoder` `resolution.rs`): half size per dimension, no key frame, while rate control plans past qindex 255. 720p CBR 100 kbps, 300 f, scored at 720p as displayed (PSNR-Y / MS-SSIM): CrowdRun 20.40 / 0.622 -> 20.50 / 0.636, ParkJoy 19.86 / 0.612 -> 20.02 / 0.625 (VMAF v1 5.4 -> 2.3, both near zero), FoodMarket unswitched; at 300 kbps nothing switches (streams identical). docs/handoff/ada...
 - ledger: 135 idea(s) name `adaptive`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ### spatial.enhancement_intra_gate  (engine 0; class C)
@@ -3787,7 +3776,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0 | 0 | 0 | 1c! | 0 | 0 |
 | veryslow | - | 0 | - | - | - | 0 |
 
-- C `crates/nc-vp9/src/backend.rs:728`: VP9 spatial SVC's enhancement-layer intra gate (the engine's `spatial.enhancement_intra_gate`): its measured results include it (docs/handoff/spatial-svc.md). Single-layer streams never read it.
+- C `crates/nc-vp9/src/backend.rs:731`: VP9 spatial SVC's enhancement-layer intra gate (the engine's `spatial.enhancement_intra_gate`): its measured results include it (docs/handoff/spatial-svc.md). Single-layer streams never read it.
 - ledger: 2 idea(s) name `enhancement_intra_gate`, codecs av1, vp9
 
 ### structure.depth_deep_max_noise  (engine 0.75; class C)
@@ -3802,7 +3791,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 0.75 | 0.75 | 0.375c! | 0.75 | 0.375c! | 0.75 |
 | veryslow | - | 0.75 | - | - | - | 0.75 |
 
-- C `crates/nc-av1/src/backend.rs:1000`: A half-level sample's sigma (`nc_analysis::noise`): the luma 0.75.
+- C `crates/nc-av1/src/backend.rs:997`: A half-level sample's sigma (`nc_analysis::noise`): the luma 0.75.
 - C `crates/nc-av2/src/backend.rs:917`: A half-level sample's sigma (`nc_analysis::noise`): the luma 0.75.
 - ledger: 2 idea(s) name `depth_deep_max_noise`, codecs av1, hevc, vvc
 
@@ -3818,7 +3807,7 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 | slower | 1 | 1 | 1.35c! | 1 | 1.35c! | 1 |
 | veryslow | - | 1 | - | - | - | 1 |
 
-- C `crates/nc-av1/src/backend.rs:998`: (no comment)
+- C `crates/nc-av1/src/backend.rs:995`: (no comment)
 - C `crates/nc-av2/src/backend.rs:915`: (no comment)
 - ledger: 4 idea(s) name `depth_max`, codecs av1, av2, hevc, vvc
 
@@ -3839,33 +3828,22 @@ off the value most codecs take at that rung; `~` the codec's ladder is non-monot
 - B(noise) `crates/nc-encoder/presets/vp9/fast.toml:80`: VP9 Fast: the speed point (docs/PROCEDURES.md "Preset roles"). Bars (coordinator, 2026-11-09): CPU <= ~1.4x our HEVC Fast on the Jetson, and J_real vs our HEVC Fast with no class guard failing; judged at Fast's k 0.6.  Smaller inter transforms only for locally concentrated residual (HEVC's inter_tu_split_spread): crowd 720p q230, Jetson -7.2% / x86 -3.9% CPU; J_real TRAIN quality vs Default +1.6% full / +1.2% low (pr...
 - ledger: 14 idea(s) name `inherited_depth`, codecs av1, av2, h264, hevc, vp9, vvc
 
-### structure.unified  (engine 0; class C)
+### structure.unified  (engine 0; class B)
 
 | rung | h264 | hevc | av1 | vp9 | av2 | vvc |
 |---|---|---|---|---|---|---|
-| veryfast | 0 | - | 0*~ | 0*~ | - | - |
-| faster | 0 | 1c! | 0*~ | 0*~ | 0*~ | 1c! |
-| fast | 0! | 1c | 0*!~ | 1c~ | 1c~ | 1c |
-| medium | 0! | 1c | 1c~ | 1c~ | 1c~ | 1c |
-| slow | 0 | 1c! | 0*~ | 0*~ | 1c!~ | 1c! |
-| slower | 0^ | 1c! | 0^~ | 0^~ | 0^~ | 1c! |
-| veryslow | - | 0^ | - | - | - | 0^ |
+| veryfast | 0c | - | 0* | 0* | - | - |
+| faster | 0c | 1c! | 0* | 0* | 0* | 1c |
+| fast | 0c! | 1c | 0*! | 1c | 1c | 1c |
+| medium | 0c! | 1c | 1c | 1c | 1c | 1c |
+| slow | 0c! | 1c | 1c | 1c | 1c | 1c |
+| slower | 0c! | 1c | 1c | 1c | 1c | 1c |
+| veryslow | - | 1c | - | - | - | 1c |
 
 - B `crates/nc-encoder/presets/av1/fast.toml:94`: Seed gate .1 versus .05: native CPU -2.688% body/-3.911% crowd (4 rounds). Incremental TRAIN PSNR/V1 BD +0.975%/+1.279%; held-out +1.018%/+1.109%. Worst held-out V1 clip: crowd +4.035%; fixed noise loss .0282 V1 points. Current Fast vs Default VAL: +4.384% PSNR/+3.451% V1; versus SVT +12.600% PSNR/-.690% V1. This remains a speed/quality tradeoff. Evidence: work/av1-post-demo-speed/seed010-val12/verification.json. Ear...
-- B `crates/nc-hevc/src/backend.rs:880`: The unified structure's reference plan (`structure.unified`, `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames (key, cadence base) also predict from the high-quality frame before them where the cadence strength is 0.75 or more. Build 78191a7a, pool levels of draw 2026-11-15: L1 -0.52% [-0.88, -0.19]; L2 -0.35% [-0.66, -0.10]; L3 (ladder, 126 clips) J -0.33% [-0.62, -0.09], no guard; Jetson cycles +2...
-- B `crates/nc-vvc/src/backend.rs:719`: The target as a ceiling over every key period (`rate.period_ceiling`, `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes). 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14): J -0.83% [-1.46, -0.30] BETTER, no guard; static -3.3%, moving classes unchanged; achieved/target max 1.020 -> 0.999; re-codes on the 22 static and crowd points 4.9 -> 6.7 per 1000 frames. Inert within one k...
-- B(noise) `crates/nc-av2/src/backend.rs:1046`: The target as a ceiling over every key period (`rate.period_ceiling`, `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes). 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14): J -0.62% [-1.38, +0.05] BETTER, no guard; static -2.8%, crowd +0.3%, pan and lowlight unchanged; achieved/target max 0.999 -> 1.000; re-codes on the 22 static and crowd points 13.0 -> 17.2 per 1000 frames. I...
-- B `crates/nc-encoder/presets/av1/veryfast.toml:91`: AV1 Veryfast: the speed point below AV1 Faster, at SVT-AV1 M13 (--rtc) speed (av1-veryfast agent, 2026-11-16; docs/handoff/av1-veryfast.md). AV1 Faster plus the six levers with the least quality lost per time saved, picked from a single-lever ablation on Faster (lever ledger, base faster: `python3 -m nceval.levers table --codec av1 --base faster --rate lens`): c8a.large chart-path time, Jetson cycles, the fixed-QP le...
-- B `crates/nc-encoder/presets/av1/faster.toml:124`: AV1 Faster: the speed point below AV1 Fast, at SVT-AV1 M12 (--rtc) speed or better (av1-faster agent, 2026-11-11; docs/handoff/av1-faster.md). av1-fast plus the levers with the least quality lost per CPU saved (single-lever J_real at k 0 against Jetson time, then cumulative bundles). The profile is flat (no stage over ~20%), so the speed comes from many small cuts; past about -10% time each further 1% costs 1.5-2% in...
-- B `crates/nc-av1/src/backend.rs:1029`: A fixed camera's key coded finer (`rate.key_still_boost`, QP units times how still the scene is): its later frames inherit it. Pool levels, draw 2026-11-14: L1 -0.57% [-1.24, -0.03]; L2 -1.87% [-2.49, -1.25] (worst-1% PSNR-Y -4.3%, VMAF -5.7%, no guard); 600-frame L3 (keys every 10 s) -1.95% [-2.51, -1.41], no guard, static -7.1%, crowd -0.7%, pan and lowlight unchanged; achieved/target max 1.000; re-codes on the 22 ...
-- B `crates/nc-encoder/presets/av1/slow.toml:17`: AV1 slow (`--preset slow`): the Default plus the RD partition search with its context gate (`nc_encoder` `rd_split.rs`, `depth_context.rs`; docs/handoff/rd-split-gate.md): inter nodes decided by coding the plan's alternative where the neighbours' and co-located leaf sizes suggest it. The rung between medium and slower on AV1's front (docs/handoff/presets.md "The ladder"). Against medium, preset-ladder 2026-11-21 (16a...
-- B `crates/nc-encoder/presets/slowest.toml:15`: The shared bundle of each codec's slowest rung (`veryslow` where the codec has one, else `slower`): applied by the engine (nc_encoder::presets) before that rung's presets/<codec>/<rung>.toml, which adds the levers that pass for that codec. A lever is in this bundle when its measured J gain pays for its CPU at k 0.025 (docs/analysis/lever-gradients-2026-11-15.md); this file holds the one that passes for every codec th...
-- B(noise) `crates/nc-encoder/presets/av2/faster.toml:40`: AV2 Faster: the rung below AV2 Fast (av2-fast-rungs agent, 2026-11-18; docs/handoff/vp9-av2.md "AV2 Faster and Veryfast"). AV2 Fast plus AV1 Veryfast's temporal structure with Faster's static-scene gate, the engine's coordinate-walk sub-sample search, wider non-base skip and split gates, one non-base inter layout and the key planner's 16x16 floor. Lens (vs x264 medium) W -13.3 / J -22.2 against Fast's -16.1 / -24.7, ...
-- B(noise) `crates/nc-encoder/presets/vp9/veryfast.toml:121`: VP9 Fastest: the speed point below VP9 Faster (vp9-faster agent, 2026-11-12; docs/handoff/vp9-faster.md). Against libvpx VP9 rt 9 (chart 2026-11-12: BD-J -5.7%, 47.8 / 113 fps). vp9-faster plus the cheapest remaining cuts; bundle vs vp9-fast: J_real quality +30% (L1 draw of 2026-11-12, 24 clips; bodycam and lowlight lose most), Jetson -41.6% (CBR 600, chart clips), x86 instructions -41.7%. Long GOP (900 f, one key, 6...
-- B(noise) `crates/nc-encoder/presets/vp9/faster.toml:133`: Re-pointed 2026-11-21 (preset-ladder; docs/handoff/presets.md "The ladder"): VP9 faster and veryfast were 1.13x apart. The gap study pl-s11t-vp9-faster (trial 59; seeded from this rung, fast and veryfast) moved faster toward fast (values set in place below). ff40ad7bf, against medium: whole-encode 1.22x the old faster's time (224.9 fps combined: veryfast 1.38x faster than this rung, fast 1.38x slower; Graviton 3/4 an...
-- B(noise) `crates/nc-vp9/src/backend.rs:690`: A fixed camera's key coded finer (`rate.key_still_boost`, QP units times how still the scene is): its later frames inherit it. Pool levels, draw 2026-11-14: L1 -0.16% [-0.62, +0.10]; L2 -1.69% [-2.20, -1.16]; 600-frame L3 (keys every 10 s) -1.84% [-2.42, -1.30], no guard; static -6.8%, crowd -0.6%, pan and lowlight unchanged; periodic-key pulse -0.26 dB; achieved/target max 1.000 -> 1.000; re-codes on the 22 static a...
-- B(noise) `crates/nc-encoder/presets/vp9/slow.toml:17`: VP9 slow (`--preset slow`): the Default plus the RD partition search with its context gate (`nc_encoder` `rd_split.rs`, `depth_context.rs`; docs/handoff/rd-split-gate.md): inter nodes decided by coding the plan's alternative where the neighbours' and co-located leaf sizes suggest it. The rung between medium and slower on VP9's front (docs/handoff/presets.md "The ladder"). Against medium, preset-ladder 2026-11-21 (16a...
-- ledger: 35 idea(s) name `unified`, codecs av1, av2, h264, hevc, vp9, vvc
+- B `crates/nc-h264/src/backend.rs:1006`: Gated temporal layers (docs/handoff/hierarchical-p.md "Layer gate", fitted on 44 clips in neither TRAIN nor VAL): L1T3 unless the running averages show repeated inputs (share > 0.25), a mostly static scene (static fraction > 0.68), a shaking camera (jitter > 2) or motion past the search reach (16 px/frame); the engine's CBR layer step ratios. An explicit `--temporal-layers` replaces these; `--param layers.count=1` ke...
+- B `crates/nc-hevc/src/backend.rs:881`: The unified structure's reference plan (`structure.unified`, `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames (key, cadence base) also predict from the high-quality frame before them where the cadence strength is 0.75 or more. Build 78191a7a, pool levels of draw 2026-11-15: L1 -0.52% [-0.88, -0.19]; L2 -0.35% [-0.66, -0.10]; L3 (ladder, 126 clips) J -0.33% [-0.62, -0.09], no guard; Jetson cycles +2...
+- ledger: 36 idea(s) name `unified`, codecs av1, av2, h264, hevc, vp9, vvc
 
 ## Uniform rows
 

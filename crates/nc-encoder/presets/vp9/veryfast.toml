@@ -56,7 +56,7 @@ vp9.shave_gap = 8
 planner.depth_removal_min_quantizer = 0
 # The P-frame intra mode estimate is on (2026-11-23 retune, end of file).
 # Inherited from the engine and codec defaults since 2026-12-03: no pin.
-# QP cadence 1.4x the engine's (the Default takes 1.2; 2026-11-11): J_real
+# Measured: QP cadence 1.4x the engine's (the Default takes 1.2; 2026-11-11): J_real
 # (k 0.6) vs 1, TRAIN -1.9%, VAL -1.7%, no guard.
 rate.cadence_scale = 1.4
 #

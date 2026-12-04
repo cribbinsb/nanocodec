@@ -180,11 +180,6 @@ pub struct RateModel {
     /// bits per pixel at the seed quantizer that makes the codec's first key spend its
     /// planned budget, measured per codec (`rate.first_key_bits_per_pixel` overrides it).
     pub first_key_bits_per_pixel: f64,
-    /// Scale of the QP cadence's offsets for this backend
-    /// (`QpCadence::scaled`): codecs whose bits and quality react more
-    /// strongly to a step change between consecutive frames need a gentler
-    /// cadence for the same frame-to-frame stability.
-    pub cadence_scale: f64,
     /// Default `rate.first_key_lookahead`: the buffers of bits the first key
     /// may take when the start-up lookahead sees camera motion (0 = off).
     pub first_key_lookahead: f64,
@@ -205,7 +200,6 @@ impl RateModel {
         max_step: 4,
         bootstrap_bits_per_pixel: 0.08,
         first_key_bits_per_pixel: 0.,
-        cadence_scale: 1.,
         first_key_lookahead: 0.,
         sample_step_scale: H26X_SAMPLE_STEP_AT_QP0,
         first_key: None,
@@ -217,7 +211,6 @@ impl RateModel {
         max_step: 20,
         bootstrap_bits_per_pixel: 0.03,
         first_key_bits_per_pixel: 0.,
-        cadence_scale: 1.,
         first_key_lookahead: 0.,
         sample_step_scale: 1. / AC_LOOKUP_PER_SAMPLE_STEP,
         first_key: None,
@@ -262,21 +255,10 @@ impl FirstKeyLookahead {
         }
     }
 }
-/// The QP cadence rate control plans with: the configured one, scaled for
-/// the backend's `calibration`.
-fn rate_cadence(params: &RateParams, calibration: &RateModel) -> QpCadence {
-    QpCadence::from_params(params).scaled(cadence_scale(params, calibration))
-}
-
-/// The cadence scale in force: `rate.cadence_scale` when set, else the
-/// backend's (`RateModel::cadence_scale`).
-pub(crate) fn cadence_scale(params: &RateParams, model: &RateModel) -> f64 {
-    let explicit = f64::from(params.cadence_scale);
-    if explicit > 0. {
-        explicit
-    } else {
-        model.cadence_scale
-    }
+/// The QP cadence rate control plans with: the configured one, scaled by
+/// `rate.cadence_scale`.
+pub(crate) fn rate_cadence(params: &RateParams) -> QpCadence {
+    QpCadence::from_params(params).scaled(f64::from(params.cadence_scale))
 }
 /// Invalid rate-control settings; rejected without changing the active controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -992,7 +974,7 @@ impl RateController {
             relearn: [false; MODEL_CLASSES],
             model_hint: [1.; MODEL_CLASSES],
             scene_hint_ratio: f64::from(params.scene_hint_ratio),
-            cadence: rate_cadence(params, &calibration),
+            cadence: rate_cadence(params),
             first_key_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
             loan_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
             frames_since_key: 0,

@@ -142,7 +142,7 @@ impl QpCadence {
     }
 
     /// The cadence with every offset multiplied by `scale` (a backend's
-    /// `RateModel::cadence_scale`).
+    /// `rate.cadence_scale`).
     pub fn scaled(self, scale: f64) -> Self {
         Self {
             base_boost: self.base_boost * scale,

@@ -279,7 +279,7 @@ fn spatial_layer_state<B: CodecBackend>(
         // structure (no base-layer cadence there).
         rate_control_ladder: layer_params
             .rate_control_ladder(temporal_layers, layer_params.adaptive_rule().is_some()),
-        cadence: configured_cadence(&layer_cfg, backend),
+        cadence: configured_cadence(&layer_cfg),
         last_key_index: 0,
         noise_map: NoiseMap::new(),
         noise_skipped_area: 0,
