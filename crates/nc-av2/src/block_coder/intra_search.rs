@@ -301,11 +301,7 @@ impl BlockCoder {
             for position in layout.positions(plane, (x, y)) {
                 let source_plane = source.plane(index);
                 let (px, py) = position;
-                let dc = nc_dsp::intra_prediction::dc_value_of_edges(
-                    (py > 0).then(|| source_plane.block(px, py - 1, side, 1)),
-                    (px > 0).then(|| source_plane.block(px - 1, py, 1, side)),
-                    side,
-                );
+                let dc = nc_dsp::intra_prediction::source_dc_value(source_plane, px, py, side);
                 let kind = self.coding_kind(TxType::DctDct);
                 let predicted = &mut self.tx_prediction[..area];
                 predicted.fill(dc);

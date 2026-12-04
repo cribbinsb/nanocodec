@@ -569,7 +569,7 @@ impl CodecBackend for Vp9Backend {
             };
             let ss = usize::from(plane != PlaneIndex::Y);
             let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
-            let dc = recon::source_dc(source.plane(plane), x, y, n);
+            let dc = nc_dsp::intra_prediction::source_dc_value(source.plane(plane), x, y, n);
             let model = Model {
                 tx: plane_tx,
                 ty: transform::TxType::DctDct,
