@@ -416,6 +416,19 @@ impl CodecBackend for H264Backend {
         0.0
     }
 
+    /// No key partition to plan: the macroblock is the only leaf
+    /// (`min_block_log2` = `superblock_log2`), so `planner.intra_plan`
+    /// chooses nothing on H.264; `Intra_16x16`, `Intra_8x8` and `Intra_4x4`
+    /// are chosen inside the macroblock (§7.3.5).
+    fn supports_intra_leaf_cost(&self) -> bool {
+        false
+    }
+
+    /// Never asked ([`Self::supports_intra_leaf_cost`] is false).
+    fn intra_leaf_cost(&mut self, _source: &nc_common::Source<'_>, _block: &Block) -> Option<f32> {
+        None
+    }
+
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
         let predicted = self.predicted_vectors(block);
         out.extend(predicted.skip);

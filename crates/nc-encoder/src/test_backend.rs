@@ -125,6 +125,14 @@ macro_rules! inert_hooks {
         fn planner_leaf_bits(&self) -> f32 {
             0.0
         }
+
+        fn supports_intra_leaf_cost(&self) -> bool {
+            false
+        }
+
+        fn intra_leaf_cost(&mut self, _: &nc_common::Source<'_>, _: &$crate::Block) -> Option<f32> {
+            None
+        }
     };
     (static_skips) => {
         fn skip_vector(&mut self, _: &$crate::Block, _: usize) -> Option<$crate::Mv> {

@@ -965,11 +965,8 @@ pub trait CodecBackend {
     /// transform-aware key-frame partition planning. Takes `&mut self` only so
     /// a backend can reuse its coefficient scratch; it must not change coded
     /// state. `None` exactly when [`CodecBackend::supports_intra_leaf_cost`]
-    /// is false (the default).
-    fn intra_leaf_cost(&mut self, source: &Source<'_>, block: &Block) -> Option<f32> {
-        let _ = (source, block);
-        None
-    }
+    /// is false.
+    fn intra_leaf_cost(&mut self, source: &Source<'_>, block: &Block) -> Option<f32>;
 
     /// Estimated rate-distortion cost of coding inter-frame `block` as one
     /// leaf predicted from `reference` at `mv`: its luma reconstruction
@@ -1141,9 +1138,9 @@ pub trait CodecBackend {
 
     /// Whether [`CodecBackend::intra_leaf_cost`] is implemented. Without it,
     /// `planner.intra_plan = 2` keeps the configured fixed key-frame size.
-    fn supports_intra_leaf_cost(&self) -> bool {
-        false
-    }
+    /// Required: each codec states it (H.264 has one leaf size, nothing to
+    /// plan).
+    fn supports_intra_leaf_cost(&self) -> bool;
 
     /// The vector of the codec's cheapest skip syntax for `block` (H.264
     /// `P_Skip`'s predicted vector, HEVC and VVC merge candidate 0, the
