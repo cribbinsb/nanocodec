@@ -1171,12 +1171,12 @@ fn check_scan(
 /// Whether every one of `columns` x `rows` 16x16 candidates, the first at
 /// (`x`, `y`), lies inside a `width` x `height` plane: the first candidate
 /// fits, and the further candidates fit in the room it leaves, compared by
-/// subtraction so no extent is ever formed (no sum can wrap, with or without
-/// overflow checks). With both counts at least one this proves `x + columns
-/// + 15 <= width` and `y + rows + 15 <= height`: every sample the kernels
-/// read, the last candidate's columns `x + columns - 1 ..= x + columns + 14`
-/// and its rows up to `y + rows + 13`, is inside the plane. Zero counts are
-/// never asked (callers return first).
+/// subtraction, so no extent is ever formed and no sum can wrap (with or
+/// without overflow checks). With both counts at least one this proves
+/// `x + columns + 15 <= width` and `y + rows + 15 <= height`, so every
+/// sample the kernels read is inside the plane: the last candidate's
+/// columns up to `x + columns + 14` and its rows up to `y + rows + 13`.
+/// Zero counts are never asked (callers return first).
 pub(super) fn scan_fits(
     (width, height): (usize, usize),
     (x, y): (usize, usize),
