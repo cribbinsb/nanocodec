@@ -45,7 +45,22 @@ inter leaf area (frame 0 left out); Ir per T0 frame.
 - Better or stale: not decidable from single clips (30-frame diagnostics go both ways). It is
   a rule whose input changed meaning by accident; the gate proof below decides it.
 
-## 2. The static / zero-vector gate, proven offline
+## 2. The static / zero-vector gate, offline (rankings, not bounds: see the box)
+
+> **Read first (coordinator, 2026-12-03, from real encodes).** Two flaws in the offline tables
+> of sections 2, 5 and 6, so none of them chooses an operating point:
+> 1. **Label leak.** The "left/top coded as copies" evidence (the static-copy predicate,
+>    `mv_range.py copy`, and the static rule in `mv_range.py rule`) is main's own decisions,
+>    i.e. the truth. In the encoder the neighbours are the rule's own decisions and cascade;
+>    without the leak the same rule cost 2-6 % J on low-light clips, and the loops measured
+>    +1.9..+2.5 % dJ on the pool.
+> 2. **Single-frame loss.** Every loss column here (the gate forms' RD loss, `rule`'s dJ / dD)
+>    prices one frame. A block accepted against the reconstruction keeps an error up to the
+>    bound every frame; two changes priced at ~0.03-0.05 % J here measured +2..+5 % in real
+>    loops. Main's scene flag (source against source) is what prevents that carry-over.
+> The tools print this warning. The tables stay valid as rankings of evidence (AUC, recall,
+> stability across rate and content); they are not a quality bound.
+
 
 The owner's definition: "fully refined means it would not be chosen to be improved at the
 current QP anyway"; static skip only on fully refined background. One definition is shared
@@ -144,3 +159,22 @@ Smooth path (the left 16x16's coded vector, whole samples, non-zero, SAD <= 0.05
 24.8 / 15.0 / 9.6 %, residual-free in main 62 / 57 / 57 %, dD +0.48 / +0.28 / +0.16 % (r300 /
 800 / 1500). Its dJ is negative (-0.5..-1.4 %), which needs the frame table's lambda checked
 against the trial's J units before it is believed.
+
+## 6. Results of the gate and copy tables (2026-12-03; flawed as the box in section 2 says)
+
+- **Static-copy predicate** (`mv_range.py copy`, gate-records-2026-12-03, truth = main coded a
+  zero-vector copy without residual): with the leaked same-frame neighbours, AV1 medium P 0.991
+  R 0.68 on 22 % of the area, H.264 P 0.991 R 0.13; with only the blocks outside the
+  superblock (no leak), AV1 R 0.02, H.264 R 0.085. So without the leak no pre-search evidence
+  separates main's copies from their near-misses at 99 % precision. The near-misses (what main
+  coded instead): AV1 a zero vector with a tiny residual (51 %, median 2.2 bits) or a shift
+  under half a sample (38 %); H.264 a zero vector with a residual of ~0 luma bits (96 %).
+- **Gate forms by rate** (`mv_range.py gate`, H.264 medium, one threshold fitted at a 0.1 %
+  single-frame budget, CHECK): called share r300 / r800: scene 20.4 / 10.6 %, recon/step 11.3 /
+  4.4 % (drifts 2.6x with rate), recon-ref/step 2.7 / 4.0 %, refined (the owner's predicate at
+  gate time) 2.2 / 2.4 % (most stable; AUC vs static 0.90). Taking the reference's coded error
+  out is what keeps the operating point fixed across rate. The r800 records are a5377117b's
+  build (scene is another statistic there); r1500: oracle running (to be added).
+- **Datasets:** /mldata/nanocodec-datasets/gate-records-2026-12-03 (records; the H.264 r300 and
+  r1500 oracles under `h264-medium-r300/oracle`, `h264-medium-r1500/oracle`, computed against
+  the first record run's reconstructions of the same streams) and planner-capture-2026-12-03.

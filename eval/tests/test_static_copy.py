@@ -56,4 +56,5 @@ def test_rule_sums_price_the_mistakes_against_the_coding():
     s = sums["static 0.1|referenced"]
     assert s["selected"] == s["hits"] == 4 * 2  # the still half, frames 1 and 2
     assert s["loss"] == 0.0 and s["blocks"] == 16
-    assert "rung" in static_copy.rule_table({(300, "static 0.1|referenced"): s})[0]
+    table = static_copy.rule_table({(300, "static 0.1|referenced"): s})
+    assert table[0] == static_copy.WARNING and "rung" in table[1]

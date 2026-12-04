@@ -212,7 +212,10 @@ def report(blocks: list[Blocks], seed: str, loss_budget: float) -> list[str]:
     with the spread of the called share and loss across those groups (the stability the
     owner asks for); then AUC against each truth."""
     halves = {h: [b for b in blocks if half_of(b.family, seed) == h] for h in ("FIT", "CHECK")}
-    lines = [f"gate forms: {len(blocks)} clip sets ({len(halves['FIT'])} FIT, "
+    lines = ["WARNING: losses are single-frame (no carry-over into later frames; real loops "
+             "measured +2..+5 % where single-frame columns said 0.03-0.05 %): a ranking of "
+             "forms, not an operating point (docs/handoff/planner-fit.md).",
+             f"gate forms: {len(blocks)} clip sets ({len(halves['FIT'])} FIT, "
              f"{len(halves['CHECK'])} CHECK), loss budget {100 * loss_budget:.3f} % of the "
              f"oracle's RD cost on FIT; figures on CHECK"]
     available = [f for f in FORMS if not all(np.isnan(b.scores[f]).all() for b in blocks)]

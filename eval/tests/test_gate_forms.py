@@ -38,7 +38,7 @@ def test_the_operating_point_respects_the_loss_budget_and_metrics_count_blocks()
     assert m["loss_pct"] == 0.0 and 0.0 < m["called"] <= 0.25 + 1e-9
     assert m["zero_good_precision"] == 1.0
     lines = gate_forms.report(blocks * 4, "seed", 0.01)
-    assert any(line.lstrip().startswith("scene:") for line in lines)
+    assert lines[0].startswith("WARNING") and any(line.lstrip().startswith("scene:") for line in lines)
     assert any("main (scene < 0.5)" in line for line in lines)
 
 

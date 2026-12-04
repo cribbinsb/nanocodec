@@ -252,9 +252,19 @@ def false_positive_lines(blocks: list[Blocks], rule: Rule) -> list[str]:
     return lines
 
 
+#: Printed first by `report` and `rule_table` (coordinator, 2026-12-03, from real encodes).
+WARNING = (
+    "WARNING: (1) the left/top neighbour evidence is main's own decisions, i.e. the truth: in "
+    "the encoder the neighbours are the rule's own decisions and cascade (without the leak the "
+    "rule cost 2-6 % J on low-light clips; loops +1.9..+2.5 % dJ). (2) Losses are single-frame: "
+    "a block accepted against the reconstruction keeps its error every frame (real loops +2..+5 "
+    "% where these columns said 0.03-0.05 %). Do not choose an operating point from these "
+    "tables; docs/handoff/planner-fit.md.")
+
+
 def report(blocks: list[Blocks], seed: str, neighbour_feature: str = "neighbours") -> list[str]:
     halves = {h: [b for b in blocks if half_of(b.family, seed) == h] for h in ("FIT", "CHECK")}
-    lines = []
+    lines = [WARNING]
     for codec in sorted({b.codec for b in blocks}):
         fit_set = [b for b in halves["FIT"] if b.codec == codec]
         check = [b for b in halves["CHECK"] if b.codec == codec]
@@ -404,7 +414,8 @@ def rule_sums(record: dict, source: np.ndarray, recon: np.ndarray) -> dict[str, 
 
 def rule_table(sums: dict[tuple, dict]) -> list[str]:
     """`sums` keyed (rung, rule|kind): one line each."""
-    lines = ["rung  rule          frames        area sel  recall  precision  no-resid  "
+    lines = [WARNING,
+             "rung  rule          frames        area sel  recall  precision  no-resid  "
              "mistakes' dJ / dD (% of total J)"]
     for (rung, key), s in sorted(sums.items()):
         name, kind = key.split("|")
