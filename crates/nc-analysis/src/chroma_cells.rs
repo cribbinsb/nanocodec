@@ -112,9 +112,31 @@ pub(crate) fn measure_row(
     for (plane, sads) in PLANES.into_iter().zip(&mut cells.sads) {
         let y = row * UNIT;
         let source = cur.fetch_plane(plane, 0..units * UNIT, y..y + UNIT);
-        let parts = source.parts(0..units * CELL, row * CELL..(row + 1) * CELL);
+        let rows = row * CELL..(row + 1) * CELL;
+        // Only the input's own samples are measured (the first part,
+        // from column 0). A source whose chroma edge blocks do not hold
+        // the row's last cell (a spatial layer's resampled picture,
+        // 2026-12-04: `parts` panicked there) is read in place up to its
+        // last whole cell instead.
+        let last = (units * CELL).saturating_sub(CELL);
+        let part = if source.region(last, rows.start, CELL, CELL).is_some() {
+            source
+                .parts(0..units * CELL, rows)
+                .as_slice()
+                .first()
+                .copied()
+        } else {
+            let width = source.real_size().0.min(units * CELL) / CELL * CELL;
+            source
+                .region(0, rows.start, width, CELL)
+                .map(|view| nc_common::SourcePart {
+                    x: 0,
+                    y: rows.start,
+                    view,
+                })
+        };
         // The input's own samples: the first part, from column 0.
-        let Some(part) = parts.as_slice().first().filter(|part| part.x == 0) else {
+        let Some(part) = part.filter(|part| part.x == 0) else {
             return;
         };
         measured = measured.min(part.view.width() / CELL);
@@ -128,4 +150,41 @@ pub(crate) fn measure_row(
         dsp.sad_8x8_row(&src, &from, &mut sads[start..start + measured]);
     }
     cells.measured[row] = measured;
+}
+
+#[cfg(test)]
+mod tests {
+    use nc_common::{Picture, PlaneIndex, Source, SourceFetch};
+    use nc_dsp::Dsp;
+
+    use super::{ChromaCells, measure_row};
+
+    /// A picture whose every sample of `plane` is `value` (the rest 0).
+    fn flat(width: usize, height: usize, plane: PlaneIndex, value: u8) -> Picture {
+        let mut p = Picture::new(width, height, 16).unwrap();
+        let mut v = p.plane_mut(plane).view_mut();
+        for y in 0..v.height() {
+            v.row_mut(y).fill(value);
+        }
+        p
+    }
+
+    /// A source read whole, narrower than the unit grid and with no edge
+    /// blocks (a spatial layer's resampled picture: 2026-12-04, AV1 and VP9
+    /// spatial SVC at 330x186 panicked here) is measured up to its last
+    /// whole chroma cell; the units past it hold none.
+    #[test]
+    fn a_source_narrower_than_the_grid_is_measured_to_its_last_whole_cell() {
+        let dsp = Dsp::new();
+        // Luma 40 wide: chroma 20, two whole cells of a three-unit row.
+        let cur = flat(40, 16, PlaneIndex::U, 3);
+        let reference = flat(48, 16, PlaneIndex::U, 0);
+        let mut fetch = SourceFetch::whole(Source::from_picture(&cur));
+        let mut cells = ChromaCells::new(3, 1);
+        measure_row(&dsp, (&mut fetch, &reference), 0, &mut cells);
+        assert!(cells.holds(0, 0, 2, 1));
+        assert!(!cells.holds(0, 0, 3, 1));
+        assert_eq!(cells.run(0, 0, 0, 2), &[3 * 64, 3 * 64]);
+        assert_eq!(cells.run(1, 0, 0, 2), &[0, 0]);
+    }
 }
