@@ -28,6 +28,8 @@ as a count, for the clean-up. `--all` lists every non-monotone pattern and refus
 from __future__ import annotations
 
 import argparse
+import fnmatch
+import os
 import re
 import subprocess
 import sys
@@ -64,10 +66,35 @@ class Tree:
         return shown.stdout if shown.returncode == 0 else None
 
     def files(self, pattern: str) -> list[str]:
-        listed = subprocess.run(["git", "-C", str(REPO), "ls-files", *(
-            ["--with-tree", self.ref] if self.ref else []), pattern],
-            capture_output=True, text=True, check=True)
+        """The repository paths matching the git-style `pattern` (`*` crosses `/`), sorted:
+        the work tree's by a walk, without git (the build box's job tree, where land.sh's
+        verifier runs tools/ci/check.sh, has no .git; on a clean checkout the walk lists
+        what `git ls-files` does), a ref's from git."""
+        if self.ref is None:
+            return work_tree_files(pattern)
+        listed = subprocess.run(["git", "-C", str(REPO), "ls-files", "--with-tree", self.ref,
+                                 pattern], capture_output=True, text=True, check=True)
         return listed.stdout.split()
+
+
+#: Directories a work-tree walk leaves out: build output (cargo's `target/`, also inside
+#: crates such as fuzz) and hidden ones (.git, editor state), none of them tracked.
+WALK_SKIPPED = {"target", "__pycache__", "node_modules"}
+
+
+def work_tree_files(pattern: str, root: Path = REPO) -> list[str]:
+    """The files under `root` whose path relative to it matches the git-style `pattern`,
+    sorted; the walk starts at the pattern's directory before its first wildcard."""
+    start = pattern[: min((pattern.find(c) for c in "*?[" if c in pattern), default=len(pattern))]
+    top = root / start[: start.rfind("/") + 1]
+    found = []
+    for directory, subdirs, names in os.walk(top):
+        subdirs[:] = [d for d in subdirs if d not in WALK_SKIPPED and not d.startswith(".")]
+        for name in names:
+            path = Path(directory, name).relative_to(root).as_posix()
+            if fnmatch.fnmatchcase(path, pattern):
+                found.append(path)
+    return sorted(found)
 
 
 def number(text: str) -> float | str:
