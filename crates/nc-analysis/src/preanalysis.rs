@@ -479,7 +479,11 @@ impl PrePass {
     ) {
         let cols = self.analysis.blocks.cols();
         let (prev, scene) = (reference.picture(), reference.scene());
-        if let (true, Some(_), None) = (self.chroma, prev, &self.analysis.chroma_cells) {
+        // NV12 chroma is not split a second time for the cells: its units
+        // have none (the grid stays absent) and the static test measures
+        // them itself (an empty grid was 32,400 cells a frame at 4K).
+        let cells_read = self.chroma && cur.chroma_in_place();
+        if let (true, Some(_), None) = (cells_read, prev, &self.analysis.chroma_cells) {
             let energy = &self.analysis.macroblock_energy;
             self.analysis.chroma_cells = Some(ChromaCells::new(energy.cols(), energy.rows()));
         }
@@ -497,14 +501,7 @@ impl PrePass {
             let y0 = strip * PAIR * BLOCK;
             let luma_strip = cur.fetch_luma(0..cols * BLOCK, y0..y0 + PAIR * BLOCK);
             self.run_strip_rows(dsp, &luma_strip, prev, strip, half_level);
-            // NV12 chroma is not split a second time for them: its units
-            // have no cells and the static test measures them itself.
-            let chroma = self
-                .analysis
-                .chroma_cells
-                .as_mut()
-                .filter(|_| cur.chroma_in_place());
-            if let (Some(cells), Some(prev)) = (chroma, prev) {
+            if let (Some(cells), Some(prev)) = (self.analysis.chroma_cells.as_mut(), prev) {
                 chroma_cells::measure_row(dsp, (cur, prev), strip, cells);
             }
             if let (Some(scene), Some(pass), Some(sads)) = (
