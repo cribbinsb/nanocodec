@@ -1233,6 +1233,18 @@ dJ / timed dCPU / score [95 %]; JSON and logs `~/nanocodec-data/scratch/early-st
 | VVC faster | early_skip=1 | 83c0592c6 | 16 | +0.24 % | -0.74 % | +0.16 [-0.22, +0.60] | DOES NOT IMPROVE (rerun; first run void, `sc-vvc-faster-void.*`) |
 | AV2 faster | early_skip=1 | 83c0592c6 | 16 | +0.47 % | -0.81 % | +0.33 [-0.14, +0.83] | DOES NOT IMPROVE |
 | VP9 veryfast | early_skip=1 | 83c0592c6 | 16 | -0.00 % | +1.19 % | +0.49 [+0.09, +0.84] | DOES NOT IMPROVE (costs CPU) |
+| H.264 medium | early_skip=1 | 91960d8a7 (c8i) | 63 | +0.08 % | -3.90 % | -0.77 [-1.30, -0.32] | IMPROVES: on (03c3f9def, 2026-12-04) |
+| H.264 slow | early_skip=1 | 54aff1c31 (c8i) | 63 | +0.20 % | -6.02 % | -0.36 [-0.69, -0.08] | IMPROVES: on (2566b23c1) |
+| H.264 fast | early_skip=1 | 03c3f9def (c8i) | 16 | +0.03 % | -2.46 % | -0.65 [-1.88, +0.34] | DOES NOT IMPROVE: hard check stop, pool_meva_hospital_g301 +5.78 % (it gains at medium and slow); faster and veryfast not screened |
+
+**H.264 along the ladder (early-skip-night, 2026-12-04).** Fast loops on 91960d8a7 (16 clips,
+instructions, ranking only), score [95 %]: veryfast -0.91 [-2.63, +0.58], faster -1.55
+[-3.55, +0.11], fast -1.36 [-2.78, -0.27], medium -2.00 [-3.78, -0.68], slow -0.93 [-1.83,
+-0.28], slower +0.13 [-0.20, +0.49] (k 0.012). Screens above: on at medium and slow, off
+elsewhere. The losers on every screened rung are external_uvg_volleyball_720p and
+external_otw_portrait_crowd_720p (dJ +3.3 to +3.7 %); external_uvg_campus_1080p (fast loop
++2.4 %) per frame at 1200 kbps: a slow luma drift (worst frame -0.47 dB) that recovers,
+nothing broken. Open: why meva_hospital loses +5.8 % at fast when it gains at medium.
 
 HEVC faster's worst clips (dJ / dCPU): fit_pan_pp22_068 +1.96 / -4.7, volleyball +1.88 /
 -10.2, vc1k_android_indoor_slowmotion (dark) +1.69 / +0.1, crowd_pp22_027 +1.58 / -3.4.

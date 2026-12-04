@@ -135,7 +135,9 @@ analysis.quadrant_min_sad_per_pixel = 0
 # search"); not a measured interaction, a pending screen.
 analysis.predict = 0
 
-# Non-monotone: decision.early_skip (on at medium) is pinned off here until this rung is
-# screened (fast loop 2026-12-04, 16 clips, instructions: dJ +0.26 %, instructions -5.87 %, score -1.36 [-2.78, -0.27]);
-# not a measured interaction, a pending screen.
+# Non-monotone: decision.early_skip is on at medium and slow, off at slower and here. Its c8i
+# screen 2026-12-04 (16 clips, k 0.276) DOES NOT IMPROVE: dJ +0.03 %, dCPU -2.46 %, score
+# -0.65 [-1.88, +0.34], and the hard check stops it on pool_meva_hospital_g301 (dJ +5.78 %,
+# dCPU -11.7 %; the same clip gains at medium, -0.90 %, and slow, -0.73 %): an interaction
+# with this rung's other settings, not yet explained. Fast loop: score -1.36 [-2.78, -0.27].
 decision.early_skip = 0
