@@ -37,7 +37,7 @@
 //! weighted as the block decisions weigh it ([`super::CoderOptions::chroma_weight`]),
 //! plus the frame's λ times the bits.
 
-use super::{BlockCoder, DeferredSymbol};
+use super::{BlockCoder, DeferredSymbol, UnitCount};
 use crate::block_state::SavedSquare;
 use crate::cdf_models::TileCdfs;
 use crate::delta_q::SuperblockQindex;
@@ -55,6 +55,9 @@ struct Snapshot {
     node: Option<Node>,
     pixels: TrialPixels,
     square: SavedSquare,
+    /// The tile's unit count at the trial's start: a trial records blocks
+    /// inside its square only, so putting the square back puts it back.
+    units: UnitCount,
     partitions: SavedPartitions,
     superblock_qindex: SuperblockQindex,
     block_qindex: u8,
@@ -144,6 +147,7 @@ impl BlockCoder {
         snapshot.superblock_qindex = self.superblock_qindex;
         snapshot.block_qindex = self.block_qindex;
         snapshot.cdef_index = self.cdef_indices.get(x, y);
+        snapshot.units = self.units;
         snapshot.node = Some(node);
     }
 
@@ -154,6 +158,7 @@ impl BlockCoder {
             .pixels
             .restore(&self.quantizer.dsp, recon, (x, y, size, size));
         self.state.restore_square((x, y), size, &snapshot.square);
+        self.units = snapshot.units;
         self.partitions
             .restore_square((x, y), size, &snapshot.partitions);
         self.superblock_qindex = snapshot.superblock_qindex;

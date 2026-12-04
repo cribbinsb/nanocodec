@@ -55,13 +55,6 @@ pub(crate) struct BlockInfo {
     pub chroma_from_luma: bool,
 }
 
-/// Coded and skipped 8x8 units of a tile ([`BlockState::skip_share`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct UnitCount {
-    coded: usize,
-    skipped: usize,
-}
-
 /// A block's position and side, the key of a memoised neighbour lookup.
 type LineKey = (usize, usize, usize);
 
@@ -74,10 +67,6 @@ pub(crate) struct BlockState {
     width: usize,
     height: usize,
     info: Vec<Option<BlockInfo>>,
-    /// The coded 8x8 units of `info`, and those whose block skipped its
-    /// residual: counted as blocks are recorded (one add per block, not a
-    /// walk of the grid when the frame ends), for [`Self::skip_share`].
-    units: UnitCount,
     /// The last [`Self::line_neighbours`] answer and its block, until `info`
     /// changes: mode decision prices every candidate of a block with the
     /// same `is_inter` context (as `ReferenceGrid` memoises its candidates).
@@ -115,7 +104,6 @@ impl BlockState {
             width,
             height,
             info: vec![None; width / INFO_UNIT * (height / INFO_UNIT)],
-            units: UnitCount::default(),
             last_line_neighbours: Cell::new(None),
             motion: ReferenceGrid::new(width, height, lists)?,
             edges: EdgeGrid::new(width, height),
@@ -286,20 +274,16 @@ impl BlockState {
     }
 
     /// The share of the coded 8x8 units whose block coded no residual in
-    /// any plane (an inter block with `skip_txfm`; intra blocks never skip).
+    /// any plane (an inter block with `skip_txfm`; intra blocks never skip),
+    /// counted afresh: the encoder's debug check of its running count
+    /// ([`crate::block_coder::UnitCount`]).
     pub fn skip_share(&self) -> f32 {
-        debug_assert_eq!(self.units, self.counted_units(), "the running unit count");
-        self.units.skipped as f32 / self.units.coded.max(1) as f32
-    }
-
-    /// The units of `info` counted afresh: what the running count must equal.
-    fn counted_units(&self) -> UnitCount {
-        let mut units = UnitCount::default();
+        let (mut skipped, mut coded) = (0usize, 0usize);
         for info in self.info.iter().flatten() {
-            units.coded += 1;
-            units.skipped += usize::from(info.skip);
+            coded += 1;
+            skipped += usize::from(info.skip);
         }
-        units
+        skipped as f32 / coded.max(1) as f32
     }
 
     /// Whether the blocks above and left of luma `(x, y)` both skipped
@@ -338,24 +322,22 @@ impl BlockState {
     }
 
     /// Record a coded block covering `size` x `size` samples at `(x, y)`.
-    /// Every block is recorded once over uncoded units (a trial's blocks
-    /// are put back by [`Self::restore_square`] before the square is coded
-    /// again), so the unit count only grows here.
     pub fn record(&mut self, x: usize, y: usize, size: usize, info: BlockInfo) {
         self.last_line_neighbours.set(None);
         let stride = self.width / INFO_UNIT;
-        let rows = (y..(y + size).min(self.height)).step_by(INFO_UNIT);
-        let cols = (x..(x + size).min(self.width)).step_by(INFO_UNIT);
-        let units = rows.len() * cols.len();
-        self.units.coded += units;
-        self.units.skipped += if info.skip { units } else { 0 };
-        for row in rows {
-            for col in cols.clone() {
-                let cell = &mut self.info[row / INFO_UNIT * stride + col / INFO_UNIT];
-                debug_assert!(cell.is_none(), "AV2 unit ({col}, {row}) recorded twice");
-                *cell = Some(info);
+        for row in (y..(y + size).min(self.height)).step_by(INFO_UNIT) {
+            for col in (x..(x + size).min(self.width)).step_by(INFO_UNIT) {
+                self.info[row / INFO_UNIT * stride + col / INFO_UNIT] = Some(info);
             }
         }
+    }
+
+    /// The 8x8 units inside the tile that [`Self::record`] of the block of
+    /// side `size` at `(x, y)` writes.
+    pub fn units_in(&self, x: usize, y: usize, size: usize) -> usize {
+        let rows = (y..(y + size).min(self.height)).step_by(INFO_UNIT).len();
+        let cols = (x..(x + size).min(self.width)).step_by(INFO_UNIT).len();
+        rows * cols
     }
 
     /// Coefficient context of the `tx` transform of `plane` at plane position
@@ -501,7 +483,6 @@ impl BlockState {
             (cells, cells),
             &mut saved.info,
         );
-        saved.units = self.units;
         saved.coefficients = Some(self.save_coeff_contexts(x, y, size));
         self.motion.save_square((x, y), size, &mut saved.motion);
         saved.edge_mark = edge_mark;
@@ -520,9 +501,6 @@ impl BlockState {
             (cells, cells),
             &saved.info,
         );
-        // A trial records blocks inside the square only, so putting the
-        // square back puts back the tile's count as it was saved.
-        self.units = saved.units;
         self.restore_coeff_contexts(saved.coefficients.as_ref().expect("a saved square"));
         self.motion.restore_square((x, y), size, &saved.motion);
         self.edges
@@ -555,7 +533,6 @@ fn zero_padded(inside: &[u8]) -> [u8; MAX_TX_UNITS] {
 #[derive(Debug, Default)]
 pub(crate) struct SavedSquare {
     info: Vec<Option<BlockInfo>>,
-    units: UnitCount,
     coefficients: Option<SavedContexts>,
     motion: SavedMotion,
     edge_mark: usize,

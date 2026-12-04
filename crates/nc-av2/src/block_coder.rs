@@ -8,7 +8,7 @@
 //! and dropping an inter residual by rate and distortion, and writes the
 //! reconstruction into the engine's picture. [`crate::tile_decoder`] reads
 //! exactly this subset.
-use crate::block_state::{BlockState, REFERENCE_CONTEXTS};
+use crate::block_state::{BlockInfo, BlockState, REFERENCE_CONTEXTS};
 use crate::ccso::{self, CcsoParams, CcsoSource, UnitFlags};
 use crate::cdef::{self, CdefParams, StrengthIndices};
 use crate::cdf_models::TileCdfs;
@@ -665,6 +665,25 @@ pub(crate) struct BlockCoder {
     /// The block armed as a skip, with its vector ([`Self::arm_skip`]):
     /// its coding writes syntax and records state only.
     armed_skip: Option<((usize, usize), (i32, i32))>,
+    /// The tile's coded and skipped units so far, for its skip share.
+    units: UnitCount,
+}
+
+/// Coded 8x8 units of a tile and those whose block skipped its residual
+/// (`CodecBackend::coded_skip_share`), counted by the encoder as it records
+/// blocks: one add per block, no walk of the grid when the tile ends, and
+/// nothing in the decoder, which shares [`BlockState::record`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct UnitCount {
+    coded: usize,
+    skipped: usize,
+}
+
+impl UnitCount {
+    /// The skipped share of the coded units (0 with none coded).
+    fn share(self) -> f32 {
+        self.skipped as f32 / self.coded.max(1) as f32
+    }
 }
 
 /// A symbol the block coder defers until the frame's filters are chosen.
@@ -769,6 +788,7 @@ impl BlockCoder {
             last_inter_skipped: false,
             kept_leaf: None,
             armed_skip: None,
+            units: UnitCount::default(),
         })
     }
 
@@ -1136,6 +1156,15 @@ impl BlockCoder {
         self.ccso_params
     }
 
+    /// Record the coded block of side `size` at `(x, y)` for later blocks'
+    /// contexts, and count its units.
+    fn record_block(&mut self, x: usize, y: usize, size: usize, info: BlockInfo) {
+        let units = self.state.units_in(x, y, size);
+        self.units.coded += units;
+        self.units.skipped += if info.skip { units } else { 0 };
+        self.state.record(x, y, size, info);
+    }
+
     /// Finish the tile's entropy coding, with the CDEF strength indices
     /// and CCSO flags coded where they were deferred.
     pub fn finish(self) -> FinishedTile {
@@ -1163,11 +1192,16 @@ impl BlockCoder {
                 }
             })
             .expect("chosen filter symbols are codable");
+        debug_assert_eq!(
+            self.units.share().to_bits(),
+            self.state.skip_share().to_bits(),
+            "the running unit count"
+        );
         FinishedTile {
             bytes,
             models,
             random: self.random,
-            blocks: self.state,
+            skip_share: self.units.share(),
         }
     }
 }
@@ -1181,9 +1215,9 @@ pub struct FinishedTile {
     pub models: Option<Box<TileCdfs>>,
     /// The random decision source, lent back for the next frame.
     pub random: Option<DebugRng>,
-    /// The tile's coded blocks, for questions about the finished frame
-    /// (`CodecBackend::coded_skip_share`); moved, not copied.
-    pub blocks: BlockState,
+    /// The share of the tile's coded units whose block skipped its residual
+    /// (`CodecBackend::coded_skip_share`).
+    pub skip_share: f32,
 }
 
 /// An inter block's signalling, fixed before residual trials.

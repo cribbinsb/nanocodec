@@ -954,15 +954,13 @@ impl CodecBackend for Av2Backend {
             bytes: tile,
             models,
             random,
-            blocks,
+            skip_share,
         } = self.coder.take().expect("frame in progress").finish();
         self.random = random;
-        // The share alone outlives the tile: its block record (motion and
-        // coefficient-context grids) is freed here, not kept for a question
-        // the engine asks only when a filter setting reads it. The record
-        // counted its units as blocks were coded, so reading the share is
-        // two loads and a division, not a walk of the grid.
-        self.finished_skip_share = blocks.skip_share();
+        // The share alone outlives the tile: the coder counted its units as
+        // blocks were recorded, and its block record (motion and
+        // coefficient-context grids) is freed with it.
+        self.finished_skip_share = skip_share;
         // Only inter pictures pass their CDFs on. AVM would also inherit a
         // key picture's, but dav2d (237229e) derives no primary reference
         // from a list holding only key pictures and decodes such a frame

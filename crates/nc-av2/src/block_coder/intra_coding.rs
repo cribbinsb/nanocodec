@@ -90,7 +90,7 @@ impl BlockCoder {
         self.state
             .edges
             .record(block_edges((x, y), self.quantizer.qindex, layout, false));
-        self.state.record(
+        self.record_block(
             x,
             y,
             size,
