@@ -124,19 +124,20 @@ impl<B: CodecBackend> Encoder<B> {
         Some(SkipRuns { columns, deferred })
     }
 
-    /// Whether superblock `sb` joins `run`: coded at the frame quantizer
-    /// (a finer block may well code a residual, as in the leaf walk) and
-    /// accepted by the skip test at a zero skip vector.
+    /// Whether superblock `sb`, which [`Self::joins_refined_run`] declined,
+    /// joins `run`: coded at the frame quantizer (a finer block may well
+    /// code a residual, as in the leaf walk) and accepted by the skip test
+    /// at a zero skip vector. `static_block`: the static decision both
+    /// offers share ([`Self::run_static`]).
     pub(super) fn joins_skip_run(
         &mut self,
         sb: &Block,
         frame: &FrameInputs<'_>,
         (source, reference): (&Source<'_>, &Picture),
-        run: &SkipRun,
+        (run, static_block): (&SkipRun, bool),
     ) -> bool {
         // The free level first: a superblock that is not offered the skip
         // needs no quantizer offset computed for the join.
-        let static_block = is_static::<B>(&self.static_evidence, sb);
         if !self.may_offer_static(sb, static_block, false) || self.leaf_qp_offset(sb) < 0 {
             return false;
         }
@@ -150,6 +151,14 @@ impl<B: CodecBackend> Encoder<B> {
         true
     }
 
+    /// The static decision of superblock `sb` as a run candidate
+    /// (`decision::is_static`): asked once, for both offers
+    /// ([`Self::joins_refined_run`], then [`Self::joins_skip_run`]), as
+    /// nothing is coded between them.
+    pub(super) fn run_static(&self, sb: &Block) -> bool {
+        is_static::<B>(&self.static_evidence, sb)
+    }
+
     /// Whether superblock `sb` joins `run` as a refined block
     /// (`decision.refined_skip`, `static_skip.rs` `refined_skip`): the
     /// analysis' refined test alone, before its source is fetched, which a
@@ -159,12 +168,11 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         sb: &Block,
         frame: &FrameInputs<'_>,
-        run: &SkipRun,
+        (run, static_block): (&SkipRun, bool),
     ) -> bool {
         if self.frame_decision_params.refined_skip < 0.5 {
             return false;
         }
-        let static_block = is_static::<B>(&self.static_evidence, sb);
         let Some(skip) = self.refined_skip(sb, frame, None, (static_block, run.count)) else {
             return false;
         };

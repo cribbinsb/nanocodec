@@ -359,8 +359,11 @@ impl<B: CodecBackend> Encoder<B> {
                 }
                 // A refined run member reads no source (`skip_run.rs`): it is
                 // not fetched for it.
-                let refined_member = skip_runs.is_some()
-                    && inter.is_some_and(|frame| self.joins_refined_run(&sb, frame, &run));
+                let run_static = skip_runs.is_some() && inter.is_some() && self.run_static(&sb);
+                let refined_member = run_static
+                    && inter.is_some_and(|frame| {
+                        self.joins_refined_run(&sb, frame, (&run, run_static))
+                    });
                 let fetched;
                 let coded_source = match &every_fetch {
                     Some(source) => Some(source),
@@ -375,7 +378,7 @@ impl<B: CodecBackend> Encoder<B> {
                     let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);
                     let joins = refined_member
                         || coded_source.is_some_and(|source| {
-                            self.joins_skip_run(&sb, frame, (source, reference), &run)
+                            self.joins_skip_run(&sb, frame, (source, reference), (&run, run_static))
                         });
                     if joins {
                         self.extend_skip_run(&mut run, sb, unit_index);
