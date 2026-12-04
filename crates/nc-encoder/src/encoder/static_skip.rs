@@ -396,7 +396,10 @@ impl<B: CodecBackend> Encoder<B> {
         // again where an earlier offer of the block settled it (`prior`).
         let known_vector = match prior {
             Some(RefinedOffer::Declined { vector }) => vector,
-            _ if !self.static_evidence.refined() => SkipVector::Unknown,
+            // The evidence's flags first, inlined: on moving content most
+            // blocks are not refined, and an ask cost ~80 instructions a
+            // macroblock (`frame_cost`, H.264 veryfast, ducks, 4406457d4).
+            _ if !refined_static::<B>(&self.static_evidence, node) => SkipVector::Unknown,
             _ => {
                 match self.refined_skip(node, frame, Some((source, reference)), after_run, prior) {
                     RefinedOffer::Accepted(skip) => return Some(skip),

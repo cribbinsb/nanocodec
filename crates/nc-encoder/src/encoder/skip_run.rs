@@ -22,11 +22,11 @@
 //! reads such a frame: it is not deblocked and its error is not measured.
 
 use super::decision_replay::{Node, Step};
-use super::static_skip::RefinedOffer;
+use super::static_skip::{RefinedOffer, SkipVector};
 use super::{Encoder, FrameInputs};
 use crate::backend::CodecBackend;
 use crate::coded_blocks::{Carry, CarrySource, CodedBlock};
-use crate::decision::leaf_extent;
+use crate::decision::{leaf_extent, refined_static};
 use crate::mv::Mv;
 use crate::partition::Block;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
@@ -166,6 +166,12 @@ impl<B: CodecBackend> Encoder<B> {
         frame: &FrameInputs<'_>,
         run: &SkipRun,
     ) -> RefinedOffer {
+        // The evidence's flags first, inlined (`static_skip_test`).
+        if !refined_static::<B>(&self.static_evidence, sb) {
+            return RefinedOffer::Declined {
+                vector: SkipVector::Unknown,
+            };
+        }
         let offer = self.refined_skip(sb, frame, None, run.count, None);
         if let RefinedOffer::Accepted(skip) = offer {
             self.note_noise_skip(sb, skip);
