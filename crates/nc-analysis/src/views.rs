@@ -166,16 +166,17 @@ impl<'a> Scene<'a> {
             .is_some_and(BlockStats::is_static)
     }
 
-    /// Whether each block did not change beyond the noise, raster order,
-    /// with the grid's width in blocks: the coding readers' static
-    /// decision where the refined fast path is off
-    /// (`nc_encoder::decision::is_static`).
-    pub fn static_cells(self) -> (usize, impl ExactSizeIterator<Item = bool> + 'a) {
-        let blocks = &self.pre.blocks;
-        (
-            blocks.cols(),
-            blocks.cells().iter().map(BlockStats::is_static),
-        )
+    /// Whether none of the `cols` x `rows` blocks from block (`col`, `row`)
+    /// changed beyond the noise; false where they reach outside the grid.
+    /// Whole row runs at a time: mode decision asks it of every leaf (a
+    /// per-block `try_get` cost ~47 instructions).
+    #[inline]
+    #[must_use]
+    pub fn all_static(self, col: usize, row: usize, cols: usize, rows: usize) -> bool {
+        (0..rows).all(|r| {
+            let run = self.pre.blocks.row_run(col, row + r, cols);
+            run.len() == cols && run.iter().all(BlockStats::is_static)
+        })
     }
 
     /// The share of the picture's blocks that are static.

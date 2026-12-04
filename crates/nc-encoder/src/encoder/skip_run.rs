@@ -155,8 +155,8 @@ impl<B: CodecBackend> Encoder<B> {
     /// (`decision::is_static`): asked once, for both offers
     /// ([`Self::joins_refined_run`], then [`Self::joins_skip_run`]), as
     /// nothing is coded between them.
-    pub(super) fn run_static(&self, sb: &Block) -> bool {
-        is_static::<B>(&self.static_evidence, sb)
+    pub(super) fn run_static(&self, sb: &Block, frame: &FrameInputs<'_>) -> bool {
+        is_static::<B>(&self.static_evidence, frame.pre, sb)
     }
 
     /// Whether superblock `sb` joins `run` as a refined block

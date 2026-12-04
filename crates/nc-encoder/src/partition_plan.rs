@@ -604,7 +604,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         if can_split && leaf.is_some() && self.noise_quarters_disagree(&node) {
             return self.split(node, limits, children_known);
         }
-        let is_static = leaf.is_some() && is_static::<B>(self.copies, &node);
+        let is_static = leaf.is_some() && is_static::<B>(self.copies, self.pre, &node);
         if is_static {
             return leaf.map_or((0.0, Partition::Leaf(None)), |(cost, stats)| {
                 self.unless_zeroed_out(&node, can_split, (cost, Partition::Leaf(Some(stats))))

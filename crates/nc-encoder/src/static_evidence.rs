@@ -26,9 +26,9 @@
 //! same answer cost a 720p moving clip about 1 M instructions a frame
 //! (`frame_cost`, H.264 veryfast, ducks, aeae3e18d).
 //!
-//! With the fast path off (or off the reference), the scene's static flag
-//! is the unit's verdict, one flag per 8x8 cell, with no neighbour test
-//! (`StaticRule::Scene`).
+//! With the fast path off (or off the reference, or on a moving camera)
+//! nothing is built (`StaticRule::Scene`): `decision::is_static` reads the
+//! scene's flags as main does, and the coding costs what main's does.
 //!
 //! One map per encoder, cleared as each coding of a frame begins; every
 //! site that reports a coded leaf to the reuse term reports it here too
@@ -99,7 +99,7 @@ pub(crate) struct StaticEvidence {
     unit_cols: usize,
     /// Per unit: every cell a candidate (refined rule: refined at the
     /// coding's step, with a zero analysis vector on the 16x16 square
-    /// holding it; scene rule: static).
+    /// holding it).
     eligible: Vec<bool>,
     /// Per unit row: whether any unit of it is eligible.
     eligible_rows: Vec<bool>,
@@ -144,13 +144,9 @@ impl StaticEvidence {
         self.rule = rule;
         self.eligible.clear();
         self.eligible_rows.clear();
+        // The scene rule builds nothing: `decision::is_static` reads the
+        // scene's flags as main does.
         let StaticRule::Refined { step, min_log2 } = rule else {
-            self.unit_shift = 0;
-            self.unit_cols = self.cols;
-            if let Some(pre) = pre {
-                let (analysed_cols, cells) = pre.scene().static_cells();
-                self.fill_scene(analysed_cols, cells);
-            }
             return;
         };
         self.unit_shift = min_log2.saturating_sub(PRE_ANALYSIS_BLOCK_LOG2);
@@ -245,28 +241,10 @@ impl StaticEvidence {
         }
     }
 
-    /// The scene rule's units, the 8x8 cells: `analysed` in raster order on
-    /// a grid `analysed_cols` wide. The analysed grid may be narrower and
-    /// shorter than the coded picture's (padded to the block size): its
-    /// cells beyond are never candidates, as a block reaching outside the
-    /// analysis is never static.
-    fn fill_scene(&mut self, analysed_cols: usize, analysed: impl Iterator<Item = bool>) {
-        let used = analysed_cols.min(self.cols);
-        let mut analysed = analysed;
-        for _ in 0..self.rows {
-            let start = self.eligible.len();
-            self.eligible.extend(analysed.by_ref().take(used));
-            // A wider analysed grid's surplus, then the padding.
-            analysed.by_ref().take(analysed_cols - used).for_each(drop);
-            self.eligible.resize(start + self.cols, false);
-            let any = self.eligible[start..].iter().any(|&eligible| eligible);
-            self.eligible_rows.push(any);
-        }
-    }
-
     /// Whether the coding reads the refined rule (with still neighbours;
     /// the scene rule reads the cells alone): the refined fast path's
     /// evidence, measured against the reference the coding copies from.
+    #[inline]
     pub(crate) fn refined(&self) -> bool {
         matches!(self.rule, StaticRule::Refined { .. })
     }
@@ -282,7 +260,17 @@ impl StaticEvidence {
 
     /// The block at luma (`x`, `y`) of `extent` luma samples was coded,
     /// as a copy where `copy`.
-    pub(crate) fn coded(&mut self, (x, y): (usize, usize), extent: (usize, usize), copy: bool) {
+    #[inline]
+    pub(crate) fn coded(&mut self, origin: (usize, usize), extent: (usize, usize), copy: bool) {
+        // Nothing is tracked under the scene rule or without an eligible
+        // unit: one flag read a coded block.
+        if self.active {
+            self.coded_tracked(origin, extent, copy);
+        }
+    }
+
+    /// [`Self::coded`] while the refined rule tracks neighbours.
+    fn coded_tracked(&mut self, (x, y): (usize, usize), extent: (usize, usize), copy: bool) {
         if !self.tracks_any(y, extent.1) {
             return;
         }
@@ -517,10 +505,12 @@ mod tests {
         // No motion field: no zero vectors, so nothing is static.
         assert!(!map.all_static((0, 0), (1, 1)));
         assert!(!map.all_static((0, 2), (1, 1)));
-        // The scene rule: the analysed cells' flags, the padding row not.
+        // The scene rule builds nothing (`decision::is_static` reads the
+        // scene): no refined verdict, no neighbour state.
         map.begin((32, 24), (Some(&pre), None), StaticRule::Scene);
-        assert!(map.all_static((0, 0), (4, 2)));
-        assert!(!map.all_static((0, 2), (1, 1)));
+        assert!(!map.refined() && !map.all_static((0, 0), (4, 2)));
+        map.coded((0, 0), (16, 16), true);
+        assert_eq!(map.journal, Vec::new());
     }
 
     #[test]

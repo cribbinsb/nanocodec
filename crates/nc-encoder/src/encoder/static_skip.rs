@@ -353,12 +353,13 @@ impl<B: CodecBackend> Encoder<B> {
         (source, reference, recon): (&Source<'_>, &Picture, Option<&mut Picture>),
         (static_block, after_run): (bool, usize),
     ) -> Option<AcceptedSkip> {
-        if let Some(skip) = self.refined_skip(
-            node,
-            frame,
-            Some((source, reference)),
-            (static_block, after_run),
-        ) {
+        // Off, the refined test is not called at all.
+        let refined = static_block && self.frame_decision_params.refined_skip >= 0.5;
+        let pictures = Some((source, reference));
+        if let Some(skip) = refined
+            .then(|| self.refined_skip(node, frame, pictures, (static_block, after_run)))
+            .flatten()
+        {
             return Some(skip);
         }
         let params = &self.frame_decision_params;
@@ -768,7 +769,7 @@ impl<B: CodecBackend> Encoder<B> {
         {
             return None;
         }
-        let static_block = is_static::<B>(&self.static_evidence, sb);
+        let static_block = is_static::<B>(&self.static_evidence, frame.pre, sb);
         if !self.may_offer_static(sb, static_block, true) {
             return None;
         }

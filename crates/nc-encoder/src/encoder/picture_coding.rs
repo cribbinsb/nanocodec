@@ -366,7 +366,8 @@ impl<B: CodecBackend> Encoder<B> {
                 }
                 // A refined run member reads no source (`skip_run.rs`): it is
                 // not fetched for it.
-                let run_static = skip_runs.is_some() && inter.is_some() && self.run_static(&sb);
+                let run_static =
+                    skip_runs.is_some() && inter.is_some_and(|frame| self.run_static(&sb, frame));
                 let refined_member = run_static
                     && inter.is_some_and(|frame| {
                         self.joins_refined_run(&sb, frame, (&run, run_static))

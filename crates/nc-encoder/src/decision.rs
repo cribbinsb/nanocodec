@@ -145,12 +145,27 @@ pub(crate) const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
 /// several readers, evaluated per call they cost a moving clip about 3 %
 /// of its instructions (`frame_cost`, H.264 veryfast, ducks, 093f6729e).
 #[inline]
-pub(crate) fn is_static<B: CodecBackend>(evidence: &StaticEvidence, block: &Block) -> bool {
+pub(crate) fn is_static<B: CodecBackend>(
+    evidence: &StaticEvidence,
+    pre: Option<&PreAnalysis>,
+    block: &Block,
+) -> bool {
+    if evidence.refined() {
+        return refined_static::<B>(evidence, block);
+    }
+    // The scene rule (the fast path off, off the analysed reference, a
+    // moving camera): the scene's flags read as main reads them, inlined
+    // into every reader, with no evidence built for the coding.
+    let ((col, row), (columns, rows)) = analysis_cells::<B>(block);
+    pre.is_some_and(|pre| pre.scene().all_static(col, row, columns, rows))
+}
+
+/// [`is_static`] under the refined rule: refined at this coding's step
+/// with zero vectors (one flag per unit, computed as the coding begins),
+/// then the coded neighbours.
+fn refined_static<B: CodecBackend>(evidence: &StaticEvidence, block: &Block) -> bool {
     let (first, extent) = analysis_cells::<B>(block);
-    // Refined at this coding's step with zero vectors (one flag per cell,
-    // computed as the coding begins), then the coded neighbours.
-    evidence.all_static(first, extent)
-        && (!evidence.refined() || evidence.neighbours_still(first, extent))
+    evidence.all_static(first, extent) && evidence.neighbours_still(first, extent)
 }
 
 /// Whether every 8x8 block covered by `block` is still (static for several
