@@ -394,7 +394,16 @@ def nv12_frames(encode_input, frames: int, feeders: list[FeederCheck] | None = N
                 stop(converter)
             raise
         for index, converter in enumerate(converters):
-            converter.wait()
+            # bounded: a converter whose encoder ended without opening its FIFO (or without
+            # reading it to the end) would wait there forever, with no watchdog left
+            # (external review 2026-12-04)
+            try:
+                converter.wait(timeout=FEEDER_END_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                stop(converter)
+                raise SystemExit(f"NV12 conversion {index} had not ended {FEEDER_END_TIMEOUT_S} s "
+                                 "after its encode ended (the encoder never read its whole "
+                                 "input): stopped") from None
             failure = process_failure(converter, "NV12 conversion",
                                       Path(scratch) / f"nv12-{index}.err")
             if failure:
@@ -417,6 +426,9 @@ def process_failure(process: subprocess.Popen, what: str, stderr: Path) -> str |
     return f"{what} failed (exit {process.returncode}): {said or '(no stderr)'}"
 
 
+#: Seconds an NV12 converter may take to end after its encode ended (it has written every
+#: frame the encoder read by then; it only has to close).
+FEEDER_END_TIMEOUT_S = 30
 #: Seconds a converter has to end on SIGTERM before it is killed: ffmpeg blocked opening a
 #: FIFO restarts the open after a handled signal, so only SIGKILL is sure to end it.
 STOP_TIMEOUT_S = 5
@@ -506,7 +518,10 @@ def supervise(argv: list[str], what: str, feeders: Sequence[FeederCheck] = (),
             watch(process, what, feeders, timeout)
         finally:
             stop(process)
-        failure = first_failure(feeders) if process.returncode else None
+        # whatever the run's own status: a run that "succeeded" on a failed feeder's input
+        # (a short or empty FIFO read to its end) is no result (external review 2026-12-04:
+        # a successful child won the exit race over a feeder that had already failed)
+        failure = first_failure(feeders)
         if failure:
             raise SystemExit(f"{what}: its input feeder failed: {failure}")
         stderr.seek(0)

@@ -370,3 +370,32 @@ def test_the_watchdog_stops_an_encoder_whose_input_never_comes(tmp_path):
 
 def test_a_supervised_run_returns_its_status_and_stderr():
     assert frame_cost.supervise(["sh", "-c", "echo bad >&2; exit 3"], "encode") == (3, "bad\n")
+
+
+def test_a_failed_feeder_fails_a_run_that_exits_with_success():
+    """External review 2026-12-04, reproduced: `supervise(["/bin/true"], "audit", [lambda:
+    "already failed"])` returned (0, ''), a successful child winning the race over its failed
+    feeder."""
+    with pytest.raises(SystemExit, match="its input feeder failed: already failed"):
+        frame_cost.supervise(["/bin/true"], "audit", [lambda: "already failed"])
+
+
+def test_a_converter_whose_encode_ended_without_reading_is_stopped_in_bounded_time(
+        tmp_path, monkeypatch):
+    """External review 2026-12-04: the NV12 teardown waited without bound on a converter
+    whose encode returned success without opening its FIFO."""
+    from nceval import clipframes
+    script = tmp_path / "convert.sh"
+    script.write_text("#!/bin/sh\nfor a; do last=$a; done\necho x > \"$last\"\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(clipframes, "clip_decoder", lambda: script)
+    monkeypatch.setattr(frame_cost, "FEEDER_END_TIMEOUT_S", 1)
+    monkeypatch.setattr(frame_cost, "STOP_TIMEOUT_S", 0.5)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    raw = frame_cost.ClipInfo("c", tmp_path / "c.yuv", 4, 2, 30.0, 3, 100.0)
+    started = time.monotonic()
+    with pytest.raises(SystemExit, match="had not ended 1 s after its encode ended"):
+        with frame_cost.nv12_frames(lambda: raw, 3) as encode_input:
+            encode_input()
+            assert frame_cost.supervise(["/bin/true"], "encode") == (0, "")
+    assert time.monotonic() - started < 10
