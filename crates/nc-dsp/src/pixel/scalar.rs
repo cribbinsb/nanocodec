@@ -22,6 +22,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         ],
         sad_quads_8x8_row,
         sad_8x8_row,
+        sad_ref_sum_8x8_row,
         sad_4x4_macroblock,
         macroblock_sad: None,
         sad_scan_16x16_even_rows,
@@ -89,6 +90,21 @@ fn sad_8x8_row(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, out:
             ref_stride,
             8,
         ));
+    }
+}
+
+fn sad_ref_sum_8x8_row(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    sads: &mut [u16],
+    ref_sums: &mut [u16],
+) {
+    sad_8x8_row(src, src_stride, rf, ref_stride, sads);
+    for (i, sum) in ref_sums.iter_mut().enumerate() {
+        let block = (0..8).flat_map(|y| &rf[8 * i + y * ref_stride..][..8]);
+        *sum = narrow_sad_8x8(block.map(|&v| u32::from(v)).sum());
     }
 }
 

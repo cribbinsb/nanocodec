@@ -285,6 +285,39 @@ impl Dsp {
         }
     }
 
+    /// [`Dsp::sad_8x8_row`] into `sads`, and each `rf` block's sample sum
+    /// into `ref_sums`, from the same loads: with the source block's sum
+    /// (its moments) it gives the block's signed zero-vector change. A sum
+    /// is at most `64 * 255 = 16320`.
+    ///
+    /// # Panics
+    ///
+    /// If either view is smaller than 8 rows of `8 * sads.len()` samples,
+    /// or `ref_sums` is not as long as `sads`.
+    pub fn sad_ref_sum_8x8_row(
+        &self,
+        src: &PlaneView<'_>,
+        rf: &PlaneView<'_>,
+        sads: &mut [u16],
+        ref_sums: &mut [u16],
+    ) {
+        check_covers_row(sads.len(), src, "source");
+        check_covers_row(sads.len(), rf, "reference");
+        assert_eq!(ref_sums.len(), sads.len(), "one sum per SAD");
+        // SAFETY: both views cover the row of blocks and the outputs are
+        // equally long (checked above); the table matches a supported ISA.
+        unsafe {
+            (self.pixel.sad_ref_sum_8x8_row)(
+                src.data(),
+                src.stride(),
+                rf.data(),
+                rf.stride(),
+                sads,
+                ref_sums,
+            );
+        }
+    }
+
     /// The 4x4 SADs of a whole 16x16 block, as four 8x8 blocks in raster
     /// order, each `[top-left, top-right, bottom-left, bottom-right]`: the
     /// same values as two [`Dsp::sad_quads_8x8_row`] calls, behind one check.

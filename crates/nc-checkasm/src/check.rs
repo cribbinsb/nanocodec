@@ -729,6 +729,17 @@ fn check_block_rows(
         candidate.sad_8x8_row(src, rf, &mut got);
         reference.sad_8x8_row(src, rf, &mut want);
         compare("sad_8x8_row", &widen(&got), &widen(&want));
+        let mut got = [vec![0u16; count], vec![0u16; count]];
+        let mut want = got.clone();
+        let [sads, sums] = &mut got;
+        candidate.sad_ref_sum_8x8_row(src, rf, sads, sums);
+        let [sads, sums] = &mut want;
+        reference.sad_ref_sum_8x8_row(src, rf, sads, sums);
+        compare(
+            "sad_ref_sum_8x8_row",
+            &widen(&got.concat()),
+            &widen(&want.concat()),
+        );
     }
 }
 

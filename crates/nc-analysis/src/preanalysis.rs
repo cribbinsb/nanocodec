@@ -101,6 +101,17 @@ pub struct PreAnalysis {
     /// already holds a block as well as this frame's quantizer would code
     /// it, read through [`crate::Residual::block_refined`].
     pub(crate) refined: RefinedRule,
+    /// Each 8x8 block's signed zero-vector change against the same
+    /// reference picture as `blocks`' SADs: the sum of its source samples
+    /// less the sum of the co-located reference samples, raster on the
+    /// `blocks` grid. Measured in the SAD's pass from its loads
+    /// ([`Dsp::sad_ref_sum_8x8_row`]) and the source sum the moments
+    /// already hold. Beside the SAD it tells a coherent change from noise:
+    /// a uniform drift or a smooth pan has `|diff|` close to the SAD, noise
+    /// a `|diff|` far below it. i16: each sum is at most `64 * 255 =
+    /// 16320`, so the difference is within ±16,320. Filled row by row with
+    /// `blocks`; `None` without a reference.
+    pub(crate) reference_sum_diffs: Option<Vec<i16>>,
     /// The marks of the frame's marked luma block rows, where asked for
     /// ([`PrePass::new`]): frame hold's exact-repeat test compares them
     /// with the last coded frame's (`row_marks.rs`). Filled row by row
@@ -187,6 +198,24 @@ impl PreAnalysis {
     #[must_use]
     pub(crate) fn reference_sad(&self, cell: usize) -> Option<u16> {
         self.blocks.cells().get(cell)?.sad_prev()
+    }
+
+    /// Block `cell`'s (raster index) signed zero-vector change against the
+    /// reference picture, source sum less reference sum
+    /// ([`PreAnalysis::reference_sum_diffs`]): with
+    /// [`PreAnalysis::reference_sad`] it tells a coherent change
+    /// (`|diff|` near the SAD) from noise. `None` without a reference or
+    /// outside the grid.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the static accept's coherence test reads it (feature branch)"
+        )
+    )]
+    pub(crate) fn reference_sum_diff(&self, cell: usize) -> Option<i16> {
+        self.reference_sum_diffs.as_ref()?.get(cell).copied()
     }
 
     /// [`PreAnalysis::reference_sad`] summed over the `cells` x `cells`
@@ -401,6 +430,9 @@ pub struct PrePass {
     /// Each block's SAD against the reference: the statistics need only
     /// the total (the scene pass measures its own quadrants).
     sads: Vec<u16>,
+    /// Each reference block's sample sum, from the SAD's loads: the signed
+    /// change's other half ([`PreAnalysis::reference_sum_diffs`]).
+    ref_sums: Vec<u16>,
     /// Static blocks so far: the scene pass's.
     static_count: usize,
     /// The scene's change against the reference's source, for a frame with
@@ -431,6 +463,7 @@ impl PrePass {
             analysis,
             moments: vec![Moments::default(); cols],
             sads: vec![0; cols],
+            ref_sums: vec![0; cols],
             static_count: 0,
             scene: None,
             strips_done: 0,
@@ -492,6 +525,9 @@ impl PrePass {
             let energy = &self.analysis.macroblock_energy;
             self.analysis.chroma_cells = Some(ChromaCells::new(energy.cols(), energy.rows()));
         }
+        if let (Some(_), None) = (prev, &self.analysis.reference_sum_diffs) {
+            self.analysis.reference_sum_diffs = Some(vec![0; cols * self.rows()]);
+        }
         if let (Some(scene), None) = (scene, &self.scene) {
             // The grid lives in the analysis so far: the motion search of
             // the rows already measured judges its gates by it
@@ -551,8 +587,13 @@ impl PrePass {
                 // blocks have no SAD and none is static.
                 if let Some(prev) = prev {
                     let prev = luma_row(prev, row, blocks.clone());
-                    dsp.sad_8x8_row(&part.view, &prev, &mut self.sads[blocks]);
+                    let (sads, sums) = (&mut self.sads[blocks.clone()], &mut self.ref_sums[blocks]);
+                    dsp.sad_ref_sum_8x8_row(&part.view, &prev, sads, sums);
                 }
+            }
+            if let Some(diffs) = self.analysis.reference_sum_diffs.as_mut() {
+                let out = &mut diffs[row * cols..(row + 1) * cols];
+                sum_diff_row(&self.moments, &self.ref_sums, out);
             }
             if let Some(marks) = self.analysis.row_marks.as_mut()
                 && RowMarks::marks_row(row)
@@ -582,6 +623,7 @@ impl PrePass {
         PreAnalysis {
             scene_sads: self.analysis.scene_sads,
             refined: self.analysis.refined,
+            reference_sum_diffs: self.analysis.reference_sum_diffs,
             row_marks: self.analysis.row_marks,
             chroma_mark: self.analysis.chroma_mark,
             chroma_cells: self.analysis.chroma_cells,
@@ -649,9 +691,19 @@ fn whole_frame(
         macroblock_energy,
         scene_sads: None,
         refined: RefinedRule::default(),
+        reference_sum_diffs: None,
         row_marks: None,
         chroma_mark: None,
         chroma_cells: None,
+    }
+}
+
+/// Each block's signed change along a block row: its source sum (from its
+/// moments) less its reference sum. Both are at most `64 * 255 = 16320`,
+/// so each and their difference fit i16.
+fn sum_diff_row(moments: &[Moments], ref_sums: &[u16], out: &mut [i16]) {
+    for ((diff, m), &reference) in out.iter_mut().zip(moments).zip(ref_sums) {
+        *diff = m.sum as i16 - reference as i16;
     }
 }
 
@@ -748,6 +800,79 @@ mod tests {
         pass.finish()
     }
 
+    /// A picture whose luma sample at (x, y) is `luma(x, y)` (chroma flat).
+    fn luma_picture(width: usize, height: usize, luma: impl Fn(usize, usize) -> u8) -> Picture {
+        let mut p = Picture::new(width, height, 16).unwrap();
+        for plane in PlaneIndex::ALL {
+            let mut v = p.plane_mut(plane).view_mut();
+            for y in 0..v.height() {
+                for (x, s) in v.row_mut(y).iter_mut().enumerate() {
+                    *s = if plane == PlaneIndex::Y {
+                        luma(x, y)
+                    } else {
+                        128
+                    };
+                }
+            }
+        }
+        p.extend_borders();
+        p
+    }
+
+    /// Every block's (SAD, signed sum difference) of `cur` against `reference`.
+    fn changes(dsp: &Dsp, cur: &Picture, reference: &Picture) -> Vec<(u16, i16)> {
+        let pre = analyze(dsp, cur, Some((reference, reference)));
+        (0..pre.block_count())
+            .map(|cell| {
+                let sad = pre.reference_sad(cell).expect("a reference");
+                (sad, pre.reference_sum_diff(cell).expect("a reference"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_signed_change_tells_a_coherent_change_from_noise() {
+        // 40 x 24: a partial row of four blocks after the 32-byte groups.
+        let (width, height) = (40, 24);
+        for isa in [Dsp::new().isa(), nc_dsp::Isa::Scalar] {
+            let dsp = Dsp::with_isa(isa).unwrap();
+            // A uniform +3 a sample: diff and SAD are both 64 * 3.
+            let base = luma_picture(width, height, |_, _| 97);
+            let brighter = luma_picture(width, height, |_, _| 100);
+            for (sad, diff) in changes(&dsp, &brighter, &base) {
+                assert_eq!((sad, diff), (192, 192));
+            }
+            // Noise about the same level: each pair of samples moves by +n
+            // and -n, n up to 40.
+            let noise = |x: usize, y: usize| {
+                let n = ((x / 2 * 7 + y * 13) % 41) as u8;
+                if x.is_multiple_of(2) {
+                    100 + n
+                } else {
+                    100 - n
+                }
+            };
+            let noisy = luma_picture(width, height, noise);
+            for (sad, diff) in changes(&dsp, &noisy, &brighter) {
+                assert!(
+                    sad > 64 * 10 && diff.unsigned_abs() < sad / 16,
+                    "{sad} {diff}"
+                );
+            }
+            // A smooth gradient panned one sample: every sample moves by
+            // the gradient's step, so |diff| is the SAD.
+            let gradient = |x: usize, y: usize| (20 + 2 * x + y / 2) as u8;
+            let reference = luma_picture(width, height, gradient);
+            let panned = luma_picture(width, height, |x, y| gradient(x + 1, y));
+            for (sad, diff) in changes(&dsp, &panned, &reference) {
+                assert!(
+                    sad > 0 && diff.unsigned_abs() >= sad * 15 / 16,
+                    "{sad} {diff}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn identical_frames_are_static_and_changes_are_not() {
         let dsp = Dsp::new();
@@ -839,6 +964,7 @@ mod tests {
             macroblock_energy: crate::grid::Grid::filled(0, 0, 0),
             scene_sads: None,
             refined: crate::refined::RefinedRule::default(),
+            reference_sum_diffs: None,
             row_marks: None,
             chroma_mark: None,
             chroma_cells: None,
@@ -857,6 +983,7 @@ mod tests {
             macroblock_energy: Grid::filled(0, 0, 0),
             scene_sads,
             refined: crate::refined::RefinedRule::default(),
+            reference_sum_diffs: None,
             row_marks: None,
             chroma_mark: None,
             chroma_cells: None,

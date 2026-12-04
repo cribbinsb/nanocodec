@@ -197,6 +197,7 @@ mod tests {
             scene_sads: None,
             refined: crate::refined::RefinedRule::default(),
             row_marks: None,
+            reference_sum_diffs: None,
             chroma_mark: None,
             chroma_cells: None,
             macroblock_energy: crate::preanalysis::macroblock_energies(&blocks),

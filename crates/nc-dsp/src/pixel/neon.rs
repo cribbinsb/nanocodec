@@ -16,13 +16,13 @@
 
 use core::arch::aarch64::{
     int16x8_t, uint8x8_t, uint8x16_t, uint16x4_t, uint16x8_t, vabal_u8, vabdq_u8, vabsq_s16,
-    vaddlvq_u16, vaddq_s16, vaddq_u16, vaddv_u16, vaddvq_u16, vaddvq_u32, vand_u16, vbslq_u32,
-    vcle_u16, vcltq_u16, vcombine_s16, vcreate_u8, vcreate_u16, vdup_n_u16, vdupq_n_u8,
-    vdupq_n_u16, vdupq_n_u32, vextq_u32, vget_low_s16, vget_low_u16, vgetq_lane_u32, vld1_u8,
-    vld1q_u8, vld1q_u16, vld1q_u32, vmaxv_u16, vminq_u16, vmovl_high_s16, vmovl_s16, vpadalq_u8,
-    vpadalq_u16, vpaddlq_u16, vpaddq_u16, vpmaxq_u16, vreinterpretq_s16_u16, vreinterpretq_u16_s16,
-    vreinterpretq_u16_u32, vreinterpretq_u32_s32, vreinterpretq_u32_u16, vst1_u16, vst1q_u16,
-    vst1q_u32, vsubl_u8, vsubq_s16, vuzp1q_s16, vuzp2q_s16, vzip1q_u32,
+    vaddlvq_u16, vaddq_s16, vaddq_u16, vaddv_u16, vaddvq_u16, vaddvq_u32, vaddw_u8, vand_u16,
+    vbslq_u32, vcle_u16, vcltq_u16, vcombine_s16, vcreate_u8, vcreate_u16, vdup_n_u16, vdupq_n_u8,
+    vdupq_n_u16, vdupq_n_u32, vextq_u32, vget_high_u16, vget_low_s16, vget_low_u16, vgetq_lane_u32,
+    vld1_u8, vld1q_u8, vld1q_u16, vld1q_u32, vmaxv_u16, vminq_u16, vmovl_high_s16, vmovl_s16,
+    vpadalq_u8, vpadalq_u16, vpaddlq_u16, vpaddq_u16, vpmaxq_u16, vreinterpretq_s16_u16,
+    vreinterpretq_u16_s16, vreinterpretq_u16_u32, vreinterpretq_u32_s32, vreinterpretq_u32_u16,
+    vst1_u16, vst1q_u16, vst1q_u32, vsubl_u8, vsubq_s16, vuzp1q_s16, vuzp2q_s16, vzip1q_u32,
 };
 
 use super::{
@@ -53,6 +53,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         ],
         sad_quads_8x8_row,
         sad_8x8_row,
+        sad_ref_sum_8x8_row,
         sad_4x4_macroblock,
         macroblock_sad: Some(macroblock_sad),
         sad_scan_16x16_even_rows,
@@ -370,6 +371,71 @@ unsafe fn sad_8x8_row(
             lanes = vabal_u8(lanes, a, b);
         }
         *sad = vaddvq_u16(lanes);
+    }
+}
+
+/// [`sad_8x8_row`] plus each reference block's sample sum: pair sums of
+/// the reference row already loaded accumulate beside the differences'
+/// (eight rows: at most 4080 a lane) and reduce the same way (at most
+/// 16320).
+#[target_feature(enable = "neon")]
+unsafe fn sad_ref_sum_8x8_row(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    sads: &mut [u16],
+    ref_sums: &mut [u16],
+) {
+    let (groups, tail) = sads.as_chunks_mut::<4>();
+    let (sum_groups, sum_tail) = ref_sums.as_chunks_mut::<4>();
+    for (g, (sads, sums)) in groups.iter_mut().zip(sum_groups).enumerate() {
+        let column = 32 * g;
+        let mut halves = [vdupq_n_u16(0); 2];
+        let mut sum_halves = [vdupq_n_u16(0); 2];
+        for y in 0..8 {
+            for (h, (half, sum_half)) in halves.iter_mut().zip(&mut sum_halves).enumerate() {
+                let at = column + 16 * h;
+                // SAFETY: four adjacent 8x8 blocks cover 32 bytes of every
+                // row in both slices (kernel contract).
+                let (a, b) = unsafe {
+                    (
+                        vld1q_u8(src.as_ptr().add(at + y * src_stride)),
+                        vld1q_u8(rf.as_ptr().add(at + y * ref_stride)),
+                    )
+                };
+                *half = vpadalq_u8(*half, vabdq_u8(a, b));
+                *sum_half = vpadalq_u8(*sum_half, b);
+            }
+        }
+        let pairs = vpaddq_u16(halves[0], halves[1]);
+        let sum_pairs = vpaddq_u16(sum_halves[0], sum_halves[1]);
+        // Low half: the four SADs; high half: the four sums.
+        let blocks = vpaddq_u16(pairs, sum_pairs);
+        // SAFETY: the four u16 SADs and the four u16 sums are 8 writable
+        // bytes each.
+        unsafe {
+            vst1_u16(sads.as_mut_ptr(), vget_low_u16(blocks));
+            vst1_u16(sums.as_mut_ptr(), vget_high_u16(blocks));
+        }
+    }
+    for (i, (sad, sum)) in tail.iter_mut().zip(sum_tail).enumerate() {
+        let column = 32 * groups.len() + 8 * i;
+        let (mut lanes, mut sum_lanes) = (vdupq_n_u16(0), vdupq_n_u16(0));
+        for y in 0..8 {
+            // SAFETY: block i of the tail covers 8 bytes of every row in
+            // both slices (kernel contract).
+            let (a, b) = unsafe {
+                (
+                    vld1_u8(src.as_ptr().add(column + y * src_stride)),
+                    vld1_u8(rf.as_ptr().add(column + y * ref_stride)),
+                )
+            };
+            lanes = vabal_u8(lanes, a, b);
+            sum_lanes = vaddw_u8(sum_lanes, b);
+        }
+        *sad = vaddvq_u16(lanes);
+        *sum = vaddvq_u16(sum_lanes);
     }
 }
 

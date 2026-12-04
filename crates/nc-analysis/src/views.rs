@@ -632,6 +632,7 @@ impl PreAnalysis {
             static_fraction: static_share,
             scene_sads,
             refined: crate::refined::RefinedRule::default(),
+            reference_sum_diffs: None,
             row_marks: None,
             chroma_mark: None,
             chroma_cells: None,

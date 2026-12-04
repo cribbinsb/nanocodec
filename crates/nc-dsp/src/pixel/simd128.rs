@@ -53,6 +53,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         ],
         sad_quads_8x8_row,
         sad_8x8_row,
+        sad_ref_sum_8x8_row,
         sad_4x4_macroblock,
         macroblock_sad: None,
         sad_scan_16x16_even_rows,
@@ -397,6 +398,79 @@ unsafe fn sad_8x8_row(
             lanes = u16x8_add(lanes, abs_diff_widened(a, b));
         }
         *sad = super::narrow_sad_8x8(sum_u32_lanes(u32x4_extadd_pairwise_u16x8(lanes)));
+    }
+}
+
+/// [`sad_8x8_row`] plus each reference block's sample sum: pair sums of
+/// the reference chunk already loaded accumulate beside the differences'
+/// (eight rows: at most 4080 a lane) and reduce the same way (at most
+/// 16320, so it narrows to u16 unchanged).
+#[target_feature(enable = "simd128")]
+unsafe fn sad_ref_sum_8x8_row(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    sads: &mut [u16],
+    ref_sums: &mut [u16],
+) {
+    let (groups, tail) = sads.as_chunks_mut::<4>();
+    let (sum_groups, sum_tail) = ref_sums.as_chunks_mut::<4>();
+    for (g, (sads, sums)) in groups.iter_mut().zip(sum_groups).enumerate() {
+        let column = 32 * g;
+        let mut halves = [u16x8_splat(0); 2];
+        let mut sum_halves = [u16x8_splat(0); 2];
+        for y in 0..8 {
+            for (h, (half, sum_half)) in halves.iter_mut().zip(&mut sum_halves).enumerate() {
+                let at = column + 16 * h;
+                // SAFETY: four adjacent 8x8 blocks cover 32 bytes of every
+                // row in both slices (kernel contract).
+                let (a, b) = unsafe {
+                    (
+                        v128_load(src.as_ptr().add(at + y * src_stride).cast()),
+                        v128_load(rf.as_ptr().add(at + y * ref_stride).cast()),
+                    )
+                };
+                *half = u16x8_add(*half, abs_diff_widened(a, b));
+                *sum_half = u16x8_add(*sum_half, u16x8_extadd_pairwise_u8x16(b));
+            }
+        }
+        let blocks = |[low, high]: [v128; 2]| {
+            let (low, high) = (
+                u32x4_extadd_pairwise_u16x8(low),
+                u32x4_extadd_pairwise_u16x8(high),
+            );
+            i32x4_add(
+                i32x4_shuffle::<0, 2, 4, 6>(low, high),
+                i32x4_shuffle::<1, 3, 5, 7>(low, high),
+            )
+        };
+        // Low half: the four SADs; high half: the four sums.
+        let packed = u16x8_narrow_i32x4(blocks(halves), blocks(sum_halves));
+        // SAFETY: the four u16 SADs and the four u16 sums are 8 writable
+        // bytes each.
+        unsafe {
+            v128_store64_lane::<0>(packed, sads.as_mut_ptr().cast());
+            v128_store64_lane::<1>(packed, sums.as_mut_ptr().cast());
+        }
+    }
+    for (i, (sad, sum)) in tail.iter_mut().zip(sum_tail).enumerate() {
+        let column = 32 * groups.len() + 8 * i;
+        let (mut lanes, mut sum_lanes) = (u16x8_splat(0), u16x8_splat(0));
+        for y in 0..8 {
+            // SAFETY: block i of the tail covers 8 bytes of every row in
+            // both slices (kernel contract).
+            let (a, b) = unsafe {
+                (
+                    v128_load64_zero(src.as_ptr().add(column + y * src_stride).cast()),
+                    v128_load64_zero(rf.as_ptr().add(column + y * ref_stride).cast()),
+                )
+            };
+            lanes = u16x8_add(lanes, abs_diff_widened(a, b));
+            sum_lanes = u16x8_add(sum_lanes, u16x8_extadd_pairwise_u8x16(b));
+        }
+        *sad = super::narrow_sad_8x8(sum_u32_lanes(u32x4_extadd_pairwise_u16x8(lanes)));
+        *sum = super::narrow_sad_8x8(sum_u32_lanes(u32x4_extadd_pairwise_u16x8(sum_lanes)));
     }
 }
 
