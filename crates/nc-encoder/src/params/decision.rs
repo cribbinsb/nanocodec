@@ -239,14 +239,6 @@ param_group! {
         // early test"): one threshold, in dead zones.
         early_skip: 0.0, [0.0, 4.0],
             "the skip test at the codec's skip vector, offered to a whole superblock before its partition plan and mode decision: 0 = off, else the multiple of the frame quantizer's dead zone within which the low frequencies of the candidate's residual must lie for the block to be coded as skips: higher skips more (faster, coarser)",
-        // Which zero zone the early test's SAD levels read (its accept gate
-        // and reject, `encoder/static_skip.rs` "The early test"): the
-        // codec's quantiser zone with a preset's widening (1, as shipped) or
-        // its dead zone at the frame's step (0). The test asks whether the
-        // residual would quantise to nothing at that step; a widened zone is
-        // the quantiser's rate and speed setting.
-        early_skip_quantizer_zone: 1.0, [0.0, 1.0],
-            "the zero zone the early skip test's SAD levels read: 1 the codec's quantiser zone including a preset's widening of it (`h264.inter_zero_luma_scale`), 0 the codec's own dead zone at the frame's step: 0 skips less where a preset widens its zone",
         static_skip_chroma_scale: 1.0, [0.25, 4.0],
             "the shared static test's chroma bounds, as a multiple of its luma scale (`decision.static_skip`): higher skips more",
         static_zero_vector: 0.0, [0.0, 1.0],

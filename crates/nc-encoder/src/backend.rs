@@ -230,20 +230,6 @@ pub enum FilterWork {
     SignalledOnly,
 }
 
-/// Which zero zone [`CodecBackend::static_sad_limits`] bounds: the one the
-/// codec's quantiser applies under the preset, or the codec's own dead zone
-/// at the frame's step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ZeroZone {
-    /// What the codec's quantiser leaves uncoded under the preset,
-    /// including a preset's widening of it (H.264's
-    /// `h264.inter_zero_luma_scale`): a rate and speed setting.
-    Quantizer,
-    /// What quantises to nothing at the frame's step: the codec's dead
-    /// zone, with no preset widening.
-    DeadZone,
-}
-
 /// The planes [`CodecBackend::predict_at`] predicts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkipPlanes {
@@ -1197,12 +1183,10 @@ pub trait CodecBackend {
     /// 8x8 chroma block within which the frame quantizer leaves the
     /// zero-vector residual uncoded (H.264's static skip bounds, the
     /// definition every codec shares), before the preset's scale
-    /// (`decision.static_skip`), of `zone`. By default those of
+    /// (`decision.static_skip`). By default those of
     /// [`CodecBackend::dead_zones`] while the codec
-    /// [`CodecBackend::takes_static_skips`], for either zone: only a codec
-    /// whose preset widens its quantiser's zero zone answers them apart.
-    fn static_sad_limits(&self, zone: ZeroZone) -> Option<[u32; 3]> {
-        let _ = zone;
+    /// [`CodecBackend::takes_static_skips`].
+    fn static_sad_limits(&self) -> Option<[u32; 3]> {
         self.takes_static_skips()
             .then(|| self.dead_zones())
             .flatten()

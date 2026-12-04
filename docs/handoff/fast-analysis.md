@@ -1260,6 +1260,12 @@ same as the widened zone within 0.1. So the half that `h264.inter_zero_luma_scal
 outside the early form's SAD levels: in the static background's test the early offer runs
 first at a zero candidate (`static_background`, the quantiser's zone at
 `decision.static_skip`) or in the quantiser itself. Not screened.
+The static background's test on the dead zone too (both bounds unwidened, early test on;
+fast loops against main): fast dJ +0.33 %, instructions -6.21 %, score -1.39 [-2.91, -0.24],
+meva_hospital still +5.79 %; faster -1.38 [-3.43, +0.26]; veryfast -0.68 [-2.40, +0.78]. Neither
+zero bound carries the loss, so the half `h264.inter_zero_luma_scale` explains is the
+quantiser's own widening. Line finished: the switch and the `ZeroZone` argument are deleted
+again (no preset used them).
 
 **The other codecs (2026-12-04).** Fast loops of `decision.early_skip=1` (16 clips,
 instructions, ranking only; base fe882a070 unless noted), score [95 %] and dJ: AV1 medium

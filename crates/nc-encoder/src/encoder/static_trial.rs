@@ -6,7 +6,7 @@
 
 use super::search_seeds::{square_search_sad, square_search_vector};
 use super::{Encoder, FrameInputs};
-use crate::backend::{BlockDecision, CodecBackend, SkipPlanes, ZeroZone};
+use crate::backend::{BlockDecision, CodecBackend, SkipPlanes};
 use crate::decision::PRE_ANALYSIS_BLOCK_LOG2;
 use crate::labels::{NO_SKIP_VECTOR, SkipVectorEvidence, StaticTrialLabel};
 use crate::mv::Mv;
@@ -102,10 +102,7 @@ impl<B: CodecBackend> Encoder<B> {
         let label = StaticTrialLabel {
             sads,
             low,
-            limits: self
-                .backend
-                .static_sad_limits(ZeroZone::Quantizer)
-                .unwrap_or([0; 3]),
+            limits: self.backend.static_sad_limits().unwrap_or([0; 3]),
             dead_zones: self.backend.dead_zones().unwrap_or([f32::NAN; 2]),
             step: self.sample_step(self.frame_quantizer) as f32,
             lambda: self.backend.lambda(),

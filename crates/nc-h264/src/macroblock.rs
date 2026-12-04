@@ -480,18 +480,6 @@ impl MbQuantizers {
         self.inter_zero_limits
     }
 
-    /// [`Self::inter_zero_limits`] without the preset's widening
-    /// (`luma_zero_scale`, `chroma_zero_scale` of [`Self::new`]): the
-    /// inter quantisers' own zero-residual SAD bounds.
-    pub fn inter_dead_zone_limits(&self) -> [u32; 3] {
-        let (luma, chroma) = self.for_kind(ResidualKind::Inter);
-        [
-            luma.zero_sad_threshold_4x4(),
-            chroma.zero_sad_threshold_4x4(),
-            chroma.zero_sad_threshold_chroma_dc(),
-        ]
-    }
-
     /// Quantisers for luma QP `qp`, with sparse-residual elimination
     /// thresholds `elimination` and inter rounding `1 / inter_rounding_divisor`.
     pub fn new(
@@ -1153,11 +1141,6 @@ mod tests {
                 assert_eq!(
                     cached.inter_zero_limits, legacy,
                     "QP {qp}, divisor {divisor}"
-                );
-                assert_eq!(
-                    cached.inter_dead_zone_limits(),
-                    legacy,
-                    "QP {qp}, divisor {divisor}: unwidened"
                 );
             }
         }
