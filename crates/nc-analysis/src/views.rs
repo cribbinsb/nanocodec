@@ -589,8 +589,9 @@ impl<'a> RefinedCells<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct RefinedRow<'a> {
     blocks: &'a [BlockStats],
-    /// Each cell's signed change, beside `blocks`' SADs (empty without a
-    /// reference).
+    /// Each cell's signed change, beside `blocks`' SADs: empty where
+    /// pre-analysis did not measure it (no reference, or no coding reads a
+    /// drift bound: `PrePass::set_sum_diffs`), which reads as no drift.
     diffs: &'a [i16],
     limit: RefinedLimit,
 }
@@ -601,11 +602,12 @@ impl RefinedRow<'_> {
     #[inline]
     #[must_use]
     pub fn get(&self, col: usize) -> bool {
-        // The SAD and the signed change come from one measurement against
-        // one reference: one is present exactly when the other is.
-        let (Some(block), Some(&diff)) = (self.blocks.get(col), self.diffs.get(col)) else {
+        let Some(block) = self.blocks.get(col) else {
             return false;
         };
+        // Not measured: the SAD and luma terms alone (the drift bound is
+        // off, or nothing reads this rule).
+        let diff = self.diffs.get(col).copied().unwrap_or(0);
         block
             .sad_prev()
             .is_some_and(|sad| self.limit.admits(sad, block.sum, diff))

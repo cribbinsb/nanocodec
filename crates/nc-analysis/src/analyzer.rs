@@ -435,6 +435,13 @@ impl Analyzer {
         self.pre_extras.chroma_cells = enabled;
     }
 
+    /// Whether pre-analysis measures each cell's signed zero-vector change
+    /// ([`preanalysis::PrePass::set_sum_diffs`]): for a coding that reads the
+    /// refined rule (`refined.rs`), whose cells need it.
+    pub fn set_sum_diffs(&mut self, enabled: bool) {
+        self.pre_extras.sum_diffs = enabled;
+    }
+
     /// Whether normal inter frames receive external HME centres
     /// ([`Analyzer::analyze_written_spatial`]), so [`Analyzer::pre_analyze_next`]
     /// and unreferenced initial frames skip building pyramid levels up front.

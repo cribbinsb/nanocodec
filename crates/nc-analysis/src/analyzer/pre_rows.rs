@@ -45,6 +45,7 @@ impl Analyzer {
     pub(super) fn start_pre(&self, source_noise: f32) -> PreRun {
         let mut pass = preanalysis::PrePass::new(self.size, self.pre_extras.row_marks);
         pass.set_chroma_cells(self.pre_extras.chroma_cells);
+        pass.set_sum_diffs(self.pre_extras.sum_diffs);
         PreRun { pass, source_noise }
     }
 

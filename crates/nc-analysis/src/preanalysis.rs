@@ -66,6 +66,8 @@ pub struct PreExtras {
     pub row_marks: bool,
     /// The whole units' chroma cells ([`PrePass::set_chroma_cells`]).
     pub chroma_cells: bool,
+    /// Each cell's signed zero-vector change ([`PrePass::set_sum_diffs`]).
+    pub sum_diffs: bool,
 }
 
 /// Frame-level results of pre-analysis.
@@ -438,6 +440,9 @@ pub struct PrePass {
     strips_done: usize,
     /// Whether the pass measures the chroma cells ([`Self::set_chroma_cells`]).
     chroma: bool,
+    /// Whether the pass measures each cell's signed change
+    /// ([`Self::set_sum_diffs`]).
+    sum_diffs: bool,
 }
 
 impl PrePass {
@@ -464,6 +469,7 @@ impl PrePass {
             scene: None,
             strips_done: 0,
             chroma: false,
+            sum_diffs: false,
         }
     }
 
@@ -472,6 +478,15 @@ impl PrePass {
     /// is measured.
     pub fn set_chroma_cells(&mut self, on: bool) {
         self.chroma = on;
+    }
+
+    /// Measure each cell's signed zero-vector change too
+    /// ([`PreAnalysis::reference_sum_diffs`]): for a frame whose coding reads
+    /// the refined rule (`refined.rs`). Elsewhere the SAD kernel alone runs
+    /// and nothing is stored, so a coding without the rule pays nothing for
+    /// it. Set before any row is measured.
+    pub fn set_sum_diffs(&mut self, on: bool) {
+        self.sum_diffs = on;
     }
 
     /// Record the mark of the frame's chroma ([`PreAnalysis::chroma_mark`]).
@@ -521,7 +536,7 @@ impl PrePass {
             let energy = &self.analysis.macroblock_energy;
             self.analysis.chroma_cells = Some(ChromaCells::new(energy.cols(), energy.rows()));
         }
-        if let (Some(_), None) = (prev, &self.analysis.reference_sum_diffs) {
+        if let (true, Some(_), None) = (self.sum_diffs, prev, &self.analysis.reference_sum_diffs) {
             self.analysis.reference_sum_diffs = Some(vec![0; cols * self.rows()]);
         }
         if let (Some(scene), None) = (scene, &self.scene) {
@@ -583,8 +598,17 @@ impl PrePass {
                 // blocks have no SAD and none is static.
                 if let Some(prev) = prev {
                     let prev = luma_row(prev, row, blocks.clone());
-                    let (sads, sums) = (&mut self.sads[blocks.clone()], &mut self.ref_sums[blocks]);
-                    dsp.sad_ref_sum_8x8_row(&part.view, &prev, sads, sums);
+                    let sads = &mut self.sads[blocks.clone()];
+                    if self.sum_diffs {
+                        dsp.sad_ref_sum_8x8_row(
+                            &part.view,
+                            &prev,
+                            sads,
+                            &mut self.ref_sums[blocks],
+                        );
+                    } else {
+                        dsp.sad_8x8_row(&part.view, &prev, sads);
+                    }
                 }
             }
             if let Some(diffs) = self.analysis.reference_sum_diffs.as_mut() {
@@ -790,6 +814,7 @@ mod tests {
             },
         );
         let mut pass = PrePass::new(size, false);
+        pass.set_sum_diffs(true);
         let mut half = Pyramid::new(size.0, size.1).unwrap();
         let rows = pass.rows();
         pass.run_to(dsp, (&mut fetch, against), rows, half.half_to_fill());
