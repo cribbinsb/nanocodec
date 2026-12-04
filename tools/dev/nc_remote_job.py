@@ -124,6 +124,11 @@ IMDS = "http://169.254.169.254/latest"
 NOTICE_POLL_SECONDS = 10
 
 
+#: How a job's COMMAND runs: with pipefail, a pipeline's status is its failing stage's, not
+#: its last stage's (2026-12-04: `cargo test ... | grep FAILED` printed 2 failed VVC tests,
+#: then "exit 0").
+JOB_SHELL = ("bash", "-o", "pipefail", "-c")
+
 def say(message: str) -> None:
     print(f"[nc-remote] {message}", file=sys.stderr, flush=True)
 
@@ -618,7 +623,8 @@ def main() -> int:
     if free < LOW_DISK_BYTES:
         print(f"[nc-remote] warning: {free >> 30} GiB free on the box", file=sys.stderr)
     running = job_dir / "running.json"
-    process = subprocess.Popen(["bash", "-c", command], cwd=src, stdin=subprocess.DEVNULL,
+    process = subprocess.Popen([*JOB_SHELL, command], cwd=src,
+                               stdin=subprocess.DEVNULL,
                                env=job_env(target, commit, jobs, extra), start_new_session=True)
     running.write_text(json.dumps({"slot": slot_name, "pid": process.pid, "command": command,
                                    "started": now(), "tree": tree_key}))

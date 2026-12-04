@@ -814,8 +814,16 @@ environment_incomplete() {
 # tools/ci/wasm_conformance.sh run here) is named in the summary line, beside whatever
 # else failed.
 report_failure() {  # report_failure WHAT HEAD BASE LOG
-    local what=$1
+    local what=$1 failed
     grep -q 'ENVIRONMENT INCOMPLETE' "$4" && what+=" [ENVIRONMENT INCOMPLETE too: listed last]"
+    # Loud, not only a list entry: 2026-12-04, two VVC round-trip tests failed every verify
+    # on main for 11 hours, listed in run/fix-forward with nobody alerted (nceval.heartbeat:
+    # alerts.log and the journal; the progress check prints verify_state.py failures).
+    failed=$(python3 "$repo_root/tools/dev/verify_state.py" summary "$4" 2>/dev/null) ||
+        failed="(unread)"
+    PYTHONPATH=$repo_root/eval python3 -m nceval.heartbeat alert "land.sh-verify" \
+        "$what at ${2:0:9}: $failed (log $4)" || true
+    printf '== %s: %s\n' "$what" "$failed" >&2
     printf '== %s at %s (since %s): the last %d lines of %s\n' \
         "$what" "${2:0:9}" "${3:0:9}" "$FAILURE_TAIL" "$4" >&2
     tail -n "$FAILURE_TAIL" "$4" >&2
