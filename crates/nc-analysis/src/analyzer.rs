@@ -368,18 +368,9 @@ impl Analyzer {
     /// Out-of-range window sizes are clamped.
     pub fn set_search_config(&mut self, config: SearchConfig) {
         let (per_bit, audit_frame) = (self.search.mv_cost_per_bit, self.search.predict.audit.frame);
-        let disposable = self.search.static_cells.disposable;
         self.search = config.clamped();
         self.search.mv_cost_per_bit = per_bit;
         self.search.predict.audit.frame = audit_frame;
-        self.search.static_cells.disposable = disposable;
-    }
-
-    /// Whether the next frame is disposable (no later frame references
-    /// it): mostly static superblocks may narrow their window there
-    /// (`motion::StaticCellConfig`).
-    pub fn set_disposable_frame(&mut self, disposable: bool) {
-        self.search.static_cells.disposable = disposable;
     }
 
     /// Whether the next frame is one the predictive search audits (a base

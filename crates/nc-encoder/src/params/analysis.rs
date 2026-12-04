@@ -77,11 +77,6 @@ param_group! {
             "1: the predictive search's descent steps and coarse-walk budget grow with the reference distance",
         predict_audit: 0.0, [0.0, 1.0],
             "1: on base frames a learned share of superblocks also runs the hierarchical search, keeps the better vectors, and the share rises where that search wins",
-        // Off until screened (`nc_analysis::motion` `static_cells.rs`).
-        static_cell_window: 0.0, [0.0, 2.0],
-            "1: on disposable frames, a superblock whose share of static 16x16 cells (pre-analysis) is at least `static_cell_share` measures only its full-pel window's centre and the zero vector (its candidates and quadrant search unchanged); 2: on every inter frame; 0: off",
-        static_cell_share: 0.5, [0.0, 1.0],
-            "the least share of a superblock's 16x16 cells that are static for `static_cell_window` to narrow its window: lower narrows more superblocks",
         search_compare: 0.0, [0.0, 1.0],
             "Diagnostic: 1 runs both the predictive and the hierarchical search on every superblock on the hierarchical path and records them in the label dump (`sb/search_compare`); the stream is `analysis.predict`'s search",
         hme_level1_max_variance: 0.0, [0.0, 10000.0],
@@ -245,12 +240,6 @@ impl AnalysisParams {
                 },
                 compare: self.search_compare >= 0.5,
                 ..nc_analysis::motion::PredictConfig::default()
-            },
-            static_cells: nc_analysis::motion::StaticCellConfig {
-                min_share: (self.static_cell_window >= 0.5).then_some(self.static_cell_share),
-                every_frame: self.static_cell_window >= 1.5,
-                // Frame-dependent: set per frame by the encoder.
-                disposable: false,
             },
             // Frame-dependent: the frame's λ, set per frame.
             mv_cost_per_bit: 0.0,

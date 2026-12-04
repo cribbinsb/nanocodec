@@ -31,7 +31,6 @@
 
 use nc_common::PlaneView;
 
-use super::static_cells::Window;
 use super::{AT_32, FINE_LIMIT, SB, SbBest, SbSearchContext};
 use crate::mv::Mv;
 
@@ -64,7 +63,7 @@ impl SbSearchContext<'_, '_> {
     pub(super) fn quadrant_search(
         &self,
         src: &PlaneView<'_>,
-        (centre, window): (Mv, Window),
+        centre: Mv,
         visible: &[u16; 64],
         best: &mut SbBest,
         tried: &[Mv],
@@ -93,7 +92,7 @@ impl SbSearchContext<'_, '_> {
             let mv = self
                 .quadrant_vector((x / 2, y / 2), centre)
                 .clamped(FINE_LIMIT);
-            let measured = window.measured(config, centre, mv)
+            let measured = config.in_window(Mv::new(mv.x - centre.x, mv.y - centre.y))
                 || tried.contains(&mv)
                 || more[..count].contains(&mv);
             if !measured {

@@ -50,7 +50,6 @@ use std::cell::Cell;
 use nc_common::PlaneView;
 
 use super::level_search::Walk;
-use super::static_cells::Window;
 use super::{
     AT_16, AT_64, FINE_LIMIT, HME_SCALE, HmeSads, HmeSeed, HmeTrace, SB, SbBest, SbSearchContext,
     to_quarter, unpack,
@@ -329,7 +328,7 @@ impl SbSearchContext<'_, '_> {
                 quarter: to_quarter(centre).scaled(HME_SCALE),
             },
         );
-        self.sub_superblock(src, (centre, Window::Configured), &visible, &mut best, free);
+        self.sub_superblock(src, centre, &visible, &mut best, free);
         Predicted {
             best,
             centre,
@@ -435,7 +434,7 @@ impl SbSearchContext<'_, '_> {
                 quarter: quarter_luma,
             },
         );
-        self.sub_superblock(src, (end, Window::Configured), visible, &mut best, free);
+        self.sub_superblock(src, end, visible, &mut best, free);
         Predicted {
             best,
             centre: end,
