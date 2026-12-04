@@ -545,7 +545,7 @@ docs/analysis/static-noise-2026-11-14.md.
   - Webcam: AV1 1000 kbps 476 → 285 kbps at −0.07 dB against uncapped; 300 kbps 247 → 204 kbps at +0.07 dB.
   - Partition bits rise from 0.4% to 1.6% of P bits.
   - HEVC loses 0.44 dB at 1 Mbps with it: leave HEVC off.
-- **`rate.noise_floor_scale` (k) with `rate.quality_floor_cadence` 1.**
+- **`rate.noise_floor_scale` (k) with `rate.quality_floor_cadence` 1.** (Removed 2026-12-04 (source-history removal step 2, `docs/handoff/source-history-removal.md`); history below.)
   - Finest step = k × the running sigma of zero-vector blocks; it lifts on frames with under 25% still
     blocks.
   - This is what makes a still scene undershoot. With the skip, k 16 codes synthetic stills at 5-7% of a

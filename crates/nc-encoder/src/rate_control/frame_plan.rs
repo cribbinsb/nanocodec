@@ -4,8 +4,7 @@
 
 use super::{
     Complexity, ForcedQuantizer, FrameCoding, HELD_TIME_FRAMES, INTER_MODEL, InFrameBounds,
-    KEY_MODEL, LayerShare, RECODE_EXPONENT_RANGE, RESIDUAL_SIGMA_SMOOTHING, RateController,
-    RatePlanTrace,
+    KEY_MODEL, LayerShare, RECODE_EXPONENT_RANGE, RateController, RatePlanTrace,
 };
 use crate::layer::LayerPosition;
 use crate::qp_cadence::{MotionHint, QP_UNITS_PER_OCTAVE, nearest_quantizer, step_ratio};
@@ -132,11 +131,6 @@ impl RateController {
             goal
         }
         .clamp(self.settings.min, self.settings.max);
-        if let Some(sigma) = hint.residual_sigma {
-            self.stats.residual_sigma +=
-                RESIDUAL_SIGMA_SMOOTHING * (sigma - self.stats.residual_sigma);
-        }
-        self.quality_floor.observe(key, hint.residual_sigma);
         let floor = self.quality_floor();
         let (level, share_capped) = self.share_bounded_level(key, level, floor, share);
         let offset = self.frame_offset(key, layer, index, strength);

@@ -575,7 +575,6 @@ impl SpatialSession {
         let mut recoded_frames = 0u64;
         let mut key_loan_bits = 0.0f64;
         let mut out_q = s0.current_quantizer;
-        let mut residual_sigma = s0.residual_sigma;
         for sid in 0..self.config.layers {
             let st = self.layer_rate_control_stats(active, sid)?;
             peak_overflows += st.peak_overflows;
@@ -584,9 +583,6 @@ impl SpatialSession {
             key_loan_bits += st.key_loan_bits;
             if sid == self.output_spatial_id && st.frames > 0 {
                 out_q = st.current_quantizer;
-            }
-            if st.frames > 0 {
-                residual_sigma = st.residual_sigma;
             }
         }
         Some(RateControlStats {
@@ -603,7 +599,6 @@ impl SpatialSession {
             dropped_frames: s0.dropped_frames,
             recoded_frames,
             key_loan_bits,
-            residual_sigma,
             plan: s0.plan,
         })
     }

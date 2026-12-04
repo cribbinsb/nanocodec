@@ -23,7 +23,6 @@ use core::ops::Range;
 use nc_common::{Picture, PlaneIndex, Result, SourceFetch};
 use nc_dsp::Dsp;
 use nc_dsp::resample::resample_plane;
-use std::cell::OnceCell;
 
 use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
@@ -36,7 +35,6 @@ use crate::noise;
 use crate::preanalysis::{self, PreAnalysis, PreExtras};
 use crate::pyramid::Pyramid;
 use crate::still::{StillConfig, StillMap, StillTracker};
-use crate::still_change::StillChangeCounts;
 
 mod frame_motion;
 mod pre_rows;
@@ -867,7 +865,6 @@ impl Analyzer {
                 global,
                 compensable,
                 still_evidence,
-                still_counts: OnceCell::new(),
             }
         });
         if let Some(motion) = motion.as_ref().filter(|_| self.search.predict.audit.frame) {
@@ -1003,11 +1000,7 @@ fn frame_noise(
     let Some(runs) = adjacent_motion.and_then(|m| m.still_changes(pre)) else {
         return (noise_hint, measured_before);
     };
-    let mut counts = StillChangeCounts::default();
-    let measured = noise::frame_sigma(runs, &mut counts);
-    // Rate control's temporal noise reads these blocks too (`still_change.rs`).
-    let counted = adjacent_motion.is_some_and(|m| m.still_counts.set(Some(counts)).is_ok());
-    debug_assert!(counted, "a frame's still changes are counted once");
+    let measured = noise::frame_sigma(runs);
     let sigma = noise::update(noise_hint, measured, measured_before);
     (sigma, measured_before || measured.is_some())
 }

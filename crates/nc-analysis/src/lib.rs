@@ -48,7 +48,6 @@ pub mod scene_change;
 #[cfg(feature = "source-chain")]
 pub mod source_chain;
 pub mod still;
-pub mod still_change;
 mod views;
 
 pub use analyzer::{

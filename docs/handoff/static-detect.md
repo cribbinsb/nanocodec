@@ -1109,7 +1109,6 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/encoder/rate_plan.rs:frame_plan_with_rc_key` | Scene | how much of the picture is static? |
 | `nc-encoder/src/encoder/recon_analysis.rs:analysis_sads` | Residual | the block's zero-vector and best-match SADs against the reconstruction it is predicted from. |
 | `nc-encoder/src/encoder/recon_analysis.rs:measured_against` | Residual | which slot's reconstruction were the SADs measured against? |
-| `nc-encoder/src/encoder/recon_analysis.rs:temporal_noise` | Scene | how much do the still blocks change (their temporal noise)? |
 | `nc-encoder/src/encoder/search_seeds.rs:square_search_sad` | Residual | the search's match SAD against the reconstruction. |
 | `nc-encoder/src/encoder/search_seeds.rs:square_search_vector` | Residual | the search's vector for this square, as a seed. |
 | `nc-encoder/src/encoder/static_skip.rs:sads_within` | Residual | the chroma cells' SADs, where the analysis measured them (it measured this reference: the luma verdict above is from its cells). |

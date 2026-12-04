@@ -2,15 +2,10 @@
 //! the reconstruction in its reference slot, and every reader of the
 //! scene's change reads it source against source (no model of a
 //! reference's coding error is kept and nothing is relative to a quantizer
-//! step). Here: the frame-level scalars read from the scene's own matches, and the
-//! analysis SADs mode decision may reuse when they were
+//! step). Here: the analysis SADs mode decision may reuse when they were
 //! measured against the very reference a block predicts from.
-//!
-//! - **Temporal noise** ([`temporal_noise`]): the scene's change on the
-//!   still part of the picture, on every frame.
 
-use nc_analysis::preanalysis::PreAnalysis;
-use nc_analysis::{FrameAnalysis, MotionAnalysis, NO_REFERENCE_PICTURES, ReferencePictures};
+use nc_analysis::{FrameAnalysis, NO_REFERENCE_PICTURES, ReferencePictures};
 
 use super::FrameInputs;
 use super::search_seeds::square_sad;
@@ -18,7 +13,6 @@ use crate::backend::CodecBackend;
 use crate::decision::{AnalysisSads, PRE_ANALYSIS_BLOCK_LOG2, is_square_leaf, leaf_log2_min_side};
 use crate::params::DecisionParams;
 use crate::partition::Block;
-use crate::quality_cap::residual_sigma;
 use crate::references::ReferencePool;
 
 /// The analysis SADs of square leaf `block` at the zero vector and at its
@@ -69,18 +63,6 @@ pub(crate) fn analysis_sads<B: CodecBackend>(
 /// against them (none while a frame is being coded).
 pub(crate) fn slot_pictures(pool: Option<&ReferencePool>) -> ReferencePictures<'_> {
     pool.map_or(NO_REFERENCE_PICTURES, ReferencePool::slot_pictures)
-}
-
-/// The temporal noise of a frame for rate control
-/// (`quality_cap::residual_sigma`), from the still part of the picture.
-pub(crate) fn temporal_noise(
-    motion: Option<&MotionAnalysis>,
-    pre: Option<&PreAnalysis>,
-) -> Option<f64> {
-    let motion = motion?;
-    // Scene: how much do the still blocks change (their temporal noise)?
-    let (still, blocks) = motion.scene(pre?).still_changes()?;
-    residual_sigma(still, blocks)
 }
 
 /// Whether `analysis`' SADs and vectors were measured against the picture

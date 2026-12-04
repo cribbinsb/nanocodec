@@ -106,7 +106,6 @@ const HINT: Complexity = Complexity {
     static_fraction: Some(0.),
     block_qp_offset: 0.,
     key_reuse_offset: 0.,
-    residual_sigma: None,
     motion: None,
 };
 #[test]

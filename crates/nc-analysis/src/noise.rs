@@ -37,7 +37,6 @@
 use core::cmp::Ordering;
 
 use crate::preanalysis::BlockStats;
-use crate::still_change::StillChangeCounts;
 
 /// Mean |difference| of two independent samples per unit of noise sigma.
 pub const MEAN_ABS_DIFF_PER_SIGMA: f32 = 1.128;
@@ -99,11 +98,9 @@ const FIRST_FRAME_FLAT_FRACTION: f32 = 0.1;
 /// runs as its own loop: a row of zipped slices then costs a few
 /// instructions a block, where one chain flattened over the rows re-tests
 /// its state at every block (150-310 thousand instructions a 720p frame,
-/// 2026-12-02). The first read also counts every block's SAD into
-/// `counts` (`still_change.rs`: rate control's temporal noise reads the
-/// same blocks).
+/// 2026-12-02).
 #[must_use]
-pub fn frame_sigma<R>(rows: R, counts: &mut StillChangeCounts) -> Option<f32>
+pub fn frame_sigma<R>(rows: R) -> Option<f32>
 where
     R: Iterator + Clone,
     R::Item: ExactSizeIterator<Item = (u32, u32)>,
@@ -119,8 +116,7 @@ where
     // both passes, the test was a third of the estimate's instructions).
     let mut buckets: Vec<u8> = Vec::new();
     for row in rows.clone() {
-        buckets.extend(row.map(|(sum_sq_dev, sad)| {
-            counts.add(sad);
+        buckets.extend(row.map(|(sum_sq_dev, _)| {
             if sum_sq_dev <= FLAT_MAX_SUM_SQ_DEV {
                 (sum_sq_dev >> VARIANCE_BUCKET_SHIFT) as u8
             } else {
@@ -218,7 +214,6 @@ mod tests {
     use crate::grid::Grid;
     use crate::motion::MotionBlock;
     use crate::preanalysis::BlockStats;
-    use crate::still_change::StillChangeCounts;
 
     fn stats(sum_sq_dev: u32) -> BlockStats {
         BlockStats::new(0, sum_sq_dev, None, false)
@@ -231,12 +226,7 @@ mod tests {
             .iter()
             .zip(matches)
             .map(|(s, m)| (s.sum_sq_dev, m.sad));
-        let mut counts = StillChangeCounts::default();
-        super::update(
-            previous,
-            frame_sigma(core::iter::once(blocks), &mut counts),
-            true,
-        )
+        super::update(previous, frame_sigma(core::iter::once(blocks)), true)
     }
 
     fn matched(sad: u32) -> MotionBlock {

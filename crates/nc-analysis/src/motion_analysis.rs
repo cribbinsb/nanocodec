@@ -5,7 +5,7 @@
 //!   two SADs the quarter-level search measures on each superblock it
 //!   searches ([`HmeSads`](crate::motion::HmeSads)) and the scene grid;
 //! - the still part of the picture ([`MotionAnalysis::still_changes`]), for
-//!   the noise estimates: the scene grid on the superblocks whose zero
+//!   the noise estimate: the scene grid on the superblocks whose zero
 //!   vector the search accepted;
 //! - [`SceneBlocks`], for the per-block readers of the vector field (layer
 //!   propagation, first-key refinement, base MC concentration): each
@@ -15,15 +15,12 @@
 //!
 //! Split from `analyzer.rs`, which produces them.
 
-use std::cell::OnceCell;
-
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
 use crate::motion::{AggregatedField, BLOCK, EvidenceLattice, MotionBlock, SB, SbSearch, SbStats};
 use crate::mv::Mv;
 use crate::preanalysis::PreAnalysis;
 use crate::scene_change::LEVEL_SAMPLES;
-use crate::still_change::StillChangeCounts;
 use crate::views::SceneSad;
 
 /// Motion results for a frame that has a predecessor.
@@ -49,9 +46,6 @@ pub struct MotionAnalysis {
     /// ([`StillEvidence::of`]), where the encoder asked for it
     /// (`SearchConfig::motion_evidence`) and the lattice labelled a block.
     pub(crate) still_evidence: Option<StillEvidence>,
-    /// The still blocks' level SADs counted ([`Self::still_change_counts`]):
-    /// by the noise estimate's pass where it ran, else on first use.
-    pub(crate) still_counts: OnceCell<Option<StillChangeCounts>>,
 }
 
 /// The scene's change over the frame and the share of it that motion
@@ -230,20 +224,6 @@ impl MotionAnalysis {
             hme: &self.hme,
             cols: self.fine.cols(),
         })
-    }
-
-    /// The level SADs of [`Self::still_changes`] counted
-    /// (`still_change.rs`): those the noise estimate counted on this frame,
-    /// else counted now, once. `None` where the scene's change was not
-    /// measured.
-    #[must_use]
-    pub fn still_change_counts(&self, pre: &PreAnalysis) -> Option<&StillChangeCounts> {
-        self.still_counts
-            .get_or_init(|| {
-                let runs = self.still_changes(pre)?;
-                Some(StillChangeCounts::of(runs.flatten().map(|(_, sad)| sad)))
-            })
-            .as_ref()
     }
 
     /// The scene's zero-vector change of every block in a superblock whose

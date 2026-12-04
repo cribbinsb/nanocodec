@@ -1813,9 +1813,8 @@ not spent. Implemented:
   climbs 1 QP every 8 frames; the hold ends when the gain returns.
 - Capped frames' underspend is banked only to the correction's full response
   (one buffer); no catch-up burst.
-- `quality_cap.rs`: `rate.max_quality_qp` (absolute floor, default off) and
-  `residual_sigma` (zero-vector-block temporal noise, `residual_sigma` column of
-  `--rate-log`, diagnostic only).
+- `quality_cap.rs`: `rate.max_quality_qp` (absolute floor, default off). The temporal-noise
+  diagnostic (`residual_sigma`, a `--rate-log` column) is removed 2026-12-04 (source-history removal step 2, `docs/handoff/source-history-removal.md`).
 - `nceval.cbr`: only overshoot counts (`over`, `maxover`).
 Results (CBR 240 f single key, PSNR-YUV/VMAF BD, g=0.1): static set H.264
 −5.3/−2.8%, HEVC −16.1/−11.9%, AV1 −11.1/−7.1%; TRAIN proxy-6 neutral.
@@ -1853,8 +1852,9 @@ appears at much higher rates, where `rate.max_quality_qp` is the simple cap.
 
 Full study: docs/analysis/static-noise-2026-11-14.md.
 
-- `rate.noise_floor_scale` (k, off) sets a noise-relative floor: finest step = k × the running
-  zero-vector sigma (`QualityFloor` in `quality_cap.rs`).
+- `rate.noise_floor_scale` (k, off) set a noise-relative floor: finest step = k × the running
+  zero-vector sigma. Removed 2026-12-04 (source-history removal step 2, `docs/handoff/source-history-removal.md`): with `rate.noise_floor_max_qp{,_starved}`, the
+  sigma and the rate log's `residual_sigma` column.
 - `rate.quality_floor_cadence` (off) lets cadence base frames go below a floor by their offset.
 - `decision.noise_skip` (off, `noise_skip.rs`) is the per-block skip that makes a floor efficient.
 

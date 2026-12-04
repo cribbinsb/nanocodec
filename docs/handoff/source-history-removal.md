@@ -60,7 +60,22 @@ path.
   observation for the noisy-still gate); step 1 touched only `MotionSignal::still_fraction`
   and its trend update.
 
-## Next: step 2, delete dead readers (audit §4.1 item 2)
+## Step 2: dead readers (branch work/source-step2, 2026-12-04; owner decisions 2026-12-04)
+
+- **M2 deleted:** the zero-gate network (`gate_net.rs`, `analysis.zero_gate_net_*`, its label
+  columns and training scripts); the owner released it from the 2026-12-02 keep list.
+- **E1 deleted:** the temporal-noise sigma (`temporal_noise`, `quality_cap::residual_sigma`,
+  `nc_analysis::still_change`), the noise-relative floor (`rate.noise_floor_scale`,
+  `rate.noise_floor_max_qp{,_starved}`) and the rate log's `residual_sigma` column. If a noise
+  floor is wanted later, the audit proposes measuring the noise on the current input (a
+  current-input noise floor, audit §4.4 stop rule), never from the delayed source history.
+- **M1 kept:** the noise skip is reachable through the shipped `--still-camera` option; the owner
+  made no change.
+- **Scene-cut detector: not deleted yet.** `work/compensable-fix` clears the noisy-still evidence
+  on a cut, and the detector (`is_scene_cut`) is that cut's only producer: the coordinator decides
+  what is removed.
+
+## Step 2 brief (as planned)
 
 Readers live on no shipped preset (audit §1.2): **M1** noise skip (`noise_skip.rs:246`,
 `frame_tools.rs:102`; `decision.noise_skip` 0), **M2** the gate network's scene-grid shift

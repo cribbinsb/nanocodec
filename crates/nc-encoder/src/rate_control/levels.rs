@@ -145,12 +145,6 @@ impl RateController {
         key || traced || self.model[INTER_MODEL].is_none()
     }
 
-    /// Whether the encoder should measure each frame's temporal noise
-    /// ([`Complexity::residual_sigma`]).
-    pub fn wants_temporal_noise(&self) -> bool {
-        self.settings.config.temporal_noise_stat || self.quality_floor.wants_noise()
-    }
-
     /// The QP cadence's strength on the frame `hint` describes: the
     /// cadence's own, or the structure's depth where that is stronger.
     pub(super) fn cadence_strength(&self, hint: &Complexity) -> f64 {
@@ -209,7 +203,7 @@ impl RateController {
     /// Finest quantizer the quality cap allows the next frame
     /// (`quality_cap.rs`).
     pub(super) fn quality_floor(&self) -> u32 {
-        self.quantizer_for(self.quality_floor.step(self.bits_per_pixel()))
+        self.quantizer_for(self.quality_floor.step())
     }
 
     /// The QP offset of the next frame from the inter level: its layer's
@@ -318,7 +312,7 @@ impl RateController {
     /// a finer frame's offset, so the cadence's base frames keep their boost
     /// while the floor bounds the level.
     pub(super) fn frame_floor(&self, floor: u32, offset: f64) -> u32 {
-        let step = self.quality_floor.step(self.bits_per_pixel());
+        let step = self.quality_floor.step();
         if self.quality_floor.keeps_cadence() && offset < 0. && step > 0. {
             self.quantizer_for(step * step_ratio(offset))
         } else {

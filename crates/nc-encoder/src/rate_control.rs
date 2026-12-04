@@ -84,11 +84,6 @@ pub struct RateControlConfig {
     /// reference encoders' worst points do (docs/handoff/rate-control.md,
     /// "Buffer as a hard bound (0.6.1)").
     pub strict_buffer: bool,
-    /// Measure each frame's temporal noise (`RateControlStats::residual_sigma`, a
-    /// rate-log diagnostic that no decision reads). Off by default: its
-    /// median over the frame's 8x8 blocks cost about 1% of an H.264 speed
-    /// preset's instructions (x86 callgrind, H.264 Faster 720p).
-    pub temporal_noise_stat: bool,
 }
 /// Default [`RateControlConfig::buffer_ms`].
 pub const DEFAULT_BUFFER_MS: u32 = 1000;
@@ -117,7 +112,6 @@ impl RateControlConfig {
             initial_bits_per_pixel: None,
             frame_drop: false,
             strict_buffer: false,
-            temporal_noise_stat: false,
         }
     }
 
@@ -304,10 +298,6 @@ pub struct RateControlStats {
     /// on a stream shorter than the repayment horizon can tell the planned
     /// key burst from a real overshoot.
     pub key_loan_bits: f64,
-    /// Smoothed temporal residual noise (luma samples), a diagnostic
-    /// (`quality_cap::residual_sigma`); 0 unless
-    /// [`RateControlConfig::temporal_noise_stat`] is on.
-    pub residual_sigma: f64,
     /// How the latest frame was planned, a rate-log diagnostic.
     pub plan: RatePlanTrace,
 }
@@ -329,7 +319,6 @@ impl RateControlStats {
             dropped_frames: 0,
             recoded_frames: 0,
             key_loan_bits: 0.,
-            residual_sigma: 0.,
             plan: RatePlanTrace::default(),
         }
     }
@@ -550,9 +539,6 @@ pub(crate) struct Complexity {
     /// A key frame's whole-frame reuse offset in QP units (`reuse.rs`), for
     /// codecs that cannot give each block its own; 0 otherwise.
     pub key_reuse_offset: f64,
-    /// The frame's temporal residual noise (`quality_cap::residual_sigma`),
-    /// or `None` without motion analysis (first frame).
-    pub residual_sigma: Option<f64>,
     /// The frame's motion against its predecessor, for the cadence's motion
     /// gate (`None` without it).
     pub motion: Option<MotionHint>,
@@ -577,7 +563,6 @@ impl Complexity {
                 static_fraction: Some(0.),
                 block_qp_offset: 0.,
                 key_reuse_offset: 0.,
-                residual_sigma: None,
                 motion: None,
             },
             |pre| Self {
@@ -596,7 +581,6 @@ impl Complexity {
                 static_fraction: pre.scene().static_share().map(f64::from),
                 block_qp_offset: 0.,
                 key_reuse_offset: 0.,
-                residual_sigma: None,
                 motion: None,
             },
         )
@@ -624,10 +608,6 @@ impl Complexity {
 fn planning_hint(sum: f64) -> f64 {
     if sum.is_finite() { sum.max(1.) } else { 1. }
 }
-/// Weight of a frame's residual noise in its running estimate (as the
-/// analyzer smooths its sensor-noise estimate): keys, which have no motion
-/// analysis of their own, keep the estimate of the frames before them.
-const RESIDUAL_SIGMA_SMOOTHING: f64 = 0.25;
 /// Peak camera displacement per frame, in luma samples, from which the
 /// start-up lookahead treats the scene as moving
 /// ([`RateController::observe_startup_scene`]). At frame 1 of the TRAIN and

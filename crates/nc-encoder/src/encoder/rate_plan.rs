@@ -7,7 +7,6 @@ use super::Encoder;
 use super::FrameDecision;
 use super::construct::{max_quantizer, min_quantizer};
 use super::frame_schedule::cadence_motion_hint;
-use super::recon_analysis::temporal_noise;
 use crate::aq::BlockAq;
 use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::in_frame_rate::{superblock_weights, watch_grid};
@@ -94,10 +93,6 @@ impl<B: CodecBackend> Encoder<B> {
         )
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "build the frame plan in coding order"
-    )]
     pub(super) fn frame_plan_with_rc_key(
         &mut self,
         index: u64,
@@ -126,9 +121,6 @@ impl<B: CodecBackend> Encoder<B> {
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
             let spatial = controller.reads_spatial_hint(rc_key, self.rate_trace);
             let mut hint = Complexity::from_preanalysis(pre, spatial);
-            if controller.wants_temporal_noise() {
-                hint.residual_sigma = temporal_noise(motion, pre);
-            }
             hint.motion = cadence_motion;
             hint.key_reuse_offset = key_reuse_offset;
             if !rc_key
