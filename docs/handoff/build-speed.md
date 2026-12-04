@@ -22,6 +22,40 @@ instantiations. All times are wall clock, cold target, `-p nanocodec-cli` unless
 - **gate-test** (`cargo test --workspace --no-run`, PC, -j8): 560 s; nc-dsp built
   three times (below).
 
+## The timed screen's build (2026-12-04)
+
+The build a timed screen (`nceval.quick`, devscreen) needs: `cargo build -q --profile
+release --target x86_64-unknown-linux-gnu -p nanocodec-cli` (aws_cpu_ab.build_command), as
+build-box job `cpuab-x86_64[-k]` (4 warm target dirs, kept between commits), `-j8`
+(`CARGO_BUILD_JOBS`, one slot of the 48-vCPU c6i.12xlarge), RUSTFLAGS unset (the
+`.cargo/config.toml` `target-cpu=x86-64-v3`), profile `release`: `lto = "fat"`,
+`codegen-units = 1` (nc-dsp 16).
+
+`cargo build --timings` on the box (own tree, 9c85b51c5):
+
+| build | wall | of which the final `nanocodec` link (fat LTO, one thread) |
+|---|---:|---:|
+| cold | 317 s | 227 s (crates before it 90 s) |
+| warm, one comment line in nc-h264 | 236 s | 223 s (nc-h264 14 s) |
+| no change | 0 s | |
+
+- **The fat-LTO link is the floor:** 94 % of a warm rebuild, whatever changed; `-j` and a
+  warm target cannot shorten it. Warm target dirs already work (only the changed crate
+  rebuilds). Under 2 min needs a different profile: thin LTO measured 58 s against 244 s
+  link (above), but encode instructions +0.0 to +1.2 % and wall +0.4 to +1.6 %: not the
+  benchmark's binary, so not allowed for screens. Not changed.
+- **Fixed instead: nothing waits for it in a row.** Candidate and base are built at the same
+  time (devscreen.side_binaries; before: base, then candidate). `tools/dev/binary_for.sh
+  --screen COMMIT` starts the x86 release build detached; land.sh starts it for every head
+  that changes the build (beside the aarch64 gate build, which GPU-scored screens' Graviton
+  rounds still use), so a screen's base is normally ready.
+- **Measured through the screen's own path** (8fbd99907 candidate + 8795d5ccf base, both
+  never built): candidate 319 s, base 634 s, of which ~5 min queued for a build-box slot
+  (all 4 agent slots busy); repeat 0 s. A queued build now moves to the overflow box
+  after 120 s (nc-remote, 40ad275f9) instead of waiting.
+- **The binary cache** (`~/nanocodec-data/work/cpu-ab/builds/<arch>/<commit>`) is on the
+  PC: a new build box never rebuilds a cached commit (only its warm targets start cold).
+
 ## Landed
 
 | Change | Commit | Measured |

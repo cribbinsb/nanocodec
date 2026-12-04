@@ -609,9 +609,10 @@ fastest correct command for each step, with what it took on 2026-12-03:
 | conformance | `land.sh --verify streams` (beside landing, nothing waits on it) | 2-4 min on a free box |
 | quality over the pool | `tools/dev/pool_ab.py run ... --priority landing` | a second candidate against the same base scores only its own arm (copy by stream hash); references are prepared once (`cache/score-refs`) |
 | timed adoption screen | `nceval.quick ... --chips c8i --pool-boxes 8` | the paired c8i.2xlarge pool |
+| a timed screen's builds | `tools/dev/binary_for.sh --screen COMMIT` the moment the candidate exists (returns at once; land.sh does it for each landed head) | 0 s when prebuilt; else ~4 min warm, 5.3 min cold, candidate and base at once: the fat-LTO link alone is 223 s (docs/handoff/build-speed.md) |
 | per-frame instruction costs | `tools/dev/frame_cost.py run ... --remote` | 260 s, most of it the build box's queue |
 
-What still costs minutes is waiting for a build-box slot (a queued job is not moved to the
+What still costs minutes is waiting for a build-box slot (a job queued 120 s moves to the
 overflow box) and a cold build in a fresh target; read a job's `[nc-remote]` lines for the
 wait before blaming the tool.
 
