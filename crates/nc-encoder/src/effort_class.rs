@@ -292,8 +292,13 @@ impl Classifier<'_> {
             return f32::INFINITY;
         };
         let (x, y) = (col * size, row * size);
-        // The search's sums cover the visible blocks only.
-        let samples = (size.min(self.width - x) * size.min(self.height - y)).max(1) as f32;
+        // The search's sums cover the visible blocks only. The search's grid
+        // is sized on the visible picture, never wider than the coded one,
+        // so every cell starts inside it; a cell past the edge (a grid
+        // larger than the picture) has no visible samples, and no
+        // superblock reads it ([`Self::proxy`]).
+        let visible = |start: usize, extent: usize| size.min(extent.saturating_sub(start));
+        let samples = (visible(x, self.width) * visible(y, self.height)).max(1) as f32;
         let sad = stats.me_dist()[ME_DIST_16X16].luma() as f32 / samples;
         let spread = stats.cost_variance_8x8.sqrt() / ME_8X8_SAMPLES;
         (sad + self.effort.spread_weight * spread) / self.step.max(f32::MIN_POSITIVE)
@@ -444,8 +449,10 @@ mod tests {
     }
 
     /// With no regular budget the class skips the proxies: it matches the
-    /// ranking's on partial right and bottom superblocks and on superblocks
-    /// reaching past the search's grid (regular, the infinite proxy).
+    /// ranking's on partial right and bottom superblocks, on superblocks
+    /// reaching past the search's grid (regular, the infinite proxy), and on
+    /// a grid with cells past the picture (180x100 under 4x3 cells: the
+    /// ranking's cell proxies must not underflow there).
     #[test]
     fn a_zero_budget_matches_the_ranking_without_proxies() {
         let effort = EffortParams::from_overrides(&overrides(&[("effort.regular_fraction", 0.0)]));
