@@ -1,7 +1,9 @@
 """tools/dev/frame_cost.py: the callgrind format parser, frame classes, the benchmark command,
 and the report's labels and stream-identity line."""
 import json
+import os
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -330,3 +332,41 @@ def test_an_encoder_that_exits_at_once_gets_its_error_back_from_the_nv12_path(tm
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
     assert started and all(p.returncode is not None for p in started)
+
+
+def test_a_feeder_that_fails_fails_the_run_with_its_own_error_at_once(tmp_path, monkeypatch):
+    """2026-12-04: an encoder whose FIFO feeder had died slept 32 min opening its input. A
+    converter (the NV12 feeder) that exits with an error before writing anything now fails
+    the run with its own stderr, the encoder (blocked opening the FIFO) killed, in seconds."""
+    from nceval import clipframes
+    script = tmp_path / "convert.sh"
+    script.write_text("#!/bin/sh\necho 'clip.mp4: Invalid data found' >&2\nexit 1\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(clipframes, "clip_decoder", lambda: script)
+    monkeypatch.setattr(frame_cost, "STOP_TIMEOUT_S", 0.5)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    raw = frame_cost.ClipInfo("c", tmp_path / "c.yuv", 4, 2, 30.0, 3, 100.0)
+    feeders = []
+    started = time.monotonic()
+    with pytest.raises(SystemExit, match="Invalid data found"):
+        with frame_cost.nv12_frames(lambda: raw, 3, feeders) as encode_input:
+            fifo = encode_input().yuv
+            frame_cost.supervise(["cat", str(fifo)], "encode", feeders, stall_timeout_s=60)
+    assert time.monotonic() - started < 10
+
+
+def test_the_watchdog_stops_an_encoder_whose_input_never_comes(tmp_path):
+    """No feeder error, but nothing writes the encoder's FIFO: the watchdog stops it after
+    the stall timeout and says the feeder side stalled (the kernel wait, when readable)."""
+    fifo = tmp_path / "reader0.yuv"
+    os.mkfifo(fifo)
+    started = time.monotonic()
+    with pytest.raises(SystemExit, match="no CPU used for 1 s") as stalled:
+        frame_cost.supervise(["cat", str(fifo)], "encode", [lambda: None], stall_timeout_s=1)
+    assert time.monotonic() - started < 10
+    if "wait_for_partner" in str(stalled.value):
+        assert "stalled: the feeder" in str(stalled.value)
+
+
+def test_a_supervised_run_returns_its_status_and_stderr():
+    assert frame_cost.supervise(["sh", "-c", "echo bad >&2; exit 3"], "encode") == (3, "bad\n")

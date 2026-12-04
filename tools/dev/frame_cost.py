@@ -76,7 +76,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from collections import defaultdict
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -350,24 +353,36 @@ def encode_argv(arm: Arm, codec: str, preset: str, clip, frames: int, kbps: int,
     return argv + (["--rate-log", str(rate_log)] if rate_log else [])
 
 
+#: A feeder's health while an encode reads from it: None while it runs or has ended having
+#: written all its frames, else its own error (what the run then fails with).
+FeederCheck = Callable[[], "str | None"]
+
+
 @contextlib.contextmanager
-def nv12_frames(encode_input, frames: int):
+def nv12_frames(encode_input, frames: int, feeders: list[FeederCheck] | None = None):
     """`encode_input` (a function returning one encode's I420 input clip) converted to NV12:
     each call starts an ffmpeg (the pinned clip decoder, a lossless rearrangement of the
     chroma) writing the clip's `frames` frames into a fresh FIFO the encoder reads (no YUV
-    file is written). For measuring the encoder's NV12 input path (`--input-format nv12`)."""
+    file is written). For measuring the encoder's NV12 input path (`--input-format nv12`).
+    Each converter's health goes into `feeders` (`supervise` watches it)."""
     from nceval import clipframes, tempdirs
     converters = []
     with tempdirs.temp_dir("frame-cost-nv12") as scratch:
         def reader() -> ClipInfo:
             clip = encode_input()
             fifo = Path(scratch) / f"nv12-{len(converters)}.yuv"
+            errors = fifo.with_suffix(".err")
             os.mkfifo(fifo)
-            converters.append(subprocess.Popen(
-                [str(clipframes.clip_decoder()), "-nostdin", "-v", "error", "-f", "rawvideo",
-                 "-pix_fmt", "yuv420p", "-s", f"{clip.width}x{clip.height}", "-i", str(clip.yuv),
-                 "-frames:v", str(frames), "-f", "rawvideo", "-pix_fmt", "nv12", "-y", str(fifo)],
-                env=clipframes.decoder_environment()))
+            with errors.open("w") as stderr:
+                converters.append(subprocess.Popen(
+                    [str(clipframes.clip_decoder()), "-nostdin", "-v", "error", "-f",
+                     "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{clip.width}x{clip.height}",
+                     "-i", str(clip.yuv), "-frames:v", str(frames), "-f", "rawvideo",
+                     "-pix_fmt", "nv12", "-y", str(fifo)],
+                    stderr=stderr, env=clipframes.decoder_environment()))
+            if feeders is not None:
+                feeders.append(lambda c=converters[-1]: process_failure(c, "NV12 conversion",
+                                                                        errors))
             return replace(clip, yuv=fifo)
         try:
             yield reader
@@ -378,9 +393,28 @@ def nv12_frames(encode_input, frames: int):
             for converter in converters:
                 stop(converter)
             raise
-        for converter in converters:
-            if converter.wait() != 0:
-                raise SystemExit(f"NV12 conversion failed (ffmpeg exit {converter.returncode})")
+        for index, converter in enumerate(converters):
+            converter.wait()
+            failure = process_failure(converter, "NV12 conversion",
+                                      Path(scratch) / f"nv12-{index}.err")
+            if failure:
+                raise SystemExit(failure)
+
+
+#: The tail of a feeder's stderr quoted in its error.
+STDERR_TAIL = 1500
+
+
+def process_failure(process: subprocess.Popen, what: str, stderr: Path) -> str | None:
+    """A feeder process's error once it has exited non-zero (its own stderr quoted), else
+    None (still running, or done)."""
+    if process.poll() in (None, 0):
+        return None
+    try:
+        said = stderr.read_text(errors="replace").strip()[-STDERR_TAIL:]
+    except OSError:
+        said = "(its stderr is gone)"
+    return f"{what} failed (exit {process.returncode}): {said or '(no stderr)'}"
 
 
 #: Seconds a converter has to end on SIGTERM before it is killed: ffmpeg blocked opening a
@@ -401,31 +435,119 @@ def stop(process: subprocess.Popen) -> None:
 
 
 @contextlib.contextmanager
-def served_frames(clip: ClipInfo, frames: int):
+def served_frames(clip: ClipInfo, frames: int, feeders: list[FeederCheck] | None = None):
     """The clip with its `yuv` replaced by what the encoder reads: its own file when that
     holds the measured frames from byte 0 (raw, from frame 0), else a fresh FIFO per
     `reader()` fed by nceval.clipframes (one shared ffmpeg decode of a stored clip; no YUV
-    file is written). Yields a function returning one encode's input clip."""
+    file is written; its health goes into `feeders`). Yields a function returning one
+    encode's input clip."""
     if not clip.encoded and clip.start_frame == 0:
         yield lambda: clip
         return
     from nceval import clipframes, tempdirs
     with tempdirs.temp_dir("frame-cost") as scratch, \
             clipframes.ClipFrames(clip.as_clip(), frames, Path(scratch)) as served:
+        if feeders is not None:
+            feeders.append(served.failure)
         yield lambda: replace(clip, yuv=served.reader())
 
 
-def callgrind_dumps(argv: list[str], work: Path, name: str, cache_sim: bool) -> list[Path]:
-    """Run `argv` under callgrind with a dump after every frame boundary; the dumps in
-    order (`work/name.N`; the final one, after the last boundary, holds the tail)."""
+#: Seconds an encode may go without using any CPU before the watchdog stops it. An encode
+#: under callgrind computes all the time; one idle this long is blocked on its input
+#: (2026-12-04: twice 32 min asleep opening a FIFO nothing would ever write again).
+STALL_TIMEOUT_S = 180
+#: How often a supervised run is checked for its exit, its feeders' health and its CPU.
+WATCH_POLL_S = 1.0
+
+
+def cpu_ticks(pid: int) -> int | None:
+    """User plus system CPU `pid` has used (clock ticks; None once it is gone)."""
+    try:
+        # the command name may hold spaces and parentheses: fields count from the last ")"
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except OSError:
+        return None
+    return int(fields[11]) + int(fields[12])  # proc(5) fields 14 utime, 15 stime
+
+
+def kernel_wait(pid: int) -> str:
+    """The kernel function `pid` sleeps in ("" when unknown)."""
+    try:
+        return Path(f"/proc/{pid}/wchan").read_text().strip()
+    except OSError:
+        return ""
+
+
+def stalled_side(wait: str) -> str:
+    """Which side of a feeder-to-encoder FIFO a stalled encoder's kernel wait points at."""
+    if wait == "wait_for_partner":
+        return ("the feeder: the encoder is opening its input FIFO and nothing will write it "
+                "(a feeder that ended or never opened it)")
+    if "pipe" in wait:
+        return "the feeder: the encoder's input is open but no frames arrive"
+    return "the encoder itself (not waiting on its input)"
+
+
+def first_failure(feeders: Sequence[FeederCheck]) -> str | None:
+    return next((failure for check in feeders if (failure := check())), None)
+
+
+def supervise(argv: list[str], what: str, feeders: Sequence[FeederCheck] = (),
+              stall_timeout_s: float | None = None) -> tuple[int, str]:
+    """Run `argv` to its end, (exit status, stderr): stopped, and the run failed, as soon as
+    one of its `feeders` fails (with the feeder's own error, which is also preferred to the
+    encoder's when both fail) or it uses no CPU for `stall_timeout_s` (STALL_TIMEOUT_S),
+    naming the side that stalled. Never waits forever on a feeder that died."""
+    timeout = STALL_TIMEOUT_S if stall_timeout_s is None else stall_timeout_s
+    # stderr to a file: a pipe left unread while polling could fill and stall the run itself
+    with tempfile.TemporaryFile("w+", errors="replace") as stderr:
+        process = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=stderr)
+        try:
+            watch(process, what, feeders, timeout)
+        finally:
+            stop(process)
+        failure = first_failure(feeders) if process.returncode else None
+        if failure:
+            raise SystemExit(f"{what}: its input feeder failed: {failure}")
+        stderr.seek(0)
+        return process.returncode, stderr.read()
+
+
+def watch(process: subprocess.Popen, what: str, feeders: Sequence[FeederCheck],
+          timeout: float) -> None:
+    """Wait for `process` to end; raise if a feeder fails or the process stops progressing."""
+    used, progressed = cpu_ticks(process.pid), time.monotonic()
+    while True:
+        try:
+            process.wait(timeout=WATCH_POLL_S)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        failure = first_failure(feeders)
+        if failure:
+            raise SystemExit(f"{what}: its input feeder failed: {failure}")
+        now = cpu_ticks(process.pid)
+        if now != used:
+            used, progressed = now, time.monotonic()
+        elif time.monotonic() - progressed > timeout:
+            wait = kernel_wait(process.pid)
+            raise SystemExit(f"{what}: no CPU used for {timeout:.0f} s (asleep in "
+                             f"{wait or 'an unknown kernel wait'}); stalled: "
+                             f"{stalled_side(wait)}; encoder and feeders stopped")
+
+
+def callgrind_dumps(argv: list[str], work: Path, name: str, cache_sim: bool,
+                    feeders: Sequence[FeederCheck] = ()) -> list[Path]:
+    """Run `argv` under callgrind with a dump after every frame boundary, supervised with
+    its input's `feeders`; the dumps in order (`work/name.N`; the final one, after the last
+    boundary, holds the tail)."""
     tool = ["valgrind", "--tool=callgrind", f"--dump-after={BOUNDARY}", "--dump-instr=no",
             f"--callgrind-out-file={work}/{name}"]
     if cache_sim:
         tool.append("--cache-sim=yes")
-    done = subprocess.run([*tool, *argv], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                          text=True)
-    if done.returncode:
-        raise SystemExit(f"{work.name}: callgrind run failed:\n{done.stderr[-1500:]}")
+    status, stderr = supervise([*tool, *argv], f"{work.name}: callgrind run", feeders)
+    if status:
+        raise SystemExit(f"{work.name}: callgrind run failed:\n{stderr[-STDERR_TAIL:]}")
     return sorted(work.glob(f"{name}.*"), key=lambda p: int(p.suffix[1:]))
 
 
@@ -516,18 +638,19 @@ def luma_mse(sse_log: Path, rows: list[dict]) -> dict[int, float]:
                 for r in csv.DictReader(log) if int(r["frame"]) < len(rows)}
 
 
-def arm_labels(argv: list[str], reference: Path, work: Path, rows: list[dict]) -> dict:
+def arm_labels(argv: list[str], reference: Path, work: Path, rows: list[dict],
+               feeders: Sequence[FeederCheck] = ()) -> dict:
     """`--labels`: `argv` (the arm's encode, with an input of its own: a served clip's FIFO
     feeds one encode) run natively with `--label-dump` (the labelled stream is the preset's
     own, labels.rs) and `--sse-log` against `reference` (the source again, a reader of its
     own): the leaf table summarised per class and per frame, and each frame's luma error."""
     import numpy as np
     shard, sse = work / "labels", work / "sse.csv"
-    done = subprocess.run([*argv, "--label-dump", str(shard), "--sse-log", str(sse),
-                           "--sse-reference", str(reference)], stdout=subprocess.DEVNULL,
-                          stderr=subprocess.PIPE, text=True)
-    if done.returncode:
-        raise SystemExit(f"{work.name}: label dump failed:\n{done.stderr[-1500:]}")
+    status, stderr = supervise([*argv, "--label-dump", str(shard), "--sse-log", str(sse),
+                                "--sse-reference", str(reference)],
+                               f"{work.name}: label dump", feeders)
+    if status:
+        raise SystemExit(f"{work.name}: label dump failed:\n{stderr[-STDERR_TAIL:]}")
     names = ("frame", "log2", "mode", "skip", "static_block", "search", "copied")
     leaves = {name: np.load(shard / "leaf" / f"{name}.npy") for name in names}
     shutil.rmtree(shard)
@@ -541,15 +664,17 @@ def arm_labels(argv: list[str], reference: Path, work: Path, rows: list[dict]) -
 
 def run_arm(arm: Arm, argv: list[str], out: Path, cache_sim: bool, frames: int,
             decode: str | None = None,
-            labels_argv: tuple[list[str], Path] | None = None) -> dict:
+            labels_argv: tuple[list[str], Path] | None = None,
+            feeders: Sequence[FeederCheck] = ()) -> dict:
     """Run one arm under callgrind, cutting a dump after every frame; summarise it, and with
     `decode` (the codec) our decoder's cost on its stream the same way; with `labels_argv`
     (the same encode reading its own input, and the source again for its error) its
-    decisions and luma error (`arm_labels`). An arm that logged other than `frames` frames is an
+    decisions and luma error (`arm_labels`); each encode is supervised with its input's
+    `feeders` (`supervise`). An arm that logged other than `frames` frames is an
     error, never a partial result."""
     work = out / arm.name
     work.mkdir(parents=True, exist_ok=True)
-    dumps = callgrind_dumps(argv, work, "cg.out", cache_sim)
+    dumps = callgrind_dumps(argv, work, "cg.out", cache_sim, feeders)
     rows = read_rate_log(work / "rate.csv")
     if len(rows) != frames:
         raise SystemExit(f"{arm.name}: the encoder logged {len(rows)} frames, not {frames}")
@@ -562,7 +687,7 @@ def run_arm(arm: Arm, argv: list[str], out: Path, cache_sim: bool, frames: int,
         result["decode"] = per_frame(arm, shown, decode_dumps, "decode")
         dumps += decode_dumps
     if labels_argv:
-        result["labels"] = arm_labels(*labels_argv, work, rows)
+        result["labels"] = arm_labels(*labels_argv, work, rows, feeders)
     result["stream_sha256"] = hashlib.sha256(stream.read_bytes()).hexdigest()
     result["stream_bytes"] = stream.stat().st_size
     result["argv"] = argv
@@ -892,10 +1017,11 @@ def run(a) -> None:
     out.mkdir(parents=True, exist_ok=True)
     if a.input_format != "i420" and a.labels:
         raise SystemExit("--labels reads the source as I420: not with --input-format")
+    feeders: list[FeederCheck] = []  # every arm's input feeders: one failing fails the run
     with contextlib.ExitStack() as stack:
-        encode_input = stack.enter_context(served_frames(clip, a.frames))
+        encode_input = stack.enter_context(served_frames(clip, a.frames, feeders))
         if a.input_format == "nv12":
-            encode_input = stack.enter_context(nv12_frames(encode_input, a.frames))
+            encode_input = stack.enter_context(nv12_frames(encode_input, a.frames, feeders))
         jobs = []
         for arm in a.arm:
             (out / arm.name).mkdir(parents=True, exist_ok=True)
@@ -910,7 +1036,8 @@ def run(a) -> None:
             # map re-raises an arm's error here (after the other arm ends): never a partial run.
             decode = a.codec if a.decode else None
             results = list(pool.map(
-                lambda j: run_arm(j[0], j[1], out, a.cache_sim, a.frames, decode, j[2]), jobs))
+                lambda j: run_arm(j[0], j[1], out, a.cache_sim, a.frames, decode, j[2],
+                                  feeders), jobs))
     data = {"tool": "tools/dev/frame_cost.py", "measured": MEASURE_LABEL, "evidence": False,
             "codec": a.codec, "preset": a.preset, "clip": clip.name, "frames": a.frames,
             "kbps": kbps, "params": a.param, "input_format": a.input_format,

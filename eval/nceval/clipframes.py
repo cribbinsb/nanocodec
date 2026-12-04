@@ -128,6 +128,12 @@ class ClipFrames:
         with self._lock:
             return len(self._processes)
 
+    def failure(self) -> str | None:
+        """The first error serving the frames has hit so far (None while healthy), for a
+        consumer that watches its feeder while it runs rather than only at close()."""
+        errors = list(self._errors)
+        return f"{self.clip.name}: serving its frames failed: {errors[0]!r}" if errors else None
+
     def reader(self) -> Path:
         """A path that yields the frames once (a fresh FIFO per call)."""
         if self.clip.direct:
