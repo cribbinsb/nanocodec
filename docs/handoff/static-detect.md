@@ -1352,7 +1352,18 @@ rungs were screened too (c8i, `--unify`, 63 clips; plain-rule figures beside): H
 +0.03] (-0.11 %, +0.18 %; plain upper +0.01); H.264 medium -0.04 [-0.17, +0.09] (-0.08 %,
 +0.22 %; plain upper +0.08). Loops: VP9 medium -0.27 [-0.51, -0.04], HEVC faster +0.03 [-0.22,
 +0.27], AV1 veryfast (identical streams) +0.01 after the carried share was limited to rungs
-that run the term (it had cost +0.29 % of AV1 veryfast's instructions). Landed.
+that run the term (it had cost +0.29 % of AV1 veryfast's instructions). Landed (45eff5c99).
+
+**The ladder holes** (on 45eff5c99, the slow rungs' bundle: propagation 0.8, flat 1, grid 3,
+prekey 1). Loops (16 clips): AV1 medium -1.65 [-3.32, -0.17], AV1 fast -0.55 [-2.00, +0.78],
+HEVC slower -0.43 [-1.66, +0.61], HEVC medium +0.41 [-1.04, +1.97], HEVC fast +0.28 [-0.46,
++1.04]. c8i screens, 63 clips: AV1 medium IMPROVES (plain rule), dJ -0.87 %, dCPU +2.00 %,
+score -0.59 [-1.13, -0.10] (landed 3ca5fd54f: the bundle in nc-av1 DEFAULT_PARAMS); AV1 fast
+IMPROVES (plain rule too), dJ -0.73 %, dCPU +2.16 %, score -0.40 [-0.75, -0.08] (landed
+be72335b9): AV1's range is now faster..slower, monotone. HEVC slower DOES NOT IMPROVE (even under
+`--unify`): dJ +0.17 %, dCPU +0.16 %, score +0.18 [-0.25, +0.62]: HEVC keeps on at slow and
+veryslow only (its Non-monotone note stands, now with this measurement); HEVC medium and fast
+were not screened (loops worse).
 
 Instruction fast loops (16 clips, a1 at strength 1): AV1 slower dJ +3.23 %, instructions
 +7.68 %; HEVC slow dJ +2.11 %, instructions -0.52 % (not attributed).
