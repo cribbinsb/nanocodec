@@ -58,7 +58,7 @@ Real whole-clip encodes:
 | always flat | 0 | 0 | 0 |
 | always L1T3 | +4.11 | -7.77 | +1.40 [-0.67, +3.35] |
 | A, main 06a99aa47 (repaired gate) | -1.02 | -2.87 | -2.02 [-3.18, -0.93] |
-| Aold, main b382b6332 | see below | | |
+| Aold, main b382b6332 | -0.60 [-1.54, +0.35] | not counted | |
 | oracle per clip {F, L} | | | -4.15 |
 | oracle per clip {F, L, A} | | | -4.24 |
 
