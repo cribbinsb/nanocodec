@@ -11,8 +11,7 @@ use super::recon_analysis::measured_against;
 use super::skip_run::SkipRun;
 use super::{CodingPictures, Encoder, FrameInputs, FramePictures, StopRule, StoppedCoding};
 use crate::backend::{CodecBackend, FramePlan, FrameType};
-use crate::fine_floor;
-use crate::fine_floor::FineFloorGate;
+use crate::fine_floor::GatedFloor;
 use crate::in_frame_rate::{FrameStart, watch_grid, watches_rows};
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::params::PlannerParams;
@@ -293,6 +292,17 @@ impl<B: CodecBackend> Encoder<B> {
                 .and_then(|(motion, pre)| motion.scene(pre).camera_motion())
                 .map_or(0.0, |camera| camera_displacement(camera, self.layer.width))
         });
+        // Each class's planner parameters and fine-floor gate, once per coding.
+        let regular_floor =
+            GatedFloor::new(planner_params, inter.is_some(), fine_floor_frame, step);
+        let light_floor = light.as_ref().map(|light| {
+            GatedFloor::new(
+                &light.params.planner,
+                inter.is_some(),
+                fine_floor_frame,
+                step,
+            )
+        });
         let mut light_superblocks = light.iter().flat_map(|l| l.map.iter().copied());
         // The frame's luma error, measured as its lines settle (`row_filter.rs`).
         let error = self
@@ -350,24 +360,10 @@ impl<B: CodecBackend> Encoder<B> {
                     self.flush_skip_run(runs, &mut run, (reference, recon));
                     Self::copy_deferred_neighbours(runs, &sb, (reference, recon));
                 }
-                let planner_params = light_params.map_or(planner_params, |p| &p.planner);
-                // The fine-floor gate (`fine_floor.rs`) raises this
-                // superblock's floor one level where it closes.
-                let raised_floor;
-                let planner_params =
-                    match inter.zip(FineFloorGate::of(planner_params, fine_floor_frame, step)) {
-                        Some((frame, gate))
-                            if !gate.opens(
-                                frame.motion,
-                                &sb,
-                                (self.layer.coded_width, self.layer.coded_height),
-                            ) =>
-                        {
-                            raised_floor = fine_floor::raised(planner_params);
-                            &raised_floor
-                        }
-                        _ => planner_params,
-                    };
+                let floor = light_floor
+                    .as_ref()
+                    .filter(|_| light_params.is_some())
+                    .unwrap_or(&regular_floor);
                 let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);
                 let replay = replayed
                     .superblock(unit_index)
@@ -376,6 +372,18 @@ impl<B: CodecBackend> Encoder<B> {
                 let offered = inter.filter(|_| replay.is_none());
                 let early_pictures = (coded_source, reference, &mut *recon);
                 let early = self.early_static_superblock(&sb, offered, early_pictures);
+                // The fine-floor gate (`fine_floor.rs`) raises this
+                // superblock's floor one level where it closes. A superblock
+                // the early static test accepted plans and codes no blocks:
+                // the floor is not read there.
+                let planner_params = match inter {
+                    Some(frame) if early.is_none() => floor.at(
+                        frame.motion,
+                        &sb,
+                        (self.layer.coded_width, self.layer.coded_height),
+                    ),
+                    _ => floor.params(),
+                };
                 let decision = &self.frame_decision_params;
                 let noise = (planner_params.noise_split >= 0.5 && decision.noise_skip > 0.)
                     .then_some(NoiseTest {

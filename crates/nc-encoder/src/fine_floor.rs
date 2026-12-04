@@ -115,18 +115,74 @@ impl FineFloorGate {
                 samples += size.min(width - x) * size.min(height - y);
             }
         }
+        // A feature with weight 0 adds a signed zero to the sum, so it is
+        // left at 0 without its logarithm: the sign of a zero sum does not
+        // change the test.
+        let [_, gain_weight, residual_weight] = self.shift.weights;
         let features = [
             self.camera,
-            ((whole + SAD_FLOOR) / (fine + SAD_FLOOR)).ln(),
-            (whole / samples.max(1) as f32 / self.step).ln_1p(),
+            if gain_weight == 0.0 {
+                0.0
+            } else {
+                ((whole + SAD_FLOOR) / (fine + SAD_FLOOR)).ln()
+            },
+            if residual_weight == 0.0 {
+                0.0
+            } else {
+                (whole / samples.max(1) as f32 / self.step).ln_1p()
+            },
         ];
         self.shift.at(&features) >= 0.0
     }
 }
 
+/// One class's planner parameters (regular or light) with its fine-floor
+/// gate, built once per coding of a frame, not per superblock: the gate's
+/// camera feature is the frame's.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GatedFloor {
+    params: PlannerParams,
+    /// `params` with the floor raised one level, and the gate that raises
+    /// it (`None`: off, or not an inter frame).
+    gate: Option<(FineFloorGate, PlannerParams)>,
+}
+
+impl GatedFloor {
+    /// The gate of `params` on an inter frame (`inter`) whose camera moved
+    /// `camera_motion` luma samples per frame, at quantizer sample `step`.
+    pub fn new(params: &PlannerParams, inter: bool, camera_motion: f32, step: f32) -> Self {
+        let gate = inter
+            .then(|| FineFloorGate::of(params, camera_motion, step))
+            .flatten()
+            .map(|gate| (gate, raised(params)));
+        Self {
+            params: *params,
+            gate,
+        }
+    }
+
+    /// The parameters as configured, with no gate applied.
+    pub fn params(&self) -> &PlannerParams {
+        &self.params
+    }
+
+    /// The parameters superblock `sb` of a `width` x `height` picture is
+    /// planned with: raised where the gate closes ([`FineFloorGate::opens`]).
+    pub fn at(
+        &self,
+        motion: Option<&MotionAnalysis>,
+        sb: &Block,
+        dimensions: (usize, usize),
+    ) -> &PlannerParams {
+        match &self.gate {
+            Some((gate, raised)) if !gate.opens(motion, sb, dimensions) => raised,
+            _ => &self.params,
+        }
+    }
+}
+
 /// `params` with the floor raised one level (where the gate closes).
-#[must_use]
-pub(crate) fn raised(params: &PlannerParams) -> PlannerParams {
+fn raised(params: &PlannerParams) -> PlannerParams {
     PlannerParams {
         inter_min_log2: params.inter_min_log2.round() + 1.0,
         ..*params
