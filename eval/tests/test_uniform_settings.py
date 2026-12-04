@@ -110,6 +110,7 @@ def test_the_shipped_tree_matches_its_allowlist():
 TRAIT = ("pub fn qp_quantizer_step(qp: u8) -> f32 { 1.0 }\n"
          "// fn commented_hook\n"
          "pub trait CodecBackend {\n    fn planner_leaf_bits(&self) -> f32;\n"
+         "    /* fn removed_hook(&self); */\n"
          "    fn with_body(&self) { fn nested_helper() {} }\n}\n")
 IDEAS = frozenset({"planner-leaf-bits-on-hevc"})
 
@@ -131,6 +132,8 @@ def test_an_unscreened_tag_needs_its_date_hook_and_tracking_item():
         full.replace("planner_leaf_bits", "qp_quantizer_step"),
         full.replace("planner_leaf_bits", "commented_hook"),
         full.replace("planner_leaf_bits", "nested_helper"),
+        # A hook deleted with its signature left in a block comment.
+        full.replace("planner_leaf_bits", "removed_hook"),
         # A tracking item the ledger has no idea record of.
         full.replace("planner-leaf-bits-on-hevc", "does-not-exist-9876"),
     ):

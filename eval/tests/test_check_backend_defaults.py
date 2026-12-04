@@ -61,7 +61,11 @@ def test_a_backstop_needs_a_gated_support():
 def test_a_read_in_a_comment_or_string_is_no_read():
     # Only a spelling, not a read: the engine source is a comment and a string literal.
     for engine in ['// B::COMPOUND\nbackend.compound_bits();',
-                   '/* B::COMPOUND */ let s = "B::COMPOUND"; backend.compound_bits();']:
+                   '/* B::COMPOUND */ let s = "B::COMPOUND"; backend.compound_bits();',
+                   # A diagnostic only: a raw string, and a nested block comment past its
+                   # inner close.
+                   'log(r#"the option "B::COMPOUND" is absent"#); backend.compound_bits();',
+                   '/* outer /* inner */ B::COMPOUND */ backend.compound_bits();']:
         problems = defaults.check(TRAIT, LISTED, LISTED, [engine])
         assert len(problems) == 1 and "never reads B::COMPOUND" in problems[0], engine
 
@@ -74,7 +78,8 @@ def test_current_source_skips_only_the_base_comparison():
 
 
 # The files the checker reads, copied into a tree of their own.
-CHECKED = ["tools/ci/check_backend_defaults.py", "tools/ci/backend_defaults_allowlist.txt",
+CHECKED = ["tools/ci/check_backend_defaults.py", "tools/ci/check_analysis_readers.py",
+           "tools/ci/backend_defaults_allowlist.txt",
            "crates/nc-encoder/src"] + [f"crates/nc-{codec}/src/backend/codec_backend.rs"
                                        for codec in defaults.CODECS]
 
@@ -131,3 +136,17 @@ def test_the_split_on_a_history_free_copy(tmp_path):
     full = _run(tree)
     assert full.returncode == 1 and f"{name} is new" in full.stderr
     assert _run(tree, "--current-source").returncode == 0
+
+
+def test_a_commented_out_trait_method_is_no_item():
+    trait = TRAIT.replace("    fn old_default", "    /* fn removed_hook(&self); */\n"
+                          "    /* outer /* inner */ fn nested_removed(&self); */\n    fn old_default")
+    items = defaults.declared_items(trait)
+    assert "old_default" in items and "removed_hook" not in items and "nested_removed" not in items
+
+
+def test_a_backstop_guard_is_read_from_its_written_call():
+    # The hook name literal is part of the call as written; a commented call is no guard.
+    trait = TRAIT.replace('unreachable_hook("compound_bits", Self::COMPOUND)',
+                          '/* unreachable_hook("x", Self::COMPOUND) */ unreachable_hook("compound_bits", Self::COMPOUND)')
+    assert defaults.check(trait, LISTED, LISTED, ENGINE) == []

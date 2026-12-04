@@ -46,6 +46,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+# The one Rust-aware masking of comments (nested block comments too) and literals (raw
+# strings too), offsets kept: a name only in a comment or a message is no code.
+from check_analysis_readers import code_only
+
 ROOT = Path(__file__).resolve().parents[2]
 TRAIT_FILE = ROOT / "crates/nc-encoder/src/backend.rs"
 ENGINE_SRC = ROOT / "crates/nc-encoder/src"
@@ -54,7 +58,10 @@ INTEGRATION = os.environ.get("NC_LAND_TARGET", "main")
 CODECS = ("h264", "hevc", "av1", "vp9", "vvc", "av2")
 BACKSTOP = re.compile(r"^(let _ = [^;]*;\s*)?unreachable_hook\([^;]*\);?$", re.S)
 ITEM = re.compile(r"\b(fn|const|type)\s+([A-Za-z_0-9]+)")
+#: A backstop's call in the original source: its first argument is the hook's name literal.
 GUARD = re.compile(r"unreachable_hook\(\s*\"[^\"]*\"\s*,\s*(?P<own>Self::)?(?P<name>\w+)\s*\)")
+#: The same call in masked code, where the literal is blanked.
+GUARD_CODE = re.compile(r"unreachable_hook\(\s*,\s*(?:Self::)?\w+\s*\)")
 
 
 def matching_brace(text: str, open_at: int) -> int:
@@ -70,36 +77,29 @@ def matching_brace(text: str, open_at: int) -> int:
     raise ValueError("unbalanced braces")
 
 
-def strip_comments(text: str) -> str:
-    """Remove `//` comments (doc comments included), keeping line structure."""
-    return re.sub(r"//[^\n]*", "", text)
-
-
-def code_only(text: str) -> str:
-    """`text` without comments (`//`, `/* */`) and string literals: what the code reads."""
-    return re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', " ", text, flags=re.S)
-
-
-def trait_body(source: str) -> str:
-    """The body of `pub trait CodecBackend { ... }`, comments stripped."""
-    text = strip_comments(source)
-    start = text.index("pub trait CodecBackend {")
-    open_at = text.index("{", start)
-    return text[open_at + 1 : matching_brace(text, open_at)]
+def trait_body(source: str) -> tuple[str, str]:
+    """The body of `pub trait CodecBackend { ... }`: as code (comments and literals masked)
+    and as written, at the same offsets."""
+    code = code_only(source)
+    start = code.index("pub trait CodecBackend {")
+    open_at = code.index("{", start)
+    end = matching_brace(code, open_at)
+    return code[open_at + 1 : end], source[open_at + 1 : end]
 
 
 def declared_items(source: str) -> set[str]:
     """The names of the trait's own items (fn, const, type), not of anything else in the
-    file or nested in a default body."""
-    body = trait_body(source)
+    file, in a comment or nested in a default body."""
+    body, _ = trait_body(source)
     return {match[2] for match in ITEM.finditer(body)
             if body[: match.start()].count("{") == body[: match.start()].count("}")}
 
 
-def trait_defaults(source: str) -> dict[str, str]:
-    """Each defaulted trait item's name -> its default body (or const value)."""
-    body = trait_body(source)
-    defaults: dict[str, str] = {}
+def trait_defaults(source: str) -> dict[str, tuple[str, str]]:
+    """Each defaulted trait item's name -> its default body (or const value), as code and
+    as written."""
+    body, written = trait_body(source)
+    defaults: dict[str, tuple[str, str]] = {}
     pos = 0
     while match := ITEM.search(body, pos):
         if body[: match.start()].count("{") != body[: match.start()].count("}"):
@@ -117,12 +117,12 @@ def trait_defaults(source: str) -> dict[str, str]:
                 break
             elif depth <= 0 and c == "=" and kind == "const":
                 end = body.index(";", i)
-                defaults[name] = " ".join(body[i + 1 : end].split())
+                defaults[name] = (body[i + 1 : end], written[i + 1 : end])
                 i = end
                 break
             elif depth <= 0 and c == "{" and kind == "fn":
                 end = matching_brace(body, i)
-                defaults[name] = " ".join(body[i + 1 : end].split())
+                defaults[name] = (body[i + 1 : end], written[i + 1 : end])
                 i = end
                 break
             i += 1
@@ -163,12 +163,21 @@ def base_allowlist() -> str | None:
     return git("show", f"{base}:{ALLOWLIST.relative_to(ROOT)}") or ""
 
 
-def guard_problems(name: str, body: str, trait_source: str, engine_sources: list[str]) -> list[str]:
-    """Why the backstop `name` is not behind a `Support` the engine gates on (none if it is)."""
-    guard = GUARD.search(body)
-    if guard is None:
+def is_backstop(code: str) -> bool:
+    """Whether a default body (as code) only calls `unreachable_hook`."""
+    return bool(BACKSTOP.match(" ".join(code.split())))
+
+
+def guard_problems(name: str, body: tuple[str, str], trait_source: str,
+                   engine_sources: list[str]) -> list[str]:
+    """Why the backstop `name` (its body as code and as written) is not behind a `Support`
+    the engine gates on (none if it is)."""
+    code, written = body
+    call = GUARD_CODE.search(code)
+    guard = call and GUARD.fullmatch(written[call.start() : call.end()])
+    if not guard:
         return [f"CodecBackend::{name}: its backstop names no Support constant"]
-    text = strip_comments(trait_source)
+    text = code_only(trait_source)
     constant = guard["name"]
     if guard["own"]:
         if not re.search(rf"\bconst {constant}\s*:\s*(?:crate::)?Support\s*;", text):
@@ -192,17 +201,18 @@ def check(trait_source: str, allowlist: str, base: str | None,
     allowed, malformed = read_allowlist(allowlist)
     problems = [f"{ALLOWLIST.relative_to(ROOT)}: no reason after '#': {line}" for line in malformed]
     for name, body in defaults.items():
-        backstop = bool(BACKSTOP.match(body))
+        backstop = is_backstop(body[0])
         if listing:
             print(f"{name:32} {'backstop' if backstop else allowed.get(name, 'NOT ALLOWED')}")
         if backstop:
             problems += guard_problems(name, body, trait_source, engine_sources)
         elif name not in allowed:
-            problems.append(f"CodecBackend::{name} has a default ({body[:60]}): make it "
+            shown = " ".join(body[1].split())[:60]
+            problems.append(f"CodecBackend::{name} has a default ({shown}): make it "
                             "required, or a family backstop (unreachable_hook) behind a "
                             "Support constant (capability.rs)")
     for name in allowed:
-        if name not in defaults or BACKSTOP.match(defaults[name]):
+        if name not in defaults or is_backstop(defaults[name][0]):
             problems.append(f"{ALLOWLIST.relative_to(ROOT)}: {name} no longer has a value "
                             "default: delete its line (the list only shrinks)")
     if not with_base:
@@ -223,7 +233,7 @@ def frame_context_problems() -> list[str]:
     problems = []
     for codec in CODECS:
         path = ROOT / f"crates/nc-{codec}/src/backend/codec_backend.rs"
-        text = strip_comments(path.read_text())
+        text = code_only(path.read_text())
         at = text.find("fn set_frame_context(")
         body = text[text.index("{", at) : matching_brace(text, text.index("{", at)) + 1]
         if "FrameContext {" not in body or re.search(r"\.\.\s*\}", body):
