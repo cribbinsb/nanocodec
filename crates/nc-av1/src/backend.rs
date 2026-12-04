@@ -343,9 +343,8 @@ pub struct Av1Backend {
     /// The peak rate under rate control, for the sequence header's level
     /// (`CodecBackend::set_stream_rate`).
     max_bitrate_bps: Option<u64>,
-    /// What [`CodecBackend::encode_block`] last coded (`kept_leaf`), by
-    /// position.
-    kept_leaf: Option<((usize, usize), nc_encoder::KeptLeaf)>,
+    /// What [`CodecBackend::encode_block`] last coded, by position.
+    kept_leaf: Option<KeptCoding>,
     /// This frame's intra-refresh window (`nc_encoder::FrameContext::refresh`):
     /// the inter-frame intra search keeps DC on its dirty edge.
     refresh: Option<RefreshWindow>,
@@ -865,6 +864,22 @@ const SUPERBLOCK_PARAMS: &[&str] = &[
     "av1.keyframe_flat_gate_size_scale",
     "av1.keyframe_rank_max_log2",
 ];
+
+/// What `encode_block` last coded: its position, the engine's facts
+/// (`CodecBackend::kept_leaf`), and whether its luma was coded as a
+/// transform tree.
+///
+/// `luma_tree` keeps `copied_reference`'s meaning from before 2026-12-04,
+/// when a tree whose leaves all have EOB 0 (kept beside a chroma residual)
+/// was reported as a luma residual: such a block is not a copy for reuse.
+/// Counting it as one is a separate, held idea (AV1 faster fast loop
+/// 2026-12-04: score +0.50 [+0.02, +1.21], worse).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeptCoding {
+    pub(crate) at: (usize, usize),
+    pub(crate) leaf: nc_encoder::KeptLeaf,
+    pub(crate) luma_tree: bool,
+}
 
 /// AV1's values for shared engine parameters ([`CodecBackend::DEFAULT_PARAMS`]), each with
 /// its measured reason. Kept in this file, where the preset tools read them.

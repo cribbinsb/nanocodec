@@ -820,12 +820,16 @@ impl CodecBackend for Av1Backend {
 
     fn kept_leaf(&self, block: &Block) -> nc_encoder::KeptLeaf {
         self.kept_leaf
-            .filter(|&(at, _)| at == (block.x, block.y))
-            .map_or_else(nc_encoder::KeptLeaf::default, |(_, kept)| kept)
+            .filter(|kept| kept.at == (block.x, block.y))
+            .map_or_else(nc_encoder::KeptLeaf::default, |kept| kept.leaf)
     }
 
+    /// A zero-vector luma copy that coded no luma transform tree
+    /// ([`super::KeptCoding::luma_tree`]: reuse's meaning, kept explicitly).
     fn copied_reference(&self, block: &Block) -> bool {
-        self.kept_leaf(block).zero_copy()
+        self.kept_leaf
+            .filter(|kept| kept.at == (block.x, block.y))
+            .is_some_and(|kept| kept.leaf.zero_copy() && !kept.luma_tree)
     }
 
     /// The AC dead zones at the planned step (`Quantizers::zero_limits`).

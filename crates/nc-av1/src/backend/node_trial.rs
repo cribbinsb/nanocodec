@@ -76,7 +76,7 @@ struct Snapshot {
     /// The symbols the trial logged (a snapshot taken after it only).
     symbols: SymbolTail,
     current: Option<CurrentBlock>,
-    kept_leaf: Option<((usize, usize), nc_encoder::KeptLeaf)>,
+    kept_leaf: Option<super::KeptCoding>,
     /// The block `last_block_skipped` reads.
     last_coded: Option<(usize, usize)>,
     /// Before a trial: its parent's summary so far; kept: the kept coding's.

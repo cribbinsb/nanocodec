@@ -108,8 +108,12 @@ impl Av1Backend {
             self.write_tx_size(block, is_inter, skip, tx_split, above, left);
         }
         self.write_residuals(block, &residuals, skip, &luma_leaves, &info, intra_mode);
-        let kept = self.kept_facts(coded, info.is_last2_only(), &residuals, &luma_leaves);
-        self.kept_leaf = Some(((block.x, block.y), kept));
+        let kept = self.kept_facts(coded, info.is_last2_only(), &residuals);
+        self.kept_leaf = Some(super::KeptCoding {
+            at: (block.x, block.y),
+            leaf: kept,
+            luma_tree: !luma_leaves.is_empty(),
+        });
         if let Some(compound) = compound {
             self.grids.mode_info.fill_mv2(
                 block.y >> MI_LOG2,
@@ -292,14 +296,15 @@ impl Av1Backend {
 impl Av1Backend {
     /// The kept coding's facts (`CodecBackend::kept_leaf`): primary is
     /// `LAST_FRAME` alone (`last2`: `LAST2_FRAME`), translated, not against
-    /// a held (scaled) reference; a luma residual is a coded coefficient or
-    /// a transform tree.
+    /// a held (scaled) reference; a luma residual is a non-zero coefficient
+    /// (the luma plane's EOB, which for a transform tree is non-zero only
+    /// where some leaf's is, `luma_tx.rs`: a tree whose leaves all have EOB
+    /// 0 codes none, AV1 §5.11.39).
     fn kept_facts(
         &self,
         coded: &CodedPrediction<'_>,
         last2: bool,
         residuals: &[PlaneResidual; 3],
-        luma_leaves: &LumaLeaves,
     ) -> nc_encoder::KeptLeaf {
         let kept = |primary, mv| {
             Some(nc_encoder::KeptInter {
@@ -317,7 +322,7 @@ impl Av1Backend {
         };
         nc_encoder::KeptLeaf {
             inter,
-            luma_residual: residuals[0].eob != 0 || !luma_leaves.is_empty(),
+            luma_residual: residuals[0].eob != 0,
             chroma_residual: residuals[1].eob != 0 || residuals[2].eob != 0,
         }
     }

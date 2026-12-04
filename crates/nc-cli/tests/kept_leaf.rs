@@ -7,7 +7,8 @@
 //! block (no inter prediction); then two residual edge cases: an intra
 //! block whose residual is a uniform offset (DC alone: H.264 `I_16x16`
 //! codes it outside the coded block pattern) and a zero-vector change below
-//! the largest quantizer's dead zone (no residual). Each frame's `coded_skip_share`, read
+//! the largest quantizer's dead zone (an AV1 transform tree whose leaves
+//! all have EOB 0 codes no residual). Each frame's `coded_skip_share`, read
 //! after `commit_frame` as the engine reads it, is the share of its one
 //! leaf with no residual: all of it for the unchanged picture, none for the
 //! changed one.
@@ -401,4 +402,47 @@ fn node_trial_summaries_count_what_survived() {
     summaries_count_what_survived::<nc_vp9::Vp9Backend>(Codec::Vp9);
     summaries_count_what_survived::<nc_vvc::VvcBackend>(Codec::Vvc);
     summaries_count_what_survived::<nc_av2::Av2Backend>(Codec::Av2);
+}
+
+/// Chroma raised by this much: a chroma residual at [`quantizer`].
+const CHROMA_OFFSET: u8 = 40;
+
+#[test]
+fn av1_tree_with_no_luma_levels_is_no_luma_residual() {
+    // `av1.ceiling_tx_split` 1 splits every 64x64 inter transform at λ
+    // scale 1 (`luma_tx.rs` `split_past_ceiling`): an unchanged luma plane
+    // is coded as a tree of four transforms whose EOBs are all 0, beside a
+    // changed chroma plane that keeps the block from being skipped.
+    let codec = Codec::Av1;
+    let mut config = config(codec, 64);
+    config.params.set("av1.ceiling_tx_split", 1.0);
+    let mut backend = nc_av1::Av1Backend::new(&config).unwrap();
+    assert_eq!(backend.superblock_log2(), 6, "a 64x64 block to split");
+    let q = quantizer(codec);
+    let still = picture(64, 0, 0);
+    let (_, key, _) = coded(
+        &mut backend,
+        (0, q),
+        PredictionMode::IntraDc,
+        (&still, None),
+    );
+    let mut changed = key.clone();
+    for plane in [PlaneIndex::U, PlaneIndex::V] {
+        let mut view = changed.plane_mut(plane).view_mut();
+        for y in 0..view.height() {
+            for v in view.row_mut(y).iter_mut() {
+                *v = v.saturating_add(CHROMA_OFFSET);
+            }
+        }
+    }
+    let (kept, _, _) = coded(
+        &mut backend,
+        (1, q),
+        PredictionMode::Inter(Mv::ZERO),
+        (&changed, Some(&key)),
+    );
+    assert!(
+        !kept.luma_residual && kept.chroma_residual,
+        "an all-zero luma tree: {kept:?}"
+    );
 }
