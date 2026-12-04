@@ -1158,3 +1158,45 @@ fn loss_aware_caps_keys_and_holds_the_rate_over_a_long_run() {
         on.scheduled_key_debt
     );
 }
+
+/// The realised block offset of a frame is a mean of its blocks' offsets,
+/// so it never passes the largest of them: the planner's total weight is
+/// the same measure as the offset squares' and holds them. (Read against the
+/// temporal hint, a smaller measure, AV1 medium `fit_static_otw283` with the
+/// early skip realised +39 QP from +3 QP squares and its level ran away.)
+#[test]
+fn realised_block_offset_stays_within_its_blocks_offsets() {
+    use nc_analysis::grid::Grid;
+    use nc_analysis::preanalysis::{BlockStats, PreAnalysis};
+    const SIDE: usize = 4;
+    const REFINED_OFFSET: f64 = 3.;
+    let mut overrides = crate::ParamOverrides::default();
+    overrides.set("rate.aq_strength", 0.);
+    overrides.set("persist.reuse", 1.);
+    let mut aq = crate::aq::BlockAq::new(&overrides, 3, usize::MAX).unwrap();
+    // Every cell has a residual; three quarters of them get the offset.
+    let pre = PreAnalysis::from_blocks(
+        Grid::from_cells(
+            SIDE,
+            SIDE,
+            vec![BlockStats::new(0, 100 * 64, Some(2_000), false); SIDE * SIDE],
+        ),
+        0.,
+    );
+    let reuse: Vec<f64> = (0..SIDE * SIDE)
+        .map(|cell| {
+            if cell < 3 * SIDE * SIDE / 4 {
+                REFINED_OFFSET
+            } else {
+                0.
+            }
+        })
+        .collect();
+    aq.plan(&pre, Some(&reuse));
+    assert!(aq.active());
+    aq.complete_weights(&pre, false);
+    let part: f64 = aq.offset_cells().map(|(weight, _)| weight).sum();
+    assert!(part <= aq.total_weight(), "{part} > {}", aq.total_weight());
+    let realised = controller(500_000).effective_block_offset(aq.total_weight(), aq.offset_cells());
+    assert!(realised > 0. && realised <= REFINED_OFFSET, "{realised}");
+}

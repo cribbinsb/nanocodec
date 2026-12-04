@@ -1,5 +1,45 @@
 # Realtime bitrate control
 
+## The realised block offset's denominator (rate-runaway, 2026-12-04; branch `work/rate-runaway`)
+
+**Defect (measured).** AV1 medium `fit_static_otw283`, 500 kbps, 60 f, `decision.early_skip=1`:
+73,469 B against 173,450 with it off; from frame 9 the level climbed 5 qindex a frame to 298 with the
+buffer empty. Cause: a sparse reuse-only block-AQ plan divided its offset squares' weights
+(`1 + sqrt(residual activity)` per 8x8 cell) by rate control's temporal hint, another measure (the
+scene's change on the half-resolution level), 4-5x smaller (frame 8: 69,924 against 282,296). Frame
+8's +3 QP squares realised +39 QP (`block_ratio` 87.7), its 46,848 bits were learnt at 88x the step,
+the base role's model became 2.9e4 against 10-25 for the others, decayed only 0.75 per base frame (no
+hint change, so no relearn), and dominated the level solve (goal 300+). With early skip off the same
+mismatch made realised offsets 5-35x their squares'.
+
+**Landed on the branch.**
+- `a71b6c26d`: the total is every cell's weight (the denominator correction). Unit test
+  `realised_block_offset_stays_within_its_blocks_offsets`. otw283 60 f: early skip 1 167,250 B, 0
+  164,015 B. `preset_identity` 255/387 identical (H.264 veryfast identical). Fast loops (16 clips,
+  local, ranking only): AV1 medium dJ -0.39 %, instr +0.39 %; HEVC medium dJ -0.18 %, instr +0.32 %;
+  AV1 medium with early skip on both builds dJ -1.04 %, instr +0.55 %. `static_recovery` passes.
+- `65f130301` (review items 6 and 2): `BlockAq::complete_weights` fills every cell's weight and the
+  total once (the dense plan's count as done; skipped on held frames whose offsets are ignored), so a
+  steered leaf outside the sparse squares reads this frame's weight. Test
+  `completed_sparse_weights_are_this_frames_everywhere`. Streams identical to `a71b6c26d` on
+  `quick:crowd_mot17_09`; T0 -0.05 % instructions against it.
+
+**Cost still open.** On crowd17 AV1 medium (30 f, callgrind) the full-cell pass costs about 240 K Ir
+per T0 frame (0.19 % of 128 M): the gather of 14,400 cells' activity (`Vec::extend`, 146 K) plus
+`fill_cell_weights` (27 K) and the cell reads. Not yet cut: the natural home is the pre-analysis
+pass that already computes the zero-vector SADs (sum the weights there once, per the one-mechanism
+rule), or a cheaper gather.
+
+**Still to do (external review `~/nanocodec-data/work/astra-rate-runaway-review-20261204.md`).**
+(3) discarded codings (`frame_plan.rs` overflow re-code `learn`, and the external recode) learn with
+the planned block ratio: pass the attempt's realised ratio. (4) all-skip frames still train the
+QP-responsive model: the reverse swing (hospital: AV1 veryfast level 9..138, present with early skip
+off too; VP9 medium 12..138) is not fixed; trace by slot (underlying level apart from frame qindex,
+skip coverage, predicted/actual, ratio), then charge syntax-only frames to the ledgers but omit or
+downweight their model update; check the first responsive frame after a long still run. (5)
+steering-only area weighting (`rate_plan.rs` realised offset) and `without_offsets` discarding realised
+evidence on holds. No empty-buffer veto (the review: it can pin a hard first moving frame).
+
 ## Open defect: the bit predictor cannot see reconstruction drift after skips (early-skip-cost, 2026-12-04)
 
 **What.** A frame's predicted bits (`rate_control/frame_plan.rs` `predicted_bits`) are its slot

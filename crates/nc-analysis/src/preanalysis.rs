@@ -138,6 +138,30 @@ impl PreAnalysis {
         self.blocks.cells().iter().map(BlockMoments::from)
     }
 
+    /// Every block's expected-bits weight summed, `1 + sqrt(activity)` with
+    /// the activity its zero-vector SAD where it has a reference, else its
+    /// sum of squared deviations: block AQ's whole-frame weight (nc-encoder
+    /// `aq.rs` `bit_weight`, the same f32 value per block), for a frame
+    /// that plans offsets on a few cells and needs only their total. One
+    /// pass over the block grid with no per-block allocation; the lanes keep
+    /// the square roots and sums independent so they vectorise.
+    #[must_use]
+    pub fn residual_weight_sum(&self) -> f64 {
+        const LANES: usize = 8;
+        let weight = |block: &BlockStats| {
+            let activity = block.sad_prev().map_or(block.sum_sq_dev, u32::from) as f32;
+            f64::from(1. + activity.sqrt())
+        };
+        let mut lanes = [0f64; LANES];
+        let (chunks, remainder) = self.blocks.cells().as_chunks::<LANES>();
+        for chunk in chunks {
+            for (lane, block) in lanes.iter_mut().zip(chunk) {
+                *lane += weight(block);
+            }
+        }
+        lanes.iter().sum::<f64>() + remainder.iter().map(weight).sum::<f64>()
+    }
+
     /// The moments of the blocks of block rows `rows`, in raster order.
     ///
     /// # Panics

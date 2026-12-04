@@ -122,6 +122,12 @@ pub(crate) struct BlockAq {
     /// block-offset weight): its residual activity, temporal where the
     /// pre-analysis has a previous frame, spatial otherwise.
     bit_weight: Vec<f32>,
+    /// Whether every cell's `bit_weight` is this frame's (the dense plan, or
+    /// [`Self::complete_weights`] for a steered frame); a sparse plan holds
+    /// only its offset squares' weights.
+    whole_weights: bool,
+    /// Whether `total_weight` is this frame's.
+    total_current: bool,
 }
 
 impl BlockAq {
@@ -150,6 +156,8 @@ impl BlockAq {
             active: false,
             total_weight: 0.,
             bit_weight: Vec::new(),
+            whole_weights: false,
+            total_current: false,
         })
     }
 
@@ -186,6 +194,8 @@ impl BlockAq {
     /// term's offset of every cell (`reuse.rs`), if it is on.
     pub fn plan(&mut self, pre: &PreAnalysis, reuse: Option<&[f64]>) {
         self.cols = pre.cols();
+        self.whole_weights = false;
+        self.total_current = false;
         let reuse = reuse.filter(|r| r.iter().any(|&offset| offset != 0.));
         let cells = pre.block_count();
         let layer = self
@@ -204,21 +214,10 @@ impl BlockAq {
             self.plan_reuse_only(pre, reuse);
             return;
         }
-        self.bit_weight.clear();
-        // Gathered first, then the square roots on their own: that loop
-        // vectorises (in one pass it cost ~20 instructions per cell). f32
-        // is ample for a weight and halves the passes' memory.
-        self.bit_weight
-            .extend(cells_to_code(pre).map(|(moments, zero)| cell_activity(moments, zero)));
-        for weight in &mut self.bit_weight {
-            *weight = bits_weight(*weight);
-        }
-        // Without the variance term rate control sets the frame's total
-        // from its complexity pass ([`Self::set_total_weight`]) and the
-        // first-key refinement computes its own: a sum here is never read.
-        if !self.reuse_only() {
-            self.total_weight = self.bit_weight.iter().map(|&w| f64::from(w)).sum();
-        }
+        // The total is summed only where rate control reads it
+        // ([`Self::complete_weights`]).
+        fill_cell_weights(&mut self.bit_weight, pre);
+        self.whole_weights = true;
         // Only the terms present are built: an absent one adds zeros (a
         // frame with only the layer term filled and scanned two zero maps,
         // 2 x 253 KiB at 1080p).
@@ -327,20 +326,54 @@ impl BlockAq {
         }
         // Only the offset squares' weights are read (the leaves coded off
         // the frame quantizer lie inside them: a square is the codec's
-        // largest block); the frame's total comes from rate control's
-        // complexity pass ([`Self::set_total_weight`]).
+        // largest block).
         for &cell in &self.nonzero {
             self.bit_weight[cell] = bit_weight_of(pre, cell);
         }
         self.active = !self.nonzero.is_empty();
     }
 
-    /// The frame's total expected bits weight: the sum of every cell's
-    /// [`bit_weight`], which rate control's complexity pass computes
-    /// anyway (`Complexity`: its temporal sum, or spatial without a
-    /// previous frame).
-    pub fn set_total_weight(&mut self, total: f64) {
-        self.total_weight = total;
+    /// The frame's total weight, and with `every_cell` every cell's
+    /// [`bit_weight`], this frame's, once: for a frame planned sparsely (the
+    /// reuse term alone, then any cadence-base or key term), whose planner
+    /// weighed only its offset squares. A no-op where they are current. The
+    /// total alone is one pass of the pre-analysis' block grid
+    /// (`PreAnalysis::residual_weight_sum`, about 2 instructions a cell);
+    /// every cell's weight is wanted only where in-frame steering may offset
+    /// leaves outside the squares.
+    ///
+    /// The total is the same measure as the squares' weights: rate control
+    /// reads the offset leaves' share of it (`effective_block_offset`),
+    /// which is a share only if the part never exceeds the whole. Rate
+    /// control's temporal hint, used for it before, is another measure (the
+    /// scene's change, summed over the half-resolution level's blocks): it
+    /// read 4-5x under the cells' sum on every inter frame of AV1 medium
+    /// `fit_static_otw283` at 500 kbps (frame 8: 69,924 against 282,296;
+    /// frame 13: 51,226 against 275,906), so offset leaves holding three
+    /// quarters of a frame's weight counted as three times all of it. With
+    /// the early skip on, frame 8's +3 QP squares realised +39 QP, its bits
+    /// were learnt at 88x its step, the base role's model rose 1,000x and
+    /// the level climbed at its step limit with the buffer empty (73 against
+    /// 173 kB in 60 frames); with it off the realised offsets were 5-35x
+    /// their squares' (docs/handoff/rate-control.md).
+    ///
+    /// Every cell, not only the total: in-frame steering offsets leaves
+    /// outside the planned squares, and their weights must be this frame's
+    /// too (a sparse plan left zero or an earlier frame's there).
+    pub fn complete_weights(&mut self, pre: &PreAnalysis, every_cell: bool) {
+        if every_cell && !self.whole_weights {
+            fill_cell_weights(&mut self.bit_weight, pre);
+            self.whole_weights = true;
+            self.total_current = false;
+        }
+        if !self.total_current {
+            self.total_weight = if self.whole_weights {
+                self.bit_weight.iter().map(|&w| f64::from(w)).sum()
+            } else {
+                pre.residual_weight_sum()
+            };
+            self.total_current = true;
+        }
     }
 
     /// Zero-centered per-block MC-residual first-key refinement offsets on
@@ -455,7 +488,7 @@ impl BlockAq {
         // Rate control reads the realised offsets against the whole frame's weight, which a
         // frame planned without the heuristic terms did not compute (one or two frames a
         // stream).
-        self.total_weight = total_bit_weight(pre);
+        self.complete_weights(pre, false);
         self.finish_offsets(pre);
         Some(-mean_delta)
     }
@@ -676,12 +709,6 @@ impl BlockAq {
             .map(|&cell| (f64::from(self.bit_weight[cell]), self.offset[cell]))
     }
 
-    /// Whether the reuse term is the only term (its offsets are planned
-    /// sparsely, and the frame's total weight is set from outside).
-    pub fn reuse_only(&self) -> bool {
-        self.strength == 0.
-    }
-
     /// Expected bits weight of the whole frame (every cell's).
     pub fn total_weight(&self) -> f64 {
         self.total_weight
@@ -821,8 +848,21 @@ fn bit_weight(moments: BlockMoments, zero: Option<ResidualSad>) -> f32 {
     1. + (zero.map_or(moments.sum_sq_dev, ResidualSad::luma) as f32).sqrt()
 }
 
+/// Every cell's [`bit_weight`] from `pre` into `weights`.
+fn fill_cell_weights(weights: &mut Vec<f32>, pre: &PreAnalysis) {
+    weights.clear();
+    // Gathered first, then the square roots on their own: that loop
+    // vectorises (in one pass it cost ~20 instructions per cell). f32 is
+    // ample for a weight and halves the passes' memory.
+    weights.extend(cells_to_code(pre).map(|(moments, zero)| cell_activity(moments, zero)));
+    for weight in weights.iter_mut() {
+        *weight = bits_weight(*weight);
+    }
+}
+
 /// The frame's total expected bits weight: every cell's [`bit_weight`],
-/// summed in raster order.
+/// summed in raster order (the tests' oracle of [`BlockAq::complete_weights`]).
+#[cfg(test)]
 fn total_bit_weight(pre: &PreAnalysis) -> f64 {
     cells_to_code(pre)
         .map(|(moments, zero)| f64::from(bit_weight(moments, zero)))
@@ -1053,8 +1093,9 @@ mod tests {
             aq
         };
         // Provably zero: inactive, with the frame's weights for later passes.
-        let empty = plan(0.0001, None);
+        let mut empty = plan(0.0001, None);
         assert!(!empty.active());
+        empty.complete_weights(&pre, false);
         assert_eq!(empty.total_weight(), total_bit_weight(&pre));
         // With a reuse offset: the reuse term's offsets alone.
         let (weak, reuse_only) = (
@@ -1089,6 +1130,7 @@ mod tests {
         assert!(!aq.active());
         aq.apply_base_mc_concentration(f1.pre(), motion, 6.0, 0.0);
         assert!(aq.active());
+        aq.complete_weights(f1.pre(), false);
         assert_eq!(aq.total_weight(), total_bit_weight(f1.pre()));
         let step = 6. / 3.;
         for (weight, offset) in aq.offset_cells() {
@@ -1137,6 +1179,45 @@ mod tests {
         );
         assert_eq!(aq.total_weight(), total_bit_weight(f1.pre()));
         assert!(aq.offset_cells().all(|(weight, _)| weight >= 1.));
+    }
+
+    /// A sparse plan's weights outside its offset squares are this frame's
+    /// once completed: in-frame steering offsets leaves there and reads
+    /// them (`note_leaf_offset`). A busy frame, then a quiet one of the same
+    /// size, reuse offsets on the left both times; the right half's weights
+    /// must equal a dense plan's of the quiet frame, not the busy frame's
+    /// (or zero).
+    #[test]
+    fn completed_sparse_weights_are_this_frames_everywhere() {
+        const COLS: usize = 4;
+        const ROWS: usize = 2;
+        let frame = |sad: u16| {
+            PreAnalysis::from_blocks(
+                Grid::from_cells(
+                    COLS,
+                    ROWS,
+                    vec![BlockStats::new(0, 100 * 64, Some(sad), false); COLS * ROWS],
+                ),
+                0.,
+            )
+        };
+        let (busy, quiet) = (frame(8_000), frame(50));
+        let reuse: Vec<f64> = (0..COLS * ROWS)
+            .map(|cell| if cell % COLS < COLS / 2 { 3. } else { 0. })
+            .collect();
+        let mut o = ParamOverrides::default();
+        o.set("rate.aq_strength", 0.);
+        o.set("persist.reuse", 1.);
+        let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
+        for pre in [&busy, &quiet] {
+            aq.plan(pre, Some(&reuse));
+            assert!(aq.active());
+            aq.complete_weights(pre, true);
+        }
+        let right = Block::square(8 * (COLS - 1), 0, 3);
+        let oracle = f64::from(bit_weight_of(&quiet, COLS - 1));
+        assert_eq!(aq.block_weight(&right), oracle);
+        assert_eq!(aq.total_weight(), total_bit_weight(&quiet));
     }
 
     #[test]

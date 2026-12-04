@@ -146,22 +146,12 @@ impl<B: CodecBackend> Encoder<B> {
                 );
             }
             if let Some(aq) = self.layer.aq.as_mut().filter(|aq| aq.active()) {
-                if aq.reuse_only() {
-                    // The cells' bit weights summed (`BlockAq::set_total_weight`).
-                    // Asked of the residual with periodic-key AQ's test
-                    // (`BlockAq::apply_periodic_key_aq`): moved to the scene
-                    // together they ranked no better (2026-12-03).
-                    // Residual: does the frame have a reference at all?
-                    let previous = pre.is_some_and(|p| p.residual().zero_sad(0).is_some());
-                    aq.set_total_weight(if previous {
-                        hint.temporal
-                    } else {
-                        hint.spatial
-                    });
-                }
                 // A frame holding its still blocks is planned as without
                 // their offsets: the held blocks are copies.
                 if !self.still.without_offsets {
+                    if let Some(pre) = pre {
+                        aq.complete_weights(pre, false);
+                    }
                     hint.block_qp_offset =
                         controller.effective_block_offset(aq.total_weight(), aq.offset_cells());
                 }
@@ -406,6 +396,14 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(control) = self.in_frame.as_mut() {
             if watched {
                 control.set_frame_weights(superblock_weights(pre, grid, sb_log2, key));
+                // Steering may offset leaves outside block AQ's planned
+                // squares, and their realised offsets read those cells'
+                // weights (`note_leaf_offset`): only a watched frame steers.
+                if let (Some(aq), Some(pre)) =
+                    (self.layer.aq.as_mut().filter(|aq| aq.active()), pre)
+                {
+                    aq.complete_weights(pre, true);
+                }
             } else {
                 control.clear_frame_weights();
             }
