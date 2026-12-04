@@ -786,6 +786,14 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // The shared static test at H.264's own bounds (its static skip since the
     // first presets; the other codecs' bounds are not yet fitted and screened).
     ("decision.static_skip", 1.0),
+    // The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs` "The
+    // early test"), as HEVC fast and faster: a macroblock whose skip candidate leaves low
+    // frequencies within one dead zone is coded as `P_Skip` before any search. c8i screen
+    // 2026-12-04 (63 clips, k 0.218, base 91960d8a7): dJ +0.08 %, dCPU -3.90 %, score -0.77
+    // [-1.30, -0.32], IMPROVES THE FRONT. Worst clips dJ / dCPU: portrait crowd +3.58 / -6.6,
+    // volleyball +3.32 / -9.3; static CCTV saves 20-28 % (meva school, hospital, chad).
+    // The other rungs pin 0 until screened (fast loops: on from veryfast to slow, off at slower).
+    ("decision.early_skip", 1.0),
     // Stillness-adaptive periodic-key cap at 0.85 buffers, lifted to 1.0 on fixed-camera
     // scenes (the shared mechanism, e0b983f17; VP9 holds 0.85 too): a key-size repair under
     // the owner's key-frame allowance (a change that only makes keys smaller may score up to

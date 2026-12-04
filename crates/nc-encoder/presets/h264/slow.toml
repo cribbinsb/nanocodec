@@ -62,3 +62,7 @@ nonbase.h264.inter_zero_luma_scale = 1
 # slow: c8i screen 2026-12-03 (16 clips, futile at stage 1) score +0.18 [-0.24, +0.70],
 # dJ +0.28 %, CPU -1.05 % (pool_ab 171 clips dJ -0.12 % [-0.47, +0.22]).
 analysis.predict = 0
+
+# The skip test before the plan (decision.early_skip, on at medium) is off here until this
+# rung is screened (fast loop 2026-12-04, 16 clips, instructions: dJ +0.15 %, instructions -11.55 %, score -0.93 [-1.83, -0.28]).
+decision.early_skip = 0

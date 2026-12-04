@@ -144,3 +144,8 @@ analysis.quadrant_min_sad_per_pixel = 0
 # instructions (frame_cost 2026-12-03, docs/handoff/fast-analysis.md "Predictive
 # search"); not a measured interaction, a pending screen.
 analysis.predict = 0
+
+# Non-monotone: decision.early_skip (on at medium) is pinned off here until this rung is
+# screened (fast loop 2026-12-04, 16 clips, instructions: dJ +0.25 %, instructions -6.29 %, score -1.55 [-3.55, +0.11]);
+# not a measured interaction, a pending screen.
+decision.early_skip = 0
