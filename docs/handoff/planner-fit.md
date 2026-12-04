@@ -174,7 +174,15 @@ against the trial's J units before it is believed.
   4.4 % (drifts 2.6x with rate), recon-ref/step 2.7 / 4.0 %, refined (the owner's predicate at
   gate time) 2.2 / 2.4 % (most stable; AUC vs static 0.90). Taking the reference's coded error
   out is what keeps the operating point fixed across rate. The r800 records are a5377117b's
-  build (scene is another statistic there); r1500: oracle running (to be added).
+  build (scene is another statistic there). Same build at r300 and r1500 (both main's records,
+  243 clip-rate sets): called share r300 / r1500 at the one fitted threshold: scene 18.2 / 18.0 %
+  (loss 0.068 / 0.050 %), recon 6.9 / 15.5 %, recon/step 11.2 / 3.4 %, recon-ref/step 2.8 /
+  4.9 %, recon/noise 2.4 / 5.2 %, refined 2.3 / 2.4 %. On one build the scene input (source
+  against source, rate-blind by construction) is both the most rate-stable and the widest at
+  equal single-frame loss (18 % at 0.06 %; main's own 0.5 limit: 28 % at 0.23 %, precision
+  0.74); the forms read against the reconstruction drift with rate unless the reference's error
+  is taken out. With the carry-over of section 2's box, this favours keeping the scene flag as
+  the static input, which is what the real loops found.
 - **Datasets:** /mldata/nanocodec-datasets/gate-records-2026-12-03 (records; the H.264 r300 and
   r1500 oracles under `h264-medium-r300/oracle`, `h264-medium-r1500/oracle`, computed against
   the first record run's reconstructions of the same streams) and planner-capture-2026-12-03.
