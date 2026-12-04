@@ -65,6 +65,7 @@ use crate::mv::Mv;
 use crate::preanalysis::PreAnalysis;
 
 mod config;
+mod evidence;
 mod level_search;
 mod predict;
 mod quadrant;
@@ -76,6 +77,7 @@ pub use config::{
     PredictConfig, SEED_CANDIDATES, SKIP_HME_SAD_PER_SAMPLE, STATIC_SAD_PER_SAMPLE, SearchConfig,
     SeedCandidates, WINDOW_EXIT_FEATURES, ZERO_GATE_FEATURES, ZeroVectorGates,
 };
+pub use evidence::SbEvidence;
 use level_search::LevelSearch;
 pub(crate) use level_search::search_levels;
 use predict::PositionCounts;
@@ -282,6 +284,9 @@ pub struct SbStats {
     /// Best total SAD at each block size [8x8, 16x16, 32x32, 64x64]: the
     /// sum over the SB of each block's own best SAD (SVT's `me_dist`).
     pub(crate) me_dist: [u32; 4],
+    /// What the search's results say about the scene's motion
+    /// ([`SbEvidence`]); empty for a bypassed SB.
+    pub(crate) evidence: SbEvidence,
     /// Variance of the SB's 64 best 8x8 SADs (SVT's `me_8x8_cost_variance`):
     /// high means the SB mixes well- and badly-predicted areas.
     pub cost_variance_8x8: f32,
@@ -826,6 +831,9 @@ impl SbSearchContext<'_, '_> {
             },
             |best| (best.me_dist(), best.cost_variance_8x8()),
         );
+        let evidence = best.as_ref().map_or_else(SbEvidence::default, |best| {
+            SbEvidence::of(self.inputs.pre, first, |i| best.block(i))
+        });
         let stats = SbStats {
             hme_sads: hme.map(|(sads, _)| sads),
             hme_trace: hme.map(|(_, trace)| trace),
@@ -834,6 +842,7 @@ impl SbSearchContext<'_, '_> {
             gated_per_sample: scene_known.then_some(gated),
             one_position_gate: gates.one_position_per_sample,
             me_dist,
+            evidence,
             cost_variance_8x8,
             gate_inputs: gate_inputs.filter(|_| config.gate_net.record_inputs),
             compare,

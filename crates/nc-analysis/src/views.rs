@@ -226,12 +226,28 @@ impl<'a> Scene<'a> {
         self.motion.map(|motion| motion.global)
     }
 
-    /// The level SAD per level sample that motion compensation leaves:
-    /// the temporal noise of a still scene.
+    /// The level SAD per level sample that motion compensation leaves of
+    /// the whole frame's change (the scene-cut test's inter cost).
+    #[must_use]
+    pub fn compensated_change(self) -> Option<f32> {
+        self.motion
+            .and_then(|motion| motion.compensated_change(self.pre))
+    }
+
+    /// The scene's level SAD per level sample on the blocks the search
+    /// found stationary: the temporal noise of a still scene; `None` where
+    /// too few blocks were searched to tell (the noisy-still gate then
+    /// does not fire).
     #[must_use]
     pub fn noisy_still_residual(self) -> Option<f32> {
-        self.motion
-            .and_then(|motion| motion.noisy_still_residual(self.pre))
+        self.motion.and_then(MotionAnalysis::noisy_still_residual)
+    }
+
+    /// The share of the frame's blocks the search found moving coherently:
+    /// the evidence against a still scene.
+    #[must_use]
+    pub fn supported_motion(self) -> Option<f32> {
+        self.motion.and_then(MotionAnalysis::supported_motion)
     }
 
     /// The change at the zero vector of every block in a superblock whose

@@ -801,3 +801,58 @@ fn as_reconstruction(frame: &Picture, pad: usize) -> Picture {
     coded.extend_borders();
     coded
 }
+
+/// The noisy-still gate's evidence (`Scene::supported_motion`,
+/// `Scene::noisy_still_residual`) on a camera panning 2 samples a frame
+/// over texture: the search follows it, so the frame is compensable, moves
+/// coherently and is not static.
+#[test]
+fn a_two_sample_pan_over_texture_is_compensable_moving_and_not_static() {
+    let frames: Vec<Picture> = (0..4)
+        .map(|i| picture(|x, y| detailed(x + f64::from(2 * i), y)))
+        .collect();
+    let analysis = analyze_sequence(&frames);
+    let scene = analysis.scene();
+    let compensable = scene.compensable_share().unwrap();
+    assert!(compensable > 0.5, "compensable share {compensable}");
+    let motion = scene.supported_motion().unwrap();
+    assert!(motion > 0.3, "coherently moving share {motion}");
+    assert!(
+        scene.static_share() < 0.05,
+        "static share {}",
+        scene.static_share()
+    );
+}
+
+/// A slow pan (1 sample a frame) over a smooth gradient is not static: the
+/// gradient changes every sample by more than the static limit allows.
+#[test]
+fn a_slow_pan_over_a_gradient_is_not_static() {
+    let frames: Vec<Picture> = (0..4)
+        .map(|i| picture(|x, y| 20.0 + 0.3 * (x + f64::from(i)) + 0.05 * y))
+        .collect();
+    let analysis = analyze_sequence(&frames);
+    let share = analysis.scene().static_share();
+    assert!(share < 0.05, "static share {share}");
+}
+
+/// Sensor-like noise on a still textured scene: nothing moves coherently,
+/// the search's support is broad, and the residual on it is the noise: the
+/// evidence the noisy-still gate keeps the stream flat on.
+#[test]
+fn noise_on_a_still_scene_reads_as_a_noisy_still() {
+    let frames: Vec<Picture> = (0..4)
+        .map(|i| {
+            picture(|x, y| {
+                let grain = noise(x + 17.0 * f64::from(i), y + 31.0 * f64::from(i)) % 13.0 - 6.0;
+                smooth(x, y) + grain
+            })
+        })
+        .collect();
+    let analysis = analyze_sequence(&frames);
+    let scene = analysis.scene();
+    let motion = scene.supported_motion().unwrap();
+    assert!(motion < 0.01, "coherently moving share {motion}");
+    let residual = scene.noisy_still_residual().expect("stationary support");
+    assert!(residual > 1.3, "residual on the support {residual}");
+}

@@ -321,6 +321,7 @@ pub(super) fn motion_signal(
         repeat: frame.repeat,
         static_fraction: adjacent.then(|| scene.static_share()).flatten(),
         residual: adjacent.then(|| scene.noisy_still_residual()).flatten(),
+        motion: adjacent.then(|| scene.supported_motion()).flatten(),
     })
 }
 
