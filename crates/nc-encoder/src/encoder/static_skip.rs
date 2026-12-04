@@ -1056,3 +1056,6 @@ fn largest_leaves(log2: u8, max_leaf_log2: u8) -> Partition {
         Partition::Split(Box::new([quadrant(), quadrant(), quadrant(), quadrant()]))
     }
 }
+
+#[cfg(test)]
+mod tests;
