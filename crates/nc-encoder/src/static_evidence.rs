@@ -54,6 +54,15 @@ pub(crate) enum StaticRule {
     },
 }
 
+/// One cell write of [`StaticEvidence::coded`], journalled so a discarded
+/// trial coding can be undone and a kept one put back (`engine_trial.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EvidenceWrite {
+    cell: u32,
+    before: Coded,
+    after: Coded,
+}
+
 /// A cell's state in the coding in progress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Coded {
@@ -78,6 +87,9 @@ pub(crate) struct StaticEvidence {
     /// Per cell: what the coding made of it so far (built only while
     /// `active`).
     coded: Vec<Coded>,
+    /// Every write to `coded` this coding, in order: trials mark, undo and
+    /// restore by its length.
+    journal: Vec<EvidenceWrite>,
     /// The 16x16 squares whose analysis vector is zero (`None` while not
     /// `active`).
     zero: Option<Grid<bool>>,
@@ -106,6 +118,7 @@ impl StaticEvidence {
         (self.cols, self.rows) = (width.div_ceil(cell), height.div_ceil(cell));
         let cells = self.cols * self.rows;
         self.coded.clear();
+        self.journal.clear();
         self.candidate.clear();
         self.zero = None;
         self.active = false;
@@ -180,9 +193,10 @@ impl StaticEvidence {
         }
     }
 
-    /// Whether the static decision also needs still neighbours: the
-    /// refined rule's (the scene rule reads the cells alone).
-    pub(crate) fn needs_neighbours(&self) -> bool {
+    /// Whether the coding reads the refined rule (with still neighbours;
+    /// the scene rule reads the cells alone): the refined fast path's
+    /// evidence, measured against the reference the coding copies from.
+    pub(crate) fn refined(&self) -> bool {
         matches!(self.rule, StaticRule::Refined { .. })
     }
 
@@ -213,7 +227,54 @@ impl StaticEvidence {
         let columns = c0.min(self.cols)..(c0 + cols).min(self.cols);
         for r in r0..(r0 + rows).min(self.rows) {
             let start = r * self.cols;
-            self.coded[start + columns.start..start + columns.end].fill(state);
+            for cell in start + columns.start..start + columns.end {
+                self.write(cell, state);
+            }
+        }
+    }
+
+    /// Set cell `cell` to `after`, journalled.
+    fn write(&mut self, cell: usize, after: Coded) {
+        let before = std::mem::replace(&mut self.coded[cell], after);
+        if before != after {
+            // Cells number under 2^32 (a picture of 2^16 x 2^16 luma).
+            let cell = u32::try_from(cell).expect("a cell index fits u32");
+            self.journal.push(EvidenceWrite {
+                cell,
+                before,
+                after,
+            });
+        }
+    }
+
+    /// Where a trial coding begins.
+    pub(crate) fn mark(&self) -> usize {
+        self.journal.len()
+    }
+
+    /// Undo every write since `mark`.
+    pub(crate) fn undo(&mut self, mark: usize) {
+        while self.journal.len() > mark {
+            let write = self
+                .journal
+                .pop()
+                .expect("the journal is longer than the mark");
+            self.coded[write.cell as usize] = write.before;
+        }
+    }
+
+    /// The writes since `mark`, into `kept`.
+    pub(crate) fn keep(&self, mark: usize, kept: &mut Vec<EvidenceWrite>) {
+        kept.clear();
+        kept.extend_from_slice(&self.journal[mark.min(self.journal.len())..]);
+    }
+
+    /// Undo every write since `mark` and apply `kept` (a trial's writes
+    /// from the same mark) again.
+    pub(crate) fn restore(&mut self, mark: usize, kept: &[EvidenceWrite]) {
+        self.undo(mark);
+        for write in kept {
+            self.write(write.cell as usize, write.after);
         }
     }
 
@@ -297,6 +358,7 @@ mod tests {
                 step: 1.0,
                 min_log2: 4,
             },
+            journal: Vec::new(),
         };
         map.coded((8, 8), (16, 16), true);
         map.coded((0, 0), (8, 8), false);
@@ -348,5 +410,50 @@ mod tests {
         map.begin((32, 24), (Some(&pre), None), StaticRule::Scene);
         assert!(map.all_static((0, 0), (4, 2)));
         assert!(!map.all_static((0, 2), (1, 1)));
+    }
+
+    #[test]
+    fn a_discarded_trial_leaves_no_neighbour_state() {
+        let mut map = StaticEvidence {
+            cols: 4,
+            rows: 2,
+            coded: vec![Coded::Pending; 8],
+            zero: Some(Grid::from_cells(2, 1, vec![true; 2])),
+            candidate: vec![true; 8],
+            active: true,
+            rule: StaticRule::Refined {
+                step: 1.0,
+                min_log2: 3,
+            },
+            journal: Vec::new(),
+        };
+        // Leaf trial: the 16x16 at (0, 0) coded, not a copy.
+        let mark = map.mark();
+        map.coded((0, 0), (16, 16), false);
+        let mut leaf = Vec::new();
+        map.keep(mark, &mut leaf);
+        assert!(!map.neighbours_still((2, 0), (1, 1)));
+        map.undo(mark);
+        // Split trial: its rightmost children copied.
+        map.coded((0, 0), (8, 16), false);
+        map.coded((8, 0), (8, 16), true);
+        assert!(map.neighbours_still((2, 0), (1, 1)));
+        // The leaf wins: its state, none of the split's.
+        map.restore(mark, &leaf);
+        assert!(!map.neighbours_still((2, 0), (1, 1)));
+        // And the split's again, when it is kept instead.
+        let mut split = Vec::new();
+        map.undo(mark);
+        map.coded((0, 0), (8, 16), false);
+        map.coded((8, 0), (8, 16), true);
+        map.keep(mark, &mut split);
+        map.undo(mark);
+        assert!(map.neighbours_still((2, 0), (1, 1)), "pending, zero vector");
+        map.restore(mark, &split);
+        assert!(map.neighbours_still((2, 0), (1, 1)));
+        map.undo(mark);
+        map.coded((0, 0), (16, 16), false);
+        map.restore(mark, &split);
+        assert_eq!(map.coded[1], Coded::Copy);
     }
 }

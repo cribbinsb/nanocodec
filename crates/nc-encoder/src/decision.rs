@@ -150,7 +150,7 @@ pub(crate) fn is_static<B: CodecBackend>(evidence: &StaticEvidence, block: &Bloc
     // Refined at this coding's step with zero vectors (one flag per cell,
     // computed as the coding begins), then the coded neighbours.
     evidence.all_static(first, extent)
-        && (!evidence.needs_neighbours() || evidence.neighbours_still(first, extent))
+        && (!evidence.refined() || evidence.neighbours_still(first, extent))
 }
 
 /// Whether every 8x8 block covered by `block` is still (static for several

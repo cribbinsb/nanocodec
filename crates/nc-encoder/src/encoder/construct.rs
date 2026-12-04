@@ -721,11 +721,13 @@ pub(super) fn frame_analyzer(
     analyzer.set_search_config(analysis.search_config());
     analyzer.set_refined_fractions(analysis.refined_step, analysis.refined_luma);
     analyzer.set_still_config(StillParams::from_overrides(&config.params).still_config());
-    // The static skip's SAD form reads the chroma cells pre-analysis
-    // measures (`nc_analysis::chroma_cells`), where the preset runs it
-    // (`decision.static_skip`; the early test's own form reads frequencies).
+    // The static skip's SAD form and the refined fast path's chroma veto
+    // read the chroma cells pre-analysis measures
+    // (`nc_analysis::chroma_cells`), where the preset runs either
+    // (`decision.static_skip`, `decision.refined_skip`; the early test's own
+    // form reads frequencies).
     let decision = DecisionParams::from_overrides(&config.params);
-    analyzer.set_chroma_cells(decision.static_skip > 0.);
+    analyzer.set_chroma_cells(decision.static_skip > 0. || decision.refined_skip >= 0.5);
     Some(analyzer)
 }
 

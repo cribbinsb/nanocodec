@@ -267,9 +267,12 @@ impl<B: CodecBackend> Encoder<B> {
         let regular_decision = self.frame_decision_params;
         let step = self.sample_step(self.frame_quantizer) as f32;
         // With the fast path, the refined rule at this coding's own step
-        // (the owner's "at the current QP"; `nc_analysis::refined`);
-        // without it, the scene's static flag.
-        let rule = if regular_decision.refined_skip >= 0.5 {
+        // (the owner's "at the current QP"; `nc_analysis::refined`), where
+        // the analysis measured the reference this coding copies from (its
+        // SADs prove nothing about another picture); otherwise the scene's
+        // static flag.
+        let on_reference = inter.is_some_and(|frame| frame.on_reference);
+        let rule = if regular_decision.refined_skip >= 0.5 && on_reference {
             StaticRule::Refined {
                 step,
                 min_log2: self.backend.min_block_log2(),
@@ -356,8 +359,8 @@ impl<B: CodecBackend> Encoder<B> {
                 }
                 // A refined run member reads no source (`skip_run.rs`): it is
                 // not fetched for it.
-                let refined_member =
-                    skip_runs.is_some() && inter.is_some() && self.joins_refined_run(&sb, &run);
+                let refined_member = skip_runs.is_some()
+                    && inter.is_some_and(|frame| self.joins_refined_run(&sb, frame, &run));
                 let fetched;
                 let coded_source = match &every_fetch {
                     Some(source) => Some(source),

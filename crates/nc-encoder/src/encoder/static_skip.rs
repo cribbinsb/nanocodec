@@ -338,7 +338,7 @@ impl<B: CodecBackend> Encoder<B> {
         (source, reference, recon): (&Source<'_>, &Picture, Option<&mut Picture>),
         (static_block, after_run): (bool, usize),
     ) -> Option<AcceptedSkip> {
-        if let Some(skip) = self.refined_skip(node, static_block, after_run) {
+        if let Some(skip) = self.refined_skip(node, frame, static_block, after_run) {
             return Some(skip);
         }
         let params = &self.frame_decision_params;
@@ -391,33 +391,50 @@ impl<B: CodecBackend> Encoder<B> {
     /// The refined background (`decision.refined_skip`; owner, 2026-12-03:
     /// static background "should become a quick check and memcpy, once
     /// refined"): a block whose every cell is refined at this coding's step
-    /// (`static_block`, `decision::is_static`) is accepted as the codec's skip
-    /// on that test alone, which pre-analysis already computed, where the
-    /// codec's skip vector (`CodecBackend::skip_vector`, `after_run` for a
-    /// skip run's member) is zero: the skip is then the zero-vector copy the
-    /// test measured. Elsewhere (a refined block whose neighbours move) the
-    /// block goes on to the skip test at its candidate and the decision, as
-    /// any other. `None` where it is off or the block is not refined.
+    /// (`static_block` under the refined rule, `decision::is_static`), whose
+    /// codec skip vector (`CodecBackend::skip_vector`, `after_run` for a
+    /// skip run's member) is zero, and whose chroma cells' zero-vector SADs
+    /// the analysis stored against the same reference are within the
+    /// codec's chroma bounds (the last cheap veto) is accepted as that
+    /// zero-vector skip with no sample read. Elsewhere (no stored chroma:
+    /// NV12 input, edge units; a chroma cell not settled within the bounds;
+    /// a refined block whose neighbours move) the block goes on to the
+    /// ordinary source-backed test and the decision. `None` where it is off
+    /// or the block does not qualify.
     ///
     /// Speed heuristic. What it skips: the sample test (its SADs or
-    /// frequencies, luma and chroma), the search, the plan and the mode
-    /// decision of a refined block. Why it is safe: refined means the
-    /// reference is already within what this frame's quantizer would leave
-    /// (`nc_analysis::refined`), so coding the block again changes nothing
-    /// worth its bits; the test reads luma alone (chroma: the
-    /// docs/handoff/engine-cpu.md "Refined background" measurement).
+    /// frequencies), the search, the plan and the mode decision of a
+    /// refined block. Why it is safe: refined means the reference is
+    /// already within what this frame's quantizer would leave in luma
+    /// (`nc_analysis::refined`) and the chroma cells are within the
+    /// codec's own static bounds, so coding the block again changes
+    /// nothing worth its bits. Without the chroma veto a colour change on
+    /// constant luma stayed frozen (review, 2026-12-04: a patch's U
+    /// 128 -> 192 held at 128 for 15 frames; `tests` below).
     pub(super) fn refined_skip(
         &mut self,
         node: &Block,
+        frame: &FrameInputs<'_>,
         static_block: bool,
         after_run: usize,
     ) -> Option<AcceptedSkip> {
-        if !static_block || self.frame_decision_params.refined_skip < 0.5 {
+        let params = &self.frame_decision_params;
+        if !static_block || params.refined_skip < 0.5 || !self.static_evidence.refined() {
             return None;
         }
         // The codec's own skip: only where its skip vector is zero.
         let vector = self.backend.skip_vector(node, after_run);
-        (vector.unwrap_or(Mv::ZERO) == Mv::ZERO).then(AcceptedSkip::default)
+        if vector.unwrap_or(Mv::ZERO) != Mv::ZERO {
+            return None;
+        }
+        // Chroma: the stored cells, against the reference the skip copies.
+        let limits = self.static_limits([1.0, params.static_skip_chroma_scale])?;
+        let cells = frame
+            .pre
+            .filter(|_| frame.on_reference)
+            .and_then(|pre| pre.residual().chroma_cells())?;
+        let within = static_test::stored_chroma_cells_implied(node, cells, limits);
+        (within == Some(Some(true))).then(AcceptedSkip::default)
     }
 
     /// Whether an early offer at the zero candidate passes the static

@@ -155,14 +155,21 @@ impl<B: CodecBackend> Encoder<B> {
     /// analysis' refined test alone, before its source is fetched, which a
     /// refined member never reads. The same offer conditions as
     /// [`Self::joins_skip_run`]; a superblock this declines is asked that.
-    pub(super) fn joins_refined_run(&mut self, sb: &Block, run: &SkipRun) -> bool {
+    pub(super) fn joins_refined_run(
+        &mut self,
+        sb: &Block,
+        frame: &FrameInputs<'_>,
+        run: &SkipRun,
+    ) -> bool {
         if self.frame_decision_params.refined_skip < 0.5 {
             return false;
         }
         let static_block = is_static::<B>(&self.static_evidence, sb);
         static_block
             && self.leaf_qp_offset(sb) >= 0
-            && self.refined_skip(sb, static_block, run.count).is_some()
+            && self
+                .refined_skip(sb, frame, static_block, run.count)
+                .is_some()
     }
 
     /// Superblock `sb` joins `run`, its partition and decision recorded for
