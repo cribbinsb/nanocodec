@@ -107,10 +107,9 @@ pub(crate) struct BlockAq {
     /// Offset of every cell of the current frame in QP units, pooled per
     /// quantizer square (the heuristic terms clamped).
     offset: Vec<f64>,
-    /// The reuse term's share of `offset`, before pooling (scratch).
-    reuse_offset: Vec<f64>,
-    /// The propagation term's share of `offset`, before pooling (scratch).
-    layer_offset: Vec<f64>,
+    /// A term pooled on its own before it is added to `offset` (scratch;
+    /// only used when `offset` already holds another term).
+    term: Vec<f64>,
     /// The cells of `offset` that are not zero.
     nonzero: Vec<usize>,
     /// Cells already refined on R1 (masked out on R2 in split mode).
@@ -145,8 +144,7 @@ impl BlockAq {
             propagation_grid: f64::from(layers.propagation_grid),
             cols: 0,
             offset: Vec::new(),
-            reuse_offset: Vec::new(),
-            layer_offset: Vec::new(),
+            term: Vec::new(),
             nonzero: Vec::new(),
             r1_refined: Vec::new(),
             active: false,
@@ -215,9 +213,26 @@ impl BlockAq {
         for weight in &mut self.bit_weight {
             *weight = bits_weight(*weight);
         }
-        self.total_weight = self.bit_weight.iter().map(|&w| f64::from(w)).sum();
+        // Without the variance term rate control sets the frame's total
+        // from its complexity pass ([`Self::set_total_weight`]) and the
+        // first-key refinement computes its own: a sum here is never read.
+        if !self.reuse_only() {
+            self.total_weight = self.bit_weight.iter().map(|&w| f64::from(w)).sum();
+        }
+        // Only the terms present are built: an absent one adds zeros (a
+        // frame with only the layer term filled and scanned two zero maps,
+        // 2 x 253 KiB at 1080p).
+        let variance = self.strength > 0. && !self.variance_rounds_away();
+        let reuse = reuse.filter(|r| r.len() == cells);
+        if !variance && reuse.is_none() && layer.is_none() {
+            // Every offset is provably zero; the weights above stay for the
+            // passes that add offsets after this one (base-frame and
+            // periodic-key AQ, the first-key refinement).
+            self.active = false;
+            return;
+        }
         self.offset.clear();
-        if self.strength > 0. && !self.variance_rounds_away() {
+        if variance {
             self.offset.extend(pre.block_moments().map(|b| {
                 (f64::from(b.sum_sq_dev) / CELL_SAMPLES)
                     .max(MIN_VARIANCE)
@@ -228,49 +243,26 @@ impl BlockAq {
             for offset in &mut self.offset {
                 *offset = self.strength * (*offset - mean);
             }
-        } else {
-            self.offset.resize(cells, 0.);
-        }
-        self.reuse_offset.clear();
-        match reuse.filter(|r| r.len() == self.offset.len()) {
-            Some(reuse) => self.reuse_offset.extend_from_slice(reuse),
-            None => self.reuse_offset.resize(self.offset.len(), 0.),
-        }
-        // Pooling all-zero offsets (most frames with only the reuse term
-        // on) changes nothing.
-        let pool = |values: &mut Vec<f64>| {
-            if values.iter().any(|&v| v != 0.) {
-                pool_units(values, self.cols, self.unit_log2);
+            if self.unit_log2 > CELL_LOG2 {
+                pool_nonzero(&mut self.offset, self.cols, self.unit_log2);
             }
-        };
-        self.layer_offset.clear();
-        match layer {
-            Some(layer) => self.layer_offset.extend_from_slice(layer),
-            None => self.layer_offset.resize(self.offset.len(), 0.),
-        }
-        if self.unit_log2 > CELL_LOG2 {
-            pool(&mut self.offset);
-            pool(&mut self.reuse_offset);
-            pool(&mut self.layer_offset);
-        }
-        let grid = self.propagation_grid;
-        if grid > 0. {
-            for offset in &mut self.layer_offset {
-                *offset = (*offset / grid).round() * grid;
+            let max = self.max_offset;
+            for offset in &mut self.offset {
+                let clamped = offset.clamp(-max, max);
+                *offset = self
+                    .offset_step
+                    .map_or(clamped, |step| (clamped / step).round() * step);
             }
         }
-        let max = self.max_offset;
-        for ((offset, reuse), layer) in self
-            .offset
-            .iter_mut()
-            .zip(&self.reuse_offset)
-            .zip(&self.layer_offset)
-        {
-            let clamped = offset.clamp(-max, max);
-            let coded = self
-                .offset_step
-                .map_or(clamped, |step| (clamped / step).round() * step);
-            *offset = coded + reuse + layer;
+        // Summed in the order variance + reuse + layer, each pooled on its
+        // own, as rate control's offsets always were.
+        let grid = (self.cols, self.unit_log2);
+        if let Some(reuse) = reuse {
+            add_term((&mut self.offset, &mut self.term), reuse, grid, 0.);
+        }
+        if let Some(layer) = layer {
+            let step = self.propagation_grid;
+            add_term((&mut self.offset, &mut self.term), layer, grid, step);
         }
         self.nonzero.clear();
         self.nonzero
@@ -745,6 +737,43 @@ impl BlockAq {
     }
 }
 
+/// Add the term `values` (one per cell of the `cols`-wide grid), pooled per
+/// `1 << unit_log2` quantizer square and then rounded to `step` (0: none),
+/// to `offset`; the first term present is built in `offset` itself, a
+/// later one in `scratch`.
+fn add_term(
+    (offset, scratch): (&mut Vec<f64>, &mut Vec<f64>),
+    values: &[f64],
+    (cols, unit_log2): (usize, u8),
+    step: f64,
+) {
+    let first = offset.is_empty();
+    let term = if first { &mut *offset } else { &mut *scratch };
+    term.clear();
+    term.extend_from_slice(values);
+    if unit_log2 > CELL_LOG2 {
+        pool_nonzero(term, cols, unit_log2);
+    }
+    if step > 0. {
+        for value in term.iter_mut() {
+            *value = (*value / step).round() * step;
+        }
+    }
+    if !first {
+        for (offset, &value) in offset.iter_mut().zip(scratch.iter()) {
+            *offset += value;
+        }
+    }
+}
+
+/// [`pool_units`], skipping a map whose offsets are all zero (it pools to
+/// itself).
+fn pool_nonzero(values: &mut [f64], cols: usize, unit_log2: u8) {
+    if values.iter().any(|&v| v != 0.) {
+        pool_units(values, cols, unit_log2);
+    }
+}
+
 /// Give every cell of the `cols`-wide grid `values` the mean of its aligned
 /// `1 << unit_log2` quantizer square (the cells of it inside the picture),
 /// so each leaf and each cell of rate control's estimate carries the offset
@@ -1000,6 +1029,75 @@ mod tests {
         let _ = analyzer.analyze(&p0).unwrap();
         let f1 = analyzer.analyze(&p1).unwrap().clone();
         (analyzer, f1)
+    }
+
+    /// Reuse offsets of a 4x2 grid (two 16x16 quantizer squares): one
+    /// refined cell in the first square.
+    const ONE_REFINED_CELL: [f64; 8] = [-4., 0., 0., 0., 0., 0., 0., 0.];
+
+    #[test]
+    fn a_variance_term_that_rounds_away_adds_nothing() {
+        let cells = || {
+            (0..8)
+                .map(|i| BlockStats::new(0, (i + 1) * 64, None, false))
+                .collect()
+        };
+        let pre = PreAnalysis::from_blocks(Grid::from_cells(4, 2, cells()), 1.);
+        let plan = |strength: f32, reuse: Option<&[f64]>| {
+            let mut o = ParamOverrides::default();
+            o.set("rate.aq_strength", strength);
+            o.set("persist.reuse", 1.);
+            // Seven offsets: a step of 8 / 3, far above 0.0001 x 14.
+            let mut aq = BlockAq::new(&o, 4, 7).unwrap();
+            aq.plan(&pre, reuse);
+            aq
+        };
+        // Provably zero: inactive, with the frame's weights for later passes.
+        let empty = plan(0.0001, None);
+        assert!(!empty.active());
+        assert_eq!(empty.total_weight(), total_bit_weight(&pre));
+        // With a reuse offset: the reuse term's offsets alone.
+        let (weak, reuse_only) = (
+            plan(0.0001, Some(&ONE_REFINED_CELL)),
+            plan(0., Some(&ONE_REFINED_CELL)),
+        );
+        for x in (0..32).step_by(8) {
+            for y in [0, 8] {
+                let block = Block::square(x, y, 3);
+                assert_eq!(weak.offset_qp(&block), reuse_only.offset_qp(&block));
+            }
+        }
+        assert_eq!(weak.offset_qp(&Block::square(0, 0, 3)), -1.);
+    }
+
+    #[test]
+    fn offsets_added_after_a_provably_zero_plan_replace_the_last_frames() {
+        let mut o = ParamOverrides::default();
+        o.set("rate.aq_strength", 0.0001);
+        o.set("rate.aq_max_offset", 6.);
+        o.set("persist.reuse", 1.);
+        let mut aq = BlockAq::new(&o, 3, 7).unwrap();
+        let (_, f1) = half_moving_frames();
+        let motion = f1.motion().unwrap();
+        let mut reuse = vec![0.; f1.pre().block_count()];
+        reuse[0] = -5.;
+        aq.plan(f1.pre(), Some(&reuse));
+        assert!(aq.active());
+        // The next frame's terms are all absent or zero; a later pass adds
+        // its own offsets and none of the last frame's.
+        aq.plan(f1.pre(), None);
+        assert!(!aq.active());
+        aq.apply_base_mc_concentration(f1.pre(), motion, 6.0, 0.0);
+        assert!(aq.active());
+        assert_eq!(aq.total_weight(), total_bit_weight(f1.pre()));
+        let step = 6. / 3.;
+        for (weight, offset) in aq.offset_cells() {
+            assert!(weight >= 1., "{weight}");
+            assert!(
+                (offset / step - (offset / step).round()).abs() < 1e-9,
+                "{offset}"
+            );
+        }
     }
 
     #[test]
