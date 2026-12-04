@@ -412,9 +412,21 @@ fn the_scene_change_is_the_sources_own_whatever_the_reconstruction() {
     };
     for _ in 1..=6 {
         // An input held after its pre-analysis, then pre-analysed again.
-        nc_analysis::pre_analyze_picture(&mut analyzer, &frame, FrameLink::PREVIOUS, &refs);
+        nc_analysis::pre_analyze_picture(
+            &mut analyzer,
+            &frame,
+            FrameLink::PREVIOUS,
+            &refs,
+            &mut nc_analysis::NoTimer,
+        );
         still(analyzer.next_pre().unwrap());
-        nc_analysis::pre_analyze_picture(&mut analyzer, &frame, FrameLink::PREVIOUS, &refs);
+        nc_analysis::pre_analyze_picture(
+            &mut analyzer,
+            &frame,
+            FrameLink::PREVIOUS,
+            &refs,
+            &mut nc_analysis::NoTimer,
+        );
         still(analyzer.next_pre().unwrap());
         let analysis = nc_analysis::analyze_picture(
             &mut analyzer,

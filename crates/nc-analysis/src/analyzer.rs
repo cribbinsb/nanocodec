@@ -60,22 +60,34 @@ pub const NO_REFERENCE_PICTURES: ReferencePictures<'static> = [None; MAX_REFEREN
 /// A stage of the pipeline, for optional timing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Stage {
-    /// Building the half/quarter resolution levels.
+    /// Building the half/quarter resolution levels, where it runs on its own.
     Pyramid,
-    /// Per-block statistics and static detection.
+    /// Per-block statistics and static detection (with the input's half
+    /// level, which the pass fills as it reads the rows), alone: frame
+    /// hold's probe ([`Analyzer::pre_analyze_source_while`]) and frames
+    /// whose search runs after it.
     PreAnalysis,
-    /// Zero-vector gates, quarter-resolution HME and full-pel search.
+    /// Zero-vector gates, quarter-resolution HME and full-pel search, where
+    /// they run as a pass of their own.
     Motion,
+    /// Pre-analysis with the motion search and the input's quarter-level
+    /// bands run superblock row by superblock row behind it, while the rows
+    /// are in cache ([`Analyzer::analyze_source_against`]): one fused pass,
+    /// whose parts are not timed apart (a stage boundary per superblock row
+    /// would cost more than it measures). A frame analysed this way has no
+    /// [`Stage::Motion`] time and only its probe's [`Stage::PreAnalysis`].
+    FusedSearch,
     /// Fitting the camera motion model.
     GlobalMotion,
 }
 
 impl Stage {
     /// Every stage, in pipeline order.
-    pub const ALL: [Stage; 4] = [
+    pub const ALL: [Stage; 5] = [
         Stage::Pyramid,
         Stage::PreAnalysis,
         Stage::Motion,
+        Stage::FusedSearch,
         Stage::GlobalMotion,
     ];
 }
@@ -448,8 +460,9 @@ impl Analyzer {
         cur: &mut SourceFetch<'_>,
         link: FrameLink,
         refs: &ReferencePictures<'_>,
+        timer: &mut impl StageTimer,
     ) {
-        self.pre_analyze_source_while(cur, link, refs, |_, _, _| true);
+        self.pre_analyze_source_while(cur, (link, refs), timer, |_, _, _| true);
     }
 
     /// [`Analyzer::pre_analyze_source_against`] for a reader that may know
@@ -463,8 +476,8 @@ impl Analyzer {
     pub fn pre_analyze_source_while(
         &mut self,
         cur: &mut SourceFetch<'_>,
-        link: FrameLink,
-        refs: &ReferencePictures<'_>,
+        (link, refs): (FrameLink, &ReferencePictures<'_>),
+        timer: &mut impl StageTimer,
         mut keep_going: impl FnMut(&PreAnalysis, Option<&PreAnalysis>, Range<usize>) -> bool,
     ) -> bool {
         self.pending = None;
@@ -475,7 +488,11 @@ impl Analyzer {
         let mut kept = true;
         while run.pass.done() < rows {
             let before = run.pass.done();
-            self.measure_pre(cur, &mut run, (slot, refs), before + 1, None);
+            // The probe's rows are pre-analysis the frame's analysis does
+            // not measure again: timed as such.
+            timed(timer, Stage::PreAnalysis, || {
+                self.measure_pre(cur, &mut run, (slot, refs), before + 1, None);
+            });
             kept = kept
                 && keep_going(
                     run.pass.so_far(),
@@ -532,7 +549,12 @@ impl Analyzer {
             _ => self.start_pre(source_noise),
         };
         let rows = run.pass.rows();
-        timed(timer, Stage::PreAnalysis, || {
+        let stage = if motion.is_some() {
+            Stage::FusedSearch
+        } else {
+            Stage::PreAnalysis
+        };
+        timed(timer, stage, || {
             self.measure_pre(cur, &mut run, (slot, refs), rows, motion);
         });
         run.pass.finish()

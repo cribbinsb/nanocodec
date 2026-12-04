@@ -15,6 +15,7 @@ use crate::row_filter::FilterPass;
 use crate::still_skip::AcceptedSkip;
 use crate::structure::FrameReferences;
 use crate::timeline::FrameTime;
+use nc_analysis::NoTimer;
 use nc_common::{FrameSource, Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
@@ -59,9 +60,11 @@ impl<B: CodecBackend> Encoder<B> {
         let refs = slot_pictures(self.layer.references.as_ref());
         let frame = source.frame();
         let fetch = &mut source.fetch(analysed_size(frame));
-        let luma = analyzer.pre_analyze_source_while(fetch, link, &refs, |next, last, rows| {
-            may_repeat && last.is_some_and(|pre| FrameHold::rows_repeat(next, pre, rows))
-        });
+        let probe = (link, &refs);
+        let luma =
+            analyzer.pre_analyze_source_while(fetch, probe, &mut NoTimer, |next, last, rows| {
+                may_repeat && last.is_some_and(|pre| FrameHold::rows_repeat(next, pre, rows))
+            });
         let fullness = self
             .layer
             .rate_control

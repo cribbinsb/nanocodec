@@ -12,6 +12,7 @@ use crate::spatial::{
     EnhancementClock, LayerDropFacts, MAX_SPATIAL_LAYERS, SpatialUnitDrop, decide_unit_drop_layers,
 };
 use crate::timeline::FrameTime;
+use nc_analysis::NoTimer;
 use nc_common::RawFrame;
 
 impl<B: CodecBackend> Encoder<B> {
@@ -109,7 +110,7 @@ impl<B: CodecBackend> Encoder<B> {
             .map_or(full_src, RawFrame::from_picture);
         let refs = slot_pictures(layer.references.as_ref());
         with_analysis_fetch(&self.dsp, &mut self.source_buffers, frame, |fetch| {
-            analyzer.pre_analyze_source_against(fetch, link, &refs);
+            analyzer.pre_analyze_source_against(fetch, link, &refs, &mut NoTimer);
         });
         let luma = match (analyzer.next_pre(), analyzer.analysis()) {
             (Some(next), Some(last)) => hold.luma_repeats(next, last.pre(), steps),

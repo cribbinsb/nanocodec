@@ -60,9 +60,10 @@ pub fn pre_analyze_picture(
     picture: &Picture,
     link: FrameLink,
     refs: &ReferencePictures<'_>,
+    timer: &mut impl StageTimer,
 ) {
     analyzer.begin_input();
     with_picture_input(&Dsp::new(), picture, |cur| {
-        analyzer.pre_analyze_source_against(cur, link, refs);
+        analyzer.pre_analyze_source_against(cur, link, refs, timer);
     });
 }

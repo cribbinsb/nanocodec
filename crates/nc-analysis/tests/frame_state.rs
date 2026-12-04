@@ -176,11 +176,23 @@ fn row_marks_tell_a_repeat_from_a_permutation_within_blocks() {
         .pre()
         .clone();
         assert_eq!(last.row_marks.is_some(), enabled);
-        nc_analysis::pre_analyze_picture(&mut analyzer, &stripes(true), top_layer, &refs);
+        nc_analysis::pre_analyze_picture(
+            &mut analyzer,
+            &stripes(true),
+            top_layer,
+            &refs,
+            &mut nc_analysis::NoTimer,
+        );
         let repeat = analyzer.next_pre().unwrap();
         assert!(same_statistics(repeat, &last));
         assert_eq!(same_marks(repeat, &last), enabled, "{enabled}");
-        nc_analysis::pre_analyze_picture(&mut analyzer, &stripes(false), top_layer, &refs);
+        nc_analysis::pre_analyze_picture(
+            &mut analyzer,
+            &stripes(false),
+            top_layer,
+            &refs,
+            &mut nc_analysis::NoTimer,
+        );
         let permuted = analyzer.next_pre().unwrap();
         assert!(same_statistics(permuted, &last));
         assert!(!same_marks(permuted, &last), "{enabled}");
