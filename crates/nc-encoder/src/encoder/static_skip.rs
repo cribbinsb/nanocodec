@@ -138,6 +138,11 @@ pub(super) struct EarlyStatic {
     /// The superblock the test declined: the same block as one leaf is
     /// not tested a second time.
     declined: Option<Block>,
+    /// The superblock a skip-run join (`skip_run.rs`) declined at a zero
+    /// candidate, handed to its walk as [`Self::declined`] by
+    /// [`Self::begin_superblock`], which the walk of that superblock
+    /// always calls next.
+    run_declined: Option<Block>,
     /// The bounds last derived for the SAD form and for the frequency
     /// form, with the scales and frame quantizer they are for: they change with the frame and the settings class, not
     /// with the block (derived per macroblock they were 0.24 M
@@ -160,6 +165,7 @@ impl EarlyStatic {
         self.bypassed.clear();
         self.columns = 0;
         self.bounds = [None; 2];
+        self.run_declined = None;
         let Some((scene, residual)) = frame else {
             return;
         };
@@ -180,9 +186,10 @@ impl EarlyStatic {
         self.bypassed.extend(sb.cells().iter().map(bypassed));
     }
 
-    /// Forget the verdict on the previous superblock.
+    /// Forget the verdict on the previous superblock; keep a skip-run
+    /// join's decline of this one.
     fn begin_superblock(&mut self) {
-        self.declined = None;
+        self.declined = self.run_declined.take();
     }
 
     /// Whether the analysis motion search bypassed every analysis
@@ -351,8 +358,42 @@ impl<B: CodecBackend> Encoder<B> {
                 ..AcceptedSkip::default()
             });
         }
-        let offer = (static_block, after_run, recon.is_some());
+        let run_member = recon.is_none();
+        let offer = (static_block, after_run, !run_member);
         let candidate = self.skip_candidate(node, frame, offer)?;
+        let accepted = self.candidate_passes(
+            node,
+            frame,
+            (source, reference, recon),
+            &candidate,
+            static_block,
+        );
+        // Speed heuristic, exact. What it skips: the leaf walk's second test
+        // of a superblock whose skip-run join declined it. Why it is safe: a
+        // run member's candidate is the zero vector (the one it may join
+        // at), the walk's is the same (`CodecBackend::skip_vector` after the
+        // run's zero-vector skips are written is the zero vector given
+        // `after_run`), and the test of a zero candidate does not read the
+        // reconstruction: the walk would decline it again. Measured
+        // (callgrind, H.264 veryfast, 30 frames, streams identical,
+        // 2026-12-04): -0.52 % instructions a P frame on a 540p crowd clip,
+        // -0.17 % on a 720p one, -0.39 % on a static one.
+        if run_member && accepted.is_none() {
+            self.early_static.run_declined = Some(*node);
+        }
+        accepted
+    }
+
+    /// Whether `node` passes the skip test at `candidate`: the skip it is
+    /// accepted as, or `None`.
+    fn candidate_passes(
+        &mut self,
+        node: &Block,
+        frame: &FrameInputs<'_>,
+        (source, reference, recon): (&Source<'_>, &Picture, Option<&mut Picture>),
+        candidate: &SkipCandidate,
+        static_block: bool,
+    ) -> Option<AcceptedSkip> {
         let scales = self.static_scale(static_block, candidate.early)?;
         let bounds = self.frame_static_bounds(scales)?;
         if !static_test::covers(node) {
@@ -364,11 +405,11 @@ impl<B: CodecBackend> Encoder<B> {
                     node,
                     frame,
                     (source, reference),
-                    &candidate,
+                    candidate,
                     static_block,
                 ) || self.samples_within(node, frame, (source, reference), at, bounds)?)
         } else {
-            self.predicted_within(node, &candidate, (source, reference), recon?, bounds)?
+            self.predicted_within(node, candidate, (source, reference), recon?, bounds)?
         };
         passes.then_some(AcceptedSkip {
             vector: candidate.vector,
