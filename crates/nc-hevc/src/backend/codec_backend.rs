@@ -614,7 +614,9 @@ impl CodecBackend for HevcBackend {
     /// The cheapest inter leaf at the slice's probabilities, for the shared
     /// planner, as VVC prices it: a skipped CU (`cu_skip_flag` at its
     /// cheapest context) on merge candidate 0 (`merge_idx` bin 0, when the
-    /// slice has more than one candidate; HEVC §7.3.8.5, §9.3.4.2).
+    /// slice has more than one candidate; HEVC §7.3.8.5, §9.3.4.2). A fold
+    /// over the three `cu_skip_flag` contexts, once per superblock that asks
+    /// (not once per frame: the planner's cache is per superblock).
     fn planner_leaf_bits(&self) -> f32 {
         let skip = self
             .contexts

@@ -432,8 +432,10 @@ impl TileRecorder {
 
     /// Estimated bits of the whole recording (`CodecBackend::coded_bits`), as
     /// [`TileRecorder::estimated_bits_since`] prices them, adding only the bits
-    /// recorded since the last reading (segment ids at the tree probabilities
-    /// of their own reading: an estimate within a few bits).
+    /// recorded since the last reading. Segment ids are priced at the tree
+    /// probabilities of their own reading, which later ids change, so the
+    /// sum can differ from a fresh whole-tile estimate; no bound on that
+    /// difference is known or tested (the test writes no segment ids).
     pub(crate) fn coded_bits(&mut self) -> f64 {
         let (from, sum) = self.priced;
         let total = sum + f64::from(self.estimated_bits_since(RecorderMark { bits: from }));

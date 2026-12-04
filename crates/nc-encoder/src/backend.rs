@@ -911,6 +911,9 @@ pub trait CodecBackend {
     /// for partition planning: four children pay it four times, so it
     /// weighs against splitting. Required: HEVC planned without it until
     /// 2026-12-04 (VP9 measured -4.4 % J with it, `partition_plan.rs`).
+    /// Asked at most once per superblock, where `planner.leaf_bits_estimate`
+    /// is on: each superblock's planner has its own cache
+    /// (`encoder/picture_coding.rs`), not one per frame.
     fn planner_leaf_bits(&self) -> f32;
 
     /// Estimated bits of the partition decision for `node` (split or not),
