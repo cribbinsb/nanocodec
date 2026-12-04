@@ -347,11 +347,15 @@ pub(super) fn record_motion_evidence(motion: &MotionAnalysis, evidence: &mut Fra
         if matches!(stats.search, SbSearch::Static | SbSearch::OnePosition) {
             continue;
         }
+        // An SB whose scene change is unknown judged no gate.
+        let Some(gated) = stats.gated_per_sample else {
+            continue;
+        };
         let zero = stats.zz_sad().luma() as f32;
         let best = stats.me_dist()[ME_DIST_64X64].luma() as f32;
         evidence.record_above(
             Tool::Motion,
-            stats.gated_per_sample,
+            gated,
             stats.one_position_gate,
             best < zero * (1.0 - MOTION_WIN_SHARE),
         );

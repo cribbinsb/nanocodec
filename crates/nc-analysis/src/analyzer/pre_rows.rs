@@ -62,23 +62,22 @@ impl Analyzer {
     ) {
         let dsp = &self.dsp;
         let search = self.search;
-        // The slot's reconstruction for the residual SADs, its source's
-        // half level for the scene's change.
+        // The slot's reconstruction for the residual SADs, and its
+        // source's half level, where kept, for the scene's change.
         let noise_sigma = run.source_noise;
-        let prev_levels = self.levels.of(slot);
-        let prev = prev_levels
-            .zip(refs[slot])
-            .map_or(PreReference::None, |(levels, picture)| {
-                PreReference::Reconstruction {
+        let prev =
+            self.levels
+                .committed_picture(slot, refs)
+                .map_or(PreReference::None, |picture| PreReference::Reconstruction {
                     picture,
-                    scene: SceneReference {
+                    scene: self.levels.of(slot).map(|levels| SceneReference {
                         half: levels.half(),
                         noise_sigma,
-                    },
-                }
-            });
+                    }),
+                });
         let pyramid = &mut self.input_levels;
-        if let (Some(motion), Some(reference)) = (motion, prev.picture().zip(prev_levels)) {
+        let search_levels = self.levels.searchable(slot);
+        if let (Some(motion), Some(reference)) = (motion, prev.picture().zip(search_levels)) {
             motion.search_by_rows(
                 dsp,
                 (self.size, pyramid),

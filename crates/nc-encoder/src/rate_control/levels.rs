@@ -145,7 +145,10 @@ impl RateController {
     /// The QP cadence's strength on the frame `hint` describes: the
     /// cadence's own, or the structure's depth where that is stronger.
     pub(super) fn cadence_strength(&self, hint: &Complexity) -> f64 {
-        let own = self.cadence.strength(hint.static_fraction, hint.motion);
+        // An unmeasured share reads as no static blocks, as on a frame
+        // without a reference (step 7 of the source-history removal).
+        let static_fraction = hint.static_fraction.unwrap_or(0.);
+        let own = self.cadence.strength(static_fraction, hint.motion);
         self.cadence_depth.map_or(own, |depth| own.max(depth))
     }
 

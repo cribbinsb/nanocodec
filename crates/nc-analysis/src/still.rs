@@ -92,6 +92,13 @@ impl StillTracker {
         }
     }
 
+    /// End every run: a frame whose blocks were not observed (no scene
+    /// comparison) leaves their continuity unknown, so each run starts again
+    /// at the next observed frame.
+    pub fn break_runs(&mut self) {
+        self.runs.fill(0);
+    }
+
     /// Advance the runs with this frame's pre-analysis and return its
     /// stillness under `config`. Scene cuts need no reset: every block of a
     /// cut is non-static, which restarts its run.

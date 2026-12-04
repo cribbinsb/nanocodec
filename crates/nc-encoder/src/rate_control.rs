@@ -436,6 +436,16 @@ impl LevelHint {
         self.mean = Some(mean);
         mean
     }
+    /// The hint an inter frame whose complexity was not measured is planned
+    /// from: the running mean where one is kept, else `prior`. Nothing is
+    /// observed, so the mean stays as it is.
+    fn plan_unmeasured(&self, prior: f64) -> f64 {
+        if self.weight >= 1. {
+            prior
+        } else {
+            self.mean.unwrap_or(prior)
+        }
+    }
 }
 #[derive(Debug, Clone, Copy)]
 struct Settings {
@@ -520,9 +530,15 @@ impl Settings {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Complexity {
     pub spatial: f64,
-    pub temporal: f64,
-    /// Share of 8x8 blocks unchanged since the previous source frame.
-    pub static_fraction: f64,
+    /// The scene's change against the reference (`Scene::temporal_change`):
+    /// what an inter frame is planned from. `None` where pre-analysis did
+    /// not measure it (a reference without its source's levels): such a
+    /// frame is planned from the last measured inter frame's hint and
+    /// teaches the model nothing ([`RateController::select`]).
+    pub temporal: Option<f64>,
+    /// Share of 8x8 blocks unchanged since the previous source frame;
+    /// `None` where not measured (the running stillness is not fed).
+    pub static_fraction: Option<f64>,
     /// Planned block-level quantizer offsets of the frame, as one effective
     /// offset in QP units (`RateController::effective_block_offset`); 0 when
     /// every block is coded at the frame quantizer.
@@ -544,8 +560,8 @@ impl Complexity {
         pre.map_or(
             Self {
                 spatial: 1.,
-                temporal: 1.,
-                static_fraction: 0.,
+                temporal: Some(1.),
+                static_fraction: Some(0.),
                 block_qp_offset: 0.,
                 key_reuse_offset: 0.,
                 residual_sigma: None,
@@ -563,7 +579,7 @@ impl Complexity {
                 temporal: pre.scene().temporal_change(|sad| {
                     1. + (f64::from(LUMA_SAD_PER_LEVEL_SAD) * sad.level() as f64).sqrt()
                 }),
-                static_fraction: f64::from(pre.scene().static_share()),
+                static_fraction: pre.scene().static_share().map(f64::from),
                 block_qp_offset: 0.,
                 key_reuse_offset: 0.,
                 residual_sigma: None,
@@ -572,10 +588,20 @@ impl Complexity {
         )
     }
 
-    fn value(self, key: bool) -> f64 {
-        let n = if key { self.spatial } else { self.temporal };
-        if n.is_finite() { n.max(1.) } else { 1. }
+    /// The hint a key is planned from: its spatial complexity.
+    fn key_value(self) -> f64 {
+        planning_hint(self.spatial)
     }
+
+    /// The hint an inter frame is planned from, where measured.
+    fn inter_value(self) -> Option<f64> {
+        self.temporal.map(planning_hint)
+    }
+}
+
+/// A complexity sum as a planning hint: at least 1, and 1 where not finite.
+fn planning_hint(sum: f64) -> f64 {
+    if sum.is_finite() { sum.max(1.) } else { 1. }
 }
 /// Weight of a frame's residual noise in its running estimate (as the
 /// analyzer smooths its sensor-noise estimate): keys, which have no motion
@@ -860,6 +886,10 @@ pub(crate) struct RateController {
     /// receiver sees (`rate.recode_overflow`).
     strict_occupancy: f64,
     last_hint: f64,
+    /// Whether `last_hint` was measured on the frame (an inter frame's may
+    /// be borrowed, [`Complexity::temporal`]): only a measured one teaches
+    /// the model.
+    last_hint_measured: bool,
     /// Complexity hint of the most recent inter frame (drop prediction).
     last_inter_hint: Option<f64>,
     last_budget: f64,
@@ -1031,6 +1061,7 @@ impl RateController {
             target_occupancy: s.initial_occupancy(),
             strict_occupancy: s.initial_occupancy(),
             last_hint: 1.,
+            last_hint_measured: true,
             last_inter_hint: None,
             last_budget: 1.,
             level_step_scale: f64::from(params.level_step_scale),

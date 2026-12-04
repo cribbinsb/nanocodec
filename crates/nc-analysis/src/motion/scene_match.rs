@@ -10,8 +10,10 @@
 //! pre-analysis measured the frame's scene change
 //! ([`PreAnalysis::scene_sads`], so both half levels come from inputs).
 //!
-//! **Not measured is not under a limit.** The match exists where the
-//! vector is even, where the input's own half level is the matched one (an
+//! **Not measured is not under a limit.** The match exists where
+//! pre-analysis has the scene grid (the reference's source levels are
+//! kept: otherwise the search reads its reconstruction's) and the vector is
+//! even, where the input's own half level is the matched one (an
 //! odd vector would need the input side made again from the luma at the
 //! matched phase; the level is never interpolated). Elsewhere the block is
 //! not exempted and the search's SAD never stands in (it is no level
@@ -37,7 +39,13 @@ impl SbSearchContext<'_, '_> {
         mv: Mv,
         per_sample: f32,
     ) -> bool {
-        measured_under(level_sad_at(self.dsp, self.half, at, side, mv), per_sample)
+        let level = self
+            .inputs
+            .pre
+            .scene_sads
+            .as_ref()
+            .and_then(|_| level_sad_at(self.dsp, self.half, at, side, mv));
+        measured_under(level, per_sample)
     }
 }
 

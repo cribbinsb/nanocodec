@@ -102,8 +102,8 @@ fn initial_fullness_must_lie_within_the_buffer() {
 }
 const HINT: Complexity = Complexity {
     spatial: 460_800.,
-    temporal: 460_800.,
-    static_fraction: 0.,
+    temporal: Some(460_800.),
+    static_fraction: Some(0.),
     block_qp_offset: 0.,
     key_reuse_offset: 0.,
     residual_sigma: None,
@@ -117,7 +117,7 @@ fn rate_log_plan_reports_the_frame_and_the_state_after_it() {
     r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
     r.feedback(40_000);
     let still = Complexity {
-        static_fraction: 1.,
+        static_fraction: Some(1.),
         ..HINT
     };
     let q = r.select(false, 4, still, LayerPosition::FLAT, &LayerShare::WHOLE);
@@ -319,7 +319,7 @@ fn tracks_budget_scene_spikes_and_bounded_quantizer_changes() {
         let multiplier = if i >= 150 { 3. } else { 1. };
         let hint = Complexity {
             spatial: HINT.spatial * multiplier,
-            temporal: HINT.temporal * multiplier,
+            temporal: HINT.temporal.map(|t| t * multiplier),
             ..HINT
         };
         let q = r.select(key, i, hint, LayerPosition::FLAT, &LayerShare::WHOLE);
@@ -351,7 +351,7 @@ fn levels_under_alternating_hints(weight: f32, swing: f64) -> Vec<u32> {
         .map(|i| {
             let multiplier = if i % 2 == 0 { swing } else { 1. / swing };
             let hint = Complexity {
-                temporal: HINT.temporal * multiplier,
+                temporal: HINT.temporal.map(|t| t * multiplier),
                 ..HINT
             };
             let q = r.select(i == 0, i, hint, LayerPosition::FLAT, &LayerShare::WHOLE);
@@ -377,7 +377,7 @@ fn the_level_follows_the_mean_hint_not_each_frames_noise() {
 fn periodic_key_quantizer(boost: f32, still: f64) -> u32 {
     let mut r = controller_with(500_000, &[("rate.key_still_boost", boost)]);
     let hint = Complexity {
-        static_fraction: still,
+        static_fraction: Some(still),
         ..HINT
     };
     r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
@@ -442,8 +442,10 @@ fn key_budget_does_not_drag_following_inter_quantizer() {
     let mut r = controller(500_000);
     r.last_inter_quantizer = Some(40);
     r.current = 20;
-    r.model[INTER_MODEL] =
-        Some(r.steps[40].powf(r.settings.config.rate_exponent) * r.budget(false) / HINT.temporal);
+    r.model[INTER_MODEL] = Some(
+        r.steps[40].powf(r.settings.config.rate_exponent) * r.budget(false)
+            / HINT.temporal.unwrap(),
+    );
     let inter = r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
     assert!(inter >= 36);
     r.model[KEY_MODEL] =
@@ -508,7 +510,7 @@ fn misses_on_unchanged_content_do_not_restart_the_model() {
     assert!(after < settled * 4., "{settled} -> {after}");
     // A changed hint with a large miss is a scene change: replaced.
     let busy = Complexity {
-        temporal: HINT.temporal * 3.,
+        temporal: HINT.temporal.map(|t| t * 3.),
         ..HINT
     };
     r.select(false, 5, busy, LayerPosition::FLAT, &LayerShare::WHOLE);
@@ -1199,4 +1201,48 @@ fn realised_block_offset_stays_within_its_blocks_offsets() {
     assert!(part <= aq.total_weight(), "{part} > {}", aq.total_weight());
     let realised = controller(500_000).effective_block_offset(aq.total_weight(), aq.offset_cells());
     assert!(realised > 0. && realised <= REFINED_OFFSET, "{realised}");
+}
+
+/// An inter frame whose scene change was not measured (a reference without
+/// its source's levels) is planned from the last measured inter hint,
+/// charged its bits, and teaches neither the model nor the running
+/// stillness; the next measured frame of its role plans as usual.
+#[test]
+fn an_unmeasured_inter_frame_borrows_the_hint_and_teaches_nothing() {
+    let unmeasured = Complexity {
+        temporal: None,
+        static_fraction: None,
+        ..HINT
+    };
+    let run = |third: Complexity| {
+        let mut r = controller(500_000);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r.feedback(100_000);
+        // Frames 1, 3 and 5 share a cadence role, so one model slot.
+        r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r.feedback(10_000);
+        let before = (r.model, r.model_hint, r.still_share);
+        let q = r.select(false, 3, third, LayerPosition::FLAT, &LayerShare::WHOLE);
+        let planned = (q, r.last_hint, r.last_predicted);
+        r.feedback(30_000);
+        let after = (r.model, r.model_hint, r.still_share, r.fullness);
+        let next = r.select(false, 5, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        (before, planned, after, (next, r.last_predicted))
+    };
+    let (measured_before, measured, measured_after, measured_next) = run(HINT);
+    let (before, borrowed, after, next) = run(unmeasured);
+    assert_eq!(before, measured_before);
+    // Planned as the measured frame of the same hint: the same quantizer and
+    // the same predicted bits, never the least hint (1).
+    assert_eq!(borrowed, measured);
+    assert_eq!(borrowed.1, HINT.temporal.unwrap());
+    // The measured frame's miss moves its model; the unmeasured frame's
+    // leaves the model, its hint and the stillness as they were.
+    assert_ne!(measured_after.0, before.0);
+    assert_eq!((after.0, after.1, after.2), before);
+    // Its bits are charged like the measured frame's.
+    assert_eq!(after.3, measured_after.3);
+    // The next measured frame of the role plans from the model as it stood.
+    assert!(next.1 > 0. && measured_next.1 > 0.);
+    assert_ne!(next, measured_next);
 }

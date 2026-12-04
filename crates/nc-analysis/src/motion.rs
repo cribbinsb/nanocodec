@@ -2,7 +2,8 @@
 //! (`docs/reference/svt-av1-m12-rtc.md` §1; `docs/ARCHITECTURE.md` §2).
 //!
 //! Per 64x64 superblock (SB), against the reference (its reconstruction at
-//! full resolution, its source's levels in the hierarchical search):
+//! full resolution, its source's levels in the hierarchical search, or its
+//! reconstruction's where those are not kept):
 //!
 //! 1. **Zero-vector gates.** The SB's zero-vector change (the scene's own,
 //!    from pre-analysis: `zero_sads.rs`) decides how much searching it
@@ -26,6 +27,10 @@
 //!    away by the still area around it and one motion gets one verdict
 //!    whatever the SB size (scene-sanity 2026-11-22: 160 small movers over
 //!    still paving gave many movers the zero vector unsearched).
+//!
+//!    Where pre-analysis has no scene grid (a reference whose source levels
+//!    are not kept) the change is unknown: no gate is judged and every SB
+//!    takes the hierarchical search.
 //! 2. **Hierarchical search (HME)**: at quarter resolution the SB (16x16
 //!    there) is searched exhaustively over [`HME_RANGE_X`] x [`HME_RANGE_Y`]
 //!    (by default; [`SearchConfig`] can narrow it) around the centre, on
@@ -266,8 +271,9 @@ pub struct SbStats {
     /// Which search path the SB took.
     pub search: SbSearch,
     /// The zero-vector level SAD per level sample the gates judged: the SB
-    /// average, or its worst cell's ([`GateCell`]).
-    pub gated_per_sample: f32,
+    /// average, or its worst cell's ([`GateCell`]); `None` where the
+    /// scene's change is unknown and no gate was judged.
+    pub gated_per_sample: Option<f32>,
     /// The one-position exit `gated_per_sample` was judged against: the
     /// configured exit times this superblock's zero-gate shift
     /// (`analysis.zero_gate_shift_*`, the gate network), so that what the
@@ -747,19 +753,30 @@ impl SbSearchContext<'_, '_> {
         // SAD, never the SADs that hold the reference's coding error.
         // Nothing reads it where every gate is off (a scale keeps 0 at 0)
         // and no gate network takes the zero SAD: it is then left at 0,
-        // which no gate is under.
+        // which no gate is under. Where pre-analysis has no scene grid (a
+        // reference without its source's levels kept) the change is
+        // unknown: every gate is closed, nothing goes to the network, and
+        // the SB is searched (an unknown read as 0 would pass every gate as
+        // still).
         let config = self.inputs.config;
-        let wants_inputs = config.gate_net.record_inputs || config.gate_net.network.is_some();
-        let judged = (config.gates.any_open() || wants_inputs)
-            .then(|| JudgedSads::of(self.inputs.pre, first));
+        let scene_known = self.inputs.pre.scene_sads.is_some();
+        let wants_inputs =
+            scene_known && (config.gate_net.record_inputs || config.gate_net.network.is_some());
+        let mut gates = if scene_known {
+            config.gates
+        } else {
+            ZeroVectorGates::CLOSED
+        };
+        let judged = (gates.any_open() || wants_inputs)
+            .then(|| JudgedSads::of(self.inputs.pre, first))
+            .flatten();
         // Pre-analysis sums only the blocks inside the picture: per level
         // sample of those.
         let samples = self.visible_blocks() * LEVEL_SAMPLES;
         let per_sample = judged.map_or(0.0, |judged| judged.sad() as f32 / samples.max(1) as f32);
 
         let gate_inputs = wants_inputs.then(|| GateInputs::new(&self.gate_evidence(per_sample)));
-        let mut gates = config.gates;
-        if config.zero_gate_shift.is_some() || config.gate_net.network.is_some() {
+        if scene_known && (config.zero_gate_shift.is_some() || config.gate_net.network.is_some()) {
             let features = [
                 noise_feature(self.inputs.noise_sigma),
                 self.moving_neighbour_share(),
@@ -784,7 +801,7 @@ impl SbSearchContext<'_, '_> {
         // An SB whose blocks pre-analysis finds all static is still
         // whatever its SADs (with `GateCell::Noise` its worst cell is then
         // 0, so this decides only at a gate scaled to 0).
-        let still = gated < gates.static_per_sample || self.all_static();
+        let still = gated < gates.static_per_sample || (scene_known && self.all_static());
         // A bypassed SB's blocks all keep the zero vector, at pre-analysis'
         // SADs: nothing is made or stored for them (`SbSearch::is_bypass`),
         // and a block of any size sums its 8x8 SADs, so every size's total
@@ -814,7 +831,7 @@ impl SbSearchContext<'_, '_> {
             hme_trace: hme.map(|(_, trace)| trace),
             zz_sad,
             search,
-            gated_per_sample: gated,
+            gated_per_sample: scene_known.then_some(gated),
             one_position_gate: gates.one_position_per_sample,
             me_dist,
             cost_variance_8x8,

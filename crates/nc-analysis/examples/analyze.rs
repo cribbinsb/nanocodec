@@ -99,7 +99,7 @@ fn parse_args() -> Result<Args, String> {
 fn summary_line(index: usize, a: &FrameAnalysis) -> String {
     let mut line = format!(
         "frame {index:4}: static {:5.1}%  noise {:4.2}  variance {:8.2}  still {:5.1}%",
-        100.0 * a.scene().static_share(),
+        100.0 * a.scene().static_share().unwrap_or(0.0),
         a.scene().noise_sigma().unwrap(),
         a.pre().mean_variance(),
         100.0 * a.scene().still().unwrap().fraction

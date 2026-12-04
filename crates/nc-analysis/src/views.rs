@@ -178,16 +178,22 @@ impl<'a> Scene<'a> {
         })
     }
 
-    /// The share of the picture's blocks that are static.
+    /// The share of the picture's blocks that are static; `None` where the
+    /// scene's change was not measured (no reference, or a reference
+    /// without its source's levels kept): unknown, not none static.
     #[must_use]
-    pub fn static_share(self) -> f32 {
-        self.pre.static_fraction
+    pub fn static_share(self) -> Option<f32> {
+        self.pre
+            .scene_sads
+            .as_ref()
+            .map(|_| self.pre.static_fraction)
     }
 
     /// `per_sad` of each block's change, summed over the frame: the
-    /// temporal complexity rate control weighs against the spatial one.
+    /// temporal complexity rate control weighs against the spatial one;
+    /// `None` where the scene's change was not measured.
     #[must_use]
-    pub fn temporal_change(self, per_sad: impl Fn(SceneSad) -> f64) -> f64 {
+    pub fn temporal_change(self, per_sad: impl Fn(SceneSad) -> f64) -> Option<f64> {
         self.pre
             .scene_change_sum(|sad| per_sad(SceneSad::new(u64::from(sad))))
     }
@@ -559,7 +565,7 @@ impl FrameAnalysis {
         Scene {
             pre: &self.pre,
             motion: self.motion.as_ref(),
-            still: Some(&self.still),
+            still: self.still.as_ref(),
             noise_sigma: Some(self.noise_sigma),
         }
     }

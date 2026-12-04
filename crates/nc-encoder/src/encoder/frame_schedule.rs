@@ -87,8 +87,10 @@ impl<B: CodecBackend> Encoder<B> {
             && let Some(hint) =
                 cadence_motion_hint(a.scene(), planned.reference.distance, self.layer.width)
         {
-            self.moving_camera
-                .observe(hint.camera_motion, f64::from(a.scene().static_share()));
+            self.moving_camera.observe(
+                hint.camera_motion,
+                f64::from(a.scene().static_share().unwrap_or(0.0)),
+            );
         }
         if let Some(second) = self.layer.second.as_mut() {
             second.camera_moving(self.moving_camera.moving());
@@ -315,9 +317,9 @@ pub(super) fn motion_signal(
     Some(MotionSignal {
         camera_motion: camera_displacement(camera, width) / distance.max(1) as f32,
         compensable: adjacent.then(|| scene.compensable_share()).flatten(),
-        still_fraction: scene.still().map_or(0.0, |still| still.fraction),
+        still_fraction: scene.still().map(|still| still.fraction),
         repeat: frame.repeat,
-        static_fraction: adjacent.then(|| scene.static_share()),
+        static_fraction: adjacent.then(|| scene.static_share()).flatten(),
         residual: adjacent.then(|| scene.noisy_still_residual()).flatten(),
     })
 }

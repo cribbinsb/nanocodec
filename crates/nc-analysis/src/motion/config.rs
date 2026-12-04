@@ -247,6 +247,15 @@ impl Default for ZeroVectorGates {
 }
 
 impl ZeroVectorGates {
+    /// Every gate shut: no SAD is under 0, so every SB is searched (the
+    /// gates of an SB whose scene change is unknown).
+    pub(super) const CLOSED: Self = Self {
+        static_per_sample: 0.0,
+        one_position_per_sample: 0.0,
+        skip_hme_per_sample: 0.0,
+        cell: GateCell::Superblock,
+    };
+
     /// Whether any SAD can be under a gate: none is under one at 0.
     pub(super) fn any_open(&self) -> bool {
         [

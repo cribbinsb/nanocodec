@@ -213,7 +213,7 @@ impl<B: CodecBackend> Encoder<B> {
         let own = self
             .layer
             .cadence
-            .strength(f64::from(scene.static_share()), motion);
+            .strength(f64::from(scene.static_share().unwrap_or(0.0)), motion);
         self.inherited_depth(motion)
             .map_or(own, |depth| own.max(depth))
     }

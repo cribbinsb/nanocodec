@@ -79,7 +79,7 @@ fn short_still_pictures_read_still_on_every_frame() {
             );
             assert_eq!(
                 analysis.scene().static_share(),
-                1.0,
+                Some(1.0),
                 "{rows} rows, frame {frame}"
             );
         }
@@ -107,7 +107,7 @@ fn the_frame_after_a_resize_measures_its_scene_change() {
         analyze_against(&mut analyzer, &frame, None);
         for _ in 0..6 {
             let analysis = analyze_against(&mut analyzer, &frame, Some(&reconstruction));
-            assert_eq!(analysis.scene().static_share(), 1.0);
+            assert_eq!(analysis.scene().static_share(), Some(1.0));
         }
         analyzer.resize(wide.0, wide.1).unwrap();
         let frame = picture(wide.0, wide.1, f);
@@ -123,7 +123,7 @@ fn the_frame_after_a_resize_measures_its_scene_change() {
                 assert!(
                     (0..cells).all(|cell| pre.scene().change(cell).map(SceneSad::level) == Some(0))
                 );
-                assert_eq!(pre.scene().static_share(), 1.0, "frame {index}");
+                assert_eq!(pre.scene().static_share(), Some(1.0), "frame {index}");
             }
         }
     }

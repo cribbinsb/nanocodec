@@ -141,7 +141,8 @@ impl<B: CodecBackend> Encoder<B> {
         let s1_static = analyzer
             .and_then(Analyzer::analysis)
             // Scene: how much of the lower layer's picture is static?
-            .map_or(0.0, |a| a.scene().static_share());
+            .and_then(|a| a.scene().static_share())
+            .unwrap_or(0.0);
         let prev_ref_stats = {
             let spatial = self.spatial.as_mut().expect("spatial mode");
             spatial.current_layer_has_coded_upper = has_coded_upper;
@@ -280,7 +281,7 @@ impl<B: CodecBackend> Encoder<B> {
             lower_quantizer,
             reallocated_bits: spatial.current_tu_reallocated_bits,
             // Scene: how much of the picture is static?
-            static_fraction: pre.map_or(0.0, |p| p.scene().static_share()),
+            static_fraction: pre.and_then(|p| p.scene().static_share()).unwrap_or(0.0),
             layer_pixels: w * h,
             upper_inter_level,
             startup_profile: spatial.startup_profile,

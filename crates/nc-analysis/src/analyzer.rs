@@ -20,7 +20,7 @@
 
 use core::ops::Range;
 
-use nc_common::{Picture, Result, SourceFetch};
+use nc_common::{Picture, PlaneIndex, Result, SourceFetch};
 use nc_dsp::Dsp;
 use nc_dsp::resample::resample_plane;
 use std::cell::OnceCell;
@@ -125,8 +125,10 @@ pub struct FrameAnalysis {
     /// has, it is the first frame's spatial guess, decaying).
     pub(crate) noise_measured: bool,
     /// Blocks that are reliably static (see `still`): static for several
-    /// frames, with a static neighbourhood.
-    pub(crate) still: StillMap,
+    /// frames, with a static neighbourhood. `None` on a frame with a
+    /// reference whose scene's change was not measured (no source levels):
+    /// nothing was observed, so nothing is published.
+    pub(crate) still: Option<StillMap>,
     /// Whether this input repeats the previous input frame (whatever the
     /// reference), when detected ([`Analyzer::set_repeat_detection`]).
     pub repeat: Option<bool>,
@@ -139,8 +141,10 @@ pub struct FrameAnalysis {
 
 /// The half/quarter levels of the SOURCE of the frame each reference slot
 /// holds: a coded frame's own levels, filled from its input, move here when
-/// its reconstruction refreshes a slot. Nothing here is ever built from a
-/// reconstruction.
+/// its reconstruction refreshes a slot. A slot whose reconstruction is
+/// there without them is still a reference: its search reads levels built
+/// from the reconstruction instead ([`SlotLevels::searchable`]), the only
+/// levels here built from one.
 #[derive(Debug)]
 struct SlotLevels {
     /// One per slot, plus one for the next refresh.
@@ -150,6 +154,11 @@ struct SlotLevels {
     slots: [Option<usize>; MAX_REFERENCE_SLOTS],
     /// The analysed frame (its serial) each pyramid belongs to.
     frames: Vec<u64>,
+    /// The levels of the reconstruction searched this frame, where its slot
+    /// holds no source levels ([`Analyzer::ensure_reconstruction_levels`]);
+    /// allocated the first time one is needed, never on a stream whose
+    /// slots all hold their source's levels.
+    reconstruction: Option<Pyramid>,
 }
 
 impl SlotLevels {
@@ -161,6 +170,7 @@ impl SlotLevels {
             frames: vec![0; pyramids.len()],
             pyramids,
             slots: [None; MAX_REFERENCE_SLOTS],
+            reconstruction: None,
         })
     }
 
@@ -194,10 +204,65 @@ impl SlotLevels {
     }
 
     /// The levels of the frame `slot` holds, where they hold its source's
-    /// half level: the one test of whether a slot can be matched against.
+    /// half level: the test of whether the scene's change can be measured
+    /// against the slot.
     fn of(&self, slot: usize) -> Option<&Pyramid> {
         let levels = &self.pyramids[self.slots[slot]?];
         levels.holds_half().then_some(levels)
+    }
+
+    /// The picture in `refs` for `slot` where a coded frame has refreshed the
+    /// slot ([`Analyzer::reconstruction_refreshed`]): the one test of whether
+    /// a slot holds a reference. The encoder's buffer for a slot no coded
+    /// frame has filled yet (a first frame's) is no reference.
+    fn committed_picture<'a>(
+        &self,
+        slot: usize,
+        refs: &ReferencePictures<'a>,
+    ) -> Option<&'a Picture> {
+        refs[slot].filter(|_| self.slots[slot].is_some())
+    }
+
+    /// The levels a search of `slot` reads: its source's
+    /// ([`SlotLevels::of`]), else its reconstruction's where this frame built
+    /// them ([`Analyzer::ensure_reconstruction_levels`]).
+    fn searchable(&self, slot: usize) -> Option<&Pyramid> {
+        self.of(slot).or_else(|| {
+            self.reconstruction
+                .as_ref()
+                .filter(|levels| levels.holds_half())
+        })
+    }
+
+    /// Build levels of `picture`, the reconstruction a slot without source
+    /// levels holds, for its search this frame: both levels of its `width`
+    /// x `height` visible area, the half level bordered when `half_border`.
+    fn build_reconstruction(
+        &mut self,
+        dsp: &Dsp,
+        picture: &Picture,
+        (width, height): (usize, usize),
+        half_border: bool,
+    ) {
+        let levels = self.reconstruction.get_or_insert_with(|| {
+            Pyramid::new(width, height).expect("the slots' levels have this size")
+        });
+        levels.invalidate();
+        let luma = picture.plane(PlaneIndex::Y).view();
+        let visible = luma
+            .sub_view(0, 0, width, height)
+            .expect("a reference picture covers the analysed size");
+        levels.build_view(dsp, &visible);
+        if half_border {
+            levels.ensure_half_border();
+        }
+    }
+
+    /// Forget the reconstruction levels an earlier frame built.
+    fn forget_reconstruction(&mut self) {
+        if let Some(levels) = self.reconstruction.as_mut() {
+            levels.invalidate();
+        }
     }
 
     /// Make `slot`'s levels ready for a search: the quarter level built
@@ -222,6 +287,7 @@ impl SlotLevels {
     /// encoder resamples its reconstructions, so the first frame at the new
     /// size is matched source against source like any other.
     fn resized(&self, width: usize, height: usize) -> Result<Self> {
+        // A resized slot's reconstruction levels are built again when read.
         let mut levels = Self::new(width, height, self.pyramids.len() - 1)?;
         levels.slots = self.slots;
         levels.frames.clone_from(&self.frames);
@@ -367,12 +433,17 @@ impl Analyzer {
     }
 
     /// Heap bytes of every sample buffer the analyzer keeps between
-    /// frames, all of them downscaled levels of inputs: the input's half
-    /// and quarter level, one pair per reference slot and one for the next
-    /// refresh. No input is kept at its own resolution.
+    /// frames, all of them downscaled levels: the input's half and quarter
+    /// level, one pair per reference slot and one for the next refresh, and
+    /// a reconstruction's pair where one was searched without its source's.
+    /// No input is kept at its own resolution.
     #[must_use]
     pub fn level_bytes(&self) -> usize {
-        let slots = self.levels.pyramids.iter();
+        let slots = self
+            .levels
+            .pyramids
+            .iter()
+            .chain(&self.levels.reconstruction);
         self.input_levels.allocated_bytes() + slots.map(Pyramid::allocated_bytes).sum::<usize>()
     }
 
@@ -560,12 +631,6 @@ impl Analyzer {
         run.pass.finish()
     }
 
-    /// Whether `slot` holds a reference to match against: the encoder's
-    /// reconstruction and the levels of its source.
-    fn has_reference(&self, slot: usize, refs: &ReferencePictures<'_>) -> bool {
-        self.levels.of(slot).is_some() && refs[slot].is_some()
-    }
-
     /// Record the mark of the begun input's chroma
     /// ([`PreAnalysis::chroma_mark`], `row_marks::chroma_mark`) with its
     /// pre-analysis, measured or being measured
@@ -598,8 +663,9 @@ impl Analyzer {
     /// Analyse the input (begun by [`Analyzer::begin_input`], read in place
     /// from `cur`) against the reference `link` names: `refs` are the
     /// encoder's reference pictures, which the frame is matched against (a
-    /// frame whose slot holds no picture, or no levels yet, is analysed
-    /// without a reference). Stage boundaries are reported to `timer`.
+    /// frame whose slot holds no picture is analysed without a reference;
+    /// one whose slot keeps no source levels, without the scene's change).
+    /// Stage boundaries are reported to `timer`.
     ///
     /// # Panics
     ///
@@ -624,6 +690,27 @@ impl Analyzer {
     ) {
         self.ensure_reference_levels(slot, timer);
         self.ensure_input_levels(cur, timer);
+    }
+
+    /// Levels for the search of `picture`, the reconstruction in `slot`,
+    /// where the slot keeps no source levels
+    /// ([`SlotLevels::build_reconstruction`]): nothing on a frame whose slot
+    /// keeps them.
+    fn ensure_reconstruction_levels(
+        &mut self,
+        (slot, picture): (usize, Option<&Picture>),
+        timer: &mut impl StageTimer,
+    ) {
+        // The dispatch table is borrowed, not copied (it is kilobytes, and
+        // this runs on every frame).
+        let (dsp, size, half_border) = (&self.dsp, self.size, self.search.hme_level1);
+        let levels = &mut self.levels;
+        match picture.filter(|_| levels.of(slot).is_none()) {
+            Some(picture) => timed(timer, Stage::Pyramid, || {
+                levels.build_reconstruction(dsp, picture, size, half_border);
+            }),
+            None => levels.forget_reconstruction(),
+        }
     }
 
     /// The source levels of the reference in `slot`, built and bordered for
@@ -712,7 +799,12 @@ impl Analyzer {
         let external_hme = external_hme.filter(|g| g.cols() >= sb_cols && g.rows() >= sb_rows);
         let seeded = external_hme.is_some();
         let slot = link.reference.slot;
-        let has_reference = self.has_reference(slot, refs);
+        // A slot is a reference when it holds a reconstruction, whether or
+        // not its source's levels are kept: they add the scene's evidence,
+        // which is otherwise unknown.
+        let reference = self.levels.committed_picture(slot, refs);
+        let has_reference = reference.is_some();
+        self.ensure_reconstruction_levels((slot, reference.filter(|_| run_motion)), timer);
         let builds_levels = run_motion && !seeded && (!self.external_hme_seeded || has_reference);
         let last = self.last.take();
         let noise_hint = last.as_ref().map_or(0.0, |l| l.noise_sigma);
@@ -732,13 +824,11 @@ impl Analyzer {
         if builds_levels && row_motion.as_ref().is_none_or(|r| r.fields.is_none()) {
             self.ensure_hme_pyramids(cur, slot, timer);
         }
-        // A frame is searched only where its pre-analysis measured the
-        // scene's change against this reference: the search's gates and
-        // every frame-level reader of the motion read it.
-        let prev: Option<(&Picture, &Pyramid)> = refs[slot]
-            .zip(self.levels.of(slot))
-            .filter(|_| pre.scene_sads.is_some());
-        let has_reference = prev.is_some();
+        // The search reads the reference's source levels, or its
+        // reconstruction's where those are not kept; where pre-analysis has
+        // no scene grid its gates read the scene's change as unknown and
+        // search.
+        let prev: Option<(&Picture, &Pyramid)> = reference.zip(self.levels.searchable(slot));
         let repeat = self.repeat_of(&pre, last.as_ref());
         let searched = row_motion.and_then(|r| r.fields);
         let motion = prev.filter(|_| run_motion).map(|(prev, prev_levels)| {
@@ -779,7 +869,16 @@ impl Analyzer {
             motion.as_ref().filter(|_| link.reference.distance == 1),
             has_reference,
         );
-        let still = self.still.update(&pre, self.still_config);
+        // A frame matched against a reference without the scene's change
+        // observed no block as static or moving: its map is unknown, and
+        // the runs it would have continued break (their continuity was not
+        // observed). A frame without a reference starts every run as before.
+        let still = if has_reference && pre.scene_sads.is_none() {
+            self.still.break_runs();
+            None
+        } else {
+            Some(self.still.update(&pre, self.still_config))
+        };
         let reconstruction_slot = has_reference.then_some(slot);
         self.serial += 1;
         self.last_distance = link.reference.distance;

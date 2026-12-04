@@ -77,10 +77,20 @@ impl RateController {
         self.begin_frame(index, share);
         if key {
             self.begin_key(index);
-        } else {
-            self.track_stillness(hint.static_fraction);
+        } else if let Some(still) = hint.static_fraction {
+            self.track_stillness(still);
         }
-        let h = hint.value(key);
+        // An inter frame whose change was not measured is planned from the
+        // last measured inter frame's hint (the same content a frame or so
+        // earlier), never from the least hint a measured picture can have;
+        // its bits are charged as any frame's, but it teaches the model
+        // nothing (`learn`).
+        let measured = if key {
+            Some(hint.key_value())
+        } else {
+            hint.inter_value()
+        };
+        let h = measured.unwrap_or_else(|| self.last_inter_hint.unwrap_or(1.));
         let held = std::mem::take(&mut self.held_pending);
         self.held_per_frame += (held - self.held_per_frame) / HELD_TIME_FRAMES;
         self.held_spent = if key { 0. } else { self.held_budget() };
@@ -94,7 +104,11 @@ impl RateController {
             self.model[KEY_MODEL].map(|m| (m * h / budget).powf(1. / exponent))
         } else {
             let distance = index - self.last_key_index;
-            let planned = self.level_hint.plan(h);
+            let planned = if measured.is_some() {
+                self.level_hint.plan(h)
+            } else {
+                self.level_hint.plan_unmeasured(h)
+            };
             self.inter_level_step(planned, budget, strength, layer, distance)
         }
         .unwrap_or_else(|| self.bootstrap_step(key, hint, budget));
@@ -170,12 +184,15 @@ impl RateController {
             }
             self.last_inter_quantizer = Some(level);
             self.last_level_mean_offset = self.level_mean_offset(layer);
-            self.last_inter_hint = Some(h);
+            if measured.is_some() {
+                self.last_inter_hint = Some(h);
+            }
         }
         self.current = q;
         self.coding = FrameCoding::default();
         self.current_slot = slot;
         self.last_hint = h;
+        self.last_hint_measured = measured.is_some();
         self.last_index = index;
         self.last_key = key;
         self.last_peak =
@@ -203,9 +220,10 @@ impl RateController {
             room_bits: self.strict_room(self.last_key),
             level_quantizer: level,
             cadence_offset,
-            static_fraction: hint.static_fraction,
+            // The rate log shows an unmeasured value as 0.
+            static_fraction: hint.static_fraction.unwrap_or(0.),
             spatial_hint: hint.spatial,
-            temporal_hint: hint.temporal,
+            temporal_hint: hint.temporal.unwrap_or(0.),
             camera_motion: motion.camera_motion,
             compensable: motion.compensable,
             ..self.stats.plan

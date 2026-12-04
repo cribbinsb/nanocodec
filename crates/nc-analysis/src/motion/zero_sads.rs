@@ -44,28 +44,22 @@ pub(super) struct JudgedSads<'a> {
 }
 
 impl<'a> JudgedSads<'a> {
-    /// Those of the SB whose first block is (`c0`, `r0`) on `pre`'s grid.
-    ///
-    /// # Panics
-    ///
-    /// If `pre` measured no scene change: a frame is searched only against
-    /// a reference, and against one pre-analysis measures it.
-    pub(super) fn of(pre: &'a PreAnalysis, first: (usize, usize)) -> Self {
-        let scene = pre
-            .scene_sads
-            .as_deref()
-            .expect("a searched frame measured its scene change");
+    /// Those of the SB whose first block is (`c0`, `r0`) on `pre`'s grid;
+    /// `None` where `pre` measured no scene change (a reference without its
+    /// source's levels kept): the change is unknown, and no gate is judged.
+    pub(super) fn of(pre: &'a PreAnalysis, first: (usize, usize)) -> Option<Self> {
+        let scene = pre.scene_sads.as_deref()?;
         let (c0, r0) = first;
         let inside = (
             BLOCKS_PER_SB.min(pre.blocks.cols().saturating_sub(c0)),
             BLOCKS_PER_SB.min(pre.blocks.rows().saturating_sub(r0)),
         );
-        Self {
+        Some(Self {
             pre,
             scene,
             first,
             inside,
-        }
+        })
     }
 
     /// Row `r` of the SB's blocks inside the picture (`r` below
@@ -242,7 +236,7 @@ mod tests {
         scene[80..88].fill(8);
         let pre = pre(300, Some(scene));
         let level = LEVEL_SAMPLES as f32;
-        let judged = JudgedSads::of(&pre, (0, 0));
+        let judged = JudgedSads::of(&pre, (0, 0)).unwrap();
         assert_eq!(judged.sad(), 62 + 150);
         assert_eq!(
             judged.worst_cell_per_sample(GateCell::Block8),
@@ -252,7 +246,7 @@ mod tests {
             judged.worst_cell_per_sample(GateCell::Block16),
             103.0 / (4.0 * level)
         );
-        let edge = JudgedSads::of(&pre, (0, 8));
+        let edge = JudgedSads::of(&pre, (0, 8)).unwrap();
         assert_eq!(edge.sad(), 64);
         // Two of each bottom 16x16 cell's blocks are inside: 16 over 2.
         assert_eq!(
@@ -286,7 +280,7 @@ mod tests {
         let mut scene = vec![0u16; 90];
         scene[11] = 200;
         let pre = pre(300, Some(scene));
-        let judged = JudgedSads::of(&pre, (0, 0));
+        let judged = JudgedSads::of(&pre, (0, 0)).unwrap();
         assert_eq!(judged.sad(), 200);
         let level = LEVEL_SAMPLES as f32;
         assert_eq!(
@@ -303,6 +297,6 @@ mod tests {
         // The SADs the search reports are the measured ones.
         assert_eq!(sad_from_pre(&pre, (0, 0)), 64 * 300);
         // Outside the picture nothing is judged.
-        assert_eq!(JudgedSads::of(&pre, (8, 8)).sad(), 0);
+        assert_eq!(JudgedSads::of(&pre, (8, 8)).unwrap().sad(), 0);
     }
 }

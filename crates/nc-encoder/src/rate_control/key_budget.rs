@@ -227,7 +227,7 @@ impl RateController {
         } else {
             level_step * step_ratio(-self.key_still_offset())
         };
-        self.key_allowance_step(hint.value(true)) > quality_step
+        self.key_allowance_step(hint.key_value()) > quality_step
     }
 
     /// Start planning key `index`: the first key's buffer cap ends with the

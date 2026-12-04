@@ -196,7 +196,8 @@ impl<B: CodecBackend> Encoder<B> {
         } else if self.cadence_fixed_qp && !self.layer.cadence.is_flat() {
             let strength = self.layer.cadence.strength(
                 // Scene: how much of the picture is static?
-                pre.map_or(0., |p| f64::from(p.scene().static_share())),
+                pre.and_then(|p| p.scene().static_share())
+                    .map_or(0., f64::from),
                 cadence_motion,
             );
             let step = self.quantizer_steps[self.config.quantizer as usize]

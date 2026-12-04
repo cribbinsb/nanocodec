@@ -1043,7 +1043,7 @@ fn analysis_search(inputs: &FeatureInputs<'_>, sb: &Block, features: &mut Superb
         camera.x,
         camera.y,
     ];
-    features.gated_per_sample = stats.gated_per_sample;
+    features.gated_per_sample = stats.gated_per_sample.unwrap_or(f32::NAN);
     features.search_compare = search_compare(stats.compare, stats.audit);
 }
 

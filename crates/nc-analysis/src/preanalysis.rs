@@ -310,11 +310,13 @@ impl PreAnalysis {
     /// hold the reference's coding error (HEVC medium, meva 360p at
     /// 424 kbps: the sum of `1 + sqrt(SAD)` read 55,000 on every frame
     /// from them, against 10,000 from the scene's change and 36,000 on the
-    /// frame where the scene moved). 0 without a reference.
-    pub(crate) fn scene_change_sum(&self, per_sad: impl Fn(u16) -> f64) -> f64 {
+    /// frame where the scene moved). `None` where the scene's change was
+    /// not measured (no reference, or a reference without its source's
+    /// levels): unknown, not a still scene.
+    pub(crate) fn scene_change_sum(&self, per_sad: impl Fn(u16) -> f64) -> Option<f64> {
         self.scene_sads
             .as_ref()
-            .map_or(0.0, |scene| scene.iter().map(|&sad| per_sad(sad)).sum())
+            .map(|scene| scene.iter().map(|&sad| per_sad(sad)).sum())
     }
 
     /// The raster range of each block row on the `blocks` grid, top to
@@ -331,15 +333,19 @@ impl PreAnalysis {
 pub enum PreReference<'a> {
     /// Nothing: a first frame.
     None,
-    /// The encoder's reconstruction of the reference and the half level of
-    /// the reference's source: the SADs against the reconstruction also
-    /// hold its coding error, so the static flags come from the scene's
-    /// change against the source level (`scene_change.rs`).
+    /// The encoder's reconstruction of the reference and, where it is kept,
+    /// the half level of the reference's source: the SADs against the
+    /// reconstruction also hold its coding error, so the static flags come
+    /// from the scene's change against the source level
+    /// (`scene_change.rs`). The reconstruction alone suffices for the
+    /// residual SADs; without the source level the scene's change is not
+    /// measured ([`PreAnalysis::scene_sads`] stays `None`: unknown, not
+    /// still).
     Reconstruction {
         /// The reconstruction.
         picture: &'a Picture,
-        /// The half level of the reference's source.
-        scene: SceneReference<'a>,
+        /// The half level of the reference's source, where it is kept.
+        scene: Option<SceneReference<'a>>,
     },
 }
 
@@ -352,11 +358,11 @@ impl<'a> PreReference<'a> {
         }
     }
 
-    /// The reference's source at the half level.
+    /// The reference's source at the half level, where it is kept.
     fn scene(self) -> Option<SceneReference<'a>> {
         match self {
             Self::None => None,
-            Self::Reconstruction { scene, .. } => Some(scene),
+            Self::Reconstruction { scene, .. } => scene,
         }
     }
 }
@@ -746,10 +752,10 @@ mod tests {
             PreReference::None,
             |((picture, _), levels)| PreReference::Reconstruction {
                 picture,
-                scene: SceneReference {
+                scene: Some(SceneReference {
                     half: levels.half(),
                     noise_sigma: 0.0,
-                },
+                }),
             },
         );
         let mut pass = PrePass::new(size, false);
@@ -808,7 +814,7 @@ mod tests {
         assert!(pre.blocks.cells().iter().all(BlockStats::is_static));
         assert!((0..pre.blocks.cells().len()).all(|cell| pre.scene_change(cell) == Some(0)));
         assert!(pre.reference_sad(0).is_some_and(|sad| sad > 0));
-        assert_eq!(pre.scene_change_sum(f64::from), 0.0);
+        assert_eq!(pre.scene_change_sum(f64::from), Some(0.0));
     }
 
     #[test]
@@ -874,11 +880,11 @@ mod tests {
         };
         let sum = |pre: &PreAnalysis| pre.scene_change_sum(f64::from);
         let scene = (0..16).map(|cell| cell / 4 + 1).collect();
-        assert_eq!(sum(&against(Some(scene))), 4. * (1. + 2. + 3. + 4.));
+        assert_eq!(sum(&against(Some(scene))), Some(4. * (1. + 2. + 3. + 4.)));
         assert_eq!(against(Some(vec![7; 16])).scene_change(5), Some(7));
         assert_eq!(against(Some(vec![7; 16])).reference_sad(5), Some(100));
-        // Without a reference nothing changed and nothing is read.
-        assert_eq!(sum(&against(None)), 0.);
+        // Without a scene grid the change is unknown and nothing is read.
+        assert_eq!(sum(&against(None)), None);
         assert_eq!(against(None).scene_change(5), None);
     }
 }

@@ -187,7 +187,7 @@ fn static_sequence_is_static_with_zero_motion() {
             assert!(a.motion().is_none());
             continue;
         }
-        assert!((a.scene().static_share() - 1.0).abs() < f32::EPSILON);
+        assert!((a.scene().static_share().unwrap() - 1.0).abs() < f32::EPSILON);
         assert!(a.motion().is_some());
         assert!(
             fine(a)
@@ -345,7 +345,10 @@ fn a_16x16_cell_across_the_bottom_edge_is_judged_on_its_blocks_inside() {
     let analysis = analyzer.analyze(&second).unwrap().clone();
     let superblocks = analysis.motion().unwrap().residual().superblocks().unwrap();
     for col in 0..WIDTH / 64 {
-        let gated = superblocks.get(col, HEIGHT / 64).gated_per_sample;
+        let gated = superblocks
+            .get(col, HEIGHT / 64)
+            .gated_per_sample
+            .expect("the scene's change is measured");
         assert!((gated - CHANGE as f32).abs() < 0.01, "SB {col}: {gated}");
     }
 }
@@ -402,7 +405,7 @@ fn the_scene_change_is_the_sources_own_whatever_the_reconstruction() {
         let cells = pre.block_count();
         assert!((0..cells).all(|cell| pre.scene().change(cell).map(SceneSad::level) == Some(0)));
         assert!(pre.scene().all_static(0, 0, pre.cols(), pre.rows()));
-        assert_eq!(pre.scene().static_share(), 1.0);
+        assert_eq!(pre.scene().static_share(), Some(1.0));
         // The reconstruction itself is far from the input.
         assert!(
             pre.residual()
@@ -546,7 +549,8 @@ fn the_temporal_hint_of_a_layered_stream_is_against_each_frames_reference() {
         let got = analysis
             .pre()
             .scene()
-            .temporal_change(|sad| per_sad(sad.level() as f64));
+            .temporal_change(|sad| per_sad(sad.level() as f64))
+            .unwrap_or(0.0);
         analyzer.reconstruction_refreshed(link.refresh);
         for (slot, held) in refs.iter_mut().enumerate().take(2) {
             if link.refresh.contains(slot) {
@@ -683,7 +687,7 @@ fn scene_readers_measure_against_the_source_in_the_reference_slot() {
                     if still { cells } else { 0 },
                     "{name} frame {i}: static flags not the source's ({expected} at noise {sigma})"
                 );
-                assert_eq!(pre.scene().static_share(), f32::from(u8::from(still)));
+                assert_eq!(pre.scene().static_share(), Some(f32::from(u8::from(still))));
                 stills += usize::from(still);
             }
             sigma = analysis.scene().noise_sigma().unwrap();

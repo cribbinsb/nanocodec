@@ -101,7 +101,9 @@ impl RateController {
     /// Update the current frame's model slot with `bits` coded at the
     /// current quantizer.
     pub(super) fn learn(&mut self, bits: u64) {
-        if self.last_refine_applied {
+        // A frame planned from a borrowed hint has no complexity to divide
+        // its bits by.
+        if self.last_refine_applied || !self.last_hint_measured {
             return;
         }
         let class = self.current_slot;

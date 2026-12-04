@@ -266,8 +266,9 @@ pub struct MotionSignal {
     /// immediate predecessor (`None` over longer distances, where it is not
     /// comparable).
     pub compensable: Option<f32>,
-    /// Fraction of the frame's blocks that are still.
-    pub still_fraction: f32,
+    /// Fraction of the frame's blocks that are still (`None` where the
+    /// frame's still map is unknown).
+    pub still_fraction: Option<f32>,
     /// Whether the input repeats the previous input frame, when detected.
     pub repeat: Option<bool>,
     /// Static-block fraction of a frame analysed against its immediate
@@ -437,7 +438,9 @@ impl TemporalStructure {
     pub fn observe(&mut self, signal: MotionSignal) {
         let trend = &mut self.trend;
         trend.camera_motion.add(signal.camera_motion);
-        trend.still_fraction.add(signal.still_fraction);
+        if let Some(fraction) = signal.still_fraction {
+            trend.still_fraction.add(fraction);
+        }
         if let Some(share) = signal.compensable {
             trend.compensable.add(share);
             // Only distance-1 frames carry a compensable share.
@@ -764,7 +767,7 @@ mod tests {
         let still = MotionSignal {
             camera_motion: 0.0,
             compensable: Some(0.1),
-            still_fraction: 0.0,
+            still_fraction: Some(0.0),
             repeat: None,
             static_fraction: None,
             residual: None,
@@ -772,7 +775,7 @@ mod tests {
         let panning = MotionSignal {
             camera_motion: 8.0,
             compensable: Some(0.9),
-            still_fraction: 0.0,
+            still_fraction: Some(0.0),
             repeat: None,
             static_fraction: None,
             residual: None,
@@ -818,7 +821,7 @@ mod tests {
                 s.observe(MotionSignal {
                     camera_motion,
                     compensable: Some(0.3),
-                    still_fraction: 0.0,
+                    still_fraction: Some(0.0),
                     repeat: None,
                     static_fraction: None,
                     residual: None,
@@ -851,7 +854,7 @@ mod tests {
         let still = MotionSignal {
             camera_motion: 0.0,
             compensable: Some(0.1),
-            still_fraction: 0.0,
+            still_fraction: Some(0.0),
             repeat: None,
             static_fraction: None,
             residual: None,
@@ -897,7 +900,7 @@ mod tests {
                 s.observe(MotionSignal {
                     camera_motion: 0.0,
                     compensable: Some(compensable),
-                    still_fraction: 0.0,
+                    still_fraction: Some(0.0),
                     repeat: None,
                     static_fraction: Some(0.3),
                     residual: Some(residual),
@@ -931,7 +934,7 @@ mod tests {
         let still = MotionSignal {
             camera_motion: 0.0,
             compensable: Some(0.0),
-            still_fraction: 1.0,
+            still_fraction: Some(1.0),
             static_fraction: None,
             repeat: None,
             residual: None,
@@ -984,7 +987,7 @@ mod tests {
         let still = MotionSignal {
             camera_motion: 0.0,
             compensable: Some(0.1),
-            still_fraction: 0.0,
+            still_fraction: Some(0.0),
             repeat: None,
             static_fraction: None,
             residual: None,
@@ -1025,7 +1028,7 @@ mod tests {
         let signal = |compensable| MotionSignal {
             camera_motion: 0.0,
             compensable: Some(compensable),
-            still_fraction: 0.0,
+            still_fraction: Some(0.0),
             repeat: None,
             static_fraction: None,
             residual: None,
@@ -1067,7 +1070,7 @@ mod tests {
         let crowd = MotionSignal {
             camera_motion: 0.0,
             compensable: Some(0.3),
-            still_fraction: 0.3,
+            still_fraction: Some(0.3),
             repeat: None,
             static_fraction: None,
             residual: None,
@@ -1076,17 +1079,25 @@ mod tests {
         s.observe(crowd);
         assert_eq!(s.choose_pattern(), 1);
         s.observe(MotionSignal {
-            still_fraction: 0.9,
+            still_fraction: Some(0.9),
             ..crowd
         });
         // The running average (0.36) is still below the minimum.
         assert_eq!(s.choose_pattern(), 1);
         for _ in 0..40 {
             s.observe(MotionSignal {
-                still_fraction: 0.9,
+                still_fraction: Some(0.9),
                 ..crowd
             });
         }
+        assert_eq!(s.choose_pattern(), 2);
+        // A frame whose still map is unknown leaves the still trend as it was.
+        let still = s.trend.still_fraction.value();
+        s.observe(MotionSignal {
+            still_fraction: None,
+            ..crowd
+        });
+        assert_eq!(s.trend.still_fraction.value(), still);
         assert_eq!(s.choose_pattern(), 2);
     }
 
@@ -1110,7 +1121,7 @@ mod tests {
         let handheld = MotionSignal {
             camera_motion: 10.0,
             compensable: Some(0.85),
-            still_fraction: 0.05,
+            still_fraction: Some(0.05),
             repeat: Some(false),
             static_fraction: Some(0.2),
             residual: None,
@@ -1174,7 +1185,7 @@ mod tests {
         let far = MotionSignal {
             camera_motion: 0.0,
             compensable: None,
-            still_fraction: 0.5,
+            still_fraction: Some(0.5),
             repeat: None,
             static_fraction: None,
             residual: None,
