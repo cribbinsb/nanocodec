@@ -636,15 +636,26 @@ class Aws:
                 TagSpecifications=self.tags("security-group", expected_end))["GroupId"]
             group = {"GroupId": group_id, "IpPermissions": []}
         source = f"{public_ip()}/32"
-        stale = [p for p in group["IpPermissions"]
+        permissions = [p for p in group["IpPermissions"] if not peers_rule(p, group["GroupId"])]
+        stale = [p for p in permissions
                  if [r["CidrIp"] for r in p.get("IpRanges", [])] != [source]]
         if stale:
             self.ec2.revoke_security_group_ingress(GroupId=group["GroupId"], IpPermissions=stale)
-        if len(stale) == len(group["IpPermissions"]):
+        if len(stale) == len(permissions):
             self.ec2.authorize_security_group_ingress(GroupId=group["GroupId"], IpPermissions=[{
                 "IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
                 "IpRanges": [{"CidrIp": source, "Description": "this host"}]}])
+        if len(permissions) == len(group["IpPermissions"]):
+            # box to box SSH (a replacement takes the old box's clip store: carry_clips)
+            self.ec2.authorize_security_group_ingress(GroupId=group["GroupId"], IpPermissions=[{
+                "IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
+                "UserIdGroupPairs": [{"GroupId": group["GroupId"],
+                                      "Description": "our boxes, to each other"}]}])
         return group["GroupId"]
+
+    def private_ip(self, instance_id: str) -> str:
+        reservations = self.ec2.describe_instances(InstanceIds=[instance_id])["Reservations"]
+        return reservations[0]["Instances"][0]["PrivateIpAddress"]
 
     def image(self) -> tuple[str, str]:
         """The newest baked AMI, else the official Ubuntu one: (image id, root device)."""
@@ -1216,6 +1227,7 @@ def replace(aws: Aws, old: Box, reason: str) -> None:
         except NoCapacity as missing:
             say(f"{missing}: {old.instance_id} stays the current box")
             return
+        carry_clips(aws, old, new)
         with Locked():
             live_box(aws)
             save_state(new)
@@ -1225,6 +1237,60 @@ def replace(aws: Aws, old: Box, reason: str) -> None:
                     not fetch_unfetched(old) and unused(old):
                 say(f"{old.instance_id}: drained")
                 stop_box(aws, old)
+
+
+def peers_rule(permission: dict, group_id: str) -> bool:
+    """Whether a security-group permission is the box-to-box SSH rule (the group itself)."""
+    return [g.get("GroupId") for g in permission.get("UserIdGroupPairs", [])] == [group_id]
+
+
+#: The box's pool_ab clip stores (tools/dev/pool_ab.py BOX_STORE: 13 GB on 2026-12-04),
+#: carried to a replacement so its first pool A/B does not upload them again from the PC.
+CARRIED_STORES = "nanocodec-data/work/pool-ab/clips-*"
+CARRY_TIMEOUT_S = 15 * 60
+PEER_KEY = ".ssh/nanocodec-peer-key"
+
+
+def carry_clips(aws: Aws, old: Box, new: Box) -> None:
+    """Copy `old`'s clip stores to `new` over the private network (box to box, the security
+    group's peers rule) before `new` becomes current, so nothing is uploaded twice. The pool
+    key is on `old` only for the copy. Best effort: a failure is said and the stores are
+    uploaded again on demand, as on any new box."""
+    regional = aws.regional(new.region)
+    try:
+        target = regional.private_ip(new.instance_id)
+    except Exception as error:  # noqa: BLE001 (best effort: the stores are a cache)
+        say(f"clip stores not carried: no private address for {new.instance_id} ({error})")
+        return
+    script = carry_script(target)
+    started = time.monotonic()
+    try:
+        done = ssh(old, script, input=key_path(new.region).read_bytes(), capture_output=True,
+                   timeout=CARRY_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        ssh(old, f"rm -f ~/{PEER_KEY}", capture_output=True, timeout=60)
+        say(f"clip stores not carried: over {CARRY_TIMEOUT_S // 60} min")
+        return
+    tail = done.stdout.decode(errors="replace").strip().splitlines()[-1:] or [""]
+    if done.returncode == 0:
+        say(f"clip stores carried to {new.instance_id} in {time.monotonic() - started:.0f} s "
+            f"{tail[0]}")
+    else:
+        say(f"clip stores not carried (exit {done.returncode}): "
+            f"{done.stderr.decode(errors='replace').strip()[-300:]}")
+
+
+def carry_script(target: str) -> str:
+    """The shell run on the old box: the key from stdin (removed on exit), then rsync of
+    every clip store to `target`'s same path."""
+    ssh_cmd = (f"ssh -i ~/{PEER_KEY} -o BatchMode=yes -o StrictHostKeyChecking=no "
+               "-o UserKnownHostsFile=/dev/null")
+    return (f"set -e; umask 077; trap 'rm -f ~/{PEER_KEY}' EXIT; cat > ~/{PEER_KEY}; "
+            f"shopt -s nullglob; set -- ~/{CARRIED_STORES}; "
+            "[ $# -gt 0 ] || { echo '(none)'; exit 0; }; "
+            f"{ssh_cmd} {SSH_USER}@{target} 'mkdir -p ~/nanocodec-data/work/pool-ab'; "
+            f"rsync -a --stats -e {shlex.quote(ssh_cmd)} \"$@\" "
+            f"{SSH_USER}@{target}:nanocodec-data/work/pool-ab/ | grep 'Total transferred'")
 
 
 def stop_all(aws: Aws) -> None:
@@ -1455,6 +1521,8 @@ def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -
     argv = ["python3", "-c", job, "--tree", tree, name, commit, str(args.jobs),
             job_command(args.command),
             f"NC_BUILD_DIRTY={dirty}", *args.env]
+    if may_overflow(name):
+        argv[3:3] = ["--queue-limit", str(OVERFLOW_AFTER_SECONDS)]
     claim = None
     if args.fetch:
         # Where the outputs go is on record before the job starts, and the box records
@@ -1468,6 +1536,11 @@ def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -
     job_ssh = subprocess.Popen(["ssh", *ssh_options(box), f"{SSH_USER}@{box.host}",
                                 shlex.join(argv)], stdin=subprocess.PIPE)
     status = job_ssh.wait()
+    if status == STATUS_REQUEUE:
+        say(f"no free slot in {OVERFLOW_AFTER_SECONDS} s: not started on this box")
+        if claim:
+            claim.release(True)  # nothing ran, nothing to fetch
+        return status
     say(f"exit {status} after {time.monotonic() - started:.0f} s")
     if claim:
         fetch(box, name, args.fetch, args.fetch_to or worktree)
@@ -1522,21 +1595,35 @@ def cmd_run(args) -> int:
     if dirty:
         say(f"local changes: builds are stamped {commit[:12]}-dirty.{dirty}")
     aws = Aws()
-    if not POOL and not name.startswith("verifier-") and not overflow_paused() \
-            and main_box_full(aws):
-        say(f"every slot of the build box has been busy for {OVERFLOW_AFTER_SECONDS} s: "
-            f"running on the overflow box")
-        return subprocess.call([sys.executable, __file__, *sys.argv[1:]],
-                               env={**os.environ, POOL_ENV: OVERFLOW})
+    if may_overflow(name) and main_box_full(aws):
+        return run_on_overflow()
     beat = heartbeat.Heartbeat(f"nc-remote-{name}", tracks_progress=False)
     try:
         launch.gate(f"nc-remote {name}: {job_command(args.command)[:80]}", minutes,
                     justify=args.justify, beat=beat, job_owner=name)
-        return run_retrying(aws, args, worktree, name, commit, dirty)
+        status = run_retrying(aws, args, worktree, name, commit, dirty)
     finally:
         # the command's own status is the caller's to judge; the heartbeat carries the
         # run's life and its time against the plan
         beat.finish()
+    # Queued on the build box for OVERFLOW_AFTER_SECONDS without a slot and not started
+    # there: it goes where slots are, the overflow box, synced afresh. Verify's jobs never
+    # get here (their own slots on the build box, may_overflow).
+    return run_on_overflow() if status == STATUS_REQUEUE else status
+
+
+def may_overflow(name: str) -> bool:
+    """Whether this job, on the build box, may move to the overflow box when no slot frees:
+    never from the overflow box itself, never verify's jobs (kept slots: they go first), not
+    while the overflow box is paused."""
+    return not POOL and not name.startswith("verifier-") and not overflow_paused()
+
+
+def run_on_overflow() -> int:
+    say(f"every slot of the build box has been busy for {OVERFLOW_AFTER_SECONDS} s: "
+        f"running on the overflow box")
+    return subprocess.call([sys.executable, __file__, *sys.argv[1:]],
+                           env={**os.environ, POOL_ENV: OVERFLOW})
 
 
 def run_retrying(aws: Aws, args, worktree: Path, name: str, commit: str, dirty: str) -> int:
@@ -1560,6 +1647,9 @@ def run_retrying(aws: Aws, args, worktree: Path, name: str, commit: str, dirty: 
 #: The box-side refusal of a job on a box with a spot interruption notice
 #: (nc_remote_job.STATUS_SPOT_NOTICE), and how long `run` waits for that box to go.
 STATUS_SPOT_NOTICE = 254
+#: The box-side end of a job that waited --queue-limit without a slot and never started
+#: (nc_remote_job.STATUS_REQUEUE): cmd_run places it on the overflow box.
+STATUS_REQUEUE = 253
 NOTICE_WAIT_S = 5 * 60
 LIVE_STATES = ("pending", "running")
 

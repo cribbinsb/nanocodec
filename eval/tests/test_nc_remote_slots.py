@@ -181,3 +181,19 @@ def test_a_live_job_with_other_sources_sends_a_job_to_a_target_of_its_own(tmp_pa
     # the claiming job ended: its claim no longer counts
     monkeypatch.setattr(nc_remote_job, "process_token", lambda pid: f"{pid}:other-start")
     assert nc_remote_job.stamp_sources(b, tree) == (1, True)
+
+
+def test_a_job_with_a_queue_limit_gives_up_unstarted_when_no_slot_frees(tmp_path, monkeypatch):
+    """--queue-limit: the job leaves the queue (STATUS_REQUEUE) so nc-remote can place it on
+    the overflow box (2026-12-04: queued jobs never moved while the overflow box idled)."""
+    box(tmp_path, monkeypatch, slots=3)
+    held = (tmp_path / "slots" / "2").open("w")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    waiting = tmp_path / "jobs" / "waiting.json"
+    waiting.write_text("{}")
+    assert nc_remote_job.take_slot(waiting, "agent", limit_s=0) is None
+    assert not waiting.exists()
+    held.close()
+    lock, name = nc_remote_job.take_slot(waiting, "agent", limit_s=0)
+    assert name == "2"
+    lock.close()

@@ -3,7 +3,9 @@
 tools/dev/nc_remote.py sends this file's text over SSH (`python3 -c`), so the
 box always runs the PC's version:
 
-    python3 -c <this file> [--outputs RUN_ID PATHS_JSON] [--tree KEY] NAME COMMIT JOBS COMMAND [KEY=VALUE ...]
+    python3 -c <this file> [--outputs RUN_ID PATHS_JSON] [--queue-limit S] [--tree KEY] NAME COMMIT JOBS COMMAND [KEY=VALUE ...]
+
+(--queue-limit: give up with STATUS_REQUEUE, not started, after S s without a slot.)
 
 (nc-remote passes NC_BUILD_DIRTY=<hash of the local changes, or empty> as the
 first KEY=VALUE: with NC_BUILD_COMMIT it stamps the build, tools/dev/build_stamp.py.)
@@ -103,6 +105,10 @@ STATUS_ABANDONED = 255
 #: Exit status of a job refused because the box has a spot interruption notice: nc-remote
 #: waits for the box to go and runs the command on its replacement (nc_remote.cmd_run).
 STATUS_SPOT_NOTICE = 254
+#: Exit status of a job that waited --queue-limit seconds for a slot and did not start:
+#: nc-remote then runs it on the overflow box (nc_remote.cmd_run). 2026-12-04: a job that
+#: had queued here never moved, while the overflow box stood with 12 free slots.
+STATUS_REQUEUE = 253
 #: Per finished job with declared outputs: jobs/NAME/UNFETCHED/RUN_ID.json until fetched.
 UNFETCHED = "unfetched"
 #: Home entries that are the box's own caches and tools, never a job's output.
@@ -214,11 +220,13 @@ def print_free() -> None:
     print(free, int(waited))
 
 
-def take_slot(waiting: Path, name: str):
+def take_slot(waiting: Path, name: str, limit_s: float | None = None):
     """Block until a slot file is locked (the job's `waiting` record already written);
-    returns its open file (the lock)."""
+    returns its open file (the lock) and its name, or None after `limit_s` seconds
+    without one (the job has not started; its caller places it again)."""
     slots = job_slots(name)
     announced = False
+    started = time.monotonic()
     while True:
         for path in slots:
             handle = open(path, "w")
@@ -231,6 +239,11 @@ def take_slot(waiting: Path, name: str):
         if not announced:
             print(f"[nc-remote] all {len(slots)} slots busy, waiting", file=sys.stderr, flush=True)
             announced = True
+        if limit_s is not None and time.monotonic() - started >= limit_s:
+            print(f"[nc-remote] no slot in {limit_s:.0f} s: not started here",
+                  file=sys.stderr, flush=True)
+            waiting.unlink(missing_ok=True)
+            return None
         touch_activity()
         if caller_gone(SLOT_POLL_SECONDS):
             waiting.unlink(missing_ok=True)
@@ -561,6 +574,9 @@ def main() -> int:
     args, run_id, outputs = sys.argv[1:], "", []
     if args[:1] == ["--outputs"]:
         run_id, outputs, args = args[1], json.loads(args[2]), args[3:]
+    queue_limit = None
+    if args[:1] == ["--queue-limit"]:
+        queue_limit, args = float(args[1]), args[2:]
     tree_key = None
     if args[:1] == ["--tree"]:
         tree_key, args = args[1], args[2:]
@@ -591,7 +607,10 @@ def main() -> int:
               file=sys.stderr, flush=True)
         waiting.unlink(missing_ok=True)
         return STATUS_SPOT_NOTICE
-    slot, slot_name = take_slot(waiting, name)
+    taken = take_slot(waiting, name, queue_limit)
+    if taken is None:
+        return STATUS_REQUEUE
+    slot, slot_name = taken
     started = time.time()
     busy = sum(slot_held(path) for path in job_slots(name))  # ours included (another lock)
     touch_activity()
