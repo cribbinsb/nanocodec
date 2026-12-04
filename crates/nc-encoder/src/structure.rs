@@ -726,7 +726,7 @@ impl TemporalStructure {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1265,7 +1265,7 @@ mod tests {
     }
 
     /// The noisy-still gate's rule alone (every other gate off).
-    fn noise_rule() -> AdaptiveRule {
+    pub(crate) fn noise_rule() -> AdaptiveRule {
         AdaptiveRule {
             max_camera_motion: 16.0,
             max_compensable: 1.0,
@@ -1283,7 +1283,7 @@ mod tests {
 
     /// A still frame's signal carrying the noisy-still observation `still`
     /// (`None`: a longer-distance frame, not sampled).
-    fn still_signal(still: Option<StillObservation>) -> MotionSignal {
+    pub(crate) fn still_signal(still: Option<StillObservation>) -> MotionSignal {
         MotionSignal {
             camera_motion: 0.0,
             compensable: Some(0.05),
@@ -1294,7 +1294,7 @@ mod tests {
         }
     }
 
-    const NOISY: StillObservation = StillObservation::Measured { motion: 0.0 };
+    pub(crate) const NOISY: StillObservation = StillObservation::Measured { motion: 0.0 };
 
     /// Codes 12 frames from index `from` (a key at `key`), observing `still`
     /// after each; whether any of the last eight layered (the first mini-GOP

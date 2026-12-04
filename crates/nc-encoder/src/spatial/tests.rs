@@ -1116,3 +1116,53 @@ fn update_layer_references_preserves_primary_picture_index() {
         vec![1, 2]
     );
 }
+
+/// Codes `count` temporal units of a two-layer, interval-one scheduler from
+/// `key` (a key unit when set), observing `still` after each; the temporal
+/// ids of each layer.
+fn layer_temporal_ids(
+    s: &mut SpatialStructure,
+    count: usize,
+    key: bool,
+    still: Option<crate::structure::StillObservation>,
+) -> [Vec<u8>; 2] {
+    let mut ids = [Vec::new(), Vec::new()];
+    for i in 0..count {
+        let plan = s.next_temporal_unit_layers(key && i == 0, 2);
+        for (sid, layer) in ids.iter_mut().enumerate() {
+            layer.push(plan.layer(sid as u8).expect("both layers coded").temporal_id);
+        }
+        s.observe_motion(crate::structure::tests::still_signal(still));
+    }
+    ids
+}
+
+#[test]
+fn a_scene_cut_forgets_the_noisy_still_evidence_of_every_layer() {
+    use crate::structure::tests::{NOISY, noise_rule};
+    let noisy_still = || {
+        let mut s =
+            SpatialStructure::with_layers(2, 3, 1, InterLayerMode::On, Some(noise_rule()));
+        // A measured noisy still: both layers' vetoes hold (the first
+        // mini-GOP was chosen before any evidence).
+        let ids = layer_temporal_ids(&mut s, 12, true, Some(NOISY));
+        for layer in &ids {
+            assert!(layer[4..].iter().all(|&t| t == 0), "{ids:?}");
+        }
+        s
+    };
+    // A cut, its observation dropped: the first mini-GOP after it, chosen
+    // before fresh evidence, layers on every layer.
+    let mut cut = noisy_still();
+    cut.forget_still_evidence();
+    let ids = layer_temporal_ids(&mut cut, 4, true, None);
+    for layer in &ids {
+        assert!(layer.iter().any(|&t| t > 0), "{ids:?}");
+    }
+    // A periodic key keeps the scene's evidence: every layer stays flat.
+    let mut periodic = noisy_still();
+    let ids = layer_temporal_ids(&mut periodic, 4, true, None);
+    for layer in &ids {
+        assert!(layer.iter().all(|&t| t == 0), "{ids:?}");
+    }
+}
