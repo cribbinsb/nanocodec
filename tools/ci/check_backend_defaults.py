@@ -11,11 +11,15 @@ implemented a hook run a shared feature degraded, unseen
 (crates/nc-encoder/src/backend.rs) with a default must be one of:
 
   - a family backstop: its body only calls `unreachable_hook(...)` (after an optional
-    `let _ = ...;`), behind a `Support` constant the engine gates on and refuses at
-    construction (crates/nc-encoder/src/capability.rs);
+    `let _ = ...;`), behind a `Support` constant: a required trait constant
+    (`const NAME: Support;`, no default) that the engine reads as `B::NAME` outside the
+    trait file, or a module constant of the trait file (`const NAME: Support = ...`: the
+    whole-picture and row filters, chosen by `row_filter`);
   - listed in ALLOWLIST (tools/ci/backend_defaults_allowlist.txt), one item per line with
-    its verdict and reason after `#`. The list only shrinks: a listed item that no longer
-    has a default fails the check until its line is deleted.
+    its verdict and reason after `#`. The list only shrinks: an item not listed at the
+    base (the merge base with the integration branch, or on that branch the parent
+    commit) fails, and a listed item that no longer has a default fails until its line is
+    deleted.
 
 It also fails when a backend's `set_frame_context` does not destructure `FrameContext`
 exhaustively (no `..`), so a new field reaches every codec or is refused with a reason.
@@ -24,16 +28,21 @@ exhaustively (no `..`), so a new field reaches every codec or is refused with a 
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TRAIT_FILE = ROOT / "crates/nc-encoder/src/backend.rs"
+ENGINE_SRC = ROOT / "crates/nc-encoder/src"
 ALLOWLIST = ROOT / "tools/ci/backend_defaults_allowlist.txt"
+INTEGRATION = os.environ.get("NC_LAND_TARGET", "main")
 CODECS = ("h264", "hevc", "av1", "vp9", "vvc", "av2")
 BACKSTOP = re.compile(r"^(let _ = [^;]*;\s*)?unreachable_hook\([^;]*\);?$", re.S)
 ITEM = re.compile(r"\b(fn|const|type)\s+([A-Za-z_0-9]+)")
+GUARD = re.compile(r"unreachable_hook\(\s*\"[^\"]*\"\s*,\s*(?P<own>Self::)?(?P<name>\w+)\s*\)")
 
 
 def matching_brace(text: str, open_at: int) -> int:
@@ -91,11 +100,11 @@ def trait_defaults(source: str) -> dict[str, str]:
     return defaults
 
 
-def read_allowlist() -> tuple[dict[str, str], list[str]]:
-    """The allowlisted items (name -> reason) and malformed lines."""
+def read_allowlist(text: str) -> tuple[dict[str, str], list[str]]:
+    """The allowlisted items (name -> reason) and malformed lines of `text`."""
     allowed: dict[str, str] = {}
     bad: list[str] = []
-    for line in ALLOWLIST.read_text().splitlines():
+    for line in text.splitlines():
         if not line.strip() or line.startswith("#"):
             continue
         name, _, reason = line.partition("#")
@@ -103,6 +112,77 @@ def read_allowlist() -> tuple[dict[str, str], list[str]]:
             bad.append(line)
         allowed[name.strip()] = reason.strip()
     return allowed, bad
+
+
+def base_allowlist() -> str | None:
+    """The allowlist at the base the list must shrink from: the merge base with the
+    integration branch, or the parent commit when HEAD is on that branch; None
+    without git history (the build box's job tree), which the caller reports."""
+    def git(*args: str) -> str | None:
+        done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    head = git("rev-parse", "HEAD")
+    base = git("merge-base", "HEAD", INTEGRATION)
+    if head is None or base is None:
+        return None
+    if base == head:
+        base = git("rev-parse", "HEAD^")
+        if base is None:
+            return None
+    return git("show", f"{base}:{ALLOWLIST.relative_to(ROOT)}") or ""
+
+
+def guard_problems(name: str, body: str, trait_source: str, engine_sources: list[str]) -> list[str]:
+    """Why the backstop `name` is not behind a `Support` the engine gates on (none if it is)."""
+    guard = GUARD.search(body)
+    if guard is None:
+        return [f"CodecBackend::{name}: its backstop names no Support constant"]
+    text = strip_comments(trait_source)
+    constant = guard["name"]
+    if guard["own"]:
+        if not re.search(rf"\bconst {constant}\s*:\s*(?:crate::)?Support\s*;", text):
+            return [f"CodecBackend::{name}: Self::{constant} is not a required "
+                    f"`const {constant}: Support;` of the trait"]
+        if not any(re.search(rf"\bB::{constant}\b", source) for source in engine_sources):
+            return [f"CodecBackend::{name}: the engine never reads B::{constant}, so nothing "
+                    "gates the hook"]
+        return []
+    if not re.search(rf"^const {constant}\s*:\s*Support\s*=", text, re.M):
+        return [f"CodecBackend::{name}: {constant} is not a Support constant of the trait file"]
+    return []
+
+
+def check(trait_source: str, allowlist: str, base: str | None,
+          engine_sources: list[str], listing: bool = False) -> list[str]:
+    """Every problem of the trait's defaults against `allowlist` (the allowlist at the
+    base: `base`) and the engine's sources (`engine_sources`, for the gates)."""
+    defaults = trait_defaults(trait_source)
+    allowed, malformed = read_allowlist(allowlist)
+    problems = [f"{ALLOWLIST.relative_to(ROOT)}: no reason after '#': {line}" for line in malformed]
+    for name, body in defaults.items():
+        backstop = bool(BACKSTOP.match(body))
+        if listing:
+            print(f"{name:32} {'backstop' if backstop else allowed.get(name, 'NOT ALLOWED')}")
+        if backstop:
+            problems += guard_problems(name, body, trait_source, engine_sources)
+        elif name not in allowed:
+            problems.append(f"CodecBackend::{name} has a default ({body[:60]}): make it "
+                            "required, or a family backstop (unreachable_hook) behind a "
+                            "Support constant (capability.rs)")
+    for name in allowed:
+        if name not in defaults or BACKSTOP.match(defaults[name]):
+            problems.append(f"{ALLOWLIST.relative_to(ROOT)}: {name} no longer has a value "
+                            "default: delete its line (the list only shrinks)")
+    if base is None:
+        problems.append(f"{ALLOWLIST.relative_to(ROOT)}: no git history to find the base "
+                        "allowlist, so shrink-only cannot be checked")
+    else:
+        before, _ = read_allowlist(base)
+        problems += [f"{ALLOWLIST.relative_to(ROOT)}: {name} is new (not listed at the base): "
+                     "the list only shrinks; implement the hook or make it a backstop"
+                     for name in allowed if name not in before]
+    return problems
 
 
 def frame_context_problems() -> list[str]:
@@ -123,21 +203,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--list", action="store_true", help="print every defaulted item")
     args = parser.parse_args()
-    defaults = trait_defaults(TRAIT_FILE.read_text())
-    allowed, malformed = read_allowlist()
-    problems = [f"{ALLOWLIST.relative_to(ROOT)}: no reason after '#': {line}" for line in malformed]
-    for name, body in defaults.items():
-        backstop = bool(BACKSTOP.match(body))
-        if args.list:
-            print(f"{name:32} {'backstop' if backstop else allowed.get(name, 'NOT ALLOWED')}")
-        if not backstop and name not in allowed:
-            problems.append(f"CodecBackend::{name} has a default ({body[:60]}): make it "
-                            "required, or a family backstop (unreachable_hook) behind a "
-                            "Support constant (capability.rs)")
-    for name in allowed:
-        if name not in defaults or BACKSTOP.match(defaults[name]):
-            problems.append(f"{ALLOWLIST.relative_to(ROOT)}: {name} no longer has a value "
-                            "default: delete its line (the list only shrinks)")
+    engine_sources = [p.read_text() for p in sorted(ENGINE_SRC.rglob("*.rs")) if p != TRAIT_FILE]
+    problems = check(TRAIT_FILE.read_text(), ALLOWLIST.read_text(), base_allowlist(),
+                     engine_sources, listing=args.list)
     problems += frame_context_problems()
     for problem in problems:
         print(problem, file=sys.stderr)
