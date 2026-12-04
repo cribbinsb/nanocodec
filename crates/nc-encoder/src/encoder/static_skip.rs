@@ -439,28 +439,18 @@ impl<B: CodecBackend> Encoder<B> {
         if !late && !early {
             return None;
         }
-        // The free gates that need no vector, before the codec derives it:
-        // a zero candidate is offered only where it is still, a moving one
-        // only where the analysis measured the block on the picture it
-        // predicts from (`found`).
-        let still = early && (static_block || self.early_static.search_bypassed(node));
         // A moving candidate needs the search's SAD against the picture
         // the block predicts from (analysis on the reconstruction).
         let square = early && predictable && node.is_square() && frame.on_reference;
-        let found = square
-            .then(|| {
-                let (x, y, log2) = (node.x, node.y, node.log2_size());
-                let sad = square_search_sad(frame.motion.zip(frame.pre), x, y, log2)?;
-                Some((square_search_vector(frame.motion, x, y, log2), sad))
-            })
-            .flatten();
         // Speed heuristic, exact (the same blocks are offered at the same
         // vectors). What it skips: the codec's skip-vector derivation
-        // (H.264 `P_Skip`'s neighbours, AV1's MV stack) of a block no
-        // vector could offer. Measured (callgrind, H.264 veryfast and fast,
-        // moving clips, 2026-12-04): the derivation for every macroblock
-        // was 0.4-0.7 M instructions a frame of the early test's 1.5-2.5 M.
-        if !late && !still && found.is_none() {
+        // (H.264 `P_Skip`'s neighbours) of a block no vector could offer:
+        // a zero candidate needs a still block, a moving one the analysis
+        // on the picture it predicts from. Measured (callgrind, H.264
+        // veryfast and fast, moving clips, 2026-12-04): a skip-run join
+        // derived it for every macroblock, 0.5 M instructions a frame.
+        let still = (!late && !square).then(|| self.still_offer(node, early, static_block));
+        if still == Some(false) {
             return None;
         }
         let vector = self
@@ -468,6 +458,7 @@ impl<B: CodecBackend> Encoder<B> {
             .skip_vector(node, after_run)
             .unwrap_or(Mv::ZERO);
         if vector == Mv::ZERO {
+            let still = still.unwrap_or_else(|| self.still_offer(node, early, static_block));
             return (late || still).then_some(SkipCandidate {
                 vector,
                 at: Some(Displacement::ZERO),
@@ -490,13 +481,24 @@ impl<B: CodecBackend> Encoder<B> {
                 found_sad: None,
             });
         }
-        let (found, found_sad) = found?;
+        let (x, y, log2) = (node.x, node.y, node.log2_size());
+        let found_sad = square
+            .then(|| square_search_sad(frame.motion.zip(frame.pre), x, y, log2))
+            .flatten()?;
+        let found = square_search_vector(frame.motion, x, y, log2);
         within_a_sample(found, vector).then_some(SkipCandidate {
             vector,
             at,
             early: true,
             found_sad: Some(found_sad),
         })
+    }
+
+    /// Whether an early offer of `node` at the zero candidate is free: it
+    /// is one pre-analysis marks static or the analysis motion search
+    /// bypassed on a still camera.
+    fn still_offer(&self, node: &Block, early: bool, static_block: bool) -> bool {
+        early && (static_block || self.early_static.search_bypassed(node))
     }
 
     /// What a candidate is tested against. An early offer
