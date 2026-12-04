@@ -366,34 +366,28 @@ param_group! {
             "adaptive: largest static-block fraction (distance-1 frames, running average) of a layered mini-GOP (1 = no gate): lower keeps more static scenes flat",
         adaptive_max_camera_jitter: 64.0, [0.0, 64.0],
             "adaptive: largest camera jitter (change in camera motion between distance-1 frames two apart, luma samples/frame, running average) of a layered mini-GOP (64 = no gate): lower keeps more shaking cameras flat",
-        // Noisy-still gate (layer-gate re-fit, 2026-11-11): a still scene
-        // whose frame difference is large uncompensable temporal noise
-        // (`static_otw_homes390`, residual 2.1-2.2) loses with layering in
-        // every gated preset, the quieter `fit_static_otw399` (1.3) gains:
-        // one engine rule for every codec that layers adaptively. Those
-        // residuals and the fitted 1.8 were luma SADs per pixel in the
-        // reading of that time. NOT YET RECALIBRATED (2026-12-04): since the
-        // residual is read against the reconstructed reference, 1.3 is below
-        // every measured frame (H.264 slower, 400-1200 kbps, p10 of distance-1
-        // frames: homes390 4.8, otw399 3.8, otw283 2.7, rva_jaani 3.9), so
-        // the gate is decided by `adaptive_noise_max_motion` and support alone.
-        adaptive_max_noise_residual: 1.3, [0.0, 64.0],
-            "adaptive: largest residual on the stationary support (distance-1 zero-vector luma SAD per sample against the reconstructed reference on the textured blocks whose zero vector won or was competitive, running average) of a layered mini-GOP whose coherently moving share is below `adaptive_noise_max_motion` (64 = no gate): lower keeps more noisy still scenes flat",
         // Inheritance gate (unified structure stage 3, 2026-11-15,
         // `inheritance.rs`): layering pays only where the frames between
         // inherit the base frame. Gate A, 31 long-window clips, AV1: below
         // 0.16 forced L1T3 won on 13 of 18 clips, at or above on 3 of 13.
         adaptive_max_inheritance_loss: 4.0, [0.0, 4.0],
             "adaptive: largest inheritance loss (luma dB the other frames of a mini-GOP lose against its high-quality frame per QP unit coarser, running average) of a layered mini-GOP (4 = no gate): lower keeps more scenes whose frames do not inherit (noise) flat; unmeasured scenes stay flat",
-        // 0.01 of the frame's blocks moving coherently (`Scene::still_evidence`,
-        // `nc_analysis` `motion/evidence.rs`), mean over distance-1 frames, H.264
-        // slower 800 kbps (2026-12-04): neda_manor 0.43, fit_pan_jaad_0127 0.19,
-        // earth_to_space 0.13, crowd_mot17_09 0.05, rva_jaani 0.03 against the still
-        // clips static_otw_homes390 0.001, fit_static_otw283 0.001, meva_hospital
-        // 0.000: the cut sits a factor 3 above the still clips and 3 below the
-        // least moving clip.
+        // Noisy-still gate (layer-gate re-fit, 2026-11-11; full-pel evidence,
+        // 2026-12-04): a still scene whose frame difference is temporal noise
+        // (`static_otw_homes390`) loses with layering in every gated preset: one
+        // engine rule for every codec that layers adaptively. Read only on
+        // frames with broad stationary support (`Scene::still_evidence`), so it
+        // needs no residual limit: the former `adaptive_max_noise_residual`
+        // (1.3) was below every measured frame against the reconstructed
+        // reference and decided nothing. 0.01 of the frame's blocks moving
+        // coherently (`nc_analysis` `motion/evidence.rs`), mean over distance-1
+        // frames, H.264 slower 800 kbps (2026-12-04): neda_manor 0.43,
+        // fit_pan_jaad_0127 0.19, earth_to_space 0.13, crowd_mot17_09 0.05,
+        // rva_jaani 0.03 against the still clips static_otw_homes390 0.001,
+        // fit_static_otw283 0.001, meva_hospital 0.000: the cut sits a factor 3
+        // above the still clips and 3 below the least moving clip.
         adaptive_noise_max_motion: 0.01, [0.0, 1.0],
-            "adaptive: share of blocks the search found moving coherently (running average) below which `adaptive_max_noise_residual` applies: higher treats more moving content as noisy still",
+            "adaptive: share of blocks the search found moving coherently (distance-1 frames with broad stationary support, running average) below which a layered mini-GOP is a noisy still scene and stays flat (0 = no gate): higher treats more moving content as noisy still",
         // A parameter so that presets can turn layering on; the stream
         // setting (`EncoderConfig::temporal_layers`, `--temporal-layers`)
         // applies only while this is not set (`Encoder::new`).

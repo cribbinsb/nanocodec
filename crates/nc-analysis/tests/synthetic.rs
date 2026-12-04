@@ -868,32 +868,54 @@ fn a_featureless_pan_abstains() {
         .map(|i| picture(|x, y| 20.0 + 0.3 * (x + f64::from(i)) + 0.05 * y))
         .collect();
     let evidence = still_evidence_of(&frames);
-    assert!(evidence.supported_residual().is_none(), "{evidence:?}");
+    assert!(evidence.supported_motion().is_none(), "{evidence:?}");
     assert!(evidence.moving < 0.01, "{evidence:?}");
 }
 
-/// Sensor-like noise of amplitude `amplitude` on a still textured scene.
-fn noisy_still_frames(amplitude: f64) -> Vec<Picture> {
+/// Sensor-like grain of amplitude `amplitude` on the still scene `base`.
+fn noisy_still_frames(base: fn(f64, f64) -> f64, amplitude: f64) -> Vec<Picture> {
     (0..4)
         .map(|i| {
             picture(|x, y| {
                 let uniform = noise(x + 17.0 * f64::from(i), y + 31.0 * f64::from(i)) / 255.0;
                 let grain = amplitude * (2.0 * uniform - 1.0);
-                smooth(x, y) + grain
+                base(x, y) + grain
             })
         })
         .collect()
 }
 
-/// Where the zero-vector gates bypass the search on a noisy still, the
-/// noise matches never read as motion; a frame whose every superblock was
-/// bypassed holds no stationary support and its residual is unknown (the
-/// gate is then unavailable, `nc_encoder` `StillObservation`).
+/// Strong grain (±30) on a detailed still scene changes every block by
+/// more than the zero-vector gates let through, so the search runs; its
+/// noise matches are isolated and never corroborated, the zero vector wins
+/// or stays competitive, and the frame is a measured still scene (broad
+/// support, no motion): the observation that holds the noisy-still veto.
 #[test]
-fn noise_on_a_bypassed_still_scene_is_never_motion() {
-    let evidence = still_evidence_of(&noisy_still_frames(6.0));
+fn a_searched_noisy_still_is_measured_still() {
+    let evidence = still_evidence_of(&noisy_still_frames(detailed, 30.0));
+    assert!(evidence.support > 0.5, "{evidence:?}");
+    assert!(
+        evidence
+            .supported_motion()
+            .is_some_and(|motion| motion < 0.01),
+        "{evidence:?}"
+    );
+}
+
+/// Light grain (±6) on a still scene stays under the zero-vector gates:
+/// every superblock is bypassed, nothing is searched, so the frame holds no
+/// stationary support and no motion. Its observation is unavailable
+/// (`nc_encoder` `StillObservation::Unavailable`), and the noisy-still gate
+/// then does not veto: the bypass gates already took the frame as still and
+/// the other structure gates decide. A real noisy still is searched, not
+/// bypassed: `static_otw_homes390` (H.264 veryfast, medium and slower, 400
+/// and 800 kbps) is a measured still and the noisy-still veto alone keeps it
+/// flat (every other gate off: flat; that gate off: 221 of 300 frames
+/// layered; `docs/handoff/noisy-still-evidence.md`).
+#[test]
+fn a_bypassed_noisy_still_is_unavailable_never_motion() {
+    let evidence = still_evidence_of(&noisy_still_frames(smooth, 6.0));
     assert!(evidence.moving < 0.01, "{evidence:?}");
-    if evidence.support < 0.1 {
-        assert!(evidence.supported_residual().is_none(), "{evidence:?}");
-    }
+    assert!(evidence.support < 0.1, "{evidence:?}");
+    assert!(evidence.supported_motion().is_none(), "{evidence:?}");
 }

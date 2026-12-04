@@ -123,15 +123,12 @@ pub struct StillEvidence {
     pub moving: f32,
     /// Share of the frame's 8x8 blocks that are stationary support.
     pub support: f32,
-    /// The stationary support's zero-vector SAD against the reconstructed
-    /// reference per luma sample (0 without support).
-    pub residual: f32,
 }
 
-/// Least stationary support (share of the frame's blocks) on which the
-/// residual is read: below it the frame holds no evidence of a still scene
-/// (the zero-vector gates bypassed nearly every superblock, or nearly
-/// everything moves or abstains).
+/// Least stationary support (share of the frame's blocks) for the frame to
+/// count as evidence of a still scene: below it the zero-vector gates
+/// bypassed nearly every superblock, or nearly everything moves or
+/// abstains.
 const MIN_SUPPORT: f32 = 0.1;
 
 impl StillEvidence {
@@ -139,26 +136,24 @@ impl StillEvidence {
     /// of `blocks` 8x8 blocks.
     #[must_use]
     pub(crate) fn of(sb: &Grid<SbStats>, blocks: usize) -> Self {
-        let (mut moving, mut support, mut sad) = (0u64, 0u64, 0u64);
+        let (mut moving, mut support) = (0u64, 0u64);
         for stats in sb.cells() {
             moving += u64::from(stats.evidence.moving);
             support += u64::from(stats.evidence.stationary);
-            sad += u64::from(stats.evidence.stationary_sad);
         }
         let blocks = blocks.max(1) as f32;
-        let samples = (support * (BLOCK * BLOCK) as u64).max(1) as f32;
         Self {
             moving: moving as f32 / blocks,
             support: support as f32 / blocks,
-            residual: sad as f32 / samples,
         }
     }
 
-    /// The residual on the stationary support, where that support is broad
-    /// enough to read it ([`MIN_SUPPORT`]); `None`: unknown.
+    /// The coherently moving share, where the stationary support is broad
+    /// enough for the frame to be evidence ([`MIN_SUPPORT`]); `None`:
+    /// unknown.
     #[must_use]
-    pub fn supported_residual(&self) -> Option<f32> {
-        (self.support >= MIN_SUPPORT).then_some(self.residual)
+    pub fn supported_motion(&self) -> Option<f32> {
+        (self.support >= MIN_SUPPORT).then_some(self.moving)
     }
 }
 

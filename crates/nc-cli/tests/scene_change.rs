@@ -501,7 +501,7 @@ fn check_adaptive_structure<B: CodecBackend>(codec: Codec) {
         ("layers.adaptive_max_compensable", 0.40),
         ("layers.adaptive_max_camera_motion", 64.),
         ("layers.adaptive_max_camera_jitter", 64.),
-        ("layers.adaptive_max_noise_residual", 64.),
+        ("layers.adaptive_noise_max_motion", 0.),
         ("layers.adaptive_max_inheritance_loss", 4.),
         ("layers.adaptive_max_repeat_share", 1.),
         ("layers.adaptive_max_static", 1.),

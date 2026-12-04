@@ -323,11 +323,8 @@ pub(super) fn motion_signal(
         still: adjacent
             .then(|| scene.still_evidence())
             .flatten()
-            .map(|evidence| match evidence.supported_residual() {
-                Some(residual) => StillObservation::Measured {
-                    motion: evidence.moving,
-                    residual,
-                },
+            .map(|evidence| match evidence.supported_motion() {
+                Some(motion) => StillObservation::Measured { motion },
                 None => StillObservation::Unavailable,
             }),
     })

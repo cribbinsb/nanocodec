@@ -24,9 +24,7 @@
 //!   winner no textured neighbour corroborates): no vote either way.
 //!
 //! A superblock a zero-vector gate bypassed casts no vote: nothing was
-//! searched there. The residual on the stationary support is the exact
-//! full-resolution zero-vector SAD against the reconstructed reference
-//! (pre-analysis' `sad_prev`), the unit the frame's coding pays.
+//! searched there.
 
 use std::cell::LazyCell;
 
@@ -60,9 +58,6 @@ pub struct SbEvidence {
     pub moving: u8,
     /// Textured blocks whose zero vector won or is competitive.
     pub stationary: u8,
-    /// The stationary blocks' exact zero-vector SAD against the
-    /// reconstructed reference (full resolution, every row).
-    pub stationary_sad: u32,
 }
 
 /// A textured block's outcome before the coherence test.
@@ -115,11 +110,7 @@ impl SbEvidence {
                 let i = r * BLOCKS_PER_SB + c;
                 match outcomes[i] {
                     Outcome::Abstain => {}
-                    Outcome::Stationary => {
-                        evidence.stationary += 1;
-                        let block = pre.blocks.get(c0 + c, r0 + r);
-                        evidence.stationary_sad += u32::from(block.sad_prev().unwrap_or(0));
-                    }
+                    Outcome::Stationary => evidence.stationary += 1,
                     Outcome::Gains(mv) => {
                         if coherent(&outcomes, (c, r), (cols, rows), mv) {
                             evidence.moving += 1;
