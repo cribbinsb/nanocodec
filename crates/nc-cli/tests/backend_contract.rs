@@ -6,10 +6,15 @@
 //!   built, with the codec, the family, the setting and the reason, so no
 //!   family hook's backstop (`unreachable_hook`) can be reached through it;
 //!   a provided family's setting is accepted.
-//! - Coding with the second reference and the syntax stress test (random
-//!   decisions: shapes, compound and pair choices wherever the codec has
-//!   them) reaches no backstop: the engine's gates follow the capability
-//!   constants.
+//! - `decision.bi_pair` is refused by every codec but HEVC, pinned in this
+//!   file, apart from the registry it checks.
+//! - The syntax stress test (random decisions) reaches no backstop and is
+//!   counted: each codec's encode codes inter and intra leaves, and the
+//!   optional paths it has (`codes_its_optional_paths`): the base layer
+//!   alone and compound beside spatial layers (AV1; VP9 without compound),
+//!   the low-delay pair (HEVC), rectangular shapes (VVC). Random leaves take
+//!   the second reference only on spatial enhancement layers, so
+//!   `refs.second` alone opens no path here.
 //! - A backend that takes λ headroom (`SUPPORTS_LAMBDA_HEADROOM`) codes an
 //!   inter frame planned past its largest quantizer in fewer bytes than at
 //!   that quantizer: the planned step reaches its decisions and levels.
@@ -19,7 +24,7 @@
 use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, Encoder, EncoderConfig, FramePlan,
-    FrameRate, FrameType, Mv, ParamOverrides, PredictionMode, StreamSignal, Support,
+    FrameRate, FrameType, Mv, ParamOverrides, PredictionMode, RandomPaths, StreamSignal, Support,
 };
 
 const SIDE: usize = 64;
@@ -90,14 +95,82 @@ fn refuses_what_it_lacks<B: CodecBackend>(codec: Codec) {
     }
 }
 
-fn codes_without_reaching_a_backstop<B: CodecBackend>(codec: Codec) {
+/// The paths a stress encode (`debug.random_decisions`) of [`FRAMES`]
+/// moving frames handed the backend, with `extra` settings.
+fn stress_paths<B: CodecBackend>(codec: Codec, extra: &[(&str, f32)]) -> RandomPaths {
     let mut params = ParamOverrides::default();
-    params.set("refs.second", 1.);
     params.set("debug.random_decisions", RANDOM_SEED);
+    for &(name, value) in extra {
+        params.set(name, value);
+    }
     let mut encoder = Encoder::<B>::new(config(codec, params)).unwrap();
     for index in 0..FRAMES {
         let unit = encoder.encode(&frame(index)).data;
-        assert_ne!(unit.len(), 0, "{codec:?} frame {index}");
+        assert_ne!(unit.len(), 0, "{codec:?} {extra:?} frame {index}");
+    }
+    encoder.random_paths().expect("the stress test is on")
+}
+
+/// The optional paths each codec's stress encode must reach, and the
+/// settings that open them: two spatial layers (an enhancement leaf may
+/// take the base layer alone, or compound where the codec has it), the
+/// low-delay pair (`decision.bi_pair`), rectangular shapes (`vvc.mtt`).
+/// Counted, so an encode that silently takes none of them fails.
+fn codes_its_optional_paths<B: CodecBackend>(codec: Codec) {
+    let plain = stress_paths::<B>(codec, &[("refs.second", 1.)]);
+    assert!(
+        plain.leaves > plain.intra && plain.intra > 0,
+        "{codec:?} {plain:?}"
+    );
+    match codec {
+        Codec::Av1 | Codec::Vp9 => {
+            let spatial = stress_paths::<B>(codec, &[("spatial.layers", 2.)]);
+            assert!(spatial.secondary > 0, "{codec:?} {spatial:?}");
+            assert_eq!(
+                spatial.compound > 0,
+                B::COMPOUND.provided(),
+                "{codec:?} {spatial:?}"
+            );
+        }
+        Codec::Hevc => {
+            let pair = stress_paths::<B>(codec, &[("decision.bi_pair", 1.)]);
+            assert!(pair.primary_pair > 0, "{codec:?} {pair:?}");
+        }
+        Codec::Vvc => {
+            let shapes =
+                stress_paths::<B>(codec, &[("vvc.mtt", 2.), ("planner.inter_min_log2", 3.)]);
+            assert!(shapes.shapes > 0, "{codec:?} {shapes:?}");
+        }
+        _ => {}
+    }
+}
+
+/// The settings each codec refuses, pinned here, not read from the
+/// registry under test (`capability_needs`): only HEVC signals the
+/// low-delay pair.
+fn refuses_the_pinned_settings<B: CodecBackend>(codec: Codec) {
+    assert!(
+        nc_encoder::capability_needs::<B>()
+            .iter()
+            .any(|need| need.setting == "decision.bi_pair"),
+        "{codec:?}: the registry lost decision.bi_pair"
+    );
+    let mut params = ParamOverrides::default();
+    params.set("decision.bi_pair", 1.);
+    let built = Encoder::<B>::new(config(codec, params));
+    if codec == Codec::Hevc {
+        assert!(built.is_ok(), "{codec:?}");
+    } else {
+        assert!(
+            matches!(
+                built,
+                Err(ConfigError::UnsupportedHook {
+                    setting: "decision.bi_pair",
+                    ..
+                })
+            ),
+            "{codec:?} must refuse decision.bi_pair"
+        );
     }
 }
 
@@ -251,8 +324,9 @@ fn prices_its_cheapest_leaf<B: CodecBackend>(codec: Codec) {
 }
 
 fn check<B: CodecBackend>(codec: Codec) {
+    refuses_the_pinned_settings::<B>(codec);
     refuses_what_it_lacks::<B>(codec);
-    codes_without_reaching_a_backstop::<B>(codec);
+    codes_its_optional_paths::<B>(codec);
     headroom_reaches_the_coding::<B>(codec);
     prices_its_cheapest_leaf::<B>(codec);
 }

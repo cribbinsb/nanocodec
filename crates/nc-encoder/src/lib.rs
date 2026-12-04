@@ -232,7 +232,7 @@ pub use pre_tx_skip::{QuantizerBand, pre_tx_skip_score, pre_tx_skips};
 pub use presets::{PresetError, Speed, preset_params, speeds};
 pub use psy::{ac_energy, psy_penalty};
 pub use psy_rd::{PsyParams, PsyRd, SourceEnergies, ac_magnitude};
-pub use random_decisions::DebugRng;
+pub use random_decisions::{DebugRng, RandomPaths};
 pub use rate_trim::{
     RateTrim, dequantized_removal_sse, level_removal_sse, trim_levels, trim_trailing_ones,
 };

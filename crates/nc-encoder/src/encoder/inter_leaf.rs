@@ -229,6 +229,10 @@ impl<B: CodecBackend> Encoder<B> {
                 .select_reference(node, ReferenceChoice::Primary);
             chosen = ReferenceChoice::Primary;
         }
+        self.random
+            .as_mut()
+            .expect("random mode checked")
+            .record_leaf(mode, chosen);
         (mode, chosen)
     }
 }

@@ -40,6 +40,15 @@ impl<B: CodecBackend> Encoder<B> {
         self.reconstruction_read = read;
     }
 
+    /// What the syntax stress test (`debug.random_decisions`) has handed the
+    /// backend so far, per optional path; `None` when it is off.
+    #[must_use]
+    pub fn random_paths(&self) -> Option<crate::RandomPaths> {
+        self.random
+            .as_ref()
+            .map(crate::random_decisions::RandomDecisions::paths)
+    }
+
     /// Whether nothing reads the reconstruction of frames no slot keeps:
     /// the caller does not, and no spatial layer predicts from them.
     pub(super) fn unseen_frames(&self) -> bool {

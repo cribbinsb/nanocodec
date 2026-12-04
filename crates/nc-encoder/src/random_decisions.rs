@@ -14,7 +14,7 @@
 //! When the parameter is 0 (the default) nothing here is constructed and the
 //! normal decision paths run unchanged, byte for byte.
 
-use crate::backend::PredictionMode;
+use crate::backend::{PredictionMode, ReferenceChoice};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::shape::{PartitionShape, ShapeSet};
 
@@ -57,10 +57,30 @@ const BACKEND_SEED_SALT: u64 = 0x5EED_BAC4_E2D0_0000;
 /// [`CodecBackend::enable_random_decisions`]: crate::CodecBackend::enable_random_decisions
 pub type DebugRng = nc_common::SplitMix64;
 
+/// How often each optional path was handed to the backend in a stress
+/// encode ([`crate::Encoder::random_paths`]): a test that a path's syntax
+/// is exercised checks its count, not only that the encode finished.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RandomPaths {
+    /// Inter-frame leaves chosen at random.
+    pub leaves: u64,
+    /// Of them, coded intra.
+    pub intra: u64,
+    /// Coded from the second reference alone.
+    pub secondary: u64,
+    /// Coded compound (`ReferenceChoice::Compound`).
+    pub compound: u64,
+    /// Coded as a two-hypothesis pair (`ReferenceChoice::PrimaryPair`).
+    pub primary_pair: u64,
+    /// Leaves coded in a rectangular shape.
+    pub shapes: u64,
+}
+
 /// The engine's random partition, mode, vector and block-QP choices.
 #[derive(Debug, Clone)]
 pub(crate) struct RandomDecisions {
     rng: DebugRng,
+    paths: RandomPaths,
 }
 
 impl RandomDecisions {
@@ -70,6 +90,7 @@ impl RandomDecisions {
         let seed = seed as u64;
         (seed != 0).then_some(Self {
             rng: DebugRng::new(seed),
+            paths: RandomPaths::default(),
         })
     }
 
@@ -116,7 +137,26 @@ impl RandomDecisions {
         if count == 0 || self.chance(SHAPE_CHANCE) {
             return None;
         }
+        self.paths.shapes += 1;
         shapes.iter().nth(self.rng.below(count) as usize)
+    }
+
+    /// Count the leaf finally handed to the backend as `mode` from `reference`.
+    pub(crate) fn record_leaf(&mut self, mode: PredictionMode, reference: ReferenceChoice) {
+        let paths = &mut self.paths;
+        paths.leaves += 1;
+        paths.intra += u64::from(!matches!(mode, PredictionMode::Inter(_)));
+        match reference {
+            ReferenceChoice::Secondary => paths.secondary += 1,
+            ReferenceChoice::Compound { .. } => paths.compound += 1,
+            ReferenceChoice::PrimaryPair { .. } => paths.primary_pair += 1,
+            ReferenceChoice::Primary => {}
+        }
+    }
+
+    /// The paths counted so far.
+    pub(crate) fn paths(&self) -> RandomPaths {
+        self.paths
     }
 
     /// The mode of an inter-frame leaf: intra, one of the codec's cheap
