@@ -792,7 +792,10 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // 2026-12-04 (63 clips, k 0.218, base 91960d8a7): dJ +0.08 %, dCPU -3.90 %, score -0.77
     // [-1.30, -0.32], IMPROVES THE FRONT. Worst clips dJ / dCPU: portrait crowd +3.58 / -6.6,
     // volleyball +3.32 / -9.3; static CCTV saves 20-28 % (meva school, hospital, chad).
-    // The other rungs pin 0 until screened (fast loops: on from veryfast to slow, off at slower).
+    // Slow inherits it: c8i screen 2026-12-04 (63 clips, k 0.093): dJ +0.20 %, dCPU -6.02 %,
+    // score -0.36 [-0.69, -0.08], IMPROVES (worst: volleyball +3.65 / -14.4, portrait crowd
+    // +3.56 / -8.6). The other rungs pin 0 until screened (fast loops: on from veryfast to
+    // slow, off at slower).
     ("decision.early_skip", 1.0),
     // Stillness-adaptive periodic-key cap at 0.85 buffers, lifted to 1.0 on fixed-camera
     // scenes (the shared mechanism, e0b983f17; VP9 holds 0.85 too): a key-size repair under
