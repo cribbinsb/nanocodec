@@ -62,6 +62,10 @@ const FRAME_ONLY_PARAMS: &[&str] = &[
     "decision.noise_skip",
     "decision.noise_skip_chroma_ratio",
     "decision.subpel_walk_max_noise_sigma",
+    // The coding's static evidence is built once per frame for the rule
+    // this selects (`static_evidence.rs`): a light superblock switching it
+    // on would take the fast path on evidence of the other rule.
+    "decision.refined_skip",
 ];
 
 /// The engine's parameters of light superblocks for one frame role.
@@ -423,8 +427,12 @@ mod tests {
     #[test]
     fn frame_level_and_unlisted_backend_settings_are_refused() {
         let ordinary = overrides(&[("effort.regular_fraction", 0.5)]);
-        for name in ["decision.base_period", "analysis.window_half_width"] {
-            let light = overrides(&[(name, 2.0)]);
+        for (name, value) in [
+            ("decision.base_period", 2.0),
+            ("decision.refined_skip", 1.0),
+            ("analysis.window_half_width", 2.0),
+        ] {
+            let light = overrides(&[(name, value)]);
             let result = LightOverlay::from_overrides(&light, &ordinary, None, (&[], &[]));
             assert!(matches!(result, Err(ParamError::NotPerFrame(_))), "{name}");
         }
