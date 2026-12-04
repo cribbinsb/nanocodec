@@ -999,10 +999,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // docs/handoff/hierarchical-p.md "Layer gate re-fit").
     // Measured: H.264 medium, structure.unified 1 fast loop 2026-12-02 (12 DEV clips,
     // instructions) dJ +0.21 %, instructions +1.29 %, score +0.49 [+0.25, +0.74]; ledger
-    // idea-872492834828bb06. Its cause is a missing implementation, not syntax: nc-h264 has no
-    // `SECOND_REFERENCE_WITH_LAYERS` (only AV1 does), so the plan drops this codec's gated
-    // layers (`construct.rs` `backend_defaults`) and the loop measured flat-with-plan against
-    // layered.
+    // idea-872492834828bb06. The plan runs here beside the gated layers
+    // (`SECOND_REFERENCE_WITH_LAYERS`, 2c97f3be2); beside adaptive layers it was also
+    // rejected on 2026-11-18 (L3 -0.04 % [-0.34, +0.32], Jetson +2.0 %).
     ("structure.unified", 0.0),
     // Measured: layers lose where other codecs take them and win here: H.264 gate on HEVC
     // faster dJ +2.11 % score +1.37 [+0.18, +2.83], VVC faster +3.89 % / +3.76 [+1.71, +5.92],
