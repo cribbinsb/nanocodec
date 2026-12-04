@@ -291,7 +291,6 @@ fn pan_frame(t: usize) -> Picture {
 }
 
 #[test]
-#[ignore = "fails at 573b0c59e: up to 3.1x the luma SSE (frame 4) with the fast path"]
 fn a_slow_pan_keeps_no_more_luma_error_with_the_fast_path() {
     let sources: Vec<Picture> = (0..PAN_FRAMES).map(pan_frame).collect();
     let mut sse = [Vec::new(), Vec::new()];

@@ -115,10 +115,9 @@ fn fast_path_encoder(analysis: &FrameAnalysis) -> Encoder<SkipVectorStub> {
         (Some(analysis.pre()), analysis.motion()),
         rule,
     );
-    encoder.early_static.begin_frame(
-        Some((analysis.scene(), analysis.residual())),
-        (SIDE, SIDE),
-    );
+    encoder
+        .early_static
+        .begin_frame(Some((analysis.scene(), analysis.residual())), (SIDE, SIDE));
     encoder
 }
 
@@ -137,7 +136,10 @@ fn only_the_codecs_zero_skip_is_a_refined_copy() {
     let picture = still_picture();
     let analysis = still_analysis(&picture);
     let mut encoder = fast_path_encoder(&analysis);
-    assert!(encoder.early_static.still_camera, "the still picture's camera");
+    assert!(
+        encoder.early_static.still_camera,
+        "the still picture's camera"
+    );
     let frame = inputs(&analysis);
     let source = Source::from_picture(&picture);
     let block = Block::square(16, 16, 4);
@@ -262,6 +264,9 @@ fn a_refined_copy_counts_for_rate_control_as_a_noise_skip() {
             .refined_skip(&block, &frame, pictures, (true, 0))
             .expect("a refined copy");
         encoder.note_noise_skip(&block, skip);
-        assert_eq!(encoder.layer.noise_skipped_area, area, "noise_skip {noise_skip}");
+        assert_eq!(
+            encoder.layer.noise_skipped_area, area,
+            "noise_skip {noise_skip}"
+        );
     }
 }
