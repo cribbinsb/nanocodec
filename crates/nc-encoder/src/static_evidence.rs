@@ -197,8 +197,46 @@ impl StaticEvidence {
             self.active |= any;
         }
         if self.active {
+            self.reset_tracked_rows(unit_rows);
+        }
+    }
+
+    /// Whether the coded state of the cells of unit row `unit_row` is
+    /// tracked: only where it or the row below has an eligible unit, the
+    /// only blocks whose neighbours are read (left: the same rows; above:
+    /// the row above). Elsewhere the state is left as it is, unread.
+    #[inline]
+    fn tracks(&self, unit_row: usize) -> bool {
+        // Under the refined rule only: the scene rule reads no neighbour.
+        let eligible = |row| self.eligible_rows.get(row) == Some(&true);
+        self.active && (eligible(unit_row) || eligible(unit_row + 1))
+    }
+
+    /// Whether any unit row from luma row `y` down `height` rows is
+    /// tracked ([`Self::tracks`]).
+    #[inline]
+    fn tracks_any(&self, y: usize, height: usize) -> bool {
+        let shift = PRE_ANALYSIS_BLOCK_LOG2 + self.unit_shift;
+        (y >> shift..=(y + height.max(1) - 1) >> shift).any(|unit_row| self.tracks(unit_row))
+    }
+
+    /// Every tracked cell not coded yet; the others are left unread (no
+    /// clearing of the whole map a frame).
+    fn reset_tracked_rows(&mut self, unit_rows: usize) {
+        let cells = self.cols * self.rows;
+        if self.coded.len() != cells {
             self.coded.clear();
-            self.coded.resize(self.cols * self.rows, Coded::Pending);
+            self.coded.resize(cells, Coded::Pending);
+            return;
+        }
+        let rows_per_unit = 1 << self.unit_shift;
+        for unit_row in 0..unit_rows {
+            if !self.tracks(unit_row) {
+                continue;
+            }
+            let first = unit_row * rows_per_unit * self.cols;
+            let end = ((unit_row + 1) * rows_per_unit).min(self.rows) * self.cols;
+            self.coded[first..end].fill(Coded::Pending);
         }
     }
 
@@ -240,7 +278,7 @@ impl StaticEvidence {
     /// The block at luma (`x`, `y`) of `extent` luma samples was coded,
     /// as a copy where `copy`.
     pub(crate) fn coded(&mut self, (x, y): (usize, usize), extent: (usize, usize), copy: bool) {
-        if !self.active {
+        if !self.tracks_any(y, extent.1) {
             return;
         }
         let state = if copy { Coded::Copy } else { Coded::Other };
@@ -391,7 +429,9 @@ mod tests {
             rows: 3,
             unit_cols: 4,
             eligible: vec![false; 12],
-            eligible_rows: vec![false; 3],
+            // Every row eligible somewhere (not in these cells), so the
+            // coded state is tracked.
+            eligible_rows: vec![true; 3],
             zero: vec![false; 4],
             zero_size: (2, 2),
             coded: vec![Coded::Pending; 12],
