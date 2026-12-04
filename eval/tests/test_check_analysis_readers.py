@@ -170,3 +170,57 @@ def test_only_a_header_cfg_test_makes_a_file_test_code(tmp_path):
     quoted = tmp_path / "quoted.rs"
     quoted.write_text('const S: &str = "#![cfg(test)]";\n')
     assert not readers.is_test_file(quoted, set())
+
+
+def _classify(src):
+    """Each file under `src` that the checker scans as test code, by the
+    path relative to `src`."""
+    paths = sorted(src.rglob("*.rs"))
+    test, production = readers.module_declarations(paths)
+    return {str(p.relative_to(src)) for p in paths
+            if readers.is_test_file(p, test - production, frozenset(production))}
+
+
+UNANNOTATED_SCENE = "pub fn still(frame: &Frame) -> f32 {\n    frame.scene().static_share()\n}\n"
+
+
+def _production_reader_is_flagged(src, name):
+    path = src / name
+    where = Path("crates/nc-encoder/src") / name
+    _, errors = readers.scan_lines(
+        where, path.read_text().split("\n"), name in _classify(src))
+    return len(errors) == 1 and "no `// Scene" in errors[0]
+
+
+def test_a_test_module_inside_an_inline_module_does_not_exempt_the_top_level_file(tmp_path):
+    # astra-review-verify-fix-3: `mod probes { #[cfg(test)] mod engine; }` is
+    # src/probes/engine.rs; src/engine.rs is the production `mod engine;`.
+    src = tmp_path / "src"
+    (src / "probes").mkdir(parents=True)
+    (src / "lib.rs").write_text("mod engine;\nmod probes {\n    #[cfg(test)]\n    mod engine;\n}\n")
+    (src / "engine.rs").write_text(UNANNOTATED_SCENE)
+    (src / "probes" / "engine.rs").write_text("")
+    assert "engine.rs" not in _classify(src)
+    assert _production_reader_is_flagged(src, "engine.rs")
+
+
+def test_a_path_attribute_before_cfg_test_resolves_the_test_declaration(tmp_path):
+    # `#[path]` before `#[cfg(test)]` names mock.rs for tests; engine.rs is
+    # the production `#[cfg(not(test))] mod engine;`.
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "lib.rs").write_text(
+        "#[cfg(not(test))]\nmod engine;\n#[path = \"mock.rs\"]\n#[cfg(test)]\nmod engine;\n")
+    (src / "engine.rs").write_text(UNANNOTATED_SCENE)
+    (src / "mock.rs").write_text("")
+    assert _classify(src) == {"mock.rs"}
+    assert _production_reader_is_flagged(src, "engine.rs")
+
+
+def test_a_file_declared_both_ways_is_production(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "lib.rs").write_text("#[cfg(test)]\nmod engine;\n#[cfg(not(test))]\n#[path = \"engine.rs\"]\nmod live;\n")
+    (src / "engine.rs").write_text(UNANNOTATED_SCENE)
+    assert _classify(src) == set()
+    assert _production_reader_is_flagged(src, "engine.rs")

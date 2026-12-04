@@ -80,7 +80,6 @@ COMMENT_REACH = 8
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 FILE_CFG_TEST = re.compile(r"#!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 PATH_ATTRIBUTE = re.compile(r'#\s*\[\s*path\s*=\s*"(?P<path>[^"]+)"\s*\]')
-MODULE_DECLARATION = re.compile(r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?P<name>\w+)\s*;")
 RAW_STRING_START = re.compile(r"[bc]?r(?P<hashes>#*)\"")
 # Items whose end is their block or their `;`, never a `,` (a comma in their
 # generics or types is not the end); `let` and the other `;` statements count
@@ -246,23 +245,101 @@ def declared_file(parent: Path, name: str, override: str | None) -> Path | None:
     return next((c.resolve() for c in candidates if c.exists()), None)
 
 
-def test_module_files(paths: list[Path]) -> set[Path]:
-    """The files of external modules declared `mod NAME;` under `#[cfg(test)]`
-    in `paths`, other attributes (`#[path = ...]`, `#[allow(...)]`) allowed
-    between."""
-    files: set[Path] = set()
+MODULE_KEYWORD = re.compile(r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?P<name>\w+)\s*;")
+INLINE_MODULE = re.compile(r"\bmod\s+(?P<name>\w+)\s*$")
+
+
+def _attributes_before(code: str, at: int) -> tuple[int, list[tuple[int, int]]]:
+    """The outer attributes directly before offset `at` in `code` (any order,
+    whitespace between): their spans, and where the first starts."""
+    spans: list[tuple[int, int]] = []
+    while True:
+        end = at
+        while end > 0 and code[end - 1].isspace():
+            end -= 1
+        if end == 0 or code[end - 1] != "]":
+            return at, spans
+        depth, start = 0, end - 1
+        while start >= 0:
+            depth += {"]": 1, "[": -1}.get(code[start], 0)
+            if depth == 0:
+                break
+            start -= 1
+        hash_at = start - 1
+        while hash_at >= 0 and code[hash_at].isspace():
+            hash_at -= 1
+        if hash_at < 0 or code[hash_at] != "#":
+            return at, spans
+        spans.insert(0, (hash_at, end))
+        at = hash_at
+
+
+def _enclosing_modules(code: str, at: int) -> list[str] | None:
+    """The inline modules (`mod NAME { ... }`) around offset `at`, outermost
+    first; None when some enclosing block is not an inline module."""
+    names: list[str] = []
+    depth = 0
+    for index in range(at - 1, -1, -1):
+        c = code[index]
+        if c == "}":
+            depth += 1
+        elif c == "{":
+            if depth:
+                depth -= 1
+                continue
+            opener = INLINE_MODULE.search(code[max(0, index - 200) : index])
+            if opener is None:
+                return None
+            names.insert(0, opener["name"])
+    return names
+
+
+def module_declarations(paths: list[Path]) -> tuple[set[Path], set[Path]]:
+    """The files `mod NAME;` declarations in `paths` name: (those a test-only
+    declaration names unambiguously, every file a production declaration may
+    name). A declaration's attributes are its whole outer-attribute group,
+    in any order (`#[path]` before or after `#[cfg(test)]`). A test-only
+    declaration inside an inline module (or any other block) is left out
+    rather than resolved; a production one counts for every file it may
+    name: beside the declaring file and under its inline modules. A test
+    target's declarations count as test-only."""
+    test: set[Path] = set()
+    production: set[Path] = set()
     for path in paths:
         text = path.read_text()
         code = code_only(text)
-        for _, item, end, attributes in test_items(text):
-            declared = MODULE_DECLARATION.fullmatch(code[item:end].strip())
-            if not declared:
+        for declared in MODULE_KEYWORD.finditer(code):
+            if declared.start() and _ident(code[declared.start() - 1]):
                 continue
-            override = PATH_ATTRIBUTE.search(attributes)
-            file = declared_file(path, declared["name"], override["path"] if override else None)
-            if file:
-                files.add(file)
-    return files
+            _, spans = _attributes_before(code, declared.start())
+            attributes = [text[start:end] for start, end in spans]
+            # A test target (tests/, examples/, benches/) is compiled only for itself.
+            gated = in_test_dir(path) or any(
+                CFG_TEST.fullmatch(" ".join(a.split())) for a in attributes
+            )
+            override = next((m["path"] for a in attributes if (m := PATH_ATTRIBUTE.search(a))), None)
+            enclosing = _enclosing_modules(code, declared.start())
+            name = declared["name"]
+            if gated:
+                if enclosing == [] and (file := declared_file(path, name, override)):
+                    test.add(file)
+                continue
+            bases = [path.parent] if override is not None else [module_dir(path)]
+            for module in enclosing or []:
+                bases.append(bases[-1] / module)
+            for base in bases:
+                for candidate in ([base / override] if override is not None
+                                  else [base / f"{name}.rs", base / name / "mod.rs"]):
+                    if candidate.exists():
+                        production.add(candidate.resolve())
+    return test, production
+
+
+def test_module_files(paths: list[Path]) -> set[Path]:
+    """The files only test-only declarations in `paths` name: a file some
+    production declaration may also name is scanned as production."""
+    test, production = module_declarations(paths)
+    return test - production
 
 
 def has_file_cfg_test(text: str) -> bool:
@@ -282,15 +359,16 @@ def has_file_cfg_test(text: str) -> bool:
         at = end
 
 
-def is_test_file(path: Path, test_files: set[Path]) -> bool:
+def is_test_file(path: Path, test_files: set[Path], production: frozenset[Path] = frozenset()) -> bool:
     """Whether Rust compiles all of `path` only for tests: in a test target, a
-    test-only module's file, a file in a test-only module's directory (this
-    tree's layout: no production module is declared under a test module; not
-    a general module-reachability rule), or a `#![cfg(test)]` header."""
+    test-only module's file (`test_module_files`), a file in a test-only
+    module's directory that no production declaration names (`production`;
+    this tree's layout, not a general module-reachability rule), or a
+    `#![cfg(test)]` header."""
     resolved = path.resolve()
     if in_test_dir(path) or resolved in test_files:
         return True
-    if any(module_dir(file) in resolved.parents for file in test_files):
+    if resolved not in production and any(module_dir(f) in resolved.parents for f in test_files):
         return True
     return has_file_cfg_test(path.read_text())
 
@@ -351,10 +429,11 @@ def scan() -> tuple[list[tuple[str, str, str]], list[str]]:
     rows: set[tuple[str, str, str]] = set()
     errors: list[str] = []
     readers = [p for crate in READER_CRATES for p in sorted((CRATES / crate).rglob("*.rs"))]
-    test_files = test_module_files(readers)
+    test, production = module_declarations(readers)
+    test_files = test - production
     for path in readers:
         file_rows, file_errors = scan_lines(
-            path.relative_to(REPO), path.read_text().split("\n"), is_test_file(path, test_files)
+            path.relative_to(REPO), path.read_text().split("\n"), is_test_file(path, test_files, frozenset(production))
         )
         rows |= file_rows
         errors += file_errors
