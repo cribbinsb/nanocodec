@@ -10,8 +10,16 @@ State (2026-12-04):
 - Reviews: astra-review-curvecheck-20261204.md (5 findings, fixed in db2da12d6),
   astra-review-curvecheck-2-20261204.md (5 findings: a missing baseline rung, scores bound to
   the wrong encode, paired main completeness, the resume digest, refusals at the verdict
-  boundary), under ~/nanocodec-data/work/; all fixed, each with a test that fails on the head
-  before (the review-2 fixes in the commit after this note's first version).
+  boundary), and astra-review-curvecheck-3-20261204.md (FIX FIRST, 4 findings: stored and
+  replayed scores bound to their own job's encode, a GPU scorer failure exits 3 with a ledger
+  row, a requested main needs every scheduled observation, only the selected points are
+  windowed and a refused one stays local to its clip, an interrupted pass's partial scores
+  still prove a FAIL), under ~/nanocodec-data/work/; all fixed, each with a test that fails
+  on the head before.
+- Open, outside this tool: tools/bench/report.py `load_series` takes a score whose stream is
+  any of the series' streams and merges it over the job's encode record, so the benchmark
+  report itself could give job A job B's quality; curvecheck checks per job on top of it
+  (`own_encode_points`); the report's own criterion is unchanged here (owner's call).
 - Acceptance commands (free, stored points): `cd eval && python3 -m nceval.curvecheck replay
   --day 2026-12-02 --baseline 2026-12-02 --all --date 2026-12-04` (PASS, exit 0) and
   `... replay --day 2026-12-03 --baseline 2026-12-02 --codec h264 --date 2026-12-04` (FAIL,
