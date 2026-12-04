@@ -228,23 +228,24 @@ def link_stream(source: Path, target: Path) -> None:
         target.symlink_to(source.resolve())
 
 
-def one_per_stream(todo: list[dict]) -> list[dict]:
-    """One record per stream SHA-256 (the first): many history days' builds code byte-identical
-    streams for unchanged presets (bp4-fasthist-c8i: 38,949 distinct streams of 60,059), and a
-    pass scores them all at once, before `copy_known` can see the first one's score. The others
-    are copied by SHA-256 on the next round, after this pass merges."""
+def one_per_stream(todo: list[dict], keys: dict[str, str]) -> list[dict]:
+    """One record per score key (`score_keys`: the stream against its own reference and
+    window; the first): many history days' builds code byte-identical streams for unchanged
+    presets (bp4-fasthist-c8i: 38,949 distinct streams of 60,059), and a pass scores them all at
+    once, before `copy_known` can see the first one's score. The others are copied on the next
+    round, after this pass merges. A record without a key is always scored."""
     seen: set[str] = set()
     out = []
     for r in todo:
-        sha = r.get("stream_sha256")
-        if sha in seen:
+        key = keys.get(r["id"])
+        if key in seen:
             continue
-        if sha:
-            seen.add(sha)
+        if key:
+            seen.add(key)
         out.append(r)
     if len(out) < len(todo):
-        print(f"{len(todo) - len(out)} streams are copies of another in this pass (same SHA-256): "
-              f"copied once it is scored", flush=True)
+        print(f"{len(todo) - len(out)} streams are copies of another in this pass (same stream, "
+              f"reference and window): copied once it is scored", flush=True)
     return out
 
 
@@ -560,10 +561,13 @@ def record_proven(identity: str, proof: str) -> None:
     PROVEN_SCORERS.write_text(json.dumps(table, indent=1) + "\n")
 
 
-def merge_pass(base: Path, scores: Path) -> int:
-    """A passed pass's records appended to the series' (a later record for an id wins)."""
+def merge_pass(base: Path, scores: Path, keys: dict[str, str] | None = None) -> int:
+    """A passed pass's records appended to the series' (a later record for an id wins), each
+    stamped with its `score_key` from `keys` (what `copy_known` may later reuse it for)."""
     import fcntl
     lines = [line for line in scores.read_text().splitlines() if line.strip()]
+    if keys:
+        lines = [stamp_key(line, keys) for line in lines]
     with open(base / "scores.jsonl", "a") as out:
         fcntl.flock(out, fcntl.LOCK_EX)  # passes of one series may merge at once (pool_ab)
         out.write("\n".join(lines) + "\n")
@@ -572,13 +576,88 @@ def merge_pass(base: Path, scores: Path) -> int:
 
 #: Cross-series dedupe (owner, 2026-11-26): a stream already scored in any BP-4 series (same
 #: SHA-256: ours is bit-exact across chips, history c8g = c8i, references where their builds
-#: agree) is not scored again; its record is copied into the series that has it, marked
-#: `copied_from`. The index (sha -> file, offset) lives in this directory, refreshed from the
+#: agree) against the same reference and window (`score_key`) is not scored again; its record
+#: is copied into the series that has it, marked `copied_from`. The index (score key -> file,
+#: offset) lives in this directory, refreshed from the
 #: new bytes of every score file under the bench root before each pass.
 SCORE_INDEX_ENV = "NC_BENCH_SCORE_INDEX"
 #: The tree whose score files the index covers (default: the bench directory above the run);
 #: pool_ab names its own runs' root, so a base arm scored by one run is copied into the next.
 SCORE_ROOT_ENV = "NC_BENCH_SCORE_ROOT"
+
+
+#: What a stream's score depends on besides its bytes (external review, 2026-12-04): two clips
+#: can code to identical bytes (flat or heavily quantised content) while each scores against
+#: its own reference, so a score is reused only for the same stream, reference content,
+#: window, display size, frame rate, drop handling and scorer build (VMAFx scores are not
+#: shown to be bit-identical across builds). Raise the version when the key's inputs change:
+#: an index of another version is emptied and read again (`drop_unkeyed_rows`), and records
+#: without the current key never match.
+SCORE_KEY_VERSION = 1
+
+
+def reference_identity(run: Path, clip: str, hashes: dict[tuple, str]) -> str | None:
+    """The content key of the reference the scorer reads for `clip` (`stage_clips`): a
+    prepared raw window (refcache names it by its source's content key and byte count) or the
+    staged compressed clip, hashed once per file version in `hashes`; None when not staged."""
+    import refcache
+    for kind, suffix in (("raw", ".yuv"), ("zst", ".yuv.zst")):
+        path = run / "stage" / "clips" / f"{clip}{suffix}"
+        if not path.exists():
+            continue
+        path = path.resolve()
+        known = refcache.identity(path)
+        if known:
+            return known
+        st = path.stat()
+        version = (str(path), st.st_size, st.st_ino, st.st_mtime_ns)
+        if version not in hashes:
+            hashes[version] = refcache.content_key(path)
+        return f"{kind}:{hashes[version]}"
+    return None
+
+
+def score_key(job: dict, stream_sha256: str, reference: str, scorer: str) -> str:
+    """The key a score record is reused under (SCORE_KEY_VERSION)."""
+    import hashlib
+    from score import DROP_SUFFIX
+    what = {"version": SCORE_KEY_VERSION, "stream": stream_sha256, "reference": reference,
+            "first_frame": 0, "frames": job["frames"], "windows": job.get("windows"),
+            "size": [job["w"], job["h"]], "fps": job.get("fps"),
+            "drop": job["family"].endswith(DROP_SUFFIX), "backend": "vmafx", "scorer": scorer}
+    return hashlib.sha256(json.dumps(what, sort_keys=True).encode()).hexdigest()
+
+
+def score_keys(run: Path, todo: list[dict], scorer: str,
+               hashes: dict[tuple, str]) -> dict[str, str]:
+    """id -> score key of each `todo` record that has a stream hash, a job and a staged
+    reference; the others have none (scored, never copied)."""
+    path = run / "jobs.json"
+    jobs = {j["id"]: j for j in json.loads(path.read_text())} if path.exists() else {}
+    refs: dict[str, str | None] = {}
+    keys = {}
+    for r in todo:
+        job, sha = jobs.get(r["id"]), r.get("stream_sha256")
+        if not job or not sha:
+            continue
+        if job["input"] not in refs:
+            refs[job["input"]] = reference_identity(run, job["input"], hashes)
+        if refs[job["input"]]:
+            keys[r["id"]] = score_key(job, sha, refs[job["input"]], scorer)
+    return keys
+
+
+def stamp_key(line: str, keys: dict[str, str]) -> str:
+    """`line` (a score record) with its id's `score_key`, if it has one; an unreadable line is
+    kept as it is."""
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        return line
+    key = keys.get(rec.get("id")) if isinstance(rec, dict) else None
+    if not key or rec.get("score_key") == key:
+        return line
+    return json.dumps({**rec, "score_key": key})
 
 
 def score_files(bench: Path) -> list[Path]:
@@ -601,33 +680,36 @@ def score_files(bench: Path) -> list[Path]:
 #: was parsed (0.46 s), rewritten (0.19 s) and held under an exclusive lock on every refresh.
 INDEX_DB = "index.sqlite"
 INDEX_SCHEMA = ("CREATE TABLE IF NOT EXISTS seen (file TEXT PRIMARY KEY, offset INTEGER)",
-                "CREATE TABLE IF NOT EXISTS sha (sha TEXT PRIMARY KEY, file TEXT, "
+                # before 2026-12-04 keyed by the stream's SHA-256 alone (`score_key`)
+                "DROP TABLE IF EXISTS sha",
+                "CREATE TABLE IF NOT EXISTS keyed (key TEXT PRIMARY KEY, file TEXT, "
                 "offset INTEGER, length INTEGER)",
-                "CREATE INDEX IF NOT EXISTS sha_file ON sha (file)")
+                "CREATE INDEX IF NOT EXISTS keyed_file ON keyed (file)",
+                "CREATE TABLE IF NOT EXISTS key_version (version INTEGER)")
 #: Seconds a refresh waits for another pass's refresh (writers take turns; readers never wait).
 INDEX_BUSY_S = 600
 
 
 class ScoreIndex:
-    """sha256 -> [file, offset, length] of a full score record (`refresh_index`), read from
-    the database on lookup."""
+    """score key (`score_key`) -> [file, offset, length] of a full score record
+    (`refresh_index`), read from the database on lookup."""
 
     def __init__(self, db) -> None:
         self.db = db
 
-    def get(self, sha: str, default=None):
-        row = self.db.execute("SELECT file, offset, length FROM sha WHERE sha = ?",
-                              (sha,)).fetchone()
+    def get(self, key: str, default=None):
+        row = self.db.execute("SELECT file, offset, length FROM keyed WHERE key = ?",
+                              (key,)).fetchone()
         return list(row) if row else default
 
-    def __getitem__(self, sha: str) -> list:
-        hit = self.get(sha)
+    def __getitem__(self, key: str) -> list:
+        hit = self.get(key)
         if hit is None:
-            raise KeyError(sha)
+            raise KeyError(key)
         return hit
 
-    def __contains__(self, sha: str) -> bool:
-        return self.get(sha) is not None
+    def __contains__(self, key: str) -> bool:
+        return self.get(key) is not None
 
 
 def open_index(index_dir: Path):
@@ -637,31 +719,25 @@ def open_index(index_dir: Path):
     db.execute("PRAGMA journal_mode=WAL")
     for statement in INDEX_SCHEMA:
         db.execute(statement)
-    import_json_index(db, index_dir / LEGACY_INDEX)
+    drop_unkeyed_rows(db)
     return db
 
 
-#: The index before INDEX_DB (a JSON of {"seen": {file: offset}, "sha": {sha: [file, offset,
-#: length]}}): imported once, so the first refresh reads only the bytes since, not every score
-#: file again; then removed.
-LEGACY_INDEX = "index.json"
-
-
-def import_json_index(db, legacy: Path) -> None:
-    if not legacy.exists():
-        return
+def drop_unkeyed_rows(db) -> None:
+    """An index of another SCORE_KEY_VERSION is emptied and every score file read again: only
+    records stamped with the current key are indexed, so an older record never matches."""
     db.execute("BEGIN IMMEDIATE")
     try:
-        if legacy.exists() and not db.execute("SELECT 1 FROM seen LIMIT 1").fetchone():
-            state = json.loads(legacy.read_text())
-            db.executemany("INSERT OR REPLACE INTO seen VALUES (?, ?)", state["seen"].items())
-            db.executemany("INSERT OR REPLACE INTO sha VALUES (?, ?, ?, ?)",
-                           ((sha, *hit) for sha, hit in state["sha"].items()))
+        row = db.execute("SELECT version FROM key_version").fetchone()
+        if row is None or row[0] != SCORE_KEY_VERSION:
+            db.execute("DELETE FROM keyed")
+            db.execute("DELETE FROM seen")
+            db.execute("DELETE FROM key_version")
+            db.execute("INSERT INTO key_version VALUES (?)", (SCORE_KEY_VERSION,))
         db.execute("COMMIT")
     except BaseException:
         db.execute("ROLLBACK")
         raise
-    legacy.unlink(missing_ok=True)
 
 
 def refresh_index(index_dir: Path, bench: Path) -> ScoreIndex:
@@ -675,7 +751,7 @@ def refresh_index(index_dir: Path, bench: Path) -> ScoreIndex:
         gone = set(seen) - {str(f) for f in files}
         for name in gone:  # a merged pass's directory, removed: its entries point nowhere
             db.execute("DELETE FROM seen WHERE file = ?", (name,))
-            db.execute("DELETE FROM sha WHERE file = ?", (name,))
+            db.execute("DELETE FROM keyed WHERE file = ?", (name,))
         for f in files:
             try:
                 size = f.stat().st_size
@@ -685,7 +761,7 @@ def refresh_index(index_dir: Path, bench: Path) -> ScoreIndex:
             if size < start:
                 # rewritten (a pass directory reused by a later pass): its entries are stale
                 start = 0
-                db.execute("DELETE FROM sha WHERE file = ?", (str(f),))
+                db.execute("DELETE FROM keyed WHERE file = ?", (str(f),))
             if size == start:
                 continue
             # a series' own scores.jsonl is append-only, so an entry there is preferred over one
@@ -701,12 +777,12 @@ def refresh_index(index_dir: Path, bench: Path) -> ScoreIndex:
                         break  # a line still being written: next refresh
                     if b'"per_frame"' in raw and b'"refused"' not in raw:
                         try:
-                            sha = json.loads(raw)["stream_sha256"]
-                        except (ValueError, KeyError):
-                            sha = None
-                        if sha:
-                            db.execute(f"{verb} INTO sha VALUES (?, ?, ?, ?)",
-                                       (sha, str(f), offset, len(raw)))
+                            key = json.loads(raw).get("score_key")
+                        except ValueError:
+                            key = None
+                        if key:
+                            db.execute(f"{verb} INTO keyed VALUES (?, ?, ?, ?)",
+                                       (key, str(f), offset, len(raw)))
                     offset += len(raw)
             db.execute("INSERT OR REPLACE INTO seen VALUES (?, ?)", (str(f), offset))
         db.execute("COMMIT")
@@ -716,8 +792,9 @@ def refresh_index(index_dir: Path, bench: Path) -> ScoreIndex:
     return ScoreIndex(db)
 
 
-def copy_known(base: Path, series: str, todo: list[dict]) -> list[dict]:
-    """Copy the records of `todo`'s already-scored streams (by SHA-256) into the series, marked
+def copy_known(base: Path, series: str, todo: list[dict], keys: dict[str, str]) -> list[dict]:
+    """Copy the records of `todo`'s already-scored streams (by score key, `score_keys`: the
+    same stream against the same reference content, window and scorer) into the series, marked
     `copied_from`; returns the streams still to score."""
     index_dir = os.environ.get(SCORE_INDEX_ENV)
     if not index_dir or not todo:
@@ -727,7 +804,8 @@ def copy_known(base: Path, series: str, todo: list[dict]) -> list[dict]:
     known = refresh_index(Path(index_dir), bench)
     copies, left = [], []
     for r in todo:
-        hit = known.get(r.get("stream_sha256", ""))
+        key = keys.get(r["id"])
+        hit = known.get(key) if key else None
         if not hit:
             left.append(r)
             continue
@@ -735,7 +813,7 @@ def copy_known(base: Path, series: str, todo: list[dict]) -> list[dict]:
             with open(hit[0], "rb") as fh:
                 fh.seek(hit[1])
                 rec = json.loads(fh.read(hit[2]))
-            if rec.get("stream_sha256") != r.get("stream_sha256"):
+            if rec.get("score_key") != key or rec.get("stream_sha256") != r.get("stream_sha256"):
                 raise ValueError("the indexed line moved")
         except (OSError, ValueError):
             left.append(r)  # the indexed record is gone or moved: score it
@@ -748,7 +826,7 @@ def copy_known(base: Path, series: str, todo: list[dict]) -> list[dict]:
     if copies:
         path = base / f"scores-copied-{os.getpid()}-{int(time.time())}.jsonl"
         path.write_text("".join(json.dumps(c) + "\n" for c in copies))
-        print(f"copied {merge_pass(base, path)} scores by stream SHA-256 (dedupe)", flush=True)
+        print(f"copied {merge_pass(base, path)} scores by score key (dedupe)", flush=True)
         path.unlink()
     return left
 
@@ -776,6 +854,8 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
     """`fleet.py score` (the default, on the PC): passes until nothing is left (or, with --follow, until nothing
     new has arrived for that long); each pass is checked by V27, then merged."""
     tool = scorer_tool()  # one build for the whole run: passes are pinned to it (local_env)
+    scorer = scorer_identity(tool)
+    reference_hashes: dict[tuple, str] = {}
     run = a.run
     base = run / "series" / a.series
     jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
@@ -792,11 +872,12 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
     while True:
         todo = unscored(base, scored(base), ids,
                         lambda r, done: needs_score(r, done, a.rescore))
+        keys = score_keys(run, todo, scorer, reference_hashes)
         if not a.verify_scorer:
-            todo = copy_known(base, a.series, todo)
+            todo = copy_known(base, a.series, todo, keys)
             todo = defer_to_twin(run, a.series, todo)
             if ids is None:  # the rest is scored by the next rounds of this loop
-                todo = pass_share(one_per_stream(todo))
+                todo = pass_share(one_per_stream(todo, keys))
         if todo:
             work = base / f"score{a.tag}local-{index}"
             try:
@@ -809,7 +890,7 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
                     # whole records only: the kill can cut the last line short
                     kept.write_text("".join(json.dumps(r) + "\n"
                                             for r in whole_records(kept.read_text())))
-                    print(f"merged {merge_pass(base, kept)} records of the killed pass",
+                    print(f"merged {merge_pass(base, kept, keys)} records of the killed pass",
                           flush=True)
                 killed += 1
                 if killed >= PASS_ATTEMPTS:
@@ -833,7 +914,7 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
                 record_proven(scorer_identity(tool), str(base / f"v27-{a.tag}v27-{index}.json"))
                 return
             if not a.no_merge:
-                print(f"merged {merge_pass(base, scores)} records", flush=True)
+                print(f"merged {merge_pass(base, scores, keys)} records", flush=True)
                 # merged: the pass directory's stream links and score copy are dead weight
                 # (owner, 2026-11-28: 2.5-3 GB a pass were left behind, ~11 GB a series)
                 shutil.rmtree(work, ignore_errors=True)

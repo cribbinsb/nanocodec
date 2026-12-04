@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -38,6 +39,19 @@ def content_key(source: Path) -> str:
         for block in iter(lambda: f.read(HASH_BLOCK), b""):
             digest.update(block)
     return digest.hexdigest()[:16]
+
+
+#: A prepared file's name: <clip>-<content key of its source>-<bytes kept>.yuv (`prepared`).
+PREPARED_NAME = re.compile(r"-(?P<key>[0-9a-f]{16})-(?P<size>[0-9]+)\.yuv$")
+
+
+def identity(path: Path) -> str | None:
+    """The reference content a prepared file holds (its source's content key and the bytes
+    kept, from its name), or None for a file not prepared here."""
+    if path.parent.name != CACHE.name:
+        return None
+    found = PREPARED_NAME.search(path.name)
+    return f"refcache:{found['key']}:{found['size']}" if found else None
 
 
 def prepared(source: Path, size: int, cache: Path = CACHE, cap: int = CAP_BYTES) -> Path:

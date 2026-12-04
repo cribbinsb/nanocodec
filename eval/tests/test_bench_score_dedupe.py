@@ -9,24 +9,109 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "bench"))
 import localscore  # noqa: E402
 
 
+def make_run(run: Path, series: str, clips: dict[str, bytes], ids: list[str]) -> Path:
+    """A run with its jobs (one per id, `fam|clip|rung`) and each clip's staged reference."""
+    (run / "series" / series).mkdir(parents=True)
+    (run / "stage" / "clips").mkdir(parents=True)
+    for clip, content in clips.items():
+        (run / "stage" / "clips" / f"{clip}.yuv.zst").write_bytes(content)
+    (run / "jobs.json").write_text(json.dumps([
+        {"id": i, "input": i.split("|")[1], "family": i.split("|")[0], "frames": 1, "w": 2,
+         "h": 2, "fps": "25/1"} for i in ids]))
+    return run / "series" / series
+
+
+def scored_record(run: Path, rec: dict) -> str:
+    """`rec` as a pass's merge writes it: stamped with its score key."""
+    keys = localscore.score_keys(run, [rec], "build", {})
+    return localscore.stamp_key(json.dumps(rec), keys) + "\n"
+
+
 def test_a_known_stream_is_copied_and_an_unknown_one_left_to_score(tmp_path, monkeypatch):
     bench = tmp_path / "bench"
-    src = bench / "bp4-x-ours-c8i" / "series" / "c8i"
-    dst = bench / "bp4-x-ours-c8g" / "series" / "c8g"
-    src.mkdir(parents=True)
-    dst.mkdir(parents=True)
+    ids = ["fam|clip|cbr500", "fam|clip|cbr800"]
+    src = make_run(bench / "bp4-x-ours-c8i", "c8i", {"clip": b"ref"}, ids)
+    dst = make_run(bench / "bp4-x-ours-c8g", "c8g", {"clip": b"ref"}, ids)
     rec = {"id": "fam|clip|cbr500", "family": "fam", "series": "c8i", "stream_sha256": "aa",
            "per_frame": {"vmaf_v1": [90.0]}, "pooled": {"vmaf_v1": 90.0}}
-    (src / "scores.jsonl").write_text(json.dumps(rec) + "\n" + '{"id": "cut sh')  # a cut line
+    (src / "scores.jsonl").write_text(scored_record(src.parent.parent, rec) + '{"id": "cut sh')
     monkeypatch.setenv(localscore.SCORE_INDEX_ENV, str(tmp_path / "index"))
     todo = [{"id": "fam|clip|cbr500", "family": "fam", "stream_sha256": "aa"},
             {"id": "fam|clip|cbr800", "family": "fam", "stream_sha256": "bb"}]
-    left = localscore.copy_known(dst, "c8g", todo)
+    keys = localscore.score_keys(dst.parent.parent, todo, "build", {})
+    left = localscore.copy_known(dst, "c8g", todo, keys)
     assert [r["stream_sha256"] for r in left] == ["bb"]
     copied = [json.loads(line) for line in (dst / "scores.jsonl").read_text().splitlines()]
     assert len(copied) == 1 and copied[0]["series"] == "c8g"
     assert copied[0]["copied_from"] == "bp4-x-ours-c8i/c8i"
     assert copied[0]["per_frame"] == rec["per_frame"]
+
+
+def test_one_stream_of_two_clips_is_never_copied_across_their_references(tmp_path, monkeypatch):
+    """External review 2026-12-04: two clips can code to identical bytes; each scores against
+    its own reference, so clip A's score is never copied to clip B (keyed by stream only, the
+    index copied A's VMAF row to B and reported nothing left to score)."""
+    root = tmp_path / "pool-ab"
+    first = make_run(root / "run-a", "pc", {"flat_a": b"A" * 8}, ["base|flat_a|cbr300"])
+    second = make_run(root / "run-b", "pc", {"flat_b": b"B" * 8}, ["base|flat_b|cbr300"])
+    rec = {"id": "base|flat_a|cbr300", "stream_sha256": "same", "per_frame": {"vmaf_v1": [99.0]}}
+    (first / "scores.jsonl").write_text(scored_record(first.parent.parent, rec))
+    monkeypatch.setenv(localscore.SCORE_INDEX_ENV, str(tmp_path / "index"))
+    monkeypatch.setenv(localscore.SCORE_ROOT_ENV, str(root))
+    todo = [{"id": "base|flat_b|cbr300", "stream_sha256": "same"}]
+    keys = localscore.score_keys(second.parent.parent, todo, "build", {})
+    assert localscore.copy_known(second, "pc", todo, keys) == todo
+    assert not (second / "scores.jsonl").exists()
+
+
+def test_a_score_is_not_reused_for_another_window_or_scorer_build(tmp_path):
+    run = make_run(tmp_path / "run", "pc", {"clip": b"ref"}, ["f|clip|cbr300"])
+    job = json.loads((run.parent.parent / "jobs.json").read_text())[0]
+    key = localscore.score_key(job, "aa", "zst:k", "build")
+    assert key != localscore.score_key({**job, "frames": 2}, "aa", "zst:k", "build")
+    assert key != localscore.score_key(job, "aa", "zst:k", "another build")
+    assert key != localscore.score_key(job, "aa", "zst:other", "build")
+    assert key != localscore.score_key({**job, "fps": "30/1"}, "aa", "zst:k", "build")
+
+
+def test_a_record_without_a_score_key_never_matches(tmp_path, monkeypatch):
+    """Rows scored before the key (stream SHA-256 alone) are misses: scored again."""
+    root = tmp_path / "pool-ab"
+    first = make_run(root / "run-a", "pc", {"clip": b"ref"}, ["base|clip|cbr300"])
+    second = make_run(root / "run-b", "pc", {"clip": b"ref"}, ["base|clip|cbr300"])
+    rec = {"id": "base|clip|cbr300", "stream_sha256": "aa", "per_frame": {"vmaf_v1": [1.0]}}
+    (first / "scores.jsonl").write_text(json.dumps(rec) + "\n")
+    monkeypatch.setenv(localscore.SCORE_INDEX_ENV, str(tmp_path / "index"))
+    monkeypatch.setenv(localscore.SCORE_ROOT_ENV, str(root))
+    todo = [{"id": "base|clip|cbr300", "stream_sha256": "aa"}]
+    keys = localscore.score_keys(second.parent.parent, todo, "build", {})
+    assert localscore.copy_known(second, "pc", todo, keys) == todo
+
+
+def test_an_index_of_another_key_version_is_emptied(tmp_path):
+    import sqlite3
+    index = tmp_path / "index"
+    index.mkdir()
+    db = sqlite3.connect(index / localscore.INDEX_DB)
+    db.execute("CREATE TABLE seen (file TEXT PRIMARY KEY, offset INTEGER)")
+    db.execute("CREATE TABLE sha (sha TEXT PRIMARY KEY, file TEXT, offset INTEGER, length INTEGER)")
+    db.execute("INSERT INTO seen VALUES ('f', 10)")
+    db.execute("INSERT INTO sha VALUES ('aa', 'f', 0, 10)")
+    db.commit()
+    db.close()
+    db = localscore.open_index(index)
+    assert not db.execute("SELECT * FROM seen").fetchall()
+    assert not db.execute("SELECT name FROM sqlite_master WHERE name = 'sha'").fetchall()
+
+
+def test_a_prepared_reference_is_known_by_its_source_content(tmp_path):
+    import refcache
+    cache = tmp_path / refcache.CACHE.name
+    cache.mkdir()
+    path = cache / "clip-0123456789abcdef-300.yuv"
+    path.write_bytes(b"x")
+    assert refcache.identity(path) == "refcache:0123456789abcdef:300"
+    assert refcache.identity(tmp_path / "clip-0123456789abcdef-300.yuv") is None
 
 
 def test_a_missing_stream_is_found_on_the_twin_chip_by_sha(tmp_path):
@@ -48,15 +133,16 @@ def test_a_reused_pass_directory_never_leaves_a_stale_entry(tmp_path):
     series = bench / "bp4-x-ours-c8i" / "series" / "c8i"
     pass_out = series / "scorelocal-0" / "out"
     pass_out.mkdir(parents=True)
-    rec = {"id": "f|c|cbr500", "stream_sha256": "aa", "per_frame": {"vmaf_v1": [1.0]}}
+    rec = {"id": "f|c|cbr500", "stream_sha256": "aa", "score_key": "ka",
+           "per_frame": {"vmaf_v1": [1.0]}}
     (pass_out / "scores.jsonl").write_text(json.dumps(rec) + "\n" + json.dumps(
-        {**rec, "id": "f|c|cbr800", "stream_sha256": "bb"}) + "\n")
+        {**rec, "id": "f|c|cbr800", "stream_sha256": "bb", "score_key": "kb"}) + "\n")
     index = tmp_path / "index"
-    assert localscore.refresh_index(index, bench)["aa"][0].endswith("out/scores.jsonl")
+    assert localscore.refresh_index(index, bench)["ka"][0].endswith("out/scores.jsonl")
     (series / "scores.jsonl").write_text(json.dumps(rec) + "\n")
     (pass_out / "scores.jsonl").write_text("")  # the directory reused by a later pass
     known = localscore.refresh_index(index, bench)
-    assert known["aa"][0] == str(series / "scores.jsonl") and "bb" not in known
+    assert known["ka"][0] == str(series / "scores.jsonl") and "kb" not in known
 
 
 def test_a_c8g_stream_with_a_c8i_twin_is_left_for_the_c8i_pass(tmp_path, monkeypatch):
@@ -111,9 +197,11 @@ def test_an_out_of_space_failure_is_not_an_encoder_failure():
 
 
 def test_a_pass_scores_each_stream_once_and_copies_the_rest():
-    todo = [{"id": "a|c1|cbr500", "stream_sha256": "aa"}, {"id": "b|c1|cbr500", "stream_sha256": "aa"},
-            {"id": "a|c2|cbr500", "stream_sha256": "bb"}]
-    assert [r["id"] for r in localscore.one_per_stream(todo)] == ["a|c1|cbr500", "a|c2|cbr500"]
+    todo = [{"id": "a|c1|cbr500"}, {"id": "b|c1|cbr500"}, {"id": "a|c2|cbr500"},
+            {"id": "a|c3|cbr500"}]
+    keys = {"a|c1|cbr500": "k1", "b|c1|cbr500": "k1", "a|c2|cbr500": "k2"}  # c3: no key
+    assert [r["id"] for r in localscore.one_per_stream(todo, keys)] == [
+        "a|c1|cbr500", "a|c2|cbr500", "a|c3|cbr500"]
 
 
 def test_a_pass_takes_at_most_its_share_whole_clips_first(monkeypatch):
@@ -132,38 +220,21 @@ def test_a_stream_link_survives_its_file_moving(tmp_path):
     assert (tmp_path / "a.ivf").read_bytes() == b"stream"
 
 
-def test_the_json_index_is_imported_once_and_its_entries_kept(tmp_path):
-    """2026-12-03: the JSON index became SQLite; its entries are imported, not re-read."""
-    bench = tmp_path / "bench"
-    series = bench / "bp4-x-ours-c8i" / "series" / "c8i"
-    series.mkdir(parents=True)
-    rec = {"id": "f|c|cbr500", "stream_sha256": "aa", "per_frame": {"vmaf_v1": [1.0]}}
-    line = json.dumps(rec) + "\n"
-    (series / "scores.jsonl").write_text(line)
-    index = tmp_path / "index"
-    index.mkdir()
-    (index / "index.json").write_text(json.dumps(
-        {"seen": {str(series / "scores.jsonl"): len(line)},
-         "sha": {"aa": [str(series / "scores.jsonl"), 0, len(line)]}}))
-    known = localscore.refresh_index(index, bench)
-    assert known["aa"] == [str(series / "scores.jsonl"), 0, len(line)]
-    assert not (index / "index.json").exists()
-
-
 def test_a_pool_ab_base_arm_scored_by_one_run_is_copied_into_the_next(tmp_path, monkeypatch):
     """pool_ab names its runs' root (SCORE_ROOT_ENV): the base arm, coded again bit-exactly by
     the same build, is scored once (2026-12-03)."""
     root = tmp_path / "pool-ab"
-    first = root / "run-a" / "series" / "pc"
-    second = root / "run-b" / "series" / "pc"
-    first.mkdir(parents=True)
-    second.mkdir(parents=True)
+    ids = ["base|clip|cbr500", "cand|clip|cbr500"]
+    first = make_run(root / "run-a", "pc", {"clip": b"ref"}, ids)
+    second = make_run(root / "run-b", "pc", {"clip": b"ref"}, ids)
     rec = {"id": "base|clip|cbr500", "stream_sha256": "aa", "per_frame": {"vmaf_v1": [2.0]}}
-    (first / "scores.jsonl").write_text(json.dumps(rec) + "\n")
+    (first / "scores.jsonl").write_text(scored_record(first.parent.parent, rec))
     monkeypatch.setenv(localscore.SCORE_INDEX_ENV, str(tmp_path / "index"))
     monkeypatch.setenv(localscore.SCORE_ROOT_ENV, str(root))
     todo = [{"id": "base|clip|cbr500", "stream_sha256": "aa"},
             {"id": "cand|clip|cbr500", "stream_sha256": "bb"}]
-    assert [r["id"] for r in localscore.copy_known(second, "pc", todo)] == ["cand|clip|cbr500"]
+    keys = localscore.score_keys(second.parent.parent, todo, "build", {})
+    assert [r["id"] for r in localscore.copy_known(second, "pc", todo, keys)] == [
+        "cand|clip|cbr500"]
     copied = json.loads((second / "scores.jsonl").read_text())
     assert copied["per_frame"] == rec["per_frame"] and copied["copied_from"] == "run-a/pc"

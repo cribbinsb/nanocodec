@@ -178,7 +178,7 @@ def test_a_following_local_scorer_waits_for_a_busy_gpu_instead_of_ending(tmp_pat
     monkeypatch.setattr(localscore, "scorer_identity", lambda tool: "build")
     monkeypatch.setattr(localscore, "unscored", lambda *args: todo.pop(0) if todo else [])
     monkeypatch.setattr(localscore, "run_pass", run_pass)
-    monkeypatch.setattr(localscore, "merge_pass", lambda base, scores: 1)
+    monkeypatch.setattr(localscore, "merge_pass", lambda base, scores, keys=None: 1)
     monkeypatch.setattr(localscore.time, "sleep", lambda s: None)
     clock = iter(range(0, 10**6, 3600))  # an hour a reading: the follow ends when idle
     monkeypatch.setattr(localscore.time, "monotonic", lambda: next(clock))

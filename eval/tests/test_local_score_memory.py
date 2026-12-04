@@ -68,7 +68,7 @@ def test_a_killed_pass_is_scored_again_and_keeps_what_it_scored(tmp_path, monkey
         (out / "scores.jsonl").write_text("".join(f'{{"id": "{r["id"]}"}}\n' for r in todo))
         return out / "scores.jsonl"
 
-    def merge_pass(_base, scores):
+    def merge_pass(_base, scores, _keys=None):
         ids = [line.split('"')[3] for line in scores.read_text().splitlines()]
         merged.append(ids)
         scored.update(ids)
@@ -78,7 +78,7 @@ def test_a_killed_pass_is_scored_again_and_keeps_what_it_scored(tmp_path, monkey
     monkeypatch.setattr(localscore, "scorer_identity", lambda _tool: "sha")
     monkeypatch.setattr(localscore, "unscored", lambda _b, done, _ids, _r: [
         dict(r) for r in streams if r["id"] not in done])
-    monkeypatch.setattr(localscore, "copy_known", lambda _b, _s, todo: todo)
+    monkeypatch.setattr(localscore, "copy_known", lambda _b, _s, todo, _k: todo)
     monkeypatch.setattr(localscore, "defer_to_twin", lambda _r, _s, todo: todo)
     monkeypatch.setattr(localscore, "pass_share", lambda todo: todo)
     monkeypatch.setattr(localscore, "run_pass", run_pass)
@@ -102,7 +102,7 @@ def test_a_pass_killed_every_time_gives_up(tmp_path, monkeypatch):
     monkeypatch.setattr(localscore, "scorer_tool", lambda: Path("/vmafx"))
     monkeypatch.setattr(localscore, "scorer_identity", lambda _tool: "sha")
     monkeypatch.setattr(localscore, "unscored", lambda *_a: [{"id": "s0"}])
-    monkeypatch.setattr(localscore, "copy_known", lambda _b, _s, todo: todo)
+    monkeypatch.setattr(localscore, "copy_known", lambda _b, _s, todo, _k: todo)
     monkeypatch.setattr(localscore, "defer_to_twin", lambda _r, _s, todo: todo)
     monkeypatch.setattr(localscore, "pass_share", lambda todo: todo)
     monkeypatch.setattr(localscore, "run_pass", run_pass)
