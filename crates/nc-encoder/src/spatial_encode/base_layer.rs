@@ -90,11 +90,21 @@ impl<B: CodecBackend> Encoder<B> {
             // A scene-cut key restarts the periodic schedule, as for a single
             // layer (`key_clock.rs`); spatial units count frames, untimed.
             self.key_clock.restart(tu_index, None);
+            // The noisy-still evidence described the old scene.
+            self.spatial
+                .as_mut()
+                .expect("spatial mode")
+                .structure
+                .forget_still_evidence();
         }
         if let Some(analysis) = s0_analyzer.as_ref().and_then(Analyzer::analysis)
-            && let Some(sig) =
+            && let Some(mut sig) =
                 motion_signal(analysis, planned_base.reference.distance, self.layer.width)
         {
+            if cut {
+                // The noisy-still observation spans the two scenes.
+                sig.still = None;
+            }
             self.spatial
                 .as_mut()
                 .expect("spatial mode")

@@ -29,7 +29,7 @@
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, FrameType, ParamOverrides,
-    RateControlConfig, Scene, StreamSignal,
+    RateControlConfig, Scene, StillEvidence, StreamSignal,
 };
 
 /// Size of the grid streams' inputs.
@@ -333,6 +333,23 @@ enum Content {
     /// A fixed texture, moving as [`Content::Pan`] from frame
     /// [`PAN_START`] on.
     StillThenPan,
+    /// A fixed detailed texture under strong grain drawn afresh every frame
+    /// (sensor noise), moving as [`Content::Pan`] from frame
+    /// [`NOISY_PAN_START`] on.
+    GrainThenPan,
+}
+
+/// The first moving frame of [`Content::GrainThenPan`].
+const NOISY_PAN_START: usize = 32;
+
+/// A fixed hash of (`x`, `y`) in `0..256`.
+fn hash(x: usize, y: usize) -> f64 {
+    let mut h = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 32;
+    (h % 256) as f64
 }
 
 /// A smooth two-dimensional texture, visible at the quarter level.
@@ -352,6 +369,13 @@ fn wide_frame(content: Content, index: usize) -> Picture {
                     (PlaneIndex::Y, Content::Pan) => texture(x + PAN * index, y) as u8,
                     (PlaneIndex::Y, Content::StillThenPan) => {
                         texture(x + PAN * index.saturating_sub(PAN_START - 1), y) as u8
+                    }
+                    (PlaneIndex::Y, Content::GrainThenPan) => {
+                        let shift = PAN * index.saturating_sub(NOISY_PAN_START - 1);
+                        let scene = 0.7 * texture(x + shift, y) + 0.3 * hash(x + shift, y);
+                        // Columns 10000 apart: a fresh grain every frame.
+                        let grain = 30. * (2. * hash(x + 10_000 * index, y) / 255. - 1.);
+                        (scene + grain).clamp(0., 255.) as u8
                     }
                     (PlaneIndex::Y, Content::NoisyStill) => {
                         let noise = (x * 31 + y * 17 + index * 101) % 7;
@@ -382,6 +406,9 @@ struct Scalars {
     compensable: Option<f32>,
     /// `Scene::noisy_still_residual`.
     residual: Option<f32>,
+    /// `Scene::still_evidence`: counted only on the frames the noisy-still
+    /// gate samples.
+    still: Option<StillEvidence>,
 }
 
 /// Code `frames` inputs of `content` and report each frame's scalars.
@@ -405,6 +432,7 @@ fn scalars<B: CodecBackend>(
                 camera: scene.and_then(Scene::camera_motion).map(|camera| camera.tx),
                 compensable: scene.and_then(Scene::compensable_share),
                 residual: scene.and_then(Scene::noisy_still_residual),
+                still: scene.and_then(Scene::still_evidence),
             }
         })
         .collect()
@@ -523,6 +551,62 @@ fn check_adaptive_structure<B: CodecBackend>(codec: Codec) {
         top_layer(&stream, end),
         0,
         "{name}: still layered: {stream:?}"
+    );
+}
+
+/// The noisy-still veto through the frame scheduler, with every other
+/// adaptive gate off: a still detailed scene under strong fresh grain each
+/// frame is measured still and coded flat; the gate samples one frame in
+/// four, so frames it skips lie between measured ones and leave its
+/// average alone; when the scene starts to pan, the first sample after it
+/// lifts the veto within a bounded number of frames (external review
+/// 2026-12-04, finding 3).
+#[test]
+fn the_noisy_still_veto_holds_on_grain_and_lifts_on_a_pan() {
+    let name = "H264";
+    let gate = [
+        ("layers.count", 2.),
+        ("layers.adaptive", 1.),
+        ("layers.adaptive_max_compensable", 1.),
+        ("layers.adaptive_max_camera_motion", 64.),
+        ("layers.adaptive_max_camera_jitter", 64.),
+        ("layers.adaptive_noise_max_motion", 0.01),
+        ("layers.adaptive_max_inheritance_loss", 4.),
+        ("layers.adaptive_max_repeat_share", 1.),
+        ("layers.adaptive_max_static", 1.),
+        ("layers.adaptive_min_still", 0.),
+        ("layers.adaptive_min_quantizer", 0.),
+        ("hold.enable", 0.),
+    ];
+    let stream = scalars::<nc_h264::H264Backend>(
+        Codec::H264,
+        (Content::GrainThenPan, LONG_FRAMES),
+        &gate,
+        2,
+    );
+    let top_layer =
+        |frames: std::ops::Range<usize>| frames.filter(|&index| stream[index].layer > 0).count();
+    // Measured still, sampled sparsely.
+    let sampled: Vec<usize> = (1..NOISY_PAN_START)
+        .filter(|&index| stream[index].still.is_some())
+        .collect();
+    assert!(sampled.len() >= 4, "{name}: {stream:?}");
+    assert!(
+        sampled.windows(2).all(|pair| pair[1] - pair[0] > 1),
+        "{name}: sampled {sampled:?}"
+    );
+    for &index in &sampled {
+        let still = stream[index].still.unwrap();
+        assert!(
+            still.supported_motion().is_some_and(|motion| motion < 0.01),
+            "{name} frame {index}: {still:?}"
+        );
+    }
+    // Flat once the first samples are in, layered soon after the pan.
+    assert_eq!(top_layer(12..NOISY_PAN_START), 0, "{name}: {stream:?}");
+    assert!(
+        top_layer(NOISY_PAN_START..NOISY_PAN_START + 12) > 0,
+        "{name}: the veto held on the pan: {stream:?}"
     );
 }
 

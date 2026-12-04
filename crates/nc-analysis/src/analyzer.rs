@@ -28,7 +28,7 @@ use std::cell::OnceCell;
 use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
 use crate::link::{self, DistanceRatio, FrameLink, MAX_REFERENCE_SLOTS, SlotMask};
-use crate::motion::{AggregatedField, AuditState, SB, SearchConfig, SeedField};
+use crate::motion::{AggregatedField, AuditState, EvidenceLattice, SB, SearchConfig, SeedField};
 use crate::motion_analysis::{CompensableChange, StillEvidence};
 pub use crate::motion_analysis::{MotionAnalysis, SceneBlocks};
 use crate::mv::Mv;
@@ -458,10 +458,10 @@ impl Analyzer {
         self.search.motion_evidence = motion_evidence;
     }
 
-    /// Whether the next frame's search counts its motion evidence
-    /// ([`SearchConfig::motion_evidence`]).
-    pub fn set_motion_evidence(&mut self, counted: bool) {
-        self.search.motion_evidence = counted;
+    /// The lattice on which the next frame's search counts its motion
+    /// evidence ([`SearchConfig::motion_evidence`]; `None`: not counted).
+    pub fn set_motion_evidence(&mut self, lattice: Option<EvidenceLattice>) {
+        self.search.motion_evidence = lattice;
     }
 
     /// Whether the next frame is one the predictive search audits (a base
@@ -856,10 +856,9 @@ impl Analyzer {
                 camera_fit(&fields.hme, &pre, size)
             });
             let compensable = CompensableChange::of(&fields.sb, &pre);
-            let still_evidence = self
-                .search
-                .motion_evidence
-                .then(|| StillEvidence::of(&fields.sb, pre.block_count()));
+            let still_evidence = self.search.motion_evidence.map(|lattice| {
+                StillEvidence::of(&fields.sb, (pre.blocks.cols(), pre.blocks.rows()), lattice)
+            });
             MotionAnalysis {
                 sb: fields.sb,
                 hme: fields.hme,

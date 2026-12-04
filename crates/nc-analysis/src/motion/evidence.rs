@@ -25,6 +25,17 @@
 //!
 //! A superblock a zero-vector gate bypassed casts no vote: nothing was
 //! searched there.
+//!
+//! Only the complete superblocks of a sparse lattice are labelled
+//! ([`EvidenceLattice`]: one in [`LATTICE_SPACING`] in every superblock
+//! row, shifted row to row, its phase rotated from one observation to the
+//! next so that four observations cover every superblock once): the gate
+//! reads one frame-level share, and a quarter of the superblocks measures it
+//! with thousands of blocks at 720p (labelling every superblock added
+//! 1.6-3.2 % of H.264 Veryfast's instructions, 2026-12-04). Coherence is
+//! judged among the 8x8 blocks of one superblock, so the lattice leaves
+//! that rule unchanged. Pictures under [`MIN_SPARSE_SUPERBLOCKS`]
+//! superblocks are labelled whole.
 
 use std::cell::LazyCell;
 
@@ -48,6 +59,39 @@ const COHERENT_NEIGHBOURS: usize = 2;
 /// Two vectors move together when each component differs by at most this
 /// (luma samples).
 const COHERENT_TOLERANCE: i16 = 1;
+/// One superblock in this many is labelled ([`EvidenceLattice`]).
+const LATTICE_SPACING: usize = 4;
+/// Pictures with fewer superblocks than this are labelled whole: a quarter
+/// of them would leave too few blocks to read a share of 1 %.
+const MIN_SPARSE_SUPERBLOCKS: usize = 16;
+
+/// Which superblocks one observation labels (module docs): the
+/// observation's index (`phase`) rotates the lattice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EvidenceLattice {
+    phase: usize,
+}
+
+impl EvidenceLattice {
+    /// The lattice of the noisy-still gate's observation number `sample`.
+    #[must_use]
+    pub fn new(sample: u32) -> Self {
+        Self {
+            phase: sample as usize % LATTICE_SPACING,
+        }
+    }
+
+    /// Whether superblock (`col`, `row`) of a picture of `size` (columns,
+    /// rows) superblocks is labelled: every [`LATTICE_SPACING`]th of each
+    /// row, shifted by half the spacing row to row, so that each phase
+    /// spreads over the picture and the four phases cover every superblock
+    /// once.
+    #[must_use]
+    pub(crate) fn contains(self, (col, row): (usize, usize), size: (usize, usize)) -> bool {
+        size.0 * size.1 < MIN_SPARSE_SUPERBLOCKS
+            || (col + row * (LATTICE_SPACING / 2) + self.phase).is_multiple_of(LATTICE_SPACING)
+    }
+}
 
 /// One superblock's motion evidence (module docs). Counts of 8x8 blocks;
 /// all zero for a bypassed superblock or one whose evidence was not asked
@@ -85,40 +129,34 @@ impl SbEvidence {
         let (c0, r0) = first;
         let cols = BLOCKS_PER_SB.min(pre.blocks.cols().saturating_sub(c0));
         let rows = BLOCKS_PER_SB.min(pre.blocks.rows().saturating_sub(r0));
-        let textured = |c: usize, r: usize| {
-            pre.blocks.get(c0 + c, r0 + r).sum_sq_dev >= MIN_TEXTURE_VARIANCE * 64
-        };
         let zero = LazyCell::new(zero);
-        let mut outcomes = [Outcome::Abstain; BLOCKS_PER_SB * BLOCKS_PER_SB];
+        let mut evidence = Self::default();
+        // The textured blocks whose winner gains, by bit (`r * 8 + c`), and
+        // their vectors: only they take part in the coherence test.
+        let mut gains = Gains::new();
+        let width = pre.blocks.cols();
         for r in 0..rows {
-            for c in 0..cols {
-                if !textured(c, r) {
+            let start = (r0 + r) * width + c0;
+            let stats = &pre.blocks.cells()[start..start + cols];
+            for (c, block) in stats.iter().enumerate() {
+                if block.sum_sq_dev < MIN_TEXTURE_VARIANCE * 64 {
                     continue;
                 }
                 let i = r * BLOCKS_PER_SB + c;
                 let MotionBlock { mv, sad } = best.block(i);
-                outcomes[i] = if mv == Mv::ZERO {
+                let outcome = if mv == Mv::ZERO {
                     Outcome::Stationary
                 } else {
                     classify(mv, sad, zero.block(i).sad)
                 };
-            }
-        }
-        let mut evidence = Self::default();
-        for r in 0..rows {
-            for c in 0..cols {
-                let i = r * BLOCKS_PER_SB + c;
-                match outcomes[i] {
+                match outcome {
                     Outcome::Abstain => {}
                     Outcome::Stationary => evidence.stationary += 1,
-                    Outcome::Gains(mv) => {
-                        if coherent(&outcomes, (c, r), (cols, rows), mv) {
-                            evidence.moving += 1;
-                        }
-                    }
+                    Outcome::Gains(mv) => gains.add(i, mv),
                 }
             }
         }
+        evidence.moving = gains.coherent((cols, rows));
         evidence
     }
 }
@@ -126,44 +164,61 @@ impl SbEvidence {
 /// A textured block's outcome from its non-zero winner (`mv`, `best`) and
 /// its zero-vector SAD on the same rows (`zero`).
 fn classify(mv: Mv, best: u32, zero: u32) -> Outcome {
-    // Compared as `best / zero` against a percentage, in integers.
-    if best < zero && 100 * u64::from(best) <= u64::from(100 - MIN_GAIN_PERCENT) * u64::from(zero) {
+    // Compared as `best / zero` against a percentage, in integers: an 8x8
+    // SAD is at most 64 * 255, so 100 times it fits 32 bits.
+    if best < zero && 100 * best <= (100 - MIN_GAIN_PERCENT) * zero {
         Outcome::Gains(mv)
-    } else if 100 * u64::from(best) >= u64::from(100 - COMPETITIVE_PERCENT) * u64::from(zero) {
+    } else if 100 * best >= (100 - COMPETITIVE_PERCENT) * zero {
         Outcome::Stationary
     } else {
         Outcome::Abstain
     }
 }
 
-/// Whether at least [`COHERENT_NEIGHBOURS`] of the block at `at`'s four
-/// neighbours (inside the superblock's visible `size`) are textured blocks
-/// whose own winner gains and moves with `mv`.
-fn coherent(
-    outcomes: &[Outcome; BLOCKS_PER_SB * BLOCKS_PER_SB],
-    (c, r): (usize, usize),
-    (cols, rows): (usize, usize),
-    mv: Mv,
-) -> bool {
-    let near = |outcome: Outcome| match outcome {
-        Outcome::Gains(other) => {
-            (other.x - mv.x).abs() <= COHERENT_TOLERANCE
-                && (other.y - mv.y).abs() <= COHERENT_TOLERANCE
+/// A superblock's textured blocks whose winner gains: a bit per 8x8 block
+/// (`row * 8 + col`) and the winners' vectors.
+struct Gains {
+    mask: u64,
+    mvs: [Mv; BLOCKS_PER_SB * BLOCKS_PER_SB],
+}
+
+impl Gains {
+    fn new() -> Self {
+        Self {
+            mask: 0,
+            mvs: [Mv::ZERO; BLOCKS_PER_SB * BLOCKS_PER_SB],
         }
-        _ => false,
-    };
-    let neighbours = [
-        (c > 0).then(|| (c - 1, r)),
-        (c + 1 < cols).then(|| (c + 1, r)),
-        (r > 0).then(|| (c, r - 1)),
-        (r + 1 < rows).then(|| (c, r + 1)),
-    ];
-    neighbours
-        .into_iter()
-        .flatten()
-        .filter(|&(x, y)| near(outcomes[y * BLOCKS_PER_SB + x]))
-        .count()
-        >= COHERENT_NEIGHBOURS
+    }
+
+    fn add(&mut self, i: usize, mv: Mv) {
+        self.mask |= 1 << i;
+        self.mvs[i] = mv;
+    }
+
+    /// How many of the gaining blocks have at least
+    /// [`COHERENT_NEIGHBOURS`] gaining neighbours of their four (inside
+    /// the superblock's visible `size`) that move with them.
+    fn coherent(&self, (cols, rows): (usize, usize)) -> u8 {
+        let mut moving = 0;
+        let mut rest = self.mask;
+        while rest != 0 {
+            let i = rest.trailing_zeros() as usize;
+            rest &= rest - 1;
+            let (c, r) = (i % BLOCKS_PER_SB, i / BLOCKS_PER_SB);
+            let mv = self.mvs[i];
+            let near = |j: usize| {
+                self.mask >> j & 1 == 1
+                    && (self.mvs[j].x - mv.x).abs() <= COHERENT_TOLERANCE
+                    && (self.mvs[j].y - mv.y).abs() <= COHERENT_TOLERANCE
+            };
+            let agree = usize::from(c > 0 && near(i - 1))
+                + usize::from(c + 1 < cols && near(i + 1))
+                + usize::from(r > 0 && near(i - BLOCKS_PER_SB))
+                + usize::from(r + 1 < rows && near(i + BLOCKS_PER_SB));
+            moving += u8::from(agree >= COHERENT_NEIGHBOURS);
+        }
+        moving
+    }
 }
 
 #[cfg(test)]

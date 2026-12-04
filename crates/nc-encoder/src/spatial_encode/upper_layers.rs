@@ -149,6 +149,9 @@ impl<B: CodecBackend> Encoder<B> {
                 &layer_plan.references,
                 layer_reset,
             );
+            // The structure reads the noisy-still evidence of the base
+            // layer's analysis only (`base_layer.rs`).
+            a.set_motion_evidence(None);
             let refs = slot_pictures(self.layer.references.as_ref());
             let mut fetch = frame.fetch(analysed_size(frame.frame()));
             a.analyze_source_spatial(

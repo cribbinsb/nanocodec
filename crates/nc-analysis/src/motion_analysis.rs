@@ -19,7 +19,7 @@ use std::cell::OnceCell;
 
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
-use crate::motion::{AggregatedField, BLOCK, MotionBlock, SB, SbSearch, SbStats};
+use crate::motion::{AggregatedField, BLOCK, EvidenceLattice, MotionBlock, SB, SbSearch, SbStats};
 use crate::mv::Mv;
 use crate::preanalysis::PreAnalysis;
 use crate::scene_change::LEVEL_SAMPLES;
@@ -132,16 +132,27 @@ pub struct StillEvidence {
 const MIN_SUPPORT: f32 = 0.1;
 
 impl StillEvidence {
-    /// The frame's evidence from its superblocks' counts (`sb`) on a grid
-    /// of `blocks` 8x8 blocks.
+    /// The frame's evidence from its superblocks' counts (`sb`) on a
+    /// picture of `blocks` (columns, rows) 8x8 blocks: shares of all the
+    /// visible blocks of the superblocks `lattice` samples, bypassed,
+    /// abstaining or voting (external review 2026-12-04: dividing by the
+    /// picture would cap the support at the lattice's share, by the searched
+    /// blocks would bias it up).
     #[must_use]
-    pub(crate) fn of(sb: &Grid<SbStats>, blocks: usize) -> Self {
-        let (mut moving, mut support) = (0u64, 0u64);
-        for stats in sb.cells() {
-            moving += u64::from(stats.evidence.moving);
-            support += u64::from(stats.evidence.stationary);
+    pub(crate) fn of(sb: &Grid<SbStats>, blocks: (usize, usize), lattice: EvidenceLattice) -> Self {
+        let cells = SB / BLOCK;
+        let size = (sb.cols(), sb.rows());
+        let (mut moving, mut support, mut labelled) = (0u64, 0u64, 0u64);
+        for row in 0..sb.rows() {
+            for col in (0..sb.cols()).filter(|&col| lattice.contains((col, row), size)) {
+                let evidence = sb.get(col, row).evidence;
+                moving += u64::from(evidence.moving);
+                support += u64::from(evidence.stationary);
+                let visible = |at: usize, of: usize| cells.min(of.saturating_sub(at * cells));
+                labelled += (visible(col, blocks.0) * visible(row, blocks.1)) as u64;
+            }
         }
-        let blocks = blocks.max(1) as f32;
+        let blocks = labelled.max(1) as f32;
         Self {
             moving: moving as f32 / blocks,
             support: support as f32 / blocks,

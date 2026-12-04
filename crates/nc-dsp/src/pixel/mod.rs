@@ -263,6 +263,7 @@ pub struct GridBest {
 impl GridBest {
     /// Best SAD of block `block`, in [`GRID_BLOCKS`] order.
     #[must_use]
+    #[inline]
     pub fn sad(&self, block: usize) -> u32 {
         match block.checked_sub(GRID_SMALL_BLOCKS) {
             None => u32::from(self.small[block]),

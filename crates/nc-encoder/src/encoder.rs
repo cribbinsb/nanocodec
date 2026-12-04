@@ -498,6 +498,8 @@ struct FrameSchedule {
 struct FrameDecision {
     frame_type: FrameType,
     key: bool,
+    /// A scene cut made the frame a key.
+    cut: bool,
     recovery: bool,
     references: FrameReferences,
     /// The cadence depth of an analysed frame (`block_plan.rs`).
@@ -582,7 +584,7 @@ impl<B: CodecBackend> Encoder<B> {
         );
         let decision = self.decide_structure(&start, &schedule, analyzer.as_ref());
         let analysed = analyzer.as_ref().and_then(Analyzer::analysis);
-        self.observe_planned_motion(analysed, &schedule.planned);
+        self.observe_planned_motion(analysed, &schedule.planned, decision.cut);
         // The look-ahead builds levels in the analyzer: before its analysis
         // is lent to the rest of the frame.
         self.observe_startup_scene(analyzer.as_mut());

@@ -337,6 +337,12 @@ struct MotionTrend {
     /// The noisy-still gate's moving share, started by the first measured
     /// frame after the gate was last unavailable (none: unavailable).
     still_motion: Average,
+    /// Frames still to pass before the next noisy-still sample
+    /// ([`STILL_SAMPLE_PERIOD`]).
+    still_wait: u32,
+    /// Noisy-still observations delivered so far (they rotate the sampled
+    /// superblocks, `nc_analysis::motion::EvidenceLattice`).
+    still_samples: u32,
     /// `None` until two distance-1 frames two apart have been seen (the
     /// jitter gate keeps the stream flat until then).
     camera_jitter: Option<f32>,
@@ -350,6 +356,22 @@ struct MotionTrend {
 /// per-frame values: the global-motion fit of noisy still scenes jumps to
 /// 3 px/frame on single frames (`static_meva_hospital`).
 const TREND_WEIGHT: f32 = 0.1;
+
+/// The noisy-still observation is sampled on at most one frame in this many
+/// (the first distance-1 frame once that many frames have passed; flat and
+/// layered streams alike, one per L1T3 mini-GOP), at a quarter of the work
+/// of every distance-1 frame (which cost 1.6-3.2 % of H.264 Veryfast's
+/// instructions, 2026-12-04). Each sample takes the trend's usual weight
+/// ([`TREND_WEIGHT`]), so the average moves about four times slower in
+/// frames than a dense one: a veto sets in later and lifts as soon as a
+/// sample's moving share reaches ten times the limit (the moving clips
+/// read 0.13-0.43). Against every distance-1 frame sampled, on the nine
+/// acceptance clips (H.264 Veryfast, Medium, Slower, both rates), the layer
+/// decisions were identical except `rva_jaani`, whose veto came 4-12 frames
+/// later (54 top-layer frames against 45-54); compounding the weight to keep
+/// the time constant in frames (`1 - 0.9^4`) set that veto 24 frames earlier
+/// and broke `neda_manor`'s layering for six frames at Medium and Slower.
+const STILL_SAMPLE_PERIOD: u32 = 4;
 
 /// The reference/GOP manager for one stream.
 #[derive(Debug, Clone)]
@@ -442,12 +464,26 @@ impl TemporalStructure {
             .is_some_and(|rule| rule.max_repeat_share < 1.0)
     }
 
-    /// Whether the adaptive rule's noisy-still gate reads
-    /// [`MotionSignal::still`] (the analysis counts its evidence only then).
+    /// The index of the noisy-still observation the next frame samples, if
+    /// it is analysed against its immediate predecessor
+    /// ([`MotionSignal::still`]; the analysis counts it only then): the gate
+    /// is on and [`STILL_SAMPLE_PERIOD`] frames have passed since the last
+    /// sample. `None`: the frame is not sampled.
     #[must_use]
-    pub fn reads_still_evidence(&self) -> bool {
-        self.adaptive
-            .is_some_and(|rule| rule.noise_max_motion > 0.0)
+    pub fn still_sample(&self) -> Option<u32> {
+        (self.trend.still_wait == 0
+            && self
+                .adaptive
+                .is_some_and(|rule| rule.noise_max_motion > 0.0))
+        .then_some(self.trend.still_samples)
+    }
+
+    /// Forget the noisy-still gate's evidence (a scene cut: it described the
+    /// old scene); the gate is unavailable until the new scene is measured.
+    /// A periodic key keeps it: the scene goes on.
+    pub fn forget_still_evidence(&mut self) {
+        self.trend.still_motion = Average::default();
+        self.trend.still_wait = 0;
     }
 
     /// The stream's inheritance loss so far (`Inheritance::loss`), for the
@@ -480,9 +516,17 @@ impl TemporalStructure {
             trend.static_fraction.add(fraction);
         }
         match signal.still {
-            None => {}
-            Some(StillObservation::Unavailable) => trend.still_motion = Average::default(),
-            Some(StillObservation::Measured { motion }) => trend.still_motion.add(motion),
+            None => trend.still_wait = trend.still_wait.saturating_sub(1),
+            Some(still) => {
+                match still {
+                    StillObservation::Unavailable => trend.still_motion = Average::default(),
+                    StillObservation::Measured { motion } => {
+                        trend.still_motion.add(motion);
+                    }
+                }
+                trend.still_wait = STILL_SAMPLE_PERIOD - 1;
+                trend.still_samples = trend.still_samples.wrapping_add(1);
+            }
         }
         if let Some(repeat) = signal.repeat {
             trend.repeat_share.add(if repeat { 1.0 } else { 0.0 });

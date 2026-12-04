@@ -18,7 +18,7 @@ use crate::structure::FrameReferences;
 use nc_analysis::NoTimer;
 use nc_analysis::global::GlobalMotion;
 use nc_analysis::link::SlotMask;
-use nc_analysis::motion::SearchConfig;
+use nc_analysis::motion::{EvidenceLattice, SearchConfig};
 use nc_analysis::{Analyzer, FrameAnalysis, MotionAnalysis};
 
 impl<B: CodecBackend> Encoder<B> {
@@ -211,12 +211,19 @@ impl<B: CodecBackend> Encoder<B> {
         analyzer.set_mv_cost_per_bit(self.backend.lambda().max(0.0).sqrt());
         analyzer.set_audit_frame(role == FrameRole::Base && !key);
         // The noisy-still gate samples only frames analysed against their
-        // immediate predecessor; nothing is counted where no gate reads it.
-        let reads = self.spatial.as_ref().map_or_else(
-            || self.structure.reads_still_evidence(),
-            |spatial| spatial.structure.reads_still_evidence(),
+        // immediate predecessor, at most one in four (`structure.rs`
+        // `STILL_SAMPLE_PERIOD`); nothing is counted where no gate reads it.
+        // A spatial upper layer's analysis is never read
+        // (`upper_layers.rs` clears it).
+        let sample = self.spatial.as_ref().map_or_else(
+            || self.structure.still_sample(),
+            |spatial| spatial.structure.still_sample(),
         );
-        analyzer.set_motion_evidence(reads && planned.reference.distance == 1);
+        analyzer.set_motion_evidence(
+            sample
+                .filter(|_| planned.reference.distance == 1)
+                .map(EvidenceLattice::new),
+        );
     }
 
     /// The motion search settings of frames of `role` when they differ from

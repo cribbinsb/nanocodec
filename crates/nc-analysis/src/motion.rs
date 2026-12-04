@@ -77,6 +77,7 @@ pub use config::{
     PredictConfig, SEED_CANDIDATES, SKIP_HME_SAD_PER_SAMPLE, STATIC_SAD_PER_SAMPLE, SearchConfig,
     SeedCandidates, WINDOW_EXIT_FEATURES, ZERO_GATE_FEATURES, ZeroVectorGates,
 };
+pub use evidence::EvidenceLattice;
 pub use evidence::SbEvidence;
 use level_search::LevelSearch;
 pub(crate) use level_search::search_levels;
@@ -833,7 +834,16 @@ impl SbSearchContext<'_, '_> {
         );
         let evidence = best
             .as_ref()
-            .filter(|_| config.motion_evidence)
+            .filter(|_| {
+                config.motion_evidence.is_some_and(|lattice| {
+                    let blocks = &self.inputs.pre.blocks;
+                    let size = (
+                        blocks.cols().div_ceil(BLOCKS_PER_SB),
+                        blocks.rows().div_ceil(BLOCKS_PER_SB),
+                    );
+                    lattice.contains((self.sb_col, self.sb_row), size)
+                })
+            })
             .map_or_else(SbEvidence::default, |best| {
                 SbEvidence::of(self.inputs.pre, first, best, || {
                     let mut zero = SbBest::default();

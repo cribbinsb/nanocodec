@@ -590,11 +590,17 @@ impl SpatialStructure {
         self.temporal[0].reads_repeats()
     }
 
-    /// Whether adaptive temporal gating reads the base analyzer's still
-    /// evidence ([`TemporalStructure::reads_still_evidence`]).
+    /// Forget the base structure's noisy-still evidence (a scene cut,
+    /// [`TemporalStructure::forget_still_evidence`]).
+    pub fn forget_still_evidence(&mut self) {
+        self.temporal[0].forget_still_evidence();
+    }
+
+    /// The noisy-still observation adaptive temporal gating samples from the
+    /// base analyzer on the next frame ([`TemporalStructure::still_sample`]).
     #[must_use]
-    pub fn reads_still_evidence(&self) -> bool {
-        self.temporal[0].reads_still_evidence()
+    pub fn still_sample(&self) -> Option<u32> {
+        self.temporal[0].still_sample()
     }
 
     /// Whether losing `spatial_id` (`0..num_layers`) on `tu_index` breaks future

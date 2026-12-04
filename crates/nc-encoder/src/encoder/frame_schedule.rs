@@ -73,6 +73,10 @@ impl<B: CodecBackend> Encoder<B> {
                 scene.reset();
             }
         }
+        if cut {
+            // The noisy-still evidence described the old scene.
+            self.structure.forget_still_evidence();
+        }
         let key = frame_type == FrameType::Key;
         if let Some(inheritance) = self.layer.inheritance.as_ref() {
             self.structure
@@ -113,6 +117,7 @@ impl<B: CodecBackend> Encoder<B> {
         FrameDecision {
             frame_type,
             key,
+            cut,
             recovery,
             references,
             depth,
@@ -121,15 +126,20 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// The temporal structure adapts to the motion the analysis measured
-    /// against the `planned` reference.
+    /// against the `planned` reference. A scene `cut` frame's noisy-still
+    /// observation spans the two scenes and is dropped.
     pub(super) fn observe_planned_motion(
         &mut self,
         analysis: Option<&FrameAnalysis>,
         planned: &FrameReferences,
+        cut: bool,
     ) {
-        if let Some(signal) =
+        if let Some(mut signal) =
             analysis.and_then(|a| motion_signal(a, planned.reference.distance, self.layer.width))
         {
+            if cut {
+                signal.still = None;
+            }
             self.structure.observe(signal);
         }
     }

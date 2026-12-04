@@ -2,7 +2,7 @@
 //! true motion is known exactly.
 
 use nc_analysis::SceneSad;
-use nc_analysis::motion::{GateCell, MotionBlock, SearchConfig};
+use nc_analysis::motion::{EvidenceLattice, GateCell, MotionBlock, SearchConfig};
 use nc_analysis::{Analyzer, FrameAnalysis, Grid, Mv, SourceChain, StillEvidence};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
@@ -807,14 +807,27 @@ fn as_reconstruction(frame: &Picture, pad: usize) -> Picture {
 /// adjacent frames of an adaptive structure with the noisy-still gate,
 /// with the search settings `search`.
 fn still_evidence_with(frames: &[Picture], search: SearchConfig) -> StillEvidence {
+    still_evidence_and_field(frames, search, 0).0
+}
+
+/// [`still_evidence_with`] on the lattice of observation `sample`, with the
+/// last frame's 8x8 field.
+fn still_evidence_and_field(
+    frames: &[Picture],
+    search: SearchConfig,
+    sample: u32,
+) -> (StillEvidence, Grid<MotionBlock>) {
     let mut analyzer = chain(1);
     analyzer.analyzer_mut().set_search_config(search);
-    analyzer.analyzer_mut().set_motion_evidence(true);
     for frame in &frames[..frames.len() - 1] {
         analyzer.analyze(frame).unwrap();
     }
+    analyzer
+        .analyzer_mut()
+        .set_motion_evidence(Some(EvidenceLattice::new(sample)));
     let analysis = analyzer.analyze(&frames[frames.len() - 1]).unwrap();
-    analysis.scene().still_evidence().expect("evidence counted")
+    let evidence = analysis.scene().still_evidence().expect("evidence counted");
+    (evidence, fine(analysis))
 }
 
 fn still_evidence_of(frames: &[Picture]) -> StillEvidence {
@@ -872,14 +885,31 @@ fn a_featureless_pan_abstains() {
     assert!(evidence.moving < 0.01, "{evidence:?}");
 }
 
-/// Sensor-like grain of amplitude `amplitude` on the still scene `base`.
-fn noisy_still_frames(base: fn(f64, f64) -> f64, amplitude: f64) -> Vec<Picture> {
+/// How a noisy still's grain changes from frame to frame.
+#[derive(Debug, Clone, Copy)]
+enum Grain {
+    /// An independent realisation every frame (sensor noise): frame `i`
+    /// hashes coordinates no other frame uses.
+    Independent,
+    /// One realisation translated by (17, 31) a frame: a moving random
+    /// texture over the still scene, whose grain the previous frame holds
+    /// exactly at that displacement (external review 2026-12-04, finding 1).
+    Translated,
+}
+
+/// Grain of amplitude `amplitude` (`grain`) on the still scene `base`.
+fn noisy_still_frames(base: fn(f64, f64) -> f64, amplitude: f64, grain: Grain) -> Vec<Picture> {
     (0..4)
         .map(|i| {
+            let i = f64::from(i);
             picture(|x, y| {
-                let uniform = noise(x + 17.0 * f64::from(i), y + 31.0 * f64::from(i)) / 255.0;
-                let grain = amplitude * (2.0 * uniform - 1.0);
-                base(x, y) + grain
+                let (gx, gy) = match grain {
+                    // Columns 10000 apart: wider than any picture here.
+                    Grain::Independent => (x + 10_000.0 * i, y),
+                    Grain::Translated => (x + 17.0 * i, y + 31.0 * i),
+                };
+                let uniform = noise(gx, gy) / 255.0;
+                base(x, y) + amplitude * (2.0 * uniform - 1.0)
             })
         })
         .collect()
@@ -889,17 +919,31 @@ fn noisy_still_frames(base: fn(f64, f64) -> f64, amplitude: f64) -> Vec<Picture>
 /// more than the zero-vector gates let through, so the search runs; its
 /// noise matches are isolated and never corroborated, the zero vector wins
 /// or stays competitive, and the frame is a measured still scene (broad
-/// support, no motion): the observation that holds the noisy-still veto.
+/// support, no motion) on every lattice phase: the observation that holds
+/// the noisy-still veto. Independent grain (sensor noise) and one grain
+/// translated frame to frame (a moving random texture) read alike.
+///
+/// Not asserted, a known limit (2026-12-04): on the smoother `smooth()`
+/// scene the same ±30-45 grain, independent or translated, reads a moving
+/// share of 0.02-0.045 at support 0.15-0.25, above the gate's 0.01: the
+/// noise winners there sit within one sample of zero in every direction, so
+/// neighbours agree within `COHERENT_TOLERANCE` by chance
+/// (`docs/handoff/noisy-still-evidence.md`).
 #[test]
 fn a_searched_noisy_still_is_measured_still() {
-    let evidence = still_evidence_of(&noisy_still_frames(detailed, 30.0));
-    assert!(evidence.support > 0.5, "{evidence:?}");
-    assert!(
-        evidence
-            .supported_motion()
-            .is_some_and(|motion| motion < 0.01),
-        "{evidence:?}"
-    );
+    for grain in [Grain::Independent, Grain::Translated] {
+        for sample in 0..4 {
+            let frames = noisy_still_frames(detailed, 30.0, grain);
+            let (evidence, _) = still_evidence_and_field(&frames, SearchConfig::default(), sample);
+            assert!(evidence.support > 0.5, "{grain:?} {sample}: {evidence:?}");
+            assert!(
+                evidence
+                    .supported_motion()
+                    .is_some_and(|motion| motion < 0.01),
+                "{grain:?} {sample}: {evidence:?}"
+            );
+        }
+    }
 }
 
 /// Light grain (±6) on a still scene stays under the zero-vector gates:
@@ -914,7 +958,7 @@ fn a_searched_noisy_still_is_measured_still() {
 /// layered; `docs/handoff/noisy-still-evidence.md`).
 #[test]
 fn a_bypassed_noisy_still_is_unavailable_never_motion() {
-    let evidence = still_evidence_of(&noisy_still_frames(smooth, 6.0));
+    let evidence = still_evidence_of(&noisy_still_frames(smooth, 6.0, Grain::Independent));
     assert!(evidence.moving < 0.01, "{evidence:?}");
     assert!(evidence.support < 0.1, "{evidence:?}");
     assert!(evidence.supported_motion().is_none(), "{evidence:?}");

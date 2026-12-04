@@ -62,12 +62,12 @@ pub struct SearchConfig {
     /// (the square root of the frame's λ; 0: vectors are free). Set per
     /// frame by the encoder.
     pub mv_cost_per_bit: f32,
-    /// Count each searched superblock's motion evidence
-    /// ([`SbEvidence`](super::SbEvidence)) for the frame's noisy-still
-    /// observation. Set per frame by the encoder: only where its temporal
-    /// structure reads that observation and the frame is analysed against
-    /// its immediate predecessor.
-    pub motion_evidence: bool,
+    /// Count the motion evidence ([`SbEvidence`](super::SbEvidence)) of
+    /// the searched superblocks of this lattice for the frame's noisy-still
+    /// observation (`None`: not counted). Set per frame by the encoder: only
+    /// on the frames its temporal structure samples, analysed against their
+    /// immediate predecessor.
+    pub motion_evidence: Option<super::EvidenceLattice>,
 }
 
 /// The predictive search's settings (`predict.rs`).
@@ -148,7 +148,7 @@ impl Default for SearchConfig {
             gate_net: GateNetConfig::default(),
             predict: PredictConfig::default(),
             mv_cost_per_bit: 0.0,
-            motion_evidence: false,
+            motion_evidence: None,
         }
     }
 }
