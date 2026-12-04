@@ -622,7 +622,8 @@ wait before blaming the tool.
 agents ~21 h that day, median 7 min and worst 47 min a landing).** Commit, then run
 `tools/dev/land.sh` from your own worktree on your branch. It rebases onto `main`,
 runs only what cannot wait, in your tree (~90 s: `cargo check --profile gate`
-of the touched crates and their dependents, the touched crates' unit tests, byte-compile of
+of the touched crates and their dependents, the touched crates' unit tests (in `gate-test`, the
+verifier's profile: overflow checks and debug assertions on, since 2026-12-04), byte-compile of
 touched Python, `bash -n` of touched scripts), then lands with an atomic compare-and-swap
 (`git update-ref`). If someone landed meanwhile it rebases and retries, re-checking only when the
 arrivals touch your files. Nobody waits on anybody else's checks. The revert guards refuse a stale tree (below). A rebase

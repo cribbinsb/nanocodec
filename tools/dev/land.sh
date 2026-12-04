@@ -470,7 +470,12 @@ pre_land_checks() {
                 python3 -c 'import json,sys; p=[x for x in json.load(sys.stdin)["packages"] if x["name"]==sys.argv[1]]; sys.exit(0 if p and any("lib" in t["kind"] for t in p[0]["targets"]) else 1)' "$key" ||
                 lib=
         done
-        timed "unit tests ${tested[*]}" cargo test --profile gate --quiet $lib --bins "${tested[@]}" ||
+        # gate-test (Cargo.toml): gate's code with overflow checks and debug assertions, the
+        # verifier's profile, so a wrapped subtraction fails here, not after landing
+        # (2026-12-04: 262ef2bcd's unit test underflowed and landed on the gate profile).
+        # Warm, a one-crate change's step took as long or less than gate's (9/15/13 s ->
+        # 2/13/13 s; docs/handoff/build-speed.md).
+        timed "unit tests (gate-test) ${tested[*]}" cargo test --profile gate-test --quiet $lib --bins "${tested[@]}" ||
             die "unit tests failed: not landed"
     fi
     # Kernel changes: no SIMD outlined from its #[target_feature] context. The

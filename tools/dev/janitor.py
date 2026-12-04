@@ -55,10 +55,11 @@ WORKTREE_IDLE_HOURS = 6
 TARGET_IDLE_HOURS = 6
 #: The shared pre-land targets (land.sh LAND_TARGET_NAME-N, LAND_SLOTS) and their locks.
 LAND_TARGET_PREFIX = "land-tree-"
-#: A pre-land target's cap: one workspace's gate, gate-test and clippy builds take ~4 GB;
+#: A pre-land target's cap: one workspace's gate (check, clippy) and gate-test (the unit
+#: tests, since 2026-12-04) builds take ~8 GB (2026-12-04: gate 4.8 GB, gate-test 3.0 GB);
 #: every other worktree's copies of the workspace crates (their paths give new hashes) and
 #: their incremental sessions are dead weight (2026-11-28: 16 GB, 15 of it incremental).
-LAND_TARGET_CAP_GB = 6.0
+LAND_TARGET_CAP_GB = 10.0
 #: Artifacts not rebuilt or used for this long go first (cargo rebuilds a missing one).
 ARTIFACT_IDLE_HOURS = 24
 #: What a cargo profile directory holds per crate build: removing any entry only makes

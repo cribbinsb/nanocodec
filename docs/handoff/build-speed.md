@@ -73,6 +73,26 @@ build-box job `cpuab-x86_64[-k]` (4 warm target dirs, kept between commits), `-j
   decode (tools/web/bench.py, 720p, two interleaved rounds, all bit-exact) -4.0 %
   geomean, HEVC +0.5 %, the others 3-6 % faster; module +1.6 %.
 
+## Pre-land unit tests in gate-test (2026-12-04)
+
+land.sh's unit-test step ran in `gate` (no overflow checks), the profile its check and
+clippy builds share, while the verifier ran `gate-test`: 262ef2bcd's unit test underflowed
+(`attempt to subtract with overflow`) and still landed, caught only by a later gate-test run.
+The step now runs in `gate-test`. Measured in land-tree-2 (PC, -j8, load 2-18 from other
+agents), a one-crate change emulated by touching its `lib.rs`, the whole step
+(`cargo test --quiet --lib --bins -p CRATE`):
+
+| crate | gate | gate-test (warm) |
+|---|---:|---:|
+| nanocodec-encoder | 9 s | 2 s |
+| nanocodec-av1 | 15 s | 13 s |
+| nanocodec-h264 | 13 s | 13 s |
+
+Both slots were warmed once (`cargo test --profile gate-test --no-run --workspace --lib
+--bins`, -j16: 186 s for slot 2), so no lander pays the cold build. A slot holds gate 4.8 GB
+and gate-test 3.0 GB: the janitor's cap (`LAND_TARGET_CAP_GB`) went 6 -> 10 GB, so a landing
+does not prune the profile it is about to use.
+
 ## Checked and not pursued
 
 - **A shared compiler cache (sccache).** Its Rust cache key hashes the absolute working
