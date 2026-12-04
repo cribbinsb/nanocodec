@@ -267,6 +267,30 @@ def ensure(series: str, boxes: int | None, idle_minutes: float) -> None:
 
 # --- the driver ----------------------------------------------------------------------------
 
+def refresh_tools(home: Path) -> list[str]:
+    """The stage's box tools (fleet.BOX_SCRIPTS, nceval's fleet.BOX_MODULES) brought to this
+    checkout's (the driver runs the shared checkout: the landed head), at the driver's start,
+    before any box is launched; the manifests name the commit. A stage is made once per pool
+    directory, so until 2026-12-04 the c8i pool's boxes ran box.py as staged on 2026-11-28 and
+    no box-side fix reached them. Returns the files changed."""
+    stage_dir, changed = home / "stage", []
+    sources = [(fleet.REPO / "tools" / "bench" / name, stage_dir / name)
+               for name in fleet.BOX_SCRIPTS]
+    sources += [(fleet.REPO / "eval" / "nceval" / name, stage_dir / "nceval" / name)
+                for name in fleet.BOX_MODULES if name != "__init__.py"]
+    for source, target in sources:
+        if not target.exists() or target.read_bytes() != source.read_bytes():
+            target.write_bytes(source.read_bytes())
+            changed.append(str(target.relative_to(stage_dir)))
+    if changed:
+        for manifest in (home / "manifest.json", stage_dir / "manifest.json"):
+            if manifest.exists():
+                data = json.loads(manifest.read_text())
+                data["procedure_commit"] = fleet.commit()
+                manifest.write_text(json.dumps(data, indent=1))
+    return changed
+
+
 def missing_build(request: dict) -> str | None:
     """The first of `request`'s job builds (`binary_source`) no longer on the PC, if any."""
     sources = {j["binary_source"] for j in request["jobs"] if j.get("binary_source")}
@@ -721,6 +745,9 @@ def serve(a) -> None:
         except BlockingIOError:
             raise SystemExit(f"a {a.series} pool driver already runs") from None
         (home / STOP).unlink(missing_ok=True)
+        changed = refresh_tools(home)
+        if changed:
+            print(f"stage tools refreshed from {fleet.REPO}: {', '.join(changed)}", flush=True)
         args = fleet_args(a.series, a.boxes)
         stop = threading.Event()
         pool = fleet.Fleet(args, [], stop, planned=[], persistent=True, inbox_units=INBOX_UNITS)
