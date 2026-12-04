@@ -634,6 +634,13 @@ const VVC_LOOP_FILTER_REACH: usize = 16;
 /// ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with its measured reason. Kept in
 /// this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs` "The
+    // early test"), as H.264 medium and slow and HEVC fast and faster. c8i screen 2026-12-04
+    // (63 clips, k 0.184, base fe882a070): dJ +0.14 %, dCPU -2.20 %, score -0.27 [-0.45,
+    // -0.10], IMPROVES THE FRONT (fast loop: dJ -0.03 %, instructions -4.66 %, score -0.89).
+    // Worst clips dJ / dCPU: crowd_pp22_051 +2.08 / -7.8, otw_homes_00015 +1.96 / -9.6. The
+    // other rungs pin 0: faster did not improve (2026-12-03, +0.16), the rest are unscreened.
+    ("decision.early_skip", 1.0),
     // The engine's per-quadrant motion search stays off: VVC medium's fast loop
     // (12 DEV clips, 2026-12-02) was neutral, dJ -0.17 % at +0.89 % instructions,
     // score -0.01 [-0.33, +0.38], where every other codec gained -0.20 to -0.56

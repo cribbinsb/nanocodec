@@ -137,3 +137,7 @@ rate.base_mc_aq_qp = 0
 # on top of variance AQ it scored +0.00 / -0.02. Variance AQ is now off on every rung.
 quant.trellis_csf = 0.5
 decision.ssim_rd_strength = 0.5
+
+# decision.early_skip (on at medium, c8i screen 2026-12-04) is off here: this rung
+# is not screened yet.
+decision.early_skip = 0
