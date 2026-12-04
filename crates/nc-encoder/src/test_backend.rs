@@ -24,6 +24,10 @@ macro_rules! inert_hooks {
         fn set_picture_use(&mut self, _: $crate::PictureUse) -> $crate::FilterWork {
             $crate::FilterWork::Samples
         }
+
+        fn coded_skip_share(&self) -> f32 {
+            0.0
+        }
     };
     (stream) => {
         const PARAM_SPECS: &'static [&'static [$crate::ParamSpec]] = &[];

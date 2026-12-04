@@ -256,6 +256,7 @@ impl CodecBackend for Av2Backend {
             rate_control: false,
             key_qindex_offset: config.key_qp_offset,
             coder: None,
+            finished_blocks: None,
             deblock: DeblockParams::OFF,
             filter_effort: FilterEffort::FULL,
             cdef: CdefParams::OFF,
@@ -818,6 +819,14 @@ impl CodecBackend for Av2Backend {
             })
     }
 
+    /// The coded units of the last finished frame whose block skipped its
+    /// residual (AVM `skip_txfm`), from that frame's block record.
+    fn coded_skip_share(&self) -> f32 {
+        self.finished_blocks
+            .as_ref()
+            .map_or(0.0, crate::block_state::BlockState::skip_share)
+    }
+
     fn last_cu_skipped(&self) -> bool {
         self.coder
             .as_ref()
@@ -931,8 +940,10 @@ impl CodecBackend for Av2Backend {
             bytes: tile,
             models,
             random,
+            blocks,
         } = self.coder.take().expect("frame in progress").finish();
         self.random = random;
+        self.finished_blocks = Some(blocks);
         // Only inter pictures pass their CDFs on. AVM would also inherit a
         // key picture's, but dav2d (237229e) derives no primary reference
         // from a list holding only key pictures and decodes such a frame

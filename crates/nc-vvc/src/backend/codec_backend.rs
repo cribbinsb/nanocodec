@@ -538,6 +538,30 @@ impl CodecBackend for VvcBackend {
         self.last_leaf_skipped()
     }
 
+    /// The area of the picture's CUs that code no coefficient in any
+    /// component (a skip CU, or `cu_coded_flag` 0, or every `tu_*_coded_flag`
+    /// 0: H.266 §7.3.11.5, §7.3.11.10), from the picture's coded items (a
+    /// node trial's undone CUs are gone from them). A coded CU's first
+    /// non-zero level ends its scan, so the scan is short.
+    fn coded_skip_share(&self) -> f32 {
+        let (mut skipped, mut coded) = (0usize, 0usize);
+        for item in &self.items {
+            if let syntax::Item::Leaf { coding, .. } = item {
+                let area = coding.cu.area();
+                coded += area;
+                let residual = !coding.skip
+                    && coding
+                        .levels
+                        .iter()
+                        .any(|plane| plane.iter().any(|&l| l != 0));
+                if !residual {
+                    skipped += area;
+                }
+            }
+        }
+        skipped as f32 / coded.max(1) as f32
+    }
+
     fn kept_leaf(&self, block: &Block) -> nc_encoder::KeptLeaf {
         self.kept_leaf
             .filter(|&(at, _)| at == (block.x, block.y))

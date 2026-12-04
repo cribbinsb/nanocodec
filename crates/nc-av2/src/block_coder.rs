@@ -1136,6 +1136,7 @@ impl BlockCoder {
             bytes,
             models,
             random: self.random,
+            blocks: self.state,
         }
     }
 }
@@ -1149,6 +1150,9 @@ pub struct FinishedTile {
     pub models: Option<Box<TileCdfs>>,
     /// The random decision source, lent back for the next frame.
     pub random: Option<DebugRng>,
+    /// The tile's coded blocks, for questions about the finished frame
+    /// (`CodecBackend::coded_skip_share`); moved, not copied.
+    pub blocks: BlockState,
 }
 
 /// An inter block's signalling, fixed before residual trials.

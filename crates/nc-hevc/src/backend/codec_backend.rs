@@ -690,6 +690,29 @@ impl CodecBackend for HevcBackend {
         self.close_node_trial();
     }
 
+    /// The area of the picture's CUs whose transform units code no
+    /// coefficients in any component (`cu_skip_flag`, or `rqt_root_cbf`
+    /// 0, or every `cbf_*` 0: HEVC §7.3.8.5, §7.3.8.8), from the picture's
+    /// coded items (a node trial's undone CUs are gone from them).
+    fn coded_skip_share(&self) -> f32 {
+        let (mut skipped, mut coded) = (0usize, 0usize);
+        for item in &self.items {
+            if let Item::Cu(cu) = item {
+                let area = cu.block.area();
+                coded += area;
+                if !cu
+                    .tus
+                    .units(&self.tu_store)
+                    .iter()
+                    .any(crate::syntax::TransformUnit::coded)
+                {
+                    skipped += area;
+                }
+            }
+        }
+        skipped as f32 / coded.max(1) as f32
+    }
+
     fn last_cu_skipped(&self) -> bool {
         self.last_cu_was_skip()
     }

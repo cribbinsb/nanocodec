@@ -286,6 +286,8 @@ pub struct Av2Backend {
     /// `av2.keyframe_step_permille` step factor for fixed-QP key frames.
     key_qindex_offset: Option<i32>,
     coder: Option<BlockCoder>,
+    /// The last finished frame's coded blocks (`coded_skip_share`).
+    finished_blocks: Option<crate::block_state::BlockState>,
     /// The current frame's deblocking, chosen in `filter_frame`.
     deblock: DeblockParams,
     /// The engine's loop-filter decision for this frame (`filter_effort.rs`;

@@ -273,6 +273,17 @@ impl BlockState {
             .is_some_and(|info| info.skip)
     }
 
+    /// The share of the coded 8x8 units whose block coded no residual in
+    /// any plane (an inter block with `skip_txfm`; intra blocks never skip).
+    pub fn skip_share(&self) -> f32 {
+        let (mut skipped, mut coded) = (0usize, 0usize);
+        for info in self.info.iter().flatten() {
+            coded += 1;
+            skipped += usize::from(info.skip);
+        }
+        skipped as f32 / coded.max(1) as f32
+    }
+
     /// Whether the blocks above and left of luma `(x, y)` both skipped
     /// their transforms; `None` unless both are coded (the pre-transform
     /// skip's neighbour signal, SVT `lpd1_should_perform_tx`).

@@ -108,6 +108,13 @@ impl MbInfo {
         matches!(self.kind, MbKind::Intra4x4 | MbKind::Intra8x8)
     }
 
+    /// Whether any residual was coded: a luma or chroma coded block
+    /// pattern bit (§7.4.5), or an `I_16x16` luma DC block, which the
+    /// pattern does not cover.
+    pub fn codes_residual(&self) -> bool {
+        self.cbp_luma != 0 || self.cbp_chroma != 0 || self.luma_dc_coded
+    }
+
     /// True for `P_Skip`.
     pub fn is_skip(&self) -> bool {
         self.kind == MbKind::Skip

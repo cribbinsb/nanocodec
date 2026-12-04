@@ -4,7 +4,10 @@
 //! against the key's reconstruction: a zero-vector block on an unchanged
 //! picture (no residual), a zero-vector block on a changed one (luma
 //! residual), a block moved by whole samples (its vector), and an intra
-//! block (no inter prediction).
+//! block (no inter prediction). Each frame's `coded_skip_share`, read
+//! after `commit_frame` as the engine reads it, is the share of its one
+//! leaf with no residual: all of it for the unchanged picture, none for the
+//! changed one.
 use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, EncoderConfig, FramePlan, FrameRate, FrameType,
@@ -42,13 +45,14 @@ fn picture(side: usize, shift: usize, offset: u8) -> Picture {
 }
 
 /// What `B` reports after coding its one superblock of frame `index` as
-/// `mode` from `source` against `reference`.
+/// `mode` from `source` against `reference`: the kept leaf, the
+/// reconstruction and the frame's skip share.
 fn coded<B: CodecBackend>(
     backend: &mut B,
     (index, quantizer): (u64, u32),
     mode: PredictionMode,
     (source, reference): (&Picture, Option<&Picture>),
-) -> (KeptLeaf, Picture) {
+) -> (KeptLeaf, Picture, f32) {
     let side = 1usize << backend.superblock_log2();
     backend.begin_frame(&FramePlan {
         index,
@@ -79,7 +83,7 @@ fn coded<B: CodecBackend>(
     let _ = backend.end_frame();
     backend.commit_frame();
     recon.extend_borders();
-    (kept, recon)
+    (kept, recon, backend.coded_skip_share())
 }
 
 fn check<B: CodecBackend>(codec: Codec) {
@@ -88,14 +92,14 @@ fn check<B: CodecBackend>(codec: Codec) {
     let side = 1usize << probe.superblock_log2();
     let mut backend = B::new(&config(codec, side)).unwrap();
     let still = picture(side, 0, 0);
-    let (_, key) = coded(
+    let (_, key, _) = coded(
         &mut backend,
         (0, q),
         PredictionMode::IntraDc,
         (&still, None),
     );
     // The key's reconstruction itself: nothing to code at the zero vector.
-    let (kept, _) = coded(
+    let (kept, _, share) = coded(
         &mut backend,
         (1, q),
         PredictionMode::Inter(Mv::ZERO),
@@ -107,9 +111,13 @@ fn check<B: CodecBackend>(codec: Codec) {
         !kept.luma_residual && kept.zero_copy(),
         "{codec:?}: {kept:?}"
     );
+    assert!(
+        (share - 1.0).abs() < f32::EPSILON,
+        "{codec:?}: skip share {share}"
+    );
     // A strong luma change at the zero vector: a residual.
     let changed = picture(side, 0, 60);
-    let (kept, _) = coded(
+    let (kept, _, share) = coded(
         &mut backend,
         (2, q),
         PredictionMode::Inter(Mv::ZERO),
@@ -119,9 +127,10 @@ fn check<B: CodecBackend>(codec: Codec) {
         kept.luma_residual && !kept.zero_copy(),
         "{codec:?}: {kept:?}"
     );
+    assert!(share.abs() < f32::EPSILON, "{codec:?}: skip share {share}");
     // Moved by two whole samples: that vector, from the primary reference.
     let moved = Mv::from_full_pel(2, 0);
-    let (kept, _) = coded(
+    let (kept, _, _) = coded(
         &mut backend,
         (3, q),
         PredictionMode::Inter(moved),
@@ -131,7 +140,7 @@ fn check<B: CodecBackend>(codec: Codec) {
     assert_eq!((inter.primary, inter.mv), (true, moved), "{codec:?}");
     assert!(!kept.zero_copy(), "{codec:?}");
     // Intra: no inter prediction.
-    let (kept, _) = coded(
+    let (kept, _, _) = coded(
         &mut backend,
         (4, q),
         PredictionMode::IntraDc,

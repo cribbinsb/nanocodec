@@ -633,12 +633,14 @@ pub trait CodecBackend {
         let _ = light;
     }
 
-    /// The share of the last coded frame's area coded with no residual
-    /// (skip), read after [`CodecBackend::end_frame`]; `None` where the
-    /// backend does not count it.
-    fn coded_skip_share(&self) -> Option<f32> {
-        None
-    }
+    /// The share of the last coded frame's area coded with no residual in
+    /// any plane (skip), read after [`CodecBackend::commit_frame`] and only
+    /// where a `filter.*` setting reads it (`filter_effort.rs`). Required:
+    /// without it the shared frame filter effort silently did nothing on
+    /// five codecs (codec-hook-inventory-2026-12-04.md). Each backend counts
+    /// it from the frame's final block record when asked, so it costs
+    /// nothing per block and survives node trials.
+    fn coded_skip_share(&self) -> f32;
 
     /// log2 of the top-level coding unit: AV1 superblock, HEVC CTU, H.264
     /// macroblock. The engine walks the frame in units of this size.

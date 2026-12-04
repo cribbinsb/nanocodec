@@ -12,7 +12,6 @@ supports_primary_pair  # F: false is the answer without PRIMARY_PAIR; the engine
 pair_coded_cost  # R: AV1 compound is never RD-priced without it
 set_light_params  # R: with SUPERBLOCK_PARAMS
 use_light_params  # R: with SUPERBLOCK_PARAMS
-coded_skip_share  # R: H.264, HEVC, VP9, VVC, AV2 to count their skip area (filter.* frame effort)
 frame_size  # F: scaled-references family (AV1 superres); to become a Support
 output_picture  # F: scaled-references family; to become a Support
 supports_scaled_references  # F: scaled-references family; to become a Support (VP9, VVC, AV2 can: tool family)

@@ -979,8 +979,10 @@ impl CodecBackend for Av1Backend {
         self.max_bitrate_bps = rate.map(|rate| rate.peak_bps);
     }
 
-    fn coded_skip_share(&self) -> Option<f32> {
-        Some(self.grids.mode_info.skip_share())
+    /// The cells of the mode-info grid coded with `skip` (AV1 §5.11.11:
+    /// no residual in any plane).
+    fn coded_skip_share(&self) -> f32 {
+        self.grids.mode_info.skip_share()
     }
 
     fn use_light_params(&mut self, light: bool) {

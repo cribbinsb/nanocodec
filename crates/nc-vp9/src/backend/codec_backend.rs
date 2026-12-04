@@ -27,7 +27,7 @@ use crate::tables::AC_QUANT;
 use crate::transform::{Rounding, TxSize};
 use crate::types::{
     InterMode, IntraMode, MI_LOG2, MI_PER_SUPERBLOCK, MI_SIZE, MIN_BLOCK_LOG2, ModeInfo,
-    SUPERBLOCK_LOG2, max_tx_size, size_group, uv_tx_size,
+    ModeInfoGrid, SUPERBLOCK_LOG2, max_tx_size, size_group, uv_tx_size,
 };
 use crate::{
     coeff, contexts, inter_pred, loopfilter, recon, recorder, segmentation, tables, transform, tree,
@@ -1181,6 +1181,16 @@ impl CodecBackend for Vp9Backend {
 
     fn end_node_trial(&mut self) {
         self.close_node_trial();
+    }
+
+    /// The units of the frame just committed coded with the effective
+    /// skip (VP9 §6.4.6), from its mode-info grid: `commit_frame` has moved
+    /// that grid to `previous` (it is the next frame's co-located one).
+    fn coded_skip_share(&self) -> f32 {
+        self.grids
+            .previous
+            .as_ref()
+            .map_or(0.0, ModeInfoGrid::skip_share)
     }
 
     fn last_cu_skipped(&self) -> bool {

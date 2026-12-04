@@ -511,6 +511,17 @@ impl CodecBackend for H264Backend {
             })
     }
 
+    /// The macroblocks coded with no residual, every macroblock being the
+    /// same area.
+    fn coded_skip_share(&self) -> f32 {
+        let (mut skipped, mut coded) = (0usize, 0usize);
+        for mb in self.mbs.iter().flatten() {
+            coded += 1;
+            skipped += usize::from(!mb.codes_residual());
+        }
+        skipped as f32 / coded.max(1) as f32
+    }
+
     fn copied_reference(&self, block: &Block) -> bool {
         let (col, row) = Self::mb_index(block);
         self.mbs[row * self.params.mb_cols + col]
