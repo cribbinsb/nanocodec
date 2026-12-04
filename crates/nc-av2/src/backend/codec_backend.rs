@@ -814,6 +814,10 @@ impl CodecBackend for Av2Backend {
         self.coder().keep_node_candidate(recon);
     }
 
+    fn node_trial_summary(&self) -> Option<nc_encoder::NodeTrialSummary> {
+        self.coder.as_ref().map(BlockCoder::node_trial_summary)
+    }
+
     fn restore_node_candidate(&mut self, recon: &mut Picture) {
         self.coder().restore_node_candidate(recon);
     }

@@ -126,8 +126,9 @@ impl BlockCoder {
         let (x, y, size) = (block.x, block.y, block.size);
         self.write_inter(block, chosen, MotionSyntax::Written)?;
         let skip = chosen.is_none();
-        if let Some((_, layout)) = chosen {
+        if let Some((coded, layout)) = chosen {
             self.leaf_choices.coded_layout(layout);
+            coded.note_in(layout, &mut self.trial_summaries);
         }
         self.leaf_choices.end_block();
         self.last_inter_skipped = skip;

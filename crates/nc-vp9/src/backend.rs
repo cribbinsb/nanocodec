@@ -526,6 +526,9 @@ pub struct Vp9Backend {
     rd_trim: Option<nc_encoder::RateTrim>,
     /// The RD partition search's open node trials (`node_trial.rs`).
     node_trials: node_trial::NodeTrials,
+    /// What each open node trial coded (`CodecBackend::node_trial_summary`),
+    /// counted as the tokens are written (`write_tokens`).
+    trial_summaries: nc_encoder::TrialSummaries,
     /// Whether the block last coded is an inter block without residual
     /// predicted from a candidate vector (`CodecBackend::last_cu_skipped`).
     last_block_skipped: bool,

@@ -187,6 +187,7 @@ impl BlockCoder {
         before.mark = start_mark(&mut self.writer);
         before.symbols = SymbolRun::default();
         self.node_trials = trials;
+        self.trial_summaries.open();
         self.drop_block_caches();
     }
 
@@ -198,6 +199,7 @@ impl BlockCoder {
         let before = &mut self.node_trials.push().before;
         before.node = Some(node);
         before.mark = mark;
+        self.trial_summaries.open();
     }
 
     /// `CodecBackend::node_trial_cost`: the price of the innermost trial's
@@ -256,6 +258,7 @@ impl BlockCoder {
         std::mem::swap(self.writer.models_box(), &mut trial.other_cdfs);
         self.restore_node(recon, &trial.before);
         self.node_trials = trials;
+        self.trial_summaries.undo();
     }
 
     /// `CodecBackend::keep_node_candidate`: note the innermost trial's
@@ -271,6 +274,7 @@ impl BlockCoder {
         kept.mark = before.mark;
         self.writer.save_after(before.mark, &mut kept.symbols);
         self.node_trials = trials;
+        self.trial_summaries.keep();
     }
 
     /// `CodecBackend::restore_node_candidate`: put the innermost trial's
@@ -281,6 +285,7 @@ impl BlockCoder {
         std::mem::swap(self.writer.models_box(), &mut trial.other_cdfs);
         self.restore_node(recon, &trial.kept);
         self.node_trials = trials;
+        self.trial_summaries.restore();
     }
 
     /// `CodecBackend::end_node_trial`: close the innermost trial.
@@ -290,6 +295,12 @@ impl BlockCoder {
             .open
             .checked_sub(1)
             .expect("a node trial is open");
+        self.trial_summaries.close();
+    }
+
+    /// `CodecBackend::node_trial_summary`.
+    pub fn node_trial_summary(&self) -> nc_encoder::NodeTrialSummary {
+        self.trial_summaries.current()
     }
 
     /// `CodecBackend::last_cu_skipped`: the block last coded is an inter

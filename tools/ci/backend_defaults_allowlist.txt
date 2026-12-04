@@ -47,7 +47,7 @@ keep_node_candidate  # F: node-trial family
 restore_node_candidate  # F: node-trial family
 end_node_trial  # F: node-trial family
 node_trial_parts  # F: node-trial family
-node_trial_summary  # R: VP9, AV2 to implement (rd_split stop-gate inputs)
+node_trial_summary  # F: node-trial family; every backend with NODE_TRIALS answers it (VP9, AV2 since 2026-12-04)
 last_cu_skipped  # R: H.264 (propagation reader block_walk.rs; rd_split.rs needs NODE_TRIALS)
 copied_reference  # D: scheduled for deletion after the static fast path's kept_leaf move and its screen
 static_sad_limits  # K: derived from takes_static_skips and dead_zones

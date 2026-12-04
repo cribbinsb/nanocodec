@@ -37,7 +37,7 @@ use crate::capability::{Support, unreachable_hook};
 
 use crate::config::{ConfigError, EncoderConfig};
 use crate::mv::Mv;
-pub use crate::node_trial::{NodeTrialParts, NodeTrialSummary};
+pub use crate::node_trial::{NodeTrialParts, NodeTrialSummary, TrialSummaries};
 use crate::partition::Block;
 pub use crate::spatial::SpatialLayerFrame;
 use crate::structure::FrameReferences;

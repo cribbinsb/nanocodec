@@ -69,6 +69,7 @@ impl BlockCoder {
             (source, recon),
         )?;
         self.write_intra(&coded, layout, (x, y), modes, (luma, coded_chroma))?;
+        coded.note_in(layout, &mut self.trial_summaries);
         self.leaf_choices.coded_layout(layout);
         self.leaf_choices.end_block();
         self.last_inter_skipped = false;

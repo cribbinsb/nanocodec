@@ -269,6 +269,7 @@ impl CodecBackend for Vp9Backend {
             inter: inter_pred::InterScratch::new(),
             dsp: nc_dsp::Dsp::new(),
             node_trials: node_trial::NodeTrials::default(),
+            trial_summaries: nc_encoder::TrialSummaries::default(),
             last_block_skipped: false,
             kept_leaf: None,
             armed_skip: None,
@@ -1146,10 +1147,16 @@ impl CodecBackend for Vp9Backend {
 
     fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
         self.open_node_trial(node, recon);
+        self.trial_summaries.open();
     }
 
     fn begin_node_pricing(&mut self, node: &Block, _recon: &Picture) {
         self.open_node_pricing(node);
+        self.trial_summaries.open();
+    }
+
+    fn node_trial_summary(&self) -> Option<nc_encoder::NodeTrialSummary> {
+        Some(self.trial_summaries.current())
     }
 
     fn node_trial_cost(&mut self, source: &Source<'_>, recon: &Picture) -> f32 {
@@ -1169,18 +1176,22 @@ impl CodecBackend for Vp9Backend {
         // candidate's entropy state in the buffer that held the starting state.
         const { assert!(!Self::RECTANGULAR_LEAVES.provided()) };
         self.undo_node(recon);
+        self.trial_summaries.undo();
     }
 
     fn keep_node_candidate(&mut self, recon: &Picture) {
         self.keep_node(recon);
+        self.trial_summaries.keep();
     }
 
     fn restore_node_candidate(&mut self, recon: &mut Picture) {
         self.restore_kept_node(recon);
+        self.trial_summaries.restore();
     }
 
     fn end_node_trial(&mut self) {
         self.close_node_trial();
+        self.trial_summaries.close();
     }
 
     /// The units of the frame just committed coded with the effective

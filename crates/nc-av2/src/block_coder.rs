@@ -544,6 +544,25 @@ impl BlockCoding {
         let len = layout.tx(plane).coded_len();
         &self.levels[plane][index * len..(index + 1) * len]
     }
+
+    /// Count this coding's transform blocks in the open node trials'
+    /// summaries (`CodecBackend::node_trial_summary`): the levels are read
+    /// only while a trial is open.
+    fn note_in(&self, layout: Layout, summaries: &mut nc_encoder::TrialSummaries) {
+        for (plane, stats) in self.stats.iter().enumerate() {
+            let luma_log2 = (plane == LUMA).then(|| layout.tx(plane).log2() as u8);
+            for (index, stats) in stats.iter().enumerate() {
+                if stats.eob() > 0 {
+                    summaries.note_block(luma_log2, || {
+                        self.tx_levels(layout, plane, index)
+                            .iter()
+                            .filter(|&&level| level != 0)
+                            .count()
+                    });
+                }
+            }
+        }
+    }
 }
 
 /// Encoder state of one tile.
@@ -632,6 +651,9 @@ pub(crate) struct BlockCoder {
     deferred: Vec<DeferredSymbol>,
     /// The open RD partition trials ([`Self::begin_node_trial`]).
     node_trials: node_trial::NodeTrials,
+    /// What each open node trial coded (`CodecBackend::node_trial_summary`),
+    /// counted as blocks are recorded.
+    trial_summaries: nc_encoder::TrialSummaries,
     /// The block last coded is an inter block without residual.
     last_inter_skipped: bool,
     /// What the block last coded was coded as (`CodecBackend::kept_leaf`),
@@ -740,6 +762,7 @@ impl BlockCoder {
             ccso_params: CcsoParams::OFF,
             deferred: Vec::new(),
             node_trials: node_trial::NodeTrials::default(),
+            trial_summaries: nc_encoder::TrialSummaries::default(),
             last_inter_skipped: false,
             kept_leaf: None,
             armed_skip: None,

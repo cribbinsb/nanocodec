@@ -748,6 +748,10 @@ impl Vp9Backend {
                 &transform::ZERO_LEVELS[..coded.tx.area()]
             };
             let eob = usize::from(coded.eob);
+            let luma_log2 = (coded.plane == PlaneIndex::Y).then(|| coded.tx.log2());
+            self.trial_summaries.note_block(luma_log2, || {
+                levels.iter().filter(|&&level| level != 0).count()
+            });
             let mut coder = coeff::Coder::new(model, &self.context, &mut self.counts);
             coeff::write(&mut self.writer, (levels, eob), model, &mut coder, ctx);
             self.grids

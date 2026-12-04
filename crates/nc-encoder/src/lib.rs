@@ -159,7 +159,7 @@ pub use backend::{
     BlockDecision, CodecBackend, DEFAULT_LOOP_FILTER_REACH, ENGINE_VECTOR_REACH, FilterWork,
     FinalCandidate, FramePlan, FrameType, KeptInter, KeptLeaf, NodeTrialParts, NodeTrialSummary,
     POC_SECOND_REFERENCE_REACH, PictureUse, PredictionMode, ReferenceChoice, SkipPlanes,
-    SpatialLayerFrame, WHOLE_LEAF_INTRA_ESTIMATE_LOG2, qp_quantizer_step,
+    SpatialLayerFrame, TrialSummaries, WHOLE_LEAF_INTRA_ESTIMATE_LOG2, qp_quantizer_step,
 };
 pub use block_error::{block_sse, block_sse_rect, quadrant_sse};
 pub use capability::{Need, Support, needs as capability_needs, unreachable_hook};
