@@ -105,14 +105,10 @@ fn summary_line(index: usize, a: &FrameAnalysis) -> String {
         100.0 * a.scene().still().unwrap().fraction
     );
     let scene = a.scene();
-    if let (Some(residual), Some(compensable), Some(camera)) = (
-        scene.noisy_still_residual(),
-        scene.compensable_share(),
-        scene.camera_motion(),
-    ) {
+    if let (Some(compensable), Some(camera)) = (scene.compensable_share(), scene.camera_motion()) {
         let _ = write!(
             line,
-            "  level sad/sample {residual:5.2}  compensable {compensable:4.2}  global ({:+6.1},{:+6.1}) zoom {:+.4}",
+            "  compensable {compensable:4.2}  global ({:+6.1},{:+6.1}) zoom {:+.4}",
             camera.tx, camera.ty, camera.zoom,
         );
     }

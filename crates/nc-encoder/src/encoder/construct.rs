@@ -28,8 +28,8 @@ use crate::noise_skip::NoiseMap;
 use crate::params::{
     AdaptParams, AnalysisParams, ChromaParams, DebugParams, DecisionParams, FilterParams,
     LayerParams, LtrParams, ParamOverrides, PersistParams, PlannerParams, RateParams, RefParams,
-    RefreshParams, ResolutionParams, SceneParams, SpatialParams, StillParams, StructureParams,
-    engine_specs, retired_refusal,
+    RefreshParams, ResolutionParams, SpatialParams, StillParams, StructureParams, engine_specs,
+    retired_refusal,
 };
 use crate::psy::ActivityMap;
 use crate::psy_rd::{PsyParams, SourceEnergies};
@@ -41,7 +41,6 @@ use crate::refresh::IntraRefresh;
 use crate::resolution::{ResolutionPolicy, half_size};
 use crate::resolution_evidence::HalfSizeProbe;
 use crate::reuse::ReuseTerm;
-use crate::scene::SceneDetector;
 use crate::second_reference::{
     SecondReference, TierPlan, second_reference_enabled, second_reference_steps_aside,
 };
@@ -122,7 +121,6 @@ impl<B: CodecBackend> Encoder<B> {
         let lookahead = StartupLookahead::new(&rate_params);
         let moving_camera = MovingCamera::new(&rate_params, config.key_qp_offset.is_some());
         let fixed_qp_key_per_ln = f64::from(rate_params.fixed_qp_key_ln_interval);
-        let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
         let use_aq = aq.is_some();
         let still = StillPlan::new(
             &rate_params,
@@ -285,7 +283,6 @@ impl<B: CodecBackend> Encoder<B> {
             feedback: LossFeedback::default(),
             refresh: None,
             window: None,
-            scene,
             decision_scratch: DecisionScratch::default(),
             plan_margins: None,
             depths: DepthContext::default(),

@@ -222,7 +222,7 @@ mod tests {
     #[test]
     fn names_the_preset_whatever_else_is_overridden() {
         let mut params = preset_params(Codec::Hevc, 1, "fast").unwrap();
-        params.set("scene.detect", 1.0);
+        params.set("hold.enable", 0.0);
         let info = {
             let c = config(Codec::Hevc, params);
             EncoderInfo::new(&c, &c.params)

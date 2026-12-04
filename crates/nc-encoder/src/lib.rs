@@ -121,7 +121,6 @@ mod reuse;
 mod row_filter;
 mod rtp_frames;
 pub mod sao;
-mod scene;
 mod second_reference;
 pub mod segment_quantizers;
 mod session_switches;

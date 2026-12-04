@@ -1,7 +1,7 @@
 //! One frame's motion results ([`MotionAnalysis`]) and what the scene
 //! readers take from them (through `views.rs`), source against source:
 //!
-//! - the frame scalars (compensable share, noisy-still residual), from the
+//! - the frame scalar (compensable share), from the
 //!   two SADs the quarter-level search measures on each superblock it
 //!   searches ([`HmeSads`](crate::motion::HmeSads)) and the scene grid;
 //! - the still part of the picture ([`MotionAnalysis::still_changes`]), for
@@ -20,7 +20,6 @@ use crate::grid::Grid;
 use crate::motion::{AggregatedField, BLOCK, EvidenceLattice, MotionBlock, SB, SbSearch, SbStats};
 use crate::mv::Mv;
 use crate::preanalysis::PreAnalysis;
-use crate::scene_change::LEVEL_SAMPLES;
 use crate::views::SceneSad;
 
 /// Motion results for a frame that has a predecessor.
@@ -176,19 +175,6 @@ impl MotionAnalysis {
     #[must_use]
     pub(crate) fn compensable_share(&self) -> Option<f32> {
         self.compensable.map(|compensable| compensable.share)
-    }
-
-    /// The scene's change per level sample that motion compensation leaves
-    /// (temporal noise in a still scene): the scene grid's level SAD per
-    /// level sample less its compensable share
-    /// ([`MotionAnalysis::compensable_share`]; `None` where that is). The
-    /// structure's noisy-still gate reads it.
-    #[must_use]
-    pub(crate) fn noisy_still_residual(&self, pre: &PreAnalysis) -> Option<f32> {
-        let CompensableChange { share, change } = self.compensable?;
-        let cells = pre.scene_sads.as_deref()?.len();
-        let samples = cells.max(1) as f32 * LEVEL_SAMPLES as f32;
-        Some(change as f32 / samples * (1.0 - share))
     }
 
     /// Each 8x8 block's motion as the scene has it, at superblock

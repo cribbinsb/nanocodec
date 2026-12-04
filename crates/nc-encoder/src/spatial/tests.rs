@@ -1142,7 +1142,7 @@ fn layer_temporal_ids(
 }
 
 #[test]
-fn a_scene_cut_forgets_the_noisy_still_evidence_of_every_layer() {
+fn a_key_unit_keeps_the_noisy_still_evidence_of_every_layer() {
     use crate::structure::tests::{NOISY, noise_rule};
     let noisy_still = || {
         let mut s = SpatialStructure::with_layers(2, 3, 1, InterLayerMode::On, Some(noise_rule()));
@@ -1154,15 +1154,8 @@ fn a_scene_cut_forgets_the_noisy_still_evidence_of_every_layer() {
         }
         s
     };
-    // A cut, its observation dropped: the first mini-GOP after it, chosen
-    // before fresh evidence, layers on every layer.
-    let mut cut = noisy_still();
-    cut.forget_still_evidence();
-    let ids = layer_temporal_ids(&mut cut, 4, true, None);
-    for layer in &ids {
-        assert!(layer.iter().any(|&t| t > 0), "{ids:?}");
-    }
-    // A periodic key keeps the scene's evidence: every layer stays flat.
+    // A key unit (periodic or requested) keeps the scene's evidence: every
+    // layer stays flat.
     let mut periodic = noisy_still();
     let ids = layer_temporal_ids(&mut periodic, 4, true, None);
     for layer in &ids {

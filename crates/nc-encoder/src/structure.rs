@@ -491,14 +491,6 @@ impl TemporalStructure {
         .then_some(self.trend.still_samples)
     }
 
-    /// Forget the noisy-still gate's evidence (a scene cut: it described the
-    /// old scene); the gate is unavailable until the new scene is measured.
-    /// A periodic key keeps it: the scene goes on.
-    pub fn forget_still_evidence(&mut self) {
-        self.trend.still_motion = Average::default();
-        self.trend.still_wait = 0;
-    }
-
     /// The stream's inheritance loss so far (`Inheritance::loss`), for the
     /// inheritance gate of an adaptive structure.
     pub fn observe_inheritance(&mut self, loss: Option<f32>) {

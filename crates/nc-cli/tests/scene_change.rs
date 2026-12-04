@@ -20,10 +20,11 @@
 //! The frame scalars read from the same levels are asserted on three
 //! contents per codec ([`check_scalars`]): a pan (the camera's motion at
 //! the reference's distance, and a change that motion compensation
-//! removes), a noisy still (a change that it does not) and a cut (the key).
+//! removes), a noisy still (a change that it does not) and a cut (coded as
+//! an inter frame: the scene-cut detector is retired).
 //! A frame that ran no quarter-level search of its own (a spatial
 //! enhancement layer, whose search centres are the lower layer's vectors)
-//! has no evidence for the two scalars read from that search, and they are
+//! has no evidence for the scalar read from that search, and it is
 //! `None` ([`check_spatial`]). The adaptive structure reads the first of
 //! them ([`check_adaptive_structure`]).
 use nc_common::{Picture, PlaneIndex};
@@ -293,15 +294,11 @@ fn check_spatial<B: CodecBackend>(codec: Codec, layers: u8) {
 
     // The top layer's search centres are the lower layer's vectors
     // (`Analyzer::analyze_source_spatial`): it runs no quarter-level search
-    // of its own, so on a pan (every superblock searched) the two scalars
-    // read from that search have no evidence.
+    // of its own, so on a pan (every superblock searched) the scalar read
+    // from that search has no evidence.
     let pan = scalars::<B>(codec, (Content::Pan, FRAMES), &spatial, 1);
     for (index, frame) in pan.iter().enumerate() {
-        assert_eq!(
-            (frame.compensable, frame.residual),
-            (None, None),
-            "{name} pan {index}: {pan:?}"
-        );
+        assert_eq!(frame.compensable, None, "{name} pan {index}: {pan:?}");
     }
 }
 
@@ -404,8 +401,6 @@ struct Scalars {
     camera: Option<f32>,
     /// `Scene::compensable_share`.
     compensable: Option<f32>,
-    /// `Scene::noisy_still_residual`.
-    residual: Option<f32>,
     /// `Scene::still_evidence`: counted only on the frames the noisy-still
     /// gate samples.
     still: Option<StillEvidence>,
@@ -431,7 +426,6 @@ fn scalars<B: CodecBackend>(
                 layer: coded.metadata.temporal_layer,
                 camera: scene.and_then(Scene::camera_motion).map(|camera| camera.tx),
                 compensable: scene.and_then(Scene::compensable_share),
-                residual: scene.and_then(Scene::noisy_still_residual),
                 still: scene.and_then(Scene::still_evidence),
             }
         })
@@ -458,7 +452,6 @@ fn check_scalars<B: CodecBackend>(codec: Codec) {
             frame.compensable.is_some_and(|s| s > 0.40),
             "{name} pan {index}: {pan:?}"
         );
-        assert!(frame.residual.is_some(), "{name} pan {index}: {pan:?}");
     }
 
     // The same pan in two layers: a base frame measures two frames' motion.
@@ -492,21 +485,19 @@ fn check_scalars<B: CodecBackend>(codec: Codec) {
             frame.compensable.is_some_and(|s| s < 0.03),
             "{name} still {index}: {still:?}"
         );
-        assert!(
-            frame.residual.is_some_and(|r| r > 0.),
-            "{name} still {index}: {still:?}"
-        );
     }
 
-    // A cut: the frame is coded as a key, and no other frame is.
-    let detect = [
-        flat[0],
-        flat[1],
-        ("scene.detect", 1.),
-        ("scene.min_key_interval", 1.),
-    ];
-    let cut = scalars::<B>(codec, (Content::Cut, FRAMES), &detect, 1);
-    assert_eq!(keys(&cut), [0, CUT], "{name} cut: {cut:?}");
+    // A cut is coded as an inter frame: only the first frame is a key, and
+    // the retired detector's switch still loads and changes nothing.
+    let cut = scalars::<B>(codec, (Content::Cut, FRAMES), &flat, 1);
+    assert_eq!(keys(&cut), [0], "{name} cut: {cut:?}");
+    let detect = [flat[0], flat[1], ("scene.detect", 1.)];
+    let retired = scalars::<B>(codec, (Content::Cut, FRAMES), &detect, 1);
+    assert_eq!(
+        keys(&retired),
+        [0],
+        "{name} cut, scene.detect=1: {retired:?}"
+    );
 }
 
 /// The frames of `stream` coded as keys.
@@ -607,6 +598,46 @@ fn the_noisy_still_veto_holds_on_grain_and_lifts_on_a_pan() {
     assert!(
         top_layer(NOISY_PAN_START..NOISY_PAN_START + 12) > 0,
         "{name}: the veto held on the pan: {stream:?}"
+    );
+}
+
+/// A requested key in a continuing noisy still keeps the noisy-still
+/// evidence (it may be loss recovery or a new receiver in the same scene):
+/// the veto holds through it, and the frames after it stay flat.
+#[test]
+fn a_requested_key_keeps_the_noisy_still_veto() {
+    const KEY: usize = 16;
+    let gate = [
+        ("layers.count", 2.),
+        ("layers.adaptive", 1.),
+        ("layers.adaptive_max_compensable", 1.),
+        ("layers.adaptive_max_camera_motion", 64.),
+        ("layers.adaptive_max_camera_jitter", 64.),
+        ("layers.adaptive_noise_max_motion", 0.01),
+        ("layers.adaptive_max_inheritance_loss", 4.),
+        ("layers.adaptive_max_repeat_share", 1.),
+        ("layers.adaptive_max_static", 1.),
+        ("layers.adaptive_min_still", 0.),
+        ("layers.adaptive_min_quantizer", 0.),
+        ("hold.enable", 0.),
+    ];
+    let mut encoder = encoder::<nc_h264::H264Backend>(Codec::H264, WIDE, &gate, 2, 1000);
+    encoder
+        .set_rate_control(RateControlConfig::new(WIDE_BPS))
+        .unwrap();
+    let coded: Vec<(FrameType, u8)> = (0..NOISY_PAN_START)
+        .map(|index| {
+            if index == KEY {
+                encoder.request_keyframe();
+            }
+            let frame = encoder.encode(&wide_frame(Content::GrainThenPan, index));
+            (frame.metadata.frame_type, frame.metadata.temporal_layer)
+        })
+        .collect();
+    assert_eq!(coded[KEY].0, FrameType::Key, "{coded:?}");
+    assert!(
+        coded[12..].iter().all(|&(_, layer)| layer == 0),
+        "the requested key reset the veto: {coded:?}"
     );
 }
 

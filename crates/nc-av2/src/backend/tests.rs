@@ -210,7 +210,7 @@ fn entropy_and_transform_parameters_work_through_shared_engine() {
 }
 
 #[test]
-fn shared_scene_controls_insert_keys_without_changing_disabled_packets() {
+fn retired_scene_detect_loads_and_changes_nothing() {
     let mut baseline = Encoder::<Av2Backend>::new(config()).unwrap();
     let mut default_packets = Vec::new();
     for enabled in [false, true] {
@@ -241,19 +241,21 @@ fn shared_scene_controls_insert_keys_without_changing_disabled_packets() {
                 baseline.request_keyframe();
             }
             let encoded = encoder.encode(&source);
+            // An abrupt change (frame 8) is coded as an inter frame; only
+            // the first frame and the requested key are keys.
             assert_eq!(
                 encoded.metadata.frame_type == FrameType::Key,
-                frame == 0 || frame == 11 || (enabled && frame == 8)
+                frame == 0 || frame == 11
             );
             assert_eq!(
                 bytes(decoder.decode_ref(&encoded.data).unwrap()),
                 bytes(&source)
             );
-            if !enabled {
+            if enabled {
+                assert_eq!(encoded.data, default_packets[frame]);
+            } else {
                 assert_eq!(encoded.data, baseline.encode(&source).data);
                 default_packets.push(encoded.data);
-            } else if frame < 8 {
-                assert_eq!(encoded.data, default_packets[frame]);
             }
         }
     }
@@ -263,12 +265,10 @@ fn shared_scene_controls_insert_keys_without_changing_disabled_packets() {
 }
 
 #[test]
-fn scene_analysis_preserves_references_across_drops_and_forced_keys() {
+fn references_survive_drops_and_forced_keys() {
     let mut config = config();
     config.width = 64;
     config.height = 64;
-    config.params.set("scene.detect", 1.0);
-    config.params.set("scene.min_key_interval", 300.0);
     let mut source = Picture::new(config.width, config.height, 0).unwrap();
     let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
     let mut decoder = crate::Decoder::default();

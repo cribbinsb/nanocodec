@@ -180,7 +180,13 @@ reconstruction).
   buffer replay reads the rate log); IVF payload counts the file's frames.
 - Measured: see the frame-hold entry in `docs/STATUS.md`.
 
-## Scene-cut key frames (landed)
+## Scene-cut key frames (retired 2026-12-04)
+
+> **Retired 2026-12-04** (owner decision; source-history removal, `docs/handoff/source-history-removal.md`):
+> live camera content; off in every preset. `scene.*` still load as deprecated inputs with no
+> effect; a cut is coded as an inter frame, and a key comes only on schedule or on request
+> (`--keyframe`). `realuse_conformance.sh` now checks a cut without a key and a requested key at
+> the cut. The record below is history.
 
 - `scene.*` params (`scene.rs`; off by default, `--param scene.detect=1`).
   A scheduled inter frame becomes a key when the change motion

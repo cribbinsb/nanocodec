@@ -1,5 +1,5 @@
-//! Frame decisions on structure: the frame type (periodic, requested or
-//! scene-cut keys), its place in the key schedule, long-term and second
+//! Frame decisions on structure: the frame type (periodic or requested
+//! keys), its place in the key schedule, long-term and second
 //! references, and the motion signals the temporal structure adapts to.
 
 use super::Encoder;
@@ -8,7 +8,6 @@ use crate::backend::{CodecBackend, FrameType};
 use crate::layer::LayerPosition;
 use crate::ltr::LtrAction;
 use crate::qp_cadence::{CadenceRole, MotionHint};
-use crate::scene::FrameCosts;
 use crate::structure::{FrameReferences, MotionSignal, StillObservation};
 use nc_analysis::global::GlobalMotion;
 use nc_analysis::{Analyzer, FrameAnalysis, Scene};
@@ -42,8 +41,8 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// The frame's structure once analysed: a scene cut makes it a key, the
-    /// temporal structure gives its references, and the long-term and second
+    /// The frame's structure once analysed: the temporal structure gives its
+    /// references, and the long-term and second
     /// references and receiver feedback record it as coded.
     pub(super) fn decide_structure(
         &mut self,
@@ -59,23 +58,13 @@ impl<B: CodecBackend> Encoder<B> {
             recovery,
             planned,
         } = *schedule;
-        // A scene cut turns a scheduled inter frame into a key frame, which
-        // refreshes every reference slot.
-        let cut = scheduled == FrameType::Inter && self.is_scene_cut(index, &planned, analyzer);
-        let frame_type = if cut { FrameType::Key } else { scheduled };
+        let frame_type = scheduled;
         if frame_type == FrameType::Key {
             self.layer.last_key_index = index;
             if !on_schedule {
                 self.key_clock
                     .restart(index, time.timed.then_some(time.timestamp_us));
             }
-            if let Some(scene) = self.scene.as_mut() {
-                scene.reset();
-            }
-        }
-        if cut {
-            // The noisy-still evidence described the old scene.
-            self.structure.forget_still_evidence();
         }
         let key = frame_type == FrameType::Key;
         if let Some(inheritance) = self.layer.inheritance.as_ref() {
@@ -117,7 +106,6 @@ impl<B: CodecBackend> Encoder<B> {
         FrameDecision {
             frame_type,
             key,
-            cut,
             recovery,
             references,
             depth,
@@ -126,20 +114,15 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// The temporal structure adapts to the motion the analysis measured
-    /// against the `planned` reference. A scene `cut` frame's noisy-still
-    /// observation spans the two scenes and is dropped.
+    /// against the `planned` reference.
     pub(super) fn observe_planned_motion(
         &mut self,
         analysis: Option<&FrameAnalysis>,
         planned: &FrameReferences,
-        cut: bool,
     ) {
-        if let Some(mut signal) =
+        if let Some(signal) =
             analysis.and_then(|a| motion_signal(a, planned.reference.distance, self.layer.width))
         {
-            if cut {
-                signal.still = None;
-            }
             self.structure.observe(signal);
         }
     }
@@ -215,32 +198,6 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             index.is_multiple_of(period)
         }
-    }
-
-    /// Whether inter frame `index` (analysed against `planned`'s reference)
-    /// is a scene cut (`scene.rs`).
-    pub(super) fn is_scene_cut(
-        &mut self,
-        index: u64,
-        planned: &FrameReferences,
-        analyzer: Option<&Analyzer>,
-    ) -> bool {
-        // The costs are summed over the frame's blocks: only for a detector
-        // that reads them (`scene.detect`; +104,000 instructions a 720p frame
-        // against the reconstruction with it off, H.264 veryfast, 2026-12-02).
-        let Some(scene) = self.scene.as_mut() else {
-            return false;
-        };
-        let costs = analyzer
-            .and_then(Analyzer::analysis)
-            .and_then(FrameCosts::of);
-        costs.is_some_and(|costs| {
-            scene.is_cut(
-                costs,
-                planned.reference.distance,
-                index - self.layer.last_key_index,
-            )
-        })
     }
 
     /// Frame `index`'s scheduled type and what the long-term reference

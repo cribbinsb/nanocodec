@@ -226,14 +226,6 @@ impl<'a> Scene<'a> {
         self.motion.map(|motion| motion.global)
     }
 
-    /// The level SAD per level sample that motion compensation leaves:
-    /// the temporal noise of a still scene.
-    #[must_use]
-    pub fn noisy_still_residual(self) -> Option<f32> {
-        self.motion
-            .and_then(|motion| motion.noisy_still_residual(self.pre))
-    }
-
     /// What the full-pel search found about whether the scene is still
     /// (`StillEvidence`): `None` where it was not counted (the encoder did
     /// not ask, or the frame was not searched).

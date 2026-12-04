@@ -71,9 +71,13 @@ path.
   current-input noise floor, audit §4.4 stop rule), never from the delayed source history.
 - **M1 kept:** the noise skip is reachable through the shipped `--still-camera` option; the owner
   made no change.
-- **Scene-cut detector: not deleted yet.** `work/compensable-fix` clears the noisy-still evidence
-  on a cut, and the detector (`is_scene_cut`) is that cut's only producer: the coordinator decides
-  what is removed.
+- **Scene-cut detector retired** (owner decision 2026-12-04, branch work/source-step2b): the
+  detector (`scene.rs`), its analysis (`Scene::noisy_still_residual`), the cut-only clear of the
+  noisy-still evidence and the suppression of a cut frame's observation, in single-layer and
+  spatial scheduling. `scene.*` load as deprecated inputs with no effect. The sampled evidence
+  stays (too little stationary support clears the trend; a supported moving sample updates it);
+  a requested key keeps the evidence (loss recovery or a new receiver in the same scene). A future
+  explicit source-switch signal would be the right trigger for a reset.
 
 ## Step 2 brief (as planned)
 

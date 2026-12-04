@@ -500,17 +500,20 @@ param_group! {
 }
 
 param_group! {
-    /// Scene-cut detection (`scene.rs`): a key frame where motion
-    /// prediction stops working. Off by default.
+    /// Deprecated compatibility inputs (2026-12-04): v0.12.0's scene-cut
+    /// detector is retired (live camera content; it was off in every preset).
+    /// The names still load, with any value in range, and change nothing:
+    /// a cut is coded as an inter frame and a key comes only on schedule or
+    /// on request. Nothing reads these fields.
     pub struct SceneParams ("scene") {
         detect: 0.0, [0.0, 1.0],
-            "1 inserts a key frame at a detected scene cut; 0 codes cuts as inter frames (default streams unchanged)",
+            "deprecated (v0.12.0 scene-cut detector, retired): accepted, no effect; cuts are coded as inter frames",
         cut_ratio: 1.8, [0.2, 8.0],
-            "motion-compensated SAD over the intra-activity estimate above which a frame counts as a cut: higher fires only on cuts with nothing predictable left",
+            "deprecated (v0.12.0 scene-cut detector, retired): accepted, no effect",
         history_ratio: 3.0, [1.0, 20.0],
-            "jump in motion-compensated SAD per pixel over the recent average needed as well: higher ignores sustained hard content (noise, fast motion) more",
+            "deprecated (v0.12.0 scene-cut detector, retired): accepted, no effect",
         min_key_interval: 8.0, [1.0, 300.0],
-            "fewest frames after any key frame before a cut may insert another: higher avoids key bursts on flashes and strobes",
+            "deprecated (v0.12.0 scene-cut detector, retired): accepted, no effect",
     }
 }
 

@@ -14,8 +14,13 @@
 - **Removed: the zero-gate network and the noise-relative quality floor** (both off in every
   preset; shipped streams are unchanged). The nine `analysis.zero_gate_net_*` parameters
   (`weight`, `h0` to `h7`) and the three `rate.noise_floor_scale`, `rate.noise_floor_max_qp` and
-  `rate.noise_floor_max_qp_starved` are gone: setting any of them, even to its old value 0, is
-  now an unknown parameter. There is no replacement.
+  `rate.noise_floor_max_qp_starved` are gone: setting any of them, even to 0, is now an
+  unknown parameter. There is no replacement.
+- **`scene.detect`, `scene.cut_ratio`, `scene.history_ratio` and `scene.min_key_interval` are
+  deprecated and have no effect:** the scene-cut detector is retired (it was off in every preset;
+  shipped streams are unchanged). The names still load with any value in range; a cut is coded as
+  an inter frame, and a key comes only on schedule or on request. `SceneParams` stays exported
+  with its fields, which nothing reads.
 
 ### Rust API
 
@@ -26,7 +31,8 @@
 ### Diagnostics
 
 - **Rate log (`--rate-log`):** the `residual_sigma` column (column 12) is removed; every later
-  column moves left by one. Readers that select columns by header name are unaffected.
+  column moves left by one. Readers that select the remaining columns by header name are
+  unaffected; a reader that asks for `residual_sigma` needs updating.
 - **Label dump:** the superblock columns `sb.gate_inputs`, `sb.has_gate_inputs` and
   `sb.gate_sads` (the zero-gate network's training data) are removed.
 

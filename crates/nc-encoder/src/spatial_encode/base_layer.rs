@@ -54,8 +54,7 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// With `S0` active, run its analysis on its picture `frame` (started
-    /// for its coding too) and scene-cut detection, and commit the temporal
-    /// unit schedule.
+    /// for its coding too) and commit the temporal unit schedule.
     pub(super) fn analyze_and_commit_s0(
         &mut self,
         frame: &mut FrameSource<'_>,
@@ -77,34 +76,14 @@ impl<B: CodecBackend> Encoder<B> {
             let mut fetch = frame.fetch(analysed_size(frame.frame()));
             a.analyze_source_against(&mut fetch, planned_base.link(), &refs, &mut NoTimer);
         }
-        let cut = !scheduled_key
-            && self.is_scene_cut(base_coded_idx, &planned_base, s0_analyzer.as_ref());
-        let key_unit = scheduled_key || cut;
+        let key_unit = scheduled_key;
         if key_unit {
             kept_layers = num_layers;
-            if let Some(scene) = self.scene.as_mut() {
-                scene.reset();
-            }
-        }
-        if cut {
-            // A scene-cut key restarts the periodic schedule, as for a single
-            // layer (`key_clock.rs`); spatial units count frames, untimed.
-            self.key_clock.restart(tu_index, None);
-            // The noisy-still evidence described the old scene.
-            self.spatial
-                .as_mut()
-                .expect("spatial mode")
-                .structure
-                .forget_still_evidence();
         }
         if let Some(analysis) = s0_analyzer.as_ref().and_then(Analyzer::analysis)
-            && let Some(mut sig) =
+            && let Some(sig) =
                 motion_signal(analysis, planned_base.reference.distance, self.layer.width)
         {
-            if cut {
-                // The noisy-still observation spans the two scenes.
-                sig.still = None;
-            }
             self.spatial
                 .as_mut()
                 .expect("spatial mode")

@@ -590,16 +590,6 @@ impl SpatialStructure {
         self.temporal[0].reads_repeats()
     }
 
-    /// Forget the noisy-still evidence of every layer's structure (a scene
-    /// cut, [`TemporalStructure::forget_still_evidence`]): each received the
-    /// base observation ([`SpatialStructure::observe_motion`]) and chooses
-    /// its own patterns when the enhancement interval is one.
-    pub fn forget_still_evidence(&mut self) {
-        for s in 0..usize::from(self.num_layers) {
-            self.temporal[s].forget_still_evidence();
-        }
-    }
-
     /// The noisy-still observation adaptive temporal gating samples from the
     /// base analyzer on the next frame ([`TemporalStructure::still_sample`]).
     #[must_use]

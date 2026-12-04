@@ -2,8 +2,8 @@
 # Conformance of the opt-in deployment features (docs/handoff/realuse.md):
 # colour signalling (H.264/HEVC VUI, AV1 color_config), frame timing
 # (VUI / timing_info, camera timestamps with variable frame rate),
-# encoder-side frame dropping at an unreachable target, scene-cut key
-# frames, intra refresh, loss recovery (key frame, or long-term reference
+# encoder-side frame dropping at an unreachable target, a cut coded as an
+# inter frame and a requested key at the cut, intra refresh, loss recovery (key frame, or long-term reference
 # where the codec supports it) and mid-stream rate and resolution changes.
 #
 # For every codec and setting: the stream must decode bit-exactly against
@@ -60,12 +60,16 @@ DROP_CASES=(
 )
 declare -A DROP_KBPS=([av2]=4)
 
-# Scene cuts: the source cuts to different content at CUT_AT; the key
-# frame must land there (flat and layered).
+# Scene cuts: the source cuts to different content at CUT_AT. Without a
+# request the cut is coded as an inter frame (the scene-cut detector is
+# retired); a key requested there lands there (flat and layered). Each
+# case: flags|the frames that must be keys.
 CUT_AT=14
 SCENE_CASES=(
-  "--param scene.detect=1 --bitrate 400"
-  "--param scene.detect=1 --bitrate 400 --temporal-layers 3"
+  "--bitrate 400|0 "
+  "--bitrate 400 --temporal-layers 3|0 "
+  "--keyframe $CUT_AT --bitrate 400|0 $CUT_AT "
+  "--keyframe $CUT_AT --bitrate 400 --temporal-layers 3|0 $CUT_AT "
 )
 
 # Intra refresh instead of periodic keys, at fixed QP and under rate
@@ -128,13 +132,13 @@ LOSS_CASES=(
 # Second reference (refs.second, engine second_reference.rs): the last
 # high-quality frame as a second reference, chosen per block; H.264 only so
 # far. Fixed QP and rate control (cadence base frames refresh it), on the
-# scene-cut source, with and without the cut detected (a key mid-stream).
+# scene-cut source, with and without a key requested at the cut.
 SECOND_REF_CODECS=" h264 "
 SECOND_REF_CASES=(
   "--param refs.second=1"
   "--param refs.second=1 --bitrate 300"
   "--param refs.second=1 --param refs.second_full=1 --bitrate 300"
-  "--param refs.second=1 --param scene.detect=1 --bitrate 400"
+  "--param refs.second=1 --keyframe $CUT_AT --bitrate 400"
 )
 
 md5() { md5sum <"$1" | cut -d' ' -f1; }
@@ -416,12 +420,13 @@ for codec in "${CODECS[@]}"; do
       printf '%-5s %-77s %s\n' "$codec" "$flags" "$status"
     done
   fi
-  for flags in "${SCENE_CASES[@]}"; do
+  for entry in "${SCENE_CASES[@]}"; do
+    IFS='|' read -r flags expected <<<"$entry"
     # shellcheck disable=SC2086 # flags are intentionally word-split
     status=$(PERIOD=1000 SRC=$WORK/cut.yuv encode_and_check "$codec" $flags \
       --rate-log "$WORK/rate.csv")
     keys=$(awk -F, '$2 == "Key" { printf "%s ", $1 }' "$WORK/rate.csv")
-    [[ $status != PASS || $keys == "0 $CUT_AT " ]] || status="FAIL(keys at $keys)"
+    [[ $status != PASS || $keys == "$expected" ]] || status="FAIL(keys at $keys)"
     [[ $status == PASS ]] || failures=$((failures + 1))
     printf '%-5s %-65s keys %-8s %s\n' "$codec" "$flags" "$keys" "$status"
   done

@@ -1134,7 +1134,6 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/reuse.rs:observe_all` | Scene | how much did the block's source change? |
 | `nc-encoder/src/reuse.rs:plan` | Scene | how much did each candidate block's source change? |
 | `nc-encoder/src/reuse.rs:track` | Scene | how much did the block's source change? |
-| `nc-encoder/src/scene.rs:of` | Scene | how much change does motion compensation leave (the inter cost of a cut test)? A level SAD per level sample, weighed against the intra activity from the input's full-resolution moments: read as a luma SAD per pixel (`input_moments.rs`). |
 | `nc-encoder/src/spatial_encode.rs:next_layer_hme_seed` | Residual | the lower layer's 32x32 vectors, as search seeds. |
 | `nc-encoder/src/spatial_encode/layer_rate.rs:layer_share` | Scene | how much of the picture is static? |
 | `nc-encoder/src/spatial_encode/layer_rate.rs:prepare_upper_layer_budget` | Scene | how much of the lower layer's picture is static? |

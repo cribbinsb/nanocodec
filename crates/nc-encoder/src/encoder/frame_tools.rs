@@ -192,9 +192,7 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Before analysing frame `index`, the motion search settings of its
     /// role, when the effort overlay or the adaptive exits (`adapt.motion`)
-    /// are on. A scene cut found by this
-    /// analysis makes the frame a key frame after its search ran with the
-    /// non-base settings; only the cut decision sees that search.
+    /// are on.
     pub(super) fn apply_search_role(
         &self,
         analyzer: &mut Analyzer,

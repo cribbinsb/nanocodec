@@ -207,7 +207,6 @@ fn assert_searched_without_scene(
     assert_eq!(scene.static_share(), None);
     assert_eq!(scene.change(0), None);
     assert_eq!(scene.compensable_share(), None);
-    assert_eq!(scene.noisy_still_residual(), None);
     assert!(scene.still().is_none());
     let residual = analysis.residual();
     let cols = cur.width().div_ceil(8);

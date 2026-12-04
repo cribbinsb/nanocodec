@@ -61,7 +61,6 @@ use crate::refresh::{RefreshSweep, RefreshWindow};
 use crate::resolution::ResolutionPolicy;
 use crate::resolution_evidence::HalfSizeProbe;
 use crate::reuse::ReuseTerm;
-use crate::scene::SceneDetector;
 use crate::second_reference::SecondReference;
 use crate::source_scale::PictureResampler;
 use crate::startup_lookahead::StartupLookahead;
@@ -368,8 +367,6 @@ pub struct Encoder<B: CodecBackend> {
     refresh: Option<RefreshSweep>,
     /// The refresh window of the frame being coded.
     window: Option<RefreshWindow>,
-    /// Scene-cut detection (`scene.detect`), when enabled.
-    scene: Option<SceneDetector>,
     /// Frame hold (`hold.rs`), when enabled.
     hold: Option<FrameHold>,
     /// Whether the frame being coded is a repeat frame (`hold.code_skip`,
@@ -482,8 +479,7 @@ struct FrameStart {
 /// The structure planned before analysis (`frame_schedule.rs`): what the
 /// motion search measures against.
 struct FrameSchedule {
-    /// The type the key schedule and long-term references ask for, before
-    /// scene-cut detection.
+    /// The type the key schedule and long-term references ask for.
     scheduled: FrameType,
     ltr_action: LtrAction,
     /// The key schedule asks for a key at this frame.
@@ -498,8 +494,6 @@ struct FrameSchedule {
 struct FrameDecision {
     frame_type: FrameType,
     key: bool,
-    /// A scene cut made the frame a key.
-    cut: bool,
     recovery: bool,
     references: FrameReferences,
     /// The cadence depth of an analysed frame (`block_plan.rs`).
@@ -584,7 +578,7 @@ impl<B: CodecBackend> Encoder<B> {
         );
         let decision = self.decide_structure(&start, &schedule, analyzer.as_ref());
         let analysed = analyzer.as_ref().and_then(Analyzer::analysis);
-        self.observe_planned_motion(analysed, &schedule.planned, decision.cut);
+        self.observe_planned_motion(analysed, &schedule.planned);
         // The look-ahead builds levels in the analyzer: before its analysis
         // is lent to the rest of the frame.
         self.observe_startup_scene(analyzer.as_mut());
