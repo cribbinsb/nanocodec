@@ -93,7 +93,7 @@ fn restore_tail<T: Copy>(list: &mut Vec<T>, mark: usize, kept: &[T]) {
 }
 
 impl<B: CodecBackend> Encoder<B> {
-    pub(super) fn engine_mark(&self) -> EngineMark {
+    pub(super) fn engine_mark(&mut self) -> EngineMark {
         let labels = self.labels.as_ref().map(|l| &l.current);
         EngineMark {
             block_offsets: self.block_offsets.len(),

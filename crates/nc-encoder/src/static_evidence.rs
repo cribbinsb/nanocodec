@@ -111,9 +111,13 @@ pub(crate) struct StaticEvidence {
     /// Per cell: what the coding made of it so far (built only while
     /// `active`).
     coded: Vec<Coded>,
-    /// Every write to `coded` this coding, in order: trials mark, undo and
-    /// restore by its length.
+    /// Every write to `coded` this coding since its first trial began,
+    /// in order: trials mark, undo and restore by its length.
     journal: Vec<EvidenceWrite>,
+    /// Whether a trial has marked the journal this coding: writes before
+    /// the first mark are never undone, so they are not journalled (a
+    /// coding without trials, H.264's, journals nothing).
+    journalling: bool,
     /// Whether any block may be static under the refined rule: without
     /// one, nothing else is tracked (no reader asks for neighbours past
     /// `all_static`).
@@ -135,6 +139,7 @@ impl StaticEvidence {
         let cell = 1usize << PRE_ANALYSIS_BLOCK_LOG2;
         (self.cols, self.rows) = (width.div_ceil(cell), height.div_ceil(cell));
         self.journal.clear();
+        self.journalling = false;
         self.active = false;
         self.rule = rule;
         self.eligible.clear();
@@ -301,7 +306,7 @@ impl StaticEvidence {
     /// Set cell `cell` to `after`, journalled.
     fn write(&mut self, cell: usize, after: Coded) {
         let before = std::mem::replace(&mut self.coded[cell], after);
-        if before != after {
+        if self.journalling && before != after {
             // Cells number under 2^32 (a picture of 2^16 x 2^16 luma).
             let cell = u32::try_from(cell).expect("a cell index fits u32");
             self.journal.push(EvidenceWrite {
@@ -312,8 +317,9 @@ impl StaticEvidence {
         }
     }
 
-    /// Where a trial coding begins.
-    pub(crate) fn mark(&self) -> usize {
+    /// Where a trial coding begins: writes are journalled from here on.
+    pub(crate) fn mark(&mut self) -> usize {
+        self.journalling = true;
         self.journal.len()
     }
 
