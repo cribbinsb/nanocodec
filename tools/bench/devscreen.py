@@ -403,20 +403,34 @@ def binaries(commit: str, series: dict[str, tuple[str, str]] = SERIES) -> dict[s
     """{machine: the commit's release build} for `series`' machines
     (tools/dev/aws_cpu_ab.release_build: built once per commit and architecture on the build
     box, then kept in its BUILD_CACHE)."""
-    machines = sorted({machine for machine, _ in series.values()})
-    with_threads: dict[str, Path] = {}
+    return side_binaries(commit, None, series)[0]
 
-    def build(machine: str) -> None:
-        with_threads[machine] = aws_cpu_ab.release_build(commit, machine)
-    threads = [threading.Thread(target=build, args=(m,)) for m in machines]
+
+def side_binaries(commit: str, base_commit: str | None,
+                  series: dict[str, tuple[str, str]] = SERIES
+                  ) -> tuple[dict[str, Path], dict[str, Path] | None]:
+    """The candidate's and (with `base_commit`) the base's {machine: release build}, every
+    missing one built at the same time, each in its own warm target directory on the build
+    box (aws_cpu_ab.build_dir). 2026-12-04: the base was built before the candidate, so a
+    screen of two new commits waited ~12-14 min before its first encode instead of ~7."""
+    machines = sorted({machine for machine, _ in series.values()})
+    commits = [commit] + ([base_commit] if base_commit and base_commit != commit else [])
+    found: dict[tuple[str, str], Path] = {}
+
+    def build(key: tuple[str, str]) -> None:
+        found[key] = aws_cpu_ab.release_build(*key)
+    threads = [threading.Thread(target=build, args=((c, m),)) for c in commits for m in machines]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    missing = [m for m in machines if m not in with_threads]
+    missing = [f"{c[:12]} {m}" for c in commits for m in machines if (c, m) not in found]
     if missing:
-        raise SystemExit(f"no release build of {commit[:12]} for {missing}")
-    return with_threads
+        raise SystemExit(f"no release build of {', '.join(missing)}")
+    sides = [{m: found[(c, m)] for m in machines} for c in commits]
+    if not base_commit:
+        return sides[0], None
+    return sides[0], sides[-1]
 
 
 def chip_jobs(jobs: list[dict], name: str, commit: str, binary: Path,
@@ -544,9 +558,9 @@ def resume(a) -> dict:
     for (commit, base_commit), submitted in by_commit.items():
         commit = build_cache.canonical(commit)
         a.base_commit_canonical = build_cache.canonical(base_commit) if base_commit else None
-        a.base_builds = binaries(a.base_commit_canonical, series) if base_commit else None
+        builds, a.base_builds = side_binaries(commit, a.base_commit_canonical, series)
         print(f"resuming {len(submitted)} arm(s) of {commit[:12]}", flush=True)
-        results += judge_all(a, submitted, commit, binaries(commit, series), pool)
+        results += judge_all(a, submitted, commit, builds, pool)
     return {"status": "done", "stage": "devscreen", "codec": a.codec, "arms": results,
             "ladders": ladder_choices(results), **long_window_summary(results)}
 
@@ -1527,9 +1541,7 @@ def screen(a) -> dict:
                     a.justify)
     hard = (stage or {}).get("hard") or []
     make_clips(clips + hard)
-    builds = binaries(commit, series)
-    a.base_builds = (binaries(a.base_commit_canonical, series) if a.base_commit_canonical
-                     else None)
+    builds, a.base_builds = side_binaries(commit, a.base_commit_canonical, series)
     # before any box (2026-11-28: an unknown parameter was refused only on the box)
     for arm in arms:
         for side in (builds, a.base_builds or builds):

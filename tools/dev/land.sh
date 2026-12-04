@@ -159,16 +159,23 @@ main() {
     die "$target kept moving: gave up after $MAX_ATTEMPTS attempts"
 }
 
-# A landing that changes the build: its aarch64 gate build is made now, in the background
-# on the build box (aws_cpu_ab.py prebuild), not by the first GPU-scored screen's encode
-# round, which waited 3-6 min for it (2026-11-28). Detached: landing never waits for it.
+# A landing that changes the build: its aarch64 gate build and its x86_64 release build are
+# made now, in the background on the build box (aws_cpu_ab.py prebuild), not by the first
+# screen that needs them. The aarch64 gate build is what GPU-scored screens' encode rounds
+# code with on Graviton (aws_measure.arm_reason: they waited 3-6 min for it, 2026-11-28);
+# the x86_64 release build is the base a timed screen (nceval.quick on c8i, the local
+# screen) times (5-7 min each, 2026-12-04). Detached: landing never waits for either.
 prebuild_stream_build() {
     git diff --quiet "$1" HEAD -- $(python3 -c 'import sys; sys.path.insert(0, "tools/dev")
 import chart_refresh; print(" ".join(chart_refresh.BUILD_INPUTS))') && return 0
     mkdir -p "$data_root/run"
-    setsid nohup python3 tools/dev/aws_cpu_ab.py prebuild "$(git rev-parse HEAD)" \
+    local head
+    head=$(git rev-parse HEAD)
+    setsid nohup python3 tools/dev/aws_cpu_ab.py prebuild "$head" \
         >>"$data_root/run/prebuild.log" 2>&1 </dev/null &
-    printf '== aarch64 gate build of %s started in the background (%s)\n' \
+    setsid nohup python3 tools/dev/aws_cpu_ab.py prebuild --screen "$head" \
+        >>"$data_root/run/prebuild.log" 2>&1 </dev/null &
+    printf '== aarch64 gate and x86_64 release builds of %s started in the background (%s)\n' \
         "$(git rev-parse --short=9 HEAD)" "$data_root/run/prebuild.log"
 }
 

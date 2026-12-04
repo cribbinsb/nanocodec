@@ -10,6 +10,7 @@
     python3 tools/dev/aws_cpu_ab.py --plan PAIRS.json ...     # several pairs in one run
     python3 tools/dev/aws_cpu_ab.py summarize --runs DIR [--json OUT]
     python3 tools/dev/aws_cpu_ab.py prebuild COMMIT    # its aarch64 gate build, ahead
+    python3 tools/dev/aws_cpu_ab.py prebuild --screen COMMIT  # its x86_64 release (screen) build
 
 The CPU targets are the benchmark's timing machines (BP-3.10, docs/benchmark-procedure.md
 section 2; tools/dev/cpu_ab_shard.py TARGETS): c8i.2xlarge (Granite Rapids) and c8g.2xlarge
@@ -1045,9 +1046,23 @@ def prebuild(commit: str) -> Path:
     return release_build(resolve_commit(commit), "aarch64", STREAMS_PROFILE)
 
 
+def prebuild_screen(commit: str) -> Path:
+    """`commit`'s x86_64 release build, the one a timed screen (nceval.quick, devscreen:
+    c8i, and the local screen) times, made ahead of need under the name the screen will
+    ask for (its canonical commit, build_cache.canonical). land.sh starts it after a
+    landing that changes the build, so the next screen's base is ready; an agent starts it
+    for a candidate the moment the commit exists (`tools/dev/binary_for.sh --screen`).
+    2026-12-04: every screen of a new commit waited 5-7 min for this build first."""
+    import build_cache  # beside this file; only this entry point needs it
+    return release_build(build_cache.canonical(commit), "x86_64")
+
+
 def main(argv: list[str]) -> None:
     if argv[:1] == ["prebuild"] and len(argv) == 2:
         say(f"aarch64 gate build ready: {prebuild(argv[1])}")
+        return
+    if argv[:2] == ["prebuild", "--screen"] and len(argv) == 3:
+        say(f"x86_64 release (screen) build ready: {prebuild_screen(argv[2])}")
         return
     if argv[:1] == ["summarize"]:
         p = argparse.ArgumentParser()
