@@ -412,11 +412,12 @@ pub trait CodecBackend {
     /// Bits the current frame's block data has taken so far, exact or
     /// estimated to within a few bytes (a deferred coder may price its
     /// logged symbols), read between superblock rows by in-frame rate
-    /// control (`rate.in_frame`). `None`: not reported, and the frame is
-    /// not steered.
-    fn coded_bits(&mut self) -> Option<f64> {
-        None
-    }
+    /// control (`rate.in_frame`) and by the static-trial labels. Required,
+    /// with no default (like [`CodecBackend::kept_leaf`]): until 2026-12-04
+    /// VP9 fell to a default `None` and in-frame rate control silently did
+    /// nothing there. `None`: nothing to report for this frame (no coder
+    /// yet), and the frame is not steered.
+    fn coded_bits(&mut self) -> Option<f64>;
 
     /// Create a backend for `config`, rejecting anything the codec (or this
     /// implementation of it) cannot code.

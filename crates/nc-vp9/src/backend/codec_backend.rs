@@ -245,6 +245,13 @@ impl CodecBackend for Vp9Backend {
 
     /// Temporal layers and LTR recovery reference frames other than the
     /// previous one; those frames are error resilient (`begin_frame`).
+    /// An estimate: the tile is entropy coded only at `end_frame`, once the
+    /// forward probability updates are known, so the recorded bits are priced
+    /// at the probabilities they were coded with (`TileRecorder::coded_bits`).
+    fn coded_bits(&mut self) -> Option<f64> {
+        Some(self.writer.coded_bits())
+    }
+
     fn supports_temporal_layers(&self) -> bool {
         true
     }

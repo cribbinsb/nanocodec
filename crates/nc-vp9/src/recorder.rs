@@ -269,6 +269,9 @@ struct Recorded {
 pub(crate) struct TileRecorder {
     bits: Vec<Recorded>,
     segment_ids: SegmentStats,
+    /// What [`TileRecorder::coded_bits`] priced last: the recording's length
+    /// then and its estimate, so each reading prices only the bits since.
+    priced: (usize, f64),
 }
 
 /// A point in the recording that later bits can be undone to.
@@ -392,6 +395,10 @@ impl TileRecorder {
     /// Put `run` back after `mark`, in place of what was recorded since (an
     /// empty run saved at the mark undoes everything recorded after it).
     pub(crate) fn restore_after(&mut self, mark: RecorderMark, run: &RecordedRun) {
+        if mark.bits < self.priced.0 {
+            // The bits priced last are replaced: the next reading starts over.
+            self.priced = (0, 0.);
+        }
         self.bits.truncate(mark.bits);
         self.bits.extend_from_slice(&run.bits);
         self.segment_ids = run.segment_ids;
@@ -421,6 +428,17 @@ impl TileRecorder {
                 bit_cost(recorded.bit, prob)
             })
             .sum()
+    }
+
+    /// Estimated bits of the whole recording (`CodecBackend::coded_bits`), as
+    /// [`TileRecorder::estimated_bits_since`] prices them, adding only the bits
+    /// recorded since the last reading (segment ids at the tree probabilities
+    /// of their own reading: an estimate within a few bits).
+    pub(crate) fn coded_bits(&mut self) -> f64 {
+        let (from, sum) = self.priced;
+        let total = sum + f64::from(self.estimated_bits_since(RecorderMark { bits: from }));
+        self.priced = (self.bits.len(), total);
+        total
     }
 
     /// The segment-tree probabilities of the ids written so far.
@@ -489,6 +507,7 @@ impl TileRecorder {
     pub(crate) fn clear(&mut self) {
         self.bits.clear();
         self.segment_ids = SegmentStats::default();
+        self.priced = (0, 0.);
     }
 }
 
@@ -503,5 +522,36 @@ impl BitSink for TileRecorder {
 
     fn write_mode(&mut self, bit: bool, prob: u8, slot: usize) {
         TileRecorder::write_mode(self, bit, prob, slot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RecordedRun, TileRecorder};
+    use crate::bool_coder::BitSink;
+
+    fn whole(recorder: &TileRecorder) -> f64 {
+        f64::from(recorder.estimated_bits_since(super::RecorderMark::default()))
+    }
+
+    #[test]
+    fn coded_bits_prices_the_whole_recording_across_readings_and_cut_backs() {
+        let mut recorder = TileRecorder::default();
+        for i in 0..40u8 {
+            BitSink::write(&mut recorder, i % 3 == 0, 30 + i);
+        }
+        let first = recorder.coded_bits();
+        assert!((first - whole(&recorder)).abs() < 1e-3);
+        let mark = recorder.mark();
+        for i in 0..25u8 {
+            BitSink::write(&mut recorder, i % 2 == 0, 200 - i);
+        }
+        assert!((recorder.coded_bits() - whole(&recorder)).abs() < 1e-3);
+        // A node trial cuts the recording back past the last reading.
+        recorder.restore_after(mark, &RecordedRun::default());
+        BitSink::write(&mut recorder, true, 128);
+        assert!((recorder.coded_bits() - whole(&recorder)).abs() < 1e-3);
+        recorder.clear();
+        assert_eq!(recorder.coded_bits(), 0.);
     }
 }

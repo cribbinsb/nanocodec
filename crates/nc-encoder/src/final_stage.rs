@@ -238,6 +238,11 @@ mod tests {
             _: &mut Picture,
         ) {
         }
+
+        fn coded_bits(&mut self) -> Option<f64> {
+            None
+        }
+
         fn kept_leaf(&self, _: &Block) -> crate::backend::KeptLeaf {
             crate::backend::KeptLeaf::default()
         }
