@@ -1446,6 +1446,58 @@ layer propagation, base MC concentration, first-key refinement (fast loops on th
 above: propagation better on all 8 arms, base MC better or flat on 6, first-key mixed within
 noise).
 
+## The refined fast path merged: cost, off == main, the slow pan (work/fastpath-merged, 2026-12-04)
+
+Handover for the next agent on `work/fastpath-merged` (rebased on main 0a1dffede; the
+correctness commits of work/fastpath-luma-main, the cost commits, the tests agent's three
+test commits). Binaries pinned in `~/nanocodec-data/scratch/fastpath-cost/bin/` (main2 =
+0a1dffede, base573 = 573b0c59e, R2 = 83813e7fe, the head's tree but one comment).
+
+**State.**
+- Cost commits (stream-identical): one eligibility pass per unit of the smallest block
+  (`static_evidence.rs`: H.264 the macroblock, others the 8x8 cell; the 16x16 zero
+  vector read first, then each cell's refined test); one `is_static` per macroblock shared
+  by the two run offers; coded cells tracked only in unit rows that hold, or sit above, an
+  eligible unit; the journal only after a trial's first mark; a one-unit block reads one
+  flag; `coded()` plain writes without a trial; refined limits kept per quantizer.
+  H.264 veryfast, fast path on, vs 573b0c59e (b858f158c): ducks T0 -1.84 %, dark call
+  -1.39 %, streams identical. c8i screen of b858f158c, veryfast: IMPROVES, 63 clips, dJ
+  +0.37 %, dCPU -4.00 %, score -1.03 [-2.06, -0.15].
+- A moving-camera frame reads the scene rule (stream-changing, coordinator decision).
+- Off == main: with the refined rule not in force nothing is built and `is_static` reads
+  the scene flags as main does. `preset_identity --strip-metadata --new-param
+  decision.refined_skip=0` vs main: 387/387 (without `--strip-metadata` 9 H.264
+  veryfast streams differ only in the SEI options text: any `--param` labels the preset
+  "medium"). Switch off, 30 frames: H.264 faster ducks -0.10 %, crowd17 -0.27 %; HEVC
+  faster -0.17 %, AV1 veryfast -0.21 % (crowd17).
+- Not stream-identical by design, so left as they are: the ordinary run offer still asks
+  the refined test again (it may fall back to the chroma samples); the leaf still asks
+  `is_static` again (a run flushed between can turn a neighbour from pending to copy);
+  the early superblock offer still asks the skip vector at the superblock.
+
+**Open: the slow pan (`a_slow_pan_keeps_no_more_luma_error_with_the_fast_path`, enabled,
+fails).** Diagnosis (temporary prints, removed): every frame the camera is judged still,
+all 16x16 analysis vectors are zero, the scene flag is static on every cell (a 1-sample
+shift of a smooth gradient is under its threshold), and 836-960 of 960 cells pass the
+refined SAD limit (~4.8 a sample at QP 28) while the reconstruction drifts 2-4 a sample
+coherently. The fix decided (coordinator, 2026-12-04): a per-cell bound on the signed
+mean difference source - reference reconstruction as part of the refined test,
+|sum_diff| <= m x step x 64 (m a registered parameter, well below the SAD fraction,
+~0.05-0.1; also bounded relative to the cell's mean luma like the SAD limit). The data
+comes from work/cell-diff (the zero-SAD row kernel also yields the per-cell signed sum,
+i16, stored beside the zero SAD). Wire it in `begin`'s pass (`RefinedRow::get` beside the
+SAD test, no second pass); check the slow pan passes, the dark call and the coherent
+exposure/gain clips lose less, and otw283 / hospital keep their gain.
+
+**Open: tooling.** frame_cost on the build box hung twice on pool_lowlight_bdd100 (the
+encoder blocked opening its input FIFO, no feeder): fix in `tools/dev/frame_cost.py` on
+main (fail when the feeder is missing or exits, a no-progress watchdog), with a test. Until
+then measure bdd on the PC (it ran fine there).
+
+**Open: landing shape.** `decision.refined_skip` default off in the engine, on only in the
+H.264 preset files whose screens pass (veryfast passes; faster pending a screen with it
+on); ledger entries for each commit above.
+
 ## The refined rule: the coding side's static decision (static-rule, 2026-12-03 evening)
 
 **What.** The search's static bypass (`motion.rs`, and the `GateCell::Noise` cell's "moving"
