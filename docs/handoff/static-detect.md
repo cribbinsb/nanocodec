@@ -1113,6 +1113,7 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/encoder/recon_analysis.rs:temporal_noise` | Scene | how much do the still blocks change (their temporal noise)? |
 | `nc-encoder/src/encoder/search_seeds.rs:square_search_sad` | Residual | the search's match SAD against the reconstruction. |
 | `nc-encoder/src/encoder/search_seeds.rs:square_search_vector` | Residual | the search's vector for this square, as a seed. |
+| `nc-encoder/src/encoder/static_skip.rs:sads_within` | Residual | the chroma cells' SADs, where the analysis measured them (it measured this reference: the luma verdict above is from its cells). |
 | `nc-encoder/src/encoder/static_skip.rs:worst_analysis_cell` | Residual | the worst zero-vector SAD of the node's blocks. |
 | `nc-encoder/src/encoder/static_trial.rs:analysis_zero_sad` | Residual | the node's summed zero-vector SAD. |
 | `nc-encoder/src/fine_floor.rs:opens` | Residual | how did the search treat this superblock? |
