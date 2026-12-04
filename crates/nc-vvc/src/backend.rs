@@ -638,8 +638,10 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // early test"), as H.264 medium and slow and HEVC fast and faster. c8i screen 2026-12-04
     // (63 clips, k 0.184, base fe882a070): dJ +0.14 %, dCPU -2.20 %, score -0.27 [-0.45,
     // -0.10], IMPROVES THE FRONT (fast loop: dJ -0.03 %, instructions -4.66 %, score -0.89).
-    // Worst clips dJ / dCPU: crowd_pp22_051 +2.08 / -7.8, otw_homes_00015 +1.96 / -9.6. The
-    // other rungs pin 0: faster did not improve (2026-12-03, +0.16), the rest are unscreened.
+    // Worst clips dJ / dCPU: crowd_pp22_051 +2.08 / -7.8, otw_homes_00015 +1.96 / -9.6.
+    // Fast inherits it: c8i screen 2026-12-04 (63 clips, k 0.172): dJ +0.10 %, dCPU -1.64 %,
+    // score -0.18 [-0.35, -0.02], IMPROVES. The other rungs pin 0: faster did not improve
+    // (2026-12-03, +0.16), slow's fast loop is worse (+0.08), slower and veryslow unscreened.
     ("decision.early_skip", 1.0),
     // The engine's per-quadrant motion search stays off: VVC medium's fast loop
     // (12 DEV clips, 2026-12-02) was neutral, dJ -0.17 % at +0.89 % instructions,
