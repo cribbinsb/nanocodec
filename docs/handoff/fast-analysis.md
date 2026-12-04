@@ -1245,6 +1245,25 @@ elsewhere. The losers on every screened rung are external_uvg_volleyball_720p an
 external_otw_portrait_crowd_720p (dJ +3.3 to +3.7 %); external_uvg_campus_1080p (fast loop
 +2.4 %) per frame at 1200 kbps: a slow luma drift (worst frame -0.47 dB) that recovers,
 nothing broken. Open: why meva_hospital loses +5.8 % at fast when it gains at medium.
+Diagnosis (one clip, instruction loop, diagnostic only): with H.264 fast's zero-vector gates
+off on both sides (`analysis.static_sad_per_pixel`, `one_position_sad_per_pixel`,
+`skip_hme_sad_per_pixel` = 0, medium's values) the clip still loses +5.78 % (streams
+unchanged: the gates do not act on it); with `h264.inter_zero_luma_scale` 1 on both sides
+(medium's base-frame value; fast has 1.25) it loses +2.86 % at -24.5 % instructions. The test's
+bounds are the codec's dead zones, so fast's 1.25x luma zone widens the early test on base
+frames: about half the loss. The rest is not found.
+
+**The other codecs (2026-12-04).** Fast loops of `decision.early_skip=1` (16 clips,
+instructions, ranking only; base fe882a070 unless noted), score [95 %] and dJ: AV1 medium
++0.05 [-0.22, +0.33] (+0.50 %), AV1 slow -0.15 [-0.49, +0.20] (+0.02 %), HEVC medium -0.48
+[-1.03, -0.05] (-0.03 %), HEVC slow -0.36 [-1.13, +0.16] (-0.02 %), VP9 medium +0.11 (+0.18 %),
+VVC medium -0.89 [-1.42, -0.46] (-0.03 %), AV2 medium -0.35 [-0.72, -0.07] (-0.14 %), VVC fast
+-0.80 [-1.36, -0.31] (-0.25 %), VVC slow +0.08 (+0.41 %), VVC faster -0.61 [-0.91, -0.35]
+(-0.25 %). c8i screens (63 clips unless stopped): VVC medium dJ +0.14 %, dCPU -2.20 %, -0.27
+[-0.45, -0.10] IMPROVES (db4e7fe14); VVC fast +0.10 / -1.64 / -0.18 [-0.35, -0.02] IMPROVES
+(20b332b5a); VVC faster -0.01 / -1.82 / -0.19 [-0.34, -0.04] IMPROVES (VVC on from faster to
+medium); HEVC medium +0.21 / -2.38 / -0.04 [-0.18, +0.10] DOES NOT IMPROVE (its second
+failure; the loop said -0.48); AV2 medium futile at stage 1 (16 clips, +0.53 / -0.93 / +0.41).
 
 HEVC faster's worst clips (dJ / dCPU): fit_pan_pp22_068 +1.96 / -4.7, volleyball +1.88 /
 -10.2, vc1k_android_indoor_slowmotion (dark) +1.69 / +0.1, crowd_pp22_027 +1.58 / -3.4.

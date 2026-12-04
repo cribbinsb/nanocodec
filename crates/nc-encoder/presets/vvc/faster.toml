@@ -230,6 +230,3 @@ planner.fine_floor_bias = 0
 planner.fine_floor_motion_gain = 0
 planner.fine_floor_camera = 0
 
-# Non-monotone: decision.early_skip (on at medium, c8i screen 2026-12-04) is off here: this rung
-# did not improve on its screen (2026-12-03, 16 clips: score +0.16 [-0.22, +0.60]).
-decision.early_skip = 0

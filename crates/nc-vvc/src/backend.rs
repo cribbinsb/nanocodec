@@ -640,8 +640,10 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -0.10], IMPROVES THE FRONT (fast loop: dJ -0.03 %, instructions -4.66 %, score -0.89).
     // Worst clips dJ / dCPU: crowd_pp22_051 +2.08 / -7.8, otw_homes_00015 +1.96 / -9.6.
     // Fast inherits it: c8i screen 2026-12-04 (63 clips, k 0.172): dJ +0.10 %, dCPU -1.64 %,
-    // score -0.18 [-0.35, -0.02], IMPROVES. The other rungs pin 0: faster did not improve
-    // (2026-12-03, +0.16), slow's fast loop is worse (+0.08), slower and veryslow unscreened.
+    // score -0.18 [-0.35, -0.02], IMPROVES. Faster too, on the current test: c8i screen
+    // 2026-12-04 (63 clips, k 0.101): dJ -0.01 %, dCPU -1.82 %, score -0.19 [-0.34, -0.04],
+    // IMPROVES (its 2026-12-03 screen, +0.16, predates b7799fdd4 and d6fd07695). Slow, slower
+    // and veryslow pin 0: slow's fast loop is worse (+0.08), the slower two are unscreened.
     ("decision.early_skip", 1.0),
     // The engine's per-quadrant motion search stays off: VVC medium's fast loop
     // (12 DEV clips, 2026-12-02) was neutral, dJ -0.17 % at +0.89 % instructions,
