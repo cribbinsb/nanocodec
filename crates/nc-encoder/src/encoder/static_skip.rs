@@ -65,7 +65,7 @@ use super::search_seeds::{square_search_sad, square_search_vector};
 use super::{Encoder, FrameInputs};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode, SkipPlanes};
 use crate::coded_blocks::{Carry, CarrySource, CodedBlock};
-use crate::decision::{PRE_ANALYSIS_BLOCK_LOG2, is_static, leaf_extent};
+use crate::decision::{PRE_ANALYSIS_BLOCK_LOG2, is_static, leaf_extent, refined_static};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::noise_skip::camera_is_still;
 use crate::partition::Block;
@@ -236,6 +236,43 @@ impl EarlyStatic {
     }
 }
 
+/// The codec's skip vector of a block ([`CodecBackend::skip_vector`]),
+/// carried from one offer of the block to the next so it is derived once:
+/// for H.264 the `P_Skip` vector, read from its neighbours.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum SkipVector {
+    /// Not derived yet.
+    Unknown,
+    /// Derived: `None` is no such skip here.
+    Derived(Option<Mv>),
+}
+
+impl SkipVector {
+    /// The vector, derived by `derive` where not known.
+    fn or_derive(self, derive: impl FnOnce() -> Option<Mv>) -> Option<Mv> {
+        match self {
+            Self::Unknown => derive(),
+            Self::Derived(vector) => vector,
+        }
+    }
+}
+
+/// What the refined fast path's ask made of a block
+/// ([`Encoder::refined_skip`]): one classification, so a later offer of the
+/// same block (a skip run's two offers, the skip test after the ask) does
+/// not repeat its tests.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum RefinedOffer {
+    /// Coded as the codec's zero-vector skip.
+    Accepted(AcceptedSkip),
+    /// Not taken by the fast path: the other offers decide, reusing the
+    /// codec's skip vector where the ask derived it.
+    Declined { vector: SkipVector },
+    /// Taken but for its chroma: the stored cells did not settle it and no
+    /// samples were at hand; only the chroma sample test is left.
+    NeedsChroma,
+}
+
 impl<B: CodecBackend> Encoder<B> {
     /// The skip test of leaf `node`: tested (unless its superblock already
     /// was, [`Self::early_static_superblock`]), and where it passes armed
@@ -262,7 +299,7 @@ impl<B: CodecBackend> Encoder<B> {
             None if self.early_static.declined == Some(*node) => return None,
             None => {
                 let pictures = (source, reference, Some(&mut *recon));
-                self.static_skip_test(node, frame, pictures, (static_block, 0))?
+                self.static_skip_test(node, frame, pictures, (static_block, 0), None)?
             }
         };
         if refresh.is_some_and(|window| !window.allows(node, skip.vector)) {
@@ -352,16 +389,22 @@ impl<B: CodecBackend> Encoder<B> {
         frame: &FrameInputs<'_>,
         (source, reference, recon): (&Source<'_>, &Picture, Option<&mut Picture>),
         (static_block, after_run): (bool, usize),
+        prior: Option<RefinedOffer>,
     ) -> Option<AcceptedSkip> {
-        // Off, the refined test is not called at all.
-        let refined = static_block && self.frame_decision_params.refined_skip >= 0.5;
-        let pictures = Some((source, reference));
-        if let Some(skip) = refined
-            .then(|| self.refined_skip(node, frame, pictures, (static_block, after_run)))
-            .flatten()
-        {
-            return Some(skip);
-        }
+        // The fast path's own accept first, where the coding reads the
+        // refined rule (off, the refined test is not called at all), not
+        // again where an earlier offer of the block settled it (`prior`).
+        let known_vector = match prior {
+            Some(RefinedOffer::Declined { vector }) => vector,
+            _ if !self.static_evidence.refined() => SkipVector::Unknown,
+            _ => {
+                match self.refined_skip(node, frame, Some((source, reference)), after_run, prior) {
+                    RefinedOffer::Accepted(skip) => return Some(skip),
+                    RefinedOffer::Declined { vector } => vector,
+                    RefinedOffer::NeedsChroma => SkipVector::Unknown,
+                }
+            }
+        };
         let params = &self.frame_decision_params;
         let within_noise = params.noise_skip > 0.
             && self.layer.noise_map.explains(
@@ -376,15 +419,16 @@ impl<B: CodecBackend> Encoder<B> {
             // The noise skip is of the zero vector: in a run only where
             // that is the codec's skip vector (elsewhere the syntax
             // decides, `CodecBackend::arm_skip`).
-            let joins =
-                recon.is_some() || self.backend.skip_vector(node, after_run) == Some(Mv::ZERO);
+            let joins = recon.is_some()
+                || known_vector.or_derive(|| self.backend.skip_vector(node, after_run))
+                    == Some(Mv::ZERO);
             return joins.then_some(AcceptedSkip {
                 within_noise: true,
                 ..AcceptedSkip::default()
             });
         }
         let offer = (static_block, after_run, recon.is_some());
-        let candidate = self.skip_candidate(node, frame, offer)?;
+        let candidate = self.skip_candidate(node, frame, offer, known_vector)?;
         let scales = self.static_scale(static_block, candidate.early)?;
         let bounds = self.frame_static_bounds(scales)?;
         if !static_test::covers(node) {
@@ -412,7 +456,8 @@ impl<B: CodecBackend> Encoder<B> {
     /// The refined background (`decision.refined_skip`; owner, 2026-12-03:
     /// static background "should become a quick check and memcpy, once
     /// refined"): a block whose every cell is refined at this coding's step
-    /// (`static_block` under the refined rule, `decision::is_static`), whose
+    /// (`decision::refined_static`, with still neighbours and zero analysis
+    /// vectors), whose
     /// codec skip vector (`CodecBackend::skip_vector`, `after_run` for a
     /// skip run's member) is zero, and whose chroma cells' zero-vector SADs
     /// the analysis stored against the same reference are within the
@@ -437,36 +482,55 @@ impl<B: CodecBackend> Encoder<B> {
         node: &Block,
         frame: &FrameInputs<'_>,
         pictures: Option<(&Source<'_>, &Picture)>,
-        (static_block, after_run): (bool, usize),
-    ) -> Option<AcceptedSkip> {
+        after_run: usize,
+        prior: Option<RefinedOffer>,
+    ) -> RefinedOffer {
         let params = self.frame_decision_params;
-        // Offered on the refined rule's evidence alone, on a still camera
-        // (a flat area passes the zero-vector tests while the camera
-        // moves, as for the early test), at no finer quantizer than the
-        // frame's the rule judged it at.
-        if !static_block
-            || params.refined_skip < 0.5
-            || !self.static_evidence.refined()
-            || !self.early_static.still_camera
-            || self.leaf_qp_offset(node) < 0
-        {
-            return None;
-        }
-        // The codec's own skip, at the zero vector: `None` is no such skip
-        // here (another reference, a bi-predicted merge candidate).
-        if self.backend.skip_vector(node, after_run) != Some(Mv::ZERO) {
-            return None;
+        // A block an earlier ask left needing its chroma samples passed
+        // every other test then; nothing has been coded since.
+        let chroma_only = prior == Some(RefinedOffer::NeedsChroma);
+        // The skip vector is zero past this point.
+        let declined = RefinedOffer::Declined {
+            vector: SkipVector::Derived(Some(Mv::ZERO)),
+        };
+        if !chroma_only {
+            // Offered on the refined rule's evidence alone, on a still
+            // camera (a flat area passes the zero-vector tests while the
+            // camera moves, as for the early test), at no finer quantizer
+            // than the frame's the rule judged it at.
+            if params.refined_skip < 0.5
+                || !refined_static::<B>(&self.static_evidence, node)
+                || !self.early_static.still_camera
+                || self.leaf_qp_offset(node) < 0
+            {
+                return RefinedOffer::Declined {
+                    vector: SkipVector::Unknown,
+                };
+            }
+            // The codec's own skip, at the zero vector: `None` is no such
+            // skip here (another reference, a bi-predicted merge candidate).
+            let vector = self.backend.skip_vector(node, after_run);
+            if vector != Some(Mv::ZERO) {
+                return RefinedOffer::Declined {
+                    vector: SkipVector::Derived(vector),
+                };
+            }
         }
         // Chroma: the stored cells, against the reference the skip copies;
         // where they do not settle it, the chroma 4x4 test on the samples
         // when they are at hand.
-        let limits = self.refined_limits(params.static_skip_chroma_scale)?;
+        let Some(limits) = self.refined_limits(params.static_skip_chroma_scale) else {
+            return declined;
+        };
         let stored = frame
             .pre
-            .filter(|_| frame.on_reference)
+            .filter(|_| frame.on_reference && !chroma_only)
             .and_then(|pre| pre.residual().chroma_cells())
             .and_then(|cells| static_test::stored_chroma_cells_implied(node, cells, limits))
             .flatten();
+        if stored.is_none() && pictures.is_none() {
+            return RefinedOffer::NeedsChroma;
+        }
         let chroma = stored.or_else(|| {
             let (source, reference) = pictures?;
             static_test::planes_within(
@@ -481,10 +545,14 @@ impl<B: CodecBackend> Encoder<B> {
         // Counted with the noise skips for rate control's skip-aware
         // budget where the preset keeps that share (`decision.noise_skip`):
         // a refined block is at least as cheap as a noise-skipped one.
-        (chroma == Some(true)).then(|| AcceptedSkip {
-            within_noise: params.noise_skip > 0.,
-            ..AcceptedSkip::default()
-        })
+        if chroma == Some(true) {
+            RefinedOffer::Accepted(AcceptedSkip {
+                within_noise: params.noise_skip > 0.,
+                ..AcceptedSkip::default()
+            })
+        } else {
+            declined
+        }
     }
 
     /// [`Self::static_limits`] at luma scale 1 and `chroma_scale`, kept
@@ -559,6 +627,7 @@ impl<B: CodecBackend> Encoder<B> {
         node: &Block,
         frame: &FrameInputs<'_>,
         (static_block, after_run, predictable): (bool, usize, bool),
+        known_vector: SkipVector,
     ) -> Option<SkipCandidate> {
         let params = &self.frame_decision_params;
         let early_on = params.early_skip > 0.;
@@ -589,9 +658,8 @@ impl<B: CodecBackend> Encoder<B> {
         if still == Some(false) {
             return None;
         }
-        let vector = self
-            .backend
-            .skip_vector(node, after_run)
+        let vector = known_vector
+            .or_derive(|| self.backend.skip_vector(node, after_run))
             .unwrap_or(Mv::ZERO);
         if vector == Mv::ZERO {
             let still = still.unwrap_or_else(|| self.still_offer(node, early, static_block));
@@ -769,12 +837,12 @@ impl<B: CodecBackend> Encoder<B> {
         {
             return None;
         }
-        let static_block = is_static::<B>(&self.static_evidence, frame.pre, sb);
+        let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, sb));
         if !self.may_offer_static(sb, static_block, true) {
             return None;
         }
         let pictures = (source, reference, Some(recon));
-        let test = self.static_skip_test(sb, frame, pictures, (static_block, 0));
+        let test = self.static_skip_test(sb, frame, pictures, (static_block, 0), None);
         if test.is_none() {
             self.early_static.declined = Some(*sb);
         }

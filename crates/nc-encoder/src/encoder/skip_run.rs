@@ -22,10 +22,11 @@
 //! reads such a frame: it is not deblocked and its error is not measured.
 
 use super::decision_replay::{Node, Step};
+use super::static_skip::RefinedOffer;
 use super::{Encoder, FrameInputs};
 use crate::backend::CodecBackend;
 use crate::coded_blocks::{Carry, CarrySource, CodedBlock};
-use crate::decision::{is_static, leaf_extent};
+use crate::decision::leaf_extent;
 use crate::mv::Mv;
 use crate::partition::Block;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
@@ -135,6 +136,7 @@ impl<B: CodecBackend> Encoder<B> {
         frame: &FrameInputs<'_>,
         (source, reference): (&Source<'_>, &Picture),
         (run, static_block): (&SkipRun, bool),
+        refined: Option<RefinedOffer>,
     ) -> bool {
         // The free level first: a superblock that is not offered the skip
         // needs no quantizer offset computed for the join.
@@ -143,7 +145,7 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let offer = (static_block, run.count);
         let pictures = (source, reference, None);
-        let Some(skip) = self.static_skip_test(sb, frame, pictures, offer) else {
+        let Some(skip) = self.static_skip_test(sb, frame, pictures, offer, refined) else {
             return false;
         };
         debug_assert_eq!(skip.vector, Mv::ZERO, "a run member is a zero-vector skip");
@@ -151,33 +153,24 @@ impl<B: CodecBackend> Encoder<B> {
         true
     }
 
-    /// The static decision of superblock `sb` as a run candidate
-    /// (`decision::is_static`): asked once, for both offers
-    /// ([`Self::joins_refined_run`], then [`Self::joins_skip_run`]), as
-    /// nothing is coded between them.
-    pub(super) fn run_static(&self, sb: &Block, frame: &FrameInputs<'_>) -> bool {
-        is_static::<B>(&self.static_evidence, frame.pre, sb)
-    }
-
     /// Whether superblock `sb` joins `run` as a refined block
     /// (`decision.refined_skip`, `static_skip.rs` `refined_skip`): the
     /// analysis' refined test alone, before its source is fetched, which a
-    /// refined member never reads. The same offer conditions as
-    /// [`Self::joins_skip_run`]; a superblock this declines is asked that.
-    pub(super) fn joins_refined_run(
+    /// refined member never reads; a superblock this declines is asked
+    /// [`Self::joins_skip_run`]. Asked only where the coding reads the
+    /// refined rule (`StaticEvidence::refined`, decided once a coding).
+    /// The ask's classification, which [`Self::joins_skip_run`] reads.
+    pub(super) fn refined_run_offer(
         &mut self,
         sb: &Block,
         frame: &FrameInputs<'_>,
-        (run, static_block): (&SkipRun, bool),
-    ) -> bool {
-        if self.frame_decision_params.refined_skip < 0.5 {
-            return false;
+        run: &SkipRun,
+    ) -> RefinedOffer {
+        let offer = self.refined_skip(sb, frame, None, run.count, None);
+        if let RefinedOffer::Accepted(skip) = offer {
+            self.note_noise_skip(sb, skip);
         }
-        let Some(skip) = self.refined_skip(sb, frame, None, (static_block, run.count)) else {
-            return false;
-        };
-        self.note_noise_skip(sb, skip);
-        true
+        offer
     }
 
     /// Superblock `sb` joins `run`, its partition and decision recorded for

@@ -9,8 +9,10 @@ use super::frame_schedule::camera_displacement;
 use super::rd_split;
 use super::recon_analysis::measured_against;
 use super::skip_run::SkipRun;
+use super::static_skip::RefinedOffer;
 use super::{CodingPictures, Encoder, FrameInputs, FramePictures, StopRule, StoppedCoding};
 use crate::backend::{CodecBackend, FramePlan, FrameType};
+use crate::decision::is_static;
 use crate::fine_floor::GatedFloor;
 use crate::in_frame_rate::{FrameStart, watch_grid, watches_rows};
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
@@ -350,6 +352,10 @@ impl<B: CodecBackend> Encoder<B> {
         // common case): taken once, not per superblock, which for H.264's
         // macroblock superblocks was ~100 instructions per macroblock.
         let every_fetch = frame_source.every_fetch();
+        // Whether a superblock may join a skip run as a refined member: one
+        // test a coding, so a coding on the scene rule asks nothing more
+        // per superblock.
+        let refined_runs = skip_runs.is_some() && self.static_evidence.refined();
         'rows: for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
@@ -366,12 +372,16 @@ impl<B: CodecBackend> Encoder<B> {
                 }
                 // A refined run member reads no source (`skip_run.rs`): it is
                 // not fetched for it.
-                let run_static =
-                    skip_runs.is_some() && inter.is_some_and(|frame| self.run_static(&sb, frame));
-                let refined_member = run_static
-                    && inter.is_some_and(|frame| {
-                        self.joins_refined_run(&sb, frame, (&run, run_static))
-                    });
+                // The static decision (`decision::is_static`), asked once
+                // for both run offers: nothing is coded between them.
+                let run_static = skip_runs.is_some()
+                    && inter
+                        .and_then(|frame| frame.pre)
+                        .is_some_and(|pre| is_static::<B>(pre, &sb));
+                let refined_offer = refined_runs
+                    .then(|| inter.map(|frame| self.refined_run_offer(&sb, frame, &run)))
+                    .flatten();
+                let refined_member = matches!(refined_offer, Some(RefinedOffer::Accepted(_)));
                 let fetched;
                 let coded_source = match &every_fetch {
                     Some(source) => Some(source),
@@ -386,7 +396,13 @@ impl<B: CodecBackend> Encoder<B> {
                     let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);
                     let joins = refined_member
                         || coded_source.is_some_and(|source| {
-                            self.joins_skip_run(&sb, frame, (source, reference), (&run, run_static))
+                            self.joins_skip_run(
+                                &sb,
+                                frame,
+                                (source, reference),
+                                (&run, run_static),
+                                refined_offer,
+                            )
                         });
                     if joins {
                         self.extend_skip_run(&mut run, sb, unit_index);
@@ -452,7 +468,6 @@ impl<B: CodecBackend> Encoder<B> {
                     shapes,
                     lambda_headroom: plan.lambda_scale,
                     step,
-                    copies: &self.static_evidence,
                     leaf_bits: OnceCell::new(),
                     margins: RefCell::default(),
                     // The label dump records the value network's inputs; the

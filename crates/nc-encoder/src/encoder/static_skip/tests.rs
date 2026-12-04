@@ -150,10 +150,10 @@ fn only_the_codecs_zero_skip_is_a_refined_copy() {
         encoder.backend.vector = vector;
         encoder.backend.asked = 0;
         let pictures = Some((&source, &picture));
-        let skip = encoder.refined_skip(&block, &frame, pictures, (true, after_run));
+        let skip = encoder.refined_skip(&block, &frame, pictures, after_run, None);
         // The gates before the vector passed: the codec was asked.
         assert_eq!(encoder.backend.asked, 1, "{vector:?} after {after_run}");
-        skip.is_some()
+        matches!(skip, RefinedOffer::Accepted(_))
     };
     // The control: the codec's skip at the zero vector is taken, alone and
     // as a run member.
@@ -180,9 +180,15 @@ fn the_run_path_declines_a_member_without_the_codecs_zero_skip() {
     for vector in [None, Some(Mv::from_full_pel(0, 1))] {
         encoder.backend.vector = vector;
         encoder.backend.asked = 0;
-        let skip = encoder.refined_skip(&block, &frame, None, (true, 2));
+        let skip = encoder.refined_skip(&block, &frame, None, 2, None);
         assert_eq!(encoder.backend.asked, 1, "{vector:?}: the codec was asked");
-        assert!(skip.is_none(), "{vector:?}");
+        // Declined with the vector the codec gave, for the next offer.
+        assert_eq!(
+            skip,
+            RefinedOffer::Declined {
+                vector: SkipVector::Derived(vector)
+            }
+        );
     }
 }
 
@@ -263,9 +269,10 @@ fn a_refined_copy_counts_for_rate_control_as_a_noise_skip() {
         encoder.frame_decision_params.noise_skip = noise_skip;
         encoder.layer.noise_skipped_area = 0;
         let pictures = Some((&source, &picture));
-        let skip = encoder
-            .refined_skip(&block, &frame, pictures, (true, 0))
-            .expect("a refined copy");
+        let RefinedOffer::Accepted(skip) = encoder.refined_skip(&block, &frame, pictures, 0, None)
+        else {
+            panic!("a refined copy");
+        };
         encoder.note_noise_skip(&block, skip);
         assert_eq!(
             encoder.layer.noise_skipped_area, area,

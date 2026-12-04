@@ -118,20 +118,37 @@ impl QuarterStage {
 
 /// Size of the pre-analysis statistics grid (8x8 luma blocks).
 pub(crate) const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
-/// Whether `block` is static for coding (docs/handoff/static-detect.md
-/// "The static decision"), by the coding's rule ([`StaticEvidence`]).
-/// With the refined fast path on (`decision.refined_skip`): every 8x8 cell
-/// of the block is refined, its reference already as good as this frame's
-/// quantizer would make it (and on dark cells within a fraction of their
-/// mean luma; `nc_analysis::refined`; owner, 2026-12-03: static only on
-/// "fully refined" background, "at the current QP"), its left and top
-/// neighbours are still ([`StaticEvidence::neighbours_still`]), and the
-/// analysis found zero the best vector of every 16x16 square it covers.
-/// Without it: no cell changed beyond the noise since the reference's
-/// source (the scene's flag; the rungs where `decision.early_skip` takes
-/// static blocks before the plan). The planner's static node, the static
-/// skip's offer and the RD split read it. Blocks reaching outside the
-/// analysed picture are never static.
+/// Whether `block` is static for coding: no cell of it changed beyond the
+/// noise since the reference's source (the scene's flag). The planner's
+/// static node, the static skip's offer (the early test's free gate) and
+/// the RD split read it. Blocks reaching outside the analysed picture are
+/// never static.
+///
+/// Not the refined rule ([`refined_static`]): that decides only the
+/// refined fast path's own accept (`static_skip.rs` `refined_skip`). Read
+/// by every reader in its place (2026-12-04), it took main's free early
+/// offer from blocks the scene calls static but the coding's step does not
+/// call refined, which then went through the full decision: about 0.5 M
+/// instructions a T2 frame of extra coding work on a moving 1080p clip
+/// (`frame_cost`, H.264 veryfast, `crowd_mot17_09`). Owner, 2026-12-04: "no
+/// rules are absolute, the ultimate goal is to improve the speed/quality
+/// frontier".
+#[inline]
+pub(crate) fn is_static<B: CodecBackend>(pre: &PreAnalysis, block: &Block) -> bool {
+    let ((col, row), (columns, rows)) = analysis_cells::<B>(block);
+    pre.scene().all_static(col, row, columns, rows)
+}
+
+/// Whether `block` is refined background, the refined fast path's accept
+/// (docs/handoff/static-detect.md "The static decision"): every 8x8 cell
+/// of it refined, its reference already as good as this frame's quantizer
+/// would make it (and on dark cells within a fraction of their mean luma,
+/// its signed change within a fraction of its limit; `nc_analysis::
+/// refined`; owner, 2026-12-03: static only on "fully refined" background,
+/// "at the current QP"), the analysis' best vector zero on every 16x16
+/// square it covers, and its left and top neighbours still
+/// ([`StaticEvidence::neighbours_still`]). False where the coding does not
+/// read the refined rule.
 ///
 /// Whole-pool H.264 records (162 clips, rungs 300 and 800, medium,
 /// referenced frames; truth: main's full path coded a zero-vector
@@ -141,29 +158,12 @@ pub(crate) const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
 /// mistakes 0.041 % (0.040 / 0.042 % on the two family halves). Without the
 /// neighbours: 34.7 % at 0.197 %. With analysis-zero neighbours in their
 /// place: 26.2 % at 0.088 %. The per-cell tests are read from flags
-/// [`StaticEvidence`] computes once per coding: asked of every node by
-/// several readers, evaluated per call they cost a moving clip about 3 %
-/// of its instructions (`frame_cost`, H.264 veryfast, ducks, 093f6729e).
+/// [`StaticEvidence`] computes once per coding.
 #[inline]
-pub(crate) fn is_static<B: CodecBackend>(
-    evidence: &StaticEvidence,
-    pre: Option<&PreAnalysis>,
-    block: &Block,
-) -> bool {
-    if evidence.refined() {
-        return refined_static::<B>(evidence, block);
+pub(crate) fn refined_static<B: CodecBackend>(evidence: &StaticEvidence, block: &Block) -> bool {
+    if !evidence.refined() {
+        return false;
     }
-    // The scene rule (the fast path off, off the analysed reference, a
-    // moving camera): the scene's flags read as main reads them, inlined
-    // into every reader, with no evidence built for the coding.
-    let ((col, row), (columns, rows)) = analysis_cells::<B>(block);
-    pre.is_some_and(|pre| pre.scene().all_static(col, row, columns, rows))
-}
-
-/// [`is_static`] under the refined rule: refined at this coding's step
-/// with zero vectors (one flag per unit, computed as the coding begins),
-/// then the coded neighbours.
-fn refined_static<B: CodecBackend>(evidence: &StaticEvidence, block: &Block) -> bool {
     let (first, extent) = analysis_cells::<B>(block);
     evidence.all_static(first, extent) && evidence.neighbours_still(first, extent)
 }

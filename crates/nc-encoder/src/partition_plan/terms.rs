@@ -56,7 +56,7 @@ impl<B: CodecBackend> Planner<'_, B> {
             self.distortion_reusing(&node, known, quadrants)
         });
         let noise_split = can_split && leaf.is_some() && self.noise_quarters_disagree(&node);
-        let is_static = leaf.is_some() && is_static::<B>(self.copies, self.pre, &node);
+        let is_static = leaf.is_some() && self.pre.is_some_and(|pre| is_static::<B>(pre, &node));
         // The selector's factor, as the plan applies it to the node and its
         // quadrants (not where the noise split or the static rule decides
         // before it).

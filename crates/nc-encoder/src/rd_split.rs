@@ -658,7 +658,9 @@ impl<B: CodecBackend> Encoder<B> {
         };
         let static_node = rd.static_nodes == StaticNodes::KeepPlan
             && !matches!(planned, Planned::Below(1..))
-            && is_static::<B>(&self.static_evidence, frame.and_then(|f| f.pre), node);
+            && frame
+                .and_then(|f| f.pre)
+                .is_some_and(|pre| is_static::<B>(pre, node));
         let (leaf, split) = match planned {
             Planned::Plan(Partition::Leaf(_)) => {
                 candidates.push(Candidate::Leaf);
