@@ -4,7 +4,16 @@ Fix for the H.264 regression since 81c79b7a3 (neda_manor, earth_to_space and rva
 coded without temporal layers). External review:
 `~/nanocodec-data/work/astra-review-compensable-fix-20261204.md` (findings 1-5).
 
-## Update 2026-12-04 late: sampled evidence (rebased on main 2dab6241e)
+## Update 2026-12-04 late: sampled evidence (rebased on main 591f4e75a)
+
+On main 591f4e75a (rebased; streams of the head and of main identical to the
+2dab6241e-based builds on the nine clips x 3 presets x 2 rates, 54/54 each, so the tables
+below stand): cost vs main 591f4e75a, H.264 veryfast crowd_mot17_09 +0.01 %,
+static_chirla_s000c3_noise_high +0.07 % (streams identical); HEVC and AV1 medium on both
+clips streams identical, -0.03 to -0.08 % (layout); preset_identity.py 387/387 identical;
+clippy clean; tests pass (nc-analysis + nc-encoder all, nc-cli `static_recovery::` +
+`scene_change::` 24, nc-checkasm 19).
+
 
 Second review: `~/nanocodec-data/work/astra-review-compensable-fix-2-20261204.md`
 (verdict: keep the narrower change and the residual's removal; findings 1, 3, 4 applied
