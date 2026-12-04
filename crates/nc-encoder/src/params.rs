@@ -73,14 +73,6 @@ pub enum ParamError {
         /// Accepted range.
         max: f32,
     },
-    /// A deprecated parameter ([`RetiredParam`]) set to a value other than
-    /// its off value or a former default.
-    Retired {
-        /// The deprecated parameter.
-        retired: RetiredParam,
-        /// Requested value.
-        value: f32,
-    },
 }
 
 impl fmt::Display for ParamError {
@@ -97,11 +89,6 @@ impl fmt::Display for ParamError {
                 min,
                 max,
             } => write!(f, "parameter {name} = {value} outside {min}..={max}"),
-            Self::Retired { retired, value } => write!(
-                f,
-                "parameter {} = {value} is deprecated and its units no longer apply: set {} instead ({} = {} still switches the gate off)",
-                retired.name, retired.replacement, retired.name, retired.off
-            ),
         }
     }
 }
@@ -120,6 +107,8 @@ pub struct RetiredParam {
     pub defaults: &'static [f32],
     /// The parameter that replaced it.
     pub replacement: &'static str,
+    /// Why any other value is refused, for the configuration error.
+    pub refusal: &'static str,
 }
 
 impl RetiredParam {
@@ -150,6 +139,7 @@ pub const RETIRED_NOISE_GATE: [RetiredParam; 2] = [
         // v0.12.0's H.264 preset value, and the engine default until 2026-12-04.
         defaults: &[1.8, 1.3],
         replacement: "layers.adaptive_noise_max_motion",
+        refusal: "layers.adaptive_max_noise_residual is deprecated and its units no longer apply: set layers.adaptive_noise_max_motion instead (64 still switches the noisy-still gate off; 1.3 and 1.8 have no effect; any other value is refused)",
     },
     RetiredParam {
         name: "layers.adaptive_noise_compensable",
@@ -157,8 +147,25 @@ pub const RETIRED_NOISE_GATE: [RetiredParam; 2] = [
         // v0.12.0's engine default, and the one until 2026-12-04.
         defaults: &[0.2, 0.03],
         replacement: "layers.adaptive_noise_max_motion",
+        refusal: "layers.adaptive_noise_compensable is deprecated and its units no longer apply: set layers.adaptive_noise_max_motion instead (0 still switches the noisy-still gate off; 0.03 and 0.2 have no effect; any other value is refused)",
     },
 ];
+
+/// The refusal of the first deprecated parameter ([`RETIRED_NOISE_GATE`])
+/// `overrides` sets to a value it does not accept; the configuration
+/// boundary reports it (`ConfigError::Unsupported`), leaving
+/// [`ParamError`] as v0.12.0 published it.
+#[must_use]
+pub fn retired_refusal(overrides: &ParamOverrides) -> Option<&'static str> {
+    RETIRED_NOISE_GATE
+        .iter()
+        .find(|retired| {
+            overrides
+                .get(retired.name)
+                .is_some_and(|value| !retired.accepts(value))
+        })
+        .map(|retired| retired.refusal)
+}
 
 impl PartialEq for ParamError {
     fn eq(&self, other: &Self) -> bool {
@@ -277,11 +284,6 @@ impl ParamOverrides {
                     min: spec.min,
                     max: spec.max,
                 });
-            }
-            if let Some(&retired) = RETIRED_NOISE_GATE.iter().find(|r| r.name == name)
-                && !retired.accepts(value)
-            {
-                return Err(ParamError::Retired { retired, value });
             }
         }
         Ok(())
@@ -783,10 +785,11 @@ mod tests {
 
     #[test]
     fn retired_noise_gate_limits_load_only_off_or_as_former_defaults() {
-        let load = |name: &str, value: f32| {
+        let refusal = |name: &str, value: f32| {
             let mut o = ParamOverrides::default();
             o.set(name, value);
-            o.validate(&engine_specs())
+            assert!(o.validate(&engine_specs()).is_ok(), "{name} = {value}");
+            retired_refusal(&o)
         };
         for (name, value) in [
             ("layers.adaptive_max_noise_residual", 64.0),
@@ -796,19 +799,16 @@ mod tests {
             ("layers.adaptive_noise_compensable", 0.03),
             ("layers.adaptive_noise_compensable", 0.2),
         ] {
-            assert!(load(name, value).is_ok(), "{name} = {value}");
+            assert_eq!(refusal(name, value), None, "{name} = {value}");
         }
         for (name, value) in [
             ("layers.adaptive_max_noise_residual", 2.1),
             ("layers.adaptive_noise_compensable", 0.1),
         ] {
-            let error = load(name, value).expect_err("a tuned value is refused");
-            assert!(matches!(error, ParamError::Retired { .. }), "{error}");
+            let message = refusal(name, value).expect("a tuned value is refused");
             assert!(
-                error
-                    .to_string()
-                    .contains("layers.adaptive_noise_max_motion"),
-                "{error}"
+                message.starts_with(name) && message.contains("layers.adaptive_noise_max_motion"),
+                "{message}"
             );
         }
     }

@@ -29,7 +29,7 @@ use crate::params::{
     AdaptParams, AnalysisParams, ChromaParams, DebugParams, DecisionParams, FilterParams,
     LayerParams, LtrParams, ParamOverrides, PersistParams, PlannerParams, RateParams, RefParams,
     RefreshParams, ResolutionParams, SceneParams, SpatialParams, StillParams, StructureParams,
-    engine_specs,
+    engine_specs, retired_refusal,
 };
 use crate::psy::ActivityMap;
 use crate::psy_rd::{PsyParams, SourceEnergies};
@@ -679,6 +679,10 @@ pub(super) fn validated_params<B: CodecBackend>(
     // Fixed-QP-only settings are checked whatever the stream's rate mode.
     let (fixed_qp_only, params) = params.split_prefix(FIXED_QP_PREFIX);
     fixed_qp_only.validate(&specs).map_err(ConfigError::Param)?;
+    // Deprecated v0.12.0 limits: off or a former default only (`RETIRED_NOISE_GATE`).
+    if let Some(refusal) = retired_refusal(&params).or_else(|| retired_refusal(&fixed_qp_only)) {
+        return Err(ConfigError::Unsupported(refusal));
+    }
     let (light, framed) = params.split_prefix(LIGHT_PREFIX);
     let (nonbase, ordinary) = framed.split_prefix(NONBASE_PREFIX);
     let (_, ordinary) = ordinary.split_prefix(KEY_PREFIX);

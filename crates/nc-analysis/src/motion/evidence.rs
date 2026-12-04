@@ -103,17 +103,12 @@ impl EvidenceLattice {
 
     /// Whether a picture of `size` (columns, rows) superblocks is labelled
     /// sparsely: it has at least [`MIN_SPARSE_SUPERBLOCKS`] and every phase
-    /// selects some of them (the offsets of its first [`LATTICE_SPACING`]
-    /// columns of its first two rows reach every residue), so that no
-    /// scheduled observation is empty.
+    /// selects some of them, so that no scheduled observation is empty. With
+    /// the row shift of half the spacing, two columns of two rows reach every
+    /// offset, and a single row that large has at least the spacing's
+    /// columns; one column reaches only half of them.
     fn is_sparse((cols, rows): (usize, usize)) -> bool {
-        let mut residues = 0u32;
-        for row in 0..rows.min(2) {
-            for col in 0..cols.min(LATTICE_SPACING) {
-                residues |= 1 << (Self::offset((col, row)) % LATTICE_SPACING);
-            }
-        }
-        cols * rows >= MIN_SPARSE_SUPERBLOCKS && residues == (1 << LATTICE_SPACING) - 1
+        cols * rows >= MIN_SPARSE_SUPERBLOCKS && cols >= LATTICE_SPACING / 2
     }
 }
 
@@ -248,6 +243,20 @@ impl Gains {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sparse_lattice_selects_superblocks_in_every_phase() {
+        for cols in 1..=20 {
+            for rows in 1..=20 {
+                let size = (cols, rows);
+                let selected = |phase: u32| {
+                    let lattice = EvidenceLattice::new(phase);
+                    (0..rows).any(|row| (0..cols).any(|col| lattice.contains((col, row), size)))
+                };
+                assert!((0..4).all(selected), "{size:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_tie_at_zero_sad_is_no_motion() {
