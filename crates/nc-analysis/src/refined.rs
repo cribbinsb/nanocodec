@@ -249,6 +249,13 @@ impl RefinedLimit {
         u32::from(sad) <= limit && drift <= limit * u32::from(self.drift_per_limit)
     }
 
+    /// Whether the signed change is bounded below the SAD (a drift
+    /// fraction under 1): only then does a cell need it measured.
+    #[must_use]
+    pub const fn bounds_drift(self) -> bool {
+        self.drift_per_limit < LUMA_ONE
+    }
+
     /// The step term, an 8x8 SAD: no cell above it is refined, whatever
     /// its luma.
     #[must_use]
@@ -327,5 +334,8 @@ mod tests {
                 .at(16.0)
                 .admits(128, 100 * 64, 128)
         );
+        // Only a bound under 1 needs the signed change measured.
+        assert!(limit.bounds_drift());
+        assert!(!RefinedRule::new(0.3, 0.1, 1.0, 0.0).at(16.0).bounds_drift());
     }
 }

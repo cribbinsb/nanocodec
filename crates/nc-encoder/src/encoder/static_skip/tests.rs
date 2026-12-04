@@ -84,7 +84,11 @@ fn still_picture() -> Picture {
 /// its own reconstruction): every cell refined, zero vectors, a still
 /// camera.
 fn still_analysis(picture: &Picture) -> FrameAnalysis {
-    let mut chain = SourceChain::new(Analyzer::new(SIDE, SIDE, nc_dsp::Dsp::new()).unwrap());
+    let mut analyzer = Analyzer::new(SIDE, SIDE, nc_dsp::Dsp::new()).unwrap();
+    // The refined rule's drift bound reads the signed changes, as an
+    // encoder with the fast path on asks (`construct.rs`).
+    analyzer.set_sum_diffs(true);
+    let mut chain = SourceChain::new(analyzer);
     let _ = chain.analyze(picture).unwrap();
     chain.analyze(picture).unwrap().clone()
 }

@@ -613,7 +613,7 @@ pub struct RefinedRow<'a> {
     blocks: &'a [BlockStats],
     /// Each cell's signed change, beside `blocks`' SADs: empty where
     /// pre-analysis did not measure it (no reference, or no coding reads a
-    /// drift bound: `PrePass::set_sum_diffs`), which reads as no drift.
+    /// drift bound: `PrePass::set_sum_diffs`).
     diffs: &'a [i16],
     limit: RefinedLimit,
 }
@@ -627,9 +627,16 @@ impl RefinedRow<'_> {
         let Some(block) = self.blocks.get(col) else {
             return false;
         };
-        // Not measured: the SAD and luma terms alone (the drift bound is
-        // off, or nothing reads this rule).
-        let diff = self.diffs.get(col).copied().unwrap_or(0);
+        // Not measured: the SAD and luma terms alone where the drift bound
+        // is off (|diff| <= SAD always holds); with the bound on, no cell
+        // is refined without its measurement (fail closed: a frame role
+        // whose settings turn the fast path on where the encoder's do not
+        // had its coherent changes pass unmeasured; review, 2026-12-04).
+        let diff = match self.diffs.get(col) {
+            Some(&diff) => diff,
+            None if !self.limit.bounds_drift() => 0,
+            None => return false,
+        };
         block
             .sad_prev()
             .is_some_and(|sad| self.limit.admits(sad, block.sum, diff))
