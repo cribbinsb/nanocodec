@@ -323,7 +323,7 @@ impl CavlcEncoder {
             let nc = self.luma_nc(&counts, index, 0, 0);
             let mut dc = [0; BLOCK_COEFFS];
             scan_levels(&res.luma_dc, &SCAN_4X4, &mut dc);
-            write_block(&mut self.out, &dc, nc);
+            info.luma_dc_coded = write_block(&mut self.out, &dc, nc) != 0;
         }
         for b8 in 0..4 {
             if (res.cbp_luma >> b8) & 1 == 0 {

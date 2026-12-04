@@ -527,7 +527,7 @@ impl CodecBackend for H264Backend {
                     primary: mb.ref_idx == 0 && mb.mvs.iter().all(|&mv| mv == mb.mvs[0]),
                     mv: mb.mvs[0],
                 }),
-                luma_residual: mb.cbp_luma != 0,
+                luma_residual: mb.codes_luma_residual(),
                 chroma_residual: mb.cbp_chroma != 0,
             })
     }

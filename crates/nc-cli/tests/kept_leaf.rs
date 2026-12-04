@@ -4,7 +4,10 @@
 //! against the key's reconstruction: a zero-vector block on an unchanged
 //! picture (no residual), a zero-vector block on a changed one (luma
 //! residual), a block moved by whole samples (its vector), and an intra
-//! block (no inter prediction). Each frame's `coded_skip_share`, read
+//! block (no inter prediction); then two residual edge cases: an intra
+//! block whose residual is a uniform offset (DC alone: H.264 `I_16x16`
+//! codes it outside the coded block pattern) and a zero-vector change below
+//! the largest quantizer's dead zone (no residual). Each frame's `coded_skip_share`, read
 //! after `commit_frame` as the engine reads it, is the share of its one
 //! leaf with no residual: all of it for the unchanged picture, none for the
 //! changed one.
@@ -147,6 +150,64 @@ fn check<B: CodecBackend>(codec: Codec) {
         (&changed, Some(&key)),
     );
     assert!(kept.inter.is_none(), "{codec:?}: {kept:?}");
+    // Intra DC over a flat picture: the first block predicts mid-grey, so
+    // the uniform offset is a DC-only luma residual.
+    let mut fresh = B::new(&config(codec, side)).unwrap();
+    let (kept, _, share) = coded(
+        &mut fresh,
+        (0, q),
+        PredictionMode::IntraDc,
+        (&flat(side, FLAT_OFFSET), None),
+    );
+    assert!(kept.luma_residual, "{codec:?} DC-only intra: {kept:?}");
+    assert!(share.abs() < f32::EPSILON, "{codec:?}: skip share {share}");
+    // The key's reconstruction with one level more of luma, at the zero
+    // vector and the largest quantizer: a residual of exactly one level,
+    // which quantises to zero, so no luma residual is coded.
+    let mut one_level = key.clone();
+    let mut luma = one_level.plane_mut(PlaneIndex::Y).view_mut();
+    for y in 0..luma.height() {
+        for v in luma.row_mut(y).iter_mut() {
+            *v = v.saturating_add(1);
+        }
+    }
+    let (kept, _, _) = coded(
+        &mut backend,
+        (5, max_quantizer(codec)),
+        PredictionMode::Inter(Mv::ZERO),
+        (&one_level, Some(&key)),
+    );
+    assert!(!kept.luma_residual, "{codec:?} all-zero levels: {kept:?}");
+}
+
+/// Luma above mid-grey by this much: a DC-only residual against a mid-grey
+/// prediction, well above any codec's step at [`quantizer`].
+const FLAT_OFFSET: u8 = 48;
+
+/// A `side`-square picture at mid-grey, its luma raised by `luma_offset`.
+fn flat(side: usize, luma_offset: u8) -> Picture {
+    let mut picture = Picture::new(side, side, 64).unwrap();
+    for plane in PlaneIndex::ALL {
+        let mut view = picture.plane_mut(plane).view_mut();
+        let value = if plane == PlaneIndex::Y {
+            128 + luma_offset
+        } else {
+            128
+        };
+        for y in 0..view.height() {
+            view.row_mut(y).fill(value);
+        }
+    }
+    picture
+}
+
+/// The codec's largest quantizer (`encoder/construct.rs` `max_quantizer`).
+fn max_quantizer(codec: Codec) -> u32 {
+    match codec {
+        Codec::Av1 | Codec::Vp9 | Codec::Av2 => 255,
+        Codec::Vvc => 63,
+        Codec::H264 | Codec::Hevc => 51,
+    }
 }
 
 fn config(codec: Codec, side: usize) -> EncoderConfig {
@@ -193,4 +254,35 @@ fn vp9_reports_what_it_coded() {
 #[test]
 fn av2_reports_what_it_coded() {
     check::<nc_av2::Av2Backend>(Codec::Av2);
+}
+
+#[test]
+fn h264_counts_an_intra_16x16_luma_dc_block_in_both_entropy_coders() {
+    // The first macroblock, intra DC (predicting mid-grey) over flat luma
+    // 176 and mid-grey chroma: an I_16x16 luma DC block with no AC and no
+    // chroma, outside the coded block pattern (§7.3.5.3). CABAC records its
+    // coded_block_flag, CAVLC its TotalCoeff. A mid-grey picture is the
+    // control: nothing to code.
+    for cavlc in [0.0, 1.0] {
+        for (offset, residual) in [(FLAT_OFFSET, true), (0, false)] {
+            let mut config = config(Codec::H264, 16);
+            config.params.set("h264.cavlc", cavlc);
+            let mut backend = nc_h264::H264Backend::new(&config).unwrap();
+            let (kept, _, share) = coded(
+                &mut backend,
+                (0, quantizer(Codec::H264)),
+                PredictionMode::IntraDc,
+                (&flat(16, offset), None),
+            );
+            let case = format!("cavlc {cavlc}, luma {}: {kept:?}", 128 + offset);
+            assert!(kept.inter.is_none(), "{case}");
+            assert_eq!(kept.luma_residual, residual, "{case}");
+            assert!(!kept.chroma_residual, "{case}");
+            let expected_share = if residual { 0.0 } else { 1.0 };
+            assert!(
+                (share - expected_share).abs() < f32::EPSILON,
+                "{case}: share {share}"
+            );
+        }
+    }
 }
