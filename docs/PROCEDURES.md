@@ -638,13 +638,14 @@ after each landing when it is merely stale (`run/land-logs/integration-sync.log`
 *Request:* send the coordinator the branch, `git log --oneline main..HEAD`, a short summary and
 what you verified; put any `Reverts:`/`Priced:`/`Exact:` trailers in first (messages are
 reviewed too). *Report:* Astra writes `~/nanocodec-data/work/astra-review-<name>.md` whose
-header (lines before the first blank) is the verdict (LAND, FIX FIRST or DO NOT LAND),
-`Reviewed: <base sha>..<head sha>` (full SHAs) and `Target: main`. *Record (coordinator, in
+first three lines are exactly the verdict (LAND, FIX FIRST or DO NOT LAND),
+`Reviewed: <base sha>..<head sha>` (full SHAs) and `Target: main`, then a blank line. *Record (coordinator, in
 the branch's worktree):* `python3 tools/dev/review_record.py record --report REPORT`; it
 refuses unless base, head and target are exactly the branch's. *land.sh checks* (with main's
 copy of the gate, early and again on the literal commit it swaps in): every commit's message
 and byte diff unchanged, no merge, same target, reviewed base an ancestor of main (a rebase
-over other files keeps the review), report unchanged and still LAND. *Owner override:*
+over other files keeps the review), report unchanged and still LAND; its own regenerated-examples commit holds only
+`nceval.site --outputs` copies, each equal to its source. *Owner override:*
 `land.sh --owner-override 'REASON'`, confirmed at a terminal, logged in `run/reviews/overrides.log`.
 
 The pre-land cargo calls build into one of two shared, warm target dirs,

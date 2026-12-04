@@ -3,7 +3,7 @@
 
     python3 tools/dev/review_record.py record   --report REPORT [--target main]
     python3 tools/dev/review_record.py check    [--target main] [--head SHA] [--generated SHA
-                                                 --generated-path PATH...]
+                                                 --generated-copy OUTPUT=SOURCE...]
     python3 tools/dev/review_record.py override --reason TEXT [--target main] [--head SHA] ...
     python3 tools/dev/review_record.py id       [--target main] [--head SHA] ...
 
@@ -21,10 +21,11 @@ message needs a new review. What survives an unrelated rebase: the target only m
 unchanged, i.e. upstream touched other files; a rebase over changes to the same files (new
 context, line numbers or blob ids) needs a new review. `--generated SHA` leaves out the one
 commit land.sh itself made on top (the usage pages' regenerated examples): it must be the
-head, have one parent, and touch only `--generated-path` paths.
+head, have one parent, and touch only declared copies (`--generated-copy OUTPUT=SOURCE`,
+from `python3 -m nceval.site --outputs`), each byte-identical to its source in the candidate.
 
-**The report** is a file `REVIEWER_DIR/astra-review-*.md` whose header (its lines up to the
-first blank line) the reviewer writes as:
+**The report** is a file `REVIEWER_DIR/astra-review-*.md` whose first three lines (then a
+blank line or the end) the reviewer writes exactly as, in this order:
 
     LAND                                  (or FIX FIRST, or DO NOT LAND)
     Reviewed: <base sha>..<head sha>      (both in full, 40 hex digits)
@@ -123,25 +124,36 @@ def commit_identity(commit: str) -> str:
     return digest.hexdigest()
 
 
-def generated_commit_ok(commit: str, head: str, paths: list[str]) -> str | None:
-    """Why `commit` is not land.sh's own regeneration commit on `head`, or None."""
+def blob(rev: str, path: str) -> str | None:
+    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{rev}:{path}"],
+                           capture_output=True, text=True)
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def generated_commit_ok(commit: str, head: str, copies: list[str]) -> str | None:
+    """Why `commit` is not land.sh's own regeneration commit on `head`, or None. `copies` are
+    `OUTPUT=SOURCE` pairs: each file the commit touches must be a declared OUTPUT whose content
+    is exactly its SOURCE's in the reviewed candidate (the commit's parent)."""
+    shown = commit[:SHOWN_DIGITS]
     if commit != head:
-        return f"the generated commit {commit[:SHOWN_DIGITS]} is not the head"
+        return f"the generated commit {shown} is not the head"
     if len(text("rev-list", "--parents", "-n1", commit).split()) != 2:
-        return f"the generated commit {commit[:SHOWN_DIGITS]} does not have exactly one parent"
-    if not paths:
-        return "a generated commit needs its allowed paths (--generated-path)"
-    touched = text("diff", "--name-only", "--no-renames", f"{commit}^1", commit).splitlines()
-    outside = [p for p in touched
-               if not any(p == a or p.startswith(a.rstrip("/") + "/") for a in paths)]
-    if outside:
-        return (f"the generated commit {commit[:SHOWN_DIGITS]} touches "
-                f"{', '.join(outside)}, outside {', '.join(paths)}")
+        return f"the generated commit {shown} does not have exactly one parent"
+    sources = dict(copy.split("=", 1) for copy in copies if "=" in copy)
+    if not sources:
+        return "a generated commit needs its declared copies (--generated-copy OUTPUT=SOURCE)"
+    for path in text("diff", "--name-only", "--no-renames", f"{commit}^1", commit).splitlines():
+        if path not in sources:
+            return f"the generated commit {shown} touches {path}, not a declared copy"
+        made, source = blob(commit, path), blob(f"{commit}^1", sources[path])
+        if made is None or made != source:
+            return (f"the generated commit {shown}'s {path} is not a copy of the candidate's "
+                    f"{sources[path]}")
     return None
 
 
 def identity(target: str, head: str = "HEAD", generated: str | None = None,
-             generated_paths: list[str] | None = None) -> Change:
+             generated_copies: list[str] | None = None) -> Change:
     """The change from the merge base of `target` and `head` to `head`."""
     head = text("rev-parse", "--verify", f"{head}^{{commit}}")
     base = text("merge-base", target, head)
@@ -154,7 +166,7 @@ def identity(target: str, head: str = "HEAD", generated: str | None = None,
                          "as per-commit diffs)")
     if generated:
         why = generated_commit_ok(text("rev-parse", "--verify", generated), head,
-                                  generated_paths or [])
+                                  generated_copies or [])
         if why:
             raise SystemExit(f"refused: {why}")
         commits = commits[:-1]
@@ -186,29 +198,21 @@ def designated(report: Path) -> str | None:
 
 
 def read_report(report: Path) -> Report:
-    """The report's header: the verdict, then `Reviewed: BASE..HEAD` and `Target: BRANCH`, each
-    exactly once, before its first blank line (leading blank lines skipped)."""
+    """The report's header, exactly three lines in this order: the verdict, `Reviewed:
+    BASE..HEAD` (full SHAs), `Target: BRANCH`; then a blank line or the end."""
     lines = report.read_text(errors="replace").splitlines()
-    while lines and not lines[0].strip():
-        lines.pop(0)
-    header = []
-    for line in lines:
-        if not line.strip():
-            break
-        header.append(line.strip())
-    if not header:
+    if not lines:
         raise SystemExit(f"refused: {report} is empty")
-    verdict = header[0].strip("#*").strip()
-    if verdict not in VERDICTS:
-        raise SystemExit(f"refused: {report}'s first line is {header[0]!r}, not a verdict "
+    if lines[0] not in VERDICTS:
+        raise SystemExit(f"refused: {report}'s first line is {lines[0]!r}, not a verdict "
                          f"({', '.join(VERDICTS)})")
-    reviewed = [m for m in map(REVIEWED_FIELD.fullmatch, header[1:]) if m]
-    targets = [m for m in map(TARGET_FIELD.fullmatch, header[1:]) if m]
-    if len(reviewed) != 1 or len(targets) != 1:
-        raise SystemExit(f"refused: {report.name}'s header (its lines before the first blank "
-                         "line) must hold exactly one `Reviewed: <base sha>..<head sha>` (full "
-                         "SHAs) and one `Target: <branch>` line after the verdict")
-    return Report(verdict, reviewed[0][1], reviewed[0][2], targets[0][1])
+    reviewed = REVIEWED_FIELD.fullmatch(lines[1]) if len(lines) > 1 else None
+    target = TARGET_FIELD.fullmatch(lines[2]) if len(lines) > 2 else None
+    if not reviewed or not target or (len(lines) > 3 and lines[3].strip()):
+        raise SystemExit(f"refused: {report.name}'s header must be exactly three lines: the "
+                         "verdict, `Reviewed: <base sha>..<head sha>` (full SHAs), "
+                         "`Target: <branch>`, then a blank line")
+    return Report(lines[0], reviewed[1], reviewed[2], target[1])
 
 
 def sha256(path: Path) -> str:
@@ -276,10 +280,10 @@ def refusal(found: dict | None, change: Change, target: str) -> str | None:
 
 
 def check(target: str, head: str = "HEAD", generated: str | None = None,
-          generated_paths: list[str] | None = None) -> str | None:
+          generated_copies: list[str] | None = None) -> str | None:
     """None when the designated reviewer's LAND stands for this exact change, else why not and
     what to do."""
-    change = identity(target, head, generated, generated_paths)
+    change = identity(target, head, generated, generated_copies)
     if not change.identity:
         return None
     path = record_path(change.identity)
@@ -300,11 +304,11 @@ def check(target: str, head: str = "HEAD", generated: str | None = None,
 
 
 def override(target: str, reason: str, head: str = "HEAD", generated: str | None = None,
-             generated_paths: list[str] | None = None) -> str:
+             generated_copies: list[str] | None = None) -> str:
     """The owner's bypass for this exact change, confirmed on the controlling terminal."""
     if not reason.strip():
         raise SystemExit("refused: an override needs a reason")
-    change = identity(target, head, generated, generated_paths)
+    change = identity(target, head, generated, generated_copies)
     try:  # read and write apart: a terminal opened "r+" in text mode is not seekable
         tty_in, tty_out = open("/dev/tty"), open("/dev/tty", "w")
     except OSError:
@@ -340,15 +344,17 @@ def main() -> int:
         else:
             p.add_argument("--head", default="HEAD", help="the exact commit judged")
             p.add_argument("--generated", help="the commit land.sh made on top (the head)")
-            p.add_argument("--generated-path", action="append", default=[],
-                           help="a path the generated commit may touch (repeatable)")
+            p.add_argument("--generated-copy", action="append", default=[],
+                           metavar="OUTPUT=SOURCE",
+                           help="a file the generated commit may write, as a copy of SOURCE "
+                                "(repeatable)")
         if name == "override":
             p.add_argument("--reason", required=True)
     a = ap.parse_args()
     if a.step == "record":
         print(record(a.target, a.report))
         return 0
-    common = (a.target, a.head, a.generated, a.generated_path)
+    common = (a.target, a.head, a.generated, a.generated_copy)
     if a.step == "id":
         print(identity(*common).identity)
     elif a.step == "check":
@@ -357,7 +363,7 @@ def main() -> int:
             print(f"land: {why}", file=sys.stderr)
             return 1
     else:
-        print(override(a.target, a.reason, a.head, a.generated, a.generated_path))
+        print(override(a.target, a.reason, a.head, a.generated, a.generated_copy))
     return 0
 
 

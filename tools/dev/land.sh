@@ -131,7 +131,7 @@ main() {
     # reviewed identity (review_record.py), so the trailer is added before the review, never
     # here after it.
     for sha in "${reverts[@]}"; do
-        git log -1 --format=%B | grep -q "Reverts: $sha" ||
+        names_revert "$sha" ||
             die "--reverts $sha: the message has no 'Reverts: $sha'; add it before the review" \
                 "(git commit --amend --trailer 'Reverts: $sha'): the message is reviewed too"
     done
@@ -175,10 +175,10 @@ main() {
         if git update-ref -m "land.sh: $branch" "refs/heads/$target" "$final" "$base" 2>/dev/null; then
             rm -f -- "$generated_record"
             printf '== landed %s on %s in %ds (verify beside: land.sh --verify)\n' \
-                "$(git log --oneline -1 HEAD)" "$target" $((SECONDS - began))
-            conditions_notice "$base"
+                "$(git log --oneline -1 "$final")" "$target" $((SECONDS - began))
+            conditions_notice "$base" "$final"
             sync_integration_tree
-            prebuild_stream_build "$base"
+            prebuild_stream_build "$base" "$final"
             exit 0
         fi
         printf '== %s moved (attempt %d): rebasing again\n' "$target" "$attempt"
@@ -192,25 +192,23 @@ main() {
 # code with on Graviton (aws_measure.arm_reason: they waited 3-6 min for it, 2026-11-28);
 # the x86_64 release build is the base a timed screen (nceval.quick on c8i, the local
 # screen) times (5-7 min each, 2026-12-04). Detached: landing never waits for either.
-prebuild_stream_build() {
-    git diff --quiet "$1" HEAD -- $(python3 -c 'import sys; sys.path.insert(0, "tools/dev")
+prebuild_stream_build() {  # prebuild_stream_build BASE LANDED
+    git diff --quiet "$1" "$2" -- $(python3 -c 'import sys; sys.path.insert(0, "tools/dev")
 import chart_refresh; print(" ".join(chart_refresh.BUILD_INPUTS))') && return 0
     mkdir -p "$data_root/run"
-    local head
-    head=$(git rev-parse HEAD)
-    setsid nohup python3 tools/dev/aws_cpu_ab.py prebuild "$head" \
+    setsid nohup python3 tools/dev/aws_cpu_ab.py prebuild "$2" \
         >>"$data_root/run/prebuild.log" 2>&1 </dev/null &
-    setsid nohup python3 tools/dev/aws_cpu_ab.py prebuild --screen "$head" \
+    setsid nohup python3 tools/dev/aws_cpu_ab.py prebuild --screen "$2" \
         >>"$data_root/run/prebuild.log" 2>&1 </dev/null &
     printf '== aarch64 gate and x86_64 release builds of %s started in the background (%s)\n' \
-        "$(git rev-parse --short=9 HEAD)" "$data_root/run/prebuild.log"
+        "${2:0:9}" "$data_root/run/prebuild.log"
 }
 
 # Our benchmark conditions changed (the lock moved): every dev baseline point is stale.
 # Re-encode them once, centrally, now, instead of the next screen paying mid-task (owner,
 # 2026-11-25; tools/dev/rebaseline.py).
-conditions_notice() {
-    if ! git diff --quiet "$1" HEAD -- eval/tests/test_conditions_lock.py; then
+conditions_notice() {  # conditions_notice BASE LANDED
+    if ! git diff --quiet "$1" "$2" -- eval/tests/test_conditions_lock.py; then
         printf '\n!!! this landing changes our locked benchmark conditions\n'
         printf '!!! run NOW: systemd-run --user --scope -p MemoryMax=2G python3 tools/dev/rebaseline.py\n'
         printf '!!! (re-encodes every dev baseline point once; until then every screen re-encodes them)\n\n'
@@ -231,6 +229,19 @@ cargo_shim() {
 }
 
 die() { printf 'land: %s\n' "$*" >&2; exit 1; }
+
+# Whether HEAD's message has a `Reverts:` trailer (git's own trailer parsing, not a text
+# search) naming the same commit as $1.
+names_revert() {  # names_revert SHA
+    local wanted value
+    wanted=$(git rev-parse --verify --quiet "$1^{commit}") || wanted=$1
+    while IFS= read -r value; do
+        [[ -n "$value" ]] || continue
+        [[ "$(git rev-parse --verify --quiet "$value^{commit}" || printf '%s' "$value")" == "$wanted" ]] &&
+            return 0
+    done < <(git log -1 --format='%(trailers:key=Reverts,valueonly,unfold)' HEAD)
+    return 1
+}
 
 # Check logs older than LOG_DAYS, removed one by one.
 prune_logs() {
@@ -262,7 +273,8 @@ touches_same_files() {
 # TARGET's copy of review_record.py (a candidate cannot rewrite its own gate; the commit that
 # introduces it uses its own, once), early to fail fast and again (`final`) on the exact
 # commit swapped onto the target (its literal sha), leaving out only the regeneration commit
-# this lander made (its sha, checked to touch only SITE_OUTPUTS).
+# this lander made (its sha; each file it touches must be a declared copy, identical to its
+# source in the candidate).
 review_guard() {  # review_guard BASE COMMIT [final]
     local checker=$shim_dir/review_record.py exclude=() path
     if git cat-file -e "$1:tools/dev/review_record.py" 2>/dev/null; then
@@ -273,7 +285,7 @@ review_guard() {  # review_guard BASE COMMIT [final]
     fi
     if [[ -n "$generated" && "$2" == "$generated" ]]; then
         exclude=(--generated "$generated")
-        for path in "${SITE_OUTPUTS[@]}"; do exclude+=(--generated-path "$path"); done
+        for path in "${site_copies[@]}"; do exclude+=(--generated-copy "${path/$'\t'/=}"); done
     fi
     if [[ -n "$override" ]]; then
         [[ "${3:-}" == final ]] || return 0  # confirmed once, for the exact final change
@@ -337,18 +349,29 @@ priced_guard() {
 #: Author of the commits land.sh makes on a lander's branch (regenerated files).
 SITE_AUTHOR="land.sh <land.sh@nanocodec>"
 SITE_SUBJECT="docs: refresh the usage pages' example copies (python3 -m nceval.site)"
-#: What eval/nceval/site.py writes. (The results pages' data, web/results/data, is
-#: tools/bench/preview.py's, committed by whoever adds a report: never regenerated here.)
-SITE_OUTPUTS=(web/docs/examples)
+#: What eval/nceval/site.py writes: each copy and its source, tab-separated, as its
+#: `--outputs` declares them (read by regenerate_site). (The results pages' data,
+#: web/results/data, is tools/bench/preview.py's, committed by whoever adds a report: never
+#: regenerated here.)
+site_copies=()
 
 # The usage pages' example copies (eval/nceval/site.py), rewritten and committed on top of
 # the branch when the branch changes their sources since base $1, so they are never left
 # stale for the verifier to find. A failure to copy only warns.
 regenerate_site() {
     [[ -f eval/nceval/site.py ]] || return 0
+    local copy outputs=()
+    mapfile -t site_copies < <(cd eval && python3 -m nceval.site --outputs) && ((${#site_copies[@]})) || {
+        printf '== WARNING: python3 -m nceval.site --outputs failed: generated files not refreshed\n'
+        site_copies=(); return 0; }
     (cd eval && timed "docs examples" python3 -m nceval.site --changed-since "$1" >/dev/null) || {
         printf '== WARNING: python3 -m nceval.site failed: generated files not refreshed\n'; return 0; }
-    git add -A -- "${SITE_OUTPUTS[@]}"
+    # only the declared copies: never anything else under their directory (a local untracked
+    # file there, external review 2026-12-04, 3rd); a run that wrote nothing makes no commit
+    for copy in "${site_copies[@]}"; do
+        [[ -e "${copy%%$'\t'*}" ]] && outputs+=("${copy%%$'\t'*}")
+    done
+    ((${#outputs[@]})) && git add -- "${outputs[@]}"
     git diff --cached --quiet && return 0
     git -c core.hooksPath=/dev/null commit --quiet --author="$SITE_AUTHOR" -m "$SITE_SUBJECT"
     generated=$(git rev-parse HEAD)

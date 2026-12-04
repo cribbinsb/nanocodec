@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -167,7 +168,16 @@ def test_a_reset_soft_squash_onto_a_moved_head_is_refused_by_the_real_guard(toy)
     proc = subprocess.run(["bash", "tools/dev/land.sh", "--reverts", sha], cwd=tree, env=env,
                           text=True, capture_output=True, timeout=LAND_TIMEOUT_SECONDS)
     assert proc.returncode != 0 and "add it before the review" in proc.stderr
-    subprocess.run(["git", "commit", "-q", "--amend", "--no-edit", "--trailer", f"Reverts: {sha}"],
+    # a mention in prose is not the trailer (3rd review, 3)
+    subprocess.run(["git", "commit", "-q", "--amend", "-m",
+                    f"my change, squashed\n\nUnlike Reverts: {sha} last week, this one.\n\nX: y"],
+                   cwd=tree, env=env, check=True)
+    review(toy, tree)
+    proc = subprocess.run(["bash", "tools/dev/land.sh", "--reverts", sha], cwd=tree, env=env,
+                          text=True, capture_output=True, timeout=LAND_TIMEOUT_SECONDS)
+    assert proc.returncode != 0 and "add it before the review" in proc.stderr
+    subprocess.run(["git", "commit", "-q", "--amend", "-m",
+                    f"my change, squashed\n\nReverts: {git(repo, 'rev-parse', 'integ')}"],
                    cwd=tree, env=env, check=True)
     review(toy, tree)
     proc = subprocess.run(["bash", "tools/dev/land.sh", "--reverts", sha], cwd=tree, env=env,
@@ -291,23 +301,49 @@ def test_an_apply_then_revert_pair_still_needs_a_review(toy):
     assert result.returncode != 0 and "no review record" in result.stdout
 
 
-def test_the_generated_commit_land_sh_adds_after_the_review_is_left_out(toy):
+#: A stand-in for eval/nceval/site.py with its interface: `--outputs` declares the one copy
+#: (web/docs/examples/example.txt of f_g), a run writes it only when it is stale.
+SITE_STUB = """import sys
+from pathlib import Path
+if '--outputs' in sys.argv:
+    sys.exit(print('web/docs/examples/example.txt\\tf_g'))
+source, copy = Path('../f_g'), Path('../web/docs/examples/example.txt')
+if source.exists() and (not copy.exists() or copy.read_text() != source.read_text()):
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text(source.read_text())
+"""
+
+
+def test_the_generated_commit_holds_only_the_declared_copies(toy):
     """External review 2026-12-04: the site regeneration commits after the approval check;
-    the gate now checks the exact candidate before the swap, leaving out only that commit."""
+    the gate checks the exact candidate before the swap, leaving out only that commit.
+    3rd review, 1: land.sh staged the whole examples directory, so a local untracked file
+    there landed as a "generated example", even when the generator wrote nothing. Now only
+    the declared copies are staged, and a run that wrote nothing makes no commit."""
     tmp, repo, env = toy
     (repo / "eval/nceval").mkdir(parents=True)
     (repo / "eval/nceval/__init__.py").write_text("")
-    (repo / "eval/nceval/site.py").write_text(
-        "from pathlib import Path\n"
-        "out = Path('../web/docs/examples')\nout.mkdir(parents=True, exist_ok=True)\n"
-        "(out / 'example.txt').write_text(Path('../f_g').read_text() if Path('../f_g').exists()"
-        " else '')\n")
+    (repo / "eval/nceval/site.py").write_text(SITE_STUB)
     commit_all(repo, env, "site stub")
     tree = branch(toy, "generated", "f_g")
-    review(toy, tree)
-    [result] = land(toy, [tree], reviewed=False)
+    (tree / "web/docs/examples").mkdir(parents=True)
+    local = tree / "web/docs/examples/scratch.txt"
+    local.write_text("local notes")
+    [result] = land(toy, [tree])
     assert result.returncode == 0, result.stdout
     assert "usage pages' example copies" in git(repo, "log", "-1", "--format=%s", "integ")
+    assert git(repo, "show", "integ:web/docs/examples/example.txt") == "generated"
+    landed = git(repo, "ls-tree", "-r", "--name-only", "integ").splitlines()
+    assert "web/docs/examples/scratch.txt" not in landed
+    assert local.read_text() == "local notes"  # preserved, still untracked
+    # the copy is up to date: the next landing's generator writes nothing, so no commit
+    tree = branch(toy, "plain", "f_x")
+    (tree / "web/docs/examples/scratch.txt").write_text("other local notes")
+    [result] = land(toy, [tree])
+    assert result.returncode == 0, result.stdout
+    assert git(repo, "log", "-1", "--format=%s", "integ") == "plain"
+    assert "web/docs/examples/scratch.txt" not in git(
+        repo, "ls-tree", "-r", "--name-only", "integ").splitlines()
 
 
 def test_the_owner_override_needs_a_terminal_and_is_logged(toy):
@@ -365,12 +401,26 @@ def test_the_swap_lands_the_commit_checked_even_if_head_moves_after_the_check(to
         "    subprocess.run(['git', 'add', 'sneaked'], check=True)\n"
         "    subprocess.run(['git', 'commit', '-qm', 'sneaked'], check=True)\n"
         "sys.exit(rc)\n")
+    # 3rd review, 2: the announcement and the prebuilds named HEAD, not the landed commit
+    (repo / "tools/dev/chart_refresh.py").write_text("BUILD_INPUTS = ['f_m', 'sneaked']\n")
+    (repo / "tools/dev/aws_cpu_ab.py").write_text(
+        "import os, sys\n"
+        "with open(os.environ['PREBUILT'], 'a') as f:\n"
+        "    f.write(sys.argv[-1] + '\\n')\n")
     git(repo, "add", "-A")
     subprocess.run(["git", "commit", "-qm", "checker that moves HEAD"], cwd=repo, env=env,
                    check=True)
     tree = branch(toy, "moved", "f_m")
-    env.update(SNEAK_COUNTER=str(tmp / "calls"), REAL_CHECKER=str(REPO / "tools/dev/review_record.py"))
+    prebuilt = tmp / "prebuilt"
+    env.update(SNEAK_COUNTER=str(tmp / "calls"), PREBUILT=str(prebuilt),
+               REAL_CHECKER=str(REPO / "tools/dev/review_record.py"))
     reviewed = git(tree, "rev-parse", "HEAD")
     [result] = land(toy, [tree])
     assert git(tree, "log", "-1", "--format=%s") == "sneaked"  # HEAD did move
     assert git(repo, "rev-parse", "integ") == reviewed, result.stdout
+    assert f"== landed {reviewed[:7]}" in result.stdout, result.stdout
+    for _ in range(100):  # the two prebuilds are detached
+        if prebuilt.exists() and len(prebuilt.read_text().split()) == 2:
+            break
+        time.sleep(0.1)
+    assert prebuilt.read_text().split() == [reviewed, reviewed]

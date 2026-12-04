@@ -92,12 +92,12 @@ def test_the_reviewed_head_is_read_from_the_header_only(agent):
     parent = git(repo, "rev-parse", "HEAD~1")
     mentioned = reports / "astra-review-mention.md"
     mentioned.write_text(f"LAND\n\nCompared with {head}; reviewed {parent}.\n")
-    refused_record(repo, env, mentioned, "must hold exactly one `Reviewed:")
+    refused_record(repo, env, mentioned, "must be exactly three lines")
     other = write_report(reports, repo, "other", head=parent, body=f"Mentions {head}.\n")
     refused_record(repo, env, other, "reviewed head")
     short = reports / "astra-review-short.md"
     short.write_text(f"LAND\nReviewed: {parent[:9]}..{head[:9]}\nTarget: integ\n")
-    refused_record(repo, env, short, "must hold exactly one `Reviewed:")
+    refused_record(repo, env, short, "must be exactly three lines")
 
 
 def test_the_report_must_name_the_branchs_base_and_target(agent):
@@ -163,16 +163,37 @@ def test_a_merge_in_the_change_is_refused(agent):
     assert refused.returncode != 0 and "merge commit" in refused.stderr
 
 
-def test_the_generated_commit_left_out_must_touch_only_its_paths(agent):
+def test_the_generated_commit_left_out_holds_only_copies_of_their_sources(agent):
+    """External review 2026-12-04 (3rd, 1): the exemption covered a whole directory, whatever
+    the files in it were; now each file must be a declared copy, equal to its source."""
     repo, reports, env = agent
     assert tool(repo, env, "record", "--report", str(write_report(reports, repo, "x"))).returncode == 0
-    commit(repo, "mine.py", "x = 2\n")  # not a generated file
-    sha = git(repo, "rev-parse", "HEAD")
-    refused = tool(repo, env, "check", "--generated", sha, "--generated-path", "web/docs/examples")
-    assert refused.returncode != 0 and "outside web/docs/examples" in refused.stderr
+    copy = ("--generated-copy", "web/docs/examples/e.py=mine.py")
+    commit(repo, "other.py", "x = 2\n")  # not a declared copy
+    refused = tool(repo, env, "check", "--generated", git(repo, "rev-parse", "HEAD"), *copy)
+    assert refused.returncode != 0 and "touches other.py, not a declared copy" in refused.stderr
     git(repo, "reset", "-q", "--hard", "HEAD~1")
     (repo / "web/docs/examples").mkdir(parents=True)
-    commit(repo, "web/docs/examples/e.txt", "generated\n")
-    sha = git(repo, "rev-parse", "HEAD")
-    assert tool(repo, env, "check", "--generated", sha,
-                "--generated-path", "web/docs/examples").returncode == 0
+    commit(repo, "web/docs/examples/e.py", "not the source\n")
+    refused = tool(repo, env, "check", "--generated", git(repo, "rev-parse", "HEAD"), *copy)
+    assert refused.returncode != 0 and "is not a copy of the candidate's mine.py" in refused.stderr
+    git(repo, "reset", "-q", "--hard", "HEAD~1")
+    (repo / "web/docs/examples").mkdir(parents=True, exist_ok=True)
+    commit(repo, "web/docs/examples/e.py", "x = 1\n")
+    assert tool(repo, env, "check", "--generated", git(repo, "rev-parse", "HEAD"),
+                *copy).returncode == 0
+
+
+def test_the_header_is_exactly_the_three_lines_in_order(agent):
+    """External review 2026-12-04 (3rd, 3): swapped fields, extra header lines and a decorated
+    verdict were accepted."""
+    repo, reports, env = agent
+    head, base = git(repo, "rev-parse", "HEAD"), git(repo, "merge-base", "integ", "HEAD")
+    for name, header in (("swapped", f"LAND\nTarget: integ\nReviewed: {base}..{head}"),
+                         ("extra", f"LAND\nReviewed: {base}..{head}\nTarget: integ\nNote: x"),
+                         ("decorated", f"**LAND**\nReviewed: {base}..{head}\nTarget: integ"),
+                         ("leading", f"\nLAND\nReviewed: {base}..{head}\nTarget: integ")):
+        report = reports / f"astra-review-{name}.md"
+        report.write_text(header + "\n\nBody.\n")
+        made = tool(repo, env, "record", "--report", str(report))
+        assert made.returncode != 0, name
