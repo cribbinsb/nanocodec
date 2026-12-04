@@ -33,6 +33,8 @@ use nc_common::{Picture, PlaneIndex, Source, SourceFetch};
 
 use crate::source_reach::SourceReach;
 
+use crate::capability::{Support, unreachable_hook};
+
 use crate::config::{ConfigError, EncoderConfig};
 use crate::mv::Mv;
 pub use crate::node_trial::{NodeTrialParts, NodeTrialSummary};
@@ -44,6 +46,16 @@ use crate::structure::FrameReferences;
 /// most 3 samples across an edge (H.264, HEVC deblocking; SAO reads one
 /// more), with margin.
 pub const DEFAULT_LOOP_FILTER_REACH: usize = 8;
+
+/// The answer of [`CodecBackend::filter_superblock_row`] in a backend whose
+/// [`CodecBackend::row_filter`] is `None`.
+const WHOLE_PICTURE_FILTER: Support =
+    Support::Unsupported("the backend filters the whole picture (row_filter is None)");
+
+/// The answer of [`CodecBackend::filter_frame`] in a backend with a
+/// [`CodecBackend::row_filter`].
+const ROW_FILTER: Support =
+    Support::Unsupported("the backend filters superblock rows (row_filter is Some)");
 
 /// Kind of frame being coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -487,14 +499,33 @@ pub trait CodecBackend {
     /// Whether the current inter frame supports compound inter prediction
     /// ([`ReferenceChoice::Compound`], averaging [`ReferenceChoice::Primary`]
     /// and [`ReferenceChoice::Secondary`]; `AV1 §5.11.25`, `AV1 §7.11.3.15`).
+    ///
+    /// Read only where [`CodecBackend::COMPOUND`] is provided; `false` is
+    /// the answer of a backend without the family.
     fn supports_compound_reference(&self) -> bool {
         false
     }
+
+    /// Whether the backend implements compound prediction
+    /// ([`CodecBackend::supports_compound_reference`],
+    /// [`CodecBackend::compound_mode_bits`],
+    /// [`CodecBackend::encode_compound_block`]).
+    const COMPOUND: Support;
+
+    /// Whether the backend implements low-delay bi-prediction from the
+    /// primary reference at two vectors
+    /// ([`CodecBackend::supports_primary_pair`],
+    /// [`CodecBackend::pair_merge_candidates`],
+    /// [`CodecBackend::primary_pair_mode_bits`]); `decision.bi_pair` is
+    /// refused without it.
+    const PRIMARY_PAIR: Support;
 
     /// Whether the current inter frame supports low-delay bi-prediction from
     /// the primary reference at two vectors ([`ReferenceChoice::PrimaryPair`];
     /// HEVC/VVC generalised B slices). The engine tries it only with
     /// `decision.bi_pair`.
+    ///
+    /// Read only where [`CodecBackend::PRIMARY_PAIR`] is provided.
     fn supports_primary_pair(&self) -> bool {
         false
     }
@@ -506,6 +537,7 @@ pub trait CodecBackend {
     /// Only called when [`CodecBackend::supports_primary_pair`] is true.
     fn pair_merge_candidates(&mut self, block: &Block, out: &mut Vec<(Mv, ReferenceChoice)>) {
         let _ = (block, out);
+        unreachable_hook("pair_merge_candidates", Self::PRIMARY_PAIR)
     }
 
     /// The coded luma cost (as [`CodecBackend::final_coded_cost`]) of
@@ -531,7 +563,7 @@ pub trait CodecBackend {
     /// is true.
     fn primary_pair_mode_bits(&mut self, block: &Block, first_mv: Mv, second_mv: Mv) -> f32 {
         let _ = (block, first_mv, second_mv);
-        0.0
+        unreachable_hook("primary_pair_mode_bits", Self::PRIMARY_PAIR)
     }
 
     /// Estimated bits to signal compound inter prediction of `block` from
@@ -540,7 +572,7 @@ pub trait CodecBackend {
     /// [`CodecBackend::supports_compound_reference`] is true.
     fn compound_mode_bits(&mut self, block: &Block, primary_mv: Mv, secondary_mv: Mv) -> f32 {
         let _ = (block, primary_mv, secondary_mv);
-        0.0
+        unreachable_hook("compound_mode_bits", Self::COMPOUND)
     }
 
     /// The reference the following [`CodecBackend::mv_candidates`],
@@ -917,7 +949,7 @@ pub trait CodecBackend {
     /// arithmetic is monomorphised on it: for square-only backends a leaf's
     /// width is its height at compile time, so they keep the square path's
     /// cost (callgrind: the general width/height path cost H.264 +0.35%).
-    const RECTANGULAR_LEAVES: bool = false;
+    const RECTANGULAR_LEAVES: Support;
 
     /// The rectangular partitions (`shape.rs`) this backend can code for
     /// square `node` of the current frame as leaves, besides the quadtree
@@ -937,7 +969,7 @@ pub trait CodecBackend {
     /// symbol of the node and its leaves), for partition planning.
     fn shape_bits(&self, node: &Block, shape: crate::PartitionShape) -> f32 {
         let _ = (node, shape);
-        0.0
+        unreachable_hook("shape_bits", Self::RECTANGULAR_LEAVES)
     }
 
     /// Record that square `node` is partitioned as `shape`; called instead
@@ -946,7 +978,7 @@ pub trait CodecBackend {
     /// from [`CodecBackend::partition_shapes`] are ever written.
     fn write_shape(&mut self, node: &Block, shape: crate::PartitionShape) {
         let _ = (node, shape);
-        unreachable!("the engine writes only declared shapes")
+        unreachable_hook("write_shape", Self::RECTANGULAR_LEAVES)
     }
 
     /// Estimated rate-distortion cost of coding key-frame `block` as one
@@ -1355,16 +1387,22 @@ pub trait CodecBackend {
         secondary_reference: &Picture,
         recon: &mut Picture,
     ) {
-        let _ = secondary_reference;
-        self.encode_block(block, decision, source, Some(primary_reference), recon);
+        let _ = (
+            block,
+            decision,
+            source,
+            primary_reference,
+            secondary_reference,
+            recon,
+        );
+        unreachable_hook("encode_compound_block", Self::COMPOUND)
     }
 
     /// How this backend filters inside the coding pass, superblock row by
-    /// row behind coding (`row_filter.rs`); `None` (the default): the whole
-    /// picture after its last block ([`CodecBackend::filter_frame`]).
-    fn row_filter(&self) -> Option<crate::RowFilter> {
-        None
-    }
+    /// row behind coding (`row_filter.rs`, then
+    /// [`CodecBackend::filter_superblock_row`]); `None`: the whole picture
+    /// after its last block ([`CodecBackend::filter_frame`]).
+    fn row_filter(&self) -> Option<crate::RowFilter>;
 
     /// In-loop filtering, in place, of superblock row `row` by a backend with
     /// a [`CodecBackend::row_filter`], once per row in order (`row_filter.rs`).
@@ -1377,7 +1415,7 @@ pub trait CodecBackend {
         row: usize,
     ) {
         let _ = (source, recon, row);
-        unreachable!("a backend with a row filter filters its rows");
+        unreachable_hook("filter_superblock_row", WHOLE_PICTURE_FILTER);
     }
 
     /// Before each coding of a frame: who reads it once finished. The
@@ -1412,9 +1450,10 @@ pub trait CodecBackend {
     /// reconstruction (intra prediction must see unfiltered samples).
     /// `source` fetches the coded source a band (or superblock) at a time,
     /// for filters whose strength the encoder chooses by measuring
-    /// distortion. The default does nothing.
+    /// distortion.
     fn filter_frame(&mut self, source: &mut SourceFetch<'_>, recon: &mut Picture) {
         let _ = (source, recon);
+        unreachable_hook("filter_frame", ROW_FILTER);
     }
 
     /// Finish the frame and return its bitstream unit (one AV1 temporal

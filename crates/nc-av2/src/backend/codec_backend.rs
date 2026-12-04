@@ -33,6 +33,16 @@ use std::rc::Rc;
 impl CodecBackend for Av2Backend {
     type LeafChoices = crate::block_coder::Av2LeafChoices;
 
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: compound prediction; codec-hook-inventory-2026-12-04.md tool families",
+    );
+    const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: whether AV2 compound may pair a reference with itself is to be checked; codec-hook-inventory-2026-12-04.md tool families",
+    );
+    const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: rectangular partitions; codec-hook-inventory-2026-12-04.md tool families",
+    );
+
     fn coded_leaf_choices(&self) -> Option<Self::LeafChoices> {
         self.coder.as_ref().map(BlockCoder::coded_leaf_choices)
     }
@@ -746,7 +756,7 @@ impl CodecBackend for Av2Backend {
     fn undo_node_trial(&mut self, recon: &mut Picture) {
         // The coder uses the single reset between a leaf and a split to
         // exchange the before and after model buffers.
-        const { assert!(!Self::RECTANGULAR_LEAVES) };
+        const { assert!(!Self::RECTANGULAR_LEAVES.provided()) };
         self.coder().undo_node_trial(recon);
     }
 
@@ -804,6 +814,13 @@ impl CodecBackend for Av2Backend {
     fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> nc_encoder::FilterWork {
         self.picture_use = picture;
         nc_encoder::FilterWork::Samples
+    }
+
+    /// The whole picture after its last block (`filter_frame`): the CDEF
+    /// and CCSO searches choose on the whole deblocked picture. A row filter
+    /// is a speed item (codec-hook-inventory-2026-12-04.md).
+    fn row_filter(&self) -> Option<nc_encoder::RowFilter> {
+        None
     }
 
     /// Deblock, then CDEF, then CCSO, the finished reconstruction (it

@@ -36,6 +36,16 @@ use nc_encoder::{
 impl CodecBackend for H264Backend {
     type LeafChoices = ();
 
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "the subset codes P slices only: no B-slice bi-prediction (H.264 §7.4.3 slice_type)",
+    );
+    const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "the subset codes P slices only: no B-slice bi-prediction (H.264 §7.4.3 slice_type)",
+    );
+    const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "16x8 and 8x16 macroblock partitions are coded through sub_block_motion, not as engine leaves (H.264 §7.4.5 mb_type)",
+    );
+
     // The second reference is a long-term frame (`references.rs`), named by
     // its long-term index whatever its age; a held one is marked again within
     // `MAX_REFERENCE_AGE` frames, before `frame_num` (8 bits) wraps, so the

@@ -61,6 +61,12 @@ use std::rc::Rc;
 impl CodecBackend for Av1Backend {
     type LeafChoices = Av1LeafChoices;
 
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Provided;
+    const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "compound prediction pairs two distinct references (AV1 §5.11.25 read_ref_frames)",
+    );
+    const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Provided;
+
     fn coded_leaf_choices(&self) -> Option<Av1LeafChoices> {
         Some(self.leaf_choices.coded())
     }
@@ -130,8 +136,6 @@ impl CodecBackend for Av1Backend {
     const INTRA_REFRESH: bool = true;
 
     const NODE_TRIALS: bool = true;
-
-    const RECTANGULAR_LEAVES: bool = true;
 
     /// Key frames' `PARTITION_HORZ` / `VERT` (`av1.key_rect_partitions`),
     /// on nodes of 16x16 to 64x64 inside the picture: their halves are at

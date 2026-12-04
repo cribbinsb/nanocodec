@@ -76,7 +76,7 @@ impl<B: CodecBackend> Encoder<B> {
         }
         // Key frames take the shapes a backend declares for them (VVC's
         // `vvc.intra_mtt`), coded intra.
-        let random_shape = if B::RECTANGULAR_LEAVES
+        let random_shape = if B::RECTANGULAR_LEAVES.provided()
             && self.window.is_none()
             && node.is_inside(self.layer.coded_width, self.layer.coded_height)
         {

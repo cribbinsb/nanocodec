@@ -228,6 +228,8 @@ pub(crate) mod tests {
     impl CodecBackend for Inert {
         type LeafChoices = ();
 
+        crate::test_backend::inert_hooks!(families, square, filters);
+
         fn new(_: &EncoderConfig) -> Result<Self, ConfigError> {
             Ok(Self)
         }

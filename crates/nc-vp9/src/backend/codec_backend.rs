@@ -46,6 +46,16 @@ use std::rc::Rc;
 impl CodecBackend for Vp9Backend {
     type LeafChoices = Vp9LeafChoices;
 
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: compound prediction (VP9 §6.4.17 reference_select); codec-hook-inventory-2026-12-04.md tool families",
+    );
+    const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "compound prediction pairs the fixed reference with a variable one, never itself (VP9 §6.4.17)",
+    );
+    const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: PARTITION_HORZ and PARTITION_VERT leaves (VP9 §6.4.3); codec-hook-inventory-2026-12-04.md tool families",
+    );
+
     fn coded_leaf_choices(&self) -> Option<Vp9LeafChoices> {
         self.coded_choices
     }
@@ -1113,7 +1123,7 @@ impl CodecBackend for Vp9Backend {
     fn undo_node_trial(&mut self, recon: &mut Picture) {
         // The leaf and quad require just one undo, which keeps the first
         // candidate's entropy state in the buffer that held the starting state.
-        const { assert!(!Self::RECTANGULAR_LEAVES) };
+        const { assert!(!Self::RECTANGULAR_LEAVES.provided()) };
         self.undo_node(recon);
     }
 

@@ -19,7 +19,7 @@ use std::cell::Cell;
 /// residuals minus the squared residual sum over the area.
 pub(crate) fn n_variance<B: CodecBackend>(stats: Variance, block: &Block) -> u64 {
     let log2_width = u32::from(block.log2_width);
-    let log2_height = if B::RECTANGULAR_LEAVES {
+    let log2_height = if B::RECTANGULAR_LEAVES.provided() {
         u32::from(block.log2_height)
     } else {
         log2_width
@@ -32,7 +32,7 @@ pub(crate) fn n_variance<B: CodecBackend>(stats: Variance, block: &Block) -> u64
 /// the compiler sees one value (the square path's cost).
 #[inline]
 pub(crate) fn leaf_extent<B: CodecBackend>(block: &Block) -> (usize, usize) {
-    if B::RECTANGULAR_LEAVES {
+    if B::RECTANGULAR_LEAVES.provided() {
         (block.width(), block.height())
     } else {
         let side = block.width();
@@ -44,14 +44,14 @@ pub(crate) fn leaf_extent<B: CodecBackend>(block: &Block) -> (usize, usize) {
 /// backends, without comparing the sides ([`leaf_extent`]).
 #[inline]
 pub(crate) fn is_square_leaf<B: CodecBackend>(block: &Block) -> bool {
-    !B::RECTANGULAR_LEAVES || block.is_square()
+    !B::RECTANGULAR_LEAVES.provided() || block.is_square()
 }
 
 /// log2 of the shorter side of leaf `block` of backend `B`
 /// ([`leaf_extent`]).
 #[inline]
 pub(crate) fn leaf_log2_min_side<B: CodecBackend>(block: &Block) -> u8 {
-    if B::RECTANGULAR_LEAVES {
+    if B::RECTANGULAR_LEAVES.provided() {
         block.log2_min_side()
     } else {
         block.log2_width

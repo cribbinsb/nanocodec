@@ -235,7 +235,7 @@ impl RdSplit {
             (self.deeper == 0 && self.shallower == 0) || (self.margin > 0.0 && self.margin <= 1.0);
         !self.record_depths
             && squares_closed
-            && (!B::RECTANGULAR_LEAVES
+            && (!B::RECTANGULAR_LEAVES.provided()
                 || (self.shapes == ShapeReach::Planned
                     && (params.rect_min_log2.round() >= f32::from(sb_log2) || !plan.has_shape())))
     }
@@ -717,7 +717,7 @@ impl<B: CodecBackend> Encoder<B> {
         };
         // The backend declares its rectangles (`CodecBackend::
         // RECTANGULAR_LEAVES`).
-        if shapes && B::RECTANGULAR_LEAVES {
+        if shapes && B::RECTANGULAR_LEAVES.provided() {
             for shape in self.legal_shapes(node).iter() {
                 candidates.push(Candidate::Shape(shape));
             }

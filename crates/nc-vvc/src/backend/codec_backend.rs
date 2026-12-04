@@ -29,6 +29,14 @@ use nc_encoder::{
 impl CodecBackend for VvcBackend {
     type LeafChoices = ();
 
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: bi-prediction from two reference pictures (H.266 §7.4.11.7 inter_pred_idc); codec-hook-inventory-2026-12-04.md tool families",
+    );
+    const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: generalised-B bi-prediction from one picture (H.266 §7.4.11.7); codec-hook-inventory-2026-12-04.md tool families",
+    );
+    const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Provided;
+
     // A long-held second reference widens the POC LSBs to 16 bits
     // (`headers::LONG_POC_BITS`), so it reaches the engine's reference age.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
@@ -50,7 +58,6 @@ impl CodecBackend for VvcBackend {
     const INTRA_REFRESH: bool = true;
 
     // Multi-type tree leaves (`vvc.mtt`) are rectangular.
-    const RECTANGULAR_LEAVES: bool = true;
 
     const NODE_TRIALS: bool = true;
 

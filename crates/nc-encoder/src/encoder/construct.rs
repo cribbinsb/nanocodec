@@ -76,6 +76,12 @@ impl<B: CodecBackend> Encoder<B> {
         let info = EncoderInfo::new(&config, &caller_params);
         validate_stream(&config)?;
         let (effort_overlay, light_overlay) = validated_params::<B>(&config.params)?;
+        crate::capability::check(
+            config.codec,
+            &config.params,
+            &crate::capability::needs::<B>(),
+            crate::capability::engine_default,
+        )?;
         let planner_params = PlannerParams::from_overrides(&config.params);
         let psy_params = PsyParams::from_overrides(&config.params);
         let decision_params = DecisionParams::from_overrides(&config.params);

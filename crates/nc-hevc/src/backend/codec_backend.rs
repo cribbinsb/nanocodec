@@ -40,6 +40,12 @@ use std::rc::Rc;
 impl CodecBackend for HevcBackend {
     type LeafChoices = ();
 
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Provided;
+    const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Provided;
+    const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: 2NxN, Nx2N and AMP prediction units (HEVC §7.4.9.5 part_mode); codec-hook-inventory-2026-12-04.md tool families",
+    );
+
     // A long-held second reference widens the POC LSBs to 16 bits
     // (`headers::LONG_POC_LSB_BITS`), so it reaches the engine's reference age.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;

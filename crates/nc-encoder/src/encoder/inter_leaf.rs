@@ -154,8 +154,9 @@ impl<B: CodecBackend> Encoder<B> {
         allow_secondary: bool,
         refresh: Option<&RefreshWindow>,
     ) -> (PredictionMode, ReferenceChoice) {
-        let allow_compound = allow_secondary && self.backend.supports_compound_reference();
-        let allow_pair = self.backend.supports_primary_pair();
+        let allow_compound =
+            allow_secondary && B::COMPOUND.provided() && self.backend.supports_compound_reference();
+        let allow_pair = B::PRIMARY_PAIR.provided() && self.backend.supports_primary_pair();
         let random = self.random.as_mut().expect("random mode checked");
         let mut chosen = if allow_compound && random.compound_reference() {
             ReferenceChoice::Compound {

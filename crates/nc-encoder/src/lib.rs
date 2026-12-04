@@ -40,6 +40,7 @@ mod aq;
 mod backend;
 mod block_error;
 mod bpp_curve;
+mod capability;
 mod cdef_model;
 mod cdef_search;
 mod chroma_offset;
@@ -92,6 +93,8 @@ mod moving_camera;
 mod mv;
 mod node_trial;
 mod noise_skip;
+#[cfg(test)]
+mod test_backend;
 // Public so `param_group!` (which names `$crate::params::…`) works in backend crates.
 pub mod params;
 mod partition;
@@ -157,6 +160,7 @@ pub use backend::{
     ReferenceChoice, SkipPlanes, SpatialLayerFrame,
 };
 pub use block_error::{block_sse, block_sse_rect, quadrant_sse};
+pub use capability::{Support, unreachable_hook};
 pub use cdef_model::{
     CDEF_MODEL_MAX_Q, CDEF_PROBE_CHROMA, CDEF_PROBE_LUMA, cdef_probe_candidates,
     cdef_probe_luma_refinement, cdef_strengths_from_q,

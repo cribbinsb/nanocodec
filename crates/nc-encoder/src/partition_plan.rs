@@ -840,7 +840,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         winner: Winner,
         best: (f32, Partition),
     ) -> (f32, Partition) {
-        if !B::RECTANGULAR_LEAVES || !self.shapes {
+        if !B::RECTANGULAR_LEAVES.provided() || !self.shapes {
             return best;
         }
         let shapes = self.backend.partition_shapes(node);
@@ -1348,7 +1348,9 @@ mod tests {
     impl CodecBackend for ShapeBackend {
         type LeafChoices = ();
 
-        const RECTANGULAR_LEAVES: bool = true;
+        crate::test_backend::inert_hooks!(families, filters);
+
+        const RECTANGULAR_LEAVES: crate::Support = crate::Support::Provided;
         fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {
             Ok(Self {
                 shapes: true,
