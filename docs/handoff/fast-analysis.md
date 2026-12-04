@@ -1180,6 +1180,34 @@ instructions, both sides `analysis.recon_reference=1`; ranking only;
   moving clips (fit_pan +5.2 %, mot20 +5.0 %, fit_crowd +4.1 %; not re-profiled since the
   SAD rows went).
 
+### H.264 on from veryfast to slow; what the other codecs' agent needs (early-skip-cost, 2026-12-04)
+
+Landed: exact cheap rejection (58b76ab2c, 6224a84e7, ce40fbb68, 4e98c8b89; identity 387/387
+shipped and forced on), then 6309d6349 (veryfast, faster, fast take early skip with medium's
+rate and zero-bound values; c8i 63 clips: veryfast -2.63 [-4.10, -1.31], faster -1.92 [-2.99,
+-0.97], fast -1.82 [-2.77, -0.96]).
+- Where the H.264 fast loss sat (pool_meva_hospital_g301, J +5.78 %): early accepts on a
+  near-static clip skip a real change (frame 96: 854 B against 9,300 B), the carried undershoot
+  grows (-119 K against -62 K bits, buffer empty), and the next cadence-boost frame is coded at
+  QP 12, predicted 50 K bits, spent 256 K; then QP 3-8 higher for 10+ frames. The predictor's
+  blind spot is written up in rate-control.md ("Open defect").
+- The fix was three per-preset values set to medium's, each a share on that clip (one-clip loop,
+  early skip on against off, the value on both sides): rate.cadence_scale 1.0 -> 1.4: +5.78 ->
+  +1.52 %; rate.first_key_bits_per_pixel 0.072 -> 0: +1.44 %; h264.inter_zero_luma_scale 1.25 ->
+  1.0: +2.86 %; all three: -0.84 %.
+- Attribution (16-clip instruction loops): the three values alone bring the quality (dJ -0.40 /
+  -0.21 / -1.65 % at fast / faster / veryfast, instructions +0.6..0.9 %, no upper bound below 0);
+  early skip alone the CPU (instructions -7.2 / -5.1 % at fast / veryfast, dJ +0.3 %); both:
+  -2.56 / -2.59 / -3.36. Neither passes alone.
+- The trade accepted: the dark slow-motion call (vc1k_android_indoor_slowmotion_darklight_
+  720x1280_30_3684123115, flat-curve) loses +3.7..+5.1 % J, all from rate.cadence_scale 1.4
+  (+3.70 % alone; early skip alone +0.26 %).
+- What is left of the test's own overhead on H.264: about 100 instructions per macroblock in
+  the test function's own code (static_skip_test, 0.17-0.31 M a frame), plus the analysis
+  search reads for a moving candidate (0.2-0.4 M). On moving clips early skip still costs
+  +1.6 % (T0) / +2.6 % (T2) instructions where it declines (veryfast ducks), against +3.3 /
+  +6.0 % before. Data: worktree early-skip-cost remote-out/{prof,rest,hosp,hv}.
+
 ### State at 2026-12-03 09:45: on main, HEVC faster and fast pinned; what the next agent does
 
 **START HERE.** Everything above this heading in this section is the history of how the test
