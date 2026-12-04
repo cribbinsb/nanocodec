@@ -118,6 +118,11 @@ LIMIT_PCT = 4.0
 KEYED, SINGLE_KEY = "key", "k600"
 LONG_FRAMES = 600
 BOOTSTRAP, INTERVAL, SEED = 2000, report.INTERVAL, report.BOOTSTRAP_SEED
+#: A quality this close to a curve's end is at the end (quality units: dB or VMAF points).
+#: The same stream scored in another pass differs in the last bits (2026-12-04 live run: the
+#: PSNR-YUV of identical streams 4e-14 to 8e-13 dB apart), which put 12 identical end-rung
+#: points just outside their curves and coded 12 needless follow-up rungs.
+END_TOLERANCE = 1e-9
 #: Verdicts and their exit statuses (2 is argparse's usage error, and an empty selection's).
 PASS, FAIL, INCOMPLETE = "PASS", "FAIL", "INCOMPLETE"
 EXIT = {PASS: 0, FAIL: 1, INCOMPLETE: 3}
@@ -273,6 +278,9 @@ def metric_distance(curve: list[dict], point: dict, metric: str) -> dict:
     if raw is None or not math.isfinite(raw) or not math.isfinite(rate) or rate <= 0:
         raise bdj.NoBd(f"candidate {metric}: no finite figure ({raw}, {rate} kbps)")
     q = bdj.QUALITY.get(metric, lambda x: x)(raw)
+    if quality[0] - END_TOLERANCE <= q < quality[0] or \
+            quality[-1] < q <= quality[-1] + END_TOLERANCE:
+        q = min(max(q, quality[0]), quality[-1])  # at the end, by the scorer's rounding
     logs = [math.log10(r) for r in rates]
     if quality[0] <= q <= quality[-1]:
         pct = 100 * (10 ** (math.log10(rate) - float(Pchip(quality, logs)([q])[0])) - 1)
@@ -775,17 +783,25 @@ def run_manifest(baseline: str, commit: str, a, manifest: dict, builds: dict[str
             "windows": {"|".join(k): v for k, v in sorted(manifest["windows"].items())}}
 
 
+def stage_binaries(run: Path, binaries: dict[str, Path], builds: dict[str, str]) -> None:
+    """The builds in the run's bin/, as its jobs name them, each checked against its manifest
+    hash (a run taken up again lost them to the cleanup)."""
+    (run / "bin").mkdir(exist_ok=True)
+    for tag, binary in binaries.items():
+        target = run / "bin" / f"nanocodec-{tag}"
+        if not target.exists():
+            shutil.copy2(binary, target)
+        if file_sha256(target) != builds[tag]:
+            raise Refusal(f"{target} is not the manifest's {tag} build")
+
+
 def make_run(run: Path, name: str, baseline: str, manifest: dict, binaries: dict[str, Path],
              builds: dict[str, str], record: dict) -> None:
     """The run directory pool_ab's coder and scorer take: the jobs, binaries and clip links."""
     import localscreen
     (run / "stage" / "clips").mkdir(parents=True)
     (run / "series" / localscreen.SERIES).mkdir(parents=True)
-    (run / "bin").mkdir()
-    for tag, binary in binaries.items():
-        shutil.copy2(binary, run / "bin" / f"nanocodec-{tag}")
-        if file_sha256(run / "bin" / f"nanocodec-{tag}") != builds[tag]:
-            raise Refusal(f"{binary} changed while it was copied")
+    stage_binaries(run, binaries, builds)
     points = {(f, k, c): r for (f, k), by in manifest["picks"].items() for c, r in by.items()}
     jobs = point_jobs(name, run, templates_of(baseline), points, builds)
     for job in jobs:
@@ -932,6 +948,7 @@ def run(a) -> dict:
         if {k: v for k, v in kept.items() if k != "followups"} != record:
             raise Refusal(f"{run_dir} was made for other builds, baseline, draw or limit: "
                           "use another --name")
+        stage_binaries(run_dir, binaries, builds)
     elif run_dir.exists():
         raise Refusal(f"{run_dir} exists without a manifest: use another --name")
     else:

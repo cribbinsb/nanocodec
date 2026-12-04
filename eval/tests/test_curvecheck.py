@@ -301,3 +301,23 @@ def test_a_box_failure_is_no_verdict_not_a_fail(monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as stop:
         curvecheck.encode_and_score(tmp_path, "landing")
     assert stop.value.code == curvecheck.EXIT[curvecheck.INCOMPLETE]
+
+
+def test_a_run_taken_up_again_gets_its_binaries_back_checked(tmp_path):
+    binary = tmp_path / "nanocodec"
+    binary.write_bytes(b"build")
+    digest = curvecheck.file_sha256(binary)
+    run = tmp_path / "run"
+    run.mkdir()
+    curvecheck.stage_binaries(run, {"cand": binary}, {"cand": digest})
+    assert (run / "bin" / "nanocodec-cand").read_bytes() == b"build"
+    binary.write_bytes(b"another build")
+    (run / "bin" / "nanocodec-cand").unlink()
+    with pytest.raises(SystemExit):
+        curvecheck.stage_binaries(run, {"cand": binary}, {"cand": digest})
+
+
+def test_a_rounding_hair_past_the_end_is_at_the_end():
+    for p, db in ((CURVE[0], 30.0 - 1e-12), (CURVE[-1], 36.0 + 1e-12)):
+        d = curvecheck.window_distance(CURVE, point(p["kbps_coded"], db, p["rung"]))
+        assert d["j"] == pytest.approx(0.0, abs=1e-6)

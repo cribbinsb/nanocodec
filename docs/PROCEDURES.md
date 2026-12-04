@@ -1863,6 +1863,15 @@ python3 -m nceval.curvecheck calibrate --day DAY --baseline DAY  # one point vs 
   full-curve BD-J of at most 1 %): 1.2 / 0.22 / 0.10 % of family draws FAIL at 3 / 4 / 5 %
   (`calibrate`); the external review's replay of the first version found 3.7 / 1.2 / 1.1 %.
   Read a FAIL's clips before acting.
+- **Acceptance (2026-12-04):** replay, 12-02 against its own curves (35 families, both kinds,
+  30 clips): PASS, 1,470 of 1,470 decided, largest |J| 7e-14 %. 12-03 (91960d8a7) against
+  12-02, H.264, the 12-04 draw: FAIL (exit 1), 96 of 96 decided, every preset and both kinds
+  failing on the orchestra, drone (rva jaani) and kitchen clips; on all 30 clips the drone
+  (neda manor) too (+49 to +70 %). Live, `run --commit bc39d6fb2 --codec h264 --baseline
+  2026-12-02 --date 2026-12-04` through the build box, the GPU scorer and the follow-up rungs:
+  PASS (exit 0), 96 of 96 decided, 108 of 108 streams (96 drawn, 12 follow-ups) identical to
+  the history's; the follow-ups came from re-scored PSNR-YUV lying 1e-13 dB past a curve's
+  end, since read as at the end (END_TOLERANCE).
 - **Cost:** H.264, 6 presets, 12 clips: 96 encodes on the build box (about a minute of its
   CPUs; the first run also uploads the clips to its store, `nanocodec-data/work/curvecheck/
   clips`) and about a minute of the PC's GPU; no timing, no paid boxes. All codecs: about
