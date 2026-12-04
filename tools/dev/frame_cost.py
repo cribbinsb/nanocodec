@@ -386,28 +386,27 @@ def nv12_frames(encode_input, frames: int, feeders: list[FeederCheck] | None = N
             return replace(clip, yuv=fifo)
         try:
             yield reader
-        except BaseException:
-            # the encode failed, maybe before opening its input: a converter still blocked
-            # opening its FIFO would never return, so each is stopped and the encode's own
-            # error raised (external review 2026-12-04: the profiler hung, the error unseen)
+            for index, converter in enumerate(converters):
+                # bounded: a converter whose encoder ended without opening its FIFO (or
+                # without reading it to the end) would wait there forever, with no watchdog
+                # left (external review 2026-12-04)
+                try:
+                    converter.wait(timeout=FEEDER_END_TIMEOUT_S)
+                except subprocess.TimeoutExpired:
+                    raise SystemExit(f"NV12 conversion {index} had not ended "
+                                     f"{FEEDER_END_TIMEOUT_S} s after its encode ended (the "
+                                     "encoder never read its whole input): stopped") from None
+                failure = process_failure(converter, "NV12 conversion",
+                                          Path(scratch) / f"nv12-{index}.err")
+                if failure:
+                    raise SystemExit(failure)
+        finally:
+            # every converter started is stopped and reaped, however this ends: the encode
+            # failed (one may be blocked opening its FIFO, never to return), or one
+            # converter's failure or timeout ended the collection before the rest were
+            # reached (external review 2026-12-04, twice)
             for converter in converters:
                 stop(converter)
-            raise
-        for index, converter in enumerate(converters):
-            # bounded: a converter whose encoder ended without opening its FIFO (or without
-            # reading it to the end) would wait there forever, with no watchdog left
-            # (external review 2026-12-04)
-            try:
-                converter.wait(timeout=FEEDER_END_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                stop(converter)
-                raise SystemExit(f"NV12 conversion {index} had not ended {FEEDER_END_TIMEOUT_S} s "
-                                 "after its encode ended (the encoder never read its whole "
-                                 "input): stopped") from None
-            failure = process_failure(converter, "NV12 conversion",
-                                      Path(scratch) / f"nv12-{index}.err")
-            if failure:
-                raise SystemExit(failure)
 
 
 #: The tail of a feeder's stderr quoted in its error.

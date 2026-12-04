@@ -399,3 +399,39 @@ def test_a_converter_whose_encode_ended_without_reading_is_stopped_in_bounded_ti
             encode_input()
             assert frame_cost.supervise(["/bin/true"], "encode") == (0, "")
     assert time.monotonic() - started < 10
+
+
+def test_every_converter_is_stopped_when_collecting_an_earlier_one_fails(tmp_path, monkeypatch):
+    """External review 2026-12-04 (2nd): with two NV12 converters, the first one's failure
+    ended the collection loop before the second was stopped and reaped."""
+    import subprocess
+    from nceval import clipframes
+    script = tmp_path / "convert.sh"  # converter 0 fails at once, converter 1 never ends
+    script.write_text("#!/bin/sh\nfor a; do last=$a; done\n"
+                      "case $last in *nv12-0.yuv) echo broken >&2; exit 1;; esac\nexec sleep 60\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(clipframes, "clip_decoder", lambda: script)
+    monkeypatch.setattr(frame_cost, "STOP_TIMEOUT_S", 0.5)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    started = []
+    real_popen = subprocess.Popen
+
+    def recording_popen(*args, **kwargs):
+        started.append(real_popen(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", recording_popen)
+    raw = frame_cost.ClipInfo("c", tmp_path / "c.yuv", 4, 2, 30.0, 3, 100.0)
+    try:
+        with pytest.raises(SystemExit, match="NV12 conversion failed .exit 1.: broken"):
+            with frame_cost.nv12_frames(lambda: raw, 3) as encode_input:
+                encode_input()
+                encode_input()
+                started[0].wait(timeout=10)
+        assert len(started) == 2
+        assert all(p.returncode is not None for p in started)  # both ended and reaped
+    finally:
+        for process in started:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
