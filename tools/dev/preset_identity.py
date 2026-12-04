@@ -65,7 +65,13 @@ to the build box and back (`--data` / `--fetch`). `--no-cache` encodes everythin
 `--changed-only`: when both builds carry clean commit stamps, only the codecs the
 landing conformance's crate-graph plan names for `git diff OLD NEW`
 (tools/dev/land_scope.py `conformance`) are checked; a dirty or unstamped build, or a
-commit this repository lacks, checks every codec, with the reason printed.
+commit this repository lacks, checks every codec, with the reason printed. When the
+two sides also differ in anything but the commit (`--old-param`/`--new-param`,
+`--old-env`/`--new-env`, `--new-recon-read`), the commits cannot say which codecs that
+difference reaches: every requested codec is checked, and the reason printed (external
+review 2026-12-04: the same clean build on both sides with a `--new-param` printed
+"0/0 streams identical" and exit 0 without coding a stream). A run that checks no stream
+is a failure (exit 1), unless `--allow-empty` (then its last line says nothing was checked).
 """
 
 from __future__ import annotations
@@ -241,6 +247,24 @@ def changed_codecs(old: Path, new: Path, codecs: list[str]) -> tuple[list[str], 
     return kept, why
 
 
+def side_differences(a: argparse.Namespace) -> list[str]:
+    """The options by which the two sides differ beyond their commits (`--changed-only`
+    cannot narrow those)."""
+    named = {"--old-param": a.old_param, "--new-param": a.new_param, "--old-env": a.old_env,
+             "--new-env": a.new_env, "--new-recon-read": a.new_recon_read}
+    return [name for name, value in named.items() if value]
+
+
+def nothing_checked(why: str, allow_empty: bool) -> int:
+    """No stream was compared: an error unless `--allow-empty`."""
+    if allow_empty:
+        print(f"nothing checked ({why}; --allow-empty)")
+        return 0
+    print(f"refused: nothing checked ({why}): no stream was compared, so this is not a "
+          f"pass (--allow-empty accepts it)")
+    return 1
+
+
 def pace_line(seconds: float, encoders: list[Encoder]) -> str:
     run, cached = sum(e.run for e in encoders), sum(e.cached for e in encoders)
     return (f"pace: preset_identity took {seconds:.0f} s, budget {PACE_BUDGET_S} s "
@@ -267,7 +291,8 @@ def on_build_box(a: argparse.Namespace) -> int:
                *[x for p in a.new_param for x in ("--new-param", p)],
                *(["--strip-metadata"] if a.strip_metadata else []),
                *(["--new-recon-read"] if a.new_recon_read else []),
-               *(["--no-cache"] if a.no_cache else [])]
+               *(["--no-cache"] if a.no_cache else []),
+               *(["--allow-empty"] if a.allow_empty else [])]
     print("preset_identity on the build box (nc-remote; --local runs it here)", flush=True)
     # The stream cache goes up as it is and comes back to the same place under ~.
     store = [] if a.no_cache else ["--data", str(cache.CACHE_DIR), "--fetch",
@@ -297,7 +322,7 @@ def on_build_box(a: argparse.Namespace) -> int:
     return status
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("old", type=Path)
     ap.add_argument("new", type=Path)
@@ -330,14 +355,21 @@ def main() -> int:
                     help="encode every stream (default: reuse content-keyed stream hashes)")
     ap.add_argument("--changed-only", action="store_true",
                     help="only the codecs the commits between the builds can reach")
-    a = ap.parse_args()
+    ap.add_argument("--allow-empty", action="store_true",
+                    help="exit 0 when no stream is compared (default: an error)")
+    a = ap.parse_args(argv)
     if a.changed_only:
-        kept, why = changed_codecs(a.old, a.new, a.codecs.split(","))
-        print(f"--changed-only: {why}", flush=True)
-        if not kept:
-            print("0/0 streams identical")
-            return 0
-        a.codecs = ",".join(kept)
+        differ = side_differences(a)
+        if differ:
+            print(f"--changed-only: every requested codec ({a.codecs}): the sides also differ "
+                  f"in {', '.join(differ)}, which the commits cannot scope", flush=True)
+        else:
+            kept, why = changed_codecs(a.old, a.new, a.codecs.split(","))
+            print(f"--changed-only: {why}", flush=True)
+            if not kept:
+                return nothing_checked("--changed-only: no requested codec is reached",
+                                       a.allow_empty)
+            a.codecs = ",".join(kept)
     if not a.local and not os.environ.get(ON_BUILD_BOX_ENV):
         return on_build_box(a)
     began = time.monotonic()
@@ -384,8 +416,7 @@ def main() -> int:
             sides = [sum(r[side][1] for r in hashed if r[0][3] == codec) for side in (1, 2)]
             print(f"{codec}: metadata bytes stripped old {sides[0]}, new {sides[1]}")
     if not pairs:
-        print(f"no clip of {', '.join(CLIPS)} in {a.clip_dir}: nothing checked")
-        return 1
+        return nothing_checked(f"no clip of {', '.join(CLIPS)} in {a.clip_dir}", a.allow_empty)
     differ = [(job[0], o, n) for job, o, n in pairs if o != n or o.startswith("FAILED")]
     for name, o, n in differ:
         print(f"DIFF {name}: {o[:16]} vs {n[:16]}")
