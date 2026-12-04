@@ -29,9 +29,12 @@ pub(crate) const UNIT_LOG2: u8 = 4;
 pub(crate) struct SettledSquares {
     /// The superblock the map is for; `None` before the first.
     superblock: Option<Block>,
-    /// Units per row of the superblock.
+    /// Units per row and per column of the superblock.
     columns: usize,
-    /// Per unit, raster order: the skip it is settled as.
+    rows: usize,
+    /// Per unit, raster order: the skip it is settled as. Valid only while
+    /// `any`: it is reset by the first settle of a superblock, not by
+    /// [`Self::begin`].
     units: Vec<Option<AcceptedSkip>>,
     /// Whether any unit is settled: most superblocks hold none, and every
     /// reader asks this first.
@@ -39,14 +42,14 @@ pub(crate) struct SettledSquares {
 }
 
 impl SettledSquares {
-    /// Start superblock `sb` with nothing settled.
+    /// Start superblock `sb` with nothing settled. Every superblock calls
+    /// this, settled or not (most are not), so it only clears `any`; the
+    /// units are reset by the first [`Self::settle`] (2026-12-04 review: it
+    /// rewrote the whole unit grid per superblock with the producer off).
     pub(crate) fn begin(&mut self, sb: Block) {
-        let columns = (sb.width() >> UNIT_LOG2).max(1);
-        let rows = (sb.height() >> UNIT_LOG2).max(1);
         self.superblock = Some(sb);
-        self.columns = columns;
-        self.units.clear();
-        self.units.resize(columns * rows, None);
+        self.columns = (sb.width() >> UNIT_LOG2).max(1);
+        self.rows = (sb.height() >> UNIT_LOG2).max(1);
         self.any = false;
     }
 
@@ -55,6 +58,10 @@ impl SettledSquares {
         let Some((columns, rows)) = self.unit_ranges(node) else {
             return;
         };
+        if !self.any {
+            self.units.clear();
+            self.units.resize(self.columns * self.rows, None);
+        }
         for row in rows {
             let first = row * self.columns;
             for unit in &mut self.units[first + columns.start..first + columns.end] {
@@ -119,6 +126,32 @@ mod tests {
             vector: Mv { x, y: 0 },
             ..AcceptedSkip::default()
         }
+    }
+
+    #[test]
+    fn a_later_settle_starts_from_an_empty_grid() {
+        let mut map = SettledSquares::default();
+        let first = Block::square(0, 0, 6);
+        map.begin(first);
+        map.settle(&first, skip(4));
+        assert_eq!(map.settled(&first), Some(skip(4)));
+        // The next superblock's begin leaves the old units in place; no
+        // reader sees them, and its first settle starts from an empty grid.
+        let next = Block::square(64, 0, 6);
+        map.begin(next);
+        assert_eq!(map.settled(&next), None);
+        assert!(!map.any_settled_quadrant(&next));
+        let quadrants = next.quadrants();
+        map.settle(&quadrants[3], skip(2));
+        assert_eq!(map.settled(&quadrants[3]), Some(skip(2)));
+        for quadrant in &quadrants[..3] {
+            assert_eq!(map.settled(quadrant), None);
+        }
+        // A smaller superblock after a larger one: the grid is resized.
+        let small = Block::square(128, 0, 5);
+        map.begin(small);
+        map.settle(&small, skip(1));
+        assert_eq!(map.settled(&small), Some(skip(1)));
     }
 
     #[test]
