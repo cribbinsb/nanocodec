@@ -72,8 +72,95 @@ PUBLIC_GRID = re.compile(r"^\s*pub blocks:", re.MULTILINE)
 COMMENT_REACH = 8
 
 
-def is_test_path(path: Path) -> bool:
-    return bool({"tests", "examples", "benches"} & set(path.relative_to(CRATES).parts))
+# Test-only code: an item under `#[cfg(test)]`, a file starting `#![cfg(test)]`,
+# and an external module whose `mod NAME;` declaration carries `#[cfg(test)]`
+# (Rust compiles each only for tests).
+CFG_TEST = re.compile(r"^\s*#\[cfg\(test\)\]")
+FILE_CFG_TEST = re.compile(r"^\s*#!\[cfg\(test\)\]")
+ATTRIBUTE = re.compile(r"^\s*#\[")
+PATH_ATTRIBUTE = re.compile(r'^\s*#\[path\s*=\s*"(?P<path>[^"]+)"\]')
+MODULE_DECLARATION = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?P<name>\w+)\s*;")
+
+
+def in_test_dir(path: Path) -> bool:
+    """A file of a tests, examples or benches directory (a test target)."""
+    parts = path.relative_to(CRATES).parts if path.is_relative_to(CRATES) else path.parts
+    return bool({"tests", "examples", "benches"} & set(parts))
+
+
+def module_dir(path: Path) -> Path:
+    """Where the external modules declared in `path` live (Rust's module path rules)."""
+    if path.name in ("lib.rs", "main.rs", "mod.rs"):
+        return path.parent
+    return path.parent / path.stem
+
+
+def declared_file(parent: Path, name: str, override: str | None) -> Path | None:
+    """The file of module `name` declared in `parent` (`#[path]`: relative to
+    the declaring file's directory), if it exists."""
+    if override is not None:
+        candidates = [parent.parent / override]
+    else:
+        candidates = [module_dir(parent) / f"{name}.rs", module_dir(parent) / name / "mod.rs"]
+    return next((c.resolve() for c in candidates if c.exists()), None)
+
+
+def test_module_files(paths: list[Path]) -> set[Path]:
+    """The files of external modules declared under `#[cfg(test)]` in `paths`,
+    other attributes (`#[path = ...]`, `#[allow(...)]`) allowed between."""
+    files: set[Path] = set()
+    for path in paths:
+        lines = path.read_text().split("\n")
+        for index, line in enumerate(lines):
+            if not CFG_TEST.match(line):
+                continue
+            override, at = None, index + 1
+            while at < len(lines) and ATTRIBUTE.match(lines[at]):
+                if match := PATH_ATTRIBUTE.match(lines[at]):
+                    override = match["path"]
+                at += 1
+            declared = MODULE_DECLARATION.match(lines[at]) if at < len(lines) else None
+            if declared and (file := declared_file(path, declared["name"], override)):
+                files.add(file)
+    return files
+
+
+def is_test_file(path: Path, test_files: set[Path]) -> bool:
+    """Whether Rust compiles all of `path` only for tests: in a test target,
+    a test-only module's file or one of its child modules, or `#![cfg(test)]`."""
+    resolved = path.resolve()
+    if in_test_dir(path) or resolved in test_files:
+        return True
+    if any(module_dir(file) in resolved.parents for file in test_files):
+        return True
+    return any(FILE_CFG_TEST.match(line) for line in path.read_text().split("\n")[:40])
+
+
+class TestItems:
+    """Which lines of a file belong to an item under `#[cfg(test)]`: from the
+    attribute to the end of the item it applies to (its closing brace at the
+    depth it opened, or its `;`), so production code after a test-only item
+    is scanned again."""
+
+    def __init__(self) -> None:
+        self.inside = False
+        self.depth = 0
+        self.opened = False
+
+    def step(self, line: str) -> bool:
+        """Whether `line` is test-only code; call once per line, in order."""
+        if not self.inside:
+            if CFG_TEST.match(line):
+                self.inside, self.depth, self.opened = True, 0, False
+            return self.inside
+        code = line.split("//", 1)[0]
+        if not self.opened and ATTRIBUTE.match(code):
+            return True
+        self.depth += code.count("{") - code.count("}")
+        self.opened = self.opened or "{" in code
+        if (self.opened and self.depth <= 0) or (not self.opened and code.rstrip().endswith(";")):
+            self.inside = False
+        return True
 
 
 def comment_above(lines: list[str], index: int, view: str) -> str | None:
@@ -91,49 +178,60 @@ def comment_above(lines: list[str], index: int, view: str) -> str | None:
     return None
 
 
-def scan() -> tuple[list[tuple[str, str, str, str]], list[str]]:
-    rows: set[tuple[str, str, str, str]] = set()
+def scan_lines(
+    where: Path, lines: list[str], test_file: bool
+) -> tuple[set[tuple[str, str, str]], list[str]]:
+    """The reader rows and errors of one reader-crate file (`where`, relative
+    to the repository) with `lines`; `test_file`: all of it is test code."""
+    rows: set[tuple[str, str, str]] = set()
     errors: list[str] = []
-    for crate in sorted(p for p in CRATES.iterdir() if p.name not in PRODUCERS):
-        for path in sorted(crate.rglob("*.rs")):
-            where = path.relative_to(REPO)
-            lines = path.read_text().split("\n")
-            function, in_tests = "", is_test_path(path)
-            for index, line in enumerate(lines):
-                if line.strip().startswith("#[cfg(test)]"):
-                    in_tests = True
-                named = FUNCTION.search(line)
-                if named and not line.lstrip().startswith("//"):
-                    function = named[1]
-                if line.lstrip().startswith("//"):
-                    continue
-                if crate.name not in READER_CRATES:
-                    continue
-                if FORBIDDEN.search(line):
-                    errors.append(f"{where}:{index + 1}: raw analysis accessor; read it through a view")
-                chained = GRID_CHAIN[0].search(line) and index and GRID_CHAIN[1].search(lines[index - 1])
-                if RAW_GRID.search(line) or chained:
-                    errors.append(
-                        f"{where}:{index + 1}: a pre-analysis' raw block grid; read its moments "
-                        "through PreAnalysis' accessors, its SADs and static flags through a view"
-                    )
-                if in_tests:
-                    continue
-                if RECORD.search(line):
-                    errors.append(f"{where}:{index + 1}: a block record outside a test fixture")
-                for match in ACQUISITION.finditer(line):
-                    view = match["method"].capitalize()
-                    question = comment_above(lines, index, view)
-                    if question is None:
-                        errors.append(f"{where}:{index + 1}: no `// {view}: <question>` comment above this reader")
-                    else:
-                        rows.add((f"{where.relative_to('crates')}:{function}", view, question))
+    function, items = "", TestItems()
+    for index, line in enumerate(lines):
+        in_tests = items.step(line) or test_file
+        named = FUNCTION.search(line)
+        if named and not line.lstrip().startswith("//"):
+            function = named[1]
+        if line.lstrip().startswith("//"):
+            continue
+        if FORBIDDEN.search(line):
+            errors.append(f"{where}:{index + 1}: raw analysis accessor; read it through a view")
+        chained = GRID_CHAIN[0].search(line) and index and GRID_CHAIN[1].search(lines[index - 1])
+        if RAW_GRID.search(line) or chained:
+            errors.append(
+                f"{where}:{index + 1}: a pre-analysis' raw block grid; read its moments "
+                "through PreAnalysis' accessors, its SADs and static flags through a view"
+            )
+        if in_tests:
+            continue
+        if RECORD.search(line):
+            errors.append(f"{where}:{index + 1}: a block record outside a test fixture")
+        for match in ACQUISITION.finditer(line):
+            view = match["method"].capitalize()
+            question = comment_above(lines, index, view)
+            if question is None:
+                errors.append(f"{where}:{index + 1}: no `// {view}: <question>` comment above this reader")
+            else:
+                rows.add((f"{where.relative_to('crates')}:{function}", view, question))
+    return rows, errors
+
+
+def scan() -> tuple[list[tuple[str, str, str]], list[str]]:
+    rows: set[tuple[str, str, str]] = set()
+    errors: list[str] = []
+    readers = [p for crate in READER_CRATES for p in sorted((CRATES / crate).rglob("*.rs"))]
+    test_files = test_module_files(readers)
+    for path in readers:
+        file_rows, file_errors = scan_lines(
+            path.relative_to(REPO), path.read_text().split("\n"), is_test_file(path, test_files)
+        )
+        rows |= file_rows
+        errors += file_errors
     if PUBLIC_GRID.search(GRID_OWNER.read_text()):
         errors.append(f"{GRID_OWNER.relative_to(REPO)}: the block grid is public; readers go through accessors and views")
     return sorted(rows), errors
 
 
-def table(rows: list[tuple[str, str, str, str]]) -> str:
+def table(rows: list[tuple[str, str, str]]) -> str:
     out = ["| reader (file:function) | view | question |", "|---|---|---|"]
     out += [f"| `{reader}` | {view} | {question} |" for reader, view, question in rows]
     return "\n".join(out)

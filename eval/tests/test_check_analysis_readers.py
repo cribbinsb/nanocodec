@@ -43,3 +43,54 @@ def test_the_tree_passes_and_its_table_is_current():
     rows, errors = readers.scan()
     assert errors == []
     assert f"\n{readers.table(rows)}\n" in readers.HANDOFF.read_text()
+
+
+READER = [
+    "fn production(pre: &PreAnalysis) -> u32 {",
+    "    // Residual: what is left to code at the zero vector?",
+    "    pre.residual().zero_sad(0)",
+    "}",
+]
+HELPER = [
+    "#[cfg(test)]",
+    "fn helper(cells: &[u32]) -> u32 {",
+    "    if cells.is_empty() {",
+    "        return 0;",
+    "    }",
+    "    cells.iter().sum()",
+    "}",
+]
+
+
+def test_a_reader_after_a_test_only_item_is_production():
+    # 387fc7517 put `#[cfg(test)]` on the helper before aq.rs' bit_weight_of,
+    # and the reader's row dropped out of the table: the attribute covers its
+    # item only.
+    where = Path("crates/nc-encoder/src/fixture.rs")
+    rows, errors = readers.scan_lines(where, HELPER + READER, test_file=False)
+    assert errors == []
+    assert rows == {("nc-encoder/src/fixture.rs:production", "Residual",
+                     "what is left to code at the zero vector?")}
+    unannotated = HELPER + [line for line in READER if "// Residual" not in line]
+    rows, errors = readers.scan_lines(where, unannotated, test_file=False)
+    assert rows == set() and len(errors) == 1 and "no `// Residual" in errors[0]
+    # A test-only module declaration (`mod x;`) ends at its `;`.
+    rows, _ = readers.scan_lines(where, ["#[cfg(test)]", "mod tests;"] + READER, test_file=False)
+    assert len(rows) == 1
+
+
+def test_a_module_is_test_code_only_where_its_declaration_is_test_gated(tmp_path):
+    src = tmp_path / "src"
+    (src / "rate").mkdir(parents=True)
+    (src / "lib.rs").write_text(
+        "#[cfg(test)]\n#[path = \"gated_tests.rs\"]\nmod gated;\nmod plain_tests;\nmod rate;\n"
+    )
+    (src / "rate.rs").write_text("#[cfg(test)]\n#[allow(unsafe_code)]\nmod tests;\n")
+    for name in ("gated_tests.rs", "plain_tests.rs", "rate/tests.rs"):
+        (src / name).write_text("")
+    files = readers.test_module_files(sorted(src.rglob("*.rs")))
+    assert readers.is_test_file(src / "gated_tests.rs", files)
+    assert readers.is_test_file(src / "rate" / "tests.rs", files)
+    # Named like a test module, declared for production: scanned as production.
+    assert not readers.is_test_file(src / "plain_tests.rs", files)
+    assert not readers.is_test_file(src / "rate.rs", files)

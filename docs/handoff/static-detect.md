@@ -1105,7 +1105,6 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/encoder/picture_coding.rs:code_frame` | Scene | is the camera still? |
 | `nc-encoder/src/encoder/picture_coding.rs:code_picture` | Scene | how far did the camera move? |
 | `nc-encoder/src/encoder/picture_coding.rs:frame_inputs` | Scene | which blocks have been still for several frames? |
-| `nc-encoder/src/encoder/rate_plan.rs:frame_plan_with_rc_key` | Residual | does the frame have a reference at all? |
 | `nc-encoder/src/encoder/rate_plan.rs:frame_plan_with_rc_key` | Scene | how does the picture move (the QP cadence's motion gate)? |
 | `nc-encoder/src/encoder/rate_plan.rs:frame_plan_with_rc_key` | Scene | how much of the picture is static? |
 | `nc-encoder/src/encoder/recon_analysis.rs:analysis_sads` | Residual | the block's zero-vector and best-match SADs against the reconstruction it is predicted from. |
