@@ -14,7 +14,9 @@ State (2026-12-04):
   replayed scores bound to their own job's encode, a GPU scorer failure exits 3 with a ledger
   row, a requested main needs every scheduled observation, only the selected points are
   windowed and a refused one stays local to its clip, an interrupted pass's partial scores
-  still prove a FAIL), under ~/nanocodec-data/work/; all fixed, each with a test that fails
+  still prove a FAIL), and -4- (a stale score of an absent stream refused the whole series:
+  jobs are now filtered by the plan before loading and checked per job in one pass), under
+  ~/nanocodec-data/work/; all fixed, each with a test that fails
   on the head before.
 - Open, outside this tool: tools/bench/report.py `load_series` takes a score whose stream is
   any of the series' streams and merges it over the job's encode record, so the benchmark

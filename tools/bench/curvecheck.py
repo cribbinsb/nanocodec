@@ -243,12 +243,16 @@ def day_jobs(day: str, codecs: list[str] | None = None) -> list[tuple[Path, dict
     return list(out.values())
 
 
-def day_points(day: str, codecs: list[str] | None = None) -> dict[str, dict]:
-    """{job id: point} of `day`'s scored points (the report's loader, no timing checks), each
-    bound to its own job's encode (`own_encode_points`)."""
+def day_points(day: str, codecs: list[str] | None = None,
+               manifest: dict | None = None) -> dict[str, dict]:
+    """{job id: point} of `day`'s scored points (the report's loader, no timing checks), of the
+    jobs `manifest` selects only (all with none), each bound to its own job's encode
+    (`own_encode_points`). The selection comes before loading: a defect in a job the check
+    does not use never reaches it (external review 4, 2026-12-04)."""
     by_run: dict[Path, dict[str, dict]] = defaultdict(dict)
     for run, job in day_jobs(day, codecs):
-        by_run[run][job["id"]] = job
+        if manifest is None or in_plan(job, manifest):
+            by_run[run][job["id"]] = job
     points: dict[str, dict] = {}
     for run, jobs in by_run.items():
         for series_points in own_encode_points(run, jobs, f"history {day}: ").values():
@@ -256,31 +260,54 @@ def day_points(day: str, codecs: list[str] | None = None) -> dict[str, dict]:
     return points
 
 
+def in_plan(job: dict, manifest: dict) -> bool:
+    """Whether the manifest selects the job: its family, kind and clip, at a rung of its
+    ladder."""
+    m = FAMILY_RE.match(job["family"])
+    key = (m.group(1), SINGLE_KEY if m.group(3) else KEYED, job["input"]) if m else None
+    return key in manifest["ladders"] and job["rung"] in manifest["ladders"][key]
+
+
 def own_encode_points(run: Path, jobs: dict[str, dict], label: str = "") -> dict[str, dict]:
-    """{series: {job id: point}}: the report's loader, then each point kept only when the
-    series' last encode record of the SAME job id (the one the loader merged) carries the
-    score's stream SHA-256. The loader asks only that a score's stream be one of the series'
-    streams, and its merge lets the score's hash stand for the encode's, so job A's point
-    could carry job B's score (external review 3, 2026-12-04). The check is per job, so jobs
-    whose streams are legitimately identical (shared hashes in the history) keep their
-    points. A refusal by the loader is no verdict."""
+    """{series: {job id: point}}: the report's loader over the jobs whose score is of their
+    own encode (`own_encode_jobs`). The loader asks only that a score's stream be one of the
+    series' streams and lets the score's hash stand for the encode's, so job A's point could
+    carry job B's score (external review 3), and it refuses the whole series for a score
+    whose stream is absent, which hid every other job's points, a proven FAIL among them
+    (external review 4). A refusal by the loader is no verdict."""
     try:
-        loaded = report.load_series(run, jobs, check_speed=False)
+        return report.load_series(run, own_encode_jobs(run, jobs, label), check_speed=False)
     except report.ReportRefusal as why:
         raise NoVerdict(f"{label}{run.name} refused by the report's checks: {why}") from why
-    out: dict[str, dict] = {}
-    for series, points in loaded.items():
+
+
+def own_encode_jobs(run: Path, jobs: dict[str, dict], label: str = "") -> dict[str, dict]:
+    """`jobs` less each job whose score, as the report's loader chooses it (the last record,
+    a refusal never displacing a valid score), names another stream or series than the
+    series' last encode record of the SAME job id (the record the loader merges): one pass
+    over the raw records, per job, so jobs whose streams are legitimately identical (shared
+    hashes in the history) keep their points."""
+    kept = dict(jobs)
+    for series_dir in sorted((run / "series").iterdir()) if (run / "series").exists() else []:
         encodes = {r["id"]: r for r in report.read_jsonl(
-            run / "series" / series / "encodes.jsonl", report.with_id_in(points))
-            if report.is_job(r) and "id" in r}
-        out[series] = {}
-        for pid, p in points.items():
-            if encodes.get(pid, {}).get("stream_sha256") != p.get("stream_sha256"):
-                print(f"{label}{pid}: its score is of another stream than its encode: left out",
-                      flush=True)
+            series_dir / "encodes.jsonl", report.with_id_in(jobs))
+            if report.is_job(r) and r.get("id") in jobs}
+        scores: dict[str, dict] = {}
+        for r in report.read_jsonl(series_dir / "scores.jsonl", report.with_id_in(jobs),
+                                   report.without_per_frame):
+            if r.get("id") not in jobs or \
+                    ("refused" in r and r["id"] in scores and "refused" not in scores[r["id"]]):
                 continue
-            out[series][pid] = p
-    return out
+            scores[r["id"]] = r
+        for job_id, score in scores.items():
+            if "refused" in score or job_id not in encodes:
+                continue  # no point either way
+            if score.get("series") != series_dir.name or \
+                    score.get("stream_sha256") != encodes[job_id]["stream_sha256"]:
+                print(f"{label}{job_id}: its score is of another stream than its encode: "
+                      "left out", flush=True)
+                kept.pop(job_id, None)
+    return kept
 
 
 def views(points: dict[str, dict], manifest: dict) -> dict[tuple[str, str, str, int], list[dict]]:
@@ -701,9 +728,9 @@ def clip_line(clip: str, row: dict) -> str:
 def replay(a) -> dict:
     baseline = resolve_baseline(a.baseline, a.codec)
     manifest = plan(baseline, a)
-    base = views(day_points(baseline, a.codec), manifest)
-    cand = views(day_points(resolve_baseline(a.day), a.codec), manifest)
-    main = views(day_points(resolve_baseline(a.main_day), a.codec), manifest) \
+    base = views(day_points(baseline, a.codec, manifest), manifest)
+    cand = views(day_points(resolve_baseline(a.day), a.codec, manifest), manifest)
+    main = views(day_points(resolve_baseline(a.main_day), a.codec, manifest), manifest) \
         if a.main_day else None
     first = judge(base, cand, manifest, a.limit_pct, main)
     followups = pending_followups(first, manifest)
@@ -736,8 +763,8 @@ def calibrate(a) -> dict:
     most 1 % reads OVER at 3, 4 and 5 % (the false-alarm rate, follow-ups included)."""
     baseline = resolve_baseline(a.baseline)
     everything = plan(baseline, argparse.Namespace(**{**vars(a), "all": True}))
-    base = views(day_points(baseline, a.codec), everything)
-    cand = views(day_points(a.day, a.codec), everything)
+    base = views(day_points(baseline, a.codec, everything), everything)
+    cand = views(day_points(a.day, a.codec, everything), everything)
     truth = {key: full_bd(base, cand, *key) for key in everything["ladders"]}
     families = {}
     for (family, kind, clip), ladder in everything["ladders"].items():
@@ -1072,7 +1099,7 @@ def run(a) -> dict:
         return judge(base, sides["cand"], manifest, a.limit_pct, sides.get("main"), followups)
 
     try:
-        base = views(day_points(baseline, a.codec), manifest)
+        base = views(day_points(baseline, a.codec, manifest), manifest)
         forget_lost_streams(run_dir)
         encode_and_score(run_dir, a.priority)
         result = judged()

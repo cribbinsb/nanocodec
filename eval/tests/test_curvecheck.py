@@ -187,7 +187,7 @@ needs_history = pytest.mark.skipif(not HISTORY.exists(), reason="the stored hist
 @needs_history
 def test_the_plan_is_frozen_from_the_planned_jobs_not_the_scores(monkeypatch):
     planned = curvecheck.plan("2026-12-02", args())
-    monkeypatch.setattr(curvecheck, "day_points", lambda day, codecs=None: {})
+    monkeypatch.setattr(curvecheck, "day_points", lambda day, codecs=None, manifest=None: {})
     assert curvecheck.plan("2026-12-02", args()) == planned
     assert len(planned["picks"]) == 12  # 6 presets x (keyed, single key)
     for (family, kind, clip), windows in planned["windows"].items():
@@ -218,7 +218,7 @@ def test_the_cli_exits_non_zero_on_fail_and_zero_on_pass():
 def test_the_cli_exits_incomplete_when_nothing_was_scored(monkeypatch):
     real = curvecheck.day_points
     monkeypatch.setattr(curvecheck, "day_points",
-                        lambda day, codecs=None: {} if day == "2026-12-03" else real(day, codecs))
+                        lambda day, codecs=None, manifest=None: {} if day == "2026-12-03" else real(day, codecs))
     assert curvecheck.main(["replay", "--day", "2026-12-03", "--baseline", "2026-12-02",
                             "--codec", "h264", "--preset", "medium", "--date",
                             "2026-12-04"]) == curvecheck.EXIT[curvecheck.INCOMPLETE]
@@ -413,9 +413,9 @@ def test_a_fill_planning_a_job_for_another_commit_is_refused(monkeypatch, tmp_pa
 
 # --- review 3 -------------------------------------------------------------------------------
 
-def history_run(tmp_path, streams, scored):
-    """A stored history run of two jobs A and B of one day, coding `streams` and scored as
-    `scored` (stream SHA-256 per job)."""
+def history_run(tmp_path, streams, scored, kbps=(20, 20)):
+    """A stored history run of two jobs A and B of one day, coding `streams` at `kbps` and
+    scored as `scored` (stream SHA-256 per job), each at the curve's 500 kbps quality."""
     family = "nanocodec-h264@fast~2026-12-02"
     jobs = [{"id": f"h/{family}|{c}|cbr500", "family": family, "input": c, "frames": 150,
              "windows": [150], "fps": "25/1", "w": 64, "h": 64, "rung": 500, "codec": "h264",
@@ -426,8 +426,8 @@ def history_run(tmp_path, streams, scored):
     (run / "jobs.json").write_text(json.dumps(jobs))
     write_jsonl(series / "encodes.jsonl",
                 [{"id": j["id"], "family": family, "series": curvecheck.SERIES,
-                  "stream_sha256": sha, "frame_bytes": [100] * 150}
-                 for j, sha in zip(jobs, streams)])
+                  "stream_sha256": sha, "frame_bytes": [rate * 1000 // 8 // 25] * 150}
+                 for j, sha, rate in zip(jobs, streams, kbps)])
     write_jsonl(series / "scores.jsonl",
                 [{"id": j["id"], "family": family, "series": curvecheck.SERIES,
                   "stream_sha256": sha, "pooled": point(500, 32.0)["pooled"],
@@ -499,8 +499,8 @@ def test_an_unselected_presets_defect_keeps_the_real_failure(monkeypatch):
     removing the short-window pool of a veryfast point must not make it exit 3."""
     real = curvecheck.day_points
 
-    def defective(day, codecs=None):
-        points = real(day, codecs)
+    def defective(day, codecs=None, manifest=None):
+        points = real(day, codecs, manifest)
         if day == "2026-12-03":
             for p in points.values():
                 if "@veryfast~" in p["family"] and "shooting053" in p["input"] and \
@@ -553,7 +553,7 @@ def test_a_failing_gpu_scorer_is_incomplete_with_a_ledger_row(live, monkeypatch)
 
     import pool_ab
     real_run = subprocess.run
-    monkeypatch.setattr(curvecheck, "day_points", lambda day, codecs=None: {})
+    monkeypatch.setattr(curvecheck, "day_points", lambda day, codecs=None, manifest=None: {})
     monkeypatch.setattr(pool_ab, "encode_on_box", lambda *args, **kw: None)
     monkeypatch.setattr(pool_ab.refcache, "stage", lambda *args: None)
     monkeypatch.setattr(pool_ab, "staged_source", lambda run, clip: run)
@@ -572,7 +572,7 @@ def test_partial_scores_of_an_interrupted_pass_still_prove_a_failure(live, monke
     def interrupted(run, priority):
         raise SystemExit("the scorer stopped (exit 1)")
     monkeypatch.setattr(curvecheck, "box_encode_and_score", interrupted)
-    monkeypatch.setattr(curvecheck, "day_points", lambda day, codecs=None: base_views(["a"]))
+    monkeypatch.setattr(curvecheck, "day_points", lambda day, codecs=None, manifest=None: base_views(["a"]))
     monkeypatch.setattr(curvecheck, "views", lambda points, m=None: points)
     monkeypatch.setattr(curvecheck, "run_points", lambda run, builds: {
         "cand": {(FAM, KEY, "a", 150): [point(600, 32.0)]}})
@@ -583,3 +583,48 @@ def test_partial_scores_of_an_interrupted_pass_still_prove_a_failure(live, monke
         "cand": {(FAM, KEY, "a", 150): [point(500, 32.0)]}})
     assert curvecheck.main(RUN_ARGS[:-1] + ["t2"]) == curvecheck.EXIT[curvecheck.INCOMPLETE]
     assert ledger(live)[-1]["verdict"] == curvecheck.INCOMPLETE
+
+
+def judged_day(tmp_path, monkeypatch, selected, b_kbps):
+    """Review 4: job A's score names a stream absent from the series (a stale score); B's is
+    its own. The verdict of the day's points read from the raw records, `selected` clips."""
+    run, jobs = history_run(tmp_path, "ab", ("stale", "b"), (500, b_kbps))
+    monkeypatch.setattr(curvecheck, "day_jobs", lambda day, codecs=None: [(run, j) for j in jobs])
+    m = manifest(selected)
+    cand = curvecheck.views(curvecheck.day_points("2026-12-02", None, m), m)
+    return curvecheck.judge(base_views(selected), cand, m, 4.0)["verdict"]
+
+
+@pytest.mark.parametrize("selected", [["B"], ["A", "B"]])
+def test_a_stale_score_never_hides_a_measured_failure(tmp_path, monkeypatch, selected):
+    """Review 4: the loader refused the whole series for A's absent stream, before the plan
+    and the same-job check saw B (over the limit: 600 kbps at the 500 kbps quality)."""
+    assert judged_day(tmp_path, monkeypatch, selected, 600) == curvecheck.FAIL
+
+
+def test_a_stale_score_on_an_unselected_clip_leaves_the_rest_judged(tmp_path, monkeypatch):
+    assert judged_day(tmp_path, monkeypatch, ["B"], 500) == curvecheck.PASS
+
+
+def test_a_selected_clip_whose_score_is_stale_is_incomplete(tmp_path, monkeypatch):
+    assert judged_day(tmp_path, monkeypatch, ["A", "B"], 500) == curvecheck.INCOMPLETE
+
+
+def test_a_live_score_of_an_absent_stream_leaves_the_other_points(tmp_path):
+    """Review 4: the same refusal hid a live pass's other points (an interrupted first pass)."""
+    family = "nanocodec-h264@fast~cand"
+    jobs = [{"id": f"r/{family}|{c}|cbr500", "family": family, "input": c, "frames": 150,
+             "windows": [150], "fps": "25/1", "w": 64, "h": 64, "rung": 500} for c in "AB"]
+    (tmp_path / "jobs.json").write_text(json.dumps(jobs))
+    series = tmp_path / "series" / "pc"
+    series.mkdir(parents=True)
+    write_jsonl(series / "encodes.jsonl",
+                [{"id": j["id"], "family": family, "series": "pc", "stream_sha256": sha,
+                  "binary_sha256": "build", "frame_bytes": [100] * 150}
+                 for j, sha in zip(jobs, "ab")])
+    write_jsonl(series / "scores.jsonl",
+                [{"id": j["id"], "family": family, "series": "pc", "stream_sha256": sha,
+                  "pooled": point(500, 32.0)["pooled"], "window_pooled": {}}
+                 for j, sha in zip(jobs, ("stale", "b"))])
+    sides = curvecheck.run_points(tmp_path, {"cand": "build"})
+    assert {p["input"] for p in sides["cand"].values()} == {"B"}
