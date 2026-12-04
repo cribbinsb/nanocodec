@@ -74,6 +74,19 @@
 //! analysis' own SADs, no sum) and held to at most a fraction of its own
 //! mean luma (the analysis' cell sums), [`REFINED_LUMA_FRACTION`].
 //!
+//! **Coherent drift** (2026-12-04). The SAD alone cannot tell noise from a
+//! small coherent change: a smooth gradient panning a sample a frame left
+//! every 8x8 cell under the SAD limit (~4.8 a sample at QP 28) while the
+//! copies drifted 2-4 a sample from the source (luma SSE 3.1x with the
+//! fast path on, `refined_fast_path.rs`), and the costly dark copies were
+//! mostly coherent shifts (|mean difference| / SAD 0.6-0.9 against 0.2-0.4
+//! on static clips). The pre-analysis measures each cell's signed change
+//! (source sum less reference sum) in its SAD pass; a cell is refined only
+//! if `|diff|` is also within [`REFINED_DRIFT_FRACTION`] of its limit. A
+//! bound relative to the limit, not to the SAD: a ratio `|diff| / SAD`
+//! would reject a clean static cell whose small change is mostly a DC
+//! offset of the reference's coding, which the full path also leaves.
+//!
 //! **History.** v0.12.0 had this rule on AV1 fast and medium alone, inside
 //! the pre-analysis static flag (`analysis.recon_static_step` 0.15,
 //! adopted on a screen: AV1 medium -0.71 [-1.19, -0.22], 2026-12-01). Its
@@ -119,6 +132,20 @@ pub const REFINED_STEP_FRACTION: f32 = 0.3;
 /// that takes the low-light clips' loss under 0.15 % of their luma SSE.
 pub const REFINED_LUMA_FRACTION: f32 = 0.1;
 
+/// The fraction of a cell's refined limit its signed zero-vector change
+/// (source sum less reference sum, [`crate::PreAnalysis`]'s
+/// `reference_sum_diffs`) may reach (`analysis.refined_drift`; 1 = no
+/// drift term: `|diff|` never exceeds the SAD). The coherent half of the
+/// rule (module docs, "Coherent drift"). A third of the limit: at H.264
+/// QP 28 (step 16, a limit of 4.8 a sample) a smooth pan's change of 2-4
+/// a sample, `|diff|` at least 15/16 of its SAD, is over it (1.6 a sample),
+/// while noise, `|diff|` under a sixteenth of its SAD, passes at any SAD
+/// within the limit, and so does a static cell whose change is a third
+/// coherent (|mean difference| / SAD 0.2-0.4 on the static clips, "Dark and
+/// low-light content"). A registered parameter, re-fitted by the refit
+/// runner.
+pub const REFINED_DRIFT_FRACTION: f32 = 0.33;
+
 /// A frame's refined rule: the step fraction, the luma fraction and the
 /// noise floor, which give a limit at any step ([`RefinedRule::at`]).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -132,14 +159,17 @@ pub struct RefinedRule {
     /// The noise floor per luma sample: the scene's static limit for the
     /// source's noise (it lifts the step term, never the luma term).
     noise_floor: f32,
+    /// The fraction of the cell's limit its signed change may reach.
+    drift_fraction: f32,
 }
 
 impl RefinedRule {
     /// The rule of a frame whose source's level noise sigma is
     /// `noise_sigma`, `fraction` of the step and `luma_fraction` of the
-    /// cell's mean luma per luma sample.
+    /// cell's mean luma per luma sample, the signed change within
+    /// `drift_fraction` of that limit.
     #[must_use]
-    pub fn new(fraction: f32, luma_fraction: f32, noise_sigma: f32) -> Self {
+    pub fn new(fraction: f32, luma_fraction: f32, drift_fraction: f32, noise_sigma: f32) -> Self {
         // The scene's static limit per level sample, read per luma sample
         // (module docs, "Noise floor").
         let noise_floor = STATIC_NOISE_MARGIN * MEAN_ABS_DIFF_PER_SIGMA * noise_sigma;
@@ -147,6 +177,7 @@ impl RefinedRule {
             fraction,
             luma_fraction,
             noise_floor,
+            drift_fraction,
         }
     }
 
@@ -176,6 +207,8 @@ impl RefinedRule {
             } else {
                 luma_per_sum
             },
+            drift_per_limit: (self.drift_fraction.clamp(0.0, 1.0) * f32::from(LUMA_ONE)).round()
+                as u16,
         }
     }
 }
@@ -188,7 +221,7 @@ const LUMA_OFF: u16 = u16::MAX;
 
 /// The largest zero-vector luma SAD of a refined 8x8 cell at one step:
 /// `max(one level a sample, min(step and noise floor, luma fraction x the
-/// cell's sample sum))`.
+/// cell's sample sum))`, and the largest signed change: a fraction of that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RefinedLimit {
     /// The step term (with the noise floor), an 8x8 SAD.
@@ -197,18 +230,23 @@ pub struct RefinedLimit {
     floor: u16,
     /// The luma fraction in 1/256 steps ([`LUMA_OFF`]: none).
     luma_per_sum: u16,
+    /// The drift fraction of the limit in 1/256 steps (256: no drift term).
+    drift_per_limit: u16,
 }
 
 impl RefinedLimit {
-    /// Whether an 8x8 cell of zero-vector luma SAD `sad` and source sample
-    /// sum `sum` is refined.
+    /// Whether an 8x8 cell of zero-vector luma SAD `sad`, source sample
+    /// sum `sum` and signed change `diff` (source sum less reference sum)
+    /// is refined.
     #[inline]
     #[must_use]
-    pub fn admits(self, sad: u16, sum: u16) -> bool {
+    pub fn admits(self, sad: u16, sum: u16, diff: i16) -> bool {
         // sum <= 16,320 and the fraction <= 65,535: the product fits u32.
         let luma = (u32::from(sum) * u32::from(self.luma_per_sum)) >> LUMA_ONE.trailing_zeros();
         let limit = luma.min(u32::from(self.step)).max(u32::from(self.floor));
-        u32::from(sad) <= limit
+        // |diff| <= 16,320 and the limit <= 640 x 256: both products fit u32.
+        let drift = u32::from(diff.unsigned_abs()) << LUMA_ONE.trailing_zeros();
+        u32::from(sad) <= limit && drift <= limit * u32::from(self.drift_per_limit)
     }
 
     /// The step term, an 8x8 SAD: no cell above it is refined, whatever
@@ -226,27 +264,30 @@ mod tests {
     #[test]
     fn the_step_term_rules_above_the_noise_floor() {
         // 0.15 x a step of 40 = 6 per sample, over a clean source's floor.
-        let limit = RefinedRule::new(0.15, 0.0, 0.0).at(40.0);
+        let limit = RefinedRule::new(0.15, 0.0, 1.0, 0.0).at(40.0);
         assert_eq!(limit.step_sad(), 6 * 64);
-        assert!(limit.admits(384, 255 * 64) && !limit.admits(385, 255 * 64));
+        assert!(limit.admits(384, 255 * 64, 0) && !limit.admits(385, 255 * 64, 0));
     }
 
     #[test]
     fn noise_alone_never_makes_a_still_block_moving() {
         // An unknown step leaves the noise floor: sigma_L 1.0 gives the
         // scene's limit, 3 x 1.128 = 3.384 per sample.
-        let limit = RefinedRule::new(0.15, 0.0, 1.0).at(0.0);
+        let limit = RefinedRule::new(0.15, 0.0, 1.0, 1.0).at(0.0);
         assert_eq!(limit.step_sad(), (3.384f32 * 64.0) as u16);
-        assert!(limit.admits(216, 100 * 64) && !limit.admits(217, 100 * 64));
+        assert!(limit.admits(216, 100 * 64, 0) && !limit.admits(217, 100 * 64, 0));
         // A black cell is held to one level a sample, not to zero.
-        let dark = RefinedRule::new(0.15, 0.1, 1.0).at(0.0);
-        assert!(dark.admits(64, 0) && !dark.admits(65, 0));
+        let dark = RefinedRule::new(0.15, 0.1, 1.0, 1.0).at(0.0);
+        assert!(dark.admits(64, 0, 0) && !dark.admits(65, 0, 0));
     }
 
     #[test]
     fn the_clamp_bounds_both_terms() {
-        assert_eq!(RefinedRule::new(0.15, 0.0, 0.0).at(0.0).step_sad(), 64);
-        assert_eq!(RefinedRule::new(0.15, 0.0, 0.0).at(1000.0).step_sad(), 640);
+        assert_eq!(RefinedRule::new(0.15, 0.0, 1.0, 0.0).at(0.0).step_sad(), 64);
+        assert_eq!(
+            RefinedRule::new(0.15, 0.0, 1.0, 0.0).at(1000.0).step_sad(),
+            640
+        );
     }
 
     #[test]
@@ -255,20 +296,36 @@ mod tests {
         // sample), a coarse step: a coherent gain change of 4 a sample
         // (SAD 256) is over the luma term's 3 a sample (195) and not
         // refined.
-        let limit = RefinedRule::new(0.3, 0.1, 2.0).at(40.0);
-        assert!(!limit.admits(256, 30 * 64));
-        assert!(limit.admits(195, 30 * 64));
+        let limit = RefinedRule::new(0.3, 0.1, 1.0, 2.0).at(40.0);
+        assert!(!limit.admits(256, 30 * 64, 0));
+        assert!(limit.admits(195, 30 * 64, 0));
     }
 
     #[test]
     fn a_dark_cell_is_held_to_its_luma() {
         // Step term 10 a sample; at mean luma 30 the luma term is 3 a sample
         // (0.1016 x 30 x 64 = 195 of SAD), at mean 200 the step term rules.
-        let limit = RefinedRule::new(0.3, 0.1, 0.0).at(40.0);
-        assert!(limit.admits(195, 30 * 64) && !limit.admits(196, 30 * 64));
-        assert!(limit.admits(640, 200 * 64) && !limit.admits(641, 200 * 64));
+        let limit = RefinedRule::new(0.3, 0.1, 1.0, 0.0).at(40.0);
+        assert!(limit.admits(195, 30 * 64, 0) && !limit.admits(196, 30 * 64, 0));
+        assert!(limit.admits(640, 200 * 64, 0) && !limit.admits(641, 200 * 64, 0));
         // Without the luma term the step term alone.
-        let flat = RefinedRule::new(0.3, 0.0, 0.0).at(40.0);
-        assert!(flat.admits(640, 30 * 64));
+        let flat = RefinedRule::new(0.3, 0.0, 1.0, 0.0).at(40.0);
+        assert!(flat.admits(640, 30 * 64, 0));
+    }
+
+    #[test]
+    fn a_coherent_drift_is_not_refined() {
+        // A smooth pan at QP 28 (step 16, a limit of 4.8 a sample, 307 of
+        // SAD): a drift of 2 a sample (SAD 128, |diff| 128) is under the SAD
+        // limit but over a third of it (102); noise of the same SAD whose
+        // signed sum is small passes; at 1 the drift term is off.
+        let limit = RefinedRule::new(0.3, 0.1, 0.33, 0.0).at(16.0);
+        assert!(!limit.admits(128, 100 * 64, 128) && !limit.admits(128, 100 * 64, -128));
+        assert!(limit.admits(128, 100 * 64, 30) && limit.admits(300, 100 * 64, -100));
+        assert!(
+            RefinedRule::new(0.3, 0.1, 1.0, 0.0)
+                .at(16.0)
+                .admits(128, 100 * 64, 128)
+        );
     }
 }

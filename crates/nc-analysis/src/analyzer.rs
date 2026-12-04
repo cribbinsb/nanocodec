@@ -35,7 +35,9 @@ use crate::mv::Mv;
 use crate::noise;
 use crate::preanalysis::{self, PreAnalysis, PreExtras};
 use crate::pyramid::Pyramid;
-use crate::refined::{REFINED_LUMA_FRACTION, REFINED_STEP_FRACTION, RefinedRule};
+use crate::refined::{
+    REFINED_DRIFT_FRACTION, REFINED_LUMA_FRACTION, REFINED_STEP_FRACTION, RefinedRule,
+};
 use crate::still::{StillConfig, StillMap, StillTracker};
 use crate::still_change::StillChangeCounts;
 
@@ -271,8 +273,9 @@ pub struct Analyzer {
     /// so [`Analyzer::pre_analyze_next`] and frame 0 skip building pyramid levels.
     external_hme_seeded: bool,
     /// The fractions of the coding's sample step and of a cell's mean
-    /// luma a refined cell's change may reach (`refined.rs`).
-    refined_fractions: (f32, f32),
+    /// luma a refined cell's change may reach, and of that limit its
+    /// signed change may reach (`refined.rs`).
+    refined_fractions: (f32, f32, f32),
     /// Pre-analysis of the written next frame, computed ahead of its
     /// analysis ([`Analyzer::pre_analyze_next`]), which reuses it.
     pending: Option<PendingPre>,
@@ -329,7 +332,11 @@ impl Analyzer {
             detect_repeats: false,
             pre_extras: PreExtras::default(),
             external_hme_seeded: false,
-            refined_fractions: (REFINED_STEP_FRACTION, REFINED_LUMA_FRACTION),
+            refined_fractions: (
+                REFINED_STEP_FRACTION,
+                REFINED_LUMA_FRACTION,
+                REFINED_DRIFT_FRACTION,
+            ),
             pending: None,
         })
     }
@@ -437,10 +444,12 @@ impl Analyzer {
 
     /// The fractions of the frame's sample step (`step`) and of a cell's
     /// mean luma (`luma`, 0 = none) under which a cell's zero-vector change
-    /// against the reconstruction leaves it refined (`refined.rs`; defaults
-    /// [`REFINED_STEP_FRACTION`], [`REFINED_LUMA_FRACTION`]).
-    pub fn set_refined_fractions(&mut self, step: f32, luma: f32) {
-        self.refined_fractions = (step, luma);
+    /// against the reconstruction leaves it refined, and of that limit its
+    /// signed change may reach (`drift`, 1 = none) (`refined.rs`; defaults
+    /// [`REFINED_STEP_FRACTION`], [`REFINED_LUMA_FRACTION`],
+    /// [`REFINED_DRIFT_FRACTION`]).
+    pub fn set_refined_fractions(&mut self, step: f32, luma: f32, drift: f32) {
+        self.refined_fractions = (step, luma, drift);
     }
 
     /// The next frame's refined rule with the source's level noise
@@ -449,6 +458,7 @@ impl Analyzer {
         RefinedRule::new(
             self.refined_fractions.0,
             self.refined_fractions.1,
+            self.refined_fractions.2,
             noise_sigma,
         )
     }

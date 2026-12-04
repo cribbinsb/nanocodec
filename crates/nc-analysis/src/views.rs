@@ -350,7 +350,7 @@ impl<'a> Residual<'a> {
     #[must_use]
     pub fn refined_cells(self, limit: RefinedLimit) -> RefinedCells<'a> {
         RefinedCells {
-            blocks: self.pre.map(|pre| &pre.blocks),
+            pre: self.pre,
             limit,
         }
     }
@@ -555,7 +555,7 @@ impl<'a> Residual<'a> {
 /// The refined test of each 8x8 cell ([`Residual::refined_cells`]).
 #[derive(Debug, Clone, Copy)]
 pub struct RefinedCells<'a> {
-    blocks: Option<&'a Grid<BlockStats>>,
+    pre: Option<&'a PreAnalysis>,
     limit: RefinedLimit,
 }
 
@@ -563,19 +563,23 @@ impl<'a> RefinedCells<'a> {
     /// The grid's size in cells, (columns, rows): the analysed picture's.
     #[must_use]
     pub fn size(&self) -> (usize, usize) {
-        self.blocks
-            .map_or((0, 0), |blocks| (blocks.cols(), blocks.rows()))
+        self.pre
+            .map_or((0, 0), |pre| (pre.blocks.cols(), pre.blocks.rows()))
     }
 
     /// Row `row` of the grid (empty outside it): one lookup for a run of
     /// cells.
     #[must_use]
     pub fn row(&self, row: usize) -> RefinedRow<'a> {
-        let blocks = self
-            .blocks
-            .map_or(&[][..], |blocks| blocks.row_run(0, row, blocks.cols()));
+        let (blocks, diffs) = self.pre.map_or((&[][..], &[][..]), |pre| {
+            (
+                pre.blocks.row_run(0, row, pre.blocks.cols()),
+                pre.reference_sum_diff_row(row),
+            )
+        });
         RefinedRow {
             blocks,
+            diffs,
             limit: self.limit,
         }
     }
@@ -585,6 +589,9 @@ impl<'a> RefinedCells<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct RefinedRow<'a> {
     blocks: &'a [BlockStats],
+    /// Each cell's signed change, beside `blocks`' SADs (empty without a
+    /// reference).
+    diffs: &'a [i16],
     limit: RefinedLimit,
 }
 
@@ -594,11 +601,14 @@ impl RefinedRow<'_> {
     #[inline]
     #[must_use]
     pub fn get(&self, col: usize) -> bool {
-        self.blocks.get(col).is_some_and(|block| {
-            block
-                .sad_prev()
-                .is_some_and(|sad| self.limit.admits(sad, block.sum))
-        })
+        // The SAD and the signed change come from one measurement against
+        // one reference: one is present exactly when the other is.
+        let (Some(block), Some(&diff)) = (self.blocks.get(col), self.diffs.get(col)) else {
+            return false;
+        };
+        block
+            .sad_prev()
+            .is_some_and(|sad| self.limit.admits(sad, block.sum, diff))
     }
 }
 
@@ -626,13 +636,15 @@ impl PreAnalysis {
     #[must_use]
     pub fn from_blocks(blocks: Grid<BlockStats>, static_share: f32) -> Self {
         let scene_sads = blocks.cells().iter().map(BlockStats::sad_prev).collect();
+        // No signed change: a fixture's SADs read as noise, never as drift.
+        let reference_sum_diffs = Some(vec![0; blocks.cells().len()]);
         Self {
             blocks,
             macroblock_energy: Grid::filled(0, 0, 0),
             static_fraction: static_share,
             scene_sads,
             refined: crate::refined::RefinedRule::default(),
-            reference_sum_diffs: None,
+            reference_sum_diffs,
             row_marks: None,
             chroma_mark: None,
             chroma_cells: None,

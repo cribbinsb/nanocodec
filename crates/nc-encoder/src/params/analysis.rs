@@ -102,6 +102,10 @@ param_group! {
         // and low-light content"): engine default, every codec and preset.
         refined_luma: nc_analysis::refined::REFINED_LUMA_FRACTION, [0.0, 1.0],
             "a cell is refined only where its zero-vector SAD per luma sample is also within this fraction of its mean luma (never under the noise floor or one level a sample): lower holds dark cells tighter (slower, finer); 0 = no luma term",
+        // The coherent half of the refined rule (`nc_analysis::refined`,
+        // "Coherent drift"): engine default, every codec and preset.
+        refined_drift: nc_analysis::refined::REFINED_DRIFT_FRACTION, [0.0, 1.0],
+            "a cell is refined only where its signed zero-vector change (source sum less reference sum) is within this fraction of its refined limit: a smooth pan or a gain drift has |change| near its SAD, noise far below it; lower is tighter (slower, finer); 1 = no drift term",
         zero_gate_shift_bias: 0.0, [-1.0, 2.0],
             "linear scale shift on the three zero-vector motion gates (`scale = (1 + shift).max(0)`; all 0 is the fixed gates)",
         zero_gate_shift_nonbase: 0.0, [-1.0, 2.0],

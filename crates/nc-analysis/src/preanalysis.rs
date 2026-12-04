@@ -200,22 +200,18 @@ impl PreAnalysis {
         self.blocks.cells().get(cell)?.sad_prev()
     }
 
-    /// Block `cell`'s (raster index) signed zero-vector change against the
-    /// reference picture, source sum less reference sum
-    /// ([`PreAnalysis::reference_sum_diffs`]): with
-    /// [`PreAnalysis::reference_sad`] it tells a coherent change
-    /// (`|diff|` near the SAD) from noise. `None` without a reference or
-    /// outside the grid.
+    /// Block row `row`'s signed zero-vector changes against the reference
+    /// picture, source sum less reference sum, one a block
+    /// ([`PreAnalysis::reference_sum_diffs`]): with the SADs it tells a
+    /// coherent change (`|diff|` near the SAD) from noise. Empty without a
+    /// reference or outside the grid.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the static accept's coherence test reads it (feature branch)"
-        )
-    )]
-    pub(crate) fn reference_sum_diff(&self, cell: usize) -> Option<i16> {
-        self.reference_sum_diffs.as_ref()?.get(cell).copied()
+    pub(crate) fn reference_sum_diff_row(&self, row: usize) -> &[i16] {
+        let cols = self.blocks.cols();
+        self.reference_sum_diffs
+            .as_deref()
+            .and_then(|diffs| diffs.get(row * cols..(row + 1) * cols))
+            .unwrap_or(&[])
     }
 
     /// [`PreAnalysis::reference_sad`] summed over the `cells` x `cells`
@@ -825,7 +821,9 @@ mod tests {
         (0..pre.block_count())
             .map(|cell| {
                 let sad = pre.reference_sad(cell).expect("a reference");
-                (sad, pre.reference_sum_diff(cell).expect("a reference"))
+                let cols = pre.blocks.cols();
+                let diff = pre.reference_sum_diff_row(cell / cols)[cell % cols];
+                (sad, diff)
             })
             .collect()
     }
