@@ -145,7 +145,9 @@ POOL = os.environ.get(POOL_ENV, "")
 TYPE_VCPUS = OVERFLOW_TYPE_VCPUS if POOL == OVERFLOW else MAIN_TYPE_VCPUS
 INSTANCE_TYPES = tuple(TYPE_VCPUS)
 MIN_VCPUS = min(TYPE_VCPUS.values())
-OVERFLOW_AFTER_SECONDS = 120
+#: 30 s (was 120 until 2026-12-04: with ten agents every job queued two minutes on a
+#: full main box while the overflow box sat idle).
+OVERFLOW_AFTER_SECONDS = 30
 OVERFLOW_POLL_SECONDS = 10
 #: 30 min (time audit, 2026-11-25): at 10, 42 of 124 relaunches in 10 days came 2-30 min
 #: after an idle end, each paying ~1-3 min to start plus cold builds from the baked image;
