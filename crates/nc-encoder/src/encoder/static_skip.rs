@@ -149,6 +149,10 @@ pub(super) struct EarlyStatic {
     /// Whether the frame's camera is still: the refined fast path, like
     /// the early test, offers nothing on a moving camera.
     still_camera: bool,
+    /// The refined skip's limits last derived, with the codec's bounds and
+    /// the chroma scale they are for: they change with the block's
+    /// quantizer, not per block, so they are not rebuilt on every call.
+    refined_limits: Option<([u32; 3], f32, [u32; 3])>,
 }
 
 impl EarlyStatic {
@@ -167,6 +171,7 @@ impl EarlyStatic {
         self.columns = 0;
         self.bounds = [None; 2];
         self.still_camera = false;
+        self.refined_limits = None;
         let Some((scene, residual)) = frame else {
             return;
         };
@@ -449,7 +454,7 @@ impl<B: CodecBackend> Encoder<B> {
         // Chroma: the stored cells, against the reference the skip copies;
         // where they do not settle it, the chroma 4x4 test on the samples
         // when they are at hand.
-        let limits = self.static_limits([1.0, params.static_skip_chroma_scale])?;
+        let limits = self.refined_limits(params.static_skip_chroma_scale)?;
         let stored = frame
             .pre
             .filter(|_| frame.on_reference)
@@ -474,6 +479,23 @@ impl<B: CodecBackend> Encoder<B> {
             within_noise: params.noise_skip > 0.,
             ..AcceptedSkip::default()
         })
+    }
+
+    /// [`Self::static_limits`] at luma scale 1 and `chroma_scale`, kept
+    /// while the codec's bounds and the scale stay the same.
+    fn refined_limits(&mut self, chroma_scale: f32) -> Option<[u32; 3]> {
+        let bounds = self.backend.static_sad_limits()?;
+        if let Some((_, _, limits)) = self
+            .early_static
+            .refined_limits
+            // The scale as its bits: the key is the exact value derived from.
+            .filter(|&(of, scale, _)| of == bounds && scale.to_bits() == chroma_scale.to_bits())
+        {
+            return Some(limits);
+        }
+        let limits = static_test::scaled(bounds, [1.0, chroma_scale]);
+        self.early_static.refined_limits = Some((bounds, chroma_scale, limits));
+        Some(limits)
     }
 
     /// Whether an early offer at the zero candidate passes the static

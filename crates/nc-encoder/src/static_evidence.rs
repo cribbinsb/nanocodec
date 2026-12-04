@@ -295,6 +295,16 @@ impl StaticEvidence {
         let columns = c0.min(self.cols)..(c0 + cols).min(self.cols);
         for r in r0..(r0 + rows).min(self.rows) {
             let start = r * self.cols;
+            if !self.journalling {
+                // No trial open: a plain write of the row's cells.
+                let cells = &mut self.coded[start + columns.start..start + columns.end];
+                for cell in cells {
+                    if !(state == Coded::Copy && *cell == Coded::Other) {
+                        *cell = state;
+                    }
+                }
+                continue;
+            }
             for cell in start + columns.start..start + columns.end {
                 if !(state == Coded::Copy && self.coded[cell] == Coded::Other) {
                     self.write(cell, state);
@@ -390,8 +400,20 @@ impl StaticEvidence {
     /// blocks' unit row has no eligible unit.
     #[inline]
     pub(crate) fn all_static(&self, first: (usize, usize), extent: (usize, usize)) -> bool {
-        self.eligible_rows.get(first.1 >> self.unit_shift) == Some(&true)
-            && self.units_eligible(first, extent)
+        let shift = self.unit_shift;
+        let unit_row = first.1 >> shift;
+        if self.eligible_rows.get(unit_row) != Some(&true) {
+            return false;
+        }
+        // One unit inside the picture's columns (every H.264 macroblock):
+        // its flag, which is false for a unit reaching below the picture. The general walk cost such a
+        // block ~68 instructions a call (`frame_cost`, a static 720p call).
+        let side = 1 << shift;
+        if extent == (side, side) && first.0 + side <= self.cols {
+            let index = unit_row * self.unit_cols + (first.0 >> shift);
+            return self.eligible.get(index) == Some(&true);
+        }
+        self.units_eligible(first, extent)
     }
 
     /// [`Self::all_static`] past the row flag: one flag per unit, as a
