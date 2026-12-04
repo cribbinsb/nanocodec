@@ -66,6 +66,10 @@ pub struct RandomPaths {
     pub leaves: u64,
     /// Of them, coded intra.
     pub intra: u64,
+    /// Of the inter leaves, those offered a non-zero vector that is none of
+    /// the codec's candidates (`CodecBackend::mv_candidates`). The backend
+    /// may still code other motion or a merge candidate equal to it.
+    pub free_vectors: u64,
     /// Coded from the second reference alone.
     pub secondary: u64,
     /// Coded compound (`ReferenceChoice::Compound`).
@@ -181,6 +185,8 @@ impl RandomDecisions {
             self.vector()
         };
         if allows(mv) {
+            // A random draw that lands on a listed vector is not counted.
+            self.paths.free_vectors += u64::from(mv != Mv::ZERO && !candidates.contains(&mv));
             PredictionMode::Inter(mv)
         } else {
             PredictionMode::IntraDc
@@ -244,6 +250,30 @@ impl RandomDecisions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_random_vector_that_is_a_candidate_is_not_free() {
+        // Candidate contents do not steer the draws (only their count), so a
+        // trial with a placeholder shows which vector a free draw yields;
+        // listing that vector makes the same draw collide with it.
+        const PLACEHOLDER: Mv = Mv { x: 1, y: 1 };
+        let (mut random, drawn) = (1..1000u32)
+            .find_map(|seed| {
+                let random = RandomDecisions::from_seed(seed as f32).unwrap();
+                let mut trial = random.clone();
+                let mode = trial.inter_mode(&[Mv::ZERO, PLACEHOLDER], (64, 64), |_| true);
+                match mode {
+                    PredictionMode::Inter(mv) if trial.paths.free_vectors == 1 => {
+                        Some((random, mv))
+                    }
+                    _ => None,
+                }
+            })
+            .expect("a seed whose first leaf draws a free vector");
+        let mode = random.inter_mode(&[Mv::ZERO, drawn], (64, 64), |mv| mv == drawn);
+        assert_eq!(mode, PredictionMode::Inter(drawn));
+        assert_eq!(random.paths.free_vectors, 0);
+    }
 
     #[test]
     fn zero_seed_is_off() {
