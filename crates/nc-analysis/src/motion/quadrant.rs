@@ -30,6 +30,7 @@
 //! kernel.
 
 use nc_common::PlaneView;
+use nc_dsp::ScanBest;
 
 use super::{AT_32, FINE_LIMIT, SB, SbBest, SbSearchContext};
 use crate::mv::Mv;
@@ -128,23 +129,21 @@ impl SbSearchContext<'_, '_> {
         };
         let src = h.source(x, y, HALF_QUADRANT);
         let mut row = [0u32; ROW_POSITIONS];
-        let mut best = (u32::MAX, half_centre);
         // Bounded by the best so far: a position can only win below it
         // (ties keep the earlier raster position), so the kernel may stop a
         // row early and the result is exact.
-        for iy in 0..ROWS {
-            self.dsp
-                .sad_scan_bounded_16x16_at(&src, &reference, (px, py + iy), &mut row, best.0);
-            let row_min = row.iter().copied().min().unwrap_or(u32::MAX);
-            if row_min < best.0 {
-                let ix = row.iter().position(|&sad| sad == row_min).unwrap_or(0);
-                let mv = Mv::new(
-                    half_centre.x - RANGE_X + ix as i16,
-                    half_centre.y - RANGE_Y + iy as i16,
-                );
-                best = (row_min, mv);
-            }
-        }
-        best.1.scaled(2)
+        let (best, _) = self.dsp.sad_scan_best_16x16_at(
+            &src,
+            &reference,
+            (px, py),
+            &mut row,
+            ROWS,
+            ScanBest::NONE,
+        );
+        Mv::new(
+            half_centre.x - RANGE_X + best.column as i16,
+            half_centre.y - RANGE_Y + best.row as i16,
+        )
+        .scaled(2)
     }
 }

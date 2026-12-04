@@ -7,7 +7,7 @@
 //! frame).
 
 use nc_common::PlaneView;
-use nc_dsp::Dsp;
+use nc_dsp::{Dsp, ScanBest};
 
 use super::predict::PositionCounts;
 use super::{
@@ -115,31 +115,30 @@ impl LevelSearch<'_, '_> {
         let mut positions = [0u32; HME_ROW_POSITIONS];
         let row = &mut positions[..=2 * range_x as usize];
         let rows = 2 * range_y as usize + 1;
-        let mut best = (cost, range_x as usize, range_y as usize);
-        for iy in 0..rows {
-            // The seed's SAD is already known. An equal cost can replace it
-            // only at an earlier raster position, matching the full scan.
-            let bound = best.0 + u32::from(iy <= best.2);
-            if bound == 0 {
-                break;
-            }
-            // `hme_centre` keeps the centre far enough inside the border.
-            let left = Mv::new(centre.x - range_x, centre.y - range_y + iy as i16);
-            self.dsp.sad_scan_bounded_16x16_at(
-                &src,
-                &q.reference,
-                q.position(x, y, left),
-                row,
-                bound,
-            );
-            self.counts.add_coarse(row.len());
-            let row_min = row.iter().copied().min().unwrap_or(u32::MAX);
-            if row_min < bound {
-                let ix = row.iter().position(|&sad| sad == row_min).unwrap_or(0);
-                best = (row_min, ix, iy);
-            }
-        }
-        let (best_sad, ix, iy) = best;
+        // The seed's SAD is already known: it competes from its own
+        // position, so an equal cost replaces it only at an earlier raster
+        // position, matching the full scan. `hme_centre` keeps the centre
+        // far enough inside the border.
+        let start = ScanBest {
+            sad: cost,
+            column: range_x as usize,
+            row: range_y as usize,
+        };
+        let left = Mv::new(centre.x - range_x, centre.y - range_y);
+        let (best, scanned) = self.dsp.sad_scan_best_16x16_at(
+            &src,
+            &q.reference,
+            q.position(x, y, left),
+            row,
+            rows,
+            start,
+        );
+        self.counts.add_coarse(scanned * row.len());
+        let ScanBest {
+            sad: best_sad,
+            column: ix,
+            row: iy,
+        } = best;
         let quarter = Mv::new(
             centre.x - range_x + ix as i16,
             centre.y - range_y + iy as i16,

@@ -422,43 +422,82 @@ impl Dsp {
         out: &mut [u32],
         bound: u32,
     ) {
-        assert!(!out.is_empty(), "empty SAD scan");
-        check_covers(
-            BlockSize::new(16, 16).expect("16x16 is valid"),
-            src,
-            "source",
-        );
-        let width = 16 + out.len() - 1;
-        let fits = x
-            .checked_add(width)
-            .is_some_and(|end| end <= reference.width())
-            && y.checked_add(16)
-                .is_some_and(|end| end <= reference.height());
-        assert!(
-            fits,
-            "scan of {width}x16 at ({x}, {y}) leaves the {}x{} reference",
-            reference.width(),
-            reference.height()
-        );
+        check_scan(src, reference, (x, y), out.len(), 1);
         let rf = &reference.data()[y * reference.stride() + x..];
-        // SAFETY: the source covers 16x16 and the reference slice covers 16
-        // rows of `16 + out.len() - 1` samples at its stride (checked above);
-        // the table matches a supported ISA.
+        // SAFETY: the scanned area was checked above.
+        unsafe { self.scan_row_16x16(src, rf, reference.stride(), out, bound) };
+    }
+
+    /// The best of the `out.len()` x `rows` candidates of
+    /// [`Self::sad_scan_16x16_even_rows_at`] whose first row starts at
+    /// `position` (candidate (`column`, `row`) at (`x + column`, `y +
+    /// row`)), against `best`, a candidate already measured on the same
+    /// grid (or [`ScanBest::NONE`]): the smallest SAD, ties to the earliest
+    /// in raster order, as a raster scan with a strict `<` finds it. Each
+    /// row is scanned bounded by the best so far, and the scan stops once
+    /// nothing can be below it. Returns the best and the rows scanned. `out`
+    /// is the rows' scratch.
+    ///
+    /// One call checks the whole area once: scanned a row per call, the
+    /// motion searches' windows paid about 60 instructions of checks and
+    /// call per row beside the kernel's ~200 (x86 callgrind, H.264 medium,
+    /// 2026-12-04).
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than 16x16, `out` is empty, or the scanned
+    /// reference area leaves `reference`.
+    pub fn sad_scan_best_16x16_at(
+        &self,
+        src: &PlaneView<'_>,
+        reference: &PlaneView<'_>,
+        (x, y): (usize, usize),
+        out: &mut [u32],
+        rows: usize,
+        mut best: ScanBest,
+    ) -> (ScanBest, usize) {
+        check_scan(src, reference, (x, y), out.len(), rows);
+        let stride = reference.stride();
+        for row in 0..rows {
+            let bound = best.bound_at(row);
+            if bound == 0 {
+                return (best, row);
+            }
+            let rf = &reference.data()[(y + row) * stride + x..];
+            // SAFETY: the scanned area, every row of it, was checked above.
+            unsafe { self.scan_row_16x16(src, rf, stride, out, bound) };
+            best.offer_row(out, row, bound);
+        }
+        (best, rows)
+    }
+
+    /// One row of an even-row 16x16 scan, bounded by `bound` (exclusive)
+    /// where the ISA has a bounded kernel.
+    ///
+    /// # Safety
+    ///
+    /// `src` covers 16x16 and `rf` covers 16 rows of `16 + out.len() - 1`
+    /// samples at `stride` ([`check_scan`]).
+    #[inline]
+    unsafe fn scan_row_16x16(
+        &self,
+        src: &PlaneView<'_>,
+        rf: &[u8],
+        stride: usize,
+        out: &mut [u32],
+        bound: u32,
+    ) {
+        // SAFETY: guaranteed by the caller; the table matches a supported
+        // ISA.
         unsafe {
             // Four sampled rows can sum to at most this much.
             if bound <= 4 * 16 * 255
                 && let Some(scan) = self.pixel.sad_scan_bounded
             {
-                scan(src.data(), src.stride(), rf, reference.stride(), out, bound);
+                scan(src.data(), src.stride(), rf, stride, out, bound);
                 return;
             }
-            (self.pixel.sad_scan_16x16_even_rows)(
-                src.data(),
-                src.stride(),
-                rf,
-                reference.stride(),
-                out,
-            );
+            (self.pixel.sad_scan_16x16_even_rows)(src.data(), src.stride(), rf, stride, out);
         }
     }
 
@@ -1043,6 +1082,80 @@ impl Dsp {
             )
         }
     }
+}
+
+/// The best candidate of an even-row 16x16 scan
+/// ([`Dsp::sad_scan_best_16x16_at`]): its SAD and grid position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanBest {
+    /// The candidate's SAD.
+    pub sad: u32,
+    /// Its column: the offset from the scan's first candidate in x.
+    pub column: usize,
+    /// Its row: the offset in y.
+    pub row: usize,
+}
+
+impl ScanBest {
+    /// No candidate yet: any SAD replaces it.
+    pub const NONE: Self = Self {
+        sad: u32::MAX,
+        column: 0,
+        row: usize::MAX,
+    };
+
+    /// The exclusive bound under which a candidate of `row` can replace
+    /// this best: one more in rows up to its own, where an equal SAD at an
+    /// earlier raster position wins and so must be measured exactly.
+    fn bound_at(&self, row: usize) -> u32 {
+        self.sad.saturating_add(u32::from(row <= self.row))
+    }
+
+    /// Offer the SADs of grid row `row`, scanned with `bound`.
+    fn offer_row(&mut self, sads: &[u32], row: usize, bound: u32) {
+        let min = sads.iter().copied().min().unwrap_or(u32::MAX);
+        if min >= bound {
+            return;
+        }
+        let column = sads.iter().position(|&sad| sad == min).unwrap_or(0);
+        if (min, row, column) < (self.sad, self.row, self.column) {
+            *self = Self {
+                sad: min,
+                column,
+                row,
+            };
+        }
+    }
+}
+
+/// Check an even-row 16x16 scan of `columns` x `rows` candidates whose
+/// first is at `position` inside `reference`.
+fn check_scan(
+    src: &PlaneView<'_>,
+    reference: &PlaneView<'_>,
+    (x, y): (usize, usize),
+    columns: usize,
+    rows: usize,
+) {
+    assert!(columns > 0, "empty SAD scan");
+    check_covers(
+        BlockSize::new(16, 16).expect("16x16 is valid"),
+        src,
+        "source",
+    );
+    let width = 16 + columns - 1;
+    let height = 16 + rows.saturating_sub(1);
+    let fits = x
+        .checked_add(width)
+        .is_some_and(|end| end <= reference.width())
+        && y.checked_add(height)
+            .is_some_and(|end| end <= reference.height());
+    assert!(
+        fits,
+        "scan of {width}x{height} at ({x}, {y}) leaves the {}x{} reference",
+        reference.width(),
+        reference.height()
+    );
 }
 
 /// One block's residual variance against windows of one reference, from

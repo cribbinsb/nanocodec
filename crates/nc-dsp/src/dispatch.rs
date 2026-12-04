@@ -40,7 +40,7 @@ pub(crate) use deblocking::{
     deblock_edge, h264_chroma_edge, hevc_edge_at, vvc_chroma_edge_at, vvc_luma_edge_at,
 };
 pub use inter::H264Predictor;
-pub use metrics::WindowVariance;
+pub use metrics::{ScanBest, WindowVariance};
 pub(crate) use post_filters::{CdefPlane, sao_offsets, sao_rect};
 
 /// Pixel kernels for one ISA. Cheap to copy; create one per encoder or

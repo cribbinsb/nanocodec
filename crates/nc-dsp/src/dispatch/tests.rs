@@ -263,3 +263,52 @@ fn undersized_view_panics() {
     let v = PlaneView::new(&data, 4, 4, 4).unwrap();
     let _ = Dsp::new().sad(BlockSize::new(8, 8).unwrap(), &v, &v);
 }
+
+/// The best of a scanned region is what a raster scan of every candidate
+/// with a strict `<` finds, from no start or from a candidate already
+/// measured, on every ISA (a periodic reference makes ties common).
+#[test]
+fn scan_best_matches_a_raster_scan() {
+    const COLUMNS: usize = 16;
+    const ROWS: usize = 9;
+    let (width, height) = (16 + COLUMNS - 1, 16 + ROWS - 1);
+    let src: Vec<u8> = (0..16 * 16).map(|i| (i * 7 % 251) as u8).collect();
+    let source = PlaneView::new(&src, 16, 16, 16).unwrap();
+    for period in [3, 4, 251] {
+        let rf: Vec<u8> = (0..width * height)
+            .map(|i| ((i % width % period) * 29 + (i / width % period) * 31) as u8)
+            .collect();
+        let reference = PlaneView::new(&rf, width, width, height).unwrap();
+        for dsp in Isa::ALL.into_iter().filter_map(Dsp::with_isa) {
+            let mut sads = [[0u32; COLUMNS]; ROWS];
+            for (row, out) in sads.iter_mut().enumerate() {
+                dsp.sad_scan_16x16_even_rows_at(&source, &reference, (0, row), out);
+            }
+            let raster = |start: super::ScanBest| {
+                let mut best = start;
+                for (row, out) in sads.iter().enumerate() {
+                    for (column, &sad) in out.iter().enumerate() {
+                        if (sad, row, column) < (best.sad, best.row, best.column) {
+                            best = super::ScanBest { sad, column, row };
+                        }
+                    }
+                }
+                best
+            };
+            let starts = [
+                super::ScanBest::NONE,
+                super::ScanBest {
+                    sad: sads[4][8],
+                    column: 8,
+                    row: 4,
+                },
+            ];
+            for start in starts {
+                let mut out = [0u32; COLUMNS];
+                let (best, _) =
+                    dsp.sad_scan_best_16x16_at(&source, &reference, (0, 0), &mut out, ROWS, start);
+                assert_eq!(best, raster(start), "period {period}, {start:?}");
+            }
+        }
+    }
+}
