@@ -1,5 +1,35 @@
 # Realtime bitrate control
 
+## Open defect: the bit predictor cannot see reconstruction drift after skips (early-skip-cost, 2026-12-04)
+
+**What.** A frame's predicted bits (`rate_control/frame_plan.rs` `predicted_bits`) are its slot
+model times the frame's complexity hint, scaled by the quantizer step. The hint
+(`temporal_hint`) is measured source against source. After a run of skips that leave
+residual-free blocks stale (the early skip test, `decision.early_skip`, on a near-static clip),
+the reconstruction has drifted from the source while the source barely changed, so the hint
+does not move and the prediction misses the residual the drift has built up.
+
+**Measured** (H.264 fast, `pool_meva_hospital_g301`, 640x360, 150 frames at the 800 rung (424
+kbps), early skip 1 against 0; frame_cost rate logs, `remote-out/hosp/fast-800` in the
+early-skip-cost worktree):
+- Frame 96: early skip accepts a real change, 854 B where the base codes 9,300 B; luma MSE 4.69
+  against 4.01. The undershoot carried (`excess_bits`) reaches -119 K bits against -62 K, the
+  buffer reads 0 from frame 98, and the level quantizer runs 2-3 lower.
+- Frame 104, a cadence-boost frame (`cadence_offset` -4): `temporal_hint` 4480.7 in both arms;
+  predicted 50,065 bits at QP 12, coded 255,640 bits (31,955 B), 5.1x. The base predicted
+  51,617 at QP 15 and coded 8,000 (0.15x): the same predictor misses both ways on this clip.
+- It stays inside the buffer: with the buffer empty the room before a re-code is the full 283 K
+  bits, so the in-frame watch rightly does not re-code. The cost is afterwards: fullness 0.87,
+  QP 3-8 higher than the base for 10+ frames.
+- With medium's rate and zero-bound values at fast (`rate.cadence_scale` 1.4,
+  `rate.first_key_bits_per_pixel` 0, `h264.inter_zero_luma_scale` 1.0) the clip's loss from
+  early skip goes (one-clip loop dJ +5.78 % -> -0.84 %), but the predictor's blind spot remains.
+
+**Open.** A complexity measure the predictor can trust after skips is the residual against
+the reconstruction the frame predicts from (the analysis on the reconstruction,
+`analysis.recon_reference`, already measures it where it is on), or a count of the stale area
+carried since its last coded refresh. Not built or measured.
+
 ## Periodic keys without the reuse offsets (midstream-key, 2026-11-27)
 
 Owner: periodic keys were 25-30 KB on FourPeople 854x480 at 400 kbps (keys every 150) where x264
