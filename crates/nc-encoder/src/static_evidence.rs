@@ -1,10 +1,11 @@
 //! The static decision's evidence for one coding (`decision::is_static`;
-//! docs/handoff/static-detect.md "The static decision"): what the coding in
-//! progress made of each 8x8 cell so far (not coded yet, coded, or coded as
-//! a copy of the primary reference at the zero vector with no luma
-//! residual), and which cells are static candidates: refined at the
-//! coding's step (`nc_analysis::refined`) where the analysis' 16x16 vector
-//! against the reconstruction is zero.
+//! docs/handoff/static-detect.md "The static decision"): which units (the
+//! codec's smallest block) are static candidates: every 8x8 cell refined
+//! at the coding's step (`nc_analysis::refined`) where the analysis' 16x16
+//! vector against the reconstruction is zero; and, for the units a
+//! candidate's neighbour test can read, what the coding in progress made
+//! of each so far (not coded yet, coded, or coded as a copy of the primary
+//! reference at the zero vector with no luma residual).
 //!
 //! The candidates are computed in one pass as the coding begins, not per
 //! call: every reader (planner, RD split, skip run, static skip, leaf) asks
@@ -14,14 +15,26 @@
 //! `is_static` 1.46 M instructions a frame, the per-cell vector reads and
 //! copies another 0.9 M).
 //!
-//! The pass writes one eligibility flag per *unit*, the codec's smallest
+//! The pass writes one eligibility bit per *unit*, the codec's smallest
 //! block (H.264: the 16x16 macroblock, its four 8x8 cells all tested;
-//! other codecs: the 8x8 cell), so the decision's main test reads one flag
+//! other codecs: the 8x8 cell), so the decision's main test reads one bit
 //! per unit of the block asked. A unit is eligible where every cell of it
-//! is refined and the 16x16 analysis vector over each is zero; the zero
-//! vector is read first, so on moving content the pass reads one vector a
-//! unit and tests no cell. A coding with no eligible unit (most frames of
-//! moving content) tracks nothing more: no block of it can be static.
+//! is refined and the 16x16 analysis vector over each is zero. The zero
+//! vectors come as a word a row segment of 64 squares
+//! (`Residual::zero_best_into`): an empty word rules out the segment, and
+//! cells are tested only at its candidate positions. A coding with no
+//! eligible unit (most frames of moving content) tracks nothing more: no
+//! block of it can be static.
+//!
+//! **Only what a candidate can read is tracked** (the halo): a static block
+//! is a whole number of eligible units, and its neighbour test reads the
+//! unit left of and the unit above each edge unit. A coded block writes
+//! only its units in the halo, a word a unit row segment (one bit test for
+//! a macroblock); a candidate's neighbours are one bit test each. Per cell
+//! in every row holding a candidate, the same answer cost a 720p clip with
+//! static background about 0.56 M instructions a frame (`frame_cost`,
+//! H.264 veryfast, `crowd_mot17_09`, e5c4d1171: `coded_tracked` 473 k,
+//! `neighbours_still` 88 k).
 //! Built as a cell map, a square scan, a zero-vector grid and a mask, the
 //! same answer cost a 720p moving clip about 1 M instructions a frame
 //! (`frame_cost`, H.264 veryfast, ducks, aeae3e18d).
@@ -63,30 +76,29 @@ pub(crate) enum StaticRule {
     },
 }
 
-/// One cell write of [`StaticEvidence::coded`], journalled so a discarded
+/// One word write of [`StaticEvidence::coded`], journalled so a discarded
 /// trial coding can be undone and a kept one put back (`engine_trial.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EvidenceWrite {
-    cell: u32,
-    before: Coded,
-    after: Coded,
+    word: u32,
+    before: CellWord,
+    after: CellWord,
 }
 
-/// A cell's state in the coding in progress.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Coded {
-    /// Not coded yet: still where its 16x16 analysis vector is zero.
-    #[default]
-    Pending,
-    /// Coded as a zero-vector copy: still.
-    Copy,
-    /// Coded otherwise.
-    Other,
+/// The coded state of one word of units (64 units of a unit row): a unit
+/// is not coded yet (still where its 16x16 analysis vector is zero) with
+/// neither bit, coded as a zero-vector copy (still) with its `copy` bit,
+/// coded otherwise with its `other` bit; never both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CellWord {
+    copy: u64,
+    other: u64,
 }
 
 /// The evidence of the coding in progress (module docs): one eligibility
 /// flag per unit, raster order, so the decision's main test is a run of
-/// flags read with no per-cell lookup; the neighbour state one per cell.
+/// bits read with no per-cell lookup; the neighbour state one per unit of
+/// the halo.
 #[derive(Debug, Default)]
 pub(crate) struct StaticEvidence {
     /// The picture in cells.
@@ -101,8 +113,6 @@ pub(crate) struct StaticEvidence {
     /// the coding's step, with a zero analysis vector on the 16x16 square
     /// holding it).
     eligible: BitRows,
-    /// Per unit row: whether any unit of it is eligible.
-    eligible_rows: Vec<bool>,
     /// Per 16x16 square, one bit, rows of `zero_words` words
     /// (`Residual::zero_best_into`): whether the analysis vector is zero
     /// (the neighbour test of a cell not coded yet).
@@ -111,10 +121,17 @@ pub(crate) struct StaticEvidence {
     zero_size: (usize, usize),
     /// Words per row of `zero`.
     zero_words: usize,
-    /// Per cell: what the coding made of it so far (built only while
-    /// `active`).
-    coded: Vec<Coded>,
-    /// Every write to `coded` this coding since its first trial began,
+    /// Per unit, one bit: whether a candidate's neighbour test can read
+    /// it (`build_halo`); only these units' coded state is kept.
+    halo: BitRows,
+    /// Per unit row: whether any unit of it is in the halo.
+    halo_rows: Vec<bool>,
+    /// Per unit, one bit: coded in this coding as a zero-vector copy (built
+    /// only while `active`, in the halo only).
+    copy: BitRows,
+    /// Per unit, one bit: coded in this coding otherwise.
+    other: BitRows,
+    /// Every write to `copy` and `other` this coding since its first trial began,
     /// in order: trials mark, undo and restore by its length.
     journal: Vec<EvidenceWrite>,
     /// Whether a trial has marked the journal this coding: writes before
@@ -146,7 +163,6 @@ impl StaticEvidence {
         self.active = false;
         self.rule = rule;
         self.eligible.clear();
-        self.eligible_rows.clear();
         // The scene rule builds nothing: `decision::is_static` reads the
         // scene's flags as main does.
         let StaticRule::Refined { step, min_log2 } = rule else {
@@ -168,7 +184,6 @@ impl StaticEvidence {
         self.zero_size = zero_size;
         self.zero_words = zero_size.0.div_ceil(WORD_BITS);
         self.eligible.reset(self.unit_cols, unit_rows);
-        self.eligible_rows.resize(unit_rows, false);
         let refined = field.refined_cells(field.refined_limit_at(step));
         // A unit lies within one zero-vector square (no codec's smallest
         // block is larger than 16x16): a square's bit covers its units.
@@ -212,51 +227,51 @@ impl StaticEvidence {
                 self.eligible.words[unit_row * self.eligible.words_per_row + word] = eligible;
                 any |= eligible != 0;
             }
-            self.eligible_rows[unit_row] = any;
             self.active |= any;
         }
         if self.active {
-            self.reset_tracked_rows(unit_rows);
+            self.build_halo();
         }
     }
 
-    /// Whether the coded state of the cells of unit row `unit_row` is
-    /// tracked: only where it or the row below has an eligible unit, the
-    /// only blocks whose neighbours are read (left: the same rows; above:
-    /// the row above). Elsewhere the state is left as it is, unread.
-    #[inline]
-    fn tracks(&self, unit_row: usize) -> bool {
-        // Under the refined rule only: the scene rule reads no neighbour.
-        let eligible = |row| self.eligible_rows.get(row) == Some(&true);
-        self.active && (eligible(unit_row) || eligible(unit_row + 1))
-    }
-
-    /// Whether any unit row from luma row `y` down `height` rows is
-    /// tracked ([`Self::tracks`]).
-    #[inline]
-    fn tracks_any(&self, y: usize, height: usize) -> bool {
-        let shift = PRE_ANALYSIS_BLOCK_LOG2 + self.unit_shift;
-        (y >> shift..=(y + height.max(1) - 1) >> shift).any(|unit_row| self.tracks(unit_row))
-    }
-
-    /// Every tracked cell not coded yet; the others are left unread (no
-    /// clearing of the whole map a frame).
-    fn reset_tracked_rows(&mut self, unit_rows: usize) {
-        let cells = self.cols * self.rows;
-        if self.coded.len() != cells {
-            self.coded.clear();
-            self.coded.resize(cells, Coded::Pending);
-            return;
-        }
-        let rows_per_unit = 1 << self.unit_shift;
-        for unit_row in 0..unit_rows {
-            if !self.tracks(unit_row) {
-                continue;
+    /// The units a candidate's neighbour test can read (the halo): those
+    /// immediately left of an eligible unit (the same unit row, never
+    /// across a row's start) and immediately above one. A static block is
+    /// a whole number of eligible units, so its left and top neighbours
+    /// lie in the halo; no other unit's coded state is ever read, and none
+    /// is kept. State is kept per unit, not per cell: no block is smaller
+    /// than the codec's smallest (the unit), so an H.264 macroblock's four
+    /// cells always share one state.
+    fn build_halo(&mut self) {
+        let (cols, rows) = (self.eligible.cols, self.eligible.rows);
+        self.halo.reset(cols, rows);
+        self.copy.reset(cols, rows);
+        self.other.reset(cols, rows);
+        let words = self.eligible.words_per_row;
+        for row in 0..rows {
+            let eligible = &self.eligible.words[row * words..(row + 1) * words];
+            for (word, &units) in eligible.iter().enumerate() {
+                if units == 0 {
+                    continue;
+                }
+                // One unit left: a word's first unit moves into the
+                // previous word's last; the row's first unit has none.
+                self.halo.words[row * words + word] |= units >> 1;
+                if let Some(previous) = word.checked_sub(1) {
+                    self.halo.words[row * words + previous] |= units << (WORD_BITS - 1);
+                }
+                if let Some(above) = row.checked_sub(1) {
+                    self.halo.words[above * words + word] |= units;
+                }
             }
-            let first = unit_row * rows_per_unit * self.cols;
-            let end = ((unit_row + 1) * rows_per_unit).min(self.rows) * self.cols;
-            self.coded[first..end].fill(Coded::Pending);
         }
+        self.halo_rows.clear();
+        self.halo_rows.extend(
+            self.halo
+                .words
+                .chunks_exact(words.max(1))
+                .map(|row| row.iter().any(|&word| word != 0)),
+        );
     }
 
     /// Whether the coding reads the refined rule (with still neighbours;
@@ -287,51 +302,90 @@ impl StaticEvidence {
     pub(crate) fn coded(&mut self, origin: (usize, usize), extent: (usize, usize), copy: bool) {
         // Nothing is tracked under the scene rule or without an eligible
         // unit: one flag read a coded block.
-        if self.active {
-            self.coded_tracked(origin, extent, copy);
-        }
-    }
-
-    /// [`Self::coded`] while the refined rule tracks neighbours.
-    fn coded_tracked(&mut self, (x, y): (usize, usize), extent: (usize, usize), copy: bool) {
-        if !self.tracks_any(y, extent.1) {
+        if !self.active {
             return;
         }
-        let state = if copy { Coded::Copy } else { Coded::Other };
-        // A block narrower than a cell shares it: a cell any of whose
-        // blocks was coded otherwise is never a still neighbour.
-        let (c0, r0) = (x >> PRE_ANALYSIS_BLOCK_LOG2, y >> PRE_ANALYSIS_BLOCK_LOG2);
-        let cols = (extent.0 >> PRE_ANALYSIS_BLOCK_LOG2).max(1);
-        let rows = (extent.1 >> PRE_ANALYSIS_BLOCK_LOG2).max(1);
-        let columns = c0.min(self.cols)..(c0 + cols).min(self.cols);
-        for r in r0..(r0 + rows).min(self.rows) {
-            let start = r * self.cols;
-            if !self.journalling {
-                // No trial open: a plain write of the row's cells.
-                let cells = &mut self.coded[start + columns.start..start + columns.end];
-                for cell in cells {
-                    if !(state == Coded::Copy && *cell == Coded::Other) {
-                        *cell = state;
-                    }
+        let shift = PRE_ANALYSIS_BLOCK_LOG2 + self.unit_shift;
+        let (col, row) = (origin.0 >> shift, origin.1 >> shift);
+        // One unit (every H.264 macroblock), inlined into the caller: one
+        // bit test, and a write only in the halo. Out of line beside the
+        // general walk's registers, the test cost ~45 instructions a
+        // macroblock (`frame_cost`, H.264 veryfast, crowd_mot17_09).
+        if extent.0 >> shift <= 1 && extent.1 >> shift <= 1 {
+            if col < self.halo.cols && row < self.halo.rows {
+                let index = row * self.halo.words_per_row + col / WORD_BITS;
+                let unit = 1 << (col % WORD_BITS);
+                if self.halo.words[index] & unit != 0 {
+                    self.write_units(index, unit, copy);
                 }
+            }
+            return;
+        }
+        self.coded_units((col, row), extent, copy);
+    }
+
+    /// [`Self::coded`] of a block larger than a unit at unit (`col`,
+    /// `row`): its units in the halo, one word a unit row segment.
+    #[inline(never)]
+    fn coded_units(&mut self, (col, row): (usize, usize), extent: (usize, usize), copy: bool) {
+        let shift = PRE_ANALYSIS_BLOCK_LOG2 + self.unit_shift;
+        let columns = col..(col + (extent.0 >> shift).max(1)).min(self.halo.cols);
+        let rows = row..(row + (extent.1 >> shift).max(1)).min(self.halo.rows);
+        if columns.is_empty() {
+            return;
+        }
+        let words = self.halo.words_per_row;
+        for row in rows {
+            // A unit row with no halo unit (moving content): one flag.
+            if !self.halo_rows[row] {
                 continue;
             }
-            for cell in start + columns.start..start + columns.end {
-                if !(state == Coded::Copy && self.coded[cell] == Coded::Other) {
-                    self.write(cell, state);
+            for word in columns.start / WORD_BITS..columns.end.div_ceil(WORD_BITS) {
+                let index = row * words + word;
+                let units = span_mask(&columns, word) & self.halo.words[index];
+                if units != 0 {
+                    self.write_units(index, units, copy);
                 }
             }
         }
     }
 
-    /// Set cell `cell` to `after`, journalled.
-    fn write(&mut self, cell: usize, after: Coded) {
-        let before = std::mem::replace(&mut self.coded[cell], after);
+    /// Units `units` of word `index` were coded, as a copy where `copy`
+    /// (a block narrower than a unit shares it).
+    #[inline(never)]
+    fn write_units(&mut self, index: usize, units: u64, copy: bool) {
+        let before = CellWord {
+            copy: self.copy.words[index],
+            other: self.other.words[index],
+        };
+        // A unit any of whose blocks was coded otherwise is never a still
+        // neighbour, so a copy never overwrites it.
+        let after = if copy {
+            CellWord {
+                copy: before.copy | (units & !before.other),
+                other: before.other,
+            }
+        } else {
+            CellWord {
+                copy: before.copy & !units,
+                other: before.other | units,
+            }
+        };
+        self.write(index, after);
+    }
+
+    /// Set the units of word `index` to `after`, journalled while a trial
+    /// is open.
+    fn write(&mut self, index: usize, after: CellWord) {
+        let before = CellWord {
+            copy: std::mem::replace(&mut self.copy.words[index], after.copy),
+            other: std::mem::replace(&mut self.other.words[index], after.other),
+        };
         if self.journalling && before != after {
-            // Cells number under 2^32 (a picture of 2^16 x 2^16 luma).
-            let cell = u32::try_from(cell).expect("a cell index fits u32");
+            // Words number under 2^32 (a picture of 2^16 x 2^16 luma).
+            let word = u32::try_from(index).expect("a word index fits u32");
             self.journal.push(EvidenceWrite {
-                cell,
+                word,
                 before,
                 after,
             });
@@ -351,7 +405,9 @@ impl StaticEvidence {
                 .journal
                 .pop()
                 .expect("the journal is longer than the mark");
-            self.coded[write.cell as usize] = write.before;
+            let index = write.word as usize;
+            self.copy.words[index] = write.before.copy;
+            self.other.words[index] = write.before.other;
         }
     }
 
@@ -366,26 +422,32 @@ impl StaticEvidence {
     pub(crate) fn restore(&mut self, mark: usize, kept: &[EvidenceWrite]) {
         self.undo(mark);
         for write in kept {
-            self.write(write.cell as usize, write.after);
+            self.write(write.word as usize, write.after);
         }
     }
 
-    /// Whether cell (`col`, `row`), inside the picture, counts as a still
+    /// Whether unit (`col`, `row`), inside the picture, counts as a still
     /// neighbour now: coded as a zero-vector copy, or not coded yet with a
     /// zero 16x16 analysis vector.
+    #[inline]
     fn still(&self, col: usize, row: usize) -> bool {
-        match self.coded[row * self.cols + col] {
-            Coded::Copy => true,
-            Coded::Other => false,
-            Coded::Pending => self.zero_at(col, row),
-        }
+        debug_assert!(
+            self.halo.get(col, row),
+            "a candidate's neighbour is in the halo"
+        );
+        let index = row * self.halo.words_per_row + col / WORD_BITS;
+        let bit = 1u64 << (col % WORD_BITS);
+        self.copy.words[index] & bit != 0
+            || (self.other.words[index] & bit == 0
+                && self.zero_at(col << self.unit_shift, row << self.unit_shift))
     }
 
     /// Whether the cells left of and above the block of `extent` cells at
-    /// `first` are still: each coded in this coding as a zero-vector copy,
+    /// `first`, a static candidate ([`Self::all_static`]: whole eligible
+    /// units), are still: each coded in this coding as a zero-vector copy,
     /// or not coded yet with a zero 16x16 analysis vector; a cell outside
-    /// the picture does not count against it (table:
-    /// `decision::is_static`).
+    /// the picture does not count against it (table: `decision::is_static`).
+    #[inline]
     pub(crate) fn neighbours_still(
         &self,
         (col, row): (usize, usize),
@@ -394,13 +456,34 @@ impl StaticEvidence {
         if !self.active {
             return false;
         }
-        let left = col.checked_sub(1).filter(|&left| left < self.cols);
-        let left_still =
-            left.is_none_or(|left| (row..(row + rows).min(self.rows)).all(|r| self.still(left, r)));
-        let above = row.checked_sub(1).filter(|&above| above < self.rows);
+        let shift = self.unit_shift;
+        let (col, row) = (col >> shift, row >> shift);
+        let (cols, rows) = ((cols >> shift).max(1), (rows >> shift).max(1));
+        // One unit (every H.264 macroblock), inlined: two bit tests.
+        if (cols, rows) == (1, 1) {
+            return (col == 0 || self.still(col - 1, row))
+                && (row == 0 || self.still(col, row - 1));
+        }
+        self.units_neighbours_still((col, row), (cols, rows))
+    }
+
+    /// [`Self::neighbours_still`] of a block of `cols` x `rows` units at
+    /// unit (`col`, `row`).
+    #[inline(never)]
+    fn units_neighbours_still(
+        &self,
+        (col, row): (usize, usize),
+        (cols, rows): (usize, usize),
+    ) -> bool {
+        let left = col.checked_sub(1).filter(|&left| left < self.halo.cols);
+        let left_still = left.is_none_or(|left| {
+            (row..(row + rows).min(self.halo.rows)).all(|r| self.still(left, r))
+        });
+        let above = row.checked_sub(1).filter(|&above| above < self.halo.rows);
         left_still
             && above.is_none_or(|above| {
-                (col.min(self.cols)..(col + cols).min(self.cols)).all(|c| self.still(c, above))
+                (col.min(self.halo.cols)..(col + cols).min(self.halo.cols))
+                    .all(|c| self.still(c, above))
             })
     }
 
@@ -461,6 +544,16 @@ fn low_bits(n: usize) -> u64 {
     }
 }
 
+/// The bits of word `word` of a row that positions `columns` cover.
+#[inline]
+fn span_mask(columns: &std::ops::Range<usize>, word: usize) -> u64 {
+    let first = word * WORD_BITS;
+    low_bits(columns.end - first) & !low_bits(columns.start.saturating_sub(first))
+}
+
+/// Every even bit of a word (the bit-interleave spread's last mask).
+const EVEN_BITS: u64 = 0x5555_5555_5555_5555;
+
 /// Word `word` of a row of bits each standing for `1 << spread` positions
 /// of a finer row (`spread` 0 or 1), at the finer row's positions: 0 past
 /// the row's end.
@@ -480,7 +573,7 @@ fn spread_bits(coarse: &[u64], word: usize, spread: u8) -> u64 {
     x = (x | (x << 8)) & 0x00FF_00FF_00FF_00FF;
     x = (x | (x << 4)) & 0x0F0F_0F0F_0F0F_0F0F;
     x = (x | (x << 2)) & 0x3333_3333_3333_3333;
-    x = (x | (x << 1)) & 0x5555_5555_5555_5555;
+    x = (x | (x << 1)) & EVEN_BITS;
     x | (x << 1)
 }
 
@@ -529,8 +622,7 @@ impl BitRows {
         }
         let words = &self.words[row * self.words_per_row..(row + 1) * self.words_per_row];
         (cols.start / WORD_BITS..cols.end.div_ceil(WORD_BITS)).all(|word| {
-            let base = word * WORD_BITS;
-            let span = low_bits(cols.end - base) & !low_bits(cols.start.saturating_sub(base));
+            let span = span_mask(&cols, word);
             words[word] & span == span
         })
     }
@@ -542,30 +634,54 @@ mod tests {
     use nc_analysis::Grid;
     use nc_analysis::preanalysis::BlockStats;
 
-    #[test]
-    fn a_coded_block_sets_its_cells_and_nothing_else() {
-        // No cell has a zero analysis vector (as `begin` leaves a frame
-        // with one candidate somewhere else), so the map is tracked.
+    /// The evidence of a `cols` x `rows` cell picture with units of
+    /// `1 << unit_shift` cells, eligible where `eligible(unit_col,
+    /// unit_row)`, every 16x16 analysis vector zero where `zero`.
+    fn fixture(
+        (cols, rows): (usize, usize),
+        unit_shift: u8,
+        eligible: impl Fn(usize, usize) -> bool,
+        zero: bool,
+    ) -> StaticEvidence {
+        let side = 1 << unit_shift;
         let mut map = StaticEvidence {
-            cols: 4,
-            rows: 3,
-            unit_cols: 4,
-            // Every row eligible somewhere (not in these cells), so the
-            // coded state is tracked.
-            eligible_rows: vec![true; 3],
-            zero: vec![0; 2],
-            zero_size: (2, 2),
-            zero_words: 1,
-            coded: vec![Coded::Pending; 12],
-            active: true,
+            cols,
+            rows,
+            unit_shift,
+            unit_cols: cols.div_ceil(side),
             rule: StaticRule::Refined {
                 step: 1.0,
-                min_log2: 4,
+                min_log2: PRE_ANALYSIS_BLOCK_LOG2 + unit_shift,
             },
-            journal: Vec::new(),
             ..StaticEvidence::default()
         };
-        map.eligible.reset(4, 3);
+        let unit_rows = rows.div_ceil(side);
+        map.eligible.reset(map.unit_cols, unit_rows);
+        for unit_row in 0..unit_rows {
+            for unit_col in 0..map.unit_cols {
+                if eligible(unit_col, unit_row) {
+                    let words = map.eligible.words_per_row;
+                    map.eligible.words[unit_row * words + unit_col / WORD_BITS] |=
+                        1 << (unit_col % WORD_BITS);
+                    map.active = true;
+                }
+            }
+        }
+        map.zero_size = (cols.div_ceil(2), rows.div_ceil(2));
+        map.zero_words = map.zero_size.0.div_ceil(WORD_BITS);
+        let word = if zero { u64::MAX } else { 0 };
+        map.zero = vec![word; map.zero_words * map.zero_size.1];
+        if map.active {
+            map.build_halo();
+        }
+        map
+    }
+
+    #[test]
+    fn a_coded_block_sets_its_cells_and_nothing_else() {
+        // No cell has a zero analysis vector; four 8x8 candidates.
+        let candidates = [(1, 1), (2, 2), (1, 0), (0, 0)];
+        let mut map = fixture((4, 3), 0, |c, r| candidates.contains(&(c, r)), false);
         map.coded((8, 8), (16, 16), true);
         map.coded((0, 0), (8, 8), false);
         // Cell (1, 1)'s left neighbour (0, 1) is pending at a non-zero vector.
@@ -576,11 +692,169 @@ mod tests {
         assert!(!map.neighbours_still((1, 0), (1, 1)));
         // Cell (0, 0): no neighbour inside the picture.
         assert!(map.neighbours_still((0, 0), (1, 1)));
-        assert!(!map.all_static((0, 0), (1, 1)));
+        assert!(map.all_static((0, 0), (1, 1)) && !map.all_static((3, 0), (1, 1)));
         assert!(
             !map.all_static((3, 2), (2, 1)),
             "reaches outside the picture"
         );
+        // Cell (3, 2) is no candidate's neighbour: its state is not kept.
+        assert!(!map.halo.get(3, 2));
+        map.coded((24, 16), (8, 8), false);
+        assert!(!map.other.get(3, 2));
+    }
+
+    #[test]
+    fn a_static_island_in_a_moving_row_tracks_only_its_neighbours() {
+        // 2560 luma wide (160 macroblocks, three words a unit row), H.264
+        // macroblocks; one candidate at macroblock (64, 1), its left
+        // neighbour across the first word boundary (macroblock 63).
+        let mut map = fixture((320, 6), 1, |c, r| (c, r) == (64, 1), false);
+        let halo: Vec<(usize, usize)> = (0..3)
+            .flat_map(|r| (0..160).map(move |c| (c, r)))
+            .filter(|&(c, r)| map.halo.get(c, r))
+            .collect();
+        assert_eq!(halo, [(64, 0), (63, 1)]);
+        assert!(map.all_static((128, 2), (2, 2)));
+        // Pending neighbours at non-zero vectors: not still.
+        assert!(!map.neighbours_still((128, 2), (2, 2)));
+        // The macroblocks left and above coded as copies: still.
+        map.coded((63 * 16, 16), (16, 16), true);
+        map.coded((64 * 16, 0), (16, 16), true);
+        assert!(map.neighbours_still((128, 2), (2, 2)));
+        // A moving macroblock elsewhere in the row keeps nothing.
+        map.coded((10 * 16, 16), (16, 16), false);
+        assert!(map.other.words.iter().all(|&word| word == 0));
+        // The left macroblock coded otherwise (a recode): not still.
+        map.coded((63 * 16, 16), (16, 16), false);
+        assert!(!map.neighbours_still((128, 2), (2, 2)));
+    }
+
+    #[test]
+    fn a_unit_at_a_rows_start_has_no_left_neighbour_in_the_row_above() {
+        // 64 cells wide (one word a row), 8x8 units: the candidate at the
+        // start of row 1 reads cell (0, 0) above and no left cell; the
+        // last cell of row 0 is not shifted into it.
+        let map = fixture((64, 2), 0, |c, r| (c, r) == (0, 1), true);
+        assert!(map.halo.get(0, 0) && !map.halo.get(63, 0));
+        assert!(!map.halo_rows[1]);
+        // Pending at zero vectors: a still neighbour.
+        assert!(map.neighbours_still((0, 1), (1, 1)));
+    }
+
+    #[test]
+    fn a_pending_neighbour_is_still_until_coded_otherwise() {
+        let mut map = fixture((8, 4), 1, |c, r| (c, r) == (1, 1), true);
+        assert!(map.neighbours_still((2, 2), (2, 2)));
+        // A copy keeps it still, then a block coded otherwise in it does not.
+        map.coded((0, 16), (16, 16), true);
+        assert!(map.neighbours_still((2, 2), (2, 2)));
+        map.coded((8, 24), (8, 8), false);
+        assert!(!map.neighbours_still((2, 2), (2, 2)));
+        // And a later copy over it leaves it coded otherwise.
+        map.coded((0, 16), (16, 16), true);
+        assert!(!map.neighbours_still((2, 2), (2, 2)));
+    }
+
+    #[test]
+    fn spread_bits_doubles_each_square_over_its_units() {
+        let coarse = [0b101u64 | (1 << 32) | (1 << 63)];
+        assert_eq!(spread_bits(&coarse, 0, 0), coarse[0]);
+        assert_eq!(spread_bits(&coarse, 0, 1), 0b11_0011);
+        assert_eq!(spread_bits(&coarse, 1, 1), 0b11 | (0b11 << 62));
+        assert_eq!(spread_bits(&coarse, 2, 1), 0, "past the row's end");
+        assert_eq!(low_bits(3), 0b111);
+        assert_eq!(low_bits(64), u64::MAX);
+        assert_eq!(span_mask(&(62..66), 0), 0b11 << 62);
+        assert_eq!(span_mask(&(62..66), 1), 0b11);
+    }
+
+    /// The neighbour state as a cell map, as the halo's was built from:
+    /// every cell kept (0 pending, 1 copy, 2 coded otherwise).
+    fn naive_still(coded: &[u8], map: &StaticEvidence, (col, row): (usize, usize)) -> bool {
+        match coded[row * map.cols + col] {
+            1 => true,
+            2 => false,
+            _ => map.zero_at(col, row),
+        }
+    }
+
+    #[test]
+    fn the_halo_answers_every_candidate_as_a_whole_cell_map_does() {
+        let mut rng = nc_common::SplitMix64::new(7);
+        for shift in [0u8, 1] {
+            for _ in 0..40 {
+                let (cols, rows) = (2 + rng.below(140) as usize, 2 + rng.below(12) as usize);
+                let eligible: Vec<bool> = (0..cols * rows).map(|_| rng.chance(30)).collect();
+                let zero = rng.chance(50);
+                let mut map = fixture((cols, rows), shift, |c, r| eligible[r * cols + c], zero);
+                let mut naive = vec![0u8; cols * rows];
+                let mut snapshot = None;
+                let mut kept_naive = Vec::new();
+                let mut kept = Vec::new();
+                let mut mark = 0;
+                for step in 0..200 {
+                    // A trial now and then: mark, keep, undo, restore.
+                    match step % 50 {
+                        10 => {
+                            mark = map.mark();
+                            snapshot = Some(naive.clone());
+                        }
+                        20 => {
+                            map.keep(mark, &mut kept);
+                            kept_naive.clone_from(&naive);
+                            map.undo(mark);
+                            naive.clone_from(snapshot.as_ref().expect("marked"));
+                        }
+                        30 => {
+                            map.restore(mark, &kept);
+                            naive.clone_from(&kept_naive);
+                        }
+                        _ => {}
+                    }
+                    // No block is smaller than the unit where it is a
+                    // macroblock (H.264); 8x8 units take 4x4 leaves.
+                    let (side, align) = if shift == 0 {
+                        (4usize << rng.below(4), 3)
+                    } else {
+                        (16usize << rng.below(3), 15)
+                    };
+                    let origin = (
+                        (rng.below((cols * 8) as u64) as usize) & !align,
+                        (rng.below((rows * 8) as u64) as usize) & !align,
+                    );
+                    let copy = rng.chance(60);
+                    map.coded(origin, (side, side), copy);
+                    let (c0, r0) = (origin.0 / 8, origin.1 / 8);
+                    for r in r0..(r0 + (side / 8).max(1)).min(rows) {
+                        for c in c0..(c0 + (side / 8).max(1)).min(cols) {
+                            let cell = &mut naive[r * cols + c];
+                            if !(copy && *cell == 2) {
+                                *cell = if copy { 1 } else { 2 };
+                            }
+                        }
+                    }
+                    let unit = 1 << shift;
+                    for r in (0..rows).step_by(unit) {
+                        for c in (0..cols).step_by(unit) {
+                            if !map.all_static((c, r), (unit, unit)) {
+                                continue;
+                            }
+                            let left = c == 0
+                                || (r..(r + unit).min(rows))
+                                    .all(|y| naive_still(&naive, &map, (c - 1, y)));
+                            let above = r == 0
+                                || (c..(c + unit).min(cols))
+                                    .all(|x| naive_still(&naive, &map, (x, r - 1)));
+                            assert_eq!(
+                                map.neighbours_still((c, r), (unit, unit)),
+                                left && above,
+                                "unit ({c}, {r}) of {cols}x{rows}, shift {shift}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -622,25 +896,7 @@ mod tests {
 
     #[test]
     fn a_discarded_trial_leaves_no_neighbour_state() {
-        let mut map = StaticEvidence {
-            cols: 4,
-            rows: 2,
-            unit_cols: 4,
-            eligible_rows: vec![true; 2],
-            zero: vec![0b11],
-            zero_size: (2, 1),
-            zero_words: 1,
-            coded: vec![Coded::Pending; 8],
-            active: true,
-            rule: StaticRule::Refined {
-                step: 1.0,
-                min_log2: 3,
-            },
-            journal: Vec::new(),
-            ..StaticEvidence::default()
-        };
-        map.eligible.reset(4, 2);
-        map.eligible.words.fill(0b1111);
+        let mut map = fixture((4, 2), 0, |_, _| true, true);
         // Leaf trial: the 16x16 at (0, 0) coded, not a copy.
         let mark = map.mark();
         map.coded((0, 0), (16, 16), false);
@@ -668,6 +924,6 @@ mod tests {
         map.undo(mark);
         map.coded((0, 0), (16, 16), false);
         map.restore(mark, &split);
-        assert_eq!(map.coded[1], Coded::Copy);
+        assert!(map.copy.get(1, 0));
     }
 }
