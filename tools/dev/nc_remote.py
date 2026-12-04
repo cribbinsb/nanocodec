@@ -636,16 +636,20 @@ class Aws:
                 TagSpecifications=self.tags("security-group", expected_end))["GroupId"]
             group = {"GroupId": group_id, "IpPermissions": []}
         source = f"{public_ip()}/32"
-        permissions = [p for p in group["IpPermissions"] if not peers_rule(p, group["GroupId"])]
-        stale = [p for p in permissions
-                 if [r["CidrIp"] for r in p.get("IpRanges", [])] != [source]]
+        # AWS lists the host's range and the box-to-box pair of one port as ONE
+        # permission (2026-12-04: every run failed with InvalidPermission.Duplicate once
+        # that merged permission was taken for the peers rule alone), so ranges and
+        # pairs are judged separately.
+        ranges = [(p, r) for p in group["IpPermissions"] for r in p.get("IpRanges", [])]
+        stale = [{key: p[key] for key in ("IpProtocol", "FromPort", "ToPort") if key in p}
+                 | {"IpRanges": [r]} for p, r in ranges if r["CidrIp"] != source]
         if stale:
             self.ec2.revoke_security_group_ingress(GroupId=group["GroupId"], IpPermissions=stale)
-        if len(stale) == len(permissions):
+        if all(r["CidrIp"] != source for _, r in ranges):
             self.ec2.authorize_security_group_ingress(GroupId=group["GroupId"], IpPermissions=[{
                 "IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
                 "IpRanges": [{"CidrIp": source, "Description": "this host"}]}])
-        if len(permissions) == len(group["IpPermissions"]):
+        if not any(peers_rule(p, group["GroupId"]) for p in group["IpPermissions"]):
             # box to box SSH (a replacement takes the old box's clip store: carry_clips)
             self.ec2.authorize_security_group_ingress(GroupId=group["GroupId"], IpPermissions=[{
                 "IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
