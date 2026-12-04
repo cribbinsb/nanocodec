@@ -11,6 +11,24 @@
   gate off, and the former defaults (residual 1.3 or 1.8, compensable 0.03 or 0.2) have no
   effect. Any other value is refused when the encoder is configured, since its units no
   longer exist: set `layers.adaptive_noise_max_motion` instead.
+- **Removed: the zero-gate network and the noise-relative quality floor** (both off in every
+  preset; shipped streams are unchanged). The nine `analysis.zero_gate_net_*` parameters
+  (`weight`, `h0` to `h7`) and the three `rate.noise_floor_scale`, `rate.noise_floor_max_qp` and
+  `rate.noise_floor_max_qp_starved` are gone: setting any of them, even to its old value 0, is
+  now an unknown parameter. There is no replacement.
+
+### Rust API
+
+- **Removed:** `RateControlConfig::temporal_noise_stat` and `RateControlStats::residual_sigma`
+  (public in v0.12.0); code that reads or sets them no longer compiles. The temporal-noise
+  statistic they carried is no longer computed.
+
+### Diagnostics
+
+- **Rate log (`--rate-log`):** the `residual_sigma` column (column 12) is removed; every later
+  column moves left by one. Readers that select columns by header name are unaffected.
+- **Label dump:** the superblock columns `sb.gate_inputs`, `sb.has_gate_inputs` and
+  `sb.gate_sads` (the zero-gate network's training data) are removed.
 
 ## 0.12.0 (2026-12-02)
 
