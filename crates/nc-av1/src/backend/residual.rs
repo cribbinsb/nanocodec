@@ -781,7 +781,7 @@ impl Av1Backend {
                 residual_quantises_to_zero_known(
                     &self.dsp,
                     block.size(),
-                    || (*src, *pred),
+                    (src, pred),
                     self.zero_limits(PlaneIndex::Y),
                     self.params.pre_tx_texture_scale,
                     stats,

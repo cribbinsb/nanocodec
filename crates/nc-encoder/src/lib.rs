@@ -174,7 +174,8 @@ pub use cdef_search::{
 };
 pub use chroma_offset::{
     PSNR_YUV_CHROMA_GAIN, PlaneErrorSums, adaptive_error_weight, coarse_chroma_extra,
-    error_gap_offset, noise_attenuated_chroma_offset, plane_error_ratio,
+    error_gap_offset, floored_adaptive_error_weight, noise_attenuated_chroma_offset,
+    plane_error_ratio,
 };
 pub use coded_groups::CodedGroups;
 pub use config::{
@@ -255,7 +256,8 @@ pub use trellis::{
 pub use work_gate::{GateInput, GateParams, WorkGate};
 pub use zero_residual::{
     TextureScales, ZeroLimits, residual_provably_zero, residual_quantises_to_zero,
-    residual_quantises_to_zero_known, residual_quantises_to_zero_scaled,
+    residual_quantises_to_zero_known, residual_quantises_to_zero_known_lazy,
+    residual_quantises_to_zero_scaled,
 };
 
 pub use rate_control::{

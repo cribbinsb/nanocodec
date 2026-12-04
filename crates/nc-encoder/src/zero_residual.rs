@@ -85,15 +85,33 @@ pub fn residual_quantises_to_zero(
 ///   every part is below its own: the test passes. Above all the sub-block
 ///   allowances plus the gradient's, some part is over: it fails.
 ///
-/// Otherwise (or with `known` `None`) the samples decide: `views` builds the
-/// source and prediction views only then (and, in debug builds, to check a
+/// Otherwise (or with `known` `None`) the samples decide.
+///
+/// # Panics
+///
+/// As [`residual_quantises_to_zero`].
+#[must_use]
+pub fn residual_quantises_to_zero_known(
+    dsp: &Dsp,
+    n: usize,
+    (src, pred): (&PlaneView<'_>, &PlaneView<'_>),
+    limits: ZeroLimits,
+    texture_scale: f32,
+    known: Option<Variance>,
+) -> bool {
+    residual_quantises_to_zero_known_lazy(dsp, n, || (*src, *pred), limits, texture_scale, known)
+}
+
+/// [`residual_quantises_to_zero_known`] for a caller that has not built the
+/// source and prediction views: `views` builds them only where the
+/// statistics leave the verdict open (and, in debug builds, to check a
 /// settled verdict against the sample test).
 ///
 /// # Panics
 ///
 /// As [`residual_quantises_to_zero`].
 #[must_use]
-pub fn residual_quantises_to_zero_known<'v>(
+pub fn residual_quantises_to_zero_known_lazy<'v>(
     dsp: &Dsp,
     n: usize,
     views: impl FnOnce() -> (PlaneView<'v>, PlaneView<'v>),

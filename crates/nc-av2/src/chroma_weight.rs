@@ -47,7 +47,7 @@ impl ChromaWeight {
     /// luma/chroma error ratio is `error_ratio`, times `scale`. Without
     /// feedback it is the fixed weight: the squared step ratio with
     /// `by_step`, else 1. With feedback the adaptive weight never falls
-    /// below that fixed weight ([`nc_encoder::adaptive_error_weight`]).
+    /// below that fixed weight ([`nc_encoder::floored_adaptive_error_weight`]).
     pub(crate) fn of(self, qindex: PlaneQindex, error_ratio: Option<f64>) -> f64 {
         let fixed = if self.by_step {
             chroma_step_ratio(qindex).powi(-2)
@@ -55,7 +55,7 @@ impl ChromaWeight {
             1.0
         };
         let weight = match error_ratio.filter(|_| self.adapt_gain > 0.0) {
-            Some(ratio) => nc_encoder::adaptive_error_weight(self.adapt_gain, ratio, fixed),
+            Some(ratio) => nc_encoder::floored_adaptive_error_weight(self.adapt_gain, ratio, fixed),
             None => fixed,
         };
         f64::from(self.scale) * weight

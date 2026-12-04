@@ -16,7 +16,7 @@ use crate::{coeff, transform};
 use nc_common::decode::Result;
 use nc_common::{PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, Dsp, Residual16, Variance};
-use nc_encoder::{ZeroLimits, residual_quantises_to_zero_known};
+use nc_encoder::{ZeroLimits, residual_quantises_to_zero_known_lazy};
 
 /// The trellis of one frame: λ (sample SSE per bit) per plane kind.
 #[derive(Debug, Clone, Copy)]
@@ -267,7 +267,7 @@ impl Quantizer {
             sse: u32::try_from(sse).expect("SSE of a transform at most 64x64"),
             sum,
         });
-        residual_quantises_to_zero_known(
+        residual_quantises_to_zero_known_lazy(
             &self.dsp,
             side,
             views,
