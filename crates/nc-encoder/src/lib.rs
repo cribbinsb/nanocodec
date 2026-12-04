@@ -245,7 +245,9 @@ pub use session_switches::SessionSwitches;
 pub use shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 pub use source_reach::SourceReach;
 pub use still_camera::still_camera_params;
-pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
+pub use structure::{
+    FrameReferences, MAX_TEMPORAL_LAYERS, StillObservation, StructureTrace, reference_slots,
+};
 pub use timeline::MICROS_PER_SECOND;
 pub use transplant::{PartitionLog, PartitionLogError};
 pub use trellis::{

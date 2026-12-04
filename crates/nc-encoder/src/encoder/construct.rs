@@ -648,9 +648,11 @@ pub(super) const LAYER_ADAPTIVE_PARAM: &str = "layers.adaptive";
 
 /// The reference structure `config` asks for: fixed or adaptive layers.
 pub(super) fn temporal_structure(config: &EncoderConfig) -> TemporalStructure {
-    match LayerParams::from_overrides(&config.params).adaptive_rule() {
+    let params = LayerParams::from_overrides(&config.params);
+    match params.adaptive_rule() {
         Some(rule) if config.temporal_layers > 1 => {
             TemporalStructure::adaptive(config.temporal_layers, rule)
+                .with_force(params.structure_force())
         }
         _ => TemporalStructure::new(config.temporal_layers),
     }

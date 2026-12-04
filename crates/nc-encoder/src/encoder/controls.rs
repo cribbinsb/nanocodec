@@ -18,6 +18,7 @@ use crate::rate_control::{
     ForcedQuantizer, RateControlConfig, RateControlError, RateControlStats, RateController,
     RateModel,
 };
+use crate::structure::StructureTrace;
 use crate::transplant::{PartitionLog, Transplant};
 use nc_analysis::{Analyzer, Scene};
 use nc_common::Picture;
@@ -225,6 +226,12 @@ impl<B: CodecBackend> Encoder<B> {
     #[must_use]
     pub fn filter_outcome_stats(&self) -> &FilterOutcomeStats {
         &self.filter_outcomes
+    }
+
+    /// What the temporal structure's adaptive rule reads now (the structure log).
+    #[must_use]
+    pub fn structure_trace(&self) -> StructureTrace {
+        self.structure.trace()
     }
 
     /// Packet feedback and VBV statistics, or `None` in fixed-QP mode.

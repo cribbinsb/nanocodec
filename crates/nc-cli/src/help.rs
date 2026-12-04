@@ -448,6 +448,12 @@ const ENCODE_DEVELOPER_GROUPS: &[GroupDoc] = &[GroupDoc {
             "FILE",
             "Every frame's analysis per 8x8 luma cell (binary: variance, motion SAD and vector).",
         ),
+        opt(
+            "--structure-log",
+            "FILE",
+            "Per frame, what the adaptive temporal structure's rule reads (CSV: running \
+                 averages, inheritance loss, quantizer trend, the frame's raw motion signal).",
+        ),
     ],
 }];
 

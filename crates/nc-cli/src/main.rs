@@ -58,6 +58,7 @@ mod sse_log;
 #[cfg(feature = "analysis")]
 mod stat;
 mod stdio;
+mod structure_log;
 mod timestamps;
 
 use std::io::{Read, Write};
@@ -116,6 +117,7 @@ const ENCODE_OUTPUT_FLAGS: &[&str] = &[
     "--sse-log",
     "--rate-log",
     "--analysis-log",
+    "--structure-log",
     "--partition-record",
     "--forced-skips-log",
     "--timestamps-out",
@@ -180,6 +182,8 @@ struct EncodeArgs {
     key_offsets: Option<key_oracle::KeyOffsets>,
     /// `--analysis-log`: every frame's analysis per 8x8 cell (`key_oracle.rs`).
     analysis_log: Option<PathBuf>,
+    /// `--structure-log`: the adaptive structure's inputs per frame (`structure_log.rs`).
+    structure_log: Option<PathBuf>,
     /// `--partition-record` / `--partition-replay`: the transplant oracle.
     transplant: Transplant,
     /// `--forced-skips`: blocks coded as the codec's skip, by input frame
@@ -446,6 +450,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         qp_replay,
         key_offsets,
         analysis_log: get("--analysis-log").map(PathBuf::from),
+        structure_log: get("--structure-log").map(PathBuf::from),
         transplant: parse_transplant(get("--partition-record"), get("--partition-replay"))?,
         forced_skips: get("--forced-skips")
             .map(|path| forced_skips::parse(&read_text(&path)?))
@@ -1187,6 +1192,14 @@ fn run<B: CodecBackend, S: FrameSink>(
         .as_deref()
         .map(stdio::create)
         .transpose()?;
+    let mut structure_log = args
+        .structure_log
+        .as_deref()
+        .map(stdio::create)
+        .transpose()?;
+    if let Some(log) = &mut structure_log {
+        writeln!(log, "{}", structure_log::HEADER).map_err(|error| error.to_string())?;
+    }
     let mut input = FrameReader::open(&args.input, args.input_format)?;
     let mut timestamps_out = args
         .timestamps_out
@@ -1252,8 +1265,15 @@ fn run<B: CodecBackend, S: FrameSink>(
         {
             key_oracle::write_record(log, index, &analysis).map_err(|error| error.to_string())?;
         }
+        if let Some(log) = &mut structure_log {
+            structure_log::write_row(log, index, &encoder.structure_trace())
+                .map_err(|error| error.to_string())?;
+        }
         recon_out.write(index, &frame, &encoder, coded, lost)?;
         frame_boundary::frame_done(index);
+    }
+    if let Some(log) = &mut structure_log {
+        log.flush().map_err(|error| error.to_string())?;
     }
     if let Some(log) = &mut analysis_log {
         log.flush().map_err(|error| error.to_string())?;

@@ -256,6 +256,24 @@ impl LayerParams {
         })
     }
 
+    /// The debug override of the adaptive choice, if set (`layers.debug_force_*`).
+    #[must_use]
+    pub fn structure_force(&self) -> Option<StructureForce> {
+        // Parameters are validated to small non-negative integers' range first.
+        (self.debug_force_layers >= 0.5).then(|| {
+            let from = self.debug_force_from.round() as u64;
+            StructureForce {
+                layers: self.debug_force_layers.round() as u8,
+                from,
+                until: if self.debug_force_frames >= 0.5 {
+                    from + self.debug_force_frames.round() as u64
+                } else {
+                    u64::MAX
+                },
+            }
+        })
+    }
+
     /// Whether a deprecated v0.12.0 limit is set to the value that switched
     /// that release's noisy-still gate off
     /// ([`crate::params::RETIRED_NOISE_GATE`]): it switches today's off too.
@@ -264,6 +282,50 @@ impl LayerParams {
         residual.switches_off(self.adaptive_max_noise_residual)
             || compensable.switches_off(self.adaptive_noise_compensable)
     }
+}
+
+/// A debug override of an adaptive structure's choice (`layers.debug_force_*`): every
+/// mini-GOP starting in frames `from..until` takes the `layers`-layer pattern (capped at the
+/// stream's), whatever the rule says. It measures what a decision is worth (two encodes
+/// differing only in the forced span, `docs/handoff/layer-decision-model.md`); it is never a
+/// control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StructureForce {
+    /// Pattern layers of a forced mini-GOP (1 = flat).
+    pub layers: u8,
+    /// First frame index whose mini-GOP is forced.
+    pub from: u64,
+    /// First frame index past the forced span.
+    pub until: u64,
+}
+
+/// What the adaptive rule reads (its running averages and the stream's inheritance loss and
+/// quantizer trend) and the last frame's raw signal, for the structure log
+/// (`nanocodec encode --structure-log`) and offline fitting of the decision.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StructureTrace {
+    /// Layers of the current mini-GOP's pattern.
+    pub pattern_layers: u8,
+    /// Running average camera motion (luma samples per frame).
+    pub camera_motion: f32,
+    /// Running average compensable share (distance-1 frames).
+    pub compensable: f32,
+    /// Running average still-block fraction.
+    pub still_fraction: f32,
+    /// Running average share of repeated input frames.
+    pub repeat_share: f32,
+    /// Running average static-block fraction (distance-1 frames).
+    pub static_fraction: f32,
+    /// Running average coherently moving share of the noisy-still evidence, if measured.
+    pub still_motion: Option<f32>,
+    /// Running average camera jitter, once measured.
+    pub camera_jitter: Option<f32>,
+    /// The stream's inheritance loss, when reported.
+    pub inheritance_loss: Option<f32>,
+    /// Running average relative quantizer of the committed frames.
+    pub quantizer: Option<f32>,
+    /// The last frame's signal, if it had one.
+    pub last: Option<MotionSignal>,
 }
 
 /// One frame's motion, as the adaptive rule reads it.
@@ -302,7 +364,10 @@ pub enum StillObservation {
     Unavailable,
     /// The share of blocks moving coherently, read on a frame with broad
     /// stationary support.
-    Measured { motion: f32 },
+    Measured {
+        /// The coherently moving share.
+        motion: f32,
+    },
 }
 
 /// An L1T3 camera-motion limit at or above this switches that gate off.
@@ -408,6 +473,10 @@ pub struct TemporalStructure {
     /// Index of the frame each slot holds (valid once a key frame has been
     /// coded, which refreshes all of them).
     slot_frame: [u64; MAX_REFERENCE_SLOTS],
+    /// A debug override of the adaptive choice ([`StructureForce`]).
+    force: Option<StructureForce>,
+    /// The last observed frame's signal (for [`StructureTrace`] only).
+    last_signal: Option<MotionSignal>,
 }
 
 impl TemporalStructure {
@@ -429,6 +498,8 @@ impl TemporalStructure {
             inheritance_loss: None,
             quantizer_trend: None,
             slot_frame: [0; MAX_REFERENCE_SLOTS],
+            force: None,
+            last_signal: None,
         }
     }
 
@@ -442,6 +513,32 @@ impl TemporalStructure {
             adaptive: Some(rule),
             pattern_layers: 1,
             ..Self::new(layers)
+        }
+    }
+
+    /// The structure with a debug override of its adaptive choice ([`StructureForce`]); no
+    /// effect on a fixed structure.
+    #[must_use]
+    pub fn with_force(self, force: Option<StructureForce>) -> Self {
+        Self { force, ..self }
+    }
+
+    /// What the adaptive rule reads now ([`StructureTrace`]).
+    #[must_use]
+    pub fn trace(&self) -> StructureTrace {
+        let t = &self.trend;
+        StructureTrace {
+            pattern_layers: self.pattern_layers,
+            camera_motion: t.camera_motion.value(),
+            compensable: t.compensable.value(),
+            still_fraction: t.still_fraction.value(),
+            repeat_share: t.repeat_share.value(),
+            static_fraction: t.static_fraction.value(),
+            still_motion: t.still_motion.known(),
+            camera_jitter: t.camera_jitter,
+            inheritance_loss: self.inheritance_loss,
+            quantizer: self.quantizer_trend,
+            last: self.last_signal,
         }
     }
 
@@ -499,6 +596,7 @@ impl TemporalStructure {
 
     /// Feed the motion of the frame just analysed (adaptive structures).
     pub fn observe(&mut self, signal: MotionSignal) {
+        self.last_signal = Some(signal);
         let trend = &mut self.trend;
         trend.camera_motion.add(signal.camera_motion);
         if let Some(fraction) = signal.still_fraction {
@@ -547,11 +645,16 @@ impl TemporalStructure {
         }));
     }
 
-    /// The pattern of the next mini-GOP.
-    fn choose_pattern(&self) -> u8 {
+    /// The pattern of the mini-GOP starting at frame `index`.
+    fn choose_pattern(&self, index: u64) -> u8 {
+        let forced = self
+            .force
+            .filter(|f| (f.from..f.until).contains(&index))
+            .map(|f| f.layers.clamp(1, self.layers));
         match self.adaptive {
             None => self.layers,
             Some(_) if self.hold_flat => 1,
+            Some(_) if forced.is_some() => forced.unwrap_or(1),
             Some(rule) => {
                 // Staying layered uses the limits; switching to it needs
                 // margin (`enter_ratio`).
@@ -675,7 +778,7 @@ impl TemporalStructure {
     pub fn peek(&self, index: u64, restart: bool) -> FrameReferences {
         let position = if restart { 0 } else { self.position };
         let pattern_layers = if position == 0 {
-            self.choose_pattern()
+            self.choose_pattern(index)
         } else {
             self.pattern_layers
         };
@@ -718,7 +821,7 @@ impl TemporalStructure {
             self.position = 0;
         }
         if self.position == 0 {
-            self.pattern_layers = self.choose_pattern();
+            self.pattern_layers = self.choose_pattern(index);
         }
         for (slot, frame) in self.slot_frame.iter_mut().enumerate() {
             if references.refresh.contains(slot) {
