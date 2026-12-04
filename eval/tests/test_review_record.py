@@ -179,6 +179,13 @@ def test_the_generated_commit_left_out_holds_only_copies_of_their_sources(agent)
     assert refused.returncode != 0 and "is not a copy of the candidate's mine.py" in refused.stderr
     git(repo, "reset", "-q", "--hard", "HEAD~1")
     (repo / "web/docs/examples").mkdir(parents=True, exist_ok=True)
+    (repo / "web/docs/examples/e.py").write_text("x = 1\n")
+    (repo / "web/docs/examples/e.py").chmod(0o755)  # the source's bytes, another mode
+    commit(repo, "web/docs/examples/e.py", "x = 1\n")
+    refused = tool(repo, env, "check", "--generated", git(repo, "rev-parse", "HEAD"), *copy)
+    assert refused.returncode != 0 and "is not a copy" in refused.stderr
+    git(repo, "reset", "-q", "--hard", "HEAD~1")
+    (repo / "web/docs/examples").mkdir(parents=True, exist_ok=True)
     commit(repo, "web/docs/examples/e.py", "x = 1\n")
     assert tool(repo, env, "check", "--generated", git(repo, "rev-parse", "HEAD"),
                 *copy).returncode == 0

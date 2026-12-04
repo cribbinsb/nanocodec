@@ -67,6 +67,8 @@ import tempfile
 from dataclasses import dataclass
 from functools import lru_cache
 
+import land_lander  # this directory (the script's own, first on sys.path)
+
 WINDOW_DAYS = 21
 # A commit counts as undone when at least this share of its surviving hunks
 # is. Replays: the 2fae95f stale tree undid 9/16 to all of each commit it
@@ -368,6 +370,7 @@ def reverted_pairs(base: str, head: str = "HEAD") -> list[tuple[str, str]]:
 
 
 def main() -> int:
+    land_lander.guard()  # a pre-gate land.sh stops here (land_lander.py)
     if len(sys.argv) != 2:
         print(__doc__)
         return 2

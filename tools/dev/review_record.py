@@ -125,15 +125,17 @@ def commit_identity(commit: str) -> str:
 
 
 def blob(rev: str, path: str) -> str | None:
-    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{rev}:{path}"],
+    """`path`'s tree entry at `rev` (file mode and blob id), or None when it has none."""
+    found = subprocess.run(["git", "ls-tree", "--full-tree", rev, "--", path],
                            capture_output=True, text=True)
-    return found.stdout.strip() if found.returncode == 0 else None
+    entry = found.stdout.split("\t", 1)[0].split()
+    return f"{entry[0]} {entry[2]}" if found.returncode == 0 and len(entry) == 3 else None
 
 
 def generated_commit_ok(commit: str, head: str, copies: list[str]) -> str | None:
     """Why `commit` is not land.sh's own regeneration commit on `head`, or None. `copies` are
     `OUTPUT=SOURCE` pairs: each file the commit touches must be a declared OUTPUT whose content
-    is exactly its SOURCE's in the reviewed candidate (the commit's parent)."""
+    and file mode are exactly its SOURCE's in the reviewed candidate (the commit's parent)."""
     shown = commit[:SHOWN_DIGITS]
     if commit != head:
         return f"the generated commit {shown} is not the head"

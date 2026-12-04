@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -17,7 +18,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = ("tools/dev/land.sh", "tools/dev/cargo-capped.sh", "tools/dev/land_priced.py",
-           "tools/dev/land_stale_tree.py", "tools/dev/review_record.py")
+           "tools/dev/land_stale_tree.py", "tools/dev/review_record.py", "tools/dev/land_lander.py")
 #: The plan every candidate gets (land_scope.py format): no Rust, nothing to compile.
 PLAN = "rust none\\ntouched\\npython\\nshell"
 LAND_TIMEOUT_SECONDS = 25
@@ -424,3 +425,74 @@ def test_the_swap_lands_the_commit_checked_even_if_head_moves_after_the_check(to
             break
         time.sleep(0.1)
     assert prebuilt.read_text().split() == [reviewed, reviewed]
+
+
+#: main before the review gate: its land.sh has no review check.
+PRE_GATE = "758a86492"
+#: The files a pre-gate checkout has in their pre-gate versions (the rest are toy stubs).
+GATE_FILES = ("tools/dev/land.sh", "tools/dev/land_stale_tree.py", "tools/dev/land_priced.py")
+
+
+def stale_branch(toy) -> Path:
+    """A branch opened while `integ` was pre-gate (its worktree's land.sh and guards the old
+    ones), after which `integ` advanced to the gate; the branch's change is unreviewed."""
+    if subprocess.run(["git", "cat-file", "-e", f"{PRE_GATE}^{{commit}}"], cwd=REPO).returncode:
+        pytest.skip(f"this checkout has no history back to {PRE_GATE}")
+    _, repo, env = toy
+    for name in GATE_FILES:
+        (repo / name).write_text(git(REPO, "show", f"{PRE_GATE}:{name}") + "\n")
+    for name in ("tools/dev/review_record.py", "tools/dev/land_lander.py"):
+        (repo / name).unlink()
+    commit_all(repo, env, "pre-gate landers")
+    tree = branch(toy, "stale", "f_s")
+    for name in (*GATE_FILES, "tools/dev/review_record.py", "tools/dev/land_lander.py"):
+        shutil.copy(REPO / name, repo / name)
+    commit_all(repo, env, "the review gate")
+    return tree
+
+
+def test_a_pre_gate_lander_on_a_branch_opened_before_the_gate_cannot_land(toy):
+    """External review 2026-12-04 (4th): the worktree's own pre-gate land.sh, started on a
+    branch opened before the gate, rebased (rewriting the files on disk) and swapped the
+    target with the functions it had loaded: no review check. Its guards, read from disk
+    after the rebase, are the target's and now refuse it."""
+    _, repo, env = toy
+    tree = stale_branch(toy)
+    assert "review_guard" not in (tree / "tools/dev/land.sh").read_text()  # the old lander
+    gate_head = git(repo, "rev-parse", "integ")
+    env = {k: v for k, v in env.items() if k != "NC_LAND_LANDER"}
+    proc = subprocess.run(["bash", "tools/dev/land.sh"], cwd=tree, env=env, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          timeout=LAND_TIMEOUT_SECONDS)
+    assert proc.returncode != 0 and "not the current, review-gated lander" in proc.stdout, \
+        proc.stdout
+    assert git(repo, "rev-parse", "integ") == gate_head
+
+
+def test_the_supported_entry_point_refuses_an_unreviewed_stale_branch(toy):
+    """The documented command: the target checkout's land.sh, run in the agent's worktree."""
+    _, repo, env = toy
+    tree = stale_branch(toy)
+    gate_head = git(repo, "rev-parse", "integ")
+    proc = subprocess.run(["bash", str(repo / "tools/dev/land.sh")], cwd=tree, env=env,
+                          text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          timeout=LAND_TIMEOUT_SECONDS)
+    assert proc.returncode != 0 and "no review record exists" in proc.stdout, proc.stdout
+    assert git(repo, "rev-parse", "integ") == gate_head
+
+
+def test_a_gate_aware_copy_that_is_not_the_targets_runs_the_targets(toy):
+    _, repo, env = toy
+    tree = branch(toy, "outdated", "f_o")
+    lander = tree / "tools/dev/land.sh"
+    lander.write_text(lander.read_text() + "# an older copy\n")
+    commit_all(tree, env, "outdated lander")
+    [result] = land(toy, [tree])
+    assert result.returncode == 0, result.stdout
+    assert "this land.sh is not integ's: running integ's copy" in result.stdout
+
+
+def test_land_sh_exports_the_token_the_guards_expect():
+    sys.path.insert(0, str(REPO / "tools/dev"))
+    import land_lander
+    assert f"LANDER_TOKEN={land_lander.LANDER_TOKEN}\n" in (REPO / "tools/dev/land.sh").read_text()

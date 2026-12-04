@@ -2,7 +2,9 @@
 # Land an agent's branch on main: the ONLY landing route
 # (docs/PROCEDURES.md "Landing").
 #
-#   tools/dev/land.sh [branch]     run from the agent's own worktree, on that branch
+#   ~/stuff/cribbinsb/nanocodec/tools/dev/land.sh [branch]
+#                                  run from the agent's own worktree, on that branch (any
+#                                  copy runs the target's own: run_target_lander)
 #   tools/dev/land.sh --owner-override REASON [branch]
 #                                  the owner's bypass of the review rule (logged)
 #   tools/dev/land.sh --verify [streams|tests]
@@ -89,7 +91,13 @@ FAILURE_TAIL=60
 #: Days check logs are kept.
 LOG_DAYS=3
 
+#: Exported as NC_LAND_LANDER: the landing guards refuse a land.sh without it (a pre-gate
+#: copy; tools/dev/land_lander.py, whose LANDER_TOKEN this equals).
+LANDER_TOKEN=review-gate-1
+
 main() {
+    [[ "${1:-}" == --verify || "${1:-}" == --run-part ]] || run_target_lander "$@"
+    export NC_LAND_LANDER=$LANDER_TOKEN
     data_root=${NC_DATA_ROOT:-$HOME/nanocodec-data}
     # this tree (its eval package: nceval.heartbeat); the build box's copy has no git
     repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
@@ -223,12 +231,38 @@ conditions_notice() {  # conditions_notice BASE LANDED
 # waits behind other agents' builds for the shared slots.
 cargo_shim() {
     shim_dir=$(mktemp -d "${TMPDIR:-/tmp}/nanocodec-land-XXXXXX")
-    trap 'rm -rf -- "$shim_dir"' EXIT
+    # (and the target's copy of land.sh this run was started from: run_target_lander)
+    trap 'rm -rf -- "$shim_dir" ${NC_LAND_EXEC_DIR:+"$NC_LAND_EXEC_DIR"}' EXIT
     ln -s "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cargo-capped.sh" "$shim_dir/cargo"
     export PATH="$shim_dir:$PATH" NC_BUILD_RESERVED=1
 }
 
 die() { printf 'land: %s\n' "$*" >&2; exit 1; }
+
+# Every landing runs the TARGET's land.sh, whichever copy was started (external review
+# 2026-12-04, 4th: a worktree's old copy keeps running the functions it loaded even after its
+# rebase rewrites the file, so a branch opened before the review gate landed without one).
+# This copy differs from the target's: it runs the target's (with its cargo-capped.sh beside
+# it) in this worktree, unless the target's predates this mechanism (the landing that
+# installs it). A pre-gate copy never gets here: the landing guards refuse it
+# (land_lander.py).
+run_target_lander() {
+    [[ -z "${NC_LAND_EXEC_DIR:-}" ]] || return 0  # already the target's copy
+    local target=${NC_LAND_TARGET:-main} dir
+    git cat-file -e "refs/heads/$target:tools/dev/land.sh" 2>/dev/null || return 0
+    git show "refs/heads/$target:tools/dev/land.sh" | cmp -s - "${BASH_SOURCE[0]}" && return 0
+    if ! git show "refs/heads/$target:tools/dev/land.sh" | grep -q '^run_target_lander()'; then
+        printf '== %s'"'"'s land.sh predates running the target'"'"'s copy: using this one\n' "$target"
+        return 0
+    fi
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/nanocodec-land-exec-XXXXXX")
+    git show "refs/heads/$target:tools/dev/land.sh" >"$dir/land.sh"
+    git show "refs/heads/$target:tools/dev/cargo-capped.sh" >"$dir/cargo-capped.sh"
+    chmod +x "$dir/cargo-capped.sh"
+    printf '== this land.sh is not %s'"'"'s: running %s'"'"'s copy (%s)\n' "$target" "$target" \
+        "$(git rev-parse --short=9 "refs/heads/$target")"
+    NC_LAND_EXEC_DIR=$dir exec bash "$dir/land.sh" "$@"
+}
 
 # Whether HEAD's message has a `Reverts:` trailer (git's own trailer parsing, not a text
 # search) naming the same commit as $1.

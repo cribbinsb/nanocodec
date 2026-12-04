@@ -27,6 +27,8 @@ import re
 import subprocess
 import sys
 
+import land_lander  # this directory (the script's own, first on sys.path)
+
 #: How far back the integration history is searched (as land_guard.py's WINDOW_DAYS).
 WINDOW_DAYS = 21
 #: Git's id of "no file" in --raw output.
@@ -99,6 +101,7 @@ def stale_files(integration: str) -> list[tuple[str, str, str]]:
 
 
 def main() -> int:
+    land_lander.guard()  # a pre-gate land.sh stops here (land_lander.py)
     if len(sys.argv) != 2:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2

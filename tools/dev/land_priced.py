@@ -26,6 +26,8 @@ import re
 import subprocess
 import sys
 
+import land_lander  # this directory (the script's own, first on sys.path)
+
 PRICED_PREFIX, EXACT_PREFIX = "Priced:", "Exact:"
 PRESET_PATH = re.compile(r"^crates/nc-encoder/presets/.+\.toml$")
 #: Where codec DEFAULT_PARAMS entries and registered parameter defaults live.
@@ -61,6 +63,7 @@ def has_verdict(message: str) -> bool:
 
 
 def main(argv: list[str]) -> int:
+    land_lander.guard()  # a pre-gate land.sh stops here (land_lander.py)
     if len(argv) != 1:
         print(__doc__, file=sys.stderr)
         return 2

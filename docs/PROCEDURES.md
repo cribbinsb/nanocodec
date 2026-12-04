@@ -101,7 +101,8 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
   the gate-profile aarch64 build (~1 min warm on the build box, against 5-11 min for the
   fat-LTO release build; identical streams); CPU timing keeps the release build. Build
   your own target dir only for code you have changed, and then on the build box.
-- **Landing:** only through `tools/dev/land.sh` (below). Never `merge
+- **Landing:** only through the shared checkout's `~/stuff/cribbinsb/nanocodec/tools/dev/land.sh`,
+  run in your worktree (below). Never `merge
   --ff-only` by hand, `update-ref`, `branch -f` or push to
   `main`.
 - **Every commit is reviewed before it lands (owner, 2026-12-04)** by Astra; land.sh refuses
@@ -622,7 +623,10 @@ wait before blaming the tool.
 
 **Land first, verify beside; no lock, no queue, no train (owner, 2026-11-15: the queue cost
 agents ~21 h that day, median 7 min and worst 47 min a landing).** Commit, then run
-`tools/dev/land.sh` from your own worktree on your branch. It rebases onto `main`,
+`~/stuff/cribbinsb/nanocodec/tools/dev/land.sh` (the shared checkout's copy) from your own
+worktree on your branch. Any copy runs `main`'s own land.sh in your worktree (it re-executes
+it); a copy from before the review gate is refused by the guards (`tools/dev/land_lander.py`),
+so rebase a worktree opened before 2026-12-04's gate before landing from it. It rebases onto `main`,
 runs only what cannot wait, in your tree (~90 s: `cargo check --profile gate`
 of the touched crates and their dependents, the touched crates' unit tests (in `gate-test`, the
 verifier's profile: overflow checks and debug assertions on, since 2026-12-04), byte-compile of
@@ -647,6 +651,9 @@ and byte diff unchanged, no merge, same target, reviewed base an ancestor of mai
 over other files keeps the review), report unchanged and still LAND; its own regenerated-examples commit holds only
 `nceval.site --outputs` copies, each equal to its source. *Owner override:*
 `land.sh --owner-override 'REASON'`, confirmed at a terminal, logged in `run/reviews/overrides.log`.
+*Guarantee:* a pre-gate land.sh (a branch opened before the gate) cannot land unless the
+candidate itself edits `land_stale_tree.py`, `land_guard.py` or `land_priced.py`; an agent who
+deliberately exports the lander token defeats it (one shared account: mistakes, not forgery).
 
 The pre-land cargo calls build into one of two shared, warm target dirs,
 `~/nanocodec-data/targets/land-tree-{1,2}`, never the lander's own, from that slot's own
