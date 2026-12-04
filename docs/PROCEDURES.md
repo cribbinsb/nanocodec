@@ -1845,9 +1845,13 @@ python3 -m nceval.curvecheck calibrate --day DAY --baseline DAY  # one point vs 
   over the ladder along the clips (every rung coded across a family's clips), all seeded by
   the date.
 - **The plan is frozen first** from the baseline day's planned jobs (never from what was
-  scored): every expected family, clip, rung and window must have a stored curve and a scored
-  candidate point bound to the run's own build (binary and stream SHA-256), else no verdict.
-  A run name taken up again must match its manifest (builds, baseline, draw, limit).
+  scored): every expected family, clip and window must have a stored curve holding every
+  planned rung, and a scored candidate point bound to its own job's encode (the same job's
+  stream SHA-256 and the manifest build's binary SHA-256), else no verdict; with `--main`,
+  main's points too. A run name taken up again must match its manifest (builds, baseline
+  commit, the effective commands and clip files, dataset, draw, limit). A box, scorer or report
+  failure is INCOMPLETE and is recorded in the ledger with its cause; a FAIL already proven
+  stands.
 - **Distance:** per window and metric, the log-rate distance at the point's quality from the
   stored curve (the benchmark's envelope and rising-point rules, the BD-rate PCHIP); J the
   mean of PSNR-YUV, VMAF v1 and MS-SSIM; a clip's windows (the single-key families both, as

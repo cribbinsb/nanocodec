@@ -149,6 +149,11 @@ JUSTIFY = ("curvecheck: one point per held-out history clip against the stored c
 FAMILY_RE = re.compile(r"^(nanocodec-[a-z0-9]+@[a-z]+)~([^~]+)(~k600)?$")
 
 
+class NoVerdict(Exception):
+    """The data to judge is not all there (a box or scorer failure, a report refusal): the
+    verdict is INCOMPLETE (exit 3), with this cause, unless a FAIL is already proven."""
+
+
 class Refusal(SystemExit):
     """A selection or input the tool cannot judge (exit EMPTY_EXIT, with the reason)."""
 
@@ -228,6 +233,10 @@ def day_jobs(day: str, codecs: list[str] | None = None) -> list[tuple[Path, dict
             m = FAMILY_RE.match(job["family"])
             if not m or m.group(2) != day or (codecs and job["codec"] not in codecs):
                 continue
+            if job["id"] in out and out[job["id"]][1].get("history_commit") != \
+                    job.get("history_commit"):
+                raise Refusal(f"{job['id']}: {run.name} plans it for another commit than "
+                              f"{out[job['id']][0].name}")
             out[job["id"]] = (run, job)
     return list(out.values())
 
@@ -239,15 +248,23 @@ def day_points(day: str, codecs: list[str] | None = None) -> dict[str, dict]:
         by_run[run][job["id"]] = job
     points: dict[str, dict] = {}
     for run, jobs in by_run.items():
-        for series_points in report.load_series(run, jobs, check_speed=False).values():
-            points.update(series_points)
+        try:
+            for series_points in report.load_series(run, jobs, check_speed=False).values():
+                points.update(series_points)
+        except report.ReportRefusal as why:
+            raise NoVerdict(f"history {day}: {run.name} refused by the report's checks: "
+                            f"{why}") from why
     return points
 
 
 def views(points: dict[str, dict]) -> dict[tuple[str, str, str, int], list[dict]]:
     """{(family, kind, clip, window): points by rate}, `family` as `nanocodec-<codec>@<preset>`
-    whatever the points' tag; every window a point serves (the report's with_windows)."""
-    test, _ = report.curves(report.with_windows(dict(points)))
+    whatever the points' tag; every window a point serves (the report's with_windows; a point
+    without a window's figures is no verdict)."""
+    try:
+        test, _ = report.curves(report.with_windows(dict(points)))
+    except report.ReportRefusal as why:
+        raise NoVerdict(f"refused by the report's checks: {why}") from why
     out = {}
     for family, clips in test.items():
         m = FAMILY_RE.match(family)
@@ -484,16 +501,23 @@ def family_name(family: str, kind: str) -> str:
 # --- the judgement -------------------------------------------------------------------------
 
 def judge_point(base_views: dict, side_views: dict, family: str, kind: str, clip: str,
-                windows: list[int], rung: int, limit: float) -> dict:
+                windows: list[int], rung: int, limit: float, ladder: list[int]) -> dict:
     """The clip at one rung: every planned window judged against its stored curve, or marked
-    missing (no stored curve, a refused curve, no candidate point)."""
+    missing (a planned baseline rung without its scored point, a refused curve, no candidate
+    point). The stored curve must hold every rung of the planned `ladder`, checked on the
+    stored points before the envelope (a point the envelope then drops is fine): two points
+    make a curve for the BD library, and a curve without its interior rungs can turn a +10 %
+    clip into -42 % (external review, 2026-12-04)."""
     out = {}
     for window in windows:
         curve = base_views.get((family, kind, clip, window))
         point = next((p for p in side_views.get((family, kind, clip, window), [])
                       if p["rung"] == rung), None)
+        lacking = sorted(set(ladder) - {p["rung"] for p in curve or []})
         if not curve:
             out[window] = missing_window("no stored baseline curve")
+        elif lacking:
+            out[window] = missing_window(f"the baseline lacks its planned rungs {lacking}")
         elif point is None:
             out[window] = missing_window("no scored point")
         else:
@@ -506,12 +530,13 @@ def clip_row(base_views: dict, side_views: dict, manifest: dict, family: str, ki
     """A clip's points (the drawn rung, then its follow-up when that was coded) and its
     verdict: OVER at either rung stands; else the last decided rung's."""
     windows = manifest["windows"][(family, kind, clip)]
+    ladder = manifest["ladders"][(family, kind, clip)]
     points = [judge_point(base_views, side_views, family, kind, clip, windows,
-                          manifest["picks"][(family, kind)][clip], limit)]
+                          manifest["picks"][(family, kind)][clip], limit, ladder)]
     second = followups.get((family, kind, clip))
     if second is not None:
         points.append(judge_point(base_views, side_views, family, kind, clip, windows,
-                                  second, limit))
+                                  second, limit, ladder))
     verdicts = [p["verdict"] for p in points]
     if OVER in verdicts:
         verdict = OVER
@@ -539,7 +564,7 @@ def judge(base_views: dict, cand_views: dict, manifest: dict, limit: float,
             if main_views is not None:
                 main = clip_row(base_views, main_views, manifest, family, kind, clip, limit,
                                 followups)
-                row["main"] = {k: main[k] for k in ("verdict", "j", "rung")}
+                row["main"] = {k: main[k] for k in ("verdict", "j", "low", "high", "rung")}
                 if row["j"] is not None and main["j"] is not None and main["rung"] == row["rung"]:
                     row["paired"] = row["j"] - main["j"]
             rows[clip] = row
@@ -558,11 +583,15 @@ def family_summary(rows: dict, paired: bool) -> dict:
     over = sorted((c for c, r in rows.items() if r["verdict"] == OVER),
                   key=lambda c: -(rows[c]["j"] if rows[c]["j"] is not None else rows[c]["low"]))
     open_ = sorted(c for c, r in rows.items() if r["verdict"] in (MISSING, UNDECIDED))
+    # a requested main build is part of the run: its missing points are no verdict too (an
+    # undecided main point is reported as its interval)
+    main_missing = sorted(c for c, r in rows.items() if paired and r["main"]["verdict"] == MISSING)
     exact = [r["j"] for r in rows.values() if r["j"] is not None]
     mean, lo, hi = bootstrap_log(exact)
     pairs = [r["paired"] for r in rows.values() if "paired" in r]
-    return {"verdict": FAIL if over else INCOMPLETE if open_ or not rows else PASS,
-            "clips": rows, "over_limit": over, "not_judged": open_,
+    return {"verdict": FAIL if over else INCOMPLETE if open_ or main_missing or not rows
+            else PASS,
+            "clips": rows, "over_limit": over, "not_judged": open_, "main_missing": main_missing,
             "decided": sum(r["verdict"] in (OVER, WITHIN) for r in rows.values()),
             "mean": mean, "low": lo, "high": hi, "exact": len(exact),
             "paired_mean": bootstrap_log(pairs) if paired and pairs else None}
@@ -592,7 +621,9 @@ def describe(result: dict) -> str:
                      f"{f['high']:+.2f}] over {f['exact']} clips"
                      + (f"; over the limit: {', '.join(f['over_limit'])}" if f["over_limit"]
                         else "")
-                     + (f"; not judged: {', '.join(f['not_judged'])}" if f["not_judged"] else ""))
+                     + (f"; not judged: {', '.join(f['not_judged'])}" if f["not_judged"] else "")
+                     + (f"; main missing: {', '.join(f['main_missing'])}" if f["main_missing"]
+                        else ""))
         if f["paired_mean"]:
             m, lo, hi = f["paired_mean"]
             lines.append(f"  candidate - main at the same points (informational): {m:+.2f} % "
@@ -669,7 +700,7 @@ def calibrate(a) -> dict:
         windows = everything["windows"][(family, kind, clip)]
         f = families.setdefault(family_name(family, kind), {"errors": [], "points": 0})
         for rung in ladder:
-            p = judge_point(base, cand, family, kind, clip, windows, rung, LIMIT_PCT)
+            p = judge_point(base, cand, family, kind, clip, windows, rung, LIMIT_PCT, ladder)
             f["points"] += 1
             if p["j"] is not None and truth[(family, kind, clip)] is not None:
                 f["errors"].append(p["j"] - truth[(family, kind, clip)])
@@ -775,10 +806,32 @@ def point_jobs(name: str, run: Path, templates: dict, points: dict[tuple, int],
     return jobs
 
 
+#: The job fields that make a point's encode (its command, input and windows).
+JOB_IDENTITY = ("argv", "input", "frames", "windows", "w", "h", "fps", "kbps", "rung", "keyint",
+                "codec", "baseline_id")
+
+
+def jobs_digest(baseline: str, manifest: dict) -> str:
+    """The SHA-256 of every planned point's effective job (JOB_IDENTITY, the binary aside) and
+    of the clip file it codes (resolved path and size), for every rung a follow-up may code."""
+    templates = templates_of(baseline)
+    rows = []
+    for (family, kind, clip), ladder in sorted(manifest["ladders"].items()):
+        for rung in ladder:
+            run_dir, job = templates[(family, kind, clip, rung)]
+            source = (run_dir / "stage" / "clips" / f"{clip}.yuv.zst").resolve()
+            rows.append([family, kind, {k: (job["argv"][1:] if k == "argv" else
+                                            job["id"] if k == "baseline_id" else job.get(k))
+                                        for k in JOB_IDENTITY},
+                         str(source), source.stat().st_size if source.exists() else None])
+    return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+
+
 def run_manifest(baseline: str, commit: str, a, manifest: dict, builds: dict[str, str]) -> dict:
     """What a run's outcome depends on; a run taken up again must match it."""
     return {"baseline": baseline, "baseline_commit": commit, "date": a.date,
-            "limit_pct": a.limit_pct, "builds": builds,
+            "limit_pct": a.limit_pct, "builds": builds, "dataset": dataset_tag(),
+            "jobs_sha256": jobs_digest(baseline, manifest),
             "picks": {f"{f}|{k}": p for (f, k), p in sorted(manifest["picks"].items())},
             "windows": {"|".join(k): v for k, v in sorted(manifest["windows"].items())}}
 
@@ -846,8 +899,7 @@ def encode_and_score(run: Path, priority: str) -> None:
     except SystemExit as stop:
         if stop.code in (0, None):
             raise
-        print(f"no verdict: the encodes or scores did not finish: {stop.code}", flush=True)
-        raise SystemExit(EXIT[INCOMPLETE]) from stop
+        raise NoVerdict(f"the encodes or scores did not finish: {stop.code}") from stop
 
 
 def box_encode_and_score(run: Path, priority: str) -> None:
@@ -862,21 +914,31 @@ def box_encode_and_score(run: Path, priority: str) -> None:
 
 
 def run_points(run: Path, builds: dict[str, str]) -> dict[str, dict]:
-    """{tag: views} of the run's scored points, each bound to this run's own stream of the
-    build its manifest names: the report's loader (a refusal stops the run: no verdict), then
-    the encode's binary SHA-256 against the build's."""
+    """{tag: views} of the run's scored points, each bound to its own job's encode: the
+    report's loader, then, per point, the run's last encode record of the SAME job id must
+    carry the score's stream SHA-256 and the manifest build's binary SHA-256 (the loader only
+    asks that a score's stream be one of the series' streams, and its merge then lets the
+    score's hash stand for the encode's: external review, 2026-12-04). A refusal is no
+    verdict."""
+    import localscreen
     jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
+    encodes = {r["id"]: r for r in localscreen.read_records(
+        run / "series" / localscreen.SERIES / "encodes.jsonl")
+        if "stream_sha256" in r and "id" in r}
     try:
         points = next(iter(report.load_series(run, jobs, check_speed=False).values()), {})
     except report.ReportRefusal as why:
-        print(f"{run.name}: refused by the report's checks: {why}", flush=True)
-        raise SystemExit(EXIT[INCOMPLETE]) from why
+        raise NoVerdict(f"{run.name}: refused by the report's checks: {why}") from why
     out: dict[str, dict] = {tag: {} for tag in builds}
     for pid, p in points.items():
         tag = FAMILY_RE.match(p["family"]).group(2)
-        if p.get("binary_sha256") != builds.get(tag):
-            print(f"{pid}: coded by {str(p.get('binary_sha256'))[:12]}, not the manifest's "
-                  f"{tag} build: left out", flush=True)
+        encode = encodes.get(pid, {})
+        if encode.get("stream_sha256") != p.get("stream_sha256"):
+            print(f"{pid}: its score is of another stream than its encode: left out", flush=True)
+            continue
+        if encode.get("binary_sha256") != builds.get(tag):
+            print(f"{pid}: coded by {str(encode.get('binary_sha256'))[:12]}, not the "
+                  f"manifest's {tag} build: left out", flush=True)
             continue
         out[tag][pid] = p
     return {tag: views(side) for tag, side in out.items()}
@@ -946,14 +1008,21 @@ def run(a) -> dict:
     if (run_dir / MANIFEST).exists():
         kept = json.loads((run_dir / MANIFEST).read_text())
         if {k: v for k, v in kept.items() if k != "followups"} != record:
-            raise Refusal(f"{run_dir} was made for other builds, baseline, draw or limit: "
-                          "use another --name")
+            raise Refusal(f"{run_dir} was made for other builds, baseline, commands, "
+                          "dataset, draw or limit: use another --name")
         stage_binaries(run_dir, binaries, builds)
     elif run_dir.exists():
         raise Refusal(f"{run_dir} exists without a manifest: use another --name")
     else:
         make_run(run_dir, name, baseline, manifest, binaries, builds, record)
     (run_dir / pool_ab.OWNER).write_text(f"{os.getpid()}\n")
+    about = {"candidate": str(a.commit), "candidate_sha256": builds["cand"],
+             "main": str(a.main) if a.main else None, "main_sha256": builds.get("main"),
+             "baseline": baseline, "baseline_commit": commit, "date": a.date,
+             "run": str(run_dir), "limit_pct": a.limit_pct,
+             "clips": len({c for p in manifest["picks"].values() for c in p}),
+             "expected_clips": sum(len(p) for p in manifest["picks"].values())}
+    result = None
     try:
         base = views(day_points(baseline, a.codec))
         forget_lost_streams(run_dir)
@@ -968,19 +1037,22 @@ def run(a) -> dict:
             sides = run_points(run_dir, builds)
             result = judge(base, sides["cand"], manifest, a.limit_pct, sides.get("main"),
                            followups)
-        result.update(candidate=str(a.commit), candidate_sha256=builds["cand"],
-                      main=str(a.main) if a.main else None,
-                      main_sha256=builds.get("main"), baseline=baseline,
-                      baseline_commit=commit, date=a.date, run=str(run_dir),
-                      clips=len({c for p in manifest["picks"].values() for c in p}),
-                      streams=stream_identity(run_dir))
-        record_outcome(result)
-        return result
+    except NoVerdict as why:
+        print(f"no verdict: {why}", flush=True)
+        if result is None or result["verdict"] != FAIL:  # a proven FAIL stands
+            record_outcome({**about, "verdict": INCOMPLETE, "cause": str(why),
+                            "judged_clips": result["judged_clips"] if result else 0,
+                            "families": {}})
+            raise
+        result["cause"] = f"follow-ups not completed: {why}"
     finally:
         if not a.keep_streams:
             shutil.rmtree(run_dir / "series" / "pc" / "streams", ignore_errors=True)
             shutil.rmtree(run_dir / "bin", ignore_errors=True)
         (run_dir / pool_ab.OWNER).unlink(missing_ok=True)
+    result.update(about, streams=stream_identity(run_dir))
+    record_outcome(result)
+    return result
 
 
 def record_outcome(result: dict) -> None:
@@ -992,9 +1064,10 @@ def record_outcome(result: dict) -> None:
             "when": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             **{k: result.get(k) for k in ("verdict", "candidate", "candidate_sha256", "main",
                                           "baseline", "baseline_commit", "date", "limit_pct",
-                                          "expected_clips", "judged_clips", "run")},
+                                          "expected_clips", "judged_clips", "run", "cause")},
             "families": {f: {"verdict": v["verdict"], "over_limit": v["over_limit"],
-                             "not_judged": v["not_judged"]}
+                             "not_judged": v["not_judged"],
+                             "main_missing": v.get("main_missing", [])}
                          for f, v in result["families"].items()}}) + "\n")
 
 
@@ -1038,6 +1111,14 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     if a.clips < 1:
         raise Refusal("--clips must be at least 1")
+    try:
+        return run_command(a)
+    except NoVerdict as why:
+        print(f"{INCOMPLETE}: {why}", flush=True)
+        return EXIT[INCOMPLETE]
+
+
+def run_command(a) -> int:
     if a.command == "calibrate":
         result = calibrate(a)
         print(describe_calibration(result))

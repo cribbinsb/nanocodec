@@ -298,9 +298,24 @@ def test_a_box_failure_is_no_verdict_not_a_fail(monkeypatch, tmp_path):
     def refused(run, priority):
         raise SystemExit("refused or failed on the box (exit 1)")
     monkeypatch.setattr(curvecheck, "box_encode_and_score", refused)
-    with pytest.raises(SystemExit) as stop:
+    with pytest.raises(curvecheck.NoVerdict):
         curvecheck.encode_and_score(tmp_path, "landing")
-    assert stop.value.code == curvecheck.EXIT[curvecheck.INCOMPLETE]
+
+
+def test_no_verdict_exits_incomplete(monkeypatch):
+    def stopped(a):
+        raise curvecheck.NoVerdict("the scorer stopped")
+    monkeypatch.setattr(curvecheck, "replay", stopped)
+    assert curvecheck.main(["replay", "--day", "2026-12-03"]) == \
+        curvecheck.EXIT[curvecheck.INCOMPLETE]
+
+
+def test_a_report_refusal_while_expanding_windows_is_no_verdict(monkeypatch):
+    def refuse(points):
+        raise curvecheck.report.ReportRefusal("no per-frame scores for its 150-frame window")
+    monkeypatch.setattr(curvecheck.report, "with_windows", refuse)
+    with pytest.raises(curvecheck.NoVerdict):
+        curvecheck.views({"x": {}})
 
 
 def test_a_run_taken_up_again_gets_its_binaries_back_checked(tmp_path):
@@ -321,3 +336,84 @@ def test_a_rounding_hair_past_the_end_is_at_the_end():
     for p, db in ((CURVE[0], 30.0 - 1e-12), (CURVE[-1], 36.0 + 1e-12)):
         d = curvecheck.window_distance(CURVE, point(p["kbps_coded"], db, p["rung"]))
         assert d["j"] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_a_missing_baseline_rung_is_incomplete_not_a_reversed_verdict():
+    """Review 2 finding 1: without its interior rungs a +10 % FAIL read -42 % and passed."""
+    curve = [point(r, db, r) for r, db in zip(LADDER, (30.0, 35.0, 35.5, 36.0))]
+    cand = {(FAM, KEY, "a", 150): [point(550, 35.0, 500)]}
+    full = curvecheck.judge({(FAM, KEY, "a", 150): curve}, cand, manifest(["a"]), 4.0)
+    assert full["verdict"] == curvecheck.FAIL
+    assert full["families"][FAM]["clips"]["a"]["j"] == pytest.approx(10.0, abs=1e-6)
+    ends = [curve[0], curve[-1]]
+    out = curvecheck.judge({(FAM, KEY, "a", 150): ends}, cand, manifest(["a"]), 4.0)
+    assert out["verdict"] == curvecheck.INCOMPLETE
+
+
+def test_a_requested_main_without_points_is_incomplete_unless_the_candidate_fails():
+    """Review 2 finding 3."""
+    base = base_views(CLIPS)
+    same = {k: [point(500, 32.0)] for k in base}
+    assert curvecheck.judge(base, same, manifest(CLIPS), 4.0, {})["verdict"] == \
+        curvecheck.INCOMPLETE
+    worse = {k: [point(600, 32.0)] for k in base}
+    assert curvecheck.judge(base, worse, manifest(CLIPS), 4.0, {})["verdict"] == curvecheck.FAIL
+    assert curvecheck.judge(base, same, manifest(CLIPS), 4.0, same)["verdict"] == \
+        curvecheck.PASS
+
+
+def write_jsonl(path, rows):
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_a_score_of_another_jobs_stream_is_left_out_through_the_loader(tmp_path):
+    """Review 2 finding 2: the loader takes a score whose stream is any of the series'."""
+    family = "nanocodec-h264@fast~cand"
+    jobs = [{"id": f"r/{family}|{c}|cbr500", "family": family, "input": c, "frames": 150,
+             "windows": [150], "fps": "25/1", "w": 64, "h": 64, "rung": 500} for c in "AB"]
+    (tmp_path / "jobs.json").write_text(json.dumps(jobs))
+    series = tmp_path / "series" / "pc"
+    series.mkdir(parents=True)
+    write_jsonl(series / "encodes.jsonl",
+                [{"id": j["id"], "family": family, "series": "pc", "stream_sha256": sha,
+                  "binary_sha256": "build", "frame_bytes": [100] * 150}
+                 for j, sha in zip(jobs, ("a", "b"))])
+    pooled = point(500, 32.0)["pooled"]
+    write_jsonl(series / "scores.jsonl",
+                [{"id": j["id"], "family": family, "series": "pc", "stream_sha256": "b",
+                  "pooled": pooled, "window_pooled": {}} for j in jobs])
+    sides = curvecheck.run_points(tmp_path, {"cand": "build"})
+    assert {k[2] for k in sides["cand"]} == {"B"}
+    write_jsonl(series / "scores.jsonl",
+                [{"id": j["id"], "family": family, "series": "pc", "stream_sha256": sha,
+                  "pooled": pooled, "window_pooled": {}} for j, sha in zip(jobs, "ab")])
+    assert {k[2] for k in curvecheck.run_points(tmp_path, {"cand": "build"})["cand"]} == \
+        {"A", "B"}
+    assert curvecheck.run_points(tmp_path, {"cand": "another"}) == {"cand": {}}
+
+
+def test_the_manifest_binds_the_effective_commands(monkeypatch, tmp_path):
+    """Review 2 finding 4: a corrected plan under the same day and commit is another run."""
+    job = {"id": "j", "argv": ["{BIN}/x", "--bitrate", "178"], "input": "a", "frames": 150,
+           "windows": [150], "w": 64, "h": 64, "fps": "25/1", "kbps": 178, "rung": 300,
+           "keyint": 150, "codec": "h264"}
+    m = {"ladders": {(FAM, KEY, "a"): [300]}}
+    monkeypatch.setattr(curvecheck, "templates_of",
+                        lambda day: {(FAM, KEY, "a", 300): (tmp_path, job)})
+    first = curvecheck.jobs_digest("d", m)
+    job["argv"] = ["{BIN}/x", "--bitrate", "180"]
+    assert curvecheck.jobs_digest("d", m) != first
+
+
+def test_a_fill_planning_a_job_for_another_commit_is_refused(monkeypatch, tmp_path):
+    runs = []
+    for name, commit in (("one", "c1"), ("two", "c2")):
+        run = tmp_path / name
+        run.mkdir()
+        (run / "jobs.json").write_text(json.dumps([{
+            "id": "x", "family": "nanocodec-h264@fast~2026-12-02", "codec": "h264",
+            "history_day": "2026-12-02", "history_commit": commit}]))
+        runs.append(run)
+    monkeypatch.setattr(curvecheck, "day_runs", lambda day: runs)
+    with pytest.raises(SystemExit):
+        curvecheck.day_jobs("2026-12-02")
