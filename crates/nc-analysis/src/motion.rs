@@ -56,7 +56,6 @@
 use nc_common::{Plane, PlaneView, SourcePlane};
 use nc_dsp::{Dsp, GridBest, GridRows, prefetch_block};
 
-use crate::gate_net::{GateEvidence, GateInputs};
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
 use crate::linear_threshold::noise_feature;
@@ -279,7 +278,7 @@ pub struct SbStats {
     pub gated_per_sample: Option<f32>,
     /// The one-position exit `gated_per_sample` was judged against: the
     /// configured exit times this superblock's zero-gate shift
-    /// (`analysis.zero_gate_shift_*`, the gate network), so that what the
+    /// (`analysis.zero_gate_shift_*`), so that what the
     /// exit decided can be told apart afterwards (`adapt.motion`'s band).
     pub one_position_gate: f32,
     /// Best total SAD at each block size [8x8, 16x16, 32x32, 64x64]: the
@@ -291,9 +290,6 @@ pub struct SbStats {
     /// Variance of the SB's 64 best 8x8 SADs (SVT's `me_8x8_cost_variance`):
     /// high means the SB mixes well- and badly-predicted areas.
     pub cost_variance_8x8: f32,
-    /// The zero-gate network's inputs, where recorded
-    /// ([`GateNetConfig::record_inputs`]).
-    pub gate_inputs: Option<GateInputs>,
     /// Diagnostic ([`PredictConfig::compare`]): both searches of a
     /// superblock on the hierarchical path.
     pub compare: Option<SearchCompare>,
@@ -702,49 +698,6 @@ impl SbSearchContext<'_, '_> {
         }
     }
 
-    /// What the zero-gate network reads at this SB (`gate_net.rs`).
-    fn gate_evidence(&self, zero_sad_per_sample: f32) -> GateEvidence {
-        // The mean vector length of the candidates present (`None`: none).
-        let mean_length = |candidates: &[Option<Mv>]| {
-            let (count, sum) = candidates
-                .iter()
-                .flatten()
-                .fold((0u8, 0.0f32), |(n, sum), mv| {
-                    let length = f32::from(mv.x.unsigned_abs()) + f32::from(mv.y.unsigned_abs());
-                    (n + 1, sum + length)
-                });
-            (count > 0).then(|| sum / f32::from(count))
-        };
-        let blocks = &self.inputs.pre.blocks;
-        let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
-        let (c1, r1) = (
-            (c0 + BLOCKS_PER_SB).min(blocks.cols()),
-            (r0 + BLOCKS_PER_SB).min(blocks.rows()),
-        );
-        let inside = (c1.saturating_sub(c0) * r1.saturating_sub(r0)) as f32;
-        let still = (r0..r1)
-            .flat_map(|r| (c0..c1).map(move |c| (c, r)))
-            .filter(|&(c, r)| blocks.get(c, r).is_static())
-            .count() as f32;
-        let variance = self
-            .inputs
-            .pre
-            .luma_energy(self.sb_col * SB, self.sb_row * SB, SB_LOG2)
-            .map_or(0.0, |energy| energy as f32 / (SB * SB) as f32);
-        GateEvidence {
-            zero_sad_per_sample,
-            noise_sigma: self.inputs.noise_sigma,
-            moving_share: self.moving_neighbour_share(),
-            neighbour_length: mean_length(&self.neighbours).unwrap_or(0.0),
-            temporal_length: mean_length(&self.temporal),
-            static_share: if inside > 0.0 { still / inside } else { 0.0 },
-            variance_per_pixel: variance,
-            visible_share: inside / (BLOCKS_PER_SB * BLOCKS_PER_SB) as f32,
-            frame: self.inputs.config.gate_net.frame,
-            frame_static_share: self.inputs.pre.static_fraction,
-        }
-    }
-
     /// Search the SB: its statistics, HME centre and per-block bests
     /// (`None` for a bypassed SB, [`SbSearch::is_bypass`]).
     fn run(&self) -> (SbStats, Mv, Option<SbBest>) {
@@ -757,23 +710,20 @@ impl SbSearchContext<'_, '_> {
         let zz_sad = zero_sads::sad_from_pre(self.inputs.pre, first);
         // The gates judge the scene's own change (`zero_sads.rs`), a level
         // SAD, never the SADs that hold the reference's coding error.
-        // Nothing reads it where every gate is off (a scale keeps 0 at 0)
-        // and no gate network takes the zero SAD: it is then left at 0,
-        // which no gate is under. Where pre-analysis has no scene grid (a
-        // reference without its source's levels kept) the change is
-        // unknown: every gate is closed, nothing goes to the network, and
-        // the SB is searched (an unknown read as 0 would pass every gate as
-        // still).
+        // Nothing reads it where every gate is off (a scale keeps 0 at 0):
+        // it is then left at 0, which no gate is under. Where pre-analysis
+        // has no scene grid (a reference without its source's levels kept)
+        // the change is unknown: every gate is closed and the SB is searched
+        // (an unknown read as 0 would pass every gate as still).
         let config = self.inputs.config;
         let scene_known = self.inputs.pre.scene_sads.is_some();
-        let wants_inputs =
-            scene_known && (config.gate_net.record_inputs || config.gate_net.network.is_some());
         let mut gates = if scene_known {
             config.gates
         } else {
             ZeroVectorGates::CLOSED
         };
-        let judged = (gates.any_open() || wants_inputs)
+        let judged = gates
+            .any_open()
             .then(|| JudgedSads::of(self.inputs.pre, first))
             .flatten();
         // Pre-analysis sums only the blocks inside the picture: per level
@@ -781,21 +731,12 @@ impl SbSearchContext<'_, '_> {
         let samples = self.visible_blocks() * LEVEL_SAMPLES;
         let per_sample = judged.map_or(0.0, |judged| judged.sad() as f32 / samples.max(1) as f32);
 
-        let gate_inputs = wants_inputs.then(|| GateInputs::new(&self.gate_evidence(per_sample)));
-        if scene_known && (config.zero_gate_shift.is_some() || config.gate_net.network.is_some()) {
+        if let Some(shift) = config.zero_gate_shift.filter(|_| scene_known) {
             let features = [
                 noise_feature(self.inputs.noise_sigma),
                 self.moving_neighbour_share(),
             ];
-            let linear = config
-                .zero_gate_shift
-                .map_or(0.0, |shift| shift.at(&features));
-            let learned = config
-                .gate_net
-                .network
-                .zip(gate_inputs.as_ref())
-                .map_or(0.0, |(network, inputs)| network.shift(self.dsp, inputs));
-            gates.scale((1.0 + linear + learned).max(0.0));
+            gates.scale((1.0 + shift.at(&features)).max(0.0));
         }
         // An SB whose average passes a gate is judged by its worst cell.
         let judged_cells = judged.filter(|_| {
@@ -861,7 +802,6 @@ impl SbSearchContext<'_, '_> {
             me_dist,
             evidence,
             cost_variance_8x8,
-            gate_inputs: gate_inputs.filter(|_| config.gate_net.record_inputs),
             compare,
             audit,
         };

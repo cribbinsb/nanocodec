@@ -66,6 +66,12 @@ section "Zero-gate network".
 
 ## Zero-gate network (HEVC medium, from 22:30)
 
+> **Removed 2026-12-04** (source-history removal step 2, `docs/handoff/source-history-removal.md`):
+> weight 0 on every preset, it read the scene grid of the delayed source levels. `gate_net.rs`,
+> its weights, `analysis.zero_gate_net_*`, the label dump's `sb.gate_inputs`/`sb.gate_sads`,
+> `eval/learned/gate_{export,train}.py` and `eval/tune_spaces/gate-net.txt` are gone; the
+> record below is history.
+
 `nc_analysis::gate_net` (`analysis.zero_gate_net_*`): per superblock, before its search path is
 chosen, 12 integer inputs (zero SAD per pixel, noise, moving neighbours and their vector length,
 the last frame's co-located vector, static share, source variance, visible share, frame lambda,

@@ -234,12 +234,7 @@ impl<B: CodecBackend> Encoder<B> {
             .threshold_control
             .as_ref()
             .filter(|control| control.adapts_motion());
-        let record = self.labels.is_some();
-        if self.effort_overlay.is_none()
-            && control.is_none()
-            && self.motion_shifts.is_none()
-            && !record
-        {
+        if self.effort_overlay.is_none() && control.is_none() && self.motion_shifts.is_none() {
             return None;
         }
         let mut search = match &self.effort_overlay {
@@ -255,14 +250,6 @@ impl<B: CodecBackend> Encoder<B> {
                 role == FrameRole::NonBase,
                 self.backend.lambda(),
             );
-        }
-        if record {
-            // The label dump records the zero-gate network's inputs.
-            search.gate_net.record_inputs = true;
-            search.gate_net.frame = nc_analysis::gate_net::GateFrame {
-                lambda: self.backend.lambda(),
-                nonbase: role == FrameRole::NonBase,
-            };
         }
         Some(search)
     }

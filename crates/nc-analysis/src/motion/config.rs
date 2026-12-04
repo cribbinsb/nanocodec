@@ -7,7 +7,6 @@ use super::{
     HME_RANGE_X, HME_RANGE_Y, MAX_PREDICT_RADIUS, MAX_PREDICT_STEPS, MAX_WINDOW_HALF_HEIGHT,
     MAX_WINDOW_HALF_WIDTH,
 };
-use crate::gate_net::GateNetConfig;
 use crate::linear_threshold::LinearThreshold;
 #[cfg(doc)]
 use crate::linear_threshold::noise_feature;
@@ -54,8 +53,6 @@ pub struct SearchConfig {
     /// 0), with features [`WINDOW_EXIT_FEATURES`]; frame-constant terms are
     /// in its bias. `None` is the fixed exit.
     pub window_exit_shift: Option<LinearThreshold<WINDOW_EXIT_FEATURES>>,
-    /// The zero-gate network's settings (`gate_net.rs`).
-    pub gate_net: GateNetConfig,
     /// The predictive search's settings (`predict.rs`).
     pub predict: PredictConfig,
     /// SAD per bit of vector cost in the predictive search's comparisons
@@ -145,7 +142,6 @@ impl Default for SearchConfig {
             gates: ZeroVectorGates::default(),
             zero_gate_shift: None,
             window_exit_shift: None,
-            gate_net: GateNetConfig::default(),
             predict: PredictConfig::default(),
             mv_cost_per_bit: 0.0,
             motion_evidence: None,
@@ -186,15 +182,12 @@ impl SearchConfig {
     }
 
     /// Whether a superblock's search reads the frame-level values of this
-    /// frame's pre-analysis (the level-1 variance gate, the zero-gate
-    /// network's static share), which exist only once every row is
-    /// measured: the search then cannot run right behind pre-analysis
-    /// ([`RowSearch`]).
+    /// frame's pre-analysis (the level-1 variance gate), which exist only
+    /// once every row is measured: the search then cannot run right behind
+    /// pre-analysis ([`RowSearch`]).
     #[must_use]
     pub fn reads_frame_preanalysis(&self) -> bool {
-        (self.hme_level1 && self.hme_level1_max_variance.is_finite())
-            || self.gate_net.record_inputs
-            || self.gate_net.network.is_some()
+        self.hme_level1 && self.hme_level1_max_variance.is_finite()
     }
 
     /// This config with the windows clamped to the supported range.

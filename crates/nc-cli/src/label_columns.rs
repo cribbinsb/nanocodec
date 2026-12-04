@@ -7,8 +7,8 @@
 
 use nc_encoder::labels::cell_stats;
 use nc_encoder::labels::{
-    CANDIDATE_SLOTS, CellGrid, CellLabel, FrameContext, GATE_INPUTS, IntraTrialLabel, LeafLabel,
-    MOTION_GRID, NO_SKIP_VECTOR, NodeLabel, PATCH_SIDE, PlanLabel, STOP_INPUTS, SkipVectorEvidence,
+    CANDIDATE_SLOTS, CellGrid, CellLabel, FrameContext, IntraTrialLabel, LeafLabel, MOTION_GRID,
+    NO_SKIP_VECTOR, NodeLabel, PATCH_SIDE, PlanLabel, STOP_INPUTS, SkipVectorEvidence,
     StaticTrialLabel, SuperblockLabel, TRIAL_INPUTS,
 };
 
@@ -199,11 +199,6 @@ pub const SB: &[Spec<SuperblockLabel>] = &[
         [MOTION_GRID, MOTION_GRID, MOTION_FEATURES.len()],
         |r, _| { cells(&r.cell_stats, &MOTION_FEATURES) }
     ),
-    col!("has_gate_inputs", "|u1", [], |r, _| r.gate_inputs.is_some()),
-    col!("gate_inputs", "|u1", [GATE_INPUTS], |r, _| r
-        .gate_inputs
-        .unwrap_or([0; GATE_INPUTS])),
-    col!("gate_sads", "<u4", [5], |r, _| r.gate_sads),
     col!("patch", "|u1", [PATCH_SIDE, PATCH_SIDE], |r, _| r.patch),
     col!("residual", "<i2", [PATCH_SIDE, PATCH_SIDE], |r, _| r
         .residual),

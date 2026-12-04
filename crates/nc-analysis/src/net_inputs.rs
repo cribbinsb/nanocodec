@@ -2,9 +2,8 @@
 //! exact IEEE operations and an integer logarithm, clamped to the
 //! activation range, so every platform computes the same bytes.
 //!
-//! Shared by every network's input builder (the analysis' zero-gate network,
-//! `gate_net.rs`; the encoder's trial and stop networks, `trial_inputs.rs`,
-//! `stop_inputs.rs`): the label dump records the bytes those builders make,
+//! Shared by every network's input builder (the encoder's trial and stop
+//! networks, `trial_inputs.rs`, `stop_inputs.rs`): the label dump records the bytes those builders make,
 //! and training reads them.
 
 /// The largest input value: the network's activation range (clipped `ReLU`

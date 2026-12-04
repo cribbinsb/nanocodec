@@ -1126,7 +1126,6 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/labels.rs:node_pre` | Residual | the block's zero-vector SAD (label dump). |
 | `nc-encoder/src/labels.rs:node_pre` | Scene | is the block static (label dump)? |
 | `nc-encoder/src/labels.rs:node_search` | Residual | the search's match at the node's size (label dump). |
-| `nc-encoder/src/labels.rs:superblock_record` | Residual | how did the search treat this superblock? |
 | `nc-encoder/src/noise_skip.rs:read` | Residual | does the zero vector explain each block's best match? |
 | `nc-encoder/src/noise_skip.rs:read` | Scene | how much did the still block's source change (its noise)? |
 | `nc-encoder/src/partition_plan.rs:quadrants_predicted_apart` | Residual | the search's match SADs at the node's size. |

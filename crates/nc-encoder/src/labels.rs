@@ -49,8 +49,6 @@ pub const SLOT_SPLIT: u8 = 1;
 pub const SLOT_NONE: u8 = u8::MAX;
 /// Inputs of the trial value network per node (`trial_inputs.rs`).
 pub const TRIAL_INPUTS: usize = crate::trial_inputs::TRIAL_INPUT_COUNT;
-/// Inputs of the zero-gate network per superblock (`nc_analysis::gate_net`).
-pub const GATE_INPUTS: usize = nc_analysis::gate_net::GATE_INPUT_COUNT;
 /// Inputs of the stop network per node (`stop_inputs.rs`).
 pub const STOP_INPUTS: usize = crate::stop_inputs::STOP_INPUT_COUNT;
 /// [`NodeLabel::gates`]: the margin gate lets a planned leaf try the split.
@@ -310,14 +308,6 @@ pub struct SuperblockLabel {
     pub tool_work: Vec<u64>,
     /// As `tool_cost`, in search positions (`NodeLabel::positions`).
     pub tool_positions: Vec<u32>,
-    /// The zero-gate network's inputs at the superblock, exactly as the
-    /// motion search computed them (`nc_analysis::gate_net`; `None` on key
-    /// frames and where the analysis superblock is not this one).
-    pub gate_inputs: Option<[u8; GATE_INPUTS]>,
-    /// The motion search's zero-vector SAD of the superblock, then its best
-    /// total SAD at 8x8, 16x16, 32x32 and 64x64 (`SbStats::me_dist`): what
-    /// searching gained over the zero vector, the gate network's label.
-    pub gate_sads: [u32; 5],
 }
 
 /// A superblock's grid of cell statistics.
@@ -1104,18 +1094,6 @@ pub(crate) fn superblock_record(
     grid_statistics(inputs, sb, &mut features);
     analysis_search(inputs, sb, &mut features);
     let cell_stats = cell_grid(inputs, sb);
-    // The analysis superblock, where it is this superblock.
-    let gate = inputs
-        .motion
-        .filter(|_| sb.width() == nc_analysis::motion::SB)
-        .and_then(|motion| {
-            let side = nc_analysis::motion::SB;
-            // Residual: how did the search treat this superblock?
-            motion
-                .residual()
-                .superblocks()?
-                .try_get((sb.x / side) as isize, (sb.y / side) as isize)
-        });
     SuperblockLabel {
         cell_stats,
         x: sb.x as u32,
@@ -1130,13 +1108,6 @@ pub(crate) fn superblock_record(
         tool_ns: vec![0; tools + 1],
         tool_work: vec![0; tools + 1],
         tool_positions: vec![0; tools + 1],
-        gate_inputs: gate
-            .and_then(|stats| stats.gate_inputs)
-            .map(|inputs| inputs.0),
-        gate_sads: gate.map_or([0; 5], |stats| {
-            let [d8, d16, d32, d64] = stats.me_dist().map(ResidualSad::luma);
-            [stats.zz_sad().luma(), d8, d16, d32, d64]
-        }),
     }
 }
 

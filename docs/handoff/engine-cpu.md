@@ -443,8 +443,8 @@ it, so the fields are exactly the separate passes' (`preset_identity`
 stops at the first changed block (`Analyzer::pre_analyze_next_while`,
 `FrameHold::rows_repeat`); the frame's analysis continues that pass with the
 search behind it. Not used where the search reads frame-level pre-analysis
-values (`SearchConfig::reads_frame_preanalysis`: level-1 variance gate,
-zero-gate network); against the reconstruction hold still measures every row
+values (`SearchConfig::reads_frame_preanalysis`: the level-1 variance
+gate); against the reconstruction hold still measures every row
 (the pass keeps input rows for the next frame).
 
 Jetson, H.264 veryfast `layers.count=2`, crop clips, 4 encodes at once, 6
