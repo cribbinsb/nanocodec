@@ -60,3 +60,18 @@ decision.ssim_rd_strength = 0.5
 # decision.early_skip (on at fast and medium, c8i screens 2026-12-04) is off here: its fast
 # loop is worse (2026-12-04, 16 clips, instructions: dJ +0.41 %, -3.05 %, score +0.08).
 decision.early_skip = 0
+
+# The predictive analysis search in its always-walk form (nc-analysis motion/predict.rs:
+# the coarse walk on every superblock, a radius-2 descent of up to 3 rings, steps scaled by
+# the reference distance), on from slow to the slowest rung by the owner's decision
+# (2026-12-04, unscreened: "turn it on for all relevant 'slower ends' with no screen";
+# revert on the next screen or history point if it loses). Whole pool 2026-12-04 at H.264
+# slow/slower, HEVC veryslow, AV1 slow/slower: dJ -0.18 to -0.25 %, bodycam -2.5 to -3.9 %,
+# worst clips +1.0 to +4.0 %; unmeasured for VVC
+# (docs/handoff/fast-analysis.md "Predictive search").
+analysis.predict = 1
+analysis.predict_trigger = 0
+analysis.predict_floor_per_sample = 0
+analysis.predict_radius = 2
+analysis.predict_steps = 3
+analysis.predict_distance_scale = 1

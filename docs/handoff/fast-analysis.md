@@ -1655,6 +1655,13 @@ bits (sqrt(lambda) a bit) at most the hierarchical one's. FIT half, 97 clips, 60
   `predict_trigger = 0`, `predict_floor_per_sample = 0`) had the better quality at H.264
   medium (pool dJ -0.23 %) for less CPU saving; untried at AV1 on real encodes. The fast
   rungs need their own screen before they can join.
+- **Always-walk form on at the slow end, unscreened (owner decision 2026-12-04):** predict 1,
+  trigger 0, floor 0, radius 2, steps 3, distance scale 1, pinned at slow, slower, veryslow of
+  every codec (H.264, HEVC, AV1, VP9, VVC, AV2); medium and faster unchanged.
+- Evidence (pool_ab 171 clips x 4 rates, 2026-12-04): H.264 slower -0.25 % [-0.58, +0.08],
+  slow -0.25 %; HEVC veryslow -0.18 %; AV1 slower -0.22 %, slow -0.20 %; bodycam -2.5 to -3.9 %;
+  worst clips +1.0 to +4.0 %. HEVC slow/slower and all VP9/VVC/AV2 rungs unmeasured.
+- Re-check at the next screen or history point; revert any rung that loses.
 
 ## Non-exact candidates
 

@@ -878,8 +878,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // is unexpectedly bad. c8i screen 2026-12-03 (63 clips, draw
     // 2026-12-03): score -0.23 [-0.43, -0.02], dJ -0.00 %, CPU -1.04 %;
     // whole pool (pool_ab, 171 clips) dJ -0.14 % [-0.48, +0.21], bodycam
-    // -2.62 %; instructions -2.23 % (fast loop). The other rungs pin 0 until
-    // screened (docs/handoff/fast-analysis.md "Predictive search").
+    // -2.62 %; instructions -2.23 % (fast loop). slow and slower pin its
+    // always-walk form, the faster rungs pin 0 until screened
+    // (docs/handoff/fast-analysis.md "Predictive search").
     ("analysis.predict", 1.0),
     // Motion search without its zero-vector shortcuts (no static
     // superblocks, no zero-only window, HME always run) and DC intra

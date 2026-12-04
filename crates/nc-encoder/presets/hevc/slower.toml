@@ -80,3 +80,18 @@ decision.ssim_rd_strength = 0.5
 # +0.31] / +0.14 [+0.04, +0.30]; slower -0.16 / -0.15; veryslow -0.05 / -0.06: kept under
 # the owner's key-frame allowance (smaller keys, at most +0.3).
 rate.key_cap_buffer = 0.85
+
+# The predictive analysis search in its always-walk form (nc-analysis motion/predict.rs:
+# the coarse walk on every superblock, a radius-2 descent of up to 3 rings, steps scaled by
+# the reference distance), on from slow to the slowest rung by the owner's decision
+# (2026-12-04, unscreened: "turn it on for all relevant 'slower ends' with no screen";
+# revert on the next screen or history point if it loses). Whole pool 2026-12-04 at H.264
+# slow/slower, HEVC veryslow, AV1 slow/slower: dJ -0.18 to -0.25 %, bodycam -2.5 to -3.9 %,
+# worst clips +1.0 to +4.0 %; unmeasured at this rung (HEVC veryslow: pool_ab dJ -0.18 % [-0.47, +0.11], instructions -0.10 %)
+# (docs/handoff/fast-analysis.md "Predictive search").
+analysis.predict = 1
+analysis.predict_trigger = 0
+analysis.predict_floor_per_sample = 0
+analysis.predict_radius = 2
+analysis.predict_steps = 3
+analysis.predict_distance_scale = 1
