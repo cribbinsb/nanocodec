@@ -24,6 +24,7 @@
 use super::decision_replay::{Node, Step};
 use super::{Encoder, FrameInputs};
 use crate::backend::CodecBackend;
+use crate::coded_blocks::{Carry, CarrySource, CodedBlock};
 use crate::decision::{is_static, leaf_extent};
 use crate::mv::Mv;
 use crate::partition::Block;
@@ -179,13 +180,17 @@ impl<B: CodecBackend> Encoder<B> {
             let first = runs.unit(&start);
             runs.deferred[first..first + count].fill(Edge::ALL);
         }
-        let reuse_frame = self.reuse_frame.is_some();
+        // A run member is a zero-vector copy: it carries its reference.
         let step = self.sample_step(self.frame_quantizer);
-        if let Some(term) = self.layer.reuse.as_mut().filter(|_| reuse_frame) {
-            let extent = leaf_extent::<B>(&start);
-            for i in 0..count {
-                term.coded_block((start.x + i * extent.0, start.y), extent, (true, step));
-            }
+        let extent = leaf_extent::<B>(&start);
+        for i in 0..count {
+            let origin = (start.x + i * extent.0, start.y);
+            let carry = Carry {
+                mv: (0, 0),
+                from: CarrySource::Primary,
+                share: 1.,
+            };
+            self.note_coded_block(CodedBlock::new(origin, extent, (true, step), Some(carry)));
         }
     }
 

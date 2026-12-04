@@ -30,8 +30,9 @@
 use nc_analysis::preanalysis::{BlockMoments, PreAnalysis};
 use nc_analysis::{MotionAnalysis, ResidualSad, SceneSad};
 
+use crate::coded_blocks::CodedBlock;
 use crate::input_moments::LUMA_SAD_PER_LEVEL_SAD;
-use crate::layer_propagation::{ForecastState, LayerFrame, LayerPropagation, Period};
+use crate::layer_propagation::{ForecastState, LayerFrame, LayerPropagation};
 use crate::params::{LayerParams, ParamOverrides, PersistParams, RateParams};
 use crate::partition::Block;
 use crate::qp_cadence::{nearest_quantizer, step_ratio};
@@ -167,19 +168,19 @@ impl BlockAq {
         self.propagation.is_some()
     }
 
-    /// Whether planning an inter frame of `period` reads its motion block
-    /// by block (`MotionAnalysis::scene_blocks`): layer propagation inside
-    /// a period.
-    pub fn reads_scene_blocks(&self, period: Period) -> bool {
-        let propagation = self.propagation.as_ref();
-        propagation.is_some_and(|p| p.reads_motion(period))
-    }
-
     /// Fold the frame being planned into the layer propagation term, if on
     /// (before [`Self::plan`]).
-    pub fn plan_layer(&mut self, frame: &LayerFrame<'_>) {
+    pub fn plan_layer(&mut self, frame: &LayerFrame) {
         if let Some(propagation) = self.propagation.as_mut() {
             propagation.plan(frame);
+        }
+    }
+
+    /// Fold the coded frame `index`'s kept blocks into the layer
+    /// propagation term, if on.
+    pub fn observe_layer(&mut self, index: u64, blocks: &[CodedBlock]) {
+        if let Some(propagation) = self.propagation.as_mut() {
+            propagation.observe(index, blocks);
         }
     }
 
@@ -955,7 +956,6 @@ mod tests {
         );
         let pic = nc_common::Picture::new(16, 8, 128).unwrap();
         // As the encoder asks on a frame whose blocks a reader reads.
-        analyzer.analyzer_mut().set_scene_matches(true);
         let _ = analyzer.analyze(&pic).unwrap();
         let f2 = analyzer.analyze(&pic).unwrap();
         let motion = f2.motion().expect("second frame has motion");
@@ -997,7 +997,6 @@ mod tests {
             }
         }
         // As the encoder asks on a frame whose blocks a reader reads.
-        analyzer.analyzer_mut().set_scene_matches(true);
         let _ = analyzer.analyze(&p0).unwrap();
         let f1 = analyzer.analyze(&p1).unwrap().clone();
         (analyzer, f1)
@@ -1084,7 +1083,6 @@ mod tests {
             }
         }
         // As the encoder asks on a frame whose blocks a reader reads.
-        analyzer.analyzer_mut().set_scene_matches(true);
         let _ = analyzer.analyze(&p0).unwrap();
         let f1 = analyzer.analyze(&p1).unwrap();
         let motion = f1.motion().unwrap();

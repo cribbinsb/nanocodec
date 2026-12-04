@@ -18,7 +18,9 @@ filter.usage_quiet_share = 0
 # Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs,
 # docs/handoff/temporal-lambda.md). nceval.train (k 0.1, base f953cd97d): L3 (n 108)
 # -0.67 % [-1.32, -0.09] BETTER, final-check (n 34) -1.27 % [-2.07, -0.78] BETTER; whole encode cycles Graviton3 +2.32 %, Zen 5 +2.82 % (HEVC Default).
-layers.propagation = 1
+# 0.8, the engine-wide value (2026-12-03): the measured carried share at main's offset scale
+# (docs/handoff/static-detect.md "Layer propagation from the coded frames").
+layers.propagation = 0.8
 layers.propagation_flat = 1
 layers.propagation_grid = 3
 layers.propagation_prekey = 1

@@ -35,8 +35,8 @@ pub struct RetainedSamples {
     pub other_reconstructions: usize,
     /// Downscaled levels of inputs (2x2-mean half levels and the quarter
     /// levels under them): the analyzer's (the input's, one pair per
-    /// reference slot and one for the next refresh, the scene matches'
-    /// phase half levels) and the start-up look-ahead's pair of the second
+    /// reference slot and one for the next refresh) and the start-up
+    /// look-ahead's pair of the second
     /// frame, held until the first is coded.
     pub input_levels: usize,
     /// The caller's frame resampled to a smaller coded size (a source

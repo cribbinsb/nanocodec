@@ -396,13 +396,13 @@ param_group! {
         // Layer propagation (`layer_propagation.rs`, 2026-11-18; screened
         // in docs/handoff/block-aq.md "Layer propagation retry").
         propagation: 0.0, [0.0, 1.0],
-            "layered streams (and flat ones with `layers.propagation_flat`): how far towards the top layer's quantizer a T0 block goes when the last period's frames reused none of it (MB-tree propagation one period late, `layer_propagation.rs`; 0 = off): higher codes unreferenced base blocks coarser",
+            "layered streams (and flat ones with `layers.propagation_flat`): how far towards the top layer's quantizer a T0 block goes when the last period's frames carried none of it (the carried share the coded frames measured, one period late, `layer_propagation.rs`; 0 = off): higher codes unreferenced base blocks coarser",
         // Off: identical streams. The flat-stream form of the term
         // (temporal-lambda, 2026-11-21; docs/handoff/temporal-lambda.md).
         propagation_flat: 0.0, [0.0, 1.0],
             "layer propagation on flat streams too, under rate control (with `layers.propagation` above 0): the QP cadence's base frames take the T0 role and its base-to-leaf span the top layer's offset, over each cadence cycle; 0 = layered mini-GOPs only",
         propagation_memory: 0.5, [0.0, 0.95],
-            "layer propagation: weight of the carried history in each base block's reuse forecast, per period: higher reacts slower",
+            "layer propagation: weight of the history in each base block's forecast carried share, per period: higher reacts slower (0.5 fitted, `reuse_calibration.py forecast`)",
         propagation_grid: 1.0, [0.0, 8.0],
             "layer propagation: QP-unit grid its pooled offsets are rounded to (0 = none): coarser makes neighbouring quantizer squares share a delta, cheaper to signal",
         propagation_prekey: 0.0, [0.0, 1.0],

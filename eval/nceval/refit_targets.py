@@ -3,14 +3,15 @@ inventory's build order, docs/analysis/offline-refit-inventory-2026-12-03.md sec
 
 Implemented: the analysis zero-vector gates and window reach against the MV oracle
 (`refit_mv`), and the skip test's accept limits against the H.264 skip records
-(`refit_skip`, refused by its own validation). Declared stubs (no model yet; `needs` says what
-each still requires): layer propagation's forecast, the scene-level structure limits, lambda
+(`refit_skip`, refused by its own validation). Layer propagation's forecast line and memory against the encoder's measured carried shares
+(`refit_propagation`). Declared stubs (no model yet; `needs` says what
+each still requires): the scene-level structure limits, lambda
 and mode-cost calibration, the partition planner's cost model.
 """
 
 from __future__ import annotations
 
-from . import datasets, refit, refit_forced_skip, refit_mv, refit_skip
+from . import datasets, refit, refit_forced_skip, refit_mv, refit_propagation, refit_skip
 from .refit import Dataset, Model, Target, Validation
 
 #: What makes the analysis records stale: the analysis, its parameters, and the H.264 coding
@@ -45,11 +46,12 @@ DATASETS = [
             "persist.reuse=1 --masks 4 --name NAME, then collect NAME --out DIR",
             "about 50 build-box min (memory-bound records) and about 40 GPU min",
             ("encodes/h264-veryfast-*.npz", 4 * POOL_CLIPS)),
-    Dataset("propagation-dump", datasets.ROOT / "propagation-dump",
-            "unknown", ("crates/nc-encoder/src/layer_propagation.rs",
-                        "crates/nc-encoder/src/reuse.rs", "crates/nc-analysis/src"),
-            "D8 (inventory 3.1): being built by another agent (R2); not in the repo yet",
-            "about 3 build-box min per codec-rung"),
+    Dataset("propagation-shares", datasets.ROOT / "propagation-shares-2026-12-04",
+            "03c25155c", ("crates/nc-encoder/src", "crates/nc-av1/src", "crates/nc-hevc/src"),
+            "python3 tools/dev/reuse_calibration.py record --binary target/gate/nanocodec "
+            "--codec av1 --preset slower (and hevc slow) --clip-set rc-sub.json (in the "
+            "dataset) --clip-dir ~/nanocodec-data/work/pool-ab/clips-150 --out DIR (build "
+            "box), then pack DIR", "about 6 build-box min per codec-rung", ("*/*.npz", 2 * 102)),
     Dataset("structure-labels", datasets.ROOT / "structure-labels",
             "unknown", ("crates/nc-encoder/src", "crates/nc-analysis/src"),
             "D6: each pool clip window coded flat and layered (L1T3) at each codec's medium "
@@ -154,30 +156,22 @@ SKIP_FORCED = Target(
 
 PROPAGATION = Target(
     name="propagation-forecast",
-    summary="layer propagation's forecast of each base cell's reuse",
-    parameters=("layers.propagation_memory", "layers.propagation_gate",
-                "layer_propagation.rs:NOISE_QUANTILE", "layer_propagation.rs:GATE_MEMORY",
-                "layer_propagation.rs:MIN_INTRA_PER_SAMPLE",
-                "layer_propagation.rs:MIN_WARP_WEIGHT"),
-    datasets=("propagation-dump",),
-    ground_truth="the realised reuse of each T0 8x8 cell by the frames of the next period",
-    objective="squared error of forecast against realised reuse, weighted by the J at stake "
-              "(area x lambda x the cell's coded cost)",
-    form="the module's own forecast with its constants as the free terms",
-    uniform="one engine value; per-codec only with a check-half gain and a syntax reason",
-    monotone="n/a (no rung switch); propagation strength stays class C (2-3 pool_ab values)",
-    validation=Validation(POOL_AB_VALIDATION),
-    needs="the D8 dump (`propagation-dump`, being made by another agent: not under "
-          "/mldata/nanocodec-datasets yet). Schema it needs, one row per T0 8x8 cell per base "
-          "frame, at the propagation rungs (HEVC slow, AV1 faster/slow, AV2 and VVC medium), "
-          "150 frames: clip, codec, preset, rung, frame, x, y; the forecast's inputs (intra "
-          "estimate, level SAD, cell vector, the frame's noise floor at NOISE_QUANTILE "
-          "(layer_propagation.rs:82, 370), warp weight, the gate's history, "
-          "layer_propagation.rs:169-170, 253); the forecast propagated amount; and the realised "
-          "reuse: the measured propagation one period later and the share of the cell the "
-          "next period's coded leaves predict from it (coded vectors and modes), with the "
-          "cell's coded bits and error for the J weight. Plus per encode the stream bits and "
-          "per-frame SSE (as the skip records) so a pool_ab can validate it.",
+    summary="layer propagation's forecast of each base cell's carried share over its period",
+    parameters=(refit_propagation.MEMORY, refit_propagation.INTERCEPT, refit_propagation.SLOPE),
+    datasets=("propagation-shares",),
+    ground_truth="the share of each base cell the period's coded frames carried, as the "
+                 "encoder measured it at the next base frame (`cell_propagation[1]`)",
+    objective="mean absolute error of the forecast share (pooled sets, cells sampled per frame)",
+    form="one line on the moving average of the measured shares, clamped to [0, 1]",
+    uniform="one engine mapping and memory for every codec and rung (the term is shared)",
+    monotone="n/a (no rung switch); the strength `layers.propagation` stays 2-3 pool_ab values",
+    validation=Validation("the forecast's target is the same carried share, so the fit "
+                          "cannot validate itself: a refitted line is validated by one "
+                          "pool_ab run (tools/dev/pool_ab.py) at AV1 slower and HEVC slow"),
+    model=Model(load=refit_propagation.load, fit=refit_propagation.fit,
+                evaluate=refit_propagation.evaluate, shipped=refit_propagation.SHIPPED,
+                objective="MAE of the share", cost="per-clip r", emit=refit_propagation.emit,
+                minutes=3),
 )
 
 STRUCTURE = Target(

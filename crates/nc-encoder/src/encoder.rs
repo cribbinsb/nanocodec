@@ -30,6 +30,7 @@ use nc_dsp::Dsp;
 
 use crate::aq::BlockAq;
 use crate::backend::{CodecBackend, FrameType, PictureUse};
+use crate::coded_blocks::CodedBlock;
 use crate::config::{EncoderConfig, FrameRate};
 use crate::decision::DecisionScratch;
 use crate::depth_context::DepthContext;
@@ -213,6 +214,9 @@ pub(super) struct LayerState {
     pub(super) reuse: Option<ReuseTerm>,
     /// The last frame the reuse term saw (the reference its state describes).
     pub(super) reuse_last_frame: Option<u64>,
+    /// The blocks the frame's coding coded, for the reuse term and layer
+    /// propagation (`coded_blocks.rs`); empty while neither reads them.
+    pub(super) coded_blocks: Vec<CodedBlock>,
     pub(super) base_mc_aq_qp: f64,
     pub(super) key_aq_qp: f64,
     pub(super) last_camera_motion: f64,

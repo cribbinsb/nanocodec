@@ -26,7 +26,7 @@ def test_a_still_block_is_carried_by_every_later_frame_until_it_is_coded():
     frame = {"temporal_layer": np.zeros(4, np.uint8), "key": np.array([1, 0, 0, 0], np.uint8),
              "reference_distance": np.ones(4, np.uint32), "index": frames}
     # frames 1 and 2 copy, frame 3 codes a residual
-    survived, coded, shift = rc.cell_maps(leaves(frames, [False, True, True, False]), frames, 2, 2)
+    survived, coded, shift, _ = rc.cell_maps(leaves(frames, [False, True, True, False]), frames, 2, 2)
     truth = rc.realised(frame, survived, coded, shift)
     first = list(truth["base"]).index(0)
     # frame 0's cells: carried by frames 1 and 2 (of 3 later frames) to the end
@@ -39,7 +39,7 @@ def test_a_still_block_is_carried_by_every_later_frame_until_it_is_coded():
 def test_a_carried_cell_follows_its_vector_into_the_reference():
     frames = np.arange(2)
     # one cell to the right (8 samples = 32 quarter samples)
-    survived, _, shift = rc.cell_maps(leaves(frames, [False, True], mv=(32, 0)), frames, 2, 2)
+    survived, _, shift, _ = rc.cell_maps(leaves(frames, [False, True], mv=(32, 0)), frames, 2, 2)
     assert survived[1].all() and (shift[1, :, :, 0] == 1).all()
 
 

@@ -32,15 +32,6 @@ const INPUT_LEVELS: usize = 1;
 /// keeps (`nc-encoder` `source_scale.rs`, `LumaUpscale::Bilinear2x`).
 const BILINEAR_ROWS: usize = 3;
 
-/// When the encoder holds a buffer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kept {
-    /// Always.
-    Always,
-    /// Once a frame has asked for it (allocated on first use).
-    AtMost,
-}
-
 /// The category of the encoder's account a buffer belongs to
 /// (`RetainedSamples`' fields).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +50,6 @@ pub struct Buffers {
     /// Heap bytes of each.
     pub bytes: usize,
     pub count: usize,
-    pub kept: Kept,
     pub category: Category,
 }
 
@@ -70,14 +60,13 @@ impl Buffers {
         (width, height): (usize, usize),
         border: usize,
         count: usize,
-        (kept, category): (Kept, Category),
+        category: Category,
     ) -> Self {
         let plane = Plane::<u8>::new(width, height, border).expect("a plane of the model");
         Self {
             what: format!("{what} {width}x{height}+{border}"),
             bytes: plane.allocated_bytes(),
             count,
-            kept,
             category,
         }
     }
@@ -90,7 +79,7 @@ fn pictures(
     size: (usize, usize),
     border: usize,
     count: usize,
-    kind: (Kept, Category),
+    kind: Category,
 ) -> [Buffers; 2] {
     let chroma = (chroma_len(size.0), chroma_len(size.1));
     let chroma_border = border.div_ceil(2);
@@ -123,7 +112,6 @@ fn lanczos_scratch(
         what,
         bytes,
         count: 1,
-        kept: Kept::Always,
         category,
     };
     let sizes = format!("{}x{} to {}x{}", from.0, from.1, to.0, to.1);
@@ -260,7 +248,7 @@ fn layer_buffers(layer: &Layer, stream: (usize, usize)) -> Vec<Buffers> {
         layer.coded,
         RECON_BORDER,
         layer.slots + PICTURE_BEING_CODED,
-        (Kept::Always, Category::ReferenceReconstructions),
+        Category::ReferenceReconstructions,
     ));
     // The visible part of a padded reconstruction (`staging.rs` `Padding`)
     // and a spatial layer's visible reconstruction.
@@ -271,10 +259,10 @@ fn layer_buffers(layer: &Layer, stream: (usize, usize)) -> Vec<Buffers> {
             layer.size,
             0,
             visible,
-            (Kept::Always, Category::OtherReconstructions),
+            Category::OtherReconstructions,
         ));
     }
-    let levels = (Kept::Always, Category::InputLevels);
+    let levels = Category::InputLevels;
     let pairs = layer.slots + LEVELS_BEING_FILLED + INPUT_LEVELS;
     let (half, quarter) = ((width / 2, height / 2), (width / 4, height / 4));
     buffers.push(Buffers::planes(
@@ -291,18 +279,6 @@ fn layer_buffers(layer: &Layer, stream: (usize, usize)) -> Vec<Buffers> {
         pairs,
         levels,
     ));
-    // The input's half level at each phase of the luma grid, for the scene
-    // matches (`nc-analysis` `source_match.rs` `PhaseLevels`, made when a
-    // frame asks for them).
-    for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-        buffers.push(Buffers::planes(
-            "phase half level",
-            ((width - x) / 2, (height - y) / 2),
-            0,
-            1,
-            (Kept::AtMost, Category::InputLevels),
-        ));
-    }
     // A layer coded smaller than the stream owns the caller's frame
     // resampled to its size (`LayerState::input`).
     if layer.size != stream {
@@ -311,7 +287,7 @@ fn layer_buffers(layer: &Layer, stream: (usize, usize)) -> Vec<Buffers> {
             layer.size,
             0,
             1,
-            (Kept::Always, Category::ResampledInput),
+            Category::ResampledInput,
         ));
     }
     buffers
@@ -355,7 +331,6 @@ fn session_buffers(spatial: &SpatialConfig) -> Vec<Buffers> {
                 what: format!("proxy upscaler rows to {}", upper.0),
                 bytes: BILINEAR_ROWS * upper.0 * size_of::<u16>(),
                 count: 1,
-                kept: Kept::Always,
                 category: Category::OtherReconstructions,
             });
         } else {
@@ -414,7 +389,7 @@ pub fn buffers<B: CodecBackend>(encoder: &Encoder<B>, probe: &B, state: State) -
         // The second frame's levels, at the size the first layer analyses
         // (`startup_lookahead.rs`).
         let (width, height) = layers[0].size;
-        let levels = (Kept::Always, Category::InputLevels);
+        let levels = Category::InputLevels;
         buffers.push(Buffers::planes(
             "look-ahead half level",
             (width / 2, height / 2),
@@ -439,28 +414,23 @@ pub fn buffers<B: CodecBackend>(encoder: &Encoder<B>, probe: &B, state: State) -
             half_size(stream),
             0,
             1,
-            (Kept::Always, Category::ResolutionProbe),
+            Category::ResolutionProbe,
         ));
         buffers.push(Buffers::planes(
             "probe displayed band",
             (stream.0, nc_encoder::PROBE_BAND_ROWS.min(stream.1)),
             0,
             1,
-            (Kept::Always, Category::ResolutionProbe),
+            Category::ResolutionProbe,
         ));
     }
     buffers
 }
 
-/// The account `buffers` add up to: what is always held, and beside it
-/// what may be (`Kept::AtMost`).
-pub fn account(buffers: &[Buffers]) -> (RetainedSamples, RetainedSamples) {
-    let (mut always, mut at_most) = (RetainedSamples::default(), RetainedSamples::default());
+/// The account `buffers` add up to.
+pub fn account(buffers: &[Buffers]) -> RetainedSamples {
+    let mut account = RetainedSamples::default();
     for held in buffers {
-        let account = match held.kept {
-            Kept::Always => &mut always,
-            Kept::AtMost => &mut at_most,
-        };
         let category = match held.category {
             Category::ReferenceReconstructions => &mut account.reference_reconstructions,
             Category::OtherReconstructions => &mut account.other_reconstructions,
@@ -470,5 +440,5 @@ pub fn account(buffers: &[Buffers]) -> (RetainedSamples, RetainedSamples) {
         };
         *category += held.bytes * held.count;
     }
-    (always, at_most)
+    account
 }

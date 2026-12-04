@@ -653,7 +653,7 @@ pub struct FrameLabels {
 
 /// One 8x8 cell of a coded frame, as the encoder's temporal models saw it
 /// after the frame: the reuse term's state (`reuse.rs`, `ReuseTerm::cell_state`)
-/// and, on a base frame, layer propagation's forecast and its inputs
+/// and, on a base frame, layer propagation's forecast and its input
 /// (`layer_propagation.rs`, `LayerPropagation::forecast_state`). For the
 /// offline calibration of those models against what later frames did
 /// (`tools/dev/reuse_calibration.py`).
@@ -668,8 +668,9 @@ pub struct CellLabel {
     /// and step, finest step held, flags, planned offset.
     pub reuse: [f32; 8],
     /// Layer propagation (NaN with it off or nothing to show): the
-    /// forecast reuse of this frame's cell, the measured reuse of the
-    /// previous base frame's cell, and this base frame's intra cost.
+    /// forecast carried share of this frame's cell, the share of the last
+    /// completed period's base cell the period's coded frames carried, and
+    /// the number of frames that period counted.
     pub propagation: [f32; 3],
     /// Pre-analysis: the still map's run at the cell (frames its source has
     /// been still) and its zero-vector SAD against the reference.

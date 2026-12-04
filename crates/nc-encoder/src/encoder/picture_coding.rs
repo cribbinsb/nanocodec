@@ -194,9 +194,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// (`decision_replay.rs`), whose decisions it keeps.
     pub(super) fn begin_coding(&mut self, plan: &FramePlan, replays: bool) {
         self.backend.begin_frame(plan);
-        if let Some(term) = self.layer.reuse.as_mut() {
-            term.begin_coding();
-        }
+        self.layer.coded_blocks.clear();
         let control = self
             .threshold_control
             .as_ref()

@@ -8,6 +8,7 @@ dev pool. The tool records it and calibrates any forecast against it.
     python3 tools/dev/reuse_calibration.py calibrate DIR [--forecast today] [--target h4] [--json OUT]
     python3 tools/dev/reuse_calibration.py fit DIR [--target h4] [--json OUT]
     python3 tools/dev/reuse_calibration.py pack DIR --out DATASET_PART
+    python3 tools/dev/reuse_calibration.py forecast DIR [DIR ...] [--clip-set FILE] [--json OUT]
 
 Why (owner, 2026-12-03: "is this something that can be tuned with a large database of
 captured statistics offline cheaply rather than our constant random variations?"). The
@@ -42,6 +43,12 @@ Raw dumps are deleted.
 forecast (`cell_propagation[0]`); others are named in FORECASTS. It reports a reliability
 curve (realised mean per forecast decile), the mean absolute error and the correlation,
 pooled, by content class and by reference distance.
+
+`forecast` fits layer propagation's forecast (since 2026-12-03 the moving average of the
+carried share the encoder measured over each period, `cell_propagation[1]`, mapped by one line)
+on the FIT half of the clip families and reports it on the CHECK half, against the next
+period's measured share and the recorded realised reuse. That target is the same carried share,
+so a history of it correlates with it partly by construction: the whole-pool A/B decides.
 """
 
 from __future__ import annotations
@@ -73,8 +80,8 @@ SMALL_BITS = 8.0
 #: Fixed horizons (frames after the base frame) realised reuse is also counted over: a flat
 #: stream's period is its QP cadence's cycle, which the dump does not name.
 HORIZONS = (2, 4, 8, 16)
-#: `leaf/mode`: intra; the static skip.
-MODE_INTRA, MODE_STATIC = 0, 4
+#: `leaf/mode`: intra; inter from the primary reference; the static skip.
+MODE_INTRA, MODE_INTER, MODE_STATIC = 0, 1, 4
 
 
 def table(dump: Path, name: str) -> dict[str, np.ndarray]:
@@ -83,11 +90,13 @@ def table(dump: Path, name: str) -> dict[str, np.ndarray]:
 
 def cell_maps(leaf: dict, frames: np.ndarray, cols: int, rows: int):
     """Per frame and cell: whether its block carried its reference (`survived`), whether it
-    was coded with a residual or intra (`coded`), and its vector in cells (rounded)."""
+    was coded with a residual or intra (`coded`), its vector in cells (rounded), and whether it
+    predicted from its primary reference at all, residual or not (`used`)."""
     n = frames.size
     survived = np.zeros((n, rows, cols), bool)
     coded = np.ones((n, rows, cols), bool)
     shift = np.zeros((n, rows, cols, 2), np.int16)
+    used = np.zeros((n, rows, cols), bool)
     position = {int(f): i for i, f in enumerate(frames)}
     bits = leaf.get("static_coded_bits")
     has_trial = leaf.get("has_static_trial")
@@ -104,10 +113,11 @@ def cell_maps(leaf: dict, frames: np.ndarray, cols: int, rows: int):
         carried = mode != MODE_INTRA and (bool(leaf["skip"][k]) or mode == MODE_STATIC or small)
         sy, sx = slice(y0, min(rows, y0 + h)), slice(x0, min(cols, x0 + w))
         survived[i, sy, sx] = carried
+        used[i, sy, sx] = mode in (MODE_INTER, MODE_STATIC)
         coded[i, sy, sx] = not carried
         mv = leaf["mv"][k].astype(np.float64) / (QUARTER * CELL)
         shift[i, sy, sx] = np.rint(mv).astype(np.int16)
-    return survived, coded, shift
+    return survived, coded, shift, used
 
 
 def realised(frame: dict, survived, coded, shift) -> dict[str, np.ndarray]:
@@ -187,8 +197,11 @@ def record_one(a, clip: dict, scratch: Path) -> str:
         cols, rows = -(-w // CELL), -(-h // CELL)
         order = np.argsort(frame["index"])
         frame = {k: v[order] for k, v in frame.items()}
-        survived, coded, shift = cell_maps(leaf, frame["index"], cols, rows)
+        survived, coded, shift, used = cell_maps(leaf, frame["index"], cols, rows)
         truth = realised(frame, survived, coded, shift)
+        # The same chained count with every primary-reference inter block carrying (what
+        # later frames predicted from, residual or not).
+        use = realised(frame, used, coded, shift)
         keep = np.isin(cell["frame"], frame["index"][truth["base"]])
         np.savez_compressed(
             target, clip=name, content_class=clip.get("content_class", ""), width=w, height=h,
@@ -200,7 +213,8 @@ def record_one(a, clip: dict, scratch: Path) -> str:
             cell_still=cell["still"][keep].astype(np.float16),
             base_frames=frame["index"][truth["base"]], realised_period=truth["period"],
             realised_end=truth["end"], refresh=truth["refresh"],
-            **{f"realised_h{h}": truth[f"h{h}"] for h in HORIZONS})
+            **{f"realised_h{h}": truth[f"h{h}"] for h in HORIZONS},
+            **{f"realised_use_h{h}": use[f"h{h}"] for h in HORIZONS})
         return f"{name}: {len(truth['base'])} base frames"
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -356,6 +370,107 @@ def fit(a) -> dict:
     return out
 
 
+# --- forecast: the encoder's measured carried share -----------------------------------------
+
+#: Moving-average weights of the measured history tried (`layers.propagation_memory`).
+MEMORIES = (0.0, 0.25, 0.5, 0.75)
+#: Targets the forecast is reported against: `next` is the encoder's own measure of the base
+#: frame's period (its measured share at the next base frame); `hN` the recorded realised reuse.
+FORECAST_TARGETS = ("next", "h2", "h4", "h8", "use_h4", "use_h8")
+#: Content classes also reported apart (the moving ones, where the carry definition matters).
+FORECAST_CLASSES = ("drone", "crowd", "pan")
+#: The split's seed (`nceval.refit.half_of`).
+SPLIT_SEED = "prop-forecast-2026-12-03"
+
+
+def history_pairs(rec: dict, memory: float, target: str):
+    """(history, truth) per cell of each base frame that has both: history the moving average
+    of the encoder's measured shares (`cell_propagation[1]`) up to that base frame, restarted
+    at a key; truth `target` for that base frame's period."""
+    bases = rec["base_frames"].astype(np.int64)
+    keys = set(rec["frame_index"][rec["frame_key"].astype(bool)].tolist())
+    history = None
+    for i, b in enumerate(bases):
+        before = int(bases[i - 1]) if i else -1
+        if any(before < k <= b for k in keys) or i == 0:
+            history = None
+        # A share above 1 (several later cells carry one base cell) counts as fully carried,
+        # as the encoder clamps it (`layer_propagation.rs` `measure`).
+        measured = np.minimum(base_cells(rec, i, "cell_propagation")[:, 1], 1.0)
+        if not np.isfinite(measured).all():
+            history = None
+            continue
+        history = measured if history is None or history.shape != measured.shape \
+            else memory * history + (1 - memory) * measured
+        if target == "next":
+            if i + 1 >= len(bases) or any(b < k <= bases[i + 1] for k in keys):
+                continue
+            truth = np.minimum(base_cells(rec, i + 1, "cell_propagation")[:, 1], 1.0)
+        else:
+            truth = rec[f"realised_{target}"][i].astype(np.float32)
+        if truth.shape == history.shape and np.isfinite(truth).all():
+            yield history.copy(), truth
+
+
+def forecast(a) -> dict:
+    """Fit the forecast's line (`layer_propagation.rs` FORECAST_INTERCEPT, FORECAST_SLOPE) and
+    the history's memory on the FIT half of the clip families (every set given, pooled) against
+    `next`, and report it on the CHECK half per set and target."""
+    sys.path.insert(0, str(REPO / "eval"))
+    from nceval.refit import FIT, half_of  # noqa: E402
+    families = {c["name"]: c.get("family", c["name"]) for c in fit_gate.clip_entries(None)}
+    if a.clip_set:
+        families.update({c["name"]: c["family"] for c in json.loads(a.clip_set.read_text())["clips"]})
+    records = {d: [dict(np.load(p, allow_pickle=True)) for p in sorted(d.glob("*.npz"))]
+               for d in a.directories}
+    halves = lambda rec: half_of(families.get(str(rec["clip"]), str(rec["clip"])), SPLIT_SEED)
+    best = None
+    for memory in MEMORIES:
+        xs, ys = [], []
+        for recs in records.values():
+            for rec in recs:
+                if halves(rec) == FIT:
+                    for x, y in history_pairs(rec, memory, "next"):
+                        xs.append(x); ys.append(y)
+        x, y = np.concatenate(xs), np.concatenate(ys)
+        slope, intercept = np.polyfit(x, y, 1)
+        mae = float(np.abs(np.clip(intercept + slope * x, 0, 1) - y).mean())
+        print(f"FIT memory {memory:.2f}: {x.size} cells, line {intercept:+.3f} + {slope:.3f} x, "
+              f"MAE {mae:.3f}, r {np.corrcoef(x, y)[0, 1]:+.3f}")
+        if best is None or mae < best["mae"]:
+            best = {"memory": memory, "intercept": float(intercept), "slope": float(slope),
+                    "mae": mae}
+    out = {"fit": best, "check": {}}
+    print(f"chosen: memory {best['memory']}, forecast = {best['intercept']:+.4f} + "
+          f"{best['slope']:.4f} x history")
+    for directory, recs in records.items():
+        for group in ("all", *FORECAST_CLASSES):
+            for target in FORECAST_TARGETS:
+                xs, ys = [], []
+                for rec in recs:
+                    if target != "next" and f"realised_{target}" not in rec:
+                        continue
+                    if group != "all" and str(rec["content_class"]) != group:
+                        continue
+                    if halves(rec) != FIT:
+                        for x, y in history_pairs(rec, best["memory"], target):
+                            xs.append(x); ys.append(np.minimum(y, 1.0))
+                if not xs:
+                    continue
+                x, y = np.concatenate(xs), np.concatenate(ys)
+                g = np.clip(best["intercept"] + best["slope"] * x, 0, 1)
+                line = {"cells": int(x.size), "r": float(np.corrcoef(g, y)[0, 1]),
+                        "mae": float(np.abs(g - y).mean()), "bias": float((g - y).mean()),
+                        "unreused": float((1 - g).mean())}
+                out["check"][f"{directory.name} {group} {target}"] = line
+                print(f"CHECK {directory.name:16} {group:6} {target:6} {line['cells']:9} cells  "
+                      f"r {line['r']:+.3f}  MAE {line['mae']:.3f}  bias {line['bias']:+.3f}  "
+                      f"mean 1-f {line['unreused']:.3f}")
+    if a.json:
+        a.json.write_text(json.dumps(out, indent=1))
+    return out
+
+
 #: `pack`: a set without a forecast keeps every Nth base frame's cells.
 PACK_STEP = 4
 
@@ -409,8 +524,13 @@ def main(argv: list[str] | None = None) -> None:
     k = sub.add_parser("pack", help="the dataset's form: new-forecast base frames only")
     k.add_argument("directory", type=Path)
     k.add_argument("--out", type=Path, required=True)
+    o = sub.add_parser("forecast", help="fit and check the measured-share forecast")
+    o.add_argument("directories", type=Path, nargs="+")
+    o.add_argument("--clip-set", type=Path, help="clip entries with their families")
+    o.add_argument("--json", type=Path)
     a = p.parse_args(argv)
-    {"record": record, "calibrate": calibrate, "fit": fit, "pack": pack}[a.command](a)
+    {"record": record, "calibrate": calibrate, "fit": fit, "pack": pack,
+     "forecast": forecast}[a.command](a)
 
 
 if __name__ == "__main__":

@@ -6,8 +6,9 @@
 use super::construct::{max_quantizer, min_quantizer};
 use super::decision_replay::{Node, Step};
 use super::{Encoder, FrameInputs, FramePictures};
-use crate::aq::native_offset;
+use crate::aq::{BlockAq, native_offset};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode, ReferenceChoice};
+use crate::coded_blocks::{Carry, CarrySource, CodedBlock};
 use crate::cu_pricing;
 use crate::decision::{PricingHint, leaf_area, leaf_extent};
 use crate::in_frame_rate::InFrameRate;
@@ -267,10 +268,30 @@ impl<B: CodecBackend> Encoder<B> {
             (source, selected_ref, reference, secondary),
             recon,
         );
-        self.record_coded_leaf(node, decision, inter.is_some());
+        let share = self.carried_share(&node, inter, planned);
+        self.record_coded_leaf(node, decision, (inter.is_some(), share));
         let coded = (&decision, qp_offset, positions);
         self.label_coded_leaf(&node, coded, inter, static_trial, (source, recon));
-        self.note_reused_leaf(&node, decision.reference, qp_offset, inter.is_some());
+        self.note_reused_leaf(&node, &decision, qp_offset, (inter.is_some(), share));
+    }
+
+    /// The share of its reference leaf `node`, just coded, carried (layer
+    /// propagation's carry): 1 for a skip, else [`surviving_share`]. 0 on a
+    /// key frame, without the planner's statistics, or with the term off.
+    fn carried_share(
+        &self,
+        node: &Block,
+        inter: Option<&FrameInputs<'_>>,
+        planned: Option<&LeafStats>,
+    ) -> f32 {
+        // Only layer propagation reads the share: without it the energy
+        // sums would be work no reader uses.
+        let propagates = self.layer.aq.as_ref().is_some_and(BlockAq::propagates);
+        match inter.filter(|_| propagates) {
+            None => 0.,
+            Some(_) if self.backend.last_cu_skipped() => 1.,
+            Some(frame) => surviving_share(node, frame.pre, planned),
+        }
     }
 
     /// Rate control's realised offset of leaf `node`, coded `qp_offset`
@@ -319,22 +340,62 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// Tell the reuse term (inter frames it runs on) that leaf `node` was
-    /// coded from `chosen` at block quantizer offset `qp_offset`.
+    /// Whether the frame's coded blocks are recorded (`coded_blocks.rs`):
+    /// on the reuse term's frames, and on every frame while layer
+    /// propagation is on.
+    pub(super) fn records_coded_blocks(&self) -> bool {
+        (self.layer.reuse.is_some() && self.reuse_frame.is_some())
+            || self.layer.aq.as_ref().is_some_and(BlockAq::propagates)
+    }
+
+    /// Record a coded block, if the frame's blocks are recorded.
+    pub(super) fn note_coded_block(&mut self, block: CodedBlock) {
+        if self.records_coded_blocks() {
+            self.layer.coded_blocks.push(block);
+        }
+    }
+
+    /// Record inter leaf `node`, coded as `decision` at block quantizer
+    /// offset `qp_offset` (`inter`: on an inter frame): whether it copied its
+    /// reference at the zero vector, its step, and what it carried of its
+    /// references (`share`, [`Self::carried_share`]; layer propagation).
     pub(super) fn note_reused_leaf(
         &mut self,
         node: &Block,
-        chosen: ReferenceChoice,
+        decision: &BlockDecision,
         qp_offset: i16,
-        inter: bool,
+        (inter, share): (bool, f32),
     ) {
-        let reuse_frame = self.reuse_frame.is_some();
-        let copy = chosen == ReferenceChoice::Primary && self.backend.copied_reference(node);
+        if !inter {
+            return;
+        }
+        let primary = decision.reference == ReferenceChoice::Primary;
+        let copy = primary && self.backend.copied_reference(node);
+        let carried = match decision.mode {
+            PredictionMode::Inter(mv) => Some(Carry {
+                mv: (mv.x, mv.y),
+                from: match decision.reference {
+                    ReferenceChoice::Primary | ReferenceChoice::PrimaryPair { .. } => {
+                        CarrySource::Primary
+                    }
+                    ReferenceChoice::Secondary => CarrySource::Secondary,
+                    ReferenceChoice::Compound { secondary_mv } => {
+                        CarrySource::Compound((secondary_mv.x, secondary_mv.y))
+                    }
+                },
+                share,
+            }),
+            PredictionMode::IntraDc => None,
+        };
         let step = self
             .sample_step((i64::from(self.frame_quantizer) + i64::from(qp_offset)).max(0) as u32);
-        if let Some(term) = self.layer.reuse.as_mut().filter(|_| inter && reuse_frame) {
-            term.coded_block((node.x, node.y), leaf_extent::<B>(node), (copy, step));
-        }
+        let extent = leaf_extent::<B>(node);
+        self.note_coded_block(CodedBlock::new(
+            (node.x, node.y),
+            extent,
+            (copy, step),
+            carried,
+        ));
     }
 
     /// Code leaf `node` as `decision` (compound, whole-CU priced where
@@ -510,4 +571,39 @@ pub(super) fn forbid_sub_block_vectors(window: &RefreshWindow, block: &Block, ve
             *mv = Mv::ZERO;
         }
     }
+}
+
+/// Energy floor per sample of a block's intra estimate (sensor noise: a
+/// flat block costs at least this much to code from scratch).
+const MIN_INTRA_ENERGY_PER_SAMPLE: f32 = 1.;
+
+/// The share of its reference a leaf coded with a residual keeps (layer
+/// propagation's carry, `coded_blocks.rs` [`Carry`]): `1 - min(residual,
+/// intra) / intra`, the planner's residual energy at the search vector
+/// against the block's own energy (pre-analysis moments, the intra
+/// estimate). 0 without either.
+fn surviving_share(
+    node: &Block,
+    pre: Option<&nc_analysis::preanalysis::PreAnalysis>,
+    planned: Option<&LeafStats>,
+) -> f32 {
+    let (Some(pre), Some(stats)) = (pre, planned) else {
+        return 0.;
+    };
+    let side = node.log2_width.min(node.log2_height);
+    let (width, height) = (node.width(), node.height());
+    let step = 1usize << side;
+    let mut energy = 0u64;
+    for y in (node.y..node.y + height).step_by(step) {
+        for x in (node.x..node.x + width).step_by(step) {
+            // Pre-analysis: the block's own luma energy, its intra estimate.
+            let Some(e) = pre.luma_energy(x, y, side) else {
+                return 0.;
+            };
+            energy += e;
+        }
+    }
+    let floor = MIN_INTRA_ENERGY_PER_SAMPLE * (width * height) as f32;
+    let intra = (energy as f32).max(floor);
+    1. - (stats.search.sse as f32).min(intra) / intra
 }

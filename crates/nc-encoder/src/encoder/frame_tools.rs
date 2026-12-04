@@ -210,7 +210,6 @@ impl<B: CodecBackend> Encoder<B> {
         // root of the frame's squared-error λ; it audits base frames.
         analyzer.set_mv_cost_per_bit(self.backend.lambda().max(0.0).sqrt());
         analyzer.set_audit_frame(role == FrameRole::Base && !key);
-        analyzer.set_scene_matches(self.reads_scene_blocks(index, planned, key));
     }
 
     /// The motion search settings of frames of `role` when they differ from

@@ -9,10 +9,9 @@
 //!   vector the search accepted;
 //! - [`SceneBlocks`], for the per-block readers of the vector field (layer
 //!   propagation, first-key refinement, base MC concentration): each
-//!   block's match measured at its vector on the reference's source half
-//!   level (`source_match.rs`), so the vector itself is judged (still
-//!   unless it beats the zero term). A match per moving block, so only on
-//!   frames whose reader asked ([`crate::Analyzer::set_scene_matches`]).
+//!   block at its superblock's quarter-level search, the HME vector and
+//!   SAD pair the search already measured source against source, so no
+//!   pass of its own and on every searched frame.
 //!
 //! Split from `analyzer.rs`, which produces them.
 
@@ -42,12 +41,6 @@ pub struct MotionAnalysis {
     pub(crate) aggregated: [AggregatedField; 3],
     /// Camera motion model.
     pub(crate) global: GlobalMotion,
-    /// Each 8x8 block's match at its vector measured source against source
-    /// (`source_match.rs`), as a level SAD in `fine`'s order: the match where
-    /// it is under the block's zero term (`PreAnalysis::scene_sads`), else
-    /// that term. Only on a frame a reader asked for
-    /// ([`crate::Analyzer::set_scene_matches`]); `None` otherwise.
-    pub(crate) scene_matches: Option<Vec<u16>>,
     /// The frame's change and the share of it motion compensation removes
     /// ([`CompensableChange::of`]), taken once when the frame is analysed:
     /// the structure, the QP cadence and rate planning each ask for it.
@@ -137,35 +130,38 @@ impl MotionAnalysis {
         Some(change as f32 / samples * (1.0 - share))
     }
 
-    /// Each 8x8 block's motion as the scene has it, on the `fine` grid.
+    /// Each 8x8 block's motion as the scene has it, at superblock
+    /// granularity.
     ///
     /// Against the reconstruction a match also holds the reference's coding
     /// error, and against a low-quality key most blocks' best vectors are a
     /// few samples off zero for no motion (chad 720p, AV1 medium 500 kbps:
-    /// 27 % zero vectors against 96 % on the source). So each block is
-    /// read source against source at the half level: its zero term from
-    /// `pre`'s `scene_sads`, its match at its vector from `scene_matches`;
-    /// the smaller is the block's SAD, and a block whose vector does not
-    /// beat the zero term is still. The per-block readers fitted on source
-    /// matches (layer propagation, first-key refinement, base MC
-    /// concentration) read these.
-    ///
-    /// The matches are measured only on a frame a reader asked for
-    /// ([`crate::Analyzer::set_scene_matches`]: a pass over every moving
-    /// block). On any other frame there is no scene answer and the view is
-    /// `None`, never the field against the reconstruction: the encoder
-    /// asks for every frame a reader of this view reads
-    /// (`Encoder::reads_scene_blocks`).
+    /// 27 % zero vectors against 96 % on the source). So the readers fitted
+    /// on source matches (layer propagation, first-key refinement, base MC
+    /// concentration) read the superblock's quarter-level search, source
+    /// against source ([`HmeSads`](crate::motion::HmeSads)): where its best
+    /// vector beat the zero vector, each block of the superblock moves by
+    /// the superblock's HME vector and keeps the superblock's share of its
+    /// zero term (`PreAnalysis::scene_sads`, the block's level SAD); every
+    /// other block is still at its zero term. The search measured both
+    /// SADs already, so this costs no pass and exists on every frame with
+    /// a scene grid (owner's ruling, 2026-12-03: one central measurement,
+    /// re-used; this replaced a per-block match on phase-shifted source
+    /// levels, `source_match.rs`). Fast loops on e2120a246, before the
+    /// level unit (12 DEV clips, instructions): layer propagation
+    /// better on all 8 arms with 0.4-2.3 % CPU saved, base MC
+    /// concentration better or flat on 6, first-key refinement mixed
+    /// within noise.
     ///
     /// A view: each block is resolved as it is read, nothing is copied.
     #[must_use]
     pub(crate) fn scene_blocks<'a>(&'a self, pre: &'a PreAnalysis) -> Option<SceneBlocks<'a>> {
-        let fine = self.fine.cells();
-        let (zero, matched) = (pre.scene_sads.as_deref()?, self.scene_matches.as_deref()?);
-        (zero.len() == fine.len() && matched.len() == fine.len()).then_some(SceneBlocks {
-            fine,
+        let zero = pre.scene_sads.as_deref()?;
+        (zero.len() == self.fine.cells().len()).then_some(SceneBlocks {
             zero,
-            matched,
+            sb: &self.sb,
+            hme: &self.hme,
+            cols: self.fine.cols(),
         })
     }
 
@@ -239,31 +235,31 @@ impl SceneBlock {
 
 /// The 8x8 field as the scene has it ([`MotionAnalysis::scene_blocks`]),
 /// read block by block: for the readers of each block's vector and SAD
-/// (module docs), which need the match itself source against source, on
-/// the frames that asked for it.
+/// (module docs), source against source.
 #[derive(Debug, Clone, Copy)]
 pub struct SceneBlocks<'a> {
-    /// The search's blocks: only their vectors are read.
-    fine: &'a [MotionBlock],
     /// Each block's SAD at the zero vector, source against source
-    /// (`PreAnalysis::scene_sads`), as long as `fine`.
+    /// (`PreAnalysis::scene_sads`), in raster order on the 8x8 grid.
     zero: &'a [u16],
-    /// Each block's SAD at its own vector, source against source
-    /// (`MotionAnalysis::scene_matches`), as long as `fine`.
-    matched: &'a [u16],
+    /// Each superblock's search, with its quarter-level SAD pair.
+    sb: &'a Grid<SbStats>,
+    /// Each superblock's HME vector.
+    hme: &'a Grid<Mv>,
+    /// Columns of the 8x8 grid.
+    cols: usize,
 }
 
 impl SceneBlocks<'_> {
     /// Blocks in the field.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.fine.len()
+        self.zero.len()
     }
 
     /// Whether the field is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.fine.is_empty()
+        self.zero.is_empty()
     }
 
     /// Block `cell` (raster index on the field).
@@ -273,57 +269,65 @@ impl SceneBlocks<'_> {
     /// If `cell` is outside the field.
     #[must_use]
     pub fn get(&self, cell: usize) -> SceneBlock {
-        let (zero, matched) = (self.zero[cell], self.matched[cell]);
-        if matched < zero {
-            SceneBlock {
-                mv: self.fine[cell].mv,
-                sad: u32::from(matched),
-            }
-        } else {
-            SceneBlock {
+        let zero = u32::from(self.zero[cell]);
+        let cells = SB / BLOCK;
+        let (sb_col, sb_row) = (cell % self.cols / cells, cell / self.cols / cells);
+        match self.sb.get(sb_col, sb_row).hme_sads {
+            Some(sads) if sads.best < sads.zero => SceneBlock {
+                mv: *self.hme.get(sb_col, sb_row),
+                // The superblock's share of its zero term that its vector
+                // leaves (a ratio of two quarter-level SADs: no unit in it).
+                sad: zero * u32::from(sads.best) / u32::from(sads.zero),
+            },
+            _ => SceneBlock {
                 mv: Mv::ZERO,
-                sad: u32::from(zero),
-            }
+                sad: zero,
+            },
         }
     }
 
     /// Every block, in raster order.
     pub fn iter(&self) -> impl Iterator<Item = SceneBlock> + '_ {
-        (0..self.fine.len()).map(|cell| self.get(cell))
+        (0..self.zero.len()).map(|cell| self.get(cell))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A field of three blocks, each matched at (2, -1) with SAD 500
-    /// against the reconstruction.
-    const FINE: [MotionBlock; 3] = [MotionBlock {
-        mv: Mv::new(2, -1),
-        sad: 500,
-    }; 3];
+    use crate::motion::HmeSads;
 
     #[test]
-    fn a_block_is_still_unless_its_vector_beats_the_zero_term() {
-        // Zero terms and matches, source against source: the first block's
-        // vector matches better, the second's no better (a still textured
-        // block whose vector the coding error made up), the third's worse.
-        let (zero, matched) = ([300u16, 12, 0], [40u16, 12, 0]);
+    fn a_block_moves_with_its_superblock_only_where_the_vector_beats_zero() {
+        // Two superblocks side by side, one block row: the
+        // first's search beat the zero vector (SAD pair 100 / 25), the
+        // second's did not (40 / 40).
+        let cells = SB / BLOCK;
+        let mut sb = Grid::filled(2, 1, SbStats::default());
+        sb.get_mut(0, 0).hme_sads = Some(HmeSads {
+            zero: 100,
+            best: 25,
+        });
+        sb.get_mut(1, 0).hme_sads = Some(HmeSads { zero: 40, best: 40 });
+        let hme = Grid::filled(2, 1, Mv::new(6, -2));
+        let zero = vec![80u16; 2 * cells];
         let scene = SceneBlocks {
-            fine: &FINE,
             zero: &zero,
-            matched: &matched,
+            sb: &sb,
+            hme: &hme,
+            cols: 2 * cells,
         };
-        let still = |sad| SceneBlock { mv: Mv::ZERO, sad };
         let moved = SceneBlock {
-            mv: FINE[0].mv,
-            sad: 40,
+            mv: Mv::new(6, -2),
+            sad: 20,
         };
-        assert_eq!(
-            scene.iter().collect::<Vec<_>>(),
-            [moved, still(12), still(0)]
-        );
-        assert_eq!((scene.len(), scene.is_empty()), (3, false));
+        let still = SceneBlock {
+            mv: Mv::ZERO,
+            sad: 80,
+        };
+        assert_eq!(scene.get(0), moved);
+        assert_eq!(scene.get(cells - 1), moved);
+        assert_eq!(scene.get(cells), still);
+        assert_eq!((scene.len(), scene.is_empty()), (2 * cells, false));
     }
 }

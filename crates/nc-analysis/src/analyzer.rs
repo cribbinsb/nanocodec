@@ -35,13 +35,11 @@ use crate::mv::Mv;
 use crate::noise;
 use crate::preanalysis::{self, PreAnalysis, PreExtras};
 use crate::pyramid::Pyramid;
-use crate::source_match::{PhaseLevels, SceneMatching};
 use crate::still::{StillConfig, StillMap, StillTracker};
 use crate::still_change::StillChangeCounts;
 
 mod frame_motion;
 mod pre_rows;
-mod scene_matches;
 mod startup_profile;
 #[cfg(test)]
 mod tests;
@@ -253,10 +251,6 @@ pub struct Analyzer {
     still_config: StillConfig,
     /// Detect [`FrameAnalysis::repeat`].
     detect_repeats: bool,
-    /// [`Analyzer::set_scene_matches`].
-    scene_matches: SceneMatching,
-    /// The scene matches' scratch (`source_match.rs`).
-    phase_levels: PhaseLevels,
     /// What pre-analysis measures beside its statistics
     /// ([`Analyzer::set_row_marks`], [`Analyzer::set_chroma_cells`]).
     pre_extras: PreExtras,
@@ -307,8 +301,6 @@ impl Analyzer {
             levels: SlotLevels::new(width, height, slots)?,
             slots_kept: slots,
             serial: 0,
-            scene_matches: SceneMatching::Off,
-            phase_levels: PhaseLevels::default(),
             last: None,
             last_distance: 1,
             search: SearchConfig::default(),
@@ -365,14 +357,11 @@ impl Analyzer {
     /// Heap bytes of every sample buffer the analyzer keeps between
     /// frames, all of them downscaled levels of inputs: the input's half
     /// and quarter level, one pair per reference slot and one for the next
-    /// refresh, and the phase half levels of the scene matches once a frame
-    /// has asked for them. No input is kept at its own resolution.
+    /// refresh. No input is kept at its own resolution.
     #[must_use]
     pub fn level_bytes(&self) -> usize {
         let slots = self.levels.pyramids.iter();
-        self.input_levels.allocated_bytes()
-            + slots.map(Pyramid::allocated_bytes).sum::<usize>()
-            + self.phase_levels.allocated_bytes()
+        self.input_levels.allocated_bytes() + slots.map(Pyramid::allocated_bytes).sum::<usize>()
     }
 
     /// Set how much the motion search does (default: SVT M12's search).
@@ -717,7 +706,7 @@ impl Analyzer {
         let has_reference = prev.is_some();
         let repeat = self.repeat_of(&pre, last.as_ref());
         let searched = row_motion.and_then(|r| r.fields);
-        let mut motion = prev.filter(|_| run_motion).map(|(prev, prev_levels)| {
+        let motion = prev.filter(|_| run_motion).map(|(prev, prev_levels)| {
             let fields = searched.unwrap_or_else(|| {
                 search_frame_motion(
                     &self.dsp,
@@ -740,7 +729,6 @@ impl Analyzer {
                 fine: fields.field_8x8,
                 aggregated: fields.aggregated,
                 global,
-                scene_matches: None,
                 compensable,
                 still_counts: OnceCell::new(),
             }
@@ -749,7 +737,6 @@ impl Analyzer {
             self.audit
                 .update(motion.sb.cells().iter().map(|stats| stats.audit));
         }
-        self.measure_scene_matches(motion.as_mut(), &pre, slot, cur, timer);
         let noise_measured = last.as_ref().is_some_and(|l| l.noise_measured);
         let (noise_sigma, noise_measured) = frame_noise(
             (noise_hint, noise_measured),

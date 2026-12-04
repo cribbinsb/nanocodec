@@ -952,7 +952,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // (docs/handoff/temporal-lambda.md). Slow
     // inherits it (screened: L3 -0.25 %, final-check -0.39 %); Fast, Faster
     // and Slower pin it off.
-    ("layers.propagation", 1.0),
+    ("layers.propagation", 0.8),
     ("layers.propagation_flat", 1.0),
     ("layers.propagation_grid", 3.0),
     ("layers.propagation_prekey", 1.0),

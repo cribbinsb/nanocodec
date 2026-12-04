@@ -1128,8 +1128,6 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/labels.rs:node_pre` | Scene | is the block static (label dump)? |
 | `nc-encoder/src/labels.rs:node_search` | Residual | the search's match at the node's size (label dump). |
 | `nc-encoder/src/labels.rs:superblock_record` | Residual | how did the search treat this superblock? |
-| `nc-encoder/src/layer_propagation.rs:new` | Scene | each block's own motion and what it leaves. The raw field, searched against the reconstruction, reads its coding error as motion and residual, still textured cells drifting a few samples with inflated SADs, which scattered the propagated reuse and its forecast. |
-| `nc-encoder/src/layer_propagation.rs:plan` | Residual | is the motion field on the block grid (its size only)? |
 | `nc-encoder/src/noise_skip.rs:read` | Residual | does the zero vector explain each block's best match? |
 | `nc-encoder/src/noise_skip.rs:read` | Scene | how much did the still block's source change (its noise)? |
 | `nc-encoder/src/partition_plan.rs:quadrants_predicted_apart` | Residual | the search's match SADs at the node's size. |
@@ -1292,6 +1290,142 @@ with:
   `av1.cdef_local_strong_variance_min`.
 - **`grain.rs`** (the film grain model): measured on the source luma alone, signalled in
   the stream.
+
+## Layer propagation from the coded frames (work/prop-forecast, 2026-12-03 evening)
+
+**Why.** Moving the scene readers to the superblock pair (above) cost AV1 slower +0.68 on its
+first stage, all of it layer propagation (+0.72 [+0.04, +1.45] alone); its forecast, computed
+MB-tree style from analysis costs, had grown its un-reused share (0.208 at v0.12.0, 0.229 main,
+0.283 on the branch). The owner asked for such models to be fitted offline against captured
+ground truth instead of trial constants.
+
+**What it is now** (`layer_propagation.rs`, `coded_blocks.rs`; arm a4). The term measures how
+much of each base cell the coded frames of the last period carried. The engine keeps one
+record of the frame's coded blocks (the list the reuse term kept, moved out of it, with the same
+trial undo in `engine_trial.rs`); each inter block notes its vector, which references it
+predicted from (primary, secondary = the last high-quality frame, compound: half each) and the
+share of its reference that survives into it: 1 for a block coded without a residual (a skip,
+the static skip, a skip run), else `1 - min(residual, intra) / intra` from the planner's
+residual energy at the search vector against the block's own luma energy (pre-analysis; MB-tree's
+`1 - inter / intra`). After each coded frame every cell points, along its block's vector
+rounded to the 8x8 grid, at the base cell it carries and the share surviving the chain (one
+origin map per frame of the period); each counts its share for its base cell. At the next base
+frame the count over the period's frames (clamped to 1) is the measured share; the forecast is
+`0.2244 + 0.7055 x` the moving average (memory 0.5), clamped, co-located; the strength
+`layers.propagation` is 0.8 wherever the term runs (main's offset scale). Re-fit:
+`python3 tools/dev/refit.py fit propagation-forecast` on `/mldata/nanocodec-datasets/propagation-shares-2026-12-04`. No pixel pass and no
+analysis vector; the one analysis input left is the block energy.
+
+**No history.** A key is its own period's base and is measured, so the first offsets come at
+the next base frame: 4 frames after a key on L1T3, one cadence cycle on a flat cadence stream
+(8 frames at the start of the dataset's clips, 4 later); the same wait as the analysis-based
+forecast, so short clips lose nothing new. A scene cut codes a key. Nothing stands in before
+the first period completes (neutral: the static ladder).
+
+**The arms, in order** (2026-12-03 evening; whole pool = `tools/dev/pool_ab.py --priority
+landing`, 171 clips, 150 frames, against main):
+
+| arm | carry | strength | AV1 slower dJ | HEVC slow dJ |
+|---|---|--:|---|---|
+| a0 | skip only, binary, identity line | 1 | +4.75 % [+3.82, +5.68] | +2.00 % [+1.37, +2.63] |
+| a1 | skip only, binary, fitted line | 0.25 / 0.4 | +0.74 % [+0.34, +1.14] (108 clips, 0.25) | +0.06 % [-0.35, +0.46] (96 clips, 0.4) |
+| a2 | any primary inter, binary | 1 | +2.50 % [+1.52, +3.47] (72 clips) | not scored (box disk) |
+| a4 | fractional, primary + secondary + compound | 0.8 | +0.07 % [-0.21, +0.34] | -0.24 % [-0.51, +0.04] |
+
+a4 committed at strength 0.8 (46e50a90c, identical streams to the head after the recode fix:
+preset_identity 243/243): instruction fast loops against main, 16 clips: HEVC slow dJ -1.10 %,
+instructions -3.54 %, score -1.32 [-2.55, -0.33]; AV1 slower dJ -0.05 %, instructions -0.45 %,
+score -0.09 [-0.87, +0.72]. Signed c8i adoption screen, HEVC slow: DOES NOT IMPROVE, dJ -0.13 %,
+dCPU -4.61 %, score -0.42 [-0.93, +0.11] over 63 clips (stage 1 -0.54; hard check -1.78). Under the
+shared-mechanism allowance (`--unify`, +0.30: a separate analysis pass replaced by the shared
+measured-reuse term; the coordinator's ruling) HEVC slow IMPROVES (re-judged from the same
+encodes: mean -0.40, upper +0.05). AV1 slower c8i `--unify`: IMPROVES THE FRONT, dJ -0.04 %,
+dCPU -1.03 %, score -0.12 [-0.54, +0.30] over 63 clips (plain rule: upper +0.25, does not).
+Instruction fast loops of the other rungs that run the term (16 clips, 46e50a90c vs 03dcb0a37):
+AV1 faster score -2.61 [-4.28, -1.16] (dJ -0.69 %, instructions -4.51 %); AV1 slow -1.06
+[-2.27, +0.22] (-1.01 %, -0.64 %); HEVC veryslow -1.21 [-2.10, -0.30] (-1.00 %, -1.41 %); AV2
+medium -0.41 [-1.53, +0.57] (+0.09 %, -4.03 %); VVC medium -1.44 [-2.34, -0.61] (-0.87 %,
+-3.15 %). None worse. The reader moves change the CBR streams of every preset but H.264, AV1 and VP9
+veryfast and VP9 faster (preset_identity 151/387 identical; fixed QP identical), so the medium
+rungs were screened too (c8i, `--unify`, 63 clips; plain-rule figures beside): HEVC medium score
+-0.37 [-0.50, -0.23] (dJ -0.21 %, dCPU -1.42 %; plain IMPROVES too); AV1 medium -0.09 [-0.20,
++0.03] (-0.11 %, +0.18 %; plain upper +0.01); H.264 medium -0.04 [-0.17, +0.09] (-0.08 %,
++0.22 %; plain upper +0.08). Loops: VP9 medium -0.27 [-0.51, -0.04], HEVC faster +0.03 [-0.22,
++0.27], AV1 veryfast (identical streams) +0.01 after the carried share was limited to rungs
+that run the term (it had cost +0.29 % of AV1 veryfast's instructions). Landed.
+
+Instruction fast loops (16 clips, a1 at strength 1): AV1 slower dJ +3.23 %, instructions
++7.68 %; HEVC slow dJ +2.11 %, instructions -0.52 % (not attributed).
+
+**Measured causes.** (1) Scale: a binary carried share is a different unit from the old
+log-normalised reuse: mean `1 - forecast` 0.67-0.72 (AV1) and 0.56-0.57 (HEVC) for a0/a1 against
+main's 0.246 / 0.247, so strength 1 coarsened base frames about 3x as much. (2) Skip-only carry
+calls a residual-coded moving block unreferenced: against the cells later frames actually
+predicted from (`realised_use_h4`, chained from the leaf table), a0's forecast had r 0.10 (AV1)
+and 0.23 (HEVC), a2's 0.45 / 0.45 (drone 0.06 -> 0.24, crowd 0.14 -> 0.48, pan 0.15 -> 0.41 on
+AV1). (3) But a2 still lost: correlation with realised use is not a sufficient offline gate.
+Against main's per-cell offsets (the thing that works) a2 had r -0.03 on AV1 (static: a2 coarser
+on 35.9 % of cells by more than 0.25 of the span, main on 5.5 %): AV1 slower predicts much from
+the secondary reference (the cadence base itself) and compound, which a primary-only carry
+missed (a3, fractional primary-only: AV1 r 0.39, mean 0.47). a4 adds them: r with main's offsets
+AV1 0.63 (static 0.53, crowd 0.62), HEVC 0.61 (static 0.53, crowd 0.60); at strength 0.8 its
+mean matches main's (AV1 0.258 / 0.234, HEVC 0.215 / 0.234) and the cells off by more than
+0.25 are few and of both signs (AV1 static 5.0 % main coarser / 7.5 % new coarser, crowd
+3.4 / 7.1; HEVC static 5.4 / 5.9, crowd 5.1 / 4.4).
+
+a4 by class, AV1 slower: bodycam -0.18, crowd +0.37, drone +1.12, lowlight +0.43, pan -0.56,
+static +0.02, texture -0.01, videocall +0.18 (worst vc1k darklight slowmotion +8.0, otw portrait
+crowd 1080p +7.8, nyc crowd +7.2, uvg campus 1080p +6.7); HEVC slow: bodycam -0.16, crowd -0.07,
+drone +2.76, lowlight -0.19, pan -0.50, static -1.07, texture +1.39, videocall -0.22 (worst drone
+roundabout c002 +9.7, otw portrait crowd 1080p +5.1). Both runs include the branch's other two
+reader moves (base-MC concentration, first-key refinement on the superblock pair).
+
+**Offline checks** (102-clip subset: every drone, crowd and pan clip and every third other;
+`/home/mark/nanocodec-data/scratch/prop-forecast/sub`, `against_main.py` there):
+
+```
+python3 tools/dev/reuse_calibration.py record --binary BIN --codec av1 --preset slower \
+  --clip-set rc-sub.json --clip-dir ~/nanocodec-data/work/pool-ab/clips-150 --out DIR   # build box
+python3 tools/dev/reuse_calibration.py pack DIR --out SUB/ARM-av1-slower
+python3 tools/dev/reuse_calibration.py forecast SUB/ARM-av1-slower SUB/ARM-hevc-slow --clip-set rc-pool.json
+```
+
+The fit's target is the same carried share the forecast measures, so its r is partly by
+construction; whole-pool A/B decides.
+
+## After the level unit (0195463b8, 2026-12-03 afternoon)
+
+**First stage of the local screen** (16 clips of the 2026-12-03 draw, timed on the PC; score
+= dJ + k dCPU, 95 % interval):
+
+| rung | against main 894f68b5f | against v0.12.0 |
+|---|---|---|
+| H.264 veryfast | -0.36 [-0.88, +0.18] (dJ -0.30 %, dCPU -0.17 %) | -2.38 [-5.07, +0.37] (dJ -1.41 %, dCPU -2.77 %) |
+| HEVC medium | +0.03 [-0.44, +0.51] (dJ -0.19 %, dCPU +2.08 %) | +0.19 [-0.55, +0.97] (dJ +0.36 %, dCPU -1.60 %) |
+| AV1 slower | +0.45 [-0.51, +1.95] (dJ +0.46 %, dCPU -0.15 %) | not scored: the shared GPU had under 8 GiB free (`nceval.quick --resume 20261203-133722-av1-slower-6992fabb`) |
+
+**A flat-curve clip** (`vc1k_android_indoor_slowmotion_darklight`, AV1 slower, dJ +11.2 %
+against main): the screen's own argv at its four rates, rate logs of both builds. Static
+share, camera motion and structure (flat) are identical on every frame; the first
+difference is frame 1's temporal hint (128.9k / 108.0k: the factor 4 against the old
+4-8 L) and its coded bytes at the same QP (177 / 167); rate control then plans differently
+(frame 2 QP 122 / 110). Mean qindex +2.9 to +4.1 at equal bytes (within -1 %); pooled PSNR-Y
+-0.010 to -0.017 dB, VMAF v1 -0.15 to -0.25. Its curve is nearly flat: from 300 to 1200 kbps
+PSNR-Y 41.07 -> 41.48 and VMAF 75.0 -> 78.2, so 0.01 dB is worth about 3.4 % of rate and 0.1
+VMAF about 4.4 %; the same clip swung -13 % and +5.8 % in two skip-test screens the same day.
+A useful hard case, but its dJ is read with its PSNR / VMAF deltas. No fix (coordinator: not
+a defect; the factor 4 stays unless the v0.12.0 comparison shows a consistent loss on normal
+clips). The rate log has no noise-sigma column (missing twice that day): to add.
+
+**The scene readers at superblock granularity** (owner's ruling; `source_match.rs`, its
+phase half levels, `Analyzer::set_scene_matches` and `Encoder::reads_scene_blocks` deleted).
+`SceneBlocks` reads each superblock's quarter-level search (the HME vector and the `HmeSads`
+pair, source against source): where the best vector beat the zero vector each block moves by
+the superblock's vector and keeps the superblock's share of its zero term; every other block
+is still at its zero term. No pass of its own, on every searched frame. Its three readers:
+layer propagation, base MC concentration, first-key refinement (fast loops on the old units
+above: propagation better on all 8 arms, base MC better or flat on 6, first-key mixed within
+noise).
 
 ## One path (landed as 81c79b7a3, 2026-12-03)
 

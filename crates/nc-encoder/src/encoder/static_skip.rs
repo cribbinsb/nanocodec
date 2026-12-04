@@ -64,6 +64,7 @@ use super::FramePictures;
 use super::search_seeds::{square_search_sad, square_search_vector};
 use super::{Encoder, FrameInputs};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode, SkipPlanes};
+use crate::coded_blocks::{Carry, CarrySource, CodedBlock};
 use crate::decision::{PRE_ANALYSIS_BLOCK_LOG2, is_static, leaf_extent};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::noise_skip::camera_is_still;
@@ -863,15 +864,18 @@ impl<B: CodecBackend> Encoder<B> {
             Some(reference),
             recon,
         );
-        let reuse_frame = self.reuse_frame.is_some();
+        // The static skip codes no residual: the block carries its reference.
         let step = self.sample_step(self.frame_quantizer);
-        if let Some(term) = self.layer.reuse.as_mut().filter(|_| reuse_frame) {
-            term.coded_block(
-                (node.x, node.y),
-                leaf_extent::<B>(node),
-                (skip == Mv::ZERO, step),
-            );
-        }
+        self.note_coded_block(CodedBlock::new(
+            (node.x, node.y),
+            leaf_extent::<B>(node),
+            (skip == Mv::ZERO, step),
+            Some(Carry {
+                mv: (skip.x, skip.y),
+                from: CarrySource::Primary,
+                share: 1.,
+            }),
+        ));
     }
 }
 

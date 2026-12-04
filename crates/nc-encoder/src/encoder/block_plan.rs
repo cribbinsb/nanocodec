@@ -33,7 +33,6 @@ impl<B: CodecBackend> Encoder<B> {
             depth,
             ..
         } = *decision;
-        let motion = analysis.and_then(|a| a.motion());
         let mut key_reuse_offset = 0.;
         let reuse_frame = on_reuse_chain(key, &references);
         self.reuse_frame = reuse_frame.then_some(index);
@@ -90,16 +89,19 @@ impl<B: CodecBackend> Encoder<B> {
                     .plan(analysis.pre(), self.decision_params.ssim_rd_strength);
             }
             if let Some(aq) = self.layer.aq.as_mut() {
+                let pre = analysis.pre();
                 aq.plan_layer(&LayerFrame {
                     index,
                     reference: index.saturating_sub(u64::from(references.reference.distance)),
+                    secondary: references
+                        .secondary
+                        .map(|link| index.saturating_sub(u64::from(link.distance))),
                     key,
                     period,
                     layer,
                     top_offset,
                     before_key,
-                    pre: analysis.pre(),
-                    motion,
+                    grid: (pre.cols(), pre.rows()),
                 });
                 aq.plan(analysis.pre(), offsets);
                 if key && index > 0 && self.forced_quantizer.is_none() && self.layer.key_aq_qp > 0.

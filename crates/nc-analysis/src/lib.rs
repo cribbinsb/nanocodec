@@ -49,7 +49,6 @@ pub mod row_marks;
 pub mod scene_change;
 #[cfg(feature = "source-chain")]
 pub mod source_chain;
-mod source_match;
 pub mod still;
 pub mod still_change;
 mod views;

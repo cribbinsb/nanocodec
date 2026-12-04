@@ -139,9 +139,8 @@ fn encode<B: CodecBackend>(encoder: &mut Encoder<B>, frames: std::ops::Range<usi
     }
 }
 
-/// The encoder's account in the case's state, and the formula's: what is
-/// always held and what may be beside it.
-fn accounts<B: CodecBackend>(case: &Case) -> (RetainedSamples, RetainedSamples, RetainedSamples) {
+/// The encoder's account in the case's state, and the formula's.
+fn accounts<B: CodecBackend>(case: &Case) -> (RetainedSamples, RetainedSamples) {
     let config = case.config();
     let probe = B::new(&config).unwrap();
     let mut encoder = Encoder::<B>::new(config).unwrap();
@@ -176,8 +175,7 @@ fn accounts<B: CodecBackend>(case: &Case) -> (RetainedSamples, RetainedSamples, 
             held.bytes
         );
     }
-    let (always, at_most) = model::account(&buffers);
-    (encoder.retained_samples(), always, at_most)
+    (encoder.retained_samples(), model::account(&buffers))
 }
 
 /// The most the fetch's work buffers hold of a planar frame: one band of
@@ -201,7 +199,7 @@ fn bytes_of(account: &RetainedSamples, category: Category) -> usize {
 }
 
 fn check<B: CodecBackend>(case: &Case) {
-    let (kept, always, at_most) = accounts::<B>(case);
+    let (kept, formula) = accounts::<B>(case);
     println!("{}: {kept:?} total {}", case.label(), kept.total());
     let categories: [(&str, Category); 5] = [
         (
@@ -214,12 +212,11 @@ fn check<B: CodecBackend>(case: &Case) {
         ("resolution probe", Category::ResolutionProbe),
     ];
     for (name, category) in categories {
-        let held = bytes_of(&kept, category);
-        let least = bytes_of(&always, category);
-        let most = least + bytes_of(&at_most, category);
-        assert!(
-            (least..=most).contains(&held),
-            "{}: {name}: the encoder holds {held} bytes, the formula {least} to {most}",
+        let (held, expected) = (bytes_of(&kept, category), bytes_of(&formula, category));
+        assert_eq!(
+            held,
+            expected,
+            "{}: {name}: the encoder holds {held} bytes, the formula {expected}",
             case.label()
         );
     }

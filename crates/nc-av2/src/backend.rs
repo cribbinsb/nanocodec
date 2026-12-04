@@ -1100,7 +1100,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // Graviton3 +1.45 %, Zen 5 +2.38 %
     // (docs/handoff/temporal-lambda.md). Fast and Faster (layered: the
     // layered form lost there) pin it off; Slow and Slower inherit it.
-    ("layers.propagation", 1.0),
+    ("layers.propagation", 0.8),
     ("layers.propagation_flat", 1.0),
     ("layers.propagation_grid", 3.0),
     ("layers.propagation_prekey", 1.0),

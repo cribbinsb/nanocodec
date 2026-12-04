@@ -191,6 +191,21 @@ motion and cutting the wide search."
 - Static rule (3.8 M cells): `4 L <= T` false static 14.0 % / missed 0.04 %; `6 L` 4.15 /
   3.95 (unbiased); not changed until the noise estimate is fixed.
 
+- Layer propagation counts what the coded frames carried (landed from work/prop-forecast): the
+  forecast of each base cell is the share of it the last period's coded frames carried, chained
+  along their coded vectors through the primary reference, the secondary (the cadence base
+  itself) and compound halves, each block keeping `1 - residual / intra` of its reference (1 for
+  a skip), averaged (memory 0.5) and mapped by one line fitted offline (0.2244 + 0.7055 x,
+  `reuse_calibration.py forecast`, re-fit target `propagation-forecast`); strength 0.8 wherever
+  the term runs (main's offset scale). It replaces the analysis-cost MB-tree estimate and the
+  scene-match pass (1 MB a 720p encoder). One engine record of the coded blocks serves it and
+  the reuse term. Binary carries lost on the whole pool (skip-only +4.75 % at AV1 slower,
+  any-inter +2.50 %); the offline gate that predicted the pool was agreement with main's
+  per-cell offsets, not correlation with realised reuse. Adopted under the shared-mechanism
+  allowance (HEVC slow -0.42 [-0.93, +0.11], AV1 slower -0.12 [-0.54, +0.30], c8i, 63 clips
+  each; plain rule upper bounds +0.05 / +0.25). Detail: docs/handoff/static-detect.md "Layer
+  propagation from the coded frames".
+
 ## 4. Working rules restated by the owner today
 
 - "You MAY NOT redesign what you have been told WITHOUT CHECKING WITH ME FIRST."

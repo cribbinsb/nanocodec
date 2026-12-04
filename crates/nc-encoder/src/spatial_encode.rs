@@ -269,6 +269,7 @@ fn spatial_layer_state<B: CodecBackend>(
         aq,
         reuse,
         reuse_last_frame: None,
+        coded_blocks: Vec::new(),
         base_mc_aq_qp: 0.0,
         key_aq_qp: 0.0,
         last_camera_motion: 0.0,

@@ -109,7 +109,7 @@ impl<B: CodecBackend> Encoder<B> {
         let cells = (0..cols * rows)
             .map(|cell| {
                 let (col, row) = (cell % cols, cell / cols);
-                let (forecast, measured, intra) = propagation.unwrap_or((None, None, &[][..]));
+                let (forecast, measured, frames) = propagation.unwrap_or((None, None, 0));
                 CellLabel {
                     x: (col << PRE_ANALYSIS_BLOCK_LOG2) as u32,
                     y: (row << PRE_ANALYSIS_BLOCK_LOG2) as u32,
@@ -117,7 +117,7 @@ impl<B: CodecBackend> Encoder<B> {
                     propagation: [
                         at(forecast, cell),
                         at(measured, cell),
-                        at(Some(intra), cell),
+                        propagation.map_or(nan, |_| frames as f32),
                     ],
                     still: [
                         still.map_or(nan, |s| f32::from(*s.static_runs.get(col, row))),
@@ -249,7 +249,11 @@ impl<B: CodecBackend> Encoder<B> {
                 still: analysis.and_then(|a| a.scene().still()),
             };
             let size = (self.layer.width, self.layer.height);
-            term.observe(&self.dsp, (coded_source, recon), size, coded);
+            let blocks = &self.layer.coded_blocks;
+            term.observe(&self.dsp, (coded_source, recon), size, coded, blocks);
+        }
+        if let Some(aq) = self.layer.aq.as_mut() {
+            aq.observe_layer(index, &self.layer.coded_blocks);
         }
         if let (Some(controller), true) = (self.layer.rate_control.as_mut(), self.repeating) {
             controller.repeat_frame(bit_count(data));

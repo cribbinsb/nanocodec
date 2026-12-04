@@ -44,6 +44,7 @@ mod cdef_model;
 mod cdef_search;
 mod chroma_offset;
 pub mod chroma_policy;
+mod coded_blocks;
 mod coded_groups;
 mod config;
 mod constant_qp;

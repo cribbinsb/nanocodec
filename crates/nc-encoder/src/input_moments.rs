@@ -3,10 +3,9 @@
 //! The scene's change is measured at the half level and handed out as a
 //! level SAD (`nc_analysis::scene_change`: the level is the unit). The
 //! input's own moments (a block's sum and sum of squared deviations) are
-//! still measured on the full-resolution luma. Four readers weigh the one
+//! still measured on the full-resolution luma. Three readers weigh the one
 //! against the other: rate control's temporal hint against its spatial
-//! hint (`rate_control.rs`), layer propagation's inter cost against its
-//! intra cost (`layer_propagation.rs`), the AQ refinements' match error
+//! hint (`rate_control.rs`), the AQ refinements' match error
 //! against the block's standard deviation (`aq.rs`), and the scene-cut
 //! test's inter cost against its intra activity (`scene.rs`). Each reads a
 //! level SAD as a luma SAD through [`LUMA_SAD_PER_LEVEL_SAD`], and nothing

@@ -63,6 +63,7 @@ use nc_analysis::still::StillMap;
 use nc_common::{Picture, PlaneIndex, PlaneView, SourceFetch};
 use nc_dsp::Dsp;
 
+use crate::coded_blocks::CodedBlock;
 use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, step_ratio};
 
 /// QP units finer per octave of `1 + R` (reuse count): the step scales with
@@ -278,19 +279,6 @@ pub(crate) struct ReuseTerm {
     pending: Vec<usize>,
     /// One run of cells' squared errors (scratch).
     row_scratch: Vec<u32>,
-    /// The blocks of the frame's current coding, marked when it is kept.
-    coded: Vec<CodedBlock>,
-}
-
-/// A block the engine coded ([`ReuseTerm::coded_block`]).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct CodedBlock {
-    origin: (usize, usize),
-    extent: (usize, usize),
-    /// A copy of its reference at the zero vector.
-    copy: bool,
-    /// Its sample-domain quantizer step.
-    step: f64,
 }
 
 impl ReuseTerm {
@@ -324,7 +312,6 @@ impl ReuseTerm {
             candidates: Vec::new(),
             pending: Vec::new(),
             row_scratch: Vec::new(),
-            coded: Vec::new(),
         }
     }
 
@@ -644,63 +631,6 @@ impl ReuseTerm {
         self.copies_previous = previous_reference;
     }
 
-    /// A coding of the frame starts: the blocks an earlier coding of it
-    /// recorded are dropped. A frame re-coded (`rate.recode_overflow`, or
-    /// `debug.recode_identity`'s throw-away first coding) must leave the
-    /// term as if only its last coding had happened: marking the discarded
-    /// coding's cells dirty and its finer steps held changed the next
-    /// frames (H.264 and AV1, whose backends report copied blocks).
-    pub fn begin_coding(&mut self) {
-        self.coded.clear();
-    }
-
-    /// The engine coded the `width` x `height` luma block at (`x`, `y`),
-    /// as a copy of its reference at the zero vector (`copy`: a static skip,
-    /// or a block the backend reports as one) or not. Every cell it changed
-    /// is marked dirty, to be measured in its row's turn, when the frame's
-    /// coding is kept ([`Self::observe`]).
-    pub fn coded_block(
-        &mut self,
-        origin: (usize, usize),
-        extent: (usize, usize),
-        (copy, step): (bool, f64),
-    ) {
-        self.coded.push(CodedBlock {
-            origin,
-            extent,
-            copy,
-            step,
-        });
-    }
-
-    /// The number of blocks noted so far in this coding
-    /// ([`Self::coded_block`]), for [`Self::forget_coded_after`].
-    pub fn coded_count(&self) -> usize {
-        self.coded.len()
-    }
-
-    /// The blocks noted after the first `count`.
-    pub fn coded_after(&self, count: usize) -> &[CodedBlock] {
-        &self.coded[count..]
-    }
-
-    /// Keep the first `count` noted blocks and note `blocks` after them: a
-    /// partition trial undid the coding of the others, or put back an
-    /// earlier coding (`rd_split.rs`).
-    pub fn replace_coded_after(&mut self, count: usize, blocks: &[CodedBlock]) {
-        self.coded.truncate(count);
-        self.coded.extend_from_slice(blocks);
-    }
-
-    /// Mark the cells of the kept coding's blocks ([`Self::coded_block`]).
-    fn mark_coded(&mut self) {
-        let mut coded = std::mem::take(&mut self.coded);
-        for block in coded.drain(..) {
-            self.mark_block(block);
-        }
-        self.coded = coded;
-    }
-
     /// Mark the cells `block` changed dirty, holding its step.
     fn mark_block(&mut self, block: CodedBlock) {
         let CodedBlock {
@@ -708,6 +638,7 @@ impl ReuseTerm {
             extent: (width, height),
             copy,
             step,
+            carried: _,
         } = block;
         let cols = self.cols;
         if (copy && self.copies_previous) || cols == 0 {
@@ -741,8 +672,11 @@ impl ReuseTerm {
         (source, recon): (&mut SourceFetch<'_>, &Picture),
         (width, height): (usize, usize),
         coded: CodedFrame<'_>,
+        blocks: &[CodedBlock],
     ) {
-        self.mark_coded();
+        for &block in blocks {
+            self.mark_block(block);
+        }
         let recon = recon.plane(PlaneIndex::Y).view();
         let (cols, rows) = (width.div_ceil(CELL), height.div_ceil(CELL));
         let cells = cols * rows;
@@ -1254,9 +1188,13 @@ mod tests {
             }
         }
         t.set_reference(true);
-        for (cell, &coded) in coded.iter().enumerate() {
-            t.coded_block((cell * CELL, 0), (CELL, CELL), (!coded, 1.));
-        }
+        let blocks: Vec<CodedBlock> = coded
+            .iter()
+            .enumerate()
+            .map(|(cell, &coded)| {
+                CodedBlock::new((cell * CELL, 0), (CELL, CELL), (!coded, 1.), None)
+            })
+            .collect();
         let analysis = pre(&vec![sad; values.len()]);
         let map = still(runs.to_vec());
         let coded = CodedFrame {
@@ -1273,6 +1211,7 @@ mod tests {
             ),
             (width, CELL),
             coded,
+            &blocks,
         );
         t.error.clone()
     }
@@ -1340,28 +1279,5 @@ mod tests {
         let mut want = vec![1.; MEASURE_PERIOD];
         want[MEASURE_PERIOD - 1] = 4.;
         assert_eq!(errors, want);
-    }
-
-    /// A frame coded twice (an overflow re-code, `debug.recode_identity`)
-    /// leaves the term as its kept coding alone does: the discarded
-    /// coding's blocks mark nothing.
-    #[test]
-    fn a_discarded_coding_marks_nothing() {
-        let inf = f64::INFINITY;
-        let (mut once, mut twice) = (
-            term(vec![inf; 2], vec![1.; 2]),
-            term(vec![inf; 2], vec![1.; 2]),
-        );
-        // Twice: first coded at step 1 (cell 1 not a copy), then re-coded
-        // with both cells copied.
-        twice.set_reference(true);
-        twice.coded_block((0, 0), (2 * CELL, CELL), (false, 1.));
-        twice.begin_coding();
-        let values = [0, 0];
-        let errors_twice = code(&mut twice, &values, (&[false, false], &[3, 3]), 0);
-        let errors_once = code(&mut once, &values, (&[false, false], &[3, 3]), 0);
-        assert_eq!(errors_once, errors_twice);
-        assert_eq!(once.flags, twice.flags);
-        assert_eq!(once.held, twice.held);
     }
 }

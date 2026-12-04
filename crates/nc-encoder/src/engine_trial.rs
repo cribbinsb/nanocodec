@@ -10,7 +10,7 @@
 //! so a field added to them does not compile until every operation handles
 //! it. A new trial-mutated field of `Encoder` belongs here.
 //!
-//! Two kinds of state: append-only records (offsets, label leaves, reuse
+//! Two kinds of state: append-only records (offsets, label leaves, coded
 //! blocks, the decision log), marked by their length and kept as the tail
 //! after the mark; and running totals (evidence, the noise-skipped area),
 //! marked and kept by value.
@@ -18,8 +18,8 @@
 use super::Encoder;
 use super::decision_replay::{LogKept, LogMark};
 use crate::backend::CodecBackend;
+use crate::coded_blocks::CodedBlock;
 use crate::labels::LeafLabel;
-use crate::reuse::{CodedBlock, ReuseTerm};
 use crate::threshold_control::FrameEvidence;
 
 /// Where a trial began.
@@ -31,7 +31,7 @@ pub(super) struct EngineMark {
     /// is on. Node trials open no superblock.
     label_leaves: usize,
     label_superblocks: usize,
-    reuse: Option<usize>,
+    coded_blocks: usize,
     evidence: FrameEvidence,
     noise_skipped_area: usize,
     /// The decision log's steps (`decision_replay.rs`), while it records.
@@ -53,7 +53,7 @@ pub(super) struct EngineKept<C> {
     block_offsets: Vec<(f64, f64)>,
     in_frame_offsets: Vec<(f64, f64)>,
     label_leaves: Vec<LeafLabel>,
-    reuse: Vec<CodedBlock>,
+    coded_blocks: Vec<CodedBlock>,
     evidence: FrameEvidence,
     noise_skipped_area: usize,
     log: LogKept<C>,
@@ -66,7 +66,7 @@ impl<C> Default for EngineKept<C> {
             block_offsets: Vec::new(),
             in_frame_offsets: Vec::new(),
             label_leaves: Vec::new(),
-            reuse: Vec::new(),
+            coded_blocks: Vec::new(),
             evidence: FrameEvidence::default(),
             noise_skipped_area: 0,
             log: LogKept::default(),
@@ -94,7 +94,7 @@ impl<B: CodecBackend> Encoder<B> {
             in_frame_offsets: self.in_frame_offsets.len(),
             label_leaves: labels.map_or(0, |l| l.leaves.len()),
             label_superblocks: labels.map_or(0, |l| l.superblocks.len()),
-            reuse: self.layer.reuse.as_ref().map(ReuseTerm::coded_count),
+            coded_blocks: self.layer.coded_blocks.len(),
             evidence: self.decision_scratch.evidence,
             noise_skipped_area: self.layer.noise_skipped_area,
             log: self.replay.mark(),
@@ -108,7 +108,7 @@ impl<B: CodecBackend> Encoder<B> {
             in_frame_offsets,
             label_leaves,
             label_superblocks,
-            reuse,
+            coded_blocks,
             evidence: _,
             noise_skipped_area: _,
             log,
@@ -132,10 +132,11 @@ impl<B: CodecBackend> Encoder<B> {
                 &mut kept.label_leaves,
             );
         }
-        kept.reuse.clear();
-        if let (Some(term), Some(count)) = (self.layer.reuse.as_ref(), reuse) {
-            kept.reuse.extend_from_slice(term.coded_after(count));
-        }
+        keep_tail(
+            &self.layer.coded_blocks,
+            coded_blocks,
+            &mut kept.coded_blocks,
+        );
         kept.evidence = self.decision_scratch.evidence;
         kept.noise_skipped_area = self.layer.noise_skipped_area;
         self.replay.keep(log, &mut kept.log);
@@ -147,7 +148,7 @@ impl<B: CodecBackend> Encoder<B> {
             block_offsets,
             in_frame_offsets,
             label_leaves,
-            reuse,
+            coded_blocks,
             evidence,
             noise_skipped_area,
             log,
@@ -165,9 +166,11 @@ impl<B: CodecBackend> Encoder<B> {
                 label_leaves,
             );
         }
-        if let (Some(term), Some(count)) = (self.layer.reuse.as_mut(), mark.reuse) {
-            term.replace_coded_after(count, reuse);
-        }
+        restore_tail(
+            &mut self.layer.coded_blocks,
+            mark.coded_blocks,
+            coded_blocks,
+        );
         self.decision_scratch.evidence = *evidence;
         self.layer.noise_skipped_area = *noise_skipped_area;
         self.replay.restore(mark.log, log);
@@ -180,7 +183,7 @@ impl<B: CodecBackend> Encoder<B> {
             in_frame_offsets,
             label_leaves,
             label_superblocks,
-            reuse,
+            coded_blocks,
             evidence,
             noise_skipped_area,
             log,
@@ -191,9 +194,7 @@ impl<B: CodecBackend> Encoder<B> {
             labeller.current.leaves.truncate(label_leaves);
             labeller.current.superblocks.truncate(label_superblocks);
         }
-        if let (Some(term), Some(count)) = (self.layer.reuse.as_mut(), reuse) {
-            term.replace_coded_after(count, &[]);
-        }
+        self.layer.coded_blocks.truncate(coded_blocks);
         self.decision_scratch.evidence = evidence;
         self.layer.noise_skipped_area = noise_skipped_area;
         self.replay.undo(log);
@@ -279,11 +280,7 @@ pub(crate) mod tests {
             encoder.block_offsets.clone(),
             encoder.in_frame_offsets.clone(),
             encoder.layer.noise_skipped_area,
-            encoder
-                .layer
-                .reuse
-                .as_ref()
-                .map_or(0, ReuseTerm::coded_count),
+            encoder.layer.coded_blocks.len(),
         )
     }
 
@@ -292,15 +289,13 @@ pub(crate) mod tests {
         encoder.block_offsets.push((1.0, offset));
         encoder.in_frame_offsets.push((256.0, offset));
         encoder.layer.noise_skipped_area += 256;
-        if let Some(term) = encoder.layer.reuse.as_mut() {
-            term.coded_block((0, 0), (16, 16), (false, offset));
-        }
+        let block = CodedBlock::new((0, 0), (16, 16), (false, offset), None);
+        encoder.layer.coded_blocks.push(block);
     }
 
     #[test]
     fn an_undone_trial_leaves_no_record() {
         let mut encoder = encoder();
-        encoder.layer.reuse = Some(ReuseTerm::new(true));
         code_leaf(&mut encoder, 1.0);
         let before = records(&encoder);
         let mark = encoder.engine_mark();
@@ -313,7 +308,6 @@ pub(crate) mod tests {
     #[test]
     fn a_kept_candidate_is_put_back_whole() {
         let mut encoder = encoder();
-        encoder.layer.reuse = Some(ReuseTerm::new(true));
         let mark = encoder.engine_mark();
         let mut kept = encoder.take_kept();
         code_leaf(&mut encoder, 2.0);

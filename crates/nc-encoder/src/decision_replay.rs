@@ -97,6 +97,10 @@ pub(crate) enum Step<C> {
         node: Node,
         decision: BlockDecision,
         choices: Option<C>,
+        /// The share of its reference the leaf carried (layer propagation's
+        /// carry, [`crate::coded_blocks::Carry::share`]): the planner's
+        /// statistics it is measured from are not there on a replay.
+        share: f32,
     },
     /// A leaf decided again by the normal leaf path.
     Decide { node: Node },
@@ -380,7 +384,12 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Record leaf `node`, just coded as `decision` (`inter`: on an inter
     /// frame). The backend's own choices are recorded on inter frames only.
-    pub(super) fn record_coded_leaf(&mut self, node: Block, decision: BlockDecision, inter: bool) {
+    pub(super) fn record_coded_leaf(
+        &mut self,
+        node: Block,
+        decision: BlockDecision,
+        (inter, share): (bool, f32),
+    ) {
         if !self.replay.recording() {
             return;
         }
@@ -393,6 +402,7 @@ impl<B: CodecBackend> Encoder<B> {
             } else {
                 None
             },
+            share,
         });
     }
 
@@ -426,7 +436,8 @@ impl<B: CodecBackend> Encoder<B> {
                     node,
                     decision,
                     choices,
-                } => self.replay_leaf(node.block(), (decision, choices), pictures, inter),
+                    share,
+                } => self.replay_leaf(node.block(), (decision, choices, share), pictures, inter),
                 Step::Decide { node } => self.code_leaf(node.block(), None, pictures, inter),
             }
         }
@@ -438,7 +449,7 @@ impl<B: CodecBackend> Encoder<B> {
     fn replay_leaf(
         &mut self,
         node: Block,
-        (decision, choices): (BlockDecision, Option<B::LeafChoices>),
+        (decision, choices, share): (BlockDecision, Option<B::LeafChoices>, f32),
         pictures: FramePictures<'_>,
         inter: Option<&FrameInputs<'_>>,
     ) {
@@ -500,8 +511,9 @@ impl<B: CodecBackend> Encoder<B> {
             node: Node::of(node),
             decision,
             choices,
+            share,
         });
-        self.note_reused_leaf(&node, decision.reference, qp_offset, inter.is_some());
+        self.note_reused_leaf(&node, &decision, qp_offset, (inter.is_some(), share));
     }
 }
 
@@ -515,6 +527,7 @@ mod tests {
             node: Node::of(Block::square(x, 0, 3)),
             decision: BlockDecision::new(PredictionMode::IntraDc),
             choices: None,
+            share: 0.,
         }
     }
 

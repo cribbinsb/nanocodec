@@ -154,6 +154,7 @@ impl<B: CodecBackend> Encoder<B> {
                 aq,
                 reuse,
                 reuse_last_frame: None,
+                coded_blocks: Vec::new(),
                 base_mc_aq_qp: f64::from(rate_params.base_mc_aq_qp),
                 key_aq_qp: f64::from(rate_params.key_aq_qp),
                 last_camera_motion: 0.,

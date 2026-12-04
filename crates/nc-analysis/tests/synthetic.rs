@@ -692,12 +692,11 @@ fn scene_readers_measure_against_the_source_in_the_reference_slot() {
 }
 
 /// The scene's blocks (`MotionAnalysis::scene_blocks`) are the source's
-/// own. A still textured
-/// scene whose reference is a poor reconstruction (here displaced, so the
-/// field holds a vector or a residual on every block) reads still with no change; a
-/// scene that moved by an odd vector keeps its vectors, matched exactly.
-/// On a frame whose matches no reader asked for the view hands out the
-/// field.
+/// own, read from the superblocks' search: a still textured scene whose
+/// reference is a poor reconstruction (here displaced, so the field holds
+/// a vector or a residual on every block) reads still with no change; a
+/// panning scene against an exact key reads moved blocks, each by its
+/// superblock's vector and with less change than at the zero vector.
 #[test]
 fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
     use nc_analysis::{FrameLink, NoTimer, SlotMask};
@@ -705,7 +704,7 @@ fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
     let pan = picture(|x, y| detailed(x - 3.0, y));
     let poor_key = as_reconstruction(&pan, 0);
     let exact_key = as_reconstruction(&still, 0);
-    let analysed = |second: &Picture, key: &Picture, matches: bool| {
+    let analysed = |second: &Picture, key: &Picture| {
         let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
         let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
         nc_analysis::analyze_picture(
@@ -717,7 +716,6 @@ fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
         );
         analyzer.reconstruction_refreshed(SlotMask::ALL);
         refs[0] = Some(key);
-        analyzer.set_scene_matches(matches);
         nc_analysis::analyze_picture(
             &mut analyzer,
             second,
@@ -730,7 +728,7 @@ fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
 
     // Still, against a key that lost its place: the field holds the key's
     // error, as a vector or as residual.
-    let analysis = analysed(&still, &poor_key, true);
+    let analysis = analysed(&still, &poor_key);
     let found = fine(&analysis);
     let cells = found.cells().len();
     let wrong = |b: &&MotionBlock| b.mv != Mv::ZERO || b.sad().luma() > 0;
@@ -743,27 +741,30 @@ fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
             .all(|b| b.mv == Mv::ZERO && b.sad().level() == 0)
     );
 
-    // No reader asked for the matches: no scene answer, never the field.
-    let analysis = analysed(&still, &poor_key, false);
-    assert!(analysis.motion().is_some(), "searched");
-    assert!(analysis.scene().blocks().is_none());
-
-    // A pan of 3 against an exact key: every block the search matched
-    // exactly keeps its odd vector and reads no residual on the levels.
-    let analysis = analysed(&pan, &exact_key, true);
+    // A pan of 3 against an exact key: most blocks move, by a vector
+    // within a sample of the pan, each with less change than its zero term.
+    let analysis = analysed(&pan, &exact_key);
     let scene = analysis.scene().blocks().unwrap();
-    let exact = |b: &MotionBlock| b.sad().luma() == 0 && b.mv.x % 2 != 0;
-    let found = fine(&analysis);
-    let matched = found.cells().iter().filter(|b| exact(b)).count();
-    assert!(matched * 2 > cells, "{matched} of {cells} matched exactly");
-    for (block, read) in found.cells().iter().zip(scene.iter()) {
-        if exact(block) {
-            assert_eq!(
-                (read.mv, read.sad().level()),
-                (block.mv, u64::from(block.sad().luma()))
-            );
-        }
+    let zero = analysis.scene();
+    let moved = scene
+        .iter()
+        .enumerate()
+        .filter(|(cell, b)| {
+            (b.mv.x + 3).abs() <= 1
+                && b.mv.y.abs() <= 1
+                && zero
+                    .change(*cell)
+                    .is_some_and(|z| b.sad().level() < z.level())
+        })
+        .count();
+    let mut vectors = std::collections::BTreeMap::<(i16, i16), usize>::new();
+    for b in scene.iter() {
+        *vectors.entry((b.mv.x, b.mv.y)).or_default() += 1;
     }
+    assert!(
+        moved * 2 > cells,
+        "{moved} of {cells} moved with the pan: {vectors:?}"
+    );
 }
 
 /// `frame` as the encoder keeps a reconstruction: coded `pad` samples

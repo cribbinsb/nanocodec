@@ -2,14 +2,10 @@
 //! the reconstruction in its reference slot, and every reader of the
 //! scene's change reads it source against source (no model of a
 //! reference's coding error is kept and nothing is relative to a quantizer
-//! step). Here: which frames ask the analyzer for their blocks'
-//! source-level matches, the frame-level scalars read from the scene's own
-//! matches, and the analysis SADs mode decision may reuse when they were
+//! step). Here: the frame-level scalars read from the scene's own matches, and the
+//! analysis SADs mode decision may reuse when they were
 //! measured against the very reference a block predicts from.
 //!
-//! - **Scene matches** (`Encoder::reads_scene_blocks`): whether a frame's
-//!   blocks are matched source against source for the per-block readers
-//!   fitted on source matches (`MotionAnalysis::scene_blocks`).
 //! - **Temporal noise** ([`temporal_noise`]): the scene's change on the
 //!   still part of the picture, on every frame.
 
@@ -17,7 +13,6 @@ use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::{FrameAnalysis, MotionAnalysis, NO_REFERENCE_PICTURES, ReferencePictures};
 
 use super::FrameInputs;
-use super::rate_plan::BASE_MC_FIRST_FRAME;
 use super::search_seeds::square_sad;
 use crate::backend::CodecBackend;
 use crate::decision::{AnalysisSads, PRE_ANALYSIS_BLOCK_LOG2, is_square_leaf, leaf_log2_min_side};
@@ -25,44 +20,6 @@ use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::quality_cap::residual_sigma;
 use crate::references::ReferencePool;
-use crate::structure::FrameReferences;
-
-impl<B: CodecBackend> super::Encoder<B> {
-    /// Whether planning frame `index` (`planned` its references, `key`
-    /// whether it is scheduled a key) may read its motion block by block
-    /// (`MotionAnalysis::scene_blocks`), known before its analysis: the
-    /// analyzer then matches the frame's blocks source against source (`Analyzer::set_scene_matches`, a pass no
-    /// other frame pays). The readers and their switches:
-    ///
-    /// - layer propagation (`layers.propagation`): every inter frame of a
-    ///   period (`BlockAq::reads_scene_blocks`);
-    /// - base MC concentration (`rate.base_mc_aq_qp`, rate control only):
-    ///   cadence base frames after the third;
-    /// - first-key refinement (`rate.first_key_refine_qp`, rate control
-    ///   only): the frame or two after the first key that refine it.
-    ///
-    /// Each test is the reader's own, less what only the frame's plan knows
-    /// (a forced quantizer, the camera's motion, a scene cut): a frame that
-    /// then does not read costs its matches, no reader goes without.
-    pub(super) fn reads_scene_blocks(
-        &self,
-        index: u64,
-        planned: &FrameReferences,
-        key: bool,
-    ) -> bool {
-        let Some(aq) = self.layer.aq.as_ref().filter(|_| !key) else {
-            return false;
-        };
-        let position = planned.position;
-        let rate_controlled = self.layer.rate_control.as_ref().is_some_and(|controller| {
-            let concentrates = self.layer.base_mc_aq_qp > 0.
-                && index > BASE_MC_FIRST_FRAME
-                && self.is_cadence_base(index, position);
-            concentrates || controller.first_key_refine_pass().is_some()
-        });
-        rate_controlled || aq.reads_scene_blocks(self.propagation_period(position))
-    }
-}
 
 /// The analysis SADs of square leaf `block` at the zero vector and at its
 /// search vector (`search_vector`), where the frame's analysis measured
