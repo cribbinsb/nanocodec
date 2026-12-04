@@ -6,6 +6,8 @@ next steps, gotchas, and where its worktree/build dir is.
 
 Latest continuation and experiment state: [overnight.md](overnight.md).
 
+Source-history removal (reference validity from the reconstruction, step 1 landed; reviewer notes; step 2 next): [source-history-removal.md](source-history-removal.md).
+
 VMAFx on the GPU (our patches, scoring servers, frame-0 fix, throughput and where the time goes): [vmafx-gpu.md](vmafx-gpu.md).
 
 Long-held second reference for fixed cameras (`refs.second_hold`, reach per codec, usage and re-arm rules; fixed-QP gain vs CBR result): [background-reference.md](background-reference.md).
