@@ -14,10 +14,14 @@ on a moving clip so it can be judged against what it bought.
 | f6cadbce6 | a skip run's reconstruction is one `Dsp::copy_plane` rectangle per plane (`skip_run.rs::copy_run`) | -0.28 / -0.12 / +0.06 % |
 
 Under review: `Encoder::set_rate_trace` and `RateController::reads_spatial_hint`: the
-spatial complexity hint (a `1 + sqrt` per 8x8 block) is measured only for keys, inter frames
-before the inter model is observed, and when the rate trace is on (the CLI turns it on with
-`--rate-log`). -0.47 % whole-encode instructions at 30 frames (733.7 M -> 730.2 M), streams
-and rate log identical (apart from `encode_us`), preset_identity 198/198.
+spatial complexity hint (a `1 + sqrt` per 8x8 block) is measured for keys, for inter frames
+before the inter model is observed, and on every frame while the rate trace is on. A Rust
+`Encoder` keeps the trace on by default (`RatePlanTrace::spatial_hint` is public since
+v0.12.0); the CLI sets it from `--rate-log`, and the C ABI and web constructors, which
+expose no spatial-hint field, turn it off (test:
+`rate_trace_reports_the_spatial_hint_unless_turned_off` in nc-h264). CLI without a rate log:
+-0.47 % whole-encode instructions at 30 frames (733.7 M -> 730.2 M), streams and rate log
+identical (apart from `encode_us`), preset_identity 198/198.
 
 ## Call counts per frame, v0.11 (c6e29916d) against main (e136715a2)
 
