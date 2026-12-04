@@ -9,8 +9,8 @@ RUN_DIR holds the plan's `jobs.json` and `manifest.json`, and one directory per 
 encoded, decoded or measured here. Its checks refuse the whole report (section 10):
 
   - V13 every planned point of every series has an encode record and a score record;
-  - V23 every score was taken from a stream that series' boxes coded (the stream's SHA-256 is
-        among that series' encode records), so no series borrows another's quality;
+  - V23 every score was taken from the stream its own job's encode record in that series
+        holds (the same SHA-256), so no series or job borrows another's quality;
   - V6  each series' canary times at the middle and end are within CANARY_SET of the start
         (geometric mean) and each canary encoder within CANARY_ONE;
   - V14 the curve rules of section 9 and the clip sets: a family without a BD on a clip
@@ -311,13 +311,16 @@ def load_series(run: Path, jobs: dict[str, dict], check_speed: bool = True,
                         "no valid time"
                     coded[r["id"]] = {**r, "untimed": True, "untimed_reason": why}
             encodes = list(encodes) + [r for r in coded.values() if r.get("untimed")]
-        hashes = {r["stream_sha256"] for r in encodes}
         points = {}
         for job_id, enc in coded.items():
             score = scores.get(job_id)
             if score is None or "refused" in score:
                 continue
-            if score["series"] != series or score["stream_sha256"] not in hashes:
+            # per job: the score's stream is the stream of the encode record merged below (a
+            # series-wide check took job B's score for job A, then merged it over A's record:
+            # external review of the curve check, 2026-12-04); jobs whose streams are
+            # identical still pass, each against its own record
+            if score["series"] != series or score["stream_sha256"] != enc["stream_sha256"]:
                 raise ReportRefusal(f"V23: {series}: {job_id} was scored from another stream")
             points[job_id] = with_window_pooled({**jobs[job_id], **enc, **score})
             if enc.get("untimed"):

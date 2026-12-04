@@ -205,6 +205,35 @@ def test_a_borrowed_score_is_refused(tmp_path):
         report.report(run)
 
 
+def test_a_score_of_another_jobs_stream_is_refused(tmp_path):
+    """Both scores naming job B's stream, B's encode in the same series: the series-wide check
+    passed it and gave job A B's quality (external review of the curve check, 2026-12-04)."""
+    run = make_run(tmp_path, {**{z: 0.0 for z in ZEROS}, "ours": 0.3})
+    path = run / "series" / "c8a" / "scores.jsonl"
+    scores = [json.loads(x) for x in path.read_text().splitlines()]
+    scores[-1]["stream_sha256"] = scores[-2]["stream_sha256"]
+    path.write_text("\n".join(map(json.dumps, scores)))
+    with pytest.raises(report.ReportRefusal, match="V23"):
+        report.report(run)
+
+
+def test_jobs_with_identical_streams_keep_their_points(tmp_path):
+    run = make_run(tmp_path, {**{z: 0.0 for z in ZEROS}, "ours": 0.3})
+    series = run / "series" / "c8a"
+    rows = {}
+    for name in ("encodes.jsonl", "scores.jsonl"):
+        rows[name] = [json.loads(x) for x in (series / name).read_text().splitlines()]
+    shared = "one stream coded by two jobs"
+    for r in rows["scores.jsonl"][-2:] + [r for r in rows["encodes.jsonl"]
+                                          if r["id"] in {s["id"] for s in
+                                                         rows["scores.jsonl"][-2:]}]:
+        r["stream_sha256"] = shared
+    for name, records in rows.items():
+        (series / name).write_text("\n".join(map(json.dumps, records)))
+    s = report.report(run)["series"]["c8a"]
+    assert s["families"]["ours"]["bd"]["j"]["mean"] == pytest.approx(-30, abs=0.5)
+
+
 def test_canary_drift_refuses_the_box_and_its_points_lose_only_their_speed(tmp_path):
     """V6 refuses the drifting box: its times are discarded. Its points keep their streams
     and scores, so they count for quality and BD, are left out of speed and are listed with
