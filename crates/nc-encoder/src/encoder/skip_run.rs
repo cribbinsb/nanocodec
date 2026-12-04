@@ -165,11 +165,11 @@ impl<B: CodecBackend> Encoder<B> {
             return false;
         }
         let static_block = is_static::<B>(&self.static_evidence, sb);
-        static_block
-            && self.leaf_qp_offset(sb) >= 0
-            && self
-                .refined_skip(sb, frame, static_block, run.count)
-                .is_some()
+        let Some(skip) = self.refined_skip(sb, frame, None, (static_block, run.count)) else {
+            return false;
+        };
+        self.note_noise_skip(sb, skip);
+        true
     }
 
     /// Superblock `sb` joins `run`, its partition and decision recorded for

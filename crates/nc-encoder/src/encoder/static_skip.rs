@@ -146,6 +146,9 @@ pub(super) struct EarlyStatic {
     /// with the block (derived per macroblock they were 0.24 M
     /// instructions of an H.264 veryfast base frame, callgrind).
     bounds: [Option<(StaticScales, u32, Option<StaticBounds>)>; 2],
+    /// Whether the frame's camera is still: the refined fast path, like
+    /// the early test, offers nothing on a moving camera.
+    still_camera: bool,
 }
 
 impl EarlyStatic {
@@ -163,6 +166,7 @@ impl EarlyStatic {
         self.bypassed.clear();
         self.columns = 0;
         self.bounds = [None; 2];
+        self.still_camera = false;
         let Some((scene, residual)) = frame else {
             return;
         };
@@ -173,6 +177,7 @@ impl EarlyStatic {
         {
             return;
         }
+        self.still_camera = true;
         // Residual: which superblocks did the search itself leave at the zero
         // vector (its path, whatever evidence its gate judged)?
         let Some(sb) = residual.superblocks() else {
@@ -338,7 +343,12 @@ impl<B: CodecBackend> Encoder<B> {
         (source, reference, recon): (&Source<'_>, &Picture, Option<&mut Picture>),
         (static_block, after_run): (bool, usize),
     ) -> Option<AcceptedSkip> {
-        if let Some(skip) = self.refined_skip(node, frame, static_block, after_run) {
+        if let Some(skip) = self.refined_skip(
+            node,
+            frame,
+            Some((source, reference)),
+            (static_block, after_run),
+        ) {
             return Some(skip);
         }
         let params = &self.frame_decision_params;
@@ -415,26 +425,55 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         node: &Block,
         frame: &FrameInputs<'_>,
-        static_block: bool,
-        after_run: usize,
+        pictures: Option<(&Source<'_>, &Picture)>,
+        (static_block, after_run): (bool, usize),
     ) -> Option<AcceptedSkip> {
-        let params = &self.frame_decision_params;
-        if !static_block || params.refined_skip < 0.5 || !self.static_evidence.refined() {
+        let params = self.frame_decision_params;
+        // Offered on the refined rule's evidence alone, on a still camera
+        // (a flat area passes the zero-vector tests while the camera
+        // moves, as for the early test), at no finer quantizer than the
+        // frame's the rule judged it at.
+        if !static_block
+            || params.refined_skip < 0.5
+            || !self.static_evidence.refined()
+            || !self.early_static.still_camera
+            || self.leaf_qp_offset(node) < 0
+        {
             return None;
         }
-        // The codec's own skip: only where its skip vector is zero.
-        let vector = self.backend.skip_vector(node, after_run);
-        if vector.unwrap_or(Mv::ZERO) != Mv::ZERO {
+        // The codec's own skip, at the zero vector: `None` is no such skip
+        // here (another reference, a bi-predicted merge candidate).
+        if self.backend.skip_vector(node, after_run) != Some(Mv::ZERO) {
             return None;
         }
-        // Chroma: the stored cells, against the reference the skip copies.
+        // Chroma: the stored cells, against the reference the skip copies;
+        // where they do not settle it, the chroma 4x4 test on the samples
+        // when they are at hand.
         let limits = self.static_limits([1.0, params.static_skip_chroma_scale])?;
-        let cells = frame
+        let stored = frame
             .pre
             .filter(|_| frame.on_reference)
-            .and_then(|pre| pre.residual().chroma_cells())?;
-        let within = static_test::stored_chroma_cells_implied(node, cells, limits);
-        (within == Some(Some(true))).then(AcceptedSkip::default)
+            .and_then(|pre| pre.residual().chroma_cells())
+            .and_then(|cells| static_test::stored_chroma_cells_implied(node, cells, limits))
+            .flatten();
+        let chroma = stored.or_else(|| {
+            let (source, reference) = pictures?;
+            static_test::planes_within(
+                &self.dsp,
+                node,
+                source,
+                reference,
+                SkipPlanes::Chroma,
+                limits,
+            )
+        });
+        // Counted with the noise skips for rate control's skip-aware
+        // budget where the preset keeps that share (`decision.noise_skip`):
+        // a refined block is at least as cheap as a noise-skipped one.
+        (chroma == Some(true)).then(|| AcceptedSkip {
+            within_noise: params.noise_skip > 0.,
+            ..AcceptedSkip::default()
+        })
     }
 
     /// Whether an early offer at the zero candidate passes the static

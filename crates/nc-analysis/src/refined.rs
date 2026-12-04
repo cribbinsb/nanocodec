@@ -30,8 +30,9 @@
 //! 16 -> 72 % on a dark video call).
 //!
 //! **Noise floor.** Sensor noise alone never makes a still block
-//! "moving": the limit per luma sample is at least the scene's static
-//! limit per level sample (`scene_change.rs`: its margin, clamp and the
+//! "moving": the step term per luma sample is at least the scene's static
+//! limit per level sample (the luma term of a dark cell still holds below
+//! it, "Dark and low-light content") (`scene_change.rs`: its margin, clamp and the
 //! level noise estimate `sigma_L`), read per luma sample. A correlated
 //! change (motion) keeps its size through the 2x2 mean, so this floor
 //! admits the same motion the scene's rule does; uncorrelated luma noise
@@ -128,8 +129,8 @@ pub struct RefinedRule {
     /// The fraction of a cell's mean luma its change per luma sample may
     /// reach (0: none).
     luma_fraction: f32,
-    /// The least limit per luma sample: the scene's static limit for the
-    /// source's noise.
+    /// The noise floor per luma sample: the scene's static limit for the
+    /// source's noise (it lifts the step term, never the luma term).
     noise_floor: f32,
 }
 
@@ -164,7 +165,12 @@ impl RefinedRule {
         let luma_per_sum = (self.luma_fraction * f32::from(LUMA_ONE)).round() as u16;
         RefinedLimit {
             step: clamp((self.fraction * step).max(self.noise_floor)),
-            floor: clamp(self.noise_floor),
+            // The luma term holds below the noise floor: on dark, noisy
+            // content (low light) the floor reached 6.8 a sample at
+            // sigma_L 2, twice the luma term at mean luma 30, and would
+            // have admitted a coherent gain change of 4 a sample (review,
+            // 2026-12-04). One level a sample is the least limit.
+            floor: clamp(0.0),
             luma_per_sum: if luma_per_sum == 0 {
                 LUMA_OFF
             } else {
@@ -181,12 +187,13 @@ const LUMA_ONE: u16 = 256;
 const LUMA_OFF: u16 = u16::MAX;
 
 /// The largest zero-vector luma SAD of a refined 8x8 cell at one step:
-/// `max(floor, min(step, luma fraction x the cell's sample sum))`.
+/// `max(one level a sample, min(step and noise floor, luma fraction x the
+/// cell's sample sum))`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RefinedLimit {
     /// The step term (with the noise floor), an 8x8 SAD.
     step: u16,
-    /// The noise floor alone, an 8x8 SAD: no cell is held under it.
+    /// The least limit, an 8x8 SAD: one level a sample.
     floor: u16,
     /// The luma fraction in 1/256 steps ([`LUMA_OFF`]: none).
     luma_per_sum: u16,
@@ -228,16 +235,29 @@ mod tests {
     fn noise_alone_never_makes_a_still_block_moving() {
         // An unknown step leaves the noise floor: sigma_L 1.0 gives the
         // scene's limit, 3 x 1.128 = 3.384 per sample.
-        let limit = RefinedRule::new(0.15, 0.1, 1.0).at(0.0);
+        let limit = RefinedRule::new(0.15, 0.0, 1.0).at(0.0);
         assert_eq!(limit.step_sad(), (3.384f32 * 64.0) as u16);
-        // A black cell is still held to the noise floor, not to zero.
-        assert!(limit.admits(216, 0) && !limit.admits(217, 0));
+        assert!(limit.admits(216, 100 * 64) && !limit.admits(217, 100 * 64));
+        // A black cell is held to one level a sample, not to zero.
+        let dark = RefinedRule::new(0.15, 0.1, 1.0).at(0.0);
+        assert!(dark.admits(64, 0) && !dark.admits(65, 0));
     }
 
     #[test]
     fn the_clamp_bounds_both_terms() {
         assert_eq!(RefinedRule::new(0.15, 0.0, 0.0).at(0.0).step_sad(), 64);
         assert_eq!(RefinedRule::new(0.15, 0.0, 0.0).at(1000.0).step_sad(), 640);
+    }
+
+    #[test]
+    fn noise_does_not_lift_a_dark_cell_over_its_luma() {
+        // Low light: mean luma 30, level noise sigma 2 (a floor of 6.8 a
+        // sample), a coarse step: a coherent gain change of 4 a sample
+        // (SAD 256) is over the luma term's 3 a sample (195) and not
+        // refined.
+        let limit = RefinedRule::new(0.3, 0.1, 2.0).at(40.0);
+        assert!(!limit.admits(256, 30 * 64));
+        assert!(limit.admits(195, 30 * 64));
     }
 
     #[test]

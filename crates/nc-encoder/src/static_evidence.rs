@@ -221,6 +221,8 @@ impl StaticEvidence {
             return;
         }
         let state = if copy { Coded::Copy } else { Coded::Other };
+        // A block narrower than a cell shares it: a cell any of whose
+        // blocks was coded otherwise is never a still neighbour.
         let (c0, r0) = (x >> PRE_ANALYSIS_BLOCK_LOG2, y >> PRE_ANALYSIS_BLOCK_LOG2);
         let cols = (extent.0 >> PRE_ANALYSIS_BLOCK_LOG2).max(1);
         let rows = (extent.1 >> PRE_ANALYSIS_BLOCK_LOG2).max(1);
@@ -228,7 +230,9 @@ impl StaticEvidence {
         for r in r0..(r0 + rows).min(self.rows) {
             let start = r * self.cols;
             for cell in start + columns.start..start + columns.end {
-                self.write(cell, state);
+                if !(state == Coded::Copy && self.coded[cell] == Coded::Other) {
+                    self.write(cell, state);
+                }
             }
         }
     }
