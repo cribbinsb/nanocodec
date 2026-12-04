@@ -179,7 +179,7 @@ STRUCTURE = Target(
     summary="the scene-level structure limits (adaptive layering, cadence gate, static rule)",
     parameters=("layers.adaptive_max_camera_motion", "layers.adaptive_max_compensable",
                 "layers.adaptive_max_static", "layers.adaptive_max_noise_residual",
-                "layers.adaptive_noise_compensable", "layers.adaptive_max_camera_jitter",
+                "layers.adaptive_noise_max_motion", "layers.adaptive_max_camera_jitter",
                 "layers.adaptive_max_repeat_share", "rate.cadence_max_camera_motion",
                 "rate.cadence_max_compensable"),
     datasets=("structure-labels",),

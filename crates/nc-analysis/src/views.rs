@@ -29,6 +29,7 @@ use crate::chroma_cells::ChromaCells;
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
 use crate::motion::{AggregatedBlock, BLOCK, MotionBlock, SB, SB_LOG2, SbSearch, SbStats};
+use crate::motion_analysis::StillEvidence;
 use crate::mv::Mv;
 use crate::preanalysis::{BLOCK_LOG2, BlockStats, PreAnalysis};
 use crate::still::StillMap;
@@ -226,28 +227,20 @@ impl<'a> Scene<'a> {
         self.motion.map(|motion| motion.global)
     }
 
-    /// The level SAD per level sample that motion compensation leaves of
-    /// the whole frame's change (the scene-cut test's inter cost).
-    #[must_use]
-    pub fn compensated_change(self) -> Option<f32> {
-        self.motion
-            .and_then(|motion| motion.compensated_change(self.pre))
-    }
-
-    /// The scene's level SAD per level sample on the blocks the search
-    /// found stationary: the temporal noise of a still scene; `None` where
-    /// too few blocks were searched to tell (the noisy-still gate then
-    /// does not fire).
+    /// The level SAD per level sample that motion compensation leaves:
+    /// the temporal noise of a still scene.
     #[must_use]
     pub fn noisy_still_residual(self) -> Option<f32> {
-        self.motion.and_then(MotionAnalysis::noisy_still_residual)
+        self.motion
+            .and_then(|motion| motion.noisy_still_residual(self.pre))
     }
 
-    /// The share of the frame's blocks the search found moving coherently:
-    /// the evidence against a still scene.
+    /// What the full-pel search found about whether the scene is still
+    /// (`StillEvidence`): `None` where it was not counted (the encoder did
+    /// not ask, or the frame was not searched).
     #[must_use]
-    pub fn supported_motion(self) -> Option<f32> {
-        self.motion.and_then(MotionAnalysis::supported_motion)
+    pub fn still_evidence(self) -> Option<StillEvidence> {
+        self.motion.and_then(|motion| motion.still_evidence)
     }
 
     /// The change at the zero vector of every block in a superblock whose

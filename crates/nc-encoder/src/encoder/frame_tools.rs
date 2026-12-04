@@ -210,6 +210,13 @@ impl<B: CodecBackend> Encoder<B> {
         // root of the frame's squared-error λ; it audits base frames.
         analyzer.set_mv_cost_per_bit(self.backend.lambda().max(0.0).sqrt());
         analyzer.set_audit_frame(role == FrameRole::Base && !key);
+        // The noisy-still gate samples only frames analysed against their
+        // immediate predecessor; nothing is counted where no gate reads it.
+        let reads = self.spatial.as_ref().map_or_else(
+            || self.structure.reads_still_evidence(),
+            |spatial| spatial.structure.reads_still_evidence(),
+        );
+        analyzer.set_motion_evidence(reads && planned.reference.distance == 1);
     }
 
     /// The motion search settings of frames of `role` when they differ from

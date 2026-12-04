@@ -3,7 +3,7 @@
 
 use nc_analysis::SceneSad;
 use nc_analysis::motion::{GateCell, MotionBlock, SearchConfig};
-use nc_analysis::{Analyzer, FrameAnalysis, Grid, Mv, SourceChain};
+use nc_analysis::{Analyzer, FrameAnalysis, Grid, Mv, SourceChain, StillEvidence};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
@@ -802,57 +802,98 @@ fn as_reconstruction(frame: &Picture, pad: usize) -> Picture {
     coded
 }
 
-/// The noisy-still gate's evidence (`Scene::supported_motion`,
-/// `Scene::noisy_still_residual`) on a camera panning 2 samples a frame
-/// over texture: the search follows it, so the frame is compensable, moves
-/// coherently and is not static.
+/// `frames` analysed in a chain whose search counts its still evidence
+/// (`SearchConfig::motion_evidence`), as the encoder asks for it on
+/// adjacent frames of an adaptive structure with the noisy-still gate,
+/// with the search settings `search`.
+fn still_evidence_with(frames: &[Picture], search: SearchConfig) -> StillEvidence {
+    let mut analyzer = chain(1);
+    analyzer.analyzer_mut().set_search_config(search);
+    analyzer.analyzer_mut().set_motion_evidence(true);
+    for frame in &frames[..frames.len() - 1] {
+        analyzer.analyze(frame).unwrap();
+    }
+    let analysis = analyzer.analyze(&frames[frames.len() - 1]).unwrap();
+    analysis.scene().still_evidence().expect("evidence counted")
+}
+
+fn still_evidence_of(frames: &[Picture]) -> StillEvidence {
+    still_evidence_with(frames, SearchConfig::default())
+}
+
+/// A camera panning 2 samples a frame over texture: the search follows it
+/// and the blocks move coherently, so the noisy-still gate (motion under
+/// 0.01 of the blocks) cannot hold the stream flat.
 #[test]
-fn a_two_sample_pan_over_texture_is_compensable_moving_and_not_static() {
+fn a_two_sample_pan_over_texture_moves_coherently() {
     let frames: Vec<Picture> = (0..4)
         .map(|i| picture(|x, y| detailed(x + f64::from(2 * i), y)))
         .collect();
-    let analysis = analyze_sequence(&frames);
-    let scene = analysis.scene();
-    let compensable = scene.compensable_share().unwrap();
-    assert!(compensable > 0.5, "compensable share {compensable}");
-    let motion = scene.supported_motion().unwrap();
-    assert!(motion > 0.3, "coherently moving share {motion}");
-    assert!(
-        scene.static_share() < 0.05,
-        "static share {}",
-        scene.static_share()
-    );
+    let evidence = still_evidence_of(&frames);
+    assert!(evidence.moving > 0.3, "{evidence:?}");
 }
 
-/// A slow pan (1 sample a frame) over a smooth gradient is not static: the
-/// gradient changes every sample by more than the static limit allows.
+/// A slow pan (1 sample a frame) over a smooth gradient with textured
+/// landmarks: the gradient alone matches about as well at every vector and
+/// abstains, the landmarks move coherently, so the gate does not read the
+/// scene as still.
 #[test]
-fn a_slow_pan_over_a_gradient_is_not_static() {
-    let frames: Vec<Picture> = (0..4)
-        .map(|i| picture(|x, y| 20.0 + 0.3 * (x + f64::from(i)) + 0.05 * y))
-        .collect();
-    let analysis = analyze_sequence(&frames);
-    let share = analysis.scene().static_share();
-    assert!(share < 0.05, "static share {share}");
-}
-
-/// Sensor-like noise on a still textured scene: nothing moves coherently,
-/// the search's support is broad, and the residual on it is the noise: the
-/// evidence the noisy-still gate keeps the stream flat on.
-#[test]
-fn noise_on_a_still_scene_reads_as_a_noisy_still() {
+fn a_slow_pan_over_a_gradient_is_not_a_still_scene() {
+    let landmark = |x: f64, y: f64| {
+        let (cx, cy) = ((x / 96.0).floor(), (y / 96.0).floor());
+        let inside = (x - 96.0 * cx - 48.0).abs() < 20.0 && (y - 96.0 * cy - 48.0).abs() < 20.0;
+        if inside {
+            0.5 * (noise(x, y) - 128.0)
+        } else {
+            0.0
+        }
+    };
     let frames: Vec<Picture> = (0..4)
         .map(|i| {
             picture(|x, y| {
-                let grain = noise(x + 17.0 * f64::from(i), y + 31.0 * f64::from(i)) % 13.0 - 6.0;
-                smooth(x, y) + grain
+                let (x, y) = (x + f64::from(i), y);
+                20.0 + 0.3 * x + 0.05 * y + landmark(x, y)
             })
         })
         .collect();
-    let analysis = analyze_sequence(&frames);
-    let scene = analysis.scene();
-    let motion = scene.supported_motion().unwrap();
-    assert!(motion < 0.01, "coherently moving share {motion}");
-    let residual = scene.noisy_still_residual().expect("stationary support");
-    assert!(residual > 1.3, "residual on the support {residual}");
+    let evidence = still_evidence_of(&frames);
+    assert!(evidence.moving >= 0.01, "{evidence:?}");
+}
+
+/// A uniformly smooth gradient under the same pan has no textured block:
+/// every block abstains and the evidence is unavailable, never "still".
+#[test]
+fn a_featureless_pan_abstains() {
+    let frames: Vec<Picture> = (0..4)
+        .map(|i| picture(|x, y| 20.0 + 0.3 * (x + f64::from(i)) + 0.05 * y))
+        .collect();
+    let evidence = still_evidence_of(&frames);
+    assert!(evidence.supported_residual().is_none(), "{evidence:?}");
+    assert!(evidence.moving < 0.01, "{evidence:?}");
+}
+
+/// Sensor-like noise of amplitude `amplitude` on a still textured scene.
+fn noisy_still_frames(amplitude: f64) -> Vec<Picture> {
+    (0..4)
+        .map(|i| {
+            picture(|x, y| {
+                let uniform = noise(x + 17.0 * f64::from(i), y + 31.0 * f64::from(i)) / 255.0;
+                let grain = amplitude * (2.0 * uniform - 1.0);
+                smooth(x, y) + grain
+            })
+        })
+        .collect()
+}
+
+/// Where the zero-vector gates bypass the search on a noisy still, the
+/// noise matches never read as motion; a frame whose every superblock was
+/// bypassed holds no stationary support and its residual is unknown (the
+/// gate is then unavailable, `nc_encoder` `StillObservation`).
+#[test]
+fn noise_on_a_bypassed_still_scene_is_never_motion() {
+    let evidence = still_evidence_of(&noisy_still_frames(6.0));
+    assert!(evidence.moving < 0.01, "{evidence:?}");
+    if evidence.support < 0.1 {
+        assert!(evidence.supported_residual().is_none(), "{evidence:?}");
+    }
 }

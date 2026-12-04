@@ -9,7 +9,7 @@ use crate::layer::LayerPosition;
 use crate::ltr::LtrAction;
 use crate::qp_cadence::{CadenceRole, MotionHint};
 use crate::scene::FrameCosts;
-use crate::structure::{FrameReferences, MotionSignal};
+use crate::structure::{FrameReferences, MotionSignal, StillObservation};
 use nc_analysis::global::GlobalMotion;
 use nc_analysis::{Analyzer, FrameAnalysis, Scene};
 
@@ -320,8 +320,16 @@ pub(super) fn motion_signal(
         still_fraction: scene.still().map(|still| still.fraction),
         repeat: frame.repeat,
         static_fraction: adjacent.then(|| scene.static_share()).flatten(),
-        residual: adjacent.then(|| scene.noisy_still_residual()).flatten(),
-        motion: adjacent.then(|| scene.supported_motion()).flatten(),
+        still: adjacent
+            .then(|| scene.still_evidence())
+            .flatten()
+            .map(|evidence| match evidence.supported_residual() {
+                Some(residual) => StillObservation::Measured {
+                    motion: evidence.moving,
+                    residual,
+                },
+                None => StillObservation::Unavailable,
+            }),
     })
 }
 

@@ -243,6 +243,8 @@ impl AnalysisParams {
             },
             // Frame-dependent: the frame's λ, set per frame.
             mv_cost_per_bit: 0.0,
+            // Frame-dependent: set per frame (`Analyzer::set_motion_evidence`).
+            motion_evidence: false,
         }
         .clamped()
     }

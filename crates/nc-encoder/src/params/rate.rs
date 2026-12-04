@@ -18,9 +18,9 @@ param_group! {
             "1 also gives the full cadence to frames with little camera motion and a low compensable share (clean low-motion scenes whose still-block share is low, e.g. conference); 0 scales it by the still share alone",
         cadence_max_camera_motion: 2.0, [0.0, 16.0],
             "motion gate: camera motion (luma samples per frame) at which it stops adding strength (full below 75% of it): higher keeps the cadence under more camera motion",
-        // 0.68: the layer gate's limit in the unit of
+        // 0.40: the layer gate's limit in the unit of
         // `Scene::compensable_share` (`layers.adaptive_max_compensable`).
-        cadence_max_compensable: 0.68, [0.0, 1.0],
+        cadence_max_compensable: 0.40, [0.0, 1.0],
             "motion gate: compensable share of the frame difference at which it stops adding strength (full below 75% of it): higher keeps the cadence on more compensable motion",
         cadence_leaf_penalty: 1.0, [0.0, 6.0],
             "QP units coarser on odd-position P frames: higher saves bits on frames nothing at base level refers back to",

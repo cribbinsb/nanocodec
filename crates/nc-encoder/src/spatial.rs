@@ -590,6 +590,13 @@ impl SpatialStructure {
         self.temporal[0].reads_repeats()
     }
 
+    /// Whether adaptive temporal gating reads the base analyzer's still
+    /// evidence ([`TemporalStructure::reads_still_evidence`]).
+    #[must_use]
+    pub fn reads_still_evidence(&self) -> bool {
+        self.temporal[0].reads_still_evidence()
+    }
+
     /// Whether losing `spatial_id` (`0..num_layers`) on `tu_index` breaks future
     /// references of `spatial_id` and is not already covered by an earlier or
     /// pending repair.

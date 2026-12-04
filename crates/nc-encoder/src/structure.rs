@@ -180,9 +180,10 @@ pub struct AdaptiveRule {
     /// but its worst 1% of windows lost 11%; up to a jitter of 2 the gain
     /// stayed (-6.8%) and the worst windows held (+0.6%).
     pub max_camera_jitter: f32,
-    /// Largest motion-compensated residual (`MotionSignal::residual`, a
-    /// level SAD per level sample, running average) of a layered mini-GOP whose
-    /// share of coherently moving blocks is below [`AdaptiveRule::noise_max_motion`]; at
+    /// Largest residual on the stationary support
+    /// ([`StillObservation::Measured`], running average) of a layered
+    /// mini-GOP whose share of coherently moving blocks is below
+    /// [`AdaptiveRule::noise_max_motion`]; at
     /// or above [`NOISE_RESIDUAL_OFF`] the gate is off. Such a scene is
     /// still but its frame difference is large temporal noise that no
     /// reference predicts, so the better-funded base layer passes nothing
@@ -190,9 +191,8 @@ pub struct AdaptiveRule {
     /// (residual 2.3-2.5, compensable 0.08) lost 1-10% `J_real` with L1T3
     /// in every gated preset, while the quieter `fit_static_otw399` (1.3-1.5,
     /// same compensable share) gained 5-15% (`docs/handoff/hierarchical-p.md`
-    /// "Layer gate re-fit"; residuals in the luma SAD per pixel of that
-    /// time, half a unit above today's level SAD per level sample at the
-    /// noise floor).
+    /// "Layer gate re-fit"). While the observation is unavailable
+    /// ([`StillObservation::Unavailable`]) the gate does not veto.
     pub max_noise_residual: f32,
     /// Largest inheritance loss (`inheritance.rs`: luma dB the other frames
     /// of a mini-GOP lose against its high-quality frame per QP unit
@@ -205,8 +205,8 @@ pub struct AdaptiveRule {
     /// 3 of 13 at or above (mean +6.8%). A scene not yet measured stays
     /// flat: a flat mini-GOP with a cadence measures it.
     pub max_inheritance_loss: f32,
-    /// Share of blocks moving coherently (`MotionSignal::motion`, running
-    /// average) below which the residual gate applies: moving content has
+    /// Share of blocks moving coherently ([`StillObservation::Measured`],
+    /// running average) below which the residual gate applies: moving content has
     /// a large residual too, and gains from layering.
     pub noise_max_motion: f32,
     /// A flat stream switches to layering only below this fraction of both
@@ -275,15 +275,33 @@ pub struct MotionSignal {
     /// predecessor (`None` over longer distances, where fewer blocks pass
     /// as static).
     pub static_fraction: Option<f32>,
-    /// The scene's motion-compensated residual per level sample of a frame
-    /// analysed against its immediate predecessor
-    /// (`Scene::noisy_still_residual`; `None` over longer distances,
-    /// where it is not comparable).
-    pub residual: Option<f32>,
-    /// Share of a frame's blocks the search found moving coherently
-    /// (`Scene::supported_motion`) when analysed against its immediate
-    /// predecessor: the noisy-still gate's evidence against a still scene.
-    pub motion: Option<f32>,
+    /// The noisy-still gate's joint observation of a frame analysed against
+    /// its immediate predecessor ([`StillObservation`]); `None` over longer
+    /// distances, which are deliberately not sampled and leave the gate's
+    /// last adjacent decision as it was.
+    pub still: Option<StillObservation>,
+}
+
+/// What one adjacent frame tells the noisy-still gate: its two readings
+/// come from one measurement (`nc_analysis::StillEvidence`) and are kept
+/// together, so that missing evidence never leaves one stale beside a
+/// fresh other.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StillObservation {
+    /// Too little stationary support to read the residual: the gate is
+    /// unavailable (does not veto) until a measured frame arrives.
+    Unavailable,
+    /// The share of blocks moving coherently and the residual on the
+    /// stationary support.
+    Measured { motion: f32, residual: f32 },
+}
+
+/// Running averages of the noisy-still gate's joint observation, started
+/// by the first measured frame after the gate was last unavailable.
+#[derive(Debug, Clone, Copy, Default)]
+struct StillTrend {
+    motion: Average,
+    residual: Average,
 }
 
 /// An L1T3 camera-motion limit at or above this switches that gate off.
@@ -323,11 +341,11 @@ impl Average {
 struct MotionTrend {
     camera_motion: Average,
     compensable: Average,
-    motion: Average,
     still_fraction: Average,
     repeat_share: Average,
     static_fraction: Average,
-    residual: Average,
+    /// The noisy-still gate's observation (`None`: unavailable).
+    still: Option<StillTrend>,
     /// `None` until two distance-1 frames two apart have been seen (the
     /// jitter gate keeps the stream flat until then).
     camera_jitter: Option<f32>,
@@ -433,6 +451,14 @@ impl TemporalStructure {
             .is_some_and(|rule| rule.max_repeat_share < 1.0)
     }
 
+    /// Whether the adaptive rule's noisy-still gate reads
+    /// [`MotionSignal::still`] (the analysis counts its evidence only then).
+    #[must_use]
+    pub fn reads_still_evidence(&self) -> bool {
+        self.adaptive
+            .is_some_and(|rule| rule.max_noise_residual < NOISE_RESIDUAL_OFF)
+    }
+
     /// The stream's inheritance loss so far (`Inheritance::loss`), for the
     /// inheritance gate of an adaptive structure.
     pub fn observe_inheritance(&mut self, loss: Option<f32>) {
@@ -462,11 +488,14 @@ impl TemporalStructure {
         if let Some(fraction) = signal.static_fraction {
             trend.static_fraction.add(fraction);
         }
-        if let Some(residual) = signal.residual {
-            trend.residual.add(residual);
-        }
-        if let Some(motion) = signal.motion {
-            trend.motion.add(motion);
+        match signal.still {
+            None => {}
+            Some(StillObservation::Unavailable) => trend.still = None,
+            Some(StillObservation::Measured { motion, residual }) => {
+                let still = trend.still.get_or_insert_with(StillTrend::default);
+                still.motion.add(motion);
+                still.residual.add(residual);
+            }
         }
         if let Some(repeat) = signal.repeat {
             trend.repeat_share.add(if repeat { 1.0 } else { 0.0 });
@@ -498,8 +527,10 @@ impl TemporalStructure {
                 // A limit of 1 on a fraction is off (no margin either).
                 let below = |value: f32, limit: f32| limit >= 1.0 || value <= limit * scale;
                 let noisy_still = rule.max_noise_residual < NOISE_RESIDUAL_OFF
-                    && self.trend.motion.value() < rule.noise_max_motion
-                    && self.trend.residual.value() > rule.max_noise_residual * scale;
+                    && self.trend.still.is_some_and(|still| {
+                        still.motion.value() < rule.noise_max_motion
+                            && still.residual.value() > rule.max_noise_residual * scale
+                    });
                 let layered = self.trend.seen
                     && self.trend.camera_motion.value() <= rule.max_camera_motion * scale
                     && self.trend.compensable.value() <= rule.max_compensable * scale
@@ -778,8 +809,7 @@ mod tests {
             still_fraction: Some(0.0),
             repeat: None,
             static_fraction: None,
-            residual: None,
-            motion: None,
+            still: None,
         };
         let panning = MotionSignal {
             camera_motion: 8.0,
@@ -787,8 +817,7 @@ mod tests {
             still_fraction: Some(0.0),
             repeat: None,
             static_fraction: None,
-            residual: None,
-            motion: None,
+            still: None,
         };
         let mut s = TemporalStructure::adaptive(3, rule);
         let mut layers = Vec::new();
@@ -834,8 +863,7 @@ mod tests {
                     still_fraction: Some(0.0),
                     repeat: None,
                     static_fraction: None,
-                    residual: None,
-                    motion: None,
+                    still: None,
                 });
             }
             layers
@@ -868,8 +896,7 @@ mod tests {
             still_fraction: Some(0.0),
             repeat: None,
             static_fraction: None,
-            residual: None,
-            motion: None,
+            still: None,
         };
         // A still scene layers at a coarse quantizer and stays flat at a fine one.
         for (quantizer, layered) in [(0.8, true), (0.2, false)] {
@@ -915,8 +942,7 @@ mod tests {
                     still_fraction: Some(0.0),
                     repeat: None,
                     static_fraction: Some(0.3),
-                    residual: Some(residual),
-                    motion: Some(motion),
+                    still: Some(StillObservation::Measured { motion, residual }),
                 });
             }
             layers[8..].iter().any(|&l| l > 0)
@@ -950,8 +976,7 @@ mod tests {
             still_fraction: Some(1.0),
             static_fraction: None,
             repeat: None,
-            residual: None,
-            motion: None,
+            still: None,
         };
         let mut s = TemporalStructure::adaptive(3, rule);
         let mut index = 0;
@@ -1004,8 +1029,7 @@ mod tests {
             still_fraction: Some(0.0),
             repeat: None,
             static_fraction: None,
-            residual: None,
-            motion: None,
+            still: None,
         };
         let mut s = TemporalStructure::adaptive(3, rule);
         let mut flat = Vec::new();
@@ -1046,8 +1070,7 @@ mod tests {
             still_fraction: Some(0.0),
             repeat: None,
             static_fraction: None,
-            residual: None,
-            motion: None,
+            still: None,
         };
         // Between the enter (0.612) and stay (0.68) limits: a flat stream
         // stays flat, a layered one stays layered.
@@ -1089,8 +1112,7 @@ mod tests {
             still_fraction: Some(0.3),
             repeat: None,
             static_fraction: None,
-            residual: None,
-            motion: None,
+            still: None,
         };
         let mut s = TemporalStructure::adaptive(2, rule);
         s.observe(crowd);
@@ -1141,8 +1163,7 @@ mod tests {
             still_fraction: Some(0.05),
             repeat: Some(false),
             static_fraction: Some(0.2),
-            residual: None,
-            motion: None,
+            still: None,
         };
         let mut s = TemporalStructure::adaptive(3, rule);
         s.observe(handheld);
@@ -1206,14 +1227,15 @@ mod tests {
             still_fraction: Some(0.5),
             repeat: None,
             static_fraction: None,
-            residual: None,
-            motion: None,
+            still: None,
         };
         let near = MotionSignal {
             compensable: Some(0.8),
             static_fraction: Some(0.6),
-            residual: Some(2.0),
-            motion: None,
+            still: Some(StillObservation::Measured {
+                motion: 0.0,
+                residual: 2.0,
+            }),
             ..far
         };
         let mut s = TemporalStructure::new(1);
@@ -1221,6 +1243,98 @@ mod tests {
         s.observe(near);
         assert_eq!(s.trend.compensable.value(), 0.8);
         assert_eq!(s.trend.static_fraction.value(), 0.6);
-        assert_eq!(s.trend.residual.value(), 2.0);
+        assert_eq!(s.trend.still.map(|still| still.residual.value()), Some(2.0));
+    }
+
+    /// The noisy-still gate's rule alone (every other gate off).
+    fn noise_rule() -> AdaptiveRule {
+        AdaptiveRule {
+            max_camera_motion: 16.0,
+            max_compensable: 1.0,
+            min_still: 0.0,
+            max_repeat_share: 1.0,
+            max_static: 1.0,
+            max_camera_jitter: CAMERA_JITTER_OFF,
+            max_noise_residual: 1.3,
+            max_inheritance_loss: INHERITANCE_LOSS_OFF,
+            noise_max_motion: 0.01,
+            enter_ratio: 0.9,
+            min_quantizer: 0.0,
+            deep_max_camera_motion: CAMERA_MOTION_OFF,
+        }
+    }
+
+    /// A still frame's signal carrying the noisy-still observation `still`
+    /// (`None`: a longer-distance frame, not sampled).
+    fn still_signal(still: Option<StillObservation>) -> MotionSignal {
+        MotionSignal {
+            camera_motion: 0.0,
+            compensable: Some(0.05),
+            still_fraction: Some(0.0),
+            repeat: None,
+            static_fraction: Some(0.3),
+            still,
+        }
+    }
+
+    const NOISY: StillObservation = StillObservation::Measured {
+        motion: 0.0,
+        residual: 2.0,
+    };
+
+    /// Codes 12 frames from index `from` (a key at `key`), observing `still`
+    /// after each; whether any of the last eight layered (the first mini-GOP
+    /// was chosen before them).
+    fn layered_over(
+        s: &mut TemporalStructure,
+        from: u64,
+        key: Option<u64>,
+        still: Option<StillObservation>,
+    ) -> bool {
+        let mut layers = Vec::new();
+        for i in from..from + 12 {
+            layers.push(s.next(i, Some(i) == key).position.layer);
+            s.observe(still_signal(still));
+        }
+        layers[4..].iter().any(|&layer| layer > 0)
+    }
+
+    #[test]
+    fn a_noisy_still_veto_lapses_when_its_evidence_does_and_returns_with_it() {
+        let mut s = TemporalStructure::adaptive(3, noise_rule());
+        // Measured noisy still: flat.
+        assert!(!layered_over(&mut s, 0, Some(0), Some(NOISY)));
+        // Adjacent frames without stationary support (every superblock
+        // bypassed): the stale veto does not hold, the other gates decide.
+        assert!(layered_over(
+            &mut s,
+            12,
+            None,
+            Some(StillObservation::Unavailable)
+        ));
+        // After a key, measured noisy still again: the veto returns.
+        assert!(!layered_over(&mut s, 24, Some(24), Some(NOISY)));
+    }
+
+    #[test]
+    fn longer_distance_frames_leave_the_last_adjacent_decision() {
+        let mut s = TemporalStructure::adaptive(3, noise_rule());
+        assert!(!layered_over(&mut s, 0, Some(0), Some(NOISY)));
+        // Unsampled frames (no observation) keep the veto.
+        assert!(!layered_over(&mut s, 12, None, None));
+    }
+
+    #[test]
+    fn a_bypassed_scene_decides_alike_with_or_without_old_history() {
+        let fresh = {
+            let mut s = TemporalStructure::adaptive(3, noise_rule());
+            layered_over(&mut s, 0, Some(0), Some(StillObservation::Unavailable))
+        };
+        let after_noise = {
+            let mut s = TemporalStructure::adaptive(3, noise_rule());
+            layered_over(&mut s, 0, Some(0), Some(NOISY));
+            layered_over(&mut s, 12, None, Some(StillObservation::Unavailable))
+        };
+        assert_eq!(fresh, after_noise);
     }
 }

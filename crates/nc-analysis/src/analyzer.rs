@@ -29,7 +29,7 @@ use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
 use crate::link::{self, DistanceRatio, FrameLink, MAX_REFERENCE_SLOTS, SlotMask};
 use crate::motion::{AggregatedField, AuditState, SB, SearchConfig, SeedField};
-use crate::motion_analysis::CompensableChange;
+use crate::motion_analysis::{CompensableChange, StillEvidence};
 pub use crate::motion_analysis::{MotionAnalysis, SceneBlocks};
 use crate::mv::Mv;
 use crate::noise;
@@ -451,9 +451,17 @@ impl Analyzer {
     /// Out-of-range window sizes are clamped.
     pub fn set_search_config(&mut self, config: SearchConfig) {
         let (per_bit, audit_frame) = (self.search.mv_cost_per_bit, self.search.predict.audit.frame);
+        let motion_evidence = self.search.motion_evidence;
         self.search = config.clamped();
         self.search.mv_cost_per_bit = per_bit;
         self.search.predict.audit.frame = audit_frame;
+        self.search.motion_evidence = motion_evidence;
+    }
+
+    /// Whether the next frame's search counts its motion evidence
+    /// ([`SearchConfig::motion_evidence`]).
+    pub fn set_motion_evidence(&mut self, counted: bool) {
+        self.search.motion_evidence = counted;
     }
 
     /// Whether the next frame is one the predictive search audits (a base
@@ -848,6 +856,10 @@ impl Analyzer {
                 camera_fit(&fields.hme, &pre, size)
             });
             let compensable = CompensableChange::of(&fields.sb, &pre);
+            let still_evidence = self
+                .search
+                .motion_evidence
+                .then(|| StillEvidence::of(&fields.sb, pre.block_count()));
             MotionAnalysis {
                 sb: fields.sb,
                 hme: fields.hme,
@@ -855,6 +867,7 @@ impl Analyzer {
                 aggregated: fields.aggregated,
                 global,
                 compensable,
+                still_evidence,
                 still_counts: OnceCell::new(),
             }
         });

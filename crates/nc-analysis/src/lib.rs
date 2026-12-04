@@ -59,7 +59,7 @@ pub use analyzer::{
 };
 pub use grid::Grid;
 pub use link::{FrameLink, ReferenceLink, SlotMask};
-pub use motion_analysis::SceneBlock;
+pub use motion_analysis::{SceneBlock, StillEvidence};
 pub use mv::Mv;
 pub use picture_input::{analyze_picture, pre_analyze_picture, with_picture_input};
 #[cfg(feature = "source-chain")]

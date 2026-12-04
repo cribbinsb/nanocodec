@@ -63,7 +63,7 @@ impl FrameCosts {
         // cost of a cut test)? A level SAD per level sample, weighed
         // against the intra activity from the input's full-resolution
         // moments: read as a luma SAD per pixel (`input_moments.rs`).
-        let per_level_sample = f64::from(analysis.scene().compensated_change()?);
+        let per_level_sample = f64::from(analysis.scene().noisy_still_residual()?);
         let inter_per_pixel =
             f64::from(LUMA_SAD_PER_LEVEL_SAD) * per_level_sample * LEVEL_SAMPLES / BLOCK_SAMPLES;
         let pre = analysis.pre();

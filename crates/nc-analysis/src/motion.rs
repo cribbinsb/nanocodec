@@ -831,9 +831,16 @@ impl SbSearchContext<'_, '_> {
             },
             |best| (best.me_dist(), best.cost_variance_8x8()),
         );
-        let evidence = best.as_ref().map_or_else(SbEvidence::default, |best| {
-            SbEvidence::of(self.inputs.pre, first, |i| best.block(i))
-        });
+        let evidence = best
+            .as_ref()
+            .filter(|_| config.motion_evidence)
+            .map_or_else(SbEvidence::default, |best| {
+                SbEvidence::of(self.inputs.pre, first, best, || {
+                    let mut zero = SbBest::default();
+                    self.evaluate(&src, Mv::ZERO, &self.visible(), &mut zero);
+                    zero
+                })
+            });
         let stats = SbStats {
             hme_sads: hme.map(|(sads, _)| sads),
             hme_trace: hme.map(|(_, trace)| trace),
