@@ -78,6 +78,9 @@ pub(super) struct KnownResidual {
     pub sse: Option<u32>,
     /// Signed sum.
     pub sum: Option<i32>,
+    /// [`Quantizer::dct_zero_without_transform`]'s verdict, where a caller
+    /// already reached it for this prediction, transform and quantizer.
+    pub zero: Option<bool>,
 }
 
 impl KnownResidual {
@@ -85,6 +88,7 @@ impl KnownResidual {
     pub(super) const NONE: Self = Self {
         sse: None,
         sum: None,
+        zero: None,
     };
 }
 
@@ -322,6 +326,7 @@ impl Quantizer {
         let zero = match known {
             Some(state) => state == Forward::Zero(tx_type),
             None if tx_type == TxType::DctDct && self.sse_zero_test_applies(plane) => {
+                let verdict = known_residual.zero;
                 let (sse, sum) = if let Some(sse) = known_residual.sse {
                     (sse, known_residual.sum)
                 } else {
@@ -329,12 +334,16 @@ impl Quantizer {
                     known_residual.sse = Some(measured.sse);
                     (measured.sse, Some(measured.sum))
                 };
-                self.dct_zero_without_transform(
-                    plane,
-                    tx,
-                    (&source, prediction),
-                    (u64::from(sse), sum),
-                )
+                let test = || {
+                    self.dct_zero_without_transform(
+                        plane,
+                        tx,
+                        (&source, prediction),
+                        (u64::from(sse), sum),
+                    )
+                };
+                debug_assert!(verdict.is_none_or(|zero| zero == test()));
+                verdict.unwrap_or_else(test)
             }
             None => false,
         };

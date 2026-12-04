@@ -58,7 +58,9 @@ impl BlockCoder {
         // chroma pan frozen 3 inputs in 4 at faster, `nc-cli` test
         // `static_chroma_veto`), so the estimate settles a block only where
         // the coder would itself take both chroma residuals as zero levels
-        // without a transform; any other block goes to the trials.
+        // without a transform; any other block goes to the trials, which
+        // reuse the verdicts reached here.
+        let mut chroma_verdicts = [None; 2];
         let estimated_skip = random_skip.is_none()
             && !self.lossless()
             && self.options.skip_estimate.is_some_and(|per_unit| {
@@ -66,7 +68,7 @@ impl BlockCoder {
                     < f64::from(per_unit) * self.lambda() * (size * size) as f64
                         / SKIP_ESTIMATE_AREA
             })
-            && self.chroma_zero_as_coded((x, y), size, source, plane_sse);
+            && self.chroma_zero_as_coded((x, y), size, source, plane_sse, &mut chroma_verdicts);
         let best = if random_skip == Some(true) || estimated_skip {
             None
         } else {
@@ -79,7 +81,7 @@ impl BlockCoder {
                 &block,
                 source,
                 random_skip.is_some(),
-                (plane_sse, luma_skipped),
+                (plane_sse, luma_skipped, chroma_verdicts),
             )?
         };
         let best = match best {
@@ -521,13 +523,15 @@ impl BlockCoder {
     /// reconstructs as the skipped block, more cheaply) unless `keep_zero`.
     /// `plane_sse` are the prediction's errors; `luma_skipped` codes no luma
     /// residual and tries only the unsplit layout
-    /// ([`Self::skips_luma_before_transform`]).
+    /// ([`Self::skips_luma_before_transform`]); `chroma_verdicts` are the
+    /// coder's zero verdicts the skip estimate already reached for this
+    /// prediction ([`Self::chroma_zero_as_coded`]).
     fn best_inter_coding(
         &mut self,
         block: &InterBlock,
         source: &Source<'_>,
         keep_zero: bool,
-        (plane_sse, luma_skipped): (PredictionError, bool),
+        (plane_sse, luma_skipped, chroma_verdicts): (PredictionError, bool, [Option<bool>; 2]),
     ) -> Result<Option<(f64, Coded, Layout)>> {
         let (x, y, size) = (block.x, block.y, block.size);
         let luma_sse = plane_sse[LUMA];
@@ -540,7 +544,8 @@ impl BlockCoder {
         {
             return Ok(None);
         }
-        let mut coded = self.code_inter_chroma(first, (x, y), (source, plane_sse))?;
+        let mut coded =
+            self.code_inter_chroma(first, (x, y), (source, plane_sse), chroma_verdicts)?;
         if luma_skipped && !keep_zero && coded.is_zero() {
             self.recycle(coded);
             return Ok(None);
@@ -656,6 +661,7 @@ impl BlockCoder {
                 plane,
                 (x, y),
                 (source, Quantisation::Final, None),
+                None,
             )?;
         }
         if coded.is_zero() && !keep_zero {
@@ -719,13 +725,17 @@ impl BlockCoder {
     /// SSE proof at the active matrix, steps and rounding, then its texture
     /// test where enabled), or a plane has no error at all. Inter chroma is
     /// one `DCT_DCT` transform per plane (`Layout::lossy`). No sample is
-    /// read unless the SSE proof fails and the texture test is on.
+    /// read unless the SSE proof fails and the texture test is on. Each
+    /// verdict it reaches goes into `verdicts` (U, V; a plane without
+    /// error or not reached stays `None`), for the chroma trial that
+    /// follows when the block is not settled here.
     fn chroma_zero_as_coded(
         &self,
         (x, y): (usize, usize),
         size: usize,
         source: &Source<'_>,
         plane_sse: PredictionError,
+        verdicts: &mut [Option<bool>; 2],
     ) -> bool {
         let layout = Layout::lossy(size.ilog2(), false);
         let side = size >> 1;
@@ -742,13 +752,17 @@ impl BlockCoder {
                 let prediction = PlaneView::new(&self.prediction[index], side, side, side)
                     .expect("square prediction");
                 let source = source.plane(plane).block(px, py, side, side);
-                tx.log2() == layout.plane_log2(index)
-                    && self.quantizer.dct_zero_without_transform(
-                        plane,
-                        tx,
-                        (&source, &prediction),
-                        (sse, sum),
-                    )
+                if tx.log2() != layout.plane_log2(index) {
+                    return false;
+                }
+                let zero = self.quantizer.dct_zero_without_transform(
+                    plane,
+                    tx,
+                    (&source, &prediction),
+                    (sse, sum),
+                );
+                verdicts[index - 1] = Some(zero);
+                zero
             })
     }
 

@@ -31,18 +31,21 @@ impl BlockCoder {
             LUMA,
             (x, y),
             (source, Quantisation::Plain, Some((luma_sse, None))),
+            None,
         )?;
         Ok(self.inter_plane_sse(coded, layout, LUMA, (x, y), (source, luma_sse)))
     }
 
     /// The chroma planes of the current inter prediction (with errors
     /// `plane_sse`, per plane) coded with `layout`'s chroma transforms, and
-    /// their distortion.
+    /// their distortion. `verdicts` are the coder's zero verdicts already
+    /// reached for this prediction (U, V), taken instead of testing again.
     pub(super) fn code_inter_chroma(
         &mut self,
         layout: Layout,
         (x, y): (usize, usize),
         (source, plane_sse): (&Source<'_>, PredictionError),
+        verdicts: [Option<bool>; 2],
     ) -> Result<Coded> {
         let mut chroma = self.take_coded(layout);
         let mut distortion = 0;
@@ -53,6 +56,7 @@ impl BlockCoder {
                 plane,
                 (x, y),
                 (source, Quantisation::Plain, Some(plane_sse.of(plane))),
+                verdicts[plane - 1],
             )?;
             distortion +=
                 self.inter_plane_sse(&chroma, layout, plane, (x, y), (source, plane_sse[plane]));
@@ -164,6 +168,7 @@ impl BlockCoder {
             Quantisation,
             Option<(u64, Option<i32>)>,
         ),
+        zero_verdict: Option<bool>,
     ) -> Result<()> {
         let index = PlaneIndex::ALL[plane];
         let tx = layout.tx(plane);
@@ -175,6 +180,7 @@ impl BlockCoder {
             Some((sse, sum)) => KnownResidual {
                 sse: Some(u32::try_from(sse).expect("SSE of a block at most 64x64")),
                 sum,
+                zero: zero_verdict,
             },
             None => KnownResidual::NONE,
         };
