@@ -193,6 +193,11 @@ impl EarlyStatic {
         self.bypassed.extend(sb.cells().iter().map(bypassed));
     }
 
+    /// Whether the frame's camera is still ([`Self::begin_frame`]).
+    pub(super) fn still_camera(&self) -> bool {
+        self.still_camera
+    }
+
     /// Forget the verdict on the previous superblock.
     fn begin_superblock(&mut self) {
         self.accepted = None;

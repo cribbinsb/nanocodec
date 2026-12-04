@@ -270,9 +270,16 @@ impl<B: CodecBackend> Encoder<B> {
         // (the owner's "at the current QP"; `nc_analysis::refined`), where
         // the analysis measured the reference this coding copies from (its
         // SADs prove nothing about another picture); otherwise the scene's
-        // static flag.
+        // static flag. On a moving camera the refined skip offers nothing
+        // (`static_skip.rs` `refined_skip`), so the frame reads the scene
+        // rule, as with the fast path off: no refined evidence is built for
+        // offers that cannot happen, and its planner and leaves decide as
+        // without it.
         let on_reference = inter.is_some_and(|frame| frame.on_reference);
-        let rule = if regular_decision.refined_skip >= 0.5 && on_reference {
+        let refined = regular_decision.refined_skip >= 0.5
+            && on_reference
+            && self.early_static.still_camera();
+        let rule = if refined {
             StaticRule::Refined {
                 step,
                 min_log2: self.backend.min_block_log2(),
