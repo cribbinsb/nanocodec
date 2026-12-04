@@ -338,47 +338,52 @@ impl<'a> Residual<'a> {
             .at(step)
     }
 
-    /// Whether each 8x8 cell is refined at `limit`, raster order: its
+    /// The refined test of each 8x8 cell at `limit`, read per cell: its
     /// zero-vector SAD within the limit at its own mean luma (the coding
     /// readers' test, `refined.rs`; a sum over a block hid one changed
-    /// cell, "Dark and low-light content"). False without a reference;
-    /// empty on a view without block statistics. With the grid's width in
-    /// cells (the analysed picture's, which a coded picture padded to its
-    /// block size may exceed).
-    pub fn refined_cells(
-        self,
-        limit: RefinedLimit,
-    ) -> (usize, impl ExactSizeIterator<Item = bool> + 'a) {
-        let (cols, blocks) = self
-            .pre
-            .map_or((0, &[][..]), |pre| (pre.blocks.cols(), pre.blocks.cells()));
-        let refined = blocks.iter().map(move |block| {
-            block
-                .sad_prev()
-                .is_some_and(|sad| limit.admits(sad, block.sum))
-        });
-        (cols, refined)
+    /// cell, "Dark and low-light content"). False without a reference and
+    /// outside the grid (the analysed picture's, which a coded picture
+    /// padded to its block size may exceed); an empty grid on a view
+    /// without block statistics. Read per cell, so a reader that rules a
+    /// cell out on cheaper evidence first never tests it.
+    #[must_use]
+    pub fn refined_cells(self, limit: RefinedLimit) -> RefinedCells<'a> {
+        RefinedCells {
+            blocks: self.pre.map(|pre| &pre.blocks),
+            limit,
+        }
     }
 
     /// Whether the best vector of every square block of side `1 << log2`
-    /// (16x16 to 64x64) is zero, on that size's grid: the vector
-    /// [`Residual::aggregated_block`] gives (a bypassed superblock's zero
-    /// included), without its SADs. `None` without the field or at another
-    /// size.
-    #[must_use]
-    pub fn zero_best(self, log2: u8) -> Option<Grid<bool>> {
+    /// (16x16 to 64x64) is zero, on that size's grid, raster order into
+    /// `out` (cleared first; reused across frames, so nothing is
+    /// allocated): the vector [`Residual::aggregated_block`] gives (a
+    /// bypassed superblock's zero included), without its SADs. The grid's
+    /// (columns, rows); `None` (and `out` empty) without the field or at
+    /// another size.
+    pub fn zero_best_into(self, log2: u8, out: &mut Vec<bool>) -> Option<(usize, usize)> {
+        out.clear();
         let motion = self.motion?;
         let level = usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?);
         let blocks = &motion.aggregated.get(level)?.blocks;
-        let cells = blocks.positions().map(|(col, row)| {
-            bypassed(motion, log2, col as isize, row as isize)
-                || blocks.get(col, row).mv == Mv::ZERO
-        });
-        Some(Grid::from_cells(
-            blocks.cols(),
-            blocks.rows(),
-            cells.collect(),
-        ))
+        let (cols, rows) = (blocks.cols(), blocks.rows());
+        // One superblock row and one block row at a time: no lookup per
+        // block (built per block through `bypassed`, the grid cost an
+        // H.264 veryfast frame of a 720p clip about 0.25 M instructions,
+        // `frame_cost`).
+        let shift = SB_LOG2 - log2;
+        let sb_cols = motion.sb.cols();
+        for row in 0..rows {
+            let superblocks = motion.sb.row_run(0, row >> shift, sb_cols);
+            let squares = blocks.row_run(0, row, cols);
+            out.extend(squares.iter().enumerate().map(|(col, block)| {
+                block.mv == Mv::ZERO
+                    || superblocks
+                        .get(col >> shift)
+                        .is_some_and(|stats| stats.search.is_bypass())
+            }));
+        }
+        Some((cols, rows))
     }
 
     /// The 8x8 field's size in blocks, (columns, rows); `None` without a
@@ -543,6 +548,56 @@ impl<'a> Residual<'a> {
     #[must_use]
     pub fn superblocks(self) -> Option<&'a Grid<SbStats>> {
         self.motion.map(|motion| &motion.sb)
+    }
+}
+
+/// The refined test of each 8x8 cell ([`Residual::refined_cells`]).
+#[derive(Debug, Clone, Copy)]
+pub struct RefinedCells<'a> {
+    blocks: Option<&'a Grid<BlockStats>>,
+    limit: RefinedLimit,
+}
+
+impl<'a> RefinedCells<'a> {
+    /// The grid's size in cells, (columns, rows): the analysed picture's.
+    #[must_use]
+    pub fn size(&self) -> (usize, usize) {
+        self.blocks
+            .map_or((0, 0), |blocks| (blocks.cols(), blocks.rows()))
+    }
+
+    /// Row `row` of the grid (empty outside it): one lookup for a run of
+    /// cells.
+    #[must_use]
+    pub fn row(&self, row: usize) -> RefinedRow<'a> {
+        let blocks = self
+            .blocks
+            .map_or(&[][..], |blocks| blocks.row_run(0, row, blocks.cols()));
+        RefinedRow {
+            blocks,
+            limit: self.limit,
+        }
+    }
+}
+
+/// One row of [`RefinedCells`].
+#[derive(Debug, Clone, Copy)]
+pub struct RefinedRow<'a> {
+    blocks: &'a [BlockStats],
+    limit: RefinedLimit,
+}
+
+impl RefinedRow<'_> {
+    /// Whether cell `col` of the row is refined; false without a reference
+    /// or outside the grid.
+    #[inline]
+    #[must_use]
+    pub fn get(&self, col: usize) -> bool {
+        self.blocks.get(col).is_some_and(|block| {
+            block
+                .sad_prev()
+                .is_some_and(|sad| self.limit.admits(sad, block.sum))
+        })
     }
 }
 

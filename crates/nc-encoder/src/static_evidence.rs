@@ -12,29 +12,38 @@
 //! moving clip about 3 % of its instructions for a decision that almost
 //! never fires there (`frame_cost`, H.264 veryfast, ducks, 093f6729e:
 //! `is_static` 1.46 M instructions a frame, the per-cell vector reads and
-//! copies another 0.9 M). A coding where no aligned square of the
-//! codec's smallest block is all refined (most frames of moving content)
-//! builds neither the zero vectors nor the neighbour map: no block of it
-//! can be static.
+//! copies another 0.9 M).
 //!
-//! The 16x16 vectors are read from the motion field once as the coding
-//! begins, not per call: the decision is asked of each block by several
-//! readers (planner, RD split, skip run, static skip), and reading the
-//! aggregated field per call cost about 1.5 % of an H.264 medium T0 frame
-//! (`frame_cost`, `static_chirla_s000c3`).
+//! The pass writes one eligibility flag per *unit*, the codec's smallest
+//! block (H.264: the 16x16 macroblock, its four 8x8 cells all tested;
+//! other codecs: the 8x8 cell), so the decision's main test reads one flag
+//! per unit of the block asked. A unit is eligible where every cell of it
+//! is refined and the 16x16 analysis vector over each is zero; the zero
+//! vector is read first, so on moving content the pass reads one vector a
+//! unit and tests no cell. A coding with no eligible unit (most frames of
+//! moving content) tracks nothing more: no block of it can be static.
+//! Built as a cell map, a square scan, a zero-vector grid and a mask, the
+//! same answer cost a 720p moving clip about 1 M instructions a frame
+//! (`frame_cost`, H.264 veryfast, ducks, aeae3e18d).
+//!
+//! With the fast path off (or off the reference), the scene's static flag
+//! is the unit's verdict, one flag per 8x8 cell, with no neighbour test
+//! (`StaticRule::Scene`).
 //!
 //! One map per encoder, cleared as each coding of a frame begins; every
 //! site that reports a coded leaf to the reuse term reports it here too
 //! (`Encoder::note_coded_block`).
 
 use crate::decision::PRE_ANALYSIS_BLOCK_LOG2;
+use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_analysis::{Grid, MotionAnalysis};
 
 /// The analysis field size the zero-vector evidence is read at (16x16:
 /// the whole-pool records' macroblock vector; the 8x8 search's best on a
 /// still block is often a sample off zero).
 const ZERO_LOG2: u8 = PRE_ANALYSIS_BLOCK_LOG2 + 1;
+/// The zero-vector square's side in cells, log2.
+const ZERO_SHIFT: u8 = ZERO_LOG2 - PRE_ANALYSIS_BLOCK_LOG2;
 
 /// Which static decision a coding reads (`decision::is_static`).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -75,30 +84,39 @@ enum Coded {
     Other,
 }
 
-/// The evidence of the coding in progress (module docs): the candidates
-/// one flag per 8x8 cell, raster order, so the decision's main test is a
-/// run of flags read with no per-cell lookup (read through lookups per
-/// call, the tests cost an H.264 veryfast frame of a static clip about 2 M
-/// instructions, `frame_cost`); the neighbour state one per cell.
+/// The evidence of the coding in progress (module docs): one eligibility
+/// flag per unit, raster order, so the decision's main test is a run of
+/// flags read with no per-cell lookup; the neighbour state one per cell.
 #[derive(Debug, Default)]
 pub(crate) struct StaticEvidence {
+    /// The picture in cells.
     cols: usize,
     rows: usize,
+    /// A unit's side in cells, log2 (module docs).
+    unit_shift: u8,
+    /// Units per row (a partial unit at the picture's edge is never
+    /// eligible).
+    unit_cols: usize,
+    /// Per unit: every cell a candidate (refined rule: refined at the
+    /// coding's step, with a zero analysis vector on the 16x16 square
+    /// holding it; scene rule: static).
+    eligible: Vec<bool>,
+    /// Per unit row: whether any unit of it is eligible.
+    eligible_rows: Vec<bool>,
+    /// Per 16x16 square, raster order: whether the analysis vector is zero
+    /// (the neighbour test of a cell not coded yet).
+    zero: Vec<bool>,
+    /// The zero-vector grid's size in squares.
+    zero_size: (usize, usize),
     /// Per cell: what the coding made of it so far (built only while
     /// `active`).
     coded: Vec<Coded>,
     /// Every write to `coded` this coding, in order: trials mark, undo and
     /// restore by its length.
     journal: Vec<EvidenceWrite>,
-    /// The 16x16 squares whose analysis vector is zero (`None` while not
-    /// `active`).
-    zero: Option<Grid<bool>>,
-    /// Per cell: a static candidate, refined at the coding's step with a
-    /// zero analysis vector on the 16x16 square holding it.
-    candidate: Vec<bool>,
     /// Whether any block may be static under the refined rule: without
-    /// one, nothing else is built or tracked (no reader asks for
-    /// neighbours past `all_static`).
+    /// one, nothing else is tracked (no reader asks for neighbours past
+    /// `all_static`).
     active: bool,
     /// The coding's rule.
     rule: StaticRule,
@@ -107,7 +125,7 @@ pub(crate) struct StaticEvidence {
 impl StaticEvidence {
     /// Begin a coding of a `width` x `height` luma picture with
     /// pre-analysis `pre` and motion `motion` (none on a key frame) under
-    /// `rule`: every cell not coded, and the candidates.
+    /// `rule`: every cell not coded, and the eligible units.
     pub(crate) fn begin(
         &mut self,
         (width, height): (usize, usize),
@@ -116,80 +134,90 @@ impl StaticEvidence {
     ) {
         let cell = 1usize << PRE_ANALYSIS_BLOCK_LOG2;
         (self.cols, self.rows) = (width.div_ceil(cell), height.div_ceil(cell));
-        let cells = self.cols * self.rows;
-        self.coded.clear();
         self.journal.clear();
-        self.candidate.clear();
-        self.zero = None;
         self.active = false;
         self.rule = rule;
+        self.eligible.clear();
+        self.eligible_rows.clear();
         let StaticRule::Refined { step, min_log2 } = rule else {
+            self.unit_shift = 0;
+            self.unit_cols = self.cols;
             if let Some(pre) = pre {
                 let (analysed_cols, cells) = pre.scene().static_cells();
-                self.fill_candidates(analysed_cols, cells);
+                self.fill_scene(analysed_cols, cells);
             }
-            self.candidate.resize(cells, false);
             return;
         };
-        // The smallest block the decision is asked about, in cells: no
-        // block is static unless an aligned square of this side is all
-        // candidates.
-        let side = 1usize << min_log2.saturating_sub(PRE_ANALYSIS_BLOCK_LOG2);
-        // Refined first: on moving content no such square is, and the
-        // coding then reads and tracks nothing more (`active`; module docs).
-        let field = pre
+        self.unit_shift = min_log2.saturating_sub(PRE_ANALYSIS_BLOCK_LOG2);
+        let side = 1usize << self.unit_shift;
+        self.unit_cols = self.cols.div_ceil(side);
+        let unit_rows = self.rows.div_ceil(side);
+        let Some(field) = pre
             .zip(motion)
-            .map(|(pre, motion)| motion.residual_with(pre));
-        if let Some(field) = field {
-            let (analysed_cols, refined) = field.refined_cells(field.refined_limit_at(step));
-            self.fill_candidates(analysed_cols, refined);
-        }
-        self.candidate.resize(cells, false);
-        self.zero = field
-            .filter(|_| self.any_square(side))
-            .and_then(|field| field.zero_best(ZERO_LOG2));
-        if let Some(zero) = &self.zero {
-            let shift = ZERO_LOG2 - PRE_ANALYSIS_BLOCK_LOG2;
-            for (row, candidates) in self.candidate.chunks_exact_mut(self.cols).enumerate() {
-                let squares = zero.row_run(0, row >> shift, zero.cols());
-                let mut pairs = candidates.chunks_mut(1 << shift);
-                for (pair, &zero) in pairs.by_ref().zip(squares) {
-                    if !zero {
-                        pair.fill(false);
-                    }
-                }
-                // Cells past the zero grid's edge.
-                pairs.for_each(|pair| pair.fill(false));
+            .map(|(pre, motion)| motion.residual_with(pre))
+        else {
+            return;
+        };
+        let Some(zero_size) = field.zero_best_into(ZERO_LOG2, &mut self.zero) else {
+            return;
+        };
+        self.zero_size = zero_size;
+        let refined = field.refined_cells(field.refined_limit_at(step));
+        // A unit lies within one zero-vector square (no codec's smallest
+        // block is larger than 16x16): one vector read a unit.
+        debug_assert!(self.unit_shift <= ZERO_SHIFT);
+        let (zero_cols, zero_rows) = zero_size;
+        for unit_row in 0..unit_rows {
+            let row = unit_row << self.unit_shift;
+            let zero_row = row >> ZERO_SHIFT;
+            let zero = if zero_row < zero_rows && row + side <= self.rows {
+                &self.zero[zero_row * zero_cols..(zero_row + 1) * zero_cols]
+            } else {
+                &[][..]
+            };
+            // The unit's first and last cell rows (one row at 8x8).
+            let (first, last) = (refined.row(row), refined.row(row + side - 1));
+            let refined_unit = |cells: &nc_analysis::RefinedRow<'_>, col: usize| {
+                (col..col + side).all(|c| cells.get(c))
+            };
+            let mut any = false;
+            for unit_col in 0..self.unit_cols {
+                let col = unit_col << self.unit_shift;
+                // Inside the picture, the zero vector first (one read
+                // rules out a moving unit), then each cell's refined test.
+                // A cell outside the analysed grid is never refined.
+                let eligible = col + side <= self.cols
+                    && zero.get(col >> ZERO_SHIFT) == Some(&true)
+                    && refined_unit(&first, col)
+                    && (side == 1 || refined_unit(&last, col));
+                self.eligible.push(eligible);
+                any |= eligible;
             }
+            self.eligible_rows.push(any);
+            self.active |= any;
         }
-        self.active = self.zero.is_some() && self.any_square(side);
         if self.active {
-            self.coded.resize(cells, Coded::Pending);
-        } else {
-            self.zero = None;
-            self.candidate.clear();
-            self.candidate.resize(cells, false);
+            self.coded.clear();
+            self.coded.resize(self.cols * self.rows, Coded::Pending);
         }
     }
 
-    /// The candidates from `analysed`, raster order on a grid
-    /// `analysed_cols` wide. The analysed grid may be narrower and shorter
-    /// than the coded picture's (padded to the block size): its cells beyond
-    /// are never candidates, as a block reaching outside the analysis is
-    /// never static.
-    fn fill_candidates(&mut self, analysed_cols: usize, analysed: impl Iterator<Item = bool>) {
-        if analysed_cols == self.cols {
-            self.candidate.extend(analysed.take(self.cols * self.rows));
-            return;
-        }
+    /// The scene rule's units, the 8x8 cells: `analysed` in raster order on
+    /// a grid `analysed_cols` wide. The analysed grid may be narrower and
+    /// shorter than the coded picture's (padded to the block size): its
+    /// cells beyond are never candidates, as a block reaching outside the
+    /// analysis is never static.
+    fn fill_scene(&mut self, analysed_cols: usize, analysed: impl Iterator<Item = bool>) {
         let used = analysed_cols.min(self.cols);
         let mut analysed = analysed;
         for _ in 0..self.rows {
-            let start = self.candidate.len();
-            self.candidate.extend(analysed.by_ref().take(used));
+            let start = self.eligible.len();
+            self.eligible.extend(analysed.by_ref().take(used));
             // A wider analysed grid's surplus, then the padding.
             analysed.by_ref().take(analysed_cols - used).for_each(drop);
-            self.candidate.resize(start + self.cols, false);
+            self.eligible.resize(start + self.cols, false);
+            let any = self.eligible[start..].iter().any(|&eligible| eligible);
+            self.eligible_rows.push(any);
         }
     }
 
@@ -200,18 +228,13 @@ impl StaticEvidence {
         matches!(self.rule, StaticRule::Refined { .. })
     }
 
-    /// Whether some aligned square of `side` cells is all candidates.
-    fn any_square(&self, side: usize) -> bool {
-        let cols = self.cols - self.cols % side;
-        (0..self.rows / side).any(|square_row| {
-            let top = square_row * side * self.cols;
-            (0..cols).step_by(side).any(|col| {
-                (0..side).all(|r| {
-                    let start = top + r * self.cols + col;
-                    self.candidate[start..start + side].iter().all(|&c| c)
-                })
-            })
-        })
+    /// Whether the 16x16 analysis vector over cell (`col`, `row`) is zero;
+    /// false past the field's edge.
+    #[inline]
+    fn zero_at(&self, col: usize, row: usize) -> bool {
+        let (zero_col, zero_row) = (col >> ZERO_SHIFT, row >> ZERO_SHIFT);
+        let (zero_cols, zero_rows) = self.zero_size;
+        zero_col < zero_cols && zero_row < zero_rows && self.zero[zero_row * zero_cols + zero_col]
     }
 
     /// The block at luma (`x`, `y`) of `extent` luma samples was coded,
@@ -285,16 +308,11 @@ impl StaticEvidence {
     /// Whether cell (`col`, `row`), inside the picture, counts as a still
     /// neighbour now: coded as a zero-vector copy, or not coded yet with a
     /// zero 16x16 analysis vector.
-    fn still(&self, zero: &Grid<bool>, col: usize, row: usize) -> bool {
+    fn still(&self, col: usize, row: usize) -> bool {
         match self.coded[row * self.cols + col] {
             Coded::Copy => true,
             Coded::Other => false,
-            Coded::Pending => {
-                let shift = ZERO_LOG2 - PRE_ANALYSIS_BLOCK_LOG2;
-                zero.try_get((col >> shift) as isize, (row >> shift) as isize)
-                    .copied()
-                    .unwrap_or(false)
-            }
+            Coded::Pending => self.zero_at(col, row),
         }
     }
 
@@ -308,43 +326,60 @@ impl StaticEvidence {
         (col, row): (usize, usize),
         (cols, rows): (usize, usize),
     ) -> bool {
-        let Some(zero) = self.zero.as_ref().filter(|_| self.active) else {
+        if !self.active {
             return false;
-        };
+        }
         let left = col.checked_sub(1).filter(|&left| left < self.cols);
-        let left_still = left.is_none_or(|left| {
-            (row..(row + rows).min(self.rows)).all(|r| self.still(zero, left, r))
-        });
+        let left_still =
+            left.is_none_or(|left| (row..(row + rows).min(self.rows)).all(|r| self.still(left, r)));
         let above = row.checked_sub(1).filter(|&above| above < self.rows);
         left_still
             && above.is_none_or(|above| {
-                (col.min(self.cols)..(col + cols).min(self.cols))
-                    .all(|c| self.still(zero, c, above))
+                (col.min(self.cols)..(col + cols).min(self.cols)).all(|c| self.still(c, above))
             })
     }
 
     /// Whether every cell of the block of `extent` cells at `first` is a
     /// static candidate (refined at the coding's step, zero analysis
-    /// vector); false where the block reaches outside the picture.
-    pub(crate) fn all_static(
-        &self,
-        (col, row): (usize, usize),
-        (cols, rows): (usize, usize),
-    ) -> bool {
-        col + cols <= self.cols
-            && row + rows <= self.rows
-            && (row..row + rows).all(|r| {
-                let start = r * self.cols;
-                self.candidate[start + col..start + col + cols]
+    /// vector); false where the block reaches outside the picture. The row
+    /// flag first, inlined into every reader: on moving content most
+    /// blocks' unit row has no eligible unit.
+    #[inline]
+    pub(crate) fn all_static(&self, first: (usize, usize), extent: (usize, usize)) -> bool {
+        self.eligible_rows.get(first.1 >> self.unit_shift) == Some(&true)
+            && self.units_eligible(first, extent)
+    }
+
+    /// [`Self::all_static`] past the row flag: one flag per unit, as a
+    /// block is a whole number of units, aligned to them (no block is
+    /// smaller than the codec's smallest).
+    fn units_eligible(&self, (col, row): (usize, usize), (cols, rows): (usize, usize)) -> bool {
+        let shift = self.unit_shift;
+        let side = 1 << shift;
+        debug_assert!(
+            ((col | row | cols | rows) & (side - 1)) == 0,
+            "a block is a whole number of aligned units"
+        );
+        if col + cols > self.cols || row + rows > self.rows {
+            return false;
+        }
+        // Rounded out, so a smaller block (none is asked) is never
+        // answered by an empty run.
+        let (unit_col, unit_cols) = (col >> shift, cols.div_ceil(side));
+        ((row >> shift)..(row + rows).div_ceil(side)).all(|unit_row| {
+            let start = unit_row * self.unit_cols + unit_col;
+            self.eligible_rows[unit_row]
+                && self.eligible[start..start + unit_cols]
                     .iter()
-                    .all(|&candidate| candidate)
-            })
+                    .all(|&eligible| eligible)
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_analysis::Grid;
     use nc_analysis::preanalysis::BlockStats;
 
     #[test]
@@ -354,15 +389,19 @@ mod tests {
         let mut map = StaticEvidence {
             cols: 4,
             rows: 3,
+            unit_cols: 4,
+            eligible: vec![false; 12],
+            eligible_rows: vec![false; 3],
+            zero: vec![false; 4],
+            zero_size: (2, 2),
             coded: vec![Coded::Pending; 12],
-            zero: Some(Grid::from_cells(2, 2, vec![false; 4])),
-            candidate: vec![false; 12],
             active: true,
             rule: StaticRule::Refined {
                 step: 1.0,
                 min_log2: 4,
             },
             journal: Vec::new(),
+            ..StaticEvidence::default()
         };
         map.coded((8, 8), (16, 16), true);
         map.coded((0, 0), (8, 8), false);
@@ -421,15 +460,19 @@ mod tests {
         let mut map = StaticEvidence {
             cols: 4,
             rows: 2,
+            unit_cols: 4,
+            eligible: vec![true; 8],
+            eligible_rows: vec![true; 2],
+            zero: vec![true; 2],
+            zero_size: (2, 1),
             coded: vec![Coded::Pending; 8],
-            zero: Some(Grid::from_cells(2, 1, vec![true; 2])),
-            candidate: vec![true; 8],
             active: true,
             rule: StaticRule::Refined {
                 step: 1.0,
                 min_log2: 3,
             },
             journal: Vec::new(),
+            ..StaticEvidence::default()
         };
         // Leaf trial: the 16x16 at (0, 0) coded, not a copy.
         let mark = map.mark();

@@ -405,7 +405,9 @@ fn the_scene_change_is_the_sources_own_whatever_the_reconstruction() {
         // The coding side's static decision reads the reconstruction: the
         // poor key is not refined.
         let limit = pre.residual().refined_limit_at(0.0);
-        assert!(!pre.residual().refined_cells(limit).1.all(|refined| refined));
+        let refined = pre.residual().refined_cells(limit);
+        let (cols, rows) = refined.size();
+        assert!(!(0..rows).all(|r| (0..cols).all(|c| refined.row(r).get(c))));
         assert_eq!(pre.scene().static_share(), 1.0);
         // The reconstruction itself is far from the input.
         assert!(
