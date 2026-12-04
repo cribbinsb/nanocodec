@@ -123,9 +123,10 @@ EXCLUDED_FAMILIES = ("c7a",)
 #: one line, so $1010; owner via the coordinator, 2026-12-01: about $10 for the VP9 fast-end and
 #: VVC slow-end fast-front regressions, so $1020; pre-tax ledger basis);
 #: owner, 2026-12-03 evening: "you can raise by $30" for the pool of eight c8i.2xlarge timing
-#: boxes (no Graviton pool) and the build boxes, so $86.54 on the ledger's current basis):
+#: boxes (no Graviton pool) and the build boxes, so $86.54 on the ledger's current basis;
+#: owner, 2026-12-04 ~17:00 UTC: "you can have $20 more", so $106.54):
 #: no box is launched, and no preflight passes, whose worst case would take the ledger past it.
-ACCOUNT_STOP_USD = 86.54
+ACCOUNT_STOP_USD = 106.54
 STOP_LINE = re.compile(r"^ACCOUNT_STOP_USD = ([0-9.]+)$", re.M)
 
 
