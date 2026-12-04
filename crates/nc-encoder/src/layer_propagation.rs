@@ -370,6 +370,10 @@ impl LayerPropagation {
                     (primary, carry.mv, carry.share / 2.),
                     Some((secondary, second, carry.share / 2.)),
                 ),
+                CarrySource::Pair(second) => (
+                    (primary, carry.mv, carry.share / 2.),
+                    Some((primary, second, carry.share / 2.)),
+                ),
             };
             for (n, (source, mv, share)) in std::iter::once(from).chain(other).enumerate() {
                 let Some(source) = source else {
@@ -540,6 +544,33 @@ mod tests {
         assert_eq!(frames, 2);
         // Frame 1 keeps half of each base cell, frame 2 half of that.
         assert_eq!(measured.unwrap(), [0.375, 0.375]);
+    }
+
+    #[test]
+    fn a_pair_credits_half_to_each_vectors_base_cell() {
+        let mut p = LayerPropagation::new(&params()).unwrap();
+        p.plan(&frame(0, 0));
+        p.observe(0, &[]);
+        p.plan(&frame(1, 1));
+        // Cell 0's first vector lands on base cell 0, its second on cell 1.
+        let second = (MV_UNITS_PER_CELL as i16, 0);
+        p.observe(
+            1,
+            &[CodedBlock::new(
+                (0, 0),
+                (8, 8),
+                (false, 1.),
+                Some(Carry {
+                    mv: (0, 0),
+                    from: CarrySource::Pair(second),
+                    share: 1.,
+                }),
+            )],
+        );
+        p.plan(&frame(2, 0));
+        let (_, measured, frames) = p.forecast_state();
+        assert_eq!(frames, 1);
+        assert_eq!(measured.unwrap(), [0.5, 0.5]);
     }
 
     #[test]

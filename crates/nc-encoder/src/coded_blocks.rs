@@ -59,11 +59,15 @@ impl CodedBlock {
 /// The references a block predicted from ([`Carry`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum CarrySource {
-    /// The primary reference (also a pair of vectors into it).
+    /// The primary reference.
     Primary,
     /// The secondary reference (the last high-quality frame).
     Secondary,
     /// The equal-weight average of the primary (at [`Carry::mv`]) and the
     /// secondary (at this vector): each carries half.
     Compound((i16, i16)),
+    /// The equal-weight average of the primary at [`Carry::mv`] and at this
+    /// second vector (`ReferenceChoice::PrimaryPair`): each vector carries
+    /// half, as for a compound block.
+    Pair((i16, i16)),
 }

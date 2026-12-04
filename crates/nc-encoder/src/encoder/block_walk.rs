@@ -375,8 +375,9 @@ impl<B: CodecBackend> Encoder<B> {
             PredictionMode::Inter(mv) => Some(Carry {
                 mv: (mv.x, mv.y),
                 from: match decision.reference {
-                    ReferenceChoice::Primary | ReferenceChoice::PrimaryPair { .. } => {
-                        CarrySource::Primary
+                    ReferenceChoice::Primary => CarrySource::Primary,
+                    ReferenceChoice::PrimaryPair { second_mv } => {
+                        CarrySource::Pair((second_mv.x, second_mv.y))
                     }
                     ReferenceChoice::Secondary => CarrySource::Secondary,
                     ReferenceChoice::Compound { secondary_mv } => {
