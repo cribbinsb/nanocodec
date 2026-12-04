@@ -143,12 +143,17 @@ impl ChromaPolicy {
 
     /// Chroma squared error's weight against luma's for steps `luma_step`
     /// and `chroma_step` (any one unit): the previous frame's error ratio
-    /// times `chroma.weight_adapt` once one is measured
-    /// ([`crate::adaptive_error_weight`]), else [`distortion_weight`].
+    /// times `chroma.weight_adapt` once one is measured, never below
+    /// [`distortion_weight`] ([`crate::adaptive_error_weight`]), else
+    /// [`distortion_weight`].
     #[must_use]
     pub fn chroma_weight(&self, luma_step: f64, chroma_step: f64, error_ratio: Option<f64>) -> f64 {
         match error_ratio.filter(|_| self.feedback.weight_adapt > 0.0) {
-            Some(ratio) => crate::adaptive_error_weight(self.feedback.weight_adapt as f32, ratio),
+            Some(ratio) => crate::adaptive_error_weight(
+                self.feedback.weight_adapt as f32,
+                ratio,
+                distortion_weight(luma_step, chroma_step),
+            ),
             None => distortion_weight(luma_step, chroma_step),
         }
     }

@@ -87,11 +87,26 @@ pub const PSNR_YUV_CHROMA_GAIN: f32 = 4.0 / 6.0;
 
 /// Chroma's squared-error weight against luma's for a frame whose last
 /// measured luma/chroma error ratio is `error_ratio`: the ratio times
-/// `gain` (PSNR-YUV values chroma error at about 4/6 of it), within
-/// [`ADAPTIVE_WEIGHT_MIN`]..[`ADAPTIVE_WEIGHT_MAX`].
+/// `gain` (PSNR-YUV values chroma error at about 4/6 of it), clamped to
+/// [`ADAPTIVE_WEIGHT_MIN`]..[`ADAPTIVE_WEIGHT_MAX`], then raised to `fixed`
+/// where it is below it. `fixed` is the caller's weight without feedback
+/// (the squared step ratio, [`crate::chroma_policy::distortion_weight`],
+/// or 1 where the caller does not weigh by step); a `fixed` above the
+/// upper clamp is returned as it is.
+///
+/// Why the floor: the ratio is measured on the encoder's own
+/// reconstruction, so chroma error the encoder left uncoded raises
+/// `MSE_C` and lowers the weight, which leaves more chroma uncoded. On
+/// still luma with a chroma-only change (luma error near zero) that loop
+/// drove AV2's weight to the 0.25 bound within three frames and froze
+/// colour changes (AV2 faster: a chroma ramp 5 levels behind, a chroma pan
+/// frozen 3 inputs in 4; `nc-cli` test `static_chroma_veto`). Feedback may
+/// still raise chroma's weight where chroma is cleaner than luma.
 #[must_use]
-pub fn adaptive_error_weight(gain: f32, error_ratio: f64) -> f64 {
-    (f64::from(gain) * error_ratio).clamp(ADAPTIVE_WEIGHT_MIN, ADAPTIVE_WEIGHT_MAX)
+pub fn adaptive_error_weight(gain: f32, error_ratio: f64, fixed: f64) -> f64 {
+    (f64::from(gain) * error_ratio)
+        .clamp(ADAPTIVE_WEIGHT_MIN, ADAPTIVE_WEIGHT_MAX)
+        .max(fixed)
 }
 
 /// `MSE_Y / MSE_C` of `recon` against `source` on a row subsample, or `None`
@@ -301,5 +316,14 @@ mod tests {
         assert_eq!(noise_attenuated_chroma_offset(-24.0, 2.0, 2.0), 0.0);
         assert_eq!(noise_attenuated_chroma_offset(-24.0, 9.0, 2.0), 0.0);
         assert_eq!(noise_attenuated_chroma_offset(-24.0, 9.0, 0.0), -24.0);
+    }
+
+    #[test]
+    fn the_adaptive_weight_is_floored_at_the_weight_without_feedback() {
+        let gain = PSNR_YUV_CHROMA_GAIN;
+        assert_eq!(adaptive_error_weight(gain, 0.01, 1.0), 1.0);
+        assert!((adaptive_error_weight(gain, 3.0, 1.0) - 2.0).abs() < 1e-6);
+        assert_eq!(adaptive_error_weight(gain, 0.01, 0.1), ADAPTIVE_WEIGHT_MIN);
+        assert_eq!(adaptive_error_weight(gain, 100.0, 20.0), 20.0);
     }
 }

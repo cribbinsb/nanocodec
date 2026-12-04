@@ -1140,3 +1140,37 @@ J is the VC-1K worst six at fixed QP (`nceval.fixedqp ab`) unless a pool level i
 - **AV1 key change, owed final-check:** targeted key check instead (CBR 600, keys every 2 s, 300 f, against
   DC-only keys): Faster key PSNR-Y +0.065 / +0.051 dB (static / moving), pulse +0.058 / +0.040; Fast
   -0.025 / +0.048 (static_chirla_s000c3 key -0.47 dB).
+
+## AV2 chroma freeze on still luma (av2-chroma, 2026-12-04)
+
+`nc-cli` test `static_chroma_veto::av2_never_freezes_a_chroma_ramp_or_pan` (every AV2 rung). Before the
+fix, AV2 faster let a chroma ramp (+1 level every 3 inputs, luma still) fall 5 levels behind and froze a
+chroma-only pan for 3 inputs in 4 (error 9.45), with the static skip on or off; fast / medium let the pan
+lag 3.87 / 5.12. Measured mechanism (per-block log of the skip estimate, faster, 64x64 blocks):
+- `av2.chroma_weight_adapt` (0.67 x the previous frame's `MSE_Y / MSE_C`, clamped 0.25..16) fell
+  3.04 -> 0.57 -> 0.25 within three inputs: the chroma error the encoder left uncoded raised `MSE_C`,
+  which lowered the weight, which left more chroma uncoded. Now raised to the weight without feedback
+  where below it (the squared step ratio with `av2.chroma_rd_by_step`, else 1;
+  `nc_encoder::adaptive_error_weight`, also the engine policy's `chroma.weight_adapt` path, which
+  only VP9 and AV2 read and only with `chroma.policy` 2, off in every shipped preset).
+- `av2.skip_estimate` (faster: `nonbase.av2.skip_estimate = 32`) settled skips on luma SSE + weight x
+  chroma SSE < 32 lambda per 256 samples: U SSE up to 118k x 0.25 passed a threshold of 116k (lambda
+  227). Now the estimate settles a block only where the coder would itself take both chroma residuals
+  as all-zero levels without transforming them (`Quantizer::dct_zero_without_transform`, the one
+  predicate `Quantizer::code` uses: the exact SSE bound at the active steps and rounding, flat matrix
+  only, then the texture test where `av2.zero_test_texture_scale` enables it), or a plane has no error.
+  What it guarantees: the estimate skips no chroma the coder's own trial would transform. Not
+  guaranteed: that the chroma would quantize to zero where the texture test (a heuristic) accepts it.
+  Witnesses (`block_coder/quantizer.rs` tests, the coder's transform and quantizer as oracle): an
+  8x8 U +1 at qindex 114 under chroma matrix level 0 codes a level and is not called zero; a 16x16 U
+  of rows +2 x4, -2 x8, +2 x4 at qindex 140 codes a level and is not called zero by the SSE proof.
+Each alone does not pass (weight alone: faster pan 6.47; estimate off alone: 4.37); both: pan 2.56,
+ramp 3 at faster, fast pan 2.48, medium 1.76, slow 1.64, slower 1.84; ramp <= 2 at each.
+
+**Codec-local heuristics owed to the engine (listed, not done):** `av2.skip_estimate` and
+`av2.chroma_weight_adapt` are AV2-only heuristics in a codec crate; no other codec has either. Their
+shared equivalents are the engine's early skip (`decision.early_skip`, `encoder/static_skip.rs`: the
+skip test against the quantizer's dead zone, chroma included) and the engine chroma policy
+(`chroma.policy` 2 with `chroma.weight_adapt` / `chroma.gap_slope`, `nc_encoder::chroma_policy`). Both
+should replace AV2's own versions once screened (AV2 on `chroma.policy` 2; the skip estimate retired for
+`decision.early_skip`); not done in this fix.

@@ -53,13 +53,20 @@ impl BlockCoder {
         // clearest of them. Not exact: a few blocks that would have coded a
         // residual are skipped. At the default 4: P instructions -5.2%,
         // J_real proxy-6 -2.4% (quality +0.5% full / +0.8% low).
+        // The summed error hides a chroma-only change (still luma, chroma
+        // weighed at a fraction of luma: a chroma ramp 5 levels behind and a
+        // chroma pan frozen 3 inputs in 4 at faster, `nc-cli` test
+        // `static_chroma_veto`), so the estimate settles a block only where
+        // the coder would itself take both chroma residuals as zero levels
+        // without a transform; any other block goes to the trials.
         let estimated_skip = random_skip.is_none()
             && !self.lossless()
             && self.options.skip_estimate.is_some_and(|per_unit| {
                 (skipped as f64)
                     < f64::from(per_unit) * self.lambda() * (size * size) as f64
                         / SKIP_ESTIMATE_AREA
-            });
+            })
+            && self.chroma_zero_as_coded((x, y), size, source, plane_sse);
         let best = if random_skip == Some(true) || estimated_skip {
             None
         } else {
@@ -706,6 +713,45 @@ impl BlockCoder {
     /// Whether the current inter prediction's luma at `(x, y)` (prediction
     /// error `luma_sse`) is coded without residual, skipping the luma
     /// transform trials (`av2.pre_tx_skip`).
+    /// Whether the coder would take both chroma residuals of the block as
+    /// all-zero levels without transforming them
+    /// ([`super::quantizer::Quantizer::dct_zero_without_transform`]: its
+    /// SSE proof at the active matrix, steps and rounding, then its texture
+    /// test where enabled), or a plane has no error at all. Inter chroma is
+    /// one `DCT_DCT` transform per plane (`Layout::lossy`). No sample is
+    /// read unless the SSE proof fails and the texture test is on.
+    fn chroma_zero_as_coded(
+        &self,
+        (x, y): (usize, usize),
+        size: usize,
+        source: &Source<'_>,
+        plane_sse: [u64; 3],
+    ) -> bool {
+        let layout = Layout::lossy(size.ilog2(), false);
+        let side = size >> 1;
+        let (px, py) = plane_origin(1, (x, y));
+        [PlaneIndex::U, PlaneIndex::V]
+            .into_iter()
+            .zip(1..)
+            .all(|(plane, index)| {
+                let sse = plane_sse[index];
+                if sse == 0 {
+                    return true;
+                }
+                let tx = layout.tx(index);
+                let prediction = PlaneView::new(&self.prediction[index], side, side, side)
+                    .expect("square prediction");
+                let source = source.plane(plane).block(px, py, side, side);
+                tx.log2() == layout.plane_log2(index)
+                    && self.quantizer.dct_zero_without_transform(
+                        plane,
+                        tx,
+                        (&source, &prediction),
+                        sse,
+                    )
+            })
+    }
+
     fn skips_luma_before_transform(
         &self,
         (x, y): (usize, usize),

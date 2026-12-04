@@ -28,5 +28,6 @@ mod restoration_cli;
 mod retained_samples;
 mod scene_change;
 mod sse_log_cli;
+mod static_chroma_veto;
 mod static_recovery;
 mod stdio_cli;

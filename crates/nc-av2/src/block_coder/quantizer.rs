@@ -202,6 +202,28 @@ impl Quantizer {
             && self.qm_levels[usize::from(plane != PlaneIndex::Y)] >= transform::FLAT_QM_LEVEL
     }
 
+    /// Whether [`Self::code`] takes the `DCT_DCT` residual `source −
+    /// prediction` of `plane` at `tx`, of squared error `sse`, as all-zero
+    /// levels without transforming it: the exact SSE bound at the active
+    /// steps and rounding (flat matrix, lossy:
+    /// [`Self::sse_zero_test_applies`]), then the texture test where one is
+    /// enabled (`av2.zero_test_texture_scale`; a heuristic, not a proof).
+    /// The one predicate the coder and the inter skip estimate share, so
+    /// the estimate settles no plane the coder would transform.
+    pub(super) fn dct_zero_without_transform(
+        &self,
+        plane: PlaneIndex,
+        tx: TxSize,
+        (source, prediction): (&PlaneView<'_>, &PlaneView<'_>),
+        sse: u64,
+    ) -> bool {
+        let qindex = self.qindex.of(plane);
+        let rounding = self.rounding.of(plane, tx);
+        self.sse_zero_test_applies(plane)
+            && (sse < self.zero_sse[plane as usize][tx.index()]
+                || self.texture_zero(tx, (qindex, rounding), (source, prediction)))
+    }
+
     /// Quantize at `settings` from now on (a block's own qindex).
     pub(super) fn configure(&mut self, settings: QuantizerSettings) {
         let QuantizerSettings {
@@ -275,10 +297,9 @@ impl Quantizer {
         let zero = match known {
             Some(state) => state == Forward::Zero(tx_type),
             None if tx_type == TxType::DctDct && self.sse_zero_test_applies(plane) => {
-                let sse = prediction_sse
+                let sse = *prediction_sse
                     .get_or_insert_with(|| self.dsp.variance(block, &source, prediction).sse);
-                u64::from(*sse) < self.zero_sse[plane as usize][tx.index()]
-                    || self.texture_zero(tx, (qindex, rounding), (&source, prediction))
+                self.dct_zero_without_transform(plane, tx, (&source, prediction), u64::from(sse))
             }
             None => false,
         };
@@ -606,5 +627,150 @@ fn conform_parity(
             (qindex.dc, qindex.ac),
         ),
         _ => eob,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transform::QuantDeltas;
+
+    /// Q7 rounding of the witnesses: half a step.
+    const HALF_STEP_Q7: i32 = transform::ROUNDING_Q7_ONE / 2;
+    /// The flat predictor every witness residual sits on.
+    const MID_GREY: i16 = 128;
+
+    fn quantizer(qindex: u8, qm_levels: [u8; 2], texture_scale: Option<f32>) -> Quantizer {
+        let rounding = PlaneRounding {
+            luma: [transform::Rounding::uniform(HALF_STEP_Q7); TxSize::ALL.len()],
+            chroma: [transform::Rounding::uniform(HALF_STEP_Q7); TxSize::ALL.len()],
+        };
+        let settings = QuantizerSettings {
+            qindex: PlaneQindex::new(qindex, QuantDeltas::NONE),
+            trim: None,
+            trellis: None,
+            parity_hiding: None,
+            tcq: None,
+            headroom_step: 1.,
+        };
+        Quantizer::new(qindex, rounding, settings, true, texture_scale, qm_levels)
+    }
+
+    /// Nonzero levels the coder's transform and plain quantizer (matrix
+    /// included) give `residual` in `plane` at `tx`: the oracle.
+    fn coded_levels(
+        quantizer: &Quantizer,
+        plane: PlaneIndex,
+        tx: TxSize,
+        residual: &[i16],
+    ) -> usize {
+        let qindex = quantizer.qindex.of(plane);
+        let mut coefficients = vec![0; tx.coded_len()];
+        transform::forward_samples(
+            &quantizer.dsp,
+            (tx, TxType::DctDct),
+            residual,
+            qindex.ac,
+            &mut coefficients,
+        )
+        .unwrap();
+        let mut levels = vec![0; tx.coded_len()];
+        let qm = qm_for(quantizer.qm_levels, plane, tx, TxType::DctDct, qindex);
+        let rounding = quantizer.rounding.of(plane, tx);
+        transform::quantize_with_qm(
+            &quantizer.dsp,
+            tx,
+            &coefficients,
+            (qindex, rounding),
+            qm,
+            &mut levels,
+        );
+        levels.iter().filter(|&&level| level != 0).count()
+    }
+
+    /// Whether the shared zero predicate (the coder's and the inter skip
+    /// estimate's) takes `residual` as zero levels.
+    fn zero_without_transform(
+        quantizer: &Quantizer,
+        plane: PlaneIndex,
+        tx: TxSize,
+        residual: &[i16],
+    ) -> bool {
+        let side = tx.width();
+        let source: Vec<u8> = residual.iter().map(|&r| (MID_GREY + r) as u8).collect();
+        let prediction = vec![MID_GREY as u8; side * side];
+        let sse = residual
+            .iter()
+            .map(|&r| u64::from(r.unsigned_abs()).pow(2))
+            .sum();
+        quantizer.dct_zero_without_transform(
+            plane,
+            tx,
+            (
+                &PlaneView::new(&source, side, side, side).unwrap(),
+                &PlaneView::new(&prediction, side, side, side).unwrap(),
+            ),
+            sse,
+        )
+    }
+
+    /// Review counterexample (2026-12-04): an 8x8 U residual of +1
+    /// everywhere at qindex 114, half-step rounding, chroma matrix level 0
+    /// codes a level (the matrix's DC weight 31 shrinks the step below the
+    /// flat one). The predicate must not call it zero: under a matrix it
+    /// never takes the SSE shortcut.
+    #[test]
+    fn a_chroma_matrix_keeps_a_unit_offset_from_the_zero_shortcut() {
+        let residual = [1; 64];
+        let matrix = quantizer(114, [transform::FLAT_QM_LEVEL, 0], None);
+        assert!(coded_levels(&matrix, PlaneIndex::U, TxSize::Tx8, &residual) > 0);
+        assert!(!zero_without_transform(
+            &matrix,
+            PlaneIndex::U,
+            TxSize::Tx8,
+            &residual
+        ));
+    }
+
+    /// Review counterexample (2026-12-04): a 16x16 U residual whose rows
+    /// are four +2, eight -2, four +2 has zero mean and SSE 256 in every
+    /// 8x8, so a test judging 8x8 energies apart passes it, but its energy
+    /// adds into one coefficient of the 16x16 DCT (232 at index 2), which
+    /// codes at qindex 140. Without the texture heuristic the predicate is
+    /// the SSE proof alone and must not call it zero.
+    #[test]
+    fn a_coherent_chroma_texture_is_not_proven_zero() {
+        let row: Vec<i16> = (0..16)
+            .map(|x| if (4..12).contains(&x) { -2 } else { 2 })
+            .collect();
+        let residual: Vec<i16> = row.iter().copied().cycle().take(256).collect();
+        let flat = quantizer(140, [transform::FLAT_QM_LEVEL; 2], None);
+        assert!(coded_levels(&flat, PlaneIndex::U, TxSize::Tx16, &residual) > 0);
+        assert!(!zero_without_transform(
+            &flat,
+            PlaneIndex::U,
+            TxSize::Tx16,
+            &residual
+        ));
+    }
+
+    /// Where the predicate's SSE proof alone decides (no texture test), a
+    /// residual it calls zero codes no level, over offsets and sizes at
+    /// both counterexamples' quantizers, flat and under a chroma matrix.
+    #[test]
+    fn the_sse_proof_never_calls_a_coded_residual_zero() {
+        for qindex in [114, 140] {
+            for qm in [transform::FLAT_QM_LEVEL, 0] {
+                let quantizer = quantizer(qindex, [transform::FLAT_QM_LEVEL, qm], None);
+                for tx in [TxSize::Tx4, TxSize::Tx8, TxSize::Tx16, TxSize::Tx32] {
+                    for offset in 0..6 {
+                        let residual = vec![offset; tx.width() * tx.width()];
+                        let zero = zero_without_transform(&quantizer, PlaneIndex::U, tx, &residual);
+                        let coded = coded_levels(&quantizer, PlaneIndex::U, tx, &residual);
+                        assert!(!zero || coded == 0, "q{qindex} qm{qm} {tx:?} +{offset}");
+                    }
+                }
+            }
+        }
     }
 }
