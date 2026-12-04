@@ -356,33 +356,55 @@ impl<'a> Residual<'a> {
     }
 
     /// Whether the best vector of every square block of side `1 << log2`
-    /// (16x16 to 64x64) is zero, on that size's grid, raster order into
-    /// `out` (cleared first; reused across frames, so nothing is
-    /// allocated): the vector [`Residual::aggregated_block`] gives (a
-    /// bypassed superblock's zero included), without its SADs. The grid's
-    /// (columns, rows); `None` (and `out` empty) without the field or at
-    /// another size.
-    pub fn zero_best_into(self, log2: u8, out: &mut Vec<bool>) -> Option<(usize, usize)> {
+    /// (16x16 to 64x64) is zero, on that size's grid, as bits: row by row,
+    /// `cols.div_ceil(64)` words a row, block `col` at bit `col % 64` of
+    /// word `col / 64` (bits past the row's end clear), into `out` (cleared
+    /// first; reused across frames, so nothing is allocated): the vector
+    /// [`Residual::aggregated_block`] gives (a bypassed superblock's zero
+    /// included), without its SADs. A word a row segment lets a reader
+    /// rule out 64 moving blocks with one test (`static_evidence.rs`). The
+    /// grid's (columns, rows); `None` (and `out` empty) without the field
+    /// or at another size.
+    pub fn zero_best_into(self, log2: u8, out: &mut Vec<u64>) -> Option<(usize, usize)> {
         out.clear();
         let motion = self.motion?;
         let level = usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?);
         let blocks = &motion.aggregated.get(level)?.blocks;
         let (cols, rows) = (blocks.cols(), blocks.rows());
+        let words = cols.div_ceil(u64::BITS as usize);
         // One superblock row and one block row at a time: no lookup per
         // block (built per block through `bypassed`, the grid cost an
         // H.264 veryfast frame of a 720p clip about 0.25 M instructions,
         // `frame_cost`).
         let shift = SB_LOG2 - log2;
         let sb_cols = motion.sb.cols();
+        let sb_blocks = (1u64 << (1 << shift)) - 1;
         for row in 0..rows {
-            let superblocks = motion.sb.row_run(0, row >> shift, sb_cols);
-            let squares = blocks.row_run(0, row, cols);
-            out.extend(squares.iter().enumerate().map(|(col, block)| {
-                block.mv == Mv::ZERO
-                    || superblocks
-                        .get(col >> shift)
-                        .is_some_and(|stats| stats.search.is_bypass())
-            }));
+            let first = out.len();
+            for squares in blocks.row_run(0, row, cols).chunks(u64::BITS as usize) {
+                let zero = squares.iter().enumerate().fold(0u64, |word, (bit, block)| {
+                    word | (u64::from(block.mv == Mv::ZERO) << bit)
+                });
+                out.push(zero);
+            }
+            // A bypassed superblock's blocks all read the zero vector.
+            for (sb, stats) in motion
+                .sb
+                .row_run(0, row >> shift, sb_cols)
+                .iter()
+                .enumerate()
+            {
+                if stats.search.is_bypass() {
+                    let col = sb << shift;
+                    if col < cols {
+                        let bits = sb_blocks << (col % u64::BITS as usize);
+                        out[first + col / u64::BITS as usize] |= bits;
+                    }
+                }
+            }
+            if cols % u64::BITS as usize != 0 {
+                out[first + words - 1] &= (1u64 << (cols % u64::BITS as usize)) - 1;
+            }
         }
         Some((cols, rows))
     }

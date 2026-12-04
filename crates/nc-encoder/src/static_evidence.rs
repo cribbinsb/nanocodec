@@ -97,17 +97,20 @@ pub(crate) struct StaticEvidence {
     /// Units per row (a partial unit at the picture's edge is never
     /// eligible).
     unit_cols: usize,
-    /// Per unit: every cell a candidate (refined rule: refined at the
-    /// coding's step, with a zero analysis vector on the 16x16 square
+    /// Per unit, one bit: every cell a candidate (refined rule: refined at
+    /// the coding's step, with a zero analysis vector on the 16x16 square
     /// holding it).
-    eligible: Vec<bool>,
+    eligible: BitRows,
     /// Per unit row: whether any unit of it is eligible.
     eligible_rows: Vec<bool>,
-    /// Per 16x16 square, raster order: whether the analysis vector is zero
+    /// Per 16x16 square, one bit, rows of `zero_words` words
+    /// (`Residual::zero_best_into`): whether the analysis vector is zero
     /// (the neighbour test of a cell not coded yet).
-    zero: Vec<bool>,
+    zero: Vec<u64>,
     /// The zero-vector grid's size in squares.
     zero_size: (usize, usize),
+    /// Words per row of `zero`.
+    zero_words: usize,
     /// Per cell: what the coding made of it so far (built only while
     /// `active`).
     coded: Vec<Coded>,
@@ -163,38 +166,53 @@ impl StaticEvidence {
             return;
         };
         self.zero_size = zero_size;
+        self.zero_words = zero_size.0.div_ceil(WORD_BITS);
+        self.eligible.reset(self.unit_cols, unit_rows);
+        self.eligible_rows.resize(unit_rows, false);
         let refined = field.refined_cells(field.refined_limit_at(step));
         // A unit lies within one zero-vector square (no codec's smallest
-        // block is larger than 16x16): one vector read a unit.
+        // block is larger than 16x16): a square's bit covers its units.
         debug_assert!(self.unit_shift <= ZERO_SHIFT);
-        let (zero_cols, zero_rows) = zero_size;
+        let spread = ZERO_SHIFT - self.unit_shift;
+        // Units wholly inside the picture's columns (a partial unit at the
+        // edge is never eligible).
+        let inside_units = self.cols >> self.unit_shift;
+        let zero_rows = zero_size.1;
         for unit_row in 0..unit_rows {
             let row = unit_row << self.unit_shift;
             let zero_row = row >> ZERO_SHIFT;
-            let zero = if zero_row < zero_rows && row + side <= self.rows {
-                &self.zero[zero_row * zero_cols..(zero_row + 1) * zero_cols]
-            } else {
-                &[][..]
-            };
-            // The unit's first and last cell rows (one row at 8x8).
-            let (first, last) = (refined.row(row), refined.row(row + side - 1));
-            let refined_unit = |cells: &nc_analysis::RefinedRow<'_>, col: usize| {
-                (col..col + side).all(|c| cells.get(c))
-            };
-            let mut any = false;
-            for unit_col in 0..self.unit_cols {
-                let col = unit_col << self.unit_shift;
-                // Inside the picture, the zero vector first (one read
-                // rules out a moving unit), then each cell's refined test.
-                // A cell outside the analysed grid is never refined.
-                let eligible = col + side <= self.cols
-                    && zero.get(col >> ZERO_SHIFT) == Some(&true)
-                    && refined_unit(&first, col)
-                    && (side == 1 || refined_unit(&last, col));
-                self.eligible.push(eligible);
-                any |= eligible;
+            // A unit reaching below the picture or the field: none.
+            if zero_row >= zero_rows || row + side > self.rows {
+                continue;
             }
-            self.eligible_rows.push(any);
+            let zero = &self.zero[zero_row * self.zero_words..(zero_row + 1) * self.zero_words];
+            // The unit's first and last cell rows (one row at 8x8), fetched
+            // only for a row segment with a candidate: on moving content
+            // most segments' zero word is empty and no cell is tested.
+            let mut cells = None;
+            let mut any = false;
+            for word in 0..self.eligible.words_per_row {
+                let mut candidates = spread_bits(zero, word, spread)
+                    & low_bits(inside_units.saturating_sub(word * WORD_BITS));
+                let mut eligible = 0u64;
+                while candidates != 0 {
+                    let bit = candidates.trailing_zeros() as usize;
+                    candidates &= candidates - 1;
+                    let col = (word * WORD_BITS + bit) << self.unit_shift;
+                    let (first, last) = cells
+                        .get_or_insert_with(|| (refined.row(row), refined.row(row + side - 1)));
+                    let refined_unit = |cells: &nc_analysis::RefinedRow<'_>| {
+                        (col..col + side).all(|c| cells.get(c))
+                    };
+                    // H.264: a failed cell of the first row skips the second.
+                    if refined_unit(first) && (side == 1 || refined_unit(last)) {
+                        eligible |= 1 << bit;
+                    }
+                }
+                self.eligible.words[unit_row * self.eligible.words_per_row + word] = eligible;
+                any |= eligible != 0;
+            }
+            self.eligible_rows[unit_row] = any;
             self.active |= any;
         }
         if self.active {
@@ -255,7 +273,12 @@ impl StaticEvidence {
     fn zero_at(&self, col: usize, row: usize) -> bool {
         let (zero_col, zero_row) = (col >> ZERO_SHIFT, row >> ZERO_SHIFT);
         let (zero_cols, zero_rows) = self.zero_size;
-        zero_col < zero_cols && zero_row < zero_rows && self.zero[zero_row * zero_cols + zero_col]
+        zero_col < zero_cols
+            && zero_row < zero_rows
+            && self.zero[zero_row * self.zero_words + zero_col / WORD_BITS]
+                >> (zero_col % WORD_BITS)
+                & 1
+                != 0
     }
 
     /// The block at luma (`x`, `y`) of `extent` luma samples was coded,
@@ -388,18 +411,18 @@ impl StaticEvidence {
     /// blocks' unit row has no eligible unit.
     #[inline]
     pub(crate) fn all_static(&self, first: (usize, usize), extent: (usize, usize)) -> bool {
-        let shift = self.unit_shift;
-        let unit_row = first.1 >> shift;
-        if self.eligible_rows.get(unit_row) != Some(&true) {
+        // No eligible unit (most frames of moving content): no block.
+        if !self.active {
             return false;
         }
+        let shift = self.unit_shift;
         // One unit inside the picture's columns (every H.264 macroblock):
-        // its flag, which is false for a unit reaching below the picture. The general walk cost such a
-        // block ~68 instructions a call (`frame_cost`, a static 720p call).
+        // its bit, which is clear for a unit reaching below the picture.
+        // The general walk cost such a block ~68 instructions a call
+        // (`frame_cost`, a static 720p call).
         let side = 1 << shift;
         if extent == (side, side) && first.0 + side <= self.cols {
-            let index = unit_row * self.unit_cols + (first.0 >> shift);
-            return self.eligible.get(index) == Some(&true);
+            return self.eligible.get(first.0 >> shift, first.1 >> shift);
         }
         self.units_eligible(first, extent)
     }
@@ -419,13 +442,96 @@ impl StaticEvidence {
         }
         // Rounded out, so a smaller block (none is asked) is never
         // answered by an empty run.
-        let (unit_col, unit_cols) = (col >> shift, cols.div_ceil(side));
-        ((row >> shift)..(row + rows).div_ceil(side)).all(|unit_row| {
-            let start = unit_row * self.unit_cols + unit_col;
-            self.eligible_rows[unit_row]
-                && self.eligible[start..start + unit_cols]
-                    .iter()
-                    .all(|&eligible| eligible)
+        let units = (col >> shift)..(col + cols).div_ceil(side);
+        ((row >> shift)..(row + rows).div_ceil(side))
+            .all(|unit_row| self.eligible.all_set(unit_row, units.clone()))
+    }
+}
+
+/// Bits in a word of [`BitRows`].
+const WORD_BITS: usize = u64::BITS as usize;
+
+/// The `n` lowest bits of a word (all where `n` >= 64).
+#[inline]
+fn low_bits(n: usize) -> u64 {
+    if n >= WORD_BITS {
+        u64::MAX
+    } else {
+        (1 << n) - 1
+    }
+}
+
+/// Word `word` of a row of bits each standing for `1 << spread` positions
+/// of a finer row (`spread` 0 or 1), at the finer row's positions: 0 past
+/// the row's end.
+#[inline]
+fn spread_bits(coarse: &[u64], word: usize, spread: u8) -> u64 {
+    if spread == 0 {
+        return coarse.get(word).copied().unwrap_or(0);
+    }
+    debug_assert_eq!(spread, 1, "a square spreads over at most two units a row");
+    let Some(&source) = coarse.get(word / 2) else {
+        return 0;
+    };
+    // The half of the coarse word this fine word covers, each bit doubled
+    // (the bit-interleave spread of a 32-bit half).
+    let mut x = (source >> ((word % 2) * WORD_BITS / 2)) & u64::from(u32::MAX);
+    x = (x | (x << 16)) & 0x0000_FFFF_0000_FFFF;
+    x = (x | (x << 8)) & 0x00FF_00FF_00FF_00FF;
+    x = (x | (x << 4)) & 0x0F0F_0F0F_0F0F_0F0F;
+    x = (x | (x << 2)) & 0x3333_3333_3333_3333;
+    x = (x | (x << 1)) & 0x5555_5555_5555_5555;
+    x | (x << 1)
+}
+
+/// A grid of bits, a whole number of words a row, so a row segment of up
+/// to 64 positions is one word: a reader rules out a segment with one test
+/// and a writer touches a segment with one store.
+#[derive(Debug, Default)]
+struct BitRows {
+    /// The grid's size in positions.
+    cols: usize,
+    rows: usize,
+    /// Words a row.
+    words_per_row: usize,
+    /// The bits, row by row; position `col` at bit `col % 64` of word
+    /// `col / 64`.
+    words: Vec<u64>,
+}
+
+impl BitRows {
+    /// No positions.
+    fn clear(&mut self) {
+        (self.cols, self.rows, self.words_per_row) = (0, 0, 0);
+        self.words.clear();
+    }
+
+    /// A `cols` x `rows` grid, every bit clear.
+    fn reset(&mut self, cols: usize, rows: usize) {
+        (self.cols, self.rows) = (cols, rows);
+        self.words_per_row = cols.div_ceil(WORD_BITS);
+        self.words.clear();
+        self.words.resize(self.words_per_row * rows, 0);
+    }
+
+    /// Position (`col`, `row`)'s bit; false outside the grid.
+    #[inline]
+    fn get(&self, col: usize, row: usize) -> bool {
+        col < self.cols
+            && row < self.rows
+            && self.words[row * self.words_per_row + col / WORD_BITS] >> (col % WORD_BITS) & 1 != 0
+    }
+
+    /// Whether every bit of `cols` (inside the grid) of row `row` is set.
+    fn all_set(&self, row: usize, cols: std::ops::Range<usize>) -> bool {
+        if row >= self.rows || cols.end > self.cols {
+            return false;
+        }
+        let words = &self.words[row * self.words_per_row..(row + 1) * self.words_per_row];
+        (cols.start / WORD_BITS..cols.end.div_ceil(WORD_BITS)).all(|word| {
+            let base = word * WORD_BITS;
+            let span = low_bits(cols.end - base) & !low_bits(cols.start.saturating_sub(base));
+            words[word] & span == span
         })
     }
 }
@@ -444,12 +550,12 @@ mod tests {
             cols: 4,
             rows: 3,
             unit_cols: 4,
-            eligible: vec![false; 12],
             // Every row eligible somewhere (not in these cells), so the
             // coded state is tracked.
             eligible_rows: vec![true; 3],
-            zero: vec![false; 4],
+            zero: vec![0; 2],
             zero_size: (2, 2),
+            zero_words: 1,
             coded: vec![Coded::Pending; 12],
             active: true,
             rule: StaticRule::Refined {
@@ -459,6 +565,7 @@ mod tests {
             journal: Vec::new(),
             ..StaticEvidence::default()
         };
+        map.eligible.reset(4, 3);
         map.coded((8, 8), (16, 16), true);
         map.coded((0, 0), (8, 8), false);
         // Cell (1, 1)'s left neighbour (0, 1) is pending at a non-zero vector.
@@ -519,10 +626,10 @@ mod tests {
             cols: 4,
             rows: 2,
             unit_cols: 4,
-            eligible: vec![true; 8],
             eligible_rows: vec![true; 2],
-            zero: vec![true; 2],
+            zero: vec![0b11],
             zero_size: (2, 1),
+            zero_words: 1,
             coded: vec![Coded::Pending; 8],
             active: true,
             rule: StaticRule::Refined {
@@ -532,6 +639,8 @@ mod tests {
             journal: Vec::new(),
             ..StaticEvidence::default()
         };
+        map.eligible.reset(4, 2);
+        map.eligible.words.fill(0b1111);
         // Leaf trial: the 16x16 at (0, 0) coded, not a copy.
         let mark = map.mark();
         map.coded((0, 0), (16, 16), false);
