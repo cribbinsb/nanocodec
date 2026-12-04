@@ -172,7 +172,8 @@ fn is_set(config: &EncoderConfig, name: &str) -> bool {
 /// (`spatial_encode.rs` `build_spatial_layer_states`): the session's, and
 /// up to the high-quality slot of each layer that carries the unified
 /// structure's second reference (`structure.unified`, unless a long-term
-/// reference or intra refresh has the slot).
+/// reference or intra refresh has the slot, or `refs.second` asks for every
+/// frame).
 fn spatial_pool_slots<B: CodecBackend>(
     config: &EncoderConfig,
     spatial: &SpatialConfig,
@@ -184,6 +185,10 @@ fn spatial_pool_slots<B: CodecBackend>(
         .is_some_and(|value| value >= 0.5)
         && !is_set(config, "ltr.interval")
         && !is_set(config, "refresh.period")
+        && config
+            .params
+            .get("refs.second")
+            .is_none_or(|value| value < 0.5)
         && probe.supports_inter()
         && probe.supports_second_reference();
     let session = nc_encoder::spatial::spatial_pool_slots(spatial.layers, spatial.inter_layer);

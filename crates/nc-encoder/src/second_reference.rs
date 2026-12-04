@@ -64,6 +64,17 @@ pub(crate) fn every_frame_second_reference(params: &ParamOverrides) -> bool {
     }
 }
 
+/// Whether `refs.second` asks for the second reference on every frame (1 or
+/// 2). The plan (`structure.unified`) then steps aside: the two are one
+/// setting of which frames carry it, none, the high-quality tier or every
+/// frame, so a rung that asks for every frame keeps the plan's value of the
+/// rungs below it and the ladder stays monotone. Where the stream cannot
+/// carry the every-frame reference (`refs.second` 2 beside a feature that
+/// needs the slot) the plan does not take over either.
+fn every_frame_asked(params: &ParamOverrides) -> bool {
+    RefParams::from_overrides(params).second >= 0.5
+}
+
 /// Whether `refs.second` asks for the second reference only where the
 /// stream can carry it (it then steps aside beside temporal layers as well).
 pub(crate) fn second_reference_steps_aside(params: &ParamOverrides) -> bool {
@@ -106,7 +117,7 @@ impl TierPlan {
     /// intra refresh) where an explicit `refs.second` is refused.
     pub(crate) fn new(params: &ParamOverrides) -> Option<Self> {
         let plan = StructureParams::from_overrides(params);
-        (plan.unified >= 0.5 && !slot_taken(params)).then(|| Self {
+        (plan.unified >= 0.5 && !every_frame_asked(params) && !slot_taken(params)).then(|| Self {
             min_depth: f64::from(plan.secondary_min_depth),
         })
     }
@@ -115,9 +126,11 @@ impl TierPlan {
     /// allocates an independent HQ slot (`spatial_hq_slot`).
     pub(crate) fn new_for_spatial(params: &ParamOverrides) -> Option<Self> {
         let plan = StructureParams::from_overrides(params);
-        (plan.unified >= 0.5 && !layer_slot_taken(params)).then(|| Self {
-            min_depth: f64::from(plan.secondary_min_depth),
-        })
+        (plan.unified >= 0.5 && !every_frame_asked(params) && !layer_slot_taken(params)).then(
+            || Self {
+                min_depth: f64::from(plan.secondary_min_depth),
+            },
+        )
     }
 
     /// Whether a frame of this tier carries the second reference: an HQ
@@ -504,7 +517,11 @@ mod tests {
                 .secondary
                 .is_none()
         );
-        // The plan steps aside for intra refresh.
+        // The plan steps aside for `refs.second` (every frame) and intra refresh.
+        let mut every_frame = params.clone();
+        every_frame.set("refs.second", 2.0);
+        assert_eq!(TierPlan::new(&every_frame), None);
+        assert_eq!(TierPlan::new_for_spatial(&every_frame), None);
         let mut refresh = params.clone();
         refresh.set("refresh.period", 30.0);
         assert_eq!(TierPlan::new(&refresh), None);

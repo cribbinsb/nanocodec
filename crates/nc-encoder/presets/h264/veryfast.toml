@@ -39,7 +39,7 @@ decision.exact_finalists = 2
 # -0.1/-0.2% x86 instructions (Veryfast/Faster), not screened
 # (docs/handoff/fast-decision.md).
 decision.codec_subpel_seed_lambdas = 0
-layers.count = 3
+layers.count = 3  # Measured: H.264 flat vs gated, see nc-h264 DEFAULT_PARAMS layers.count (idea-2eb6d961eb08e0c1)
 layers.adaptive = 1
 layers.adaptive_max_camera_motion = 16
 layers.adaptive_max_compensable = 1

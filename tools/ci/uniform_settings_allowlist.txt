@@ -287,11 +287,8 @@ codecs layers.adaptive_max_static medium h264
 codecs layers.adaptive_max_static slow h264
 codecs layers.adaptive_max_static slower h264
 codecs layers.adaptive_max_static veryfast h264
-codecs layers.count fast av2,h264
-codecs layers.count faster av1,av2,h264
-codecs layers.count medium h264
-codecs layers.count slow h264
-codecs layers.count slower h264
+codecs layers.count fast av2
+codecs layers.count faster av1,av2
 codecs layers.count veryfast vp9
 codecs layers.propagation fast av1
 codecs layers.propagation faster av1
@@ -635,7 +632,6 @@ codecs rate.still_level_damping slower hevc,vp9
 codecs rate.still_level_damping veryfast h264
 codecs rate.still_level_damping veryslow hevc
 codecs refs.second slow av1,vp9
-codecs refs.second slower h264,vvc
 codecs refs.second_hold slow av1,vp9
 codecs refs.second_hold_moving slow av1,vp9
 codecs refs.second_hold_rearm slow av1,vp9
@@ -662,11 +658,7 @@ codecs structure.inherited_depth faster hevc,vvc
 codecs structure.inherited_depth medium h264
 codecs structure.inherited_depth slow h264
 codecs structure.inherited_depth slower h264
-codecs structure.unified fast av1,h264
-codecs structure.unified faster hevc,vvc
-codecs structure.unified medium h264
-codecs structure.unified slow av2,hevc,vvc
-codecs structure.unified slower hevc,vvc
+codecs structure.unified faster hevc
 identity crates/nc-encoder/src/still_camera.rs 1
 ladder adapt.motion av1
 ladder adapt.probe av1
@@ -802,6 +794,3 @@ ladder refs.second_hold_moving av1
 ladder refs.second_hold_moving vp9
 ladder refs.second_hold_rearm av1
 ladder refs.second_hold_rearm vp9
-ladder structure.unified av1
-ladder structure.unified av2
-ladder structure.unified vp9

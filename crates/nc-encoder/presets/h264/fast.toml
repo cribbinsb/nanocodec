@@ -32,7 +32,7 @@ h264.split_gate_lambda = 0
 # not (crowd +0.07 / -0.03 / 0.00, pan -0.08 / -0.16 / -0.08 PSNR-YUV). J_real
 # vs flat h264-fast (k 0.6, dCPU -0.4% x86, full gate): TRAIN 18 clips -8.8%,
 # VAL 11 clips -8.3%, no guard, pulse +0.03 / 0.00 dB.
-layers.count = 3
+layers.count = 3  # Measured: H.264 flat vs gated, see nc-h264 DEFAULT_PARAMS layers.count (idea-2eb6d961eb08e0c1)
 layers.adaptive = 1
 layers.adaptive_max_camera_motion = 16
 layers.adaptive_max_compensable = 1

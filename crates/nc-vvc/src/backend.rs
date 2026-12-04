@@ -719,6 +719,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // instructions +0.5%. Landing conformance with it on: every stream
     // bit-exact in VVdeC, ffmpeg and ours. Every VVC rung runs it
     // (Faster, Fast and Slower also set it).
+    // Measured: VVC faster, structure.unified 0 instruction fast loop 2026-12-04 (16 clips)
+    // dJ +2.23 %, instructions -2.24 %, score +2.01 [+0.67, +3.70] WORSE; ledger
+    // idea-872492834828bb06 (AV1 fast measured the other way, +0.51 [+0.20, +0.83] with it on).
     ("structure.unified", 1.0),
     ("planner.depth_removal_min_quantizer", 0.8),
     // The zero-trial split selector at half its fitted shift (engine

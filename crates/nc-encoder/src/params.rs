@@ -481,7 +481,7 @@ param_group! {
         // fast loop 2026-12-02 (12 DEV clips, instructions, medium) dJ +0.21 %, instructions
         // +1.29 %, score +0.49 [+0.25, +0.74].
         unified: 0.0, [0.0, 1.0],
-            "1 lets the structure plan each frame's references from its tier: high-quality frames (key, cadence base) also predict from the high-quality frame before them, held in the long-term slot, where the cadence makes them clearly finer (`structure.secondary_min_depth`); works beside temporal layers where the codec allows",
+            "1 lets the structure plan each frame's references from its tier: high-quality frames (key, cadence base) also predict from the high-quality frame before them, held in the long-term slot, where the cadence makes them clearly finer (`structure.secondary_min_depth`); works beside temporal layers where the codec allows; steps aside where `refs.second` asks for every frame",
         secondary_min_depth: 0.75, [0.0, 1.0],
             "with `structure.unified`: least cadence strength (0..1, how much finer the high-quality frames are coded) at which a high-quality frame carries the second reference: higher is faster, 0 gives it to every high-quality frame",
         // 1 since 2026-12-03 (uniform settings: five codecs set it; H.264 sets 0 with its

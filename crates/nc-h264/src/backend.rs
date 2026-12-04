@@ -996,6 +996,20 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // difference is large uncompensable noise stays flat
     // (static_otw_homes390 -5.6% J_real; TRAIN identical, VAL -0.3%,
     // docs/handoff/hierarchical-p.md "Layer gate re-fit").
+    // Measured: H.264 medium, structure.unified 1 fast loop 2026-12-02 (12 DEV clips,
+    // instructions) dJ +0.21 %, instructions +1.29 %, score +0.49 [+0.25, +0.74]; ledger
+    // idea-872492834828bb06. Its cause is a missing implementation, not syntax: nc-h264 has no
+    // `SECOND_REFERENCE_WITH_LAYERS` (only AV1 does), so the plan drops this codec's gated
+    // layers (`construct.rs` `backend_defaults`) and the loop measured flat-with-plan against
+    // layered.
+    ("structure.unified", 0.0),
+    // Measured: layers lose where other codecs take them and win here: H.264 gate on HEVC
+    // faster dJ +2.11 % score +1.37 [+0.18, +2.83], VVC faster +3.89 % / +3.76 [+1.71, +5.92],
+    // VP9 veryfast +6.92 % / +5.53 [+1.56, +9.73] (fast loop 2026-12-02, idea-1864b183adda6305);
+    // HEVC medium +3.35 % / +3.09 [+0.71, +6.05], AV1 medium +4.50 % / +4.12 [+1.13, +7.26]
+    // (idea-6e6126db2e542ed6); here flat loses (62 clips, 2026-11-29, idea-2eb6d961eb08e0c1:
+    // flat PSNR-YUV BD +0.44 %). A defect suspect (owner's L1T2 benchmark, about -12 %), not a
+    // codec reason.
     ("layers.count", 3.0),
     ("layers.adaptive", 1.0),
     ("layers.adaptive_max_camera_motion", 16.0),
