@@ -11,7 +11,8 @@
 //! - The syntax stress test (random decisions) reaches no backstop and is
 //!   counted: each codec's encode codes inter and intra leaves, and the
 //!   optional paths it has (`codes_its_optional_paths`): the base layer
-//!   alone and compound beside spatial layers (AV1; VP9 without compound),
+//!   alone and compound beside spatial layers (AV1; VP9 without compound,
+//!   both pinned here apart from the `COMPOUND` capability),
 //!   the low-delay pair (HEVC), rectangular shapes (VVC). Random leaves take
 //!   the second reference only on spatial enhancement layers, so
 //!   `refs.second` alone opens no path here.
@@ -126,11 +127,14 @@ fn codes_its_optional_paths<B: CodecBackend>(codec: Codec) {
         Codec::Av1 | Codec::Vp9 => {
             let spatial = stress_paths::<B>(codec, &[("spatial.layers", 2.)]);
             assert!(spatial.secondary > 0, "{codec:?} {spatial:?}");
+            // Pinned here, not read from the capability under test: AV1
+            // codes compound, VP9 has none.
             assert_eq!(
                 spatial.compound > 0,
-                B::COMPOUND.provided(),
+                codec == Codec::Av1,
                 "{codec:?} {spatial:?}"
             );
+            assert_eq!(B::COMPOUND.provided(), codec == Codec::Av1, "{codec:?}");
         }
         Codec::Hevc => {
             let pair = stress_paths::<B>(codec, &[("decision.bi_pair", 1.)]);
