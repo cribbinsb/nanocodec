@@ -296,6 +296,10 @@ pub struct HevcBackend {
     /// The engine's usage gate for this frame's SAO statistics
     /// (`filter.usage_*`, `nc_encoder::UsageGate`).
     sao_usage: Option<nc_encoder::UsageGate>,
+    /// Whether anything reads this picture once filtered
+    /// (`CodecBackend::set_picture_use`): an unread one is deblocked and its
+    /// SAO decided from the deblocked samples as usual, but not applied.
+    picture_use: nc_encoder::PictureUse,
     grid: Grid,
     /// Each reference slot's motion: the collocated motion for TMVP.
     motion: MotionStore,

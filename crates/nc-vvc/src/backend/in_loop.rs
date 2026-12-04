@@ -216,11 +216,17 @@ impl VvcBackend {
             &skip_shares,
             self.lambda,
             &self.contexts,
+            self.picture_use.read,
         );
     }
 
-    /// Apply the decided SAO of CTU row `row`.
+    /// Apply the decided SAO of CTU row `row`, unless nothing reads the
+    /// picture and no ALF analysis reads the offset samples: the SAO
+    /// decisions read only deblocked samples (the module doc).
     fn apply_sao_row(&mut self, recon: &mut Picture, row: usize) {
+        if !self.picture_use.read && !self.tools.alf {
+            return;
+        }
         let ctu = self.geometry.ctu_size();
         let cols = recon.width().div_ceil(ctu);
         let decided = match &self.in_loop.decision {

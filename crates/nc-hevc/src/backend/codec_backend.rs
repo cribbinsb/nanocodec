@@ -248,6 +248,7 @@ impl CodecBackend for HevcBackend {
             sao_rows: None,
             sao_filter: sao::RowApply::default(),
             sao_usage: None,
+            picture_use: nc_encoder::PictureUse::KEPT,
             grid: Grid::new(width, height),
             motion: MotionStore::new(
                 width,
@@ -988,6 +989,20 @@ impl CodecBackend for HevcBackend {
         self.early_merge = None;
         // The next CU's decision starts on the structure's reference.
         self.active_ref = 0;
+    }
+
+    /// An unread picture without SAO needs no filtered samples: deblocking
+    /// is signalled in the slice header alone. With SAO, deblocking and the
+    /// SAO decision run as usual (SAO is decided from deblocked samples) and
+    /// only the SAO application is left out (`apply_sao_row`).
+    fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> nc_encoder::FilterWork {
+        self.picture_use = picture;
+        let sao = self.sao_components.luma || self.sao_components.chroma;
+        if picture.read || sao || self.random.is_some() {
+            nc_encoder::FilterWork::Samples
+        } else {
+            nc_encoder::FilterWork::SignalledOnly
+        }
     }
 
     fn row_filter(&self) -> Option<nc_encoder::RowFilter> {

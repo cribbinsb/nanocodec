@@ -20,6 +20,10 @@ macro_rules! inert_hooks {
         }
 
         fn filter_frame(&mut self, _: &mut nc_common::SourceFetch<'_>, _: &mut nc_common::Picture) {}
+
+        fn set_picture_use(&mut self, _: $crate::PictureUse) -> $crate::FilterWork {
+            $crate::FilterWork::Samples
+        }
     };
     (stream) => {
         const PARAM_SPECS: &'static [&'static [$crate::ParamSpec]] = &[];

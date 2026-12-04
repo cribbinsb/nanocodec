@@ -61,7 +61,6 @@ code_skip_run  # F: skip-run family (panics already)
 sub_block_motion  # C: H.264 macroblock partitions finer than the engine leaf; to become a Support
 wants_sub_block_motion  # C: with sub_block_motion
 inter_mode_pricer  # K: derived from mode_bits
-set_picture_use  # R: HEVC, VVC filter unread pictures for nothing
-coded_leaf_choices  # R: H.264, HEVC, VVC re-code in full (rate.recode_replay)
-replay_leaf_choices  # R: with coded_leaf_choices
+coded_leaf_choices  # Rd: None is the answer of a backend that keeps no choices (LeafChoices = ()); to become required
+replay_leaf_choices  # Rd: with coded_leaf_choices
 filter_outcomes  # C: H.264 deblocking and VP9's frame filter level have no per-unit search; to become required

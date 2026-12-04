@@ -192,7 +192,14 @@ impl HevcBackend {
         rows.skip_shares.extend(shares);
     }
 
+    /// Apply the decided SAO of CTB row `row`, unless nothing reads the
+    /// picture: the decisions read only deblocked, pre-SAO samples (the
+    /// module doc), so leaving the offsets out of an unread picture changes
+    /// no syntax; a decoder still applies them.
     fn apply_sao_row(&mut self, recon: &mut Picture, row: usize) {
+        if !self.picture_use.read {
+            return;
+        }
         let rows = self.sao_rows.as_ref().expect("SAO rows begun at row 0");
         (self.sao_filter).apply(&self.dsp, recon, rows.decision.decided(), row);
     }

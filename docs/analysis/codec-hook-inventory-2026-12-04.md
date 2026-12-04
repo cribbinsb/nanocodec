@@ -96,8 +96,8 @@ Codecs: 264 = H.264, 265 = HEVC, AV1, VP9, 266 = VVC, AV2. "missing" = does not 
 | `sub_block_motion`, `wants_sub_block_motion` | nothing, false | all but 264 | inter_leaf.rs: H.264 macroblock partitions finer than the engine's leaf | C, F |
 | `rate_control_quantizer_step` | 2^(q/6) | 264, 265, 266 | construct.rs, rate_control.rs | Rd (QP codecs call one shared function) |
 | `row_filter` / `filter_superblock_row` / `filter_frame` | None / panic / **nothing** | AV2 has no row filter; all but AV2 lack `filter_frame` | row_filter.rs: a backend with neither silently filters nothing | Rd: one required `filter_schedule` enum (rows or whole frame); AV2 row filter R (speed) |
-| `set_picture_use` | `Samples` | 265, 266 | row_filter.rs, unseen.rs: unread pictures (non-base layers) deblocked, SAO and ALF searched for nothing on HEVC and VVC | R (exact speed) |
-| `coded_leaf_choices`, `replay_leaf_choices` | None, nothing | 264, 265, 266 | decision_replay.rs: `rate.recode_replay` silently does full re-codes on three codecs | R (exact: replay is checked identical by `debug.replay_identity`) |
+| `set_picture_use` | `Samples` | 265, 266 | row_filter.rs, unseen.rs: unread pictures (non-base layers) deblocked, SAO and ALF searched for nothing on HEVC and VVC | done 2026-12-04: HEVC leaves out the SAO application on an unread picture (deblocking alone when SAO is off: signalled only); VVC the ALF application, and SAO's without ALF; required on all six |
+| `coded_leaf_choices`, `replay_leaf_choices` | None, nothing | 264, 265, 266 | decision_replay.rs: a replayed re-code (`rate.recode_replay`) still replays the engine's decisions on these codecs (`LeafChoices = ()`); only the backend's own choices (transform trees, intra modes) are searched again. Corrected 2026-12-04: not a full re-code | Rd: each codec states what it keeps; keeping more is a re-code speed item only |
 | `filter_outcomes` | empty | 264, VP9 | filter_outcome.rs: H.264 deblocking and VP9's frame filter level have no per-unit search | C |
 
 Required already (no default): `new`, `superblock_log2`, `min_block_log2`, `begin_frame`,

@@ -439,6 +439,11 @@ pub struct VvcBackend {
     /// The engine's usage gate for this picture's SAO and ALF statistics
     /// (`filter.usage_*`, `nc_encoder::UsageGate`).
     filter_usage: Option<nc_encoder::UsageGate>,
+    /// Whether anything reads this picture once filtered
+    /// (`CodecBackend::set_picture_use`): an unread one is deblocked and its
+    /// SAO and ALF decided as usual, but ALF is not applied, nor SAO where
+    /// no ALF analysis reads its output.
+    picture_use: nc_encoder::PictureUse,
     /// The CU of a repeat frame `try_static_skip` accepted
     /// (`CodecBackend::arm_skip`), coded next with no residual.
     repeat_block: Option<(usize, usize)>,

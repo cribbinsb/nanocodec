@@ -225,6 +225,7 @@ impl CodecBackend for VvcBackend {
             sao_search: SaoSearch::new(&SaoSearchParams::from_overrides(&config.params)),
             sao_outcome: nc_encoder::OutcomeTracker::default(),
             filter_usage: None,
+            picture_use: nc_encoder::PictureUse::KEPT,
             repeat_block: None,
             kept_leaf: None,
             key_intra_search: params.key_intra_search(),
@@ -896,6 +897,14 @@ impl CodecBackend for VvcBackend {
         self.repeat_block = None;
         // The next CU's decision starts from the previous picture.
         self.active_ref = PRIMARY_REF_IDX;
+    }
+
+    /// Deblocking and the SAO and ALF decisions run on every picture; an unread
+    /// picture leaves out the ALF application and, without ALF, the SAO one
+    /// (`in_loop.rs`).
+    fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> nc_encoder::FilterWork {
+        self.picture_use = picture;
+        nc_encoder::FilterWork::Samples
     }
 
     fn row_filter(&self) -> Option<nc_encoder::RowFilter> {

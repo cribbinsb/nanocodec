@@ -1386,11 +1386,8 @@ pub trait CodecBackend {
     /// A backend that measures statistics for later frames on the finished
     /// picture skips them where `!picture.feeds_later_frames`; such a
     /// measurement is a reader of the picture, so it comes before the rule
-    /// above. The default ignores `picture` and filters.
-    fn set_picture_use(&mut self, picture: PictureUse) -> FilterWork {
-        let _ = picture;
-        FilterWork::Samples
-    }
+    /// above.
+    fn set_picture_use(&mut self, picture: PictureUse) -> FilterWork;
 
     /// In-loop filtering, in place, of the finished picture by a backend
     /// without a [`CodecBackend::row_filter`], after the last block and

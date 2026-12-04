@@ -140,7 +140,8 @@ impl AlfSearch {
     /// `skipped` names the CTBs that stay off without analysis
     /// (all-skip CTBs, P pictures only); `skip_shares` is each
     /// CTB's skipped share of its area (the outcome counter's content
-    /// signal).
+    /// signal). `apply`: whether anything reads the filtered picture; the
+    /// decision and its bookkeeping are the same either way.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn filter(
         &mut self,
@@ -152,6 +153,7 @@ impl AlfSearch {
         skip_shares: &[f32],
         lambda: f32,
         contexts: &Contexts,
+        apply: bool,
     ) -> Decision {
         // A P picture may reuse the held bank (`vvc.alf_bank_interval`),
         // then (`vvc.alf_reuse_on_only`) only in the CTBs the previous
@@ -181,7 +183,9 @@ impl AlfSearch {
             reuse.map(|held| &held.bank),
             &mut self.scratch,
         );
-        analysis.apply_decided(recon, &decision, self.options, &self.scratch);
+        if apply {
+            analysis.apply_decided(recon, &decision, self.options, &self.scratch);
+        }
         (self.samples, self.classes) = analysis.into_scratch();
         // A reused bank keeps the held one's number; a new one takes the next.
         let bank = self.banks + usize::from(reuse.is_none());
