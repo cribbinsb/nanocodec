@@ -512,6 +512,14 @@ evicted_by = ["pool_ab"]
 cap_gb = 0.5  # one row a scored stream; entries of removed runs go at each refresh
 
 [[keep]]
+path = "cache/curvecheck-score-index"
+class = "cache"
+reader = "tools/bench/curvecheck.py SCORE_INDEX (localscore.copy_known): a stream already scored by an earlier curve check is copied, not scored again"
+regen = "rebuilt from the runs' scores.jsonl under scratch/curvecheck on the next refresh"
+evicted_by = ["curvecheck"]
+cap_gb = 0.2  # one row a scored stream; entries of removed runs go at each refresh
+
+[[keep]]
 path = "cache/score-refs"
 class = "cache"
 reader = "tools/bench/refcache.py (pool_ab's scoring passes): each clip's first frames decoded once, raw, keyed by the compressed clip's SHA-256 and the bytes kept"

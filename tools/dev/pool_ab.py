@@ -181,11 +181,13 @@ def make_run(a, clips: list[dict]) -> Path:
 BOX_NICE = {"landing": 10, "research": 19}
 
 
-def box_script(run: Path, frames: int, clips: list[str] = (), priority: str = "research") -> str:
+def box_script(run: Path, frames: int, clips: list[str] = (), priority: str = "research",
+               store: str | None = None) -> str:
     """The box's job: the run's binaries and clips made the box's own, then every encode
-    (niced by `priority`, BOX_NICE)."""
+    (niced by `priority`, BOX_NICE). `store` is the box's clip store under its home (default
+    BOX_STORE at `frames`; nceval.curvecheck keeps the held-out clips in its own)."""
     relative = run.relative_to(Path.home())
-    store = BOX_STORE.format(frames=frames)
+    store = store or BOX_STORE.format(frames=frames)
     rebase = ("import json,os,sys; p,s=sys.argv[1],sys.argv[2]; "
               "j=json.load(open(p+'/jobs.json')); "
               "[x.update(binary_source=p+'/bin/'+os.path.basename(x['binary_source'])) "
@@ -223,17 +225,21 @@ def run_on_box(command: list[str]) -> tuple[int, str]:
 
 
 def encode_on_box(run: Path, clips: list[dict], frames: int, expect_minutes: int,
-                  priority: str = "research") -> None:
+                  priority: str = "research", store: str | None = None,
+                  justify: str | None = None) -> None:
     """The run's encodes on the build box. The box job first checks its clip store; clips it
-    lacks (a new or an overflow box) are copied here once, under a lock, sent with the job, and
-    deleted here right after. The series comes back. A refusal or failure stops the run loudly."""
+    lacks (a new or an overflow box) are copied here once from the run's staged clips, under a
+    lock, sent with the job, and deleted here right after. The series comes back. A refusal or
+    failure stops the run loudly."""
     relative = run.relative_to(Path.home())
     by_name = {c["name"]: c for c in clips}
-    sent = Path.home() / BOX_STORE.format(frames=frames)
+    store = store or BOX_STORE.format(frames=frames)
+    sent = Path.home() / store
     for _ in range(3):
         command = [str(REMOTE), "run", "--expect-minutes", str(expect_minutes),
-                   "--justify", JUSTIFY, "--data", str(run), "--fetch", f"~/{relative}/series",
-                   "--", "bash", "-c", box_script(run, frames, sorted(by_name), priority)]
+                   "--justify", justify or JUSTIFY, "--data", str(run),
+                   "--fetch", f"~/{relative}/series",
+                   "--", "bash", "-c", box_script(run, frames, sorted(by_name), priority, store)]
         code, output = run_on_box(command)
         lacking = [n for line in output.splitlines() if line.startswith(MISSING)
                    for n in line.split()[1:]]
@@ -243,11 +249,19 @@ def encode_on_box(run: Path, clips: list[dict], frames: int, expect_minutes: int
                                  "above")
             return
         print(f"the box lacks {len(lacking)} clips: sending them once", flush=True)
-        send_clips([by_name[n] for n in lacking if n in by_name], sent, expect_minutes)
+        send_clips(run, [by_name[n] for n in lacking if n in by_name], sent, expect_minutes,
+                   justify)
     raise SystemExit("the box still lacks clips after three sends")
 
 
-def send_clips(clips: list[dict], sent: Path, expect_minutes: int) -> None:
+def staged_source(run: Path, clip: str) -> Path:
+    """The compressed raw clip the run staged for `clip` (a link in its stage, made by
+    `make_run` here or by nceval.curvecheck): what the box codes and the scorer reads."""
+    return (run / "stage" / "clips" / f"{clip}.yuv.zst").resolve()
+
+
+def send_clips(run: Path, clips: list[dict], sent: Path, expect_minutes: int,
+               justify: str | None = None) -> None:
     """Copy `clips`' first frames to `sent` and upload them to the box's store, under the
     send lock (concurrent runs send once), then delete the copies here."""
     import fcntl
@@ -259,11 +273,12 @@ def send_clips(clips: list[dict], sent: Path, expect_minutes: int) -> None:
             for n, clip in enumerate(clips, 1):
                 target = sent / f"{clip['name']}.yuv.zst"
                 size = clip["width"] * clip["height"] * 3 // 2 * clip["frames_available"]
-                copy_frames(fit_gate.DEV_CLIPS / f"{clip['name']}.yuv.zst", target, size)
+                copy_frames(staged_source(run, clip["name"]), target, size)
                 if n % 20 == 0 or n == len(clips):
                     print(f"  copied {n} of {len(clips)} clips", flush=True)
             code, _ = run_on_box([str(REMOTE), "run", "--expect-minutes", str(expect_minutes),
-                                  "--justify", JUSTIFY, "--data", str(sent), "--", "true"])
+                                  "--justify", justify or JUSTIFY, "--data", str(sent), "--",
+                                  "true"])
             if code:
                 raise SystemExit(f"uploading the clips failed (exit {code})")
         finally:
@@ -486,8 +501,9 @@ def wait_quiet(priority: str = "research") -> None:
         time.sleep(QUIET_POLL_S)
 
 
-def score(run: Path, priority: str = "research") -> None:
-    """The screens' local scorer over the run, CHUNK clips a pass, in a capped scope."""
+def score(run: Path, priority: str = "research", env: dict[str, str] | None = None) -> None:
+    """The screens' local scorer over the run, CHUNK clips a pass, in a capped scope (`env`:
+    the scorer's environment, default `score_env()`)."""
     records = localscreen.read_records(run / "series" / localscreen.SERIES / "encodes.jsonl")
     by_clip: dict[str, list[str]] = {}
     for r in records:
@@ -504,7 +520,7 @@ def score(run: Path, priority: str = "research") -> None:
         check_cap(run, priority)
         ids = [i for c in chunks[index] for i in by_clip[c]]
         with ScorerTurn(priority):
-            score_chunk(run, jobs, chunks[index], ids, tag=f"c{index}")
+            score_chunk(run, jobs, chunks[index], ids, tag=f"c{index}", env=env)
 
     with ThreadPoolExecutor(RUN_PASSES) as pool:
         list(pool.map(one, [i for i, chunk in enumerate(chunks) if chunk]))
@@ -517,7 +533,8 @@ def score(run: Path, priority: str = "research") -> None:
 RUN_PASSES = 2
 
 
-def score_chunk(run: Path, jobs: dict, chunk: list[str], ids: list[str], tag: str = "") -> None:
+def score_chunk(run: Path, jobs: dict, chunk: list[str], ids: list[str], tag: str = "",
+                env: dict[str, str] | None = None) -> None:
     """One chunk through `fleet.py score`: its clips' coded frames staged for it alone."""
     # The scorer reads the reference from the run's stage: the coded frames only (a
     # longer source is refused, "frame counts differ"), raw, from the prepared references
@@ -529,7 +546,7 @@ def score_chunk(run: Path, jobs: dict, chunk: list[str], ids: list[str], tag: st
                 job = jobs[clip]
                 # a hard link of the pass's own: another pass's prune cannot take it from a
                 # queued worker, and prune leaves the cached file while it is staged
-                refcache.stage(fit_gate.DEV_CLIPS / f"{clip}.yuv.zst",
+                refcache.stage(staged_source(run, clip),
                                job["w"] * job["h"] * 3 // 2 * job["frames"], link)
             json.dump(ids, chosen)
             chosen.flush()
@@ -538,7 +555,7 @@ def score_chunk(run: Path, jobs: dict, chunk: list[str], ids: list[str], tag: st
                             str(REPO / "tools" / "bench" / "fleet.py"), "score", str(run),
                             "--series", localscreen.SERIES, "--ids", chosen.name,
                             *(["--tag", tag] if tag else [])],
-                           check=True, cwd=REPO, env=score_env())
+                           check=True, cwd=REPO, env=env or score_env())
     finally:
         for link in staged:  # the pass is over: the cache may prune its references again
             link.unlink(missing_ok=True)
@@ -550,9 +567,9 @@ def score_chunk(run: Path, jobs: dict, chunk: list[str], ids: list[str], tag: st
 SCORE_INDEX = DATA / "cache" / "pool-ab-score-index"
 
 
-def score_env() -> dict[str, str]:
-    return {**os.environ, "NC_BENCH_SCORE_INDEX": str(SCORE_INDEX),
-            "NC_BENCH_SCORE_ROOT": str(ROOT)}
+def score_env(root: Path = ROOT, index: Path = SCORE_INDEX) -> dict[str, str]:
+    """The scorer's environment: the index of scored streams over the runs under `root`."""
+    return {**os.environ, "NC_BENCH_SCORE_INDEX": str(index), "NC_BENCH_SCORE_ROOT": str(root)}
 
 
 def scored_ids(run: Path) -> set[str]:

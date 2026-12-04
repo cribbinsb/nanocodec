@@ -1811,6 +1811,55 @@ python3 tools/bench/fastfront.py auto      # the scheduler's run: main against i
   costs h264 ~$0.11; the others in proportion to their encode time. Results go to
   `~/nanocodec-data/bench/fastfront/results/<stamp>-<commit>.{json,txt}`.
 
+
+### Curve check (a regression guard on the held-out history clips)
+
+**A GUARD, NOT A TARGET.** `nceval.curvecheck` codes ONE rate rung per clip of the history's
+held-out clips with a build and reads each point's distance from that clip's stored RD curve
+(a history day's points). It answers "did this build lose quality on content the dev pool
+does not hold, at the benchmark's conditions?" with pass or fail and the worst clips. It is
+never used to tune a parameter, rank ideas or choose between arms (that would fit the held-out
+set the benchmark reports on); adoption stays with `nceval.quick`. Its draw rotates daily.
+Why: the 2026-12-03 history point was 1.6 to 3.4 BD-J points worse on every H.264 preset,
+carried by two drone flights and an orchestra (+12 to +60 % on those clips), from a commit that
+had passed the dev screens, which never held that content at 600 frames with a key every 150.
+
+```sh
+cd eval && python3 -m nceval.curvecheck run --commit C [--main M] [--codec C ...] \
+    [--baseline DAY|latest|release] [--clips 12 | --all] [--json OUT] [--dry-run]
+python3 -m nceval.curvecheck replay --day DAY [--main-day DAY]   # stored points, free
+python3 -m nceval.curvecheck calibrate --day DAY --baseline DAY  # one point vs BD-J
+```
+
+- **When:** before any stream-changing landing (the codecs it touches) and on each day's
+  head (all codecs, `--main` the previous head, so a day's own change is separated from the
+  distance to the baseline).
+- **Curves:** the baseline day's points of the history series (`bench/bp4-fasthist-<day>*-c8i`,
+  read by the benchmark report's loader): the 150-frame view, the 600-frame view with a key
+  every 150 and the single-key 600-frame view (`~k600`, `--no-single-key` leaves it out).
+  Default baseline: the best released day (2026-12-01, 0.11.0); `release`, the last released
+  day; `latest`, the last stored day.
+- **Points:** the baseline day's own jobs (the benchmark's command, conditions checked against
+  `nceval.fairness.own_conditions`), only the binary swapped. 12 of the 30 fast-subset clips
+  by default, every content class present and the long clips in their share; the rung rotates
+  over the ladder along the clips (every rung coded across a family's clips), all seeded by
+  the date.
+- **Distance:** per window and metric, the log-rate distance at the point's quality from the
+  stored curve (the benchmark's envelope and rising-point rules, the BD-rate PCHIP); J the
+  mean of PSNR-YUV, VMAF v1 and MS-SSIM; a clip's windows averaged in log. Up to one end
+  interval past a curve's end the end chord is read and the row says "end chord"; further
+  out there is no figure, only the one-sided bound the curve's rise gives.
+- **Verdict:** FAIL when any clip is worse than `--limit-pct` (default 3 %); the mean with
+  its 95 % bootstrap interval beside it. Calibration over the stored days (2026-11-28 to
+  12-03, all codecs, every rung of every clip against the full-curve BD-J): one point minus
+  the clip's BD-J has an sd of 0.7 to 1.9 points where |BD-J| < 3; a clip point reads over 3
+  while its curve's BD-J is at most 1 in about 1 % of cases, so a 12-clip family fails
+  falsely about 1 time in 9 at 3 % (1 in 20 at 4 %, 1 in 30 at 5 %): read a FAIL's clips
+  before acting.
+- **Cost:** H.264, 6 presets, 12 clips: 96 encodes on the build box (about a minute of its
+  CPUs; the first run also uploads the clips to its store, `nanocodec-data/work/curvecheck/
+  clips`) and about a minute of the PC's GPU; no timing, no paid boxes. All codecs: about
+  560 encodes. `replay` and `calibrate` read stored points only.
 ### Measure speed
 
 - **No private measurement scripts (owner, 2026-12-02).** Every measurement goes through a
