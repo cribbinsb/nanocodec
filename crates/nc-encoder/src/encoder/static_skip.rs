@@ -191,16 +191,33 @@ impl EarlyStatic {
 
     /// Whether the analysis motion search bypassed every analysis
     /// superblock `node` lies in, on a frame whose camera is still.
+    ///
+    /// Asked of every block an early offer reaches (twice for a skip-run
+    /// join): a block inside one analysis superblock, the common case
+    /// (every H.264 macroblock), is one lookup. Measured (callgrind, H.264
+    /// veryfast, 2026-12-04): the range walk was 0.36 M instructions of a
+    /// T2 frame of 31 M.
+    #[inline]
     fn search_bypassed(&self, node: &Block) -> bool {
-        let columns = node.x / SB..(node.x + node.width()).div_ceil(SB);
-        let mut rows = node.y / SB..(node.y + node.height()).div_ceil(SB);
-        columns.end <= self.columns
-            && rows.all(|row| {
-                let cells = row * self.columns + columns.start..row * self.columns + columns.end;
-                self.bypassed
-                    .get(cells)
-                    .is_some_and(|cells| cells.iter().all(|&bypassed| bypassed))
-            })
+        if self.bypassed.is_empty() {
+            return false;
+        }
+        let (first_column, last_column) = (node.x / SB, (node.x + node.width() - 1) / SB);
+        let (first_row, last_row) = (node.y / SB, (node.y + node.height() - 1) / SB);
+        if last_column >= self.columns {
+            return false;
+        }
+        let bypassed = |row: usize, column: usize| {
+            self.bypassed
+                .get(row * self.columns + column)
+                .copied()
+                .unwrap_or(false)
+        };
+        if first_column == last_column && first_row == last_row {
+            return bypassed(first_row, first_column);
+        }
+        (first_row..=last_row)
+            .all(|row| (first_column..=last_column).all(|column| bypassed(row, column)))
     }
 }
 
