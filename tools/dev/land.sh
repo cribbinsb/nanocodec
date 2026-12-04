@@ -992,6 +992,12 @@ python_checks() {
     # Every tracked document, whatever changed (under a second): a rename or a deleted
     # section breaks links in files the change did not touch.
     timed docs python3 tools/dev/check_docs.py --all || return 1
+    # The backend-defaults allowlist only shrinks: a comparison with the base that needs this
+    # tree's git history, so it runs here (the build box's check.sh runs the current-source
+    # checks only, `--current-source`).
+    if [[ -f tools/ci/check_backend_defaults.py ]]; then
+        timed "backend defaults (shrink-only)" python3 tools/ci/check_backend_defaults.py || return 1
+    fi
     [[ -z "${p[python]}" ]] || timed "python byte-compile" python3 -m py_compile ${p[python]} || return 1
     if [[ -n "${p[shell]}" ]]; then
         for file in ${p[shell]}; do timed "bash -n $file" bash -n "$file" || return 1; done

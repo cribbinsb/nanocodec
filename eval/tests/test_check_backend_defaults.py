@@ -56,3 +56,78 @@ def test_a_backstop_needs_a_gated_support():
     trait = TRAIT.replace("const ROW_FILTER: Support", "const ROW_FILTER: &str")
     problems = defaults.check(trait, LISTED, LISTED, ENGINE)
     assert len(problems) == 1 and "ROW_FILTER is not a Support" in problems[0]
+
+
+def test_a_read_in_a_comment_or_string_is_no_read():
+    # Only a spelling, not a read: the engine source is a comment and a string literal.
+    for engine in ['// B::COMPOUND\nbackend.compound_bits();',
+                   '/* B::COMPOUND */ let s = "B::COMPOUND"; backend.compound_bits();']:
+        problems = defaults.check(TRAIT, LISTED, LISTED, [engine])
+        assert len(problems) == 1 and "never reads B::COMPOUND" in problems[0], engine
+
+
+def test_current_source_skips_only_the_base_comparison():
+    assert defaults.check(TRAIT, LISTED, None, ENGINE, with_base=False) == []
+    trait = TRAIT.replace("    fn old_default", "    fn new_default(&self) -> u8 {\n        0\n    }\n    fn old_default")
+    problems = defaults.check(trait, LISTED, None, ENGINE, with_base=False)
+    assert len(problems) == 1 and "new_default has a default" in problems[0]
+
+
+# The files the checker reads, copied into a tree of their own.
+CHECKED = ["tools/ci/check_backend_defaults.py", "tools/ci/backend_defaults_allowlist.txt",
+           "crates/nc-encoder/src"] + [f"crates/nc-{codec}/src/backend/codec_backend.rs"
+                                       for codec in defaults.CODECS]
+
+
+def _copy_tree(dest):
+    import shutil
+    for relative in CHECKED:
+        source, target = defaults.ROOT / relative, dest / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, target)
+        else:
+            shutil.copy2(source, target)
+
+
+def _run(tree, *args):
+    import os
+    import subprocess
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(tree.parent), NC_LAND_TARGET="main")
+    return subprocess.run([sys.executable, str(tree / "tools/ci/check_backend_defaults.py"), *args],
+                          cwd=tree, env=env, capture_output=True, text=True)
+
+
+def test_the_split_on_a_history_free_copy(tmp_path):
+    """The build box's tree has no git history (land.sh's verifier): check.sh's
+    `--current-source` passes there, the full check refuses rather than passes, and the
+    same tree with history (the PC's verifier) still finds a new allowlist entry."""
+    import subprocess
+    tree = tmp_path / "tree"
+    _copy_tree(tree)
+    assert _run(tree, "--current-source").returncode == 0
+    full = _run(tree)
+    assert full.returncode == 1 and "no git history" in full.stderr
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(tree), "-c", "user.name=t", "-c", "user.email=t@t",
+                        *args], check=True, capture_output=True)
+    git("init", "-q", "-b", "main")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    (tree / "notes.txt").write_text("a later commit\n")
+    git("add", "-A")
+    git("commit", "-qm", "notes")
+    assert _run(tree).returncode == 0  # on main: compared with HEAD^
+    # A listed item dropped at the base and added back on a branch is new against the base.
+    allowlist = tree / "tools/ci/backend_defaults_allowlist.txt"
+    name = next(line.split()[0] for line in allowlist.read_text().splitlines()
+                if line.strip() and not line.startswith("#"))
+    allowlist.write_text("".join(line + "\n" for line in allowlist.read_text().splitlines()
+                                 if line.split()[:1] != [name]))
+    git("commit", "-qam", "shrink")
+    git("checkout", "-qb", "change")
+    git("revert", "--no-edit", "HEAD")
+    full = _run(tree)
+    assert full.returncode == 1 and f"{name} is new" in full.stderr
+    assert _run(tree, "--current-source").returncode == 0

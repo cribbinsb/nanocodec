@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Fail when a `CodecBackend` item has a silently degrading default.
 
-    python3 tools/ci/check_backend_defaults.py          (land.sh and tools/ci/check.sh run it)
+    python3 tools/ci/check_backend_defaults.py          (land.sh: before landing, and the
+                                                         verifier's local Python group)
+    python3 tools/ci/check_backend_defaults.py --current-source   (tools/ci/check.sh)
     python3 tools/ci/check_backend_defaults.py --list   (every defaulted item and its verdict)
 
 Owner, 2026-12-04: "no more 'missing hooks', no more random things turned off". A trait
@@ -12,14 +14,24 @@ implemented a hook run a shared feature degraded, unseen
 
   - a family backstop: its body only calls `unreachable_hook(...)` (after an optional
     `let _ = ...;`), behind a `Support` constant: a required trait constant
-    (`const NAME: Support;`, no default) that the engine reads as `B::NAME` outside the
-    trait file, or a module constant of the trait file (`const NAME: Support = ...`: the
-    whole-picture and row filters, chosen by `row_filter`);
+    (`const NAME: Support;`, no default) that the engine's code (comments and string
+    literals stripped) reads as `B::NAME` somewhere outside the trait file, or a module
+    constant of the trait file (`const NAME: Support = ...`: the whole-picture and row
+    filters, chosen by `row_filter`). That read is only a token check: it shows the engine
+    consults the constant (capability.rs's construction-time refusal reads every one), not
+    that each call site of the hook is guarded by it;
   - listed in ALLOWLIST (tools/ci/backend_defaults_allowlist.txt), one item per line with
     its verdict and reason after `#`. The list only shrinks: an item not listed at the
     base (the merge base with the integration branch, or on that branch the parent
     commit) fails, and a listed item that no longer has a default fails until its line is
     deleted.
+
+Shrink-only needs the git history; everything else reads only the current sources. The
+build box's job tree has no history, so tools/ci/check.sh (run there by land.sh's
+verifier) passes `--current-source`: the current-source checks only. The base comparison
+runs where the history is: land.sh's pre-landing checks, and the verifier's Python group
+on the PC's verifier tree (base: HEAD^ there). Without `--current-source`, a tree without
+history fails rather than passes.
 
 It also fails when a backend's `set_frame_context` does not destructure `FrameContext`
 exhaustively (no `..`), so a new field reaches every codec or is refused with a reason.
@@ -61,6 +73,11 @@ def matching_brace(text: str, open_at: int) -> int:
 def strip_comments(text: str) -> str:
     """Remove `//` comments (doc comments included), keeping line structure."""
     return re.sub(r"//[^\n]*", "", text)
+
+
+def code_only(text: str) -> str:
+    """`text` without comments (`//`, `/* */`) and string literals: what the code reads."""
+    return re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', " ", text, flags=re.S)
 
 
 def trait_defaults(source: str) -> dict[str, str]:
@@ -144,7 +161,7 @@ def guard_problems(name: str, body: str, trait_source: str, engine_sources: list
         if not re.search(rf"\bconst {constant}\s*:\s*(?:crate::)?Support\s*;", text):
             return [f"CodecBackend::{name}: Self::{constant} is not a required "
                     f"`const {constant}: Support;` of the trait"]
-        if not any(re.search(rf"\bB::{constant}\b", source) for source in engine_sources):
+        if not any(re.search(rf"\bB::{constant}\b", code_only(source)) for source in engine_sources):
             return [f"CodecBackend::{name}: the engine never reads B::{constant}, so nothing "
                     "gates the hook"]
         return []
@@ -154,9 +171,10 @@ def guard_problems(name: str, body: str, trait_source: str, engine_sources: list
 
 
 def check(trait_source: str, allowlist: str, base: str | None,
-          engine_sources: list[str], listing: bool = False) -> list[str]:
+          engine_sources: list[str], listing: bool = False, with_base: bool = True) -> list[str]:
     """Every problem of the trait's defaults against `allowlist` (the allowlist at the
-    base: `base`) and the engine's sources (`engine_sources`, for the gates)."""
+    base: `base`, compared only `with_base`) and the engine's sources (`engine_sources`,
+    for the gates)."""
     defaults = trait_defaults(trait_source)
     allowed, malformed = read_allowlist(allowlist)
     problems = [f"{ALLOWLIST.relative_to(ROOT)}: no reason after '#': {line}" for line in malformed]
@@ -174,6 +192,8 @@ def check(trait_source: str, allowlist: str, base: str | None,
         if name not in defaults or BACKSTOP.match(defaults[name]):
             problems.append(f"{ALLOWLIST.relative_to(ROOT)}: {name} no longer has a value "
                             "default: delete its line (the list only shrinks)")
+    if not with_base:
+        return problems
     if base is None:
         problems.append(f"{ALLOWLIST.relative_to(ROOT)}: no git history to find the base "
                         "allowlist, so shrink-only cannot be checked")
@@ -202,10 +222,14 @@ def frame_context_problems() -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--list", action="store_true", help="print every defaulted item")
+    parser.add_argument("--current-source", action="store_true",
+                        help="only the checks of the current sources, not shrink-only against "
+                             "the base (a tree without git history: the build box)")
     args = parser.parse_args()
     engine_sources = [p.read_text() for p in sorted(ENGINE_SRC.rglob("*.rs")) if p != TRAIT_FILE]
-    problems = check(TRAIT_FILE.read_text(), ALLOWLIST.read_text(), base_allowlist(),
-                     engine_sources, listing=args.list)
+    base = None if args.current_source else base_allowlist()
+    problems = check(TRAIT_FILE.read_text(), ALLOWLIST.read_text(), base,
+                     engine_sources, listing=args.list, with_base=not args.current_source)
     problems += frame_context_problems()
     for problem in problems:
         print(problem, file=sys.stderr)
