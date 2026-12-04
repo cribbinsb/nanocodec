@@ -24,10 +24,13 @@ ledger id>` in that comment (CLAUDE.md "Uniform settings").
 from __future__ import annotations
 
 import datetime
+import functools
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import check_backend_defaults as backend_defaults
 import check_preset_monotone as monotone
 
 REPO = monotone.REPO
@@ -40,8 +43,11 @@ SKIPPED_PREFIXES = ("fixed_qp.",)
 #: `Unscreened:` marks a pin that keeps a codec's streams as they were after a missing hook
 #: was implemented, until the hook's "on" arm is screened (owner, 2026-12-04, the hook work's
 #: stream rule): documented and temporary, listed as such by `--list`. It counts only in the
-#: full form UNSCREENED: a real date, a `CodecBackend` item that exists, and the idea-ledger
-#: row that tracks the screen; a bare or partial tag explains nothing.
+#: full form UNSCREENED: a real date, an item the `CodecBackend` trait itself declares, and
+#: the idea-ledger record (its `idea` slug) that tracks the screen; a bare or partial tag
+#: explains nothing. The idea records live in the checked-in ledger and the machine's spool
+#: (nceval.levers): where the spool is absent (the build box's job tree), the tracking item
+#: is checked for form only; land.sh's pre-landing run of this check, on the PC, resolves it.
 REASON_TAGS = ("Codec reason:", "Measured:", "Unscreened:")
 UNSCREENED = re.compile(
     r"Unscreened: (?P<date>\d{4}-\d{2}-\d{2}) hook `(?P<hook>\w+)` implemented, effect not yet "
@@ -50,10 +56,30 @@ UNSCREENED = re.compile(
 TRAIT_FILE = REPO / "crates" / "nc-encoder" / "src" / "backend.rs"
 
 
-def unscreened_complete(text: str, trait_source: str | None = None) -> bool:
+@functools.cache
+def tracked_ideas() -> frozenset[str] | None:
+    """The `idea` slugs of the lever ledger's idea records (the checked-in ledger and this
+    machine's spool), or None where the spool is absent: there only the form is checked."""
+    sys.path.insert(0, str(REPO / "eval"))
+    from nceval import levers, levers_ideas
+
+    spool = levers.spool_path()
+    if not spool.is_file():
+        return None
+    return frozenset(idea["idea"] for path in (levers.LEDGER, spool)
+                     for idea in levers_ideas.read_ideas(path))
+
+
+#: `unscreened_complete`'s default: the ledger's ideas, read when first needed.
+LEDGER_IDEAS = object()
+
+
+def unscreened_complete(text: str, trait_source: str | None = None,
+                        ideas: frozenset[str] | None | object = LEDGER_IDEAS) -> bool:
     """Whether the `Unscreened:` tag at the start of `text` is in its full form: a valid
-    date, a hook that `CodecBackend` (`trait_source`, default the trait file) declares as
-    an fn or const, and a tracking item."""
+    date, an item the `CodecBackend` trait (`trait_source`, default the trait file) itself
+    declares, and a tracking item that is an idea record of `ideas` (default the ledger's;
+    None: its form only)."""
     match = UNSCREENED.match(" ".join(text.split()))
     if match is None:
         return False
@@ -62,7 +88,10 @@ def unscreened_complete(text: str, trait_source: str | None = None) -> bool:
     except ValueError:
         return False
     trait = TRAIT_FILE.read_text() if trait_source is None else trait_source
-    return re.search(rf"\b(?:fn|const) {match['hook']}\b", trait) is not None
+    if match["hook"] not in backend_defaults.declared_items(trait):
+        return False
+    known = tracked_ideas() if ideas is LEDGER_IDEAS else ideas
+    return known is None or match["item"] in known
 #: Codec crates: their param_group!s are codec syntax (`h264.*`, `av1.*`, ...), not shared.
 CODEC_CRATES = tuple(f"crates/nc-{c}/" for c in CODECS)
 CONST = re.compile(r"\bconst\s+(\w+)\s*:\s*[\w\s]+=\s*([-+]?[\d_.]+)(?:f32|f64|u32|i32|usize)?"

@@ -107,21 +107,52 @@ def test_the_shipped_tree_matches_its_allowlist():
     assert found and check.problems(found, check.read_allowlist()) == []
 
 
+TRAIT = ("pub fn qp_quantizer_step(qp: u8) -> f32 { 1.0 }\n"
+         "// fn commented_hook\n"
+         "pub trait CodecBackend {\n    fn planner_leaf_bits(&self) -> f32;\n"
+         "    fn with_body(&self) { fn nested_helper() {} }\n}\n")
+IDEAS = frozenset({"planner-leaf-bits-on-hevc"})
+
+
 def test_an_unscreened_tag_needs_its_date_hook_and_tracking_item():
-    trait = "pub trait CodecBackend {\n    fn planner_leaf_bits(&self) -> f32;\n}\n"
     full = ("Unscreened: 2026-12-04 hook `planner_leaf_bits` implemented, effect not yet "
             "measured; tracking: planner-leaf-bits-on-hevc. More text.")
-    assert model.unscreened_complete(full, trait)
+    assert model.unscreened_complete(full, TRAIT, IDEAS)
     # Split over comment lines as a pin's comment is read.
-    assert model.unscreened_complete(full.replace(" hook ", "\n hook "), trait)
+    assert model.unscreened_complete(full.replace(" hook ", "\n hook "), TRAIT, IDEAS)
     for broken in (
         "Unscreened:",
         "Unscreened: 2026-12-04 hook implemented, effect not yet measured.",
         full.replace("2026-12-04", "2026-13-04"),
         full.replace("planner_leaf_bits", "no_such_hook"),
         full.replace("; tracking: planner-leaf-bits-on-hevc", ""),
+        # A free function of the trait file, a commented name and a nested helper are no
+        # trait items.
+        full.replace("planner_leaf_bits", "qp_quantizer_step"),
+        full.replace("planner_leaf_bits", "commented_hook"),
+        full.replace("planner_leaf_bits", "nested_helper"),
+        # A tracking item the ledger has no idea record of.
+        full.replace("planner-leaf-bits-on-hevc", "does-not-exist-9876"),
     ):
-        assert not model.unscreened_complete(broken, trait), broken
+        assert not model.unscreened_complete(broken, TRAIT, IDEAS), broken
+
+
+def test_without_the_spool_the_tracking_item_is_checked_for_form_only():
+    tag = ("Unscreened: 2026-12-04 hook `planner_leaf_bits` implemented, effect not yet "
+           "measured; tracking: does-not-exist-9876.")
+    assert model.unscreened_complete(tag, TRAIT, None)
+    assert not model.unscreened_complete(tag.replace("planner_leaf_bits", "qp_quantizer_step"),
+                                         TRAIT, None)
+
+
+def test_the_shipped_pins_resolve_against_the_ledger():
+    """The real trait declares each shipped pin's hook; where this machine has the spool, its
+    tracking item is an idea record (the review's two: lambda headroom, planner leaf bits)."""
+    items = model.backend_defaults.declared_items(model.TRAIT_FILE.read_text())
+    assert {"planner_leaf_bits", "SUPPORTS_LAMBDA_HEADROOM"} <= items
+    ideas = model.tracked_ideas()
+    if ideas is not None:
+        assert {"planner-leaf-bits-on-hevc", "lambda-headroom-on-vvc-and-av2"} <= ideas
 
 
 def test_a_bare_unscreened_tag_explains_nothing():
@@ -131,3 +162,8 @@ def test_a_bare_unscreened_tag_explains_nothing():
               "measured; tracking: planner-leaf-bits-on-hevc.")
     m = toy({"hevc": [pin(0.0, tagged), E, E]})
     assert check.codec_differences(m, "decision.x")[0][1]
+    # The reviewer's annotation: a free function of the trait file and an unknown item.
+    fake = ("Unscreened: 2026-12-04 hook `qp_quantizer_step` implemented, effect not yet "
+            "measured; tracking: does-not-exist-9876.")
+    m = toy({"hevc": [pin(0.0, fake), E, E]})
+    assert not check.codec_differences(m, "decision.x")[0][1]

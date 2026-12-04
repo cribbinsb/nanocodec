@@ -21,7 +21,9 @@ A difference is explained when the pin that makes it carries `Codec reason: <syn
 difference>`, `Measured: <rung, numbers, date, ledger id>` or `Unscreened: <date> hook
 `<CodecBackend item>` implemented, effect not yet measured; tracking: <idea-ledger id>` (a pin
 keeping today's streams after a missing codec hook was implemented, until its screen: owner,
-2026-12-04; a bare or partial tag explains nothing) in the comment lines directly
+2026-12-04; a bare or partial tag explains nothing; the item must be declared by the trait
+itself and the id must be an idea record of the ledger, which is looked up where this machine
+has the ledger's spool and checked for form only where it has not: the build box) in the comment lines directly
 above it or on its line (a codecs deviator's own pin; or, where the deviator takes the engine
 default unpinned, every reference codec's pin; for a ladder, any pin on that codec's ladder).
 A difference that comes only from presets/slowest.toml (the shared slowest-rung bundle, on

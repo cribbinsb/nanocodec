@@ -80,12 +80,25 @@ def code_only(text: str) -> str:
     return re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', " ", text, flags=re.S)
 
 
-def trait_defaults(source: str) -> dict[str, str]:
-    """Each defaulted trait item's name -> its default body (or const value)."""
+def trait_body(source: str) -> str:
+    """The body of `pub trait CodecBackend { ... }`, comments stripped."""
     text = strip_comments(source)
     start = text.index("pub trait CodecBackend {")
     open_at = text.index("{", start)
-    body = text[open_at + 1 : matching_brace(text, open_at)]
+    return text[open_at + 1 : matching_brace(text, open_at)]
+
+
+def declared_items(source: str) -> set[str]:
+    """The names of the trait's own items (fn, const, type), not of anything else in the
+    file or nested in a default body."""
+    body = trait_body(source)
+    return {match[2] for match in ITEM.finditer(body)
+            if body[: match.start()].count("{") == body[: match.start()].count("}")}
+
+
+def trait_defaults(source: str) -> dict[str, str]:
+    """Each defaulted trait item's name -> its default body (or const value)."""
+    body = trait_body(source)
     defaults: dict[str, str] = {}
     pos = 0
     while match := ITEM.search(body, pos):
