@@ -28,9 +28,9 @@
 # forward.
 #
 # The review guard (owner, 2026-12-04: every commit is reviewed by Astra) refuses a candidate
-# whose exact change has no passing review record (tools/dev/review_record.py: keyed by the
-# change's patch id, so any edit after the review needs a new one, while a clean rebase keeps
-# it); `--owner-override REASON` is the owner's logged bypass, never an agent's.
+# without the designated reviewer's LAND for its exact content (tools/dev/review_record.py:
+# every commit's diff byte for byte, the report's own verdict and hash); `--owner-override
+# REASON` is the owner's bypass, confirmed at a terminal and logged, never an agent's.
 #
 # The revert guard (tools/dev/land_guard.py) refuses a candidate that puts back the
 # old text of recently landed commits (a stale tree after `git reset --soft` onto a
@@ -142,7 +142,7 @@ main() {
             printf '== nothing to land: %s is already on %s\n' "$branch" "$target"
             exit 0
         fi
-        review_guard  # on the rebased change itself, before the generated-files commit
+        review_guard "$base"  # fail fast, before the checks
         regenerate_site "$base"
         if [[ -z "$checked_base" ]]; then
             printf '== land %s on %s %s\n' "$branch" "$target" "${base:0:9}"
@@ -155,6 +155,7 @@ main() {
             pre_land_checks "$base"
         fi
         checked_base=$base
+        review_guard "$base" final  # the exact candidate the swap lands
         if git update-ref -m "land.sh: $branch" "refs/heads/$target" HEAD "$base" 2>/dev/null; then
             printf '== landed %s on %s in %ds (verify beside: land.sh --verify)\n' \
                 "$(git log --oneline -1 HEAD)" "$target" $((SECONDS - began))
@@ -239,17 +240,28 @@ touches_same_files() {
     [[ -n "$(LC_ALL=C comm -12 <(printf '%s\n' "$arrived") <(printf '%s\n' "$mine") | sed '/^$/d')" ]]
 }
 
-# The review guard: the rebased change (its patch id against $target) needs a passing review
-# record, unless the owner overrides it (logged by review_record.py).
-review_guard() {
+# The review guard (review_record.py): the change needs the designated reviewer's LAND for
+# its exact identity, unless the owner overrides it at a terminal (logged). Run with the
+# TARGET's copy of review_record.py (a candidate cannot rewrite its own gate; the commit that
+# introduces it uses its own, once), early to fail fast and again (`final`) on the exact
+# commit swapped onto the target, after the generated-files commit, which it leaves out.
+review_guard() {  # review_guard BASE [final]
+    local checker=$shim_dir/review_record.py generated=()
+    if git cat-file -e "$1:tools/dev/review_record.py" 2>/dev/null; then
+        git show "$1:tools/dev/review_record.py" >"$checker"
+    else
+        cp tools/dev/review_record.py "$checker"
+        printf '== review gate: %s has no review_record.py yet: using the candidate'"'"'s\n' "$target"
+    fi
+    [[ "$(git log -1 --format='%an <%ae>%n%s' HEAD)" != "$SITE_AUTHOR"$'\n'"$SITE_SUBJECT" ]] ||
+        generated=(--generated "$(git rev-parse HEAD)")
     if [[ -n "$override" ]]; then
-        [[ -n "${override_logged:-}" ]] ||  # once, not on every rebase attempt
-            python3 tools/dev/review_record.py override --target "$target" --reason "$override" ||
-            die "refused: the owner override could not be logged"
-        override_logged=1
+        [[ "${2:-}" == final ]] || return 0  # confirmed once, for the exact final change
+        python3 "$checker" override --target "$target" --reason "$override" "${generated[@]}" ||
+            die "refused: the owner override was not confirmed"
         return 0
     fi
-    python3 tools/dev/review_record.py check --target "$target" || exit 1
+    python3 "$checker" check --target "$target" "${generated[@]}" || exit 1
 }
 
 # The revert guard (tools/dev/land_guard.py): a candidate whose diff puts back the

@@ -48,7 +48,7 @@ def toy(tmp_path):
         "    __import__('time').sleep(5)\n")
     env = {**os.environ, "NC_LAND_TARGET": "integ", "NC_INTEGRATION_TREE": str(repo),
            "NC_DATA_ROOT": str(tmp_path / "data"), "CARGO_TARGET_DIR": str(tmp_path / "t"),
-           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "NC_REVIEW_REPORTS": str(tmp_path / "reports"), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@t"}
     git(repo, "add", "-A")
     subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, env=env, check=True)
@@ -65,14 +65,17 @@ def branch(toy, name: str, file: str) -> Path:
     return tree
 
 
-def review(toy, tree: Path, verdict: str = "OK") -> None:
-    """The reviewer's record for `tree`'s change as it stands (review_record.py)."""
+def review(toy, tree: Path, verdict: str = "LAND") -> Path:
+    """The designated reviewer's report on `tree`'s HEAD (its first line the verdict), recorded
+    with review_record.py; the report's path."""
     tmp, _, env = toy
-    report = tmp / f"review-{tree.name}.md"
-    report.write_text(f"{verdict}\n")
-    subprocess.run(["python3", "tools/dev/review_record.py", "record", "--reviewer", "astra",
-                    "--report", str(report), "--verdict", verdict], cwd=tree, env=env,
-                   check=True, capture_output=True)
+    reports = tmp / "reports"
+    reports.mkdir(exist_ok=True)
+    report = reports / f"astra-review-{tree.name}.md"
+    report.write_text(f"{verdict}\n\nReview of {git(tree, 'rev-parse', 'HEAD')}.\n")
+    subprocess.run(["python3", "tools/dev/review_record.py", "record", "--report", str(report)],
+                   cwd=tree, env=env, check=True, capture_output=True)
+    return report
 
 
 def land(toy, trees: list[Path], reviewed: bool = True,
@@ -211,32 +214,105 @@ def test_a_change_without_a_review_record_is_refused_and_told_how_to_get_one(toy
     [result] = land(toy, [tree], reviewed=False)
     assert result.returncode != 0
     assert "no review record exists for this exact change" in result.stdout
-    assert "review_record.py record --reviewer astra" in result.stdout
+    assert "review_record.py record --report" in result.stdout
     _, repo, _ = toy
     assert git(repo, "log", "-1", "--format=%s", "integ") == "base"
 
 
-def test_an_edit_after_the_review_needs_a_new_one(toy):
-    tmp, repo, env = toy
+def commit_all(tree: Path, env: dict, message: str) -> None:
+    git(tree, "add", "-A")
+    subprocess.run(["git", "commit", "-qm", message], cwd=tree, env=env, check=True)
+
+
+def test_any_edit_after_the_review_even_whitespace_in_a_literal_needs_a_new_one(toy):
+    """External review 2026-12-04: git's stable patch id ignored whitespace changes, which
+    are meaningful (Python and TOML indentation, string literals)."""
+    _, _, env = toy
     tree = branch(toy, "edited", "f_e")
+    (tree / "f_e.py").write_text('MESSAGE = "a b"\n')
+    commit_all(tree, env, "literal")
     review(toy, tree)
-    (tree / "f_e").write_text("changed after the review")
-    subprocess.run(["git", "commit", "-qam", "after review"], cwd=tree, env=env, check=True)
+    (tree / "f_e.py").write_text('MESSAGE = "a  b"\n')
+    commit_all(tree, env, "after review: one space in a literal")
     [result] = land(toy, [tree], reviewed=False)
     assert result.returncode != 0 and "no review record" in result.stdout
-    review(toy, tree, verdict="CHANGES")
+
+
+def test_a_report_that_does_not_say_land_never_passes(toy):
+    """External review 2026-12-04: the verdict was the caller's word, not the report's."""
+    tree = branch(toy, "fixfirst", "f_f")
+    review(toy, tree, verdict="FIX FIRST")
     [result] = land(toy, [tree], reviewed=False)
-    assert result.returncode != 0 and "verdict is 'CHANGES'" in result.stdout
+    assert result.returncode != 0 and "verdict is 'FIX FIRST'" in result.stdout
+
+
+def test_a_withdrawn_review_no_longer_passes(toy):
+    tree = branch(toy, "withdrawn", "f_w")
+    report = review(toy, tree)
+    report.write_text(report.read_text().replace("LAND", "DO NOT LAND", 1))
+    [result] = land(toy, [tree], reviewed=False)
+    assert result.returncode != 0 and "changed since it was recorded" in result.stdout
+
+
+def test_only_the_designated_reviewers_report_makes_a_record(toy):
+    tmp, _, env = toy
+    tree = branch(toy, "issuer", "f_i")
+    elsewhere = tmp / "astra-review-mine.md"
+    elsewhere.write_text(f"LAND\n{git(tree, 'rev-parse', 'HEAD')}\n")
+    other = (tmp / "reports")
+    other.mkdir(exist_ok=True)
+    (other / "gemini-review.md").write_text(elsewhere.read_text())
+    for report in (elsewhere, other / "gemini-review.md"):
+        made = subprocess.run(["python3", "tools/dev/review_record.py", "record", "--report",
+                               str(report)], cwd=tree, env=env, capture_output=True, text=True)
+        assert made.returncode != 0 and "designated reviewer" in made.stderr
+    stale = other / "astra-review-stale.md"
+    stale.write_text("LAND\nReview of 0123456789abcdef.\n")  # another commit
+    made = subprocess.run(["python3", "tools/dev/review_record.py", "record", "--report",
+                           str(stale)], cwd=tree, env=env, capture_output=True, text=True)
+    assert made.returncode != 0 and "does not name the reviewed commit" in made.stderr
+
+
+def test_an_apply_then_revert_pair_still_needs_a_review(toy):
+    """External review 2026-12-04: an empty aggregate diff passed without a record."""
+    _, _, env = toy
+    tree = branch(toy, "pair", "f_p")
+    git(tree, "revert", "--no-edit", "HEAD")
+    [result] = land(toy, [tree], reviewed=False)
+    assert result.returncode != 0 and "no review record" in result.stdout
+
+
+def test_the_generated_commit_land_sh_adds_after_the_review_is_left_out(toy):
+    """External review 2026-12-04: the site regeneration commits after the approval check;
+    the gate now checks the exact candidate before the swap, leaving out only that commit."""
+    tmp, repo, env = toy
+    (repo / "eval/nceval").mkdir(parents=True)
+    (repo / "eval/nceval/__init__.py").write_text("")
+    (repo / "eval/nceval/site.py").write_text(
+        "from pathlib import Path\n"
+        "out = Path('../web/docs/examples')\nout.mkdir(parents=True, exist_ok=True)\n"
+        "(out / 'example.txt').write_text(Path('../f_g').read_text() if Path('../f_g').exists()"
+        " else '')\n")
+    commit_all(repo, env, "site stub")
+    tree = branch(toy, "generated", "f_g")
     review(toy, tree)
     [result] = land(toy, [tree], reviewed=False)
     assert result.returncode == 0, result.stdout
+    assert "usage pages' example copies" in git(repo, "log", "-1", "--format=%s", "integ")
 
 
-def test_the_owner_override_lands_and_is_logged(toy):
-    tmp, repo, _ = toy
+def test_the_owner_override_needs_a_terminal_and_is_logged(toy):
+    tmp, repo, env = toy
     tree = branch(toy, "overridden", "f_o")
     [result] = land(toy, [tree], reviewed=False, args=("--owner-override", "hotfix, owner"))
-    assert result.returncode == 0, result.stdout
-    assert "OWNER OVERRIDE" in result.stdout
+    assert result.returncode != 0 and "confirmed at a terminal" in result.stdout
+    change = subprocess.run(["python3", "tools/dev/review_record.py", "id"], cwd=tree, env=env,
+                            capture_output=True, text=True, check=True).stdout.strip()
+    # at a terminal (`script` gives the command one), with the identity typed back
+    owner = subprocess.run(["script", "-qec", "bash tools/dev/land.sh --owner-override "
+                            "'hotfix, owner'", "/dev/null"], cwd=tree, env=env, text=True,
+                           input=change[:12] + "\n", capture_output=True,
+                           timeout=LAND_TIMEOUT_SECONDS)
+    assert owner.returncode == 0, owner.stdout
     log = (tmp / "data" / "run" / "reviews" / "overrides.log").read_text().splitlines()
-    assert len(log) == 1 and '"reason": "hotfix, owner"' in log[0]
+    assert len(log) == 1 and '"reason": "hotfix, owner"' in log[0] and change in log[0]
