@@ -12,8 +12,11 @@
 //! instructions of a disposable frame).
 //!
 //! A unit is measured only where both of its chroma cells lie wholly
-//! inside the caller's input (no edge padding read): elsewhere it has none
-//! and its reader measures it as before.
+//! inside the caller's input (no edge padding read), and only where the
+//! input's chroma is read in place (`SourceFetch::chroma_in_place`: NV12
+//! chroma is split into planes once, by the coding pass, a band at a time,
+//! after the frame's pre-analysis): elsewhere it has none and its reader
+//! measures it as before.
 
 use nc_common::{Picture, PlaneIndex, SourceFetch};
 use nc_dsp::Dsp;

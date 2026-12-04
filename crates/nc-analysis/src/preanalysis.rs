@@ -491,7 +491,14 @@ impl PrePass {
             let y0 = strip * PAIR * BLOCK;
             let luma_strip = cur.fetch_luma(0..cols * BLOCK, y0..y0 + PAIR * BLOCK);
             self.run_strip_rows(dsp, &luma_strip, prev, strip, half_level);
-            if let (Some(cells), Some(prev)) = (self.analysis.chroma_cells.as_mut(), prev) {
+            // NV12 chroma is not split a second time for them: its units
+            // have no cells and the static test measures them itself.
+            let chroma = self
+                .analysis
+                .chroma_cells
+                .as_mut()
+                .filter(|_| cur.chroma_in_place());
+            if let (Some(cells), Some(prev)) = (chroma, prev) {
                 chroma_cells::measure_row(dsp, (cur, prev), strip, cells, &mut self.chroma_sads);
             }
             if let (Some(scene), Some(pass), Some(sads)) = (

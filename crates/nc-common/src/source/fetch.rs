@@ -655,6 +655,18 @@ impl<'a> SourceFetch<'a> {
         }
     }
 
+    /// Whether a reader of the input's chroma reads it in place (a whole
+    /// source or a planar frame): NV12 chroma is split into planes one band
+    /// at a time, once, for the coding pass, and a second reader would split
+    /// it again.
+    #[must_use]
+    pub fn chroma_in_place(&self) -> bool {
+        match &self.input {
+            Input::Whole(_) => true,
+            Input::Frame { frame, .. } => !frame.is_nv12(),
+        }
+    }
+
     /// `(x, y)` clipped to the coded size.
     ///
     /// # Panics
