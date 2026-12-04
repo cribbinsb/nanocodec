@@ -66,12 +66,10 @@ class Tree:
         return shown.stdout if shown.returncode == 0 else None
 
     def files(self, pattern: str) -> list[str]:
-        """The repository paths matching the git-style `pattern` (`*` crosses `/`), sorted:
-        the work tree's by a walk, without git (the build box's job tree, where land.sh's
-        verifier runs tools/ci/check.sh, has no .git; on a clean checkout the walk lists
-        what `git ls-files` does), a ref's from git."""
+        """The repository paths matching the git-style `pattern` (`*` crosses `/`): a ref's
+        from git, the work tree's from `work_tree_listing`."""
         if self.ref is None:
-            return work_tree_files(pattern)
+            return work_tree_listing(pattern)
         listed = subprocess.run(["git", "-C", str(REPO), "ls-files", "--with-tree", self.ref,
                                  pattern], capture_output=True, text=True, check=True)
         return listed.stdout.split()
@@ -80,6 +78,18 @@ class Tree:
 #: Directories a work-tree walk leaves out: build output (cargo's `target/`, also inside
 #: crates such as fuzz) and hidden ones (.git, editor state), none of them tracked.
 WALK_SKIPPED = {"target", "__pycache__", "node_modules"}
+
+
+def work_tree_listing(pattern: str, root: Path = REPO) -> list[str]:
+    """The tracked files matching `pattern`: `git ls-files` in a checkout (`.git` a directory,
+    or a file in a linked worktree; a git error there fails), so an ignored or stray file
+    never counts; a walk only in a tree without `.git` (the build box's job tree, where
+    land.sh's verifier runs tools/ci/check.sh: a copy of the tracked files)."""
+    if (root / ".git").exists():
+        listed = subprocess.run(["git", "-C", str(root), "ls-files", pattern],
+                                capture_output=True, text=True, check=True)
+        return sorted(listed.stdout.split())
+    return work_tree_files(pattern, root)
 
 
 def work_tree_files(pattern: str, root: Path = REPO) -> list[str]:
