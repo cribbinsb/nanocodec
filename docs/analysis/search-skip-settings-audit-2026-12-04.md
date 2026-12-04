@@ -67,6 +67,51 @@ an adoption. Builds dfb8bfb25 (and d4ad7f55 for the first batch, same code). W =
 | zero_gate_cell 64 | VVC faster | +0.59 | -1.94 | +0.40 [-0.10, +1.01] | vc1k_indoor_darklight +4.1, static_otw283 +1.4 |
 | zero_gate_cell 64 | VP9 veryfast | +0.24 | -1.53 | -0.39 [-0.81, +0.08] | vc1k_indoor_darklight +2.2, lowlight_bdd_drive +0.7 |
 | codec_fullpel_probe 0 | AV2 faster | +0.48 | -2.54 | +0.06 [-0.41, +0.50] | meva_hospital_g301 +1.9, antare_intruder +1.5 |
+| codec_fullpel_probe 0 | AV1 veryfast | +0.67 | -1.47 | -0.17 [-0.64, +0.34] | meva_hospital_g301 +2.7, antare_intruder +1.2 |
+| zero_gate_cell 64 (was 0) | H.264 fast | +0.09 | -1.82 | -0.41 [-0.96, +0.07] | vc1k_indoor_darklight +1.9, pan_jaad_0128 +0.6 |
+| zero_gate_cell 0 (was 64) | H.264 faster | -0.24 | +2.37 | +0.44 [-0.05, +1.02] | lowlight_bdd_drive +3.9, pan_jaad_0202 +1.2 |
+| zero_gate_cell 32 (was 64) | HEVC faster | -0.25 | +2.26 | +0.45 [+0.03, +0.94] | static_otw283 +3.4, pp22_crowd +1.5 |
+| zero_gate_cell 32 (was 64) | HEVC fast | +0.02 | +1.88 | +0.49 [+0.05, +0.95] | static_otw283 +2.5, drone_roundabout +2.4 |
+| zero_gate_cell 32 (was 64) | AV1 veryfast | -0.26 | +1.28 | +0.47 [+0.14, +0.85] | lowlight_bdd_drive +2.3, lowlight_pp22_093 +1.7 |
+| subpel_quarter_needs_half_move 1 | AV1 veryfast | -0.00 | -0.24 | -0.14 [-0.42, +0.02] | crowd_mot20_04 +0.1 |
+| subpel_quarter_needs_half_move 1 | AV1 fast | -0.60 | -0.37 | -0.66 [-1.48, -0.05] | ducks_take_off +0.1 |
+| subpel_quarter_predict 2 (was 0) | AV1 fast | 0.00 | 0.00 | 0.00 (streams identical: it acts only where the quarter stage is skipped) | - |
+| refine_cheap_vector 1 (was 0) | AV1 veryfast | -0.68 | +5.96 | +2.74 [+2.04, +3.18] | crowd_mot20_04 +4.4, vc1k_indoor_darklight +3.9 |
+
+Stopped by the coordinator (PC load 155) before they finished: AV1 faster and fast at zero_gate_cell 64,
+and AV2 faster and fast at subpel_quarter_needs_half_move 1.
+
+**The gate cell finding:** 64 (the superblock average, the value most fast rungs pin) beats both other
+values wherever both were tried. Going from 64 to 32 costs +0.45 to +0.49 at HEVC faster and fast and
+at AV1 veryfast. Going from 64 to 0 costs +0.44 at H.264 faster, and going from 0 to 64 gains -0.41 at
+H.264 fast and -0.39 at VP9 veryfast. VVC faster is the one exception, at +0.40 [-0.10, +1.01]. So 64
+across the fast range is the uniform candidate. AV1 and AV2 (32 at faster and fast) still need testing.
+
+**The sub-pel finding:** `subpel_quarter_needs_half_move 1`, the value H.264, HEVC, VP9 and VVC use at
+their fast rungs, is neutral at AV1 veryfast and better at AV1 fast (dJ -0.60 % with fewer
+instructions). It is the strongest whole-range candidate. AV1 veryfast's `refine_cheap_vector 0` is
+justified: 1 costs +2.74.
+
+### Whole-range arms next, in order (expected direction)
+
+Each arm sets one value for every fast rung of the codec and is tested at both ends in one call.
+
+1. AV2 faster and fast: `subpel_quarter_needs_half_move 1` (expected better, as at AV1).
+2. AV1 faster (the middle rung) with the same value, then a fresh draw at veryfast and fast to confirm
+   (expected neutral to better).
+3. AV1 faster and fast: `zero_gate_cell 64` (direction unknown: 32 was tuned there, but 64 beats 32
+   at AV1 veryfast and at HEVC).
+4. AV2 faster and fast: `zero_gate_cell 64` (same reasoning as AV1).
+5. H.264 veryfast and fast: `zero_gate_cell 64`, which only changes fast (expected neutral to better,
+   -0.41 measured); then VVC faster and fast at 64 (expected neutral to worse, +0.40 at faster).
+6. HEVC faster: `codec_fullpel_probe 1`, which makes faster match fast and every other codec
+   (expected: quality better, CPU worse, about neutral).
+7. HEVC faster: `max_cheap_vectors 16` and `exact_rank_margin 0`, which make faster match fast
+   (expected neutral, so a clean-up).
+8. VVC faster and fast: `subpel_quarter_predict 2` with `quarter_needs_half_move` kept on (the value
+   HEVC and AV1 take; expected neutral).
+9. AV1 faster and fast: `refine_cheap_vector 0`, which matches AV1 veryfast and four other fast rungs
+   (expected worse, since 1 was tuned there).
 
 **The window finding:** the narrow window pays at H.264 and is a loss at every other codec tested.
 The two directions agree. Narrowing costs +1.0 to +2.0 % J for 2.0 to 2.5 % of instructions at
