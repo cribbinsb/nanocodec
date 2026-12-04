@@ -646,9 +646,22 @@ impl CodecBackend for VvcBackend {
     }
 
     fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
-        self.psy_rd = context.psy_rd;
-        self.refresh.clone_from(&context.refresh);
-        self.filter_usage = context.filter_effort.usage;
+        // Exhaustive (no `..`): a new field fails to compile until every
+        // backend takes it or states why not (codec-hook-inventory-2026-12-04.md).
+        let nc_encoder::FrameContext {
+            psy_rd,
+            // Only the SAO/ALF usage gate is taken; deblocking stays on every
+            // frame (`ph_deblocking_filter_disabled_flag` could switch it): listed gap, codec-hook-inventory-2026-12-04.md.
+            filter_effort,
+            // Not taken: the first-key refinement frame's tool limits: listed gap, codec-hook-inventory-2026-12-04.md.
+            first_key_refine: _,
+            // Not taken: no VVC decision reads a noise estimate: listed gap, codec-hook-inventory-2026-12-04.md.
+            noise_sigma: _,
+            refresh,
+        } = context;
+        self.psy_rd = *psy_rd;
+        self.refresh.clone_from(refresh);
+        self.filter_usage = filter_effort.usage;
     }
 
     /// A `user_data_unregistered` SEI (ITU-T H.274, payloadType 5) after

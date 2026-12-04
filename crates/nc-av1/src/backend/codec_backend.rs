@@ -920,11 +920,20 @@ impl CodecBackend for Av1Backend {
     }
 
     fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
-        self.psy_rd = context.psy_rd;
-        self.filter_effort = context.filter_effort;
-        self.first_key_refine = context.first_key_refine;
-        self.noise_sigma = context.noise_sigma;
-        self.refresh.clone_from(&context.refresh);
+        // Exhaustive (no `..`): a new field fails to compile until every
+        // backend takes it or states why not (codec-hook-inventory-2026-12-04.md).
+        let nc_encoder::FrameContext {
+            psy_rd,
+            filter_effort,
+            first_key_refine,
+            noise_sigma,
+            refresh,
+        } = context;
+        self.psy_rd = *psy_rd;
+        self.filter_effort = *filter_effort;
+        self.first_key_refine = *first_key_refine;
+        self.noise_sigma = *noise_sigma;
+        self.refresh.clone_from(refresh);
     }
 
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {

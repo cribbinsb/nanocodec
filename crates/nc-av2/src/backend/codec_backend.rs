@@ -496,9 +496,20 @@ impl CodecBackend for Av2Backend {
     }
 
     fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
-        self.psy_rd = context.psy_rd;
-        self.filter_effort = context.filter_effort;
-        self.noise_sigma = context.noise_sigma;
+        // Exhaustive (no `..`): a new field fails to compile until every
+        // backend takes it or states why not (codec-hook-inventory-2026-12-04.md).
+        let nc_encoder::FrameContext {
+            psy_rd,
+            filter_effort,
+            // Not taken: the first-key refinement frame's tool limits: listed gap, codec-hook-inventory-2026-12-04.md.
+            first_key_refine: _,
+            noise_sigma,
+            // Intra refresh is not provided (`INTRA_REFRESH` false): always `None`.
+            refresh: _,
+        } = context;
+        self.psy_rd = *psy_rd;
+        self.filter_effort = *filter_effort;
+        self.noise_sigma = *noise_sigma;
     }
 
     fn final_intra_screen(

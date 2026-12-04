@@ -618,9 +618,22 @@ impl CodecBackend for H264Backend {
     }
 
     fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
-        self.psy_rd = context.psy_rd;
+        // Exhaustive (no `..`): a new field fails to compile until every
+        // backend takes it or states why not (codec-hook-inventory-2026-12-04.md).
+        let nc_encoder::FrameContext {
+            psy_rd,
+            // Not taken: deblocking stays on every frame; H.264 could switch it
+            // per slice (`disable_deblocking_filter_idc`, §7.4.3): listed gap, codec-hook-inventory-2026-12-04.md.
+            filter_effort: _,
+            // Not taken: the first-key refinement frame's tool limits: listed gap, codec-hook-inventory-2026-12-04.md.
+            first_key_refine: _,
+            // Not taken: no H.264 decision reads a noise estimate: listed gap, codec-hook-inventory-2026-12-04.md.
+            noise_sigma: _,
+            refresh,
+        } = context;
+        self.psy_rd = *psy_rd;
         self.psy_source.get_mut().clear();
-        self.refresh.clone_from(&context.refresh);
+        self.refresh.clone_from(refresh);
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
