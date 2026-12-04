@@ -610,6 +610,68 @@ fn the_noisy_still_veto_holds_on_grain_and_lifts_on_a_pan() {
     );
 }
 
+/// v0.12.0's noisy-still limits through configuration loading and the
+/// frame scheduler (external review 2026-12-04, third round, finding 2): its
+/// off spellings switch today's gate off, so the grain layers before the pan;
+/// its former defaults leave the veto; a tuned value is refused.
+#[test]
+fn the_retired_noise_gate_limits_load_as_off_or_former_defaults_only() {
+    type B = nc_h264::H264Backend;
+    let gate = [
+        ("layers.count", 2.),
+        ("layers.adaptive", 1.),
+        ("layers.adaptive_max_compensable", 1.),
+        ("layers.adaptive_max_camera_motion", 64.),
+        ("layers.adaptive_max_camera_jitter", 64.),
+        ("layers.adaptive_max_inheritance_loss", 4.),
+        ("layers.adaptive_max_repeat_share", 1.),
+        ("layers.adaptive_max_static", 1.),
+        ("layers.adaptive_min_still", 0.),
+        ("layers.adaptive_min_quantizer", 0.),
+        ("hold.enable", 0.),
+    ];
+    let still_top_layer = |retired: &[(&'static str, f32)]| {
+        let settings: Vec<_> = gate.iter().chain(retired).copied().collect();
+        let stream = scalars::<B>(
+            Codec::H264,
+            (Content::GrainThenPan, LONG_FRAMES),
+            &settings,
+            2,
+        );
+        (12..NOISY_PAN_START)
+            .filter(|&index| stream[index].layer > 0)
+            .count()
+    };
+    for off in [
+        ("layers.adaptive_max_noise_residual", 64.),
+        ("layers.adaptive_noise_compensable", 0.),
+    ] {
+        assert!(still_top_layer(&[off]) > 0, "{off:?} left the veto on");
+    }
+    assert_eq!(
+        still_top_layer(&[
+            ("layers.adaptive_max_noise_residual", 1.8),
+            ("layers.adaptive_noise_compensable", 0.2),
+        ]),
+        0,
+        "the former defaults switched the veto off"
+    );
+    for tuned in [
+        ("layers.adaptive_max_noise_residual", 2.1),
+        ("layers.adaptive_noise_compensable", 0.1),
+    ] {
+        let mut overrides = ParamOverrides::default();
+        overrides.set(tuned.0, tuned.1);
+        let error = nc_encoder::validate_params::<B>(&overrides).expect_err("refused");
+        assert!(
+            error
+                .to_string()
+                .contains("layers.adaptive_noise_max_motion"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn the_frame_scalars_follow_the_scene_in_every_codec() {
     check_scalars::<nc_h264::H264Backend>(Codec::H264);

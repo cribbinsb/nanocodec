@@ -1130,7 +1130,11 @@ fn layer_temporal_ids(
     for i in 0..count {
         let plan = s.next_temporal_unit_layers(key && i == 0, 2);
         for (sid, layer) in ids.iter_mut().enumerate() {
-            layer.push(plan.layer(sid as u8).expect("both layers coded").temporal_id);
+            layer.push(
+                plan.layer(sid as u8)
+                    .expect("both layers coded")
+                    .temporal_id,
+            );
         }
         s.observe_motion(crate::structure::tests::still_signal(still));
     }
@@ -1141,8 +1145,7 @@ fn layer_temporal_ids(
 fn a_scene_cut_forgets_the_noisy_still_evidence_of_every_layer() {
     use crate::structure::tests::{NOISY, noise_rule};
     let noisy_still = || {
-        let mut s =
-            SpatialStructure::with_layers(2, 3, 1, InterLayerMode::On, Some(noise_rule()));
+        let mut s = SpatialStructure::with_layers(2, 3, 1, InterLayerMode::On, Some(noise_rule()));
         // A measured noisy still: both layers' vetoes hold (the first
         // mini-GOP was chosen before any evidence).
         let ids = layer_temporal_ids(&mut s, 12, true, Some(NOISY));

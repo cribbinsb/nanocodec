@@ -25,9 +25,15 @@ here; finding 2, rva_jaani, is a separate task).
   superblocks of a 1-in-4 lattice shifted two columns row to row, phase rotated by the
   observation count (four observations cover every superblock once); both shares divide by
   every sampled visible 8x8 block (bypassed and abstaining included); pictures under 16
-  superblocks are sampled whole. Spatial upper layers never collect.
-- **Weight.** Each sample takes the usual `TREND_WEIGHT` 0.1 (about 40 frames to set a
-  veto, one sample to lift it when a sample's moving share reaches 0.1). Dense vs sampled
+  superblocks, and grids on which some phase would select no superblock (one superblock
+  column: the row shift reaches only phases 0 and 2), are sampled whole (review 3, item 3).
+  A sample that labels no visible block is no observation (`StillEvidence::of` returns
+  `None`: the trend stays), unlike a labelled frame without stationary support
+  (Unavailable: the trend is cleared). Spatial upper layers never collect.
+- **Weight.** Each sample takes the usual `TREND_WEIGHT` 0.1 (a time scale of about 40
+  frames, not a fixed onset: the average is seeded by the first supported observation, so
+  a veto can set from the first sample; one sample lifts it when its moving share reaches
+  0.1). Dense vs sampled
   layer decisions (top-layer spans per clip, 9 clips x 3 presets x 2 rates): identical
   except rva_jaani, whose veto comes 4-12 frames later (54 top-layer frames against
   45-54). Compounding the weight (1 - 0.9^4 = 0.34, same time constant in frames) set
@@ -35,7 +41,10 @@ here; finding 2, rva_jaani, is a separate task).
   and slower, so it was not kept. Lattice phases are covered by the rotation, not run as
   separate fixed phases.
 - **Cuts (finding 3).** A scene-cut key forgets the evidence and drops the cut frame's own
-  observation (single layer and spatial base). A periodic key keeps it. Through the frame
+  observation (single layer and spatial base). In a spatial stream every active layer's
+  structure forgets it (each received the base observation and, at enhancement interval
+  one, chooses its own patterns; review 3, item 1:
+  `a_scene_cut_forgets_the_noisy_still_evidence_of_every_layer`). A periodic key keeps it. Through the frame
   scheduler: `the_noisy_still_veto_holds_on_grain_and_lifts_on_a_pan` (H.264, 320x192,
   fresh grain each frame then a pan, every other gate off): measured still on sparse
   samples with unsampled frames between, flat from frame 12, layered within 12 frames of
@@ -96,9 +105,10 @@ slower   otw399    800 samples  38 unsupported   0 | support p10 0.581 med 0.730
   to main). Moving: crowd median 0.040-0.059 (p10 0.019-0.028), earth 0.075-0.11, jaad
   0.13-0.15; neda is mostly unsupported (support median 0.03-0.06: the gate is unavailable
   and it layers). rva_jaani median 0.002: the evidence reads it as still. Margins of the
-  0.01 cut: stills' medians at least 9x below it; the lowest moving clip (crowd) median 4x
-  above, p10 2x above. A cut of 0.03-0.05 would sit inside crowd's samples (p10
-  0.019-0.028, median 0.040), so it would not pass every moving clip: the cut stays 0.01.
+  0.01 cut: stills' medians at least 9x below it; crowd (the least moving clip the cut
+  passes; rva_jaani's median, about 0.002, is below it) median 4x above, p10 2x above. A
+  cut of 0.03-0.05 would sit inside crowd's samples (p10 0.019-0.028, median 0.040) and
+  raising it would classify rva_jaani no better: the cut stays 0.01.
   Support 0.1: stills read 0.39-0.73 where searched; homes390 at least 0.49.
 - **Cost** (callgrind, gate builds, frame_cost.py, 30 frames, vs main 2dab6241e): H.264
   veryfast crowd_mot17_09 +0.09 %, static_chirla_s000c3_noise_high +0.14 % (streams
@@ -113,10 +123,19 @@ slower   otw399    800 samples  38 unsupported   0 | support p10 0.581 med 0.730
   `static_recovery::` + `scene_change::` 24 passed, nc-checkasm 19 passed;
   preset_identity.py vs main 2dab6241e 387/387 identical; the final build's streams equal
   the measured build's on the nine clips x 3 presets x 2 rates (54/54).
-- **Parameter surface.** `layers.adaptive_max_noise_residual` and
-  `layers.adaptive_noise_compensable` (both in v0.12.0) are gone: a configuration that
-  switched the gate off with them must use `layers.adaptive_noise_max_motion=0`; fitted
-  non-default residual limits have no equivalent.
+- **Parameter surface (review 3, item 2).** `layers.adaptive_max_noise_residual` and
+  `layers.adaptive_noise_compensable` (both in v0.12.0) stay as deprecated compatibility
+  inputs (`params::RETIRED_NOISE_GATE`; the `LayerParams` fields are doc-marked
+  deprecated). v0.12.0's off spellings (residual 64, the range's top; compensable 0: that
+  release's gate required the compensable average below it) switch today's gate off, as
+  `layers.adaptive_noise_max_motion=0`. The former defaults (residual 1.8, v0.12.0's
+  H.264 preset, and 1.3; compensable 0.2 and 0.03) are accepted without effect. Any other
+  value is refused at configuration load (`ParamError::Retired`, naming
+  `layers.adaptive_noise_max_motion`): a tuned residual or compensable limit is in units
+  that no longer apply and is never reinterpreted. Tests: `params`
+  `retired_noise_gate_limits_load_only_off_or_as_former_defaults`, `structure`
+  `retired_noise_gate_limits_switch_the_gate_off_or_leave_it`, nc-cli `scene_change`
+  `the_retired_noise_gate_limits_load_as_off_or_former_defaults_only`.
 
 ### Acceptance table, sampled head (vs 12-02 bc39d6fb and vs main 2dab6241e)
 

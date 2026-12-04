@@ -90,7 +90,8 @@ impl EvidenceLattice {
     /// once.
     #[must_use]
     pub(crate) fn contains(self, (col, row): (usize, usize), size: (usize, usize)) -> bool {
-        !Self::is_sparse(size) || (Self::offset((col, row)) + self.phase).is_multiple_of(LATTICE_SPACING)
+        !Self::is_sparse(size)
+            || (Self::offset((col, row)) + self.phase).is_multiple_of(LATTICE_SPACING)
     }
 
     /// Where superblock (`col`, `row`) sits on the lattice's cycle: phase

@@ -73,6 +73,14 @@ pub enum ParamError {
         /// Accepted range.
         max: f32,
     },
+    /// A deprecated parameter ([`RetiredParam`]) set to a value other than
+    /// its off value or a former default.
+    Retired {
+        /// The deprecated parameter.
+        retired: RetiredParam,
+        /// Requested value.
+        value: f32,
+    },
 }
 
 impl fmt::Display for ParamError {
@@ -89,9 +97,68 @@ impl fmt::Display for ParamError {
                 min,
                 max,
             } => write!(f, "parameter {name} = {value} outside {min}..={max}"),
+            Self::Retired { retired, value } => write!(
+                f,
+                "parameter {} = {value} is deprecated and its units no longer apply: set {} instead ({} = {} still switches the gate off)",
+                retired.name, retired.replacement, retired.name, retired.off
+            ),
         }
     }
 }
+
+/// A deprecated parameter kept so that configurations written for an
+/// earlier release still load: the value that switched its gate off then
+/// switches the replacement's gate off now, its former defaults have no
+/// effect, and any other value is refused (never reinterpreted).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RetiredParam {
+    /// Dotted name, `area.parameter`.
+    pub name: &'static str,
+    /// The value that switched the gate off.
+    pub off: f32,
+    /// Former defaults (engine or preset), accepted without effect.
+    pub defaults: &'static [f32],
+    /// The parameter that replaced it.
+    pub replacement: &'static str,
+}
+
+impl RetiredParam {
+    /// Whether `value` is accepted ([`RetiredParam`]).
+    #[must_use]
+    pub fn accepts(&self, value: f32) -> bool {
+        self.switches_off(value) || self.defaults.contains(&value)
+    }
+
+    /// Whether `value` is the one that switched the gate off.
+    // Exact: a configured value, compared with the one the release documented.
+    #[allow(clippy::float_cmp)]
+    #[must_use]
+    pub fn switches_off(&self, value: f32) -> bool {
+        value == self.off
+    }
+}
+
+/// v0.12.0's noisy-still gate limits (`layers.adaptive_max_noise_residual`
+/// and `layers.adaptive_noise_compensable`), replaced on 2026-12-04 by
+/// `layers.adaptive_noise_max_motion` (a share of coherently moving
+/// blocks): a residual limit of 64 or a compensable limit of 0 switched
+/// that gate off (`docs/handoff/noisy-still-evidence.md`).
+pub const RETIRED_NOISE_GATE: [RetiredParam; 2] = [
+    RetiredParam {
+        name: "layers.adaptive_max_noise_residual",
+        off: 64.0,
+        // v0.12.0's H.264 preset value, and the engine default until 2026-12-04.
+        defaults: &[1.8, 1.3],
+        replacement: "layers.adaptive_noise_max_motion",
+    },
+    RetiredParam {
+        name: "layers.adaptive_noise_compensable",
+        off: 0.0,
+        // v0.12.0's engine default, and the one until 2026-12-04.
+        defaults: &[0.2, 0.03],
+        replacement: "layers.adaptive_noise_max_motion",
+    },
+];
 
 impl PartialEq for ParamError {
     fn eq(&self, other: &Self) -> bool {
@@ -210,6 +277,11 @@ impl ParamOverrides {
                     min: spec.min,
                     max: spec.max,
                 });
+            }
+            if let Some(&retired) = RETIRED_NOISE_GATE.iter().find(|r| r.name == name)
+                && !retired.accepts(value)
+            {
+                return Err(ParamError::Retired { retired, value });
             }
         }
         Ok(())
@@ -385,9 +457,16 @@ param_group! {
         // fit_pan_jaad_0127 0.19, earth_to_space 0.13, crowd_mot17_09 0.05,
         // rva_jaani 0.03 against the still clips static_otw_homes390 0.001,
         // fit_static_otw283 0.001, meva_hospital 0.000: the cut sits a factor 3
-        // above the still clips and 3 below the least moving clip.
+        // above the still clips and 3 below the least moving clip's mean
+        // (means: rva_jaani's median is about 0.002, below the cut).
         adaptive_noise_max_motion: 0.01, [0.0, 1.0],
             "adaptive: share of blocks the search found moving coherently (distance-1 frames with broad stationary support, running average) below which a layered mini-GOP is a noisy still scene and stays flat (0 = no gate): higher treats more moving content as noisy still",
+        // Deprecated compatibility inputs: v0.12.0's noisy-still gate limits
+        // ([`RETIRED_NOISE_GATE`]), whose units no longer apply.
+        adaptive_max_noise_residual: 1.3, [0.0, 64.0],
+            "deprecated (v0.12.0 noisy-still residual limit): 64 switches the noisy-still gate off, as `layers.adaptive_noise_max_motion=0`; the former defaults 1.3 and 1.8 have no effect; any other value is refused (its units no longer apply: set `layers.adaptive_noise_max_motion`)",
+        adaptive_noise_compensable: 0.03, [0.0, 1.0],
+            "deprecated (v0.12.0 noisy-still compensable limit): 0 switches the noisy-still gate off, as `layers.adaptive_noise_max_motion=0`; the former defaults 0.03 and 0.2 have no effect; any other value is refused (its units no longer apply: set `layers.adaptive_noise_max_motion`)",
         // A parameter so that presets can turn layering on; the stream
         // setting (`EncoderConfig::temporal_layers`, `--temporal-layers`)
         // applies only while this is not set (`Encoder::new`).
@@ -700,6 +779,38 @@ mod tests {
             u.validate(&engine_specs()),
             Err(ParamError::Unknown(_))
         ));
+    }
+
+    #[test]
+    fn retired_noise_gate_limits_load_only_off_or_as_former_defaults() {
+        let load = |name: &str, value: f32| {
+            let mut o = ParamOverrides::default();
+            o.set(name, value);
+            o.validate(&engine_specs())
+        };
+        for (name, value) in [
+            ("layers.adaptive_max_noise_residual", 64.0),
+            ("layers.adaptive_max_noise_residual", 1.3),
+            ("layers.adaptive_max_noise_residual", 1.8),
+            ("layers.adaptive_noise_compensable", 0.0),
+            ("layers.adaptive_noise_compensable", 0.03),
+            ("layers.adaptive_noise_compensable", 0.2),
+        ] {
+            assert!(load(name, value).is_ok(), "{name} = {value}");
+        }
+        for (name, value) in [
+            ("layers.adaptive_max_noise_residual", 2.1),
+            ("layers.adaptive_noise_compensable", 0.1),
+        ] {
+            let error = load(name, value).expect_err("a tuned value is refused");
+            assert!(matches!(error, ParamError::Retired { .. }), "{error}");
+            assert!(
+                error
+                    .to_string()
+                    .contains("layers.adaptive_noise_max_motion"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

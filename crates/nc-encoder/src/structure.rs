@@ -245,11 +245,24 @@ impl LayerParams {
             max_static: self.adaptive_max_static,
             max_camera_jitter: self.adaptive_max_camera_jitter,
             max_inheritance_loss: self.adaptive_max_inheritance_loss,
-            noise_max_motion: self.adaptive_noise_max_motion,
+            noise_max_motion: if self.retired_noise_gate_off() {
+                0.0
+            } else {
+                self.adaptive_noise_max_motion
+            },
             enter_ratio: self.adaptive_enter_ratio,
             min_quantizer: self.adaptive_min_quantizer,
             deep_max_camera_motion: self.adaptive_deep_max_camera_motion,
         })
+    }
+
+    /// Whether a deprecated v0.12.0 limit is set to the value that switched
+    /// that release's noisy-still gate off
+    /// ([`crate::params::RETIRED_NOISE_GATE`]): it switches today's off too.
+    fn retired_noise_gate_off(&self) -> bool {
+        let [residual, compensable] = crate::params::RETIRED_NOISE_GATE;
+        residual.switches_off(self.adaptive_max_noise_residual)
+            || compensable.switches_off(self.adaptive_noise_compensable)
     }
 }
 
@@ -1328,6 +1341,51 @@ pub(crate) mod tests {
         ));
         // After a key, measured noisy still again: the veto returns.
         assert!(!layered_over(&mut s, 24, Some(24), Some(NOISY)));
+    }
+
+    #[test]
+    fn retired_noise_gate_limits_switch_the_gate_off_or_leave_it() {
+        // Whether a measured noisy still layers with `settings` loaded as a
+        // configuration's (the noisy-still gate's limit from them, every
+        // other gate off).
+        let layers_noisy_still = |settings: &[(&str, f32)]| {
+            let mut overrides = crate::params::ParamOverrides::default();
+            overrides.set("layers.adaptive", 1.0);
+            for &(name, value) in settings {
+                overrides.set(name, value);
+            }
+            overrides
+                .validate(&crate::params::engine_specs())
+                .expect("loads");
+            let loaded = LayerParams::from_overrides(&overrides)
+                .adaptive_rule()
+                .expect("adaptive");
+            let rule = AdaptiveRule {
+                noise_max_motion: loaded.noise_max_motion,
+                ..noise_rule()
+            };
+            let mut s = TemporalStructure::adaptive(3, rule);
+            layered_over(&mut s, 0, Some(0), Some(NOISY))
+        };
+        // v0.12.0's off spellings: the gate is off.
+        assert!(layers_noisy_still(&[(
+            "layers.adaptive_max_noise_residual",
+            64.0
+        )]));
+        assert!(layers_noisy_still(&[(
+            "layers.adaptive_noise_compensable",
+            0.0
+        )]));
+        // Its former defaults: no effect, the veto holds.
+        assert!(!layers_noisy_still(&[]));
+        assert!(!layers_noisy_still(&[
+            ("layers.adaptive_max_noise_residual", 1.8),
+            ("layers.adaptive_noise_compensable", 0.2),
+        ]));
+        assert!(!layers_noisy_still(&[
+            ("layers.adaptive_max_noise_residual", 1.3),
+            ("layers.adaptive_noise_compensable", 0.03),
+        ]));
     }
 
     #[test]
