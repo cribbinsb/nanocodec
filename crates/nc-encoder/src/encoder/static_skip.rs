@@ -436,15 +436,7 @@ impl<B: CodecBackend> Encoder<B> {
         let params = &self.frame_decision_params;
         let early_on = params.early_skip > 0.;
         let late = static_block && params.static_skip > 0.;
-        // Only the largest blocks: a smaller leaf of a superblock the test
-        // declined would be tested again for a few points of area
-        // (offline replay: 3 points at AV1 veryfast; those repeats were a
-        // third of the test's cost in HEVC faster, callgrind).
-        let largest = self
-            .backend
-            .superblock_log2()
-            .min(self.backend.max_leaf_log2());
-        let early = early_on && node.log2_size() >= largest;
+        let early = early_on && self.largest_block(node);
         if !late && !early {
             return None;
         }
@@ -478,7 +470,7 @@ impl<B: CodecBackend> Encoder<B> {
         let at = Displacement::of(vector);
         // A candidate that is not a copy is predicted by the codec, one
         // leaf at a time: only a block the codec codes as one leaf.
-        let one_leaf = node.log2_size() <= self.backend.max_leaf_log2();
+        let one_leaf = node.log2_width.max(node.log2_height) <= self.backend.max_leaf_log2();
         if !predictable || (at.is_none() && !one_leaf) {
             return None;
         }
@@ -490,10 +482,11 @@ impl<B: CodecBackend> Encoder<B> {
                 found_sad: None,
             });
         }
+        if !square {
+            return None;
+        }
         let (x, y, log2) = (node.x, node.y, node.log2_size());
-        let found_sad = square
-            .then(|| square_search_sad(frame.motion.zip(frame.pre), x, y, log2))
-            .flatten()?;
+        let found_sad = square_search_sad(frame.motion.zip(frame.pre), x, y, log2)?;
         let found = square_search_vector(frame.motion, x, y, log2);
         within_a_sample(found, vector).then_some(SkipCandidate {
             vector,
@@ -501,6 +494,21 @@ impl<B: CodecBackend> Encoder<B> {
             early: true,
             found_sad: Some(found_sad),
         })
+    }
+
+    /// Whether `node` is one of the largest blocks the codec codes, the
+    /// only ones the early test is offered: a smaller leaf of a superblock
+    /// the test declined would be tested again for a few points of area
+    /// (offline replay: 3 points at AV1 veryfast; those repeats were a
+    /// third of the test's cost in HEVC faster, callgrind). A rectangle
+    /// (VVC `vvc.mtt`, AV1 shapes) is a part of such a block, never one:
+    /// its shorter side is below the largest leaf.
+    fn largest_block(&self, node: &Block) -> bool {
+        let largest = self
+            .backend
+            .superblock_log2()
+            .min(self.backend.max_leaf_log2());
+        node.log2_min_side() >= largest
     }
 
     /// Whether an early offer of `node` at the zero candidate is free: it
@@ -561,11 +569,7 @@ impl<B: CodecBackend> Encoder<B> {
         static_block
             || params.noise_skip > 0.
             || (params.early_skip > 0.
-                && node.log2_size()
-                    >= self
-                        .backend
-                        .superblock_log2()
-                        .min(self.backend.max_leaf_log2())
+                && self.largest_block(node)
                 && (predictable || self.early_static.search_bypassed(node)))
     }
 
