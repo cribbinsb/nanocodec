@@ -1365,6 +1365,13 @@ be72335b9): AV1's range is now faster..slower, monotone. HEVC slower DOES NOT IM
 veryslow only (its Non-monotone note stands, now with this measurement); HEVC medium and fast
 were not screened (loops worse).
 
+**Rungs that never ran the term** (loops on f35f222cf with the same bundle, 16 clips): H.264
+medium +1.43 [+0.01, +2.68] (dJ +0.51 %, instr +4.21 %) and slow +1.43 [+0.17, +2.71] (dJ
++1.02 %, instr +4.36 %): worse; VP9 medium -0.07 [-1.06, +0.72], VP9 slow -0.42 [-1.74, +0.82],
+VVC fast -0.47 [-1.51, +0.47], AV2 fast -0.45 [-2.03, +0.69]: none clearly negative, not
+screened. Next candidates if the line continues: VVC fast and AV2 fast (one rung below their
+defaults, which run the term), then VP9 slow.
+
 Instruction fast loops (16 clips, a1 at strength 1): AV1 slower dJ +3.23 %, instructions
 +7.68 %; HEVC slow dJ +2.11 %, instructions -0.52 % (not attributed).
 
