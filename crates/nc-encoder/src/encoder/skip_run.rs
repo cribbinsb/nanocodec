@@ -22,11 +22,11 @@
 //! reads such a frame: it is not deblocked and its error is not measured.
 
 use super::decision_replay::{Node, Step};
-use super::static_skip::{RefinedOffer, SkipVector};
+use super::static_skip::RefinedOffer;
 use super::{Encoder, FrameInputs};
 use crate::backend::CodecBackend;
 use crate::coded_blocks::{Carry, CarrySource, CodedBlock};
-use crate::decision::{leaf_extent, refined_static};
+use crate::decision::leaf_extent;
 use crate::mv::Mv;
 use crate::partition::Block;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
@@ -159,19 +159,14 @@ impl<B: CodecBackend> Encoder<B> {
     /// refined member never reads; a superblock this declines is asked
     /// [`Self::joins_skip_run`]. Asked only where the coding reads the
     /// refined rule (`StaticEvidence::refined`, decided once a coding).
-    /// The ask's classification, which [`Self::joins_skip_run`] reads.
+    /// The ask's classification, which [`Self::joins_skip_run`] reads. The
+    /// caller has found `sb` refined (`decision::refined_static`).
     pub(super) fn refined_run_offer(
         &mut self,
         sb: &Block,
         frame: &FrameInputs<'_>,
         run: &SkipRun,
     ) -> RefinedOffer {
-        // The evidence's flags first, inlined (`static_skip_test`).
-        if !refined_static::<B>(&self.static_evidence, sb) {
-            return RefinedOffer::Declined {
-                vector: SkipVector::Unknown,
-            };
-        }
         let offer = self.refined_skip(sb, frame, None, run.count, None);
         if let RefinedOffer::Accepted(skip) = offer {
             self.note_noise_skip(sb, skip);
@@ -198,6 +193,9 @@ impl<B: CodecBackend> Encoder<B> {
         run: &mut SkipRun,
         (reference, recon): (&Picture, &mut Picture),
     ) {
+        // The members' coding can make a neighbour still: a remembered
+        // refined decision no longer holds.
+        self.early_static.forget_refined();
         let count = std::mem::take(&mut run.count);
         let Some(start) = run.start.take().filter(|_| count > 0) else {
             return;

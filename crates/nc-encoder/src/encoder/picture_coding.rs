@@ -12,7 +12,7 @@ use super::skip_run::SkipRun;
 use super::static_skip::RefinedOffer;
 use super::{CodingPictures, Encoder, FrameInputs, FramePictures, StopRule, StoppedCoding};
 use crate::backend::{CodecBackend, FramePlan, FrameType};
-use crate::decision::is_static;
+use crate::decision::{is_static, refined_static};
 use crate::fine_floor::GatedFloor;
 use crate::in_frame_rate::{FrameStart, watch_grid, watches_rows};
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
@@ -295,6 +295,7 @@ impl<B: CodecBackend> Encoder<B> {
             analysis,
             rule,
         );
+        self.early_static.forget_refined();
         // Inter frames choose their partition per superblock first
         // (VLPD0); key frames code the configured fixed size, or with
         // `planner.intra_plan` a planned one (`key_plan`). A superblock that
@@ -378,7 +379,11 @@ impl<B: CodecBackend> Encoder<B> {
                     && inter
                         .and_then(|frame| frame.pre)
                         .is_some_and(|pre| is_static::<B>(pre, &sb));
-                let refined_offer = refined_runs
+                // The refined decision first (one flag read on most
+                // superblocks), asked once for the run offer and the leaf.
+                let refined_block = refined_static::<B>(&self.static_evidence, &sb);
+                self.early_static.note_refined(sb, refined_block);
+                let refined_offer = (refined_runs && refined_block)
                     .then(|| inter.map(|frame| self.refined_run_offer(&sb, frame, &run)))
                     .flatten();
                 let refined_member = matches!(refined_offer, Some(RefinedOffer::Accepted(_)));

@@ -153,9 +153,33 @@ pub(super) struct EarlyStatic {
     /// the chroma scale they are for: they change with the block's
     /// quantizer, not per block, so they are not rebuilt on every call.
     refined_limits: Option<([u32; 3], f32, [u32; 3])>,
+    /// The refined decision (`decision::refined_static`) of the superblock
+    /// being coded, asked once as its offers begin and read again by its
+    /// leaf (an H.264 macroblock is both): the neighbour reads cost a static
+    /// clip's T0 frame 0.44 M instructions each time they were asked
+    /// (`frame_cost`, H.264 veryfast, otw283, ce47a1301). Forgotten where
+    /// a coding write could change it: a coding's start and a skip run's
+    /// flush (a member whose analysis vector moved becomes a still copy).
+    refined: Option<(Block, bool)>,
 }
 
 impl EarlyStatic {
+    /// Remember superblock `sb`'s refined decision `refined`.
+    pub(super) fn note_refined(&mut self, sb: Block, refined: bool) {
+        self.refined = Some((sb, refined));
+    }
+
+    /// Forget the remembered refined decision ([`Self::note_refined`]).
+    pub(super) fn forget_refined(&mut self) {
+        self.refined = None;
+    }
+
+    /// The remembered refined decision of `node`, where it is the one noted.
+    fn refined_of(&self, node: &Block) -> Option<bool> {
+        self.refined
+            .filter(|(block, _)| block == node)
+            .map(|(_, refined)| refined)
+    }
     /// Read the free level of a frame from its motion analysis (pictures
     /// of `dimensions`), once: asked per macroblock it cost H.264 veryfast
     /// 0.33 M instructions a frame (callgrind). A moving camera offers
@@ -399,7 +423,13 @@ impl<B: CodecBackend> Encoder<B> {
             // The evidence's flags first, inlined: on moving content most
             // blocks are not refined, and an ask cost ~80 instructions a
             // macroblock (`frame_cost`, H.264 veryfast, ducks, 4406457d4).
-            _ if !refined_static::<B>(&self.static_evidence, node) => SkipVector::Unknown,
+            _ if !self
+                .early_static
+                .refined_of(node)
+                .unwrap_or_else(|| refined_static::<B>(&self.static_evidence, node)) =>
+            {
+                SkipVector::Unknown
+            }
             _ => {
                 match self.refined_skip(node, frame, Some((source, reference)), after_run, prior) {
                     RefinedOffer::Accepted(skip) => return Some(skip),
@@ -460,7 +490,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// static background "should become a quick check and memcpy, once
     /// refined"): a block whose every cell is refined at this coding's step
     /// (`decision::refined_static`, with still neighbours and zero analysis
-    /// vectors), whose
+    /// vectors: asked by the caller, once, before this), whose
     /// codec skip vector (`CodecBackend::skip_vector`, `after_run` for a
     /// skip run's member) is zero, and whose chroma cells' zero-vector SADs
     /// the analysis stored against the same reference are within the
@@ -468,7 +498,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// zero-vector skip with no sample read. Elsewhere (no stored chroma:
     /// NV12 input, edge units; a chroma cell not settled within the bounds;
     /// a refined block whose neighbours move) the block goes on to the
-    /// ordinary source-backed test and the decision. `None` where it is off
+    /// ordinary source-backed test and the decision. Declined where it is off
     /// or the block does not qualify.
     ///
     /// Speed heuristic. What it skips: the sample test (its SADs or
@@ -502,7 +532,6 @@ impl<B: CodecBackend> Encoder<B> {
             // camera moves, as for the early test), at no finer quantizer
             // than the frame's the rule judged it at.
             if params.refined_skip < 0.5
-                || !refined_static::<B>(&self.static_evidence, node)
                 || !self.early_static.still_camera
                 || self.leaf_qp_offset(node) < 0
             {
