@@ -18,7 +18,9 @@ default -> codec DEFAULT_PARAMS -> slowest.toml -> rung file; role rows `nonbase
             (`Codec::Av1` ...), outside tests: a per-codec switch the parameters cannot see.
 
 A difference is explained when the pin that makes it carries `Codec reason: <syntax or tool
-difference>` or `Measured: <rung, numbers, date, ledger id>` in the comment lines directly
+difference>`, `Measured: <rung, numbers, date, ledger id>` or `Unscreened: <date> hook
+implemented, effect not yet measured` (a pin keeping today's streams after a missing codec
+hook was implemented, until its screen: owner, 2026-12-04) in the comment lines directly
 above it or on its line (a codecs deviator's own pin; or, where the deviator takes the engine
 default unpinned, every reference codec's pin; for a ladder, any pin on that codec's ladder).
 A difference that comes only from presets/slowest.toml (the shared slowest-rung bundle, on

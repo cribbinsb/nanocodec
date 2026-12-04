@@ -36,7 +36,10 @@ PRESETS = monotone.PRESETS
 SLOWEST_BUNDLE = monotone.SLOWEST_BUNDLE
 ROLES = ("nonbase.", "key.", "light.")
 SKIPPED_PREFIXES = ("fixed_qp.",)
-REASON_TAGS = ("Codec reason:", "Measured:")
+#: `Unscreened:` marks a pin that keeps a codec's streams as they were after a missing hook
+#: was implemented, until the hook's "on" arm is screened (owner, 2026-12-04, the hook work's
+#: stream rule): documented and temporary, listed as such by `--list`.
+REASON_TAGS = ("Codec reason:", "Measured:", "Unscreened:")
 #: Codec crates: their param_group!s are codec syntax (`h264.*`, `av1.*`, ...), not shared.
 CODEC_CRATES = tuple(f"crates/nc-{c}/" for c in CODECS)
 CONST = re.compile(r"\bconst\s+(\w+)\s*:\s*[\w\s]+=\s*([-+]?[\d_.]+)(?:f32|f64|u32|i32|usize)?"
