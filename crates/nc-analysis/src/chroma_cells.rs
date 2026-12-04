@@ -11,11 +11,6 @@
 //! veryfast, a static clip: the static test's chroma half was about 1.3 M
 //! instructions of a disposable frame).
 //!
-//! Where the refined fast path reads them (`ChromaCells::with_quad_maxima`),
-//! each cell's largest 4x4 SAD is stored beside its SAD, from the same
-//! loads (`Dsp::sad_quad_max_8x8_row`): with it the static test's chroma
-//! 4x4 bound is decided exactly with no sample read.
-//!
 //! A unit is measured only where both of its chroma cells lie wholly
 //! inside the caller's input (no edge padding read), and only where the
 //! input's chroma is read in place (`SourceFetch::chroma_in_place`: NV12
@@ -46,9 +41,6 @@ pub struct ChromaCells {
     cols: usize,
     /// Per plane (U, V): each unit's SAD, `row * cols + col`.
     sads: [Vec<u16>; 2],
-    /// Per plane, as `sads`: each unit's largest 4x4 SAD, where asked for
-    /// ([`ChromaCells::with_quad_maxima`]).
-    quad_maxima: Option<[Vec<u16>; 2]>,
     /// Per unit row: how many units from the left hold SADs.
     measured: Vec<usize>,
 }
@@ -60,18 +52,7 @@ impl ChromaCells {
         Self {
             cols,
             sads: [vec![0; cols * rows], vec![0; cols * rows]],
-            quad_maxima: None,
             measured: vec![0; rows],
-        }
-    }
-
-    /// [`ChromaCells::new`] that also stores each cell's largest 4x4 SAD
-    /// ([`ChromaCells::quad_max_run`]).
-    #[must_use]
-    pub fn with_quad_maxima(cols: usize, rows: usize) -> Self {
-        Self {
-            quad_maxima: Some([vec![0; cols * rows], vec![0; cols * rows]]),
-            ..Self::new(cols, rows)
         }
     }
 
@@ -90,19 +71,6 @@ impl ChromaCells {
             plane[start..start + measured].copy_from_slice(&sads[..measured]);
         }
         self.measured[row] = measured;
-    }
-
-    /// Store unit row `row`'s largest 4x4 SADs (`[U, V]`, from the left,
-    /// as [`ChromaCells::set_row`] stores its SADs) in a grid made
-    /// [`ChromaCells::with_quad_maxima`]; ignored in one made without.
-    pub fn set_quad_max_row(&mut self, row: usize, [u, v]: [&[u16]; 2]) {
-        let start = row * self.cols;
-        if let Some(planes) = self.quad_maxima.as_mut() {
-            for (plane, maxima) in planes.iter_mut().zip([u, v]) {
-                let measured = maxima.len().min(self.cols);
-                plane[start..start + measured].copy_from_slice(&maxima[..measured]);
-            }
-        }
     }
 
     /// Whether the `cols` units from column `col` of each of the `rows` unit
@@ -125,21 +93,6 @@ impl ChromaCells {
         let start = row * self.cols + col;
         &self.sads[plane][start..start + cols]
     }
-
-    /// As [`ChromaCells::run`], each unit's largest 4x4 SAD in `plane`;
-    /// `None` where they are not stored.
-    #[inline]
-    #[must_use]
-    pub fn quad_max_run(
-        &self,
-        plane: usize,
-        col: usize,
-        row: usize,
-        cols: usize,
-    ) -> Option<&[u16]> {
-        let start = row * self.cols + col;
-        Some(&self.quad_maxima.as_ref()?[plane][start..start + cols])
-    }
 }
 
 /// Measure unit row `row` of `cells`: `cur`'s chroma against
@@ -156,7 +109,7 @@ pub(crate) fn measure_row(
     }
     let start = row * units;
     let mut measured = units;
-    for (index, (plane, sads)) in PLANES.into_iter().zip(&mut cells.sads).enumerate() {
+    for (plane, sads) in PLANES.into_iter().zip(&mut cells.sads) {
         let y = row * UNIT;
         let source = cur.fetch_plane(plane, 0..units * UNIT, y..y + UNIT);
         let rows = row * CELL..(row + 1) * CELL;
@@ -194,14 +147,7 @@ pub(crate) fn measure_row(
         let (Some(from), Some(src)) = (from, src) else {
             return;
         };
-        let sads = &mut sads[start..start + measured];
-        match cells.quad_maxima.as_mut() {
-            Some(maxima) => {
-                let maxima = &mut maxima[index][start..start + measured];
-                dsp.sad_quad_max_8x8_row(&src, &from, sads, maxima, None);
-            }
-            None => dsp.sad_8x8_row(&src, &from, sads),
-        }
+        dsp.sad_8x8_row(&src, &from, &mut sads[start..start + measured]);
     }
     cells.measured[row] = measured;
 }

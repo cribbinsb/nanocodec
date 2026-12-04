@@ -21,7 +21,7 @@ use crate::partition_plan::{NoiseTest, Partition, Planner};
 use crate::rate_control::RateController;
 use crate::row_filter::{FilterPass, LumaError};
 use crate::source_reach::SourceReach;
-use crate::static_evidence::StaticRule;
+use crate::static_evidence::{CellSamples, StaticRule};
 use crate::threshold_control::{Switch, ThresholdControl};
 use crate::transplant::Transplant;
 use nc_analysis::FrameAnalysis;
@@ -300,6 +300,11 @@ impl<B: CodecBackend> Encoder<B> {
             (self.layer.coded_width, self.layer.coded_height),
             analysis,
             rule,
+            CellSamples {
+                dsp: &self.dsp,
+                source: &mut *frame_source,
+                reference,
+            },
         );
         self.early_static.forget_refined();
         // Inter frames choose their partition per superblock first
@@ -390,7 +395,9 @@ impl<B: CodecBackend> Encoder<B> {
                     self.refined_superblock(
                         &sb,
                         inter.filter(|_| refined_runs),
-                        every_fetch.as_ref().map(|in_place| (in_place.source(), reference)),
+                        every_fetch
+                            .as_ref()
+                            .map(|in_place| (in_place.source(), reference)),
                         &run,
                     )
                 } else {

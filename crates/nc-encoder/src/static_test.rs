@@ -462,37 +462,27 @@ pub fn stored_chroma_cells_implied(
     Some(Some(true))
 }
 
-/// The finer check's chroma half exactly, from the chroma cells the
-/// analysis measured against the same reference at the zero vector with
-/// each cell's largest 4x4 SAD (`ChromaCells::with_quad_maxima`): every
-/// 4x4 within the 4x4 bound and every cell within the DC bound, as the
-/// samples' test, with no sample read. `None` where a unit of the block
-/// has none stored, or no maxima are stored.
+/// The finer check's chroma half exactly at the zero vector for one
+/// whole unit: every 4x4 within the 4x4 bound and every cell within the DC
+/// bound, as the samples' test, from the cells' SADs the analysis stored
+/// against the same reference (`stored`) and their largest 4x4 SADs
+/// (`maxima`, U and V: `StaticEvidence::chroma_maxima`), with no sample
+/// read. `None` where `block` is not one unit or `stored` holds none.
 #[must_use]
 pub fn stored_chroma_quads_within(
     block: &Block,
     stored: &ChromaCells,
+    maxima: [u16; 2],
     [_, block_limit, dc_limit]: [u32; 3],
 ) -> Option<bool> {
     let (col, row) = (block.x / UNIT, block.y / UNIT);
-    let (cols, rows) = (block.width() / UNIT, block.height() / UNIT);
-    if !stored.holds(col, row, cols, rows) {
+    if block.width() != UNIT || block.height() != UNIT || !stored.holds(col, row, 1, 1) {
         return None;
     }
-    for plane in 0..2 {
-        for r in row..row + rows {
-            let maxima = stored.quad_max_run(plane, col, r, cols)?;
-            let sads = stored.run(plane, col, r, cols);
-            let within = maxima
-                .iter()
-                .zip(sads)
-                .all(|(&max, &sad)| u32::from(max) <= block_limit && u32::from(sad) <= dc_limit);
-            if !within {
-                return Some(false);
-            }
-        }
-    }
-    Some(true)
+    Some((0..2).all(|plane| {
+        let sad = stored.run(plane, col, row, 1)[0];
+        u32::from(maxima[plane]) <= block_limit && u32::from(sad) <= dc_limit
+    }))
 }
 
 /// Whether `block` is one the static test covers: whole [`UNIT`]s.
@@ -1185,11 +1175,10 @@ mod tests {
                 assert!(!full, "trial {trial}: chroma settled over, samples pass");
             }
             // The block is unit (1, 1) of a 4x4 grid.
-            let mut grid = ChromaCells::with_quad_maxima(4, 4);
+            let mut grid = ChromaCells::new(4, 4);
             grid.set_row(1, [&[0, u_sad], &[0, v_sad]]);
-            grid.set_quad_max_row(1, [&[0, u_max], &[0, v_max]]);
             assert_eq!(
-                stored_chroma_quads_within(&block, &grid, limits),
+                stored_chroma_quads_within(&block, &grid, [u_max, v_max], limits),
                 Some(full),
                 "trial {trial}: stored chroma maxima"
             );

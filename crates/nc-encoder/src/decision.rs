@@ -181,6 +181,18 @@ pub(crate) fn luma_verdict<B: CodecBackend>(
     evidence.luma_verdict(first, extent, bound)
 }
 
+/// The largest 4x4 SADs (U, V) of the chroma cells of `block`, a refined
+/// candidate of one unit, where the evidence measured them
+/// ([`StaticEvidence::chroma_maxima`]).
+#[inline]
+pub(crate) fn chroma_maxima<B: CodecBackend>(
+    evidence: &StaticEvidence,
+    block: &Block,
+) -> Option<[u16; 2]> {
+    let (first, extent) = analysis_cells::<B>(block);
+    evidence.chroma_maxima(first, extent)
+}
+
 /// Whether every 8x8 block covered by `block` is still (static for several
 /// frames with a static neighbourhood; see `nc_analysis::still`). Blocks
 /// reaching outside the analysed picture are never still.

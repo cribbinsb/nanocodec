@@ -250,6 +250,18 @@ impl RefinedLimit {
         (u32::from(sad) <= limit) & (drift <= limit * u32::from(self.drift_per_limit))
     }
 
+    /// This limit without its drift term: the SAD and luma terms alone,
+    /// a necessary condition of [`Self::admits`] (a cell it refuses the
+    /// whole limit refuses too), tested before any signed change is
+    /// measured.
+    #[must_use]
+    pub const fn without_drift(self) -> Self {
+        Self {
+            drift_per_limit: LUMA_ONE,
+            ..self
+        }
+    }
+
     /// Whether the signed change is bounded below the SAD (a drift
     /// fraction under 1): only then does a cell need it measured.
     #[must_use]

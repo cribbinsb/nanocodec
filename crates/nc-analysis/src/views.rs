@@ -588,17 +588,11 @@ impl<'a> RefinedCells<'a> {
     /// cells.
     #[must_use]
     pub fn row(&self, row: usize) -> RefinedRow<'a> {
-        let (blocks, diffs, quad_maxima) = self.pre.map_or((&[][..], &[][..], &[][..]), |pre| {
-            (
-                pre.blocks.row_run(0, row, pre.blocks.cols()),
-                pre.reference_sum_diff_row(row),
-                pre.reference_quad_max_row(row),
-            )
-        });
+        let blocks = self
+            .pre
+            .map_or(&[][..], |pre| pre.blocks.row_run(0, row, pre.blocks.cols()));
         RefinedRow {
             blocks,
-            diffs,
-            quad_maxima,
             limit: self.limit,
         }
     }
@@ -608,13 +602,6 @@ impl<'a> RefinedCells<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct RefinedRow<'a> {
     blocks: &'a [BlockStats],
-    /// Each cell's signed change, beside `blocks`' SADs: empty where
-    /// pre-analysis did not measure it (no reference, or no coding reads a
-    /// drift bound: `PrePass::set_sum_diffs`).
-    diffs: &'a [i16],
-    /// Each cell's largest 4x4 SAD, beside `blocks`' SADs: empty where
-    /// pre-analysis did not measure it (`PrePass::set_quad_maxima`).
-    quad_maxima: &'a [u16],
     limit: RefinedLimit,
 }
 
@@ -628,19 +615,29 @@ impl RefinedRow<'_> {
         let Some(blocks) = self.blocks.get(cols.clone()) else {
             return false;
         };
-        // Not measured: the SAD and luma terms alone where the drift bound
-        // is off (|diff| <= SAD always holds); with the bound on, no cell
-        // is refined without its measurement (fail closed: a frame role
-        // whose settings turn the fast path on where the encoder's do not
-        // had its coherent changes pass unmeasured; review, 2026-12-04).
-        match self.diffs.get(cols) {
-            Some(diffs) => blocks
-                .iter()
-                .zip(diffs)
-                .all(|(&block, &diff)| self.admits(block, diff)),
-            None if !self.limit.bounds_drift() => blocks.iter().all(|&block| self.admits(block, 0)),
-            None => false,
-        }
+        // The signed change is not stored: the SAD and luma terms decide
+        // where the drift bound is off (|diff| <= SAD always holds); with
+        // it on no cell is refined here (fail closed; the caller measures
+        // the change: `Self::all_with_reference_sums`).
+        !self.limit.bounds_drift() && blocks.iter().all(|&block| self.admits(block, 0))
+    }
+
+    /// Whether every cell of `cols` of the row is refined given each cell's
+    /// reference sample sum in `ref_sums` (one a cell of `cols`, measured
+    /// by the caller: `Dsp::sad_quad_max_8x8_row`), the signed change
+    /// being the cell's source sum less it; false outside the grid.
+    #[inline]
+    #[must_use]
+    pub fn all_with_reference_sums(&self, cols: std::ops::Range<usize>, ref_sums: &[u16]) -> bool {
+        debug_assert_eq!(cols.len(), ref_sums.len(), "one reference sum a cell");
+        self.blocks.get(cols).is_some_and(|blocks| {
+            blocks.iter().zip(ref_sums).all(|(&block, &reference)| {
+                // Both sums are at most 64 x 255 = 16,320: the difference
+                // fits i16.
+                let diff = block.sum as i16 - reference as i16;
+                self.admits(block, diff)
+            })
+        })
     }
 
     /// Whether every cell of `cols` of the row has a zero-vector SAD of at
@@ -655,17 +652,6 @@ impl RefinedRow<'_> {
         })
     }
 
-    /// Whether every 4x4 block of the cells `cols` of the row has a
-    /// zero-vector SAD of at most `bound`, where pre-analysis measured each
-    /// cell's largest 4x4 SAD: `Some` of that exact verdict; `None` where
-    /// it did not, or outside the grid.
-    #[inline]
-    #[must_use]
-    pub fn quads_within(&self, cols: std::ops::Range<usize>, bound: u32) -> Option<bool> {
-        let maxima = self.quad_maxima.get(cols)?;
-        Some(maxima.iter().all(|&max| u32::from(max) <= bound))
-    }
-
     /// The refined test of cells `64 * word` to `64 * word + 63` of the
     /// row, one bit a cell (bit `col % 64`; clear outside the grid): the
     /// cells of a row segment tested together in one branch-free pass
@@ -678,20 +664,13 @@ impl RefinedRow<'_> {
             return 0;
         };
         let blocks = &blocks[..blocks.len().min(CELLS_PER_WORD)];
+        // As `all`: a drift bound with no measured change fails closed.
+        if self.limit.bounds_drift() {
+            return 0;
+        }
         let mut passes = [0u8; CELLS_PER_WORD];
-        // As `all`: no measured change with a drift bound fails closed.
-        match self.diffs.get(start..start + blocks.len()) {
-            Some(diffs) => {
-                for ((pass, block), &diff) in passes.iter_mut().zip(blocks).zip(diffs) {
-                    *pass = u8::from(self.admits(*block, diff));
-                }
-            }
-            None if !self.limit.bounds_drift() => {
-                for (pass, block) in passes.iter_mut().zip(blocks) {
-                    *pass = u8::from(self.admits(*block, 0));
-                }
-            }
-            None => return 0,
+        for (pass, block) in passes.iter_mut().zip(blocks) {
+            *pass = u8::from(self.admits(*block, 0));
         }
         // Eight 0/1 bytes to eight bits a multiply: byte i lands on bit
         // 56 + i, the products of other bytes on other bits.
@@ -745,16 +724,12 @@ impl PreAnalysis {
     #[must_use]
     pub fn from_blocks(blocks: Grid<BlockStats>, static_share: f32) -> Self {
         let scene_sads = blocks.cells().iter().map(BlockStats::sad_prev).collect();
-        // No signed change: a fixture's SADs read as noise, never as drift.
-        let reference_sum_diffs = Some(vec![0; blocks.cells().len()]);
         Self {
             blocks,
             macroblock_energy: Grid::filled(0, 0, 0),
             static_fraction: static_share,
             scene_sads,
             refined: crate::refined::RefinedRule::default(),
-            reference_sum_diffs,
-            reference_quad_maxima: None,
             row_marks: None,
             chroma_mark: None,
             chroma_cells: None,

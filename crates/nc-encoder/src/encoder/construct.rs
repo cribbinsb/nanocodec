@@ -738,13 +738,6 @@ pub(super) fn frame_analyzer(
     // form reads frequencies).
     let decision = DecisionParams::from_overrides(&config.params);
     analyzer.set_chroma_cells(decision.static_skip > 0. || decision.refined_skip >= 0.5);
-    // The refined rule's drift bound reads the signed changes: measured only
-    // where the fast path can read the rule with a drift bound (at 1 the
-    // bound is |diff| <= SAD, which always holds: the SAD kernel alone).
-    analyzer.set_sum_diffs(decision.refined_skip >= 0.5 && analysis.refined_drift < 1.0);
-    // The fast path's hot-4x4 test reads each cell's largest 4x4 SAD:
-    // measured only where the fast path is on.
-    analyzer.set_quad_maxima(decision.refined_skip >= 0.5);
     Some(analyzer)
 }
 

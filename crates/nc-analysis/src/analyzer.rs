@@ -512,20 +512,6 @@ impl Analyzer {
         self.pre_extras.chroma_cells = enabled;
     }
 
-    /// Whether pre-analysis measures each cell's signed zero-vector change
-    /// ([`preanalysis::PrePass::set_sum_diffs`]): for a coding that reads the
-    /// refined rule (`refined.rs`), whose cells need it.
-    pub fn set_sum_diffs(&mut self, enabled: bool) {
-        self.pre_extras.refined.sum_diffs = enabled;
-    }
-
-    /// Whether pre-analysis measures each cell's largest 4x4 zero-vector
-    /// SAD ([`preanalysis::PrePass::set_quad_maxima`]): for a coding that
-    /// runs the refined fast path, whose hot-4x4 test reads it.
-    pub fn set_quad_maxima(&mut self, enabled: bool) {
-        self.pre_extras.refined.quad_maxima = enabled;
-    }
-
     /// Whether normal inter frames receive external HME centres
     /// ([`Analyzer::analyze_written_spatial`]), so [`Analyzer::pre_analyze_next`]
     /// and unreferenced initial frames skip building pyramid levels up front.

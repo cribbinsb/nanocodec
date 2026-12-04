@@ -223,8 +223,6 @@ mod tests {
             chroma_cells: None,
             scene_sads: scene,
             refined: crate::refined::RefinedRule::default(),
-            reference_sum_diffs: None,
-            reference_quad_maxima: None,
         }
     }
 

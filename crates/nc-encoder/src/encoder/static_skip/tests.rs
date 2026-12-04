@@ -10,9 +10,9 @@ use super::*;
 use crate::backend::{BlockDecision, FramePlan};
 use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal};
 use crate::params::ParamOverrides;
-use crate::static_evidence::{StaticEvidence, StaticRule};
+use crate::static_evidence::{CellSamples, StaticEvidence, StaticRule};
 use nc_analysis::{Analyzer, FrameAnalysis, SourceChain};
-use nc_common::PlaneIndex;
+use nc_common::{PlaneIndex, SourceFetch};
 
 const SIDE: usize = 64;
 /// A coarse step: the still picture's cells are refined at it.
@@ -130,11 +130,7 @@ fn still_picture() -> Picture {
 /// its own reconstruction): every cell refined, zero vectors, a still
 /// camera.
 fn still_analysis(picture: &Picture) -> FrameAnalysis {
-    let mut analyzer = Analyzer::new(SIDE, SIDE, nc_dsp::Dsp::new()).unwrap();
-    // The refined rule's drift bound reads the signed changes, as an
-    // encoder with the fast path on asks (`construct.rs`).
-    analyzer.set_sum_diffs(true);
-    analyzer.set_quad_maxima(true);
+    let analyzer = Analyzer::new(SIDE, SIDE, nc_dsp::Dsp::new()).unwrap();
     let mut chain = SourceChain::new(analyzer);
     let _ = chain.analyze(picture).unwrap();
     chain.analyze(picture).unwrap().clone()
@@ -142,7 +138,7 @@ fn still_analysis(picture: &Picture) -> FrameAnalysis {
 
 /// An encoder of the stub with the fast path on, its frame state set as a
 /// still frame's coding begins under the refined rule.
-fn fast_path_encoder(analysis: &FrameAnalysis) -> Encoder<SkipVectorStub> {
+fn fast_path_encoder(analysis: &FrameAnalysis, picture: &Picture) -> Encoder<SkipVectorStub> {
     let mut params = ParamOverrides::default();
     params.set("decision.refined_skip", 1.0);
     let mut encoder = Encoder::<SkipVectorStub>::new(EncoderConfig {
@@ -165,10 +161,17 @@ fn fast_path_encoder(analysis: &FrameAnalysis) -> Encoder<SkipVectorStub> {
         min_log2: 4,
         clean_sad: 0,
     };
+    let dsp = nc_dsp::Dsp::new();
+    let mut source = SourceFetch::whole(Source::from_picture(picture));
     encoder.static_evidence.begin(
         (SIDE, SIDE),
         (Some(analysis.pre()), analysis.motion()),
         rule,
+        CellSamples {
+            dsp: &dsp,
+            source: &mut source,
+            reference: picture,
+        },
     );
     encoder
         .early_static
@@ -190,7 +193,7 @@ fn inputs(analysis: &FrameAnalysis) -> FrameInputs<'_> {
 fn only_the_codecs_zero_skip_is_a_refined_copy() {
     let picture = still_picture();
     let analysis = still_analysis(&picture);
-    let mut encoder = fast_path_encoder(&analysis);
+    let mut encoder = fast_path_encoder(&analysis, &picture);
     assert!(
         encoder.early_static.still_camera,
         "the still picture's camera"
@@ -226,7 +229,7 @@ fn the_run_path_declines_a_member_without_the_codecs_zero_skip() {
     // gates, the vector asked of the member at its place in the run.
     let picture = still_picture();
     let analysis = still_analysis(&picture);
-    let mut encoder = fast_path_encoder(&analysis);
+    let mut encoder = fast_path_encoder(&analysis, &picture);
     let frame = inputs(&analysis);
     let block = Block::square(32, 16, 4);
     for vector in [None, Some(Mv::from_full_pel(0, 1))] {
@@ -251,7 +254,7 @@ fn a_run_member_without_the_codecs_skip_is_never_a_zero_candidate() {
     // the late test would offer at zero; a leaf there is still offered.
     let picture = still_picture();
     let analysis = still_analysis(&picture);
-    let mut encoder = fast_path_encoder(&analysis);
+    let mut encoder = fast_path_encoder(&analysis, &picture);
     encoder.frame_decision_params.static_skip = 1.0;
     let frame = inputs(&analysis);
     let block = Block::square(32, 16, 4);
@@ -274,10 +277,17 @@ fn narrow_evidence() -> StaticEvidence {
         min_log2: 2,
         clean_sad: 0,
     };
+    let dsp = nc_dsp::Dsp::new();
+    let mut source = SourceFetch::whole(Source::from_picture(&picture));
     evidence.begin(
         (SIDE, SIDE),
         (Some(analysis.pre()), analysis.motion()),
         rule,
+        CellSamples {
+            dsp: &dsp,
+            source: &mut source,
+            reference: &picture,
+        },
     );
     evidence
 }
@@ -337,7 +347,7 @@ fn a_refined_copy_counts_for_rate_control_as_a_noise_skip() {
     let source = Source::from_picture(&picture);
     let block = Block::square(16, 16, 4);
     for (noise_skip, area) in [(0.0, 0), (1.0, block.width() * block.height())] {
-        let mut encoder = fast_path_encoder(&analysis);
+        let mut encoder = fast_path_encoder(&analysis, &picture);
         encoder.frame_decision_params.noise_skip = noise_skip;
         encoder.layer.noise_skipped_area = 0;
         let pictures = Some((&source, &picture));
@@ -362,7 +372,7 @@ fn a_refined_copy_counts_for_rate_control_as_a_noise_skip() {
 fn a_settings_class_switch_takes_the_new_classs_static_bounds() {
     let picture = still_picture();
     let analysis = still_analysis(&picture);
-    let mut encoder = fast_path_encoder(&analysis);
+    let mut encoder = fast_path_encoder(&analysis, &picture);
     for scales in [
         StaticScales {
             sad: [1.0, 1.0],

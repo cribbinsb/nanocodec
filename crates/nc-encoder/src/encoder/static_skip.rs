@@ -67,7 +67,7 @@ use super::{Encoder, FrameInputs};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode, SkipPlanes};
 use crate::coded_blocks::{Carry, CarrySource, CodedBlock};
 use crate::decision::{
-    PRE_ANALYSIS_BLOCK_LOG2, is_static, leaf_extent, luma_verdict, refined_static,
+    PRE_ANALYSIS_BLOCK_LOG2, chroma_maxima, is_static, leaf_extent, luma_verdict, refined_static,
 };
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::noise_skip::camera_is_still;
@@ -748,21 +748,27 @@ impl<B: CodecBackend> Encoder<B> {
         [hot, chroma, dc]: [u32; 3],
     ) -> [Option<bool>; 2] {
         let limits = [hot, chroma, dc];
+        // Exactly from the stored chroma SADs and the largest 4x4 SADs the
+        // evidence measured of a candidate unit; otherwise only where the
+        // stored SADs settle every cell (the samples decide the rest).
         let stored = frame
             .pre
             .filter(|_| frame.on_reference)
             .and_then(|pre| pre.residual().chroma_cells())
-            .and_then(|cells| {
-                static_test::stored_chroma_quads_within(node, cells, limits).or_else(|| {
-                    static_test::stored_chroma_cells_implied(
+            .and_then(
+                |cells| match chroma_maxima::<B>(&self.static_evidence, node) {
+                    Some(maxima) => {
+                        static_test::stored_chroma_quads_within(node, cells, maxima, limits)
+                    }
+                    None => static_test::stored_chroma_cells_implied(
                         node,
                         cells,
                         limits,
                         static_test::chroma_settled,
                     )
-                    .flatten()
-                })
-            });
+                    .flatten(),
+                },
+            );
         let luma = luma_verdict::<B>(&self.static_evidence, node, hot);
         let samples = |bounds| {
             pictures.and_then(|(source, reference)| {

@@ -49,7 +49,47 @@
 
 use crate::decision::PRE_ANALYSIS_BLOCK_LOG2;
 use nc_analysis::MotionAnalysis;
+use nc_analysis::RefinedRow;
+use nc_analysis::chroma_cells::ChromaCells;
 use nc_analysis::preanalysis::PreAnalysis;
+use nc_common::{Picture, Plane, PlaneIndex, SourceFetch, SourcePlane};
+use nc_dsp::Dsp;
+
+/// An 8x8 cell's side in samples.
+const CELL: usize = 1 << PRE_ANALYSIS_BLOCK_LOG2;
+
+/// The samples the evidence measures its candidates' drift and hot-4x4
+/// terms from ([`StaticEvidence::begin`]): the coding's source and the
+/// reference it copies from, the one pre-analysis measured.
+pub(crate) struct CellSamples<'a, 's> {
+    pub(crate) dsp: &'a Dsp,
+    pub(crate) source: &'a mut SourceFetch<'s>,
+    pub(crate) reference: &'a Picture,
+}
+
+/// Per cell of the unit row being classified, what
+/// [`StaticEvidence::measure_units`] measured of its candidates' cells,
+/// one array per cell row of a unit (at most two: a 16x16 unit).
+#[derive(Debug, Default)]
+struct CellMeasures {
+    /// The kernel's SADs (pre-analysis stored the same; not read).
+    sads: Vec<u16>,
+    /// Each cell's largest 4x4 zero-vector SAD.
+    quad_max: [Vec<u16>; 2],
+    /// Each reference cell's sample sum (where a drift bound reads it).
+    ref_sums: [Vec<u16>; 2],
+}
+
+impl CellMeasures {
+    /// Room for a cell row of `cols` cells.
+    fn resize(&mut self, cols: usize) {
+        self.sads.resize(cols, 0);
+        for row in 0..2 {
+            self.quad_max[row].resize(cols, 0);
+            self.ref_sums[row].resize(cols, 0);
+        }
+    }
+}
 
 /// The analysis field size the zero-vector evidence is read at (16x16:
 /// the whole-pool records' macroblock vector; the 8x8 search's best on a
@@ -119,16 +159,18 @@ pub(crate) struct StaticEvidence {
     /// holding it).
     eligible: BitRows,
     /// Per unit, one bit, of the eligible units: no 4x4 zero-vector SAD of
-    /// it over `clean_sad`. Exactly that where pre-analysis measured each
-    /// cell's largest 4x4 SAD (`clean_exact`); otherwise every cell's SAD
-    /// within the bound (a 4x4's SAD is at most its cell's), which proves
-    /// it but misses some.
+    /// it over `clean_sad` (exact: from each cell's largest 4x4 SAD).
     clean: BitRows,
     /// The 4x4 luma SAD bound `clean` was tested at.
     clean_sad: u32,
-    /// Whether every `clean` bit is the exact verdict (from the cells'
-    /// largest 4x4 SADs), so a clear bit proves a 4x4 over `clean_sad`.
-    clean_exact: bool,
+    /// The candidates' measured cells, scratch for one unit row.
+    measures: CellMeasures,
+    /// Per unit, one bit: its chroma cells' largest 4x4 SADs measured
+    /// (`chroma_max`; eligible 16x16 units only).
+    chroma_measured: BitRows,
+    /// Per plane (U, V), per unit: its chroma cell's largest 4x4 SAD where
+    /// `chroma_measured`.
+    chroma_max: [Vec<u16>; 2],
     /// Per 16x16 square, one bit, rows of `zero_words` words
     /// (`Residual::zero_best_into`): whether the analysis vector is zero
     /// (the neighbour test of a cell not coded yet).
@@ -171,6 +213,7 @@ impl StaticEvidence {
         (width, height): (usize, usize),
         (pre, motion): (Option<&PreAnalysis>, Option<&MotionAnalysis>),
         rule: StaticRule,
+        samples: CellSamples<'_, '_>,
     ) {
         let cell = 1usize << PRE_ANALYSIS_BLOCK_LOG2;
         (self.cols, self.rows) = (width.div_ceil(cell), height.div_ceil(cell));
@@ -206,9 +249,23 @@ impl StaticEvidence {
         self.zero_words = zero_size.0.div_ceil(WORD_BITS);
         self.eligible.reset(self.unit_cols, unit_rows);
         self.clean.reset(self.unit_cols, unit_rows);
+        self.chroma_measured.reset(self.unit_cols, unit_rows);
+        for maxima in &mut self.chroma_max {
+            maxima.resize(self.unit_cols * unit_rows, 0);
+        }
         self.clean_sad = clean_sad;
-        self.clean_exact = true;
-        let refined = field.refined_cells(field.refined_limit_at(step));
+        let limit = field.refined_limit_at(step);
+        // The SAD and luma terms first, on what pre-analysis stored; the
+        // drift and hot-4x4 terms only for the units that pass them
+        // (`measure_units`).
+        let refined = field.refined_cells(limit.without_drift());
+        let drifting = limit.bounds_drift().then(|| field.refined_cells(limit));
+        let CellSamples {
+            dsp,
+            source,
+            reference,
+        } = samples;
+        self.measures.resize(self.cols);
         // A unit lies within one zero-vector square (no codec's smallest
         // block is larger than 16x16): a square's bit covers its units.
         debug_assert!(self.unit_shift <= ZERO_SHIFT);
@@ -231,48 +288,26 @@ impl StaticEvidence {
             let mut cells = None;
             let mut any = false;
             for word in 0..self.eligible.words_per_row {
-                let mut candidates = spread_bits(zero, word, spread)
+                let candidates = spread_bits(zero, word, spread)
                     & low_bits(inside_units.saturating_sub(word * WORD_BITS));
                 if candidates == 0 {
                     continue;
                 }
                 let (first, last) =
                     cells.get_or_insert_with(|| (refined.row(row), refined.row(row + side - 1)));
-                let eligible = if candidates.count_ones() >= ROW_PASS_CANDIDATES {
-                    // Many candidates (static background): every cell of
-                    // the segment in one branch-free pass a cell row.
-                    let last = if side == 1 {
-                        u64::MAX
-                    } else {
-                        unit_word(last, word, side)
-                    };
-                    candidates & unit_word(first, word, side) & last
-                } else {
-                    let mut eligible = 0u64;
-                    while candidates != 0 {
-                        let bit = candidates.trailing_zeros() as usize;
-                        candidates &= candidates - 1;
-                        let col = (word * WORD_BITS + bit) << self.unit_shift;
-                        // H.264: a failed cell of the first row skips the
-                        // second.
-                        if first.all(col..col + side) && (side == 1 || last.all(col..col + side)) {
-                            eligible |= 1 << bit;
-                        }
-                    }
-                    eligible
-                };
+                let eligible = stored_eligible((first, last), word, candidates, self.unit_shift);
                 self.eligible.words[unit_row * self.eligible.words_per_row + word] = eligible;
-                // Of the eligible units, the luma-clean ones.
-                let (clean, exact) = clean_units(
-                    self.unit_shift,
-                    (&*first, &*last),
-                    word,
-                    eligible,
-                    clean_sad,
-                );
-                self.clean_exact &= exact;
-                self.clean.words[unit_row * self.clean.words_per_row + word] = clean;
                 any |= eligible != 0;
+            }
+            // Of the units passing the stored terms, those passing the
+            // measured ones, and of those the luma-clean: the row's source
+            // fetched once, only for a row with a unit to measure.
+            if any {
+                let rows = drifting
+                    .as_ref()
+                    .map(|cells| (cells.row(row), cells.row(row + side - 1)));
+                let samples = (dsp, &mut *source, reference);
+                any = self.measure_row(unit_row, samples, rows, field.chroma_cells());
             }
             self.active |= any;
         }
@@ -319,6 +354,173 @@ impl StaticEvidence {
                 .chunks_exact(words.max(1))
                 .map(|row| row.iter().any(|&word| word != 0)),
         );
+    }
+
+    /// Of unit row `unit_row`'s units passing the stored terms (its
+    /// `eligible` words so far), keep those passing the measured ones and
+    /// mark the luma-clean (`rows`: the unit's first and last cell rows
+    /// under the whole limit, `None` without a drift bound); for the kept
+    /// ones, where `chroma` holds their chroma SADs, measure their chroma
+    /// cells' largest 4x4 SADs ([`Self::chroma_maxima`]). Whether any is
+    /// left.
+    ///
+    /// Speed heuristic, exact. What it skips: measuring each cell's largest
+    /// 4x4 SAD and reference sum (luma and chroma) in pre-analysis, on every
+    /// cell of every frame: pre-analysis runs its plain SAD kernels, as with
+    /// the fast path off, and only the cells of units the stored terms leave
+    /// are measured here, from the same samples by the same kernel
+    /// (`Dsp::sad_quad_max_8x8_row`). Why it is safe: only an eligible
+    /// unit's measurements are read (the drift term, [`Self::luma_verdict`],
+    /// [`Self::chroma_maxima`]). Measured: docs/handoff/static-fast-path.md
+    /// "Step 2".
+    fn measure_row(
+        &mut self,
+        unit_row: usize,
+        (dsp, source, reference): (&Dsp, &mut SourceFetch<'_>, &Picture),
+        rows: Option<(RefinedRow<'_>, RefinedRow<'_>)>,
+        chroma: Option<&ChromaCells>,
+    ) -> bool {
+        let row = unit_row << self.unit_shift;
+        let side = 1usize << self.unit_shift;
+        let words = self.eligible.words_per_row;
+        let y = row * CELL;
+        let luma = source.fetch_luma(0..self.cols * CELL, y..y + side * CELL);
+        let reference_luma = reference.plane(PlaneIndex::Y);
+        let CellMeasures {
+            sads,
+            quad_max,
+            ref_sums,
+        } = &mut self.measures;
+        for word in 0..words {
+            for (start, len) in kernel_spans(self.eligible.words[unit_row * words + word]) {
+                let first = (word * WORD_BITS + start) << self.unit_shift;
+                let cells = first..first + (len << self.unit_shift);
+                for r in 0..side {
+                    let sums = rows.is_some().then(|| &mut ref_sums[r][..]);
+                    let out = (&mut sads[..], &mut quad_max[r][..], sums);
+                    measure_cells(dsp, (&luma, reference_luma), (row + r, cells.clone()), out);
+                }
+            }
+        }
+        let mut any = false;
+        for word in 0..words {
+            let index = unit_row * words + word;
+            let eligible = self.eligible.words[index];
+            if eligible == 0 {
+                continue;
+            }
+            let (eligible, clean) = self.measured_units(word, eligible, rows);
+            self.eligible.words[index] = eligible;
+            self.clean.words[unit_row * self.clean.words_per_row + word] = clean;
+            any |= eligible != 0;
+        }
+        if any && let Some(cells) = chroma.filter(|_| self.unit_shift == ZERO_SHIFT) {
+            self.measure_chroma(unit_row, (dsp, source, reference), cells);
+        }
+        any
+    }
+
+    /// Measure the chroma cells (one a plane a 16x16 unit) of unit row
+    /// `unit_row`'s eligible units that `cells` holds SADs of: each one's
+    /// largest 4x4 SAD, kept for [`Self::chroma_maxima`].
+    fn measure_chroma(
+        &mut self,
+        unit_row: usize,
+        (dsp, source, reference): (&Dsp, &mut SourceFetch<'_>, &Picture),
+        cells: &ChromaCells,
+    ) {
+        let words = self.eligible.words_per_row;
+        let units = unit_row * self.unit_cols..(unit_row + 1) * self.unit_cols;
+        let y = unit_row * 2 * CELL;
+        for (plane, maxima) in [PlaneIndex::U, PlaneIndex::V]
+            .into_iter()
+            .zip(&mut self.chroma_max)
+        {
+            let samples = source.fetch_plane(plane, 0..self.cols * CELL, y..y + 2 * CELL);
+            let planes = (&samples, reference.plane(plane));
+            for word in 0..words {
+                let index = unit_row * words + word;
+                let eligible = self.eligible.words[index];
+                for (start, len) in kernel_spans(eligible) {
+                    let first = word * WORD_BITS + start;
+                    // Units whose chroma the analysis did not measure (an
+                    // edge, NV12 input) keep no maxima: their verdict reads
+                    // the samples.
+                    if !cells.holds(first, unit_row, len, 1) {
+                        continue;
+                    }
+                    let out = (
+                        &mut self.measures.sads[..],
+                        &mut maxima[units.clone()],
+                        None,
+                    );
+                    measure_cells(dsp, planes, (unit_row, first..first + len), out);
+                    // Both planes are held alike (`ChromaCells::holds`).
+                    self.chroma_measured.words[index] |= (low_bits(len) << start) & eligible;
+                }
+            }
+        }
+    }
+
+    /// Of the `eligible` units of segment `word` of the unit row just
+    /// measured ([`Self::measure_row`]): those whose cells pass the drift
+    /// term (`rows`: the unit's first and last cell rows under the whole
+    /// limit; `None` without a drift bound), and of those the luma-clean
+    /// ones (no 4x4 SAD over `clean_sad`), one bit a unit.
+    fn measured_units(
+        &self,
+        word: usize,
+        eligible: u64,
+        rows: Option<(RefinedRow<'_>, RefinedRow<'_>)>,
+    ) -> (u64, u64) {
+        let side = 1usize << self.unit_shift;
+        let CellMeasures {
+            quad_max, ref_sums, ..
+        } = &self.measures;
+        let (mut passing, mut clean) = (0u64, 0u64);
+        let mut units = eligible;
+        while units != 0 {
+            let bit = units.trailing_zeros() as usize;
+            units &= units - 1;
+            let col = (word * WORD_BITS + bit) << self.unit_shift;
+            let cols = col..col + side;
+            let drift_ok = rows.is_none_or(|(first, last)| {
+                first.all_with_reference_sums(cols.clone(), &ref_sums[0][cols.clone()])
+                    && (side == 1
+                        || last.all_with_reference_sums(cols.clone(), &ref_sums[1][cols.clone()]))
+            });
+            if drift_ok {
+                passing |= 1 << bit;
+                let hot = quad_max[..side].iter().any(|maxima| {
+                    maxima[cols.clone()]
+                        .iter()
+                        .any(|&max| u32::from(max) > self.clean_sad)
+                });
+                clean |= u64::from(!hot) << bit;
+            }
+        }
+        (passing, clean)
+    }
+
+    /// The largest 4x4 SADs (U, V) of the chroma cells of the block of
+    /// `extent` cells at `first`: one eligible 16x16 unit whose chroma the
+    /// evidence measured ([`Self::measure_chroma`]); `None` otherwise.
+    #[inline]
+    pub(crate) fn chroma_maxima(
+        &self,
+        (col, row): (usize, usize),
+        extent: (usize, usize),
+    ) -> Option<[u16; 2]> {
+        let side = 1usize << self.unit_shift;
+        if self.unit_shift != ZERO_SHIFT || extent != (side, side) {
+            return None;
+        }
+        let (unit_col, unit_row) = (col >> self.unit_shift, row >> self.unit_shift);
+        if !self.chroma_measured.get(unit_col, unit_row) {
+            return None;
+        }
+        let index = unit_row * self.unit_cols + unit_col;
+        Some([self.chroma_max[0][index], self.chroma_max[1][index]])
     }
 
     /// Whether the coding reads the refined rule (with still neighbours;
@@ -523,7 +725,7 @@ impl StaticEvidence {
         };
         if clean && self.clean_sad <= bound {
             Some(true)
-        } else if !clean && self.clean_exact && self.clean_sad >= bound {
+        } else if !clean && self.clean_sad >= bound {
             Some(false)
         } else {
             None
@@ -624,46 +826,91 @@ impl StaticEvidence {
 /// tests all 64 (H.264: 128) cells of each row whatever the candidates.
 const ROW_PASS_CANDIDATES: u32 = 8;
 
-/// Of the `eligible` units of word `word` of a unit row whose first and
-/// last cell rows are `(first, last)`, those with no 4x4 zero-vector SAD over
-/// `bound` (one bit a unit): exactly, from each cell's largest 4x4 SAD
-/// where pre-analysis measured it; otherwise from the cell SADs, which
-/// prove some (a 4x4's SAD is at most its cell's); with whether every
-/// bit is exact. Units of side `1 << unit_shift` cells.
-fn clean_units(
-    unit_shift: u8,
-    (first, last): (&nc_analysis::RefinedRow<'_>, &nc_analysis::RefinedRow<'_>),
+/// Of the `candidates` of segment `word` of a unit row whose first and last
+/// cell rows are `(first, last)` (units of side `1 << unit_shift` cells),
+/// those whose every cell passes the stored terms, one bit a unit.
+fn stored_eligible(
+    (first, last): (&RefinedRow<'_>, &RefinedRow<'_>),
     word: usize,
-    eligible: u64,
-    bound: u32,
-) -> (u64, bool) {
+    mut candidates: u64,
+    unit_shift: u8,
+) -> u64 {
     let side = 1usize << unit_shift;
-    let within = |row: &nc_analysis::RefinedRow<'_>, cols: std::ops::Range<usize>| {
-        row.quads_within(cols, bound)
-    };
-    let mut clean = 0u64;
-    let mut exact_all = true;
-    let mut units = eligible;
-    while units != 0 {
-        let bit = units.trailing_zeros() as usize;
-        units &= units - 1;
-        let col = (word * WORD_BITS + bit) << unit_shift;
-        let cols = col..col + side;
-        let last_within = if side == 1 {
-            Some(true)
+    if candidates.count_ones() >= ROW_PASS_CANDIDATES {
+        // Many candidates (static background): every cell of the segment
+        // in one branch-free pass a cell row.
+        let last = if side == 1 {
+            u64::MAX
         } else {
-            within(last, cols.clone())
+            unit_word(last, word, side)
         };
-        let exact = within(first, cols.clone()).zip(last_within);
-        let passes = if let Some((first, last)) = exact {
-            first && last
-        } else {
-            exact_all = false;
-            first.sads_within(cols.clone(), bound) && (side == 1 || last.sads_within(cols, bound))
-        };
-        clean |= u64::from(passes) << bit;
+        return candidates & unit_word(first, word, side) & last;
     }
-    (clean, exact_all)
+    let mut eligible = 0u64;
+    while candidates != 0 {
+        let bit = candidates.trailing_zeros() as usize;
+        candidates &= candidates - 1;
+        let col = (word * WORD_BITS + bit) << unit_shift;
+        // H.264: a failed cell of the first row skips the second.
+        if first.all(col..col + side) && (side == 1 || last.all(col..col + side)) {
+            eligible |= 1 << bit;
+        }
+    }
+    eligible
+}
+
+/// The kernel calls measuring the units of `eligible` (one bit a unit of a
+/// row segment), as (first unit, units): one span from its first to its
+/// last unit where it holds many (static background: one call, a few
+/// units measured needlessly), otherwise each run of adjacent units.
+fn kernel_spans(eligible: u64) -> impl Iterator<Item = (usize, usize)> {
+    let dense = eligible.count_ones() >= ROW_PASS_CANDIDATES;
+    let mut units = if dense && eligible != 0 {
+        let start = eligible.trailing_zeros();
+        let end = WORD_BITS as u32 - eligible.leading_zeros();
+        low_bits((end - start) as usize) << start
+    } else {
+        eligible
+    };
+    std::iter::from_fn(move || {
+        if units == 0 {
+            return None;
+        }
+        let start = units.trailing_zeros() as usize;
+        let len = (!(units >> start)).trailing_zeros() as usize;
+        units &= !(low_bits(len) << start);
+        Some((start, len))
+    })
+}
+
+/// Measure cells `cells` of cell row `row` of one plane (`source`'s samples
+/// against `reference`'s, both in that plane's coordinates): each cell's
+/// SAD, largest 4x4 SAD and, where given, reference sum, into the arrays
+/// at the cells' indices.
+fn measure_cells(
+    dsp: &Dsp,
+    (source, reference): (&SourcePlane<'_>, &Plane),
+    (row, cells): (usize, std::ops::Range<usize>),
+    (sads, quad_max, mut ref_sums): (&mut [u16], &mut [u16], Option<&mut [u16]>),
+) {
+    let y = row * CELL;
+    for part in source
+        .parts(cells.start * CELL..cells.end * CELL, y..y + CELL)
+        .as_slice()
+    {
+        let width = part.view.width();
+        let blocks = part.x / CELL..(part.x + width) / CELL;
+        let from = reference
+            .region(part.x as isize, y as isize, width, CELL)
+            .expect("a candidate's cells lie inside the padded reference");
+        dsp.sad_quad_max_8x8_row(
+            &part.view,
+            &from,
+            &mut sads[blocks.clone()],
+            &mut quad_max[blocks.clone()],
+            ref_sums.as_deref_mut().map(|sums| &mut sums[blocks]),
+        );
+    }
 }
 
 /// Of cell row `cells`, the units of segment `word` (units of `side` cells,
@@ -935,7 +1182,7 @@ mod tests {
         let pre = PreAnalysis::from_blocks(Grid::from_cells(cols, rows, blocks), 1.0);
         let refined = pre
             .residual()
-            .refined_cells(pre.residual().refined_limit_at(30.0));
+            .refined_cells(pre.residual().refined_limit_at(30.0).without_drift());
         for side in [1, 2] {
             let (first, last) = (refined.row(0), refined.row(side - 1));
             for word in 0..3 {
@@ -1057,6 +1304,23 @@ mod tests {
         }
     }
 
+    /// Begin `map` on a flat 32x24 picture standing for source and
+    /// reference.
+    fn begin_flat(
+        map: &mut StaticEvidence,
+        analysis: (Option<&PreAnalysis>, Option<&MotionAnalysis>),
+        rule: StaticRule,
+    ) {
+        let picture = Picture::new(32, 24, 16).unwrap();
+        let mut source = SourceFetch::whole(nc_common::Source::from_picture(&picture));
+        let samples = CellSamples {
+            dsp: &Dsp::new(),
+            source: &mut source,
+            reference: &picture,
+        };
+        map.begin((32, 24), analysis, rule, samples);
+    }
+
     #[test]
     fn a_frame_without_a_refined_cell_tracks_nothing() {
         let mut map = StaticEvidence::default();
@@ -1065,7 +1329,7 @@ mod tests {
             min_log2: 4,
             clean_sad: 0,
         };
-        map.begin((32, 24), (None, None), rule);
+        begin_flat(&mut map, (None, None), rule);
         map.coded((8, 8), (16, 16), true);
         assert!(!map.all_static((2, 2), (1, 1)));
         assert!(!map.neighbours_still((2, 2), (1, 1)));
@@ -1084,13 +1348,13 @@ mod tests {
             min_log2: 3,
             clean_sad: 0,
         };
-        map.begin((32, 24), (Some(&pre), None), rule);
+        begin_flat(&mut map, (Some(&pre), None), rule);
         // No motion field: no zero vectors, so nothing is static.
         assert!(!map.all_static((0, 0), (1, 1)));
         assert!(!map.all_static((0, 2), (1, 1)));
         // The scene rule builds nothing (`decision::is_static` reads the
         // scene): no refined verdict, no neighbour state.
-        map.begin((32, 24), (Some(&pre), None), StaticRule::Scene);
+        begin_flat(&mut map, (Some(&pre), None), StaticRule::Scene);
         assert!(!map.refined() && !map.all_static((0, 0), (4, 2)));
         map.coded((0, 0), (16, 16), true);
         assert_eq!(map.journal, Vec::new());

@@ -66,18 +66,6 @@ pub struct PreExtras {
     pub row_marks: bool,
     /// The whole units' chroma cells ([`PrePass::set_chroma_cells`]).
     pub chroma_cells: bool,
-    /// The refined fast path's measures.
-    pub refined: RefinedMeasures,
-}
-
-/// What pre-analysis measures for the refined fast path beside each cell's
-/// SAD, from the SAD's loads.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct RefinedMeasures {
-    /// Each cell's signed zero-vector change ([`PrePass::set_sum_diffs`]).
-    pub sum_diffs: bool,
-    /// Each cell's largest 4x4 zero-vector SAD ([`PrePass::set_quad_maxima`]).
-    pub quad_maxima: bool,
 }
 
 /// Frame-level results of pre-analysis.
@@ -113,25 +101,6 @@ pub struct PreAnalysis {
     /// already holds a block as well as this frame's quantizer would code
     /// it, read through [`crate::Residual::block_refined`].
     pub(crate) refined: RefinedRule,
-    /// Each 8x8 block's signed zero-vector change against the same
-    /// reference picture as `blocks`' SADs: the sum of its source samples
-    /// less the sum of the co-located reference samples, raster on the
-    /// `blocks` grid. Measured in the SAD's pass from its loads
-    /// ([`Dsp::sad_quad_max_8x8_row`]) and the source sum the moments
-    /// already hold. Beside the SAD it tells a coherent change from noise:
-    /// a uniform drift or a smooth pan has `|diff|` close to the SAD, noise
-    /// a `|diff|` far below it. i16: each sum is at most `64 * 255 =
-    /// 16320`, so the difference is within ±16,320. Filled row by row with
-    /// `blocks`; `None` without a reference.
-    pub(crate) reference_sum_diffs: Option<Vec<i16>>,
-    /// Each 8x8 block's largest 4x4 zero-vector SAD against the same
-    /// reference picture as `blocks`' SADs, raster on the `blocks` grid,
-    /// from the SAD's loads ([`Dsp::sad_quad_max_8x8_row`]): within a bound
-    /// exactly when every 4x4 SAD of the block is (the refined fast path's
-    /// hot-4x4 test without a sample read). At most `16 * 255`. Filled row
-    /// by row with `blocks`; `None` without a reference or where no coding
-    /// reads it ([`PrePass::set_quad_maxima`]).
-    pub(crate) reference_quad_maxima: Option<Vec<u16>>,
     /// The marks of the frame's marked luma block rows, where asked for
     /// ([`PrePass::new`]): frame hold's exact-repeat test compares them
     /// with the last coded frame's (`row_marks.rs`). Filled row by row
@@ -242,32 +211,6 @@ impl PreAnalysis {
     #[must_use]
     pub(crate) fn reference_sad(&self, cell: usize) -> Option<u16> {
         self.blocks.cells().get(cell)?.sad_prev()
-    }
-
-    /// Block row `row`'s largest 4x4 zero-vector SADs against the
-    /// reference picture, one a block ([`PreAnalysis::reference_quad_maxima`]).
-    /// Empty where not measured or outside the grid.
-    #[must_use]
-    pub(crate) fn reference_quad_max_row(&self, row: usize) -> &[u16] {
-        let cols = self.blocks.cols();
-        self.reference_quad_maxima
-            .as_deref()
-            .and_then(|maxima| maxima.get(row * cols..(row + 1) * cols))
-            .unwrap_or(&[])
-    }
-
-    /// Block row `row`'s signed zero-vector changes against the reference
-    /// picture, source sum less reference sum, one a block
-    /// ([`PreAnalysis::reference_sum_diffs`]): with the SADs it tells a
-    /// coherent change (`|diff|` near the SAD) from noise. Empty without a
-    /// reference or outside the grid.
-    #[must_use]
-    pub(crate) fn reference_sum_diff_row(&self, row: usize) -> &[i16] {
-        let cols = self.blocks.cols();
-        self.reference_sum_diffs
-            .as_deref()
-            .and_then(|diffs| diffs.get(row * cols..(row + 1) * cols))
-            .unwrap_or(&[])
     }
 
     /// [`PreAnalysis::reference_sad`] summed over the `cells` x `cells`
@@ -488,14 +431,6 @@ pub struct PrePass {
     /// Each block's SAD against the reference: the statistics need only
     /// the total (the scene pass measures its own quadrants).
     sads: Vec<u16>,
-    /// Each reference block's sample sum, from the SAD's loads: the signed
-    /// change's other half ([`PreAnalysis::reference_sum_diffs`]). Empty
-    /// until a pass measures it.
-    ref_sums: Vec<u16>,
-    /// Each block's largest 4x4 SAD where the pass measures them for the
-    /// sums alone (no [`PreAnalysis::reference_quad_maxima`] to write).
-    /// Empty until then.
-    quad_max: Vec<u16>,
     /// Static blocks so far: the scene pass's.
     static_count: usize,
     /// The scene's change against the reference's source, for a frame with
@@ -505,12 +440,6 @@ pub struct PrePass {
     strips_done: usize,
     /// Whether the pass measures the chroma cells ([`Self::set_chroma_cells`]).
     chroma: bool,
-    /// Whether the pass measures each cell's signed change
-    /// ([`Self::set_sum_diffs`]).
-    sum_diffs: bool,
-    /// Whether the pass measures each cell's largest 4x4 SAD
-    /// ([`Self::set_quad_maxima`]).
-    quad_maxima: bool,
 }
 
 impl PrePass {
@@ -532,14 +461,10 @@ impl PrePass {
             analysis,
             moments: vec![Moments::default(); cols],
             sads: vec![0; cols],
-            ref_sums: Vec::new(),
-            quad_max: Vec::new(),
             static_count: 0,
             scene: None,
             strips_done: 0,
             chroma: false,
-            sum_diffs: false,
-            quad_maxima: false,
         }
     }
 
@@ -548,23 +473,6 @@ impl PrePass {
     /// is measured.
     pub fn set_chroma_cells(&mut self, on: bool) {
         self.chroma = on;
-    }
-
-    /// Measure each cell's signed zero-vector change too
-    /// ([`PreAnalysis::reference_sum_diffs`]): for a frame whose coding reads
-    /// the refined rule (`refined.rs`). Elsewhere the SAD kernel alone runs
-    /// and nothing is stored, so a coding without the rule pays nothing for
-    /// it. Set before any row is measured.
-    pub fn set_sum_diffs(&mut self, on: bool) {
-        self.sum_diffs = on;
-    }
-
-    /// Measure each cell's largest 4x4 zero-vector SAD too
-    /// ([`PreAnalysis::reference_quad_maxima`]): for a frame whose coding
-    /// reads the refined fast path's hot-4x4 test. Elsewhere nothing is
-    /// measured or stored. Set before any row is measured.
-    pub fn set_quad_maxima(&mut self, on: bool) {
-        self.quad_maxima = on;
     }
 
     /// Record the mark of the frame's chroma ([`PreAnalysis::chroma_mark`]).
@@ -612,26 +520,7 @@ impl PrePass {
         let cells_read = self.chroma && cur.chroma_in_place();
         if let (true, Some(_), None) = (cells_read, prev, &self.analysis.chroma_cells) {
             let energy = &self.analysis.macroblock_energy;
-            let (cols, rows) = (energy.cols(), energy.rows());
-            // The refined fast path's chroma verdict reads each cell's
-            // largest 4x4 SAD too.
-            self.analysis.chroma_cells = Some(if self.quad_maxima {
-                ChromaCells::with_quad_maxima(cols, rows)
-            } else {
-                ChromaCells::new(cols, rows)
-            });
-        }
-        if let (true, Some(_), None) = (self.sum_diffs, prev, &self.analysis.reference_sum_diffs) {
-            self.analysis.reference_sum_diffs = Some(vec![0; cols * self.rows()]);
-            self.ref_sums.resize(cols, 0);
-        }
-        if let (true, Some(_), None) =
-            (self.quad_maxima, prev, &self.analysis.reference_quad_maxima)
-        {
-            self.analysis.reference_quad_maxima = Some(vec![0; cols * self.rows()]);
-        }
-        if self.sum_diffs && !self.quad_maxima {
-            self.quad_max.resize(cols, 0);
+            self.analysis.chroma_cells = Some(ChromaCells::new(energy.cols(), energy.rows()));
         }
         if let (Some(scene), None) = (scene, &self.scene) {
             // The grid lives in the analysis so far: the motion search of
@@ -692,23 +581,8 @@ impl PrePass {
                 // blocks have no SAD and none is static.
                 if let Some(prev) = prev {
                     let prev = luma_row(prev, row, blocks.clone());
-                    let sads = &mut self.sads[blocks.clone()];
-                    if self.sum_diffs || self.quad_maxima {
-                        // The refined rule's extras, from the SAD's loads.
-                        let quad_max = match self.analysis.reference_quad_maxima.as_mut() {
-                            Some(maxima) => &mut maxima[row * cols..][blocks.clone()],
-                            None => &mut self.quad_max[blocks.clone()],
-                        };
-                        let ref_sums = self.sum_diffs.then(|| &mut self.ref_sums[blocks]);
-                        dsp.sad_quad_max_8x8_row(&part.view, &prev, sads, quad_max, ref_sums);
-                    } else {
-                        dsp.sad_8x8_row(&part.view, &prev, sads);
-                    }
+                    dsp.sad_8x8_row(&part.view, &prev, &mut self.sads[blocks]);
                 }
-            }
-            if let Some(diffs) = self.analysis.reference_sum_diffs.as_mut() {
-                let out = &mut diffs[row * cols..(row + 1) * cols];
-                sum_diff_row(&self.moments, &self.ref_sums, out);
             }
             if let Some(marks) = self.analysis.row_marks.as_mut()
                 && RowMarks::marks_row(row)
@@ -738,8 +612,6 @@ impl PrePass {
         PreAnalysis {
             scene_sads: self.analysis.scene_sads,
             refined: self.analysis.refined,
-            reference_sum_diffs: self.analysis.reference_sum_diffs,
-            reference_quad_maxima: self.analysis.reference_quad_maxima,
             row_marks: self.analysis.row_marks,
             chroma_mark: self.analysis.chroma_mark,
             chroma_cells: self.analysis.chroma_cells,
@@ -807,20 +679,9 @@ fn whole_frame(
         macroblock_energy,
         scene_sads: None,
         refined: RefinedRule::default(),
-        reference_sum_diffs: None,
-        reference_quad_maxima: None,
         row_marks: None,
         chroma_mark: None,
         chroma_cells: None,
-    }
-}
-
-/// Each block's signed change along a block row: its source sum (from its
-/// moments) less its reference sum. Both are at most `64 * 255 = 16320`,
-/// so each and their difference fit i16.
-fn sum_diff_row(moments: &[Moments], ref_sums: &[u16], out: &mut [i16]) {
-    for ((diff, m), &reference) in out.iter_mut().zip(moments).zip(ref_sums) {
-        *diff = m.sum as i16 - reference as i16;
     }
 }
 
@@ -911,86 +772,10 @@ mod tests {
             },
         );
         let mut pass = PrePass::new(size, false);
-        pass.set_sum_diffs(true);
         let mut half = Pyramid::new(size.0, size.1).unwrap();
         let rows = pass.rows();
         pass.run_to(dsp, (&mut fetch, against), rows, half.half_to_fill());
         pass.finish()
-    }
-
-    /// A picture whose luma sample at (x, y) is `luma(x, y)` (chroma flat).
-    fn luma_picture(width: usize, height: usize, luma: impl Fn(usize, usize) -> u8) -> Picture {
-        let mut p = Picture::new(width, height, 16).unwrap();
-        for plane in PlaneIndex::ALL {
-            let mut v = p.plane_mut(plane).view_mut();
-            for y in 0..v.height() {
-                for (x, s) in v.row_mut(y).iter_mut().enumerate() {
-                    *s = if plane == PlaneIndex::Y {
-                        luma(x, y)
-                    } else {
-                        128
-                    };
-                }
-            }
-        }
-        p.extend_borders();
-        p
-    }
-
-    /// Every block's (SAD, signed sum difference) of `cur` against `reference`.
-    fn changes(dsp: &Dsp, cur: &Picture, reference: &Picture) -> Vec<(u16, i16)> {
-        let pre = analyze(dsp, cur, Some((reference, reference)));
-        (0..pre.block_count())
-            .map(|cell| {
-                let sad = pre.reference_sad(cell).expect("a reference");
-                let cols = pre.blocks.cols();
-                let diff = pre.reference_sum_diff_row(cell / cols)[cell % cols];
-                (sad, diff)
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_signed_change_tells_a_coherent_change_from_noise() {
-        // 40 x 24: a partial row of four blocks after the 32-byte groups.
-        let (width, height) = (40, 24);
-        for isa in [Dsp::new().isa(), nc_dsp::Isa::Scalar] {
-            let dsp = Dsp::with_isa(isa).unwrap();
-            // A uniform +3 a sample: diff and SAD are both 64 * 3.
-            let base = luma_picture(width, height, |_, _| 97);
-            let brighter = luma_picture(width, height, |_, _| 100);
-            for (sad, diff) in changes(&dsp, &brighter, &base) {
-                assert_eq!((sad, diff), (192, 192));
-            }
-            // Noise about the same level: each pair of samples moves by +n
-            // and -n, n up to 40.
-            let noise = |x: usize, y: usize| {
-                let n = ((x / 2 * 7 + y * 13) % 41) as u8;
-                if x.is_multiple_of(2) {
-                    100 + n
-                } else {
-                    100 - n
-                }
-            };
-            let noisy = luma_picture(width, height, noise);
-            for (sad, diff) in changes(&dsp, &noisy, &brighter) {
-                assert!(
-                    sad > 64 * 10 && diff.unsigned_abs() < sad / 16,
-                    "{sad} {diff}"
-                );
-            }
-            // A smooth gradient panned one sample: every sample moves by
-            // the gradient's step, so |diff| is the SAD.
-            let gradient = |x: usize, y: usize| (20 + 2 * x + y / 2) as u8;
-            let reference = luma_picture(width, height, gradient);
-            let panned = luma_picture(width, height, |x, y| gradient(x + 1, y));
-            for (sad, diff) in changes(&dsp, &panned, &reference) {
-                assert!(
-                    sad > 0 && diff.unsigned_abs() >= sad * 15 / 16,
-                    "{sad} {diff}"
-                );
-            }
-        }
     }
 
     #[test]
@@ -1084,8 +869,6 @@ mod tests {
             macroblock_energy: crate::grid::Grid::filled(0, 0, 0),
             scene_sads: None,
             refined: crate::refined::RefinedRule::default(),
-            reference_sum_diffs: None,
-            reference_quad_maxima: None,
             row_marks: None,
             chroma_mark: None,
             chroma_cells: None,
@@ -1104,8 +887,6 @@ mod tests {
             macroblock_energy: Grid::filled(0, 0, 0),
             scene_sads,
             refined: crate::refined::RefinedRule::default(),
-            reference_sum_diffs: None,
-            reference_quad_maxima: None,
             row_marks: None,
             chroma_mark: None,
             chroma_cells: None,
