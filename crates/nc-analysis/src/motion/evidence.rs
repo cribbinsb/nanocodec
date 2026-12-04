@@ -35,7 +35,9 @@
 //! 1.6-3.2 % of H.264 Veryfast's instructions, 2026-12-04). Coherence is
 //! judged among the 8x8 blocks of one superblock, so the lattice leaves
 //! that rule unchanged. Pictures under [`MIN_SPARSE_SUPERBLOCKS`]
-//! superblocks are labelled whole.
+//! superblocks, and grids too narrow for every phase to select a superblock
+//! (one superblock column: the row shift reaches only two of the four
+//! phases, external review 2026-12-04), are labelled whole.
 
 use std::cell::LazyCell;
 
@@ -88,8 +90,29 @@ impl EvidenceLattice {
     /// once.
     #[must_use]
     pub(crate) fn contains(self, (col, row): (usize, usize), size: (usize, usize)) -> bool {
-        size.0 * size.1 < MIN_SPARSE_SUPERBLOCKS
-            || (col + row * (LATTICE_SPACING / 2) + self.phase).is_multiple_of(LATTICE_SPACING)
+        !Self::is_sparse(size) || (Self::offset((col, row)) + self.phase).is_multiple_of(LATTICE_SPACING)
+    }
+
+    /// Where superblock (`col`, `row`) sits on the lattice's cycle: phase
+    /// `p` labels the superblocks whose offset plus `p` is a multiple of
+    /// [`LATTICE_SPACING`].
+    fn offset((col, row): (usize, usize)) -> usize {
+        col + row * (LATTICE_SPACING / 2)
+    }
+
+    /// Whether a picture of `size` (columns, rows) superblocks is labelled
+    /// sparsely: it has at least [`MIN_SPARSE_SUPERBLOCKS`] and every phase
+    /// selects some of them (the offsets of its first [`LATTICE_SPACING`]
+    /// columns of its first two rows reach every residue), so that no
+    /// scheduled observation is empty.
+    fn is_sparse((cols, rows): (usize, usize)) -> bool {
+        let mut residues = 0u32;
+        for row in 0..rows.min(2) {
+            for col in 0..cols.min(LATTICE_SPACING) {
+                residues |= 1 << (Self::offset((col, row)) % LATTICE_SPACING);
+            }
+        }
+        cols * rows >= MIN_SPARSE_SUPERBLOCKS && residues == (1 << LATTICE_SPACING) - 1
     }
 }
 

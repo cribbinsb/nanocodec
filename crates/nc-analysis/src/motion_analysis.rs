@@ -47,7 +47,7 @@ pub struct MotionAnalysis {
     pub(crate) compensable: Option<CompensableChange>,
     /// The full-pel search's evidence about a still scene
     /// ([`StillEvidence::of`]), where the encoder asked for it
-    /// (`SearchConfig::motion_evidence`).
+    /// (`SearchConfig::motion_evidence`) and the lattice labelled a block.
     pub(crate) still_evidence: Option<StillEvidence>,
     /// The still blocks' level SADs counted ([`Self::still_change_counts`]):
     /// by the noise estimate's pass where it ran, else on first use.
@@ -137,9 +137,16 @@ impl StillEvidence {
     /// visible blocks of the superblocks `lattice` samples, bypassed,
     /// abstaining or voting (external review 2026-12-04: dividing by the
     /// picture would cap the support at the lattice's share, by the searched
-    /// blocks would bias it up).
+    /// blocks would bias it up). `None` where the lattice labels no visible
+    /// block: an empty sample is no observation, unlike a labelled frame
+    /// without stationary support, which [`StillEvidence::supported_motion`]
+    /// reports as unknown.
     #[must_use]
-    pub(crate) fn of(sb: &Grid<SbStats>, blocks: (usize, usize), lattice: EvidenceLattice) -> Self {
+    pub(crate) fn of(
+        sb: &Grid<SbStats>,
+        blocks: (usize, usize),
+        lattice: EvidenceLattice,
+    ) -> Option<Self> {
         let cells = SB / BLOCK;
         let size = (sb.cols(), sb.rows());
         let (mut moving, mut support, mut labelled) = (0u64, 0u64, 0u64);
@@ -152,11 +159,11 @@ impl StillEvidence {
                 labelled += (visible(col, blocks.0) * visible(row, blocks.1)) as u64;
             }
         }
-        let blocks = labelled.max(1) as f32;
-        Self {
+        let blocks = (labelled > 0).then_some(labelled as f32)?;
+        Some(Self {
             moving: moving as f32 / blocks,
             support: support as f32 / blocks,
-        }
+        })
     }
 
     /// The coherently moving share, where the stationary support is broad
@@ -389,5 +396,39 @@ mod tests {
         assert_eq!(scene.get(cells - 1), moved);
         assert_eq!(scene.get(cells), still);
         assert_eq!((scene.len(), scene.is_empty()), (2 * cells, false));
+    }
+
+    /// A grid of `size` superblocks, each with `stationary` supporting
+    /// blocks, and its size in 8x8 blocks.
+    fn evidence_grid(size: (usize, usize), stationary: u8) -> (Grid<SbStats>, (usize, usize)) {
+        let mut stats = SbStats::default();
+        stats.evidence.stationary = stationary;
+        let cells = SB / BLOCK;
+        (
+            Grid::filled(size.0, size.1, stats),
+            (size.0 * cells, size.1 * cells),
+        )
+    }
+
+    #[test]
+    fn every_phase_samples_a_one_column_grid() {
+        // One superblock column of 16 rows (external review 2026-12-04):
+        // the row shift reaches only two phases of a sparse lattice.
+        let (sb, blocks) = evidence_grid((1, 16), 64);
+        for sample in 0..4 {
+            let evidence = StillEvidence::of(&sb, blocks, EvidenceLattice::new(sample))
+                .expect("the phase labels blocks");
+            assert_eq!(evidence.supported_motion(), Some(0.0), "phase {sample}");
+        }
+    }
+
+    #[test]
+    fn an_empty_sample_is_no_observation_unlike_an_unsupported_one() {
+        let lattice = EvidenceLattice::new(0);
+        let (empty, blocks) = evidence_grid((0, 0), 64);
+        assert_eq!(StillEvidence::of(&empty, blocks, lattice), None);
+        let (unsupported, blocks) = evidence_grid((1, 16), 0);
+        let evidence = StillEvidence::of(&unsupported, blocks, lattice).expect("labelled");
+        assert_eq!(evidence.supported_motion(), None);
     }
 }

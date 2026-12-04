@@ -856,7 +856,7 @@ impl Analyzer {
                 camera_fit(&fields.hme, &pre, size)
             });
             let compensable = CompensableChange::of(&fields.sb, &pre);
-            let still_evidence = self.search.motion_evidence.map(|lattice| {
+            let still_evidence = self.search.motion_evidence.and_then(|lattice| {
                 StillEvidence::of(&fields.sb, (pre.blocks.cols(), pre.blocks.rows()), lattice)
             });
             MotionAnalysis {
