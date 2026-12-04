@@ -136,8 +136,22 @@ impl<B: CodecBackend> Encoder<B> {
         frame: &FrameInputs<'_>,
         (source, reference): (&Source<'_>, &Picture),
         (run, static_block): (&SkipRun, bool),
-        refined: Option<RefinedOffer>,
+        mut refined: Option<RefinedOffer>,
     ) -> bool {
+        // A refined member that passed everything but its chroma, which the
+        // stored cells did not settle, finishes that test on the samples
+        // first: the ordinary offer's gate (the scene's flag) is not the
+        // refined join's, and lost it (Astra's review, 2026-12-04).
+        if refined == Some(RefinedOffer::NeedsChroma) {
+            let pictures = Some((source, reference));
+            match self.refined_skip(sb, frame, pictures, run.count, refined) {
+                RefinedOffer::Accepted(skip) => {
+                    self.note_noise_skip(sb, skip);
+                    return true;
+                }
+                declined => refined = Some(declined),
+            }
+        }
         // The free level first: a superblock that is not offered the skip
         // needs no quantizer offset computed for the join.
         if !self.may_offer_static(sb, static_block, false) || self.leaf_qp_offset(sb) < 0 {
