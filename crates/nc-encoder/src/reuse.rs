@@ -230,14 +230,15 @@ pub(crate) struct ReuseTerm {
     period: usize,
     /// Mean squared luma error of every cell's reconstruction against its
     /// source when last measured (infinite: unknown); empty before the
-    /// first frame.
-    error: Vec<f64>,
+    /// first frame. Stored as `f32`, read widened ([`stored_error`]).
+    error: Vec<f32>,
     /// The frame of every cell's last measurement: its error holds while
     /// its source has been static since (`StillMap::static_runs`).
     measured: Vec<u32>,
     /// The error to restore every cell to: what it had before a coding
-    /// made it worse beyond [`SPREAD`]; infinite when nothing is owed.
-    restore: Vec<f64>,
+    /// made it worse beyond [`SPREAD`]; infinite when nothing is owed
+    /// (a stored error, `f32`: [`stored_error`]).
+    restore: Vec<f32>,
     /// The offset of each cell's last refinement since its source last
     /// moved or it was restored (infinite: none). A further refinement at
     /// the same price buys no more, so the next waits until the cell's
@@ -246,8 +247,9 @@ pub(crate) struct ReuseTerm {
     /// frame, cells some decision keeps degrading again.
     attempt: Vec<f64>,
     /// Error and sample step of every cell's last coding (key frames and
-    /// refinements; other inter frames copy still cells).
-    coded_error: Vec<f64>,
+    /// refinements; other inter frames copy still cells); the error is a
+    /// stored error (`f32`: [`stored_error`]).
+    coded_error: Vec<f32>,
     coded_step: Vec<f64>,
     /// The finest sample step every cell was coded at since its source
     /// last moved (infinite: unknown), for [`Self::hold_still`].
@@ -421,10 +423,10 @@ impl ReuseTerm {
         let age = self.frame.saturating_sub(self.measured[cell]);
         let offset = self.offsets.get(cell).copied().unwrap_or(0.);
         Some([
-            error as f32,
+            error,
             age as f32,
-            self.restore[cell] as f32,
-            self.coded_error[cell] as f32,
+            self.restore[cell],
+            self.coded_error[cell],
             self.coded_step[cell] as f32,
             self.held[cell] as f32,
             f32::from(self.flags[cell]),
@@ -490,9 +492,9 @@ impl ReuseTerm {
         }
         // What coding the cell at the inter level would deliver.
         let at_level = |cell: usize| {
-            self.coded_error[cell] * (frame.sample_step / self.coded_step[cell]).powi(2)
+            f64::from(self.coded_error[cell]) * (frame.sample_step / self.coded_step[cell]).powi(2)
         };
-        let target = |cell: usize| self.restore[cell].min(at_level(cell));
+        let target = |cell: usize| f64::from(self.restore[cell]).min(at_level(cell));
         // A copy is worse than its target only beyond the measurements'
         // spread.
         let degraded_from = |cell: usize| target(cell) * SPREAD;
@@ -552,9 +554,9 @@ impl ReuseTerm {
                 // Keep the cell no worse than it is (or at its target), at
                 // no more than its price: the step of its last coding
                 // scaled to that error.
-                let keep = self.error[cell].min(target(cell));
+                let keep = f64::from(self.error[cell]).min(target(cell));
                 let keep_step = self.coded_step[cell]
-                    * (keep / self.coded_error[cell].max(f64::MIN_POSITIVE)).sqrt();
+                    * (keep / f64::from(self.coded_error[cell]).max(f64::MIN_POSITIVE)).sqrt();
                 planned.set(
                     cell,
                     price.max(offset_to(keep_step, frame.sample_step).min(0.)),
@@ -565,7 +567,7 @@ impl ReuseTerm {
             // still lower its error (a residual whose error is below that
             // step's quantisation noise codes to nothing). An unknown or
             // dirty cell is skipped: its error is not its reconstruction's.
-            let error = self.error[cell];
+            let error = f64::from(self.error[cell]);
             let current = self.flags[cell] & (KNOWN | DIRTY) == KNOWN;
             if !current || error <= degraded_from(cell) + change {
                 continue;
@@ -706,15 +708,12 @@ impl ReuseTerm {
         let cols = self.cols;
         let cells = cols * rows;
         if fresh {
-            for values in [
-                &mut self.error,
-                &mut self.restore,
-                &mut self.attempt,
-                &mut self.coded_error,
-            ] {
+            for values in [&mut self.error, &mut self.restore, &mut self.coded_error] {
                 values.clear();
-                values.resize(cells, f64::INFINITY);
+                values.resize(cells, f32::INFINITY);
             }
+            self.attempt.clear();
+            self.attempt.resize(cells, f64::INFINITY);
             self.coded_step.clear();
             self.coded_step.resize(cells, coded.sample_step);
             self.held.clear();
@@ -736,9 +735,9 @@ impl ReuseTerm {
                 let before = if fresh {
                     f64::INFINITY
                 } else {
-                    self.error[cell]
+                    f64::from(self.error[cell])
                 };
-                self.error[cell] = f64::from(sse) / CELL_SAMPLES;
+                self.error[cell] = stored_error(sse);
                 self.measured[cell] = self.frame;
                 self.coded(cell, coded);
                 // Scene: how much did the block's source change?
@@ -857,8 +856,8 @@ impl ReuseTerm {
         if run == 0 || self.frame.wrapping_sub(self.measured[cell]) > u32::from(run) {
             // The source moved since the last measurement: that history
             // means nothing for the new content.
-            self.error[cell] = f64::INFINITY;
-            self.restore[cell] = f64::INFINITY;
+            self.error[cell] = f32::INFINITY;
+            self.restore[cell] = f32::INFINITY;
             self.attempt[cell] = f64::INFINITY;
             if run == 0 {
                 self.degrade_below[cell] = 0.;
@@ -866,10 +865,10 @@ impl ReuseTerm {
                 return;
             }
         }
-        let before = self.error[cell];
+        let before = f64::from(self.error[cell]);
         // A clean copy keeps its error (its source's noise aside).
         if flags & DIRTY != 0 || !before.is_finite() || flags & REFINED != 0 {
-            self.error[cell] = f64::from(sse) / CELL_SAMPLES;
+            self.error[cell] = stored_error(sse);
             self.measured[cell] = self.frame;
         }
         self.coded(cell, coded);
@@ -882,7 +881,7 @@ impl ReuseTerm {
     /// frame being coded) and [`Self::degrade_below`] after its history
     /// changed.
     fn refresh(&mut self, cell: usize) {
-        let (error, restore) = (self.error[cell], self.restore[cell]);
+        let (error, restore) = (f64::from(self.error[cell]), f64::from(self.restore[cell]));
         let known = if error.is_finite() { KNOWN } else { 0 };
         let owes = if restore.is_finite() || self.attempt[cell].is_finite() {
             OWES
@@ -893,7 +892,7 @@ impl ReuseTerm {
         self.degrade_below[cell] = degrade_below(
             error,
             restore,
-            (self.coded_error[cell], self.coded_step[cell]),
+            (f64::from(self.coded_error[cell]), self.coded_step[cell]),
         );
     }
 
@@ -917,20 +916,32 @@ impl ReuseTerm {
     /// Follow `cell`'s error from `before` to its new one, its source
     /// having changed by `change` (mean squared).
     fn follow(&mut self, cell: usize, before: f64, change: f64) {
-        let error = self.error[cell];
+        let error = f64::from(self.error[cell]);
         if change > before {
             // The source moved by more than the old reconstruction's
             // error: that history means nothing for the new content.
-            self.restore[cell] = f64::INFINITY;
+            self.restore[cell] = f32::INFINITY;
             self.attempt[cell] = f64::INFINITY;
         } else if error > before * SPREAD + change {
-            // A coding made the cell markedly worse.
-            self.restore[cell] = self.restore[cell].min(before);
-        } else if error <= self.restore[cell] * SPREAD {
-            self.restore[cell] = f64::INFINITY;
+            // A coding made the cell markedly worse. `before` is a widened
+            // stored error, so the narrowing is exact.
+            self.restore[cell] = self.restore[cell].min(before as f32);
+        } else if error <= f64::from(self.restore[cell]) * SPREAD {
+            self.restore[cell] = f32::INFINITY;
             self.attempt[cell] = f64::INFINITY;
         }
     }
+}
+
+/// The mean squared error of a cell of squared error `sse`, as the history
+/// stores it. Every value `sse / 64` takes (`sse` at most 64 x 255², the
+/// 4,161,601 values `0..=4,161,600`) is a multiple of 2⁻⁶ below 2¹⁷, so
+/// within `f32`'s 24-bit significand: the narrowing is exact and the
+/// widened value is the `f64` the history held before (tested), so every
+/// comparison and product on it stays `f64` and unchanged, at half the
+/// bytes.
+fn stored_error(sse: u32) -> f32 {
+    (f64::from(sse) / CELL_SAMPLES) as f32
 }
 
 /// The squared error of each cell of the row of `out.len()` cells from
@@ -1036,24 +1047,25 @@ mod tests {
 
     /// A term over `error.len()` cells owed `restore`, that last coded
     /// every cell at step 16 with error [`LEVEL`] and now measures `error`.
-    fn term(restore: Vec<f64>, error: Vec<f64>) -> ReuseTerm {
+    fn term(restore: &[f64], error: &[f64]) -> ReuseTerm {
         let cells = error.len();
+        let stored = |values: &[f64]| values.iter().map(|&v| v as f32).collect();
         ReuseTerm {
             cols: cells,
             frame: 1,
             period: 1,
             measured: vec![0; cells],
-            coded_error: vec![LEVEL; cells],
+            coded_error: vec![LEVEL as f32; cells],
             coded_step: vec![16.; cells],
             degrade_below: error
                 .iter()
-                .zip(&restore)
+                .zip(restore)
                 .map(|(&error, &restore)| degrade_below(error, restore, (LEVEL, 16.)))
                 .collect(),
             flags: vec![KNOWN; cells],
             attempt: vec![f64::INFINITY; cells],
-            error,
-            restore,
+            error: stored(error),
+            restore: stored(restore),
             ..ReuseTerm::new(true)
         }
     }
@@ -1088,7 +1100,7 @@ mod tests {
         // Owed 5 at 9, worse than the level (50), owed 5 at 5, and owed 5 at
         // 50 but not still.
         let inf = f64::INFINITY;
-        let mut t = term(vec![5., inf, 5., 5.], vec![9., 50., 5., 50.]);
+        let mut t = term(&[5., inf, 5., 5.], &[9., 50., 5., 50.]);
         t.plan(&frame);
         let price = reuse_offset(3.);
         assert_eq!(t.offsets(), &[price, price, 0., 0.]);
@@ -1127,10 +1139,10 @@ mod tests {
         let price = reuse_offset(3.);
         // Priced against the frame, the refinement lands 1.5 units coarser
         // than its price; against the level, at its price.
-        let mut by_frame = term(vec![5., inf], vec![9., 5.]);
+        let mut by_frame = term(&[5., inf], &[9., 5.]);
         by_frame.plan(&leaf);
         assert_eq!(by_frame.offsets(), &[price, 0.]);
-        let mut by_level = term(vec![5., inf], vec![9., 5.]).level_priced(true);
+        let mut by_level = term(&[5., inf], &[9., 5.]).level_priced(true);
         by_level.plan(&leaf);
         assert_eq!(by_level.offsets(), &[price - 1.5, 0.]);
     }
@@ -1151,14 +1163,14 @@ mod tests {
         // Error 21.3/4 needs half the step to keep (-6, the price at reuse
         // 3); 21.3/64 would need an eighth, more than the price allows.
         let inf = f64::INFINITY;
-        let mut t = term(vec![inf; 3], vec![LEVEL / 4., LEVEL / 64., 1.]);
+        let mut t = term(&[inf; 3], &[LEVEL / 4., LEVEL / 64., 1.]);
         t.plan(&frame);
         let offsets = t.offsets();
         assert!((offsets[0] + QP_UNITS_PER_OCTAVE).abs() < 1e-9);
         assert!((offsets[1] + QP_UNITS_PER_OCTAVE).abs() < 1e-9);
         assert_eq!(offsets[2], 0.);
         // Off, a key carries none.
-        let mut t = term(vec![inf; 3], vec![LEVEL / 4., LEVEL / 64., 1.]).key_cells(0.);
+        let mut t = term(&[inf; 3], &[LEVEL / 4., LEVEL / 64., 1.]).key_cells(0.);
         t.plan(&frame);
         assert!(t.offsets().iter().all(|&offset| offset == 0.));
     }
@@ -1208,7 +1220,7 @@ mod tests {
             coded,
             &blocks,
         );
-        t.error.clone()
+        t.error.iter().map(|&error| f64::from(error)).collect()
     }
 
     fn tracker() -> ReuseTerm {
@@ -1223,7 +1235,7 @@ mod tests {
         let mut t = tracker();
         let mut restore = |value: u8, sad: u16| {
             code(&mut t, &[value], (&[true], &[9]), sad);
-            t.restore[0]
+            f64::from(t.restore[0])
         };
         assert_eq!(restore(1, 0), f64::INFINITY);
         // Error 1 -> 1.21 is within the spread, 1 -> 9 a jump...
@@ -1274,5 +1286,14 @@ mod tests {
         let mut want = vec![1.; MEASURE_PERIOD];
         want[MEASURE_PERIOD - 1] = 4.;
         assert_eq!(errors, want);
+    }
+
+    #[test]
+    fn every_stored_error_widens_back_exactly() {
+        // Every squared error of an 8x8 cell of 8-bit samples.
+        let max_sse = (CELL * CELL) as u32 * 255 * 255;
+        for sse in 0..=max_sse {
+            assert_eq!(f64::from(stored_error(sse)), f64::from(sse) / CELL_SAMPLES);
+        }
     }
 }
