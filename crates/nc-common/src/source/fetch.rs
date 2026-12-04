@@ -572,20 +572,6 @@ impl ChromaBand {
     }
 }
 
-/// An input's chroma as it is stored ([`SourceFetch::stored_chroma`]).
-#[derive(Debug, Clone, Copy)]
-pub enum StoredChroma<'a> {
-    /// Separate Cb (U) and Cr (V) planes.
-    Planar {
-        /// Cb.
-        u: PlaneView<'a>,
-        /// Cr.
-        v: PlaneView<'a>,
-    },
-    /// NV12's one plane of interleaved Cb, Cr pairs.
-    Interleaved(PlaneView<'a>),
-}
-
 /// The source of one encode call, fetched area by area: a caller's frame,
 /// or a whole [`Source`] (an owned picture) every fetch hands out as it is.
 pub struct SourceFetch<'a> {
@@ -678,23 +664,6 @@ impl<'a> SourceFetch<'a> {
         match &self.input {
             Input::Whole(_) => true,
             Input::Frame { frame, .. } => !frame.is_nv12(),
-        }
-    }
-
-    /// The input's chroma as it is stored, read in place: no copy and no
-    /// split of NV12's interleaved plane. `None` for a whole source whose
-    /// chroma is not one piece of memory.
-    #[must_use]
-    pub fn stored_chroma(&self) -> Option<StoredChroma<'a>> {
-        match &self.input {
-            Input::Whole(source) => Some(StoredChroma::Planar {
-                u: source.plane(PlaneIndex::U).whole()?,
-                v: source.plane(PlaneIndex::V).whole()?,
-            }),
-            Input::Frame { frame, .. } => Some(match *frame {
-                RawFrame::I420 { u, v, .. } => StoredChroma::Planar { u, v },
-                RawFrame::Nv12 { uv, .. } => StoredChroma::Interleaved(uv),
-            }),
         }
     }
 

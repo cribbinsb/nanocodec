@@ -7,7 +7,7 @@ use super::staging::analysed_size;
 use super::{CodingPictures, EncodedFrame, Encoder, FrameInputs, FrameMetadata, FramePictures};
 use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::feedback::ReferencedFrames;
-use crate::hold::FrameHold;
+use crate::hold::{self, FrameHold};
 use crate::ltr::LongTermReference;
 use crate::mv::Mv;
 use crate::partition::Block;
@@ -57,25 +57,17 @@ impl<B: CodecBackend> Encoder<B> {
         // rows of a coded frame.
         let may_repeat = hold.may_repeat(steps);
         let refs = slot_pictures(self.layer.references.as_ref());
-        let fetch = &mut source.fetch(analysed_size(source.frame()));
-        let luma_repeats =
-            analyzer.pre_analyze_source_while(fetch, link, &refs, |next, last, rows| {
-                may_repeat && last.is_some_and(|pre| FrameHold::rows_repeat(next, pre, rows))
-            });
-        // Only a frame whose every luma row passed is measured whole, with
-        // its chroma mark.
-        let repeat = luma_repeats
-            && analyzer
-                .next_pre()
-                .zip(analyzer.analysis())
-                .is_some_and(|(next, last)| FrameHold::chroma_repeats(next, last.pre()));
+        let frame = source.frame();
+        let fetch = &mut source.fetch(analysed_size(frame));
+        let luma = analyzer.pre_analyze_source_while(fetch, link, &refs, |next, last, rows| {
+            may_repeat && last.is_some_and(|pre| FrameHold::rows_repeat(next, pre, rows))
+        });
         let fullness = self
             .layer
             .rate_control
             .as_ref()
             .map(|rc| rc.stats().buffer_fullness);
-        let held = hold.holds(repeat);
-        held && !hold.refine_instead(fullness)
+        hold::decide(hold, analyzer, frame, luma, fullness)
     }
 
     /// Hold the last picture instead of coding a frame: only time passes,

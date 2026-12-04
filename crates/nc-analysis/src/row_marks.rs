@@ -22,12 +22,13 @@
 //!
 //! **Chroma.** The luma test sees nothing of chroma, so a frame whose luma
 //! repeats and whose chroma changed (a light changing colour, a white
-//! balance step) was held and the change frozen (review 2026-12-04). Every
-//! frame also carries one [`chroma_mark`] of all its chroma samples, both
-//! planes, read in place as the input stores them (NV12's interleaved
-//! plane is not split for it). Chroma has no block statistics to rule out
-//! a change between marked rows, so every row is marked: a pass of a word
-//! at a time, about a quarter of the cost of the luma statistics.
+//! balance step) was held and the change frozen (review 2026-12-04). A
+//! [`chroma_mark`] covers all of an input's chroma samples, both planes,
+//! read in place as the input stores them (NV12's interleaved plane is not
+//! split for it). Chroma has no block statistics to rule out a change
+//! between marked rows, so every row is marked. Frame hold marks only the
+//! inputs it can compare (`nc-encoder` `hold.rs`, "Decision"): about 0.15 M
+//! instructions a 720p frame.
 
 use core::ops::Range;
 

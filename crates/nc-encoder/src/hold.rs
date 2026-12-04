@@ -40,7 +40,14 @@
 //! (`row_marks::chroma_mark`; a frame whose luma repeated and whose U went
 //! 128 -> 190 was held and its colour frozen, review 2026-12-04). Like the
 //! luma test, this compares sources (the scene's history), never the
-//! reconstruction the analysis' SADs are measured against.
+//! reconstruction the analysis' SADs are measured against. A mark costs a
+//! pass over the chroma, so only the inputs the test can read are marked
+//! ([`decide`]): one whose luma repeats, and a coded frame while the next
+//! input could be held (a repeat within `hold.recur_frames`). The last coded
+//! frame's mark is kept with its analysis and serves every held frame after
+//! it. Content that never repeats (any camera's noise) marks nothing. A
+//! repeat whose last coded frame has no mark is not held; it still counts
+//! for recurrence, so the next repeat is compared.
 //!
 //! A frame is held whole or not at all.
 //!
@@ -101,6 +108,9 @@
 
 use core::ops::Range;
 use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::row_marks::chroma_mark;
+use nc_analysis::{Analyzer, FrameAnalysis};
+use nc_common::RawFrame;
 
 use crate::config::{EncoderConfig, TimingSignal};
 use crate::params::HoldParams;
@@ -239,36 +249,36 @@ impl FrameHold {
         self.refining = false;
     }
 
-    /// Whether to hold an input frame that is (`repeat`) or is not a repeat
-    /// of the last coded picture ([`Self::repeats`]): only a repeat that
-    /// recurs (module doc, "Recurrence"). Call once per input frame.
-    pub fn holds(&mut self, repeat: bool) -> bool {
+    /// Whether to hold an input frame, given how it repeats the last coded
+    /// picture ([`Repeat::of`]): only an exact repeat that recurs (module
+    /// doc, "Recurrence"); a repeat whose chroma was not compared counts for
+    /// recurrence only. Call once per input frame.
+    pub fn holds(&mut self, repeat: Repeat) -> bool {
+        let repeated = repeat != Repeat::No;
         let since = self.since_repeat.map(|n| n.saturating_add(1));
-        self.since_repeat = if repeat { Some(0) } else { since };
+        self.since_repeat = if repeated { Some(0) } else { since };
         // A repeat right after a repeat: the source has stopped (a repeat
         // source alternates new and repeated frames).
-        self.still_run = repeat && since == Some(1);
-        repeat && since.is_some_and(|n| n <= self.recur_frames)
+        self.still_run = repeated && since == Some(1);
+        repeat == Repeat::Exact && since.is_some_and(|n| n <= self.recur_frames)
     }
 
-    /// Whether the frame with pre-analysis `next` repeats the last coded
-    /// frame, whose pre-analysis is `last`: showing that frame instead
-    /// would not change the picture. `steps` are the current inter level's
-    /// quantizer step and the last key or high-quality frame's (sample
-    /// units).
-    pub fn repeats(&self, next: &PreAnalysis, last: &PreAnalysis, steps: (f64, f64)) -> bool {
-        let rows = 0..next.rows();
-        self.may_repeat(steps)
-            && Self::rows_repeat(next, last, rows)
-            && Self::chroma_repeats(next, last)
-    }
-
-    /// [`Self::repeats`]' chroma test, once every luma row has passed: the
-    /// next frame's whole-chroma mark equals the last coded frame's (module
-    /// doc, "Decision"); false where either frame has none.
+    /// Whether a frame coded now needs its chroma marked: the next input
+    /// would be held if it repeats it ([`Self::holds`] after this input's
+    /// call).
     #[must_use]
-    pub fn chroma_repeats(next: &PreAnalysis, last: &PreAnalysis) -> bool {
-        next.chroma_mark.is_some() && next.chroma_mark == last.chroma_mark
+    pub fn next_may_hold(&self) -> bool {
+        self.since_repeat
+            .is_some_and(|n| n.saturating_add(1) <= self.recur_frames)
+    }
+
+    /// Whether the luma of the frame with pre-analysis `next` repeats the
+    /// last coded frame's, whose pre-analysis is `last` (the chroma is
+    /// [`Repeat::of`]'s). `steps` are the current inter level's quantizer
+    /// step and the last key or high-quality frame's (sample units).
+    pub fn luma_repeats(&self, next: &PreAnalysis, last: &PreAnalysis, steps: (f64, f64)) -> bool {
+        let rows = 0..next.rows();
+        self.may_repeat(steps) && Self::rows_repeat(next, last, rows)
     }
 
     /// [`Self::repeats`]' test of the quantizer steps alone: a last frame
@@ -298,6 +308,60 @@ impl FrameHold {
                 .zip(last.row_marks.as_ref())
                 .is_some_and(|(ours, theirs)| ours.equal_over(theirs, rows))
     }
+}
+
+/// How an input repeats the last coded frame (module doc, "Decision").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Repeat {
+    /// It differs.
+    No,
+    /// Its luma repeats; its chroma was not compared (the last coded frame
+    /// has no chroma mark).
+    LumaOnly,
+    /// Luma and chroma repeat: showing the last coded frame instead would
+    /// not change the picture.
+    Exact,
+}
+
+impl Repeat {
+    /// How the input with pre-analysis `next`, whose luma repeats
+    /// (`luma`), repeats the last coded frame (pre-analysis `last`): its
+    /// chroma mark against that frame's.
+    #[must_use]
+    pub fn of(luma: bool, next: Option<&PreAnalysis>, last: Option<&PreAnalysis>) -> Self {
+        let marks = next.zip(last).map(|(n, l)| (n.chroma_mark, l.chroma_mark));
+        match marks {
+            _ if !luma => Self::No,
+            Some((Some(ours), Some(theirs))) if ours == theirs => Self::Exact,
+            Some((Some(_), Some(_))) => Self::No,
+            _ => Self::LumaOnly,
+        }
+    }
+}
+
+/// Frame hold's decision on the begun input `frame`, whose luma repeats the
+/// last coded frame's (`luma`, from `analyzer`'s pre-analysis of it), with
+/// the receiver's buffer at `fullness` (`None` without rate control):
+/// whether it is held. Marks its chroma where this decision or the next
+/// reads the mark (module doc, "Decision").
+pub(crate) fn decide(
+    hold: &mut FrameHold,
+    analyzer: &mut Analyzer,
+    frame: RawFrame<'_>,
+    luma: bool,
+    fullness: Option<f64>,
+) -> bool {
+    let mark = || chroma_mark(frame.stored_chroma());
+    if luma {
+        analyzer.set_next_chroma_mark(mark());
+    }
+    let last = analyzer.analysis().map(FrameAnalysis::pre);
+    let repeat = Repeat::of(luma, analyzer.next_pre(), last);
+    let held = hold.holds(repeat) && !hold.refine_instead(fullness);
+    if !held && !luma && hold.next_may_hold() {
+        analyzer.set_next_chroma_mark(mark());
+    }
+    held
 }
 
 #[cfg(test)]
@@ -374,15 +438,8 @@ mod tests {
             pre
         };
         let last = marked(&[(0, 100), (0, 200)], Some(7));
-        let other = |next: &PreAnalysis| policy().repeats(next, &last, (16., 16.));
+        let other = |next: &PreAnalysis| policy().luma_repeats(next, &last, (16., 16.));
         assert!(other(&marked(&[(500, 100), (500, 200)], Some(7))));
-        // Repeating luma with other chroma, or chroma not marked, is not a
-        // repeat.
-        let mut recoloured = marked(&[(500, 100), (500, 200)], Some(7));
-        recoloured.chroma_mark = Some(CHROMA + 1);
-        assert!(!other(&recoloured));
-        recoloured.chroma_mark = None;
-        assert!(!other(&recoloured));
         assert!(!other(&marked(&[(0, 100), (0, 201)], Some(7))));
         // Equal statistics with different samples (a permutation within
         // each block) are not a repeat.
@@ -392,21 +449,46 @@ mod tests {
     }
 
     #[test]
+    fn a_luma_repeat_holds_only_with_the_same_chroma() {
+        let chroma = |mark| {
+            let mut pre = pre(&[(0, 100)]);
+            pre.chroma_mark = mark;
+            pre
+        };
+        let (last, same, other) = (chroma(Some(CHROMA)), chroma(Some(CHROMA)), chroma(Some(4)));
+        let of =
+            |luma, next: &PreAnalysis, last: &PreAnalysis| Repeat::of(luma, Some(next), Some(last));
+        assert_eq!(of(true, &same, &last), Repeat::Exact);
+        assert_eq!(of(true, &other, &last), Repeat::No);
+        assert_eq!(of(false, &same, &last), Repeat::No);
+        // A last coded frame without a mark: the chroma is not compared.
+        assert_eq!(of(true, &same, &chroma(None)), Repeat::LumaOnly);
+        // Such a repeat counts for recurrence, never holds, and asks for
+        // the coded frame's mark.
+        let mut hold = policy();
+        assert!(!hold.next_may_hold());
+        assert!(!hold.holds(Repeat::LumaOnly));
+        assert!(hold.next_may_hold());
+        assert!(!hold.holds(Repeat::LumaOnly));
+        assert!(hold.holds(Repeat::Exact));
+    }
+
+    #[test]
     fn only_recurring_repeats_hold() {
         let mut hold = policy();
         // An isolated repeat (a duplicated first frame) is coded.
-        assert!(!hold.holds(true));
+        assert!(!hold.holds(Repeat::Exact));
         for _ in 0..8 {
-            assert!(!hold.holds(false));
+            assert!(!hold.holds(Repeat::No));
         }
-        assert!(!hold.holds(true));
+        assert!(!hold.holds(Repeat::Exact));
         // A repeat within `recur_frames` inputs of the last one is held.
         for _ in 0..7 {
-            assert!(!hold.holds(false));
+            assert!(!hold.holds(Repeat::No));
         }
-        assert!(hold.holds(true));
-        assert!(!hold.holds(false));
-        assert!(hold.holds(true));
+        assert!(hold.holds(Repeat::Exact));
+        assert!(!hold.holds(Repeat::No));
+        assert!(hold.holds(Repeat::Exact));
     }
 
     #[test]
@@ -416,12 +498,12 @@ mod tests {
         on.params.set("hold.refine_fullness", 0.5);
         let mut hold = FrameHold::new(&on).unwrap();
         // A repeat source (every other input) keeps its holds.
-        hold.holds(true);
-        hold.holds(false);
-        assert!(hold.holds(true));
+        hold.holds(Repeat::Exact);
+        hold.holds(Repeat::No);
+        assert!(hold.holds(Repeat::Exact));
         assert!(!hold.refine_instead(Some(0.2)), "a repeat source is held");
         // A still source: a repeat of a repeat.
-        assert!(hold.holds(true));
+        assert!(hold.holds(Repeat::Exact));
         assert!(!hold.refine_instead(Some(0.5)), "the buffer has no room");
         assert!(
             !hold.refine_instead(None),
@@ -461,7 +543,7 @@ mod tests {
         let mut same = pre(&[(0, 100)]);
         same.row_marks = Some(RowMarks::new(vec![7]));
         same.chroma_mark = Some(CHROMA);
-        assert!(policy().repeats(&same, &same, (10., 20.)));
-        assert!(!policy().repeats(&same, &same, (10., 20.5)));
+        assert!(policy().luma_repeats(&same, &same, (10., 20.)));
+        assert!(!policy().luma_repeats(&same, &same, (10., 20.5)));
     }
 }

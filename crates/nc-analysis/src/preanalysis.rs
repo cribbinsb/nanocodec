@@ -30,7 +30,7 @@ pub use nc_dsp::AnalysisBlock as BlockStats;
 use crate::chroma_cells::{self, ChromaCellSads};
 use crate::grid::Grid;
 use crate::pyramid::fill_half;
-use crate::row_marks::{self, RowMarks};
+use crate::row_marks::RowMarks;
 use crate::scene_change::{ScenePass, SceneReference};
 
 /// Edge of an analysis block, in luma samples.
@@ -101,9 +101,9 @@ pub struct PreAnalysis {
     /// with the last coded frame's (`row_marks.rs`). Filled row by row
     /// with `blocks`.
     pub row_marks: Option<RowMarks>,
-    /// The mark of all the frame's chroma (`row_marks::chroma_mark`), with
-    /// `row_marks`, once every row is measured: frame hold's exact-repeat
-    /// test compares it with the last coded frame's.
+    /// The mark of all the frame's chroma (`row_marks::chroma_mark`), where
+    /// frame hold asked for it ([`PrePass::set_chroma_mark`]): its
+    /// exact-repeat test compares it with the last coded frame's.
     pub chroma_mark: Option<u64>,
     /// Each whole 16x16 unit's chroma cells' SADs against the same
     /// reconstruction as `blocks`' (`chroma_cells.rs`), where asked for
@@ -443,6 +443,11 @@ impl PrePass {
         self.chroma = on;
     }
 
+    /// Record the mark of the frame's chroma ([`PreAnalysis::chroma_mark`]).
+    pub fn set_chroma_mark(&mut self, mark: u64) {
+        self.analysis.chroma_mark = Some(mark);
+    }
+
     /// The frame's block rows.
     #[must_use]
     pub fn rows(&self) -> usize {
@@ -521,11 +526,6 @@ impl PrePass {
             }
         }
         self.strips_done = self.strips_done.max(last);
-        // Once, when the last strip is measured.
-        let finished = self.strips_done == strips && self.analysis.chroma_mark.is_none();
-        if finished && self.analysis.row_marks.is_some() {
-            self.analysis.chroma_mark = cur.stored_chroma().map(row_marks::chroma_mark);
-        }
     }
 
     /// Run the (up to two) luma block rows of `strip` from its 16-row

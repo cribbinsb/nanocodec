@@ -544,6 +544,19 @@ impl Analyzer {
         self.levels.of(slot).is_some() && refs[slot].is_some()
     }
 
+    /// Record the mark of the begun input's chroma
+    /// ([`PreAnalysis::chroma_mark`], `row_marks::chroma_mark`) with its
+    /// pre-analysis, measured or being measured
+    /// ([`Analyzer::pre_analyze_source_while`]), so the frame's analysis
+    /// keeps it if the frame is coded. Nothing without one.
+    pub fn set_next_chroma_mark(&mut self, mark: u64) {
+        match self.pending.as_mut().map(|pending| &mut pending.state) {
+            Some(PreState::Done(pre)) => pre.chroma_mark = Some(mark),
+            Some(PreState::Measuring(run)) => run.pass.set_chroma_mark(mark),
+            None => {}
+        }
+    }
+
     /// The begun input's pre-analysis, after
     /// [`Analyzer::pre_analyze_source_against`].
     #[must_use]

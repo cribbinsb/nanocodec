@@ -6,6 +6,7 @@ use crate::encoder::recon_analysis::slot_pictures;
 use crate::encoder::staging::with_analysis_fetch;
 use crate::encoder::{EncodedFrame, Encoder, FrameMetadata};
 use crate::feedback::ReferencedFrames;
+use crate::hold;
 use crate::rate_control::RateController;
 use crate::spatial::{
     EnhancementClock, LayerDropFacts, MAX_SPATIAL_LAYERS, SpatialUnitDrop, decide_unit_drop_layers,
@@ -110,14 +111,13 @@ impl<B: CodecBackend> Encoder<B> {
         with_analysis_fetch(&self.dsp, &mut self.source_buffers, frame, |fetch| {
             analyzer.pre_analyze_source_against(fetch, link, &refs);
         });
-        let analyzer = &*analyzer;
-        let repeat = match (analyzer.next_pre(), analyzer.analysis()) {
-            (Some(next), Some(last)) => hold.repeats(next, last.pre(), steps),
+        let luma = match (analyzer.next_pre(), analyzer.analysis()) {
+            (Some(next), Some(last)) => hold.luma_repeats(next, last.pre(), steps),
             _ => false,
         };
         // A held repeat may be coded as a refinement (`hold.rs`,
         // "Spare-budget refinement"), as for a single layer.
-        hold.holds(repeat) && !hold.refine_instead(fullness)
+        hold::decide(hold, analyzer, frame, luma, fullness)
     }
 
     pub(super) fn hold_spatial_tu(

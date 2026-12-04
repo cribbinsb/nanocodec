@@ -25,6 +25,20 @@ pub const fn chroma_len(luma: usize) -> usize {
 /// Bytes per sample pair in an interleaved (NV12) chroma row: Cb then Cr.
 pub const NV12_CHROMA_BYTES: usize = 2;
 
+/// An input's chroma as it is stored ([`RawFrame::stored_chroma`]).
+#[derive(Debug, Clone, Copy)]
+pub enum StoredChroma<'a> {
+    /// Separate Cb (U) and Cr (V) planes.
+    Planar {
+        /// Cb.
+        u: PlaneView<'a>,
+        /// Cr.
+        v: PlaneView<'a>,
+    },
+    /// NV12's one plane of interleaved Cb, Cr pairs.
+    Interleaved(PlaneView<'a>),
+}
+
 /// One borrowed 8-bit 4:2:0 frame.
 #[derive(Debug, Clone, Copy)]
 pub enum RawFrame<'a> {
@@ -114,6 +128,16 @@ impl<'a> RawFrame<'a> {
     #[must_use]
     pub fn is_nv12(&self) -> bool {
         matches!(self, Self::Nv12 { .. })
+    }
+
+    /// The chroma as it is stored, read in place (NV12's interleaved plane
+    /// is not split).
+    #[must_use]
+    pub fn stored_chroma(&self) -> StoredChroma<'a> {
+        match *self {
+            Self::I420 { u, v, .. } => StoredChroma::Planar { u, v },
+            Self::Nv12 { uv, .. } => StoredChroma::Interleaved(uv),
+        }
     }
 
     /// The luma plane.
