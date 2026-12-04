@@ -1446,6 +1446,55 @@ layer propagation, base MC concentration, first-key refinement (fast loops on th
 above: propagation better on all 8 arms, base MC better or flat on 6, first-key mixed within
 noise).
 
+## The fast path after the slow pan: drift bound, scene-flag readers, one ask (work/fastpath-merged @ 0e256b653, 2026-12-04 afternoon)
+
+Handover for the next agent. Branch on main 6309d6349 plus 25fe42a79 (cherry-picked; a
+rebase onto c5c1834a6 conflicts with main's settled squares in `partition_plan.rs` /
+`picture_coding.rs`: the planner's `copies` field this branch deletes meets main's new
+`settled` field). Pinned binaries `~/nanocodec-data/scratch/fastpath-cost/bin/` (main6309,
+H6 = 0e256b653); frame_cost runs `fc2.sh` / `off2.sh` there.
+
+**What changed since 050ee8ae5.**
+- Drift bound (c621da426): a cell is refined only if `|source sum - reference sum| <= 0.33 x
+  its refined limit` (`analysis.refined_drift`; 1 = off). The signed sums come from the
+  cell-diff kernel (cherry-picked 1b07a5e17, `Dsp::sad_ref_sum_8x8_row`), read beside the SAD
+  in `RefinedRow::get`. Slow-pan test green; a ratio form (|diff|/SAD) was rejected on
+  reasoning: it would refuse clean static cells whose small change is a DC offset of the
+  reference's coding. m = 0.33 only tried; {0.25, 0.5} not yet.
+- Off = off (9b142829d): sums measured only where the fast path and a drift bound are on
+  (`Analyzer::set_sum_diffs`), otherwise the SAD kernel alone. Fail closed (1c42ba95e): with
+  the bound on and no sums (a frame role enabling the fast path where the encoder's settings
+  do not) no cell is refined.
+- Scene-flag readers (4406457d4, owner-approved): `decision::is_static` is main's scene flag
+  for the planner, early offer, RD split, labels and the skip run; `decision::refined_static`
+  decides only the fast path's accept. Reading the refined rule everywhere had taken main's
+  free early offer from scene-static blocks (crowd17 T2 about +0.5 M instructions a frame).
+- One ask (4406457d4, 77481a75a, 43de0a979, 30f9e43b9; Astra's static-regression review):
+  `RefinedOffer` (accepted / declined with the skip vector it derived / needs chroma),
+  `SkipVector` derived once; the refined decision asked once a macroblock and remembered for
+  its leaf (`EarlyStatic::note_refined`, forgotten at a coding's start and a run flush); the
+  scene's flag computed only for the ordinary run offer; a member waiting on chroma samples
+  finishes them before the ordinary gate (this last one can change run membership).
+- Evidence (the evidence agent's a5a60c4ec, 53fca098f): empty row segments rejected before
+  any refined test; neighbour state tracked only for units a candidate reads.
+
+**Measured** (frame_cost, H.264 veryfast, 60 frames, rung 800, whole encode vs main 6309d6349;
+psnr-y the encoder's own, T0 base/cand): otw283 -22.92 % (bytes -0.31 %, 33.57/33.56 dB),
+hospital -17.61 % (-0.10 %, 38.62/38.62), crowd17 +0.22 % (-0.06 %, T2 27.63/27.62), pp22
+-1.51 % (+0.13 %), narrator -1.20 % (+0.25 %), dark call -2.07 % (-0.31 %), ducks +1.07 %
+(streams identical: pure machinery). Switch off (4406457d4, streams identical): H.264 faster
+ducks +0.03 %, crowd17 -0.09 %; HEVC faster -0.35 %; AV1 veryfast -0.39 %. The intermediate
+heads showed the static loss Astra explained: ce47a1301 paid a scene scan and two refined
+asks per accepted member (otw283 -17.7 %).
+
+**Left (ducks T0, instructions a frame):** `code_picture` +228 k (not attributed: the gate
+binary has no line tables; a `CARGO_PROFILE_GATE_DEBUG=line-tables-only` build on the box
+failed, not looked into), `static_skip_test` +84 k, `refined_static` 70 k (not inlined:
+emitted once as `refined_static::<Av2Backend>`), `note_coded_block` 68 k, the kernel net
++67 k (cell-diff agent: needs <= ~20 k), `note_refined` / `refined_of` 41 k (not inlined).
+Then: m in {0.25, 0.33, 0.5}; landing shape (default off in the engine, on in veryfast only
+until screens), preset_identity, monotone / uniform checks, ledger entry.
+
 ## The refined fast path merged: cost, off == main, the slow pan (work/fastpath-merged, 2026-12-04)
 
 Handover for the next agent on `work/fastpath-merged` (rebased on main 0a1dffede; the
