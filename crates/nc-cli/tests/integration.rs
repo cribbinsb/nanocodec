@@ -23,6 +23,7 @@ mod option_effect_cli;
 mod rate_control_cli;
 mod raw_input;
 mod recode_identity;
+mod refined_fast_path;
 mod restoration_cli;
 mod retained_samples;
 mod scene_change;
