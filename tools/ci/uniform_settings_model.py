@@ -23,6 +23,7 @@ ledger id>` in that comment (CLAUDE.md "Uniform settings").
 
 from __future__ import annotations
 
+import datetime
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,8 +39,30 @@ ROLES = ("nonbase.", "key.", "light.")
 SKIPPED_PREFIXES = ("fixed_qp.",)
 #: `Unscreened:` marks a pin that keeps a codec's streams as they were after a missing hook
 #: was implemented, until the hook's "on" arm is screened (owner, 2026-12-04, the hook work's
-#: stream rule): documented and temporary, listed as such by `--list`.
+#: stream rule): documented and temporary, listed as such by `--list`. It counts only in the
+#: full form UNSCREENED: a real date, a `CodecBackend` item that exists, and the idea-ledger
+#: row that tracks the screen; a bare or partial tag explains nothing.
 REASON_TAGS = ("Codec reason:", "Measured:", "Unscreened:")
+UNSCREENED = re.compile(
+    r"Unscreened: (?P<date>\d{4}-\d{2}-\d{2}) hook `(?P<hook>\w+)` implemented, effect not yet "
+    r"measured; tracking: (?P<item>[a-z0-9][a-z0-9.-]*[a-z0-9])\b"
+)
+TRAIT_FILE = REPO / "crates" / "nc-encoder" / "src" / "backend.rs"
+
+
+def unscreened_complete(text: str, trait_source: str | None = None) -> bool:
+    """Whether the `Unscreened:` tag at the start of `text` is in its full form: a valid
+    date, a hook that `CodecBackend` (`trait_source`, default the trait file) declares as
+    an fn or const, and a tracking item."""
+    match = UNSCREENED.match(" ".join(text.split()))
+    if match is None:
+        return False
+    try:
+        datetime.date.fromisoformat(match["date"])
+    except ValueError:
+        return False
+    trait = TRAIT_FILE.read_text() if trait_source is None else trait_source
+    return re.search(rf"\b(?:fn|const) {match['hook']}\b", trait) is not None
 #: Codec crates: their param_group!s are codec syntax (`h264.*`, `av1.*`, ...), not shared.
 CODEC_CRATES = tuple(f"crates/nc-{c}/" for c in CODECS)
 CONST = re.compile(r"\bconst\s+(\w+)\s*:\s*[\w\s]+=\s*([-+]?[\d_.]+)(?:f32|f64|u32|i32|usize)?"
@@ -67,7 +90,10 @@ class Source:
         for tag in REASON_TAGS:
             at = self.comment.find(tag)
             if at >= 0:
-                return self.comment[at:].strip()
+                reason = self.comment[at:].strip()
+                if tag == "Unscreened:" and not unscreened_complete(reason):
+                    return None
+                return reason
         return None
 
     @property

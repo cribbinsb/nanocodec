@@ -645,7 +645,8 @@ const VVC_LOOP_FILTER_REACH: usize = 16;
 /// ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with its measured reason. Kept in
 /// this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
-    // Unscreened: 2026-12-04 hook implemented, effect not yet measured. VVC takes λ
+    // Unscreened: 2026-12-04 hook `SUPPORTS_LAMBDA_HEADROOM` implemented, effect not yet
+    // measured; tracking: lambda-headroom-on-vvc-and-av2. VVC takes λ
     // headroom since 2026-12-04 (`SUPPORTS_LAMBDA_HEADROOM`: λ, the zero bound and the
     // levels follow the planned step past QP 63); until screened every preset keeps the
     // planning it had (none past QP 63), not the engine's 3 octaves.

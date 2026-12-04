@@ -105,3 +105,29 @@ def test_role_rows_fall_back_to_the_base_value():
 def test_the_shipped_tree_matches_its_allowlist():
     found = check.differences()
     assert found and check.problems(found, check.read_allowlist()) == []
+
+
+def test_an_unscreened_tag_needs_its_date_hook_and_tracking_item():
+    trait = "pub trait CodecBackend {\n    fn planner_leaf_bits(&self) -> f32;\n}\n"
+    full = ("Unscreened: 2026-12-04 hook `planner_leaf_bits` implemented, effect not yet "
+            "measured; tracking: planner-leaf-bits-on-hevc. More text.")
+    assert model.unscreened_complete(full, trait)
+    # Split over comment lines as a pin's comment is read.
+    assert model.unscreened_complete(full.replace(" hook ", "\n hook "), trait)
+    for broken in (
+        "Unscreened:",
+        "Unscreened: 2026-12-04 hook implemented, effect not yet measured.",
+        full.replace("2026-12-04", "2026-13-04"),
+        full.replace("planner_leaf_bits", "no_such_hook"),
+        full.replace("; tracking: planner-leaf-bits-on-hevc", ""),
+    ):
+        assert not model.unscreened_complete(broken, trait), broken
+
+
+def test_a_bare_unscreened_tag_explains_nothing():
+    m = toy({"hevc": [pin(0.0, "Unscreened: 2026-12-04 hook implemented, effect not yet measured."), E, E]})
+    assert not check.codec_differences(m, "decision.x")[0][1]
+    tagged = ("Unscreened: 2026-12-04 hook `planner_leaf_bits` implemented, effect not yet "
+              "measured; tracking: planner-leaf-bits-on-hevc.")
+    m = toy({"hevc": [pin(0.0, tagged), E, E]})
+    assert check.codec_differences(m, "decision.x")[0][1]

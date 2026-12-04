@@ -791,7 +791,8 @@ nc_encoder::param_group! {
 /// ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with its measured reason. Kept in
 /// this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
-    // Unscreened: 2026-12-04 hook implemented, effect not yet measured. HEVC prices its
+    // Unscreened: 2026-12-04 hook `planner_leaf_bits` implemented, effect not yet measured;
+    // tracking: planner-leaf-bits-on-hevc. HEVC prices its
     // cheapest inter leaf for the planner since 2026-12-04 (`planner_leaf_bits`, as VVC);
     // until screened every preset plans as before, with no leaf bits.
     ("planner.leaf_bits_estimate", 0.0),
