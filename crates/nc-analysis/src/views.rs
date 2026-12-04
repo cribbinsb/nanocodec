@@ -25,7 +25,7 @@
 //! frame's results: building one computes nothing.
 
 use crate::analyzer::{FrameAnalysis, MotionAnalysis, SceneBlocks};
-use crate::chroma_cells::ChromaCellSads;
+use crate::chroma_cells::ChromaCells;
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
 use crate::motion::{AggregatedBlock, BLOCK, MotionBlock, SB, SB_LOG2, SbSearch, SbStats};
@@ -297,7 +297,7 @@ impl<'a> Residual<'a> {
     /// reconstruction as the blocks' (`chroma_cells.rs`), on the unit grid;
     /// `None` where pre-analysis did not measure them.
     #[must_use]
-    pub fn chroma_cells(self) -> Option<&'a Grid<ChromaCellSads>> {
+    pub fn chroma_cells(self) -> Option<&'a ChromaCells> {
         self.pre?.chroma_cells.as_ref()
     }
 

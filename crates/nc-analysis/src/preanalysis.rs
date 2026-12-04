@@ -27,7 +27,7 @@ use nc_dsp::{Dsp, Moments};
 
 pub use nc_dsp::AnalysisBlock as BlockStats;
 
-use crate::chroma_cells::{self, ChromaCellSads};
+use crate::chroma_cells::{self, ChromaCells};
 use crate::grid::Grid;
 use crate::pyramid::fill_half;
 use crate::row_marks::RowMarks;
@@ -109,7 +109,7 @@ pub struct PreAnalysis {
     /// reconstruction as `blocks`' (`chroma_cells.rs`), where asked for
     /// ([`PrePass::set_chroma_cells`]) on a frame with a reference: on the
     /// grid of `macroblock_energy`. Filled row by row with `blocks`.
-    pub(crate) chroma_cells: Option<Grid<ChromaCellSads>>,
+    pub(crate) chroma_cells: Option<ChromaCells>,
 }
 
 impl PreAnalysis {
@@ -405,8 +405,6 @@ pub struct PrePass {
     strips_done: usize,
     /// Whether the pass measures the chroma cells ([`Self::set_chroma_cells`]).
     chroma: bool,
-    /// Per-call kernel scratch of the chroma cells, a row of units.
-    chroma_sads: Vec<u16>,
 }
 
 impl PrePass {
@@ -432,7 +430,6 @@ impl PrePass {
             scene: None,
             strips_done: 0,
             chroma: false,
-            chroma_sads: Vec::new(),
         }
     }
 
@@ -484,7 +481,7 @@ impl PrePass {
         let (prev, scene) = (reference.picture(), reference.scene());
         if let (true, Some(_), None) = (self.chroma, prev, &self.analysis.chroma_cells) {
             let energy = &self.analysis.macroblock_energy;
-            self.analysis.chroma_cells = Some(Grid::filled(energy.cols(), energy.rows(), None));
+            self.analysis.chroma_cells = Some(ChromaCells::new(energy.cols(), energy.rows()));
         }
         if let (Some(scene), None) = (scene, &self.scene) {
             // The grid lives in the analysis so far: the motion search of
@@ -508,7 +505,7 @@ impl PrePass {
                 .as_mut()
                 .filter(|_| cur.chroma_in_place());
             if let (Some(cells), Some(prev)) = (chroma, prev) {
-                chroma_cells::measure_row(dsp, (cur, prev), strip, cells, &mut self.chroma_sads);
+                chroma_cells::measure_row(dsp, (cur, prev), strip, cells);
             }
             if let (Some(scene), Some(pass), Some(sads)) = (
                 scene,

@@ -30,8 +30,7 @@
 //! ([`GATE_ACCEPT_BOUNDS`]); the finer check only runs for the undecided
 //! middle.
 
-use nc_analysis::Grid;
-use nc_analysis::chroma_cells::ChromaCellSads;
+use nc_analysis::chroma_cells::ChromaCells;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, Dsp};
 
@@ -420,41 +419,28 @@ pub fn chroma_cells_implied(
 #[must_use]
 pub fn stored_chroma_cells_implied(
     block: &Block,
-    stored: &Grid<ChromaCellSads>,
+    stored: &ChromaCells,
     limits: [u32; 3],
 ) -> Option<Option<bool>> {
     let (col, row) = (block.x / UNIT, block.y / UNIT);
     let (cols, rows) = (block.width() / UNIT, block.height() / UNIT);
-    let mut sads = [[0u16; 2]; MAX_STORED_UNITS];
-    if cols * rows > MAX_STORED_UNITS {
+    // Every unit holds SADs, or the caller measures them all.
+    if !stored.holds(col, row, cols, rows) {
         return None;
-    }
-    let mut count = 0;
-    for r in row..row + rows {
-        let run = stored.row_run(col, r, cols);
-        if run.len() != cols {
-            return None;
-        }
-        for cell in run {
-            sads[count] = (*cell)?;
-            count += 1;
-        }
     }
     // Plane by plane, units in raster order: `chroma_cells_implied`'s order.
     for plane in 0..2 {
-        for cell in &sads[..count] {
-            match chroma_implied(u32::from(cell[plane]), limits) {
-                Some(true) => {}
-                verdict => return Some(verdict),
+        for r in row..row + rows {
+            for &sad in stored.run(plane, col, r, cols) {
+                match chroma_implied(u32::from(sad), limits) {
+                    Some(true) => {}
+                    verdict => return Some(verdict),
+                }
             }
         }
     }
     Some(Some(true))
 }
-
-/// The most whole units of a block [`stored_chroma_cells_implied`] reads:
-/// a 128x128 block's.
-const MAX_STORED_UNITS: usize = 64;
 
 /// Whether `block` is one the static test covers: whole [`UNIT`]s.
 #[must_use]
@@ -989,8 +975,12 @@ mod tests {
                     u16::try_from(dsp.sad(cell, &src, &from)).unwrap()
                 };
                 let stored = [stored_sad(PlaneIndex::U), stored_sad(PlaneIndex::V)];
-                let mut grid = Grid::filled(4, 4, None);
-                *grid.get_mut(block.x / UNIT, block.y / UNIT) = Some(stored);
+                // The block's unit row measured up to and including it.
+                let mut grid = ChromaCells::new(4, 4);
+                let [mut u, mut v] = [[0u16; 4]; 2];
+                let unit = block.x / UNIT;
+                (u[unit], v[unit]) = (stored[0], stored[1]);
+                grid.set_row(block.y / UNIT, [&u[..=unit], &v[..=unit]]);
                 let from_stored = stored_chroma_cells_implied(&block, &grid, limits);
                 assert_eq!(
                     from_stored,
