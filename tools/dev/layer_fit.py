@@ -182,6 +182,12 @@ FEATURES = ["t_camera", "t_compensable", "t_still", "t_repeat", "t_static", "t_s
             "layered_now"]
 
 
+#: Rate control's state and the key distance: they predict where an open-loop label's bits
+#: happen to fall between the arms, not what layering does to the content.
+RATE_STATE = ["r_qp", "r_buffer_fullness", "r_bytes_trend", "key_distance", "t_quantizer",
+              "r_level_q", "layered_now"]
+
+
 def realised(w: pd.DataFrame, chosen: np.ndarray) -> pd.Series:
     """Per clip, the mean over rungs of the summed cost of the windows `chosen` layers."""
     return (w.c * chosen).groupby([w["clip"], w.rung]).sum().groupby(level=0).mean()
@@ -202,8 +208,13 @@ def model(a) -> None:
     from sklearn.preprocessing import StandardScaler
     w = pd.read_parquet(a.dataset / "labels-L-vs-F.parquet")
     f = pd.read_parquet(a.dataset / f"features-{a.arm}.parquet")
+    if a.block > 1:  # one decision per block of windows, its inputs at the block's start
+        w["window"] = (w.window - 1) // a.block * a.block + 1
+        w = w.groupby(["clip", "rung", "window"]).agg(
+            c=("c", "sum"), g=("g", "sum"), cpu=("cpu", "sum"), cls=("cls", "first")).reset_index()
     w = w.merge(f, on=["clip", "rung", "window"], how="inner")
-    x = w[FEATURES].astype(float).fillna(-1.0).values
+    features = [c for c in FEATURES if c not in RATE_STATE] if a.content_only else FEATURES
+    x = w[features].astype(float).fillna(-1.0).values
     y = w.c.values
     fold = folds(w)
     preds = {"gbdt": np.zeros(len(w)), "logistic": np.zeros(len(w))}
@@ -211,13 +222,13 @@ def model(a) -> None:
     for k in range(5):
         tr, te = fold != k, fold == k
         g = HistGradientBoostingRegressor(max_depth=4, max_iter=300, learning_rate=0.05,
-                                          min_samples_leaf=200, loss="absolute_error")
+                                          min_samples_leaf=200)
         g.fit(x[tr], y[tr])
         preds["gbdt"][te] = g.predict(x[te])
         if k == 0:
             pi = permutation_importance(g, x[te], y[te], n_repeats=3, random_state=0,
-                                        scoring="neg_mean_absolute_error")
-            imp = sorted(zip(pi.importances_mean, FEATURES), reverse=True)
+                                        scoring="neg_mean_squared_error")
+            imp = sorted(zip(pi.importances_mean, features), reverse=True)
         lg = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000))
         lg.fit(x[tr], (y[tr] < 0).astype(int), logisticregression__sample_weight=np.abs(y[tr]))
         preds["logistic"][te] = -lg.decision_function(x[te])
@@ -240,7 +251,7 @@ def model(a) -> None:
         by = table.groupby("class")[name].mean()
         print(f"{name:34} {v.mean():+8.2f} [{lo:+7.2f},{hi:+7.2f}] " +
               " ".join(f"{by[c]:+8.2f}" for c in names))
-    print("GBDT permutation importance (fold 0, MAE):")
+    print("GBDT permutation importance (fold 0, MSE):")
     for v, n in imp[:12]:
         print(f"  {n:22} {v:.4f}")
     table.to_csv(a.dataset / f"model-heldout-{a.arm}.csv")
@@ -259,6 +270,8 @@ def main() -> None:
     m = sub.add_parser("model")
     m.add_argument("dataset", type=Path)
     m.add_argument("--arm", default="A")
+    m.add_argument("--block", type=int, default=1, help="windows per decision")
+    m.add_argument("--content-only", action="store_true")
     a = p.parse_args()
     {"bounds": bounds, "model": model}[a.command](a)
 
