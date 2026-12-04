@@ -729,6 +729,31 @@ fn check_block_rows(
         candidate.sad_8x8_row(src, rf, &mut got);
         reference.sad_8x8_row(src, rf, &mut want);
         compare("sad_8x8_row", &widen(&got), &widen(&want));
+        for with_sums in [false, true] {
+            let mut got = [vec![0u16; count], vec![0u16; count], vec![0u16; count]];
+            let mut want = got.clone();
+            let [sads, maxima, sums] = &mut got;
+            candidate.sad_quad_max_8x8_row(src, rf, sads, maxima, with_sums.then_some(sums));
+            let [sads, maxima, sums] = &mut want;
+            reference.sad_quad_max_8x8_row(src, rf, sads, maxima, with_sums.then_some(sums));
+            compare(
+                "sad_quad_max_8x8_row",
+                &widen(&got.concat()),
+                &widen(&want.concat()),
+            );
+            // The maxima are those of the quadrant kernel's 4x4 SADs.
+            let mut quads = vec![[0u16; 4]; count];
+            reference.sad_quads_8x8_row(src, rf, &mut quads);
+            let quad_max: Vec<u16> = quads
+                .iter()
+                .map(|q| q.iter().copied().max().unwrap_or(0))
+                .collect();
+            compare(
+                "sad_quad_max_8x8_row maxima",
+                &widen(&got[1]),
+                &widen(&quad_max),
+            );
+        }
     }
 }
 

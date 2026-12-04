@@ -133,6 +133,7 @@ mod source_scale;
 pub mod spatial;
 mod split_selector;
 mod startup_lookahead;
+mod static_evidence;
 pub mod static_test;
 mod still_camera;
 mod still_plan;

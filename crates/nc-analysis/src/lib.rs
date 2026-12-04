@@ -43,6 +43,7 @@ pub mod noise;
 pub mod picture_input;
 pub mod preanalysis;
 pub mod pyramid;
+pub mod refined;
 pub mod row_marks;
 pub mod scene_change;
 #[cfg(feature = "source-chain")]
@@ -61,4 +62,4 @@ pub use mv::Mv;
 pub use picture_input::{analyze_picture, pre_analyze_picture, with_picture_input};
 #[cfg(feature = "source-chain")]
 pub use source_chain::SourceChain;
-pub use views::{Residual, ResidualSad, Scene, SceneSad};
+pub use views::{RefinedCells, RefinedRow, Residual, ResidualSad, Scene, SceneSad};

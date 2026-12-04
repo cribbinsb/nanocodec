@@ -7,11 +7,10 @@ use super::block_walk::{
 };
 use super::recon_analysis::analysis_sads;
 use super::search_seeds::search_vector;
+use super::static_skip::SceneStatic;
 use super::{Encoder, FrameInputs, FramePictures};
 use crate::backend::{CodecBackend, PredictionMode, ReferenceChoice};
-use crate::decision::{
-    PricingHint, choose_inter_mode, is_square_leaf, is_static, is_still, leaf_extent,
-};
+use crate::decision::{PricingHint, choose_inter_mode, is_square_leaf, is_still, leaf_extent};
 use crate::mv::Mv;
 use crate::partition::Block;
 use crate::partition_plan::LeafStats;
@@ -56,13 +55,15 @@ impl<B: CodecBackend> Encoder<B> {
         }
         // The skip test proves a zero residual at the frame quantizer; a
         // block coded finer than the frame (`refined`) may well code one.
-        // Skip testing, motion ranking and pricing share one analysis verdict.
-        let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, node));
+        // Skip testing, motion ranking and pricing share one analysis
+        // verdict, read where first needed: a refined fast-path accept
+        // never reads it.
+        let mut scene = SceneStatic::default();
         // A forced skip (`forced_skip.rs`, a diagnostic) is coded whatever
         // the block's quantizer: the skip carries no residual.
         let static_skip = (!refined || self.forced_skips.wants(node))
             .then(|| {
-                let offer = (static_block, refresh);
+                let offer = (&mut scene, refresh);
                 self.try_static_skip(node, frame, (source, reference), recon, offer)
             })
             .flatten();
@@ -78,6 +79,7 @@ impl<B: CodecBackend> Encoder<B> {
             // intra trials.
             Some(ZERO_VECTOR_LEAF)
         } else {
+            let static_block = scene.of::<B>(frame, node);
             let search_mv =
                 planned.map_or_else(|| search_vector::<B>(frame.motion, node), |p| p.search_mv);
             // The pre-analysis moments give the source block's energy

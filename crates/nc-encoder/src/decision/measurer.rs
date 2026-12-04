@@ -553,6 +553,7 @@ impl<'a> Measurer<'a> {
     /// window starts inside the plane: allowed, and not a whole-sample
     /// vector it measures on even rows only. (The window may still end
     /// outside the plane.)
+    #[inline]
     fn bilinear_window(&self, mv: Mv) -> Option<(usize, usize, usize, usize)> {
         let (x, y, fx, fy) = self.window_of(mv);
         let even_rows_copy = fx == 0 && fy == 0 && self.even_rows.is_some();
@@ -565,6 +566,7 @@ impl<'a> Measurer<'a> {
 
     /// Top-left of `mv`'s (w + 1) x (h + 1) bilinear window in the padded
     /// reference and its eighth-sample phases.
+    #[inline]
     fn window_of(&self, mv: Mv) -> (isize, isize, usize, usize) {
         let (dx, dy) = mv.full_pel();
         // Bilinear kernel offsets are in 1/8 samples.

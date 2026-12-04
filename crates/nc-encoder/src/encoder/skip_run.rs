@@ -22,10 +22,11 @@
 //! reads such a frame: it is not deblocked and its error is not measured.
 
 use super::decision_replay::{Node, Step};
+use super::static_skip::{RefinedOffer, SceneStatic};
 use super::{Encoder, FrameInputs};
 use crate::backend::CodecBackend;
 use crate::coded_blocks::{Carry, CarrySource, CodedBlock};
-use crate::decision::{is_static, leaf_extent};
+use crate::decision::{is_static, leaf_extent, refined_static};
 use crate::mv::Mv;
 use crate::partition::Block;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
@@ -125,30 +126,92 @@ impl<B: CodecBackend> Encoder<B> {
         Some(SkipRuns { columns, deferred })
     }
 
-    /// Whether superblock `sb` joins `run`: coded at the frame quantizer
-    /// (a finer block may well code a residual, as in the leaf walk) and
-    /// accepted by the skip test at a zero skip vector.
+    /// Whether superblock `sb`, which the refined offer did not take
+    /// (`refined`: its classification, [`Self::refined_superblock`]), joins
+    /// `run`: coded at the frame quantizer (a finer block may well code a
+    /// residual, as in the leaf walk) and accepted by the skip test at a
+    /// zero skip vector.
     pub(super) fn joins_skip_run(
         &mut self,
         sb: &Block,
         frame: &FrameInputs<'_>,
         (source, reference): (&Source<'_>, &Picture),
         run: &SkipRun,
+        mut refined: Option<RefinedOffer>,
     ) -> bool {
+        // A refined member that passed everything but its sample tests (a
+        // luma cell that could hide a hot 4x4, chroma the stored cells did
+        // not settle) finishes them first: the ordinary offer's gate (the
+        // scene's flag) is not the refined join's, and lost it (Astra's
+        // review, 2026-12-04).
+        if let Some(RefinedOffer::NeedsSamples(_)) = refined {
+            let pictures = Some((source, reference));
+            match self.refined_skip(sb, frame, pictures, run.count, refined) {
+                RefinedOffer::Accepted(skip) => {
+                    self.note_noise_skip(sb, skip);
+                    return true;
+                }
+                declined => refined = Some(declined),
+            }
+        }
         // The free level first: a superblock that is not offered the skip
         // needs no quantizer offset computed for the join.
         let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, sb));
         if !self.may_offer_static(sb, static_block, false) || self.leaf_qp_offset(sb) < 0 {
             return false;
         }
-        let offer = (static_block, run.count);
+        let offer = (&mut SceneStatic::known(static_block), run.count);
         let pictures = (source, reference, None);
-        let Some(skip) = self.static_skip_test(sb, frame, pictures, offer) else {
+        let Some(skip) = self.static_skip_test(sb, frame, pictures, offer, refined) else {
             return false;
         };
         debug_assert_eq!(skip.vector, Mv::ZERO, "a run member is a zero-vector skip");
         self.note_noise_skip(sb, skip);
         true
+    }
+
+    /// The refined decision of superblock `sb` (`decision::refined_static`),
+    /// noted for its leaf, and where it is refined and may join `run`
+    /// (`frame`: its inter inputs where the coding has skip runs), the run
+    /// offer's classification ([`Self::refined_run_offer`]; `pictures`: the
+    /// source and reference where the whole source is at hand, so its sample
+    /// tests run in the same ask). Asked only where the coding reads the
+    /// refined rule: out of the walk's line, so a coding on the scene rule
+    /// runs main's walk.
+    #[inline(never)]
+    pub(super) fn refined_superblock(
+        &mut self,
+        sb: &Block,
+        frame: Option<&FrameInputs<'_>>,
+        pictures: Option<(&Source<'_>, &Picture)>,
+        run: &SkipRun,
+    ) -> Option<RefinedOffer> {
+        let refined = refined_static::<B>(&self.static_evidence, sb);
+        self.early_static.note_refined(*sb, refined);
+        let frame = frame.filter(|_| refined)?;
+        Some(self.refined_run_offer(sb, frame, pictures, run))
+    }
+
+    /// Whether superblock `sb` joins `run` as a refined block
+    /// (`decision.refined_skip`, `static_skip.rs` `refined_skip`), its
+    /// sample tests run where `pictures` are at hand and otherwise left to
+    /// [`Self::joins_skip_run`], which also asks a superblock this declines.
+    /// Asked only where the coding reads the refined rule
+    /// (`StaticEvidence::refined`, decided once a coding); the caller has
+    /// found `sb` refined (`decision::refined_static`). The ask's
+    /// classification, which [`Self::joins_skip_run`] reads.
+    pub(super) fn refined_run_offer(
+        &mut self,
+        sb: &Block,
+        frame: &FrameInputs<'_>,
+        pictures: Option<(&Source<'_>, &Picture)>,
+        run: &SkipRun,
+    ) -> RefinedOffer {
+        let offer = self.refined_skip(sb, frame, pictures, run.count, None);
+        if let RefinedOffer::Accepted(skip) = offer {
+            self.note_noise_skip(sb, skip);
+        }
+        offer
     }
 
     /// Superblock `sb` joins `run`, its partition and decision recorded for
@@ -174,6 +237,9 @@ impl<B: CodecBackend> Encoder<B> {
         let Some(start) = run.start.take().filter(|_| count > 0) else {
             return;
         };
+        // The members become copies, which can make a neighbour still: a
+        // remembered refusal no longer holds (an empty run writes nothing).
+        self.early_static.forget_unrefined();
         self.backend.code_skip_run(&start, count);
         if runs.deferred.is_empty() {
             copy_run(&self.dsp, &start, count, reference, recon);

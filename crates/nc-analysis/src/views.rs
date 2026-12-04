@@ -32,6 +32,7 @@ use crate::motion::{AggregatedBlock, BLOCK, MotionBlock, SB, SB_LOG2, SbSearch, 
 use crate::motion_analysis::StillEvidence;
 use crate::mv::Mv;
 use crate::preanalysis::{BLOCK_LOG2, BlockStats, PreAnalysis};
+use crate::refined::{RefinedLimit, RefinedRule};
 use crate::still::StillMap;
 
 /// log2 of the side of the smallest aggregated field's blocks (16x16).
@@ -323,6 +324,86 @@ impl<'a> Residual<'a> {
         Some(ResidualSad::new(u32::from(sad)))
     }
 
+    /// The frame's refined limit at sample step `step` (`refined.rs`): the
+    /// coding readers' limit at the step their coding uses. The noise floor
+    /// alone without block statistics.
+    #[must_use]
+    pub fn refined_limit_at(self, step: f32) -> RefinedLimit {
+        self.pre
+            .map_or_else(RefinedRule::default, |pre| pre.refined)
+            .at(step)
+    }
+
+    /// The refined test of each 8x8 cell at `limit`, read per cell: its
+    /// zero-vector SAD within the limit at its own mean luma (the coding
+    /// readers' test, `refined.rs`; a sum over a block hid one changed
+    /// cell, "Dark and low-light content"). False without a reference and
+    /// outside the grid (the analysed picture's, which a coded picture
+    /// padded to its block size may exceed); an empty grid on a view
+    /// without block statistics. Read per cell, so a reader that rules a
+    /// cell out on cheaper evidence first never tests it.
+    #[must_use]
+    pub fn refined_cells(self, limit: RefinedLimit) -> RefinedCells<'a> {
+        RefinedCells {
+            pre: self.pre,
+            limit,
+        }
+    }
+
+    /// Whether the best vector of every square block of side `1 << log2`
+    /// (16x16 to 64x64) is zero, on that size's grid, as bits: row by row,
+    /// `cols.div_ceil(64)` words a row, block `col` at bit `col % 64` of
+    /// word `col / 64` (bits past the row's end clear), into `out` (cleared
+    /// first; reused across frames, so nothing is allocated): the vector
+    /// [`Residual::aggregated_block`] gives (a bypassed superblock's zero
+    /// included), without its SADs. A word a row segment lets a reader
+    /// rule out 64 moving blocks with one test (`static_evidence.rs`). The
+    /// grid's (columns, rows); `None` (and `out` empty) without the field
+    /// or at another size.
+    pub fn zero_best_into(self, log2: u8, out: &mut Vec<u64>) -> Option<(usize, usize)> {
+        out.clear();
+        let motion = self.motion?;
+        let level = usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?);
+        let blocks = &motion.aggregated.get(level)?.blocks;
+        let (cols, rows) = (blocks.cols(), blocks.rows());
+        let words = cols.div_ceil(u64::BITS as usize);
+        // One superblock row and one block row at a time: no lookup per
+        // block (built per block through `bypassed`, the grid cost an
+        // H.264 veryfast frame of a 720p clip about 0.25 M instructions,
+        // `frame_cost`).
+        let shift = SB_LOG2 - log2;
+        let sb_cols = motion.sb.cols();
+        let sb_blocks = (1u64 << (1 << shift)) - 1;
+        for row in 0..rows {
+            let first = out.len();
+            for squares in blocks.row_run(0, row, cols).chunks(u64::BITS as usize) {
+                let zero = squares.iter().enumerate().fold(0u64, |word, (bit, block)| {
+                    word | (u64::from(block.mv == Mv::ZERO) << bit)
+                });
+                out.push(zero);
+            }
+            // A bypassed superblock's blocks all read the zero vector.
+            for (sb, stats) in motion
+                .sb
+                .row_run(0, row >> shift, sb_cols)
+                .iter()
+                .enumerate()
+            {
+                if stats.search.is_bypass() {
+                    let col = sb << shift;
+                    if col < cols {
+                        let bits = sb_blocks << (col % u64::BITS as usize);
+                        out[first + col / u64::BITS as usize] |= bits;
+                    }
+                }
+            }
+            if cols % u64::BITS as usize != 0 {
+                out[first + words - 1] &= (1u64 << (cols % u64::BITS as usize)) - 1;
+            }
+        }
+        Some((cols, rows))
+    }
+
     /// The 8x8 field's size in blocks, (columns, rows); `None` without a
     /// motion field.
     #[must_use]
@@ -488,6 +569,158 @@ impl<'a> Residual<'a> {
     }
 }
 
+/// The refined test of each 8x8 cell ([`Residual::refined_cells`]).
+#[derive(Debug, Clone, Copy)]
+pub struct RefinedCells<'a> {
+    pre: Option<&'a PreAnalysis>,
+    limit: RefinedLimit,
+}
+
+impl<'a> RefinedCells<'a> {
+    /// The grid's size in cells, (columns, rows): the analysed picture's.
+    #[must_use]
+    pub fn size(&self) -> (usize, usize) {
+        self.pre
+            .map_or((0, 0), |pre| (pre.blocks.cols(), pre.blocks.rows()))
+    }
+
+    /// Row `row` of the grid (empty outside it): one lookup for a run of
+    /// cells.
+    #[must_use]
+    pub fn row(&self, row: usize) -> RefinedRow<'a> {
+        let (blocks, diffs, quad_maxima) = self.pre.map_or((&[][..], &[][..], &[][..]), |pre| {
+            (
+                pre.blocks.row_run(0, row, pre.blocks.cols()),
+                pre.reference_sum_diff_row(row),
+                pre.reference_quad_max_row(row),
+            )
+        });
+        RefinedRow {
+            blocks,
+            diffs,
+            quad_maxima,
+            limit: self.limit,
+        }
+    }
+}
+
+/// One row of [`RefinedCells`].
+#[derive(Debug, Clone, Copy)]
+pub struct RefinedRow<'a> {
+    blocks: &'a [BlockStats],
+    /// Each cell's signed change, beside `blocks`' SADs: empty where
+    /// pre-analysis did not measure it (no reference, or no coding reads a
+    /// drift bound: `PrePass::set_sum_diffs`).
+    diffs: &'a [i16],
+    /// Each cell's largest 4x4 SAD, beside `blocks`' SADs: empty where
+    /// pre-analysis did not measure it (`PrePass::set_quad_maxima`).
+    quad_maxima: &'a [u16],
+    limit: RefinedLimit,
+}
+
+impl RefinedRow<'_> {
+    /// Whether every cell of `cols` of the row is refined; false without a
+    /// reference or if any cell lies outside the grid. One slice of each
+    /// array for the run, not a lookup a cell.
+    #[inline]
+    #[must_use]
+    pub fn all(&self, cols: std::ops::Range<usize>) -> bool {
+        let Some(blocks) = self.blocks.get(cols.clone()) else {
+            return false;
+        };
+        // Not measured: the SAD and luma terms alone where the drift bound
+        // is off (|diff| <= SAD always holds); with the bound on, no cell
+        // is refined without its measurement (fail closed: a frame role
+        // whose settings turn the fast path on where the encoder's do not
+        // had its coherent changes pass unmeasured; review, 2026-12-04).
+        match self.diffs.get(cols) {
+            Some(diffs) => blocks
+                .iter()
+                .zip(diffs)
+                .all(|(&block, &diff)| self.admits(block, diff)),
+            None if !self.limit.bounds_drift() => blocks.iter().all(|&block| self.admits(block, 0)),
+            None => false,
+        }
+    }
+
+    /// Whether every cell of `cols` of the row has a zero-vector SAD of at
+    /// most `bound`; false without a reference or outside the grid.
+    #[inline]
+    #[must_use]
+    pub fn sads_within(&self, cols: std::ops::Range<usize>, bound: u32) -> bool {
+        self.blocks.get(cols).is_some_and(|blocks| {
+            blocks
+                .iter()
+                .all(|block| block.sad_prev().is_some_and(|sad| u32::from(sad) <= bound))
+        })
+    }
+
+    /// Whether every 4x4 block of the cells `cols` of the row has a
+    /// zero-vector SAD of at most `bound`, where pre-analysis measured each
+    /// cell's largest 4x4 SAD: `Some` of that exact verdict; `None` where
+    /// it did not, or outside the grid.
+    #[inline]
+    #[must_use]
+    pub fn quads_within(&self, cols: std::ops::Range<usize>, bound: u32) -> Option<bool> {
+        let maxima = self.quad_maxima.get(cols)?;
+        Some(maxima.iter().all(|&max| u32::from(max) <= bound))
+    }
+
+    /// The refined test of cells `64 * word` to `64 * word + 63` of the
+    /// row, one bit a cell (bit `col % 64`; clear outside the grid): the
+    /// cells of a row segment tested together in one branch-free pass
+    /// (each cell's bit is [`Self::all`] of that cell), for a segment with
+    /// many candidates, where testing them one by one costs more.
+    #[must_use]
+    pub fn word(&self, word: usize) -> u64 {
+        let start = word * CELLS_PER_WORD;
+        let Some(blocks) = self.blocks.get(start..) else {
+            return 0;
+        };
+        let blocks = &blocks[..blocks.len().min(CELLS_PER_WORD)];
+        let mut passes = [0u8; CELLS_PER_WORD];
+        // As `all`: no measured change with a drift bound fails closed.
+        match self.diffs.get(start..start + blocks.len()) {
+            Some(diffs) => {
+                for ((pass, block), &diff) in passes.iter_mut().zip(blocks).zip(diffs) {
+                    *pass = u8::from(self.admits(*block, diff));
+                }
+            }
+            None if !self.limit.bounds_drift() => {
+                for (pass, block) in passes.iter_mut().zip(blocks) {
+                    *pass = u8::from(self.admits(*block, 0));
+                }
+            }
+            None => return 0,
+        }
+        // Eight 0/1 bytes to eight bits a multiply: byte i lands on bit
+        // 56 + i, the products of other bytes on other bits.
+        passes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .enumerate()
+            .fold(0, |bits, (index, &bytes)| {
+                let bytes = u64::from_le_bytes(bytes);
+                bits | ((bytes.wrapping_mul(BYTES_TO_BITS) >> 56) << (8 * index))
+            })
+    }
+
+    /// Whether one cell, of signed change `diff`, is refined; branch-free
+    /// (no SAD: not refined).
+    #[inline]
+    fn admits(&self, block: BlockStats, diff: i16) -> bool {
+        let sad = block.sad_prev();
+        sad.is_some() & self.limit.admits(sad.unwrap_or(0), block.sum, diff)
+    }
+}
+
+/// Cells a [`RefinedRow::word`] tests.
+const CELLS_PER_WORD: usize = u64::BITS as usize;
+
+/// Multiplies eight 0/1 bytes into eight bits at the top of the word.
+const BYTES_TO_BITS: u64 = 0x0102_0408_1020_4080;
+
 /// Whether a zero-vector gate bypassed the search of the superblock that
 /// holds the square block of side `1 << log2` at (`col`, `row`) on that
 /// size's grid ([`SbSearch::is_bypass`]).
@@ -512,11 +745,16 @@ impl PreAnalysis {
     #[must_use]
     pub fn from_blocks(blocks: Grid<BlockStats>, static_share: f32) -> Self {
         let scene_sads = blocks.cells().iter().map(BlockStats::sad_prev).collect();
+        // No signed change: a fixture's SADs read as noise, never as drift.
+        let reference_sum_diffs = Some(vec![0; blocks.cells().len()]);
         Self {
             blocks,
             macroblock_energy: Grid::filled(0, 0, 0),
             static_fraction: static_share,
             scene_sads,
+            refined: crate::refined::RefinedRule::default(),
+            reference_sum_diffs,
+            reference_quad_maxima: None,
             row_marks: None,
             chroma_mark: None,
             chroma_cells: None,

@@ -275,6 +275,7 @@ impl<B: CodecBackend> Encoder<B> {
             in_frame_offsets: Vec::new(),
             still,
             frame_quantizer: 0,
+            static_evidence: crate::static_evidence::StaticEvidence::default(),
             force_keyframe: false,
             forced_quantizer: None,
             key_offsets: None,
@@ -724,12 +725,26 @@ pub(super) fn frame_analyzer(
     // (`hold.rs`, "Decision").
     analyzer.set_row_marks(crate::hold::holds_frames(config));
     analyzer.set_search_config(analysis.search_config());
+    analyzer.set_refined_fractions(
+        analysis.refined_step,
+        analysis.refined_luma,
+        analysis.refined_drift,
+    );
     analyzer.set_still_config(StillParams::from_overrides(&config.params).still_config());
-    // The static skip's SAD form reads the chroma cells pre-analysis
-    // measures (`nc_analysis::chroma_cells`), where the preset runs it
-    // (`decision.static_skip`; the early test's own form reads frequencies).
+    // The static skip's SAD form and the refined fast path's chroma veto
+    // read the chroma cells pre-analysis measures
+    // (`nc_analysis::chroma_cells`), where the preset runs either
+    // (`decision.static_skip`, `decision.refined_skip`; the early test's own
+    // form reads frequencies).
     let decision = DecisionParams::from_overrides(&config.params);
-    analyzer.set_chroma_cells(decision.static_skip > 0.);
+    analyzer.set_chroma_cells(decision.static_skip > 0. || decision.refined_skip >= 0.5);
+    // The refined rule's drift bound reads the signed changes: measured only
+    // where the fast path can read the rule with a drift bound (at 1 the
+    // bound is |diff| <= SAD, which always holds: the SAD kernel alone).
+    analyzer.set_sum_diffs(decision.refined_skip >= 0.5 && analysis.refined_drift < 1.0);
+    // The fast path's hot-4x4 test reads each cell's largest 4x4 SAD:
+    // measured only where the fast path is on.
+    analyzer.set_quad_maxima(decision.refined_skip >= 0.5);
     Some(analyzer)
 }
 

@@ -1083,7 +1083,7 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/aq.rs:apply_periodic_key_aq` | Residual | how well does the reference predict each block in place? |
 | `nc-encoder/src/aq.rs:bit_weight_of` | Residual | what is left to code of the block at the zero vector? |
 | `nc-encoder/src/aq.rs:cells_to_code` | Residual | what is left to code of each block at the zero vector? |
-| `nc-encoder/src/decision.rs:is_static` | Scene | did none of the block's cells change beyond the noise? |
+| `nc-encoder/src/decision.rs:is_static` | Residual | would this coding's quantizer leave every cell as it is? |
 | `nc-encoder/src/encoder/block_plan.rs:cadence_depth` | Scene | how does the picture move, and how much of it is static? |
 | `nc-encoder/src/encoder/block_plan.rs:plan_blocks` | Scene | which blocks have been still for several frames? |
 | `nc-encoder/src/encoder/block_walk.rs:sub_block_vectors` | Residual | the 8x8 field's vectors, as search seeds. |
@@ -1103,6 +1103,7 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/encoder/label_coding.rs:record_leaf_label` | Residual | how did the search treat this superblock? |
 | `nc-encoder/src/encoder/picture_coding.rs:code_frame` | Residual | which superblocks did the search leave at the zero vector? |
 | `nc-encoder/src/encoder/picture_coding.rs:code_frame` | Scene | is the camera still? |
+| `nc-encoder/src/encoder/picture_coding.rs:code_picture` | Residual | the refined limit at this coding's own step (the owner's "at the current QP"; `nc_analysis::refined`). |
 | `nc-encoder/src/encoder/picture_coding.rs:code_picture` | Scene | how far did the camera move? |
 | `nc-encoder/src/encoder/picture_coding.rs:frame_inputs` | Scene | which blocks have been still for several frames? |
 | `nc-encoder/src/encoder/rate_plan.rs:frame_plan_with_rc_key` | Scene | how does the picture move (the QP cadence's motion gate)? |
@@ -1440,6 +1441,481 @@ is still at its zero term. No pass of its own, on every searched frame. Its thre
 layer propagation, base MC concentration, first-key refinement (fast loops on the old units
 above: propagation better on all 8 arms, base MC better or flat on 6, first-key mixed within
 noise).
+
+## The cheap hot-4x4 certificate (work/fastpath-merged, 2026-12-04 night)
+
+**What.** One plane-agnostic row kernel, `Dsp::sad_quad_max_8x8_row(src, rf, sads, quad_max,
+ref_sums: Option<..>)` (scalar, AVX2 (AVX-512 inherits), NEON, SIMD128; checkasm; replaces
+`sad_ref_sum_8x8_row`): per 8x8 block the SAD, the largest of its four 4x4 SADs and optionally
+the reference sum, from the same loads. AVX2 interleaves two rows four bytes at a time
+(`vpunpck{l,h}dq` of source and reference) so one `vpsadbw` sums a half-block over both rows:
+the same `vpsadbw` count as the plain row kernel plus four unpacks a row pair; NEON/SIMD128
+split their pair-sum accumulators at row 4. Pre-analysis stores the maxima per luma cell
+(`PreAnalysis::reference_quad_maxima`) and per chroma cell (`ChromaCells::with_quad_maxima`)
+only where `decision.refined_skip` is on (`Analyzer::set_quad_maxima`); off runs the old
+kernels. The refined offer (`Encoder::stored_verdicts`) then decides the hot-4x4 luma test and
+the chroma 4x4/DC test exactly from stored values: no sample read except where a unit has no
+stored chroma (NV12 input, edge units) or a block's class bound differs from the frame's.
+Debug builds assert each stored verdict equals `static_test::within_limits` on the samples;
+unit tests `the_stored_{luma,chroma}_verdict(s)_are_the_sample_tests_own` (2000 random trials
+each, bound at the maximum and one below it, concentrated sign-cancelling pairs).
+
+**Why not maxdiff (A) or maxdiff-vs-mean (A2).** Measured on 91e067d8b's luma candidates
+(throwaway log, H.264 veryfast, 60 f, rung 800): the exact 4x4 test refuses only 1.1 % (otw283),
+2.4 % (hospital), 0.3 % (dancers), 0 % (crowd17) of the blocks it reads, all noise just past
+the bound (worst max-quadrant / bound 1.35-1.7). Of the sample-tested blocks (A) 16 x maxdiff
+<= bound certifies 12.4 % / 3.8 % / 38 % (per-cell 16 x maxdiff / bound is mostly 0.75-2.0).
+(A2) maxdiff <= k x SAD/64 + c: k=3,c=1 passes 4 % / 14 % / 40 % and wrongly passes 1.8 % /
+7.7 % / 12.5 % of the refusals; k=4,c=1 65 % / 77 % / 89 % with 41 % / 65 % / 25 % wrong;
+k=5,c=2 94 % / 98 % / 99 % with 79 % / 96 % / 63 % wrong. A2 is a shape test and these
+refusals are noise-shaped, so it either leaves most blocks on samples or passes most of what
+the test refuses. (B) decides 100 % with no wrong verdict and costs no more than (A) would.
+
+**Review (astra-review-fastpath-merged-2-20261204) answered.** 1 (High, fixed, test): stored
+chroma is accepted unread only from the cells' largest 4x4 SADs (exact) or, without them, at
+one AC bound (`static_test::chroma_settled`); `a_sign_cancelling_chroma_pair_in_one_4x4_is_coded_as_without_the_path`
+(ordinary skips off) fails on the old rule (amplitude 24: pair 4x4 SSE 1152 with the path vs
+234 without; 32: 2048 vs 224) and passes now. At amplitude 16 (4x4 SAD 32) the path copies the
+pair (SSE 512 vs 148): the pair is within the codec's own chroma 4x4 bound, so the sample test
+passes it too; the bound's limit, not this path's (left out of the test; open). 2 (High): the
+three preset pins are tagged `Unscreened:` with the stale screen numbers removed. 3 (Medium,
+fixed): the faint-edge test also judges the edge's own columns in both arms (contrast missing
+where it is, left where it was, within 2 levels of the full path); the full path itself lags
+the edge a frame at QP 28 (frame 16: contrast -8.1 where it is, 18.6 left behind, in both
+arms), so the oracle is the full path, not the source. The hot / hot-1 boundary is in the unit
+test. 4 (Medium): the reference-sum scratch is now allocated only when measured; the other
+points (a superblock fetch after a refined accept, open bounds in the fused kernel, the walk's
+flag tests) are not changed: the claim stands as "off: streams identical to main, cost
++0.1 %" (below), not "runs main's code". 5 (Low, fixed): a missing bound returns
+`SkipVector::Unknown`.
+
+**Measured** (frame_cost, H.264 veryfast, 60 frames, rung 800, whole-encode instructions vs
+main c5c1834a6; binaries `scratch/fastpath-cost/bin/`; F4 = no guard, F11 = 91e067d8b sample
+guard, Q0 = luma certificate only, Q1 = + chroma at one bound, Q3 = this head):
+
+| clip | F4 | F11 | Q0 | Q1 | Q3 | bytes main / Q3 |
+|---|---|---|---|---|---|---|
+| fit_static_otw283 | -24.56 % | -16.55 % | -21.24 % | -17.99 % | -21.52 % (T0 -24.21 %) | 227,960 / 227,613 |
+| pool_meva_hospital_g301 | -18.52 % | -9.41 % | -14.38 % | -11.59 % | -15.09 % (T0 -17.11 %) | 74,722 / 74,650 |
+| crowd_mot17_09 | +0.01 % | +0.06 % | | +0.80 % | +0.77 % | 237,982 / 237,839 |
+| pool_ducks_take_off_pristine | +0.95 % | +0.65 % | | +1.12 % | +1.17 % (streams identical) | 251,196 |
+| pool_dancers | | | | +2.73 % | -0.03 % | 200,729 / 200,569 |
+
+Streams (local encodes, same command): Q0 identical to 91e067d8b on otw283, hospital, crowd17,
+ducks, dancers (the luma certificate gives the sample test's verdicts); Q3 identical to Q1
+(the chroma maxima give the sample test's verdicts); Q3 differs from 91e067d8b on otw283 and
+hospital only by finding 1's fix (227,610 -> 227,613 bytes on otw283). Off
+(`decision.refined_skip=0`): faster ducks +0.12 %, crowd17 +0.10 % (frame_cost, 30 f), streams
+identical to main at faster and medium on otw283, crowd17, ducks.
+
+**Kernel cost** (1080p moving clip, T0, a frame): luma with sums 341 k + chroma 134 k + 14 k
+dispatch = 489 k against main's `sad_8x8_row` 235 k and 91e067d8b's `sad_ref_sum` 223 k +
+chroma `sad_8x8_row` 79 k: +187 k over 91e067d8b, the main part of ducks' and crowd17's
++0.5 points since F11 (T2 frames +2.0 % / +1.2 %). checkasm bench (ns per 1884-wide row,
+AVX2): `sad_8x8_row` 219, quad max 308, quad max + sums 393.
+
+**Next.** The moving clips pay the maxima on every frame although the offer only runs on a
+still camera: measuring them only for frames the encoder expects to code on the refined rule
+(the last still-camera verdict at pre-analysis time) would bring crowd17 / ducks back to
+F11's level. Not run: NEON and SIMD128 checkasm (aarch64 and wasm32 clippy -D warnings pass;
+x86 AVX2 / AVX-512 checkasm ok, 5,551,837 cases each).
+
+## Off costs nothing, the hot-4x4 guard (work/fastpath-merged @ 91e067d8b, 2026-12-04 evening)
+
+**Off == main in cost.** Line-table callgrind of main and the branch (builds: `CARGO_TARGET_DIR=
+target-lt CARGO_PROFILE_GATE_DEBUG=line-tables-only`, binaries `scratch/fastpath-cost/bin/MLT`,
+`F5L`/`F6L`; normalise the job paths when diffing, `report --by line`): the measurer's
+`bilinear_window` had fallen out of line (+130 k a T0 frame, now `#[inline]`), the walk carried an
+optional source and a closure (now main's walk; the refined ask is one out-of-line call made only
+under the refined rule), the coded-block evidence write sits behind one flag. Switch off vs main
+(30 frames, streams identical): H.264 faster ducks -0.06 %, crowd17 -0.13 %; H.264 medium crowd17
+-0.06 %; HEVC faster -0.33 %; AV1 veryfast -0.29 %.
+
+**Finding 3 fixed** (`a_faint_edge_moving_inside_a_cell_is_not_left_behind` enabled, passes): no
+4x4 luma SAD past the early test's reject bound (3 x the codec's 4x4 bound, `hot_4x4_bound`) is
+copied. A unit whose every cell SAD is within it is sample-free (`StaticEvidence::luma_clean`);
+the rest take one fused macroblock test (`static_test::within_limits`) in the run offer where the
+whole source is at hand. Measured dead ends: the codec's own 4x4 bound (1x) failed nearly every
+static block (otw283: no refined copy left, T0 +18 % vs main); declining unclean cells at 3x left
+none either (+2.6 %). The guard costs the static clips about 8-9 points of their gain.
+
+**Table** (frame_cost --labels, H.264 veryfast, 60 frames, rung 800, whole encode vs main
+c5c1834a6; bytes main/cand; psnr-y T0 main/cand): otw283 -16.55 % (227,960/227,610; 33.57/33.56),
+hospital -9.41 % (74,722/74,650; 38.62/38.62), drone roundabout c004 -11.61 % (295,136/295,101;
+38.03/38.04), crowd17 +0.06 % (237,982/237,839; T2 27.63/27.62), pp22 -1.09 % (229,799/230,083;
+39.36/39.37), narrator -0.82 % (84,249/84,085; 33.55/33.54), dark call -1.88 % (224,898/224,242;
+40.79/40.79), ducks +0.65 % (identical streams: the evidence, kernel and ask on a still-camera clip
+whose blocks never qualify). preset_identity (`--strip-metadata`) vs main: 364/387; the 23
+that differ are H.264 veryfast (7), faster (8), fast (8).
+
+## Rebased, review fixes, landing shape (work/fastpath-merged @ e71a5345a, 2026-12-04 evening)
+
+Rebased on main c5c1834a6 (settled squares kept: the planner reads main's `settled`, the
+branch's `copies` field is gone; the refined rule decides only the fast path's accept), the
+evidence agent's row-pass `begin` cherry-picked (33a80b195). Binaries
+`~/nanocodec-data/scratch/fastpath-cost/bin/F4` (= e71a5345a), main
+`~/nanocodec-data/charts/builds/c5c1834a`; script `fc3.sh`, logs `r/`.
+
+**Correctness review (`~/nanocodec-data/work/astra-fastpath-correctness-review-20261204.md`).**
+1 (High, fixed, test): a light/regular class switch is one engine method
+(`Encoder::use_light_params`) that forgets the static bound caches. 2 (High, fixed, test):
+`decision.refined_skip` and `analysis.refined_{step,luma,drift}` are refused as `nonbase.`
+settings (the analyzer takes them once): no frame role can enable the path or the drift bound
+differently, so the signed-change request (ordinary settings) covers every role (the light
+overlay already refused the switch). 3 (Medium, OPEN): `a_faint_edge_moving_inside_a_cell_is_not_left_behind`
+(ignored, in `refined_fast_path.rs`): a +-12 two-column edge moving inside a macroblock passes
+the cell SAD with a cancelling signed sum; worst 8x8 luma SSE 3-4x the path off. The colour
+ramp test passes. Fix options: a hot-4x4 term from the analysis (`sad_quads_8x8_row` against
+the reference, a kernel change in every ISA, re-fit), or a sample 4x4 luma test on the accept
+(gives up part of the static clips' gain). 4 (Low, fixed, test): a skip-run member is a zero
+candidate only on the codec's confirmed zero vector (a leaf still is; `arm_skip` decides).
+5 (cost): an empty flush forgets nothing; a flush forgets only a refusal.
+Astra's regression item 4: the leaf reads the scene flag lazily (`SceneStatic`), after the
+refined and noise offers.
+
+**Measured** (frame_cost, H.264 veryfast, 60 frames, rung 800, whole encode, F4 vs main
+c5c1834a6; bytes base/cand): otw283 -24.56 % (227,960/227,258), hospital -18.52 %
+(74,722/74,647), crowd17 +0.01 % (237,982/237,839), pp22 -2.45 % (229,799/230,102), narrator
+-1.53 % (84,249/84,457), dark call -2.58 % (224,898/224,211), ducks +0.95 % (identical streams).
+Switch off (decision.refined_skip=0, 30 frames, streams identical to main): H.264 faster ducks
++0.31 %, crowd17 +0.30 %; HEVC faster crowd17 -0.28 %; AV1 veryfast crowd17 -0.25 %.
+preset_identity (F3, `--strip-metadata`) vs main: 364/387, the 23 that differ are exactly H.264
+veryfast, faster, fast.
+
+**Left on ducks (T0, per frame, F3):** `static_skip_test` +375 k, `code_picture` +215 k,
+`refined_static` 96 k (not inlined), `note_coded_block` 69 k; the cell-diff kernel is net
+-21 k against main's `sad_8x8_row` + `sad_prev` (no gating needed on this clip). Line tables
+now build (`CARGO_TARGET_DIR=target-lt CARGO_PROFILE_GATE_DEBUG=line-tables-only`, F3L);
+`frame_cost.py report DIR --by line` needs line tables on both arms to give deltas.
+
+**Landing shape:** engine default off; on at H.264 veryfast, faster, fast (one range from the
+fast end, `Codec reason:` in each file); checks: monotone and uniform pass. Pre-existing on
+main: two VVC roundtrip tests panic in `Block::log2_size` on a rectangle (`skip_candidate`).
+
+## The fast path after the slow pan: drift bound, scene-flag readers, one ask (work/fastpath-merged @ 0e256b653, 2026-12-04 afternoon)
+
+Handover for the next agent. Branch on main 6309d6349 plus 25fe42a79 (cherry-picked; a
+rebase onto c5c1834a6 conflicts with main's settled squares in `partition_plan.rs` /
+`picture_coding.rs`: the planner's `copies` field this branch deletes meets main's new
+`settled` field). Pinned binaries `~/nanocodec-data/scratch/fastpath-cost/bin/` (main6309,
+H6 = 0e256b653); frame_cost runs `fc2.sh` / `off2.sh` there.
+
+**What changed since 050ee8ae5.**
+- Drift bound (c621da426): a cell is refined only if `|source sum - reference sum| <= 0.33 x
+  its refined limit` (`analysis.refined_drift`; 1 = off). The signed sums come from the
+  cell-diff kernel (cherry-picked 1b07a5e17, `Dsp::sad_ref_sum_8x8_row`), read beside the SAD
+  in `RefinedRow::get`. Slow-pan test green; a ratio form (|diff|/SAD) was rejected on
+  reasoning: it would refuse clean static cells whose small change is a DC offset of the
+  reference's coding. m = 0.33 only tried; {0.25, 0.5} not yet.
+- Off = off (9b142829d): sums measured only where the fast path and a drift bound are on
+  (`Analyzer::set_sum_diffs`), otherwise the SAD kernel alone. Fail closed (1c42ba95e): with
+  the bound on and no sums (a frame role enabling the fast path where the encoder's settings
+  do not) no cell is refined.
+- Scene-flag readers (4406457d4, owner-approved): `decision::is_static` is main's scene flag
+  for the planner, early offer, RD split, labels and the skip run; `decision::refined_static`
+  decides only the fast path's accept. Reading the refined rule everywhere had taken main's
+  free early offer from scene-static blocks (crowd17 T2 about +0.5 M instructions a frame).
+- One ask (4406457d4, 77481a75a, 43de0a979, 30f9e43b9; Astra's static-regression review):
+  `RefinedOffer` (accepted / declined with the skip vector it derived / needs chroma),
+  `SkipVector` derived once; the refined decision asked once a macroblock and remembered for
+  its leaf (`EarlyStatic::note_refined`, forgotten at a coding's start and a run flush); the
+  scene's flag computed only for the ordinary run offer; a member waiting on chroma samples
+  finishes them before the ordinary gate (this last one can change run membership).
+- Evidence (the evidence agent's a5a60c4ec, 53fca098f): empty row segments rejected before
+  any refined test; neighbour state tracked only for units a candidate reads.
+
+**Measured** (frame_cost, H.264 veryfast, 60 frames, rung 800, whole encode vs main 6309d6349;
+psnr-y the encoder's own, T0 base/cand): otw283 -22.92 % (bytes -0.31 %, 33.57/33.56 dB),
+hospital -17.61 % (-0.10 %, 38.62/38.62), crowd17 +0.22 % (-0.06 %, T2 27.63/27.62), pp22
+-1.51 % (+0.13 %), narrator -1.20 % (+0.25 %), dark call -2.07 % (-0.31 %), ducks +1.07 %
+(streams identical: pure machinery). Switch off (4406457d4, streams identical): H.264 faster
+ducks +0.03 %, crowd17 -0.09 %; HEVC faster -0.35 %; AV1 veryfast -0.39 %. The intermediate
+heads showed the static loss Astra explained: ce47a1301 paid a scene scan and two refined
+asks per accepted member (otw283 -17.7 %).
+
+**Left (ducks T0, instructions a frame):** `code_picture` +228 k (not attributed: the gate
+binary has no line tables; a `CARGO_PROFILE_GATE_DEBUG=line-tables-only` build on the box
+failed, not looked into), `static_skip_test` +84 k, `refined_static` 70 k (not inlined:
+emitted once as `refined_static::<Av2Backend>`), `note_coded_block` 68 k, the kernel net
++67 k (cell-diff agent: needs <= ~20 k), `note_refined` / `refined_of` 41 k (not inlined).
+Then: m in {0.25, 0.33, 0.5}; landing shape (default off in the engine, on in veryfast only
+until screens), preset_identity, monotone / uniform checks, ledger entry.
+
+## The refined fast path merged: cost, off == main, the slow pan (work/fastpath-merged, 2026-12-04)
+
+Handover for the next agent on `work/fastpath-merged` (rebased on main 0a1dffede; the
+correctness commits of work/fastpath-luma-main, the cost commits, the tests agent's three
+test commits). Binaries pinned in `~/nanocodec-data/scratch/fastpath-cost/bin/` (main2 =
+0a1dffede, base573 = 573b0c59e, R2 = 83813e7fe, the head's tree but one comment).
+
+**State.**
+- Cost commits (stream-identical): one eligibility pass per unit of the smallest block
+  (`static_evidence.rs`: H.264 the macroblock, others the 8x8 cell; the 16x16 zero
+  vector read first, then each cell's refined test); one `is_static` per macroblock shared
+  by the two run offers; coded cells tracked only in unit rows that hold, or sit above, an
+  eligible unit; the journal only after a trial's first mark; a one-unit block reads one
+  flag; `coded()` plain writes without a trial; refined limits kept per quantizer.
+  H.264 veryfast, fast path on, vs 573b0c59e (b858f158c): ducks T0 -1.84 %, dark call
+  -1.39 %, streams identical. c8i screen of b858f158c, veryfast: IMPROVES, 63 clips, dJ
+  +0.37 %, dCPU -4.00 %, score -1.03 [-2.06, -0.15].
+- A moving-camera frame reads the scene rule (stream-changing, coordinator decision).
+- Off == main: with the refined rule not in force nothing is built and `is_static` reads
+  the scene flags as main does. `preset_identity --strip-metadata --new-param
+  decision.refined_skip=0` vs main: 387/387 (without `--strip-metadata` 9 H.264
+  veryfast streams differ only in the SEI options text: any `--param` labels the preset
+  "medium"). Switch off, 30 frames: H.264 faster ducks -0.10 %, crowd17 -0.27 %; HEVC
+  faster -0.17 %, AV1 veryfast -0.21 % (crowd17).
+- Not stream-identical by design, so left as they are: the ordinary run offer still asks
+  the refined test again (it may fall back to the chroma samples); the leaf still asks
+  `is_static` again (a run flushed between can turn a neighbour from pending to copy);
+  the early superblock offer still asks the skip vector at the superblock.
+
+**Open: the slow pan (`a_slow_pan_keeps_no_more_luma_error_with_the_fast_path`, enabled,
+fails).** Diagnosis (temporary prints, removed): every frame the camera is judged still,
+all 16x16 analysis vectors are zero, the scene flag is static on every cell (a 1-sample
+shift of a smooth gradient is under its threshold), and 836-960 of 960 cells pass the
+refined SAD limit (~4.8 a sample at QP 28) while the reconstruction drifts 2-4 a sample
+coherently. The fix decided (coordinator, 2026-12-04): a per-cell bound on the signed
+mean difference source - reference reconstruction as part of the refined test,
+|sum_diff| <= m x step x 64 (m a registered parameter, well below the SAD fraction,
+~0.05-0.1; also bounded relative to the cell's mean luma like the SAD limit). The data
+comes from work/cell-diff (the zero-SAD row kernel also yields the per-cell signed sum,
+i16, stored beside the zero SAD). Wire it in `begin`'s pass (`RefinedRow::get` beside the
+SAD test, no second pass); check the slow pan passes, the dark call and the coherent
+exposure/gain clips lose less, and otw283 / hospital keep their gain.
+
+**Open: tooling.** frame_cost on the build box hung twice on pool_lowlight_bdd100 (the
+encoder blocked opening its input FIFO, no feeder): fix in `tools/dev/frame_cost.py` on
+main (fail when the feeder is missing or exits, a no-progress watchdog), with a test. Until
+then measure bdd on the PC (it ran fine there).
+
+**Open: landing shape.** `decision.refined_skip` default off in the engine, on only in the
+H.264 preset files whose screens pass (veryfast passes; faster pending a screen with it
+on); ledger entries for each commit above.
+
+## The refined rule: the coding side's static decision (static-rule, 2026-12-03 evening)
+
+**What.** The search's static bypass (`motion.rs`, and the `GateCell::Noise` cell's "moving"
+filter in `motion/zero_sads.rs`), the planner's static node, the static skip's offer
+(`static_skip.rs`, `skip_run.rs`), the RD split's static node and the label column all read one
+predicate, `Residual::all_refined` (`nc_analysis::refined`): a block is refined when its 8x8
+zero-vector luma SAD against the RECONSTRUCTION is within `RefinedRule::at(step)`, that is
+`64 x clamp(max(f x step, 3 x 1.128 x sigma_L), 1, 10)`, `f` = `analysis.refined_step` (engine
+default, no pins). Owner: "static skip should only happen on 'fully refined' BG"; "fully refined
+means it would not be chosen to be improved at the current QP anyway". The scene's static flag
+stays for the scene's readers (static share, still map, structure, noise, gate-net evidence);
+`Scene::all_static` is gone.
+
+**Which step.** Coding readers: the step of the coding in progress (`Encoder::coding_refined`,
+set in `code_picture`, recodes included). The search runs before rate control, so its bypass
+reads the last step coded at the same rate position (`Encoder::rate_position`: the cadence role
+of a flat stream, the temporal layer's role in a layered one). Measured forecast error (rate
+log, medium, 3 clips): previous frame 30-36 AV1 qindex / 1.2-2.5 H.264 QP; same cadence
+position 5-10 qindex.
+
+**When the two disagree** (64x64 superblocks, share of all, 3 clips at medium): AV1 search-only
+3.5 %, coding-only 3.6 % (both 56.9 %); HEVC 7.9 / 8.2 % (36.8 %); H.264 4.1 / 4.4 % (22.9 %).
+Search-only: the bypassed superblock is coded from its zero-vector data and may split and code a
+residual. Coding-only: a searched superblock becomes a static node at its searched vectors. Both
+are safe.
+
+**Noise floor at the level.** The floor is the scene's static limit per level sample read per
+luma sample (motion keeps its size through the 2x2 mean). Stated in luma noise (x 2 sigma_L) it
+admitted a slow pan under noise as refined, the bypassed superblocks fed the noise estimate the
+pan and the estimate rose with its own floor (`a_pans_motion_is_not_read_as_noise` failed).
+
+**Measured (cand2 = f 0.15, against main 19a5e5d4f / 525b49e91).**
+
+| check | H.264 medium | HEVC medium | AV1 medium | AV1 slower |
+|---|---|---|---|---|
+| instruction loop (16 clips) score | -1.20 (dCPU -5.35 %) | +0.67 [+0.06, +1.46] | +0.14 (dCPU +0.51 %) | -0.16 (dJ -0.47 %, dCPU +3.93 %) |
+| c8i screen, stage 1 | DOES NOT IMPROVE: dJ +1.51 %, dCPU -5.98 %, +0.20 [-0.32, +0.81] | | | |
+
+The screen's loss sat on slow-motion calls (+3 to +7 %), pans, handheld, low light. At the
+benchmark's rates the limit sat at the clamp's 10 per sample most of the time (median coding
+limit per sample: H.264 crowd QP 43 10.0, chirla 6.0; HEVC 10.0 / 6.7; AV1 10.0 / 7.5): 0.15 x
+step is too loose. The gate proof (planner-fit, H.264 r800) fits `recon/step` near 0.022.
+
+Tighter fractions, loop scores against cand2 (composite against main in brackets):
+
+| f | H.264 medium | HEVC medium | AV1 medium | AV1 slower |
+|---|---|---|---|---|
+| 0.05 | +0.32 (-0.88) | -0.35 (+0.32) | -0.11 (+0.03) | +0.42 (+0.26) |
+| 0.025 | +1.74 (+0.54) | -0.26 (+0.41) | -0.06 (+0.08) | +0.52 (+0.36) |
+
+A plain step fraction does two jobs (reject still blocks whose reference is coded coarser than
+this frame; admit truly refined background) and no value wins at every rung; the reference-error
+form (the gate proof's `refined`) separates them. cand1 (previous frame's step, noise floor in
+luma units): AV1 medium whole pool dJ +0.37 % [+0.18, +0.56].
+
+### cand6: state and next step (static-rule agent, 2026-12-03 21:35; a fresh agent takes over)
+
+**Candidates on `work/static-rule`** (none landed; base fd0fa8657):
+
+- cand1: f 0.15 on the previous frame's step, noise floor in luma units: AV1 medium whole pool
+  dJ +0.37 %; the luma floor made a noise-estimate loop (fixed in cand2).
+- cand2 (6806a2495): f 0.15, coding readers at the coding's step, search at the rate position's
+  last step, level noise floor: H.264 medium c8i screen DOES NOT IMPROVE (dJ +1.51 %, dCPU
+  -5.98 %, +0.20 [-0.32, +0.81]); the limit sat at the 10-per-sample clamp.
+- f 0.05 / 0.025 arms: no fraction wins everywhere (table above).
+- cand3r (ab918c3af): step weighted by reuse (0.025, x6 unreferenced): never measured.
+- Reference-error form: the helper's commits (578afbdaf, 5739f5dd2), `analysis.refined_ref_error`
+  default off (with the error subtracted the SAD test is implied by the plain one; the MSE
+  bound added no recall in the AV1 fit).
+- cand4 (0aa9f6fec): + left/top neighbours coded as copies (`coded_copies.rs`), search
+  bypass also needs zero analysis vectors around. Not measured (superseded at once).
+- cand5 (7a0041467): + zero best per 8x8 cell: static area collapsed in the encoder
+  (chirla medium 77 -> 13 %), instructions +5 to +26 %: per-8x8 vectors on still blocks are
+  often a sample off zero, and the stricter bypass cascaded.
+- **cand6 (63e0d6843, HEAD)**: `decision::is_static` = refined at 0.1 x the coding's step
+  (x1.5 on unreferenced frames) AND zero is the analysis' best vector at the block's own field
+  size AND left/top cells coded as zero-vector copies (not yet coded: 16x16 analysis vector
+  zero); search bypass on refined (forecast step) alone.
+
+**Offline evidence** (H.264 whole-pool skip records; scripts `signals.py`, `widen.py`,
+`smooth.py`, tables `pool-signals.txt`, `pool-widen.txt`, `pool-smooth.txt` in
+`~/nanocodec-data/scratch/static-rule/`): A (SAD vs step) alone tops out at 86-88 %
+precision; + codec skip vector zero: 98 % at 0.05 x step, loss 0.08 %; + zero best (the MB's
+16x16 analysis vector): loss 0.02-0.04 % at 0.1 x step, recall 35-52 %; previous-frame copy
+and absolute limits add nothing; smooth path at the skip vector <= 0.05 x step: 7 % of area,
+98 % residual-free in main, loss 0.01 %.
+
+**cand6 in the encoder** (`frame_cost --labels`, H.264, 60 frames, main fd0fa865 vs cand6;
+logs `~/nanocodec-data/scratch/static-rule/fc-cand6/`): luma MSE and bytes level on all eight;
+whole-encode Ir medium: crowd_mot17_09 +2.4 %, pan_jaad_0127 +2.2 %, chirla -0.7 %, darklight
+call +0.6 %; veryfast +5.0 / +4.6 / -2.3 / +3.2 %. Static-offered area on T0, main -> cand6:
+chirla 77 -> 16 % (medium) / 23 % (veryfast), crowd 30 -> 23 %, pan 18 -> 10 %, darklight
+44 -> 19 %; on unreferenced T2 frames cand6 offers more (darklight 48 -> 68-77 %). Safe on
+quality, but recalls less than main's scene flag on referenced frames, so CPU rises.
+
+**Next** (the coordinator's brief to the successor): widen under the quality budget (owner:
+"sufficiently close that quality is not impacted", the widest rule whose mistakes stay
+within about 0.05 % J): the noise floor on A now that motion evidence guards slow pans
+(chirla at QP 28: 0.1 x step is 1.6 per sample), and the neighbour form (separate whether
+A or the coded-neighbour condition, which can cascade, limits recall). Then loops, the c8i
+screens at H.264 medium and veryfast, identity list, conformance, landing.
+
+**In flight when handed over:** instruction loops of cand6 against fd0fa8657 at H.264 medium,
+H.264 veryfast, AV1 medium, HEVC medium (logs `fl6-*.log` in the scratch directory; they were
+waiting on the release build). The smooth path is the static-path agent's
+(`decision.refined_skip`, branch static-path) on this predicate.
+
+### cand7: the chosen rule (static-rule successor, 2026-12-03 22:00)
+
+**Rule** (`decision::is_static`, commit 7c51e2f96): `Residual::block_refined`, the block's summed
+zero-vector SAD against the reference's reconstruction within `0.3 x step` per sample at the
+coding's step (clamp 1..10 per sample, the block's own size, not every 8x8 cell), AND the left
+and top cells coded as zero-vector copies (cells not yet coded: their 16x16 analysis vector
+zero), AND every 16x16 analysis vector the block covers zero. One fraction for every frame.
+Removed: `analysis.refined_unreferenced_gain`, the reference-error form
+(`analysis.refined_ref_error`, `coded_error.rs` in both crates). The search bypass keeps the
+per-cell `all_refined` at the forecast step (a small mover inside a superblock is searched).
+
+**Offline table** (`~/nanocodec-data/scratch/static-rule/grid.py` -> `pool-grid.txt`; whole-pool
+H.264 skip records, medium, referenced frames, motion = codec skip vector zero and analysis
+16x16 vector zero; area / recall / J loss of the mistakes, family halves in brackets):
+
+| neighbours | f 0.1 | f 0.2 | f 0.3 | f 0.4 |
+|---|---|---|---|---|
+| none | 23.7 / 38.3 / 0.020 | 32.6 / 51.4 / 0.115 | 34.7 / 53.5 / 0.197 | 35.3 / 53.8 / 0.249 |
+| coded copies | 22.2 / 36.3 / 0.002 | 29.6 / 48.0 / 0.028 | 30.8 / 49.7 / 0.041 (0.040 / 0.042) | 30.9 / 49.8 / 0.044 |
+| analysis zero | 17.3 / 28.0 / 0.003 | 24.4 / 38.8 / 0.044 | 26.2 / 40.8 / 0.088 | 26.7 / 41.0 / 0.119 |
+
+Veryfast, coded copies: f 0.2 40.5 / 60.3 / 0.045 (0.039 / 0.053), f 0.25 41.3 / 61.3 / 0.053,
+f 0.3 41.5 / 61.6 / 0.058 (0.052 / 0.066), f 0.4 41.6 / 61.7 / 0.061: 0.3 sits at the bar's edge
+there (0.25 would be 0.053); kept at 0.3 for one value, the screen decides.
+
+Unreferenced frames: recall stops rising at 0.15 x step, J loss <= 0.008 % (coded form) at any
+f. A per-sample floor of 1..3 changes nothing above f 0.15. The encoder's level noise estimate
+(gate-records `frame_noise_sigma`) is near 0 on most clips (static_chirla 0.0), so a noise floor
+never binds. Static chirla at f 0.1: A passes 41 % of the area, analysis zero 85 %, skip zero
+100 %: the step fraction was the limit there; on crowd, pan and the dark call the motion
+evidence limits (area flat from f 0.15).
+
+**Real encoder** (frame_cost --labels, H.264 medium, 60 frames; cand6 + `analysis.refined_step`
+against main fd0fa865): static-offered on T0, chirla 69.0 % at 0.3 and 75.4 % at 1.0 (main
+77.2 %), MSE identical; crowd 31.6 % (30.1), pan 14.7 % (18.0), dark call 48.6 % (44.1). But
+instructions rose even at 1.0 (chirla +1.95 % with 96 % of the area bypassing the search): the
+predicate's own reads cost ~3.2 M Ir per T0 frame (4.8 %).
+
+**cand7 in the encoder** (7c51e2f96 against main 0c909e41, same tool; logs `fc8-*.log` in the
+scratch directory). Static-offered on T0 (main -> cand7), medium / veryfast: chirla 77.2 ->
+71.9 / 76.5 %; crowd 30.1 -> 32.9 / 36.7 %; pan 18.0 -> 14.5 / 16.7 %; dark call (T0) 44.1 ->
+49.7 / 59.0 %. Luma MSE level (chirla 9.84 -> 9.83, crowd 46.95 -> 47.05, pan medium 36.93 ->
+36.94; pan veryfast 43.09 -> 43.44 at 0.4 % fewer bytes; dark call medium 4.47 -> 4.54 at 1.1 %
+fewer whole-stream bytes). T0 instructions, medium: crowd +0.1 %, pan +1.1 %, chirla +1.4 %,
+dark call -3.0 % (whole encode -11.6 %); veryfast +2.8 / +3.6 / +6.0 / +8.8 %: the predicate's
+evaluation still costs more than the decisions it removes until the bitmask evaluation and
+the fast path are on top. Chirla medium at `analysis.refined_step=1.0`: 75.4 % offered, so of
+main's 77.2 % the step fraction holds back 3.5 points and the neighbour and zero-vector tests
+1.8. cand7 reads the 16x16 zero vectors
+once per coding (`static_evidence.rs`) and orders the tests cheapest first; the static-path
+agent builds the per-cell bitmask evaluation and the fast path on top.
+
+### Reconciliation: why the table said 0.04 % and the loops 2 % (static-rule, 2026-12-03 23:00)
+
+Loops (16 clips, instructions) of `work/static-merged` 7c249e9a5 (cand7 + the fast path
+`decision.refined_skip` on) against main 0c909e412: H.264 medium dJ +1.11 %, dCPU -15.6 %, score
+-2.30 [-5.46, -0.15]; AV1 medium dJ +1.92 %, -10.6 %, +0.43; HEVC medium dJ +0.85 %, +0.2 %,
++0.87. The loss sits on dark and low-light clips (H.264: dark call +5.9 %, lowlight +3.8 / +3.6 %).
+
+- The search bypass on the refined rule (no motion evidence) at 0.3 x step bypassed moving
+  low-light superblocks (AV1 medium: lowlight_bdd100 3.9 -> 38.3 %, MSE +5 %). 093f6729e puts the
+  bypass back on the scene flag: MSE equal to main on both clips.
+- The table's figure was a pool mean; per clip the rule cost 1.2-1.7 % (fit_lowlight_pp22_093)
+  and 0.9 % (lowlight_bdd100).
+- The "coded copies" neighbour column was main's own decision, the truth (a label leak); the
+  encoder's neighbours are its own decisions. Without the neighbour test the same clips cost
+  4.9-6.1 % and 2.3-2.5 %.
+- A block sum at 0.3 x step allows 8-15 per sample on dark content, far over the codec's
+  dead-zone bounds; the fast path with the codec's full SAD test kept is exact.
+
+Refit on the codec's own bounds (skip vector and analysis vector zero, chroma at the codec
+bounds, no neighbour test; `mfit.py`, `gfit.py`, `pool-mfit.txt`, `pool-gfit.txt`): luma 8x8
+cell SAD <= g x the 4x4 bound, H.264 medium area / pool J loss / worst clip: g 1 (exact) 7.6 %
+/ 0.000 / 0.01 %; 1.5: 10.6 / 0.001 / 0.05; 2: 13.3 / 0.003 / 0.21; 3: 18.1 / 0.011 / 1.02;
+veryfast g 1 13.9 / 0.001; 1.5 19.2 / 0.009 / 0.54; 2 23.9 / 0.016 / 0.78. Next: a g parameter
+on the static-path agent's exact accept, arms g 1 / 1.5 / 2 on the loop's dark clips.
+
+### Dark and low-light: the luma-adaptive per-cell rule (fastpath-luma, 2026-12-04)
+
+Owner: "'and a few dark and low-light clips' isn't it possible to understand why and e.g.
+consider making it luma level adaptive?" Branch `work/fastpath-luma-main` (aeae3e18d, one
+commit on main 106ad7de7; the history on `work/fastpath-luma`).
+
+**Why** (recon diagnosis, `~/nanocodec-data/scratch/fastpath-luma/diag.py`: 093f6729e with
+`decision.refined_skip` 1 against 0, the display recon per 16x16 cell, H.264 veryfast
+rung 800, 150 frames). The copies the fast path made that the full path coded add, in % of
+the clip's luma SSE: pp22_093 +5.15, lowlight_bdd100 +3.02, narrator +2.77, dark call
++1.22; static otw283 +0.38, hospital +0.08 (their whole-clip SSE falls 3-4 %). Weighted
+by the error they keep, the costly copies are textured (sd 19-29) with one hot 4x4 (worst
+4x4 16-26 a sample, block mean 5-6: the block sum hid it), their change mostly a coherent
+shift (|mean difference| / SAD 0.6-0.9, static clips 0.2-0.4: exposure and gain), on cells
+of mean luma 30-60 at QP 34-42 where 0.3 x step allowed 8-10 a sample. Not persistence
+(runs 2-3 frames against 8-12 on the static clips); not chroma on H.264. The medium loop's
+metric split (7c249e9a5): PSNR-Y and MS-SSIM lose, VMAF mixed.
+
+**Rule**: every 8x8 cell (the analysis' own SADs, no block sum) within
+`min(0.3 x step, 0.1 x its mean luma)` (`analysis.refined_luma`, the cell sums of the
+analysis' moments). Offline replay on the diagnosis cells, extra-copy luma SSE left:
+pp22 5.15 -> 0.11 %, bdd 3.02 -> -0.01 %, narrator 2.77 -> 0.92 %, dark call 1.22 -> 0.67 %;
+static clips' shared copies kept 88-95 % (as without the luma term). Left: the dark
+call's flat dark DC shifts (a signed per-cell mean difference would catch them: not
+stored by the analysis), narrator's bright textured 4x4s (no 4x4 SADs in the analysis).
+
+**Cost**: `is_static` per call plus the evidence build cost a moving clip about 3 %
+(ducks, frame_cost). Now one pass per coding (`static_evidence.rs`), nothing more where
+no aligned square of the smallest block is all refined. A padded coded picture (360-line
+clips) is wider/taller than the analysed grid: read on the analysed grid (cf9191594
+panicked there; 602e00445 silently had no fast path on those clips).
+
+**Measured** (511853f77 = the rule on 0c909e412): c8i H.264 medium IMPROVES THE FRONT,
+63 clips, dJ +0.01 %, dCPU -3.85 %, score -0.83 [-1.56, -0.18]. frame_cost H.264 veryfast
+whole encode vs 0c909e412: crowd17 +0.03 %, ducks +2.62 %, dark call +2.29 %, bdd +4.01 %,
+narrator -6.4 %, otw283 -46 %, hospital -36 %, pp22 -11 %. The 093f6729e screens for
+reference: medium dJ +0.37 %, dCPU -4.83 %, DOES NOT IMPROVE (5 clips carried 20 of the
+24 summed dJ points: police lowlight, volleyball, pp22, smoke sauna, bdd night; 37 of 63
+clips above +2 % CPU).
 
 ## One path (landed as 81c79b7a3, 2026-12-03)
 

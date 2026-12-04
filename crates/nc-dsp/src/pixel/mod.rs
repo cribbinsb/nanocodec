@@ -125,6 +125,33 @@ pub(crate) type SadQuads8x8RowFn =
 pub(crate) type Sad8x8RowFn =
     unsafe fn(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, out: &mut [u16]);
 
+/// [`Sad8x8RowFn`] into `sads`, the largest of each block's four 4x4 SADs
+/// into `quad_max` (at most `16 * 255 = 4080`), and, in the
+/// [`RefSums::With`] form, each reference block's sample sum into
+/// `ref_sums` (at most `64 * 255 = 16320`); all from the same loads, every
+/// output as long as `sads` (`ref_sums` is not read in the
+/// [`RefSums::Without`] form). Plane-agnostic: block i covers columns
+/// 8i..8i+8 of the top 8 rows of any plane.
+pub(crate) type SadQuadMax8x8RowFn = unsafe fn(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    sads: &mut [u16],
+    quad_max: &mut [u16],
+    ref_sums: &mut [u16],
+);
+
+/// Whether a [`SadQuadMax8x8RowFn`] also sums each reference block: the
+/// index of its form in the kernel table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefSums {
+    /// SADs and largest 4x4 SADs only.
+    Without = 0,
+    /// Also each reference block's sample sum.
+    With = 1,
+}
+
 /// Largest SAD of a 4x4 block: 16 samples of 8 bits.
 const MAX_SAD_4X4: u32 = 16 * 255;
 
@@ -424,6 +451,8 @@ pub(crate) struct PixelFns {
     pub sad_x4: [SadX4Fn; 5],
     pub sad_quads_8x8_row: SadQuads8x8RowFn,
     pub sad_8x8_row: Sad8x8RowFn,
+    /// Indexed by [`RefSums`].
+    pub sad_quad_max_8x8_row: [SadQuadMax8x8RowFn; 2],
     pub sad_scan_16x16_even_rows: SadScan16x16Fn,
     pub sad_scan_bounded: Option<SadScanBoundedFn>,
     /// Indexed by `GridRows` (every row, every other row).

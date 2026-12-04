@@ -385,6 +385,24 @@ pub fn chroma_implied(cell: u32, [_, block_limit, dc_limit]: [u32; 3]) -> Option
     }
 }
 
+/// As [`chroma_implied`], but accepting a cell unread only where no 4x4 of
+/// it can exceed the 4x4 bound (its SAD within one bound, and the DC
+/// bound): the same verdict as the samples' 4x4 test wherever it gives one.
+/// [`chroma_implied`]'s two bounds let a change concentrated in one 4x4
+/// (+32 and -32 in one 4x4 at an AC bound of 32: SAD 64, signed change 0)
+/// pass unread where the 4x4 test refuses it (review of the refined fast
+/// path, 2026-12-04, finding 1).
+#[must_use]
+pub fn chroma_settled(cell: u32, [_, block_limit, dc_limit]: [u32; 3]) -> Option<bool> {
+    if cell <= block_limit.min(dc_limit) {
+        Some(true)
+    } else if cell > dc_limit || cell > BLOCKS_PER_CELL * block_limit {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// The finer check's chroma half from the chroma cells' SADs alone, where
 /// they settle it ([`chroma_implied`] of every cell of both planes);
 /// `None` where a cell's 4x4 blocks must be read, or the pictures do not
@@ -413,14 +431,16 @@ pub fn chroma_cells_implied(
 
 /// [`chroma_cells_implied`] from the chroma cells' SADs the analysis
 /// measured against the same reference at the zero vector (`stored`, on
-/// the whole-unit grid, `nc_analysis::chroma_cells`): the same verdict from
-/// the same SADs, in the same order, with no sample read. `None` where a
-/// unit of the block has none stored (the caller measures them).
+/// the whole-unit grid, `nc_analysis::chroma_cells`), each cell judged by
+/// `verdict` ([`chroma_implied`]: the same verdict from the same SADs, in
+/// the same order; or [`chroma_settled`]), with no sample read. `None`
+/// where a unit of the block has none stored (the caller measures them).
 #[must_use]
 pub fn stored_chroma_cells_implied(
     block: &Block,
     stored: &ChromaCells,
     limits: [u32; 3],
+    verdict: fn(u32, [u32; 3]) -> Option<bool>,
 ) -> Option<Option<bool>> {
     let (col, row) = (block.x / UNIT, block.y / UNIT);
     let (cols, rows) = (block.width() / UNIT, block.height() / UNIT);
@@ -432,7 +452,7 @@ pub fn stored_chroma_cells_implied(
     for plane in 0..2 {
         for r in row..row + rows {
             for &sad in stored.run(plane, col, r, cols) {
-                match chroma_implied(u32::from(sad), limits) {
+                match verdict(u32::from(sad), limits) {
                     Some(true) => {}
                     verdict => return Some(verdict),
                 }
@@ -440,6 +460,39 @@ pub fn stored_chroma_cells_implied(
         }
     }
     Some(Some(true))
+}
+
+/// The finer check's chroma half exactly, from the chroma cells the
+/// analysis measured against the same reference at the zero vector with
+/// each cell's largest 4x4 SAD (`ChromaCells::with_quad_maxima`): every
+/// 4x4 within the 4x4 bound and every cell within the DC bound, as the
+/// samples' test, with no sample read. `None` where a unit of the block
+/// has none stored, or no maxima are stored.
+#[must_use]
+pub fn stored_chroma_quads_within(
+    block: &Block,
+    stored: &ChromaCells,
+    [_, block_limit, dc_limit]: [u32; 3],
+) -> Option<bool> {
+    let (col, row) = (block.x / UNIT, block.y / UNIT);
+    let (cols, rows) = (block.width() / UNIT, block.height() / UNIT);
+    if !stored.holds(col, row, cols, rows) {
+        return None;
+    }
+    for plane in 0..2 {
+        for r in row..row + rows {
+            let maxima = stored.quad_max_run(plane, col, r, cols)?;
+            let sads = stored.run(plane, col, r, cols);
+            let within = maxima
+                .iter()
+                .zip(sads)
+                .all(|(&max, &sad)| u32::from(max) <= block_limit && u32::from(sad) <= dc_limit);
+            if !within {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
 }
 
 /// Whether `block` is one the static test covers: whole [`UNIT`]s.
@@ -981,7 +1034,8 @@ mod tests {
                 let unit = block.x / UNIT;
                 (u[unit], v[unit]) = (stored[0], stored[1]);
                 grid.set_row(block.y / UNIT, [&u[..=unit], &v[..=unit]]);
-                let from_stored = stored_chroma_cells_implied(&block, &grid, limits);
+                let from_stored =
+                    stored_chroma_cells_implied(&block, &grid, limits, chroma_implied);
                 assert_eq!(
                     from_stored,
                     Some(chroma),
@@ -1000,6 +1054,145 @@ mod tests {
                     assert!(full, "pattern {pattern} strength {strength}");
                 }
             }
+        }
+    }
+
+    /// A deterministic generator for the trials below: uniform in
+    /// `0..range`.
+    struct Trials(u64);
+    impl Trials {
+        fn next(&mut self, range: u32) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) % u64::from(range)) as u32
+        }
+
+        /// A textured reference and a source of it with noise of random
+        /// strength and a sign-cancelling pair of random amplitude at the
+        /// ends of one 4x4's row (in a luma 4x4 and the first chroma 4x4
+        /// of the macroblock at (16, 16)): a change concentrated in one 4x4
+        /// (review, 2026-12-04, finding 1).
+        fn pair(&mut self) -> (Picture, Picture) {
+            let mut reference = picture(0);
+            for plane in PlaneIndex::ALL {
+                let mut view = reference.plane_mut(plane).view_mut();
+                for y in 0..view.height() {
+                    for sample in view.row_mut(y) {
+                        *sample = 64 + self.next(128) as u8;
+                    }
+                }
+            }
+            let mut source = reference.clone();
+            let strength = self.next(12);
+            let pair = self.next(80) as i32 / 2;
+            for plane in PlaneIndex::ALL {
+                let mut view = source.plane_mut(plane).view_mut();
+                for y in 0..view.height() {
+                    for sample in view.row_mut(y) {
+                        let noise = self.next(2 * strength + 1) as i32 - strength as i32;
+                        *sample = (i32::from(*sample) + noise) as u8;
+                    }
+                }
+                let (x, y) = if plane == PlaneIndex::Y {
+                    (20, 21)
+                } else {
+                    (8, 9)
+                };
+                let row = view.row_mut(y);
+                row[x] = (i32::from(row[x]) + pair).min(255) as u8;
+                row[x + 3] = (i32::from(row[x + 3]) - pair).max(0) as u8;
+            }
+            (source, reference)
+        }
+    }
+
+    /// The refined fast path's luma verdict with no sample read is the
+    /// sample test's own: every 4x4 SAD within the bound exactly where each
+    /// cell's largest 4x4 SAD (`Dsp::sad_quad_max_8x8_row`, what
+    /// pre-analysis stores) is, at that largest SAD and one below it.
+    #[test]
+    fn the_stored_luma_verdict_is_the_sample_tests_own() {
+        let dsp = Dsp::new();
+        let block = Block::square(16, 16, 4);
+        let mut trials = Trials(0x9e37_79b9_7f4a_7c15);
+        for trial in 0..2000 {
+            let (source, reference) = trials.pair();
+            let (src, from) = (
+                source.plane(PlaneIndex::Y).view(),
+                reference.plane(PlaneIndex::Y).view(),
+            );
+            let mut worst = 0;
+            for row in 0..2 {
+                let cells = [src, from].map(|view| view.sub_view(16, 16 + 8 * row, 16, 8).unwrap());
+                let (mut sads, mut maxima) = ([0u16; 2], [0u16; 2]);
+                dsp.sad_quad_max_8x8_row(&cells[0], &cells[1], &mut sads, &mut maxima, None);
+                worst = worst.max(u32::from(maxima.into_iter().max().unwrap_or(0)));
+            }
+            let source = Source::from(&source);
+            for hot in [worst.saturating_sub(1), worst] {
+                let bounds = [hot, u32::MAX, u32::MAX];
+                let samples = within_limits(
+                    &dsp,
+                    &block,
+                    &source,
+                    &reference,
+                    Displacement::ZERO,
+                    bounds,
+                );
+                assert_eq!(samples, Some(worst <= hot), "trial {trial} luma at {hot}");
+            }
+        }
+    }
+
+    /// The refined fast path's chroma verdicts with no sample read are the
+    /// sample test's own: from the stored cells with their largest 4x4 SADs
+    /// always ([`stored_chroma_quads_within`]), from the cell SADs alone
+    /// ([`chroma_settled`]) wherever they give one.
+    #[test]
+    fn the_stored_chroma_verdicts_are_the_sample_tests_own() {
+        let dsp = Dsp::new();
+        let block = Block::square(16, 16, 4);
+        let mut trials = Trials(0x2545_f491_4f6c_dd1d);
+        for trial in 0..2000 {
+            let (source, reference) = trials.pair();
+            let source = Source::from(&source);
+            let limits = [u32::MAX, 16 + trials.next(40), 60 + trials.next(200)];
+            let full = within_limits(
+                &dsp,
+                &block,
+                &source,
+                &reference,
+                Displacement::ZERO,
+                limits,
+            )
+            .unwrap();
+            // Each plane's cell: its SAD and its largest 4x4 SAD.
+            let measure = |plane| {
+                let (src, from) =
+                    plane_pair(plane, &block, &source, &reference, Displacement::ZERO).unwrap();
+                let (mut sad, mut max) = ([0u16], [0u16]);
+                dsp.sad_quad_max_8x8_row(&src, &from, &mut sad, &mut max, None);
+                (sad[0], max[0])
+            };
+            let [(u_sad, u_max), (v_sad, v_max)] = [PlaneIndex::U, PlaneIndex::V].map(measure);
+            let settled = [u_sad, v_sad].map(|sad| chroma_settled(u32::from(sad), limits));
+            if settled.iter().all(|verdict| *verdict == Some(true)) {
+                assert!(full, "trial {trial}: chroma settled within, samples refuse");
+            }
+            if settled.contains(&Some(false)) {
+                assert!(!full, "trial {trial}: chroma settled over, samples pass");
+            }
+            // The block is unit (1, 1) of a 4x4 grid.
+            let mut grid = ChromaCells::with_quad_maxima(4, 4);
+            grid.set_row(1, [&[0, u_sad], &[0, v_sad]]);
+            grid.set_quad_max_row(1, [&[0, u_max], &[0, v_max]]);
+            assert_eq!(
+                stored_chroma_quads_within(&block, &grid, limits),
+                Some(full),
+                "trial {trial}: stored chroma maxima"
+            );
         }
     }
 

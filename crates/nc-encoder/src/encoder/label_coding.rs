@@ -280,14 +280,14 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             labeller.backend_regular.clone()
         };
-        self.backend.use_light_params(false);
+        self.use_light_params(false);
         if let Some(tool) = tool {
             self.backend
                 .set_light_params(Some(&base.overlaid_with(tool)));
-            self.backend.use_light_params(true);
+            self.use_light_params(true);
         } else {
             self.backend.set_light_params(frame_light.as_ref());
-            self.backend.use_light_params(light);
+            self.use_light_params(light);
         }
     }
 
@@ -327,9 +327,8 @@ impl<B: CodecBackend> Encoder<B> {
         let skip = decision.is_some() && self.backend.last_cu_skipped();
         let copied = decision.is_some_and(|d| d.reference == ReferenceChoice::Primary)
             && self.backend.copied_reference(node);
-        let static_block = inter
-            .and_then(|frame| frame.pre)
-            .is_some_and(|pre| is_static::<B>(pre, node));
+        let pre = inter.and_then(|frame| frame.pre);
+        let static_block = pre.is_some_and(|pre| is_static::<B>(pre, node));
         let search = inter
             .and_then(|frame| frame.motion)
             .and_then(|motion| {

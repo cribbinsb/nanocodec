@@ -154,3 +154,16 @@ analysis.predict = 0
 # Known cost: the dark slow-motion call (vc1k ..._darklight_720x1280_30_3684123115, a
 # flat-curve clip) loses +3.7 to +5.1 % J from rate.cadence_scale 1.4, the reason for the old
 # pin ("lost here on worst-1% windows"): accepted for the 63-clip gain and the uniform value.
+
+# The refined static fast path (`decision.refined_skip`; docs/handoff/static-detect.md "The
+# cheap hot-4x4 certificate"): a macroblock whose every 8x8 cell is refined, with zero
+# analysis vectors, still neighbours, no 4x4 luma SAD past the early test's reject bound and
+# chroma within the codec's bounds, is coded as P_Skip before any search or plan; on from
+# veryfast to fast (one contiguous range from the fast end).
+# Unscreened: 2026-12-04 the guarded code (hot-4x4 and chroma 4x4 bounds) is not yet
+# screened; the earlier screens were of an implementation without these guards and do not
+# apply. The external reviewer screens the final hash.
+# Codec reason: H.264's superblock is its smallest block (the macroblock), so a refined
+# macroblock joins a skip run with no source read, search or plan; the codecs with larger
+# superblocks take static background through decision.early_skip before the plan instead.
+decision.refined_skip = 1

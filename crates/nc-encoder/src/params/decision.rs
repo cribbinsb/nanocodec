@@ -239,6 +239,15 @@ param_group! {
         // early test"): one threshold, in dead zones.
         early_skip: 0.0, [0.0, 4.0],
             "the skip test at the codec's skip vector, offered to a whole superblock before its partition plan and mode decision: 0 = off, else the multiple of the frame quantizer's dead zone within which the low frequencies of the candidate's residual must lie for the block to be coded as skips: higher skips more (faster, coarser)",
+        // The refined background's fast path (`encoder/static_skip.rs`,
+        // "The refined background"): the analysis' refined test is the
+        // whole test. Off by default, on at H.264 veryfast (its preset
+        // file). c8i 2026-12-04 vs main 106ad7de7: H.264 fast -0.28 [-1.10,
+        // +0.47]; medium futile at stage 1 (dJ +0.48 %, dCPU +0.97 %, score
+        // +0.70), where `decision.early_skip` takes static blocks before the
+        // plan and the fast path only adds its evaluation.
+        refined_skip: 0.0, [0.0, 1.0],
+            "1 codes a block whose every 8x8 cell is refined at the coding's step (`nc_analysis::refined`: its zero-vector SAD against the reconstruction within what the frame's quantizer leaves) as the codec's zero-vector skip on that test alone, before any search, sample test or mode decision; a whole superblock of them is coded as skips before its plan: faster on still background",
         static_skip_chroma_scale: 1.0, [0.25, 4.0],
             "the shared static test's chroma bounds, as a multiple of its luma scale (`decision.static_skip`): higher skips more",
         static_zero_vector: 0.0, [0.0, 1.0],

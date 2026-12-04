@@ -11,25 +11,26 @@
 
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64, _mm_castps_si128,
-    _mm_castsi128_ps, _mm_cmpgt_epi16, _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_cvtsi128_si32,
-    _mm_cvtsi128_si64, _mm_extract_epi16, _mm_hadd_epi16, _mm_loadl_epi64, _mm_loadu_si128,
-    _mm_madd_epi16, _mm_maddubs_epi16, _mm_max_epi16, _mm_minpos_epu16, _mm_movemask_epi8,
-    _mm_packs_epi16, _mm_packus_epi32, _mm_sad_epu8, _mm_set1_epi16, _mm_setr_epi32,
-    _mm_setzero_si128, _mm_shuffle_epi32, _mm_shuffle_ps, _mm_srli_si128, _mm_storel_epi64,
-    _mm_storeu_si128, _mm_sub_epi16, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64,
-    _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
-    _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64, _mm256_blendv_epi8,
-    _mm256_broadcastsi128_si256, _mm256_castps_si256, _mm256_castsi128_si256, _mm256_castsi256_ps,
-    _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cvtepi16_epi32, _mm256_cvtepu8_epi16,
-    _mm256_extracti128_si256, _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_loadu2_m128i,
-    _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_maskz_loadu_epi8, _mm256_max_epu8,
+    _mm_castsi128_pd, _mm_castsi128_ps, _mm_cmpgt_epi16, _mm_cvtepu8_epi16, _mm_cvtsi32_si128,
+    _mm_cvtsi128_si32, _mm_cvtsi128_si64, _mm_extract_epi16, _mm_extract_epi32, _mm_hadd_epi16,
+    _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16, _mm_maddubs_epi16, _mm_max_epi16,
+    _mm_minpos_epu16, _mm_movemask_epi8, _mm_packs_epi16, _mm_packus_epi32, _mm_sad_epu8,
+    _mm_set1_epi16, _mm_setr_epi32, _mm_setzero_si128, _mm_shuffle_epi32, _mm_shuffle_ps,
+    _mm_srli_si128, _mm_storeh_pd, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16,
+    _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi8,
+    _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_add_epi16,
+    _mm256_add_epi32, _mm256_add_epi64, _mm256_blendv_epi8, _mm256_broadcastsi128_si256,
+    _mm256_castps_si256, _mm256_castsi128_si256, _mm256_castsi256_ps, _mm256_castsi256_si128,
+    _mm256_cmpeq_epi16, _mm256_cvtepi16_epi32, _mm256_cvtepu8_epi16, _mm256_extracti128_si256,
+    _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_loadu2_m128i, _mm256_madd_epi16,
+    _mm256_maddubs_epi16, _mm256_maskz_loadu_epi8, _mm256_max_epu8, _mm256_max_epu32,
     _mm256_min_epu8, _mm256_min_epu16, _mm256_mpsadbw_epu8, _mm256_or_si256, _mm256_packus_epi32,
     _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_permutevar8x32_epi32,
     _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi8,
     _mm256_setr_epi32, _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_shuffle_epi8,
-    _mm256_shuffle_ps, _mm256_slli_epi64, _mm256_storeu_si256, _mm256_sub_epi8, _mm256_sub_epi16,
-    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
-    _mm256_zextsi128_si256,
+    _mm256_shuffle_epi32, _mm256_shuffle_ps, _mm256_slli_epi64, _mm256_storeu_si256,
+    _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
+    _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
 };
 
 use crate::simd::avx2::{I16x8, I16x16};
@@ -56,6 +57,7 @@ pub(crate) unsafe fn pixel_fns() -> PixelFns {
         ],
         sad_quads_8x8_row,
         sad_8x8_row,
+        sad_quad_max_8x8_row: [sad_quad_max_8x8_row::<false>, sad_quad_max_8x8_row::<true>],
         sad_scan_16x16_even_rows,
         sad_scan_bounded: Some(sad_scan_bounded),
         sad_grid_best_64x64: [sad_grid_best_64x64::<1>, sad_grid_best_64x64::<2>],
@@ -354,6 +356,131 @@ pub(super) unsafe fn sad_8x8_row(src: &[u8], ss: usize, rf: &[u8], rs: usize, ou
             sum = _mm_add_epi64(sum, _mm_sad_epu8(a, b));
         }
         *sad = super::narrow_sad_8x8(_mm_cvtsi128_si32(sum) as u32);
+    }
+}
+
+/// [`sad_8x8_row`] split at each block's 4x4 quadrants: the SADs, the
+/// largest quadrant SAD of each block, and with `SUMS` each reference
+/// block's sample sum. A pair of rows is interleaved four bytes at a time
+/// (`vpunpckldq` / `vpunpckhdq` of the source rows and of the reference
+/// rows alike), so one `vpsadbw` sums a block's left or right half over
+/// both rows in its 64-bit lane: two `vpsadbw` per row pair, as many as
+/// [`sad_8x8_row`], plus four unpacks; rows 0-3 and 4-7 accumulate apart.
+/// A quadrant SAD is at most 4080, a block's 16320. The sums are a
+/// `vpsadbw` of each reference row against zero, as before.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn sad_quad_max_8x8_row<const SUMS: bool>(
+    src: &[u8],
+    ss: usize,
+    rf: &[u8],
+    rs: usize,
+    sads: &mut [u16],
+    quad_max: &mut [u16],
+    ref_sums: &mut [u16],
+) {
+    let lanes = _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6);
+    let zero = _mm256_setzero_si256();
+    let (groups, tail) = sads.as_chunks_mut::<4>();
+    let (max_groups, max_tail) = quad_max.as_chunks_mut::<4>();
+    for (g, (sads, maxes)) in groups.iter_mut().zip(max_groups).enumerate() {
+        let column = 32 * g;
+        // Per half of the block (rows 0-3, rows 4-7): the even blocks'
+        // and the odd blocks' left and right half SADs, a 64-bit lane each
+        // ([block 0 left, block 0 right | block 2 left, block 2 right] and
+        // the same for blocks 1 and 3).
+        let mut halves = [[zero; 2]; 2];
+        let mut sum = zero;
+        for y in (0..8).step_by(2) {
+            // SAFETY: four adjacent 8x8 blocks cover 32 bytes of every
+            // row in both slices (kernel contract).
+            let (a0, a1, b0, b1) = unsafe {
+                (
+                    _mm256_loadu_si256(src.as_ptr().add(column + y * ss).cast()),
+                    _mm256_loadu_si256(src.as_ptr().add(column + (y + 1) * ss).cast()),
+                    _mm256_loadu_si256(rf.as_ptr().add(column + y * rs).cast()),
+                    _mm256_loadu_si256(rf.as_ptr().add(column + (y + 1) * rs).cast()),
+                )
+            };
+            let [even, odd] = &mut halves[y / 4];
+            let pair_even =
+                _mm256_sad_epu8(_mm256_unpacklo_epi32(a0, a1), _mm256_unpacklo_epi32(b0, b1));
+            let pair_odd =
+                _mm256_sad_epu8(_mm256_unpackhi_epi32(a0, a1), _mm256_unpackhi_epi32(b0, b1));
+            *even = _mm256_add_epi64(*even, pair_even);
+            *odd = _mm256_add_epi64(*odd, pair_odd);
+            if SUMS {
+                sum = _mm256_add_epi64(sum, _mm256_sad_epu8(b0, zero));
+                sum = _mm256_add_epi64(sum, _mm256_sad_epu8(b1, zero));
+            }
+        }
+        // Each lane's value fits its low dword: the odd blocks' move to
+        // the high dword, giving per 128-bit lane [left of block 2k,
+        // left of 2k+1, right of 2k, right of 2k+1].
+        let [top, bottom] =
+            halves.map(|[even, odd]| _mm256_or_si256(even, _mm256_slli_epi64::<32>(odd)));
+        // Left plus right, top plus bottom; and the largest of the four.
+        let swap = |v| _mm256_shuffle_epi32::<0b01_00_11_10>(v);
+        let total = _mm256_add_epi32(top, bottom);
+        let total = _mm256_add_epi32(total, swap(total));
+        let max = _mm256_max_epu32(top, bottom);
+        let max = _mm256_max_epu32(max, swap(max));
+        // [sads of blocks 0, 1 | maxima 0, 1 | sads 2, 3 | maxima 2, 3]
+        // reordered to the four SADs then the four maxima.
+        let both = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_unpacklo_epi64(total, max));
+        let packed = _mm_packus_epi32(
+            _mm256_castsi256_si128(both),
+            _mm256_extracti128_si256::<1>(both),
+        );
+        // SAFETY: the four u16 SADs and the four u16 maxima are 8
+        // writable bytes each.
+        unsafe {
+            _mm_storel_epi64(sads.as_mut_ptr().cast(), packed);
+            _mm_storeh_pd(maxes.as_mut_ptr().cast(), _mm_castsi128_pd(packed));
+        }
+        if SUMS {
+            let sums = _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(sum, lanes));
+            let out = &mut ref_sums[4 * g..4 * g + 4];
+            // SAFETY: `out` is four writable u16s.
+            unsafe { _mm_storel_epi64(out.as_mut_ptr().cast(), _mm_packus_epi32(sums, sums)) };
+        }
+    }
+    let zero = _mm_setzero_si128();
+    for (i, (sad, max)) in tail.iter_mut().zip(max_tail).enumerate() {
+        let block = groups.len() * 4 + i;
+        let column = 8 * block;
+        // Rows 0-3 and 4-7: [left, right] in the two 64-bit lanes.
+        let mut halves = [zero; 2];
+        let mut sums = zero;
+        for y in (0..8).step_by(2) {
+            // SAFETY: block i of the tail covers 8 bytes of every row in
+            // both slices (kernel contract).
+            let (a0, a1, b0, b1) = unsafe {
+                (
+                    _mm_loadl_epi64(src.as_ptr().add(column + y * ss).cast()),
+                    _mm_loadl_epi64(src.as_ptr().add(column + (y + 1) * ss).cast()),
+                    _mm_loadl_epi64(rf.as_ptr().add(column + y * rs).cast()),
+                    _mm_loadl_epi64(rf.as_ptr().add(column + (y + 1) * rs).cast()),
+                )
+            };
+            let pair = _mm_sad_epu8(_mm_unpacklo_epi32(a0, a1), _mm_unpacklo_epi32(b0, b1));
+            halves[y / 4] = _mm_add_epi64(halves[y / 4], pair);
+            if SUMS {
+                sums = _mm_add_epi64(sums, _mm_sad_epu8(b0, zero));
+                sums = _mm_add_epi64(sums, _mm_sad_epu8(b1, zero));
+            }
+        }
+        let quads = halves.map(|h| {
+            [
+                _mm_cvtsi128_si32(h) as u32,
+                _mm_extract_epi32::<2>(h) as u32,
+            ]
+        });
+        let quads = quads.as_flattened();
+        *sad = super::narrow_sad_8x8(quads.iter().sum());
+        *max = super::narrow_sad_4x4(quads.iter().copied().max().unwrap_or(0));
+        if SUMS {
+            ref_sums[block] = super::narrow_sad_8x8(_mm_cvtsi128_si32(sums) as u32);
+        }
     }
 }
 

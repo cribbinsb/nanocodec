@@ -348,11 +348,25 @@ impl<B: CodecBackend> Encoder<B> {
             || self.layer.aq.as_ref().is_some_and(BlockAq::propagates)
     }
 
-    /// Record a coded block, if the frame's blocks are recorded.
+    /// Record a coded block: in the static decision's evidence where it
+    /// tracks blocks, and in the frame's record if its blocks are recorded.
     pub(super) fn note_coded_block(&mut self, block: CodedBlock) {
+        // One flag read where the evidence tracks nothing (the fast path
+        // off, moving content), so its write stays out of this hot caller.
+        if self.static_evidence.tracks() {
+            self.note_static_evidence(&block);
+        }
         if self.records_coded_blocks() {
             self.layer.coded_blocks.push(block);
         }
+    }
+
+    /// [`Self::note_coded_block`]'s write to the static decision's
+    /// neighbour evidence (`static_evidence.rs`).
+    #[inline(never)]
+    fn note_static_evidence(&mut self, block: &CodedBlock) {
+        self.static_evidence
+            .coded(block.origin(), block.extent(), block.copy);
     }
 
     /// Record inter leaf `node`, coded as `decision` at block quantizer

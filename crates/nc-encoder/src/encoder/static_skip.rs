@@ -66,7 +66,9 @@ use super::search_seeds::{square_search_sad, square_search_vector};
 use super::{Encoder, FrameInputs};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode, SkipPlanes};
 use crate::coded_blocks::{Carry, CarrySource, CodedBlock};
-use crate::decision::{PRE_ANALYSIS_BLOCK_LOG2, is_static, leaf_extent};
+use crate::decision::{
+    PRE_ANALYSIS_BLOCK_LOG2, is_static, leaf_extent, luma_verdict, refined_static,
+};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::noise_skip::camera_is_still;
 use crate::partition::Block;
@@ -80,6 +82,14 @@ use nc_common::{Picture, Source};
 /// The scale of the codec's SAD bounds the early test's free levels read:
 /// the codec's own bounds (the accept gate is on them).
 const EARLY_SAD_SCALE: f32 = 1.0;
+
+/// The 4x4 luma SAD past which the refined fast path leaves a block to the
+/// ordinary offers: the early test's reject bound (`EARLY_REJECT_SCALE`
+/// times the codec's 4x4 bound `luma`), past which it refuses a cell
+/// unread.
+pub(super) fn hot_4x4_bound(luma: u32) -> u32 {
+    (luma as f32 * EARLY_REJECT_SCALE) as u32
+}
 
 /// The scale of the codec's SAD bounds past which a luma cell rejects an
 /// early offer unread (`static_test::cell_rejects`: four 4x4 bounds of
@@ -148,9 +158,64 @@ pub(super) struct EarlyStatic {
     /// with the block (derived per macroblock they were 0.24 M
     /// instructions of an H.264 veryfast base frame, callgrind).
     bounds: [Option<(StaticScales, u32, Option<StaticBounds>)>; 2],
+    /// Whether the frame's camera is still: the refined fast path, like
+    /// the early test, offers nothing on a moving camera.
+    still_camera: bool,
+    /// The refined skip's limits last derived, with the codec's bounds and
+    /// the chroma scale they are for: they change with the block's
+    /// quantizer, not per block, so they are not rebuilt on every call.
+    refined_limits: Option<([u32; 3], f32, [u32; 3])>,
+    /// The refined decision (`decision::refined_static`) of the superblock
+    /// being coded, asked once as its offers begin and read again by its
+    /// leaf (an H.264 macroblock is both): the neighbour reads cost a static
+    /// clip's T0 frame 0.44 M instructions each time they were asked
+    /// (`frame_cost`, H.264 veryfast, otw283, ce47a1301). Forgotten where
+    /// a coding write could change it: a coding's start and a skip run's
+    /// flush (a member whose analysis vector moved becomes a still copy).
+    refined: Option<(Block, bool)>,
 }
 
 impl EarlyStatic {
+    /// Remember superblock `sb`'s refined decision `refined`.
+    #[inline]
+    pub(super) fn note_refined(&mut self, sb: Block, refined: bool) {
+        self.refined = Some((sb, refined));
+    }
+
+    /// Forget the remembered refined decision ([`Self::note_refined`]).
+    #[inline]
+    pub(super) fn forget_refined(&mut self) {
+        self.refined = None;
+    }
+
+    /// Forget a remembered refusal ([`Self::note_refined`] false): coding
+    /// copies only adds still neighbours, so a block found refined stays
+    /// refined, and one refused may no longer be.
+    #[inline]
+    pub(super) fn forget_unrefined(&mut self) {
+        self.refined = self.refined.filter(|&(_, refined)| refined);
+    }
+
+    /// The remembered refined decision of `node`, where it is the one noted.
+    #[inline]
+    fn refined_of(&self, node: &Block) -> Option<bool> {
+        self.refined
+            .filter(|(block, _)| block == node)
+            .map(|(_, refined)| refined)
+    }
+
+    /// Forget the bounds derived from the codec's settings
+    /// (`bounds`, `refined_limits`): a settings class switch
+    /// can change the codec's dead zones and quantizers under keys that
+    /// compare equal (correctness review, 2026-12-04: a light class's
+    /// permissive bound inherited by a regular block copied a block its own
+    /// settings would code).
+    #[inline]
+    fn forget_bounds(&mut self) {
+        self.bounds = [None; 2];
+        self.refined_limits = None;
+    }
+
     /// Read the free level of a frame from its motion analysis (pictures
     /// of `dimensions`), once: asked per macroblock it cost H.264 veryfast
     /// 0.33 M instructions a frame (callgrind). A moving camera offers
@@ -164,7 +229,8 @@ impl EarlyStatic {
     ) {
         self.bypassed.clear();
         self.columns = 0;
-        self.bounds = [None; 2];
+        self.forget_bounds();
+        self.still_camera = false;
         self.run_declined = None;
         let Some((scene, residual)) = frame else {
             return;
@@ -176,6 +242,7 @@ impl EarlyStatic {
         {
             return;
         }
+        self.still_camera = true;
         // Residual: which superblocks did the search itself leave at the zero
         // vector (its path, whatever evidence its gate judged)?
         let Some(sb) = residual.superblocks() else {
@@ -184,6 +251,11 @@ impl EarlyStatic {
         self.columns = sb.cols();
         let bypassed = |stats: &SbStats| stats.search == SbSearch::Static;
         self.bypassed.extend(sb.cells().iter().map(bypassed));
+    }
+
+    /// Whether the frame's camera is still ([`Self::begin_frame`]).
+    pub(super) fn still_camera(&self) -> bool {
+        self.still_camera
     }
 
     /// Forget the verdict on the previous superblock; keep a skip-run
@@ -224,7 +296,84 @@ impl EarlyStatic {
     }
 }
 
+/// The codec's skip vector of a block ([`CodecBackend::skip_vector`]),
+/// carried from one offer of the block to the next so it is derived once:
+/// for H.264 the `P_Skip` vector, read from its neighbours.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum SkipVector {
+    /// Not derived yet.
+    Unknown,
+    /// Derived: `None` is no such skip here.
+    Derived(Option<Mv>),
+}
+
+impl SkipVector {
+    /// The vector, derived by `derive` where not known.
+    fn or_derive(self, derive: impl FnOnce() -> Option<Mv>) -> Option<Mv> {
+        match self {
+            Self::Unknown => derive(),
+            Self::Derived(vector) => vector,
+        }
+    }
+}
+
+/// The scene's static flag of a block (`decision::is_static`), computed on
+/// its first read: a block the refined fast path accepts, or the noise skip
+/// takes, never reads it (Astra's static-regression review, item 4: the
+/// leaf scanned the scene before its refined accept).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct SceneStatic(Option<bool>);
+
+impl SceneStatic {
+    /// A flag its caller has already read.
+    pub(super) const fn known(static_block: bool) -> Self {
+        Self(Some(static_block))
+    }
+
+    /// The flag of `node`, read from `frame`'s analysis on first use.
+    #[inline]
+    pub(super) fn of<B: CodecBackend>(&mut self, frame: &FrameInputs<'_>, node: &Block) -> bool {
+        *self
+            .0
+            .get_or_insert_with(|| frame.pre.is_some_and(|pre| is_static::<B>(pre, node)))
+    }
+}
+
+/// What the refined fast path's ask made of a block
+/// ([`Encoder::refined_skip`]): one classification, so a later offer of the
+/// same block (a skip run's two offers, the skip test after the ask) does
+/// not repeat its tests.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum RefinedOffer {
+    /// Coded as the codec's zero-vector skip.
+    Accepted(AcceptedSkip),
+    /// Not taken by the fast path: the other offers decide, reusing the
+    /// codec's skip vector where the ask derived it.
+    Declined { vector: SkipVector },
+    /// Taken but for the sample tests it names, which no samples at hand
+    /// let it run: nothing else is left to test.
+    NeedsSamples(SampleTests),
+}
+
+/// The sample tests a refined offer has left ([`RefinedOffer::NeedsSamples`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SampleTests {
+    /// The 4x4 luma SADs: a cell's SAD over the 4x4 bound could hide one
+    /// past it.
+    pub luma: bool,
+    /// The chroma 4x4 test: the stored chroma cells did not settle it.
+    pub chroma: bool,
+}
+
 impl<B: CodecBackend> Encoder<B> {
+    /// Switch the codec to its light (`true`) or regular settings class
+    /// ([`CodecBackend::use_light_params`]), forgetting the static bounds
+    /// derived from the other class's settings.
+    pub(super) fn use_light_params(&mut self, light: bool) {
+        self.backend.use_light_params(light);
+        self.early_static.forget_bounds();
+    }
+
     /// The skip test of leaf `node`: tested (unless its superblock already
     /// was settled, [`Self::settle_superblock`]), and where it passes armed
     /// in the backend with its reconstruction written. Returns the vector
@@ -237,7 +386,7 @@ impl<B: CodecBackend> Encoder<B> {
         frame: &FrameInputs<'_>,
         (source, reference): (&Source<'_>, &Picture),
         recon: &mut Picture,
-        (static_block, refresh): (bool, Option<&RefreshWindow>),
+        (scene, refresh): (&mut SceneStatic, Option<&RefreshWindow>),
     ) -> Option<Mv> {
         let forced = self.forced_skips.wants(node);
         let skip = match self.settled.settled(node) {
@@ -246,7 +395,7 @@ impl<B: CodecBackend> Encoder<B> {
             None if self.early_static.declined == Some(*node) => return None,
             None => {
                 let pictures = (source, reference, Some(&mut *recon));
-                self.static_skip_test(node, frame, pictures, (static_block, 0))?
+                self.static_skip_test(node, frame, pictures, (scene, 0), None)?
             }
         };
         if refresh.is_some_and(|window| !window.allows(node, skip.vector)) {
@@ -335,8 +484,33 @@ impl<B: CodecBackend> Encoder<B> {
         node: &Block,
         frame: &FrameInputs<'_>,
         (source, reference, recon): (&Source<'_>, &Picture, Option<&mut Picture>),
-        (static_block, after_run): (bool, usize),
+        (scene, after_run): (&mut SceneStatic, usize),
+        prior: Option<RefinedOffer>,
     ) -> Option<AcceptedSkip> {
+        // The fast path's own accept first, where the coding reads the
+        // refined rule (off, the refined test is not called at all), not
+        // again where an earlier offer of the block settled it (`prior`).
+        let known_vector = match prior {
+            Some(RefinedOffer::Declined { vector }) => vector,
+            // The evidence's flags first, inlined: on moving content most
+            // blocks are not refined, and an ask cost ~80 instructions a
+            // macroblock (`frame_cost`, H.264 veryfast, ducks, 4406457d4).
+            _ if !self.static_evidence.refined()
+                || !self
+                    .early_static
+                    .refined_of(node)
+                    .unwrap_or_else(|| refined_static::<B>(&self.static_evidence, node)) =>
+            {
+                SkipVector::Unknown
+            }
+            _ => {
+                match self.refined_skip(node, frame, Some((source, reference)), after_run, prior) {
+                    RefinedOffer::Accepted(skip) => return Some(skip),
+                    RefinedOffer::Declined { vector } => vector,
+                    RefinedOffer::NeedsSamples(_) => SkipVector::Unknown,
+                }
+            }
+        };
         let params = &self.frame_decision_params;
         let within_noise = params.noise_skip > 0.
             && self.layer.noise_map.explains(
@@ -351,16 +525,18 @@ impl<B: CodecBackend> Encoder<B> {
             // The noise skip is of the zero vector: in a run only where
             // that is the codec's skip vector (elsewhere the syntax
             // decides, `CodecBackend::arm_skip`).
-            let joins =
-                recon.is_some() || self.backend.skip_vector(node, after_run) == Some(Mv::ZERO);
+            let joins = recon.is_some()
+                || known_vector.or_derive(|| self.backend.skip_vector(node, after_run))
+                    == Some(Mv::ZERO);
             return joins.then_some(AcceptedSkip {
                 within_noise: true,
                 ..AcceptedSkip::default()
             });
         }
+        let static_block = scene.of::<B>(frame, node);
         let run_member = recon.is_none();
         let offer = (static_block, after_run, !run_member);
-        let candidate = self.skip_candidate(node, frame, offer)?;
+        let candidate = self.skip_candidate(node, frame, offer, known_vector)?;
         let accepted = self.candidate_passes(
             node,
             frame,
@@ -377,11 +553,25 @@ impl<B: CodecBackend> Encoder<B> {
         // reconstruction: the walk would decline it again. Measured
         // (callgrind, H.264 veryfast, 30 frames, streams identical,
         // 2026-12-04): -0.52 % instructions a P frame on a 540p crowd clip,
-        // -0.17 % on a 720p one, -0.39 % on a static one.
-        if run_member && accepted.is_none() {
+        // -0.17 % on a 720p one, -0.39 % on a static one. Under the refined
+        // rule only for a block that is no refined candidate whatever its
+        // neighbours: a candidate's verdict can turn once the run's flush
+        // turns its pending left neighbour into a copy.
+        if run_member && accepted.is_none() && !self.refined_candidate(node) {
             self.early_static.run_declined = Some(*node);
         }
         accepted
+    }
+
+    /// Whether `node` is a refined candidate on its own evidence (every
+    /// unit eligible, `StaticEvidence::all_static`), before its neighbours
+    /// are read: false wherever the coding does not read the refined rule.
+    #[inline]
+    fn refined_candidate(&self, node: &Block) -> bool {
+        self.static_evidence.refined() && {
+            let (first, extent) = crate::decision::analysis_cells::<B>(node);
+            self.static_evidence.all_static(first, extent)
+        }
     }
 
     /// Whether `node` passes the skip test at `candidate`: the skip it is
@@ -416,6 +606,213 @@ impl<B: CodecBackend> Encoder<B> {
             predicted: candidate.at.is_none(),
             within_noise: false,
         })
+    }
+
+    /// The refined background (`decision.refined_skip`; owner, 2026-12-03:
+    /// static background "should become a quick check and memcpy, once
+    /// refined"): a block whose every cell is refined at this coding's step
+    /// (`decision::refined_static`, with still neighbours and zero analysis
+    /// vectors: asked by the caller, once, before this), whose
+    /// codec skip vector (`CodecBackend::skip_vector`, `after_run` for a
+    /// skip run's member) is zero, and whose chroma cells' zero-vector SADs
+    /// the analysis stored against the same reference are within the
+    /// codec's chroma bounds (the last cheap veto) is accepted as that
+    /// zero-vector skip with no sample read. Elsewhere (no stored chroma:
+    /// NV12 input, edge units; a chroma cell not settled within the bounds;
+    /// a refined block whose neighbours move) the block goes on to the
+    /// ordinary source-backed test and the decision. Declined where it is off
+    /// or the block does not qualify.
+    ///
+    /// Speed heuristic. What it skips: the sample test (its SADs or
+    /// frequencies), the search, the plan and the mode decision of a
+    /// refined block. Why it is safe: refined means the reference is
+    /// already within what this frame's quantizer would leave in luma
+    /// (`nc_analysis::refined`) and the chroma cells are within the
+    /// codec's own static bounds, so coding the block again changes
+    /// nothing worth its bits. Without the chroma veto a colour change on
+    /// constant luma stayed frozen (review, 2026-12-04: a patch's U
+    /// 128 -> 192 held at 128 for 15 frames; `tests` below).
+    pub(super) fn refined_skip(
+        &mut self,
+        node: &Block,
+        frame: &FrameInputs<'_>,
+        pictures: Option<(&Source<'_>, &Picture)>,
+        after_run: usize,
+        prior: Option<RefinedOffer>,
+    ) -> RefinedOffer {
+        let params = self.frame_decision_params;
+        // The skip vector is zero past this point.
+        let declined = RefinedOffer::Declined {
+            vector: SkipVector::Derived(Some(Mv::ZERO)),
+        };
+        // No bounds: nothing derived the skip vector yet (review,
+        // 2026-12-04, finding 5: a zero vector was claimed here).
+        let Some(limits) = self.refined_limits(params.static_skip_chroma_scale) else {
+            return RefinedOffer::Declined {
+                vector: SkipVector::Unknown,
+            };
+        };
+        // The early test's reject bound on every 4x4 luma SAD (below).
+        let hot = hot_4x4_bound(limits[0]);
+        // An earlier ask of this block that passed every other test left
+        // only its sample tests; nothing has been coded since.
+        let left = if let Some(RefinedOffer::NeedsSamples(left)) = prior {
+            left
+        } else {
+            // Offered on the refined rule's evidence alone, on a still
+            // camera (a flat area passes the zero-vector tests while the
+            // camera moves, as for the early test), at no finer
+            // quantizer than the frame's the rule judged it at.
+            if params.refined_skip < 0.5
+                || !self.early_static.still_camera
+                || self.leaf_qp_offset(node) < 0
+            {
+                return RefinedOffer::Declined {
+                    vector: SkipVector::Unknown,
+                };
+            }
+            // The codec's own skip, at the zero vector: `None` is no
+            // such skip here (another reference, a bi-predicted merge
+            // candidate).
+            let vector = self.backend.skip_vector(node, after_run);
+            if vector != Some(Mv::ZERO) {
+                return RefinedOffer::Declined {
+                    vector: SkipVector::Derived(vector),
+                };
+            }
+            // Chroma, then luma, where the analysis settles them with no
+            // sample read (`stored_verdicts`).
+            let [luma, chroma] =
+                self.stored_verdicts(node, frame, pictures, [hot, limits[1], limits[2]]);
+            if chroma == Some(false) {
+                return declined;
+            }
+            if luma == Some(false) {
+                return declined;
+            }
+            SampleTests {
+                luma: luma.is_none(),
+                chroma: chroma.is_none(),
+            }
+        };
+        if !left.luma && !left.chroma {
+            return self.refined_accept();
+        }
+        let Some((source, reference)) = pictures else {
+            return RefinedOffer::NeedsSamples(left);
+        };
+        // One fused 4x4 test of the planes left (H.264: one macroblock
+        // kernel call), a plane already settled held to no bound. Luma at
+        // the early test's reject bound, not the codec's own: the early test
+        // refuses a 4x4 past it unread and judges those within it on their
+        // frequencies; at the codec's own bound a static clip's coding noise
+        // failed nearly every block (otw283: no refined copy left).
+        let open = |test: bool, bound: u32| if test { bound } else { u32::MAX };
+        let bounds = [
+            open(left.luma, hot),
+            open(left.chroma, limits[1]),
+            open(left.chroma, limits[2]),
+        ];
+        let within = static_test::within_limits(
+            &self.dsp,
+            node,
+            source,
+            reference,
+            Displacement::ZERO,
+            bounds,
+        );
+        if within == Some(true) {
+            self.refined_accept()
+        } else {
+            declined
+        }
+    }
+
+    /// The `[luma, chroma]` verdicts of the static test at `bounds` (`[luma
+    /// 4x4, chroma 4x4, chroma DC]`) on refined candidate `node` that the
+    /// analysis settles with no sample read, `None` each where it does not.
+    /// Luma: every 4x4 SAD within the bound, from each cell's largest 4x4
+    /// SAD (exact); the cell SAD alone passed a faint edge moving inside a
+    /// cell (correctness review, 2026-12-04, finding 3). Chroma: the stored
+    /// cells against the reference the skip copies, exactly from their
+    /// largest 4x4 SADs where stored, else accepted unread only where no
+    /// 4x4 of a cell can exceed the bound (`chroma_settled`; two bounds let
+    /// a change concentrated in one 4x4 pass: review, 2026-12-04, finding
+    /// 1). Each verdict given is the samples' own: debug builds check it
+    /// where `pictures` are at hand.
+    fn stored_verdicts(
+        &self,
+        node: &Block,
+        frame: &FrameInputs<'_>,
+        pictures: Option<(&Source<'_>, &Picture)>,
+        [hot, chroma, dc]: [u32; 3],
+    ) -> [Option<bool>; 2] {
+        let limits = [hot, chroma, dc];
+        let stored = frame
+            .pre
+            .filter(|_| frame.on_reference)
+            .and_then(|pre| pre.residual().chroma_cells())
+            .and_then(|cells| {
+                static_test::stored_chroma_quads_within(node, cells, limits).or_else(|| {
+                    static_test::stored_chroma_cells_implied(
+                        node,
+                        cells,
+                        limits,
+                        static_test::chroma_settled,
+                    )
+                    .flatten()
+                })
+            });
+        let luma = luma_verdict::<B>(&self.static_evidence, node, hot);
+        let samples = |bounds| {
+            pictures.and_then(|(source, reference)| {
+                static_test::within_limits(
+                    &self.dsp,
+                    node,
+                    source,
+                    reference,
+                    Displacement::ZERO,
+                    bounds,
+                )
+            })
+        };
+        debug_assert!(
+            luma.is_none() || pictures.is_none() || samples([hot, u32::MAX, u32::MAX]) == luma,
+            "the stored luma verdict is the samples' 4x4 test's"
+        );
+        debug_assert!(
+            stored.is_none() || pictures.is_none() || samples([u32::MAX, chroma, dc]) == stored,
+            "the stored chroma verdict is the samples' 4x4 test's"
+        );
+        [luma, stored]
+    }
+
+    /// The refined fast path's accept: counted with the noise skips for
+    /// rate control's skip-aware budget where the preset keeps that share
+    /// (`decision.noise_skip`): a refined block is at least as cheap as a
+    /// noise-skipped one.
+    fn refined_accept(&self) -> RefinedOffer {
+        RefinedOffer::Accepted(AcceptedSkip {
+            within_noise: self.frame_decision_params.noise_skip > 0.,
+            ..AcceptedSkip::default()
+        })
+    }
+
+    /// [`Self::static_limits`] at luma scale 1 and `chroma_scale`, kept
+    /// while the codec's bounds and the scale stay the same.
+    fn refined_limits(&mut self, chroma_scale: f32) -> Option<[u32; 3]> {
+        let bounds = self.backend.static_sad_limits()?;
+        if let Some((_, _, limits)) = self
+            .early_static
+            .refined_limits
+            // The scale as its bits: the key is the exact value derived from.
+            .filter(|&(of, scale, _)| of == bounds && scale.to_bits() == chroma_scale.to_bits())
+        {
+            return Some(limits);
+        }
+        let limits = static_test::scaled(bounds, [1.0, chroma_scale]);
+        self.early_static.refined_limits = Some((bounds, chroma_scale, limits));
+        Some(limits)
     }
 
     /// Whether an early offer at the zero candidate passes the static
@@ -473,6 +870,7 @@ impl<B: CodecBackend> Encoder<B> {
         node: &Block,
         frame: &FrameInputs<'_>,
         (static_block, after_run, predictable): (bool, usize, bool),
+        known_vector: SkipVector,
     ) -> Option<SkipCandidate> {
         let params = &self.frame_decision_params;
         let early_on = params.early_skip > 0.;
@@ -495,10 +893,16 @@ impl<B: CodecBackend> Encoder<B> {
         if still == Some(false) {
             return None;
         }
-        let vector = self
-            .backend
-            .skip_vector(node, after_run)
-            .unwrap_or(Mv::ZERO);
+        // No skip vector here: a leaf (`predictable`) is tested at zero and
+        // the codec's `arm_skip` decides; a skip run's member, whose skips
+        // the run emits itself, needs the codec's confirmed zero vector
+        // (correctness review, 2026-12-04, finding 4: an unavailable
+        // prediction must never be permission to copy).
+        let vector = match known_vector.or_derive(|| self.backend.skip_vector(node, after_run)) {
+            Some(vector) => vector,
+            None if predictable => Mv::ZERO,
+            None => return None,
+        };
         if vector == Mv::ZERO {
             let still = still.unwrap_or_else(|| self.still_offer(node, early, static_block));
             return (late || still).then_some(SkipCandidate {
@@ -677,15 +1081,20 @@ impl<B: CodecBackend> Encoder<B> {
         let Some(frame) = frame else {
             return false;
         };
+        // A superblock that is one block (an H.264 macroblock) first: one
+        // compare where the fast path keeps the offer's switch on.
+        if sb.log2_size() <= self.backend.min_block_log2() {
+            return false;
+        }
         let walked = self.window.is_some()
             || self.random.is_some()
             || self.spatial.is_some()
             || self.transplant.is_some()
             || self.repeating;
-        if self.frame_decision_params.early_skip <= 0.
+        let params = &self.frame_decision_params;
+        if (params.early_skip <= 0. && params.refined_skip < 0.5)
             || walked
             || !self.backend.takes_static_skips()
-            || sb.log2_size() <= self.backend.min_block_log2()
             || !sb.is_inside(self.layer.coded_width, self.layer.coded_height)
         {
             return false;
@@ -695,7 +1104,13 @@ impl<B: CodecBackend> Encoder<B> {
             return false;
         }
         let pictures = (source, reference, Some(recon));
-        if let Some(skip) = self.static_skip_test(sb, frame, pictures, (static_block, 0)) {
+        if let Some(skip) = self.static_skip_test(
+            sb,
+            frame,
+            pictures,
+            (&mut SceneStatic::known(static_block), 0),
+            None,
+        ) {
             self.settled.settle(sb, skip);
             true
         } else {
@@ -857,7 +1272,12 @@ impl<B: CodecBackend> Encoder<B> {
                     .pre
                     .and_then(|pre| pre.residual().chroma_cells())
                     .and_then(|cells| {
-                        static_test::stored_chroma_cells_implied(node, cells, limits)
+                        static_test::stored_chroma_cells_implied(
+                            node,
+                            cells,
+                            limits,
+                            static_test::chroma_implied,
+                        )
                     });
                 stored
                     .unwrap_or_else(|| {
@@ -934,3 +1354,6 @@ fn within_a_sample(found: Mv, vector: Mv) -> bool {
     let near = |a: i16, b: i16| (i32::from(a) - i32::from(b)).abs() <= MV_UNITS_PER_SAMPLE;
     near(found.x, vector.x) && near(found.y, vector.y)
 }
+
+#[cfg(test)]
+mod tests;

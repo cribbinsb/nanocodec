@@ -11,7 +11,8 @@
 //! it. A new trial-mutated field of `Encoder` belongs here.
 //!
 //! Two kinds of state: append-only records (offsets, label leaves, coded
-//! blocks, the decision log), marked by their length and kept as the tail
+//! blocks, the decision log, the static evidence's write journal), marked
+//! by their length and kept as the tail
 //! after the mark; and running totals (evidence, the noise-skipped area),
 //! marked and kept by value.
 
@@ -20,6 +21,7 @@ use super::decision_replay::{LogKept, LogMark};
 use crate::backend::CodecBackend;
 use crate::coded_blocks::CodedBlock;
 use crate::labels::LeafLabel;
+use crate::static_evidence::EvidenceWrite;
 use crate::threshold_control::FrameEvidence;
 
 /// Where a trial began.
@@ -32,6 +34,8 @@ pub(super) struct EngineMark {
     label_leaves: usize,
     label_superblocks: usize,
     coded_blocks: usize,
+    /// The static decision's neighbour journal (`static_evidence.rs`).
+    static_writes: usize,
     evidence: FrameEvidence,
     noise_skipped_area: usize,
     /// The decision log's steps (`decision_replay.rs`), while it records.
@@ -54,6 +58,7 @@ pub(super) struct EngineKept<C> {
     in_frame_offsets: Vec<(f64, f64)>,
     label_leaves: Vec<LeafLabel>,
     coded_blocks: Vec<CodedBlock>,
+    static_writes: Vec<EvidenceWrite>,
     evidence: FrameEvidence,
     noise_skipped_area: usize,
     log: LogKept<C>,
@@ -67,6 +72,7 @@ impl<C> Default for EngineKept<C> {
             in_frame_offsets: Vec::new(),
             label_leaves: Vec::new(),
             coded_blocks: Vec::new(),
+            static_writes: Vec::new(),
             evidence: FrameEvidence::default(),
             noise_skipped_area: 0,
             log: LogKept::default(),
@@ -87,7 +93,7 @@ fn restore_tail<T: Copy>(list: &mut Vec<T>, mark: usize, kept: &[T]) {
 }
 
 impl<B: CodecBackend> Encoder<B> {
-    pub(super) fn engine_mark(&self) -> EngineMark {
+    pub(super) fn engine_mark(&mut self) -> EngineMark {
         let labels = self.labels.as_ref().map(|l| &l.current);
         EngineMark {
             block_offsets: self.block_offsets.len(),
@@ -95,6 +101,7 @@ impl<B: CodecBackend> Encoder<B> {
             label_leaves: labels.map_or(0, |l| l.leaves.len()),
             label_superblocks: labels.map_or(0, |l| l.superblocks.len()),
             coded_blocks: self.layer.coded_blocks.len(),
+            static_writes: self.static_evidence.mark(),
             evidence: self.decision_scratch.evidence,
             noise_skipped_area: self.layer.noise_skipped_area,
             log: self.replay.mark(),
@@ -109,6 +116,7 @@ impl<B: CodecBackend> Encoder<B> {
             label_leaves,
             label_superblocks,
             coded_blocks,
+            static_writes,
             evidence: _,
             noise_skipped_area: _,
             log,
@@ -137,6 +145,8 @@ impl<B: CodecBackend> Encoder<B> {
             coded_blocks,
             &mut kept.coded_blocks,
         );
+        self.static_evidence
+            .keep(static_writes, &mut kept.static_writes);
         kept.evidence = self.decision_scratch.evidence;
         kept.noise_skipped_area = self.layer.noise_skipped_area;
         self.replay.keep(log, &mut kept.log);
@@ -149,6 +159,7 @@ impl<B: CodecBackend> Encoder<B> {
             in_frame_offsets,
             label_leaves,
             coded_blocks,
+            static_writes,
             evidence,
             noise_skipped_area,
             log,
@@ -171,6 +182,8 @@ impl<B: CodecBackend> Encoder<B> {
             mark.coded_blocks,
             coded_blocks,
         );
+        self.static_evidence
+            .restore(mark.static_writes, static_writes);
         self.decision_scratch.evidence = *evidence;
         self.layer.noise_skipped_area = *noise_skipped_area;
         self.replay.restore(mark.log, log);
@@ -184,6 +197,7 @@ impl<B: CodecBackend> Encoder<B> {
             label_leaves,
             label_superblocks,
             coded_blocks,
+            static_writes,
             evidence,
             noise_skipped_area,
             log,
@@ -195,6 +209,7 @@ impl<B: CodecBackend> Encoder<B> {
             labeller.current.superblocks.truncate(label_superblocks);
         }
         self.layer.coded_blocks.truncate(coded_blocks);
+        self.static_evidence.undo(static_writes);
         self.decision_scratch.evidence = evidence;
         self.layer.noise_skipped_area = noise_skipped_area;
         self.replay.undo(log);

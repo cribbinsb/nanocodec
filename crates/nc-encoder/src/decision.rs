@@ -24,6 +24,7 @@ use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::partition_plan::LeafStats;
 use crate::refresh::RefreshWindow;
+use crate::static_evidence::StaticEvidence;
 use crate::threshold_control::{FrameEvidence, Tool};
 use finalists::{MAX_EXACT_FINALISTS, refine_subpel_finalists, rerank_exact_finalists};
 use intra_choice::{
@@ -117,15 +118,67 @@ impl QuarterStage {
 
 /// Size of the pre-analysis statistics grid (8x8 luma blocks).
 pub(crate) const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
-/// Whether every 8x8 block covered by `block` is static in pre-analysis
-/// (unchanged since the previous *source* frame, noise-aware; see
-/// `nc_analysis::preanalysis`). Blocks reaching outside the analysed picture
-/// are never static.
+/// Whether `block` is static for coding: no cell of it changed beyond the
+/// noise since the reference's source (the scene's flag). The planner's
+/// static node, the static skip's offer (the early test's free gate) and
+/// the RD split read it. Blocks reaching outside the analysed picture are
+/// never static.
+///
+/// Not the refined rule ([`refined_static`]): that decides only the
+/// refined fast path's own accept (`static_skip.rs` `refined_skip`). Read
+/// by every reader in its place (2026-12-04), it took main's free early
+/// offer from blocks the scene calls static but the coding's step does not
+/// call refined, which then went through the full decision: about 0.5 M
+/// instructions a T2 frame of extra coding work on a moving 1080p clip
+/// (`frame_cost`, H.264 veryfast, `crowd_mot17_09`). Owner, 2026-12-04: "no
+/// rules are absolute, the ultimate goal is to improve the speed/quality
+/// frontier".
 #[inline]
 pub(crate) fn is_static<B: CodecBackend>(pre: &PreAnalysis, block: &Block) -> bool {
     let ((col, row), (columns, rows)) = analysis_cells::<B>(block);
-    // Scene: did none of the block's cells change beyond the noise?
     pre.scene().all_static(col, row, columns, rows)
+}
+
+/// Whether `block` is refined background, the refined fast path's accept
+/// (docs/handoff/static-detect.md "The static decision"): every 8x8 cell
+/// of it refined, its reference already as good as this frame's quantizer
+/// would make it (and on dark cells within a fraction of their mean luma,
+/// its signed change within a fraction of its limit; `nc_analysis::
+/// refined`; owner, 2026-12-03: static only on "fully refined" background,
+/// "at the current QP"), the analysis' best vector zero on every 16x16
+/// square it covers, and its left and top neighbours still
+/// ([`StaticEvidence::neighbours_still`]). False where the coding does not
+/// read the refined rule.
+///
+/// Whole-pool H.264 records (162 clips, rungs 300 and 800, medium,
+/// referenced frames; truth: main's full path coded a zero-vector
+/// zero-residual copy; `~/nanocodec-data/scratch/static-rule/pool-grid.txt`):
+/// with the codec's skip vector zero, at 0.3 x step this rule calls 30.8 %
+/// of the area static at precision 98.2 %, recall 49.7 %, J lost to its
+/// mistakes 0.041 % (0.040 / 0.042 % on the two family halves). Without the
+/// neighbours: 34.7 % at 0.197 %. With analysis-zero neighbours in their
+/// place: 26.2 % at 0.088 %. The per-cell tests are read from flags
+/// [`StaticEvidence`] computes once per coding.
+#[inline]
+pub(crate) fn refined_static<B: CodecBackend>(evidence: &StaticEvidence, block: &Block) -> bool {
+    if !evidence.refined() {
+        return false;
+    }
+    let (first, extent) = analysis_cells::<B>(block);
+    evidence.all_static(first, extent) && evidence.neighbours_still(first, extent)
+}
+
+/// Whether every 4x4 luma SAD of `block`, a refined candidate
+/// ([`refined_static`]), is within the 4x4 luma bound `bound`, where the
+/// evidence settles it with no sample read ([`StaticEvidence::luma_verdict`]).
+#[inline]
+pub(crate) fn luma_verdict<B: CodecBackend>(
+    evidence: &StaticEvidence,
+    block: &Block,
+    bound: u32,
+) -> Option<bool> {
+    let (first, extent) = analysis_cells::<B>(block);
+    evidence.luma_verdict(first, extent, bound)
 }
 
 /// Whether every 8x8 block covered by `block` is still (static for several
@@ -146,7 +199,7 @@ pub(crate) fn is_still<B: CodecBackend>(still: &StillMap, block: &Block) -> bool
 /// cell's (column, row) and its extent in (columns, rows), at least one
 /// each.
 #[inline]
-fn analysis_cells<B: CodecBackend>(block: &Block) -> ((usize, usize), (usize, usize)) {
+pub(crate) fn analysis_cells<B: CodecBackend>(block: &Block) -> ((usize, usize), (usize, usize)) {
     let (width, height) = leaf_extent::<B>(block);
     (
         (

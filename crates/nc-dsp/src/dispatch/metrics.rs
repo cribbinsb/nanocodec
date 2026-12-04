@@ -8,7 +8,7 @@ use crate::diff::{
     SUBPEL_VARIANCE_POSITIONS, SubpelVarianceFn, Variance, VarianceEnergy, VarianceFn,
 };
 use crate::pixel;
-use crate::pixel::{GridBest, GridRows, MacroblockSad};
+use crate::pixel::{GridBest, GridRows, MacroblockSad, RefSums};
 use crate::sample::Moments;
 use nc_common::{PlaneView, PlaneViewMut};
 
@@ -282,6 +282,54 @@ impl Dsp {
         // table matches a supported ISA.
         unsafe {
             (self.pixel.sad_8x8_row)(src.data(), src.stride(), rf.data(), rf.stride(), out);
+        }
+    }
+
+    /// [`Dsp::sad_8x8_row`] into `sads`, the largest of each block's four
+    /// 4x4 SADs (`[top-left, top-right, bottom-left, bottom-right]` of
+    /// [`Dsp::sad_quads_8x8_row`]) into `quad_max`, and, if given, each `rf`
+    /// block's sample sum into `ref_sums`, from the same loads. Any plane:
+    /// block i covers columns 8i..8i+8 of the top 8 rows. A block's largest
+    /// 4x4 SAD within a bound is exactly every 4x4 SAD of it within that
+    /// bound (at most `16 * 255 = 4080`); with the source block's sum (its
+    /// moments) the reference sum gives the block's signed zero-vector
+    /// change (at most `64 * 255 = 16320`).
+    ///
+    /// # Panics
+    ///
+    /// If either view is smaller than 8 rows of `8 * sads.len()` samples,
+    /// or `quad_max` or a given `ref_sums` is not as long as `sads`.
+    pub fn sad_quad_max_8x8_row(
+        &self,
+        src: &PlaneView<'_>,
+        rf: &PlaneView<'_>,
+        sads: &mut [u16],
+        quad_max: &mut [u16],
+        ref_sums: Option<&mut [u16]>,
+    ) {
+        check_covers_row(sads.len(), src, "source");
+        check_covers_row(sads.len(), rf, "reference");
+        assert_eq!(quad_max.len(), sads.len(), "one maximum per SAD");
+        let (form, ref_sums) = match ref_sums {
+            Some(sums) => {
+                assert_eq!(sums.len(), sads.len(), "one sum per SAD");
+                (RefSums::With, sums)
+            }
+            None => (RefSums::Without, &mut [][..]),
+        };
+        // SAFETY: both views cover the row of blocks and the outputs are
+        // as long as the form reads (checked above); the table matches a
+        // supported ISA.
+        unsafe {
+            (self.pixel.sad_quad_max_8x8_row[form as usize])(
+                src.data(),
+                src.stride(),
+                rf.data(),
+                rf.stride(),
+                sads,
+                quad_max,
+                ref_sums,
+            );
         }
     }
 

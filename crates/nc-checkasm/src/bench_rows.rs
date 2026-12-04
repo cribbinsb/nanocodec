@@ -39,5 +39,49 @@ pub(crate) fn bench_rows(dsp: &Dsp, results: &mut Vec<BenchResult>) {
                 u32::from(cb[0]) + u32::from(cr[0])
             }),
         });
+        bench_block_row(dsp, width, results);
     }
+}
+
+/// The pre-analysis's zero-vector row kernels on one row of 8x8 blocks:
+/// the SAD alone, and the SAD with the reference sums from the same loads.
+fn bench_block_row(dsp: &Dsp, width: usize, results: &mut Vec<BenchResult>) {
+    const BLOCK_ROWS: usize = 8;
+    let plane = |seed: usize| -> Vec<u8> {
+        (0..width * BLOCK_ROWS)
+            .map(|i| (i * 37 + i / width * 11 + seed) as u8)
+            .collect()
+    };
+    let (src, rf) = (plane(0), plane(5));
+    let src = PlaneView::new(&src, width, width, BLOCK_ROWS).expect("block row");
+    let rf = PlaneView::new(&rf, width, width, BLOCK_ROWS).expect("block row");
+    let mut sads = vec![0u16; width / 8];
+    let (mut maxima, mut sums) = (sads.clone(), sads.clone());
+    results.push(BenchResult {
+        kernel: "sad_8x8_row",
+        size: (width, BLOCK_ROWS),
+        isa: dsp.isa(),
+        ns_per_call: time(|| {
+            dsp.sad_8x8_row(&src, &rf, &mut sads);
+            u32::from(sads[0])
+        }),
+    });
+    results.push(BenchResult {
+        kernel: "sad_quad_max_8x8_row",
+        size: (width, BLOCK_ROWS),
+        isa: dsp.isa(),
+        ns_per_call: time(|| {
+            dsp.sad_quad_max_8x8_row(&src, &rf, &mut sads, &mut maxima, None);
+            u32::from(sads[0]) + u32::from(maxima[0])
+        }),
+    });
+    results.push(BenchResult {
+        kernel: "sad_quad_max_8x8_row+sums",
+        size: (width, BLOCK_ROWS),
+        isa: dsp.isa(),
+        ns_per_call: time(|| {
+            dsp.sad_quad_max_8x8_row(&src, &rf, &mut sads, &mut maxima, Some(&mut sums));
+            u32::from(sads[0]) + u32::from(maxima[0]) + u32::from(sums[0])
+        }),
+    });
 }

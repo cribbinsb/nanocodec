@@ -9,6 +9,7 @@ use super::frame_schedule::camera_displacement;
 use super::rd_split;
 use super::recon_analysis::measured_against;
 use super::skip_run::SkipRun;
+use super::static_skip::{RefinedOffer, hot_4x4_bound};
 use super::{CodingPictures, Encoder, FrameInputs, FramePictures, StopRule, StoppedCoding};
 use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::fine_floor::GatedFloor;
@@ -20,6 +21,7 @@ use crate::partition_plan::{NoiseTest, Partition, Planner};
 use crate::rate_control::RateController;
 use crate::row_filter::{FilterPass, LumaError};
 use crate::source_reach::SourceReach;
+use crate::static_evidence::StaticRule;
 use crate::threshold_control::{Switch, ThresholdControl};
 use crate::transplant::Transplant;
 use nc_analysis::FrameAnalysis;
@@ -267,6 +269,39 @@ impl<B: CodecBackend> Encoder<B> {
         let sb = 1usize << sb_log2;
         let regular_decision = self.frame_decision_params;
         let step = self.sample_step(self.frame_quantizer) as f32;
+        // With the fast path, the refined rule at this coding's own step
+        // (the owner's "at the current QP"; `nc_analysis::refined`), where
+        // the analysis measured the reference this coding copies from (its
+        // SADs prove nothing about another picture); otherwise the scene's
+        // static flag. On a moving camera the refined skip offers nothing
+        // (`static_skip.rs` `refined_skip`), so the frame reads the scene
+        // rule, as with the fast path off: no refined evidence is built for
+        // offers that cannot happen, and its planner and leaves decide as
+        // without it.
+        let on_reference = inter.is_some_and(|frame| frame.on_reference);
+        let refined = regular_decision.refined_skip >= 0.5
+            && on_reference
+            && self.early_static.still_camera();
+        let rule = if refined {
+            StaticRule::Refined {
+                step,
+                min_log2: self.backend.min_block_log2(),
+                // The regular class's bound: the frame's settings at its start.
+                clean_sad: self
+                    .backend
+                    .static_sad_limits()
+                    .map_or(0, |[luma, _, _]| hot_4x4_bound(luma)),
+            }
+        } else {
+            StaticRule::Scene
+        };
+        let analysis = inter.map_or((None, None), |frame| (frame.pre, frame.motion));
+        self.static_evidence.begin(
+            (self.layer.coded_width, self.layer.coded_height),
+            analysis,
+            rule,
+        );
+        self.early_static.forget_refined();
         // Inter frames choose their partition per superblock first
         // (VLPD0); key frames code the configured fixed size, or with
         // `planner.intra_plan` a planned one (`key_plan`). A superblock that
@@ -328,6 +363,11 @@ impl<B: CodecBackend> Encoder<B> {
         // The input when every superblock is read in place (the coded size
         // is the input's): tested once per picture, not per superblock.
         let every_fetch = in_place.filter(InPlace::is_every_fetch);
+        // Whether a superblock may join a skip run as a refined member: one
+        // test a coding, so a coding on the scene rule asks nothing more
+        // per superblock.
+        let refined_rule = self.static_evidence.refined();
+        let refined_runs = skip_runs.is_some() && refined_rule;
         'rows: for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
@@ -340,8 +380,22 @@ impl<B: CodecBackend> Encoder<B> {
                     coded_light = light_params.is_some();
                     self.frame_decision_params =
                         light_params.map_or(regular_decision, |p| p.decision);
-                    self.backend.use_light_params(coded_light);
+                    self.use_light_params(coded_light);
                 }
+                // The refined decision first (one flag read on most
+                // superblocks), asked once for the run offer and the leaf. A
+                // refined run member reads no source (`skip_run.rs`): it is
+                // not fetched for it, and nothing else is asked of it.
+                let refined_offer = if refined_rule {
+                    self.refined_superblock(
+                        &sb,
+                        inter.filter(|_| refined_runs),
+                        every_fetch.as_ref().map(|in_place| (in_place.source(), reference)),
+                        &run,
+                    )
+                } else {
+                    None
+                };
                 let fetched;
                 // The reach, asked for only where the input is padded, once.
                 let mut reach = None;
@@ -360,7 +414,17 @@ impl<B: CodecBackend> Encoder<B> {
                 };
                 if let (Some(runs), Some(frame)) = (skip_runs.as_mut(), inter) {
                     let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);
-                    if self.joins_skip_run(&sb, frame, (coded_source, reference), &run) {
+                    // A refined member is taken on its evidence alone; the
+                    // ordinary offer asks the rest.
+                    let joins = matches!(refined_offer, Some(RefinedOffer::Accepted(_)))
+                        || self.joins_skip_run(
+                            &sb,
+                            frame,
+                            (coded_source, reference),
+                            &run,
+                            refined_offer,
+                        );
+                    if joins {
                         self.extend_skip_run(&mut run, sb, unit_index);
                         if x + (1 << sb_log2) < self.layer.coded_width {
                             continue;
@@ -512,7 +576,7 @@ impl<B: CodecBackend> Encoder<B> {
         }
         if light.is_some() {
             self.frame_decision_params = regular_decision;
-            self.backend.use_light_params(false);
+            self.use_light_params(false);
         }
         self.frame_light = light;
         if let Some(stopped) = stopped {

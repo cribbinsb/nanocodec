@@ -105,6 +105,22 @@ param_group! {
             "below this zero-vector level SAD per level sample the full-pel search is the zero vector alone: higher is faster",
         skip_hme_sad_per_pixel: nc_analysis::motion::SKIP_HME_SAD_PER_SAMPLE, [0.0, 7.5],
             "below this zero-vector level SAD per level sample HME is skipped and the window centres on zero: higher is faster",
+        // The refined half of coding's static decision
+        // (`nc_analysis::refined`): the planner's static node, the RD split
+        // and the static skip's offer. v0.12.0's `analysis.recon_static_step` (AV1 fast and
+        // medium only); now an engine default for every codec and preset.
+        // One fraction for every frame: on frames no slot takes, recall
+        // plateaus by 0.15 x step (refined.rs).
+        refined_step: nc_analysis::refined::REFINED_STEP_FRACTION, [0.0, 1.0],
+            "a block whose every 8x8 cell's zero-vector SAD per luma sample against the reconstruction is under this times the coding's sample step, never under the scene's noise floor, is refined: with still neighbours and zero analysis vectors, static for the planner, the RD split and the static skip (0 = the noise floor alone)",
+        // The dark half of the refined rule (`nc_analysis::refined`, "Dark
+        // and low-light content"): engine default, every codec and preset.
+        refined_luma: nc_analysis::refined::REFINED_LUMA_FRACTION, [0.0, 1.0],
+            "a cell is refined only where its zero-vector SAD per luma sample is also within this fraction of its mean luma (never under the noise floor or one level a sample): lower holds dark cells tighter (slower, finer); 0 = no luma term",
+        // The coherent half of the refined rule (`nc_analysis::refined`,
+        // "Coherent drift"): engine default, every codec and preset.
+        refined_drift: nc_analysis::refined::REFINED_DRIFT_FRACTION, [0.0, 1.0],
+            "a cell is refined only where its signed zero-vector change (source sum less reference sum) is within this fraction of its refined limit: a smooth pan or a gain drift has |change| near its SAD, noise far below it; lower is tighter (slower, finer); 1 = no drift term",
         zero_gate_shift_bias: 0.0, [-1.0, 2.0],
             "linear scale shift on the three zero-vector motion gates (`scale = (1 + shift).max(0)`; all 0 is the fixed gates)",
         zero_gate_shift_nonbase: 0.0, [-1.0, 2.0],
