@@ -425,6 +425,12 @@ pre_land_checks() {
         timed "file sizes" python3 tools/ci/check_file_size.py ||
             die "a file is over its line limit (tools/ci/check_file_size.py): not landed"
     fi
+    # No silently degrading CodecBackend default (owner, 2026-12-04): required items, or a
+    # family backstop behind a Support constant, else the shrink-only allowlist (0.1 s).
+    if [[ -f tools/ci/check_backend_defaults.py ]]; then
+        timed "backend defaults" python3 tools/ci/check_backend_defaults.py ||
+            die "a CodecBackend default outside its allowlist (tools/ci/check_backend_defaults.py): not landed"
+    fi
     local file
     for file in ${plan[shell]:-}; do bash -n "$file" || die "bash -n $file failed: not landed"; done
     local -a checked=() tested=()
