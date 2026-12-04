@@ -78,6 +78,7 @@ impl<B: CodecBackend> Encoder<B> {
         next.send_encoder_info();
         next.packet_loss_rate = self.packet_loss_rate;
         next.reconstruction_read = self.reconstruction_read;
+        next.rate_trace = self.rate_trace;
         if let Some(rc_cfg) = self.spatial.as_ref().and_then(|s| s.rate_config) {
             // Spatial layers: the active layer's controller is one of several,
             // each sized for its old layer, and the combined buffer spans

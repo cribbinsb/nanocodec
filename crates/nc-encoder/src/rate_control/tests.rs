@@ -101,7 +101,7 @@ fn initial_fullness_must_lie_within_the_buffer() {
     }
 }
 const HINT: Complexity = Complexity {
-    spatial: 460_800.,
+    spatial: Some(460_800.),
     temporal: Some(460_800.),
     static_fraction: Some(0.),
     block_qp_offset: 0.,
@@ -280,7 +280,7 @@ fn first_key_responds_to_target_and_current_complexity() {
             true,
             0,
             Complexity {
-                spatial: HINT.spatial * 4.,
+                spatial: HINT.spatial.map(|s| s * 4.),
                 ..HINT
             },
             LayerPosition::FLAT,
@@ -318,7 +318,7 @@ fn tracks_budget_scene_spikes_and_bounded_quantizer_changes() {
         let key = i % 30 == 0;
         let multiplier = if i >= 150 { 3. } else { 1. };
         let hint = Complexity {
-            spatial: HINT.spatial * multiplier,
+            spatial: HINT.spatial.map(|s| s * multiplier),
             temporal: HINT.temporal.map(|t| t * multiplier),
             ..HINT
         };
@@ -449,7 +449,7 @@ fn key_budget_does_not_drag_following_inter_quantizer() {
     let inter = r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
     assert!(inter >= 36);
     r.model[KEY_MODEL] =
-        Some(r.steps[10].powf(r.settings.config.rate_exponent) * r.budget(true) / HINT.spatial);
+        Some(r.steps[10].powf(r.settings.config.rate_exponent) * r.budget(true) / HINT.spatial());
     assert!(
         r.select(true, 30, HINT, LayerPosition::FLAT, &LayerShare::WHOLE) <= 11,
         "key budget must not wait for inter-QP ramps"
@@ -471,8 +471,9 @@ fn keys_are_never_coarser_than_the_inter_level_and_its_reuse() {
     r.last_inter_quantizer = Some(34);
     // A key model that, on budget alone, would code the key at `q`.
     let budget_at = |r: &mut RateController, q: usize| {
-        r.model[KEY_MODEL] =
-            Some(r.steps[q].powf(r.settings.config.rate_exponent) * r.budget(true) / HINT.spatial);
+        r.model[KEY_MODEL] = Some(
+            r.steps[q].powf(r.settings.config.rate_exponent) * r.budget(true) / HINT.spatial(),
+        );
     };
     budget_at(&mut r, 40);
     assert_eq!(

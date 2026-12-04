@@ -49,6 +49,18 @@ impl<B: CodecBackend> Encoder<B> {
             .map(crate::random_decisions::RandomDecisions::paths)
     }
 
+    /// Whether the caller reads rate control's plan of each frame
+    /// (`RateControlStats::plan`, e.g. `nanocodec --rate-log`); off by
+    /// default. Its spatial complexity hint is a pass over every 8x8 block
+    /// that an inter frame's plan reads only before rate control has seen
+    /// an inter frame (`RateController::reads_spatial_hint`); with the
+    /// trace off it is measured only there and the trace's
+    /// `spatial_hint` reads 0 on the other inter frames. The bitstream is
+    /// the same either way.
+    pub fn set_rate_trace(&mut self, on: bool) {
+        self.rate_trace = on;
+    }
+
     /// Whether nothing reads the reconstruction of frames no slot keeps:
     /// the caller does not, and no spatial layer predicts from them.
     pub(super) fn unseen_frames(&self) -> bool {

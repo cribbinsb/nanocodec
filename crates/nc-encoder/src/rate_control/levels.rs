@@ -136,6 +136,15 @@ impl RateController {
         self.last_inter_quantizer
     }
 
+    /// Whether the plan of the next frame reads its spatial hint
+    /// ([`Complexity::spatial`]): a key's always; an inter frame's only in
+    /// the bootstrap (`bootstrap_step`), which needs an unobserved inter
+    /// model (`cycle_roles` finds a model whenever the flat inter model is
+    /// observed), or where the caller reads the plan trace (`traced`).
+    pub(crate) fn reads_spatial_hint(&self, key: bool, traced: bool) -> bool {
+        key || traced || self.model[INTER_MODEL].is_none()
+    }
+
     /// Whether the encoder should measure each frame's temporal noise
     /// ([`Complexity::residual_sigma`]).
     pub fn wants_temporal_noise(&self) -> bool {

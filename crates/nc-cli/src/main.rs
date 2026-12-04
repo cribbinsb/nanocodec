@@ -1100,6 +1100,9 @@ fn start_encoder<B: CodecBackend>(
 ) -> Result<(Encoder<B>, Option<LabelDump>), String> {
     let mut encoder = Encoder::<B>::new(config).map_err(|e| e.to_string())?;
     encoder.set_reconstruction_read(ReconOutputs::requested(args));
+    // The rate log prints rate control's plan of each frame, its spatial hint
+    // included (`Encoder::set_rate_trace`).
+    encoder.set_rate_trace(args.rate_log.is_some());
     if args.block_requested && !encoder.codes_fixed_block_size() {
         return Err(
             "--block does nothing here: this codec and preset plan every block size \

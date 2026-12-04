@@ -161,7 +161,7 @@ impl<B: CodecBackend> Encoder<B> {
             return false;
         }
         // A key reads the spatial hint alone.
-        let hint = Complexity::from_preanalysis(Some(pre));
+        let hint = Complexity::from_preanalysis(Some(pre), true);
         self.layer
             .rate_control
             .as_mut()

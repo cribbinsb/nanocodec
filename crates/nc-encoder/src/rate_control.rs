@@ -352,7 +352,8 @@ pub struct RatePlanTrace {
     /// Share of unchanged blocks the frame's analysis saw.
     pub static_fraction: f64,
     /// The frame's spatial complexity hint (`Complexity::spatial`: what a
-    /// key is planned from).
+    /// key is planned from); 0 on an inter frame that did not measure it
+    /// (no rate trace requested, `Encoder::set_rate_trace`).
     pub spatial_hint: f64,
     /// The frame's temporal complexity hint (`Complexity::temporal`: what
     /// an inter frame is planned from).
@@ -529,7 +530,10 @@ impl Settings {
 /// Same-frame preanalysis hints. No additional pixel pass is needed.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Complexity {
-    pub spatial: f64,
+    /// The sum over the frame's 8x8 blocks of `1 + sqrt(sum of squared
+    /// deviations)`: what a key is planned from. `None` where it was not
+    /// measured ([`Complexity::from_preanalysis`]).
+    pub spatial: Option<f64>,
     /// The scene's change against the reference (`Scene::temporal_change`):
     /// what an inter frame is planned from. `None` where pre-analysis did
     /// not measure it (a reference without its source's levels): such a
@@ -555,11 +559,20 @@ pub(crate) struct Complexity {
 }
 impl Complexity {
     /// The hints of a frame from its pre-analysis (the temporal hint is the
-    /// scene's own change, `PreAnalysis::scene_change_sum`).
-    pub fn from_preanalysis(pre: Option<&nc_analysis::preanalysis::PreAnalysis>) -> Self {
+    /// scene's own change, `PreAnalysis::scene_change_sum`); the spatial
+    /// hint only with `spatial` ([`RateController::reads_spatial_hint`]).
+    ///
+    /// Speed, exact: the spatial hint is a square root per 8x8 block (0.32 M
+    /// instructions a frame of H.264 veryfast at 540p, callgrind) that an
+    /// inter frame reads only in rate control's bootstrap and the plan
+    /// trace.
+    pub fn from_preanalysis(
+        pre: Option<&nc_analysis::preanalysis::PreAnalysis>,
+        spatial: bool,
+    ) -> Self {
         pre.map_or(
             Self {
-                spatial: 1.,
+                spatial: Some(1.),
                 temporal: Some(1.),
                 static_fraction: Some(0.),
                 block_qp_offset: 0.,
@@ -568,10 +581,11 @@ impl Complexity {
                 motion: None,
             },
             |pre| Self {
-                spatial: pre
-                    .block_moments()
-                    .map(|b| 1. + f64::from(b.sum_sq_dev).sqrt())
-                    .sum(),
+                spatial: spatial.then(|| {
+                    pre.block_moments()
+                        .map(|b| 1. + f64::from(b.sum_sq_dev).sqrt())
+                        .sum()
+                }),
                 // Scene: how much did the picture change, and how much is
                 // static? The change is weighed against the spatial hint,
                 // from the input's full-resolution moments
@@ -590,7 +604,14 @@ impl Complexity {
 
     /// The hint a key is planned from: its spatial complexity.
     fn key_value(self) -> f64 {
-        planning_hint(self.spatial)
+        planning_hint(self.spatial())
+    }
+
+    /// The spatial hint, which every frame that reads it measured
+    /// ([`RateController::reads_spatial_hint`]).
+    fn spatial(self) -> f64 {
+        self.spatial
+            .expect("the spatial hint is measured for every frame whose plan reads it")
     }
 
     /// The hint an inter frame is planned from, where measured.

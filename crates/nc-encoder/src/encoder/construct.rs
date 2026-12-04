@@ -249,6 +249,7 @@ impl<B: CodecBackend> Encoder<B> {
             switched_recon: None,
             source_buffers: nc_common::SourceBuffers::new(),
             reconstruction_read: true,
+            rate_trace: false,
             frame_reconstruction_unread: false,
             frame_picture_use: PictureUse::KEPT,
             frame_disposable: false,

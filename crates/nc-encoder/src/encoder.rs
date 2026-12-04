@@ -276,6 +276,9 @@ pub struct Encoder<B: CodecBackend> {
     /// Whether the caller reads [`Encoder::reconstruction`]
     /// ([`Encoder::set_reconstruction_read`]).
     reconstruction_read: bool,
+    /// Whether the caller reads rate control's per-frame plan trace
+    /// ([`Encoder::set_rate_trace`]).
+    rate_trace: bool,
     /// The frame is unseen and the engine reads none of its
     /// reconstruction (`Encoder::reads_frame_reconstruction`).
     frame_reconstruction_unread: bool,

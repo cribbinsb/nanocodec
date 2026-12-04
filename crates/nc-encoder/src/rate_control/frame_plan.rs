@@ -222,7 +222,7 @@ impl RateController {
             cadence_offset,
             // The rate log shows an unmeasured value as 0.
             static_fraction: hint.static_fraction.unwrap_or(0.),
-            spatial_hint: hint.spatial,
+            spatial_hint: hint.spatial.unwrap_or(0.),
             temporal_hint: hint.temporal.unwrap_or(0.),
             camera_motion: motion.camera_motion,
             compensable: motion.compensable,

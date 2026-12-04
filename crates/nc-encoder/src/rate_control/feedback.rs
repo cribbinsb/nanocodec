@@ -49,7 +49,7 @@ impl RateController {
             );
         }
         let exponent = self.settings.config.rate_exponent;
-        let activity = (hint.spatial / (self.pixels / 64.).max(1.) / 128.).clamp(0.25, 4.);
+        let activity = (hint.spatial() / (self.pixels / 64.).max(1.) / 128.).clamp(0.25, 4.);
         let calibrated = if !key {
             self.calibration.bootstrap_bits_per_pixel
         } else if self.first_key_bits_per_pixel > 0. {
