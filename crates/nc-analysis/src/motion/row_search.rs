@@ -24,8 +24,10 @@ pub struct RowSearch {
     sb_stats: Grid<SbStats>,
     hme: Grid<Mv>,
     /// Each searched SB's 64x64 SAD per luma sample (`None`: bypassed),
-    /// the predictive search's neighbourhood.
-    sad_per_sample: Grid<Option<f32>>,
+    /// the predictive search's neighbourhood: made on the first row whose
+    /// inputs run the predictive search ([`MotionInputs::predicts`]), its
+    /// only reader, and otherwise never made, read or written.
+    sad_per_sample: Option<Grid<Option<f32>>>,
     level1: bool,
     /// The next SB row to search.
     next_row: usize,
@@ -41,7 +43,7 @@ impl RowSearch {
             fields: Fields::new(width, height),
             sb_stats: Grid::filled(sb_cols, sb_rows, SbStats::default()),
             hme: Grid::filled(sb_cols, sb_rows, Mv::ZERO),
-            sad_per_sample: Grid::filled(sb_cols, sb_rows, None),
+            sad_per_sample: None,
             level1,
             next_row: 0,
         }
@@ -62,6 +64,11 @@ impl RowSearch {
         let full = Level::new(cur, inputs.prev);
         let quarter = Level::from_plane(inputs.cur_quarter, inputs.prev_quarter);
         let half = Level::from_plane(inputs.cur_half, inputs.prev_half);
+        let rows = self.sb_stats.rows();
+        let mut sads = inputs.predicts().then(|| {
+            self.sad_per_sample
+                .get_or_insert_with(|| Grid::filled(sb_cols, rows, None))
+        });
         for sb_col in 0..sb_cols {
             let sb = SbSearchContext {
                 dsp,
@@ -73,7 +80,9 @@ impl RowSearch {
                 sb_col,
                 sb_row,
                 neighbours: self.fields.neighbour_vectors(sb_col, sb_row),
-                neighbour_sads: neighbours_of(&self.sad_per_sample, sb_col, sb_row),
+                neighbour_sads: sads
+                    .as_deref()
+                    .map_or([None; 3], |sads| neighbours_of(sads, sb_col, sb_row)),
                 counts: PositionCounts::default(),
                 fields: &self.fields,
                 temporal: inputs.last_32x32.map_or([None; 4], |f| {
@@ -85,9 +94,11 @@ impl RowSearch {
                 }),
             };
             let (stats, centre, grid_best) = sb.run();
-            let samples = (sb.visible_blocks() * BLOCK * BLOCK).max(1) as f32;
-            *self.sad_per_sample.get_mut(sb_col, sb_row) =
-                (!stats.search.is_bypass()).then(|| stats.me_dist[3] as f32 / samples);
+            if let Some(sads) = sads.as_deref_mut() {
+                let samples = (sb.visible_blocks() * BLOCK * BLOCK).max(1) as f32;
+                *sads.get_mut(sb_col, sb_row) =
+                    (!stats.search.is_bypass()).then(|| stats.me_dist[3] as f32 / samples);
+            }
             if sb_col + 1 < sb_cols {
                 full.prefetch_window(sb_col + 1, sb_row, centre, inputs.config);
             }

@@ -372,6 +372,16 @@ pub struct MotionInputs<'a> {
     pub noise_sigma: f32,
 }
 
+impl MotionInputs<'_> {
+    /// Whether superblocks on the hierarchical path run the predictive
+    /// search (`predict.rs`), as the search or for its comparison
+    /// diagnostic. A lower spatial layer's vector stands in for the HME:
+    /// nothing to predict.
+    fn predicts(&self) -> bool {
+        self.external_hme.is_none() && (self.config.predict.enabled || self.config.predict.compare)
+    }
+}
+
 /// Whether this frame runs HME level 1: always when configured without a
 /// variance limit; otherwise only on frames whose mean 8x8 luma variance is
 /// below it (SVT M12 runs level 1 on low-variance frames only).
@@ -825,10 +835,7 @@ impl SbSearchContext<'_, '_> {
             let (centre, hme) = self.hme_or_seed();
             (centre, hme, self.full_pel(src, centre))
         };
-        // A lower spatial layer's vector stands in for the HME: nothing to
-        // predict.
-        if self.inputs.external_hme.is_some() || !(config.predict.enabled || config.predict.compare)
-        {
+        if !self.inputs.predicts() {
             let (centre, hme, best) = hierarchical();
             return (centre, hme, best, None, None);
         }
