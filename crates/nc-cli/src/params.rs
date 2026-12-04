@@ -345,8 +345,6 @@ mod tests {
         expected.set("analysis.quadrant_min_sad_per_pixel", 0.0);
         // Fast runs the pre-transform skip on non-base frames only (2026-12-03).
         expected.set("nonbase.av1.pre_tx_skip", 1.0);
-        // Fast keeps layer propagation off when the Default adopted it (2026-12-04).
-        expected.set("layers.propagation", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected

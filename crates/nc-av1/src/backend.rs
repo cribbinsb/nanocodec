@@ -885,9 +885,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // Layer propagation on the flat stream's QP-cadence cycles (`layer_propagation.rs`, the
     // engine's measured carried share; the same bundle as slow and slower). Adoption screen
     // at medium, c8i, 63 clips (2026-12-04, on db4e7fe14): IMPROVES THE FRONT, dJ -0.87 %,
-    // dCPU +2.00 %, score -0.59 [-1.13, -0.10]. Veryfast and fast pin it off (fast pending
-    // its own screen); faster keeps its layered form (flat pinned off there); the spatial
-    // presets pin it off (unscreened).
+    // dCPU +2.00 %, score -0.59 [-1.13, -0.10]; at fast IMPROVES, dJ -0.73 %, dCPU +2.16 %,
+    // score -0.40 [-0.75, -0.08]. Veryfast pins it off; faster keeps its layered form (flat
+    // pinned off there); the spatial presets pin it off (unscreened).
     ("layers.propagation", 0.8),
     ("layers.propagation_flat", 1.0),
     ("layers.propagation_grid", 3.0),
