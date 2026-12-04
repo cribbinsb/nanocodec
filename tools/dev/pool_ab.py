@@ -516,22 +516,26 @@ def score_chunk(run: Path, jobs: dict, chunk: list[str], ids: list[str], tag: st
     # The scorer reads the reference from the run's stage: the coded frames only (a
     # longer source is refused, "frame counts differ"), raw, from the prepared references
     # every run shares (refcache: decoded once per clip and window, never re-compressed).
-    with tempfile.NamedTemporaryFile("w", suffix=".json", dir=run) as chosen:
-        for clip in chunk:
-            job = jobs[clip]
-            ref = refcache.prepared(fit_gate.DEV_CLIPS / f"{clip}.yuv.zst",
-                                    job["w"] * job["h"] * 3 // 2 * job["frames"])
-            link = run / "stage" / "clips" / f"{clip}.yuv"
+    staged = [run / "stage" / "clips" / f"{clip}.yuv" for clip in chunk]
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".json", dir=run) as chosen:
+            for clip, link in zip(chunk, staged):
+                job = jobs[clip]
+                # a hard link of the pass's own: another pass's prune cannot take it from a
+                # queued worker, and prune leaves the cached file while it is staged
+                refcache.stage(fit_gate.DEV_CLIPS / f"{clip}.yuv.zst",
+                               job["w"] * job["h"] * 3 // 2 * job["frames"], link)
+            json.dump(ids, chosen)
+            chosen.flush()
+            subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "-p",
+                            f"MemoryMax={SCORE_MEMORY}", sys.executable,
+                            str(REPO / "tools" / "bench" / "fleet.py"), "score", str(run),
+                            "--series", localscreen.SERIES, "--ids", chosen.name,
+                            *(["--tag", tag] if tag else [])],
+                           check=True, cwd=REPO, env=score_env())
+    finally:
+        for link in staged:  # the pass is over: the cache may prune its references again
             link.unlink(missing_ok=True)
-            link.symlink_to(ref)
-        json.dump(ids, chosen)
-        chosen.flush()
-        subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "-p",
-                        f"MemoryMax={SCORE_MEMORY}", sys.executable,
-                        str(REPO / "tools" / "bench" / "fleet.py"), "score", str(run),
-                        "--series", localscreen.SERIES, "--ids", chosen.name,
-                        *(["--tag", tag] if tag else [])],
-                       check=True, cwd=REPO, env=score_env())
 
 
 #: pool_ab's own index of scored streams (localscore.copy_known): a stream already scored by

@@ -41,3 +41,39 @@ def test_the_least_recently_used_go_first(tmp_path):
         os.utime(cache / f"{name}.yuv", (age + 1, age + 1))
     assert refcache.prune(cache, 20) == 10
     assert sorted(p.stem for p in cache.glob("*.yuv")) == ["mid", "new"]
+
+
+def test_a_prune_never_takes_a_reference_another_pass_has_staged(tmp_path):
+    """External review 2026-12-04: pass A staged a symbolic link to the cached reference;
+    pass B's prune removed the file before A's queued worker opened it (a dangling link).
+    A's stage is a hard link now, and prune leaves a staged file in place."""
+    cache = tmp_path / "cache"
+    first = clip(tmp_path / "a.yuv.zst", b"a" * 100)
+    second = clip(tmp_path / "b.yuv.zst", b"b" * 100)
+    staged = refcache.stage(first, 100, tmp_path / "run-a" / "stage" / "a.yuv", cache, 1000)
+    ref = refcache.prepared(first, 100, cache, 1000)
+    os.utime(ref, (1, 1))  # the oldest: first out
+    other = refcache.prepared(second, 100, cache, 1000)
+    assert refcache.prune(cache, 100) == 100  # B's prune: A's staged reference stays
+    assert ref.exists() and not other.exists()
+    assert staged.read_bytes() == b"a" * 100  # opened only now (A's queued worker)
+    assert refcache.identity(staged, cache) == refcache.identity(ref, cache) is not None
+    staged.unlink()  # A's pass is over
+    assert refcache.prune(cache, 0) == 100 and not ref.exists()
+
+
+def test_a_reference_pruned_before_it_is_linked_is_prepared_again(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    source = clip(tmp_path / "a.yuv.zst", b"a" * 100)
+    real = refcache.prepared
+    calls = []
+
+    def pruned_once(*args):
+        path = real(*args)
+        calls.append(path)
+        if len(calls) == 1:
+            path.unlink()  # another pass's prune, between prepared and the link
+        return path
+    monkeypatch.setattr(refcache, "prepared", pruned_once)
+    link = refcache.stage(source, 50, tmp_path / "run" / "a.yuv", cache, 1000)
+    assert len(calls) == 2 and link.read_bytes() == b"a" * 50

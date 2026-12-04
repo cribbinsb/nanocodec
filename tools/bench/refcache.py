@@ -11,15 +11,21 @@ run, repeated for every run of the evening against the same 171 clips.
 The cache key is the source's content (SHA-256 of the compressed clip) and the byte count
 kept, so a clip rebuilt under the same name never serves an old cut. Files are written under a
 private name and renamed into place (two passes preparing one clip at once both succeed).
-The cache keeps CAP_BYTES, least recently used first out (`prune`, after each new file); a
-file in use by a running pass is only unlinked, so that pass still reads it.
+The cache keeps CAP_BYTES, least recently used first out (`prune`, after each new file). A
+pass takes its references with `stage`: a hard link of its own beside its run, so another
+pass's prune never takes a reference a queued worker has yet to open (external review
+2026-12-04: a staged symbolic link dangled once the cached file was pruned), and prune leaves
+a file some pass has staged (more than one link) in place: removing its cache name would
+free nothing.
 """
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -45,13 +51,26 @@ def content_key(source: Path) -> str:
 PREPARED_NAME = re.compile(r"-(?P<key>[0-9a-f]{16})-(?P<size>[0-9]+)\.yuv$")
 
 
-def identity(path: Path) -> str | None:
+def identity(path: Path, cache: Path = CACHE) -> str | None:
     """The reference content a prepared file holds (its source's content key and the bytes
-    kept, from its name), or None for a file not prepared here."""
-    if path.parent.name != CACHE.name:
-        return None
-    found = PREPARED_NAME.search(path.name)
-    return f"refcache:{found['key']}:{found['size']}" if found else None
+    kept, from its name), for the cached file or a pass's `stage` link to it; None for a file
+    not prepared here (or whose cache name is gone)."""
+    if path.parent.name == cache.name:
+        found = PREPARED_NAME.search(path.name)
+        return f"refcache:{found['key']}:{found['size']}" if found else None
+    clip = path.name.removesuffix(".yuv")
+    for cached in cache.glob(f"{clip}-*.yuv"):
+        found = PREPARED_NAME.search(cached.name)
+        if found and cached.name == f"{clip}{found.group(0)}" and _same_file(path, cached):
+            return f"refcache:{found['key']}:{found['size']}"
+    return None
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a.samefile(b)
+    except OSError:
+        return False
 
 
 def prepared(source: Path, size: int, cache: Path = CACHE, cap: int = CAP_BYTES) -> Path:
@@ -73,14 +92,45 @@ def prepared(source: Path, size: int, cache: Path = CACHE, cap: int = CAP_BYTES)
     return target
 
 
+def stage(source: Path, size: int, link: Path, cache: Path = CACHE,
+          cap: int = CAP_BYTES) -> Path:
+    """`link` made a hard link of the prepared window of `source` (`prepared`), replacing
+    whatever `link` was; a copy when the run is on another file system."""
+    link.parent.mkdir(parents=True, exist_ok=True)
+    part = link.with_name(f".{link.name}.{os.getpid()}")
+    for _ in range(STAGE_ATTEMPTS):
+        ref = prepared(source, size, cache, cap)
+        part.unlink(missing_ok=True)
+        try:
+            os.link(ref, part)
+        except FileNotFoundError:
+            continue  # pruned by another pass between `prepared` and the link: made again
+        except OSError as why:
+            if why.errno != errno.EXDEV:
+                raise
+            shutil.copyfile(ref, part)
+        os.replace(part, link)
+        return link
+    raise RuntimeError(f"{ref} was pruned {STAGE_ATTEMPTS} times before it could be staged")
+
+
+#: `stage`'s tries when another pass prunes the prepared file before it is linked.
+STAGE_ATTEMPTS = 3
+
+
 def prune(cache: Path = CACHE, cap: int = CAP_BYTES) -> int:
-    """Least recently used files out until the cache holds at most `cap` bytes; bytes freed."""
+    """Least recently used files out until the cache holds at most `cap` bytes; bytes freed.
+    A file a pass has staged (`stage`: a second link) stays: removing it frees nothing, and
+    the pass's link keeps it either way."""
     files = sorted((p for p in cache.glob("*.yuv")), key=lambda p: p.stat().st_mtime)
     total = sum(p.stat().st_size for p in files)
     freed = 0
     for path in files:
         if total - freed <= cap:
             break
-        freed += path.stat().st_size
+        st = path.stat()
+        if st.st_nlink > 1:
+            continue
+        freed += st.st_size
         path.unlink(missing_ok=True)
     return freed
