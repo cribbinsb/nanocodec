@@ -19,10 +19,19 @@
 //! block rows between two marked ones that also keeps every 8x8 block's sum
 //! and spread is not seen (the statistics see any other change). Such
 //! content is taken as pathological (owner, 2026-12-02).
+//!
+//! **Chroma.** The luma test sees nothing of chroma, so a frame whose luma
+//! repeats and whose chroma changed (a light changing colour, a white
+//! balance step) was held and the change frozen (review 2026-12-04). Every
+//! frame also carries one [`chroma_mark`] of all its chroma samples, both
+//! planes, read in place as the input stores them (NV12's interleaved
+//! plane is not split for it). Chroma has no block statistics to rule out
+//! a change between marked rows, so every row is marked: a pass of a word
+//! at a time, about a quarter of the cost of the luma statistics.
 
 use core::ops::Range;
 
-use nc_common::SourcePart;
+use nc_common::{PlaneView, SourcePart, StoredChroma};
 
 /// Every this many block rows one is marked (module docs).
 pub const PERIOD: usize = 4;
@@ -93,10 +102,39 @@ fn mark(parts: &[SourcePart<'_>]) -> u64 {
     state
 }
 
+/// The mark of all of an input's chroma (module docs, "Chroma"): U then V,
+/// or NV12's interleaved plane, every row in order. A row's last partial
+/// word is folded zero-padded (every frame of a stream has the same row
+/// width, so the padding never makes two rows equal).
+#[must_use]
+pub fn chroma_mark(chroma: StoredChroma<'_>) -> u64 {
+    let state = 0u64;
+    match chroma {
+        StoredChroma::Planar { u, v } => fold_plane(fold_plane(state, &u), &v),
+        StoredChroma::Interleaved(uv) => fold_plane(state, &uv),
+    }
+}
+
+/// `state` with every sample of `view` folded in, row by row, as [`mark`].
+fn fold_plane(mut state: u64, view: &PlaneView<'_>) -> u64 {
+    for y in 0..view.height() {
+        let (words, tail) = view.row(y)[..view.width()].as_chunks::<WORD>();
+        for word in words {
+            state = (state ^ u64::from_le_bytes(*word)).wrapping_mul(MULTIPLIER);
+        }
+        if !tail.is_empty() {
+            let mut last = [0u8; WORD];
+            last[..tail.len()].copy_from_slice(tail);
+            state = (state ^ u64::from_le_bytes(last)).wrapping_mul(MULTIPLIER);
+        }
+    }
+    state
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{PERIOD, RowMarks};
-    use nc_common::{PlaneView, SourcePart};
+    use super::{PERIOD, RowMarks, chroma_mark};
+    use nc_common::{PlaneView, SourcePart, StoredChroma};
 
     /// A 16x8 block row of `samples` repeated.
     fn marks_of(rows: &[[u8; 16]]) -> RowMarks {
@@ -124,6 +162,25 @@ mod tests {
         // Rows between marked ones hold no mark to differ.
         assert!(ours.equal_over(&theirs, 1..PERIOD));
         assert!(!ours.equal_over(&theirs, PERIOD..PERIOD + 1));
+    }
+
+    /// A 5x3 plane of `samples`: a partial word at each row's end.
+    fn view(samples: &[u8]) -> PlaneView<'_> {
+        PlaneView::new(samples, 5, 5, 3).unwrap()
+    }
+
+    #[test]
+    fn a_change_in_either_chroma_plane_changes_the_chroma_mark() {
+        let flat = [128u8; 5 * 3];
+        let mut changed = flat;
+        changed[14] = 129;
+        let planar = |u, v| chroma_mark(StoredChroma::Planar { u, v });
+        let same = planar(view(&flat), view(&flat));
+        assert_eq!(same, planar(view(&flat), view(&flat)));
+        assert_ne!(same, planar(view(&changed), view(&flat)), "U changed");
+        assert_ne!(same, planar(view(&flat), view(&changed)), "V changed");
+        let interleaved = |uv| chroma_mark(StoredChroma::Interleaved(uv));
+        assert_ne!(interleaved(view(&flat)), interleaved(view(&changed)));
     }
 
     #[test]

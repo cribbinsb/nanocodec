@@ -523,6 +523,7 @@ impl PreAnalysis {
             static_fraction: static_share,
             scene_sads,
             row_marks: None,
+            chroma_mark: None,
             chroma_cells: None,
         }
     }

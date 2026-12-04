@@ -84,6 +84,6 @@ pub use sample::{BitDepth, BitDepths, Sample};
 pub use shown::ShownPicture;
 pub use source::{
     DeinterleaveFn, EDGE_BLOCK, FrameSource, SOURCE_BAND, Source, SourceBuffers, SourceCopies,
-    SourceFetch, SourcePadding, SourcePart, SourceParts, SourcePlane, plane_rows,
+    SourceFetch, SourcePadding, SourcePart, SourceParts, SourcePlane, StoredChroma, plane_rows,
 };
 pub use view::{PlaneView, PlaneViewMut, copy_row};

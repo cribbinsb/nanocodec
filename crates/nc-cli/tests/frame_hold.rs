@@ -530,3 +530,128 @@ fn vp9_repeat_frames_copy_the_picture_before() {
 fn av2_repeat_frames_copy_the_picture_before() {
     check_repeat_frames::<nc_av2::Av2Backend>(Codec::Av2);
 }
+
+/// Inputs of the chroma-change test: the same luma throughout.
+const CHROMA_INPUTS: usize = 22;
+/// The input from which one chroma plane changes.
+const CHROMA_CHANGE_AT: usize = 7;
+/// The changed plane's value before and from [`CHROMA_CHANGE_AT`].
+const CHROMA_BEFORE: u8 = 128;
+const CHROMA_AFTER: u8 = 190;
+
+/// A still textured luma with flat chroma, `plane` at [`CHROMA_AFTER`] from
+/// input [`CHROMA_CHANGE_AT`] on.
+fn recoloured_input(index: usize, plane: PlaneIndex) -> Picture {
+    let mut picture = Picture::new(WIDTH, HEIGHT, 0).unwrap();
+    for each in PlaneIndex::ALL {
+        let mut view = picture.plane_mut(each).view_mut();
+        for y in 0..view.height() {
+            for (x, v) in view.row_mut(y).iter_mut().enumerate() {
+                *v = if each == PlaneIndex::Y {
+                    (32 + (x * 7 + y * 13) % 160) as u8
+                } else if each == plane && index >= CHROMA_CHANGE_AT {
+                    CHROMA_AFTER
+                } else {
+                    CHROMA_BEFORE
+                };
+            }
+        }
+    }
+    picture
+}
+
+/// How an input is handed to the encoder.
+#[derive(Debug, Clone, Copy)]
+enum Handover {
+    Picture,
+    Planar,
+    Nv12,
+}
+
+/// The mean of `plane`'s visible samples.
+fn plane_mean(picture: &Picture, plane: PlaneIndex) -> f64 {
+    let view = picture.plane(plane).view();
+    let sum: u64 = (0..view.height())
+        .flat_map(|y| view.row(y)[..view.width()].iter())
+        .map(|&v| u64::from(v))
+        .sum();
+    sum as f64 / (view.width() * view.height()) as f64
+}
+
+/// The display reconstruction's mean of `plane` after the last input of
+/// [`recoloured_input`], at the H.264 defaults (adaptive layers), with
+/// frame hold on or off.
+fn recoloured_mean(plane: PlaneIndex, handover: Handover, hold: bool) -> f64 {
+    let params = if hold {
+        ParamOverrides::default()
+    } else {
+        ParamOverrides::default().coding_every_frame()
+    };
+    let mut encoder = Encoder::<nc_h264::H264Backend>::new(EncoderConfig {
+        codec: Codec::H264,
+        width: WIDTH,
+        height: HEIGHT,
+        frame_rate: FrameRate { num: 30, den: 1 },
+        quantizer: 30,
+        intra_period: 1000,
+        block_log2: 4,
+        key_qp_offset: None,
+        temporal_layers: 1,
+        signal: StreamSignal {
+            timing: TimingSignal::Variable,
+            ..StreamSignal::default()
+        },
+        params,
+    })
+    .unwrap();
+    for index in 0..CHROMA_INPUTS {
+        let input = recoloured_input(index, plane);
+        let time = index as i64 * FRAME_US;
+        match handover {
+            Handover::Picture => {
+                encoder.encode_at(&input, time);
+            }
+            Handover::Planar => {
+                encoder
+                    .encode_raw_at(&RawFrame::from_picture(&input), time)
+                    .unwrap();
+            }
+            Handover::Nv12 => {
+                let (u, v) = (
+                    input.plane(PlaneIndex::U).view(),
+                    input.plane(PlaneIndex::V).view(),
+                );
+                let mut packed = Vec::new();
+                let luma = input.plane(PlaneIndex::Y).view();
+                for y in 0..luma.height() {
+                    packed.extend_from_slice(&luma.row(y)[..luma.width()]);
+                }
+                for y in 0..u.height() {
+                    for (cb, cr) in u.row(y)[..u.width()].iter().zip(&v.row(y)[..v.width()]) {
+                        packed.extend_from_slice(&[*cb, *cr]);
+                    }
+                }
+                let frame = RawFrame::packed_nv12(&packed, WIDTH, HEIGHT).unwrap();
+                encoder.encode_raw_at(&frame, time).unwrap();
+            }
+        }
+    }
+    plane_mean(encoder.reconstruction(), plane)
+}
+
+/// A frame whose luma repeats the last coded one but whose U or V changed
+/// is coded, never held (review 2026-12-04: U 128 -> 190 at input 7 stayed
+/// 128 in the display reconstruction to the end with holds on), for a
+/// picture, a planar caller frame and an NV12 one.
+#[test]
+fn a_chroma_only_change_is_never_held() {
+    let near = |mean: f64| (mean - f64::from(CHROMA_AFTER)).abs() < 8.;
+    for plane in [PlaneIndex::U, PlaneIndex::V] {
+        for handover in [Handover::Picture, Handover::Planar, Handover::Nv12] {
+            let coded = recoloured_mean(plane, handover, false);
+            assert!(near(coded), "{plane:?} {handover:?}: coded {coded:.1}");
+            let held = recoloured_mean(plane, handover, true);
+            assert!(near(held), "{plane:?} {handover:?}: with holds {held:.1}");
+        }
+    }
+}

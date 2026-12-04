@@ -34,7 +34,13 @@
 //! pattern swapped every frame was held as a still picture: AV1 Medium,
 //! review 2026-12-02). No pixels of an input are kept for it (owner,
 //! 2026-12-02): a block-preserving change confined to the rows between
-//! marked rows is not seen, which real content does not do.
+//! marked rows is not seen, which real content does not do. Once the luma
+//! passes, the chroma must repeat too: the mark of all of both chroma
+//! planes, as the input stores them, equals the last coded frame's
+//! (`row_marks::chroma_mark`; a frame whose luma repeated and whose U went
+//! 128 -> 190 was held and its colour frozen, review 2026-12-04). Like the
+//! luma test, this compares sources (the scene's history), never the
+//! reconstruction the analysis' SADs are measured against.
 //!
 //! A frame is held whole or not at all.
 //!
@@ -252,7 +258,17 @@ impl FrameHold {
     /// units).
     pub fn repeats(&self, next: &PreAnalysis, last: &PreAnalysis, steps: (f64, f64)) -> bool {
         let rows = 0..next.rows();
-        self.may_repeat(steps) && Self::rows_repeat(next, last, rows)
+        self.may_repeat(steps)
+            && Self::rows_repeat(next, last, rows)
+            && Self::chroma_repeats(next, last)
+    }
+
+    /// [`Self::repeats`]' chroma test, once every luma row has passed: the
+    /// next frame's whole-chroma mark equals the last coded frame's (module
+    /// doc, "Decision"); false where either frame has none.
+    #[must_use]
+    pub fn chroma_repeats(next: &PreAnalysis, last: &PreAnalysis) -> bool {
+        next.chroma_mark.is_some() && next.chroma_mark == last.chroma_mark
     }
 
     /// [`Self::repeats`]' test of the quantizer steps alone: a last frame
@@ -316,6 +332,9 @@ mod tests {
         FrameHold::new(&config(TimingSignal::Nominal)).unwrap()
     }
 
+    /// The chroma mark of the tests' frames.
+    const CHROMA: u64 = 3;
+
     /// A one-row pre-analysis of blocks with these SADs and sums.
     fn pre(blocks: &[(u16, u16)]) -> PreAnalysis {
         let cells = blocks
@@ -351,11 +370,19 @@ mod tests {
         let marked = |blocks: &[(u16, u16)], mark: Option<u64>| {
             let mut pre = pre(blocks);
             pre.row_marks = mark.map(|mark| RowMarks::new(vec![mark]));
+            pre.chroma_mark = Some(CHROMA);
             pre
         };
         let last = marked(&[(0, 100), (0, 200)], Some(7));
         let other = |next: &PreAnalysis| policy().repeats(next, &last, (16., 16.));
         assert!(other(&marked(&[(500, 100), (500, 200)], Some(7))));
+        // Repeating luma with other chroma, or chroma not marked, is not a
+        // repeat.
+        let mut recoloured = marked(&[(500, 100), (500, 200)], Some(7));
+        recoloured.chroma_mark = Some(CHROMA + 1);
+        assert!(!other(&recoloured));
+        recoloured.chroma_mark = None;
+        assert!(!other(&recoloured));
         assert!(!other(&marked(&[(0, 100), (0, 201)], Some(7))));
         // Equal statistics with different samples (a permutation within
         // each block) are not a repeat.
@@ -433,6 +460,7 @@ mod tests {
     fn a_much_coarser_last_frame_is_coded_to_be_refined() {
         let mut same = pre(&[(0, 100)]);
         same.row_marks = Some(RowMarks::new(vec![7]));
+        same.chroma_mark = Some(CHROMA);
         assert!(policy().repeats(&same, &same, (10., 20.)));
         assert!(!policy().repeats(&same, &same, (10., 20.5)));
     }

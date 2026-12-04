@@ -58,9 +58,17 @@ impl<B: CodecBackend> Encoder<B> {
         let may_repeat = hold.may_repeat(steps);
         let refs = slot_pictures(self.layer.references.as_ref());
         let fetch = &mut source.fetch(analysed_size(source.frame()));
-        let repeat = analyzer.pre_analyze_source_while(fetch, link, &refs, |next, last, rows| {
-            may_repeat && last.is_some_and(|pre| FrameHold::rows_repeat(next, pre, rows))
-        });
+        let luma_repeats =
+            analyzer.pre_analyze_source_while(fetch, link, &refs, |next, last, rows| {
+                may_repeat && last.is_some_and(|pre| FrameHold::rows_repeat(next, pre, rows))
+            });
+        // Only a frame whose every luma row passed is measured whole, with
+        // its chroma mark.
+        let repeat = luma_repeats
+            && analyzer
+                .next_pre()
+                .zip(analyzer.analysis())
+                .is_some_and(|(next, last)| FrameHold::chroma_repeats(next, last.pre()));
         let fullness = self
             .layer
             .rate_control

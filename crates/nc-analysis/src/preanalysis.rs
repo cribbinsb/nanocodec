@@ -30,7 +30,7 @@ pub use nc_dsp::AnalysisBlock as BlockStats;
 use crate::chroma_cells::{self, ChromaCellSads};
 use crate::grid::Grid;
 use crate::pyramid::fill_half;
-use crate::row_marks::RowMarks;
+use crate::row_marks::{self, RowMarks};
 use crate::scene_change::{ScenePass, SceneReference};
 
 /// Edge of an analysis block, in luma samples.
@@ -101,6 +101,10 @@ pub struct PreAnalysis {
     /// with the last coded frame's (`row_marks.rs`). Filled row by row
     /// with `blocks`.
     pub row_marks: Option<RowMarks>,
+    /// The mark of all the frame's chroma (`row_marks::chroma_mark`), with
+    /// `row_marks`, once every row is measured: frame hold's exact-repeat
+    /// test compares it with the last coded frame's.
+    pub chroma_mark: Option<u64>,
     /// Each whole 16x16 unit's chroma cells' SADs against the same
     /// reconstruction as `blocks`' (`chroma_cells.rs`), where asked for
     /// ([`PrePass::set_chroma_cells`]) on a frame with a reference: on the
@@ -517,6 +521,11 @@ impl PrePass {
             }
         }
         self.strips_done = self.strips_done.max(last);
+        // Once, when the last strip is measured.
+        let finished = self.strips_done == strips && self.analysis.chroma_mark.is_none();
+        if finished && self.analysis.row_marks.is_some() {
+            self.analysis.chroma_mark = cur.stored_chroma().map(row_marks::chroma_mark);
+        }
     }
 
     /// Run the (up to two) luma block rows of `strip` from its 16-row
@@ -568,6 +577,7 @@ impl PrePass {
         PreAnalysis {
             scene_sads: self.analysis.scene_sads,
             row_marks: self.analysis.row_marks,
+            chroma_mark: self.analysis.chroma_mark,
             chroma_cells: self.analysis.chroma_cells,
             ..whole_frame(
                 self.analysis.blocks,
@@ -633,6 +643,7 @@ fn whole_frame(
         macroblock_energy,
         scene_sads: None,
         row_marks: None,
+        chroma_mark: None,
         chroma_cells: None,
     }
 }
@@ -821,6 +832,7 @@ mod tests {
             macroblock_energy: crate::grid::Grid::filled(0, 0, 0),
             scene_sads: None,
             row_marks: None,
+            chroma_mark: None,
             chroma_cells: None,
             blocks: Grid::filled(cols, rows, BlockStats::new(0, 0, None, false)),
             static_fraction: 1.,
@@ -837,6 +849,7 @@ mod tests {
             macroblock_energy: Grid::filled(0, 0, 0),
             scene_sads,
             row_marks: None,
+            chroma_mark: None,
             chroma_cells: None,
             blocks: Grid::filled(4, 4, BlockStats::new(0, 0, Some(100), false)),
             static_fraction: 0.,
