@@ -260,8 +260,12 @@ impl BlockAq {
             add_term((&mut self.offset, &mut self.term), reuse, grid, 0.);
         }
         if let Some(layer) = layer {
-            let step = self.propagation_grid;
-            add_term((&mut self.offset, &mut self.term), layer, grid, step);
+            add_pooled_term(
+                (&mut self.offset, &mut self.term),
+                layer,
+                grid,
+                self.propagation_grid,
+            );
         }
         self.nonzero.clear();
         self.nonzero
@@ -789,6 +793,62 @@ fn add_term(
     if !first {
         for (offset, &value) in offset.iter_mut().zip(scratch.iter()) {
             *offset += value;
+        }
+    }
+}
+
+/// [`add_term`] for a dense term (layer propagation's: nearly every cell
+/// set) in two streaming passes per band of quantizer squares: each
+/// square's cells of `values` summed into `sums` (scratch) row by row, so
+/// in the order [`add_term`] sums them (from -0, as `Iterator::sum`), then
+/// its mean, rounded to `step` (0: none), written to its cells of `offset`
+/// (the first term) or added to them. No copy of the term and no scratch
+/// map. A square of zeros pools to zero as an all-zero band does there
+/// (the values are offsets of one sign, so no zero's sign differs).
+fn add_pooled_term(
+    (offset, sums): (&mut Vec<f64>, &mut Vec<f64>),
+    values: &[f64],
+    (cols, unit_log2): (usize, u8),
+    step: f64,
+) {
+    let first = offset.is_empty();
+    if first {
+        offset.resize(values.len(), 0.);
+    }
+    let rows = values.len() / cols.max(1);
+    let shift = unit_log2.saturating_sub(CELL_LOG2);
+    let side = 1usize << shift;
+    let squares = cols.div_ceil(side);
+    for row0 in (0..rows).step_by(side) {
+        let row1 = (row0 + side).min(rows);
+        sums.clear();
+        sums.resize(squares, -0.);
+        for row in row0..row1 {
+            for (col, &value) in values[row * cols..(row + 1) * cols].iter().enumerate() {
+                sums[col >> shift] += value;
+            }
+        }
+        // Each square's mean, rounded, in place of its sum.
+        let height = row1 - row0;
+        for (square, sum) in sums.iter_mut().enumerate() {
+            let width = (cols - square * side).min(side);
+            let mean = *sum / (height * width) as f64;
+            *sum = if step > 0. {
+                (mean / step).round() * step
+            } else {
+                mean
+            };
+        }
+        for row in row0..row1 {
+            let cells = &mut offset[row * cols..(row + 1) * cols];
+            for (col, cell) in cells.iter_mut().enumerate() {
+                let value = sums[col >> shift];
+                if first {
+                    *cell = value;
+                } else {
+                    *cell += value;
+                }
+            }
         }
     }
 }
