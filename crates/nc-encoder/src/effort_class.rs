@@ -194,6 +194,34 @@ impl Classifier<'_> {
     /// light (module docs).
     pub fn light_map(&self, sb_log2: u8) -> Vec<bool> {
         let size = 1usize << sb_log2;
+        let superblocks = || {
+            (0..self.height)
+                .step_by(size)
+                .flat_map(|y| (0..self.width).step_by(size).map(move |x| (x, y)))
+                .map(|(x, y)| Block::square(x, y, sb_log2))
+        };
+        // With no regular budget, `light_classes` makes every finite proxy
+        // light, and a proxy is infinite exactly where the superblock reaches
+        // a cell outside the search's grid (the search's sums are integers
+        // and the step is positive). The class then needs no proxies: this
+        // skips a square root per cell and two vectors per frame (AV1 and
+        // AV2 at their fast rungs, `effort.regular_fraction` 0).
+        let count = self.width.div_ceil(size) * self.height.div_ceil(size);
+        if regular_count(self.effort.regular_fraction, count) == 0 {
+            let search = nc_analysis::motion::SB;
+            let covered =
+                self.sb.cols() * search >= self.width && self.sb.rows() * search >= self.height;
+            // The usual case: the search's grid covers the picture.
+            if covered {
+                return vec![true; count];
+            }
+            return superblocks().map(|sb| self.within_grid(&sb)).collect();
+        }
+        self.ranked_map(superblocks())
+    }
+
+    /// [`Self::light_map`] by ranking each of `superblocks`' benefit proxy.
+    fn ranked_map(&self, superblocks: impl Iterator<Item = Block>) -> Vec<bool> {
         // Each motion-search cell's proxy once: a codec superblock smaller
         // than the search's (an H.264 macroblock) reads its cell's.
         let grid = self.sb;
@@ -201,11 +229,7 @@ impl Classifier<'_> {
             .flat_map(|row| (0..grid.cols()).map(move |col| (col, row)))
             .map(|(col, row)| self.cell_proxy(col, row))
             .collect();
-        let proxies: Vec<f32> = (0..self.height)
-            .step_by(size)
-            .flat_map(|y| (0..self.width).step_by(size).map(move |x| (x, y)))
-            .map(|(x, y)| self.proxy(&Block::square(x, y, sb_log2), &cells))
-            .collect();
+        let proxies: Vec<f32> = superblocks.map(|sb| self.proxy(&sb, &cells)).collect();
         // Rank only: the absolute threshold is the key frames'
         // (`effort.key_regular_proxy`).
         let budget = Budget {
@@ -220,13 +244,8 @@ impl Classifier<'_> {
     /// `cells`: [`Self::cell_proxy`] of every cell of the search's grid,
     /// raster order.
     fn proxy(&self, sb: &Block, cells: &[f32]) -> f32 {
-        let size = nc_analysis::motion::SB;
         let cols = self.sb.cols();
-        let first = (sb.x / size, sb.y / size);
-        let last = (
-            (sb.x + sb.width()).min(self.width).saturating_sub(1) / size,
-            (sb.y + sb.height()).min(self.height).saturating_sub(1) / size,
-        );
+        let (first, last) = self.cell_span(sb);
         (first.1..=last.1)
             .flat_map(|row| (first.0..=last.0).map(move |col| (col, row)))
             .map(|(col, row)| {
@@ -240,6 +259,25 @@ impl Classifier<'_> {
                 }
             })
             .fold(0.0, f32::max)
+    }
+
+    /// The first and last (column, row) of the motion search's cells that
+    /// superblock `sb` covers (or the one that contains it).
+    fn cell_span(&self, sb: &Block) -> ((usize, usize), (usize, usize)) {
+        let size = nc_analysis::motion::SB;
+        let first = (sb.x / size, sb.y / size);
+        let last = (
+            (sb.x + sb.width()).min(self.width).saturating_sub(1) / size,
+            (sb.y + sb.height()).min(self.height).saturating_sub(1) / size,
+        );
+        (first, last)
+    }
+
+    /// Whether every cell superblock `sb` covers is in the search's grid:
+    /// its proxy is then finite, else infinite ([`Self::proxy`]).
+    fn within_grid(&self, sb: &Block) -> bool {
+        let (_, last) = self.cell_span(sb);
+        last.0 < self.sb.cols() && last.1 < self.sb.rows()
     }
 
     /// The benefit proxy of the motion search's superblock at (`col`,
@@ -324,7 +362,7 @@ struct Budget {
 /// `budget.absolute`. Ties at the budget's lowest regular proxy all stay
 /// regular, so the class does not depend on raster order.
 fn light_classes(proxies: &[f32], budget: Budget) -> Vec<bool> {
-    let regular = (budget.fraction * proxies.len() as f32).ceil() as usize;
+    let regular = regular_count(budget.fraction, proxies.len());
     let budget_floor = if regular == 0 {
         f32::INFINITY
     } else if regular >= proxies.len() {
@@ -337,6 +375,11 @@ fn light_classes(proxies: &[f32], budget: Budget) -> Vec<bool> {
     let absolute = budget.absolute;
     let is_regular = |proxy: f32| proxy >= budget_floor || (absolute > 0.0 && proxy >= absolute);
     proxies.iter().map(|&proxy| !is_regular(proxy)).collect()
+}
+
+/// How many of `superblocks` a regular `fraction` ranks regular.
+fn regular_count(fraction: f32, superblocks: usize) -> usize {
+    (fraction * superblocks as f32).ceil() as usize
 }
 
 #[cfg(test)]
@@ -390,6 +433,50 @@ mod tests {
             LightOverlay::from_overrides(&light, &ordinary, None, (&[], &[])),
             Err(ParamError::Unknown(name)) if name == "light.decision.no_such_setting"
         ));
+    }
+
+    /// With no regular budget the class skips the proxies: it matches the
+    /// ranking's on partial right and bottom superblocks and on superblocks
+    /// reaching past the search's grid (regular, the infinite proxy).
+    #[test]
+    fn a_zero_budget_matches_the_ranking_without_proxies() {
+        let effort = EffortParams::from_overrides(&overrides(&[("effort.regular_fraction", 0.0)]));
+        let search = nc_analysis::motion::SB;
+        for (cols, rows) in [(4, 3), (3, 2), (1, 1)] {
+            let cells = (0..cols * rows)
+                .map(|i| {
+                    let mut stats = SbStats::default();
+                    stats.cost_variance_8x8 = (i * 37 % 11) as f32 * 50.0;
+                    stats
+                })
+                .collect();
+            let sb = Grid::from_cells(cols, rows, cells);
+            for (width, height) in [(200, 130), (256, 192), (180, 100)] {
+                let classifier = Classifier {
+                    sb: &sb,
+                    effort: &effort,
+                    step: 2.5,
+                    width,
+                    height,
+                };
+                for sb_log2 in [4, 6, 7] {
+                    let size = 1usize << sb_log2;
+                    let superblocks = (0..height).step_by(size).flat_map(|y| {
+                        (0..width)
+                            .step_by(size)
+                            .map(move |x| Block::square(x, y, sb_log2))
+                    });
+                    let map = classifier.light_map(sb_log2);
+                    assert_eq!(
+                        map,
+                        classifier.ranked_map(superblocks),
+                        "{cols}x{rows} {width}x{height} {sb_log2}"
+                    );
+                    let covered = cols * search >= width && rows * search >= height;
+                    assert_eq!(map.iter().all(|&light| light), covered);
+                }
+            }
+        }
     }
 
     fn effort(fraction: f32, absolute: f32) -> Budget {
