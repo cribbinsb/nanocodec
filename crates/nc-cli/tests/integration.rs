@@ -6,6 +6,7 @@
 //! `tools/ci/check_test_modules.py` fails if a `tests/*.rs` file is not a
 //! module here, since Cargo would otherwise skip it silently.
 mod av2_foreign;
+mod backend_contract;
 mod decode_cli;
 mod docs_examples;
 mod film_grain_cli;

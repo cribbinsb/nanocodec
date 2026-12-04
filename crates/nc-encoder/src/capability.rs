@@ -55,7 +55,7 @@ pub fn unreachable_hook(hook: &'static str, support: Support) -> ! {
 /// A setting that needs a tool family: on when its value (base, or any frame
 /// role's overlay) is at least `on_from`.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Need {
+pub struct Need {
     /// The family's name, as its trait constant is called.
     pub capability: &'static str,
     /// The backend's answer.
@@ -66,8 +66,10 @@ pub(crate) struct Need {
     pub on_from: f32,
 }
 
-/// Every setting that needs a tool family, with `B`'s answer for it.
-pub(crate) fn needs<B: CodecBackend>() -> [Need; 1] {
+/// Every setting that needs a tool family, with `B`'s answer for it
+/// (`Encoder::new` refuses each that is on while unsupported).
+#[must_use]
+pub fn needs<B: CodecBackend>() -> [Need; 1] {
     [Need {
         capability: "PRIMARY_PAIR",
         support: B::PRIMARY_PAIR,

@@ -162,7 +162,7 @@ pub use backend::{
     SpatialLayerFrame, WHOLE_LEAF_INTRA_ESTIMATE_LOG2, qp_quantizer_step,
 };
 pub use block_error::{block_sse, block_sse_rect, quadrant_sse};
-pub use capability::{Support, unreachable_hook};
+pub use capability::{Need, Support, needs as capability_needs, unreachable_hook};
 pub use cdef_model::{
     CDEF_MODEL_MAX_Q, CDEF_PROBE_CHROMA, CDEF_PROBE_LUMA, cdef_probe_candidates,
     cdef_probe_luma_refinement, cdef_strengths_from_q,
