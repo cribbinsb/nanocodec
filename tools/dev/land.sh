@@ -3,6 +3,8 @@
 # (docs/PROCEDURES.md "Landing").
 #
 #   tools/dev/land.sh [branch]     run from the agent's own worktree, on that branch
+#   tools/dev/land.sh --owner-override REASON [branch]
+#                                  the owner's bypass of the review rule (logged)
 #   tools/dev/land.sh --verify [streams|tests]
 #                                  the post-landing checks (the coordinator runs
 #                                  them; verify_target below)
@@ -24,6 +26,11 @@
 # the eval suite, landing conformance) runs in `land.sh --verify`. Only a
 # real stream mismatch there reverts a landing; other failures are fixed
 # forward.
+#
+# The review guard (owner, 2026-12-04: every commit is reviewed by Astra) refuses a candidate
+# whose exact change has no passing review record (tools/dev/review_record.py: keyed by the
+# change's patch id, so any edit after the review needs a new one, while a clean rebase keeps
+# it); `--owner-override REASON` is the owner's logged bypass, never an agent's.
 #
 # The revert guard (tools/dev/land_guard.py) refuses a candidate that puts back the
 # old text of recently landed commits (a stale tree after `git reset --soft` onto a
@@ -106,9 +113,10 @@ main() {
         awk -v branch="branch refs/heads/$target" '/^worktree /{tree=substr($0, 10)} $0 == branch {print tree}')}
 
     local reverts=()  # `--reverts SHA`: a deliberate revert of SHA (repeatable)
-    while [[ "${1:-}" == --reverts ]]; do
-        [[ -n "${2:-}" ]] || die "--reverts needs the reverted commit's sha"
-        reverts+=("$2")
+    override=""  # `--owner-override REASON`: the owner's bypass of the review guard
+    while [[ "${1:-}" == --reverts || "${1:-}" == --owner-override ]]; do
+        [[ -n "${2:-}" ]] || die "$1 needs a value"
+        if [[ "$1" == --reverts ]]; then reverts+=("$2"); else override=$2; fi
         shift 2
     done
     branch=$(git rev-parse --abbrev-ref HEAD)
@@ -134,6 +142,7 @@ main() {
             printf '== nothing to land: %s is already on %s\n' "$branch" "$target"
             exit 0
         fi
+        review_guard  # on the rebased change itself, before the generated-files commit
         regenerate_site "$base"
         if [[ -z "$checked_base" ]]; then
             printf '== land %s on %s %s\n' "$branch" "$target" "${base:0:9}"
@@ -228,6 +237,19 @@ touches_same_files() {
     arrived=$(git diff --name-only --no-renames "$1" "$2" | LC_ALL=C sort -u)
     mine=$(git diff --name-only --no-renames "$2" HEAD | LC_ALL=C sort -u)
     [[ -n "$(LC_ALL=C comm -12 <(printf '%s\n' "$arrived") <(printf '%s\n' "$mine") | sed '/^$/d')" ]]
+}
+
+# The review guard: the rebased change (its patch id against $target) needs a passing review
+# record, unless the owner overrides it (logged by review_record.py).
+review_guard() {
+    if [[ -n "$override" ]]; then
+        [[ -n "${override_logged:-}" ]] ||  # once, not on every rebase attempt
+            python3 tools/dev/review_record.py override --target "$target" --reason "$override" ||
+            die "refused: the owner override could not be logged"
+        override_logged=1
+        return 0
+    fi
+    python3 tools/dev/review_record.py check --target "$target" || exit 1
 }
 
 # The revert guard (tools/dev/land_guard.py): a candidate whose diff puts back the

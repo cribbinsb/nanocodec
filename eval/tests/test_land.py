@@ -16,7 +16,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = ("tools/dev/land.sh", "tools/dev/cargo-capped.sh", "tools/dev/land_priced.py",
-           "tools/dev/land_stale_tree.py")
+           "tools/dev/land_stale_tree.py", "tools/dev/review_record.py")
 #: The plan every candidate gets (land_scope.py format): no Rust, nothing to compile.
 PLAN = "rust none\\ntouched\\npython\\nshell"
 LAND_TIMEOUT_SECONDS = 25
@@ -65,10 +65,23 @@ def branch(toy, name: str, file: str) -> Path:
     return tree
 
 
-def land(toy, trees: list[Path]) -> list[subprocess.CompletedProcess]:
-    """land.sh in every tree at once."""
+def review(toy, tree: Path, verdict: str = "OK") -> None:
+    """The reviewer's record for `tree`'s change as it stands (review_record.py)."""
+    tmp, _, env = toy
+    report = tmp / f"review-{tree.name}.md"
+    report.write_text(f"{verdict}\n")
+    subprocess.run(["python3", "tools/dev/review_record.py", "record", "--reviewer", "astra",
+                    "--report", str(report), "--verdict", verdict], cwd=tree, env=env,
+                   check=True, capture_output=True)
+
+
+def land(toy, trees: list[Path], reviewed: bool = True,
+         args: tuple[str, ...] = ()) -> list[subprocess.CompletedProcess]:
+    """land.sh in every tree at once, each change reviewed first unless `reviewed` is False."""
     _, _, env = toy
-    procs = [subprocess.Popen(["bash", "tools/dev/land.sh"], cwd=tree, env=env, text=True,
+    for tree in trees if reviewed else ():
+        review(toy, tree)
+    procs = [subprocess.Popen(["bash", "tools/dev/land.sh", *args], cwd=tree, env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for tree in trees]
     try:
         return [subprocess.CompletedProcess(p.args, p.wait(LAND_TIMEOUT_SECONDS), p.stdout.read())
@@ -108,6 +121,7 @@ def test_a_guard_that_breaks_refuses(toy):
 
 def test_a_guard_that_times_out_refuses(toy):
     tree = branch(toy, "slow", "SLOW")
+    review(toy, tree)
     _, _, env = toy
     proc = subprocess.run(["bash", "tools/dev/land.sh"], cwd=tree,
                           env={**env, "NC_LAND_GUARD_TIMEOUT": "1"}, text=True,
@@ -190,3 +204,39 @@ def test_rust_checks_build_from_the_slot_checkout_rewriting_only_changed_files(t
     assert (slot / "crates/a/src/lib.rs").read_text() == "second"
     assert (slot / "crates/b/src/lib.rs").stat().st_mtime_ns == unchanged
     assert (slot / "crates/a/src/lib.rs").stat().st_mtime_ns > changed
+
+
+def test_a_change_without_a_review_record_is_refused_and_told_how_to_get_one(toy):
+    tree = branch(toy, "unreviewed", "f_u")
+    [result] = land(toy, [tree], reviewed=False)
+    assert result.returncode != 0
+    assert "no review record exists for this exact change" in result.stdout
+    assert "review_record.py record --reviewer astra" in result.stdout
+    _, repo, _ = toy
+    assert git(repo, "log", "-1", "--format=%s", "integ") == "base"
+
+
+def test_an_edit_after_the_review_needs_a_new_one(toy):
+    tmp, repo, env = toy
+    tree = branch(toy, "edited", "f_e")
+    review(toy, tree)
+    (tree / "f_e").write_text("changed after the review")
+    subprocess.run(["git", "commit", "-qam", "after review"], cwd=tree, env=env, check=True)
+    [result] = land(toy, [tree], reviewed=False)
+    assert result.returncode != 0 and "no review record" in result.stdout
+    review(toy, tree, verdict="CHANGES")
+    [result] = land(toy, [tree], reviewed=False)
+    assert result.returncode != 0 and "verdict is 'CHANGES'" in result.stdout
+    review(toy, tree)
+    [result] = land(toy, [tree], reviewed=False)
+    assert result.returncode == 0, result.stdout
+
+
+def test_the_owner_override_lands_and_is_logged(toy):
+    tmp, repo, _ = toy
+    tree = branch(toy, "overridden", "f_o")
+    [result] = land(toy, [tree], reviewed=False, args=("--owner-override", "hotfix, owner"))
+    assert result.returncode == 0, result.stdout
+    assert "OWNER OVERRIDE" in result.stdout
+    log = (tmp / "data" / "run" / "reviews" / "overrides.log").read_text().splitlines()
+    assert len(log) == 1 and '"reason": "hotfix, owner"' in log[0]

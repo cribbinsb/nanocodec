@@ -104,6 +104,13 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 - **Landing:** only through `tools/dev/land.sh` (below). Never `merge
   --ff-only` by hand, `update-ref`, `branch -f` or push to
   `main`.
+- **Every commit is reviewed before it lands (owner, 2026-12-04).** Send the coordinator the
+  branch, its commit range, a short summary and what you verified; Astra reviews the exact
+  diff, High and Medium findings are fixed, and the reviewer's OK is recorded with
+  `tools/dev/review_record.py record --reviewer astra --report REPORT --verdict OK`. land.sh
+  refuses a change without an OK record for its exact content (its patch id: any later edit
+  needs a new review; a clean rebase keeps it). `land.sh --owner-override REASON` is the
+  owner's bypass only, logged in `~/nanocodec-data/run/reviews/overrides.log`.
 - **Conformance is checked right after landing, not in evaluation.** `land.sh --verify` runs
   `tools/ci/landing_conformance.py` for every change that can alter a stream:
   short streams of every shipped preset of every codec must decode bit-exact
