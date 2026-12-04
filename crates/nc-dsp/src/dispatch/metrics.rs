@@ -1113,7 +1113,11 @@ impl ScanBest {
 
     /// Offer the SADs of grid row `row`, scanned with `bound`.
     fn offer_row(&mut self, sads: &[u32], row: usize, bound: u32) {
-        let min = sads.iter().copied().min().unwrap_or(u32::MAX);
+        // A fold over every column from the largest value vectorises in
+        // whole vectors (`Iterator::min` starts from the first column and
+        // leaves a scalar tail); the column is looked for only in a row
+        // that can win.
+        let min = sads.iter().fold(u32::MAX, |min, &sad| min.min(sad));
         if min >= bound {
             return;
         }
@@ -1130,6 +1134,11 @@ impl ScanBest {
 
 /// Check an even-row 16x16 scan of `columns` x `rows` candidates whose
 /// first is at `position` inside `reference`.
+#[allow(
+    clippy::inline_always,
+    reason = "every scan row of the motion searches passes here; out of line its call cost the single-row scans about 25 instructions each (callgrind 2026-12-04)"
+)]
+#[inline(always)]
 fn check_scan(
     src: &PlaneView<'_>,
     reference: &PlaneView<'_>,
