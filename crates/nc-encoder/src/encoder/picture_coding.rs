@@ -371,16 +371,10 @@ impl<B: CodecBackend> Encoder<B> {
                         light_params.map_or(regular_decision, |p| p.decision);
                     self.backend.use_light_params(coded_light);
                 }
-                // A refined run member reads no source (`skip_run.rs`): it is
-                // not fetched for it.
-                // The static decision (`decision::is_static`), asked once
-                // for both run offers: nothing is coded between them.
-                let run_static = skip_runs.is_some()
-                    && inter
-                        .and_then(|frame| frame.pre)
-                        .is_some_and(|pre| is_static::<B>(pre, &sb));
                 // The refined decision first (one flag read on most
-                // superblocks), asked once for the run offer and the leaf.
+                // superblocks), asked once for the run offer and the leaf. A
+                // refined run member reads no source (`skip_run.rs`): it is
+                // not fetched for it, and nothing else is asked of it.
                 let refined_block = refined_static::<B>(&self.static_evidence, &sb);
                 self.early_static.note_refined(sb, refined_block);
                 let refined_offer = (refined_runs && refined_block)
@@ -401,6 +395,11 @@ impl<B: CodecBackend> Encoder<B> {
                     let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);
                     let joins = refined_member
                         || coded_source.is_some_and(|source| {
+                            // The scene's static decision, only for the
+                            // ordinary offer of a block the refined one
+                            // did not take (on a static clip most members
+                            // are refined: a scene scan each cost them).
+                            let run_static = frame.pre.is_some_and(|pre| is_static::<B>(pre, &sb));
                             self.joins_skip_run(
                                 &sb,
                                 frame,
