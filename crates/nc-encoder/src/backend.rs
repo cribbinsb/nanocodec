@@ -47,6 +47,26 @@ use crate::structure::FrameReferences;
 /// more), with margin.
 pub const DEFAULT_LOOP_FILTER_REACH: usize = 8;
 
+/// [`CodecBackend::intra_estimate_log2`] of a codec whose intra prediction
+/// takes one direction per inter-frame leaf (up to 64x64).
+pub const WHOLE_LEAF_INTRA_ESTIMATE_LOG2: u8 = 6;
+
+/// [`CodecBackend::SECOND_REFERENCE_REACH`] of picture-order syntax with
+/// 8-bit LSBs (HEVC and VVC POC, AV2 order hints), with margin.
+pub const POC_SECOND_REFERENCE_REACH: u64 = crate::second_reference::MAX_DISTANCE;
+
+/// [`CodecBackend::VECTOR_REACH`] of a codec whose vector syntax covers the
+/// engine vector's own range, in whole luma samples.
+pub const ENGINE_VECTOR_REACH: usize =
+    (i16::MAX as usize) / (crate::mv::MV_UNITS_PER_SAMPLE as usize);
+
+/// [`CodecBackend::rate_control_quantizer_step`] of the H.264 / HEVC / VVC
+/// QP scale: the step doubles every 6 QP (H.264 §8.5.12.1).
+#[must_use]
+pub fn qp_quantizer_step(qp: u32) -> f64 {
+    2f64.powf(f64::from(qp) / 6.)
+}
+
 /// The answer of [`CodecBackend::filter_superblock_row`] in a backend whose
 /// [`CodecBackend::row_filter`] is `None`.
 const WHOLE_PICTURE_FILTER: Support =
@@ -308,18 +328,17 @@ pub trait CodecBackend {
     /// The backend's own tunable parameters (declared with
     /// [`param_group!`](crate::param_group), read from `config.params` in
     /// [`CodecBackend::new`]). Validated by the engine together with its own.
-    const PARAM_SPECS: &'static [&'static [crate::ParamSpec]] = &[];
+    const PARAM_SPECS: &'static [&'static [crate::ParamSpec]];
 
     /// The groups of [`CodecBackend::PARAM_SPECS`] this backend re-reads per
     /// frame in [`CodecBackend::set_frame_params`]: only these may take a
-    /// non-base frame value (`nonbase.<name>`, `frame_role.rs`). None by
-    /// default.
-    const FRAME_PARAM_SPECS: &'static [&'static [crate::ParamSpec]] = &[];
+    /// non-base frame value (`nonbase.<name>`, `frame_role.rs`).
+    const FRAME_PARAM_SPECS: &'static [&'static [crate::ParamSpec]];
 
     /// Parameters of the [`CodecBackend::FRAME_PARAM_SPECS`] groups that
     /// stay fixed for the stream (parameter-set syntax, state built once):
     /// they may not take a non-base frame value.
-    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[];
+    const STREAM_FIXED_PARAMS: &'static [&'static str];
 
     /// Parameters of [`CodecBackend::PARAM_SPECS`] (or engine groups the
     /// backend reads, such as `quant.trellis`) that this backend reads per
@@ -332,7 +351,7 @@ pub trait CodecBackend {
     /// `planner.*`), applied beneath the caller's settings. A value measured
     /// for one codec must not silently change the others, so each backend
     /// opts in here with the evidence in a comment.
-    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[];
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)];
 
     /// This codec's fixed-QP profile: defaults that apply on top of
     /// [`CodecBackend::DEFAULT_PARAMS`] only when `rate.fixed_qp_profile` is
@@ -340,7 +359,7 @@ pub trait CodecBackend {
     /// content-independent frame-level pattern (QP offsets per cadence
     /// position, λ factors, per-position effort) suits fixed QP, where no
     /// rate control adapts it; the CBR defaults stay as they are.
-    const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[];
+    const FIXED_QP_PARAMS: &'static [(&'static str, f32)];
 
     /// Whether the backend can signal a second reference
     /// ([`CodecBackend::supports_second_reference`]) in a stream with
@@ -351,40 +370,40 @@ pub trait CodecBackend {
     const SECOND_REFERENCE_WITH_LAYERS: bool = false;
 
     /// Farthest back, in frames, the second reference may lie: what the
-    /// backend's reference syntax can name. The default suits picture-order
+    /// backend's reference syntax can name. [`POC_SECOND_REFERENCE_REACH`] suits picture-order
     /// syntax with 8-bit LSBs (HEVC and VVC POC, AV2 order hints: pictures
     /// within half the LSB range, HEVC §8.3.1) with margin; a long-lived
     /// second reference (`refs.second_hold`) is refreshed at this age.
-    const SECOND_REFERENCE_REACH: u64 = crate::second_reference::MAX_DISTANCE;
+    const SECOND_REFERENCE_REACH: u64;
 
     /// Largest vector component, in whole luma samples, the backend's syntax
     /// can signal whatever the block and its predicted vectors. The engine
     /// keeps the vectors it makes up itself within it (the second
     /// reference's scaled seed, the stress test's far vectors); the search
-    /// stays far inside. The default is the engine vector's own range
+    /// stays far inside. [`ENGINE_VECTOR_REACH`] is the engine vector's own range
     /// (HEVC, VVC and AV2 code at least that). A limit that depends on the
     /// stream (H.264's level, Table A-1) or on the predicted vector (a
     /// difference with no code) is refused per vector instead, with infinite
     /// [`CodecBackend::mode_bits`].
-    const VECTOR_REACH: usize = (i16::MAX as usize) / (crate::mv::MV_UNITS_PER_SAMPLE as usize);
+    const VECTOR_REACH: usize;
 
     /// Whether the backend codes [`BlockDecision::qp_offset`] with block-level
     /// QP syntax. The engine sends non-zero offsets only to backends that do.
-    const SUPPORTS_BLOCK_QP: bool = false;
+    const SUPPORTS_BLOCK_QP: bool;
 
     /// log2 of the side of the aligned square that shares one block
     /// quantizer (H.264 a macroblock, AV1 a superblock, whose first block
     /// sets `CurrentQIndex`): the engine plans one offset per such square,
     /// so every leaf inside it gets the same [`BlockDecision::qp_offset`].
     /// 0: each leaf has its own.
-    const BLOCK_QP_LOG2: u8 = 0;
+    const BLOCK_QP_LOG2: u8;
 
     /// Distinct non-zero block offsets one frame can code (VP9: the seven
     /// segments besides the frame quantizer's); unlimited where the syntax
     /// codes any offset per block. Block AQ rounds its heuristic terms onto
     /// a grid that fits, so the offsets rate control plans are the ones the
     /// codec codes (`aq.rs`).
-    const BLOCK_QP_OFFSETS: usize = usize::MAX;
+    const BLOCK_QP_OFFSETS: usize;
 
     /// Whether the backend applies [`FramePlan::lambda_scale`]: rate control
     /// plans past the largest quantizer (`rate.lambda_headroom_octaves`)
@@ -409,7 +428,7 @@ pub trait CodecBackend {
     /// the syntax stress test is on), called once before the first frame.
     /// Backends whose block-QP syntax costs bits even at offset 0 (AV1
     /// `delta_q_present`) enable it only then, so other streams are unchanged.
-    fn enable_block_qp(&mut self) {}
+    fn enable_block_qp(&mut self);
 
     /// The native quantizer offset the backend will code for a block the
     /// engine wants coded `requested` steps from the frame quantizer
@@ -417,9 +436,7 @@ pub trait CodecBackend {
     /// code any offset return it unchanged; VP9, with at most eight
     /// segment quantizers a frame, returns the nearest it can code. The
     /// engine ranks, codes and budgets the block with the answer.
-    fn block_qp_offset(&mut self, requested: i16) -> i16 {
-        requested
-    }
+    fn block_qp_offset(&mut self, requested: i16) -> i16;
 
     /// Bits the current frame's block data has taken so far, exact or
     /// estimated to within a few bytes (a deferred coder may price its
@@ -444,21 +461,15 @@ pub trait CodecBackend {
     /// Luma samples this codec's in-loop filters (deblocking, SAO, CDEF) can
     /// carry a sample's influence across an edge: intra refresh keeps clean
     /// predictions that far from the dirty region (`refresh.rs`).
-    fn loop_filter_reach(&self) -> usize {
-        DEFAULT_LOOP_FILTER_REACH
-    }
+    fn loop_filter_reach(&self) -> usize;
 
     /// Continue the stream `previous` was coding, after a mid-stream
     /// reconfiguration rebuilt this backend for a new picture size
     /// (`Encoder::set_resolution`): carry over state whose values must
-    /// change between consecutive pictures (H.264 `idr_pic_id`). Nothing by
-    /// default.
+    /// change between consecutive pictures (H.264 `idr_pic_id`).
     fn continue_from(&mut self, previous: &Self)
     where
-        Self: Sized,
-    {
-        let _ = previous;
-    }
+        Self: Sized;
 
     /// The encoder information message (`encoder_info.rs`): `payload` is
     /// `uuid_iso_iec_11578` followed by the settings text, written in the
@@ -482,9 +493,7 @@ pub trait CodecBackend {
     /// Whether this backend codes an inter frame predicted from any
     /// reference slot and refreshing any set of slots, as the long-term
     /// reference needs (`ltr.rs`: slot 1 beside a flat chain's slot 0).
-    fn supports_long_term_reference(&self) -> bool {
-        false
-    }
+    fn supports_long_term_reference(&self) -> bool;
 
     /// Whether inter frames may carry a second reference
     /// ([`FrameReferences::secondary`], `refs.second`): the backend then
@@ -492,9 +501,7 @@ pub trait CodecBackend {
     /// ([`BlockDecision::reference`]) and prediction from either. The
     /// second one lives in the long-term slot, as with
     /// [`CodecBackend::supports_long_term_reference`].
-    fn supports_second_reference(&self) -> bool {
-        false
-    }
+    fn supports_second_reference(&self) -> bool;
 
     /// Whether the current inter frame supports compound inter prediction
     /// ([`ReferenceChoice::Compound`], averaging [`ReferenceChoice::Primary`]
@@ -584,34 +591,28 @@ pub trait CodecBackend {
     /// engine selects it again before coding a block that predicts from
     /// the primary reference after trying the secondary one. Only called
     /// on backends that support a second reference.
-    fn select_reference(&mut self, block: &Block, reference: ReferenceChoice) {
-        let _ = (block, reference);
-    }
+    fn select_reference(&mut self, block: &Block, reference: ReferenceChoice);
 
     /// The engine's decisions for the next frame (`frame_context.rs`: the
     /// texture-energy term, loop-filter effort, first-key refinement flag,
     /// noise estimate and intra-refresh window), once per frame before
-    /// [`CodecBackend::begin_frame`]. A backend keeps what its tools read;
-    /// the default ignores them all.
-    fn set_frame_context(&mut self, context: &crate::FrameContext) {
-        let _ = context;
-    }
+    /// [`CodecBackend::begin_frame`]. A backend keeps what its tools read
+    /// and states why it ignores the rest.
+    fn set_frame_context(&mut self, context: &crate::FrameContext);
 
     /// Whether intra refresh recovers this codec's decoders after a lost
     /// frame: the backend keeps its choices inside the window's rules
     /// ([`crate::FrameContext::refresh`]) and no other state a lost frame
     /// changes reaches later frames. Opt-in: the engine refuses intra
     /// refresh otherwise (`Encoder::set_intra_refresh`).
-    const INTRA_REFRESH: bool = false;
+    const INTRA_REFRESH: bool;
 
     /// Re-read the [`CodecBackend::FRAME_PARAM_SPECS`] groups from `params`
     /// for the next frame, before [`CodecBackend::begin_frame`]. The engine
     /// calls it on every frame, and only when a preset gives some parameter
     /// a non-base frame value (`frame_role.rs`), so backends without such
-    /// groups keep the default no-op.
-    fn set_frame_params(&mut self, params: &crate::ParamOverrides) {
-        let _ = params;
-    }
+    /// groups do nothing.
+    fn set_frame_params(&mut self, params: &crate::ParamOverrides);
 
     /// The settings of this frame's light superblocks: every override of
     /// the frame with the `light.` values on top (`effort_class.rs`), or
@@ -646,11 +647,9 @@ pub trait CodecBackend {
     /// The luma lines and columns of the source around a superblock that
     /// coding it reads (the engine fetches the superblock with them, adding
     /// its own directional intra estimate's reach where that runs).
-    /// Default: the two lines above and columns left that intra estimates
-    /// read ([`SourceReach::DEFAULT`]).
-    fn source_reach(&self) -> SourceReach {
-        SourceReach::DEFAULT
-    }
+    /// [`SourceReach::DEFAULT`]: the two lines above and columns left that
+    /// intra estimates read.
+    fn source_reach(&self) -> SourceReach;
 
     /// log2 of the smallest block the partition walk may produce.
     fn min_block_log2(&self) -> u8;
@@ -658,10 +657,8 @@ pub trait CodecBackend {
     /// log2 of the largest leaf the partition walk may produce; larger nodes
     /// always split. For a backend whose transforms do not yet cover every
     /// block size its syntax allows (AV2 codes the chroma transform at the
-    /// chroma block size). Default: the superblock, i.e. no limit.
-    fn max_leaf_log2(&self) -> u8 {
-        self.superblock_log2()
-    }
+    /// chroma block size). The superblock: no limit.
+    fn max_leaf_log2(&self) -> u8;
 
     /// log2 of the largest leaf whose transform codes every frequency of
     /// its residual. A larger leaf zeroes out its high frequencies (VVC's
@@ -669,20 +666,16 @@ pub trait CodecBackend {
     /// §7.4.11.x and §8.7.4), which the inter planner's variance model
     /// cannot see; it confirms such leaves with
     /// [`CodecBackend::inter_leaf_cost`] (`partition_plan.rs`, "Zero-out").
-    /// Default: the superblock, i.e. every leaf codes every frequency.
-    fn full_spectrum_log2(&self) -> u8 {
-        self.superblock_log2()
-    }
+    /// The superblock: every leaf codes every frequency.
+    fn full_spectrum_log2(&self) -> u8;
 
     /// The picture size the codec actually codes for a `width` x `height`
     /// input. Codecs whose syntax can only describe whole units larger than
     /// the minimum block (H.264 macroblocks) code a padded picture and
     /// signal a cropping window; the engine then pads the source by edge
     /// replication, walks the coded size, and crops the reconstruction back.
-    /// The default is no padding.
-    fn coded_size(&self, width: usize, height: usize) -> (usize, usize) {
-        (width, height)
-    }
+    /// The input size: no padding.
+    fn coded_size(&self, width: usize, height: usize) -> (usize, usize);
 
     /// The size of the pictures the engine codes for a stream of `width` x
     /// `height`: the stream size, or smaller for a backend that codes
@@ -738,9 +731,7 @@ pub trait CodecBackend {
 
     /// Whether this backend can code [`FrameType::Inter`] frames yet. If not,
     /// the engine codes every frame as a key frame.
-    fn supports_inter(&self) -> bool {
-        false
-    }
+    fn supports_inter(&self) -> bool;
 
     /// Test only (`debug.random_decisions`, the syntax-coverage stress test):
     /// randomise the backend's own syntax choices with `rng` (how a vector
@@ -753,9 +744,7 @@ pub trait CodecBackend {
     /// Whether this backend signals layered reference structures
     /// (`EncoderConfig::temporal_layers` above 1). If not, the engine
     /// rejects such configurations.
-    fn supports_temporal_layers(&self) -> bool {
-        false
-    }
+    fn supports_temporal_layers(&self) -> bool;
 
     /// Whether this backend supports spatial scalability (`spatial.layers > 1`).
     fn supports_spatial_layers(&self) -> bool {
@@ -815,11 +804,9 @@ pub trait CodecBackend {
     /// log2 of the sub-block side at which this codec's intra prediction
     /// can change direction inside an inter-frame leaf, for the engine's
     /// directional intra estimate (`decision.intra_directional`,
-    /// `intra_estimate.rs`). The default gives each leaf (up to 64x64) one
+    /// `intra_estimate.rs`). 6 gives each leaf (up to 64x64) one
     /// direction.
-    fn intra_estimate_log2(&self) -> u8 {
-        6
-    }
+    fn intra_estimate_log2(&self) -> u8;
 
     /// Whole-sample residual variance per sample below which the engine
     /// does not refine a vector to sub-sample precision (the refinement then
@@ -832,9 +819,7 @@ pub trait CodecBackend {
     /// The codec's luma interpolation filter. `Some` selects the engine's
     /// SVT light-PD1 candidate flow, which ranks vectors with this filter
     /// (`decision::choose_inter_mode`); `None` keeps the bilinear ranking.
-    fn luma_filter(&self) -> Option<nc_dsp::Filter> {
-        None
-    }
+    fn luma_filter(&self) -> Option<nc_dsp::Filter>;
 
     /// The codec's exact luma interpolation filter for finalist re-ranking
     /// (`decision.exact_finalists`) when [`Self::luma_filter`] is `None`.
@@ -855,13 +840,12 @@ pub trait CodecBackend {
     /// must key reuse by block/vector and invalidate it when a new frame begins.
     fn cache_exact_luma(
         &mut self,
-        _block: &Block,
-        _mv: Mv,
-        _filter: nc_dsp::Filter,
-        _prediction: &[u8],
-        _stats: nc_dsp::Variance,
-    ) {
-    }
+        block: &Block,
+        mv: Mv,
+        filter: nc_dsp::Filter,
+        prediction: &[u8],
+        stats: nc_dsp::Variance,
+    );
 
     /// Whether final coding uses full-resolution luma statistics from the
     /// partition planner for a matching whole-pel primary prediction.
@@ -873,9 +857,7 @@ pub trait CodecBackend {
     /// Lagrange multiplier at the frame's quantiser: squared-error units per
     /// bit, used to trade prediction error against signalling cost when the
     /// engine ranks modes.
-    fn lambda(&self) -> f32 {
-        1.0
-    }
+    fn lambda(&self) -> f32;
 
     /// Vectors the codec can signal cheaply for `block` in an inter frame
     /// (AV1: the NEAREST/NEAR stack and the global vector; HEVC: merge
@@ -883,9 +865,7 @@ pub trait CodecBackend {
     /// evaluates them alongside its own motion search result. Called for a
     /// block before [`CodecBackend::mode_bits`] and
     /// [`CodecBackend::encode_block`] of that same block.
-    fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
-        let _ = (block, out);
-    }
+    fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>);
 
     /// The skip-mode vector and cheaply signalled candidates for one
     /// full inter decision. Backends that derive them from the same motion
@@ -902,9 +882,7 @@ pub trait CodecBackend {
     /// all, but ranks a seed with the exact filter only if refinement keeps
     /// it. For long predictor lists whose later entries rarely win as they
     /// stand (AV2's DRL). Called right after `mv_candidates`.
-    fn mv_seeds(&mut self, block: &Block, out: &mut Vec<Mv>) {
-        let _ = (block, out);
-    }
+    fn mv_seeds(&mut self, block: &Block, out: &mut Vec<Mv>);
 
     /// Optionally accept an integer predicted vector using already measured
     /// residual statistics, before normal candidate refinement/ranking. The
@@ -923,9 +901,7 @@ pub trait CodecBackend {
     /// The frame's quantiser as a fraction of the codec's range (0 finest,
     /// 1 coarsest: AV1 `base_q_idx / 255`, H.264/HEVC `QP / 51`), for the
     /// engine's quantiser-dependent decision thresholds.
-    fn relative_quantizer(&self) -> f32 {
-        0.5
-    }
+    fn relative_quantizer(&self) -> f32;
 
     /// Estimated mode and vector bits that every inter leaf pays however it
     /// is predicted (the cheapest leaf coding at the current probabilities),
@@ -1016,44 +992,36 @@ pub trait CodecBackend {
     /// without a pricing it could only keep the ranking's winner, and it
     /// replaces the DC intra test, so inter frames would lose intra (VP9
     /// fixed QP J +5.6 %, AV1 +2.4 %; docs/analysis/tools-that-hurt-2026-11-20.md).
-    /// `false` (the default) leaves the ranking's own decision.
-    fn prices_final_candidates(&self) -> bool {
-        false
-    }
+    /// `false` leaves the ranking's own decision.
+    fn prices_final_candidates(&self) -> bool;
 
     /// The final decision stage's intra screen of inter-frame `block`
     /// (`final_stage.rs`): the luma squared error of the codec's best
     /// whole-block intra prediction from the reconstruction `recon` (no
     /// residual) and its mode bits, as `(sse, bits)`. A later
     /// [`CodecBackend::final_coded_cost`] of [`FinalCandidate::Intra`] for
-    /// the same block prices that prediction. `None` (the default) leaves
+    /// the same block prices that prediction. `None` leaves
     /// intra to the ranking's own test.
     fn final_intra_screen(
         &mut self,
         source: &Source<'_>,
         recon: &Picture,
         block: &Block,
-    ) -> Option<(f32, f32)> {
-        let _ = (source, recon, block);
-        None
-    }
+    ) -> Option<(f32, f32)>;
 
     /// The final decision stage's coded cost of `candidate` for inter-frame
     /// `block`: luma squared error after the codec's transform,
     /// quantisation and reconstruction plus [`CodecBackend::lambda`] times
     /// its macroblock bits (mode, vector and luma coefficients, chroma
     /// uncoded), with the entropy state as it stands. It must not change
-    /// coded state. `None` (the default) without such a pricing.
+    /// coded state. `None` without such a pricing.
     fn final_coded_cost(
         &mut self,
         source: &Source<'_>,
         reference: &Picture,
         block: &Block,
         candidate: FinalCandidate,
-    ) -> Option<f32> {
-        let _ = (source, reference, block, candidate);
-        None
-    }
+    ) -> Option<f32>;
 
     /// Start a whole-CU pricing trial of `block` (`cu_pricing.rs`): note
     /// the coded state the next [`CodecBackend::encode_block`] of `block`
@@ -1184,13 +1152,10 @@ pub trait CodecBackend {
     /// skip test asks the block at this vector before any search
     /// (`encoder/static_skip.rs`), and where it wins candidate ranking
     /// with a residual negligible against λ, sub-sample refinement is not
-    /// run (`decision.rs`, `SKIP_NO_REFINE_LAMBDAS`). `None` (the default)
+    /// run (`decision.rs`, `SKIP_NO_REFINE_LAMBDAS`). `None`
     /// where the codec has no such vector here: the skip test then asks
     /// the zero vector.
-    fn skip_vector(&mut self, block: &Block, after_run: usize) -> Option<Mv> {
-        let _ = (block, after_run);
-        None
-    }
+    fn skip_vector(&mut self, block: &Block, after_run: usize) -> Option<Mv>;
 
     /// The codec's inter prediction of `block` at `mv` from `reference`,
     /// for `planes`, written into `recon`: exactly what coding the block
@@ -1199,7 +1164,7 @@ pub trait CodecBackend {
     /// whole-sample copy on it, luma first and chroma only where luma
     /// passes, and an accepted block's reconstruction is this prediction:
     /// it is not predicted again. Returns `false` where the backend does
-    /// not predict here (the default: such candidates are not offered).
+    /// not predict here (such candidates are not offered).
     fn predict_at(
         &mut self,
         block: &Block,
@@ -1207,29 +1172,21 @@ pub trait CodecBackend {
         reference: &Picture,
         planes: SkipPlanes,
         recon: &mut Picture,
-    ) -> bool {
-        let _ = (block, mv, reference, planes, recon);
-        false
-    }
+    ) -> bool;
 
     /// Whether the codec takes the engine's skips in its current state:
     /// not where its prediction is not the picture the engine tests and
     /// copies, or its decisions are not the engine's.
-    fn takes_static_skips(&self) -> bool {
-        true
-    }
+    fn takes_static_skips(&self) -> bool;
 
     /// The skip syntax: code the next [`CodecBackend::encode_block`] of
     /// `block` as an inter block at `mv` with no residual, in the codec's
     /// cheapest syntax for that. The engine's skip test accepted the
     /// block and wrote its reconstruction (`encoder/static_skip.rs`).
-    /// Returns `false` (the default) where the codec cannot code that here
+    /// Returns `false` where the codec cannot code that here
     /// (H.264 `P_Skip` carries no vector, so only its predicted one): the
     /// block is then decided as usual.
-    fn arm_skip(&mut self, block: &Block, mv: Mv) -> bool {
-        let _ = (block, mv);
-        false
-    }
+    fn arm_skip(&mut self, block: &Block, mv: Mv) -> bool;
 
     /// What the [`CodecBackend::encode_block`] just made of leaf `block`
     /// coded ([`KeptLeaf`]): its final prediction and whether it coded a
@@ -1259,11 +1216,9 @@ pub trait CodecBackend {
     /// magnitude of an orthonormal transform coefficient, in residual
     /// sample units, that still quantises to zero at the quantizer the
     /// frame's blocks are coded at. The one number per plane the shared
-    /// static test (`static_test.rs`) reads from a codec; `None` (the
-    /// default) where the codec takes no part in it.
-    fn dead_zones(&self) -> Option<[f32; 2]> {
-        None
-    }
+    /// static test (`static_test.rs`) reads from a codec; `None` where the
+    /// codec takes no part in it.
+    fn dead_zones(&self) -> Option<[f32; 2]>;
 
     /// The shared static test's finer bounds `[luma 4x4, chroma 4x4,
     /// chroma DC]`: the SADs of a 4x4 luma block, a 4x4 chroma block and an
@@ -1317,10 +1272,7 @@ pub trait CodecBackend {
 
     /// Estimated bits to signal `mode` for `block` (mode and vector syntax
     /// only; the residual is not included). Only used for ranking.
-    fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
-        let _ = (block, mode);
-        0.0
-    }
+    fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32;
 
     /// Prepare the part of inter-mode pricing shared by all candidates of a
     /// block. Caching a candidate's prediction can still mutate the backend
@@ -1330,19 +1282,15 @@ pub trait CodecBackend {
     }
 
     /// Whether frame quantizers are owned by rate control rather than fixed-QP boosts.
-    fn set_rate_control_enabled(&mut self, _enabled: bool) {}
+    fn set_rate_control_enabled(&mut self, enabled: bool);
 
     /// Quantization step at an actual frame QP/qindex, for bitrate modelling.
-    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
-        2f64.powf(f64::from(quantizer) / 6.)
-    }
+    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64;
 
     /// The rate model's calibration for this codec's quantizer scale; the
     /// default suits the H.264/HEVC QP scale of the default
     /// [`CodecBackend::rate_control_quantizer_step`].
-    fn rate_model(&self) -> crate::RateModel {
-        crate::RateModel::QP
-    }
+    fn rate_model(&self) -> crate::RateModel;
 
     /// Start a frame, resetting entropy state and using the planned quantizer.
     fn begin_frame(&mut self, plan: &FramePlan);
@@ -1490,12 +1438,12 @@ pub trait CodecBackend {
     /// nothing, and every change later frames read happens in
     /// [`CodecBackend::commit_frame`]. Only then may rate control re-code a
     /// frame that would overflow the buffer (`rate.recode_overflow`).
-    const RECODE: bool = false;
+    const RECODE: bool;
 
     /// Commit the state later frames read (reference contexts, counters,
     /// the previous frame's syntax) once the unit `end_frame` returned is
-    /// final. Called exactly once per coded frame. Nothing by default.
-    fn commit_frame(&mut self) {}
+    /// final. Called exactly once per coded frame.
+    fn commit_frame(&mut self);
 
     /// What the frame's filter searches decided, per tool (`filter_outcome.rs`),
     /// read after [`CodecBackend::commit_frame`]. Empty by default: the

@@ -67,6 +67,27 @@ impl CodecBackend for Av1Backend {
     );
     const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Provided;
 
+    // Answers that are this codec's syntax facts (no trait defaults:
+    // codec-hook-inventory-2026-12-04.md).
+    /// Any offset per superblock (`delta_q_abs`, AV1 §5.11.37); segment QP is `block_qp_grid`'s.
+    const BLOCK_QP_OFFSETS: usize = usize::MAX;
+    /// No state crosses a resolution change: the new key frame resets every reference (AV1 §7.20).
+    fn continue_from(&mut self, _previous: &Self) {}
+    /// Coding a superblock reads only the neighbours intra prediction reads.
+    fn source_reach(&self) -> nc_encoder::SourceReach {
+        nc_encoder::SourceReach::DEFAULT
+    }
+    /// Every leaf size up to the superblock has a transform.
+    fn max_leaf_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// Intra inside an inter-frame leaf takes one direction per leaf.
+    fn intra_estimate_log2(&self) -> u8 {
+        nc_encoder::WHOLE_LEAF_INTRA_ESTIMATE_LOG2
+    }
+    /// Not implemented: refinement seeds from the DRL past NEAREST/NEAR (codec-hook-inventory-2026-12-04.md).
+    fn mv_seeds(&mut self, _block: &nc_encoder::Block, _out: &mut Vec<nc_encoder::Mv>) {}
+
     fn coded_leaf_choices(&self) -> Option<Av1LeafChoices> {
         Some(self.leaf_choices.coded())
     }

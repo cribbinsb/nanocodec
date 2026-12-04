@@ -56,6 +56,38 @@ impl CodecBackend for Vp9Backend {
         "not implemented: PARTITION_HORZ and PARTITION_VERT leaves (VP9 §6.4.3); codec-hook-inventory-2026-12-04.md tool families",
     );
 
+    // Answers that are this codec's syntax facts (no trait defaults:
+    // codec-hook-inventory-2026-12-04.md).
+    /// No parameter of [`Self::FRAME_PARAM_SPECS`] is fixed for the stream: VP9 frame headers carry every per-frame choice (§6.2).
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[];
+    /// VP9 slots name a reference of any age (§6.2 `ref_frame_idx`); the
+    /// engine's refresh age is kept.
+    const SECOND_REFERENCE_REACH: u64 = nc_encoder::POC_SECOND_REFERENCE_REACH;
+    /// Intra refresh is not provided (`INTRA_REFRESH` false), so the reach is not read.
+    fn loop_filter_reach(&self) -> usize {
+        nc_encoder::DEFAULT_LOOP_FILTER_REACH
+    }
+    /// No state crosses a resolution change: the new key frame resets every slot (VP9 §8.4.2).
+    fn continue_from(&mut self, _previous: &Self) {}
+    /// Coding a superblock reads only the neighbours intra prediction reads.
+    fn source_reach(&self) -> nc_encoder::SourceReach {
+        nc_encoder::SourceReach::DEFAULT
+    }
+    /// Every leaf size up to the superblock has a transform.
+    fn max_leaf_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// A 64x64 leaf codes 32x32 transforms, which code every frequency (VP9 §6.4.21).
+    fn full_spectrum_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// Intra inside an inter-frame leaf takes one direction per leaf.
+    fn intra_estimate_log2(&self) -> u8 {
+        nc_encoder::WHOLE_LEAF_INTRA_ESTIMATE_LOG2
+    }
+    /// Two predicted vectors (NEARESTMV, NEARMV; VP9 §6.4.19): no further seeds.
+    fn mv_seeds(&mut self, _block: &nc_encoder::Block, _out: &mut Vec<nc_encoder::Mv>) {}
+
     fn coded_leaf_choices(&self) -> Option<Vp9LeafChoices> {
         self.coded_choices
     }

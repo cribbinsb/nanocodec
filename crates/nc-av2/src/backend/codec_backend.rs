@@ -43,6 +43,33 @@ impl CodecBackend for Av2Backend {
         "not implemented: rectangular partitions; codec-hook-inventory-2026-12-04.md tool families",
     );
 
+    // Answers that are this codec's syntax facts (no trait defaults:
+    // codec-hook-inventory-2026-12-04.md).
+    /// No parameter of [`Self::FRAME_PARAM_SPECS`] is fixed for the stream: AV2 frame headers carry every per-frame choice.
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[];
+    /// AV2 vector differences code the engine's whole range.
+    const VECTOR_REACH: usize = nc_encoder::ENGINE_VECTOR_REACH;
+    /// Any offset per superblock (`delta_q`).
+    const BLOCK_QP_OFFSETS: usize = usize::MAX;
+    /// Any offset is coded as asked (`delta_q`).
+    fn block_qp_offset(&mut self, requested: i16) -> i16 {
+        requested
+    }
+    /// Intra refresh is not provided (`INTRA_REFRESH` false), so the reach is not read.
+    fn loop_filter_reach(&self) -> usize {
+        nc_encoder::DEFAULT_LOOP_FILTER_REACH
+    }
+    /// No state crosses a resolution change: the new key frame resets every reference.
+    fn continue_from(&mut self, _previous: &Self) {}
+    /// Coding a superblock reads only the neighbours intra prediction reads.
+    fn source_reach(&self) -> nc_encoder::SourceReach {
+        nc_encoder::SourceReach::DEFAULT
+    }
+    /// Intra inside an inter-frame leaf takes one direction per leaf.
+    fn intra_estimate_log2(&self) -> u8 {
+        nc_encoder::WHOLE_LEAF_INTRA_ESTIMATE_LOG2
+    }
+
     fn coded_leaf_choices(&self) -> Option<Self::LeafChoices> {
         self.coder.as_ref().map(BlockCoder::coded_leaf_choices)
     }

@@ -327,7 +327,17 @@ struct RankingCacheBackend {
 impl CodecBackend for RankingCacheBackend {
     type LeafChoices = ();
 
-    crate::test_backend::inert_hooks!(families, square, filters);
+    crate::test_backend::inert_hooks!(
+        families,
+        square,
+        filters,
+        stream,
+        frame,
+        layout,
+        static_skips,
+        lambda,
+        final_stage
+    );
 
     const CACHE_EXACT_LUMA: bool = true;
     fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {

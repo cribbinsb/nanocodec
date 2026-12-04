@@ -37,6 +37,35 @@ impl CodecBackend for VvcBackend {
     );
     const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Provided;
 
+    // Answers that are this codec's syntax facts (no trait defaults:
+    // codec-hook-inventory-2026-12-04.md).
+    /// No parameter of [`Self::FRAME_PARAM_SPECS`] is fixed for the stream: its per-frame parameters are picture and slice header syntax (H.266 §7.3.9).
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[];
+    /// VVC vector differences code the engine's whole range (H.266 §7.4.11.8).
+    const VECTOR_REACH: usize = nc_encoder::ENGINE_VECTOR_REACH;
+    /// Any offset per quantization group (`cu_qp_delta_abs`, H.266 §7.4.11.14).
+    const BLOCK_QP_OFFSETS: usize = usize::MAX;
+    /// No state crosses a resolution change: the new IDR restarts picture order (H.266 §8.3.1).
+    fn continue_from(&mut self, _previous: &Self) {}
+    /// Every leaf size up to the CTU has a transform tree.
+    fn max_leaf_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// Intra inside an inter-frame leaf takes one direction per leaf.
+    fn intra_estimate_log2(&self) -> u8 {
+        nc_encoder::WHOLE_LEAF_INTRA_ESTIMATE_LOG2
+    }
+    /// The merge syntax takes every engine skip.
+    fn takes_static_skips(&self) -> bool {
+        true
+    }
+    /// The QP scale: the step doubles every 6 QP (H.266 §8.7.3).
+    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
+        nc_encoder::qp_quantizer_step(quantizer)
+    }
+    /// Not implemented: refinement seeds from the merge list past the ranked candidates (codec-hook-inventory-2026-12-04.md).
+    fn mv_seeds(&mut self, _block: &nc_encoder::Block, _out: &mut Vec<nc_encoder::Mv>) {}
+
     // A long-held second reference widens the POC LSBs to 16 bits
     // (`headers::LONG_POC_BITS`), so it reaches the engine's reference age.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;

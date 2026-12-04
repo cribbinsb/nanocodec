@@ -193,7 +193,17 @@ mod tests {
     impl CodecBackend for Priced {
         type LeafChoices = ();
 
-        crate::test_backend::inert_hooks!(families, square, filters);
+        crate::test_backend::inert_hooks!(
+            families,
+            square,
+            filters,
+            stream,
+            frame,
+            layout,
+            static_skips,
+            ranking,
+            lambda
+        );
 
         fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {
             unreachable!("built directly")
@@ -203,9 +213,6 @@ mod tests {
         }
         fn min_block_log2(&self) -> u8 {
             4
-        }
-        fn mode_bits(&self, _: &Block, _: &PredictionMode) -> f32 {
-            0.0
         }
         fn final_intra_screen(
             &mut self,

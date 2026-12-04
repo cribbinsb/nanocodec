@@ -1348,7 +1348,16 @@ mod tests {
     impl CodecBackend for ShapeBackend {
         type LeafChoices = ();
 
-        crate::test_backend::inert_hooks!(families, filters);
+        crate::test_backend::inert_hooks!(
+            families,
+            filters,
+            stream,
+            frame,
+            layout,
+            static_skips,
+            ranking,
+            final_stage
+        );
 
         const RECTANGULAR_LEAVES: crate::Support = crate::Support::Provided;
         fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {

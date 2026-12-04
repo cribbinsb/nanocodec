@@ -46,6 +46,45 @@ impl CodecBackend for H264Backend {
         "16x8 and 8x16 macroblock partitions are coded through sub_block_motion, not as engine leaves (H.264 §7.4.5 mb_type)",
     );
 
+    // Answers that are this codec's syntax facts (no trait defaults:
+    // codec-hook-inventory-2026-12-04.md).
+    /// Vector reach: the level's limit (Table A-1) is refused per vector through `mode_bits`; the syntax itself codes the engine's range.
+    const VECTOR_REACH: usize = nc_encoder::ENGINE_VECTOR_REACH;
+    /// Any offset per macroblock (`mb_qp_delta`, H.264 §7.4.5).
+    const BLOCK_QP_OFFSETS: usize = usize::MAX;
+    /// `mb_qp_delta` is coded in every coded macroblock whether or not it is 0 (H.264 §7.3.5): nothing to enable.
+    fn enable_block_qp(&mut self) {}
+    /// Any offset is coded as asked (`mb_qp_delta`, H.264 §7.4.5).
+    fn block_qp_offset(&mut self, requested: i16) -> i16 {
+        requested
+    }
+    /// Deblocking modifies at most 3 samples across an edge (H.264 §8.7).
+    fn loop_filter_reach(&self) -> usize {
+        nc_encoder::DEFAULT_LOOP_FILTER_REACH
+    }
+    /// Coding a macroblock reads only the neighbours intra prediction reads.
+    fn source_reach(&self) -> nc_encoder::SourceReach {
+        nc_encoder::SourceReach::DEFAULT
+    }
+    /// Every leaf size up to the macroblock has a transform.
+    fn max_leaf_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// The 8x8 and 4x4 transforms code every frequency of a macroblock's residual.
+    fn full_spectrum_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// `P_Skip` and its predicted vector take every engine skip (random syntax keeps it legal).
+    fn takes_static_skips(&self) -> bool {
+        true
+    }
+    /// The QP scale: the step doubles every 6 QP (H.264 §8.5.12.1).
+    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
+        nc_encoder::qp_quantizer_step(quantizer)
+    }
+    /// One predicted vector (H.264 §8.4.1.3): no further seeds.
+    fn mv_seeds(&mut self, _block: &nc_encoder::Block, _out: &mut Vec<nc_encoder::Mv>) {}
+
     // The second reference is a long-term frame (`references.rs`), named by
     // its long-term index whatever its age; a held one is marked again within
     // `MAX_REFERENCE_AGE` frames, before `frame_num` (8 bits) wraps, so the

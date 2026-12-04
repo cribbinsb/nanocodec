@@ -46,6 +46,45 @@ impl CodecBackend for HevcBackend {
         "not implemented: 2NxN, Nx2N and AMP prediction units (HEVC §7.4.9.5 part_mode); codec-hook-inventory-2026-12-04.md tool families",
     );
 
+    // Answers that are this codec's syntax facts (no trait defaults:
+    // codec-hook-inventory-2026-12-04.md).
+    /// HEVC vector differences code the engine's whole range (§7.4.9.9).
+    const VECTOR_REACH: usize = nc_encoder::ENGINE_VECTOR_REACH;
+    /// Any offset per quantization group (`cu_qp_delta_abs`, HEVC §7.4.9.14).
+    const BLOCK_QP_OFFSETS: usize = usize::MAX;
+    /// Any offset is coded as asked (`cu_qp_delta_abs`, HEVC §7.4.9.14).
+    fn block_qp_offset(&mut self, requested: i16) -> i16 {
+        requested
+    }
+    /// Deblocking modifies at most 3 samples across an edge and SAO reads one more (HEVC §8.7).
+    fn loop_filter_reach(&self) -> usize {
+        nc_encoder::DEFAULT_LOOP_FILTER_REACH
+    }
+    /// No state crosses a resolution change: the new IDR restarts picture order (HEVC §8.3.1).
+    fn continue_from(&mut self, _previous: &Self) {}
+    /// Coding a CTU reads only the neighbours intra prediction reads.
+    fn source_reach(&self) -> nc_encoder::SourceReach {
+        nc_encoder::SourceReach::DEFAULT
+    }
+    /// Every leaf size up to the CTU has a transform tree.
+    fn max_leaf_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// A 64x64 leaf splits into 32x32 transform units, which code every frequency (HEVC §7.4.9.8).
+    fn full_spectrum_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// Intra inside an inter-frame leaf takes one direction per leaf (`PART_NxN` only at the smallest CU).
+    fn intra_estimate_log2(&self) -> u8 {
+        nc_encoder::WHOLE_LEAF_INTRA_ESTIMATE_LOG2
+    }
+    /// The QP scale: the step doubles every 6 QP (HEVC §8.6.2).
+    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
+        nc_encoder::qp_quantizer_step(quantizer)
+    }
+    /// Not implemented: refinement seeds from the merge list past the ranked candidates (codec-hook-inventory-2026-12-04.md).
+    fn mv_seeds(&mut self, _block: &nc_encoder::Block, _out: &mut Vec<nc_encoder::Mv>) {}
+
     // A long-held second reference widens the POC LSBs to 16 bits
     // (`headers::LONG_POC_LSB_BITS`), so it reaches the engine's reference age.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
