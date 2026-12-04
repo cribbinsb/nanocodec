@@ -546,9 +546,12 @@ impl BlockCoding {
     }
 
     /// Count this coding's transform blocks in the open node trials'
-    /// summaries (`CodecBackend::node_trial_summary`): the levels are read
-    /// only while a trial is open.
+    /// summaries (`CodecBackend::node_trial_summary`): nothing is walked
+    /// outside a trial.
     fn note_in(&self, layout: Layout, summaries: &mut nc_encoder::TrialSummaries) {
+        if !summaries.recording() {
+            return;
+        }
         for (plane, stats) in self.stats.iter().enumerate() {
             let luma_log2 = (plane == LUMA).then(|| layout.tx(plane).log2() as u8);
             for (index, stats) in stats.iter().enumerate() {

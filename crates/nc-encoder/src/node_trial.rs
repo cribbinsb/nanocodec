@@ -72,9 +72,16 @@ impl TrialSummaries {
     /// Note a coded transform block of `nonzero()` levels (`luma_log2`: its
     /// longer side's log2 when it is a luma block).
     pub fn note_block(&mut self, luma_log2: Option<u8>, nonzero: impl FnOnce() -> usize) {
-        if !self.open.is_empty() {
+        if self.recording() {
             self.coded.add_block(luma_log2, nonzero());
         }
+    }
+
+    /// Whether a trial is open, so coded blocks are counted: a backend
+    /// asks before walking its blocks to note them.
+    #[must_use]
+    pub fn recording(&self) -> bool {
+        !self.open.is_empty()
     }
 
     /// A trial (or pricing) opens.

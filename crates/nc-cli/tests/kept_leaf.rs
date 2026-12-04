@@ -286,3 +286,119 @@ fn h264_counts_an_intra_16x16_luma_dc_block_in_both_entropy_coders() {
         }
     }
 }
+
+/// One candidate of a node trial over the whole superblock of an open
+/// inter frame: `mode` from `source`, coded into `recon`; the trial's
+/// summary after it.
+fn trial_candidate<B: CodecBackend>(
+    backend: &mut B,
+    mode: PredictionMode,
+    (source, reference): (&Picture, &Picture),
+    recon: &mut Picture,
+) -> nc_encoder::NodeTrialSummary {
+    let block = Block::square(0, 0, backend.superblock_log2());
+    if backend.superblock_log2() > backend.min_block_log2() {
+        backend.write_partition(&block, false);
+    }
+    backend.encode_block(
+        &block,
+        &BlockDecision::new(mode),
+        &Source::from(source),
+        Some(reference),
+        recon,
+    );
+    backend
+        .node_trial_summary()
+        .expect("a backend with node trials reports one")
+}
+
+/// A node trial's summary counts what the coding since the trial began
+/// coded (`CodecBackend::node_trial_summary`, review of 96deed241): nothing
+/// for a skip candidate; for a coded candidate the same as that candidate
+/// coded alone, whatever was tried and undone before it; once a kept
+/// candidate is restored over it, the kept candidate's count.
+fn summaries_count_what_survived<B: CodecBackend>(codec: Codec) {
+    if !B::NODE_TRIALS {
+        return;
+    }
+    let q = quantizer(codec);
+    let side = 1usize << B::new(&config(codec, 64)).unwrap().superblock_log2();
+    let changed = picture(side, 0, 60);
+    let open_inter_frame = |backend: &mut B| {
+        let (_, key, _) = coded(
+            backend,
+            (0, q),
+            PredictionMode::IntraDc,
+            (&picture(side, 0, 0), None),
+        );
+        backend.begin_frame(&FramePlan {
+            index: 1,
+            frame_type: FrameType::Inter,
+            quantizer: q,
+            references: nc_encoder::FrameReferences::FLAT,
+            lambda_scale: 1.0,
+            block_qp: false,
+        });
+        backend.begin_superblock(0, 0);
+        key
+    };
+    let block = Block::square(
+        0,
+        0,
+        B::new(&config(codec, side)).unwrap().superblock_log2(),
+    );
+    // The coded candidate alone.
+    let mut alone = B::new(&config(codec, side)).unwrap();
+    let key = open_inter_frame(&mut alone);
+    let mut recon = Picture::new(side, side, 64).unwrap();
+    alone.begin_node_trial(&block, &recon);
+    let coded_alone = trial_candidate(
+        &mut alone,
+        PredictionMode::Inter(Mv::ZERO),
+        (&changed, &key),
+        &mut recon,
+    );
+    assert!(
+        coded_alone.coded_blocks > 0 && coded_alone.nonzero_levels > 0,
+        "{codec:?}: {coded_alone:?}"
+    );
+    // The engine's order (`rd_split.rs`): a skip candidate, kept and
+    // undone; the coded one; the kept skip restored over it.
+    let mut backend = B::new(&config(codec, side)).unwrap();
+    let key = open_inter_frame(&mut backend);
+    let mut recon = Picture::new(side, side, 64).unwrap();
+    backend.begin_node_trial(&block, &recon);
+    let skip = trial_candidate(
+        &mut backend,
+        PredictionMode::Inter(Mv::ZERO),
+        (&key, &key),
+        &mut recon,
+    );
+    let nothing = nc_encoder::NodeTrialSummary::default();
+    assert_eq!(skip, nothing, "{codec:?}: a skip codes nothing");
+    backend.keep_node_candidate(&recon);
+    backend.undo_node_trial(&mut recon);
+    let coded = trial_candidate(
+        &mut backend,
+        PredictionMode::Inter(Mv::ZERO),
+        (&changed, &key),
+        &mut recon,
+    );
+    assert_eq!(coded, coded_alone, "{codec:?}: after an undone skip");
+    backend.restore_node_candidate(&mut recon);
+    assert_eq!(
+        backend.node_trial_summary(),
+        Some(nothing),
+        "{codec:?}: the restored skip, the coded candidate discarded"
+    );
+    backend.end_node_trial();
+}
+
+#[test]
+fn node_trial_summaries_count_what_survived() {
+    summaries_count_what_survived::<nc_hevc::HevcBackend>(Codec::Hevc);
+    summaries_count_what_survived::<nc_av1::Av1Backend>(Codec::Av1);
+    summaries_count_what_survived::<nc_vp9::Vp9Backend>(Codec::Vp9);
+    summaries_count_what_survived::<nc_vvc::VvcBackend>(Codec::Vvc);
+    summaries_count_what_survived::<nc_av2::Av2Backend>(Codec::Av2);
+}
