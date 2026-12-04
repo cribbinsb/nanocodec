@@ -72,14 +72,155 @@ PUBLIC_GRID = re.compile(r"^\s*pub blocks:", re.MULTILINE)
 COMMENT_REACH = 8
 
 
-# Test-only code: an item under `#[cfg(test)]`, a file starting `#![cfg(test)]`,
-# and an external module whose `mod NAME;` declaration carries `#[cfg(test)]`
-# (Rust compiles each only for tests).
-CFG_TEST = re.compile(r"^\s*#\[cfg\(test\)\]")
-FILE_CFG_TEST = re.compile(r"^\s*#!\[cfg\(test\)\]")
-ATTRIBUTE = re.compile(r"^\s*#\[")
-PATH_ATTRIBUTE = re.compile(r'^\s*#\[path\s*=\s*"(?P<path>[^"]+)"\]')
-MODULE_DECLARATION = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?P<name>\w+)\s*;")
+# Test-only code: an item under `#[cfg(test)]`, a file whose header carries
+# `#![cfg(test)]`, and an external module whose `mod NAME;` declaration is
+# under `#[cfg(test)]` (Rust compiles each only for tests). All of it is found
+# in the file's code with comments and literals blanked (`code_only`): a brace
+# or an attribute inside a string or a comment is not code.
+CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+FILE_CFG_TEST = re.compile(r"#!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+PATH_ATTRIBUTE = re.compile(r'#\s*\[\s*path\s*=\s*"(?P<path>[^"]+)"\s*\]')
+MODULE_DECLARATION = re.compile(r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?P<name>\w+)\s*;")
+RAW_STRING_START = re.compile(r"[bc]?r(?P<hashes>#*)\"")
+# Items whose end is their block or their `;`, never a `,` (a comma in their
+# generics or types is not the end); `let` and the other `;` statements count
+# braces inside them.
+BLOCK_ITEMS = re.compile(
+    r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:unsafe|async|const|extern(?:\s+\"[^\"]*\")?)\s+)*"
+    r"(?:(?:fn|impl|mod|trait|struct|enum|union)\b|macro_rules!)"
+)
+STATEMENT_ITEMS = re.compile(r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:let|const|static|use|type)\b")
+OPENERS, CLOSERS = "([{", ")]}"
+
+
+def code_only(text: str) -> str:
+    """`text` with every comment and every string, byte-string and character
+    literal replaced by spaces (newlines kept, so offsets and line numbers
+    stay): line and nested block comments, raw strings `r#"..."#` and escapes;
+    a `'` that opens no character literal is a lifetime or a label."""
+    out = list(text)
+    i, n = 0, len(text)
+
+    def blank(start: int, end: int) -> None:
+        for at in range(start, min(end, n)):
+            if out[at] != "\n":
+                out[at] = " "
+
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+        elif text.startswith("/*", i):
+            depth, end = 0, i
+            while end < n:
+                if text.startswith("/*", end):
+                    depth, end = depth + 1, end + 2
+                elif text.startswith("*/", end):
+                    depth, end = depth - 1, end + 2
+                    if depth == 0:
+                        break
+                else:
+                    end += 1
+        elif (raw := RAW_STRING_START.match(text, i)) and (i == 0 or not _ident(text[i - 1])):
+            close = '"' + raw["hashes"]
+            end = text.find(close, raw.end())
+            end = n if end < 0 else end + len(close)
+        elif c == '"':
+            end = i + 1
+            while end < n and text[end] != '"':
+                end += 2 if text[end] == "\\" else 1
+            end += 1
+        elif c == "'" and i + 1 < n and text[i + 1] == "\\":
+            end = text.find("'", i + 3)
+            end = n if end < 0 else end + 1
+        elif c == "'" and i + 2 < n and text[i + 2] == "'":
+            end = i + 3
+        else:
+            i += 1
+            continue
+        blank(i, end)
+        i = end
+    return "".join(out)
+
+
+def _ident(c: str) -> bool:
+    return c.isalnum() or c == "_"
+
+
+def _skip_balanced(code: str, start: int) -> int:
+    """The offset just after the delimiter group opening at `start`."""
+    depth = 0
+    for at in range(start, len(code)):
+        if code[at] in OPENERS:
+            depth += 1
+        elif code[at] in CLOSERS:
+            depth -= 1
+            if depth == 0:
+                return at + 1
+    return len(code)
+
+
+def _item_end(code: str, start: int) -> int:
+    """The offset just after the item, statement, field or arm at `start`:
+    an item's block or `;`; a statement's `;` (braces inside counted); else
+    the first `,` or `;` at its own depth, or its first block, or where the
+    enclosing group closes."""
+    item = BLOCK_ITEMS.match(code, start) is not None
+    statement = not item and STATEMENT_ITEMS.match(code, start) is not None
+    at = start
+    while at < len(code):
+        c = code[at]
+        if c == "{" and not statement:
+            return _skip_balanced(code, at)
+        if c in OPENERS:
+            at = _skip_balanced(code, at)
+            continue
+        if c in CLOSERS:
+            return at
+        if c == ";" or (c == "," and not item and not statement):
+            return at + 1
+        at += 1
+    return len(code)
+
+
+def test_items(text: str) -> list[tuple[int, int, int, str]]:
+    """Each item under `#[cfg(test)]` in `text`: where its attribute starts,
+    where the item itself starts and where it ends (offsets into `text`), and
+    the attributes between (`#[path = ...]`, `#[allow(...)]`) as written."""
+    code = code_only(text)
+    items = []
+    for match in CFG_TEST.finditer(code):
+        at = match.end()
+        attributes_start = at
+        while True:
+            while at < len(code) and code[at].isspace():
+                at += 1
+            bracket = code.find("[", at)
+            if not code.startswith("#", at) or bracket < 0 or code[at + 1 : bracket].strip():
+                break
+            at = _skip_balanced(code, bracket)
+        items.append((match.start(), at, _item_end(code, at), text[attributes_start:at]))
+    return items
+
+
+def test_only_lines(text: str) -> list[bool]:
+    """Per line of `text`: whether it is test-only code. A line is test-only
+    when all of its code lies in test items; a line with no code (blank, a
+    comment, a literal's continuation) when it lies inside one. A line that
+    mixes test-only and production code is production (scanned)."""
+    code = code_only(text)
+    spans = [(start, end) for start, _, end, _ in test_items(text)]
+    inside = [False] * (len(code) + 1)
+    for start, end in spans:
+        for at in range(start, end):
+            inside[at] = True
+    flags, offset = [], 0
+    for line in code.split("\n"):
+        positions = [offset + k for k, c in enumerate(line) if not c.isspace()]
+        flags.append(all(inside[p] for p in positions) if positions else inside[offset])
+        offset += len(line) + 1
+    return flags
 
 
 def in_test_dir(path: Path) -> bool:
@@ -106,61 +247,52 @@ def declared_file(parent: Path, name: str, override: str | None) -> Path | None:
 
 
 def test_module_files(paths: list[Path]) -> set[Path]:
-    """The files of external modules declared under `#[cfg(test)]` in `paths`,
-    other attributes (`#[path = ...]`, `#[allow(...)]`) allowed between."""
+    """The files of external modules declared `mod NAME;` under `#[cfg(test)]`
+    in `paths`, other attributes (`#[path = ...]`, `#[allow(...)]`) allowed
+    between."""
     files: set[Path] = set()
     for path in paths:
-        lines = path.read_text().split("\n")
-        for index, line in enumerate(lines):
-            if not CFG_TEST.match(line):
+        text = path.read_text()
+        code = code_only(text)
+        for _, item, end, attributes in test_items(text):
+            declared = MODULE_DECLARATION.fullmatch(code[item:end].strip())
+            if not declared:
                 continue
-            override, at = None, index + 1
-            while at < len(lines) and ATTRIBUTE.match(lines[at]):
-                if match := PATH_ATTRIBUTE.match(lines[at]):
-                    override = match["path"]
-                at += 1
-            declared = MODULE_DECLARATION.match(lines[at]) if at < len(lines) else None
-            if declared and (file := declared_file(path, declared["name"], override)):
+            override = PATH_ATTRIBUTE.search(attributes)
+            file = declared_file(path, declared["name"], override["path"] if override else None)
+            if file:
                 files.add(file)
     return files
 
 
+def has_file_cfg_test(text: str) -> bool:
+    """Whether the file's header (its inner attributes, before any item)
+    carries `#![cfg(test)]`; an inner attribute further down applies to the
+    module it sits in, not the file."""
+    code, at = code_only(text), 0
+    while True:
+        while at < len(code) and code[at].isspace():
+            at += 1
+        bracket = code.find("[", at)
+        if not code.startswith("#!", at) or bracket < 0 or code[at + 2 : bracket].strip():
+            return False
+        end = _skip_balanced(code, bracket)
+        if FILE_CFG_TEST.fullmatch(code[at:end]):
+            return True
+        at = end
+
+
 def is_test_file(path: Path, test_files: set[Path]) -> bool:
-    """Whether Rust compiles all of `path` only for tests: in a test target,
-    a test-only module's file or one of its child modules, or `#![cfg(test)]`."""
+    """Whether Rust compiles all of `path` only for tests: in a test target, a
+    test-only module's file, a file in a test-only module's directory (this
+    tree's layout: no production module is declared under a test module; not
+    a general module-reachability rule), or a `#![cfg(test)]` header."""
     resolved = path.resolve()
     if in_test_dir(path) or resolved in test_files:
         return True
     if any(module_dir(file) in resolved.parents for file in test_files):
         return True
-    return any(FILE_CFG_TEST.match(line) for line in path.read_text().split("\n")[:40])
-
-
-class TestItems:
-    """Which lines of a file belong to an item under `#[cfg(test)]`: from the
-    attribute to the end of the item it applies to (its closing brace at the
-    depth it opened, or its `;`), so production code after a test-only item
-    is scanned again."""
-
-    def __init__(self) -> None:
-        self.inside = False
-        self.depth = 0
-        self.opened = False
-
-    def step(self, line: str) -> bool:
-        """Whether `line` is test-only code; call once per line, in order."""
-        if not self.inside:
-            if CFG_TEST.match(line):
-                self.inside, self.depth, self.opened = True, 0, False
-            return self.inside
-        code = line.split("//", 1)[0]
-        if not self.opened and ATTRIBUTE.match(code):
-            return True
-        self.depth += code.count("{") - code.count("}")
-        self.opened = self.opened or "{" in code
-        if (self.opened and self.depth <= 0) or (not self.opened and code.rstrip().endswith(";")):
-            self.inside = False
-        return True
+    return has_file_cfg_test(path.read_text())
 
 
 def comment_above(lines: list[str], index: int, view: str) -> str | None:
@@ -185,9 +317,9 @@ def scan_lines(
     to the repository) with `lines`; `test_file`: all of it is test code."""
     rows: set[tuple[str, str, str]] = set()
     errors: list[str] = []
-    function, items = "", TestItems()
+    function, test_only = "", test_only_lines("\n".join(lines))
     for index, line in enumerate(lines):
-        in_tests = items.step(line) or test_file
+        in_tests = test_file or test_only[index]
         named = FUNCTION.search(line)
         if named and not line.lstrip().startswith("//"):
             function = named[1]

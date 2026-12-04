@@ -94,3 +94,79 @@ def test_a_module_is_test_code_only_where_its_declaration_is_test_gated(tmp_path
     # Named like a test module, declared for production: scanned as production.
     assert not readers.is_test_file(src / "plain_tests.rs", files)
     assert not readers.is_test_file(src / "rate.rs", files)
+
+
+UNANNOTATED = [line for line in READER if "// Residual" not in line]
+# Braces the checker must not count: in strings, raw strings, characters and
+# (nested) comments inside the test-only helper (astra-review-verify-fix-2:
+# `let _ = "{";` there exempted the unannotated reader after it).
+BRACE_DISGUISES = [
+    '    let _ = "{";',
+    '    let _ = r#"{ "quoted" {"#;',
+    "    let _ = '{';",
+    "    let _ = b'{';",
+    "    /* { /* nested { */ { */",
+    "    // {",
+    "    let _ = \"\\\"{\";",
+]
+
+
+def test_braces_in_literals_and_comments_do_not_extend_a_test_item():
+    where = Path("crates/nc-encoder/src/fixture.rs")
+    for disguise in BRACE_DISGUISES:
+        helper = HELPER[:2] + [disguise] + HELPER[2:]
+        rows, errors = readers.scan_lines(where, helper + UNANNOTATED, test_file=False)
+        assert rows == set() and len(errors) == 1 and "no `// Residual" in errors[0], disguise
+        rows, errors = readers.scan_lines(where, helper + READER, test_file=False)
+        assert errors == [] and len(rows) == 1, disguise
+
+
+def test_lifetimes_are_not_character_literals():
+    where = Path("crates/nc-encoder/src/fixture.rs")
+    helper = ["#[cfg(test)]", "fn helper<'a>(x: &'a [u8]) -> &'a [u8] {", "    x", "}"]
+    rows, errors = readers.scan_lines(where, helper + UNANNOTATED, test_file=False)
+    assert rows == set() and len(errors) == 1
+
+
+def test_an_item_on_the_attributes_line_ends_where_it_ends():
+    # `#[cfg(test)] fn helper() {}` covered the production function after it.
+    where = Path("crates/nc-encoder/src/fixture.rs")
+    for same_line in ("#[cfg(test)] fn helper() {}", "#[cfg(test)] mod tests;",
+                      "#[cfg(test)] #[allow(dead_code)] fn helper() -> u8 { 0 }",
+                      "#[cfg(test)] pub(crate) const fn helper() -> u8 { 0 }",
+                      "#[cfg(test)] macro_rules! helper { () => {}; }",
+                      "#[cfg(test)] impl<A, B> Helper for (A, B) {}"):
+        rows, errors = readers.scan_lines(where, [same_line] + UNANNOTATED, test_file=False)
+        assert rows == set() and len(errors) == 1, same_line
+    # Test-only and production code on one line: the line is scanned.
+    mixed = ["#[cfg(test)] fn helper() {} fn production(pre: &PreAnalysis) -> u32 { pre.residual().zero_sad(0) }"]
+    _, errors = readers.scan_lines(where, mixed, test_file=False)
+    assert len(errors) == 1
+
+
+def test_a_test_only_field_or_statement_ends_at_its_own_end():
+    where = Path("crates/nc-encoder/src/fixture.rs")
+    field = ["struct S {", "    #[cfg(test)]", "    probe: u8,", "    kept: u8,", "}"]
+    assert readers.test_only_lines("\n".join(field)) == [False, True, True, False, False]
+    # Angle brackets are not tracked: a generic's comma ends the field early,
+    # so its line is scanned (an error at worst), never the field after it.
+    field[2] = "    probe: HashMap<u8, u8>,"
+    assert readers.test_only_lines("\n".join(field)) == [False, True, False, False, False]
+    statement = ["    #[cfg(test)]", "    let probe = Probe { a: 1 };"]
+    rows, errors = readers.scan_lines(where, ["fn production(pre: &PreAnalysis) -> u32 {"] + statement
+                                      + UNANNOTATED[1:], test_file=False)
+    assert rows == set() and len(errors) == 1
+
+
+def test_only_a_header_cfg_test_makes_a_file_test_code(tmp_path):
+    header = tmp_path / "header.rs"
+    header.write_text("//! A test-only file.\n#![cfg(test)]\n#![allow(dead_code)]\nfn a() {}\n")
+    assert readers.is_test_file(header, set())
+    # An inner attribute of an inline module applies to that module only
+    # (astra-review-verify-fix-2, finding 2).
+    nested = tmp_path / "nested.rs"
+    nested.write_text("mod checks {\n    #![cfg(test)]\n}\nfn production() {}\n")
+    assert not readers.is_test_file(nested, set())
+    quoted = tmp_path / "quoted.rs"
+    quoted.write_text('const S: &str = "#![cfg(test)]";\n')
+    assert not readers.is_test_file(quoted, set())
