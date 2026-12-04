@@ -85,28 +85,35 @@ pub fn residual_quantises_to_zero(
 ///   every part is below its own: the test passes. Above all the sub-block
 ///   allowances plus the gradient's, some part is over: it fails.
 ///
-/// Otherwise (or with `known` `None`) the samples decide.
+/// Otherwise (or with `known` `None`) the samples decide: `views` builds the
+/// source and prediction views only then (and, in debug builds, to check a
+/// settled verdict against the sample test).
 ///
 /// # Panics
 ///
 /// As [`residual_quantises_to_zero`].
 #[must_use]
-pub fn residual_quantises_to_zero_known(
+pub fn residual_quantises_to_zero_known<'v>(
     dsp: &Dsp,
     n: usize,
-    (src, pred): (&PlaneView<'_>, &PlaneView<'_>),
+    views: impl FnOnce() -> (PlaneView<'v>, PlaneView<'v>),
     limits: ZeroLimits,
     texture_scale: f32,
     known: Option<Variance>,
 ) -> bool {
     let settled = known.and_then(|stats| settled_by_block_stats(n, stats, limits, texture_scale));
-    let answer = settled
-        .unwrap_or_else(|| residual_quantises_to_zero(dsp, n, src, pred, limits, texture_scale));
-    debug_assert_eq!(
-        answer,
-        residual_quantises_to_zero(dsp, n, src, pred, limits, texture_scale)
-    );
-    answer
+    if let Some(answer) = settled {
+        if cfg!(debug_assertions) {
+            let (src, pred) = views();
+            debug_assert_eq!(
+                answer,
+                residual_quantises_to_zero(dsp, n, &src, &pred, limits, texture_scale)
+            );
+        }
+        return answer;
+    }
+    let (src, pred) = views();
+    residual_quantises_to_zero(dsp, n, &src, &pred, limits, texture_scale)
 }
 
 /// Whether the residual of a `width` x `height` block with statistics

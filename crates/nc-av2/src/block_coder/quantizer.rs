@@ -254,7 +254,8 @@ impl Quantizer {
             return true;
         }
         // The texture test, where enabled at this size; only it reads the
-        // samples, so the views are built here.
+        // samples, and only where the residual's statistics leave it open,
+        // so the views are built there.
         let side = tx.width();
         let Some(scale) = self
             .texture_zero_scale
@@ -266,11 +267,10 @@ impl Quantizer {
             sse: u32::try_from(sse).expect("SSE of a transform at most 64x64"),
             sum,
         });
-        let (source, prediction) = views();
         residual_quantises_to_zero_known(
             &self.dsp,
             side,
-            (&source, &prediction),
+            views,
             self.texture_zero_limits[plane as usize][tx.index()],
             scale,
             known,
