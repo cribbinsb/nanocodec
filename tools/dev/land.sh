@@ -34,8 +34,8 @@
 #
 # The revert guard (tools/dev/land_guard.py) refuses a candidate that puts back the
 # old text of recently landed commits (a stale tree after `git reset --soft` onto a
-# moved integration head), naming the commits and files and the fix; `land.sh
-# --reverts SHA` lands a deliberate revert.
+# moved integration head), naming the commits and files and the fix; a deliberate revert
+# carries `Reverts: SHA` in its message before the review (`land.sh --reverts SHA` checks it).
 #
 # The integration worktree (the one with main checked out, normally the shared
 # checkout) is not needed
@@ -127,23 +127,37 @@ main() {
     export CARGO_TARGET_DIR=$data_root/targets/$LAND_TARGET_NAME CARGO_BUILD_JOBS=$LAND_BUILD_JOBS \
         NC_BUILD_MEM=$LAND_MEM_MAX NC_BUILD_MEM_HIGH=$LAND_MEM_HIGH
     local sha
-    for sha in "${reverts[@]}"; do  # named in the message, the guard lets that revert pass
+    # Named in the message, the revert guard lets that revert pass. The message is part of the
+    # reviewed identity (review_record.py), so the trailer is added before the review, never
+    # here after it.
+    for sha in "${reverts[@]}"; do
         git log -1 --format=%B | grep -q "Reverts: $sha" ||
-            git -c core.hooksPath=/dev/null commit --quiet --amend --no-edit --trailer "Reverts: $sha"
+            die "--reverts $sha: the message has no 'Reverts: $sha'; add it before the review" \
+                "(git commit --amend --trailer 'Reverts: $sha'): the message is reviewed too"
     done
+    generated_record=$data_root/run/land-generated/${branch//\//%}
+    generated=""  # the regeneration commit this lander made (regenerate_site), by its sha
+    [[ -f "$generated_record" ]] && generated=$(<"$generated_record")
 
-    local began=$SECONDS base checked_base="" attempt
+    local began=$SECONDS base checked_base="" attempt candidate final
     for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
         base=$(git rev-parse "refs/heads/$target")
         drop_site_commit
         git rebase --quiet "$base" || { git rebase --abort 2>/dev/null || true
             die "rebase conflict with $target: rebase, resolve it, then run land.sh again"; }
-        if [[ "$(git rev-parse HEAD)" == "$base" ]]; then
+        candidate=$(git rev-parse HEAD)
+        if [[ "$candidate" == "$base" ]]; then
             printf '== nothing to land: %s is already on %s\n' "$branch" "$target"
             exit 0
         fi
-        review_guard "$base"  # fail fast, before the checks
+        review_guard "$base" "$candidate"  # fail fast, before the checks
         regenerate_site "$base"
+        # the one commit every later step judges and the swap lands: the candidate, or the
+        # regeneration commit this lander just made on it
+        final=$(git rev-parse HEAD)
+        [[ "$final" == "${generated:-$candidate}" ]] &&
+            [[ -z "$generated" || "$(git rev-parse "$generated^")" == "$candidate" ]] ||
+            die "HEAD moved to ${final:0:9} while landing ${candidate:0:9}: run land.sh again"
         if [[ -z "$checked_base" ]]; then
             printf '== land %s on %s %s\n' "$branch" "$target" "${base:0:9}"
             revert_guard "$base"
@@ -155,8 +169,11 @@ main() {
             pre_land_checks "$base"
         fi
         checked_base=$base
-        review_guard "$base" final  # the exact candidate the swap lands
-        if git update-ref -m "land.sh: $branch" "refs/heads/$target" HEAD "$base" 2>/dev/null; then
+        [[ "$(git rev-parse HEAD)" == "$final" ]] ||
+            die "HEAD moved from ${final:0:9} during the checks: run land.sh again"
+        review_guard "$base" "$final" final  # the literal commit the swap lands
+        if git update-ref -m "land.sh: $branch" "refs/heads/$target" "$final" "$base" 2>/dev/null; then
+            rm -f -- "$generated_record"
             printf '== landed %s on %s in %ds (verify beside: land.sh --verify)\n' \
                 "$(git log --oneline -1 HEAD)" "$target" $((SECONDS - began))
             conditions_notice "$base"
@@ -244,31 +261,34 @@ touches_same_files() {
 # its exact identity, unless the owner overrides it at a terminal (logged). Run with the
 # TARGET's copy of review_record.py (a candidate cannot rewrite its own gate; the commit that
 # introduces it uses its own, once), early to fail fast and again (`final`) on the exact
-# commit swapped onto the target, after the generated-files commit, which it leaves out.
-review_guard() {  # review_guard BASE [final]
-    local checker=$shim_dir/review_record.py generated=()
+# commit swapped onto the target (its literal sha), leaving out only the regeneration commit
+# this lander made (its sha, checked to touch only SITE_OUTPUTS).
+review_guard() {  # review_guard BASE COMMIT [final]
+    local checker=$shim_dir/review_record.py exclude=() path
     if git cat-file -e "$1:tools/dev/review_record.py" 2>/dev/null; then
         git show "$1:tools/dev/review_record.py" >"$checker"
     else
         cp tools/dev/review_record.py "$checker"
         printf '== review gate: %s has no review_record.py yet: using the candidate'"'"'s\n' "$target"
     fi
-    [[ "$(git log -1 --format='%an <%ae>%n%s' HEAD)" != "$SITE_AUTHOR"$'\n'"$SITE_SUBJECT" ]] ||
-        generated=(--generated "$(git rev-parse HEAD)")
+    if [[ -n "$generated" && "$2" == "$generated" ]]; then
+        exclude=(--generated "$generated")
+        for path in "${SITE_OUTPUTS[@]}"; do exclude+=(--generated-path "$path"); done
+    fi
     if [[ -n "$override" ]]; then
-        [[ "${2:-}" == final ]] || return 0  # confirmed once, for the exact final change
-        python3 "$checker" override --target "$target" --reason "$override" "${generated[@]}" ||
-            die "refused: the owner override was not confirmed"
+        [[ "${3:-}" == final ]] || return 0  # confirmed once, for the exact final change
+        python3 "$checker" override --target "$target" --head "$2" --reason "$override" \
+            "${exclude[@]}" || die "refused: the owner override was not confirmed"
         return 0
     fi
-    python3 "$checker" check --target "$target" "${generated[@]}" || exit 1
+    python3 "$checker" check --target "$target" --head "$2" "${exclude[@]}" || exit 1
 }
 
 # The revert guard (tools/dev/land_guard.py): a candidate whose diff puts back the
 # old text of recently landed commits is refused, with the commits and files it would
 # revert and the fix (2026-11-21: twice in a day a `git reset --soft` squash onto a
 # moved integration head carried its stale tree, once 45 files, and only luck caught
-# it; the guard only warned then). `land.sh --reverts SHA` lands a deliberate revert.
+# it; the guard only warned then). A deliberate revert carries `Reverts: SHA` in its message.
 revert_guard() {
     local found status=0
     # Whole files put back first: two git calls, so it always finishes (2026-12-01: a
@@ -331,14 +351,23 @@ regenerate_site() {
     git add -A -- "${SITE_OUTPUTS[@]}"
     git diff --cached --quiet && return 0
     git -c core.hooksPath=/dev/null commit --quiet --author="$SITE_AUTHOR" -m "$SITE_SUBJECT"
+    generated=$(git rev-parse HEAD)
+    mkdir -p "${generated_record%/*}"
+    printf '%s\n' "$generated" >"$generated_record"
     printf '== generated files refreshed: %s\n' "$(git log --oneline -1 HEAD)"
 }
 
-# Before rebasing again: drop the previous attempt's regeneration commit (it is
-# made again on the new head, instead of conflicting with someone else's).
+# Before rebasing: drop the regeneration commit this lander made (this run's previous
+# attempt, or an earlier run that stopped after it: recorded by its sha, never recognised by
+# author or subject); it is made again on the new head, instead of conflicting with someone
+# else's.
 drop_site_commit() {
-    [[ "$(git log -1 --format='%an <%ae>%n%s' HEAD)" == "$SITE_AUTHOR"$'\n'"$SITE_SUBJECT" ]] || return 0
-    git reset --quiet --hard HEAD~1
+    [[ -n "$generated" ]] || return 0
+    if [[ "$(git rev-parse HEAD)" == "$generated" ]]; then
+        git reset --quiet --hard HEAD~1
+    fi
+    generated=""
+    rm -f -- "$generated_record"
 }
 
 # One of the LAND_SLOTS shared pre-land targets for this lander's cargo checks.

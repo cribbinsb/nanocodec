@@ -72,7 +72,9 @@ def review(toy, tree: Path, verdict: str = "LAND") -> Path:
     reports = tmp / "reports"
     reports.mkdir(exist_ok=True)
     report = reports / f"astra-review-{tree.name}.md"
-    report.write_text(f"{verdict}\n\nReview of {git(tree, 'rev-parse', 'HEAD')}.\n")
+    base = git(tree, "merge-base", "integ", "HEAD")
+    report.write_text(f"{verdict}\nReviewed: {base}..{git(tree, 'rev-parse', 'HEAD')}\n"
+                      "Target: integ\n\nThe review.\n")
     subprocess.run(["python3", "tools/dev/review_record.py", "record", "--report", str(report)],
                    cwd=tree, env=env, check=True, capture_output=True)
     return report
@@ -160,8 +162,14 @@ def test_a_reset_soft_squash_onto_a_moved_head_is_refused_by_the_real_guard(toy)
     assert "shared.py: undoes" in result.stdout and "other agent: improve line 7" in result.stdout
     assert "  mine.py: undoes" not in result.stdout  # the branch's own change
     assert "improved" in (repo / "shared.py").read_text()  # the integration head is intact
-    # a deliberate revert, named, lands
+    # a deliberate revert is named in the message before the review (the message is reviewed)
     sha = git(repo, "rev-parse", "--short", "integ")
+    proc = subprocess.run(["bash", "tools/dev/land.sh", "--reverts", sha], cwd=tree, env=env,
+                          text=True, capture_output=True, timeout=LAND_TIMEOUT_SECONDS)
+    assert proc.returncode != 0 and "add it before the review" in proc.stderr
+    subprocess.run(["git", "commit", "-q", "--amend", "--no-edit", "--trailer", f"Reverts: {sha}"],
+                   cwd=tree, env=env, check=True)
+    review(toy, tree)
     proc = subprocess.run(["bash", "tools/dev/land.sh", "--reverts", sha], cwd=tree, env=env,
                           text=True, capture_output=True, timeout=LAND_TIMEOUT_SECONDS)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -267,10 +275,11 @@ def test_only_the_designated_reviewers_report_makes_a_record(toy):
                                str(report)], cwd=tree, env=env, capture_output=True, text=True)
         assert made.returncode != 0 and "designated reviewer" in made.stderr
     stale = other / "astra-review-stale.md"
-    stale.write_text("LAND\nReview of 0123456789abcdef.\n")  # another commit
+    base = git(tree, "merge-base", "integ", "HEAD")
+    stale.write_text(f"LAND\nReviewed: {base}..{'0' * 40}\nTarget: integ\n")  # another commit
     made = subprocess.run(["python3", "tools/dev/review_record.py", "record", "--report",
                            str(stale)], cwd=tree, env=env, capture_output=True, text=True)
-    assert made.returncode != 0 and "does not name the reviewed commit" in made.stderr
+    assert made.returncode != 0 and "it reviewed something else" in made.stderr
 
 
 def test_an_apply_then_revert_pair_still_needs_a_review(toy):
@@ -316,3 +325,52 @@ def test_the_owner_override_needs_a_terminal_and_is_logged(toy):
     assert owner.returncode == 0, owner.stdout
     log = (tmp / "data" / "run" / "reviews" / "overrides.log").read_text().splitlines()
     assert len(log) == 1 and '"reason": "hotfix, owner"' in log[0] and change in log[0]
+
+
+def test_a_commit_dressed_as_the_generated_one_is_not_left_out(toy):
+    """External review 2026-12-04 (2nd, 5): the generated-commit exception was found by
+    author and subject, so a commit wearing them was dropped or left out of the review; now
+    only the sha land.sh itself made is."""
+    _, repo, env = toy
+    tree = branch(toy, "dressed", "f_d")
+    review(toy, tree)
+    (tree / "f_d").write_text("changed after the review")
+    git(tree, "add", "-A")
+    subprocess.run(["git", "commit", "-q", "--author", "land.sh <land.sh@nanocodec>", "-m",
+                    "docs: refresh the usage pages' example copies (python3 -m nceval.site)"],
+                   cwd=tree, env=env, check=True)
+    dressed = git(tree, "rev-parse", "HEAD")
+    [result] = land(toy, [tree], reviewed=False)
+    assert result.returncode != 0 and "no review record" in result.stdout
+    assert git(tree, "rev-parse", "HEAD") == dressed  # not dropped either
+    assert git(repo, "log", "-1", "--format=%s", "integ") == "base"
+
+
+def test_the_swap_lands_the_commit_checked_even_if_head_moves_after_the_check(toy):
+    """External review 2026-12-04 (2nd, 5): update-ref resolved HEAD afresh after the final
+    review check, so a commit made in between landed unreviewed. The target's checker here
+    commits in the tree right after its final check passes."""
+    tmp, repo, env = toy
+    checker = repo / "tools/dev/review_record.py"
+    checker.write_text(
+        "import os, subprocess, sys\n"
+        "from pathlib import Path\n"
+        "count = Path(os.environ['SNEAK_COUNTER'])\n"
+        "calls = int(count.read_text()) if count.exists() else 0\n"
+        "calls += sys.argv[1] == 'check'\n"
+        "count.write_text(str(calls))\n"
+        "rc = subprocess.run([sys.executable, os.environ['REAL_CHECKER'], *sys.argv[1:]]).returncode\n"
+        "if rc == 0 and sys.argv[1] == 'check' and calls == 2:\n"
+        "    Path('sneaked').write_text('unreviewed')\n"
+        "    subprocess.run(['git', 'add', 'sneaked'], check=True)\n"
+        "    subprocess.run(['git', 'commit', '-qm', 'sneaked'], check=True)\n"
+        "sys.exit(rc)\n")
+    git(repo, "add", "-A")
+    subprocess.run(["git", "commit", "-qm", "checker that moves HEAD"], cwd=repo, env=env,
+                   check=True)
+    tree = branch(toy, "moved", "f_m")
+    env.update(SNEAK_COUNTER=str(tmp / "calls"), REAL_CHECKER=str(REPO / "tools/dev/review_record.py"))
+    reviewed = git(tree, "rev-parse", "HEAD")
+    [result] = land(toy, [tree])
+    assert git(tree, "log", "-1", "--format=%s") == "sneaked"  # HEAD did move
+    assert git(repo, "rev-parse", "integ") == reviewed, result.stdout

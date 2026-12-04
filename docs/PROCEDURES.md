@@ -104,17 +104,8 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 - **Landing:** only through `tools/dev/land.sh` (below). Never `merge
   --ff-only` by hand, `update-ref`, `branch -f` or push to
   `main`.
-- **Every commit is reviewed before it lands (owner, 2026-12-04).** Send the coordinator the
-  branch, its commit range, a short summary and what you verified; Astra reviews the exact
-  diff, High and Medium findings are fixed, and Astra's report
-  (`~/nanocodec-data/work/astra-review-*.md`, first line LAND, FIX FIRST or DO NOT LAND, naming
-  the reviewed HEAD) is recorded with `tools/dev/review_record.py record --report REPORT`: the
-  verdict is read from the report, never given. land.sh refuses a change unless the report
-  still says LAND, unchanged, for its exact content (every commit's diff byte for byte: any
-  edit, whitespace included, needs a new review; a rebase over other files keeps it), checked
-  with the target's copy of the gate on the exact commit it lands. `land.sh --owner-override
-  REASON` is the owner's bypass only: confirmed at a terminal by typing the change's identity,
-  logged in `~/nanocodec-data/run/reviews/overrides.log`.
+- **Every commit is reviewed before it lands (owner, 2026-12-04)** by Astra; land.sh refuses
+  a change without its recorded LAND (section 3, "Landing": the review gate).
 - **Conformance is checked right after landing, not in evaluation.** `land.sh --verify` runs
   `tools/ci/landing_conformance.py` for every change that can alter a stream:
   short streams of every shipped preset of every codec must decode bit-exact
@@ -643,6 +634,19 @@ cherry-picking your own commits onto the current `main`, never by `git reset --s
 `main` that has moved** (it commits your old tree and reverts everyone else's work). The integration worktree is resynced
 after each landing when it is merely stale (`run/land-logs/integration-sync.log`).
 
+**The review gate (owner, 2026-12-04: every commit is reviewed by Astra before it lands).**
+*Request:* send the coordinator the branch, `git log --oneline main..HEAD`, a short summary and
+what you verified; put any `Reverts:`/`Priced:`/`Exact:` trailers in first (messages are
+reviewed too). *Report:* Astra writes `~/nanocodec-data/work/astra-review-<name>.md` whose
+header (lines before the first blank) is the verdict (LAND, FIX FIRST or DO NOT LAND),
+`Reviewed: <base sha>..<head sha>` (full SHAs) and `Target: main`. *Record (coordinator, in
+the branch's worktree):* `python3 tools/dev/review_record.py record --report REPORT`; it
+refuses unless base, head and target are exactly the branch's. *land.sh checks* (with main's
+copy of the gate, early and again on the literal commit it swaps in): every commit's message
+and byte diff unchanged, no merge, same target, reviewed base an ancestor of main (a rebase
+over other files keeps the review), report unchanged and still LAND. *Owner override:*
+`land.sh --owner-override 'REASON'`, confirmed at a terminal, logged in `run/reviews/overrides.log`.
+
 The pre-land cargo calls build into one of two shared, warm target dirs,
 `~/nanocodec-data/targets/land-tree-{1,2}`, never the lander's own, from that slot's own
 checkout of the candidate (`worktrees/land-tree-N`, moved by `git checkout`, which rewrites
@@ -713,7 +717,7 @@ Two revert guards refuse a stale tree, and both fail closed (a timeout or a cras
 `tools/dev/land_stale_tree.py` (two git calls, always fast) refuses any file the candidate
 puts back to its content before a recent `main` commit; `tools/dev/land_guard.py` then flags a
 candidate that undoes at least half of a recent upstream commit's surviving hunks. A
-deliberate revert names the commit (`Reverts: <sha>`, `land.sh --reverts SHA`).
+deliberate revert names the commit (`Reverts: <sha>` in its message, before the review).
 
 ### Release
 

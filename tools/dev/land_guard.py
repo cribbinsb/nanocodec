@@ -388,8 +388,8 @@ def main() -> int:
     print("Fix: rebuild the commit on the current tree instead of `git reset --soft`: "
           f"`git rebase {base}` (or cherry-pick your own changes onto it). Your change "
           f"otherwise touches only: {', '.join(own) or '(nothing else)'}.\n"
-          "A deliberate revert: `tools/dev/land.sh --reverts <sha>` (or `Reverts: <sha>` "
-          "in the commit message).", file=sys.stderr)
+          "A deliberate revert: `Reverts: <sha>` in the commit message, added before the "
+          "review (the message is reviewed too).", file=sys.stderr)
     return 1
 
 

@@ -2,37 +2,50 @@
 """Review records: land.sh lands a change only with the designated reviewer's LAND for it.
 
     python3 tools/dev/review_record.py record   --report REPORT [--target main]
-    python3 tools/dev/review_record.py check    [--target main] [--generated SHA]
-    python3 tools/dev/review_record.py override --reason TEXT [--target main] [--generated SHA]
-    python3 tools/dev/review_record.py id       [--target main] [--generated SHA]
+    python3 tools/dev/review_record.py check    [--target main] [--head SHA] [--generated SHA
+                                                 --generated-path PATH...]
+    python3 tools/dev/review_record.py override --reason TEXT [--target main] [--head SHA] ...
+    python3 tools/dev/review_record.py id       [--target main] [--head SHA] ...
 
 Owner rule, 2026-12-04: every commit is reviewed (by Astra) before it lands. Run in the
-branch's worktree.
+branch's worktree; `--head` (default HEAD) is the exact commit judged.
 
-**The change's identity** is the SHA-256 of each commit's own diff, in order, from the merge
-base with the target to HEAD, byte for byte (`git diff --binary --full-index`, whitespace and
-blob ids included; each commit adds a separator, so an empty commit or an apply-then-revert
-pair is part of it). Any edit to any commit's content needs a new review. A rebase keeps the
-review only when it leaves every commit's diff byte-identical: upstream commits that touched
-other files; a rebase over changes to the same files (new context, line numbers or blob
-ids) needs a new review. Commit messages are not part of it (land.sh's `--reverts` trailer).
-`--generated SHA` leaves out the one commit land.sh itself makes on top (the usage pages'
-regenerated examples), which must be HEAD.
+**A commit's identity** is the SHA-256 of its whole message (raw bytes: every trailer the
+landing guards read, `Reverts:`, `Priced:`, `Exact:`, ..., is part of it) and its diff against
+its parent, byte for byte (`git diff --binary --full-index`: whitespace and blob ids
+included). **The change's identity** is the SHA-256 of its commits' identities, in order, from
+the merge base with the target to the head. A merge commit in that range is refused (its
+side history would be outside the per-parent diffs). Any edit to any commit's content or
+message needs a new review. What survives an unrelated rebase: the target only moved forward
+(the reviewed base is an ancestor of the landing base) and every commit's identity is
+unchanged, i.e. upstream touched other files; a rebase over changes to the same files (new
+context, line numbers or blob ids) needs a new review. `--generated SHA` leaves out the one
+commit land.sh itself made on top (the usage pages' regenerated examples): it must be the
+head, have one parent, and touch only `--generated-path` paths.
 
-**A record** (`<data root>/run/reviews/<identity>.json`) is made only from the designated
-reviewer's report: a file `REVIEWER_DIR/astra-review-*.md` whose first line is its verdict
-(LAND, FIX FIRST or DO NOT LAND, read from the file, never given by the caller) and whose text
-names the reviewed HEAD commit (its first 9 hex digits or more). It binds the identity, the
-reviewed commit and base, the target, the report's path and SHA-256 and the verdict.
+**The report** is a file `REVIEWER_DIR/astra-review-*.md` whose header (its lines up to the
+first blank line) the reviewer writes as:
 
-**check** passes only when the record exists for the exact identity, its report is unchanged
-(same SHA-256: an edited or withdrawn report fails) and both say LAND. land.sh runs it with
-the TARGET's copy of this file (a candidate cannot change its own gate), on the exact commit
-it swaps onto the target, after every step that can add a commit.
+    LAND                                  (or FIX FIRST, or DO NOT LAND)
+    Reviewed: <base sha>..<head sha>      (both in full, 40 hex digits)
+    Target: <branch>
+
+The verdict is read from the report, never given by the caller; a commit mentioned anywhere
+else in the report (a comparison, a quote) is ignored. **record** accepts it only when its
+base, head and target are exactly the branch's merge base, HEAD and `--target`, and writes
+`<data root>/run/reviews/<identity>.json`: the target, base, reviewed head, each commit with
+its identity, the report's path and SHA-256 and the verdict.
+
+**check** passes only when, for the candidate: a record exists for its exact identity, for
+the same target, from a base the landing base descends from, with the same commit identities
+in the same order; the report is still the designated reviewer's, unchanged (same SHA-256: an
+edited, withdrawn or deleted report fails), its header still names that head and target, and
+both say LAND. land.sh runs it with the TARGET's copy of this file (a candidate cannot change
+its own gate), early and again on the literal commit it then swaps onto the target.
 
 **override** is the owner's bypass (`land.sh --owner-override REASON`): it asks on the
 controlling terminal for the change's identity to be typed back, so it cannot run from a
-job without a terminal (every agent's), and logs the identity, HEAD, user and reason to
+job without a terminal (every agent's), and logs the identity, head, user and reason to
 reviews/overrides.log. All agents share one account: this guards against mistakes and
 casual bypasses, not a determined forger with the same file access.
 """
@@ -45,17 +58,22 @@ import getpass
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 REVIEWER = "astra"
 REPORT_PREFIX = "astra-review-"
+REPORT_SUFFIX = ".md"
 #: The verdicts a report's first line may hold; only the first lets a change land.
 LANDING_VERDICT = "LAND"
 VERDICTS = (LANDING_VERDICT, "FIX FIRST", "DO NOT LAND")
-#: Hex digits of the reviewed commit the report must name.
-COMMIT_DIGITS = 9
+REVIEWED_FIELD = re.compile(r"Reviewed: ([0-9a-f]{40})\.\.([0-9a-f]{40})")
+TARGET_FIELD = re.compile(r"Target: (\S+)")
+#: Hex digits of a commit shown in messages.
+SHOWN_DIGITS = 9
 OVERRIDE_LOG = "overrides.log"
 #: The characters of the identity the owner types back to override.
 OVERRIDE_DIGITS = 12
@@ -81,36 +99,116 @@ def text(*args: str) -> str:
     return git(*args).decode().strip()
 
 
-def identity(target: str, generated: str | None = None) -> tuple[str, list[str], str]:
-    """(identity, the change's commits oldest first, base) of HEAD against `target`; the
-    identity is empty when there is no commit."""
-    base = text("merge-base", target, "HEAD")
-    commits = text("rev-list", "--reverse", "--first-parent", f"{base}..HEAD").split()
+def is_ancestor(old: str, new: str) -> bool:
+    return subprocess.run(["git", "merge-base", "--is-ancestor", old, new],
+                          capture_output=True).returncode == 0
+
+
+@dataclass
+class Change:
+    identity: str  # empty when there is no commit
+    commits: list[str]  # oldest first
+    commit_identities: list[str]
+    base: str
+    head: str
+
+
+def commit_identity(commit: str) -> str:
+    """SHA-256 of the commit's raw message and its byte diff against its one parent."""
+    raw = git("cat-file", "commit", commit)
+    message = raw.split(b"\n\n", 1)[1] if b"\n\n" in raw else b""
+    digest = hashlib.sha256(b"\x00message\x00" + message + b"\x00diff\x00")
+    digest.update(git("diff", "--binary", "--full-index", "--no-renames", "--no-color",
+                      f"{commit}^1", commit))
+    return digest.hexdigest()
+
+
+def generated_commit_ok(commit: str, head: str, paths: list[str]) -> str | None:
+    """Why `commit` is not land.sh's own regeneration commit on `head`, or None."""
+    if commit != head:
+        return f"the generated commit {commit[:SHOWN_DIGITS]} is not the head"
+    if len(text("rev-list", "--parents", "-n1", commit).split()) != 2:
+        return f"the generated commit {commit[:SHOWN_DIGITS]} does not have exactly one parent"
+    if not paths:
+        return "a generated commit needs its allowed paths (--generated-path)"
+    touched = text("diff", "--name-only", "--no-renames", f"{commit}^1", commit).splitlines()
+    outside = [p for p in touched
+               if not any(p == a or p.startswith(a.rstrip("/") + "/") for a in paths)]
+    if outside:
+        return (f"the generated commit {commit[:SHOWN_DIGITS]} touches "
+                f"{', '.join(outside)}, outside {', '.join(paths)}")
+    return None
+
+
+def identity(target: str, head: str = "HEAD", generated: str | None = None,
+             generated_paths: list[str] | None = None) -> Change:
+    """The change from the merge base of `target` and `head` to `head`."""
+    head = text("rev-parse", "--verify", f"{head}^{{commit}}")
+    base = text("merge-base", target, head)
+    commits = text("rev-list", "--reverse", "--topo-order", f"{base}..{head}").split()
+    merges = text("rev-list", "--merges", f"{base}..{head}").split()
+    if merges:
+        raise SystemExit(f"refused: the change holds merge commit(s) "
+                         f"{', '.join(m[:SHOWN_DIGITS] for m in merges)}: rebase it onto "
+                         f"{target} as a linear series (a merge's side history is not reviewable "
+                         "as per-commit diffs)")
     if generated:
-        head = text("rev-parse", "HEAD")
-        if text("rev-parse", generated) != head:
-            raise SystemExit(f"refused: the generated commit {generated[:9]} is not HEAD")
+        why = generated_commit_ok(text("rev-parse", "--verify", generated), head,
+                                  generated_paths or [])
+        if why:
+            raise SystemExit(f"refused: {why}")
         commits = commits[:-1]
-    if not commits:
-        return "", [], base
+    identities = [commit_identity(c) for c in commits]
     digest = hashlib.sha256()
-    for commit in commits:
-        digest.update(b"\x00commit\x00")
-        digest.update(git("diff", "--binary", "--full-index", "--no-renames", "--no-color",
-                          f"{commit}^1", commit))
-    return digest.hexdigest(), commits, base
+    for one in identities:
+        digest.update(b"\x00commit\x00" + one.encode())
+    return Change(digest.hexdigest() if commits else "", commits, identities, base,
+                  commits[-1] if commits else base)
 
 
-def report_verdict(report: Path) -> str:
-    """The report's verdict: its first non-empty line, which must be one of VERDICTS."""
-    for line in report.read_text(errors="replace").splitlines():
-        if line.strip():
-            verdict = line.strip().strip("#*").strip()
-            if verdict not in VERDICTS:
-                raise SystemExit(f"refused: {report}'s first line is {line.strip()!r}, not a "
-                                 f"verdict ({', '.join(VERDICTS)})")
-            return verdict
-    raise SystemExit(f"refused: {report} is empty")
+@dataclass
+class Report:
+    verdict: str
+    base: str
+    head: str
+    target: str
+
+
+def designated(report: Path) -> str | None:
+    """Why `report` is not a report of the designated reviewer, or None."""
+    if (report.parent != reviewer_dir().resolve() or not report.name.startswith(REPORT_PREFIX)
+            or report.suffix != REPORT_SUFFIX):
+        return (f"{report} is not a report of the designated reviewer "
+                f"({reviewer_dir()}/{REPORT_PREFIX}*{REPORT_SUFFIX})")
+    if not report.is_file():
+        return f"no review report at {report}"
+    return None
+
+
+def read_report(report: Path) -> Report:
+    """The report's header: the verdict, then `Reviewed: BASE..HEAD` and `Target: BRANCH`, each
+    exactly once, before its first blank line (leading blank lines skipped)."""
+    lines = report.read_text(errors="replace").splitlines()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    header = []
+    for line in lines:
+        if not line.strip():
+            break
+        header.append(line.strip())
+    if not header:
+        raise SystemExit(f"refused: {report} is empty")
+    verdict = header[0].strip("#*").strip()
+    if verdict not in VERDICTS:
+        raise SystemExit(f"refused: {report}'s first line is {header[0]!r}, not a verdict "
+                         f"({', '.join(VERDICTS)})")
+    reviewed = [m for m in map(REVIEWED_FIELD.fullmatch, header[1:]) if m]
+    targets = [m for m in map(TARGET_FIELD.fullmatch, header[1:]) if m]
+    if len(reviewed) != 1 or len(targets) != 1:
+        raise SystemExit(f"refused: {report.name}'s header (its lines before the first blank "
+                         "line) must hold exactly one `Reviewed: <base sha>..<head sha>` (full "
+                         "SHAs) and one `Target: <branch>` line after the verdict")
+    return Report(verdict, reviewed[0][1], reviewed[0][2], targets[0][1])
 
 
 def sha256(path: Path) -> str:
@@ -123,85 +221,107 @@ def record_path(change: str) -> Path:
 
 def record(target: str, report: Path) -> Path:
     report = report.resolve()
-    if report.parent != reviewer_dir().resolve() or not report.name.startswith(REPORT_PREFIX):
-        raise SystemExit(f"refused: {report} is not a report of the designated reviewer "
-                         f"({reviewer_dir()}/{REPORT_PREFIX}*)")
-    if not report.is_file():
-        raise SystemExit(f"refused: no review report at {report}")
-    change, commits, base = identity(target)
-    if not change:
+    why = designated(report)
+    if why:
+        raise SystemExit(f"refused: {why}")
+    said = read_report(report)
+    change = identity(target)
+    if not change.identity:
         raise SystemExit(f"refused: the branch has no commit over {target}")
-    head = commits[-1]
-    if head[:COMMIT_DIGITS] not in report.read_text(errors="replace"):
-        raise SystemExit(f"refused: {report.name} does not name the reviewed commit "
-                         f"{head[:COMMIT_DIGITS]} (HEAD): it reviewed something else")
-    verdict = report_verdict(report)
-    path = record_path(change)
+    for field, theirs, ours in (("head", said.head, change.head),
+                                ("base", said.base, change.base),
+                                ("target", said.target, target)):
+        if theirs != ours:
+            raise SystemExit(f"refused: {report.name} reviewed {field} {theirs}, but this "
+                             f"branch's {field} is {ours}: it reviewed something else")
+    path = record_path(change.identity)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({
-        "identity": change, "commits": commits, "reviewed_commit": head, "base": base,
-        "target": target, "reviewer": REVIEWER, "report": str(report),
-        "report_sha256": sha256(report), "verdict": verdict,
+        "identity": change.identity, "target": target, "base": change.base,
+        "reviewed_commit": change.head,
+        "commits": [{"commit": c, "identity": i}
+                    for c, i in zip(change.commits, change.commit_identities)],
+        "reviewer": REVIEWER, "report": str(report), "report_sha256": sha256(report),
+        "verdict": said.verdict,
         "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")},
         indent=1) + "\n")
     return path
 
 
-def check(target: str, generated: str | None = None) -> str | None:
+def refusal(found: dict | None, change: Change, target: str) -> str | None:
+    """Why the record `found` does not let `change` land on `target`, or None."""
+    if found is None:
+        return "no review record exists for this exact change"
+    if found.get("identity") != change.identity:
+        return "its record names another change"
+    if found.get("target") != target:
+        return f"it was reviewed for target {found.get('target')!r}, not {target!r}"
+    if not is_ancestor(found.get("base", ""), change.base):
+        return (f"its reviewed base {found.get('base', '')[:SHOWN_DIGITS]} is not an ancestor "
+                f"of the landing base {change.base[:SHOWN_DIGITS]}")
+    if [c.get("identity") for c in found.get("commits", [])] != change.commit_identities:
+        return "its reviewed commit list differs from the candidate's"
+    report = Path(found.get("report", ""))
+    why = designated(report)
+    if why:
+        return f"its review report is unusable: {why}"
+    if sha256(report) != found.get("report_sha256"):
+        return f"its review report {report.name} changed since it was recorded (withdrawn?)"
+    said = read_report(report)
+    if (said.head, said.target) != (found.get("reviewed_commit"), target):
+        return f"its review report {report.name} no longer names the reviewed head and target"
+    if found.get("verdict") != LANDING_VERDICT or said.verdict != LANDING_VERDICT:
+        return f"its review's verdict is {said.verdict!r}, not {LANDING_VERDICT}"
+    return None
+
+
+def check(target: str, head: str = "HEAD", generated: str | None = None,
+          generated_paths: list[str] | None = None) -> str | None:
     """None when the designated reviewer's LAND stands for this exact change, else why not and
     what to do."""
-    change, commits, _ = identity(target, generated)
-    if not change:
+    change = identity(target, head, generated, generated_paths)
+    if not change.identity:
         return None
-    path = record_path(change)
-    found = json.loads(path.read_text()) if path.exists() else None
-    if found is None:
-        why = "no review record exists for this exact change"
-    else:
-        report = Path(found.get("report", ""))
-        if found.get("identity") != change:
-            why = "its record names another change"
-        elif not report.is_file():
-            why = f"its review report {report} is gone"
-        elif sha256(report) != found.get("report_sha256"):
-            why = f"its review report {report.name} changed since it was recorded (withdrawn?)"
-        elif found.get("verdict") != LANDING_VERDICT or report_verdict(report) != LANDING_VERDICT:
-            why = f"its review's verdict is {report_verdict(report)!r}, not {LANDING_VERDICT}"
-        else:
-            return None
-    return (f"REFUSED: {why} (identity {change[:16]}, {len(commits)} commits, HEAD "
-            f"{commits[-1][:COMMIT_DIGITS]}).\n"
+    path = record_path(change.identity)
+    why = refusal(json.loads(path.read_text()) if path.exists() else None, change, target)
+    if why is None:
+        return None
+    return (f"REFUSED: {why} (identity {change.identity[:16]}, {len(change.commits)} commits, "
+            f"head {change.head[:SHOWN_DIGITS]}).\n"
             "Owner rule (2026-12-04): every commit is reviewed by Astra before it lands; any "
-            "edit after the review needs a new one.\n"
+            "edit after the review (message included) needs a new one.\n"
             "To request a review: send the coordinator the branch, its commit range "
-            f"(git log --oneline {target}..HEAD), a short summary and what you verified. When "
-            "Astra's report says LAND, record it with:\n"
+            f"(git log --oneline {target}..HEAD), a short summary and what you verified. "
+            "Astra's report starts with its verdict, `Reviewed: <base sha>..<head sha>` and "
+            f"`Target: {target}`. When it says LAND, record it with:\n"
             "  python3 tools/dev/review_record.py record --report "
-            f"{reviewer_dir()}/{REPORT_PREFIX}<name>.md\n"
+            f"{reviewer_dir()}/{REPORT_PREFIX}<name>{REPORT_SUFFIX}\n"
             "Owner only, at a terminal: land.sh --owner-override 'REASON' (logged).")
 
 
-def override(target: str, reason: str, generated: str | None = None) -> str:
+def override(target: str, reason: str, head: str = "HEAD", generated: str | None = None,
+             generated_paths: list[str] | None = None) -> str:
     """The owner's bypass for this exact change, confirmed on the controlling terminal."""
     if not reason.strip():
         raise SystemExit("refused: an override needs a reason")
-    change, commits, _ = identity(target, generated)
+    change = identity(target, head, generated, generated_paths)
     try:  # read and write apart: a terminal opened "r+" in text mode is not seekable
         tty_in, tty_out = open("/dev/tty"), open("/dev/tty", "w")
     except OSError:
         raise SystemExit("refused: an owner override is confirmed at a terminal, and this "
                          "process has none") from None
     with tty_in, tty_out:
-        tty_out.write(f"OWNER OVERRIDE of the review rule for {len(commits)} commits, identity "
-                      f"{change[:OVERRIDE_DIGITS]}.\nType the identity shown to confirm: ")
+        tty_out.write(f"OWNER OVERRIDE of the review rule for {len(change.commits)} commits, "
+                      f"identity {change.identity[:OVERRIDE_DIGITS]}.\n"
+                      "Type the identity shown to confirm: ")
         tty_out.flush()
         typed = tty_in.readline().strip()
-    if not change or typed != change[:OVERRIDE_DIGITS]:
+    if not change.identity or typed != change.identity[:OVERRIDE_DIGITS]:
         raise SystemExit("refused: the override was not confirmed")
     line = json.dumps({
         "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "user": getpass.getuser(), "branch": text("rev-parse", "--abbrev-ref", "HEAD"),
-        "head": text("rev-parse", "HEAD"), "identity": change, "reason": reason})
+        "head": change.head, "identity": change.identity, "reason": reason})
     log = reviews_dir() / OVERRIDE_LOG
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "a") as f:
@@ -218,21 +338,26 @@ def main() -> int:
         if name == "record":
             p.add_argument("--report", type=Path, required=True)
         else:
-            p.add_argument("--generated", help="the commit land.sh made on top (HEAD)")
+            p.add_argument("--head", default="HEAD", help="the exact commit judged")
+            p.add_argument("--generated", help="the commit land.sh made on top (the head)")
+            p.add_argument("--generated-path", action="append", default=[],
+                           help="a path the generated commit may touch (repeatable)")
         if name == "override":
             p.add_argument("--reason", required=True)
     a = ap.parse_args()
-    if a.step == "id":
-        print(identity(a.target, a.generated)[0])
-    elif a.step == "record":
+    if a.step == "record":
         print(record(a.target, a.report))
+        return 0
+    common = (a.target, a.head, a.generated, a.generated_path)
+    if a.step == "id":
+        print(identity(*common).identity)
     elif a.step == "check":
-        why = check(a.target, a.generated)
+        why = check(*common)
         if why:
             print(f"land: {why}", file=sys.stderr)
             return 1
     else:
-        print(override(a.target, a.reason, a.generated))
+        print(override(a.target, a.reason, a.head, a.generated, a.generated_path))
     return 0
 
 

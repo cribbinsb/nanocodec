@@ -16,8 +16,8 @@ candidate puts C's change to that file back. Deleting a file C created, and addi
 file C deleted, are the same case (the empty pre-image). A file the agent also edited has
 a new blob and is left to land_guard.py's hunk comparison.
 
-A deliberate revert names C's sha (7+ characters, e.g. `Reverts: <sha>`, which
-`land.sh --reverts SHA` adds) in a candidate commit message. Exit 0 if clean, 1 naming
+A deliberate revert names C's sha (7+ characters, e.g. `Reverts: <sha>`, written before the
+review: the message is part of what is reviewed) in a candidate commit message. Exit 0 if clean, 1 naming
 each stale file and the commit it undoes, 2 on a git error.
 """
 
@@ -116,7 +116,7 @@ def main() -> int:
         print(f"  {path}: undoes {sha[:9]} {subject}", file=sys.stderr)
     print("Fix: rebuild the commit on the current integration head (rebase or cherry-pick "
           f"your own commits onto {integration}; never `git reset --soft` onto a moved "
-          "head). A deliberate revert: land.sh --reverts SHA.", file=sys.stderr)
+          "head). A deliberate revert: `Reverts: SHA` in the message, before the review.", file=sys.stderr)
     return 1
 
 
