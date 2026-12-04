@@ -38,8 +38,10 @@ the same for every head between two source changes, so their anchors and builds 
 shared. Concurrent requests for one missing build share it: the second finds it built
 once the first's lock is released.
 
-`prune` (also after every store) keeps the newest KEEP_NEWEST builds this cache made
-(marked CACHE_MARKER) and any build named in the integration branch's results
+`prune` (also after every store) keeps the cache-made builds (marked CACHE_MARKER) by
+last use (USED_MARKER, touched by every `for` and binary_arg): the KEEP_NEWEST most recently
+used or all within KEEP_BYTES, whichever keeps more, any used in KEEP_USED_S, any a live
+process runs or names, and any build named in the integration branch's results
 records (docs/results, web/results/data) or holding files the cache did not write
 (a chart refresh adopted it). Builds made by chart_refresh or the release are never
 touched here; chart_refresh removes its own.
@@ -57,6 +59,7 @@ import fcntl
 import json
 import time
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -81,9 +84,20 @@ SHORT = 8
 CHECKASM_BINARY = "nc-checkasm"
 #: Written by `store` beside COMMIT: this cache made the directory (prune may remove it).
 CACHE_MARKER = "CACHED"
-OWN_FILES = {SCORING_BINARY, CHECKASM_BINARY, "presets", COMPLETE_MARKER, CACHE_MARKER}
-#: Cache-made builds kept regardless of use (~25 MB CLI + ~16 MB checkasm each).
-KEEP_NEWEST = 20
+#: Touched each time a build is handed out (`for`, binary_arg): prune keeps by last use.
+USED_MARKER = "LAST_USED"
+OWN_FILES = {SCORING_BINARY, CHECKASM_BINARY, "presets", COMPLETE_MARKER, CACHE_MARKER,
+             USED_MARKER}
+#: Prune keeps the most recently used cache-made builds while either bound holds: the
+#: KEEP_NEWEST newest, or all of them within KEEP_BYTES (whichever keeps more). A build is
+#: ~30 MB (CLI ~25 MB, checkasm ~16 MB when present): 8 GB is ~250 builds, more than a busy
+#: day's ~100 (2026-12-04: 101 directories, 2.8 GB), so nothing a day's jobs resolved goes.
+#: 2026-12-04: KEEP_NEWEST = 20 by store time evicted builds jobs had resolved minutes
+#: earlier; five times 4-7 measurement jobs died at launch on the missing binary.
+KEEP_NEWEST = 40
+KEEP_BYTES = 8 << 30
+#: Never pruned when used this recently, whatever the bounds say.
+KEEP_USED_S = 24 * 3600
 INTEGRATION = os.environ.get("NC_LAND_TARGET", "main")
 #: Results records whose naming of a build keeps it.
 RECORDS = ("docs/results", "web/results/data")
@@ -210,15 +224,63 @@ def pin(commits: list[str]) -> None:
                 have.add(name)
 
 
+def last_use(directory: Path) -> float:
+    """When the build was last stored or handed out."""
+    stamps = [directory / name for name in (USED_MARKER, CACHE_MARKER, COMPLETE_MARKER)]
+    return max((f.stat().st_mtime for f in stamps if f.exists()), default=0.0)
+
+
+def mark_used(directory: Path) -> None:
+    if directory.is_dir():
+        (directory / USED_MARKER).touch()
+
+
+def directory_bytes(directory: Path) -> int:
+    return sum(f.stat().st_size for f in directory.rglob("*") if f.is_file())
+
+
+def in_use() -> set[str]:
+    """Build names a live process runs or names in its arguments (an encode running the
+    binary, a job given its path): never pruned."""
+    pattern = re.compile(re.escape(str(CACHE) + "/") + r"([^/\s\x00]+)")
+    names = set()
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            text = (proc / "cmdline").read_bytes().decode(errors="replace")
+            text += "\x00" + os.readlink(proc / "exe")
+        except OSError:
+            continue
+        names.update(pattern.findall(text))
+    return names
+
+
+def to_prune(made: list[Path], now: float | None = None) -> list[Path]:
+    """The cache-made builds outside the keep rule (USED_MARKER, KEEP_NEWEST, KEEP_BYTES,
+    KEEP_USED_S), most recently used kept first."""
+    now = time.time() if now is None else now
+    made = sorted(made, key=last_use, reverse=True)
+    doomed, kept_bytes = [], 0
+    for rank, directory in enumerate(made):
+        kept_bytes += directory_bytes(directory)
+        if rank < KEEP_NEWEST or kept_bytes <= KEEP_BYTES \
+                or now - last_use(directory) < KEEP_USED_S:
+            continue
+        doomed.append(directory)
+    return doomed
+
+
 def prune_locked() -> None:
     made = [d for d in CACHE.iterdir() if (d / CACHE_MARKER).is_file()]
-    made.sort(key=lambda d: (d / CACHE_MARKER).stat().st_mtime, reverse=True)
-    candidates = [d for d in made[KEEP_NEWEST:]
-                  if {p.name for p in d.iterdir()} <= OWN_FILES]
-    keep = referenced([d.name for d in candidates]) | pinned()
+    candidates = [d for d in to_prune(made) if {p.name for p in d.iterdir()} <= OWN_FILES]
+    if not candidates:
+        return
+    keep = referenced([d.name for d in candidates]) | pinned() | in_use()
     for directory in candidates:
         if directory.name not in keep and retention.guard(directory, "build_cache") is None:
-            print(f"build cache: pruned {directory}")
+            print(f"build cache: pruned {directory} (last used "
+                  f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(last_use(directory)))})")
             shutil.rmtree(directory)
 
 
@@ -341,14 +403,53 @@ def resolve(commit: str, exact: bool = False) -> tuple[Path | None, str]:
 
 
 def binary_for(commit: str, exact: bool = False) -> Path:
-    """COMMIT's build directory (module doc: `for`)."""
-    directory, named = resolve(commit, exact)
+    """COMMIT's build directory (module doc: `for`), marked used (prune keeps by last use).
+    Any commit: a branch's unlanded one is built and cached like a landed one."""
+    with cache_lock():  # resolved and marked in one step: no prune between
+        directory, named = resolve(commit, exact)
+        if directory is not None:
+            mark_used(directory)
     if directory is None:
-        return remote_build(named)
+        directory = remote_build(named)
+        mark_used(directory)
     if directory.name != short(commit):
         print(f"build cache: {short(commit)} builds the same binary as {directory.name}: "
               f"using it", file=sys.stderr)
     return directory
+
+
+def binary_arg(text: str) -> Path:
+    """A tool's binary argument, resolved at launch: an existing file as it is (marked used
+    when it is a cached build); a cached build's path that has gone, rebuilt in place
+    (`for --exact` of its commit); a commit, its build's CLI (`for`). Anything else stops
+    with what to pass instead (2026-12-04: tools crashed on pruned cache paths)."""
+    path = Path(text).expanduser()
+    if path.is_file():
+        if path.parent.parent == CACHE:
+            mark_used(path.parent)
+        return path
+    absolute = path.absolute()
+    if absolute.parent.parent == CACHE and absolute.name in (SCORING_BINARY, CHECKASM_BINARY):
+        try:
+            commit = git("rev-parse", f"{absolute.parent.name}^{{commit}}")
+        except subprocess.CalledProcessError:
+            commit = ""
+        if commit:
+            print(f"build cache: {absolute} is gone: rebuilding {commit[:SHORT]}",
+                  file=sys.stderr)
+            built = binary_for(commit, exact=True) / absolute.name
+            if built.is_file():
+                return built
+    if "/" not in text:
+        try:
+            git("rev-parse", "--verify", "--quiet", f"{text}^{{commit}}")
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            return binary_for(text) / SCORING_BINARY
+    raise SystemExit(f"no binary {text}: pass a commit instead (this tool takes one, or "
+                     f"`$(tools/dev/binary_for.sh COMMIT)/{SCORING_BINARY}`): "
+                     "binary_for.sh returns the cached build or builds it on the build box")
 
 
 def main() -> None:

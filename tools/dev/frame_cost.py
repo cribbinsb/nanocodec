@@ -138,6 +138,12 @@ class Profile:
         return out
 
 
+def binary_arg(text: str) -> Path:
+    """A binary argument resolved at launch: a path, or a commit (built when missing);
+    build_cache.binary_arg. Imported here only: the box runs this tool on paths."""
+    import build_cache  # beside this file
+    return build_cache.binary_arg(text)
+
 def parse_callgrind(text: str) -> Profile:
     """Parse a callgrind output file (positions: line) into self costs.
 
@@ -232,7 +238,7 @@ class Arm:
         binary, *params = rest.split(",")
         if not name or not binary:
             raise argparse.ArgumentTypeError(f"--arm {spec!r}: give NAME=BINARY[,param=value]")
-        return Arm(name, Path(binary).expanduser().resolve(), [p for p in params if p])
+        return Arm(name, binary_arg(binary).resolve(), [p for p in params if p])
 
 
 @dataclass(frozen=True)

@@ -112,9 +112,11 @@ def test_identity_needs_every_arm_complete():
     assert "NO VERDICT" in frame_cost.identity_line([base, {**cand, "stream_sha256": ""}], 4)
 
 
-def test_arm_parse():
-    arm = frame_cost.Arm.parse("cand=/x/nanocodec,a.b=1,c.d=2")
-    assert (arm.name, arm.params) == ("cand", ["a.b=1", "c.d=2"])
+def test_arm_parse(tmp_path):
+    binary = tmp_path / "nanocodec"
+    binary.write_text("elf")
+    arm = frame_cost.Arm.parse(f"cand={binary},a.b=1,c.d=2")
+    assert (arm.name, arm.binary, arm.params) == ("cand", binary, ["a.b=1", "c.d=2"])
 
 
 def profile(ir_main, ir_kernel):

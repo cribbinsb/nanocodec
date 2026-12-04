@@ -112,6 +112,12 @@ BOX_MINUTES_PER_1000 = {"veryfast": 1.0, "faster": 1.5, "fast": 2.0, "medium": 2
 SCORE_S_PER_STREAM = 0.4
 
 
+def binary_arg(text: str) -> Path:
+    """A binary argument resolved at launch: a path, or a commit (built when missing);
+    build_cache.binary_arg. Imported here only: the box runs this tool on paths."""
+    import build_cache  # beside this file
+    return build_cache.binary_arg(text)
+
 def box_minutes(preset: str, encodes: int) -> float:
     return BOX_MINUTES_PER_1000.get(preset, 3.0) * encodes / 1000
 
@@ -659,8 +665,9 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--preset", required=True)
     r.add_argument("--param", action="append", default=[])
     r.add_argument("--base-param", action="append", default=[])
-    r.add_argument("--binary", type=Path, default=GATE_BUILD)
-    r.add_argument("--base-binary", type=Path)
+    r.add_argument("--binary", type=binary_arg, default=GATE_BUILD,
+                   help="a binary, or a commit (binary_for.sh)")
+    r.add_argument("--base-binary", type=binary_arg, help="a binary, or a commit (binary_for.sh)")
     r.add_argument("--frames", type=int, default=devscreen.SHORT)
     r.add_argument("--name")
     r.add_argument("--expect-minutes", type=int, default=12)

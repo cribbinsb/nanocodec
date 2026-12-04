@@ -150,6 +150,7 @@ def test_changed_only_never_passes_a_side_difference_it_did_not_check(monkeypatc
     The side difference now keeps every requested codec (the encodes are reached)."""
     identity = load("preset_identity")
     monkeypatch.setattr(identity, "changed_codecs", lambda *_: ([], "a..a reaches no codec"))
+    monkeypatch.setattr(identity, "binary_arg", Path)  # names, not built binaries
 
     class Reached(Exception):
         pass
@@ -167,6 +168,7 @@ def test_changed_only_never_passes_a_side_difference_it_did_not_check(monkeypatc
 def test_changed_only_with_no_codec_reached_is_an_error_unless_allowed(monkeypatch, capsys):
     identity = load("preset_identity")
     monkeypatch.setattr(identity, "changed_codecs", lambda *_: ([], "a..b reaches no codec"))
+    monkeypatch.setattr(identity, "binary_arg", Path)
     assert identity.main(["old", "new", "--changed-only"]) == 1
     assert "refused: nothing checked" in capsys.readouterr().out
     assert identity.main(["old", "new", "--changed-only", "--allow-empty"]) == 0

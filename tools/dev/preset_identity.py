@@ -127,6 +127,12 @@ PACE_BUDGET_S = 120
 RESULT_LINE = re.compile(r"\d+/\d+ streams identical")
 
 
+def binary_arg(text: str) -> Path:
+    """A binary argument resolved at launch: a path, or a commit (built when missing);
+    build_cache.binary_arg. Imported here only: the box runs this tool on paths."""
+    import build_cache  # beside this file
+    return build_cache.binary_arg(text)
+
 def preset_args(stem: str | None) -> list[str]:
     """The CLI arguments of one preset file (None: medium, the Default)."""
     if stem is None:
@@ -324,8 +330,8 @@ def on_build_box(a: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("old", type=Path)
-    ap.add_argument("new", type=Path)
+    ap.add_argument("old", type=binary_arg, help="a binary, or a commit (binary_for.sh)")
+    ap.add_argument("new", type=binary_arg, help="a binary, or a commit (binary_for.sh)")
     ap.add_argument("--codecs", default=",".join(CODECS))
     ap.add_argument("--frames", type=int, default=45)
     ap.add_argument("--jobs", type=int, default=8)
