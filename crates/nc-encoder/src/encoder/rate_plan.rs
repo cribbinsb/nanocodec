@@ -11,7 +11,6 @@ use super::recon_analysis::temporal_noise;
 use crate::aq::BlockAq;
 use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::in_frame_rate::{superblock_weights, watch_grid};
-use crate::params::RateParams;
 use crate::qp_cadence::{nearest_quantizer, step_ratio};
 use crate::rate_control::{Complexity, LayerShare};
 use crate::structure::FrameReferences;
@@ -283,13 +282,12 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// The run-up to a scheduled key (`rate.prekey_quiet`) in frames, when
-    /// the layer propagation term reads it (0 otherwise: the parameters
-    /// are not looked up on every frame).
+    /// the layer propagation term reads it (0 otherwise).
     pub(super) fn prekey_window(&self) -> f64 {
         if !self.layer.aq.as_ref().is_some_and(BlockAq::propagates) {
             return 0.;
         }
-        f64::from(RateParams::from_overrides(&self.config.params).prekey_quiet) * self.nominal_fps()
+        self.layer.prekey_quiet * self.nominal_fps()
     }
 
     /// Under `debug.recode_identity`, the plan of a throw-away first coding

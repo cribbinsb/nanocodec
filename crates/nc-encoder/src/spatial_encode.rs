@@ -272,6 +272,7 @@ fn spatial_layer_state<B: CodecBackend>(
         coded_blocks: Vec::new(),
         base_mc_aq_qp: 0.0,
         key_aq_qp: 0.0,
+        prekey_quiet: f64::from(RateParams::from_overrides(&config.params).prekey_quiet),
         last_camera_motion: 0.0,
         ladder: layer_params.fixed_ladder(temporal_layers),
         // The base-layer cadence only on fixed structures; an adaptive rule

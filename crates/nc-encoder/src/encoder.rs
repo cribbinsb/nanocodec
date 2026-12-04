@@ -219,6 +219,9 @@ pub(super) struct LayerState {
     pub(super) coded_blocks: Vec<CodedBlock>,
     pub(super) base_mc_aq_qp: f64,
     pub(super) key_aq_qp: f64,
+    /// `rate.prekey_quiet` (seconds), read once: layer propagation asks for
+    /// it on every frame.
+    pub(super) prekey_quiet: f64,
     pub(super) last_camera_motion: f64,
     /// Per-layer quantizer offsets of a layered structure: fixed QP.
     pub(super) ladder: LayerLadder,

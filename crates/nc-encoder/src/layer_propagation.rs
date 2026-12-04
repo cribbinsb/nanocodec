@@ -82,7 +82,8 @@
 //! [`QpCadence::span`]: crate::qp_cadence::QpCadence::span
 //!
 //! Cost: one pass over a coded frame's leaves and cells, one over the cells
-//! at a base frame; one `u32` origin map per frame of the period.
+//! at a base frame; an origin map per frame of the period that refreshes a
+//! reference slot (the base's is implicit; maps are reused across periods).
 
 use crate::coded_blocks::{CarrySource, CodedBlock};
 use crate::mv::MV_UNITS_PER_SAMPLE;
@@ -92,8 +93,6 @@ use crate::params::LayerParams;
 const CELL_LOG2: u32 = 3;
 /// Vector units per cell side.
 const MV_UNITS_PER_CELL: i32 = MV_UNITS_PER_SAMPLE << CELL_LOG2;
-/// An origin map's entry for a cell that carries no base cell.
-const NO_ORIGIN: u32 = u32::MAX;
 /// Weight of the gate's error history per period.
 const GATE_MEMORY: f64 = 0.75;
 /// The forecast of a cell's carried share over the next period from its
@@ -138,6 +137,34 @@ pub(crate) struct LayerFrame {
     pub before_key: bool,
     /// The 8x8 cell grid of the frame (columns, rows).
     pub grid: (usize, usize),
+    /// The frame replaces a reference slot (`FrameReferences::refresh`):
+    /// a frame that refreshes none is never predicted from, so its origin
+    /// map is not kept.
+    pub refreshes: bool,
+}
+
+/// A cell of a period frame's origin map: the base cell it carries and the
+/// share of it that survived the chain.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Origin {
+    cell: u32,
+    kept: f32,
+}
+
+impl Origin {
+    /// A cell that carries no base cell: it counts nothing (`+0` added to
+    /// cell 0, which leaves every count as it was).
+    const NONE: Self = Self { cell: 0, kept: 0. };
+}
+
+/// The origin of every cell of a period's frame.
+#[derive(Debug)]
+enum OriginMap {
+    /// The period's base: every cell is its own origin (implicit, nothing
+    /// stored).
+    Base,
+    /// A later frame's cells.
+    Cells(Vec<Origin>),
 }
 
 /// A planned frame's primary and secondary reference (frame indices).
@@ -159,13 +186,16 @@ pub(crate) struct LayerPropagation {
     memory: f32,
     gate_error: f64,
     grid: (usize, usize),
-    /// The frame being coded and its reference within the period (`None`:
-    /// it starts one), as [`Self::plan`] saw it.
-    planned: Option<(u64, Option<References>)>,
-    /// The running period's frames coded so far, base first, with the base
-    /// cell each of their cells carries ([`NO_ORIGIN`]: none) and the share
-    /// of it that survived the chain.
-    origins: Vec<(u64, Vec<(u32, f32)>)>,
+    /// The frame being coded, its reference within the period (`None`: it
+    /// starts one) and whether it refreshes a reference slot, as
+    /// [`Self::plan`] saw it.
+    planned: Option<(u64, Option<References>, bool)>,
+    /// The running period's frames coded so far, base first, with the
+    /// origin of each of their cells.
+    origins: Vec<(u64, OriginMap)>,
+    /// Origin maps of earlier periods, kept for reuse (no allocation per
+    /// frame).
+    spare: Vec<Vec<Origin>>,
     /// Carrying cells per base cell over the running period.
     carried: Vec<f32>,
     /// Frames of the running period after its base, coded so far.
@@ -198,6 +228,7 @@ impl LayerPropagation {
             grid: (0, 0),
             planned: None,
             origins: Vec::new(),
+            spare: Vec::new(),
             carried: Vec::new(),
             frames: 0,
             history: None,
@@ -241,7 +272,7 @@ impl LayerPropagation {
         // A frame planned again before its coding is kept (a re-coding,
         // `debug.stop_identity`) keeps its first plan: the period it opened
         // and the offsets it measured must not be planned a second time.
-        if self.planned.is_some_and(|(index, _)| index == frame.index) {
+        if self.planned.is_some_and(|(index, ..)| index == frame.index) {
             return;
         }
         self.offsets.clear();
@@ -257,7 +288,8 @@ impl LayerPropagation {
             return;
         }
         if frame.layer != 0 {
-            self.planned = Some((frame.index, Some((frame.reference, frame.secondary))));
+            let references = Some((frame.reference, frame.secondary));
+            self.planned = Some((frame.index, references, frame.refreshes));
             return;
         }
         if self.frames > 0 && self.carried.len() == cells {
@@ -269,8 +301,12 @@ impl LayerPropagation {
 
     /// Start a period at base frame `index`.
     fn start_period(&mut self, index: u64, cells: usize) {
-        self.planned = Some((index, None));
-        self.origins.clear();
+        self.planned = Some((index, None, true));
+        let spare = &mut self.spare;
+        spare.extend(self.origins.drain(..).filter_map(|(_, map)| match map {
+            OriginMap::Cells(cells) => Some(cells),
+            OriginMap::Base => None,
+        }));
         self.carried.clear();
         self.carried.resize(cells, 0.);
         self.frames = 0;
@@ -340,7 +376,7 @@ impl LayerPropagation {
 
     /// Fold in the coded frame `index`, whose kept coding coded `blocks`.
     pub fn observe(&mut self, index: u64, blocks: &[CodedBlock]) {
-        let Some((planned, reference)) = self.planned.take() else {
+        let Some((planned, reference, refreshes)) = self.planned.take() else {
             return;
         };
         let (cols, rows) = self.grid;
@@ -348,76 +384,241 @@ impl LayerPropagation {
             return;
         }
         let Some((reference, secondary)) = reference else {
-            // The period's base: every cell is its own origin.
-            let identity = (0..(cols * rows) as u32).map(|cell| (cell, 1.)).collect();
-            self.origins.push((index, identity));
+            self.origins.push((index, OriginMap::Base));
             return;
         };
         self.frames += 1;
         // A reference outside the period carries nothing of its base.
-        let find =
-            |frame: Option<u64>| frame.and_then(|f| self.origins.iter().position(|(i, _)| *i == f));
+        let origins = &self.origins;
+        let find = |frame: Option<u64>| {
+            frame
+                .and_then(|f| origins.iter().find(|(i, _)| *i == f))
+                .map(|(_, map)| match map {
+                    OriginMap::Base => Reference::Base,
+                    OriginMap::Cells(cells) => Reference::Cells(cells),
+                })
+        };
         let (primary, secondary) = (find(Some(reference)), find(secondary));
-        let mut map = vec![(NO_ORIGIN, 0.); cols * rows];
+        // A frame no later frame predicts from needs no map: its carries
+        // are counted, not chained.
+        let mut map = refreshes.then(|| {
+            let mut map = self.spare.pop().unwrap_or_default();
+            map.clear();
+            map.resize(cols * rows, Origin::NONE);
+            map
+        });
+        let mut pass = FramePass {
+            carried: &mut self.carried,
+            grid: (cols, rows),
+            secondary,
+        };
+        // One block loop per reference kind and per chained or not, so the
+        // common block (from the primary alone) costs no test per block
+        // or cell beyond its own.
+        match (primary, map.as_deref_mut()) {
+            (Some(Reference::Base), Some(map)) => {
+                pass.run(blocks, primary, Some(&base_origin), &mut |i, o| {
+                    map[i] = o;
+                });
+            }
+            (Some(Reference::Base), None) => {
+                pass.run(blocks, primary, Some(&base_origin), &mut |_, _| {});
+            }
+            (Some(Reference::Cells(cells)), Some(map)) => {
+                pass.run(blocks, primary, Some(&|i: usize| cells[i]), &mut |i, o| {
+                    map[i] = o;
+                });
+            }
+            (Some(Reference::Cells(cells)), None) => {
+                pass.run(blocks, primary, Some(&|i: usize| cells[i]), &mut |_, _| {});
+            }
+            (None, Some(map)) => {
+                pass.run(blocks, None, None::<&fn(usize) -> Origin>, &mut |i, o| {
+                    map[i] = o;
+                });
+            }
+            (None, None) => pass.run(blocks, None, None::<&fn(usize) -> Origin>, &mut |_, _| {}),
+        }
+        if let Some(map) = map {
+            self.origins.push((index, OriginMap::Cells(map)));
+        }
+    }
+}
+
+/// The origins of a reference frame of the running period.
+#[derive(Debug, Clone, Copy)]
+enum Reference<'a> {
+    /// The period's base: every cell its own origin, kept whole.
+    Base,
+    /// A later frame's origin map.
+    Cells(&'a [Origin]),
+}
+
+/// The base cell `cell` as its own origin, kept whole.
+fn base_origin(cell: usize) -> Origin {
+    Origin {
+        cell: cell as u32,
+        kept: 1.,
+    }
+}
+
+/// One coded frame's carry pass over its blocks
+/// ([`LayerPropagation::observe`]).
+struct FramePass<'a, 'r> {
+    carried: &'a mut [f32],
+    grid: (usize, usize),
+    secondary: Option<Reference<'r>>,
+}
+
+impl FramePass<'_, '_> {
+    /// Count every block of the frame, the origins of its primary
+    /// reference read through `origin` (`None`: outside the period), and
+    /// hand each cell's origin to `chain`.
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        reason = "one copy per reference kind and chain: the block loop must fuse with them"
+    )]
+    fn run(
+        &mut self,
+        blocks: &[CodedBlock],
+        primary: Option<Reference<'_>>,
+        origin: Option<&impl Fn(usize) -> Origin>,
+        chain: &mut impl FnMut(usize, Origin),
+    ) {
         for block in blocks {
             let Some(carry) = block.carried else {
                 continue;
             };
-            let (from, other) = match carry.from {
-                CarrySource::Primary => ((primary, carry.mv, carry.share), None),
-                CarrySource::Secondary => ((secondary, carry.mv, carry.share), None),
-                CarrySource::Compound(second) => (
-                    (primary, carry.mv, carry.share / 2.),
-                    Some((secondary, second, carry.share / 2.)),
-                ),
-                CarrySource::Pair(second) => (
-                    (primary, carry.mv, carry.share / 2.),
-                    Some((primary, second, carry.share / 2.)),
-                ),
-            };
-            for (n, (source, mv, share)) in std::iter::once(from).chain(other).enumerate() {
-                let Some(source) = source else {
-                    continue;
-                };
-                let source = &self.origins[source].1;
-                // The chain follows the first reference; every reference
-                // counts its share.
-                let chain = n == 0;
-                carry_block(block, (mv, share), source, (cols, rows), |cell, origin| {
-                    if chain {
-                        map[cell] = origin;
-                    }
-                    if let Some(count) = self.carried.get_mut(origin.0 as usize) {
-                        *count += origin.1;
-                    }
-                });
+            match (carry.from, origin) {
+                (CarrySource::Primary, Some(origin)) => {
+                    let walk = Walk::new(block, carry.mv, self.grid);
+                    walk.run(self.carried, origin, carry.share, chain);
+                }
+                (CarrySource::Primary, None) => {}
+                (from, _) => self.carry_parts(block, (carry.mv, from, carry.share), primary, chain),
             }
         }
-        self.origins.push((index, map));
+    }
+
+    /// A block predicted from another reference than the primary alone
+    /// (rare): each reference carries its part, the chain following the
+    /// first.
+    #[inline(never)]
+    fn carry_parts(
+        &mut self,
+        block: &CodedBlock,
+        (mv, from, share): ((i16, i16), CarrySource, f32),
+        primary: Option<Reference<'_>>,
+        chain: &mut dyn FnMut(usize, Origin),
+    ) {
+        let half = share / 2.;
+        let (first, second) = match from {
+            CarrySource::Primary => ((primary, mv, share), None),
+            CarrySource::Secondary => ((self.secondary, mv, share), None),
+            CarrySource::Compound(second) => {
+                ((primary, mv, half), Some((self.secondary, second, half)))
+            }
+            CarrySource::Pair(second) => ((primary, mv, half), Some((primary, second, half))),
+        };
+        for (n, (reference, mv, share)) in std::iter::once(first).chain(second).enumerate() {
+            let mut no_chain = |_: usize, _: Origin| {};
+            let chain: &mut dyn FnMut(usize, Origin) =
+                if n == 0 { &mut *chain } else { &mut no_chain };
+            let walk = Walk::new(block, mv, self.grid);
+            match reference {
+                Some(Reference::Base) => walk.run(self.carried, &base_origin, share, chain),
+                Some(Reference::Cells(cells)) => {
+                    walk.run(self.carried, &|i: usize| cells[i], share, chain);
+                }
+                None => {}
+            }
+        }
     }
 }
 
-/// Visit the cells of `block` with the base cell each carries from
-/// `source` (a reference's origin map) along `mv`, and the share of it that
-/// survives (`share` times the reference's own).
-fn carry_block(
-    block: &CodedBlock,
-    (mv, share): ((i16, i16), f32),
-    source: &[(u32, f32)],
-    (cols, rows): (usize, usize),
-    mut visit: impl FnMut(usize, (u32, f32)),
-) {
-    let (dx, dy) = (cell_shift(mv.0), cell_shift(mv.1));
-    let ((x, y), (width, height)) = (block.origin(), block.extent());
-    let (x0, y0) = (x >> CELL_LOG2, y >> CELL_LOG2);
-    let x1 = (x0 + (width >> CELL_LOG2).max(1)).min(cols);
-    let y1 = (y0 + (height >> CELL_LOG2).max(1)).min(rows);
-    for y in y0..y1 {
-        let sy = (y as isize + dy).clamp(0, rows as isize - 1) as usize;
-        for x in x0..x1 {
-            let sx = (x as isize + dx).clamp(0, cols as isize - 1) as usize;
-            let (origin, kept) = source[sy * cols + sx];
-            visit(y * cols + x, (origin, kept * share));
+/// The cells of a block and the reference cells its vector lands on, on
+/// a `cols` x `rows` grid.
+struct Walk {
+    cols: usize,
+    rows_max: isize,
+    x: std::ops::Range<usize>,
+    y: std::ops::Range<usize>,
+    /// The vector in cells.
+    shift: (isize, isize),
+    /// Where every source cell lies inside the grid (most blocks): the
+    /// source's index less the cell's, one offset for the whole block.
+    inside: Option<isize>,
+}
+
+impl Walk {
+    #[inline]
+    fn new(block: &CodedBlock, mv: (i16, i16), (cols, rows): (usize, usize)) -> Self {
+        let (dx, dy) = (cell_shift(mv.0), cell_shift(mv.1));
+        let ((x, y), (width, height)) = (block.origin(), block.extent());
+        let (x0, y0) = (x >> CELL_LOG2, y >> CELL_LOG2);
+        let x1 = (x0 + (width >> CELL_LOG2).max(1)).min(cols);
+        let y1 = (y0 + (height >> CELL_LOG2).max(1)).min(rows);
+        let within = |from: usize, to: usize, d: isize, size: usize| {
+            from as isize + d >= 0 && to as isize + d <= size as isize
+        };
+        let inside = (within(x0, x1, dx, cols) && within(y0, y1, dy, rows))
+            .then_some(dy * cols as isize + dx);
+        Self {
+            cols,
+            rows_max: rows as isize - 1,
+            x: x0..x1,
+            y: y0..y1,
+            shift: (dx, dy),
+            inside,
+        }
+    }
+
+    /// Hand every cell of the block, with the origin `source` gives its
+    /// reference cell (clamped to the grid) carried on `share` of, to
+    /// `chain`, and add its kept share to its origin's count, row by row,
+    /// left to right.
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        reason = "one copy per source and chain closure: the per-cell visit must fuse with them"
+    )]
+    fn run(
+        &self,
+        carried: &mut [f32],
+        source: &impl Fn(usize) -> Origin,
+        share: f32,
+        chain: &mut (impl FnMut(usize, Origin) + ?Sized),
+    ) {
+        let mut visit = |to: usize, from: usize| {
+            let origin = source(from);
+            let kept = origin.kept * share;
+            chain(
+                to,
+                Origin {
+                    cell: origin.cell,
+                    kept,
+                },
+            );
+            carried[origin.cell as usize] += kept;
+        };
+        if let Some(delta) = self.inside {
+            for y in self.y.clone() {
+                let row = y * self.cols;
+                for at in row + self.x.start..row + self.x.end {
+                    visit(at, at.wrapping_add_signed(delta));
+                }
+            }
+            return;
+        }
+        let (dx, dy) = self.shift;
+        let last = self.cols as isize - 1;
+        for y in self.y.clone() {
+            let from = (y as isize + dy).clamp(0, self.rows_max) as usize * self.cols;
+            for x in self.x.clone() {
+                let sx = (x as isize + dx).clamp(0, last) as usize;
+                visit(y * self.cols + x, from + sx);
+            }
         }
     }
 }
@@ -459,6 +660,7 @@ mod tests {
             top_offset: 4.,
             before_key: false,
             grid: (2, 1),
+            refreshes: true,
         }
     }
 

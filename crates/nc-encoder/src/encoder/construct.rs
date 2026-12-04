@@ -163,6 +163,7 @@ impl<B: CodecBackend> Encoder<B> {
                 coded_blocks: Vec::new(),
                 base_mc_aq_qp: f64::from(rate_params.base_mc_aq_qp),
                 key_aq_qp: f64::from(rate_params.key_aq_qp),
+                prekey_quiet: f64::from(rate_params.prekey_quiet),
                 last_camera_motion: 0.,
                 ladder: layer_params.fixed_ladder(config.temporal_layers),
                 rate_control_ladder: layer_params

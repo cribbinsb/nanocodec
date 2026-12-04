@@ -102,6 +102,7 @@ impl<B: CodecBackend> Encoder<B> {
                     top_offset,
                     before_key,
                     grid: (pre.cols(), pre.rows()),
+                    refreshes: !references.refresh.is_empty(),
                 });
                 aq.plan(analysis.pre(), offsets);
                 if key && index > 0 && self.forced_quantizer.is_none() && self.layer.key_aq_qp > 0.
