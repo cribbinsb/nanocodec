@@ -4,6 +4,170 @@ Fix for the H.264 regression since 81c79b7a3 (neda_manor, earth_to_space and rva
 coded without temporal layers). External review:
 `~/nanocodec-data/work/astra-review-compensable-fix-20261204.md` (findings 1-5).
 
+## Update 2026-12-04 late: sampled evidence (rebased on main 2dab6241e)
+
+Second review: `~/nanocodec-data/work/astra-review-compensable-fix-2-20261204.md`
+(verdict: keep the narrower change and the residual's removal; findings 1, 3, 4 applied
+here; finding 2, rva_jaani, is a separate task).
+
+- **Sampling (finding 4).** At most one sample per `STILL_SAMPLE_PERIOD` (4) frames: the
+  first distance-1 frame after that (flat and layered alike, one per L1T3 mini-GOP);
+  unsampled frames carry no observation and leave the trend alone. Space: complete
+  superblocks of a 1-in-4 lattice shifted two columns row to row, phase rotated by the
+  observation count (four observations cover every superblock once); both shares divide by
+  every sampled visible 8x8 block (bypassed and abstaining included); pictures under 16
+  superblocks are sampled whole. Spatial upper layers never collect.
+- **Weight.** Each sample takes the usual `TREND_WEIGHT` 0.1 (about 40 frames to set a
+  veto, one sample to lift it when a sample's moving share reaches 0.1). Dense vs sampled
+  layer decisions (top-layer spans per clip, 9 clips x 3 presets x 2 rates): identical
+  except rva_jaani, whose veto comes 4-12 frames later (54 top-layer frames against
+  45-54). Compounding the weight (1 - 0.9^4 = 0.34, same time constant in frames) set
+  jaani's veto ~24 frames earlier and broke neda_manor's layering for 6 frames at medium
+  and slower, so it was not kept. Lattice phases are covered by the rotation, not run as
+  separate fixed phases.
+- **Cuts (finding 3).** A scene-cut key forgets the evidence and drops the cut frame's own
+  observation (single layer and spatial base). A periodic key keeps it. Through the frame
+  scheduler: `the_noisy_still_veto_holds_on_grain_and_lifts_on_a_pan` (H.264, 320x192,
+  fresh grain each frame then a pan, every other gate off): measured still on sparse
+  samples with unsampled frames between, flat from frame 12, layered within 12 frames of
+  the pan.
+- **Synthetic grain (finding 1).** Grain keyed by frame (independent) and translated grain
+  kept separately, on `smooth()` and `detailed()`, every lattice phase. Detailed: support
+  0.78-0.99, moving 0 for both grains (asserted). Smooth +-30..45: moving 0.021-0.045 for
+  BOTH grains (support 0.15-0.25): independent noise also reads as motion there, so it is
+  not an artefact of the translation. Non-zero winners there are +-1 sample in every
+  direction ((0,-1), (-1,1), (1,-1), (1,0)... roughly equal counts), so neighbours agree
+  within `COHERENT_TOLERANCE` 1 by chance. (The log is of all non-zero winners, not only
+  the corroborated ones.) The 1 % cut was not raised.
+- **Sampled shares on the real clips** (temporary eprintln build, not committed; moving
+  share on samples with support >= 0.1):
+
+```
+veryfast neda      800 samples 150 unsupported 123 | support p10 0.045 med 0.059 | moving p10 0.0095 med 0.1926 p90 0.5731 max 0.6081
+veryfast neda     1200 samples 150 unsupported 135 | support p10 0.026 med 0.039 | moving p10 0.0069 med 0.0432 p90 0.2560 max 0.4734
+veryfast earth     800 samples 150 unsupported   2 | support p10 0.164 med 0.319 | moving p10 0.0542 med 0.1048 p90 0.2924 max 0.4894
+veryfast earth    1200 samples 150 unsupported   8 | support p10 0.153 med 0.335 | moving p10 0.0636 med 0.1089 p90 0.2215 max 0.4917
+veryfast jaani     800 samples  37 unsupported   1 | support p10 0.204 med 0.316 | moving p10 0.0000 med 0.0026 p90 0.0742 max 0.2422
+veryfast jaani    1200 samples  37 unsupported   1 | support p10 0.215 med 0.322 | moving p10 0.0000 med 0.0021 p90 0.1086 max 0.3750
+veryfast homes     400 samples  75 unsupported   0 | support p10 0.489 med 0.529 | moving p10 0.0000 med 0.0000 p90 0.0006 max 0.0017
+veryfast homes     800 samples  75 unsupported   0 | support p10 0.520 med 0.547 | moving p10 0.0000 med 0.0000 p90 0.0006 max 0.0031
+veryfast jaad      800 samples  38 unsupported  30 | support p10 0.026 med 0.074 | moving p10 0.1225 med 0.1333 p90 0.1886 max 0.1886
+veryfast jaad     1200 samples  38 unsupported  37 | support p10 0.023 med 0.060 | moving p10 0.1517 med 0.1517 p90 0.1517 max 0.1517
+veryfast hosp      283 samples  75 unsupported  75 | support p10 0.000 med 0.000 | moving p10 nan med nan p90 nan max nan
+veryfast hosp      450 samples  75 unsupported  75 | support p10 0.000 med 0.000 | moving p10 nan med nan p90 nan max nan
+veryfast otw       400 samples  38 unsupported  38 | support p10 0.007 med 0.013 | moving p10 nan med nan p90 nan max nan
+veryfast otw       800 samples  38 unsupported  38 | support p10 0.008 med 0.014 | moving p10 nan med nan p90 nan max nan
+veryfast crowd     800 samples  75 unsupported  46 | support p10 0.061 med 0.089 | moving p10 0.0194 med 0.0558 p90 0.1186 max 0.1347
+veryfast crowd    1200 samples  75 unsupported  45 | support p10 0.064 med 0.095 | moving p10 0.0275 med 0.0589 p90 0.1389 max 0.1628
+veryfast otw399    400 samples  38 unsupported   5 | support p10 0.095 med 0.393 | moving p10 0.0000 med 0.0006 p90 0.0061 max 0.0083
+veryfast otw399    800 samples  38 unsupported   2 | support p10 0.105 med 0.414 | moving p10 0.0000 med 0.0006 p90 0.0050 max 0.0097
+slower   neda      800 samples 150 unsupported 134 | support p10 0.034 med 0.045 | moving p10 0.0016 med 0.0188 p90 0.3990 max 0.5281
+slower   neda     1200 samples 150 unsupported 135 | support p10 0.022 med 0.030 | moving p10 0.0036 med 0.0147 p90 0.2955 max 0.4844
+slower   earth     800 samples 150 unsupported  13 | support p10 0.149 med 0.384 | moving p10 0.0403 med 0.0755 p90 0.1820 max 0.4068
+slower   earth    1200 samples 150 unsupported  14 | support p10 0.125 med 0.403 | moving p10 0.0482 med 0.0869 p90 0.1737 max 0.4214
+slower   jaani     800 samples  37 unsupported   0 | support p10 0.357 med 0.538 | moving p10 0.0000 med 0.0023 p90 0.0708 max 0.1239
+slower   jaani    1200 samples  37 unsupported   0 | support p10 0.400 med 0.574 | moving p10 0.0000 med 0.0016 p90 0.0710 max 0.2096
+slower   homes     400 samples  75 unsupported   0 | support p10 0.527 med 0.575 | moving p10 0.0000 med 0.0003 p90 0.0011 max 0.0022
+slower   homes     800 samples  75 unsupported   0 | support p10 0.564 med 0.594 | moving p10 0.0000 med 0.0003 p90 0.0014 max 0.0022
+slower   jaad      800 samples  38 unsupported  38 | support p10 0.023 med 0.056 | moving p10 nan med nan p90 nan max nan
+slower   jaad     1200 samples  38 unsupported  38 | support p10 0.020 med 0.044 | moving p10 nan med nan p90 nan max nan
+slower   hosp      283 samples  75 unsupported  75 | support p10 0.000 med 0.000 | moving p10 nan med nan p90 nan max nan
+slower   hosp      450 samples  75 unsupported  75 | support p10 0.000 med 0.000 | moving p10 nan med nan p90 nan max nan
+slower   otw       400 samples  38 unsupported   1 | support p10 0.131 med 0.205 | moving p10 0.0000 med 0.0000 p90 0.0008 max 0.0033
+slower   otw       800 samples  38 unsupported   1 | support p10 0.144 med 0.212 | moving p10 0.0000 med 0.0000 p90 0.0008 max 0.0028
+slower   crowd     800 samples  75 unsupported   0 | support p10 0.147 med 0.195 | moving p10 0.0278 med 0.0403 p90 0.0797 max 0.1006
+slower   crowd    1200 samples  75 unsupported   0 | support p10 0.154 med 0.193 | moving p10 0.0261 med 0.0464 p90 0.0961 max 0.1325
+slower   otw399    400 samples  38 unsupported   1 | support p10 0.549 med 0.691 | moving p10 0.0003 med 0.0011 p90 0.0039 max 0.0094
+slower   otw399    800 samples  38 unsupported   0 | support p10 0.581 med 0.730 | moving p10 0.0000 med 0.0011 p90 0.0050 max 0.0122
+```
+
+  Stills: homes390 moving max 0.003 (median 0.0000-0.0003), otw399 median 0.0006-0.0011,
+  max 0.012 (one sample), otw283 slower max 0.003; hospital and otw283 at veryfast are
+  never supported (Unavailable: no veto; they stay flat through the other gates, identical
+  to main). Moving: crowd median 0.040-0.059 (p10 0.019-0.028), earth 0.075-0.11, jaad
+  0.13-0.15; neda is mostly unsupported (support median 0.03-0.06: the gate is unavailable
+  and it layers). rva_jaani median 0.002: the evidence reads it as still. Margins of the
+  0.01 cut: stills' medians at least 9x below it; the lowest moving clip (crowd) median 4x
+  above, p10 2x above. A cut of 0.03-0.05 would sit inside crowd's samples (p10
+  0.019-0.028, median 0.040), so it would not pass every moving clip: the cut stays 0.01.
+  Support 0.1: stills read 0.39-0.73 where searched; homes390 at least 0.49.
+- **Cost** (callgrind, gate builds, frame_cost.py, 30 frames, vs main 2dab6241e): H.264
+  veryfast crowd_mot17_09 +0.09 %, static_chirla_s000c3_noise_high +0.14 % (streams
+  identical). Steps: dense +1.57 / +3.19 %; frame + lattice sampling +0.20 / +0.27 %;
+  integer classify, row slices, inlined `GridBest::sad` +0.18 / +0.23 %; one-pass loop
+  with a bit mask for the coherence test +0.09 / +0.14 %. HEVC medium and AV1 medium,
+  both clips: streams identical, -0.02 to -0.03 % (layout). Not done: reusing the search's
+  own zero-vector SAD (the zero grid costs about 5 k instructions per sampled frame on
+  chirla).
+- **Checks on the sampled head:** clippy -D warnings (nc-analysis, nc-encoder, nc-h264,
+  nc-cli, nc-dsp, all targets) clean; tests nc-analysis + nc-encoder all pass, nc-cli
+  `static_recovery::` + `scene_change::` 24 passed, nc-checkasm 19 passed;
+  preset_identity.py vs main 2dab6241e 387/387 identical; the final build's streams equal
+  the measured build's on the nine clips x 3 presets x 2 rates (54/54).
+- **Parameter surface.** `layers.adaptive_max_noise_residual` and
+  `layers.adaptive_noise_compensable` (both in v0.12.0) are gone: a configuration that
+  switched the gate off with them must use `layers.adaptive_noise_max_motion=0`; fitted
+  non-default residual limits have no equivalent.
+
+### Acceptance table, sampled head (vs 12-02 bc39d6fb and vs main 2dab6241e)
+
+| preset | clip | kbps | dYUV vs 12-02 | dYUV vs main | dbytes vs 12-02 | dbytes vs main | top layers 12-02 / main / head |
+|---|---|---|---|---|---|---|---|
+| veryfast | neda | 800 | +0.071 | +1.437 | +0.80% | +0.14% | 425 / 3 / 445 |
+| veryfast | neda | 1200 | +0.064 | +1.474 | +0.56% | +0.28% | 425 / 3 / 445 |
+| veryfast | earth | 800 | +0.158 | +1.121 | -0.13% | +1.09% | 445 / 0 / 445 |
+| veryfast | earth | 1200 | +0.187 | +0.930 | +0.01% | +0.77% | 445 / 0 / 445 |
+| veryfast | jaani | 800 | -0.215 | +0.191 | -4.64% | -0.36% | 102 / 27 / 54 |
+| veryfast | jaani | 1200 | -0.215 | +0.243 | -4.65% | +0.50% | 102 / 27 / 54 |
+| veryfast | homes | 400 | +0.061 | +0.000 | -0.50% | +0.00% | 0 / 0 / 0 |
+| veryfast | homes | 800 | +0.173 | +0.000 | -0.54% | +0.00% | 0 / 0 / 0 |
+| veryfast | jaad | 800 | -0.032 | +0.000 | +0.24% | +0.00% | 109 / 109 / 109 |
+| veryfast | jaad | 1200 | -0.013 | +0.000 | +0.55% | +0.00% | 109 / 109 / 109 |
+| veryfast | hosp | 283 | +0.277 | +0.000 | -3.68% | +0.00% | 0 / 0 / 0 |
+| veryfast | hosp | 450 | +0.289 | +0.000 | +0.18% | +0.00% | 0 / 0 / 0 |
+| veryfast | otw | 400 | +0.397 | +0.000 | -3.70% | +0.00% | 0 / 0 / 0 |
+| veryfast | otw | 800 | +0.042 | +0.000 | -3.85% | +0.00% | 0 / 0 / 0 |
+| veryfast | crowd | 800 | +0.172 | +0.000 | +0.34% | +0.00% | 36 / 39 / 39 |
+| veryfast | crowd | 1200 | +0.215 | +0.000 | +0.06% | +0.00% | 36 / 39 / 39 |
+| veryfast | otw399 | 400 | +0.196 | +0.373 | +0.84% | +2.96% | 88 / 75 / 3 |
+| veryfast | otw399 | 800 | +0.067 | +0.085 | -5.34% | -5.63% | 88 / 75 / 3 |
+| medium | neda | 800 | +0.024 | +1.681 | +0.68% | +0.68% | 432 / 3 / 445 |
+| medium | neda | 1200 | +0.017 | +1.836 | +0.42% | +0.85% | 432 / 3 / 445 |
+| medium | earth | 800 | +0.030 | +1.253 | +0.01% | +0.89% | 445 / 0 / 445 |
+| medium | earth | 1200 | -0.016 | +1.402 | -0.03% | +0.80% | 445 / 0 / 445 |
+| medium | jaani | 800 | -0.481 | +0.282 | -7.38% | +0.77% | 104 / 27 / 54 |
+| medium | jaani | 1200 | -0.551 | +0.289 | -7.31% | +0.21% | 104 / 27 / 54 |
+| medium | homes | 400 | +0.018 | +0.000 | +0.05% | +0.00% | 0 / 0 / 0 |
+| medium | homes | 800 | +0.022 | +0.000 | +0.04% | +0.00% | 0 / 0 / 0 |
+| medium | jaad | 800 | +0.014 | +0.000 | +0.39% | +0.00% | 109 / 109 / 109 |
+| medium | jaad | 1200 | -0.009 | +0.000 | +0.21% | +0.00% | 109 / 109 / 109 |
+| medium | hosp | 283 | +0.303 | +0.000 | +3.27% | +0.00% | 0 / 0 / 0 |
+| medium | hosp | 450 | -0.004 | +0.000 | -3.35% | +0.00% | 0 / 0 / 0 |
+| medium | otw | 400 | -0.074 | +0.000 | +3.02% | +0.00% | 0 / 0 / 0 |
+| medium | otw | 800 | +0.076 | +0.000 | +4.78% | +0.00% | 0 / 0 / 0 |
+| medium | crowd | 800 | +0.069 | +0.000 | +0.05% | +0.00% | 63 / 48 / 48 |
+| medium | crowd | 1200 | +0.068 | +0.000 | -0.35% | +0.00% | 63 / 30 / 30 |
+| medium | otw399 | 400 | -0.055 | +0.308 | -2.64% | +2.39% | 95 / 75 / 0 |
+| medium | otw399 | 800 | -0.311 | -0.095 | -1.82% | -1.50% | 95 / 75 / 0 |
+| slower | neda | 800 | +0.078 | +1.962 | +0.95% | +0.34% | 432 / 3 / 445 |
+| slower | neda | 1200 | +0.056 | +2.136 | +0.42% | +0.27% | 432 / 3 / 445 |
+| slower | earth | 800 | +0.014 | +1.566 | -0.04% | +0.89% | 445 / 0 / 445 |
+| slower | earth | 1200 | +0.026 | +1.766 | -0.09% | +0.82% | 445 / 0 / 445 |
+| slower | jaani | 800 | -0.444 | +0.308 | -7.67% | +1.08% | 104 / 27 / 54 |
+| slower | jaani | 1200 | -0.556 | +0.309 | -7.59% | +0.95% | 104 / 27 / 54 |
+| slower | homes | 400 | +0.036 | +0.000 | +0.13% | +0.00% | 0 / 0 / 0 |
+| slower | homes | 800 | +0.007 | +0.000 | -0.02% | +0.00% | 0 / 0 / 0 |
+| slower | jaad | 800 | +0.001 | +0.000 | +0.17% | +0.00% | 109 / 109 / 109 |
+| slower | jaad | 1200 | +0.010 | +0.000 | +0.36% | +0.00% | 109 / 109 / 109 |
+| slower | hosp | 283 | +0.004 | +0.000 | +3.67% | +0.00% | 0 / 0 / 0 |
+| slower | hosp | 450 | -0.099 | +0.000 | +1.27% | +0.00% | 0 / 0 / 0 |
+| slower | otw | 400 | +0.283 | +0.000 | +6.94% | +0.00% | 0 / 0 / 0 |
+| slower | otw | 800 | -0.023 | +0.000 | +1.71% | +0.00% | 0 / 0 / 0 |
+| slower | crowd | 800 | +0.091 | +0.000 | -0.02% | +0.00% | 63 / 45 / 45 |
+| slower | crowd | 1200 | +0.100 | +0.000 | +0.12% | +0.00% | 63 / 36 / 36 |
+| slower | otw399 | 400 | -0.119 | -0.057 | +0.31% | -1.10% | 95 / 75 / 0 |
+| slower | otw399 | 800 | -0.542 | -0.177 | -5.20% | -7.14% | 95 / 75 / 0 |
+
 ## Update 2026-12-04 evening (rebased on main e136715a2)
 
 - **Residual removed (coordinator's decision).** The veto is decided by the coherently
