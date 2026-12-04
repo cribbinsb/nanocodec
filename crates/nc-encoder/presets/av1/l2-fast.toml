@@ -137,3 +137,7 @@ av1.interp_switchable = 0
 # The per-quadrant motion search (AV1 medium to slower, 2026-12-02) stays off
 # until this preset is screened (docs/handoff/hierarchical-p.md "Quadrant search").
 analysis.quadrant_min_sad_per_pixel = 0
+
+# Layer propagation (the AV1 Default's flat-stream form, layer_propagation.rs) stays off here:
+# unscreened at this rung (docs/handoff/static-detect.md "Layer propagation from the coded frames").
+layers.propagation = 0

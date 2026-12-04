@@ -215,6 +215,8 @@ analysis.zero_gate_cell = 32
 layers.propagation = 0.8
 layers.propagation_grid = 3
 layers.propagation_prekey = 1
+# The layered form only: the AV1 Default's flat-cadence form is unscreened here.
+layers.propagation_flat = 0
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0

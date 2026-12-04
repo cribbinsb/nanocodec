@@ -79,3 +79,7 @@ analysis.quadrant_min_sad_per_pixel = 0
 # The pre-transform skip on every frame: pinned when the AV1 default went off (2026-12-03),
 # so the layered streams do not move; not screened here.
 av1.pre_tx_skip = 1
+
+# Layer propagation (the AV1 Default's flat-stream form, layer_propagation.rs) stays off here:
+# unscreened at this rung (docs/handoff/static-detect.md "Layer propagation from the coded frames").
+layers.propagation = 0
