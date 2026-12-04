@@ -401,7 +401,11 @@ fn the_scene_change_is_the_sources_own_whatever_the_reconstruction() {
     let still = |pre: &nc_analysis::preanalysis::PreAnalysis| {
         let cells = pre.block_count();
         assert!((0..cells).all(|cell| pre.scene().change(cell).map(SceneSad::level) == Some(0)));
-        assert!(pre.scene().all_static(0, 0, pre.cols(), pre.rows()));
+        assert!((0..pre.rows()).all(|r| (0..pre.cols()).all(|c| pre.scene().is_static(c, r))));
+        // The coding side's static decision reads the reconstruction: the
+        // poor key is not refined.
+        let limit = pre.residual().refined_limit_at(0.0);
+        assert!(!pre.residual().refined_cells(limit).1.all(|refined| refined));
         assert_eq!(pre.scene().static_share(), 1.0);
         // The reconstruction itself is far from the input.
         assert!(

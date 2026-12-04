@@ -45,6 +45,7 @@ pub mod noise;
 pub mod picture_input;
 pub mod preanalysis;
 pub mod pyramid;
+pub mod refined;
 pub mod row_marks;
 pub mod scene_change;
 #[cfg(feature = "source-chain")]

@@ -338,6 +338,9 @@ impl<B: CodecBackend> Encoder<B> {
         (source, reference, recon): (&Source<'_>, &Picture, Option<&mut Picture>),
         (static_block, after_run): (bool, usize),
     ) -> Option<AcceptedSkip> {
+        if let Some(skip) = self.refined_skip(node, static_block, after_run) {
+            return Some(skip);
+        }
         let params = &self.frame_decision_params;
         let within_noise = params.noise_skip > 0.
             && self.layer.noise_map.explains(
@@ -383,6 +386,38 @@ impl<B: CodecBackend> Encoder<B> {
             predicted: candidate.at.is_none(),
             within_noise: false,
         })
+    }
+
+    /// The refined background (`decision.refined_skip`; owner, 2026-12-03:
+    /// static background "should become a quick check and memcpy, once
+    /// refined"): a block whose every cell is refined at this coding's step
+    /// (`static_block`, `decision::is_static`) is accepted as the codec's skip
+    /// on that test alone, which pre-analysis already computed, where the
+    /// codec's skip vector (`CodecBackend::skip_vector`, `after_run` for a
+    /// skip run's member) is zero: the skip is then the zero-vector copy the
+    /// test measured. Elsewhere (a refined block whose neighbours move) the
+    /// block goes on to the skip test at its candidate and the decision, as
+    /// any other. `None` where it is off or the block is not refined.
+    ///
+    /// Speed heuristic. What it skips: the sample test (its SADs or
+    /// frequencies, luma and chroma), the search, the plan and the mode
+    /// decision of a refined block. Why it is safe: refined means the
+    /// reference is already within what this frame's quantizer would leave
+    /// (`nc_analysis::refined`), so coding the block again changes nothing
+    /// worth its bits; the test reads luma alone (chroma: the
+    /// docs/handoff/engine-cpu.md "Refined background" measurement).
+    pub(super) fn refined_skip(
+        &mut self,
+        node: &Block,
+        static_block: bool,
+        after_run: usize,
+    ) -> Option<AcceptedSkip> {
+        if !static_block || self.frame_decision_params.refined_skip < 0.5 {
+            return None;
+        }
+        // The codec's own skip: only where its skip vector is zero.
+        let vector = self.backend.skip_vector(node, after_run);
+        (vector.unwrap_or(Mv::ZERO) == Mv::ZERO).then(AcceptedSkip::default)
     }
 
     /// Whether an early offer at the zero candidate passes the static
@@ -641,7 +676,8 @@ impl<B: CodecBackend> Encoder<B> {
             || self.spatial.is_some()
             || self.transplant.is_some()
             || self.repeating;
-        if self.frame_decision_params.early_skip <= 0.
+        let params = &self.frame_decision_params;
+        if (params.early_skip <= 0. && params.refined_skip < 0.5)
             || walked
             || !self.backend.takes_static_skips()
             || sb.log2_size() <= self.backend.min_block_log2()
@@ -649,7 +685,7 @@ impl<B: CodecBackend> Encoder<B> {
         {
             return None;
         }
-        let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, sb));
+        let static_block = is_static::<B>(&self.static_evidence, sb);
         if !self.may_offer_static(sb, static_block, true) {
             return None;
         }

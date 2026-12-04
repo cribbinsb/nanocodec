@@ -24,6 +24,7 @@ use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::partition_plan::LeafStats;
 use crate::refresh::RefreshWindow;
+use crate::static_evidence::StaticEvidence;
 use crate::threshold_control::{FrameEvidence, Tool};
 use finalists::{MAX_EXACT_FINALISTS, refine_subpel_finalists, rerank_exact_finalists};
 use intra_choice::{
@@ -117,15 +118,39 @@ impl QuarterStage {
 
 /// Size of the pre-analysis statistics grid (8x8 luma blocks).
 pub(crate) const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
-/// Whether every 8x8 block covered by `block` is static in pre-analysis
-/// (unchanged since the previous *source* frame, noise-aware; see
-/// `nc_analysis::preanalysis`). Blocks reaching outside the analysed picture
-/// are never static.
+/// Whether `block` is static for coding (docs/handoff/static-detect.md
+/// "The static decision"), by the coding's rule ([`StaticEvidence`]).
+/// With the refined fast path on (`decision.refined_skip`): every 8x8 cell
+/// of the block is refined, its reference already as good as this frame's
+/// quantizer would make it (and on dark cells within a fraction of their
+/// mean luma; `nc_analysis::refined`; owner, 2026-12-03: static only on
+/// "fully refined" background, "at the current QP"), its left and top
+/// neighbours are still ([`StaticEvidence::neighbours_still`]), and the
+/// analysis found zero the best vector of every 16x16 square it covers.
+/// Without it: no cell changed beyond the noise since the reference's
+/// source (the scene's flag; the rungs where `decision.early_skip` takes
+/// static blocks before the plan). The planner's static node, the static
+/// skip's offer and the RD split read it. Blocks reaching outside the
+/// analysed picture are never static.
+///
+/// Whole-pool H.264 records (162 clips, rungs 300 and 800, medium,
+/// referenced frames; truth: main's full path coded a zero-vector
+/// zero-residual copy; `~/nanocodec-data/scratch/static-rule/pool-grid.txt`):
+/// with the codec's skip vector zero, at 0.3 x step this rule calls 30.8 %
+/// of the area static at precision 98.2 %, recall 49.7 %, J lost to its
+/// mistakes 0.041 % (0.040 / 0.042 % on the two family halves). Without the
+/// neighbours: 34.7 % at 0.197 %. With analysis-zero neighbours in their
+/// place: 26.2 % at 0.088 %. The per-cell tests are read from flags
+/// [`StaticEvidence`] computes once per coding: asked of every node by
+/// several readers, evaluated per call they cost a moving clip about 3 %
+/// of its instructions (`frame_cost`, H.264 veryfast, ducks, 093f6729e).
 #[inline]
-pub(crate) fn is_static<B: CodecBackend>(pre: &PreAnalysis, block: &Block) -> bool {
-    let ((col, row), (columns, rows)) = analysis_cells::<B>(block);
-    // Scene: did none of the block's cells change beyond the noise?
-    pre.scene().all_static(col, row, columns, rows)
+pub(crate) fn is_static<B: CodecBackend>(evidence: &StaticEvidence, block: &Block) -> bool {
+    let (first, extent) = analysis_cells::<B>(block);
+    // Refined at this coding's step with zero vectors (one flag per cell,
+    // computed as the coding begins), then the coded neighbours.
+    evidence.all_static(first, extent)
+        && (!evidence.needs_neighbours() || evidence.neighbours_still(first, extent))
 }
 
 /// Whether every 8x8 block covered by `block` is still (static for several

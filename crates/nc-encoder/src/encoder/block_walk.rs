@@ -348,8 +348,12 @@ impl<B: CodecBackend> Encoder<B> {
             || self.layer.aq.as_ref().is_some_and(BlockAq::propagates)
     }
 
-    /// Record a coded block, if the frame's blocks are recorded.
+    /// Record a coded block: always in the static decision's evidence, and
+    /// in the frame's record if its blocks are recorded.
     pub(super) fn note_coded_block(&mut self, block: CodedBlock) {
+        // The static decision's neighbour evidence (`static_evidence.rs`).
+        self.static_evidence
+            .coded(block.origin, block.extent, block.copy);
         if self.records_coded_blocks() {
             self.layer.coded_blocks.push(block);
         }

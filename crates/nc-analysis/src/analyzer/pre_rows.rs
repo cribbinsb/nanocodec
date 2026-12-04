@@ -65,6 +65,7 @@ impl Analyzer {
         // The slot's reconstruction for the residual SADs, its source's
         // half level for the scene's change.
         let noise_sigma = run.source_noise;
+        run.pass.set_refinement(self.refinement(noise_sigma));
         let prev_levels = self.levels.of(slot);
         let prev = prev_levels
             .zip(refs[slot])

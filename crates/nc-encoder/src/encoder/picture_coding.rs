@@ -20,6 +20,7 @@ use crate::partition_plan::{NoiseTest, Partition, Planner};
 use crate::rate_control::RateController;
 use crate::row_filter::{FilterPass, LumaError};
 use crate::source_reach::SourceReach;
+use crate::static_evidence::StaticRule;
 use crate::threshold_control::{Switch, ThresholdControl};
 use crate::transplant::Transplant;
 use nc_analysis::FrameAnalysis;
@@ -265,6 +266,23 @@ impl<B: CodecBackend> Encoder<B> {
         let sb = 1usize << sb_log2;
         let regular_decision = self.frame_decision_params;
         let step = self.sample_step(self.frame_quantizer) as f32;
+        // With the fast path, the refined rule at this coding's own step
+        // (the owner's "at the current QP"; `nc_analysis::refined`);
+        // without it, the scene's static flag.
+        let rule = if regular_decision.refined_skip >= 0.5 {
+            StaticRule::Refined {
+                step,
+                min_log2: self.backend.min_block_log2(),
+            }
+        } else {
+            StaticRule::Scene
+        };
+        let analysis = inter.map_or((None, None), |frame| (frame.pre, frame.motion));
+        self.static_evidence.begin(
+            (self.layer.coded_width, self.layer.coded_height),
+            analysis,
+            rule,
+        );
         // Inter frames choose their partition per superblock first
         // (VLPD0); key frames code the configured fixed size, or with
         // `planner.intra_plan` a planned one (`key_plan`). A superblock that
@@ -336,17 +354,27 @@ impl<B: CodecBackend> Encoder<B> {
                         light_params.map_or(regular_decision, |p| p.decision);
                     self.backend.use_light_params(coded_light);
                 }
+                // A refined run member reads no source (`skip_run.rs`): it is
+                // not fetched for it.
+                let refined_member =
+                    skip_runs.is_some() && inter.is_some() && self.joins_refined_run(&sb, &run);
                 let fetched;
-                let coded_source = if let Some(source) = &every_fetch {
-                    source
-                } else {
-                    let reach = self.superblock_reach();
-                    fetched = superblock_source(&mut *frame_source, &sb, reach);
-                    &fetched
+                let coded_source = match &every_fetch {
+                    Some(source) => Some(source),
+                    None if refined_member => None,
+                    None => {
+                        let reach = self.superblock_reach();
+                        fetched = superblock_source(&mut *frame_source, &sb, reach);
+                        Some(&fetched)
+                    }
                 };
                 if let (Some(runs), Some(frame)) = (skip_runs.as_mut(), inter) {
                     let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);
-                    if self.joins_skip_run(&sb, frame, (coded_source, reference), &run) {
+                    let joins = refined_member
+                        || coded_source.is_some_and(|source| {
+                            self.joins_skip_run(&sb, frame, (source, reference), &run)
+                        });
+                    if joins {
                         self.extend_skip_run(&mut run, sb, unit_index);
                         if x + (1 << sb_log2) < self.layer.coded_width {
                             continue;
@@ -360,6 +388,9 @@ impl<B: CodecBackend> Encoder<B> {
                     self.flush_skip_run(runs, &mut run, (reference, recon));
                     Self::copy_deferred_neighbours(runs, &sb, (reference, recon));
                 }
+                let Some(coded_source) = coded_source else {
+                    unreachable!("a refined run member joins its run");
+                };
                 let floor = light_floor
                     .as_ref()
                     .filter(|_| light_params.is_some())
@@ -407,6 +438,7 @@ impl<B: CodecBackend> Encoder<B> {
                     shapes,
                     lambda_headroom: plan.lambda_scale,
                     step,
+                    copies: &self.static_evidence,
                     leaf_bits: OnceCell::new(),
                     margins: RefCell::default(),
                     // The label dump records the value network's inputs; the

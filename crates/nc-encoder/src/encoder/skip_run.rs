@@ -136,7 +136,7 @@ impl<B: CodecBackend> Encoder<B> {
     ) -> bool {
         // The free level first: a superblock that is not offered the skip
         // needs no quantizer offset computed for the join.
-        let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, sb));
+        let static_block = is_static::<B>(&self.static_evidence, sb);
         if !self.may_offer_static(sb, static_block, false) || self.leaf_qp_offset(sb) < 0 {
             return false;
         }
@@ -148,6 +148,21 @@ impl<B: CodecBackend> Encoder<B> {
         debug_assert_eq!(skip.vector, Mv::ZERO, "a run member is a zero-vector skip");
         self.note_noise_skip(sb, skip);
         true
+    }
+
+    /// Whether superblock `sb` joins `run` as a refined block
+    /// (`decision.refined_skip`, `static_skip.rs` `refined_skip`): the
+    /// analysis' refined test alone, before its source is fetched, which a
+    /// refined member never reads. The same offer conditions as
+    /// [`Self::joins_skip_run`]; a superblock this declines is asked that.
+    pub(super) fn joins_refined_run(&mut self, sb: &Block, run: &SkipRun) -> bool {
+        if self.frame_decision_params.refined_skip < 0.5 {
+            return false;
+        }
+        let static_block = is_static::<B>(&self.static_evidence, sb);
+        static_block
+            && self.leaf_qp_offset(sb) >= 0
+            && self.refined_skip(sb, static_block, run.count).is_some()
     }
 
     /// Superblock `sb` joins `run`, its partition and decision recorded for

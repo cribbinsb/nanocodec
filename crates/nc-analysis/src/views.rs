@@ -31,6 +31,7 @@ use crate::grid::Grid;
 use crate::motion::{AggregatedBlock, BLOCK, MotionBlock, SB, SB_LOG2, SbSearch, SbStats};
 use crate::mv::Mv;
 use crate::preanalysis::{BLOCK_LOG2, BlockStats, PreAnalysis};
+use crate::refined::{RefinedLimit, RefinedRule};
 use crate::still::StillMap;
 use crate::still_change::StillChangeCounts;
 
@@ -165,17 +166,16 @@ impl<'a> Scene<'a> {
             .is_some_and(BlockStats::is_static)
     }
 
-    /// Whether none of the `cols` x `rows` blocks from block (`col`, `row`)
-    /// changed beyond the noise; false where they reach outside the grid.
-    /// Whole row runs at a time: mode decision asks it of every leaf (a
-    /// per-block `try_get` cost ~47 instructions).
-    #[inline]
-    #[must_use]
-    pub fn all_static(self, col: usize, row: usize, cols: usize, rows: usize) -> bool {
-        (0..rows).all(|r| {
-            let run = self.pre.blocks.row_run(col, row + r, cols);
-            run.len() == cols && run.iter().all(BlockStats::is_static)
-        })
+    /// Whether each block did not change beyond the noise, raster order,
+    /// with the grid's width in blocks: the coding readers' static
+    /// decision where the refined fast path is off
+    /// (`nc_encoder::decision::is_static`).
+    pub fn static_cells(self) -> (usize, impl ExactSizeIterator<Item = bool> + 'a) {
+        let blocks = &self.pre.blocks;
+        (
+            blocks.cols(),
+            blocks.cells().iter().map(BlockStats::is_static),
+        )
     }
 
     /// The share of the picture's blocks that are static.
@@ -326,6 +326,59 @@ impl<'a> Residual<'a> {
     pub fn zero_sad_at(self, col: isize, row: isize) -> Option<ResidualSad> {
         let sad = self.pre?.blocks.try_get(col, row)?.sad_prev()?;
         Some(ResidualSad::new(u32::from(sad)))
+    }
+
+    /// The frame's refined limit at sample step `step` (`refined.rs`): the
+    /// coding readers' limit at the step their coding uses. The noise floor
+    /// alone without block statistics.
+    #[must_use]
+    pub fn refined_limit_at(self, step: f32) -> RefinedLimit {
+        self.pre
+            .map_or_else(RefinedRule::default, |pre| pre.refined)
+            .at(step)
+    }
+
+    /// Whether each 8x8 cell is refined at `limit`, raster order: its
+    /// zero-vector SAD within the limit at its own mean luma (the coding
+    /// readers' test, `refined.rs`; a sum over a block hid one changed
+    /// cell, "Dark and low-light content"). False without a reference;
+    /// empty on a view without block statistics. With the grid's width in
+    /// cells (the analysed picture's, which a coded picture padded to its
+    /// block size may exceed).
+    pub fn refined_cells(
+        self,
+        limit: RefinedLimit,
+    ) -> (usize, impl ExactSizeIterator<Item = bool> + 'a) {
+        let (cols, blocks) = self
+            .pre
+            .map_or((0, &[][..]), |pre| (pre.blocks.cols(), pre.blocks.cells()));
+        let refined = blocks.iter().map(move |block| {
+            block
+                .sad_prev()
+                .is_some_and(|sad| limit.admits(sad, block.sum))
+        });
+        (cols, refined)
+    }
+
+    /// Whether the best vector of every square block of side `1 << log2`
+    /// (16x16 to 64x64) is zero, on that size's grid: the vector
+    /// [`Residual::aggregated_block`] gives (a bypassed superblock's zero
+    /// included), without its SADs. `None` without the field or at another
+    /// size.
+    #[must_use]
+    pub fn zero_best(self, log2: u8) -> Option<Grid<bool>> {
+        let motion = self.motion?;
+        let level = usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?);
+        let blocks = &motion.aggregated.get(level)?.blocks;
+        let cells = blocks.positions().map(|(col, row)| {
+            bypassed(motion, log2, col as isize, row as isize)
+                || blocks.get(col, row).mv == Mv::ZERO
+        });
+        Some(Grid::from_cells(
+            blocks.cols(),
+            blocks.rows(),
+            cells.collect(),
+        ))
     }
 
     /// The 8x8 field's size in blocks, (columns, rows); `None` without a
@@ -522,6 +575,7 @@ impl PreAnalysis {
             macroblock_energy: Grid::filled(0, 0, 0),
             static_fraction: static_share,
             scene_sads,
+            refined: crate::refined::RefinedRule::default(),
             row_marks: None,
             chroma_mark: None,
             chroma_cells: None,

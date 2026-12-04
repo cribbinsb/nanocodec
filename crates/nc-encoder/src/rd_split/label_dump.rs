@@ -51,7 +51,6 @@ impl<B: CodecBackend> Encoder<B> {
         &self,
         node: &Block,
         planned: Planned<'_>,
-        frame: Option<&FrameInputs<'_>>,
         rd: RdSplit,
         preset: &Candidates,
     ) -> Candidates {
@@ -69,7 +68,7 @@ impl<B: CodecBackend> Encoder<B> {
             list: [Candidate::Leaf; MAX_CANDIDATES],
             len: 0,
         };
-        for &candidate in self.candidates(node, planned, frame, ungated).as_slice() {
+        for &candidate in self.candidates(node, planned, ungated).as_slice() {
             if !preset.as_slice().contains(&candidate) {
                 extras.push(candidate);
             }

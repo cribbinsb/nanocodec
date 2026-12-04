@@ -359,6 +359,9 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     pub lambda_headroom: f32,
     /// The frame quantizer's sample step (the zero-out and split tests).
     pub step: f32,
+    /// What the coding in progress has coded so far: the static decision's
+    /// neighbour evidence (`static_evidence.rs`).
+    pub copies: &'a crate::static_evidence::StaticEvidence,
     /// [`Self::leaf_bits`], computed on first use: the backend prices it
     /// from about thirty CDFs, which do not change while one superblock is
     /// planned, and every costed node needs it (re-pricing it per node was
@@ -601,7 +604,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         if can_split && leaf.is_some() && self.noise_quarters_disagree(&node) {
             return self.split(node, limits, children_known);
         }
-        let is_static = leaf.is_some() && self.pre.is_some_and(|pre| is_static::<B>(pre, &node));
+        let is_static = leaf.is_some() && is_static::<B>(self.copies, &node);
         if is_static {
             return leaf.map_or((0.0, Partition::Leaf(None)), |(cost, stats)| {
                 self.unless_zeroed_out(&node, can_split, (cost, Partition::Leaf(Some(stats))))
@@ -1462,6 +1465,7 @@ mod tests {
             shapes: true,
             lambda_headroom: 1.0,
             step: 1.0,
+            copies: &crate::static_evidence::StaticEvidence::default(),
             leaf_bits: OnceCell::new(),
             margins: RefCell::default(),
             record_inputs: false,

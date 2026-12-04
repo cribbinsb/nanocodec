@@ -35,6 +35,7 @@ use crate::mv::Mv;
 use crate::noise;
 use crate::preanalysis::{self, PreAnalysis, PreExtras};
 use crate::pyramid::Pyramid;
+use crate::refined::{REFINED_LUMA_FRACTION, REFINED_STEP_FRACTION, RefinedRule};
 use crate::still::{StillConfig, StillMap, StillTracker};
 use crate::still_change::StillChangeCounts;
 
@@ -269,6 +270,9 @@ pub struct Analyzer {
     /// Normal inter frames receive external HME centres (`analyze_written_spatial`),
     /// so [`Analyzer::pre_analyze_next`] and frame 0 skip building pyramid levels.
     external_hme_seeded: bool,
+    /// The fractions of the coding's sample step and of a cell's mean
+    /// luma a refined cell's change may reach (`refined.rs`).
+    refined_fractions: (f32, f32),
     /// Pre-analysis of the written next frame, computed ahead of its
     /// analysis ([`Analyzer::pre_analyze_next`]), which reuses it.
     pending: Option<PendingPre>,
@@ -325,6 +329,7 @@ impl Analyzer {
             detect_repeats: false,
             pre_extras: PreExtras::default(),
             external_hme_seeded: false,
+            refined_fractions: (REFINED_STEP_FRACTION, REFINED_LUMA_FRACTION),
             pending: None,
         })
     }
@@ -428,6 +433,24 @@ impl Analyzer {
     /// and unreferenced initial frames skip building pyramid levels up front.
     pub fn set_external_hme_seeded(&mut self, seeded: bool) {
         self.external_hme_seeded = seeded;
+    }
+
+    /// The fractions of the frame's sample step (`step`) and of a cell's
+    /// mean luma (`luma`, 0 = none) under which a cell's zero-vector change
+    /// against the reconstruction leaves it refined (`refined.rs`; defaults
+    /// [`REFINED_STEP_FRACTION`], [`REFINED_LUMA_FRACTION`]).
+    pub fn set_refined_fractions(&mut self, step: f32, luma: f32) {
+        self.refined_fractions = (step, luma);
+    }
+
+    /// The next frame's refined rule with the source's level noise
+    /// `noise_sigma`.
+    pub(crate) fn refinement(&self, noise_sigma: f32) -> RefinedRule {
+        RefinedRule::new(
+            self.refined_fractions.0,
+            self.refined_fractions.1,
+            noise_sigma,
+        )
     }
 
     /// [`FrameAnalysis::repeat`] of a frame with pre-analysis `pre`, the
@@ -543,7 +566,13 @@ impl Analyzer {
                 reference_slot,
                 state,
             }) if reference_slot == slot => match state {
-                PreState::Done(pre) => return *pre,
+                PreState::Done(pre) => {
+                    // Measured ahead (frame hold) before this frame's step
+                    // was set.
+                    let mut pre = *pre;
+                    pre.refined = self.refinement(source_noise);
+                    return pre;
+                }
                 PreState::Measuring(run) => *run,
             },
             _ => self.start_pre(source_noise),

@@ -30,6 +30,7 @@ pub use nc_dsp::AnalysisBlock as BlockStats;
 use crate::chroma_cells::{self, ChromaCells};
 use crate::grid::Grid;
 use crate::pyramid::fill_half;
+use crate::refined::RefinedRule;
 use crate::row_marks::RowMarks;
 use crate::scene_change::{ScenePass, SceneReference};
 
@@ -96,6 +97,10 @@ pub struct PreAnalysis {
     /// reference (a first frame, or one whose reference slot holds nothing
     /// yet).
     pub(crate) scene_sads: Option<Vec<u16>>,
+    /// The frame's refined rule (`refined.rs`): whether the reference
+    /// already holds a block as well as this frame's quantizer would code
+    /// it, read through [`crate::Residual::block_refined`].
+    pub(crate) refined: RefinedRule,
     /// The marks of the frame's marked luma block rows, where asked for
     /// ([`PrePass::new`]): frame hold's exact-repeat test compares them
     /// with the last coded frame's (`row_marks.rs`). Filled row by row
@@ -560,6 +565,12 @@ impl PrePass {
         }
     }
 
+    /// The frame's refined rule (`refined.rs`), set before its rows are
+    /// measured.
+    pub fn set_refinement(&mut self, refined: RefinedRule) {
+        self.analysis.refined = refined;
+    }
+
     /// The frame's pre-analysis, once every row is measured.
     ///
     /// # Panics
@@ -570,6 +581,7 @@ impl PrePass {
         assert_eq!(self.done(), self.rows(), "pre-analysis finished early");
         PreAnalysis {
             scene_sads: self.analysis.scene_sads,
+            refined: self.analysis.refined,
             row_marks: self.analysis.row_marks,
             chroma_mark: self.analysis.chroma_mark,
             chroma_cells: self.analysis.chroma_cells,
@@ -636,6 +648,7 @@ fn whole_frame(
         blocks,
         macroblock_energy,
         scene_sads: None,
+        refined: RefinedRule::default(),
         row_marks: None,
         chroma_mark: None,
         chroma_cells: None,
@@ -825,6 +838,7 @@ mod tests {
         let flat = |cols, rows| PreAnalysis {
             macroblock_energy: crate::grid::Grid::filled(0, 0, 0),
             scene_sads: None,
+            refined: crate::refined::RefinedRule::default(),
             row_marks: None,
             chroma_mark: None,
             chroma_cells: None,
@@ -842,6 +856,7 @@ mod tests {
         let against = |scene_sads| PreAnalysis {
             macroblock_energy: Grid::filled(0, 0, 0),
             scene_sads,
+            refined: crate::refined::RefinedRule::default(),
             row_marks: None,
             chroma_mark: None,
             chroma_cells: None,

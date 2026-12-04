@@ -327,9 +327,7 @@ impl<B: CodecBackend> Encoder<B> {
         let skip = decision.is_some() && self.backend.last_cu_skipped();
         let copied = decision.is_some_and(|d| d.reference == ReferenceChoice::Primary)
             && self.backend.copied_reference(node);
-        let static_block = inter
-            .and_then(|frame| frame.pre)
-            .is_some_and(|pre| is_static::<B>(pre, node));
+        let static_block = inter.is_some() && is_static::<B>(&self.static_evidence, node);
         let search = inter
             .and_then(|frame| frame.motion)
             .and_then(|motion| {

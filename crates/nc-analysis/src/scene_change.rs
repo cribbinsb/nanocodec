@@ -51,14 +51,14 @@ const PAIR: usize = 2;
 
 /// Least static limit per level sample, for noise-free (already
 /// compressed) sources. Provisional.
-const STATIC_MIN_PER_SAMPLE: f32 = 1.0;
+pub(crate) const STATIC_MIN_PER_SAMPLE: f32 = 1.0;
 /// A static block may differ from its reference's source by this multiple
 /// of the mean difference its level's noise alone produces. Provisional.
-const STATIC_NOISE_MARGIN: f32 = 3.0;
+pub(crate) const STATIC_NOISE_MARGIN: f32 = 3.0;
 /// Largest static limit per level sample, however noisy the estimate says
 /// the source is: beyond it a textured block moving by a sample would
 /// pass. Provisional.
-const STATIC_MAX_PER_SAMPLE: f32 = 10.0;
+pub(crate) const STATIC_MAX_PER_SAMPLE: f32 = 10.0;
 
 /// The level SAD at or under which a block whose source's level noise is
 /// `noise_sigma` counts as static: the one static limit.

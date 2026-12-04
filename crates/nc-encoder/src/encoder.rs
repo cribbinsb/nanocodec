@@ -341,6 +341,9 @@ pub struct Encoder<B: CodecBackend> {
     still: StillPlan,
     /// Quantizer of the frame being coded (block offsets are relative to it).
     frame_quantizer: u32,
+    /// What the coding in progress made of each cell so far: the static
+    /// decision's neighbour evidence (`static_evidence.rs`).
+    static_evidence: crate::static_evidence::StaticEvidence,
     force_keyframe: bool,
     /// A quantizer imposed on the next frame under rate control
     /// ([`Encoder::force_next_quantizer`]).

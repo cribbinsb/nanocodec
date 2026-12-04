@@ -62,6 +62,7 @@ impl AnalysisBlock {
     }
 
     /// SAD against the co-located block of the previous frame, when available.
+    #[inline]
     #[must_use]
     pub fn sad_prev(&self) -> Option<u16> {
         (self.sad_and_flags & SAD_PRESENT != 0).then_some(self.sad_and_flags & (SAD_PRESENT - 1))

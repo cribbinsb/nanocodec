@@ -432,14 +432,14 @@ impl<B: CodecBackend> Encoder<B> {
                 tree: children.map(Partition::Split),
             };
         }
-        let candidates = self.candidates(&node, planned, frame, rd);
+        let candidates = self.candidates(&node, planned, rd);
         // The label dump (`labels.rs`) also codes the candidates the
         // preset's gates leave out; they are recorded, never chosen.
         let extras = self
             .labels
             .as_ref()
             .is_some_and(|l| l.records_nodes())
-            .then(|| self.ungated_extras(&node, planned, frame, rd, &candidates));
+            .then(|| self.ungated_extras(&node, planned, rd, &candidates));
         let full = extras.is_some();
         let preset_count = candidates.len;
         if preset_count == 1 && !cost_needed && !full {
@@ -642,13 +642,7 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// The candidates of `node` (inside the picture), the planned choice
     /// first.
-    fn candidates(
-        &self,
-        node: &Block,
-        planned: Planned<'_>,
-        frame: Option<&FrameInputs<'_>>,
-        rd: RdSplit,
-    ) -> Candidates {
+    fn candidates(&self, node: &Block, planned: Planned<'_>, rd: RdSplit) -> Candidates {
         let log2 = node.log2_size();
         let can_split = log2 > self.backend.min_block_log2() && log2 > rd.min_log2;
         let can_leaf = log2 <= self.backend.max_leaf_log2();
@@ -656,10 +650,9 @@ impl<B: CodecBackend> Encoder<B> {
             list: [Candidate::Leaf; MAX_CANDIDATES],
             len: 0,
         };
-        let pre = frame.and_then(|frame| frame.pre);
         let static_node = rd.static_nodes == StaticNodes::KeepPlan
             && !matches!(planned, Planned::Below(1..))
-            && pre.is_some_and(|pre| is_static::<B>(pre, node));
+            && is_static::<B>(&self.static_evidence, node);
         let (leaf, split) = match planned {
             Planned::Plan(Partition::Leaf(_)) => {
                 candidates.push(Candidate::Leaf);

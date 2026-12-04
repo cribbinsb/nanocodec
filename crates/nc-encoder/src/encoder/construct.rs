@@ -268,6 +268,7 @@ impl<B: CodecBackend> Encoder<B> {
             in_frame_offsets: Vec::new(),
             still,
             frame_quantizer: 0,
+            static_evidence: crate::static_evidence::StaticEvidence::default(),
             force_keyframe: false,
             forced_quantizer: None,
             key_offsets: None,
@@ -718,6 +719,7 @@ pub(super) fn frame_analyzer(
     // (`hold.rs`, "Decision").
     analyzer.set_row_marks(crate::hold::holds_frames(config));
     analyzer.set_search_config(analysis.search_config());
+    analyzer.set_refined_fractions(analysis.refined_step, analysis.refined_luma);
     analyzer.set_still_config(StillParams::from_overrides(&config.params).still_config());
     // The static skip's SAD form reads the chroma cells pre-analysis
     // measures (`nc_analysis::chroma_cells`), where the preset runs it
