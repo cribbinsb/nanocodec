@@ -16,7 +16,7 @@ use crate::{coeff, transform};
 use nc_common::decode::Result;
 use nc_common::{PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, Dsp, Residual16, Variance};
-use nc_encoder::residual_quantises_to_zero_known;
+use nc_encoder::{ZeroLimits, residual_quantises_to_zero_known};
 
 /// The trellis of one frame: λ (sample SSE per bit) per plane kind.
 #[derive(Debug, Clone, Copy)]
@@ -156,6 +156,10 @@ pub(super) struct Quantizer {
     zero_test: bool,
     /// Exact SSE cutoffs by plane and transform size at the active qindex.
     pub(super) zero_sse: [[u64; TxSize::ALL.len()]; 3],
+    /// The texture test's zero limits ([`crate::pre_tx_skip::zero_limits`])
+    /// by plane and transform size at the active qindex: computed once per
+    /// quantizer change instead of on every undecided transform.
+    texture_zero_limits: [[ZeroLimits; TxSize::ALL.len()]; 3],
     /// [`CoderOptions::headroom_step`] of the configured settings.
     headroom_step: f32,
     /// The frame hides luma DC parities: luma levels are made to conform
@@ -201,6 +205,7 @@ impl Quantizer {
             search: TrellisQuantizer::default(),
             zero_test,
             zero_sse: [[0; TxSize::ALL.len()]; 3],
+            texture_zero_limits: [[ZeroLimits { dc: 0., ac: 0. }; TxSize::ALL.len()]; 3],
             headroom_step: 1.,
             parity_hiding: None,
             tcq: None,
@@ -266,7 +271,7 @@ impl Quantizer {
             &self.dsp,
             side,
             (&source, &prediction),
-            crate::pre_tx_skip::zero_limits(self.qindex.of(plane), self.rounding.of(plane, tx)),
+            self.texture_zero_limits[plane as usize][tx.index()],
             scale,
             known,
         )
@@ -300,6 +305,16 @@ impl Quantizer {
                     (limit as f64 * planned) as u64
                 })
             });
+            if self.texture_zero_scale.is_some() {
+                self.texture_zero_limits = PlaneIndex::ALL.map(|plane| {
+                    TxSize::ALL.map(|tx| {
+                        crate::pre_tx_skip::zero_limits(
+                            qindex.of(plane),
+                            self.rounding.of(plane, tx),
+                        )
+                    })
+                });
+            }
         }
         self.trim = trim.filter(|_| lossy);
         self.trellis = trellis.filter(|_| lossy);
