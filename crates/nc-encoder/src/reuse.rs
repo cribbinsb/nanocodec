@@ -633,19 +633,14 @@ impl ReuseTerm {
 
     /// Mark the cells `block` changed dirty, holding its step.
     fn mark_block(&mut self, block: CodedBlock) {
-        let CodedBlock {
-            origin: (x, y),
-            extent: (width, height),
-            copy,
-            step,
-            carried: _,
-        } = block;
+        let ((x, y), (x_end, y_end)) = (block.origin(), block.end());
+        let (copy, step) = (block.copy, block.step);
         let cols = self.cols;
         if (copy && self.copies_previous) || cols == 0 {
             return;
         }
-        let (col0, col1) = ((x / CELL).min(cols), ((x + width) / CELL).min(cols));
-        for row in (y / CELL)..(y + height) / CELL {
+        let (col0, col1) = ((x / CELL).min(cols), (x_end / CELL).min(cols));
+        for row in (y / CELL)..y_end / CELL {
             // Rows past the picture (a block over its padding) end it.
             let cells = row * cols + col0..row * cols + col1;
             let Some(flags) = self.flags.get_mut(cells.clone()) else {

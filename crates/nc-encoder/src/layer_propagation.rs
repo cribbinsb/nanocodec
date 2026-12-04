@@ -408,9 +408,10 @@ fn carry_block(
     mut visit: impl FnMut(usize, (u32, f32)),
 ) {
     let (dx, dy) = (cell_shift(mv.0), cell_shift(mv.1));
-    let (x0, y0) = (block.origin.0 >> CELL_LOG2, block.origin.1 >> CELL_LOG2);
-    let x1 = (x0 + (block.extent.0 >> CELL_LOG2).max(1)).min(cols);
-    let y1 = (y0 + (block.extent.1 >> CELL_LOG2).max(1)).min(rows);
+    let ((x, y), (width, height)) = (block.origin(), block.extent());
+    let (x0, y0) = (x >> CELL_LOG2, y >> CELL_LOG2);
+    let x1 = (x0 + (width >> CELL_LOG2).max(1)).min(cols);
+    let y1 = (y0 + (height >> CELL_LOG2).max(1)).min(rows);
     for y in y0..y1 {
         let sy = (y as isize + dy).clamp(0, rows as isize - 1) as usize;
         for x in x0..x1 {
