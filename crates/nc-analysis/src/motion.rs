@@ -65,11 +65,12 @@ mod predict;
 mod quadrant;
 mod row_search;
 mod scene_match;
+mod static_cells;
 mod zero_sads;
 pub use config::{
     AuditConfig, GateCell, ONE_POSITION_SAD_PER_SAMPLE, PREDICT_FLOOR_PER_SAMPLE, PREDICT_TRIGGER,
     PredictConfig, SEED_CANDIDATES, SKIP_HME_SAD_PER_SAMPLE, STATIC_SAD_PER_SAMPLE, SearchConfig,
-    SeedCandidates, WINDOW_EXIT_FEATURES, ZERO_GATE_FEATURES, ZeroVectorGates,
+    SeedCandidates, StaticCellConfig, WINDOW_EXIT_FEATURES, ZERO_GATE_FEATURES, ZeroVectorGates,
 };
 use level_search::LevelSearch;
 pub(crate) use level_search::search_levels;
@@ -79,6 +80,7 @@ pub use predict::{
     MAX_PREDICT_RADIUS, MAX_PREDICT_STEPS, PredictStage,
 };
 pub use row_search::{RowSearch, search_fetch};
+use static_cells::Window;
 use zero_sads::JudgedSads;
 
 /// Superblock edge, luma samples.
@@ -1064,18 +1066,21 @@ impl SbSearchContext<'_, '_> {
                 + shift.at(&[noise_feature(self.inputs.noise_sigma)]))
             .max(0.0),
         };
-        let centre_only = window_exit > 0.0 && {
-            let start = centre.clamped(FINE_LIMIT);
-            self.evaluate(src, start, &visible, &mut best);
-            // The centre is judged by how well it matches the scene
-            // (`scene_match.rs`), a level SAD per level sample of the SB's
-            // part inside the picture, never by the search's SAD, which
-            // also holds the reference's coding error. Where the scene has
-            // no match (an odd vector) the SB is not exempted: its window
-            // is searched.
-            let half = (self.sb_col * HALF_BLOCK, self.sb_row * HALF_BLOCK);
-            self.scene_match_under((half, HALF_BLOCK), start, window_exit)
-        };
+        let window = self.window();
+        let narrowed = matches!(window, Window::Centre);
+        let centre_only = narrowed
+            || window_exit > 0.0 && {
+                let start = centre.clamped(FINE_LIMIT);
+                self.evaluate(src, start, &visible, &mut best);
+                // The centre is judged by how well it matches the scene
+                // (`scene_match.rs`), a level SAD per level sample of the SB's
+                // part inside the picture, never by the search's SAD, which
+                // also holds the reference's coding error. Where the scene has
+                // no match (an odd vector) the SB is not exempted: its window
+                // is searched.
+                let half = (self.sb_col * HALF_BLOCK, self.sb_row * HALF_BLOCK);
+                self.scene_match_under((half, HALF_BLOCK), start, window_exit)
+            };
         if !centre_only {
             // The early exit's centre is already measured.
             let skip_centre = window_exit > 0.0;
@@ -1105,19 +1110,25 @@ impl SbSearchContext<'_, '_> {
         // that keep moving). Measured (60 frames, final 8x8 SAD): -12% to
         // -24% on bodycam and crowd, -2% to -6% on pan, handheld and static
         // CCTV, for 4-15% more grid positions.
-        let mut tried = [Mv::ZERO; 7];
+        // A narrowed window measures its centre here, first, and the zero
+        // vector its static cells keep (`static_cells.rs`).
+        let start = narrowed.then(|| centre.clamped(FINE_LIMIT));
+        let zero = narrowed.then_some(Mv::ZERO);
+        let mut tried = [Mv::ZERO; 9];
         let mut count = 0;
-        for mv in self.neighbours.into_iter().chain(self.temporal).flatten() {
+        let candidates = start.into_iter().chain(zero);
+        let predictors = self.neighbours.into_iter().chain(self.temporal).flatten();
+        for mv in candidates.chain(predictors) {
             let mv = mv.clamped(FINE_LIMIT);
-            let in_window = config.in_window(Mv::new(mv.x - centre.x, mv.y - centre.y));
-            if in_window || tried[..count].contains(&mv) {
+            let measured = !narrowed && window.measured(config, centre, mv);
+            if measured || tried[..count].contains(&mv) {
                 continue;
             }
             tried[count] = mv;
             count += 1;
         }
         self.evaluate_positions(src, &tried[..count], &visible, &mut best);
-        self.sub_superblock(src, centre, &visible, &mut best, &tried[..count]);
+        self.sub_superblock(src, (centre, window), &visible, &mut best, &tried[..count]);
         best
     }
 
@@ -1126,14 +1137,14 @@ impl SbSearchContext<'_, '_> {
     fn sub_superblock(
         &self,
         src: &PlaneView<'_>,
-        centre: Mv,
+        (centre, window): (Mv, Window),
         visible: &[u16; 64],
         best: &mut SbBest,
         tried: &[Mv],
     ) {
         let config = self.inputs.config;
         // Quadrants with their own motion (a mover over part of the SB).
-        self.quadrant_search(src, centre, visible, best, tried);
+        self.quadrant_search(src, (centre, window), visible, best, tried);
         // Mixed motion (the SB's blocks match much better on their own than
         // with one vector, e.g. a crowd): one position per further vector
         // that blocks of this area had recently. Static and uniformly moving
@@ -1150,7 +1161,7 @@ impl SbSearchContext<'_, '_> {
             );
             for mv in mixed.into_iter().flatten() {
                 let mv = mv.clamped(FINE_LIMIT);
-                let in_window = config.in_window(Mv::new(mv.x - centre.x, mv.y - centre.y));
+                let in_window = window.measured(config, centre, mv);
                 if in_window || tried.contains(&mv) || more[..extra].contains(&mv) {
                     continue;
                 }

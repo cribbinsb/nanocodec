@@ -58,6 +58,8 @@ pub struct SearchConfig {
     pub gate_net: GateNetConfig,
     /// The predictive search's settings (`predict.rs`).
     pub predict: PredictConfig,
+    /// The full-pel window of mostly static superblocks (`static_cells.rs`).
+    pub static_cells: StaticCellConfig,
     /// SAD per bit of vector cost in the predictive search's comparisons
     /// (the square root of the frame's λ; 0: vectors are free). Set per
     /// frame by the encoder.
@@ -141,8 +143,32 @@ impl Default for SearchConfig {
             window_exit_shift: None,
             gate_net: GateNetConfig::default(),
             predict: PredictConfig::default(),
+            static_cells: StaticCellConfig::default(),
             mv_cost_per_bit: 0.0,
         }
+    }
+}
+
+/// Where a superblock's full-pel window shrinks to its centre and the zero
+/// vector because most of its 16x16 cells are static (`static_cells.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StaticCellConfig {
+    /// The least share of a superblock's 16x16 cells that pre-analysis finds
+    /// static for its window to shrink; `None`: off.
+    pub min_share: Option<f32>,
+    /// On every inter frame; otherwise on disposable frames only.
+    pub every_frame: bool,
+    /// This frame is disposable: no later frame references it (set per
+    /// frame by the encoder).
+    pub disposable: bool,
+}
+
+impl StaticCellConfig {
+    /// The least static share at which this frame's windows shrink, if
+    /// they do on this frame.
+    pub(crate) fn frame_min_share(self) -> Option<f32> {
+        self.min_share
+            .filter(|_| self.every_frame || self.disposable)
     }
 }
 
