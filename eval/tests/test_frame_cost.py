@@ -290,3 +290,41 @@ def test_label_shares_are_area_weighted_per_class_and_reported():
     assert "\nper frame (qp" in listed and "2.50" in listed
     assert "decisions, share" not in frame_cost.report(data([result("b", 90, "s")]), "T0",
                                                        "fn", 5, None, 0)
+
+
+def test_an_encoder_that_exits_at_once_gets_its_error_back_from_the_nv12_path(tmp_path,
+                                                                              monkeypatch):
+    """External review 2026-12-04: the NV12 converter (ffmpeg writing a FIFO) waited forever
+    to open it when the encoder failed before reading its input, and the profiler never
+    returned the encoder's error. The converter here ignores SIGTERM, so it must be killed."""
+    import signal
+    import subprocess
+    from nceval import clipframes
+    script = tmp_path / "convert.sh"
+    script.write_text("#!/bin/sh\ntrap '' TERM\nfor a; do last=$a; done\necho x > \"$last\"\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(clipframes, "clip_decoder", lambda: script)
+    monkeypatch.setattr(frame_cost, "STOP_TIMEOUT_S", 0.5, raising=False)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    started = []
+    real = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        started.append(real(*args, **kwargs))
+        return started[-1]
+    monkeypatch.setattr(frame_cost.subprocess, "Popen", popen)
+
+    def hung(*_):
+        raise TimeoutError("the NV12 path hung on its converter")
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(20)
+    try:
+        raw = frame_cost.ClipInfo("c", tmp_path / "c.yuv", 4, 2, 30.0, 3, 100.0)
+        with pytest.raises(RuntimeError, match="invalid argument"):
+            with frame_cost.nv12_frames(lambda: raw, 3) as encode_input:
+                encode_input()
+                raise RuntimeError("encoder: invalid argument")  # exits before opening it
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+    assert started and all(p.returncode is not None for p in started)

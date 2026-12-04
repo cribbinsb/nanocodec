@@ -365,10 +365,33 @@ def nv12_frames(encode_input, frames: int):
             return replace(clip, yuv=fifo)
         try:
             yield reader
-        finally:
+        except BaseException:
+            # the encode failed, maybe before opening its input: a converter still blocked
+            # opening its FIFO would never return, so each is stopped and the encode's own
+            # error raised (external review 2026-12-04: the profiler hung, the error unseen)
             for converter in converters:
-                if converter.wait() != 0:
-                    raise SystemExit(f"NV12 conversion failed (ffmpeg exit {converter.returncode})")
+                stop(converter)
+            raise
+        for converter in converters:
+            if converter.wait() != 0:
+                raise SystemExit(f"NV12 conversion failed (ffmpeg exit {converter.returncode})")
+
+
+#: Seconds a converter has to end on SIGTERM before it is killed: ffmpeg blocked opening a
+#: FIFO restarts the open after a handled signal, so only SIGKILL is sure to end it.
+STOP_TIMEOUT_S = 5
+
+
+def stop(process: subprocess.Popen) -> None:
+    """`process` ended and reaped: terminated, then killed if it has not ended in time."""
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=STOP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
 
 
 @contextlib.contextmanager
