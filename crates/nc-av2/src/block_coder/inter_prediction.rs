@@ -1,7 +1,7 @@
 //! Inter prediction of a block: known and planned predictions, the cached
 //! luma, and the interpolation filter search.
 
-use super::pixels::{plane_origin, prediction_distortion, sse};
+use super::pixels::{PredictionError, plane_origin, prediction_distortion, sse};
 use super::{
     BlockCoder, CHROMA_PLANES, CHROMA_WHOLE_SAMPLE, CachedLuma, LUMA, LUMA_WHOLE_SAMPLE,
     PRIMARY_RANK,
@@ -27,7 +27,7 @@ impl BlockCoder {
         size: usize,
         mv: (i32, i32),
         filter_context: Option<usize>,
-    ) -> Result<(InterpFilter, [u64; 3])> {
+    ) -> Result<(InterpFilter, PredictionError)> {
         let filter = match (self.options.filter, filter_context, self.random.as_mut()) {
             (FrameFilter::Fixed(filter), ..) => filter,
             (FrameFilter::Switchable, None, _) => interp_filter::UNCODED,
@@ -67,7 +67,7 @@ impl BlockCoder {
         (x, y): (usize, usize),
         size: usize,
         mv: (i32, i32),
-    ) -> Result<[u64; 3]> {
+    ) -> Result<PredictionError> {
         let key = CachedLuma {
             position: (x, y),
             size,
@@ -219,7 +219,7 @@ impl BlockCoder {
         size: usize,
         mv: (i32, i32),
         context: usize,
-    ) -> Result<(InterpFilter, [u64; 3])> {
+    ) -> Result<(InterpFilter, PredictionError)> {
         let mut plane_sse =
             self.predict_known(reference, source, InterpFilter::Regular, (x, y), size, mv)?;
         let bits = self.filter_symbols.bits(&self.writer, context);

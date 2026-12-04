@@ -15,8 +15,8 @@ use crate::tx_type::TxType;
 use crate::{coeff, transform};
 use nc_common::decode::Result;
 use nc_common::{PlaneIndex, PlaneView, PlaneViewMut, Source};
-use nc_dsp::{BlockSize, Dsp, Residual16};
-use nc_encoder::residual_quantises_to_zero;
+use nc_dsp::{BlockSize, Dsp, Residual16, Variance};
+use nc_encoder::residual_quantises_to_zero_known;
 
 /// The trellis of one frame: λ (sample SSE per bit) per plane kind.
 #[derive(Debug, Clone, Copy)]
@@ -67,6 +67,25 @@ pub(super) struct QuantizerSettings {
     pub(super) tcq: Option<TcqSearch>,
     /// [`CoderOptions::headroom_step`].
     pub(super) headroom_step: f32,
+}
+
+/// What a caller already knows of one transform's residual (the
+/// prediction search measured it where the transform covers the plane):
+/// its squared error and, from the same pass, its signed sum.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct KnownResidual {
+    /// Squared error.
+    pub sse: Option<u32>,
+    /// Signed sum.
+    pub sum: Option<i32>,
+}
+
+impl KnownResidual {
+    /// Nothing known: the coder measures what it needs.
+    pub(super) const NONE: Self = Self {
+        sse: None,
+        sum: None,
+    };
 }
 
 /// The [`QuantizerSettings`] of a block coded at `qindex` in a frame with
@@ -207,7 +226,9 @@ impl Quantizer {
     /// levels without transforming it: the exact SSE bound at the active
     /// steps and rounding (flat matrix, lossy:
     /// [`Self::sse_zero_test_applies`]), then the texture test where one is
-    /// enabled (`av2.zero_test_texture_scale`; a heuristic, not a proof).
+    /// enabled (`av2.zero_test_texture_scale`; a heuristic, not a proof),
+    /// settled from the residual's sum and `sse` where the sum is known
+    /// (the same verdict; only an undecided residual reads its samples).
     /// The one predicate the coder and the inter skip estimate share, so
     /// the estimate settles no plane the coder would transform.
     pub(super) fn dct_zero_without_transform(
@@ -215,13 +236,17 @@ impl Quantizer {
         plane: PlaneIndex,
         tx: TxSize,
         (source, prediction): (&PlaneView<'_>, &PlaneView<'_>),
-        sse: u64,
+        (sse, sum): (u64, Option<i32>),
     ) -> bool {
         let qindex = self.qindex.of(plane);
         let rounding = self.rounding.of(plane, tx);
+        let known = sum.map(|sum| Variance {
+            sse: u32::try_from(sse).expect("SSE of a transform at most 64x64"),
+            sum,
+        });
         self.sse_zero_test_applies(plane)
             && (sse < self.zero_sse[plane as usize][tx.index()]
-                || self.texture_zero(tx, (qindex, rounding), (source, prediction)))
+                || self.texture_zero(tx, (qindex, rounding), (source, prediction), known))
     }
 
     /// Quantize at `settings` from now on (a block's own qindex).
@@ -274,7 +299,7 @@ impl Quantizer {
         &mut self,
         source: (&Source<'_>, PlaneIndex, (usize, usize)),
         (tx, tx_type): (TxSize, TxType),
-        (prediction, mut prediction_sse): (&PlaneView<'_>, Option<u32>),
+        (prediction, mut known_residual): (&PlaneView<'_>, KnownResidual),
         (levels, output): (&mut [i32], Output<'_, '_>),
         rate: Option<RateSource<'_>>,
         forward: Option<ForwardSlot<'_>>,
@@ -297,9 +322,19 @@ impl Quantizer {
         let zero = match known {
             Some(state) => state == Forward::Zero(tx_type),
             None if tx_type == TxType::DctDct && self.sse_zero_test_applies(plane) => {
-                let sse = *prediction_sse
-                    .get_or_insert_with(|| self.dsp.variance(block, &source, prediction).sse);
-                self.dct_zero_without_transform(plane, tx, (&source, prediction), u64::from(sse))
+                let (sse, sum) = if let Some(sse) = known_residual.sse {
+                    (sse, known_residual.sum)
+                } else {
+                    let measured = self.dsp.variance(block, &source, prediction);
+                    known_residual.sse = Some(measured.sse);
+                    (measured.sse, Some(measured.sum))
+                };
+                self.dct_zero_without_transform(
+                    plane,
+                    tx,
+                    (&source, prediction),
+                    (u64::from(sse), sum),
+                )
             }
             None => false,
         };
@@ -328,7 +363,7 @@ impl Quantizer {
         }
         if zero {
             levels.fill(0);
-            output.without_residual(&self.dsp, block, &source, prediction, prediction_sse);
+            output.without_residual(&self.dsp, block, &source, prediction, known_residual.sse);
             return Ok(LevelStats::EMPTY);
         }
         let qm = qm_for(self.qm_levels, plane, tx, tx_type, qindex);
@@ -442,7 +477,7 @@ impl Quantizer {
         };
         let stats = LevelStats::quantized(levels, tx, eob);
         if stats.eob() == 0 {
-            output.without_residual(&self.dsp, block, &source, prediction, prediction_sse);
+            output.without_residual(&self.dsp, block, &source, prediction, known_residual.sse);
             return Ok(stats);
         }
         match output {
@@ -547,18 +582,19 @@ impl Quantizer {
         tx: TxSize,
         (qindex, rounding): (Qindices, transform::Rounding),
         (source, prediction): (&PlaneView<'_>, &PlaneView<'_>),
+        known: Option<Variance>,
     ) -> bool {
         let side = tx.width();
         self.texture_zero_scale
             .filter(|_| side >= TEXTURE_ZERO_MIN_SIDE)
             .is_some_and(|scale| {
-                residual_quantises_to_zero(
+                residual_quantises_to_zero_known(
                     &self.dsp,
                     side,
-                    source,
-                    prediction,
+                    (source, prediction),
                     crate::pre_tx_skip::zero_limits(qindex, rounding),
                     scale,
+                    known,
                 )
             })
     }
@@ -710,7 +746,7 @@ mod tests {
                 &PlaneView::new(&source, side, side, side).unwrap(),
                 &PlaneView::new(&prediction, side, side, side).unwrap(),
             ),
-            sse,
+            (sse, None),
         )
     }
 

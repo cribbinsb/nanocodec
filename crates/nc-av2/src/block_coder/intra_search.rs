@@ -6,8 +6,9 @@ use super::pixels::{
     store, store_block, transfer_chroma_pixels,
 };
 use super::{
-    BlockCoder, CHROMA, CachedLuma, CflSearch, Coded, EMPTY_CONTEXT, FINAL_SCREEN_MODES, LUMA,
-    LumaCandidates, MAX_PLANE_AREA, Output, PSY_SMALL_TILE, PSY_TILE, Quantisation, SplitPolicy,
+    BlockCoder, CHROMA, CachedLuma, CflSearch, Coded, EMPTY_CONTEXT, FINAL_SCREEN_MODES,
+    KnownResidual, LUMA, LumaCandidates, MAX_PLANE_AREA, Output, PSY_SMALL_TILE, PSY_TILE,
+    Quantisation, SplitPolicy,
 };
 use crate::coeff::LevelStats;
 use crate::interp_filter::FrameFilter;
@@ -318,7 +319,7 @@ impl BlockCoder {
                     .code(
                         (source, index, position),
                         (tx, TxType::DctDct),
-                        (&square_view(predicted), None),
+                        (&square_view(predicted), KnownResidual::NONE),
                         (levels, Output::Measure(&mut view, &mut distortion)),
                         None,
                         None,
@@ -592,7 +593,7 @@ impl BlockCoder {
         let coded = self.quantizer.code(
             (source, PlaneIndex::Y, (x, y)),
             (tx, TxType::DctDct),
-            (&square_view(predicted), None),
+            (&square_view(predicted), KnownResidual::NONE),
             (
                 &mut self.rank_levels,
                 Output::Reconstruct(&mut square_view_mut(reconstructed)),

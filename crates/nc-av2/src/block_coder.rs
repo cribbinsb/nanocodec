@@ -35,7 +35,7 @@ use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{DebugRng, FlatGate, IntraModeSet};
-use quantizer::{Quantizer, quantizer_settings};
+use quantizer::{KnownResidual, Quantizer, quantizer_settings};
 
 mod leaf_choices;
 pub use leaf_choices::Av2LeafChoices;

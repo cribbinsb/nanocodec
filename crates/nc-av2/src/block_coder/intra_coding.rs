@@ -6,7 +6,8 @@ use super::pixels::{
     store_view,
 };
 use super::{
-    BlockCoder, CHROMA, Coded, IS_INTER, LUMA, Output, Quantisation, RateSource, block_edges,
+    BlockCoder, CHROMA, Coded, IS_INTER, KnownResidual, LUMA, Output, Quantisation, RateSource,
+    block_edges,
 };
 use crate::block_state::BlockInfo;
 use crate::coeff::LevelStats;
@@ -292,7 +293,7 @@ impl BlockCoder {
                 let mut stats = self.quantizer.code(
                     (source, index, position),
                     (tx, tx_type),
-                    (&square_view(predicted), None),
+                    (&square_view(predicted), KnownResidual::NONE),
                     (levels, Output::Reconstruct(reconstructed)),
                     context.map(|context| RateSource {
                         writer: &mut self.writer,
@@ -307,7 +308,7 @@ impl BlockCoder {
                     stats = self.quantizer.code(
                         (source, index, position),
                         (tx, tx_type),
-                        (&square_view(predicted), None),
+                        (&square_view(predicted), KnownResidual::NONE),
                         (levels, Output::Reconstruct(reconstructed)),
                         context.map(|context| RateSource {
                             writer: &mut self.writer,

@@ -1,9 +1,9 @@
 //! Coding an inter block's residual: luma and chroma planes, trellis
 //! contexts, and the inter and skip-mode syntax.
 
-use super::pixels::{block_window, block_window_mut, plane_origin, sse};
+use super::pixels::{PredictionError, block_window, block_window_mut, plane_origin, sse};
 use super::{
-    BlockCoder, CHROMA, Coded, ForwardSlot, IS_INTER, InterBlock, LOSSLESS_TX_SIZE,
+    BlockCoder, CHROMA, Coded, ForwardSlot, IS_INTER, InterBlock, KnownResidual, LOSSLESS_TX_SIZE,
     LOSSLESS_TX4_SYMBOL, LUMA, MotionSyntax, Output, Quantisation, RateSource, SINGLE_REF, SKIP,
     SKIP_MODE_SKIP_CONTEXTS, Signal, lossless_size_group,
 };
@@ -30,7 +30,7 @@ impl BlockCoder {
             layout,
             LUMA,
             (x, y),
-            (source, Quantisation::Plain, Some(luma_sse)),
+            (source, Quantisation::Plain, Some((luma_sse, None))),
         )?;
         Ok(self.inter_plane_sse(coded, layout, LUMA, (x, y), (source, luma_sse)))
     }
@@ -42,7 +42,7 @@ impl BlockCoder {
         &mut self,
         layout: Layout,
         (x, y): (usize, usize),
-        (source, plane_sse): (&Source<'_>, [u64; 3]),
+        (source, plane_sse): (&Source<'_>, PredictionError),
     ) -> Result<Coded> {
         let mut chroma = self.take_coded(layout);
         let mut distortion = 0;
@@ -52,7 +52,7 @@ impl BlockCoder {
                 layout,
                 plane,
                 (x, y),
-                (source, Quantisation::Plain, Some(plane_sse[plane])),
+                (source, Quantisation::Plain, Some(plane_sse.of(plane))),
             )?;
             distortion +=
                 self.inter_plane_sse(&chroma, layout, plane, (x, y), (source, plane_sse[plane]));
@@ -159,17 +159,24 @@ impl BlockCoder {
         layout: Layout,
         plane: usize,
         (x, y): (usize, usize),
-        (source, quantisation, plane_sse): (&Source<'_>, Quantisation, Option<u64>),
+        (source, quantisation, plane_error): (
+            &Source<'_>,
+            Quantisation,
+            Option<(u64, Option<i32>)>,
+        ),
     ) -> Result<()> {
         let index = PlaneIndex::ALL[plane];
         let tx = layout.tx(plane);
         let side = 1 << layout.plane_log2(plane);
         // The prediction search already measured this residual. Its result
-        // is the transform's SSE when one transform covers the whole plane.
-        let prediction_sse = if tx.width() == side {
-            plane_sse.map(|sse| u32::try_from(sse).expect("SSE of a block at most 64x64"))
-        } else {
-            None
+        // is the transform's SSE (and sum) when one transform covers the
+        // whole plane.
+        let known_residual = match plane_error.filter(|_| tx.width() == side) {
+            Some((sse, sum)) => KnownResidual {
+                sse: Some(u32::try_from(sse).expect("SSE of a block at most 64x64")),
+                sum,
+            },
+            None => KnownResidual::NONE,
         };
         let origin = plane_origin(plane, (x, y));
         let len = tx.coded_len();
@@ -202,7 +209,7 @@ impl BlockCoder {
             let stats = self.quantizer.code(
                 (source, index, position),
                 (tx, tx_type),
-                (&prediction, prediction_sse),
+                (&prediction, known_residual),
                 (levels, Output::Reconstruct(&mut reconstructed)),
                 context.map(|context| RateSource {
                     writer: &mut self.writer,

@@ -2,8 +2,8 @@
 //! and its trial costs, and the final skip decisions.
 
 use super::pixels::{
-    copy_chroma_levels, plane_origin, prediction_distortion, sse, store, store_block,
-    transfer_chroma_reconstruction,
+    PredictionError, copy_chroma_levels, plane_origin, prediction_distortion, sse, store,
+    store_block, transfer_chroma_reconstruction,
 };
 use super::{
     BlockCoder, CHROMA_WHOLE_SAMPLE, Coded, InterBlock, LUMA, MotionSyntax, PRIMARY_RANK,
@@ -197,7 +197,7 @@ impl BlockCoder {
         mv: (i32, i32),
         source: &Source<'_>,
         reference: &Picture,
-    ) -> Result<(InterBlock, [u64; 3])> {
+    ) -> Result<(InterBlock, PredictionError)> {
         let reference_rank = self.reference;
         let candidates = self.candidates(x, y, size)?;
         // A vector no predictor can express (only possible beside a
@@ -302,10 +302,10 @@ impl BlockCoder {
     fn choose_skip_mode(
         &mut self,
         single: &InterBlock,
-        single_sse: [u64; 3],
+        single_sse: PredictionError,
         source: &Source<'_>,
         reference: &Picture,
-    ) -> Result<Option<(InterBlock, [u64; 3])>> {
+    ) -> Result<Option<(InterBlock, PredictionError)>> {
         let Some(ranked) = self.options.skip_mode.filter(|_| !self.lossless()) else {
             return Ok(None);
         };
@@ -327,7 +327,7 @@ impl BlockCoder {
         let Signal::Single { mv, .. } = single.signal else {
             unreachable!("a single-reference block");
         };
-        let single_cost = self.prediction_cost(single, single_sse)?;
+        let single_cost = self.prediction_cost(single, single_sse.sse)?;
         let mut best = (single_cost, None);
         let ranked = usize::from(candidates.count).min(ranked);
         for index in (0..ranked).filter(|&index| codable_pair(candidates.pair(index))) {
@@ -335,7 +335,7 @@ impl BlockCoder {
             // Every plane's error and the bits only add to the luma error:
             // a luma error already at the best cost cannot win.
             let Some(sse) =
-                self.rank_skip_mode(&block, (mv, single_sse), source, reference, best.0)?
+                self.rank_skip_mode(&block, (mv, single_sse.sse), source, reference, best.0)?
             else {
                 continue;
             };
@@ -350,7 +350,7 @@ impl BlockCoder {
         let block = skip_block(index);
         let sse = self.predict_skip_mode(&block, source, reference)?;
         // The ranking was approximate: the exact prediction must still win.
-        Ok((self.prediction_cost(&block, sse)? < single_cost).then_some((block, sse)))
+        Ok((self.prediction_cost(&block, sse.sse)? < single_cost).then_some((block, sse)))
     }
 
     /// Each plane's error of the skip-mode block `block` for ranking, its
@@ -451,7 +451,7 @@ impl BlockCoder {
         block: &InterBlock,
         source: &Source<'_>,
         reference: &Picture,
-    ) -> Result<[u64; 3]> {
+    ) -> Result<PredictionError> {
         let Signal::Skip { pair, .. } = block.signal else {
             unreachable!("a skip-mode block");
         };
@@ -527,7 +527,7 @@ impl BlockCoder {
         block: &InterBlock,
         source: &Source<'_>,
         keep_zero: bool,
-        (plane_sse, luma_skipped): ([u64; 3], bool),
+        (plane_sse, luma_skipped): (PredictionError, bool),
     ) -> Result<Option<(f64, Coded, Layout)>> {
         let (x, y, size) = (block.x, block.y, block.size);
         let luma_sse = plane_sse[LUMA];
@@ -536,7 +536,7 @@ impl BlockCoder {
         let min_nonzero = self.options.inter_split_min_nonzero;
         if !keep_zero
             && (layouts[1].is_none() || luma_skipped || min_nonzero != 0)
-            && self.inter_zero_from_sse(first, plane_sse, luma_skipped)
+            && self.inter_zero_from_sse(first, plane_sse.sse, luma_skipped)
         {
             return Ok(None);
         }
@@ -725,7 +725,7 @@ impl BlockCoder {
         (x, y): (usize, usize),
         size: usize,
         source: &Source<'_>,
-        plane_sse: [u64; 3],
+        plane_sse: PredictionError,
     ) -> bool {
         let layout = Layout::lossy(size.ilog2(), false);
         let side = size >> 1;
@@ -734,7 +734,7 @@ impl BlockCoder {
             .into_iter()
             .zip(1..)
             .all(|(plane, index)| {
-                let sse = plane_sse[index];
+                let (sse, sum) = plane_sse.of(index);
                 if sse == 0 {
                     return true;
                 }
@@ -747,7 +747,7 @@ impl BlockCoder {
                         plane,
                         tx,
                         (&source, &prediction),
-                        sse,
+                        (sse, sum),
                     )
             })
     }
