@@ -1844,18 +1844,25 @@ python3 -m nceval.curvecheck calibrate --day DAY --baseline DAY  # one point vs 
   by default, every content class present and the long clips in their share; the rung rotates
   over the ladder along the clips (every rung coded across a family's clips), all seeded by
   the date.
+- **The plan is frozen first** from the baseline day's planned jobs (never from what was
+  scored): every expected family, clip, rung and window must have a stored curve and a scored
+  candidate point bound to the run's own build (binary and stream SHA-256), else no verdict.
+  A run name taken up again must match its manifest (builds, baseline, draw, limit).
 - **Distance:** per window and metric, the log-rate distance at the point's quality from the
   stored curve (the benchmark's envelope and rising-point rules, the BD-rate PCHIP); J the
-  mean of PSNR-YUV, VMAF v1 and MS-SSIM; a clip's windows averaged in log. Up to one end
-  interval past a curve's end the end chord is read and the row says "end chord"; further
-  out there is no figure, only the one-sided bound the curve's rise gives.
-- **Verdict:** FAIL when any clip is worse than `--limit-pct` (default 3 %); the mean with
-  its 95 % bootstrap interval beside it. Calibration over the stored days (2026-11-28 to
-  12-03, all codecs, every rung of every clip against the full-curve BD-J): one point minus
-  the clip's BD-J has an sd of 0.7 to 1.9 points where |BD-J| < 3; a clip point reads over 3
-  while its curve's BD-J is at most 1 in about 1 % of cases, so a 12-clip family fails
-  falsely about 1 time in 9 at 3 % (1 in 20 at 4 %, 1 in 30 at 5 %): read a FAIL's clips
-  before acting.
+  mean of PSNR-YUV, VMAF v1 and MS-SSIM; a clip's windows (the single-key families both, as
+  the report's own-clips row) and a family's clips averaged in log. Outside the curve's range
+  only the curve's monotone bound decides; the end chord's figure is printed as a diagnostic.
+- **Verdict and exit status:** a clip is over the limit (`--limit-pct`, default 4 %) when its
+  J or its proven lower bound exceeds it, within when its J or proven upper bound does not;
+  an undecided clip is coded again at the nearest interior rung. FAIL (exit 1) when any clip
+  is over, whatever else is missing; INCOMPLETE (exit 3) when any expected point is missing or
+  undecided; PASS (exit 0) otherwise; 2 for an empty or unknown selection. Every `run` outcome
+  is appended to `bench/curvecheck/ledger.jsonl`. False alarms, as estimates (replays of the
+  tool's own draws over the stored days 11-28 to 12-03, families whose every drawn clip has a
+  full-curve BD-J of at most 1 %): 1.2 / 0.22 / 0.10 % of family draws FAIL at 3 / 4 / 5 %
+  (`calibrate`); the external review's replay of the first version found 3.7 / 1.2 / 1.1 %.
+  Read a FAIL's clips before acting.
 - **Cost:** H.264, 6 presets, 12 clips: 96 encodes on the build box (about a minute of its
   CPUs; the first run also uploads the clips to its store, `nanocodec-data/work/curvecheck/
   clips`) and about a minute of the PC's GPU; no timing, no paid boxes. All codecs: about

@@ -5,55 +5,74 @@ subset of clips from the actual history set, then you can compute the distance t
 
     python3 -m nceval.curvecheck run --commit C [--main M] [--codec h264 ...] [--preset P ...]
         [--baseline DAY|latest|release] [--clips 12 | --all] [--date YYYY-MM-DD]
-        [--limit-pct 3] [--no-single-key] [--json OUT] [--dry-run]
+        [--limit-pct 4] [--no-single-key] [--name NAME] [--json OUT] [--dry-run]
     python3 -m nceval.curvecheck replay --day DAY [--main-day DAY] [... the same selection]
-    python3 -m nceval.curvecheck calibrate --day DAY [--baseline DAY] [--codec ...]
+    python3 -m nceval.curvecheck calibrate --day DAY [--baseline DAY] [--dates 60] [...]
+
+Exit status: 0 PASS, 1 FAIL, 3 INCOMPLETE (no verdict: a planned point, window, family or
+build without a judged figure, or an undecided bound), 2 a usage error or an empty selection.
 
 **A GUARD, NOT A TARGET (CLAUDE.md "Never overfit").** The history clips are held out: the
 benchmark reports on them. This tool only says pass or fail and names the worst clips; it is
 never used to tune parameters, rank ideas or choose between arms (those stay with
 `nceval.quick` on the dev pool). Its clips are drawn afresh each day (`--date`), so no fixed
-dozen becomes a set anything is fitted to. Why it exists: the 2026-12-03 history point was 1.6
-to 3.4 BD-J points worse on every H.264 preset, carried by three high-motion clips (two drone
-flights, an orchestra), from a commit that passed every dev check: the dev screens never held
-that content at the benchmark's conditions (600 frames, a key every 150, the held-out clips).
+dozen becomes a set anything is fitted to, and every `run` outcome is appended to LEDGER, so a
+changed seed or limit never replaces an adverse result. Why it exists: the 2026-12-03 history
+point was 1.6 to 3.4 BD-J points worse on every H.264 preset, carried by three high-motion
+clips (two drone flights, an orchestra), from a commit that passed every dev check: the dev
+screens never held that content at the benchmark's conditions (600 frames, a key every 150).
 
   - **Stored curves:** a baseline day's points of the history series (the benchmark's c8i runs
     `bench/bp4-fasthist-<day>[-fill]-c8i`, read through the benchmark report's own loader,
-    windows and rate: tools/bench/report.py): per family, clip and window (the 150-frame view
-    and, on the long clips, the 600-frame view with a key every 150; `~k600`, the single-key
-    600-frame view), the CBR ladder's points. `--baseline`: a day, `latest` (the last stored
-    day), `release` (the last released day, web/results/data/history.json) or, by default,
-    BEST_RELEASED_DAY.
-  - **One point per clip:** each family codes one rung per clip, with the benchmark's exact
-    command for that point (the baseline day's jobs.json; only the binary changes: the record's
-    conditions, nceval.fairness.own_conditions, are checked to be the job's). The rung rotates
-    across the clips (`rungs`: a seeded offset per day and family, so every rung is coded
-    across a family's clips and a clip's rung changes from day to day). Clips: `--clips N` of
-    the 30 (default 12), stratified by content class (every class present, the rest by largest
-    remainder) and by kind (the long clips in their share), drawn by the day's seed; `--all`
-    the 30.
+    windows and rate: tools/bench/report.py), all of one history commit (checked). Per family,
+    clip and window, the CBR ladder's points: the 150-frame view and, on the long clips, the
+    600-frame view with a key every 150; the single-key families (`~k600`) both their windows,
+    as the report's own-clips row. `--baseline`: a day, `latest` (the last day with scores),
+    `release` (the last released day, web/results/data/history.json) or BEST_RELEASED_DAY.
+  - **The plan is frozen first:** the expected families, clips, rungs and windows come from
+    the baseline day's PLANNED jobs (its jobs.json), never from what was scored; every expected
+    window must then have a well-formed stored curve and a scored candidate point, or the
+    verdict is INCOMPLETE. Each point codes the benchmark's exact command (only the binary
+    changes; the record's conditions, nceval.fairness.own_conditions, are checked). Clips:
+    `--clips N` of the 30 (default 12), stratified by content class (every class present, the
+    rest by largest remainder) and by kind (the long clips in their share), drawn by the day's
+    seed; `--all` the 30. The rung rotates along the clips from a seeded offset, so a family
+    codes every rung across its clips and a clip's rung changes from day to day.
   - **Distance to the curve:** per window and metric, the point's log-rate distance from the
-    stored curve at the point's quality: the bitrate change at equal quality, the quantity
-    BD-rate integrates. The curve is the metric's rate as a function of quality after the
-    benchmark's rules (nceval.bdj.rd_curve: the envelope, rising points), interpolated by the
-    same PCHIP nceval's BD-rate uses (nceval.pchip). J is the mean of the three metrics' %
-    (PSNR-YUV, VMAF v1, MS-SSIM in dB, as BD-J); a clip's windows are averaged in log (as
-    the report's once_per_clip). A point outside the curve's quality range is never
-    extrapolated: it is flagged with its direction and a one-sided bound against the curve's
-    end point (`metric_distance`).
-  - **Verdict:** per clip, worst first; the mean with a 95 % bootstrap interval over clips;
-    FAIL when any clip is worse than `--limit-pct` (default 3 %, a per-clip limit: the 12-03
-    regression was three clips, not the mean), or provably so (its lower bound). With
-    `--main`, main's build codes the same points: candidate minus main per clip separates
-    the change from main's own distance to the baseline.
+    stored curve at its quality: the bitrate change at equal quality, the quantity BD-rate
+    integrates (nceval.bdj.rd_curve's rules, the BD-rate PCHIP). J is the mean of the three
+    metrics' % (PSNR-YUV, VMAF v1, MS-SSIM in dB). A point outside the curve's quality range
+    is never extrapolated into a decision: it has only the bound the curve's monotone rise
+    gives (`metric_distance`), and the end chord's figure is printed as a labelled diagnostic.
+    A clip's windows, and a family's clips, are averaged in log (the report's once_per_clip).
+  - **Verdict per clip:** over the limit when its J, or its proven lower bound, exceeds
+    `--limit-pct`; within it when its J, or its proven upper bound, is at most the limit;
+    otherwise undecided, and the clip is coded again at the nearest interior rung of its
+    ladder (`followup_rung`), whose verdict decides; a proven excess at either rung stands.
+  - **Verdict per family and overall:** FAIL when any clip is over the limit (a per-clip limit:
+    the 12-03 regression was three clips, not the mean), whatever else is missing; else
+    INCOMPLETE when any expected point is missing or undecided; else PASS. The mean with its
+    95 % bootstrap interval is printed beside it. `--main`: main's build codes the same points;
+    candidate minus main per clip is informational (it separates the day's own change), the
+    gate judges only the distance to the stored curve.
+  - **The limit (default 4 %) and its false alarms, ESTIMATES** (2026-12-04, the stored days
+    11-28 to 12-03, all codecs). A single point reads over 3 / 4 / 5 % while its clip's
+    full-curve BD-J is at most 1 % in about 1.0 / 0.5 / 0.3 % of cases: a rung disagreeing
+    with the whole curve on real changes, not same-build noise (streams are deterministic).
+    Replaying this tool's own draws (`calibrate`: 60 daily seeds x 5 day pairs, the families
+    whose every drawn clip has a BD-J of at most 1 %, follow-up rungs included; 9,721 family
+    draws, among them families whose streams did not change): 1.2 / 0.22 / 0.10 % FAIL. The
+    external review's replay (the first version, keyed families) found 3.7 / 1.2 / 1.1 %.
+    These are repeated draws on the same 30 clips, not independent trials: read a FAIL's
+    clips before acting.
   - **Where:** `run` codes on the build box (pool_ab's coder: `localscreen.py fastloop
-    --no-count`, untimed) and scores on this PC's GPU (pool_ab's scorer turn, `fleet.py score`);
-    quality needs no timing (our streams are identical across machines), so it costs no money
-    beyond the shared build box. `replay` takes the candidate's points from another stored
-    history day instead (free, exact: our encodes are deterministic): the acceptance test.
-    `calibrate` reads every rung of every clip against the full-curve BD-J of two stored days:
-    how well one point tracks the curve.
+    --no-count`, untimed) and scores on this PC's GPU (pool_ab's scorer turn, `fleet.py
+    score`). Every score used must belong to a stream this run coded with the build the run's
+    manifest names (binary SHA-256 and stream SHA-256); a run name taken up again must match
+    its manifest (builds, baseline, draw, limit, commands), else it is refused. `replay`
+    takes the candidate's points from another stored history day (free, exact: our encodes are
+    deterministic). `calibrate` reads every rung of every clip against the full-curve BD-J of
+    two stored days, and replays the guard's own draws for its false-alarm rate.
 """
 
 from __future__ import annotations
@@ -63,6 +82,7 @@ import datetime
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import sys
@@ -78,7 +98,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "dev"))
 import report  # noqa: E402
-from nceval import bdj, fairness  # noqa: E402
+from nceval import bdj, fairness, retention  # noqa: E402
 from nceval.pchip import Pchip  # noqa: E402
 
 DATA = Path.home() / "nanocodec-data"
@@ -90,28 +110,46 @@ HISTORY_GLOB = "bp4-fasthist-*c8i"
 SERIES = "c8i"
 #: The default baseline (owner, 2026-12-04): the best released day; 0.11.0 for H.264.
 BEST_RELEASED_DAY = "2026-12-01"
-#: The default subset and the per-clip limit (J %, worse than the curve).
+#: The default subset and the per-clip limit (J %, worse than the curve): 4 % (coordinator,
+#: 2026-12-04, from the false-alarm estimates in the module doc).
 DEFAULT_CLIPS = 12
-LIMIT_PCT = 3.0
+LIMIT_PCT = 4.0
 #: The window kinds: keyed every 150 frames, and the single-key 600-frame encode.
 KEYED, SINGLE_KEY = "key", "k600"
 LONG_FRAMES = 600
-#: How far past a curve's end a point's distance is still read, on the end chord, as a
-#: fraction of the end interval's quality width (`metric_distance`).
-EXTRAPOLATE_SPAN = 1.0
 BOOTSTRAP, INTERVAL, SEED = 2000, report.INTERVAL, report.BOOTSTRAP_SEED
-#: The runs: the agents' swept scratch; the box's store of the history clips (whole clips).
+#: Verdicts and their exit statuses (2 is argparse's usage error, and an empty selection's).
+PASS, FAIL, INCOMPLETE = "PASS", "FAIL", "INCOMPLETE"
+EXIT = {PASS: 0, FAIL: 1, INCOMPLETE: 3}
+EMPTY_EXIT = 2
+#: A clip's verdict at one rung.
+OVER, WITHIN, UNDECIDED, MISSING = "over", "within", "undecided", "missing"
+#: The runs: the agents' swept scratch; the record of every run's outcome; the scorer's index.
 ROOT = DATA / "scratch" / "curvecheck"
+LEDGER = BENCH / "curvecheck" / "ledger.jsonl"
 SCORE_INDEX = DATA / "cache" / "curvecheck-score-index"
-BOX_STORE = "nanocodec-data/work/curvecheck/clips"
+#: The box's store of the held-out clips, whole, named by the dataset they come from (a clip
+#: name is unique within its dataset, so a store never serves another dataset's file).
+BOX_STORE = "nanocodec-data/work/curvecheck/clips-{dataset}"
+RUN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+MANIFEST = "manifest.json"
 #: Box minutes per 1,000 encodes of 150 frames (pool_ab's measurement); a 600-frame encode
 #: counts four.
 BOX_MINUTES_PER_1000 = {"veryfast": 1.0, "faster": 1.5, "fast": 2.0, "medium": 2.5,
                         "slow": 3.5, "slower": 5.0, "veryslow": 7.0}
+#: The shortest box job nc-remote is told to expect: the first run of a box uploads the clips.
+MIN_BOX_MINUTES = 10
 JUSTIFY = ("curvecheck: one point per held-out history clip against the stored curves, the "
            "regression guard before a stream-changing landing (quality only, untimed)")
-#: The commit a history day's jobs record.
 FAMILY_RE = re.compile(r"^(nanocodec-[a-z0-9]+@[a-z]+)~([^~]+)(~k600)?$")
+
+
+class Refusal(SystemExit):
+    """A selection or input the tool cannot judge (exit EMPTY_EXIT, with the reason)."""
+
+    def __init__(self, why: str):
+        print(f"refused: {why}", file=sys.stderr)
+        super().__init__(EMPTY_EXIT)
 
 
 # --- the history ---------------------------------------------------------------------------
@@ -121,16 +159,17 @@ def day_runs(day: str) -> list[Path]:
     out = []
     for run in sorted(BENCH.glob(HISTORY_GLOB)):
         jobs = run / "jobs.json"
-        if jobs.exists() and f"~{day}".encode() in jobs.read_bytes():
+        if jobs.exists() and f'"history_day": "{day}"'.encode() in jobs.read_bytes():
             out.append(run)
     return out
 
 
-def stored_days() -> list[str]:
+def planned_days() -> list[str]:
     days = set()
     for run in BENCH.glob(HISTORY_GLOB):
-        days.update(re.findall(rb'"history_day": "(\d{4}-\d\d-\d\d)"', (run / "jobs.json")
-                               .read_bytes()) if (run / "jobs.json").exists() else [])
+        if (run / "jobs.json").exists():
+            days.update(re.findall(rb'"history_day": "(\d{4}-\d\d-\d\d)"',
+                                   (run / "jobs.json").read_bytes()))
     return sorted(d.decode() for d in days)
 
 
@@ -140,39 +179,49 @@ def released_days() -> dict[str, str]:
     commits = dict(re.findall(r"Release ([0-9.]+), the PGO build of ([0-9a-f]+)",
                               RELEASES.read_text()))
     out = {}
-    for day in stored_days():
+    for day in planned_days():
         commit = day_commit(day)
         for version, prefix in commits.items():
-            if commit and commit.startswith(prefix):
+            if commit.startswith(prefix):
                 out[day] = version
     return out
 
 
-def day_commit(day: str) -> str | None:
-    for run in day_runs(day):
-        for job in json.loads((run / "jobs.json").read_text()):
-            if job.get("history_day") == day:
-                return job.get("history_commit")
-    return None
+def day_commit(day: str) -> str:
+    """The one history commit `day`'s jobs record, over all its runs (fills included)."""
+    commits = {job["history_commit"] for _run, job in day_jobs(day)}
+    if len(commits) != 1:
+        raise Refusal(f"history day {day}: {len(commits)} commits in its runs "
+                      f"({', '.join(sorted(c[:12] for c in commits)) or 'none'})")
+    return commits.pop()
 
 
-def resolve_baseline(name: str) -> str:
+def resolve_baseline(name: str, codecs: list[str] | None = None) -> str:
+    """A day; `latest`: the last day with scored points of the codecs; `release`: the last
+    released day."""
     if name == "latest":
-        return stored_days()[-1]
+        for day in reversed(planned_days()):
+            if day_points(day, codecs):
+                return day
+        raise Refusal("no history day has scored points")
     if name == "release":
-        return sorted(released_days())[-1]
+        released = released_days()
+        if not released:
+            raise Refusal("no released history day")
+        return sorted(released)[-1]
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d", name) or not day_runs(name):
+        raise Refusal(f"no history day {name!r}")
     return name
 
 
 def day_jobs(day: str, codecs: list[str] | None = None) -> list[tuple[Path, dict]]:
-    """(run, job) of our families of `day`, a later run's job replacing an earlier one's."""
+    """(run, job) of our families of `day` as PLANNED (jobs.json), a later run's job of the
+    same id replacing an earlier one's (a fill)."""
     out: dict[str, tuple[Path, dict]] = {}
     for run in day_runs(day):
         for job in json.loads((run / "jobs.json").read_text()):
             m = FAMILY_RE.match(job["family"])
-            if not m or m.group(2) != day:
-                continue
-            if codecs and job["codec"] not in codecs:
+            if not m or m.group(2) != day or (codecs and job["codec"] not in codecs):
                 continue
             out[job["id"]] = (run, job)
     return list(out.values())
@@ -192,8 +241,7 @@ def day_points(day: str, codecs: list[str] | None = None) -> dict[str, dict]:
 
 def views(points: dict[str, dict]) -> dict[tuple[str, str, str, int], list[dict]]:
     """{(family, kind, clip, window): points by rate}, `family` as `nanocodec-<codec>@<preset>`
-    whatever the points' tag. The single-key encode's 150-frame prefix is left out: the
-    150-frame view is the keyed encode's."""
+    whatever the points' tag; every window a point serves (the report's with_windows)."""
     test, _ = report.curves(report.with_windows(dict(points)))
     out = {}
     for family, clips in test.items():
@@ -203,8 +251,6 @@ def views(points: dict[str, dict]) -> dict[tuple[str, str, str, int], list[dict]
         kind = SINGLE_KEY if m.group(3) else KEYED
         for windowed, curve in clips.items():
             window = curve[0].get("window", curve[0]["frames"])
-            if kind == SINGLE_KEY and window != LONG_FRAMES:
-                continue
             out[(m.group(1), kind, report.base_clip(windowed), int(window))] = curve
     return out
 
@@ -213,55 +259,54 @@ def views(points: dict[str, dict]) -> dict[tuple[str, str, str, int], list[dict]
 
 def metric_distance(curve: list[dict], point: dict, metric: str) -> dict:
     """The point's distance (%) from the stored curve on `metric`: its rate over the curve's
-    rate at its quality, less one; negative is better.
+    rate at its quality, less one; negative is better; `low` and `high` its proven bounds.
 
-    Outside the curve's quality range nothing is extrapolated silently. Up to EXTRAPOLATE_SPAN
-    of the end interval's quality width beyond an end, the end chord (the straight line in
-    quality and log rate through the two end points) is extended, and `range` says
-    "extrapolated": a ladder's end rung lies at the curve's end by construction, so a change
-    of a few % moves half the end-rung points just outside it (2026-12-04 calibration). Further
-    out, no distance: `range` says which side and `bound` is the one-sided bound the curve's
-    monotone rise gives (below the range: the curve's rate there is under its lowest point's,
-    so the distance is AT LEAST rate / lowest rate - 1; above: AT MOST rate / highest - 1)."""
+    Outside the curve's quality range there is no figure, only the bound the curve's monotone
+    rise gives: below the range the curve's rate there is under its lowest point's, so the
+    distance is AT LEAST rate / lowest rate - 1; above it, AT MOST rate / highest rate - 1.
+    `chord` is the end chord's figure (the straight line in quality and log rate through the
+    two end points), a labelled diagnostic: its continuation may be steeper or flatter than the
+    true curve, so it never decides (external review, 2026-12-04)."""
     rates, quality = bdj.rd_curve(report.bdj_curve(curve), metric, report.ENVELOPE, "baseline")
-    q = bdj.QUALITY.get(metric, lambda x: x)(report.RAW[metric](point["pooled"]))
+    raw = report.RAW[metric](point["pooled"])
     rate = point["kbps_coded"]
+    if raw is None or not math.isfinite(raw) or not math.isfinite(rate) or rate <= 0:
+        raise bdj.NoBd(f"candidate {metric}: no finite figure ({raw}, {rate} kbps)")
+    q = bdj.QUALITY.get(metric, lambda x: x)(raw)
     logs = [math.log10(r) for r in rates]
-    flag = None
-    if q < quality[0] or q > quality[-1]:
-        low = q < quality[0]
-        i, j = (0, 1) if low else (-2, -1)
-        width = quality[j] - quality[i]
-        beyond = (quality[0] - q) if low else (q - quality[-1])
-        if beyond > EXTRAPOLATE_SPAN * width:
-            end = rates[0] if low else rates[-1]
-            return {"pct": None, "range": "below" if low else "above",
-                    "bound": 100 * (rate / end - 1)}
-        at = logs[i] + (q - quality[i]) * (logs[j] - logs[i]) / width
-        flag = "extrapolated"
-    else:
-        at = float(Pchip(quality, logs)([q])[0])
-    return {"pct": 100 * (10 ** (math.log10(rate) - at) - 1), "range": flag, "bound": None}
+    if quality[0] <= q <= quality[-1]:
+        pct = 100 * (10 ** (math.log10(rate) - float(Pchip(quality, logs)([q])[0])) - 1)
+        return {"pct": pct, "low": pct, "high": pct, "range": None, "chord": None}
+    below = q < quality[0]
+    i, j = (0, 1) if below else (-2, -1)
+    at = logs[i] + (q - quality[i]) * (logs[j] - logs[i]) / (quality[j] - quality[i])
+    bound = 100 * (rate / (rates[0] if below else rates[-1]) - 1)
+    return {"pct": None, "low": bound if below else None, "high": None if below else bound,
+            "range": "below" if below else "above",
+            "chord": 100 * (10 ** (math.log10(rate) - at) - 1)}
+
+
+def mean_or_none(values: list[float | None]) -> float | None:
+    return None if not values or None in values else float(np.mean(values))
 
 
 def window_distance(curve: list[dict], point: dict) -> dict:
-    """The three metrics' distances and J (their mean %), with J's bounds: `low`, a lower bound
-    (None when a metric lies above its range), `high`, an upper bound (None when one lies
-    below). In range on every metric, low = high = J."""
+    """The three metrics' distances; J (their mean %) when all are in range, and J's proven
+    bounds (`low` None: no lower bound; `high` None: no upper bound)."""
     try:
         metrics = {m: metric_distance(curve, point, m) for m in bdj.METRICS}
     except bdj.NoBd as why:
-        return {"j": None, "low": None, "high": None, "refused": str(why), "metrics": {}}
-    lows = [d["pct"] if d["pct"] is not None else d["bound"] if d["range"] == "below" else None
-            for d in metrics.values()]
-    highs = [d["pct"] if d["pct"] is not None else d["bound"] if d["range"] == "above"
-             else None for d in metrics.values()]
-    inside = all(d["pct"] is not None for d in metrics.values())
-    return {"j": float(np.mean(lows)) if inside else None,
-            "extrapolated": any(d["range"] == "extrapolated" for d in metrics.values()),
-            "low": None if None in lows else float(np.mean(lows)),
-            "high": None if None in highs else float(np.mean(highs)),
-            "metrics": metrics, "rung": point.get("rung")}
+        return missing_window(str(why))
+    return {"j": mean_or_none([d["pct"] for d in metrics.values()]),
+            "low": mean_or_none([d["low"] for d in metrics.values()]),
+            "high": mean_or_none([d["high"] for d in metrics.values()]),
+            "chord": mean_or_none([d["pct"] if d["pct"] is not None else d["chord"]
+                                   for d in metrics.values()]),
+            "metrics": metrics}
+
+
+def missing_window(why: str) -> dict:
+    return {"j": None, "low": None, "high": None, "chord": None, "missing": why, "metrics": {}}
 
 
 def log_mean(values: list[float]) -> float:
@@ -269,30 +314,49 @@ def log_mean(values: list[float]) -> float:
     return 100 * math.expm1(float(np.mean([math.log1p(v / 100) for v in values])))
 
 
-def clip_distance(windows: dict[int, dict]) -> dict:
-    """A clip's J over its windows (in log); out of range in any window: no J, the bounds."""
+def clip_distance(windows: dict[int, dict], limit: float) -> dict:
+    """A clip's J over its windows (in log), its bounds, and its verdict at this rung."""
     def combine(key: str) -> float | None:
         values = [w[key] for w in windows.values()]
         return None if not values or None in values else log_mean(values)
-    return {"j": combine("j"), "low": combine("low"), "high": combine("high"),
-            "extrapolated": any(w.get("extrapolated") for w in windows.values()),
-            "windows": windows}
+    out = {"j": combine("j"), "low": combine("low"), "high": combine("high"),
+           "chord": combine("chord"), "windows": windows}
+    out["verdict"] = clip_verdict(out, limit)
+    return out
 
 
-def over_limit(clip: dict, limit: float) -> bool:
-    """Worse than the per-clip limit: its J, or provably (its lower bound) when out of range."""
-    value = clip["j"] if clip["j"] is not None else clip["low"]
-    return value is not None and value > limit
+def clip_verdict(clip: dict, limit: float) -> str:
+    """OVER when the clip is proven worse than the limit (its J or its lower bound); WITHIN
+    when proven at most the limit (its J or its upper bound); MISSING when a window has no
+    figure and no bound; else UNDECIDED."""
+    if any(w.get("missing") for w in clip["windows"].values()) or not clip["windows"]:
+        if clip["low"] is not None and clip["low"] > limit:
+            return OVER
+        return MISSING
+    if clip["low"] is not None and clip["low"] > limit:
+        return OVER
+    if clip["high"] is not None and clip["high"] <= limit:
+        return WITHIN
+    return UNDECIDED
 
 
-def bootstrap(values: list[float]) -> tuple[float, float, float]:
-    """(mean, low, high): the mean and its 95 % bootstrap interval over clips."""
-    a = np.asarray(values, dtype=float)
+def followup_rung(rung: int, ladder: list[int]) -> int | None:
+    """The interior rung of `ladder` nearest `rung`, other than it: where an undecided clip is
+    coded again (its point is inside the curve unless the change is large, and then its bound
+    decides)."""
+    interior = [r for r in sorted(ladder)[1:-1] if r != rung] or \
+        [r for r in sorted(ladder) if r != rung]
+    return min(interior, key=lambda r: (abs(r - rung), r)) if interior else None
+
+
+def bootstrap_log(values: list[float]) -> tuple[float, float, float]:
+    """(mean, low, high) of clip % changes taken in log, with the 95 % bootstrap interval."""
+    a = np.log1p(np.asarray(values, dtype=float) / 100)
     if not a.size:
         return math.nan, math.nan, math.nan
     means = a[np.random.default_rng(SEED).integers(0, a.size, (BOOTSTRAP, a.size))].mean(axis=1)
     lo, hi = np.quantile(means, [(1 - INTERVAL) / 2, (1 + INTERVAL) / 2])
-    return float(a.mean()), float(lo), float(hi)
+    return tuple(float(100 * math.expm1(v)) for v in (a.mean(), lo, hi))
 
 
 # --- the draw ------------------------------------------------------------------------------
@@ -358,123 +422,223 @@ def rungs(clips: list[str], available: dict[str, list[int]], date: str,
     return out
 
 
-# --- the check -----------------------------------------------------------------------------
+# --- the plan (frozen from the planned jobs) -----------------------------------------------
 
-def subset_clips(baseline_views: dict) -> dict[str, dict]:
-    """{clip: {"class", "long"}} of the fast subset."""
-    longs = {k[2] for k in baseline_views if k[3] == LONG_FRAMES}
-    return {c["name"]: {"class": c["class"], "long": c["name"] in longs}
-            for c in json.loads(SUBSET.read_text())["clips"]}
-
-
-def plan(baseline_views: dict, a) -> dict[tuple[str, str], dict[str, int]]:
-    """{(family, kind): {clip: rung}} of the families selected."""
-    clips = subset_clips(baseline_views)
-    chosen = pick_clips(clips, len(clips) if a.all else a.clips, a.date)
-    available: dict[tuple[str, str], dict[str, set]] = defaultdict(lambda: defaultdict(set))
-    for (family, kind, clip, _window), curve in baseline_views.items():
-        if clip in chosen and (a.single_key or kind == KEYED) and selected(family, a):
-            available[(family, kind)][clip].update(p["rung"] for p in curve)
-    return {key: rungs(sorted(by_clip), {c: sorted(r) for c, r in by_clip.items()}, a.date,
-                       f"{key[0]}{key[1]}")
-            for key, by_clip in sorted(available.items())}
-
-
-def selected(family: str, a) -> bool:
+def selected(family: str, codecs: list[str] | None, presets: list[str] | None) -> bool:
     codec, preset = family.removeprefix(report.OURS_PREFIX).split("@")
-    return (not a.codec or codec in a.codec) and (not a.preset or preset in a.preset)
+    return (not codecs or codec in codecs) and (not presets or preset in presets)
 
 
-def judge(baseline_views: dict, candidate_views: dict, picks: dict, limit: float,
-          main_views: dict | None = None) -> dict:
-    """Per family: each clip's distance (and main's, with the paired difference), the mean and
-    its interval, and the clips over the limit."""
+def plan(baseline: str, a, date: str | None = None) -> dict:
+    """The expected manifest, from the baseline day's PLANNED jobs only: {"picks": {(family,
+    kind): {clip: rung}}, "ladders": {(family, kind, clip): [rungs]}, "windows": {(family,
+    kind, clip): [windows]}}. Refuses an empty selection or a requested codec or preset the
+    plan does not hold."""
+    date = date or a.date
+    jobs = [job for _run, job in day_jobs(baseline, a.codec)]
+    longs = {j["input"] for j in jobs if j["frames"] == LONG_FRAMES}
+    subset = {c["name"]: {"class": c["class"], "long": c["name"] in longs}
+              for c in json.loads(SUBSET.read_text())["clips"]}
+    chosen = set(pick_clips(subset, len(subset) if a.all else a.clips, date))
+    ladders: dict[tuple, set] = defaultdict(set)
+    windows: dict[tuple, set] = defaultdict(set)
+    families = set()
+    for job in jobs:
+        m = FAMILY_RE.match(job["family"])
+        families.add(m.group(1))
+        kind = SINGLE_KEY if m.group(3) else KEYED
+        if job["input"] not in chosen or (kind == SINGLE_KEY and not a.single_key) \
+                or not selected(m.group(1), a.codec, a.preset):
+            continue
+        ladders[(m.group(1), kind, job["input"])].add(job["rung"])
+        windows[(m.group(1), kind, job["input"])].update(report.served_windows(job))
+    for codec in a.codec or []:
+        if not any(f.startswith(f"{report.OURS_PREFIX}{codec}@") for f in families):
+            raise Refusal(f"the {baseline} plan has no {codec} family")
+    for preset in a.preset or []:
+        if not any(f.endswith(f"@{preset}") and selected(f, a.codec, None) for f in families):
+            raise Refusal(f"the {baseline} plan has no {preset} preset of {a.codec or 'any'}")
+    if not ladders:
+        raise Refusal(f"an empty selection: no planned point of {baseline} matches")
+    by_family: dict[tuple, dict[str, list[int]]] = defaultdict(dict)
+    for (family, kind, clip), ladder in ladders.items():
+        by_family[(family, kind)][clip] = sorted(ladder)
+    picks = {key: rungs(sorted(by_clip), by_clip, date, f"{key[0]}{key[1]}")
+             for key, by_clip in sorted(by_family.items())}
+    return {"picks": picks, "ladders": {k: sorted(v) for k, v in ladders.items()},
+            "windows": {k: sorted(v) for k, v in windows.items()}}
+
+
+def family_name(family: str, kind: str) -> str:
+    return f"{family}{report.SINGLE_KEY_SUFFIX if kind == SINGLE_KEY else ''}"
+
+
+# --- the judgement -------------------------------------------------------------------------
+
+def judge_point(base_views: dict, side_views: dict, family: str, kind: str, clip: str,
+                windows: list[int], rung: int, limit: float) -> dict:
+    """The clip at one rung: every planned window judged against its stored curve, or marked
+    missing (no stored curve, a refused curve, no candidate point)."""
     out = {}
-    for (family, kind), by_clip in picks.items():
+    for window in windows:
+        curve = base_views.get((family, kind, clip, window))
+        point = next((p for p in side_views.get((family, kind, clip, window), [])
+                      if p["rung"] == rung), None)
+        if not curve:
+            out[window] = missing_window("no stored baseline curve")
+        elif point is None:
+            out[window] = missing_window("no scored point")
+        else:
+            out[window] = window_distance(curve, point)
+    return {"rung": rung, **clip_distance(out, limit)}
+
+
+def clip_row(base_views: dict, side_views: dict, manifest: dict, family: str, kind: str,
+             clip: str, limit: float, followups: dict) -> dict:
+    """A clip's points (the drawn rung, then its follow-up when that was coded) and its
+    verdict: OVER at either rung stands; else the last decided rung's."""
+    windows = manifest["windows"][(family, kind, clip)]
+    points = [judge_point(base_views, side_views, family, kind, clip, windows,
+                          manifest["picks"][(family, kind)][clip], limit)]
+    second = followups.get((family, kind, clip))
+    if second is not None:
+        points.append(judge_point(base_views, side_views, family, kind, clip, windows,
+                                  second, limit))
+    verdicts = [p["verdict"] for p in points]
+    if OVER in verdicts:
+        verdict = OVER
+    elif WITHIN in verdicts:
+        verdict = WITHIN
+    else:
+        verdict = MISSING if MISSING in verdicts else UNDECIDED
+    decided = next((p for p in reversed(points) if p["verdict"] == verdict), points[-1])
+    return {"verdict": verdict, "points": points, "j": decided["j"], "low": decided["low"],
+            "high": decided["high"], "rung": decided["rung"]}
+
+
+def judge(base_views: dict, cand_views: dict, manifest: dict, limit: float,
+          main_views: dict | None = None, followups: dict | None = None) -> dict:
+    """Every planned family and clip judged; the overall verdict and the counts."""
+    if not math.isfinite(limit) or limit < 0:
+        raise Refusal(f"a per-clip limit must be a finite non-negative %, not {limit}")
+    followups = followups or {}
+    families = {}
+    for (family, kind), by_clip in manifest["picks"].items():
         rows = {}
-        for clip, rung in by_clip.items():
-            row = {"rung": rung}
-            for side, side_views in (("cand", candidate_views), ("main", main_views)):
-                if side_views is None:
-                    continue
-                windows = {}
-                for (f, k, c, window), curve in baseline_views.items():
-                    if (f, k, c) != (family, kind, clip):
-                        continue
-                    point = next((p for p in side_views.get((family, kind, clip, window), [])
-                                  if p["rung"] == rung), None)
-                    windows[window] = window_distance(curve, point) if point else \
-                        {"j": None, "low": None, "high": None, "missing": True, "metrics": {}}
-                row[side] = clip_distance(windows)
-            if main_views is not None and row["cand"]["j"] is not None \
-                    and row["main"]["j"] is not None:
-                row["paired"] = row["cand"]["j"] - row["main"]["j"]
+        for clip in by_clip:
+            row = clip_row(base_views, cand_views, manifest, family, kind, clip, limit,
+                           followups)
+            if main_views is not None:
+                main = clip_row(base_views, main_views, manifest, family, kind, clip, limit,
+                                followups)
+                row["main"] = {k: main[k] for k in ("verdict", "j", "rung")}
+                if row["j"] is not None and main["j"] is not None and main["rung"] == row["rung"]:
+                    row["paired"] = row["j"] - main["j"]
             rows[clip] = row
-        values = [r["cand"]["j"] for r in rows.values() if r["cand"]["j"] is not None]
-        mean, lo, hi = bootstrap(values)
-        over = sorted((c for c, r in rows.items() if over_limit(r["cand"], limit)),
-                      key=lambda c: -(rows[c]["cand"]["j"] if rows[c]["cand"]["j"] is not None
-                                      else rows[c]["cand"]["low"]))
-        paired = [r["paired"] for r in rows.values() if "paired" in r]
-        out[f"{family}{'~k600' if kind == SINGLE_KEY else ''}"] = {
-            "clips": rows, "mean": mean, "low": lo, "high": hi, "judged": len(values),
-            "out_of_range": sorted(c for c, r in rows.items() if r["cand"]["j"] is None),
-            "over_limit": over, "verdict": "FAIL" if over else "pass",
-            "paired_mean": bootstrap(paired) if paired else None}
+        families[family_name(family, kind)] = family_summary(rows, main_views is not None)
+    verdicts = {f["verdict"] for f in families.values()}
+    verdict = FAIL if FAIL in verdicts else INCOMPLETE if INCOMPLETE in verdicts else PASS
+    expected = sum(len(v) for v in manifest["picks"].values())
+    return {"verdict": verdict, "limit_pct": limit, "families": families,
+            "expected_clips": expected,
+            "judged_clips": sum(f["decided"] for f in families.values()),
+            "expected_windows": sum(len(manifest["windows"][(f, k, c)])
+                                    for (f, k), by in manifest["picks"].items() for c in by)}
+
+
+def family_summary(rows: dict, paired: bool) -> dict:
+    over = sorted((c for c, r in rows.items() if r["verdict"] == OVER),
+                  key=lambda c: -(rows[c]["j"] if rows[c]["j"] is not None else rows[c]["low"]))
+    open_ = sorted(c for c, r in rows.items() if r["verdict"] in (MISSING, UNDECIDED))
+    exact = [r["j"] for r in rows.values() if r["j"] is not None]
+    mean, lo, hi = bootstrap_log(exact)
+    pairs = [r["paired"] for r in rows.values() if "paired" in r]
+    return {"verdict": FAIL if over else INCOMPLETE if open_ or not rows else PASS,
+            "clips": rows, "over_limit": over, "not_judged": open_,
+            "decided": sum(r["verdict"] in (OVER, WITHIN) for r in rows.values()),
+            "mean": mean, "low": lo, "high": hi, "exact": len(exact),
+            "paired_mean": bootstrap_log(pairs) if paired and pairs else None}
+
+
+def pending_followups(result: dict, manifest: dict) -> dict[tuple, int]:
+    """{(family, kind, clip): rung} for every UNDECIDED clip that has an interior rung left."""
+    out = {}
+    for (family, kind), by_clip in manifest["picks"].items():
+        rows = result["families"][family_name(family, kind)]["clips"]
+        for clip, rung in by_clip.items():
+            if rows[clip]["verdict"] == UNDECIDED and len(rows[clip]["points"]) == 1:
+                second = followup_rung(rung, manifest["ladders"][(family, kind, clip)])
+                if second is not None:
+                    out[(family, kind, clip)] = second
     return out
 
 
-def describe(result: dict, limit: float) -> str:
+def describe(result: dict) -> str:
     lines = [f"curve check: {result['candidate']} against the {result['baseline']} curves "
-             f"(draw {result['date']}, {result['clips']} clips, per-clip limit +{limit:g} % J)"]
+             f"({result.get('baseline_commit', '?')[:12]}; draw {result['date']}, "
+             f"{result['clips']} clips, per-clip limit +{result['limit_pct']:g} % J): "
+             f"{result['verdict']} ({result['judged_clips']} of {result['expected_clips']} "
+             "clip points decided)"]
     for family, f in result["families"].items():
-        lines.append(f"\n{family}: {f['verdict']}  mean {f['mean']:+.2f} % "
-                     f"[{f['low']:+.2f}, {f['high']:+.2f}] over {f['judged']} clips"
+        lines.append(f"\n{family}: {f['verdict']}  mean {f['mean']:+.2f} % [{f['low']:+.2f}, "
+                     f"{f['high']:+.2f}] over {f['exact']} clips"
                      + (f"; over the limit: {', '.join(f['over_limit'])}" if f["over_limit"]
                         else "")
-                     + (f"; out of range: {len(f['out_of_range'])}" if f["out_of_range"]
-                        else ""))
+                     + (f"; not judged: {', '.join(f['not_judged'])}" if f["not_judged"] else ""))
         if f["paired_mean"]:
             m, lo, hi = f["paired_mean"]
-            lines.append(f"  candidate - main at the same points: {m:+.2f} % [{lo:+.2f}, "
-                         f"{hi:+.2f}]")
-        def key(c):
-            r = f["clips"][c]["cand"]
-            return -(r["j"] if r["j"] is not None else (r["low"] if r["low"] is not None
-                                                         else -math.inf))
-        for clip in sorted(f["clips"], key=key):
-            r = f["clips"][clip]
-            c = r["cand"]
-            text = f"{c['j']:+7.2f}" if c["j"] is not None else \
-                (f"  >={c['low']:+.2f}" if c["low"] is not None else
-                 f"  <={c['high']:+.2f}" if c["high"] is not None else "    n/a")
-            extra = f"  main {r['main']['j']:+.2f}" if "main" in r and r["main"]["j"] is not None \
-                else ""
-            extra += f"  paired {r['paired']:+.2f}" if "paired" in r else ""
-            extra += "  (end chord)" if c.get("extrapolated") else ""
-            lines.append(f"  {text} %  cbr{r['rung']:<5} {clip}{extra}")
+            lines.append(f"  candidate - main at the same points (informational): {m:+.2f} % "
+                         f"[{lo:+.2f}, {hi:+.2f}]")
+        for clip in sorted(f["clips"], key=lambda c: -sort_value(f["clips"][c])):
+            lines.append("  " + clip_line(clip, f["clips"][clip]))
     return "\n".join(lines)
+
+
+def sort_value(row: dict) -> float:
+    for key in ("j", "low", "high"):
+        if row[key] is not None:
+            return row[key]
+    return math.inf
+
+
+def clip_line(clip: str, row: dict) -> str:
+    def figure(p: dict) -> str:
+        if p["j"] is not None:
+            return f"{p['j']:+.2f}"
+        text = f">={p['low']:+.2f}" if p["low"] is not None else \
+            f"<={p['high']:+.2f}" if p["high"] is not None else "n/a"
+        return text + (f" (end chord {p['chord']:+.1f}, not judged)" if p["chord"] is not None
+                       else "")
+    points = "; then ".join(f"{figure(p)} % at cbr{p['rung']}" for p in row["points"])
+    extra = f"  main {row['main']['j']:+.2f}" if row.get("main", {}).get("j") is not None else ""
+    extra += f"  paired {row['paired']:+.2f}" if "paired" in row else ""
+    return f"{row['verdict']:9} {points}  {clip}{extra}"
 
 
 # --- replay and calibration (stored days: free) --------------------------------------------
 
 def replay(a) -> dict:
-    baseline = resolve_baseline(a.baseline)
-    base_views = views(day_points(baseline, a.codec))
-    picks = plan(base_views, a)
-    cand = views(day_points(a.day, a.codec))
-    main = views(day_points(a.main_day, a.codec)) if a.main_day else None
-    return {"candidate": f"history {a.day}", "baseline": baseline, "date": a.date,
-            "clips": len({c for p in picks.values() for c in p}),
-            "families": judge(base_views, cand, picks, a.limit_pct, main)}
+    baseline = resolve_baseline(a.baseline, a.codec)
+    manifest = plan(baseline, a)
+    base = views(day_points(baseline, a.codec))
+    cand = views(day_points(resolve_baseline(a.day), a.codec))
+    main = views(day_points(resolve_baseline(a.main_day), a.codec)) if a.main_day else None
+    first = judge(base, cand, manifest, a.limit_pct, main)
+    followups = pending_followups(first, manifest)
+    result = judge(base, cand, manifest, a.limit_pct, main, followups) if followups else first
+    return {**result, "candidate": f"history {a.day}", "baseline": baseline,
+            "baseline_commit": day_commit(baseline), "date": a.date,
+            "clips": len({c for p in manifest["picks"].values() for c in p})}
 
 
 def full_bd(base: dict, cand: dict, family: str, kind: str, clip: str) -> float | None:
     """The clip's BD-J (%) of `cand`'s whole curve against `base`'s, its windows in log."""
     values = []
     for (f, k, c, window), curve in base.items():
-        if (f, k, c) != (family, kind, clip) or (f, k, c, window) not in cand:
+        if (f, k, c) != (family, kind, clip):
             continue
+        if (f, k, c, window) not in cand:
+            return None
         value = bdj.bd_j(report.bdj_curve(cand[(f, k, c, window)]), report.bdj_curve(curve),
                          report.ENVELOPE)
         if value is None:
@@ -485,79 +649,72 @@ def full_bd(base: dict, cand: dict, family: str, kind: str, clip: str) -> float 
 
 def calibrate(a) -> dict:
     """Every rung of every clip of `--day` against the `--baseline` curves, beside the full
-    curves' BD-J: the error of one point (one point minus the BD-J), per family and overall,
-    and the spread of a `--clips`-clip draw's mean error over many draws."""
+    curves' BD-J (one point minus BD-J, where the point is in range), and the guard's own draws
+    replayed over `--dates` seeds: how often a family whose every drawn clip has a BD-J of at
+    most 1 % reads OVER at 3, 4 and 5 % (the false-alarm rate, follow-ups included)."""
     baseline = resolve_baseline(a.baseline)
     base, cand = views(day_points(baseline, a.codec)), views(day_points(a.day, a.codec))
-    families = sorted({(f, k) for f, k, _c, _w in base
-                       if (a.single_key or k == KEYED) and selected(f, a)})
-    out, errors_all = {}, []
-    for family, kind in families:
-        clips = sorted({c for f, k, c, _w in base if (f, k) == (family, kind)})
-        rows = {}
-        for clip in clips:
-            truth = full_bd(base, cand, family, kind, clip)
-            ladder = sorted({p["rung"] for (f, k, c, _w), curve in base.items()
-                             if (f, k, c) == (family, kind, clip) for p in curve})
-            one = {}
-            for rung in ladder:
-                windows = {}
-                for (f, k, c, window), curve in base.items():
-                    if (f, k, c) != (family, kind, clip):
-                        continue
-                    point = next((p for p in cand.get((f, k, c, window), [])
-                                  if p["rung"] == rung), None)
-                    if point:
-                        windows[window] = window_distance(curve, point)
-                one[rung] = clip_distance(windows)["j"]
-            rows[clip] = {"bd_j": truth, "one_point": one}
-        errors = [v - r["bd_j"] for r in rows.values() if r["bd_j"] is not None
-                  for v in r["one_point"].values() if v is not None]
-        errors_all += errors
-        name = f"{family}{'~k600' if kind == SINGLE_KEY else ''}"
-        out[name] = {"clips": rows, "error_mean": float(np.mean(errors)) if errors else None,
-                     "error_sd": float(np.std(errors, ddof=1)) if len(errors) > 1 else None,
-                     "points": len(errors), "draw_sd": draw_spread(rows, a.clips)}
-    return {"day": a.day, "baseline": baseline, "families": out,
-            "error_mean": float(np.mean(errors_all)) if errors_all else None,
-            "error_sd": float(np.std(errors_all, ddof=1)) if len(errors_all) > 1 else None,
-            "points": len(errors_all)}
+    everything = plan(baseline, argparse.Namespace(**{**vars(a), "all": True}))
+    truth = {key: full_bd(base, cand, *key) for key in everything["ladders"]}
+    families = {}
+    for (family, kind, clip), ladder in everything["ladders"].items():
+        windows = everything["windows"][(family, kind, clip)]
+        f = families.setdefault(family_name(family, kind), {"errors": [], "points": 0})
+        for rung in ladder:
+            p = judge_point(base, cand, family, kind, clip, windows, rung, LIMIT_PCT)
+            f["points"] += 1
+            if p["j"] is not None and truth[(family, kind, clip)] is not None:
+                f["errors"].append(p["j"] - truth[(family, kind, clip)])
+    out = {name: {"points": f["points"], "in_range": len(f["errors"]),
+                  "error_mean": float(np.mean(f["errors"])) if f["errors"] else None,
+                  "error_sd": float(np.std(f["errors"], ddof=1)) if len(f["errors"]) > 1
+                  else None} for name, f in families.items()}
+    alarms = false_alarms(a, baseline, base, cand, truth)
+    errors = [e for f in families.values() for e in f["errors"]]
+    return {"day": a.day, "baseline": baseline, "families": out, "false_alarms": alarms,
+            "error_mean": float(np.mean(errors)) if errors else None,
+            "error_sd": float(np.std(errors, ddof=1)) if len(errors) > 1 else None}
 
 
-def draw_spread(rows: dict, n: int, draws: int = 500) -> dict | None:
-    """Over `draws` random draws of `n` clips, each with a random rung: the sd of the draw's
-    mean one-point J minus the same clips' mean BD-J (the guard's mean error), and the sd of
-    the mean one-point J itself."""
-    usable = {c: r for c, r in rows.items() if r["bd_j"] is not None
-              and any(v is not None for v in r["one_point"].values())}
-    if len(usable) < n:
-        return None
-    rng = np.random.default_rng(SEED)
-    names = sorted(usable)
-    errs, means = [], []
-    for _ in range(draws):
-        chosen = rng.choice(names, n, replace=False)
-        ones = []
-        for c in chosen:
-            values = [v for v in usable[c]["one_point"].values() if v is not None]
-            ones.append(values[rng.integers(len(values))])
-        means.append(float(np.mean(ones)))
-        errs.append(means[-1] - float(np.mean([usable[c]["bd_j"] for c in chosen])))
-    return {"mean_error_sd": float(np.std(errs)), "mean_sd": float(np.std(means))}
+FALSE_ALARM_LIMITS = (3.0, 4.0, 5.0)
+QUIET_BD_J = 1.0
+
+
+def false_alarms(a, baseline: str, base: dict, cand: dict, truth: dict) -> dict:
+    """{limit: [tripped, quiet family draws]} over `a.dates` daily seeds from 2026-09-01."""
+    start = datetime.date(2026, 9, 1)
+    counts = {limit: [0, 0] for limit in FALSE_ALARM_LIMITS}
+    for day in range(a.dates):
+        date = (start + datetime.timedelta(days=day)).isoformat()
+        manifest = plan(baseline, a, date)
+        for limit in FALSE_ALARM_LIMITS:
+            result = judge(base, cand, manifest, limit)
+            followups = pending_followups(result, manifest)
+            if followups:
+                result = judge(base, cand, manifest, limit, None, followups)
+            for (family, kind), by_clip in manifest["picks"].items():
+                values = [truth.get((family, kind, c)) for c in by_clip]
+                f = result["families"][family_name(family, kind)]
+                if None in values or max(values) > QUIET_BD_J or f["verdict"] == INCOMPLETE:
+                    continue
+                counts[limit][1] += 1
+                counts[limit][0] += f["verdict"] == FAIL
+    return {str(k): v for k, v in counts.items()}
 
 
 def describe_calibration(result: dict) -> str:
+    def num(v, fmt):
+        return format(v, fmt) if v is not None else "n/a"
     lines = [f"calibration: one point of {result['day']} against the {result['baseline']} "
              f"curves, every rung of every clip, against the full-curve BD-J"]
     for name, f in result["families"].items():
-        spread = f["draw_sd"] or {}
-        lines.append(f"  {name}: {f['points']} points, one point - BD-J mean "
-                     f"{f['error_mean'] if f['error_mean'] is not None else math.nan:+.2f}, "
-                     f"sd {f['error_sd'] if f['error_sd'] is not None else math.nan:.2f}; "
-                     f"draw mean error sd {spread.get('mean_error_sd', math.nan):.2f}")
-    lines.append(f"  all: {result['points']} points, mean "
-                 f"{result['error_mean'] if result['error_mean'] is not None else math.nan:+.2f}"
-                 f", sd {result['error_sd'] if result['error_sd'] is not None else math.nan:.2f}")
+        lines.append(f"  {name}: {f['in_range']} of {f['points']} points in range; one point "
+                     f"- BD-J mean {num(f['error_mean'], '+.2f')}, sd {num(f['error_sd'], '.2f')}")
+    lines.append(f"  all: mean {num(result['error_mean'], '+.2f')}, "
+                 f"sd {num(result['error_sd'], '.2f')}")
+    for limit, (tripped, draws) in result["false_alarms"].items():
+        lines.append(f"  false alarms at {float(limit):g} %: {tripped} of {draws} family draws "
+                     f"whose every clip has BD-J <= {QUIET_BD_J:g} %")
     return "\n".join(lines)
 
 
@@ -569,59 +726,148 @@ def check_conditions(job: dict) -> None:
     argv = job["argv"]
     start = argv.index("--buffer-ms")
     if argv[start:start + len(want)] != want:
-        raise SystemExit(f"{job['id']}: its command's conditions differ from the benchmark "
-                         f"record's ({argv[start:start + len(want)]} against {want})")
+        raise Refusal(f"{job['id']}: its command's conditions differ from the benchmark "
+                      f"record's ({argv[start:start + len(want)]} against {want})")
 
 
-def make_run(name: str, baseline: str, picks: dict, builds: dict[str, Path]) -> Path:
-    """The run directory pool_ab's coder and scorer take: the picked jobs of the baseline day,
-    each build's twin (family `<family>~<tag>`), binaries in the run, clips linked."""
-    import pool_ab
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def templates_of(baseline: str) -> dict[tuple, tuple[Path, dict]]:
+    out = {}
+    for run_dir, job in day_jobs(baseline):
+        m = FAMILY_RE.match(job["family"])
+        out[(m.group(1), SINGLE_KEY if m.group(3) else KEYED, job["input"], job["rung"])] = \
+            (run_dir, job)
+    return out
+
+
+def point_jobs(name: str, run: Path, templates: dict, points: dict[tuple, int],
+               builds: dict[str, str]) -> list[dict]:
+    """The jobs coding `points` ({(family, kind, clip): rung}) with each build ({tag: SHA-256}):
+    the baseline day's command with the binary swapped, family `<family>~<tag>`."""
+    jobs = []
+    for tag, digest in builds.items():
+        named = f"nanocodec-{tag}"
+        for (family, kind, clip), rung in sorted(points.items()):
+            run_dir, job = templates[(family, kind, clip, rung)]
+            check_conditions(job)
+            fam = f"{family}~{tag}" + (report.SINGLE_KEY_SUFFIX if kind == SINGLE_KEY else "")
+            jobs.append({**{k: v for k, v in job.items() if not k.startswith("history_")},
+                         "family": fam, "id": f"{name}/{fam}|{clip}|cbr{rung}",
+                         "argv": [f"{{BIN}}/{named}", *job["argv"][1:]],
+                         "binary_source": str(run / "bin" / named), "binary_sha256": digest,
+                         "unit": clip, "unit_order": len(jobs),
+                         "baseline_id": job["id"], "baseline_run": str(run_dir)})
+    return jobs
+
+
+def run_manifest(baseline: str, commit: str, a, manifest: dict, builds: dict[str, str]) -> dict:
+    """What a run's outcome depends on; a run taken up again must match it."""
+    return {"baseline": baseline, "baseline_commit": commit, "date": a.date,
+            "limit_pct": a.limit_pct, "builds": builds,
+            "picks": {f"{f}|{k}": p for (f, k), p in sorted(manifest["picks"].items())},
+            "windows": {"|".join(k): v for k, v in sorted(manifest["windows"].items())}}
+
+
+def make_run(run: Path, name: str, baseline: str, manifest: dict, binaries: dict[str, Path],
+             builds: dict[str, str], record: dict) -> None:
+    """The run directory pool_ab's coder and scorer take: the jobs, binaries and clip links."""
     import localscreen
-    run = ROOT / name
     (run / "stage" / "clips").mkdir(parents=True)
     (run / "series" / localscreen.SERIES).mkdir(parents=True)
     (run / "bin").mkdir()
-    templates = {}
-    for run_dir, job in day_jobs(baseline):
-        m = FAMILY_RE.match(job["family"])
-        kind = SINGLE_KEY if m.group(3) else KEYED
-        templates[(m.group(1), kind, job["input"], job["rung"])] = (run_dir, job)
-    jobs = []
-    for tag, binary in builds.items():
-        named = f"nanocodec-{tag}"
-        shutil.copy2(binary, run / "bin" / named)
-        for (family, kind), by_clip in picks.items():
-            for clip, rung in by_clip.items():
-                run_dir, job = templates[(family, kind, clip, rung)]
-                check_conditions(job)
-                fam = f"{family}~{tag}" + (report.SINGLE_KEY_SUFFIX if kind == SINGLE_KEY
-                                           else "")
-                jobs.append({**{k: v for k, v in job.items() if not k.startswith("history_")},
-                             "family": fam, "id": f"{name}/{fam}|{clip}|cbr{rung}",
-                             "argv": [f"{{BIN}}/{named}", *job["argv"][1:]],
-                             "binary_source": str(run / "bin" / named),
-                             "binary_sha256": pool_ab.devscreen.fleet.sha256(run / "bin" / named),
-                             "unit": clip, "unit_order": len(jobs),
-                             "baseline_id": job["id"], "baseline_run": str(run_dir)})
-                link = run / "stage" / "clips" / f"{clip}.yuv.zst"
-                if not link.exists():
-                    link.symlink_to((run_dir / "stage" / "clips" / f"{clip}.yuv.zst").resolve())
+    for tag, binary in binaries.items():
+        shutil.copy2(binary, run / "bin" / f"nanocodec-{tag}")
+        if file_sha256(run / "bin" / f"nanocodec-{tag}") != builds[tag]:
+            raise Refusal(f"{binary} changed while it was copied")
+    points = {(f, k, c): r for (f, k), by in manifest["picks"].items() for c, r in by.items()}
+    jobs = point_jobs(name, run, templates_of(baseline), points, builds)
+    for job in jobs:
+        link = run / "stage" / "clips" / f"{job['input']}.yuv.zst"
+        if not link.exists():
+            link.symlink_to((Path(job["baseline_run"]) / "stage" / "clips" /
+                             f"{job['input']}.yuv.zst").resolve())
     (run / "jobs.json").write_text(json.dumps(jobs, indent=0) + "\n")
-    return run
+    (run / MANIFEST).write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
 
 
-def box_minutes(picks: dict, builds: int) -> float:
-    total = 0.0
-    for (family, _kind), by_clip in picks.items():
-        preset = family.split("@")[1]
-        total += BOX_MINUTES_PER_1000.get(preset, 3.0) * len(by_clip) * 4 / 1000
-    return total * builds
+def add_followups(run: Path, name: str, baseline: str, followups: dict,
+                  builds: dict[str, str]) -> None:
+    """The follow-up points' jobs added to the run (and its manifest)."""
+    jobs = json.loads((run / "jobs.json").read_text())
+    known = {j["id"] for j in jobs}
+    new = [j for j in point_jobs(name, run, templates_of(baseline), followups, builds)
+           if j["id"] not in known]
+    for i, job in enumerate(new):
+        job["unit_order"] = len(jobs) + i
+    (run / "jobs.json").write_text(json.dumps(jobs + new, indent=0) + "\n")
+    record = json.loads((run / MANIFEST).read_text())
+    record["followups"] = {"|".join(k): r for k, r in sorted(followups.items())}
+    (run / MANIFEST).write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
+
+
+def box_minutes(jobs: list[dict]) -> float:
+    return sum(BOX_MINUTES_PER_1000.get(j["family"].split("@")[1].split("~")[0], 3.0)
+               * j["frames"] / 150 / 1000 for j in jobs)
+
+
+def dataset_tag() -> str:
+    """The held-out dataset's identity, naming the box's clip store."""
+    return hashlib.sha256(json.loads(SUBSET.read_text())["dataset"].encode()).hexdigest()[:12]
+
+
+def encode_and_score(run: Path, priority: str) -> None:
+    """The run's pending encodes on the build box, then its scores. A failure there (pool_ab
+    stops with a message, status 1) is no verdict: INCOMPLETE's status, never FAIL's."""
+    try:
+        box_encode_and_score(run, priority)
+    except SystemExit as stop:
+        if stop.code in (0, None):
+            raise
+        print(f"no verdict: the encodes or scores did not finish: {stop.code}", flush=True)
+        raise SystemExit(EXIT[INCOMPLETE]) from stop
+
+
+def box_encode_and_score(run: Path, priority: str) -> None:
+    import pool_ab
+    jobs = json.loads((run / "jobs.json").read_text())
+    clips = [{"name": j["input"], "width": j["w"], "height": j["h"],
+              "frames_available": j["frames"]} for j in {j["input"]: j for j in jobs}.values()]
+    pool_ab.encode_on_box(run, clips, LONG_FRAMES,
+                          max(MIN_BOX_MINUTES, math.ceil(box_minutes(jobs) * 2 + 4)), priority,
+                          store=BOX_STORE.format(dataset=dataset_tag()), justify=JUSTIFY)
+    pool_ab.score(run, priority, env=pool_ab.score_env(ROOT, SCORE_INDEX), root=ROOT)
+
+
+def run_points(run: Path, builds: dict[str, str]) -> dict[str, dict]:
+    """{tag: views} of the run's scored points, each bound to this run's own stream of the
+    build its manifest names: the report's loader (a refusal stops the run: no verdict), then
+    the encode's binary SHA-256 against the build's."""
+    jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
+    try:
+        points = next(iter(report.load_series(run, jobs, check_speed=False).values()), {})
+    except report.ReportRefusal as why:
+        print(f"{run.name}: refused by the report's checks: {why}", flush=True)
+        raise SystemExit(EXIT[INCOMPLETE]) from why
+    out: dict[str, dict] = {tag: {} for tag in builds}
+    for pid, p in points.items():
+        tag = FAMILY_RE.match(p["family"]).group(2)
+        if p.get("binary_sha256") != builds.get(tag):
+            print(f"{pid}: coded by {str(p.get('binary_sha256'))[:12]}, not the manifest's "
+                  f"{tag} build: left out", flush=True)
+            continue
+        out[tag][pid] = p
+    return {tag: views(side) for tag, side in out.items()}
 
 
 def stream_identity(run: Path) -> dict:
-    """Of the run's streams, how many equal the baseline day's stream of the same point (the
-    builds that coded that day: the commands reproduce the history)."""
+    """Of the run's streams, how many equal the baseline day's stream of the same point."""
     import localscreen
     jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
     coded = {r["id"]: r["stream_sha256"] for r in localscreen.read_records(
@@ -636,63 +882,128 @@ def stream_identity(run: Path) -> dict:
             "different": sorted(i for i in coded if i not in same)}
 
 
+def forget_lost_streams(run: Path) -> int:
+    """Drop the encode records of a run taken up again whose stream is gone and was never
+    scored (a stopped run's streams are removed: `run`'s cleanup, pool_ab.prune_dead_runs),
+    so the coder codes them again; returns how many."""
+    import localscreen
+    series = run / "series" / localscreen.SERIES
+    path = series / "encodes.jsonl"
+    if not path.exists():
+        return 0
+    scored = {r["id"] for r in localscreen.read_records(series / "scores.jsonl")
+              if "per_frame" in r and "refused" not in r}
+    records = localscreen.read_records(path)
+    kept = [r for r in records if r.get("id") in scored or
+            ("stream" in r and (series / r["stream"]).exists())]
+    if len(kept) != len(records):
+        path.write_text("".join(json.dumps(r) + "\n" for r in kept))
+    return len(records) - len(kept)
+
+
+def run_dir_of(name: str) -> Path:
+    if not RUN_NAME.fullmatch(name):
+        raise Refusal(f"a run name is letters, digits, '.', '_' and '-': {name!r}")
+    return ROOT / name
+
+
 def run(a) -> dict:
     import build_cache
-    import devscreen
     import pool_ab
-    baseline = resolve_baseline(a.baseline)
-    base_views = views(day_points(baseline, a.codec))
-    picks = plan(base_views, a)
-    builds = {"cand": build_cache.binary_arg(a.commit)}
+    baseline = resolve_baseline(a.baseline, a.codec)
+    commit = day_commit(baseline)
+    manifest = plan(baseline, a)
+    binaries = {"cand": build_cache.binary_arg(a.commit)}
     if a.main:
-        builds["main"] = build_cache.binary_arg(a.main)
-    encodes = sum(len(p) for p in picks.values()) * len(builds)
-    minutes = box_minutes(picks, len(builds))
-    print(f"plan: {encodes} encodes on the build box (~{minutes:.1f} box-min of work, "
-          f"untimed), scored on this PC's GPU (~{encodes * pool_ab.SCORE_S_PER_STREAM / 60:.0f}"
-          f" min); $0 beyond the shared build box", flush=True)
+        binaries["main"] = build_cache.binary_arg(a.main)
+    builds = {tag: file_sha256(b) for tag, b in binaries.items()}
+    record = run_manifest(baseline, commit, a, manifest, builds)
+    encodes = sum(len(p) for p in manifest["picks"].values()) * len(builds)
+    print(f"plan: {encodes} encodes on the build box, untimed (and a follow-up rung for each "
+          f"undecided clip), scored on this PC's GPU; $0 beyond the shared build box",
+          flush=True)
     if a.dry_run:
-        return {"plan": {f"{f}|{k}": p for (f, k), p in picks.items()}}
-    name = a.name or time.strftime(f"%Y%m%d-%H%M%S-{Path(a.commit).name[:12]}")
-    run_dir = ROOT / name
-    if not (run_dir / "jobs.json").exists():  # a run made before is taken up again
-        run_dir = make_run(name, baseline, picks, builds)
-    jobs = json.loads((run_dir / "jobs.json").read_text())
-    clips = [{"name": j["input"], "width": j["w"], "height": j["h"],
-              "frames_available": j["frames"]} for j in {j["input"]: j for j in jobs}.values()]
-    pool_ab.encode_on_box(run_dir, clips, LONG_FRAMES, max(10, math.ceil(minutes * 2 + 4)),
-                          a.priority, store=BOX_STORE, justify=JUSTIFY)
-    pool_ab.score(run_dir, a.priority, env=pool_ab.score_env(ROOT, SCORE_INDEX))
-    points = devscreen.load_points(run_dir)
-    sides = {tag: views({i: p for i, p in points.items()
-                         if FAMILY_RE.match(p["family"]).group(2) == tag}) for tag in builds}
-    result = {"candidate": str(a.commit), "main": str(a.main) if a.main else None,
-              "baseline": baseline, "date": a.date, "run": str(run_dir),
-              "clips": len({c for p in picks.values() for c in p}),
-              "streams": stream_identity(run_dir),
-              "families": judge(base_views, sides["cand"], picks, a.limit_pct,
-                                sides.get("main"))}
-    if not a.keep_streams:
-        shutil.rmtree(run_dir / "series" / "pc" / "streams", ignore_errors=True)
-        shutil.rmtree(run_dir / "bin", ignore_errors=True)
-    return result
+        return {"plan": record}
+    name = a.name or time.strftime(f"%Y%m%d-%H%M%S-{builds['cand'][:12]}")
+    run_dir = run_dir_of(name)
+    pool_ab.prune_dead_runs(ROOT)
+    if (run_dir / MANIFEST).exists():
+        kept = json.loads((run_dir / MANIFEST).read_text())
+        if {k: v for k, v in kept.items() if k != "followups"} != record:
+            raise Refusal(f"{run_dir} was made for other builds, baseline, draw or limit: "
+                          "use another --name")
+    elif run_dir.exists():
+        raise Refusal(f"{run_dir} exists without a manifest: use another --name")
+    else:
+        make_run(run_dir, name, baseline, manifest, binaries, builds, record)
+    (run_dir / pool_ab.OWNER).write_text(f"{os.getpid()}\n")
+    try:
+        base = views(day_points(baseline, a.codec))
+        forget_lost_streams(run_dir)
+        encode_and_score(run_dir, a.priority)
+        sides = run_points(run_dir, builds)
+        result = judge(base, sides["cand"], manifest, a.limit_pct, sides.get("main"))
+        followups = pending_followups(result, manifest)
+        if followups:
+            print(f"{len(followups)} undecided clips: coding their follow-up rungs", flush=True)
+            add_followups(run_dir, name, baseline, followups, builds)
+            encode_and_score(run_dir, a.priority)
+            sides = run_points(run_dir, builds)
+            result = judge(base, sides["cand"], manifest, a.limit_pct, sides.get("main"),
+                           followups)
+        result.update(candidate=str(a.commit), candidate_sha256=builds["cand"],
+                      main=str(a.main) if a.main else None,
+                      main_sha256=builds.get("main"), baseline=baseline,
+                      baseline_commit=commit, date=a.date, run=str(run_dir),
+                      clips=len({c for p in manifest["picks"].values() for c in p}),
+                      streams=stream_identity(run_dir))
+        record_outcome(result)
+        return result
+    finally:
+        if not a.keep_streams:
+            shutil.rmtree(run_dir / "series" / "pc" / "streams", ignore_errors=True)
+            shutil.rmtree(run_dir / "bin", ignore_errors=True)
+        (run_dir / pool_ab.OWNER).unlink(missing_ok=True)
 
 
-def main(argv: list[str] | None = None) -> None:
+def record_outcome(result: dict) -> None:
+    """Every run's outcome, appended (a later run never replaces an adverse one)."""
+    LEDGER.parent.mkdir(parents=True, exist_ok=True)
+    retention.ensure_entry_marker(LEDGER.parent)
+    with open(LEDGER, "a") as out:
+        out.write(json.dumps({
+            "when": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            **{k: result.get(k) for k in ("verdict", "candidate", "candidate_sha256", "main",
+                                          "baseline", "baseline_commit", "date", "limit_pct",
+                                          "expected_clips", "judged_clips", "run")},
+            "families": {f: {"verdict": v["verdict"], "over_limit": v["over_limit"],
+                             "not_judged": v["not_judged"]}
+                         for f, v in result["families"].items()}}) + "\n")
+
+
+def finite_pct(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError(f"a finite non-negative %, not {text}")
+    return value
+
+
+def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
     r = sub.add_parser("run", help="code one point per clip with a build and judge it")
     r.add_argument("--commit", required=True, help="a binary, or a commit (binary_for.sh)")
     r.add_argument("--main", help="main's binary or commit: coded at the same points (paired)")
-    r.add_argument("--name")
+    r.add_argument("--name", help="the run's name (taken up again when its manifest matches)")
     r.add_argument("--priority", choices=("landing", "research"), default="landing")
     r.add_argument("--keep-streams", action="store_true")
-    r.add_argument("--dry-run", action="store_true", help="print the plan and its size only")
+    r.add_argument("--dry-run", action="store_true", help="print the plan only")
     y = sub.add_parser("replay", help="a stored history day's points as the candidate (free)")
     y.add_argument("--day", required=True)
     y.add_argument("--main-day")
-    c = sub.add_parser("calibrate", help="one point against the full-curve BD-J, every rung")
+    c = sub.add_parser("calibrate", help="one point against the full-curve BD-J; false alarms")
     c.add_argument("--day", required=True)
+    c.add_argument("--dates", type=int, default=60, help="draw seeds replayed (false alarms)")
     for q in (r, y, c):
         q.add_argument("--baseline", default=BEST_RELEASED_DAY,
                        help=f"a day, latest or release (default {BEST_RELEASED_DAY})")
@@ -702,27 +1013,34 @@ def main(argv: list[str] | None = None) -> None:
         q.add_argument("--all", action="store_true", help="all 30 clips of the fast subset")
         q.add_argument("--date", default=datetime.datetime.now(datetime.timezone.utc)
                        .strftime("%Y-%m-%d"), help="the draw's seed (default today, UTC)")
-        q.add_argument("--limit-pct", type=float, default=LIMIT_PCT)
+        q.add_argument("--limit-pct", type=finite_pct, default=LIMIT_PCT,
+                       help=f"the per-clip limit, J %% (default {LIMIT_PCT:g})")
         q.add_argument("--no-single-key", dest="single_key", action="store_false",
-                       help="leave out the single-key (~k600) views")
+                       help="leave out the single-key (~k600) families")
         q.add_argument("--json", type=Path)
     a = p.parse_args(argv)
+    if a.clips < 1:
+        raise Refusal("--clips must be at least 1")
     if a.command == "calibrate":
         result = calibrate(a)
         print(describe_calibration(result))
+        status = 0
     else:
         result = run(a) if a.command == "run" else replay(a)
-        if "families" in result:
-            print(describe(result, a.limit_pct))
+        if "plan" in result:
+            print(json.dumps(result, indent=1))
+            status = 0
+        else:
+            print(describe(result))
             if "streams" in result:
                 s = result["streams"]
                 print(f"\nstreams identical to the baseline day's: {s['identical']} of "
                       f"{s['coded']}")
-        else:
-            print(json.dumps(result, indent=1))
+            status = EXIT[result["verdict"]]
     if a.json:
-        a.json.write_text(json.dumps(result, indent=1, default=float) + "\n")
+        a.json.write_text(json.dumps(result, indent=1, default=str) + "\n")
+    return status
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

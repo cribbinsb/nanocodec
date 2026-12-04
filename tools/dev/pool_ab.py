@@ -303,14 +303,16 @@ def copy_frames(source: Path, target: Path, size: int) -> None:
         part.unlink(missing_ok=True)
 
 
-def check_cap(where: Path, priority: str = "research") -> None:
-    """The disk floor and this tool's cap, before anything is staged: dead runs' streams are
-    pruned first; a landing candidate is never refused by the cap (only by the floor)."""
+def check_cap(where: Path, priority: str = "research", root: Path | None = None) -> None:
+    """The disk floor and the cap over the caller's runs (`root`), before anything is staged:
+    dead runs' streams are pruned first; a landing candidate is never refused by the cap (only
+    by the floor)."""
+    root = root or ROOT
     diskguard.check_disk(where)
-    prune_dead_runs()
-    used = diskguard.directory_bytes(ROOT) if ROOT.exists() else 0
+    prune_dead_runs(root)
+    used = diskguard.directory_bytes(root) if root.exists() else 0
     if used > DISK_CAP_BYTES:
-        why = (f"{ROOT} holds {used / 1e9:.1f} GB, over the {DISK_CAP_BYTES / 1e9:.0f} GB "
+        why = (f"{root} holds {used / 1e9:.1f} GB, over the {DISK_CAP_BYTES / 1e9:.0f} GB "
                "cap (live runs' streams)")
         if priority == "landing":
             print(f"note: {why}; a landing candidate goes on", flush=True)
@@ -318,12 +320,13 @@ def check_cap(where: Path, priority: str = "research") -> None:
         raise SystemExit(f"refused: {why}: wait for them to be judged")
 
 
-def prune_dead_runs() -> None:
-    """Remove the streams, binaries and staging of runs whose owner process is gone (judged
-    runs drop theirs at judge time): their jobs, scores and result stay."""
-    if not ROOT.exists():
+def prune_dead_runs(root: Path | None = None) -> None:
+    """Remove the streams, binaries and staging of the runs under `root` whose owner process
+    is gone (judged runs drop theirs at judge time): their jobs, scores and result stay."""
+    root = root or ROOT
+    if not root.exists():
         return
-    for run in ROOT.iterdir():
+    for run in root.iterdir():
         owner = run / OWNER
         if not owner.exists():
             continue
@@ -501,9 +504,11 @@ def wait_quiet(priority: str = "research") -> None:
         time.sleep(QUIET_POLL_S)
 
 
-def score(run: Path, priority: str = "research", env: dict[str, str] | None = None) -> None:
+def score(run: Path, priority: str = "research", env: dict[str, str] | None = None,
+          root: Path | None = None) -> None:
     """The screens' local scorer over the run, CHUNK clips a pass, in a capped scope (`env`:
-    the scorer's environment, default `score_env()`)."""
+    the scorer's environment, default `score_env()`; `root`: the caller's runs, whose dead
+    runs are pruned and whose size is capped)."""
     records = localscreen.read_records(run / "series" / localscreen.SERIES / "encodes.jsonl")
     by_clip: dict[str, list[str]] = {}
     for r in records:
@@ -517,7 +522,7 @@ def score(run: Path, priority: str = "research", env: dict[str, str] | None = No
 
     def one(index: int) -> None:
         wait_quiet(priority)
-        check_cap(run, priority)
+        check_cap(run, priority, root)
         ids = [i for c in chunks[index] for i in by_clip[c]]
         with ScorerTurn(priority):
             score_chunk(run, jobs, chunks[index], ids, tag=f"c{index}", env=env)

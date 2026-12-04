@@ -520,6 +520,13 @@ evicted_by = ["curvecheck"]
 cap_gb = 0.2  # one row a scored stream; entries of removed runs go at each refresh
 
 [[keep]]
+path = "bench/curvecheck"
+class = "durable"
+reader = "tools/bench/curvecheck.py LEDGER: every curve check run's outcome, appended (a changed seed or limit never replaces an adverse result)"
+regen = "not regenerable: the record of past verdicts"
+evicted_by = []
+
+[[keep]]
 path = "cache/score-refs"
 class = "cache"
 reader = "tools/bench/refcache.py (pool_ab's scoring passes): each clip's first frames decoded once, raw, keyed by the compressed clip's SHA-256 and the bytes kept"
