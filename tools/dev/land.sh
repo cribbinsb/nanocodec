@@ -231,8 +231,7 @@ conditions_notice() {  # conditions_notice BASE LANDED
 # waits behind other agents' builds for the shared slots.
 cargo_shim() {
     shim_dir=$(mktemp -d "${TMPDIR:-/tmp}/nanocodec-land-XXXXXX")
-    # (and the target's copy of land.sh this run was started from: run_target_lander)
-    trap 'rm -rf -- "$shim_dir" ${NC_LAND_EXEC_DIR:+"$NC_LAND_EXEC_DIR"}' EXIT
+    trap 'rm -rf -- "$shim_dir"' EXIT
     ln -s "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cargo-capped.sh" "$shim_dir/cargo"
     export PATH="$shim_dir:$PATH" NC_BUILD_RESERVED=1
 }
@@ -242,26 +241,39 @@ die() { printf 'land: %s\n' "$*" >&2; exit 1; }
 # Every landing runs the TARGET's land.sh, whichever copy was started (external review
 # 2026-12-04, 4th: a worktree's old copy keeps running the functions it loaded even after its
 # rebase rewrites the file, so a branch opened before the review gate landed without one).
-# This copy differs from the target's: it runs the target's (with its cargo-capped.sh beside
-# it) in this worktree, unless the target's predates this mechanism (the landing that
-# installs it). A pre-gate copy never gets here: the landing guards refuse it
-# (land_lander.py).
+# The target is resolved once to a commit; its land.sh is read from that commit once, into a
+# file this process makes and removes, and compared there (5th review: `git show | grep -q`
+# under pipefail failed whenever git took SIGPIPE, and the lander then ran its own copy).
+# Equal to this copy: carry on (so the target's copy, run below, recognises itself by content,
+# not by an inherited flag). Read but older than this mechanism (the landing that installs
+# it): carry on with this copy. Otherwise run it, with that commit's cargo-capped.sh beside
+# it, in this worktree as a child, and exit with its status. Any git read error is fatal. A
+# pre-gate copy never gets here: the landing guards refuse it (land_lander.py).
 run_target_lander() {
-    [[ -z "${NC_LAND_EXEC_DIR:-}" ]] || return 0  # already the target's copy
-    local target=${NC_LAND_TARGET:-main} dir
-    git cat-file -e "refs/heads/$target:tools/dev/land.sh" 2>/dev/null || return 0
-    git show "refs/heads/$target:tools/dev/land.sh" | cmp -s - "${BASH_SOURCE[0]}" && return 0
-    if ! git show "refs/heads/$target:tools/dev/land.sh" | grep -q '^run_target_lander()'; then
-        printf '== %s'"'"'s land.sh predates running the target'"'"'s copy: using this one\n' "$target"
-        return 0
+    local target=${NC_LAND_TARGET:-main} sha entry status=0
+    sha=$(git rev-parse --verify --quiet "refs/heads/$target^{commit}") ||
+        die "cannot resolve the target $target"
+    entry=$(git ls-tree "$sha" -- tools/dev/land.sh) || die "cannot read $target ($sha)"
+    [[ -n "$entry" ]] || return 0  # the target has no lander at all
+    lander_dir=$(mktemp -d "${TMPDIR:-/tmp}/nanocodec-land-exec-XXXXXX")
+    trap 'rm -rf -- "$lander_dir"' EXIT
+    git show "$sha:tools/dev/land.sh" >"$lander_dir/land.sh" ||
+        die "cannot read $target's land.sh ($sha)"
+    if cmp -s "$lander_dir/land.sh" "${BASH_SOURCE[0]}"; then
+        rm -rf -- "$lander_dir"; trap - EXIT; return 0
     fi
-    dir=$(mktemp -d "${TMPDIR:-/tmp}/nanocodec-land-exec-XXXXXX")
-    git show "refs/heads/$target:tools/dev/land.sh" >"$dir/land.sh"
-    git show "refs/heads/$target:tools/dev/cargo-capped.sh" >"$dir/cargo-capped.sh"
-    chmod +x "$dir/cargo-capped.sh"
+    if ! grep -q '^run_target_lander()' "$lander_dir/land.sh"; then
+        printf '== %s'"'"'s land.sh (%s) predates running the target'"'"'s copy: using this one\n' \
+            "$target" "${sha:0:9}"
+        rm -rf -- "$lander_dir"; trap - EXIT; return 0
+    fi
+    git show "$sha:tools/dev/cargo-capped.sh" >"$lander_dir/cargo-capped.sh" ||
+        die "cannot read $target's cargo-capped.sh ($sha)"
+    chmod +x "$lander_dir/cargo-capped.sh"
     printf '== this land.sh is not %s'"'"'s: running %s'"'"'s copy (%s)\n' "$target" "$target" \
-        "$(git rev-parse --short=9 "refs/heads/$target")"
-    NC_LAND_EXEC_DIR=$dir exec bash "$dir/land.sh" "$@"
+        "${sha:0:9}"
+    bash "$lander_dir/land.sh" "$@" || status=$?
+    exit "$status"  # the EXIT trap removes lander_dir
 }
 
 # Whether HEAD's message has a `Reverts:` trailer (git's own trailer parsing, not a text

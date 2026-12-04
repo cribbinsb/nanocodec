@@ -6,8 +6,8 @@
 Why (external review 2026-12-04, 4th): agents ran their own worktree's land.sh. A branch
 opened before the review gate landed starts the OLD shell functions; its automatic rebase
 rewrites the files on disk, but bash keeps executing the functions it loaded, and the old
-version swaps the target with no review check. land.sh now re-executes the target's copy
-of itself, but a pre-gate copy never does that.
+version swaps the target with no review check. land.sh now runs the target's copy of itself
+(run_target_lander), but a pre-gate copy never does that.
 
 What a pre-gate lander still does, after its rebase, is run its guards from disk:
 land_stale_tree.py, land_guard.py and land_priced.py, which are then the target's copies
@@ -18,7 +18,9 @@ nothing changes.
 
 The guarantee is therefore: a lander that predates the gate, from a branch made before it,
 cannot land unless the candidate itself changes one of those three guard files (then the
-candidate's copy runs). Bumping LANDER_TOKEN (here and in land.sh together) makes every
+candidate's copy runs). Not covered: a lander started before the gate was installed (it runs
+the guards on its first attempt only: drain running landings when installing it), and copies
+before af40be30e, which only warned on a guard failure. Bumping LANDER_TOKEN (here and in land.sh together) makes every
 older gate-aware copy refused the same way. All agents share one account: an agent who
 deliberately exports the token defeats it; this stops mistakes, not forgery.
 """

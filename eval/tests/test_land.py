@@ -482,14 +482,32 @@ def test_the_supported_entry_point_refuses_an_unreviewed_stale_branch(toy):
 
 
 def test_a_gate_aware_copy_that_is_not_the_targets_runs_the_targets(toy):
-    _, repo, env = toy
+    """5th review: `git show | grep -q` under pipefail misread the target's land.sh as
+    pre-gate whenever git took SIGPIPE (5 in 12 reads of the real 57 KB script), and the
+    lander ran its own copy. The target's copy is padded here so that happened every time.
+    The launcher owns its temporary copy: a directory named by an inherited environment
+    variable is never deleted."""
+    tmp, repo, env = toy
+    lander = repo / "tools/dev/land.sh"
+    lander.write_text(lander.read_text() + "# padding\n" * 200_000)
+    commit_all(repo, env, "a large target lander")
     tree = branch(toy, "outdated", "f_o")
     lander = tree / "tools/dev/land.sh"
     lander.write_text(lander.read_text() + "# an older copy\n")
     commit_all(tree, env, "outdated lander")
+    inherited = tmp / "inherited"
+    inherited.mkdir()
+    (inherited / "keep").write_text("not the lander's")
+    env["NC_LAND_EXEC_DIR"] = str(inherited)
+    scratch = tmp / "tmpdir"
+    scratch.mkdir()
+    env["TMPDIR"] = str(scratch)
     [result] = land(toy, [tree])
     assert result.returncode == 0, result.stdout
-    assert "this land.sh is not integ's: running integ's copy" in result.stdout
+    assert "this land.sh is not integ's: running integ's copy" in result.stdout, result.stdout
+    assert "predates" not in result.stdout
+    assert (inherited / "keep").exists()
+    assert not list(scratch.glob("nanocodec-land-exec-*"))  # the launcher removed its copy
 
 
 def test_land_sh_exports_the_token_the_guards_expect():
