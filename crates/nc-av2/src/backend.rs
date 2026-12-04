@@ -286,8 +286,9 @@ pub struct Av2Backend {
     /// `av2.keyframe_step_permille` step factor for fixed-QP key frames.
     key_qindex_offset: Option<i32>,
     coder: Option<BlockCoder>,
-    /// The last finished frame's coded blocks (`coded_skip_share`).
-    finished_blocks: Option<crate::block_state::BlockState>,
+    /// The last finished frame's share of coded units that skipped their
+    /// residual (`coded_skip_share`).
+    finished_skip_share: f32,
     /// The frame's `FramePlan::lambda_scale` (1 unless planned past qindex
     /// 255).
     lambda_scale: f32,
