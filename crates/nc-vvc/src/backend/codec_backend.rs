@@ -190,6 +190,7 @@ impl CodecBackend for VvcBackend {
             sao_outcome: nc_encoder::OutcomeTracker::default(),
             filter_usage: None,
             repeat_block: None,
+            kept_leaf: None,
             key_intra_search: params.key_intra_search(),
             shape_modes: params.shape_inherited_modes.round() as usize,
             leaf_modes: [None; LEAF_SIZES],
@@ -498,6 +499,12 @@ impl CodecBackend for VvcBackend {
 
     fn last_cu_skipped(&self) -> bool {
         self.last_leaf_skipped()
+    }
+
+    fn kept_leaf(&self, block: &Block) -> nc_encoder::KeptLeaf {
+        self.kept_leaf
+            .filter(|&(at, _)| at == (block.x, block.y))
+            .map_or_else(nc_encoder::KeptLeaf::default, |(_, kept)| kept)
     }
 
     /// A static skip is a CU at the zero vector with no residual, a skip CU

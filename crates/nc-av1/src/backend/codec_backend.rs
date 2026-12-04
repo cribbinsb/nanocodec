@@ -326,7 +326,7 @@ impl CodecBackend for Av1Backend {
             leaf_choices: LeafChoiceSlots::default(),
             encoder_info: None,
             max_bitrate_bps: None,
-            luma_copy: None,
+            kept_leaf: None,
             refresh: None,
             shave_min_zero_run: params.shave_min_zero_run.round() as usize,
             chroma_skip_sad_num: params.chroma_skip_sad_num.round() as u32,
@@ -793,9 +793,14 @@ impl CodecBackend for Av1Backend {
         self.random.is_none() && self.held_reference().is_none()
     }
 
+    fn kept_leaf(&self, block: &Block) -> nc_encoder::KeptLeaf {
+        self.kept_leaf
+            .filter(|&(at, _)| at == (block.x, block.y))
+            .map_or_else(nc_encoder::KeptLeaf::default, |(_, kept)| kept)
+    }
+
     fn copied_reference(&self, block: &Block) -> bool {
-        // A held reference's prediction is not a copy of the engine's.
-        self.luma_copy == Some((block.x, block.y)) && self.held_reference().is_none()
+        self.kept_leaf(block).zero_copy()
     }
 
     /// The AC dead zones at the planned step (`Quantizers::zero_limits`).
@@ -982,7 +987,7 @@ impl CodecBackend for Av1Backend {
         self.scratch.planned_luma = None;
         self.scratch.key_tx_ranking = None;
         self.still_skipped = None;
-        self.luma_copy = None;
+        self.kept_leaf = None;
         self.last_coded = None;
         // Key frames start from the default CDFs; inter frames from those
         // `LAST_FRAME` saved (`load_cdfs`, AV1 §5.9.2). No block information

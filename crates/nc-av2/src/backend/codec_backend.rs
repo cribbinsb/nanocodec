@@ -762,6 +762,14 @@ impl CodecBackend for Av2Backend {
         self.coder().end_node_trial();
     }
 
+    fn kept_leaf(&self, block: &Block) -> nc_encoder::KeptLeaf {
+        self.coder
+            .as_ref()
+            .map_or_else(nc_encoder::KeptLeaf::default, |coder| {
+                coder.kept_leaf((block.x, block.y))
+            })
+    }
+
     fn last_cu_skipped(&self) -> bool {
         self.coder
             .as_ref()

@@ -76,7 +76,7 @@ struct Snapshot {
     /// The symbols the trial logged (a snapshot taken after it only).
     symbols: SymbolTail,
     current: Option<CurrentBlock>,
-    luma_copy: Option<(usize, usize)>,
+    kept_leaf: Option<((usize, usize), nc_encoder::KeptLeaf)>,
     /// The block `last_block_skipped` reads.
     last_coded: Option<(usize, usize)>,
     /// Before a trial: its parent's summary so far; kept: the kept coding's.
@@ -186,7 +186,7 @@ impl Av1Backend {
         self.segments.save_rect(block, &mut snapshot.segment_ids);
         snapshot.delta_q.clone_from(&self.delta_q);
         snapshot.current = self.current;
-        snapshot.luma_copy = self.luma_copy;
+        snapshot.kept_leaf = self.kept_leaf;
         snapshot.last_coded = self.last_coded;
         snapshot.block = Some(*block);
     }
@@ -222,7 +222,7 @@ impl Av1Backend {
         self.delta_q.clone_from(&snapshot.delta_q);
         self.writer.restore_after(snapshot.mark, &snapshot.symbols);
         self.current = snapshot.current;
-        self.luma_copy = snapshot.luma_copy;
+        self.kept_leaf = snapshot.kept_leaf;
         self.last_coded = snapshot.last_coded;
         self.drop_block_caches();
     }

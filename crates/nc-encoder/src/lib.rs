@@ -153,8 +153,8 @@ mod zero_residual;
 
 pub use backend::{
     BlockDecision, CodecBackend, DEFAULT_LOOP_FILTER_REACH, FilterWork, FinalCandidate, FramePlan,
-    FrameType, NodeTrialParts, NodeTrialSummary, PictureUse, PredictionMode, ReferenceChoice,
-    SkipPlanes, SpatialLayerFrame,
+    FrameType, KeptInter, KeptLeaf, NodeTrialParts, NodeTrialSummary, PictureUse, PredictionMode,
+    ReferenceChoice, SkipPlanes, SpatialLayerFrame,
 };
 pub use block_error::{block_sse, block_sse_rect, quadrant_sse};
 pub use cdef_model::{

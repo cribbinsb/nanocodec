@@ -157,6 +157,47 @@ pub enum FinalCandidate {
     Intra,
 }
 
+/// What the kept coding of one leaf made of it
+/// ([`CodecBackend::kept_leaf`]): the facts the codec knows as it codes the
+/// leaf, after any refinement of its own, from which the engine derives
+/// what it needs once ([`KeptLeaf::zero_copy`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KeptLeaf {
+    /// The inter prediction; `None` for an intra leaf.
+    pub inter: Option<KeptInter>,
+    /// Whether any luma residual was coded.
+    pub luma_residual: bool,
+    /// Whether any chroma residual was coded.
+    pub chroma_residual: bool,
+}
+
+/// The inter prediction of a [`KeptLeaf`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptInter {
+    /// Whether the leaf is predicted from the primary reference alone, at
+    /// one vector over the whole leaf, as a translation of its samples (not
+    /// a second reference, compound, warped or scaled prediction).
+    pub primary: bool,
+    /// The final vector (after any refinement the codec makes past the
+    /// engine's decision), in the engine's quarter samples, a finer
+    /// component rounded away from zero (a vector off zero is never
+    /// reported as zero); with several vectors, the first.
+    pub mv: Mv,
+}
+
+impl KeptLeaf {
+    /// Whether the leaf's luma is the primary reference's at the zero
+    /// vector, before the loop filters: predicted from it alone at the
+    /// zero vector, no luma residual. The one derivation of "a zero-vector
+    /// copy" the engine's readers take (the static evidence's neighbours,
+    /// and the reuse term once it moves off `copied_reference`).
+    #[must_use]
+    pub fn zero_copy(&self) -> bool {
+        matches!(self.inter, Some(KeptInter { primary: true, mv }) if mv == Mv::ZERO)
+            && !self.luma_residual
+    }
+}
+
 /// Everything the engine decided about one leaf block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockDecision {
@@ -1157,12 +1198,25 @@ pub trait CodecBackend {
         false
     }
 
+    /// What the [`CodecBackend::encode_block`] just made of leaf `block`
+    /// coded ([`KeptLeaf`]): its final prediction and whether it coded a
+    /// residual per plane, read right after that call from the state the
+    /// coding left (no recomputation). Required, with no default: every
+    /// engine reader of a coded leaf's facts depends on it, and a default
+    /// silently half-enabled the static evidence's neighbours on the codecs
+    /// that kept it (HEVC, VP9, VVC, AV2 reported no copies; 2026-12-04).
+    fn kept_leaf(&self, block: &Block) -> KeptLeaf;
+
     /// Whether the [`CodecBackend::encode_block`] just made of inter `block`
     /// left its luma an exact copy of the primary reference at the zero
     /// vector (zero motion, no luma residual), before the loop filters. The
     /// engine's reuse term then keeps the block's measured error instead
     /// of measuring it again (`reuse.rs`). The default reports no copies,
-    /// which is always correct, only slower.
+    /// which is always correct, only slower. Interim: a second notion
+    /// beside [`CodecBackend::kept_leaf`]'s [`KeptLeaf::zero_copy`]; the
+    /// reuse term moves onto that (stream-changing on VP9, VVC and AV2, to
+    /// be measured) and this is then deleted
+    /// (docs/handoff/static-detect.md, "Kept leaves").
     fn copied_reference(&self, block: &Block) -> bool {
         let _ = block;
         false

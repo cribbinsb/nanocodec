@@ -629,6 +629,9 @@ pub(crate) struct BlockCoder {
     node_trials: node_trial::NodeTrials,
     /// The block last coded is an inter block without residual.
     last_inter_skipped: bool,
+    /// What the block last coded was coded as (`CodecBackend::kept_leaf`),
+    /// by position.
+    kept_leaf: Option<((usize, usize), nc_encoder::KeptLeaf)>,
     /// The block armed as a skip, with its vector ([`Self::arm_skip`]):
     /// its coding writes syntax and records state only.
     armed_skip: Option<((usize, usize), (i32, i32))>,
@@ -733,6 +736,7 @@ impl BlockCoder {
             deferred: Vec::new(),
             node_trials: node_trial::NodeTrials::default(),
             last_inter_skipped: false,
+            kept_leaf: None,
             armed_skip: None,
         })
     }
@@ -1295,6 +1299,18 @@ pub(crate) fn pixel_step(qindex: u8) -> f64 {
 fn cdef_model_step(qindex: u8) -> f32 {
     const Q3_PER_AV1_STEP: f32 = 8.0;
     transform::quantizer_step_q3(qindex) as f32 / Q3_PER_AV1_STEP
+}
+
+/// An AV2 vector `(row, col)` in eighths as the engine's quarter samples
+/// for [`nc_encoder::KeptInter::mv`]: an odd eighth rounds away from zero,
+/// so a vector off zero is never reported as zero.
+fn kept_engine_mv((row, col): (i32, i32)) -> nc_encoder::Mv {
+    const EIGHTHS_PER_QUARTER: i32 = 2;
+    let quarter = |eighths: i32| ((eighths + eighths.signum()) / EIGHTHS_PER_QUARTER) as i16;
+    nc_encoder::Mv {
+        x: quarter(col),
+        y: quarter(row),
+    }
 }
 
 #[cfg(test)]

@@ -297,4 +297,12 @@ impl BlockCoder {
     pub fn last_block_skipped(&self) -> bool {
         self.last_inter_skipped
     }
+
+    /// `CodecBackend::kept_leaf`: what the block at `position` was coded as
+    /// when it was the block last coded; the default otherwise.
+    pub fn kept_leaf(&self, position: (usize, usize)) -> nc_encoder::KeptLeaf {
+        self.kept_leaf
+            .filter(|&(at, _)| at == position)
+            .map_or_else(nc_encoder::KeptLeaf::default, |(_, kept)| kept)
+    }
 }

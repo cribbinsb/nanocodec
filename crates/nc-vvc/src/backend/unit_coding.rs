@@ -58,6 +58,25 @@ impl VvcBackend {
             )
         });
         let skip = merged && !coded.any();
+        // The kept coding's facts, from the CU's motion (one vector into
+        // reference 0, the primary; an affine model is not a translation)
+        // and its transform units' coded planes.
+        let units = coded.as_slice();
+        let kept = nc_encoder::KeptLeaf {
+            inter: motion.as_ref().map(|motion| match motion {
+                Motion::Vector(mv) => nc_encoder::KeptInter {
+                    primary: ref_idx == 0,
+                    mv: kept_engine_mv(*mv),
+                },
+                Motion::Affine(model) => nc_encoder::KeptInter {
+                    primary: false,
+                    mv: kept_engine_mv(model.cp[0]),
+                },
+            }),
+            luma_residual: units.iter().any(|(_, planes)| planes[0]),
+            chroma_residual: units.iter().any(|(_, planes)| planes[1] || planes[2]),
+        };
+        self.kept_leaf = Some(((block.x, block.y), kept));
         self.items.push(syntax::Item::Leaf {
             contexts: p.contexts(),
             coding: syntax::Coding {
@@ -494,4 +513,19 @@ pub(super) struct TransformSearch {
     pub(super) mts: bool,
     /// `lfnst_idx` (`vvc.lfnst_*`).
     pub(super) lfnst: bool,
+}
+
+/// A coded VVC vector (1/16 samples) in engine quarter samples for
+/// [`nc_encoder::KeptInter::mv`]: a finer component rounds away from zero,
+/// so a vector off zero is never reported as zero.
+fn kept_engine_mv(mv: Mv16) -> Mv {
+    const PER_QUARTER: i32 = 4;
+    let quarter = |v: i32| {
+        let magnitude = (v.abs() + PER_QUARTER - 1) / PER_QUARTER;
+        i16::try_from(v.signum() * magnitude).unwrap_or(if v < 0 { i16::MIN } else { i16::MAX })
+    };
+    Mv {
+        x: quarter(mv.x),
+        y: quarter(mv.y),
+    }
 }

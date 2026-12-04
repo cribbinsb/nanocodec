@@ -442,6 +442,9 @@ pub struct VvcBackend {
     /// The CU of a repeat frame `try_static_skip` accepted
     /// (`CodecBackend::arm_skip`), coded next with no residual.
     repeat_block: Option<(usize, usize)>,
+    /// What the CU last recorded was coded as (`CodecBackend::kept_leaf`),
+    /// by position.
+    kept_leaf: Option<((usize, usize), nc_encoder::KeptLeaf)>,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
     /// Key shapes' parts (`vvc.shape_inherited_modes`): directions

@@ -252,6 +252,7 @@ impl CodecBackend for HevcBackend {
             key_intra: InterIntraSearch::key(&params),
             early_merge: None,
             still_skipped: None,
+            kept_leaf: None,
             encoder_info: None,
             scratch: RefCell::default(),
             level_store: RefCell::default(),
@@ -698,6 +699,12 @@ impl CodecBackend for HevcBackend {
     /// None under the syntax stress test, which draws its own decisions.
     fn takes_static_skips(&self) -> bool {
         self.random.is_none()
+    }
+
+    fn kept_leaf(&self, block: &Block) -> nc_encoder::KeptLeaf {
+        self.kept_leaf
+            .filter(|&(at, _)| at == (block.x, block.y))
+            .map_or_else(nc_encoder::KeptLeaf::default, |(_, kept)| kept)
     }
 
     /// A static skip is a merge CU at the zero vector with no residual

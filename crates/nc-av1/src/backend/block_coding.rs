@@ -7,7 +7,7 @@ use super::mode_syntax::{CompoundInterMode, InterMode, intra_inter_context, skip
 use super::p_intra::InterFrameIntra;
 use super::prediction::{CodedPrediction, Prediction, WarpedPrediction};
 use super::residual::PlaneResidual;
-use super::{Av1Backend, TxMode, luma_copy_at, to_av1_mv};
+use super::{Av1Backend, TxMode, to_av1_mv, to_engine_mv};
 use crate::cfl::ChromaFromLuma;
 use crate::intra::LumaIntra;
 use crate::modeinfo::{Av1Mv, InterRefs, MI_LOG2, ModeInfo};
@@ -108,15 +108,8 @@ impl Av1Backend {
             self.write_tx_size(block, is_inter, skip, tx_split, above, left);
         }
         self.write_residuals(block, &residuals, skip, &luma_leaves, &info, intra_mode);
-        self.luma_copy = match *coded {
-            CodedPrediction::Single { mv, .. } if !info.is_last2_only() => {
-                luma_copy_at(block, Some(mv), &residuals[0], &luma_leaves)
-            }
-            CodedPrediction::Intra(_) => luma_copy_at(block, None, &residuals[0], &luma_leaves),
-            CodedPrediction::Single { .. }
-            | CodedPrediction::Compound(_)
-            | CodedPrediction::Warped(_) => None,
-        };
+        let kept = self.kept_facts(coded, info.is_last2_only(), &residuals, &luma_leaves);
+        self.kept_leaf = Some(((block.x, block.y), kept));
         if let Some(compound) = compound {
             self.grids.mode_info.fill_mv2(
                 block.y >> MI_LOG2,
@@ -292,6 +285,40 @@ impl Av1Backend {
                     }
                 }
             }
+        }
+    }
+}
+
+impl Av1Backend {
+    /// The kept coding's facts (`CodecBackend::kept_leaf`): primary is
+    /// `LAST_FRAME` alone (`last2`: `LAST2_FRAME`), translated, not against
+    /// a held (scaled) reference; a luma residual is a coded coefficient or
+    /// a transform tree.
+    fn kept_facts(
+        &self,
+        coded: &CodedPrediction<'_>,
+        last2: bool,
+        residuals: &[PlaneResidual; 3],
+        luma_leaves: &LumaLeaves,
+    ) -> nc_encoder::KeptLeaf {
+        let kept = |primary, mv| {
+            Some(nc_encoder::KeptInter {
+                primary,
+                mv: to_engine_mv(mv),
+            })
+        };
+        let inter = match *coded {
+            CodedPrediction::Single { mv, .. } => {
+                kept(!last2 && self.held_reference().is_none(), mv)
+            }
+            CodedPrediction::Compound(compound) => kept(false, compound.mvs[0]),
+            CodedPrediction::Warped(warped) => kept(false, warped.mv),
+            CodedPrediction::Intra(_) => None,
+        };
+        nc_encoder::KeptLeaf {
+            inter,
+            luma_residual: residuals[0].eob != 0 || !luma_leaves.is_empty(),
+            chroma_residual: residuals[1].eob != 0 || residuals[2].eob != 0,
         }
     }
 }

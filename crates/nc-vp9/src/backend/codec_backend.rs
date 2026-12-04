@@ -11,7 +11,7 @@ use super::residual_skip::{QUAD_SADS, ResidualDrop, TrialPlanes};
 use super::{
     AC_Q_PER_SAMPLE_STEP, ArmedSkip, BLOCK_QP_LOG2, ContextUse, DEFAULT_PARAMS,
     KEY_STEP_SCALE_DENOMINATOR, LeafPrediction, MAX_BLOCK_AREA, MAX_BLOCK_SAMPLES, MAX_TX_AREA,
-    MAX_TX_BLOCKS, QINDEX_MAX, QuantizerMode, RATE_MODEL, Scratch,
+    MAX_TX_BLOCKS, MV_PER_ENGINE_MV, QINDEX_MAX, QuantizerMode, RATE_MODEL, Scratch,
     THREE_LAYER_S0_MIN_SEGMENT_OFFSET, VISIBLE_MULTIPLE, Vp9Backend, Vp9LeafChoices, coded_size,
     final_cost, node_trial, scaled_qindex,
 };
@@ -228,6 +228,7 @@ impl CodecBackend for Vp9Backend {
             dsp: nc_dsp::Dsp::new(),
             node_trials: node_trial::NodeTrials::default(),
             last_block_skipped: false,
+            kept_leaf: None,
             armed_skip: None,
             skip_prediction: None,
             filter_effort: FilterEffort::FULL,
@@ -651,6 +652,12 @@ impl CodecBackend for Vp9Backend {
         Some(self.nearest_vector(block))
     }
 
+    fn kept_leaf(&self, block: &Block) -> nc_encoder::KeptLeaf {
+        self.kept_leaf
+            .filter(|&(at, _)| at == (block.x, block.y))
+            .map_or_else(nc_encoder::KeptLeaf::default, |(_, kept)| kept)
+    }
+
     /// None under the syntax stress test, which draws its own decisions.
     fn takes_static_skips(&self) -> bool {
         self.random.is_none()
@@ -1052,6 +1059,8 @@ impl CodecBackend for Vp9Backend {
             segment_predicted,
             filter: inter.map_or(nc_dsp::Vp9Filter::Regular, |(_, _, _, filter)| filter),
         };
+        let kept = self.kept_facts(inter.map(|(_, mv, _, _)| mv), secondary_ref);
+        self.kept_leaf = Some(((block.x, block.y), kept));
         let coded_inter = inter.map(|(_, mv, _, filter)| (mv, filter));
         self.coded_choices = Some(Vp9LeafChoices::coded(tx, coded_inter, intra_modes));
         self.write_mode_info(row, col, &info, inter.map(|(_, _, refs, _)| refs));
@@ -1269,5 +1278,37 @@ impl Vp9Backend {
             sums.add_rows(&self.dsp, source, recon, band(row));
             self.grids.frame_chroma_error_ratio = sums.ratio();
         }
+    }
+}
+
+impl Vp9Backend {
+    /// The kept coding's facts (`CodecBackend::kept_leaf`), from the coded
+    /// vector `mv` (after the 1/8 refinement; `None`: intra) and transform
+    /// blocks: the primary reference is `LAST_FRAME` (not `secondary`) at
+    /// this layer's own size (not a held lower layer).
+    fn kept_facts(&self, mv: Option<crate::types::Mv>, secondary: bool) -> nc_encoder::KeptLeaf {
+        let primary = !secondary && self.active_reference().0.is_none();
+        let coded = |luma: bool| {
+            (self.scratch.coded.iter()).any(|c| c.eob_nonzero && (c.plane == PlaneIndex::Y) == luma)
+        };
+        nc_encoder::KeptLeaf {
+            inter: mv.map(|mv| nc_encoder::KeptInter {
+                primary,
+                mv: kept_engine_mv(mv),
+            }),
+            luma_residual: coded(true),
+            chroma_residual: coded(false),
+        }
+    }
+}
+
+/// A coded VP9 vector in engine quarter samples for
+/// [`nc_encoder::KeptInter::mv`]: an odd (1/8) component rounds away from
+/// zero, so a refined vector one eighth off zero is never reported as zero.
+fn kept_engine_mv(mv: crate::types::Mv) -> EngineMv {
+    let quarter = |eighths: i32| ((eighths + eighths.signum()) / MV_PER_ENGINE_MV) as i16;
+    EngineMv {
+        x: quarter(mv.col),
+        y: quarter(mv.row),
     }
 }

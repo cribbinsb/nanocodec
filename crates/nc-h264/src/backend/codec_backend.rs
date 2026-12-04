@@ -29,8 +29,8 @@ use nc_dsp::Dsp;
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, DecisionParams, EncoderConfig, FramePlan,
-    FrameType, Mv, PredictionMode, QuantParams, ReferenceChoice, RowFilter, long_term_slot,
-    reference_slots, uses_long_term_slot,
+    FrameType, KeptInter, KeptLeaf, Mv, PredictionMode, QuantParams, ReferenceChoice, RowFilter,
+    long_term_slot, reference_slots, uses_long_term_slot,
 };
 
 impl CodecBackend for H264Backend {
@@ -444,6 +444,22 @@ impl CodecBackend for H264Backend {
                 }
             }
         }
+    }
+
+    /// From the macroblock's record: `ref_idx_l0`, its four 8x8 vectors
+    /// and `CodedBlockPattern` (§7.4.5).
+    fn kept_leaf(&self, block: &Block) -> KeptLeaf {
+        let (col, row) = Self::mb_index(block);
+        self.mbs[row * self.params.mb_cols + col]
+            .as_ref()
+            .map_or_else(KeptLeaf::default, |mb| KeptLeaf {
+                inter: (!mb.is_intra()).then(|| KeptInter {
+                    primary: mb.ref_idx == 0 && mb.mvs.iter().all(|&mv| mv == mb.mvs[0]),
+                    mv: mb.mvs[0],
+                }),
+                luma_residual: mb.cbp_luma != 0,
+                chroma_residual: mb.cbp_chroma != 0,
+            })
     }
 
     fn copied_reference(&self, block: &Block) -> bool {

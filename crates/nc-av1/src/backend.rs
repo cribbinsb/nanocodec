@@ -36,13 +36,11 @@ use crate::tx_type::IntraLumaTypes;
 use delta_q::DeltaQ;
 use leaf_choices::LeafChoiceSlots;
 use loop_filters::{CdefFrameChoice, CdefPass, RestorationState};
-use luma_tx::LumaLeaf;
 use nc_common::PlaneIndex;
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_dsp::{Av1TxType, CdefSource, Dsp};
 use prediction::CachedLuma;
 use references::{BackendSpatial, LayerGrids};
-use residual::PlaneResidual;
 use segments::SegmentCoding;
 use std::rc::Rc;
 use stress::RandomSyntax;
@@ -356,9 +354,9 @@ pub struct Av1Backend {
     /// The peak rate under rate control, for the sequence header's level
     /// (`CodecBackend::set_stream_rate`).
     max_bitrate_bps: Option<u64>,
-    /// The block [`CodecBackend::encode_block`] last coded as a copy of the
-    /// reference's luma (zero motion, no luma residual), by position.
-    luma_copy: Option<(usize, usize)>,
+    /// What [`CodecBackend::encode_block`] last coded (`kept_leaf`), by
+    /// position.
+    kept_leaf: Option<((usize, usize), nc_encoder::KeptLeaf)>,
     /// This frame's intra-refresh window (`nc_encoder::FrameContext::refresh`):
     /// the inter-frame intra search keeps DC on its dirty edge.
     refresh: Option<RefreshWindow>,
@@ -1325,18 +1323,6 @@ const MIN_RECT_NODE_LOG2: u8 = 4;
 
 /// Largest side (log2) of a block that may use chroma from luma.
 const CFL_MAX_LOG2: u8 = 5;
-
-/// The position of `block` if it copies the reference's luma: inter (at
-/// `mv`) with zero motion and no luma residual (`luma`, transform `leaves`).
-fn luma_copy_at(
-    block: &Block,
-    mv: Option<Av1Mv>,
-    luma: &PlaneResidual,
-    leaves: &[LumaLeaf],
-) -> Option<(usize, usize)> {
-    let copy = mv == Some(Av1Mv::default()) && luma.eob == 0 && leaves.is_empty();
-    copy.then_some((block.x, block.y))
-}
 
 fn to_av1_mv(mv: Mv) -> Av1Mv {
     valid_av1_mv(mv).expect("mode decision chooses only vectors within AV1's range")

@@ -6,9 +6,10 @@ use super::pixels::{
     transfer_chroma_reconstruction,
 };
 use super::{
-    BlockCoder, CHROMA_WHOLE_SAMPLE, Coded, InterBlock, LUMA, MotionSyntax, Quantisation,
-    RANDOM_SKIP_CHANCE, RANDOM_SKIP_MODE_CHANCE, SKIP_ESTIMATE_AREA, SKIP_MODE_FILTER, Signal,
-    block_edges, choose_signalling, codable_pair, skipped_layout,
+    BlockCoder, CHROMA_WHOLE_SAMPLE, Coded, InterBlock, LUMA, MotionSyntax, PRIMARY_RANK,
+    Quantisation, RANDOM_SKIP_CHANCE, RANDOM_SKIP_MODE_CHANCE, SKIP_ESTIMATE_AREA,
+    SKIP_MODE_FILTER, Signal, block_edges, choose_signalling, codable_pair, kept_engine_mv,
+    skipped_layout,
 };
 use crate::block_state::BlockInfo;
 use crate::interp_filter;
@@ -130,6 +131,27 @@ impl BlockCoder {
         }
         self.leaf_choices.end_block();
         self.last_inter_skipped = skip;
+        // The kept coding's facts: one vector into the primary rank (skip
+        // mode is a compound pair), and the coded planes.
+        let inter = match block.signal {
+            Signal::Single { mv, .. } => nc_encoder::KeptInter {
+                primary: block.reference == PRIMARY_RANK,
+                mv: kept_engine_mv(mv),
+            },
+            Signal::Skip { pair, .. } => nc_encoder::KeptInter {
+                primary: false,
+                mv: kept_engine_mv(pair.0),
+            },
+        };
+        let residual = |planes: &[usize]| {
+            chosen.is_some_and(|(coded, _)| planes.iter().any(|&p| !coded.plane_is_zero(p)))
+        };
+        let kept = nc_encoder::KeptLeaf {
+            inter: Some(inter),
+            luma_residual: residual(&[LUMA]),
+            chroma_residual: residual(&[1, 2]),
+        };
+        self.kept_leaf = Some(((x, y), kept));
         self.commit_delta_q(size, skip);
         let layout = chosen.map_or_else(
             || skipped_layout(size.ilog2(), self.lossless()),

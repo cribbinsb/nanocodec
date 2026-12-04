@@ -1399,6 +1399,9 @@ mod tests {
             _: &mut Picture,
         ) {
         }
+        fn kept_leaf(&self, _: &Block) -> crate::backend::KeptLeaf {
+            crate::backend::KeptLeaf::default()
+        }
         fn end_frame(&mut self) -> Vec<u8> {
             Vec::new()
         }

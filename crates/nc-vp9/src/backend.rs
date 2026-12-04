@@ -538,6 +538,9 @@ pub struct Vp9Backend {
     /// Whether the block last coded is an inter block without residual
     /// predicted from a candidate vector (`CodecBackend::last_cu_skipped`).
     last_block_skipped: bool,
+    /// What the block last coded was coded as (`CodecBackend::kept_leaf`),
+    /// by position.
+    kept_leaf: Option<((usize, usize), nc_encoder::KeptLeaf)>,
     /// The block armed as a skip (`CodecBackend::arm_skip`), coded next
     /// with no residual.
     armed_skip: Option<ArmedSkip>,

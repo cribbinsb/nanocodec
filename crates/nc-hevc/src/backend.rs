@@ -384,6 +384,9 @@ pub struct HevcBackend {
     /// The CU `try_static_skip` accepted: the next `encode_block` codes it
     /// with no residual.
     still_skipped: Option<(usize, usize)>,
+    /// What the CU last recorded was coded as (`CodecBackend::kept_leaf`),
+    /// by position.
+    kept_leaf: Option<((usize, usize), nc_encoder::KeptLeaf)>,
     /// The encoder information SEI RBSP written after every IRAP
     /// picture's parameter sets (`CodecBackend::set_encoder_info`).
     encoder_info: Option<Vec<u8>>,
@@ -1170,6 +1173,17 @@ impl HevcBackend {
         cell.depth = LOG2_CTB as u8 - block.log2_size();
         cell.cu = self.next_cu;
         self.next_cu += 1;
+        // The kept coding's facts, from the cell and units just made: list
+        // 0 alone into `ref_idx` 0 is the primary reference.
+        let kept = nc_encoder::KeptLeaf {
+            inter: (!cell.intra).then_some(nc_encoder::KeptInter {
+                primary: cell.ref_idx == 0 && cell.l1.is_none(),
+                mv: cell.mv,
+            }),
+            luma_residual: tus.iter().any(|tu| tu.luma.coded),
+            chroma_residual: tus.iter().any(|tu| tu.cb.coded || tu.cr.coded),
+        };
+        self.kept_leaf = Some(((block.x, block.y), kept));
         self.grid.fill(block.x, block.y, block.size(), cell);
         // List 1's AMVP list derives from the neighbours just changed.
         self.l1_amvp = None;

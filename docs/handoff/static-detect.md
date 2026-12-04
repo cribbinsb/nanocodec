@@ -1792,3 +1792,29 @@ Decision shares on MEVA veryfast with the gates (464505e95 base): static search 
   Jetson counters.
 - The tool for all of the above: `tools/dev/frame_cost.py run --labels` (decision shares per
   frame class), with both arms built the same way.
+
+## Kept leaves (2026-12-04)
+
+`CodecBackend::kept_leaf` (required, no default): what the codec coded for the leaf it just
+encoded, from the state its coding left (no recomputation): the inter prediction
+(`KeptInter`: from the primary reference alone as a translation, and the final vector after
+any codec refinement, a finer component rounded away from zero), and whether luma and chroma
+coded a residual. The engine derives a zero-vector copy once (`KeptLeaf::zero_copy`).
+Per codec: H.264 from the macroblock record (`ref_idx`, the four 8x8 vectors, CBP); HEVC
+from `record_cu` (the cell and its transform units); VVC from `push_leaf` (an affine CU is
+not primary); AV1 from `code_block` (`LAST_FRAME` alone, not warped, not against a held
+reference); VP9 from the coded vector after its 1/8 refinement (a held lower spatial layer
+is not primary); AV2 from `record_inter` (skip mode is a compound pair, not primary).
+Test: `crates/nc-cli/tests/kept_leaf.rs` (every backend, four cases).
+
+Why: a default (`copied_reference` false) silently half-enabled the refined fast path's
+neighbour evidence on HEVC, VP9, VVC and AV2 (frame_cost, 573b0c59e: neighbours refused
+70-87 % of the static area of the static clips there against 1-2 % on H.264).
+
+Not carried: the selected prediction's luma SSE. No codec keeps it from the kept coding
+(mode decision measures it and discards it); carrying it would add work to the coding path.
+
+Follow-up (open): the reuse term still reads `copied_reference` (H.264 and AV1 only). Moving
+it onto `kept_leaf().zero_copy()` changes streams on VP9, VVC and AV2 (HEVC's copy report
+was stream-neutral, rate-control.md "Copy reports"): to be measured; then delete
+`copied_reference`.

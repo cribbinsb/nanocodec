@@ -72,6 +72,14 @@ impl BlockCoder {
         self.leaf_choices.coded_layout(layout);
         self.leaf_choices.end_block();
         self.last_inter_skipped = false;
+        self.kept_leaf = Some((
+            (x, y),
+            nc_encoder::KeptLeaf {
+                inter: None,
+                luma_residual: !coded.plane_is_zero(0),
+                chroma_residual: !coded.plane_is_zero(1) || !coded.plane_is_zero(2),
+            },
+        ));
         self.commit_delta_q(size, false);
         if !in_recon {
             store_block(&self.quantizer.dsp, recon, (x, y), size, &coded);
