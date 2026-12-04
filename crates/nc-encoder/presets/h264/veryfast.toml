@@ -55,7 +55,6 @@ layers.adaptive_max_camera_jitter = 2
 nonbase.decision.subpel_half_only = 1
 nonbase.analysis.window_half_width = 1
 nonbase.decision.intra_gate_variance = 1024
-rate.cadence_scale = 1
 # The Fastest levers; Jetson time each on top of the others (jfps, chart
 # timing clips, 600 kbps rung), J_real alone vs h264-faster (k 0, proxy-4,
 # 60 f: ranking only).
@@ -70,12 +69,6 @@ h264.partition_search = 0
 # Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # Reuse term off: time -2.5%, J -0.2% (static_recovery still passes).
 persist.reuse = 0
-# Inter zero-residual bound 1.25x, as fast and faster (was 2x; 3x before 2026-11-21):
-# 2026-12-01 nceval.quick (draw 2026-12-01, base aa1b33be3, k 0.349) IMPROVES THE FRONT,
-# 60 clips, score mean -0.95, upper bound -0.30; dJ -2.80 %, CPU +3.91 % c8i / +6.30 % c8g
-# (score -1.44 / -0.60). 1.0 (the uniform value) did not pass: upper bound +0.32, CPU
-# +5.78 % c8i / +9.09 % c8g.
-h264.inter_zero_luma_scale = 1.25
 
 # H.264 Faster's jointly tuned decision values (2026-11-12), screened for this
 # preset on 2026-11-14 (equal-CPU study h264-fastest-eq-2026-11-14, trial #4):
@@ -169,7 +162,6 @@ rate.key_cap_frames_first = 0
 rate.first_key_keep_loan = 0
 rate.first_key_cold_learn_damp = 0
 rate.first_key_refine_qp = 0
-rate.first_key_bits_per_pixel = 0.0738
 
 # The I_NxN gates are the shared λ-scaled gate every rung takes (DEFAULT_PARAMS
 # decision.intra_split_lambdas 0.651; the fixed SATD gate pins it made inert went with it), with
@@ -206,7 +198,19 @@ analysis.quadrant_min_sad_per_pixel = 0
 # (frame_cost 2026-12-03, docs/handoff/fast-analysis.md "Predictive search").
 analysis.predict = 0
 
-# Non-monotone: decision.early_skip (on at medium and slow) stays off here: not screened, since
-# the next slower rung, fast, does not improve with it (its comment). Fast loop 2026-12-04
-# (16 clips, instructions): score -0.91 [-2.63, +0.58].
-decision.early_skip = 0
+# The skip test before the plan (decision.early_skip, the codec default) is on from veryfast
+# to slow, with medium's rate.cadence_scale (1.4), rate.first_key_bits_per_pixel (0) and
+# h264.inter_zero_luma_scale (1.0) inherited (uniform settings): with fast's earlier values
+# (1.0, 0.072, 1.25) early accepts on a near-static clip left the reconstruction stale and
+# the controller re-spent the saved bits on one cadence-boost frame (pool_meva_hospital_g301
+# dJ +5.78 %; each value alone at medium's removes part, all three remove it: -0.84 %).
+# Fast loops 2026-12-04 (16 clips, instructions, early_skip and the three values against
+# the earlier rung): veryfast -3.36 [-7.16, -0.32], faster -2.59 [-5.50, -0.29], fast -2.56
+# [-4.74, -0.81]. c8i screen 2026-12-04 (63 clips, main 4e98c8b89, early skip and the three
+# values against this rung as shipped): IMPROVES THE FRONT, dJ -1.72 %, dCPU -2.62 %, score -2.63 [-4.10, -1.31] (adoption
+# mean -2.48, upper bound -1.34; hard check -2.82).
+# Attribution (fast loops): the three values alone bring the quality (dJ -0.2 to -1.7 %, CPU
+# +0.6 to +0.9 %), early skip alone the CPU (instructions -5 to -7 %); neither passes alone.
+# Known cost: the dark slow-motion call (vc1k ..._darklight_720x1280_30_3684123115, a
+# flat-curve clip) loses +3.7 to +5.1 % J from rate.cadence_scale 1.4, the reason for the old
+# pin ("lost here on worst-1% windows"): accepted for the 63-clip gain and the uniform value.

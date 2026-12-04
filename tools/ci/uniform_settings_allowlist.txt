@@ -73,10 +73,11 @@ codecs decision.cu_price_intra_lambdas medium hevc
 codecs decision.cu_price_intra_lambdas slow hevc
 codecs decision.cu_price_intra_lambdas slower hevc
 codecs decision.cu_price_intra_lambdas veryslow hevc
-codecs decision.early_skip fast hevc,vvc
-codecs decision.early_skip faster hevc,vvc
+codecs decision.early_skip fast h264,hevc,vvc
+codecs decision.early_skip faster h264,hevc,vvc
 codecs decision.early_skip medium h264,vvc
 codecs decision.early_skip slow h264
+codecs decision.early_skip veryfast h264
 codecs decision.exact_finalists veryfast av1
 codecs decision.exact_rank_margin fast av1,vvc
 codecs decision.exact_rank_margin faster av1,hevc,vvc
@@ -563,14 +564,13 @@ codecs rate.cadence_scale faster av2,h264,vp9
 codecs rate.cadence_scale medium h264
 codecs rate.cadence_scale slow h264
 codecs rate.cadence_scale slower h264
-codecs rate.cadence_scale veryfast h264,vp9
+codecs rate.cadence_scale veryfast av1
 codecs rate.cadence_startup_base_boost fast av2,hevc,vvc
 codecs rate.cadence_startup_base_boost faster av2,hevc,vvc
 codecs rate.cadence_startup_base_boost medium av2,hevc,vvc
 codecs rate.cadence_startup_base_boost slow av2,hevc,vvc
 codecs rate.cadence_startup_base_boost slower av2,hevc,vvc
-codecs rate.first_key_bits_per_pixel fast h264
-codecs rate.first_key_bits_per_pixel faster h264,vp9
+codecs rate.first_key_bits_per_pixel faster vp9
 codecs rate.first_key_bits_per_pixel veryfast h264
 codecs rate.first_key_boost_scale fast av2
 codecs rate.first_key_boost_scale faster av2
@@ -696,7 +696,6 @@ ladder analysis.zero_gate_shift_nonbase vvc
 ladder decision.codec_fullpel_probe_min_lambdas av1
 ladder decision.codec_subpel_seed_lambdas av1
 ladder decision.codec_subpel_seed_lambdas vvc
-ladder decision.early_skip h264
 ladder decision.final_margin_lambdas vvc
 ladder decision.intra_split_key_scale h264
 ladder decision.nonbase_min_quantizer h264

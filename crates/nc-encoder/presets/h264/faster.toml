@@ -7,7 +7,6 @@
 # The wider chroma zero bound (h264.inter_zero_chroma_scale) passed 150 f
 # but decays chroma over long GOPs, so it stays at 1.
 quant.trellis = 0
-h264.inter_zero_luma_scale = 1.25
 decision.subpel_quarter_needs_half_move = 1
 # The Default's speed levers before its quality set (2026-11-10), pinned so
 # this preset's streams do not move with the Default.
@@ -46,9 +45,6 @@ nonbase.decision.intra_gate_variance = 1024
 # faster dJ -0.18 %, stage 1 +0.14 on +1.1 % time with identical instructions (timing noise);
 # fast IMPROVES -0.19 [-0.30, -0.08], dJ -0.19 %. Medium and slower already deblock them.
 # Inherited from the engine and codec defaults since 2026-12-03: no pin.
-# The Default's QP cadence scale 1.4 (2026-11-11) lost here on worst-1%
-# windows (held-out / VAL); Fast keeps the engine's.
-rate.cadence_scale = 1
 # Default dropped its motion-search shortcuts (2026-11-14, fixed-qp program); this preset keeps them.
 analysis.static_sad_per_pixel = 0.5
 analysis.one_position_sad_per_pixel = 0.8333334
@@ -132,7 +128,6 @@ key.h264.intra8x8_all_modes = 0
 decision.intra_split_key_scale = 1
 key.h264.deblock_alpha_offset = 0
 key.h264.deblock_beta_offset = 0
-rate.first_key_bits_per_pixel = 0.072
 # The per-quadrant motion search (H.264 Default and slower rungs, 2026-12-02)
 # stays off until this rung is screened (docs/handoff/hierarchical-p.md
 # "Quadrant search").
@@ -143,7 +138,19 @@ analysis.quadrant_min_sad_per_pixel = 0
 # (frame_cost 2026-12-03, docs/handoff/fast-analysis.md "Predictive search").
 analysis.predict = 0
 
-# Non-monotone: decision.early_skip (on at medium and slow) stays off here: not screened, since
-# the next slower rung, fast, does not improve with it (its comment). Fast loop 2026-12-04
-# (16 clips, instructions): score -1.55 [-3.55, +0.11].
-decision.early_skip = 0
+# The skip test before the plan (decision.early_skip, the codec default) is on from veryfast
+# to slow, with medium's rate.cadence_scale (1.4), rate.first_key_bits_per_pixel (0) and
+# h264.inter_zero_luma_scale (1.0) inherited (uniform settings): with fast's earlier values
+# (1.0, 0.072, 1.25) early accepts on a near-static clip left the reconstruction stale and
+# the controller re-spent the saved bits on one cadence-boost frame (pool_meva_hospital_g301
+# dJ +5.78 %; each value alone at medium's removes part, all three remove it: -0.84 %).
+# Fast loops 2026-12-04 (16 clips, instructions, early_skip and the three values against
+# the earlier rung): veryfast -3.36 [-7.16, -0.32], faster -2.59 [-5.50, -0.29], fast -2.56
+# [-4.74, -0.81]. c8i screen 2026-12-04 (63 clips, main 4e98c8b89, early skip and the three
+# values against this rung as shipped): IMPROVES, dJ -1.02 %, dCPU -3.17 %, score -1.92 [-2.99, -0.97] (adoption mean
+# -1.79, upper bound -0.98; hard check -1.41).
+# Attribution (fast loops): the three values alone bring the quality (dJ -0.2 to -1.7 %, CPU
+# +0.6 to +0.9 %), early skip alone the CPU (instructions -5 to -7 %); neither passes alone.
+# Known cost: the dark slow-motion call (vc1k ..._darklight_720x1280_30_3684123115, a
+# flat-curve clip) loses +3.7 to +5.1 % J from rate.cadence_scale 1.4, the reason for the old
+# pin ("lost here on worst-1% windows"): accepted for the 63-clip gain and the uniform value.
