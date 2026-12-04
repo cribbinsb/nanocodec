@@ -311,11 +311,11 @@ impl H264Backend {
             .sum()
     }
 
-    /// The `P_Skip` vector of a static candidate, leaving the 16x16
-    /// prediction uncomputed unless the skip vector is that prediction:
-    /// accepted static skips never need it (-0.6M instructions per static
-    /// 1080x720 P frame). Only the static path uses this; elsewhere the
-    /// prediction is needed anyway and computing both at once is cheaper.
+    /// The `P_Skip` vector of a skip-test candidate, with the 16x16
+    /// prediction and the reference index's bits cached beside it: a block
+    /// the test declines is decided next and reads them from the cache
+    /// (`predicted_vectors`) instead of deriving the neighbours again.
+    /// Measured (callgrind, 2026-12-04, early skip on): see the commit.
     pub(super) fn static_skip_mv(&self, block: &Block) -> Mv {
         let index = Self::mb_index(block);
         if let Some(cache) = self.predicted.get()
@@ -323,17 +323,11 @@ impl H264Backend {
         {
             return cache.skip;
         }
-        let nb = self.neighbours(block);
-        let mut mvp = None;
-        let skip = skip_mv_from(&nb, || *mvp.insert(predict_16x16(&nb, 0)));
-        self.predicted.set(Some(PredictionCache {
-            index,
-            ref_idx: 0,
-            skip,
-            mvp,
-            ref_idx_bits: None,
-        }));
-        skip
+        self.compute_predicted_vectors(block);
+        self.predicted
+            .get()
+            .expect("compute_predicted_vectors caches its vectors")
+            .skip
     }
 
     /// The prediction of `planes` of macroblock `block` at `mv`, written
