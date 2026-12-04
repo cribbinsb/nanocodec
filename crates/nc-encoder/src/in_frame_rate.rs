@@ -126,6 +126,9 @@ struct Settings {
 struct Past {
     /// Actual bits of each superblock.
     bits: Vec<f64>,
+    /// Their sum, taken once when the coding finished: every watch test of
+    /// the frames after it reads it.
+    total: f64,
     /// Analysis complexity of each superblock.
     weights: Vec<f64>,
     /// The frame's quantizer step.
@@ -154,7 +157,10 @@ pub(crate) struct FrameStart {
 #[derive(Debug)]
 struct Coding {
     kind: usize,
-    /// Predicted share of the frame's bits by the end of each superblock.
+    /// Watched units in the frame.
+    units: usize,
+    /// Predicted share of the frame's bits by the end of each superblock;
+    /// empty when the coding is not steered (nothing reads it then).
     cumulative: Vec<f64>,
     /// Predicted bits of the frame at the starting offset.
     predicted: f64,
@@ -291,18 +297,12 @@ impl InFrameRate {
         } else {
             0.
         };
-        let past_total: f64 = past.bits.iter().sum();
-        let mut total = 0.;
-        let cumulative = normalised(&self.weights)
-            .iter()
-            .enumerate()
-            .map(|(unit, &c)| {
-                let share = past.bits.get(unit).map_or(0., |b| b / past_total.max(1.));
-                total += blend * share + (1. - blend) * c;
-                total
-            })
-            .collect();
         let steer = (frame.steerable && units >= STEER_MIN_UNITS).then_some(self.settings.steer);
+        let cumulative = if steer.is_some() {
+            cumulative_shares(&self.weights, past, blend)
+        } else {
+            Vec::new()
+        };
         let (initial, predicted) = match steer {
             Some(steer) if steer.proactive_correction.is_some() => {
                 let from_past = past_size(past, &self.weights, frame.step, steer.exponent);
@@ -315,6 +315,7 @@ impl InFrameRate {
         };
         self.coding = Some(Coding {
             kind,
+            units,
             cumulative,
             predicted,
             room: frame.room,
@@ -343,14 +344,14 @@ impl InFrameRate {
         };
         c.bits.push((coded - c.last).max(0.));
         c.last = coded;
+        let Some(steer) = c.steer else {
+            return;
+        };
         let done_share = c.cumulative.get(unit).copied().unwrap_or(1.);
         let spent = coded - c.start;
         if done_share <= 0. || done_share >= 1. {
             return;
         }
-        let Some(steer) = c.steer else {
-            return;
-        };
         let pace = (spent / (done_share * c.predicted)).max(f64::MIN_POSITIVE);
         let projected_rest = (1. - done_share) * c.predicted * pace;
         let allowed_rest = steer.aim * c.room - spent;
@@ -379,9 +380,10 @@ impl InFrameRate {
         self.finished = self
             .coding
             .take()
-            .filter(|c| c.bits.len() == c.cumulative.len())
+            .filter(|c| c.bits.len() == c.units)
             .map(|c| {
                 let past = Past {
+                    total: c.bits.iter().sum(),
                     bits: c.bits,
                     weights: c.weights,
                     step: c.step,
@@ -421,7 +423,7 @@ fn past_frame_size(past: &Past, step: f64, exponent: f64) -> f64 {
     if past.step <= 0. || step <= 0. {
         return 0.;
     }
-    past.bits.iter().sum::<f64>() * (past.step / step).powf(exponent)
+    past.total * (past.step / step).powf(exponent)
 }
 
 /// QP units that scale a frame's bits down by `ratio` under `exponent`.
@@ -486,13 +488,29 @@ fn cell_activity_spatial(moments: BlockMoments) -> f32 {
 }
 
 /// `weights` scaled to sum to 1 (equal shares when they sum to nothing).
-fn normalised(weights: &[f64]) -> Vec<f64> {
-    let total: f64 = weights.iter().sum();
-    if total > 0. {
-        weights.iter().map(|w| w / total).collect()
-    } else {
-        vec![1. / weights.len() as f64; weights.len()]
-    }
+/// The predicted share of a frame's bits by the end of each unit: each
+/// unit's share of the complexity `weights` (equal shares when they sum to
+/// 0), blended by `blend` with its share of the `past` frame's bits. Written
+/// in one pass, with the operations of the separate normalisation it
+/// replaced in the same order, so the shares are bit-identical.
+fn cumulative_shares(weights: &[f64], past: &Past, blend: f64) -> Vec<f64> {
+    let weight_total: f64 = weights.iter().sum();
+    let equal = 1. / weights.len() as f64;
+    let mut total = 0.;
+    weights
+        .iter()
+        .enumerate()
+        .map(|(unit, &weight)| {
+            let c = if weight_total > 0. {
+                weight / weight_total
+            } else {
+                equal
+            };
+            let share = past.bits.get(unit).map_or(0., |b| b / past.total.max(1.));
+            total += blend * share + (1. - blend) * c;
+            total
+        })
+        .collect()
 }
 
 #[cfg(test)]
