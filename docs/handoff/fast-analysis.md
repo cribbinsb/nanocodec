@@ -1206,7 +1206,11 @@ rate and zero-bound values; c8i 63 clips: veryfast -2.63 [-4.10, -1.31], faster 
   the test function's own code (static_skip_test, 0.17-0.31 M a frame), plus the analysis
   search reads for a moving candidate (0.2-0.4 M). On moving clips early skip still costs
   +1.6 % (T0) / +2.6 % (T2) instructions where it declines (veryfast ducks), against +3.3 /
-  +6.0 % before. Data: worktree early-skip-cost remote-out/{prof,rest,hosp,hv}.
+  +6.0 % before. Line profile (profiling build, T2 veryfast ducks): search_bypassed about 0.12 M a
+  frame, asked twice for a skip-run join (may_offer_static, then still_offer), the square
+  gate 0.03 M, Displacement::of 0.01 M: about 75 instructions a macroblock; the next exact cut
+  is asking search_bypassed once per block (about 0.04 M, 0.13 %). Raw profiles deleted at
+  cleanup; frame_cost reproduces them in minutes.
 
 ### State at 2026-12-03 09:45: on main, HEVC faster and fast pinned; what the next agent does
 
