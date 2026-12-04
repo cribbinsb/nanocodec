@@ -121,6 +121,10 @@ macro_rules! inert_hooks {
         }
 
         fn mv_seeds(&mut self, _: &$crate::Block, _: &mut Vec<$crate::Mv>) {}
+
+        fn planner_leaf_bits(&self) -> f32 {
+            0.0
+        }
     };
     (static_skips) => {
         fn skip_vector(&mut self, _: &$crate::Block, _: usize) -> Option<$crate::Mv> {

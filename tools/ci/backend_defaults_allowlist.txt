@@ -30,7 +30,6 @@ REUSE_PLANNED_LUMA_STATS  # R: H.264, HEVC, VVC to implement or state (exact spe
 reuse_planned_luma_stats  # F: with REUSE_PLANNED_LUMA_STATS
 ranking_vectors  # K: derived from skip_vector and mv_candidates (a backend may fuse them)
 prefer_cached_inter  # D: HEVC-only acceptance heuristic, to move into the engine or go
-planner_leaf_bits  # R: H.264, HEVC to implement (planner per-leaf bits)
 partition_bits  # R: H.264 to price its 8x8 split
 partition_shapes  # F: empty is the answer without RECTANGULAR_LEAVES
 intra_leaf_cost  # R: H.264 to implement (planner.intra_plan = 2)

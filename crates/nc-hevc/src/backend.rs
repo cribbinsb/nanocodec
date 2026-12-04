@@ -791,6 +791,10 @@ nc_encoder::param_group! {
 /// ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with its measured reason. Kept in
 /// this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // Unscreened: 2026-12-04 hook implemented, effect not yet measured. HEVC prices its
+    // cheapest inter leaf for the planner since 2026-12-04 (`planner_leaf_bits`, as VVC);
+    // until screened every preset plans as before, with no leaf bits.
+    ("planner.leaf_bits_estimate", 0.0),
     // Measured: CBR Default, 2026-11-11 (predates the idea ledger): QP cadence 1.2x the
     // engine's (`rate.cadence_scale`; the hidden `RateModel::cadence_scale` until 2026-12-04),
     // re-tuned once MS-SSIM was scored on every frame instead of every 4th (which saw mostly

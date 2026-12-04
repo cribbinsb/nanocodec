@@ -1077,7 +1077,8 @@ impl<B: CodecBackend> Planner<'_, B> {
     }
 
     /// Mode and vector bits charged to every leaf: `planner.leaf_bits` when
-    /// set, else the backend's estimate. Without them the leaf cost is
+    /// set, else the backend's estimate (`planner.leaf_bits_estimate` 1),
+    /// else none. Without them the leaf cost is
     /// distortion plus partition bits only, and codecs whose partition
     /// symbols are dear next to split neighbours (VP9, AV1) split where one
     /// block would pay: VP9 `pan_bdd_00cef86b` at 250 kbps coded 2% of its
@@ -1091,8 +1092,10 @@ impl<B: CodecBackend> Planner<'_, B> {
         *self.leaf_bits.get_or_init(|| {
             if self.params.leaf_bits > 0.0 {
                 self.params.leaf_bits
-            } else {
+            } else if self.params.leaf_bits_estimate >= 0.5 {
                 self.backend.planner_leaf_bits()
+            } else {
+                0.0
             }
         })
     }

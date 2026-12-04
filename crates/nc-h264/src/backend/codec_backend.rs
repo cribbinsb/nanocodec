@@ -408,6 +408,14 @@ impl CodecBackend for H264Backend {
         f32::from(self.qp) / QP_MAX as f32
     }
 
+    /// Nothing to weigh: the engine's leaf is the macroblock, the
+    /// superblock itself (`min_block_log2` = `superblock_log2`), so the
+    /// planner never splits on H.264; its 8x8 partitions come through
+    /// `sub_block_motion`, priced by the macroblock's own mode decision.
+    fn planner_leaf_bits(&self) -> f32 {
+        0.0
+    }
+
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
         let predicted = self.predicted_vectors(block);
         out.extend(predicted.skip);

@@ -15,7 +15,10 @@ param_group! {
             "multiple of the split symbol's bits: higher splits less",
         /// See `Planner::leaf_bits`.
         leaf_bits: 0.0, [0.0, 64.0],
-            "mode and vector bits charged to every planned inter leaf (0 = the backend's estimate): higher splits less, as each extra block pays its signalling",
+            "mode and vector bits charged to every planned inter leaf (0 = the backend's estimate, `planner.leaf_bits_estimate`): higher splits less, as each extra block pays its signalling",
+        /// See `Planner::leaf_bits`.
+        leaf_bits_estimate: 1.0, [0.0, 1.0],
+            "1 charges every planned inter leaf the backend's estimate of its cheapest signalling (`CodecBackend::planner_leaf_bits`) where `planner.leaf_bits` is 0; 0 charges nothing",
         /// See `Planner::distortion`.
         dc_bits: 4.0, [0.0, 256.0],
             "bits a leaf's mean residual costs to code, in planner λ: its mean error counts as distortion up to this cost (0 = free, SVT's variance): higher splits less where coarse quantisation leaves block means uncoded",

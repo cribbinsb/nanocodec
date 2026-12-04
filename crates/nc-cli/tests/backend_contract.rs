@@ -14,6 +14,8 @@
 //!   inter frame planned past its largest quantizer in fewer bytes than at
 //!   that quantizer: the planned step reaches its decisions and levels.
 //!   Every backend takes it.
+//! - A backend whose planner can split a superblock prices its cheapest
+//!   inter leaf for the planner (`planner_leaf_bits` above 0).
 use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, Encoder, EncoderConfig, FramePlan,
@@ -223,10 +225,36 @@ fn headroom_reaches_the_coding<B: CodecBackend>(codec: Codec) {
     );
 }
 
+fn prices_its_cheapest_leaf<B: CodecBackend>(codec: Codec) {
+    let mut backend = B::new(&config(codec, ParamOverrides::default())).unwrap();
+    let side = 1usize << backend.superblock_log2();
+    let flat = ramps(side, 0);
+    let mut key = Picture::new(side, side, 64).unwrap();
+    code_frame(
+        &mut backend,
+        (0, codec, 1.),
+        PredictionMode::IntraDc,
+        (&flat, None),
+        &mut key,
+    );
+    backend.begin_frame(&FramePlan {
+        index: 1,
+        frame_type: FrameType::Inter,
+        quantizer: max_quantizer(codec) / 2,
+        references: nc_encoder::FrameReferences::FLAT,
+        lambda_scale: 1.,
+        block_qp: false,
+    });
+    if backend.superblock_log2() > backend.min_block_log2() {
+        assert!(backend.planner_leaf_bits() > 0.0, "{codec:?}");
+    }
+}
+
 fn check<B: CodecBackend>(codec: Codec) {
     refuses_what_it_lacks::<B>(codec);
     codes_without_reaching_a_backstop::<B>(codec);
     headroom_reaches_the_coding::<B>(codec);
+    prices_its_cheapest_leaf::<B>(codec);
 }
 
 #[test]
