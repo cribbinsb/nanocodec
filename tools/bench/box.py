@@ -666,6 +666,24 @@ def next_unit(inbox: Path) -> tuple[str, list[dict]] | None:
     return None
 
 
+def screen_of(jobs: list[dict]) -> str:
+    """The screen (run) a unit's jobs belong to: their ids' prefix before `/` (the pool's
+    job ids are `<run>/<family>|<clip>|<rate>`), else before the first `|`."""
+    first = jobs[0]["id"] if jobs else ""
+    return first.split("/", 1)[0] if "/" in first else first.split("|", 1)[0]
+
+
+def next_screen(inbox: Path) -> str | None:
+    """The screen of the next unit in the inbox, None when it is empty (an idle box references
+    anyway)."""
+    for unit in sorted(inbox.glob("unit-*.json")):
+        try:
+            return screen_of(json.loads(unit.read_text()))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return None
+    return None
+
+
 class Interrupted(Exception):
     """A spot interruption notice: stop taking work."""
 
@@ -695,6 +713,13 @@ class Server:
                     time.sleep(INBOX_POLL_S)
                     continue
                 self.run_unit(*unit)
+                if screen_of(unit[1]) != next_screen(self.a.inbox):
+                    # the last jobs of this screen's unit settle now, not after the next
+                    # screen's unit: a job settles only once a reference pair follows it, and
+                    # until 2026-12-03 the next pair came REFERENCE_EVERY jobs or
+                    # REFERENCE_MAX_S into the other screen's work, so a finished screen's
+                    # request waited 10-18 min on a busy pool to be routed
+                    self.reference()
         except Interrupted as notice:
             self.log.write(json.dumps({"interrupted": str(notice), "seq": self.done}) + "\n")
             print(f"interrupted: {notice}", flush=True)
