@@ -125,6 +125,40 @@ def table(dump: Path, name: str, columns: tuple[str, ...]) -> dict[str, np.ndarr
             if (dump / name / f"{c}.npy").exists()}
 
 
+#: IVF file and frame header sizes (AV1 streams).
+IVF_HEADER, IVF_FRAME_HEADER = 32, 12
+#: H.264 NAL unit types of a coded slice (non-IDR, IDR), Rec. ITU-T H.264 Table 7-1.
+H264_SLICES = (1, 5)
+
+
+def stream_frame_bytes(data: bytes) -> np.ndarray:
+    """Bytes of each coded frame of a stream, in coding order: IVF frame headers (AV1), or an
+    H.264 Annex B stream split before each slice whose first_mb_in_slice is 0 (one slice a
+    frame; a parameter set or SEI counts with the frame after it)."""
+    if data[:4] == b"DKIF":
+        sizes, pos = [], IVF_HEADER
+        while pos + IVF_FRAME_HEADER <= len(data):
+            size = int.from_bytes(data[pos:pos + 4], "little")
+            sizes.append(size)
+            pos += IVF_FRAME_HEADER + size
+        return np.array(sizes, np.int64)
+    starts, pos = [], data.find(b"\0\0\1")
+    while pos >= 0:
+        starts.append(pos + 3)
+        pos = data.find(b"\0\0\1", pos + 3)
+    # A frame begins at its first slice, or at the non-slice units just before it.
+    begins, pending = [], None
+    for start in starts:
+        header = data[start] & 0x1F
+        if header in H264_SLICES and data[start + 1] & 0x80:  # ue(v) 0: first_mb_in_slice 0
+            begins.append(start if pending is None else pending)
+            pending = None
+        elif header not in H264_SLICES and pending is None:
+            pending = start
+    edges = [0, *begins[1:], len(data)]
+    return np.diff(np.array(edges, np.int64))
+
+
 def block_stats(source: np.ndarray, recon: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Per 16x16 block of luma frames `source` and `recon` ([frames, h, w] uint8): the
     reconstruction's squared error against the source and the source's sum of squared
@@ -246,7 +280,7 @@ def record_one(a, clip: dict, scratch: Path) -> str:
         shutil.rmtree(work)
         return f"{name}: FAILED: {done.stderr[-300:]}"
     frame = table(dump, "frame", ("index", "key", "temporal_layer", "reference_distance",
-                                  "quantizer", "step", "lambda", "noise_sigma"))
+                                  "quantizer", "step", "lambda", "noise_sigma", "rate"))
     sb = table(dump, "sb", ("frame", "x", "y", "analysis_search", "gated_per_sample", "zero_sad",
                             "skip_vector"))
     leaf = table(dump, "leaf", ("frame", "x", "y", "log2", "mode", "mv", "skip",
@@ -270,6 +304,7 @@ def record_one(a, clip: dict, scratch: Path) -> str:
     reference = np.where(distance > 0, np.arange(frames) - distance, -1)
     zero_sad = zero_sads(source, reconstruction, reference)
     del source, reconstruction
+    frame_bytes = stream_frame_bytes((work / "out.bin").read_bytes())
     recon = work / "recon.yuv.zst"
     if a.keep_recon:
         subprocess.run(["zstd", "-q", "-3", "-T1", str(work / "recon.yuv"), "-o", str(recon)],
@@ -278,7 +313,8 @@ def record_one(a, clip: dict, scratch: Path) -> str:
         target, clip=name, content_class=clip.get("content_class", ""), width=w, height=h,
         frames=frames, kbps=kbps, preset=a.preset, codec=a.codec, rung=a.rung,
         params=" ".join(a.param), mb_coded_sse=coded_sse, mb_variance=variance,
-        mb_zero_sad=zero_sad, mb_reuse=cells, **{f"mb_coded_{k}": v for k, v in coded.items()},
+        mb_zero_sad=zero_sad, mb_reuse=cells, frame_bytes=frame_bytes,
+        **{f"mb_coded_{k}": v for k, v in coded.items()},
         **{f"frame_{k}": v for k, v in frame.items()},
         **{f"sb_{k}": v for k, v in sb.items()},
         **{f"leaf_{k}": v for k, v in leaf.items()})
