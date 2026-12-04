@@ -1,0 +1,807 @@
+# Unexplained differences in shared engine parameters, 2026-12-04 (tools/ci/check_uniform_settings.py).
+# This list may only SHRINK. Remove a line when its difference is made uniform, or when its pin
+# gains a sourced `Codec reason:` / `Measured:` comment; narrow a codecs line when a deviator goes.
+# Never add a line: a new difference is made uniform or explained at its pin instead.
+#
+#   codecs <row> <rung> <deviating codecs>   codecs differ at one rung (deviators off the majority value)
+#   ladder <row> <codec>                     non-monotone along that codec's speed ladder
+#   identity <file> <lines>                  shared code selecting behaviour by codec identity
+#
+# Classes and evidence per row: docs/analysis/settings-matrix.md (rows classed B there cite
+# figures in their comments but carry no `Measured:` tag yet); the order of work:
+# docs/analysis/uniform-settings-worklist-2026-12-04.md.
+codecs adapt.depth faster av1,av2
+codecs adapt.depth veryfast av1
+codecs adapt.motion faster av1,av2
+codecs adapt.probe faster av1,av2
+codecs adapt.quarter faster av1,av2
+codecs adapt.quarter veryfast av1
+codecs adapt.rank faster av1,av2,hevc
+codecs adapt.subpel fast vvc
+codecs adapt.subpel faster h264,vp9
+codecs analysis.hme_range_x veryfast av1
+codecs analysis.mixed_motion veryfast h264
+codecs analysis.one_position_sad_per_pixel medium h264
+codecs analysis.one_position_sad_per_pixel slow h264
+codecs analysis.one_position_sad_per_pixel slower h264,vp9
+codecs analysis.predict medium h264
+codecs analysis.quadrant_min_sad_per_pixel medium vvc
+codecs analysis.quadrant_min_sad_per_pixel slow vvc
+codecs analysis.quadrant_min_sad_per_pixel slower vvc
+codecs analysis.quadrant_min_sad_per_pixel veryslow vvc
+codecs analysis.skip_hme_sad_per_pixel medium h264
+codecs analysis.skip_hme_sad_per_pixel slow h264
+codecs analysis.skip_hme_sad_per_pixel slower h264,vp9
+codecs analysis.static_sad_per_pixel medium h264
+codecs analysis.static_sad_per_pixel slow h264
+codecs analysis.static_sad_per_pixel slower h264
+codecs analysis.window_exit_shift_bias medium h264,hevc,vvc
+codecs analysis.window_exit_shift_lambda medium h264,hevc,vvc
+codecs analysis.window_exit_shift_noise medium h264,hevc,vvc
+codecs analysis.window_exit_shift_nonbase medium h264,hevc,vvc
+codecs analysis.window_half_width fast h264
+codecs analysis.window_half_width faster h264
+codecs analysis.window_half_width veryfast h264
+codecs analysis.zero_gate_cell fast av1,av2,hevc,vp9
+codecs analysis.zero_gate_cell faster av1,av2,vvc
+codecs analysis.zero_gate_cell slow hevc
+codecs analysis.zero_gate_cell veryfast vp9
+codecs analysis.zero_gate_shift_bias medium h264,hevc,vvc
+codecs analysis.zero_gate_shift_lambda medium h264,hevc,vvc
+codecs analysis.zero_gate_shift_neighbour_mv medium h264,hevc,vvc
+codecs analysis.zero_gate_shift_noise medium h264,hevc,vvc
+codecs analysis.zero_gate_shift_nonbase medium h264,hevc,vvc
+codecs chroma.feedback_disposable veryfast av1
+codecs chroma.policy fast av1
+codecs chroma.policy faster av1
+codecs chroma.policy medium av1
+codecs chroma.policy slow av1
+codecs chroma.policy slower av1
+codecs chroma.policy veryfast av1
+codecs decision.codec_fullpel_probe faster h264,hevc
+codecs decision.codec_fullpel_probe veryfast h264
+codecs decision.codec_fullpel_probe_min_lambdas fast av1
+codecs decision.codec_fullpel_probe_min_lambdas faster av1,av2
+codecs decision.codec_subpel_seed_lambdas fast av1,av2,h264,vvc
+codecs decision.codec_subpel_seed_lambdas faster av1,av2,h264,vp9
+codecs decision.codec_subpel_seed_lambdas medium h264,hevc,vp9,vvc
+codecs decision.codec_subpel_seed_lambdas slow h264,hevc,vp9,vvc
+codecs decision.codec_subpel_seed_lambdas slower av1,h264,vvc
+codecs decision.codec_subpel_seed_lambdas veryfast av1,vp9
+codecs decision.cu_price_intra_lambdas fast hevc
+codecs decision.cu_price_intra_lambdas medium hevc
+codecs decision.cu_price_intra_lambdas slow hevc
+codecs decision.cu_price_intra_lambdas slower hevc
+codecs decision.cu_price_intra_lambdas veryslow hevc
+codecs decision.early_skip fast hevc,vvc
+codecs decision.early_skip faster hevc,vvc
+codecs decision.early_skip medium h264,vvc
+codecs decision.early_skip slow h264
+codecs decision.exact_finalists veryfast av1
+codecs decision.exact_rank_margin fast av1,vvc
+codecs decision.exact_rank_margin faster av1,hevc,vvc
+codecs decision.exact_rank_margin veryfast av1
+codecs decision.final_intra_candidate veryslow hevc
+codecs decision.final_intra_energy_ratio slow h264
+codecs decision.final_intra_energy_ratio slower h264
+codecs decision.final_margin_lambdas fast h264,vvc
+codecs decision.final_margin_lambdas faster h264,vvc
+codecs decision.final_margin_lambdas medium h264,vvc
+codecs decision.final_margin_lambdas slow vvc
+codecs decision.final_margin_lambdas slower vvc
+codecs decision.final_margin_lambdas veryfast h264
+codecs decision.final_max_winner_lambdas fast h264,vvc
+codecs decision.final_max_winner_lambdas faster h264,vvc
+codecs decision.final_max_winner_lambdas medium h264,vvc
+codecs decision.final_max_winner_lambdas slow vvc
+codecs decision.final_max_winner_lambdas slower vvc
+codecs decision.final_max_winner_lambdas veryfast h264
+codecs decision.final_stage medium h264,vvc
+codecs decision.final_stage slow h264,vvc
+codecs decision.final_stage slower h264,hevc,vvc
+codecs decision.intra_directional fast hevc
+codecs decision.intra_directional medium av1,hevc,vvc
+codecs decision.intra_directional slow av1,hevc,vvc
+codecs decision.intra_directional slower h264,vp9
+codecs decision.intra_directional_dc_ratio fast hevc,vvc
+codecs decision.intra_directional_dc_ratio faster hevc,vvc
+codecs decision.intra_directional_dc_ratio medium hevc,vvc
+codecs decision.intra_directional_dc_ratio slow hevc,vvc
+codecs decision.intra_directional_dc_ratio slower hevc,vvc
+codecs decision.intra_gate_variance fast h264,hevc,vp9
+codecs decision.intra_gate_variance faster h264,hevc,vp9
+codecs decision.intra_gate_variance medium h264,hevc,vp9
+codecs decision.intra_gate_variance slow h264,hevc,vp9
+codecs decision.intra_gate_variance slower hevc,vp9,vvc
+codecs decision.intra_gate_variance veryfast h264,vp9
+codecs decision.intra_gate_variance veryslow vvc
+codecs decision.intra_split_key_scale medium h264
+codecs decision.intra_split_key_scale slow h264
+codecs decision.intra_split_key_scale slower h264
+codecs decision.intra_split_key_scale veryfast h264
+codecs decision.intra_split_lambdas fast h264,hevc
+codecs decision.intra_split_lambdas faster h264,hevc
+codecs decision.intra_split_lambdas medium h264,hevc
+codecs decision.intra_split_lambdas slow h264,hevc
+codecs decision.intra_split_lambdas slower h264,hevc
+codecs decision.intra_split_lambdas veryfast h264
+codecs decision.intra_test_dc fast av1
+codecs decision.intra_test_dc faster av1
+codecs decision.intra_test_dc medium av1
+codecs decision.intra_test_dc slow av1
+codecs decision.intra_test_dc slower av1
+codecs decision.intra_test_dc veryfast av1
+codecs decision.lambda_scale fast h264,vvc
+codecs decision.lambda_scale faster h264,vvc
+codecs decision.lambda_scale medium h264,vvc
+codecs decision.lambda_scale slow h264,vvc
+codecs decision.lambda_scale slower h264,vvc
+codecs decision.lambda_scale veryfast h264
+codecs decision.lambda_scale veryslow vvc
+codecs decision.max_cheap_vectors fast vvc
+codecs decision.max_cheap_vectors faster hevc,vvc
+codecs decision.nonbase_disposable_only fast h264
+codecs decision.nonbase_disposable_only faster h264
+codecs decision.nonbase_disposable_only medium h264
+codecs decision.nonbase_disposable_only veryfast h264
+codecs decision.nonbase_min_quantizer fast vp9
+codecs decision.nonbase_min_quantizer faster h264,vp9
+codecs decision.nonbase_min_quantizer medium vp9
+codecs decision.nonbase_min_quantizer slow vp9
+codecs decision.nonbase_min_quantizer slower vp9
+codecs decision.refine_cheap_min_lambdas fast h264,hevc
+codecs decision.refine_cheap_min_lambdas faster h264
+codecs decision.refine_cheap_min_lambdas medium h264,hevc
+codecs decision.refine_cheap_min_lambdas slow h264,hevc
+codecs decision.refine_cheap_min_lambdas slower av1,vvc
+codecs decision.refine_cheap_min_lambdas veryfast h264
+codecs decision.refine_cheap_vector fast vvc
+codecs decision.refine_cheap_vector faster h264,hevc,vvc
+codecs decision.refine_cheap_vector veryfast vp9
+codecs decision.seed_refine_ratio fast av1,av2
+codecs decision.seed_refine_ratio faster av1,av2
+codecs decision.seed_refine_ratio medium av1,av2
+codecs decision.seed_refine_ratio slow av1,av2
+codecs decision.seed_refine_ratio slower av1,av2
+codecs decision.skip_no_refine_lambdas fast h264,hevc,vp9
+codecs decision.skip_no_refine_lambdas faster h264,vp9
+codecs decision.skip_no_refine_lambdas medium h264,hevc
+codecs decision.skip_no_refine_lambdas slow h264,hevc
+codecs decision.skip_no_refine_lambdas slower av1,h264,vvc
+codecs decision.skip_no_refine_lambdas veryfast h264,vp9
+codecs decision.skip_no_refine_shift_bias medium h264,hevc,vvc
+codecs decision.skip_no_refine_shift_lambda medium h264,hevc,vvc
+codecs decision.skip_no_refine_shift_noise medium h264,hevc,vvc
+codecs decision.skip_no_refine_shift_nonbase medium h264,hevc,vvc
+codecs decision.ssim_rd_strength slow h264,vp9
+codecs decision.static_skip fast h264
+codecs decision.static_skip faster h264
+codecs decision.static_skip medium h264
+codecs decision.static_skip slow h264
+codecs decision.static_skip slower h264
+codecs decision.static_skip veryfast h264
+codecs decision.static_skip_chroma_scale veryfast h264
+codecs decision.static_zero_vector fast hevc
+codecs decision.static_zero_vector faster vp9
+codecs decision.static_zero_vector veryfast av1
+codecs decision.subpel_fractional_bias fast h264,hevc
+codecs decision.subpel_fractional_bias faster h264,hevc,vp9
+codecs decision.subpel_fractional_bias medium h264,hevc
+codecs decision.subpel_fractional_bias slow h264,hevc
+codecs decision.subpel_fractional_bias slower h264,hevc
+codecs decision.subpel_fractional_bias veryslow hevc
+codecs decision.subpel_half_only veryfast vp9
+codecs decision.subpel_move_bias fast h264,hevc
+codecs decision.subpel_move_bias faster h264,hevc,vp9
+codecs decision.subpel_move_bias medium h264,hevc
+codecs decision.subpel_move_bias slow h264,hevc
+codecs decision.subpel_move_bias slower h264,hevc
+codecs decision.subpel_move_bias veryfast h264
+codecs decision.subpel_move_bias veryslow hevc
+codecs decision.subpel_move_bias_nonzero fast h264,hevc
+codecs decision.subpel_move_bias_nonzero faster h264,hevc,vp9
+codecs decision.subpel_move_bias_nonzero medium h264,hevc
+codecs decision.subpel_move_bias_nonzero slow h264,hevc
+codecs decision.subpel_move_bias_nonzero slower h264,hevc
+codecs decision.subpel_move_bias_nonzero veryfast h264
+codecs decision.subpel_move_bias_nonzero veryslow hevc
+codecs decision.subpel_quarter_needs_half_move fast h264,hevc,vvc
+codecs decision.subpel_quarter_needs_half_move faster av1,av2
+codecs decision.subpel_quarter_needs_half_move veryfast av1
+codecs decision.subpel_quarter_predict fast hevc,vp9,vvc
+codecs decision.subpel_quarter_predict faster h264,vp9,vvc
+codecs decision.subpel_quarter_predict veryfast av1,vp9
+codecs decision.subpel_seed_shift_bias medium h264,hevc,vvc
+codecs decision.subpel_seed_shift_lambda medium h264,hevc,vvc
+codecs decision.subpel_seed_shift_noise medium h264,hevc,vvc
+codecs decision.subpel_seed_shift_nonbase medium h264,hevc,vvc
+codecs decision.subpel_seed_shift_size medium h264,hevc,vvc
+codecs decision.subpel_seed_shift_zero_mv medium h264,hevc,vvc
+codecs decision.subpel_walk fast av1,av2
+codecs decision.subpel_walk faster av1,av2
+codecs decision.subpel_walk medium h264
+codecs decision.subpel_walk slow h264
+codecs decision.subpel_walk slower av1,hevc
+codecs decision.subpel_walk veryfast av1
+codecs decision.subpel_walk veryslow vvc
+codecs decision.subpel_walk_max_noise_sigma fast av1,av2
+codecs decision.subpel_walk_max_noise_sigma faster av1,av2
+codecs decision.subpel_walk_max_noise_sigma veryfast av1
+codecs decision.winner_walk_keeps_skip veryslow hevc
+codecs decision.winner_walk_min_lambdas fast h264,vp9
+codecs decision.winner_walk_min_lambdas faster h264,vp9
+codecs decision.winner_walk_min_lambdas medium h264,vp9
+codecs decision.winner_walk_min_lambdas slow vp9
+codecs decision.winner_walk_min_lambdas veryfast av1
+codecs decision.winner_walk_square slow h264
+codecs decision.winner_walk_square slower h264
+codecs decision.winner_walk_steps fast vp9
+codecs decision.winner_walk_steps faster vp9
+codecs decision.winner_walk_steps medium h264,vp9
+codecs decision.winner_walk_steps slow h264,vp9
+codecs decision.winner_walk_steps slower hevc,vvc
+codecs decision.winner_walk_steps veryfast vp9
+codecs effort.light_nonbase_only fast av2,hevc
+codecs effort.light_nonbase_only faster av1,av2
+codecs effort.light_nonbase_only veryfast av1
+codecs effort.regular_fraction fast hevc
+codecs effort.regular_fraction faster av1,av2
+codecs effort.regular_fraction veryfast av1
+codecs filter.usage_base fast vvc
+codecs filter.usage_quiet_share fast hevc,vvc
+codecs filter.usage_quiet_share medium hevc,vvc
+codecs gate.interp_search_max_gain fast av1
+codecs gate.interp_search_max_gain faster av1
+codecs gate.interp_search_max_gain medium av1
+codecs gate.interp_search_max_gain slow av1
+codecs gate.interp_search_max_gain slower av1
+codecs gate.interp_search_max_gain veryfast av1
+codecs gate.partial_transform_min_quantizer veryfast av1
+codecs layers.adaptive_max_camera_jitter fast av2,h264
+codecs layers.adaptive_max_camera_jitter faster av1,av2,h264
+codecs layers.adaptive_max_camera_jitter medium h264
+codecs layers.adaptive_max_camera_jitter slow h264
+codecs layers.adaptive_max_camera_jitter slower h264
+codecs layers.adaptive_max_camera_jitter veryfast av1,h264
+codecs layers.adaptive_max_camera_motion fast av2,h264
+codecs layers.adaptive_max_camera_motion faster av1,av2,h264
+codecs layers.adaptive_max_camera_motion medium h264
+codecs layers.adaptive_max_camera_motion slow h264
+codecs layers.adaptive_max_camera_motion slower h264
+codecs layers.adaptive_max_camera_motion veryfast av1,h264
+codecs layers.adaptive_max_compensable fast av2,h264
+codecs layers.adaptive_max_compensable faster av1,av2,h264
+codecs layers.adaptive_max_compensable medium h264
+codecs layers.adaptive_max_compensable slow h264
+codecs layers.adaptive_max_compensable slower h264
+codecs layers.adaptive_max_compensable veryfast vp9
+codecs layers.adaptive_max_repeat_share fast av2,h264
+codecs layers.adaptive_max_repeat_share faster av1,h264
+codecs layers.adaptive_max_repeat_share medium h264
+codecs layers.adaptive_max_repeat_share slow h264
+codecs layers.adaptive_max_repeat_share slower h264
+codecs layers.adaptive_max_repeat_share veryfast h264
+codecs layers.adaptive_max_static fast av2,h264
+codecs layers.adaptive_max_static faster av1,av2,h264
+codecs layers.adaptive_max_static medium h264
+codecs layers.adaptive_max_static slow h264
+codecs layers.adaptive_max_static slower h264
+codecs layers.adaptive_max_static veryfast h264
+codecs layers.count fast av2,h264
+codecs layers.count faster av1,av2,h264
+codecs layers.count medium h264
+codecs layers.count slow h264
+codecs layers.count slower h264
+codecs layers.count veryfast vp9
+codecs layers.propagation fast av1
+codecs layers.propagation faster av1
+codecs layers.propagation medium av1,av2,vvc
+codecs layers.propagation slow h264,vp9
+codecs layers.propagation slower av1,av2
+codecs layers.propagation veryslow hevc
+codecs layers.propagation_flat fast av1,av2,vvc
+codecs layers.propagation_flat faster av2,vvc
+codecs layers.propagation_flat medium av1,av2,vvc
+codecs layers.propagation_flat slow h264,vp9
+codecs layers.propagation_flat slower av1,av2,vvc
+codecs layers.propagation_flat veryfast av1
+codecs layers.propagation_grid fast av1,av2,vvc
+codecs layers.propagation_grid faster av1,av2,vvc
+codecs layers.propagation_grid medium av1,av2,vvc
+codecs layers.propagation_grid slow h264,vp9
+codecs layers.propagation_grid slower av1,av2,vvc
+codecs layers.propagation_grid veryfast av1
+codecs layers.propagation_prekey fast av1,av2,vvc
+codecs layers.propagation_prekey faster av1,av2,vvc
+codecs layers.propagation_prekey medium av1,av2,vvc
+codecs layers.propagation_prekey slow h264,vp9
+codecs layers.propagation_prekey slower av1,av2,vvc
+codecs layers.propagation_prekey veryfast av1
+codecs light.decision.codec_fullpel_probe fast hevc
+codecs light.decision.codec_fullpel_probe faster h264,hevc
+codecs light.decision.codec_fullpel_probe veryfast vp9
+codecs light.decision.codec_subpel_seed_lambdas fast av2,hevc,vp9,vvc
+codecs light.decision.codec_subpel_seed_lambdas faster av1,av2,h264,vp9
+codecs light.decision.codec_subpel_seed_lambdas medium h264,hevc,vp9,vvc
+codecs light.decision.codec_subpel_seed_lambdas slow h264,hevc,vp9,vvc
+codecs light.decision.codec_subpel_seed_lambdas slower av1,h264,vvc
+codecs light.decision.codec_subpel_seed_lambdas veryfast av1,vp9
+codecs light.decision.exact_rank_margin fast av1,av2,vvc
+codecs light.decision.exact_rank_margin faster av1,av2,hevc,vvc
+codecs light.decision.exact_rank_margin veryfast av1
+codecs light.decision.intra_directional medium av1,hevc,vvc
+codecs light.decision.intra_directional slow av1,hevc,vvc
+codecs light.decision.intra_directional slower h264,vp9
+codecs light.decision.refine_cheap_min_lambdas fast h264
+codecs light.decision.refine_cheap_min_lambdas faster h264
+codecs light.decision.refine_cheap_min_lambdas medium h264,hevc
+codecs light.decision.refine_cheap_min_lambdas slow h264,hevc
+codecs light.decision.refine_cheap_min_lambdas slower av1,vvc
+codecs light.decision.refine_cheap_min_lambdas veryfast h264
+codecs light.decision.refine_cheap_vector fast vvc
+codecs light.decision.refine_cheap_vector faster vp9
+codecs light.decision.refine_cheap_vector veryfast vp9
+codecs light.decision.seed_refine_ratio fast av1,av2
+codecs light.decision.seed_refine_ratio medium av1,av2
+codecs light.decision.seed_refine_ratio slow av1,av2
+codecs light.decision.seed_refine_ratio slower av1,av2
+codecs light.decision.skip_no_refine_lambdas fast h264,hevc,vp9
+codecs light.decision.skip_no_refine_lambdas faster h264,vp9
+codecs light.decision.skip_no_refine_lambdas medium h264,hevc
+codecs light.decision.skip_no_refine_lambdas slow h264,hevc
+codecs light.decision.skip_no_refine_lambdas slower av1,h264,vvc
+codecs light.decision.skip_no_refine_lambdas veryfast h264,vp9
+codecs light.decision.subpel_fractional_bias fast h264,hevc
+codecs light.decision.subpel_fractional_bias faster av2,vvc
+codecs light.decision.subpel_fractional_bias medium h264,hevc
+codecs light.decision.subpel_fractional_bias slow h264,hevc
+codecs light.decision.subpel_fractional_bias slower h264,hevc
+codecs light.decision.subpel_fractional_bias veryslow hevc
+codecs light.decision.subpel_move_bias fast h264,hevc
+codecs light.decision.subpel_move_bias faster av2,h264,vvc
+codecs light.decision.subpel_move_bias medium h264,hevc
+codecs light.decision.subpel_move_bias slow h264,hevc
+codecs light.decision.subpel_move_bias slower h264,hevc
+codecs light.decision.subpel_move_bias veryfast h264
+codecs light.decision.subpel_move_bias veryslow hevc
+codecs light.decision.subpel_move_bias_nonzero fast h264,hevc
+codecs light.decision.subpel_move_bias_nonzero faster av2,h264,vvc
+codecs light.decision.subpel_move_bias_nonzero medium h264,hevc
+codecs light.decision.subpel_move_bias_nonzero slow h264,hevc
+codecs light.decision.subpel_move_bias_nonzero slower h264,hevc
+codecs light.decision.subpel_move_bias_nonzero veryfast h264
+codecs light.decision.subpel_move_bias_nonzero veryslow hevc
+codecs light.planner.depth_removal_min_quantizer fast av1,vp9,vvc
+codecs light.planner.depth_removal_min_quantizer faster av2,vp9,vvc
+codecs light.planner.depth_removal_min_quantizer medium av1,hevc,vp9,vvc
+codecs light.planner.depth_removal_min_quantizer slow av1,hevc,vp9,vvc
+codecs light.planner.depth_removal_min_quantizer slower av1,hevc,vp9,vvc
+codecs light.planner.depth_removal_min_quantizer veryslow hevc
+codecs light.planner.depth_removal_qp_scale fast av2
+codecs light.planner.depth_removal_qp_scale faster av1,av2,hevc
+codecs light.planner.depth_removal_qp_scale medium av2
+codecs light.planner.depth_removal_qp_scale slow av2
+codecs light.planner.depth_removal_qp_scale slower av2
+codecs light.planner.depth_removal_qp_scale veryfast av1
+codecs light.planner.depth_removal_th_16_8 fast vvc
+codecs light.planner.depth_removal_th_16_8 faster h264
+codecs light.planner.depth_removal_th_16_8 veryfast h264
+codecs light.planner.depth_removal_th_32_16 fast vvc
+codecs light.planner.depth_removal_th_32_16 faster h264
+codecs light.planner.depth_removal_th_32_16 veryfast h264
+codecs light.planner.inter_min_log2 medium h264,vp9
+codecs light.planner.inter_min_log2 slow h264
+codecs light.planner.inter_min_log2 slower h264
+codecs light.planner.inter_min_log2 veryfast av1
+codecs light.planner.lambda_scale fast av2,hevc,vp9,vvc
+codecs light.planner.lambda_scale faster hevc,vp9,vvc
+codecs light.planner.lambda_scale medium av2,hevc,vp9,vvc
+codecs light.planner.lambda_scale slow av2,hevc,vp9,vvc
+codecs light.planner.lambda_scale slower av2,hevc,vp9,vvc
+codecs light.planner.lambda_scale veryfast vp9
+codecs light.planner.lambda_scale veryslow vvc
+codecs light.planner.split_rate_factor fast hevc
+codecs light.planner.split_rate_factor medium hevc
+codecs light.planner.split_rate_factor slow hevc
+codecs light.planner.split_rate_factor slower hevc
+codecs light.planner.split_rate_factor veryslow hevc
+codecs nonbase.analysis.window_half_width fast h264
+codecs nonbase.analysis.window_half_width faster h264
+codecs nonbase.analysis.window_half_width veryfast av1
+codecs nonbase.decision.codec_subpel_seed_lambdas fast av1,av2,h264,vvc
+codecs nonbase.decision.codec_subpel_seed_lambdas faster av1,hevc,vp9,vvc
+codecs nonbase.decision.codec_subpel_seed_lambdas medium h264,hevc,vp9,vvc
+codecs nonbase.decision.codec_subpel_seed_lambdas slow h264,hevc,vp9,vvc
+codecs nonbase.decision.codec_subpel_seed_lambdas slower av1,h264,vvc
+codecs nonbase.decision.codec_subpel_seed_lambdas veryfast av1,vp9
+codecs nonbase.decision.intra_gate_variance fast h264,hevc,vp9
+codecs nonbase.decision.intra_gate_variance faster h264,hevc,vp9
+codecs nonbase.decision.intra_gate_variance medium h264,hevc,vp9
+codecs nonbase.decision.intra_gate_variance slow h264,hevc,vp9
+codecs nonbase.decision.intra_gate_variance slower hevc,vp9,vvc
+codecs nonbase.decision.intra_gate_variance veryfast h264,vp9
+codecs nonbase.decision.intra_gate_variance veryslow vvc
+codecs nonbase.decision.subpel_fractional_bias fast av2,h264,hevc
+codecs nonbase.decision.subpel_fractional_bias faster av1,vvc
+codecs nonbase.decision.subpel_fractional_bias medium h264,hevc
+codecs nonbase.decision.subpel_fractional_bias slow h264,hevc
+codecs nonbase.decision.subpel_fractional_bias slower h264,hevc
+codecs nonbase.decision.subpel_fractional_bias veryslow hevc
+codecs nonbase.decision.subpel_half_only fast h264
+codecs nonbase.decision.subpel_half_only faster h264
+codecs nonbase.decision.subpel_half_only medium h264
+codecs nonbase.decision.subpel_half_only veryfast av1
+codecs nonbase.decision.subpel_move_bias fast av2,h264,hevc
+codecs nonbase.decision.subpel_move_bias faster av1,h264,vvc
+codecs nonbase.decision.subpel_move_bias medium h264,hevc
+codecs nonbase.decision.subpel_move_bias slow h264,hevc
+codecs nonbase.decision.subpel_move_bias slower h264,hevc
+codecs nonbase.decision.subpel_move_bias veryfast h264
+codecs nonbase.decision.subpel_move_bias veryslow hevc
+codecs nonbase.decision.subpel_move_bias_nonzero fast av2,h264,hevc
+codecs nonbase.decision.subpel_move_bias_nonzero faster av1,h264,vvc
+codecs nonbase.decision.subpel_move_bias_nonzero medium h264,hevc
+codecs nonbase.decision.subpel_move_bias_nonzero slow h264,hevc
+codecs nonbase.decision.subpel_move_bias_nonzero slower h264,hevc
+codecs nonbase.decision.subpel_move_bias_nonzero veryfast h264
+codecs nonbase.decision.subpel_move_bias_nonzero veryslow hevc
+codecs persist.reuse faster vp9
+codecs persist.reuse_level_price medium vp9
+codecs persist.reuse_level_price slow vp9
+codecs persist.reuse_level_price slower vp9
+codecs planner.depth_removal_min_quantizer fast av1,hevc,vp9,vvc
+codecs planner.depth_removal_min_quantizer faster av1,vp9,vvc
+codecs planner.depth_removal_min_quantizer medium av1,hevc,vp9,vvc
+codecs planner.depth_removal_min_quantizer slow av1,hevc,vp9,vvc
+codecs planner.depth_removal_min_quantizer slower av1,hevc,vp9,vvc
+codecs planner.depth_removal_min_quantizer veryslow hevc
+codecs planner.depth_removal_qp_scale fast av2
+codecs planner.depth_removal_qp_scale faster av2,hevc
+codecs planner.depth_removal_qp_scale medium av2
+codecs planner.depth_removal_qp_scale slow av2
+codecs planner.depth_removal_qp_scale slower av2
+codecs planner.depth_removal_qp_scale veryfast av1
+codecs planner.depth_removal_th_16_8 fast vvc
+codecs planner.depth_removal_th_16_8 faster hevc,vp9,vvc
+codecs planner.depth_removal_th_16_8 veryfast h264
+codecs planner.depth_removal_th_32_16 fast vvc
+codecs planner.depth_removal_th_32_16 faster hevc,vp9,vvc
+codecs planner.depth_removal_th_32_16 veryfast h264
+codecs planner.fine_floor_bias medium h264,vp9
+codecs planner.fine_floor_bias slow h264
+codecs planner.fine_floor_bias slower av1,av2,hevc
+codecs planner.fine_floor_camera medium h264,vp9
+codecs planner.fine_floor_camera slow h264
+codecs planner.fine_floor_camera slower av1,av2,hevc
+codecs planner.fine_floor_motion_gain medium h264,vp9
+codecs planner.fine_floor_motion_gain slow h264
+codecs planner.fine_floor_motion_gain slower av1,av2,hevc
+codecs planner.inter_min_log2 medium h264,vp9
+codecs planner.inter_min_log2 slow h264
+codecs planner.inter_min_log2 slower h264
+codecs planner.intra_min_log2 faster av2
+codecs planner.intra_plan veryfast h264
+codecs planner.key_rd_deeper slower av1,h264
+codecs planner.key_rd_margin fast hevc
+codecs planner.key_rd_margin faster hevc
+codecs planner.key_rd_margin medium hevc
+codecs planner.key_rd_margin slow h264,vp9,vvc
+codecs planner.key_rd_margin slower av1,h264
+codecs planner.key_rd_shallower slow hevc
+codecs planner.key_rd_shallower slower av1,h264
+codecs planner.key_rd_shapes slower av1
+codecs planner.key_rd_split medium hevc
+codecs planner.key_rd_split slow h264,vvc
+codecs planner.key_rd_split slower h264
+codecs planner.lambda_scale fast av2,hevc,vp9,vvc
+codecs planner.lambda_scale faster av2,hevc,vp9,vvc
+codecs planner.lambda_scale medium av2,hevc,vp9,vvc
+codecs planner.lambda_scale slow av2,hevc,vp9,vvc
+codecs planner.lambda_scale slower av2,hevc,vp9,vvc
+codecs planner.lambda_scale veryfast vp9
+codecs planner.lambda_scale veryslow vvc
+codecs planner.rd_split slow h264
+codecs planner.rd_split slower h264
+codecs planner.rd_split_context slow h264
+codecs planner.rd_split_deepen_context slow vvc
+codecs planner.rd_split_deepen_context slower hevc,vvc
+codecs planner.rd_split_merge_context slower hevc,vvc
+codecs planner.rect_rd veryslow vvc
+codecs planner.split_rate_factor fast hevc
+codecs planner.split_rate_factor medium hevc
+codecs planner.split_rate_factor slow hevc
+codecs planner.split_rate_factor slower hevc
+codecs planner.split_rate_factor veryslow hevc
+codecs planner.split_selector slower h264,vvc
+codecs planner.split_selector_scale fast h264
+codecs planner.split_selector_scale faster h264
+codecs planner.split_selector_scale medium h264
+codecs planner.split_selector_scale slow h264
+codecs planner.split_selector_scale slower h264,hevc,vvc
+codecs planner.split_selector_scale veryfast h264
+codecs quant.rd_trim fast av1,vp9
+codecs quant.rd_trim faster av2,h264
+codecs quant.rd_trim veryfast h264
+codecs quant.rd_trim_block fast av1,vp9
+codecs quant.rd_trim_block faster av2,h264
+codecs quant.rd_trim_block veryfast h264
+codecs quant.rd_trim_interior_bits faster vvc
+codecs quant.rd_trim_interior_bits veryfast vp9
+codecs quant.rd_trim_interior_hf_bits faster vvc
+codecs quant.rd_trim_interior_hf_bits veryfast vp9
+codecs quant.rd_trim_key fast vp9
+codecs quant.rd_trim_lambda_scale faster vp9
+codecs quant.trellis fast av1,hevc,vp9
+codecs quant.trellis_chroma slower hevc
+codecs quant.trellis_chroma veryslow hevc
+codecs quant.trellis_csf slow h264,vp9
+codecs quant.trellis_key fast av1,av2,vp9
+codecs quant.trellis_key faster av1,av2,vp9
+codecs quant.trellis_key veryfast h264
+codecs quant.trellis_key_lambda_scale fast av2
+codecs quant.trellis_key_lambda_scale faster av2
+codecs quant.trellis_key_lambda_scale medium av2
+codecs quant.trellis_key_lambda_scale slow av2
+codecs quant.trellis_key_lambda_scale slower av2
+codecs quant.trellis_lambda_scale fast av1
+codecs quant.trellis_lambda_scale faster av1
+codecs quant.trellis_lambda_scale medium av1,h264,vp9
+codecs quant.trellis_lambda_scale slow av1,h264,vp9
+codecs quant.trellis_lambda_scale slower av1,h264,vp9
+codecs quant.trellis_lambda_scale veryfast av1
+codecs quant.trellis_states slower av1
+codecs quant.trellis_states veryslow hevc
+codecs rate.base_mc_aq_qp fast vvc
+codecs rate.base_mc_aq_qp faster vvc
+codecs rate.base_mc_aq_qp medium hevc,vvc
+codecs rate.base_mc_aq_qp slow hevc,vp9,vvc
+codecs rate.base_mc_aq_qp slower hevc,vp9
+codecs rate.cadence_leaf_penalty fast av1,av2
+codecs rate.cadence_leaf_penalty faster av1,av2
+codecs rate.cadence_leaf_penalty medium av1,av2
+codecs rate.cadence_leaf_penalty slow av1,av2
+codecs rate.cadence_leaf_penalty slower av1,av2
+codecs rate.cadence_scale fast h264,vp9
+codecs rate.cadence_scale faster av2,h264,vp9
+codecs rate.cadence_scale medium h264
+codecs rate.cadence_scale slow h264
+codecs rate.cadence_scale slower h264
+codecs rate.cadence_scale veryfast h264,vp9
+codecs rate.cadence_startup_base_boost fast av2,hevc,vvc
+codecs rate.cadence_startup_base_boost faster av2,hevc,vvc
+codecs rate.cadence_startup_base_boost medium av2,hevc,vvc
+codecs rate.cadence_startup_base_boost slow av2,hevc,vvc
+codecs rate.cadence_startup_base_boost slower av2,hevc,vvc
+codecs rate.first_key_bits_per_pixel fast h264
+codecs rate.first_key_bits_per_pixel faster h264,vp9
+codecs rate.first_key_bits_per_pixel veryfast h264
+codecs rate.first_key_boost_scale fast av2
+codecs rate.first_key_boost_scale faster av2
+codecs rate.first_key_boost_scale medium av2
+codecs rate.first_key_boost_scale slow av2
+codecs rate.first_key_boost_scale slower av2
+codecs rate.first_key_cold_learn_damp faster vp9
+codecs rate.first_key_keep_loan faster vp9
+codecs rate.first_key_refine_qp faster vp9
+codecs rate.in_frame fast av1,av2
+codecs rate.in_frame faster av1,av2
+codecs rate.in_frame medium av1,av2
+codecs rate.in_frame slow av1,av2
+codecs rate.in_frame slower av1,av2
+codecs rate.in_frame veryfast av1
+codecs rate.in_frame_proactive fast av1,av2
+codecs rate.in_frame_proactive faster av1,av2
+codecs rate.in_frame_proactive medium av1,av2
+codecs rate.in_frame_proactive slow av1,av2
+codecs rate.in_frame_proactive slower av1,av2
+codecs rate.in_frame_proactive veryfast av1
+codecs rate.key_aq_qp medium hevc
+codecs rate.key_aq_qp slow hevc
+codecs rate.key_aq_qp slower hevc
+codecs rate.key_aq_qp veryslow hevc
+codecs rate.key_cap_buffer fast av2,h264,vp9
+codecs rate.key_cap_buffer faster av2,h264,vp9
+codecs rate.key_cap_buffer medium av2,h264,vp9
+codecs rate.key_cap_buffer slow av1,av2,vvc
+codecs rate.key_cap_buffer slower av1,av2,vvc
+codecs rate.key_cap_buffer veryfast h264,vp9
+codecs rate.key_cap_buffer veryslow hevc
+codecs rate.key_cap_buffer_first fast vp9
+codecs rate.key_cap_buffer_still slow av2
+codecs rate.key_cap_buffer_still veryfast av1
+codecs rate.key_cap_frames_first faster vp9
+codecs rate.key_level_finer fast hevc,vvc
+codecs rate.key_level_finer faster hevc
+codecs rate.key_level_finer medium av1,h264,vvc
+codecs rate.key_level_finer slow av2,hevc,vp9
+codecs rate.key_level_finer slower av1,h264,vvc
+codecs rate.key_level_finer veryslow vvc
+codecs rate.key_level_mean faster av2
+codecs rate.key_level_mean veryfast av1
+codecs rate.key_still_boost fast hevc
+codecs rate.key_still_boost faster hevc
+codecs rate.key_still_boost medium hevc
+codecs rate.key_still_boost slow hevc
+codecs rate.key_still_boost slower hevc
+codecs rate.key_still_boost veryfast vp9
+codecs rate.key_still_boost veryslow hevc
+codecs rate.period_ceiling veryfast vp9
+codecs rate.prekey_quiet veryfast vp9
+codecs rate.still_level_damping fast hevc,vp9
+codecs rate.still_level_damping faster hevc,vp9
+codecs rate.still_level_damping medium hevc,vp9
+codecs rate.still_level_damping slow hevc,vp9
+codecs rate.still_level_damping slower hevc,vp9
+codecs rate.still_level_damping veryfast h264
+codecs rate.still_level_damping veryslow hevc
+codecs refs.second slow av1,vp9
+codecs refs.second slower h264,vvc
+codecs refs.second_hold slow av1,vp9
+codecs refs.second_hold_moving slow av1,vp9
+codecs refs.second_hold_rearm slow av1,vp9
+codecs resolution.adaptive fast av1
+codecs resolution.adaptive faster av1
+codecs resolution.adaptive medium av1
+codecs resolution.adaptive slow av1
+codecs resolution.adaptive slower av1
+codecs resolution.adaptive veryfast av1
+codecs spatial.enhancement_intra_gate fast vp9
+codecs spatial.enhancement_intra_gate faster vp9
+codecs spatial.enhancement_intra_gate medium vp9
+codecs spatial.enhancement_intra_gate slow vp9
+codecs spatial.enhancement_intra_gate slower vp9
+codecs spatial.enhancement_intra_gate veryfast vp9
+codecs structure.depth_deep_max_noise medium av1,av2
+codecs structure.depth_deep_max_noise slow av1,av2
+codecs structure.depth_deep_max_noise slower av1,av2
+codecs structure.depth_max medium av1,av2
+codecs structure.depth_max slow av1,av2
+codecs structure.depth_max slower av1,av2
+codecs structure.inherited_depth fast av1,h264,vp9
+codecs structure.inherited_depth faster hevc,vvc
+codecs structure.inherited_depth medium h264
+codecs structure.inherited_depth slow h264
+codecs structure.inherited_depth slower h264
+codecs structure.unified fast av1,h264
+codecs structure.unified faster hevc,vvc
+codecs structure.unified medium h264
+codecs structure.unified slow av2,hevc,vvc
+codecs structure.unified slower hevc,vvc
+identity crates/nc-encoder/src/still_camera.rs 1
+ladder adapt.motion av1
+ladder adapt.probe av1
+ladder adapt.rank av1
+ladder adapt.subpel av1
+ladder analysis.window_exit_shift_bias h264
+ladder analysis.window_exit_shift_bias hevc
+ladder analysis.window_exit_shift_bias vvc
+ladder analysis.window_exit_shift_lambda h264
+ladder analysis.window_exit_shift_lambda hevc
+ladder analysis.window_exit_shift_lambda vvc
+ladder analysis.window_exit_shift_noise h264
+ladder analysis.window_exit_shift_noise hevc
+ladder analysis.window_exit_shift_noise vvc
+ladder analysis.window_exit_shift_nonbase h264
+ladder analysis.window_exit_shift_nonbase hevc
+ladder analysis.window_exit_shift_nonbase vvc
+ladder analysis.zero_gate_cell hevc
+ladder analysis.zero_gate_cell vp9
+ladder analysis.zero_gate_shift_bias h264
+ladder analysis.zero_gate_shift_bias hevc
+ladder analysis.zero_gate_shift_bias vvc
+ladder analysis.zero_gate_shift_lambda h264
+ladder analysis.zero_gate_shift_lambda hevc
+ladder analysis.zero_gate_shift_lambda vvc
+ladder analysis.zero_gate_shift_neighbour_mv h264
+ladder analysis.zero_gate_shift_neighbour_mv hevc
+ladder analysis.zero_gate_shift_neighbour_mv vvc
+ladder analysis.zero_gate_shift_noise h264
+ladder analysis.zero_gate_shift_noise hevc
+ladder analysis.zero_gate_shift_noise vvc
+ladder analysis.zero_gate_shift_nonbase h264
+ladder analysis.zero_gate_shift_nonbase hevc
+ladder analysis.zero_gate_shift_nonbase vvc
+ladder decision.codec_fullpel_probe_min_lambdas av1
+ladder decision.codec_subpel_seed_lambdas av1
+ladder decision.codec_subpel_seed_lambdas vvc
+ladder decision.early_skip h264
+ladder decision.final_margin_lambdas vvc
+ladder decision.intra_split_key_scale h264
+ladder decision.nonbase_min_quantizer h264
+ladder decision.skip_no_refine_lambdas vp9
+ladder decision.skip_no_refine_shift_bias h264
+ladder decision.skip_no_refine_shift_bias hevc
+ladder decision.skip_no_refine_shift_bias vvc
+ladder decision.skip_no_refine_shift_lambda h264
+ladder decision.skip_no_refine_shift_lambda hevc
+ladder decision.skip_no_refine_shift_lambda vvc
+ladder decision.skip_no_refine_shift_noise h264
+ladder decision.skip_no_refine_shift_noise hevc
+ladder decision.skip_no_refine_shift_noise vvc
+ladder decision.skip_no_refine_shift_nonbase h264
+ladder decision.skip_no_refine_shift_nonbase hevc
+ladder decision.skip_no_refine_shift_nonbase vvc
+ladder decision.static_zero_vector hevc
+ladder decision.subpel_seed_shift_bias h264
+ladder decision.subpel_seed_shift_bias hevc
+ladder decision.subpel_seed_shift_bias vvc
+ladder decision.subpel_seed_shift_lambda h264
+ladder decision.subpel_seed_shift_lambda hevc
+ladder decision.subpel_seed_shift_lambda vvc
+ladder decision.subpel_seed_shift_noise h264
+ladder decision.subpel_seed_shift_noise hevc
+ladder decision.subpel_seed_shift_noise vvc
+ladder decision.subpel_seed_shift_nonbase h264
+ladder decision.subpel_seed_shift_nonbase hevc
+ladder decision.subpel_seed_shift_nonbase vvc
+ladder decision.subpel_seed_shift_size h264
+ladder decision.subpel_seed_shift_size hevc
+ladder decision.subpel_seed_shift_size vvc
+ladder decision.subpel_seed_shift_zero_mv h264
+ladder decision.subpel_seed_shift_zero_mv hevc
+ladder decision.subpel_seed_shift_zero_mv vvc
+ladder decision.subpel_walk av2
+ladder effort.light_nonbase_only hevc
+ladder effort.regular_fraction hevc
+ladder filter.usage_base vvc
+ladder filter.usage_quiet_share hevc
+ladder filter.usage_quiet_share vvc
+ladder layers.adaptive_max_camera_jitter av1
+ladder layers.adaptive_max_camera_jitter av2
+ladder layers.adaptive_max_repeat_share av1
+ladder layers.adaptive_max_repeat_share av2
+ladder layers.adaptive_max_static av1
+ladder layers.propagation hevc
+ladder layers.propagation vvc
+ladder layers.propagation_flat av1
+ladder layers.propagation_flat hevc
+ladder layers.propagation_grid hevc
+ladder layers.propagation_prekey hevc
+ladder light.decision.codec_subpel_seed_lambdas av1
+ladder light.decision.codec_subpel_seed_lambdas vvc
+ladder light.decision.skip_no_refine_lambdas hevc
+ladder light.decision.skip_no_refine_lambdas vp9
+ladder light.planner.lambda_scale hevc
+ladder light.planner.lambda_scale vp9
+ladder light.planner.split_rate_factor hevc
+ladder nonbase.decision.codec_subpel_seed_lambdas av1
+ladder nonbase.decision.codec_subpel_seed_lambdas vvc
+ladder planner.fine_floor_bias hevc
+ladder planner.fine_floor_bias vp9
+ladder planner.fine_floor_bias vvc
+ladder planner.fine_floor_camera hevc
+ladder planner.fine_floor_camera vp9
+ladder planner.fine_floor_camera vvc
+ladder planner.fine_floor_motion_gain hevc
+ladder planner.fine_floor_motion_gain vp9
+ladder planner.fine_floor_motion_gain vvc
+ladder planner.key_rd_margin hevc
+ladder planner.lambda_scale vp9
+ladder planner.rd_split_context av1
+ladder planner.rd_split_context av2
+ladder planner.rd_split_context hevc
+ladder planner.rd_split_context vp9
+ladder planner.rd_split_context vvc
+ladder planner.rd_split_deepen_context hevc
+ladder planner.rd_split_deepen_context vvc
+ladder planner.rd_split_merge_context hevc
+ladder planner.rd_split_merge_context vvc
+ladder planner.split_selector_scale hevc
+ladder planner.split_selector_scale vvc
+ladder quant.rd_trim_key vp9
+ladder quant.rd_trim_lambda_scale vp9
+ladder quant.trellis_chroma hevc
+ladder rate.base_mc_aq_qp hevc
+ladder rate.key_cap_buffer av2
+ladder rate.key_cap_buffer_first vp9
+ladder rate.key_cap_buffer_still av2
+ladder rate.key_level_finer vvc
+ladder refs.second_hold av1
+ladder refs.second_hold vp9
+ladder refs.second_hold_moving av1
+ladder refs.second_hold_moving vp9
+ladder refs.second_hold_rearm av1
+ladder refs.second_hold_rearm vp9
+ladder structure.unified av1
+ladder structure.unified av2
+ladder structure.unified vp9

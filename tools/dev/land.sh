@@ -412,6 +412,13 @@ pre_land_checks() {
         timed "preset ladder monotone" python3 tools/ci/check_preset_monotone.py --base "$1" ||
             die "a preset pattern is non-monotone along the ladder: not landed"
     fi
+    # The owner's uniform-settings rule (2026-12-04): a shared parameter that differs between
+    # codecs at a rung, or non-monotonically along a ladder, carries a `Codec reason:` or
+    # `Measured:` comment at its pin, else it is on the shrink-only allowlist (0.5 s).
+    if [[ -f tools/ci/check_uniform_settings.py ]]; then
+        timed "uniform settings" python3 tools/ci/check_uniform_settings.py ||
+            die "an unexplained cross-codec or cross-preset difference (tools/ci/check_uniform_settings.py): not landed"
+    fi
     # Small modules (CLAUDE.md): no file past the line limit, no allowlisted offender
     # growing (under a second).
     if [[ -f tools/ci/check_file_size.py ]]; then

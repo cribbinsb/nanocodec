@@ -52,13 +52,18 @@ ATTRIBUTE = re.compile(r"^\s*#!?\[")
 
 
 def code_lines(path: Path) -> int:
-    """Lines of `path` outside `#[cfg(test)] mod name { ... }` blocks.
+    """How many lines of `path` lie outside `#[cfg(test)] mod name { ... }` blocks."""
+    return sum(1 for _ in non_test_lines(path))
+
+
+def non_test_lines(path: Path):
+    """(line number, text) of each line of `path` outside `#[cfg(test)] mod name { ... }`
+    blocks (also used by check_uniform_settings.py).
 
     rustfmt puts a module's closing brace alone on a line at the `mod` line's
     indentation, so that line ends the block without parsing Rust.
     """
     lines = path.read_text().splitlines()
-    count = 0
     i = 0
     while i < len(lines):
         if CFG_TEST.match(lines[i]):
@@ -73,9 +78,8 @@ def code_lines(path: Path) -> int:
                     k += 1
                 i = k + 1
                 continue
-        count += 1
+        yield i + 1, lines[i]
         i += 1
-    return count
 
 
 def sizes(repo: Path) -> dict[str, int]:

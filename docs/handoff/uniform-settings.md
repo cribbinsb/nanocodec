@@ -12,6 +12,16 @@ adoption screen (`nceval.quick --local`, the day's draw, 62 or 63 clips, timed o
 `--unify` screens pass with the upper bound at most +0.30. Score = dJ + k·dCPU at the rung's
 front slope, with the interval the tool prints.
 
+## Enforced since 2026-12-04
+
+`tools/ci/check_uniform_settings.py` (land.sh, check.sh) refuses a shared parameter that differs
+between codecs at a rung, or non-monotonically along a ladder, unless its pin carries a
+`Codec reason:` or `Measured:` comment (on the pin's line or the comment lines directly above),
+or the difference is on the shrink-only allowlist `tools/ci/uniform_settings_allowlist.txt`.
+It also counts codec identity (`Codec::Av1` ...) in nc-encoder/nc-analysis. The full table:
+[settings-matrix.md](../analysis/settings-matrix.md) (`python3 tools/dev/settings_table.py`);
+the order of work: [the worklist](../analysis/uniform-settings-worklist-2026-12-04.md).
+
 ## What landed
 
 > Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
