@@ -224,3 +224,20 @@ def test_a_file_declared_both_ways_is_production(tmp_path):
     (src / "engine.rs").write_text(UNANNOTATED_SCENE)
     assert _classify(src) == set()
     assert _production_reader_is_flagged(src, "engine.rs")
+
+
+def test_a_test_target_declaring_the_library_root_does_not_exempt_it(tmp_path):
+    # astra-review-verify-fix-4: an integration test's `#[path = "../src/lib.rs"]
+    # mod api;` exempted the library root, which no production `mod` declares.
+    crate = tmp_path / "crate"
+    (crate / "src").mkdir(parents=True)
+    (crate / "tests").mkdir()
+    (crate / "src" / "lib.rs").write_text(UNANNOTATED_SCENE)
+    (crate / "tests" / "api.rs").write_text('#[path = "../src/lib.rs"]\nmod api;\n')
+    paths = sorted(crate.rglob("*.rs"))
+    test, production = readers.module_declarations(paths)
+    lib = crate / "src" / "lib.rs"
+    assert not readers.is_test_file(lib, test - production, frozenset(production))
+    _, errors = readers.scan_lines(Path("crates/nc-encoder/src/lib.rs"),
+                                   lib.read_text().split("\n"), False)
+    assert len(errors) == 1 and "no `// Scene" in errors[0]

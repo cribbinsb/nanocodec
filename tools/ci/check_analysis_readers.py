@@ -302,7 +302,7 @@ def module_declarations(paths: list[Path]) -> tuple[set[Path], set[Path]]:
     declaration inside an inline module (or any other block) is left out
     rather than resolved; a production one counts for every file it may
     name: beside the declaring file and under its inline modules. A test
-    target's declarations count as test-only."""
+    target's declarations are not counted either way."""
     test: set[Path] = set()
     production: set[Path] = set()
     for path in paths:
@@ -313,10 +313,12 @@ def module_declarations(paths: list[Path]) -> tuple[set[Path], set[Path]]:
                 continue
             _, spans = _attributes_before(code, declared.start())
             attributes = [text[start:end] for start, end in spans]
-            # A test target (tests/, examples/, benches/) is compiled only for itself.
-            gated = in_test_dir(path) or any(
-                CFG_TEST.fullmatch(" ".join(a.split())) for a in attributes
-            )
+            # A test target's (tests/, examples/, benches/) own files are exempt by
+            # their directory; what it declares elsewhere (`#[path = "../src/lib.rs"]`)
+            # is not made test code by being declared there, nor production.
+            if in_test_dir(path):
+                continue
+            gated = any(CFG_TEST.fullmatch(" ".join(a.split())) for a in attributes)
             override = next((m["path"] for a in attributes if (m := PATH_ATTRIBUTE.search(a))), None)
             enclosing = _enclosing_modules(code, declared.start())
             name = declared["name"]
