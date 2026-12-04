@@ -312,3 +312,109 @@ fn scan_best_matches_a_raster_scan() {
         }
     }
 }
+
+/// The scan validator never forms a sum that could wrap: overflowing
+/// counts and positions are refused, a window one row or one column past
+/// the plane is refused, and one ending exactly at both edges is accepted.
+#[test]
+fn scan_fits_checks_every_candidate_without_wrapping() {
+    use super::metrics::scan_fits;
+    let (width, height) = (40, 30);
+    // The last of 25 x 15 candidates at (0, 0) ends at both edges.
+    assert!(scan_fits((width, height), (0, 0), 25, 15));
+    assert!(scan_fits((width, height), (4, 2), 21, 13));
+    assert!(
+        !scan_fits((width, height), (0, 0), 25, 16),
+        "one row past the bottom"
+    );
+    assert!(
+        !scan_fits((width, height), (0, 0), 26, 15),
+        "one column past the right"
+    );
+    assert!(
+        !scan_fits((width, height), (0, 15), 1, 1),
+        "first candidate overhangs"
+    );
+    for (columns, rows) in [(usize::MAX, 1), (1, usize::MAX), (usize::MAX, usize::MAX)] {
+        assert!(!scan_fits((width, height), (0, 0), columns, rows));
+    }
+    assert!(!scan_fits((width, height), (usize::MAX, 0), 1, 1));
+    assert!(!scan_fits((width, height), (0, usize::MAX), 1, 1));
+    assert!(!scan_fits(
+        (usize::MAX, usize::MAX),
+        (usize::MAX - 15, 1),
+        2,
+        1
+    ));
+}
+
+/// A scan of no rows or no columns reads nothing (not even the views'
+/// extents) and returns its start.
+#[test]
+fn scan_best_of_nothing_returns_its_start() {
+    let samples = [0u8; 16 * 16];
+    let block = PlaneView::new(&samples, 16, 16, 16).unwrap();
+    let tiny = PlaneView::new(&samples[..1], 1, 1, 1).unwrap();
+    let dsp = Dsp::new();
+    let start = super::ScanBest {
+        sad: 7,
+        column: 1,
+        row: 2,
+    };
+    let mut out = [0u32; 4];
+    assert_eq!(
+        dsp.sad_scan_best_16x16_at(&block, &tiny, (9, 9), &mut out, 0, start),
+        (start, 0)
+    );
+    assert_eq!(
+        dsp.sad_scan_best_16x16_at(&block, &tiny, (9, 9), &mut [], 3, start),
+        (start, 0)
+    );
+}
+
+/// A seed with SAD zero stops the scan after its own row: later rows can
+/// only tie, and a tie there loses.
+#[test]
+fn scan_best_stops_after_a_zero_seed_row() {
+    const COLUMNS: usize = 16;
+    const ROWS: usize = 9;
+    let (width, height) = (16 + COLUMNS - 1, 16 + ROWS - 1);
+    let (column, row) = (5, 3);
+    let mut rf: Vec<u8> = (0..width * height).map(|i| (i * 37 % 253) as u8).collect();
+    let src: Vec<u8> = (0..16 * 16).map(|i| (i * 11 % 241) as u8).collect();
+    for y in 0..16 {
+        let at = (row + y) * width + column;
+        rf[at..at + 16].copy_from_slice(&src[y * 16..y * 16 + 16]);
+    }
+    let source = PlaneView::new(&src, 16, 16, 16).unwrap();
+    let reference = PlaneView::new(&rf, width, width, height).unwrap();
+    let seed = super::ScanBest {
+        sad: 0,
+        column,
+        row,
+    };
+    for dsp in Isa::ALL.into_iter().filter_map(Dsp::with_isa) {
+        let mut out = [0u32; COLUMNS];
+        let (best, scanned) =
+            dsp.sad_scan_best_16x16_at(&source, &reference, (0, 0), &mut out, ROWS, seed);
+        assert_eq!((best, scanned), (seed, row + 1));
+    }
+}
+
+/// A row count past the plane is refused before any kernel runs, however
+/// large (the extent is never formed, so it cannot wrap into range).
+#[test]
+#[should_panic(expected = "leaves the")]
+fn scan_best_refuses_rows_past_the_plane() {
+    let samples = [0u8; 32 * 32];
+    let view = PlaneView::new(&samples, 32, 32, 32).unwrap();
+    let mut out = [0u32; 4];
+    Dsp::new().sad_scan_best_16x16_at(
+        &view,
+        &view,
+        (0, 0),
+        &mut out,
+        usize::MAX,
+        super::ScanBest::NONE,
+    );
+}

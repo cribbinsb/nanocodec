@@ -424,7 +424,9 @@ impl Dsp {
     ) {
         check_scan(src, reference, (x, y), out.len(), 1);
         let rf = &reference.data()[y * reference.stride() + x..];
-        // SAFETY: the scanned area was checked above.
+        // SAFETY: `check_scan` proved the row's candidates inside
+        // `reference` (`scan_fits`): 16 rows of `out.len() + 15` samples at
+        // its stride from `rf`.
         unsafe { self.scan_row_16x16(src, rf, reference.stride(), out, bound) };
     }
 
@@ -436,7 +438,8 @@ impl Dsp {
     /// in raster order, as a raster scan with a strict `<` finds it. Each
     /// row is scanned bounded by the best so far, and the scan stops once
     /// nothing can be below it. Returns the best and the rows scanned. `out`
-    /// is the rows' scratch.
+    /// is the rows' scratch. With no rows or no columns nothing is scanned
+    /// (no kernel call, nothing checked): it returns `best` and 0.
     ///
     /// One call checks the whole area once: scanned a row per call, the
     /// motion searches' windows paid about 60 instructions of checks and
@@ -445,8 +448,7 @@ impl Dsp {
     ///
     /// # Panics
     ///
-    /// If `src` is smaller than 16x16, `out` is empty, or the scanned
-    /// reference area leaves `reference`.
+    /// If `src` is smaller than 16x16 or a candidate leaves `reference`.
     pub fn sad_scan_best_16x16_at(
         &self,
         src: &PlaneView<'_>,
@@ -456,6 +458,9 @@ impl Dsp {
         rows: usize,
         mut best: ScanBest,
     ) -> (ScanBest, usize) {
+        if rows == 0 || out.is_empty() {
+            return (best, 0);
+        }
         check_scan(src, reference, (x, y), out.len(), rows);
         let stride = reference.stride();
         for row in 0..rows {
@@ -464,7 +469,10 @@ impl Dsp {
                 return (best, row);
             }
             let rf = &reference.data()[(y + row) * stride + x..];
-            // SAFETY: the scanned area, every row of it, was checked above.
+            // SAFETY: `check_scan` proved every candidate of every row
+            // inside `reference` (`scan_fits`), so from this row's first
+            // candidate the plane holds 16 rows of `out.len() + 15` samples
+            // at `stride`: the kernel's reads.
             unsafe { self.scan_row_16x16(src, rf, stride, out, bound) };
             best.offer_row(out, row, bound);
         }
@@ -1132,8 +1140,9 @@ impl ScanBest {
     }
 }
 
-/// Check an even-row 16x16 scan of `columns` x `rows` candidates whose
-/// first is at `position` inside `reference`.
+/// Check an even-row 16x16 scan of `columns` x `rows` candidates (both at
+/// least one) whose first is at `position` inside `reference`
+/// ([`scan_fits`]).
 #[allow(
     clippy::inline_always,
     reason = "every scan row of the motion searches passes here; out of line its call cost the single-row scans about 25 instructions each (callgrind 2026-12-04)"
@@ -1142,29 +1151,43 @@ impl ScanBest {
 fn check_scan(
     src: &PlaneView<'_>,
     reference: &PlaneView<'_>,
-    (x, y): (usize, usize),
+    position: (usize, usize),
     columns: usize,
     rows: usize,
 ) {
-    assert!(columns > 0, "empty SAD scan");
+    assert!(columns > 0 && rows > 0, "empty SAD scan");
     check_covers(
         BlockSize::new(16, 16).expect("16x16 is valid"),
         src,
         "source",
     );
-    let width = 16 + columns - 1;
-    let height = 16 + rows.saturating_sub(1);
-    let fits = x
-        .checked_add(width)
-        .is_some_and(|end| end <= reference.width())
-        && y.checked_add(height)
-            .is_some_and(|end| end <= reference.height());
+    let size = (reference.width(), reference.height());
     assert!(
-        fits,
-        "scan of {width}x{height} at ({x}, {y}) leaves the {}x{} reference",
-        reference.width(),
-        reference.height()
+        scan_fits(size, position, columns, rows),
+        "scan of {columns}x{rows} 16x16 candidates at {position:?} leaves the {size:?} reference",
     );
+}
+
+/// Whether every one of `columns` x `rows` 16x16 candidates, the first at
+/// (`x`, `y`), lies inside a `width` x `height` plane: the first candidate
+/// fits, and the further candidates fit in the room it leaves, compared by
+/// subtraction so no extent is ever formed (no sum can wrap, with or without
+/// overflow checks). With both counts at least one this proves `x + columns
+/// + 15 <= width` and `y + rows + 15 <= height`: every sample the kernels
+/// read, the last candidate's columns `x + columns - 1 ..= x + columns + 14`
+/// and its rows up to `y + rows + 13`, is inside the plane. Zero counts are
+/// never asked (callers return first).
+pub(super) fn scan_fits(
+    (width, height): (usize, usize),
+    (x, y): (usize, usize),
+    columns: usize,
+    rows: usize,
+) -> bool {
+    let room = |extent: usize, at: usize| extent.checked_sub(at)?.checked_sub(16);
+    match (room(width, x), room(height, y)) {
+        (Some(room_x), Some(room_y)) => columns - 1 <= room_x && rows - 1 <= room_y,
+        _ => false,
+    }
 }
 
 /// One block's residual variance against windows of one reference, from
