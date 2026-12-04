@@ -1265,6 +1265,32 @@ VVC medium -0.89 [-1.42, -0.46] (-0.03 %), AV2 medium -0.35 [-0.72, -0.07] (-0.1
 medium); HEVC medium +0.21 / -2.38 / -0.04 [-0.18, +0.10] DOES NOT IMPROVE (its second
 failure; the loop said -0.48); AV2 medium futile at stage 1 (16 clips, +0.53 / -0.93 / +0.41).
 
+**What the fast loop predicts of a screen (this test, 2026-12-04).** Fast-loop score (16
+clips, instructions) against the c8i screen's score (timed CPU), same arm:
+
+| rung | loop score | loop dJ | screen score | screen dJ | agree |
+|---|---|--:|---|--:|---|
+| H.264 medium | -2.00 [-3.78, -0.68] | +0.02 % | -0.77 [-1.30, -0.32] (63) | +0.08 % | yes |
+| H.264 slow | -0.93 [-1.83, -0.28] | +0.15 % | -0.36 [-0.69, -0.08] (63) | +0.20 % | yes |
+| H.264 fast | -1.36 [-2.78, -0.27] | +0.26 % | -0.65 [-1.88, +0.34] (16, hard-check stop) | +0.03 % | no (one clip) |
+| VVC medium | -0.89 [-1.42, -0.46] | -0.03 % | -0.27 [-0.45, -0.10] (63) | +0.14 % | yes |
+| VVC fast | -0.80 [-1.36, -0.31] | -0.25 % | -0.18 [-0.35, -0.02] (63) | +0.10 % | yes |
+| VVC faster | -0.61 [-0.91, -0.35] | -0.25 % | -0.19 [-0.34, -0.04] (63) | -0.01 % | yes |
+| HEVC medium | -0.48 [-1.03, -0.05] | -0.03 % | -0.04 [-0.18, +0.10] (63) | +0.21 % | no |
+| AV2 medium | -0.35 [-0.72, -0.07] | -0.14 % | +0.41 [-0.16, +1.35] (16, futile) | +0.53 % | no |
+
+- The loop's score is 2.6 to 4.4 times the screen's where both pass (H.264, VVC): its
+  instruction dCPU is larger than the timed dCPU (H.264 medium -9.2 % against -3.9 %, VVC
+  medium -4.7 % against -2.2 %), and its dJ is 0.1 to 0.4 points lower.
+- Where the loop's upper bound sits within about 0.1 of zero after that shrink (HEVC medium
+  -0.05, AV2 medium -0.07), the screen failed; a loop needs an upper bound near -0.3 or lower
+  (VVC faster -0.35, H.264 slow -0.28) to have passed here. HEVC and AV2 also lost 0.25 to 0.7
+  points of dJ between the loop's clips and the draw.
+- A rule of thumb from these eight pairs only (one test, two kinds of outcome): read a loop's
+  score as about a third of its size. Loops with an upper bound of -0.28 or lower passed five
+  screens of six (H.264 fast failed on one clip's hard check); the two with an upper bound
+  above -0.1 (HEVC medium, AV2 medium) both failed.
+
 HEVC faster's worst clips (dJ / dCPU): fit_pan_pp22_068 +1.96 / -4.7, volleyball +1.88 /
 -10.2, vc1k_android_indoor_slowmotion (dark) +1.69 / +0.1, crowd_pp22_027 +1.58 / -3.4.
 AV1 veryfast per clip (step 1 of the procedure, done), all frames: worst pool_otw_homes_00168

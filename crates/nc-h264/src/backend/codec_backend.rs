@@ -29,8 +29,8 @@ use nc_dsp::Dsp;
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, DecisionParams, EncoderConfig, FramePlan,
-    FrameType, Mv, PredictionMode, QuantParams, ReferenceChoice, RowFilter, long_term_slot,
-    reference_slots, uses_long_term_slot,
+    FrameType, Mv, PredictionMode, QuantParams, ReferenceChoice, RowFilter, ZeroZone,
+    long_term_slot, reference_slots, uses_long_term_slot,
 };
 
 impl CodecBackend for H264Backend {
@@ -415,9 +415,14 @@ impl CodecBackend for H264Backend {
     }
 
     /// The inter zero-residual SAD bounds: the definition the shared test
-    /// takes.
-    fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        Some(self.quantizers.inter_zero_limits())
+    /// takes. The quantiser's zone carries the preset's widening
+    /// (`h264.inter_zero_luma_scale`, `h264.inter_zero_chroma_scale`); the
+    /// dead zone is the quantiser's own bound at the frame's QP.
+    fn static_sad_limits(&self, zone: ZeroZone) -> Option<[u32; 3]> {
+        Some(match zone {
+            ZeroZone::Quantizer => self.quantizers.inter_zero_limits(),
+            ZeroZone::DeadZone => self.quantizers.inter_dead_zone_limits(),
+        })
     }
 
     /// Skip runs, except under random decisions: one skip symbol per

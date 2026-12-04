@@ -28,7 +28,10 @@
 //! 2. Free where the analysis measured the picture the block predicts
 //!    from: a luma cell far over the bounds rejects the block, and luma
 //!    cells all within the accept gate pass its luma
-//!    (`static_test::cell_rejects`, `cell_accepts`).
+//!    (`static_test::cell_rejects`, `cell_accepts`). Both read the codec's
+//!    SAD bounds of the zone `decision.early_skip_quantizer_zone` names
+//!    ([`ZeroZone`]: the quantiser's, with a preset's widening, or the
+//!    codec's dead zone at the frame's step).
 //! 3. The frequencies: the block is accepted when the DC and AC of each
 //!    cell's residual, downscaled 2:1 and Walsh-Hadamard transformed, are
 //!    within `decision.early_skip` dead zones of the quantizer
@@ -63,7 +66,7 @@
 use super::FramePictures;
 use super::search_seeds::{square_search_sad, square_search_vector};
 use super::{Encoder, FrameInputs};
-use crate::backend::{BlockDecision, CodecBackend, PredictionMode, SkipPlanes};
+use crate::backend::{BlockDecision, CodecBackend, PredictionMode, SkipPlanes, ZeroZone};
 use crate::coded_blocks::{Carry, CarrySource, CodedBlock};
 use crate::decision::{PRE_ANALYSIS_BLOCK_LOG2, is_static, leaf_extent};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
@@ -96,6 +99,9 @@ struct StaticScales {
     /// low frequencies must lie within (`decision.early_skip`,
     /// `static_test::frequencies_within`). `None`: the SAD form.
     frequencies: Option<f32>,
+    /// The zero zone the SAD bounds are of: the quantiser's for the SAD
+    /// form, `decision.early_skip_quantizer_zone`'s for an early offer.
+    zone: ZeroZone,
 }
 
 /// The skip candidate a block is tested at ([`Encoder::skip_candidate`]).
@@ -513,12 +519,14 @@ impl<B: CodecBackend> Encoder<B> {
             return Some(StaticScales {
                 sad: [EARLY_SAD_SCALE; 2],
                 frequencies: Some(params.early_skip),
+                zone: self.early_zone(),
             });
         }
         let late = if static_block { params.static_skip } else { 0. };
         (late > 0.).then_some(StaticScales {
             sad: [late, late * params.static_skip_chroma_scale],
             frequencies: None,
+            zone: ZeroZone::Quantizer,
         })
     }
 
@@ -537,12 +545,22 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// The shared static test's bounds on this frame: the codec's
-    /// (`CodecBackend::static_sad_limits`) at `scales` (`[luma, chroma]`),
-    /// or `None` where the codec reports no bounds.
-    pub(super) fn static_limits(&self, scales: [f32; 2]) -> Option<[u32; 3]> {
+    /// (`CodecBackend::static_sad_limits`) of `zone` at `scales` (`[luma,
+    /// chroma]`), or `None` where the codec reports no bounds.
+    pub(super) fn static_limits(&self, zone: ZeroZone, scales: [f32; 2]) -> Option<[u32; 3]> {
         self.backend
-            .static_sad_limits()
+            .static_sad_limits(zone)
             .map(|limits| static_test::scaled(limits, scales))
+    }
+
+    /// The zero zone the early test's SAD levels read
+    /// (`decision.early_skip_quantizer_zone`).
+    fn early_zone(&self) -> ZeroZone {
+        if self.frame_decision_params.early_skip_quantizer_zone >= 0.5 {
+            ZeroZone::Quantizer
+        } else {
+            ZeroZone::DeadZone
+        }
     }
 
     /// [`Self::static_bounds`] of `scales`, derived once per frame and
@@ -563,9 +581,9 @@ impl<B: CodecBackend> Encoder<B> {
     /// The bounds of `scales` on this frame, or `None` where the codec
     /// reports no bounds; the band only where it reports its dead zones.
     fn static_bounds(&self, scales: StaticScales) -> Option<StaticBounds> {
-        let sad = self.static_limits(scales.sad)?;
+        let sad = self.static_limits(scales.zone, scales.sad)?;
         let band = scales.frequencies.and_then(|threshold| {
-            let reject = self.static_limits([EARLY_REJECT_SCALE; 2])?;
+            let reject = self.static_limits(scales.zone, [EARLY_REJECT_SCALE; 2])?;
             let dead_zones = self.backend.dead_zones()?;
             Some((reject, dead_zones.map(|zone| threshold * zone)))
         });
