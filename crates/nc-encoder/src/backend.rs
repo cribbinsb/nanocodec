@@ -412,8 +412,9 @@ pub trait CodecBackend {
     /// dead zone × √`lambda_scale`, RD residual checks at the scaled λ), or
     /// skipped blocks drift until their residual costs more than before
     /// (HEVC and AV1 with λ alone: `crowd_mot20_06` at 150 kbps, rate +25%
-    /// and +1%, -2 to -3 dB).
-    const SUPPORTS_LAMBDA_HEADROOM: bool = false;
+    /// and +1%, -2 to -3 dB). Required: all six take it since 2026-12-04
+    /// (VVC and AV2 had silently planned with none).
+    const SUPPORTS_LAMBDA_HEADROOM: bool;
 
     /// The block-quantizer grid of this backend as configured:
     /// ([`Self::BLOCK_QP_LOG2`], [`Self::BLOCK_QP_OFFSETS`]) unless its

@@ -380,6 +380,9 @@ pub struct VvcBackend {
     /// being coded uses (`select_reference`): 1 is the second reference.
     active_ref: u8,
     lambda: f32,
+    /// The picture's planned step over its coded one,
+    /// √`FramePlan::lambda_scale` (1 unless planned past QP 63).
+    headroom_step: f32,
     /// The frame's texture-energy term (`psy.rd_strength`), which the final
     /// stage's pricing adds to its luma distortion (`final_cost.rs`,
     /// `nc_encoder::PsyRd`); `None` while off.
@@ -642,6 +645,11 @@ const VVC_LOOP_FILTER_REACH: usize = 16;
 /// ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with its measured reason. Kept in
 /// this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // Unscreened: 2026-12-04 hook implemented, effect not yet measured. VVC takes λ
+    // headroom since 2026-12-04 (`SUPPORTS_LAMBDA_HEADROOM`: λ, the zero bound and the
+    // levels follow the planned step past QP 63); until screened every preset keeps the
+    // planning it had (none past QP 63), not the engine's 3 octaves.
+    ("rate.lambda_headroom_octaves", 0.0),
     // The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs` "The
     // early test"), as H.264 medium and slow and HEVC fast and faster. c8i screen 2026-12-04
     // (63 clips, k 0.184, base fe882a070): dJ +0.14 %, dCPU -2.20 %, score -0.27 [-0.45,

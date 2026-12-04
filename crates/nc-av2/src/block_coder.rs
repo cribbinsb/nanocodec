@@ -238,8 +238,13 @@ pub(crate) struct CoderOptions {
     pub intra_type_retry: bool,
     /// Chroma from luma (`av2.cfl`): `None` when the sequence disables it.
     pub cfl: Option<CflSearch>,
-    /// Lagrange multiplier per squared quantizer pixel step for residual RD.
+    /// Lagrange multiplier per squared quantizer pixel step for residual RD
+    /// (times `FramePlan::lambda_scale` past the largest qindex).
     pub lambda_per_step_squared: f64,
+    /// The planned step over the coded one, √`FramePlan::lambda_scale`: 1
+    /// unless the frame is planned past qindex 255. The plain levels and the
+    /// zero bounds follow the planned step.
+    pub headroom_step: f32,
     /// Quantizer rounding offsets in 1/128 step ([`transform::quantize`]),
     /// by plane kind and transform size.
     pub rounding: PlaneRounding,
@@ -1335,6 +1340,7 @@ mod tests {
             trellis: None,
             parity_hiding: None,
             tcq: None,
+            headroom_step: 1.,
         };
         Quantizer::new(120, rounding, settings, true, None, qm_levels)
     }

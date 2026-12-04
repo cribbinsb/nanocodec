@@ -42,6 +42,7 @@ macro_rules! inert_hooks {
         const BLOCK_QP_OFFSETS: usize = usize::MAX;
         const INTRA_REFRESH: bool = false;
         const RECODE: bool = false;
+        const SUPPORTS_LAMBDA_HEADROOM: bool = false;
 
         fn enable_block_qp(&mut self) {}
 

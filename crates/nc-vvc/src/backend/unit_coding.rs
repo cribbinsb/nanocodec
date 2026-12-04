@@ -497,6 +497,7 @@ impl VvcBackend {
             forward: self.forward,
             intra_luma: crate::mts::luma(self.tools.mts, true, false, 0),
             decide_dependent: None,
+            headroom_step: self.headroom_step,
         };
         if self.tools.dep_quant && self.dep_quant_search.decide {
             let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];

@@ -109,6 +109,10 @@ impl CodecBackend for Av2Backend {
 
     /// Superblock quantizer deltas (`delta_q`, [`crate::delta_q`]): one
     /// qindex per 64x64 superblock, set by its first block.
+    // λ, the zero bounds and the plain levels follow the planned step past
+    // qindex 255 (`begin_frame`, `Quantizer::planned_levels`).
+    const SUPPORTS_LAMBDA_HEADROOM: bool = true;
+
     const SUPPORTS_BLOCK_QP: bool = true;
 
     const BLOCK_QP_LOG2: u8 = SUPERBLOCK_LOG2;
@@ -257,6 +261,7 @@ impl CodecBackend for Av2Backend {
             key_qindex_offset: config.key_qp_offset,
             coder: None,
             finished_blocks: None,
+            lambda_scale: 1.,
             deblock: DeblockParams::OFF,
             filter_effort: FilterEffort::FULL,
             cdef: CdefParams::OFF,
@@ -399,7 +404,7 @@ impl CodecBackend for Av2Backend {
 
     fn lambda(&self) -> f32 {
         let step = block_coder::pixel_step(self.qindex);
-        (f64::from(self.params.lambda_per_step_squared) * step * step) as f32
+        (f64::from(self.params.lambda_per_step_squared) * step * step) as f32 * self.lambda_scale
     }
 
     fn relative_quantizer(&self) -> f32 {
@@ -675,6 +680,7 @@ impl CodecBackend for Av2Backend {
         self.key = plan.frame_type == FrameType::Key;
         self.references = plan.references;
         self.qindex = self.frame_qindex(plan);
+        self.lambda_scale = plan.lambda_scale;
         self.quant_deltas = self.frame_quant_deltas();
         self.frame_filter = self.choose_frame_filter();
         // Lossless intra blocks infer DCT (WHT) whatever the set.
@@ -712,7 +718,12 @@ impl CodecBackend for Av2Backend {
             } else {
                 EstimateModels::Frozen
             },
-            lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
+            // Planned past qindex 255 (`FramePlan::lambda_scale`): λ follows
+            // the planned step, and residual is thinned and proven zero
+            // against it (√ of the λ scale times the coded step), as HEVC.
+            lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared)
+                * f64::from(plan.lambda_scale),
+            headroom_step: plan.lambda_scale.sqrt(),
             rounding: self.rounding(),
             quant_deltas: self.quant_deltas,
             qm_levels,

@@ -138,6 +138,7 @@ impl ForcedFrame {
                     secondary: None,
                     lfnst_zero_out: false,
                     decide_dependent: None,
+                    planned_min_level: 1,
                 },
                 None,
                 &mut scratch,

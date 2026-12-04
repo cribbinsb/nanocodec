@@ -127,6 +127,11 @@ impl CodecBackend for VvcBackend {
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
         &[AlfSearchParams::SPECS, SaoSearchParams::SPECS];
 
+    // λ, the inter zero bound and the plain quantiser's levels follow the
+    // planned step past QP 63 (`begin_frame`, `recon::Quant::planned_min_level`);
+    // the trellis and dependent quantisation price at the scaled λ.
+    const SUPPORTS_LAMBDA_HEADROOM: bool = true;
+
     const SUPPORTS_BLOCK_QP: bool = true;
 
     // One `cu_qp_delta` per CTB quantization group; a 32x32 CTU repeats its
@@ -284,6 +289,7 @@ impl CodecBackend for VvcBackend {
             references: References::new(config.temporal_layers, long_term_slot, &tools),
             active_ref: PRIMARY_REF_IDX,
             lambda: 1.,
+            headroom_step: 1.,
             psy_rd: None,
             dsp: Dsp::new(),
             motion: MotionGrid::new(
@@ -720,7 +726,11 @@ impl CodecBackend for VvcBackend {
         self.inter = plan.frame_type == FrameType::Inter;
         self.inter_intra_search.begin_picture();
         self.poc = if self.inter { self.next_poc } else { 0 };
+        // Planned past QP 63 (`FramePlan::lambda_scale`): λ follows the
+        // planned step, and residual is thinned and proven zero against it
+        // (√ of the λ scale times the coded step), as HEVC does.
         self.lambda = LAMBDA_AT_QP12 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
+        self.headroom_step = plan.lambda_scale.sqrt();
         self.contexts =
             Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
         let decision =

@@ -3,7 +3,6 @@
 # row waits for: docs/analysis/codec-hook-inventory-2026-12-04.md.
 SUPERBLOCK_PARAMS  # R: VP9, VVC, AV2 to declare the parameters they read per block (light superblocks)
 SECOND_REFERENCE_WITH_LAYERS  # R: HEVC, VP9, VVC, AV2 to implement (docs/analysis/second-reference-beside-layers-2026-12-04.md); then a Support
-SUPPORTS_LAMBDA_HEADROOM  # R: VVC, AV2 to implement; then a Support refusing rate.lambda_headroom_octaves
 block_qp_grid  # K: derived from BLOCK_QP_LOG2 and BLOCK_QP_OFFSETS
 set_encoder_info  # C: VP9 has no metadata syntax; to become a Support refusing stream.encoder_info
 set_stream_rate  # C: VP9 codes no level in the stream; to become required

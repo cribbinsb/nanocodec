@@ -65,6 +65,8 @@ pub(super) struct QuantizerSettings {
     pub(super) trellis: Option<TrellisLambdas>,
     pub(super) parity_hiding: Option<f64>,
     pub(super) tcq: Option<TcqSearch>,
+    /// [`CoderOptions::headroom_step`].
+    pub(super) headroom_step: f32,
 }
 
 /// The [`QuantizerSettings`] of a block coded at `qindex` in a frame with
@@ -87,6 +89,7 @@ pub(super) fn quantizer_settings(options: &CoderOptions, qindex: u8) -> Quantize
             lambda: lambda as f32 * options.trellis.map_or(1.0, |t| t.lambda_scale),
             prune_bits: options.tcq_prune_bits,
         }),
+        headroom_step: options.headroom_step,
     }
 }
 
@@ -130,6 +133,8 @@ pub(super) struct Quantizer {
     zero_test: bool,
     /// Exact SSE cutoffs by plane and transform size at the active qindex.
     pub(super) zero_sse: [[u64; TxSize::ALL.len()]; 3],
+    /// [`CoderOptions::headroom_step`] of the configured settings.
+    headroom_step: f32,
     /// The frame hides luma DC parities: luma levels are made to conform
     /// ([`coeff::parity::conform`]) at this λ (sample SSE per bit).
     parity_hiding: Option<f64>,
@@ -173,6 +178,7 @@ impl Quantizer {
             search: TrellisQuantizer::default(),
             zero_test,
             zero_sse: [[0; TxSize::ALL.len()]; 3],
+            headroom_step: 1.,
             parity_hiding: None,
             tcq: None,
             tcq_search: TcqQuantizer::default(),
@@ -204,13 +210,24 @@ impl Quantizer {
             trellis,
             parity_hiding,
             tcq,
+            headroom_step,
         } = settings;
         let lossy = qindex.luma.ac != 0;
         self.qindex = qindex;
+        self.headroom_step = headroom_step;
         if self.zero_test {
+            // Past qindex 255 a residual is proven zero against the planned
+            // step: its SSE bound grows with the step squared (as HEVC's
+            // pre-transform bound with the step).
+            let planned = f64::from(headroom_step * headroom_step);
             self.zero_sse = PlaneIndex::ALL.map(|plane| {
                 TxSize::ALL.map(|tx| {
-                    transform::dct_zero_sse_limit(tx, qindex.of(plane), self.rounding.of(plane, tx))
+                    let limit = transform::dct_zero_sse_limit(
+                        tx,
+                        qindex.of(plane),
+                        self.rounding.of(plane, tx),
+                    );
+                    (limit as f64 * planned) as u64
                 })
             });
         }
@@ -315,6 +332,12 @@ impl Quantizer {
                 transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
             coeff::quantized_end_of_block(&self.dsp, levels, tx, nonzero)
         };
+        let plain_eob = planned_levels(
+            &self.dsp,
+            (tx, rounding, self.headroom_step),
+            levels,
+            plain_eob,
+        );
         // TCQ luma takes the rate source; the trellis, trimming and parity
         // hiding see plain levels only.
         let (tcq_rate, rate) = match tcq {
@@ -518,6 +541,27 @@ impl Quantizer {
                 )
             })
     }
+}
+
+/// The plain `levels` (end of block `eob`) of a `tx` transform at
+/// `rounding`, thinned to those a quantiser at the planned step
+/// (`headroom_step` times the coded one, past qindex 255) would keep
+/// (`nc_encoder::planned_dead_zone`, at the AC rounding); returns their end
+/// of block. The later stages (TCQ, trellis, trimming, parity) start from
+/// them and price at the scaled λ.
+fn planned_levels(
+    dsp: &Dsp,
+    (tx, rounding, headroom_step): (TxSize, transform::Rounding, f32),
+    levels: &mut [i32],
+    eob: usize,
+) -> usize {
+    if headroom_step <= 1. || eob == 0 {
+        return eob;
+    }
+    let keep = 1. - rounding.ac_q7 as f32 / transform::ROUNDING_Q7_ONE as f32;
+    let min_level = nc_encoder::planned_min_level(keep, headroom_step);
+    let nonzero = nc_encoder::apply_planned_dead_zone(&mut levels[..tx.coded_len()], min_level);
+    coeff::quantized_end_of_block(dsp, levels, tx, nonzero as u32)
 }
 
 /// The trellis λ per plane kind of a frame whose mode-decision λ is

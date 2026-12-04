@@ -288,6 +288,9 @@ pub struct Av2Backend {
     coder: Option<BlockCoder>,
     /// The last finished frame's coded blocks (`coded_skip_share`).
     finished_blocks: Option<crate::block_state::BlockState>,
+    /// The frame's `FramePlan::lambda_scale` (1 unless planned past qindex
+    /// 255).
+    lambda_scale: f32,
     /// The current frame's deblocking, chosen in `filter_frame`.
     deblock: DeblockParams,
     /// The engine's loop-filter decision for this frame (`filter_effort.rs`;
@@ -887,6 +890,11 @@ impl Av2Backend {
 /// AV2's values for shared engine parameters ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with
 /// its measured reason. Kept in this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // Unscreened: 2026-12-04 hook implemented, effect not yet measured. AV2 takes λ
+    // headroom since 2026-12-04 (`SUPPORTS_LAMBDA_HEADROOM`: λ, the zero bounds and the
+    // plain levels follow the planned step past qindex 255); until screened every preset
+    // keeps the planning it had (none past qindex 255), not the engine's 3 octaves.
+    ("rate.lambda_headroom_octaves", 0.0),
     // Stillness-adaptive periodic-key cap (e0b983f17, replayed 2026-11-29 through the timed
     // front gate; key-frame exception up to +0.3): periodic keys take 0.4 of the buffer,
     // lifted to 1.0 on still scenes. Medium score +0.26 / +0.26 (c8i / c8g; dJ +0.33 %,

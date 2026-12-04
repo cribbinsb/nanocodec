@@ -18,6 +18,8 @@ pub(crate) const INTRA_ROUNDING_512THS: f32 = 171.;
 /// `vvc.chroma_inter_rounding`): HEVC's 128, which keeps the small texture
 /// coefficients a wider dead zone (HM 85) drops.
 pub(crate) const INTER_ROUNDING_512THS: f32 = 128.;
+/// Rounding units per quantiser step ([`Quant::rounding_512ths`]).
+const ROUNDING_UNITS_PER_STEP: f32 = 512.;
 
 /// One block's forward quantiser: the plane's QP and the encoder's rounding
 /// offset (1/512 of a step; 256 rounds to nearest, smaller widens the dead
@@ -53,6 +55,10 @@ pub(crate) struct Quant {
     /// by dependent quantisation's search, reconstructed as such: the
     /// decisions then weigh what the coded blocks will be.
     pub(crate) decide_dependent: Option<(usize, f32)>,
+    /// The smallest level kept ([`nc_encoder::planned_min_level`]): 1
+    /// normally; on a picture planned past QP 63 (`FramePlan::lambda_scale`)
+    /// the smallest level a quantiser at the planned step would keep.
+    pub(crate) planned_min_level: i32,
 }
 
 impl Quant {
@@ -121,6 +127,9 @@ pub(crate) struct Quantizers {
     pub(crate) intra_luma: crate::mts::Selection,
     /// [`Quant::decide_dependent`]'s λ by channel (luma, chroma).
     pub(crate) decide_dependent: Option<[f32; 2]>,
+    /// The planned step over the coded one: √`FramePlan::lambda_scale`, 1
+    /// unless the picture is planned past QP 63.
+    pub(crate) headroom_step: f32,
 }
 
 impl Quantizers {
@@ -156,17 +165,21 @@ impl Quantizers {
 
     pub(crate) fn plane(&self, plane: PlaneIndex, intra: bool) -> Quant {
         let chroma = usize::from(plane != PlaneIndex::Y);
+        let rounding_512ths = if intra {
+            self.intra_rounding
+        } else {
+            self.inter_rounding[chroma]
+        };
+        let keep = 1. - rounding_512ths as f32 / ROUNDING_UNITS_PER_STEP;
         Quant {
             qp: self.qp[chroma],
-            rounding_512ths: if intra {
-                self.intra_rounding
-            } else {
-                self.inter_rounding[chroma]
-            },
+            rounding_512ths,
+            // Past QP 63 an inter block is proven zero against the planned
+            // step (as HEVC's pre-transform bound); intra stays exact.
             zero_bound_percent: if intra {
                 EXACT_ZERO_BOUND_PERCENT
             } else {
-                self.inter_zero_bound_percent
+                (self.inter_zero_bound_percent as f32 * self.headroom_step) as u32
             },
             zero_texture_percent: if intra {
                 0
@@ -185,6 +198,7 @@ impl Quantizers {
             decide_dependent: self
                 .decide_dependent
                 .map(|lambdas| (chroma, lambdas[chroma])),
+            planned_min_level: nc_encoder::planned_min_level(keep, self.headroom_step),
         }
     }
 }
@@ -203,6 +217,7 @@ impl Quantizers {
             forward: EXACT_FORWARD,
             intra_luma: crate::mts::Selection::Dct2,
             decide_dependent: None,
+            headroom_step: 1.,
         }
     }
 }
@@ -690,7 +705,7 @@ fn choose_levels(
         // half of dependent quantisation's coarser step, which rarely pays
         // its last position and flags; it skips the search of most P-frame
         // blocks.
-        if dsp.vvc_quantize_from(coefficients, quantizer, levels) == 0 {
+        if planned_levels(dsp, coefficients, quantizer, quant, levels) == 0 {
             return false;
         }
         let nearest =
@@ -707,7 +722,7 @@ fn choose_levels(
             scratch,
         );
     }
-    let mut coded = match dsp.vvc_quantize_from(coefficients, quantizer, levels) {
+    let mut coded = match planned_levels(dsp, coefficients, quantizer, quant, levels) {
         0 => return false,
         // As in HEVC, the quantizer already counted all nonzero levels.
         1 if levels[0] != 0 => CodedGroups::FIRST,
@@ -754,6 +769,26 @@ fn choose_levels(
     }
     hide_signs(coefficients, levels, size, coded, quantizer);
     true
+}
+
+/// The plain dead-zone quantiser's levels of `coefficients`, thinned to
+/// those a quantiser at the planned step would keep (past QP 63,
+/// [`Quant::planned_min_level`]; `nc_encoder::planned_dead_zone`) before
+/// any later stage (shaving, trellis, sign hiding) reads them; returns how
+/// many are non-zero.
+fn planned_levels(
+    dsp: &nc_dsp::Dsp,
+    coefficients: &[i16],
+    quantizer: &VvcQuantizer,
+    quant: Quant,
+    levels: &mut [i32],
+) -> usize {
+    let nonzero = dsp.vvc_quantize_from(coefficients, quantizer, levels);
+    if quant.planned_min_level > 1 && nonzero > 0 {
+        nc_encoder::apply_planned_dead_zone(levels, quant.planned_min_level)
+    } else {
+        nonzero as usize
+    }
 }
 
 /// The residual of the one- or two-sample-wide luma blocks of intra
@@ -1418,6 +1453,7 @@ mod tests {
                 secondary: None,
                 lfnst_zero_out: true,
                 decide_dependent: None,
+                planned_min_level: 1,
             };
             let prediction = [128u8; 64];
             let levels = super::quantize_rect(
