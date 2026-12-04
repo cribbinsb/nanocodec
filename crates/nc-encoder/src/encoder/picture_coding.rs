@@ -49,6 +49,8 @@ impl<B: CodecBackend> Encoder<B> {
             }),
             (self.layer.width, self.layer.height),
         );
+        // Nothing is settled before the frame's first superblock is tested.
+        self.settled = crate::settled_squares::SettledSquares::default();
         let data = if self.repeating {
             self.code_repeat_picture(&plan, pictures, inter)
         } else {
@@ -368,16 +370,18 @@ impl<B: CodecBackend> Encoder<B> {
                 let replay = replayed
                     .superblock(unit_index)
                     .map(|steps| (steps, &replayed));
-                // The early static test, before the plan (`static_skip.rs`).
+                // The early skip test, before the plan (`static_skip.rs`):
+                // the squares it settles are read by the planner and coded
+                // as their skips.
                 let offered = inter.filter(|_| replay.is_none());
                 let early_pictures = (coded_source, reference, &mut *recon);
-                let early = self.early_static_superblock(&sb, offered, early_pictures);
+                let settled = self.settle_superblock(&sb, offered, early_pictures);
                 // The fine-floor gate (`fine_floor.rs`) raises this
                 // superblock's floor one level where it closes. A superblock
-                // the early static test accepted plans and codes no blocks:
-                // the floor is not read there.
+                // settled whole plans and codes no blocks: the floor is not
+                // read there.
                 let planner_params = match inter {
-                    Some(frame) if early.is_none() => floor.at(
+                    Some(frame) if !settled => floor.at(
                         frame.motion,
                         &sb,
                         (self.layer.coded_width, self.layer.coded_height),
@@ -407,6 +411,7 @@ impl<B: CodecBackend> Encoder<B> {
                     shapes,
                     lambda_headroom: plan.lambda_scale,
                     step,
+                    settled: &self.settled,
                     leaf_bits: OnceCell::new(),
                     margins: RefCell::default(),
                     // The label dump records the value network's inputs; the
@@ -420,8 +425,6 @@ impl<B: CodecBackend> Encoder<B> {
                 let plan = match inter {
                     // A replayed superblock codes its previous coding's tree.
                     _ if replay.is_some() => None,
-                    // A superblock the early static test accepted has none.
-                    _ if early.is_some() => None,
                     // Random decisions choose every split themselves.
                     _ if self.random.is_some() => None,
                     Some(frame) if splittable => {
@@ -438,12 +441,16 @@ impl<B: CodecBackend> Encoder<B> {
                             .as_ref()
                             .is_some_and(|l| l.records_plan())
                             .then(|| planner.plan_terms(sb));
-                        record_depth_evidence(
-                            &planner,
-                            &sb,
-                            &partition,
-                            &mut self.decision_scratch.evidence,
-                        );
+                        // A superblock settled whole was not planned: its
+                        // depth is no evidence.
+                        if !settled {
+                            record_depth_evidence(
+                                &planner,
+                                &sb,
+                                &partition,
+                                &mut self.decision_scratch.evidence,
+                            );
+                        }
                         if let (Some(rows), Some(labeller)) = (plan_rows, self.labels.as_mut()) {
                             labeller.current.plan.extend(rows);
                         }
@@ -462,17 +469,13 @@ impl<B: CodecBackend> Encoder<B> {
                 };
                 let light = light_params.is_some();
                 self.replay.begin_superblock(unit_index);
-                if let Some((test, frame)) = early.zip(inter) {
-                    self.code_early_static_superblock(sb, test, pictures, frame);
-                } else {
-                    self.code_or_replay_superblock(
-                        sb,
-                        (plan.as_ref(), replay),
-                        pictures,
-                        inter,
-                        (planner_params, light),
-                    );
-                }
+                self.code_or_replay_superblock(
+                    sb,
+                    (plan.as_ref(), replay),
+                    pictures,
+                    inter,
+                    (planner_params, light),
+                );
                 let unit = if row_watch {
                     y >> sb_log2
                 } else {

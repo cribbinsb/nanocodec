@@ -18,8 +18,8 @@
 //! With `decision.early_skip` the same test is offered before any
 //! other work on a block, as real-time encoders test the skip first: to a
 //! whole superblock before its partition plan and mode decision
-//! (`early_static_superblock`), and to a leaf before its decision. The
-//! levels, cheapest first:
+//! (`settle_superblock`, the settled squares the planner reads), and to a
+//! leaf before its decision. The levels, cheapest first:
 //!
 //! 1. Free, from the analysis: pre-analysis marks every cell static, or
 //!    the analysis motion search bypassed the block's superblock on its
@@ -38,9 +38,11 @@
 //!    early test off) is the 4x4 SADs of the residual against the codec's
 //!    bounds (`static_test::within_limits`).
 //!
-//! An accepted superblock is coded as the codec's largest skips at the
-//! candidate, its reconstruction the prediction the test read: no plan, no
-//! candidate ranking, no second prediction, transform or quantisation.
+//! An accepted superblock is settled (`settled_squares.rs`): the planner
+//! makes it the codec's largest leaves with nothing measured, and each
+//! takes the skip at the candidate, its reconstruction the prediction the
+//! test read: no candidate ranking, no second prediction, transform or
+//! quantisation.
 //!
 //! # The candidate
 //!
@@ -60,7 +62,6 @@
 //! scene's (static flag, search bypass on a still camera); a moving
 //! candidate's is the analysis vector agreeing with it to within a sample.
 
-use super::FramePictures;
 use super::search_seeds::{square_search_sad, square_search_vector};
 use super::{Encoder, FrameInputs};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode, SkipPlanes};
@@ -69,7 +70,6 @@ use crate::decision::{PRE_ANALYSIS_BLOCK_LOG2, is_static, leaf_extent};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::noise_skip::camera_is_still;
 use crate::partition::Block;
-use crate::partition_plan::Partition;
 use crate::refresh::RefreshWindow;
 use crate::static_test::{self, Displacement};
 use crate::still_skip::{AcceptedSkip, copy_skip_prediction};
@@ -135,9 +135,6 @@ pub(super) struct EarlyStatic {
     bypassed: Vec<bool>,
     /// Analysis superblock columns of `bypassed`.
     columns: usize,
-    /// The superblock the test accepted, with its verdict: its leaves take
-    /// the skip without being tested again.
-    accepted: Option<(Block, AcceptedSkip)>,
     /// The superblock the test declined: the same block as one leaf is
     /// not tested a second time.
     declined: Option<Block>,
@@ -185,7 +182,6 @@ impl EarlyStatic {
 
     /// Forget the verdict on the previous superblock.
     fn begin_superblock(&mut self) {
-        self.accepted = None;
         self.declined = None;
     }
 
@@ -223,7 +219,7 @@ impl EarlyStatic {
 
 impl<B: CodecBackend> Encoder<B> {
     /// The skip test of leaf `node`: tested (unless its superblock already
-    /// was, [`Self::early_static_superblock`]), and where it passes armed
+    /// was settled, [`Self::settle_superblock`]), and where it passes armed
     /// in the backend with its reconstruction written. Returns the vector
     /// it is accepted at. `refresh`: the intra-refresh window its vector
     /// must respect. A block a diagnostic caller forces
@@ -237,13 +233,9 @@ impl<B: CodecBackend> Encoder<B> {
         (static_block, refresh): (bool, Option<&RefreshWindow>),
     ) -> Option<Mv> {
         let forced = self.forced_skips.wants(node);
-        let early = self
-            .early_static
-            .accepted
-            .filter(|(sb, _)| sb.contains(node));
-        let skip = match early {
+        let skip = match self.settled.settled(node) {
             _ if forced => self.forced_skip(node, reference, recon)?,
-            Some((_, skip)) => skip,
+            Some(skip) => skip,
             None if self.early_static.declined == Some(*node) => return None,
             None => {
                 let pictures = (source, reference, Some(&mut *recon));
@@ -615,27 +607,31 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// The early test of superblock `sb`, before its partition plan (`frame`:
     /// its inter inputs, `None` where it is not offered at all: a key
-    /// frame, a replayed superblock): the verdict it is accepted with, or
-    /// `None` where it is not offered or declined. For codecs whose static skip is the engine's
-    /// zero-vector copy; a superblock that is one leaf (H.264) is tested
-    /// where it joins a skip run or is decided.
+    /// frame, a replayed superblock): starts the superblock's settled squares
+    /// (`settled_squares.rs`) and settles the whole superblock as the skip
+    /// it is accepted as. Returns whether it did. A superblock that is one
+    /// leaf (H.264) is tested where it joins a skip run or is decided.
     ///
-    /// Speed heuristic. What it skips: the partition plan, the candidate
+    /// Speed heuristic. What it skips: the partition plan (the planner
+    /// reads a settled node as a leaf with nothing measured), the candidate
     /// ranking and the block coding (prediction, transform, quantisation)
-    /// of a superblock whose zero-vector residual is within the early
-    /// bounds. Why it is safe: the bounds are a multiple of the codec's
-    /// dead zones fitted offline on the J a skip loses against the full
-    /// decision (`tools/dev/fit_gate.py --decision static --unit
+    /// of a superblock whose residual at its skip candidate is within the
+    /// early bounds. Why it is safe: the bounds are a multiple of the
+    /// codec's dead zones fitted offline on the J a skip loses against the
+    /// full decision (`tools/dev/fit_gate.py --decision static --unit
     /// superblock`). Measured effect: docs/handoff/fast-analysis.md, "The
     /// early test before the plan".
-    pub(super) fn early_static_superblock(
+    pub(super) fn settle_superblock(
         &mut self,
         sb: &Block,
         frame: Option<&FrameInputs<'_>>,
         (source, reference, recon): (&Source<'_>, &Picture, &mut Picture),
-    ) -> Option<AcceptedSkip> {
+    ) -> bool {
         self.early_static.begin_superblock();
-        let frame = frame?;
+        self.settled.begin(*sb);
+        let Some(frame) = frame else {
+            return false;
+        };
         let walked = self.window.is_some()
             || self.random.is_some()
             || self.spatial.is_some()
@@ -647,52 +643,19 @@ impl<B: CodecBackend> Encoder<B> {
             || sb.log2_size() <= self.backend.min_block_log2()
             || !sb.is_inside(self.layer.coded_width, self.layer.coded_height)
         {
-            return None;
+            return false;
         }
         let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, sb));
         if !self.may_offer_static(sb, static_block, true) {
-            return None;
+            return false;
         }
         let pictures = (source, reference, Some(recon));
-        let test = self.static_skip_test(sb, frame, pictures, (static_block, 0));
-        if test.is_none() {
+        if let Some(skip) = self.static_skip_test(sb, frame, pictures, (static_block, 0)) {
+            self.settled.settle(sb, skip);
+            true
+        } else {
             self.early_static.declined = Some(*sb);
-        }
-        test
-    }
-
-    /// Code superblock `sb`, which the early test accepted with `test`, as
-    /// the codec's largest leaves, each taking the static skip
-    /// (`try_static_skip`; a leaf coded finer than the frame is decided as
-    /// usual). The label dump records it as a superblock nothing was
-    /// searched or priced in.
-    pub(super) fn code_early_static_superblock(
-        &mut self,
-        sb: Block,
-        test: AcceptedSkip,
-        pictures: FramePictures<'_>,
-        frame: &FrameInputs<'_>,
-    ) {
-        let FramePictures {
-            source,
-            reference,
-            secondary,
-            recon,
-        } = pictures;
-        let labelled = self.open_superblock_label(&sb, (source, reference, secondary), Some(frame));
-        let started = labelled.map(|_| self.start_superblock_label(&sb, false, recon));
-        let plan = largest_leaves(sb.log2_size(), self.backend.max_leaf_log2());
-        let pictures = FramePictures {
-            source,
-            reference,
-            secondary,
-            recon: &mut *recon,
-        };
-        self.early_static.accepted = Some((sb, test));
-        self.code_node(sb, Some(&plan), pictures, Some(frame));
-        self.early_static.accepted = None;
-        if let Some(started) = started {
-            self.close_superblock_label((started, false), source, recon);
+            false
         }
     }
 
@@ -925,15 +888,4 @@ impl<B: CodecBackend> Encoder<B> {
 fn within_a_sample(found: Mv, vector: Mv) -> bool {
     let near = |a: i16, b: i16| (i32::from(a) - i32::from(b)).abs() <= MV_UNITS_PER_SAMPLE;
     near(found.x, vector.x) && near(found.y, vector.y)
-}
-
-/// A node of side `1 << log2` as the largest leaves a codec codes
-/// (`max_leaf_log2`), none with planner statistics.
-fn largest_leaves(log2: u8, max_leaf_log2: u8) -> Partition {
-    if log2 <= max_leaf_log2 {
-        Partition::Leaf(None)
-    } else {
-        let quadrant = || largest_leaves(log2 - 1, max_leaf_log2);
-        Partition::Split(Box::new([quadrant(), quadrant(), quadrant(), quadrant()]))
-    }
 }

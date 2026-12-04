@@ -125,6 +125,7 @@ mod scene;
 mod second_reference;
 pub mod segment_quantizers;
 mod session_switches;
+mod settled_squares;
 mod shape;
 mod skip_budget;
 pub mod snapshot_trials;

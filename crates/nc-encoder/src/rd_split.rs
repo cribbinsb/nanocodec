@@ -330,6 +330,13 @@ impl<B: CodecBackend> Encoder<B> {
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
     ) {
+        // A superblock a skip test settled whole (`settled_squares.rs`) is
+        // coded as planned: nothing in it was measured, so the search has
+        // nothing to weigh.
+        if let Some(plan) = plan.filter(|_| inter.is_some() && self.settled.settled(&sb).is_some())
+        {
+            return self.code_node(sb, Some(plan), pictures, inter);
+        }
         let rd = match inter {
             // A transplanted partition is coded as it is (`transplant.rs`).
             Some(_) if self.replays_partitions() => None,

@@ -373,6 +373,9 @@ pub struct Encoder<B: CodecBackend> {
     /// The early static test's verdict on the superblock being coded
     /// (`encoder/static_skip.rs`, "The early test").
     early_static: static_skip::EarlyStatic,
+    /// The squares of the superblock being coded that a skip test settled
+    /// before its plan (`settled_squares.rs`).
+    settled: crate::settled_squares::SettledSquares,
     /// Blocks a diagnostic caller forces to the codec's skip
     /// ([`Encoder::set_forced_skips`], `forced_skip.rs`); empty otherwise.
     forced_skips: ForcedSkips,

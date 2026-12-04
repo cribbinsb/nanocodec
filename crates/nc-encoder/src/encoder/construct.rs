@@ -233,6 +233,7 @@ impl<B: CodecBackend> Encoder<B> {
             hold: FrameHold::new(&config),
             repeating: false,
             early_static: super::static_skip::EarlyStatic::default(),
+            settled: crate::settled_squares::SettledSquares::default(),
             forced_skips: crate::forced_skip::ForcedSkips::default(),
             packet_loss_rate: None,
             disposable_feed_statistics: ChromaParams::from_overrides(&config.params)

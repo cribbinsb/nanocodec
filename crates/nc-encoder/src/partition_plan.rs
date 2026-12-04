@@ -359,6 +359,9 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     pub lambda_headroom: f32,
     /// The frame quantizer's sample step (the zero-out and split tests).
     pub step: f32,
+    /// The squares a skip test settled before the plan
+    /// (`settled_squares.rs`): coded as their skips, never measured.
+    pub settled: &'a crate::settled_squares::SettledSquares,
     /// [`Self::leaf_bits`], computed on first use: the backend prices it
     /// from about thirty CDFs, which do not change while one superblock is
     /// planned, and every costed node needs it (re-pricing it per node was
@@ -586,6 +589,9 @@ impl<B: CodecBackend> Planner<'_, B> {
         let may_be_leaf = inside && node.log2_size() <= limits.max_log2;
         let lambda = self.backend.lambda() * self.params.lambda_scale;
 
+        if inside && let Some(plan) = self.settled_plan(node, limits, can_split) {
+            return plan;
+        }
         // A static node is never split: splitting only spends partition and
         // mode bits on blocks whose residual quantises to zero anyway.
         let mut children_known = [Known::NONE; 4];
@@ -770,6 +776,38 @@ impl<B: CodecBackend> Planner<'_, B> {
             && noise.map.trusts(node)
             && !passes(node)
             && node.quadrants().iter().any(passes)
+    }
+
+    /// The plan of `node` (inside the picture) where a skip test settled
+    /// it or a quadrant of it (`settled_squares.rs`), or `None` to plan it
+    /// as usual. A settled node is a leaf with nothing measured, as large
+    /// as the codec codes (a skip leaf costs no trial, and the largest is
+    /// the cheapest to signal); a node holding a settled quadrant is split
+    /// with no leaf trial of its own, exposing that quadrant, and the rest
+    /// is planned as usual. The shape of the static fast path's hook
+    /// (work/fastpath-codecs 1264ca8af), read from the one map every
+    /// producer fills.
+    ///
+    /// Speed heuristic. What it skips: the leaf trial (distortion, cost)
+    /// of a settled node and of a node holding one. Why it is safe: the
+    /// settled square is coded as its skip whatever the plan says; only
+    /// the plan's cost is not measured there.
+    fn settled_plan(
+        &self,
+        node: Block,
+        limits: Limits,
+        can_split: bool,
+    ) -> Option<(f32, Partition)> {
+        if self.settled.settled(&node).is_some() {
+            // Larger than the codec's largest leaf: its quadrants are settled too.
+            return Some(if node.log2_size() <= self.backend.max_leaf_log2() {
+                (0.0, Partition::Leaf(None))
+            } else {
+                self.split(node, limits, [Known::NONE; 4])
+            });
+        }
+        (can_split && self.settled.any_settled_quadrant(&node))
+            .then(|| self.split(node, limits, [Known::NONE; 4]))
     }
 
     /// (cost, plan) of `node` split into its four quarters, each planned
@@ -1478,6 +1516,7 @@ mod tests {
             shapes: true,
             lambda_headroom: 1.0,
             step: 1.0,
+            settled: &crate::settled_squares::SettledSquares::default(),
             leaf_bits: OnceCell::new(),
             margins: RefCell::default(),
             record_inputs: false,
