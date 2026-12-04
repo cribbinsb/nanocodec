@@ -439,12 +439,35 @@ impl<B: CodecBackend> Encoder<B> {
         if !late && !early {
             return None;
         }
+        // The free gates that need no vector, before the codec derives it:
+        // a zero candidate is offered only where it is still, a moving one
+        // only where the analysis measured the block on the picture it
+        // predicts from (`found`).
+        let still = early && (static_block || self.early_static.search_bypassed(node));
+        // A moving candidate needs the search's SAD against the picture
+        // the block predicts from (analysis on the reconstruction).
+        let square = early && predictable && node.is_square() && frame.on_reference;
+        let found = square
+            .then(|| {
+                let (x, y, log2) = (node.x, node.y, node.log2_size());
+                let sad = square_search_sad(frame.motion.zip(frame.pre), x, y, log2)?;
+                Some((square_search_vector(frame.motion, x, y, log2), sad))
+            })
+            .flatten();
+        // Speed heuristic, exact (the same blocks are offered at the same
+        // vectors). What it skips: the codec's skip-vector derivation
+        // (H.264 `P_Skip`'s neighbours, AV1's MV stack) of a block no
+        // vector could offer. Measured (callgrind, H.264 veryfast and fast,
+        // moving clips, 2026-12-04): the derivation for every macroblock
+        // was 0.4-0.7 M instructions a frame of the early test's 1.5-2.5 M.
+        if !late && !still && found.is_none() {
+            return None;
+        }
         let vector = self
             .backend
             .skip_vector(node, after_run)
             .unwrap_or(Mv::ZERO);
         if vector == Mv::ZERO {
-            let still = early && (static_block || self.early_static.search_bypassed(node));
             return (late || still).then_some(SkipCandidate {
                 vector,
                 at: Some(Displacement::ZERO),
@@ -467,23 +490,12 @@ impl<B: CodecBackend> Encoder<B> {
                 found_sad: None,
             });
         }
-        // A moving candidate needs the search's SAD against the picture
-        // the block predicts from (analysis on the reconstruction).
-        let square = early && node.is_square() && frame.on_reference;
-        let found = square.then(|| {
-            let (x, y, log2) = (node.x, node.y, node.log2_size());
-            let vector = square_search_vector(frame.motion, x, y, log2);
-            (
-                vector,
-                square_search_sad(frame.motion.zip(frame.pre), x, y, log2),
-            )
-        });
         let (found, found_sad) = found?;
-        (found_sad.is_some() && within_a_sample(found, vector)).then_some(SkipCandidate {
+        within_a_sample(found, vector).then_some(SkipCandidate {
             vector,
             at,
             early: true,
-            found_sad,
+            found_sad: Some(found_sad),
         })
     }
 
@@ -524,7 +536,16 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Whether `node` may be offered a static skip at all: the free level
     /// of the test, asked before anything is computed for the block.
-    pub(super) fn may_offer_static(&self, node: &Block, static_block: bool) -> bool {
+    /// `predictable`: whether a moving candidate may be offered (the codec
+    /// can predict into the reconstruction); where it may not (a member of
+    /// a skip run), an early offer is the zero candidate, which needs the
+    /// analysis search to have bypassed the block ([`Self::skip_candidate`]).
+    pub(super) fn may_offer_static(
+        &self,
+        node: &Block,
+        static_block: bool,
+        predictable: bool,
+    ) -> bool {
         let params = &self.frame_decision_params;
         static_block
             || params.noise_skip > 0.
@@ -533,7 +554,8 @@ impl<B: CodecBackend> Encoder<B> {
                     >= self
                         .backend
                         .superblock_log2()
-                        .min(self.backend.max_leaf_log2()))
+                        .min(self.backend.max_leaf_log2())
+                && (predictable || self.early_static.search_bypassed(node)))
     }
 
     /// The shared static test's bounds on this frame: the codec's
@@ -609,7 +631,7 @@ impl<B: CodecBackend> Encoder<B> {
             return None;
         }
         let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, sb));
-        if !self.may_offer_static(sb, static_block) {
+        if !self.may_offer_static(sb, static_block, true) {
             return None;
         }
         let pictures = (source, reference, Some(recon));
