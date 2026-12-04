@@ -123,19 +123,40 @@ slower   otw399    800 samples  38 unsupported   0 | support p10 0.581 med 0.730
   `static_recovery::` + `scene_change::` 24 passed, nc-checkasm 19 passed;
   preset_identity.py vs main 2dab6241e 387/387 identical; the final build's streams equal
   the measured build's on the nine clips x 3 presets x 2 rates (54/54).
-- **Parameter surface (review 3, item 2).** `layers.adaptive_max_noise_residual` and
+- **Parameter surface (reviews 3 and 4).** `layers.adaptive_max_noise_residual` and
   `layers.adaptive_noise_compensable` (both in v0.12.0) stay as deprecated compatibility
   inputs (`params::RETIRED_NOISE_GATE`; the `LayerParams` fields are doc-marked
   deprecated). v0.12.0's off spellings (residual 64, the range's top; compensable 0: that
   release's gate required the compensable average below it) switch today's gate off, as
   `layers.adaptive_noise_max_motion=0`. The former defaults (residual 1.8, v0.12.0's
   H.264 preset, and 1.3; compensable 0.2 and 0.03) are accepted without effect. Any other
-  value is refused at configuration load (`ParamError::Retired`, naming
-  `layers.adaptive_noise_max_motion`): a tuned residual or compensable limit is in units
-  that no longer apply and is never reinterpreted. Tests: `params`
+  value is refused when the encoder is configured (`params::retired_refusal`, reported as
+  the existing `ConfigError::Unsupported` with a message naming
+  `layers.adaptive_noise_max_motion`; the exported `ParamError` keeps v0.12.0's three
+  variants). Refusing an explicit tuned value of these two expert limits is an accepted
+  break (coordinator's decision, 2026-12-04): their units no longer exist, and an old
+  value is never reinterpreted (`CHANGELOG.md`, Unreleased). Tests: `params`
   `retired_noise_gate_limits_load_only_off_or_as_former_defaults`, `structure`
   `retired_noise_gate_limits_switch_the_gate_off_or_leave_it`, nc-cli `scene_change`
   `the_retired_noise_gate_limits_load_as_off_or_former_defaults_only`.
+- **Lattice eligibility (review 4).** A picture is sampled sparsely when it has at least 16
+  superblocks and at least two superblock columns (with spacing four and a row shift of
+  two, two columns of two rows reach every phase, and a single row of 16 has at least four
+  columns); `evidence.rs` checks it per superblock as one comparison, and
+  `a_sparse_lattice_selects_superblocks_in_every_phase` checks every grid up to 20x20.
+- **Curve check (benchmark history curves, 2026-12-04; builds 3497c940d and main
+  22ee0a170, not the reviewed heads).** 30 history clips, H.264, 12 families, 252
+  clip-family decisions per arm against the 2026-12-02 curves, guard 4 %. Classifier
+  3497c940d: 206 within and 46 over the guard, verdict FAIL in all 12 families; over the
+  198 decisions with a numeric J the unweighted mean extra rate is -0.231 % (the -0.39 %
+  quoted earlier counted one-sided bounds at the bound). Main 22ee0a170: 205 numeric
+  values, mean +5.788 % (+5.34 % with bounds at the bound). The decisions over the guard
+  span nine distinct clips, among them rva_jaani, yellowstone, hustadvika,
+  epic_kitchens_p11_107, vcd2_fac675 and lightning_safety; a clip's improved mean does not
+  mean every family of it is within the guard. These clips are held for regression
+  detection (docs/PROCEDURES.md), so the check is evidence of a recovered regression, not
+  an adoption screen. (`layers.adaptive_max_static` 0.75, fitted on largely the same
+  clips, is split off to `work/static-075` and awaits the sized screen.)
 
 ### Acceptance table, sampled head (vs 12-02 bc39d6fb and vs main 2dab6241e)
 

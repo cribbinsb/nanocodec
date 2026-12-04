@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Configuration
+
+- **`layers.adaptive_max_noise_residual` and `layers.adaptive_noise_compensable` are
+  deprecated:** the noisy-still layer gate now reads a share of coherently moving blocks,
+  `layers.adaptive_noise_max_motion` (0 switches it off). The old names still load: a
+  residual limit of 64 or a compensable limit of 0 (v0.12.0's off settings) switch the new
+  gate off, and the former defaults (residual 1.3 or 1.8, compensable 0.03 or 0.2) have no
+  effect. Any other value is refused when the encoder is configured, since its units no
+  longer exist: set `layers.adaptive_noise_max_motion` instead.
+
 ## 0.12.0 (2026-12-02)
 
 Builds published on crates.io carry source only; no PGO. The command-line tool and C API attached
