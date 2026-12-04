@@ -335,6 +335,13 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     pub motion: Option<&'a MotionAnalysis>,
     /// Static map (`None` on the first inter frame).
     pub pre: Option<&'a PreAnalysis>,
+    /// Whether `motion` and `pre` measured the reconstruction the frame
+    /// predicts from (`FrameInputs::on_reference`). Elsewhere (the frame's
+    /// final primary slot is not the one its analysis searched) the
+    /// search's vectors stay hints, but its SADs describe another
+    /// prediction: the planner plans as without them
+    /// ([`Self::residual_motion`]).
+    pub on_reference: bool,
     /// The noise split (`planner.noise_split`): the noise map and the noise
     /// skip's test, `None` while either is off.
     pub noise: Option<NoiseTest<'a>>,
@@ -726,8 +733,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         let log2 = node.log2_size();
         let (col, row) = ((node.x >> log2) as isize, (node.y >> log2) as isize);
         // Residual: the search's match SADs at the node's size.
-        self.motion
-            .zip(self.pre)
+        self.residual_motion()
             .and_then(|(motion, pre)| motion.residual_with(pre).aggregated_block(log2, col, row))
             .is_some_and(|b| b.split_sad().luma() as f32 <= ratio * b.whole_sad().luma() as f32)
     }
@@ -809,7 +815,7 @@ impl<B: CodecBackend> Planner<'_, B> {
             })
             .sum();
         // Residual: the search's whole and split match SADs of the node.
-        let search_sads = self.motion.zip(self.pre).and_then(|(motion, pre)| {
+        let search_sads = self.residual_motion().and_then(|(motion, pre)| {
             let (col, row) = ((node.x >> log2) as isize, (node.y >> log2) as isize);
             let block = motion.residual_with(pre).aggregated_block(log2, col, row)?;
             Some((block.whole_sad().luma(), block.split_sad().luma()))
@@ -1154,11 +1160,19 @@ impl<B: CodecBackend> Planner<'_, B> {
         (coded_q * SVT_QP_MAX, q, headroom)
     }
 
-    /// Superblock `sb`'s motion-search statistics.
+    /// The motion search and pre-analysis, where their SADs measured the
+    /// reconstruction the frame predicts from ([`Self::on_reference`]).
+    fn residual_motion(&self) -> Option<(&MotionAnalysis, &PreAnalysis)> {
+        self.motion.zip(self.pre).filter(|_| self.on_reference)
+    }
+
+    /// Superblock `sb`'s motion-search statistics, where they measured the
+    /// reconstruction the frame predicts from ([`Self::on_reference`]).
     fn superblock_stats(&self, sb: &Block) -> Option<SbStats> {
         let s = sb.size();
+        let (motion, _) = self.residual_motion()?;
         // Residual: the superblock's search statistics.
-        self.motion?
+        motion
             .residual()
             .superblocks()?
             .try_get((sb.x / s) as isize, (sb.y / s) as isize)
@@ -1437,6 +1451,7 @@ mod tests {
             reference: &reference,
             motion: None,
             pre: None,
+            on_reference: false,
             noise: None,
             width: 32,
             height: 32,

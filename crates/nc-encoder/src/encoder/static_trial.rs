@@ -93,7 +93,9 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             Mv::ZERO
         };
-        let analysis_best_sad = square
+        // Only where the analysis measured the reference the frame predicts
+        // from, as `analysis_zero_sad`.
+        let analysis_best_sad = (square && frame.on_reference)
             .then(|| {
                 let analysis = frame.motion.zip(frame.pre);
                 square_search_sad(analysis, node.x, node.y, node.log2_size())

@@ -392,13 +392,14 @@ impl<B: CodecBackend> Encoder<B> {
                         chroma_ratio: decision.noise_skip_chroma_ratio,
                         step,
                     });
-                let planner = |motion, pre| Planner {
+                let planner = |motion, pre, on_reference| Planner {
                     dsp: &self.dsp,
                     backend: &self.backend,
                     source: coded_source,
                     reference,
                     motion,
                     pre,
+                    on_reference,
                     noise,
                     width: self.layer.coded_width,
                     height: self.layer.coded_height,
@@ -424,7 +425,7 @@ impl<B: CodecBackend> Encoder<B> {
                     // Random decisions choose every split themselves.
                     _ if self.random.is_some() => None,
                     Some(frame) if splittable => {
-                        let planner = planner(frame.motion, frame.pre);
+                        let planner = planner(frame.motion, frame.pre, frame.on_reference);
                         let record_margins = planner_params.rd_split >= 0.5
                             && (planner_params.rd_split_margin > 1.0
                                 || rd_split::stop_reads_margins(planner_params))
