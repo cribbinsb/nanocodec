@@ -31,8 +31,8 @@ use nc_common::{
 use nc_dsp::DisplayMatrix;
 use nc_dsp::display::display_scale_plane;
 use nc_encoder::{
-    Codec, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType, ParamOverrides,
-    RateControlConfig, RateControlError, RateControlStats,
+    Codec, CodecBackend, ConfigError, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType,
+    ParamOverrides, RateControlConfig, RateControlError, RateControlStats,
 };
 use nc_rtp::{LayerFrame, LayerStructure};
 use std::collections::VecDeque;
@@ -220,6 +220,15 @@ impl EncoderKind {
     }
 }
 
+/// An encoder for the module: it reports no rate-control plan trace
+/// (`Encoder::set_rate_trace`), so the spatial hint is measured only where
+/// rate control reads it.
+fn untraced<B: CodecBackend>(config: EncoderConfig) -> Result<Box<Encoder<B>>, ConfigError> {
+    let mut encoder = Box::new(Encoder::new(config)?);
+    encoder.set_rate_trace(false);
+    Ok(encoder)
+}
+
 /// One browser encoder. A separate decoder instance consumes only its packets.
 #[wasm_bindgen]
 #[derive(Debug)]
@@ -381,12 +390,12 @@ impl BrowserEncoder {
             .map_err(js_error)?,
         };
         let inner = match codec {
-            Codec::H264 => EncoderKind::H264(Box::new(Encoder::new(config).map_err(js_error)?)),
-            Codec::Hevc => EncoderKind::Hevc(Box::new(Encoder::new(config).map_err(js_error)?)),
-            Codec::Av1 => EncoderKind::Av1(Box::new(Encoder::new(config).map_err(js_error)?)),
-            Codec::Vp9 => EncoderKind::Vp9(Box::new(Encoder::new(config).map_err(js_error)?)),
-            Codec::Av2 => EncoderKind::Av2(Box::new(Encoder::new(config).map_err(js_error)?)),
-            Codec::Vvc => EncoderKind::Vvc(Box::new(Encoder::new(config).map_err(js_error)?)),
+            Codec::H264 => EncoderKind::H264(untraced(config).map_err(js_error)?),
+            Codec::Hevc => EncoderKind::Hevc(untraced(config).map_err(js_error)?),
+            Codec::Av1 => EncoderKind::Av1(untraced(config).map_err(js_error)?),
+            Codec::Vp9 => EncoderKind::Vp9(untraced(config).map_err(js_error)?),
+            Codec::Av2 => EncoderKind::Av2(untraced(config).map_err(js_error)?),
+            Codec::Vvc => EncoderKind::Vvc(untraced(config).map_err(js_error)?),
         };
         Ok(Self {
             inner,

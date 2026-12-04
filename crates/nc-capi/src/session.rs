@@ -7,9 +7,9 @@
 
 use nc_common::RawFrame;
 use nc_encoder::{
-    Codec, ColourDescription, ColourInfo, ConfigError, EncodedFrame, Encoder, EncoderConfig,
-    FrameRate, IntraRefresh, ParamOverrides, RateControlConfig, RateControlError, SessionSwitches,
-    StreamSignal, TimingSignal,
+    Codec, CodecBackend, ColourDescription, ColourInfo, ConfigError, EncodedFrame, Encoder,
+    EncoderConfig, FrameRate, IntraRefresh, ParamOverrides, RateControlConfig, RateControlError,
+    SessionSwitches, StreamSignal, TimingSignal,
 };
 
 /// Leaf block size the engine starts from (16x16), as the CLI's default.
@@ -182,6 +182,15 @@ enum AnyEncoder {
     Vp9(Box<Encoder<nc_vp9::Vp9Backend>>),
 }
 
+/// An encoder for a session: the C API reports no rate-control plan trace
+/// (`Encoder::set_rate_trace`), so the spatial hint is measured only where
+/// rate control reads it.
+fn untraced<B: CodecBackend>(config: EncoderConfig) -> Result<Box<Encoder<B>>, ConfigError> {
+    let mut encoder = Box::new(Encoder::new(config)?);
+    encoder.set_rate_trace(false);
+    Ok(encoder)
+}
+
 /// Calls `$method` on whichever engine `$encoder` holds.
 macro_rules! dispatch {
     ($encoder:expr, $e:ident => $call:expr) => {
@@ -242,10 +251,10 @@ impl Session {
             params,
         };
         let mut encoder = match config.codec {
-            Codec::H264 => AnyEncoder::H264(Box::new(Encoder::new(engine)?)),
-            Codec::Hevc => AnyEncoder::Hevc(Box::new(Encoder::new(engine)?)),
-            Codec::Av1 => AnyEncoder::Av1(Box::new(Encoder::new(engine)?)),
-            Codec::Vp9 => AnyEncoder::Vp9(Box::new(Encoder::new(engine)?)),
+            Codec::H264 => AnyEncoder::H264(untraced(engine)?),
+            Codec::Hevc => AnyEncoder::Hevc(untraced(engine)?),
+            Codec::Av1 => AnyEncoder::Av1(untraced(engine)?),
+            Codec::Vp9 => AnyEncoder::Vp9(untraced(engine)?),
             Codec::Av2 | Codec::Vvc => {
                 return Err(ConfigError::Unsupported("the C API does not offer AV2 or VVC").into());
             }

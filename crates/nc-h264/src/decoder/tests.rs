@@ -935,6 +935,32 @@ fn coded_sequence(
     (packets, recons, encoder.rate_control_stats())
 }
 
+/// The plan trace's spatial hint at the public accessor once rate control
+/// has observed inter frames (`Encoder::set_rate_trace`): measured by
+/// default and with the trace on, 0 with it off.
+#[test]
+fn rate_trace_reports_the_spatial_hint_unless_turned_off() {
+    let hint_after_warm_up = |trace: Option<bool>| {
+        let mut settings = config(64, 48, 30, ParamOverrides::default());
+        settings.intra_period = 100;
+        let (width, height) = (settings.width, settings.height);
+        let mut encoder = Encoder::<crate::H264Backend>::new(settings).unwrap();
+        if let Some(on) = trace {
+            encoder.set_rate_trace(on);
+        }
+        encoder
+            .set_rate_control(nc_encoder::RateControlConfig::new(150_000))
+            .unwrap();
+        for frame in 0..8 {
+            encoder.encode(&moving(width, height, frame));
+        }
+        encoder.rate_control_stats().unwrap().plan.spatial_hint
+    };
+    assert!(hint_after_warm_up(None) > 0.);
+    assert!(hint_after_warm_up(Some(true)) > 0.);
+    assert_eq!(hint_after_warm_up(Some(false)), 0.);
+}
+
 /// The recode contract (`CodecBackend::RECODE`): coding every frame twice
 /// (`debug.recode_identity`) leaves the stream and the reconstruction
 /// unchanged, across keys, a requested key, layers, the long-term
