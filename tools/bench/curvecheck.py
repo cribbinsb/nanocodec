@@ -56,11 +56,14 @@ screens never held that content at the benchmark's conditions (600 frames, a key
     candidate minus main per clip is informational here (it separates the day's own change),
     this tool's verdict judges only the distance to the stored curve. The landing evidence gate
     (tools/dev/land_benchmark_evidence.py) reads each clip's `paired_points`: candidate minus
-    main at every rung both coded, J and each metric, as the interval the two sides' figures
-    or proven bounds give (never the end chord); exactly 0 where the two required builds'
-    latest successful encodes are the same stream. The result names each side's commit,
-    binary and SHA-256 (`provenance`) and its selection; `expected` prints the plan a complete
-    `--all` run of one codec holds.
+    main at every rung the candidate coded, J and each metric: the candidate's rate over
+    main's at equal quality from the two builds' own points in this run (main's log rate
+    interpolated between its coded points; outside them only bounds: monotone, and with two
+    points the secant of a concave curve; where the candidate's quality is below main's
+    lowest point, main alone is coded at the rung below, `pending_support`); exactly 0 where
+    the two required builds' latest successful encodes are the same stream. The result names
+    each side's commit, binary and SHA-256 (`provenance`) and its selection; `expected` prints
+    the plan a complete `--all` run of one codec holds.
   - **The limit (default 4 %) and its false alarms, ESTIMATES** (2026-12-04, the stored days
     11-28 to 12-03, all codecs). A single point reads over 3 / 4 / 5 % while its clip's
     full-curve BD-J is at most 1 % in about 1.0 / 0.5 / 0.3 % of cases: a rung disagreeing
@@ -152,6 +155,9 @@ BOX_MINUTES_PER_1000 = {"veryfast": 1.0, "faster": 1.5, "fast": 2.0, "medium": 2
                         "slow": 3.5, "slower": 5.0, "veryslow": 7.0}
 #: The shortest box job nc-remote is told to expect: the first run of a box uploads the clips.
 MIN_BOX_MINUTES = 10
+#: Rounds of main-only support rungs (pending_support): each adds the rung below main's
+#: lowest for the clips still without a bounded pair.
+SUPPORT_ROUNDS = 2
 JUSTIFY = ("curvecheck: one point per held-out history clip against the stored curves, the "
            "regression guard before a stream-changing landing (quality only, untimed)")
 FAMILY_RE = re.compile(r"^(nanocodec-[a-z0-9]+@[a-z]+)~([^~]+)(~k600)?$")
@@ -617,48 +623,97 @@ def clip_row(base_views: dict, side_views: dict, manifest: dict, family: str, ki
             "high": decided["high"], "rung": decided["rung"]}
 
 
-def interval(cand: dict, main: dict) -> dict:
-    """Candidate minus main as an interval from each side's figure or proven bounds: `low`
-    is cand.low - main.high, `high` cand.high - main.low (None: unbounded that way); `j` the
-    exact difference when both sides have their figure."""
-    def less(x, y):
-        return None if x is None or y is None else x - y
-    return {"j": less(cand.get("j"), main.get("j")),
-            "low": less(cand.get("low"), main.get("high")),
-            "high": less(cand.get("high"), main.get("low"))}
+def quality_rate(point: dict, metric: str) -> tuple[float, float] | None:
+    """(quality, kbps) of a coded point on `metric` (dB for MS-SSIM, as the curves), or None."""
+    raw = report.RAW[metric](point["pooled"])
+    rate = point.get("kbps_coded")
+    if raw is None or rate is None or not math.isfinite(raw) or not math.isfinite(rate) \
+            or rate <= 0:
+        return None
+    return bdj.QUALITY.get(metric, lambda x: x)(raw), rate
 
 
-def window_metric(point: dict, metric: str) -> dict:
-    """One metric of a point over its windows (in log, as J): figure and bounds."""
-    rows = [w.get("metrics", {}).get(metric) for w in point["windows"].values()]
-    def combine(key: str) -> float | None:
-        values = [r.get(key) for r in rows if r]
-        return log_mean(values) if values and len(values) == len(rows) and \
-            None not in values else None
-    return {"j": combine("pct"), "low": combine("low"), "high": combine("high")}
+def direct_metric(cand: dict, main: list[dict], metric: str) -> dict:
+    """The candidate point's rate over main's at equal quality on `metric` (%), from MAIN'S
+    OWN coded points of the same clip and window (the drawn rung and any follow-up), never the
+    stored history curve: between two of main's points, main's log rate is interpolated
+    linearly in quality; above main's best point main needs at least that point's rate there
+    (quality rises with rate), so the figure has only an upper bound; below its worst, only a
+    lower bound. `low`/`high` are the proven bounds (None: unbounded that way)."""
+    none = {"j": None, "low": None, "high": None}
+    own = quality_rate(cand, metric)
+    sides = sorted(q for q in (quality_rate(p, metric) for p in main) if q is not None)
+    if own is None or not sides:
+        return none
+    q, rate = own
+    for (q1, r1), (q2, r2) in zip(sides, sides[1:]):
+        if q1 <= q <= q2 and q2 > q1:
+            at = math.log10(r1) + (q - q1) * (math.log10(r2) - math.log10(r1)) / (q2 - q1)
+            pct = 100 * (rate / 10 ** at - 1)
+            return {"j": pct, "low": pct, "high": pct}
+    def secant(a: tuple[float, float], b: tuple[float, float]) -> float | None:
+        """The rate where the line through main's points a and b (quality against log rate)
+        reaches quality q; on a concave curve (diminishing returns) the curve lies below the
+        line outside [a, b], so main needs AT LEAST this rate for q there."""
+        (qa, ra), (qb, rb) = a, b
+        if qb <= qa or rb <= ra:
+            return None
+        return 10 ** (math.log10(ra) + (q - qa) * (math.log10(rb) - math.log10(ra)) / (qb - qa))
+    if q >= sides[-1][0]:  # at least main's best quality: main needs at least its rate
+        need = [sides[-1][1]] + ([r for r in [secant(sides[-2], sides[-1])] if r]
+                                 if len(sides) > 1 else [])
+        return {"j": None, "low": None, "high": 100 * (rate / max(need) - 1)}
+    # below main's worst quality: main's rate there is at most that point's (monotone) and,
+    # with two points, at least the secant's (concave)
+    secant_rate = secant(sides[0], sides[1]) if len(sides) > 1 else None
+    return {"j": None, "low": 100 * (rate / sides[0][1] - 1),
+            "high": 100 * (rate / secant_rate - 1) if secant_rate else None}
 
 
-def paired_points(cand: list[dict], main: list[dict], identical: set[int]) -> list[dict]:
-    """Candidate minus main at every rung both coded (the landing evidence gate,
+def combine_bounds(figures: list[dict], mean) -> dict:
+    """Figures combined with `mean` (a list -> float): each of j/low/high only when every
+    figure has it."""
+    def one(key: str) -> float | None:
+        values = [f[key] for f in figures]
+        return mean(values) if values and None not in values else None
+    return {"j": one("j"), "low": one("low"), "high": one("high")}
+
+
+def paired_points(cand_views: dict, main_views: dict, key: tuple, windows: list[int],
+                  rungs: list[int], identical: set[int]) -> list[dict]:
+    """Candidate minus main at each rung the candidate coded (the landing evidence gate,
     tools/dev/land_benchmark_evidence.py, reads every one: a follow-up adds evidence, it never
-    replaces the drawn rung's), as intervals: J and each metric, in percentage points of
-    distance to the stored curve. A side outside the curve's range has only its proven bound,
-    so the pair is the interval those bounds prove (`interval`); never the end chord. Exactly
-    0 where the two required builds' latest successful encodes of that point are the same
-    stream (`identical`, from `identical_streams`)."""
+    replaces the drawn rung's): the candidate's rate over main's at equal quality, J and each
+    metric, from the two builds' OWN points coded in this run (`direct_metric`; the stored
+    history curve only plans the points), each window's figure taken in log as for J. An
+    interval where main's points do not bracket the candidate's quality (bounds only; never
+    an extrapolation). Exactly 0 where the two required builds' latest successful encodes of
+    the point are the same stream (`identical`, from `identical_streams`)."""
     zero = {"j": 0.0, "low": 0.0, "high": 0.0}
     out = []
-    for point in cand:
-        other = next((q for q in main if q["rung"] == point["rung"]), None)
-        if other is None:
+    for rung in rungs:
+        if rung in identical:
+            out.append({"rung": rung, **zero, "metrics": {m: dict(zero) for m in bdj.METRICS},
+                        "identical": True})
             continue
-        same = point["rung"] in identical
-        metrics = {m: dict(zero) if same else interval(window_metric(point, m),
-                                                        window_metric(other, m))
+        per_window = []
+        for window in windows:
+            cand = next((p for p in cand_views.get((*key, window), []) if p["rung"] == rung),
+                        None)
+            main = main_views.get((*key, window), [])
+            per_window.append({m: direct_metric(cand, main, m) if cand else
+                               {"j": None, "low": None, "high": None} for m in bdj.METRICS})
+        metrics = {m: combine_bounds([w[m] for w in per_window], log_mean)
                    for m in bdj.METRICS}
-        out.append({"rung": point["rung"], **(zero if same else interval(point, other)),
-                    "metrics": metrics, "identical": same})
+        j = combine_bounds([combine_bounds(list(w.values()), lambda v: float(np.mean(v)))
+                            for w in per_window], log_mean)
+        out.append({"rung": rung, **j, "metrics": metrics, "identical": False})
     return out
+
+
+def lower_rung(rung: int, ladder: list[int]) -> int | None:
+    below = [r for r in ladder if r < rung]
+    return max(below) if below else None
 
 
 def judge(base_views: dict, cand_views: dict, manifest: dict, limit: float,
@@ -689,7 +744,9 @@ def judge(base_views: dict, cand_views: dict, manifest: dict, limit: float,
                 if row["j"] is not None and same is not None and same["j"] is not None:
                     row["paired"] = row["j"] - same["j"]
                 row["paired_points"] = paired_points(
-                    row["points"], main["points"],
+                    cand_views, main_views, (family, kind, clip),
+                    manifest["windows"][(family, kind, clip)],
+                    [q["rung"] for q in row["points"]],
                     (identical or {}).get((family, kind, clip), set()))
             rows[clip] = row
         families[family_name(family, kind)] = family_summary(rows, main_views is not None)
@@ -722,18 +779,37 @@ def family_summary(rows: dict, paired: bool) -> dict:
 
 
 def pending_followups(result: dict, manifest: dict) -> dict[tuple, int]:
-    """{(family, kind, clip): rung} for every UNDECIDED clip that has an interior rung left.
-    (Not for an unresolved candidate-minus-main pair: another rung cannot prove the drawn
-    rung's pair, so the landing evidence gate never lets a follow-up stand in for it.)"""
+    """{(family, kind, clip): rung} for every UNDECIDED clip that has an interior rung left."""
     out = {}
     for (family, kind), by_clip in manifest["picks"].items():
         rows = result["families"][family_name(family, kind)]["clips"]
         for clip, rung in by_clip.items():
-            row = rows[clip]
-            if row["verdict"] == UNDECIDED and len(row["points"]) == 1:
+            if rows[clip]["verdict"] == UNDECIDED and len(rows[clip]["points"]) == 1:
                 second = followup_rung(rung, manifest["ladders"][(family, kind, clip)])
                 if second is not None:
                     out[(family, kind, clip)] = second
+    return out
+
+
+def pending_support(result: dict, manifest: dict, main_rungs: dict[tuple, set[int]]
+                    ) -> dict[tuple, int]:
+    """{(family, kind, clip): rung} MAIN alone is coded at, in a paired run: for every clip a
+    paired figure of which has no upper bound (the candidate's quality below main's lowest
+    coded point, so main's rate there is unknown), the ladder rung below main's lowest coded
+    one; with two points main's curve brackets or bounds the candidate's quality
+    (direct_metric). Main only: a candidate point there would be one more figure to pair."""
+    out = {}
+    for (family, kind), by_clip in manifest["picks"].items():
+        rows = result["families"][family_name(family, kind)]["clips"]
+        for clip in by_clip:
+            unbounded = any(q["high"] is None or any(m["high"] is None
+                                                      for m in q["metrics"].values())
+                            for q in rows[clip].get("paired_points", []) if not q["identical"])
+            coded = main_rungs.get((family, kind, clip), set())
+            below = lower_rung(min(coded), manifest["ladders"][(family, kind, clip)]) \
+                if unbounded and coded else None
+            if below is not None:
+                out[(family, kind, clip)] = below
     return out
 
 
@@ -1000,8 +1076,9 @@ def make_run(run: Path, name: str, baseline: str, manifest: dict, binaries: dict
 
 
 def add_followups(run: Path, name: str, baseline: str, followups: dict,
-                  builds: dict[str, str]) -> None:
-    """The follow-up points' jobs added to the run (and its manifest)."""
+                  builds: dict[str, str], field: str = "followups") -> None:
+    """The follow-up points' jobs added to the run (and its manifest's `field`: "followups",
+    coded by every build, or "support", coded by main alone)."""
     jobs = json.loads((run / "jobs.json").read_text())
     known = {j["id"] for j in jobs}
     new = [j for j in point_jobs(name, run, templates_of(baseline), followups, builds)
@@ -1010,7 +1087,9 @@ def add_followups(run: Path, name: str, baseline: str, followups: dict,
         job["unit_order"] = len(jobs) + i
     (run / "jobs.json").write_text(json.dumps(jobs + new, indent=0) + "\n")
     record = json.loads((run / MANIFEST).read_text())
-    record["followups"] = {"|".join(k): r for k, r in sorted(followups.items())}
+    kept = {tuple(k.split("|")): r for k, r in record.get(field, {}).items()} \
+        if field == "support" else {}
+    record[field] = {"|".join(k): r for k, r in sorted({**kept, **followups}.items())}
     (run / MANIFEST).write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
 
 
@@ -1218,7 +1297,7 @@ def run(a) -> dict:
     pool_ab.prune_dead_runs(ROOT)
     if (run_dir / MANIFEST).exists():
         kept = json.loads((run_dir / MANIFEST).read_text())
-        if {k: v for k, v in kept.items() if k != "followups"} != record:
+        if {k: v for k, v in kept.items() if k not in ("followups", "support")} != record:
             raise Refusal(f"{run_dir} was made for other builds, baseline, commands, "
                           "dataset, draw or limit: use another --name")
         stage_binaries(run_dir, binaries, builds)
@@ -1248,6 +1327,20 @@ def run(a) -> dict:
         if followups:
             print(f"{len(followups)} undecided clips: coding their follow-up rungs", flush=True)
             add_followups(run_dir, name, baseline, followups, builds)
+            encode_and_score(run_dir, a.priority)
+            result = judged()
+        for _ in range(SUPPORT_ROUNDS if "main" in builds else 0):
+            main_rungs: dict[tuple, set[int]] = defaultdict(set)
+            for (family, kind, clip, _w), curve in views(
+                    run_points(run_dir, builds)["main"], manifest).items():
+                main_rungs[(family, kind, clip)].update(p["rung"] for p in curve)
+            support = pending_support(result, manifest, main_rungs)
+            if not support:
+                break
+            print(f"{len(support)} clips without a bounded pair: coding main at the rung "
+                  "below", flush=True)
+            add_followups(run_dir, name, baseline, support, {"main": builds["main"]},
+                          "support")
             encode_and_score(run_dir, a.priority)
             result = judged()
     except NoVerdict as why:

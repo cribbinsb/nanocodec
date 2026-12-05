@@ -58,9 +58,9 @@ TAIL_ONE_PCT, no clip above TAIL_MULTI_PCT in TAIL_MULTI_FAMILIES or more famili
 key schedule), no single metric above TAIL_METRIC_POINT_PCT at one rung, and the mean over
 clip-family observations at most MEAN_LIMIT_PCT. A refusal names each clip with its numbers.
 
-**selftest --json OUT**: a real result's points paired with themselves through curvecheck's
-`paired_points` as identical streams (same build): every pair is exactly 0, the result must
-cover the plan, and the guard must pass. `curvecheck run --commit M --main M` is the
+**selftest --json OUT**: a real result's coded rungs paired with themselves through
+curvecheck's `paired_points` as identical streams (same build): every pair is exactly 0, the
+result must cover the plan, and the guard must pass. `curvecheck run --commit M --main M` is the
 end-to-end version (coded twice).
 
 **The owner's override** is land.sh's `--owner-override 'REASON'`, confirmed at a terminal by
@@ -570,26 +570,21 @@ def check(target: str, head: str = "HEAD", generated: str | None = None,
 
 
 def selftest(path: Path) -> list[str]:
-    """The guard on a result's main side paired against itself through curvecheck's own
-    pairing (`paired_points`) with every point proven identical (same build, same stream):
-    every pair must be exactly 0 and the result must cover the plan. Prints, beside it, how
-    many of main's points would be unresolved without the identity proof (outside the curve's
-    range: bounds only)."""
+    """A result's own coded rungs paired with themselves through curvecheck's `paired_points`
+    as the same build's identical streams (its identity path): every pair must be exactly 0,
+    the result must cover the plan and the guard must pass. (The figures of a real pair need
+    both builds' coded points: `curvecheck run --commit M --main M` codes them.)"""
     sys.path.insert(0, str(tool("NC_CURVECHECK_TOOL", "tools/bench/curvecheck.py").parent))
     import curvecheck
     run = json.loads(path.read_text())
     codec = run_codec(run, str(path))
     why = coverage(run, expected_keys(codec))
-    same, unresolved = {}, 0
+    same: dict[str, dict[str, list[dict]]] = {}
     for family, fam in (run.get("families") or {}).items():
         for clip, row in fam.get("clips", {}).items():
-            points = row.get("points") or []
+            rungs = [p["rung"] for p in row.get("points") or []]
             same.setdefault(family, {})[clip] = curvecheck.paired_points(
-                points, points, {p["rung"] for p in points})
-            unresolved += sum(q["j"] is None for q in curvecheck.paired_points(points, points,
-                                                                                set()))
-    print(f"selftest: {unresolved} points have no exact figure on main (bounds only); "
-          "identical streams pair them at 0")
+                {}, {}, (family, None, clip), [], rungs, set(rungs))
     return why + tail_failures(codec, same)
 
 

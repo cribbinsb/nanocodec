@@ -358,15 +358,14 @@ def test_the_tail_rule():
     ("h264", "nanocodec-h264@slow~k600", 28.118), ("av1", "nanocodec-av1@faster", 14.743)])
 def test_a_proven_breach_survives_a_clean_follow_up(codec, family, at_least):
     """Astra 2026-12-05 (2nd review, 1), from the saved results: the Neda Manor drone clip's
-    candidate J at 1200 kbps against main's UPPER BOUND at that rung proves the regression;
-    a clean follow-up rung must not erase it."""
-    sys.path.insert(0, str(REPO / "tools" / "bench"))
-    import curvecheck
+    candidate J at 1200 kbps against main's UPPER BOUND at that rung proves the regression
+    (as an interval with no upper bound); a clean follow-up rung must not erase it."""
     saved = Path.home() / f"nanocodec-data/scratch/chunk1/curvecheck/{codec}.json"
     if not saved.exists():
         pytest.skip("today's saved curve check")
     row = json.loads(saved.read_text())["families"][family]["clips"][CLIPS[0]]
-    drawn = curvecheck.interval(row["points"][0], row["main"])
+    cand, main = row["points"][0], row["main"]
+    drawn = {"j": None, "low": cand["low"] - main["high"], "high": None}
     assert drawn["j"] is None and drawn["low"] > at_least - 0.001
     unknown = {"j": None, "low": None, "high": None}
     rows = [{"rung": row["main"]["rung"], **drawn, "metrics": {m: unknown for m in
@@ -458,3 +457,45 @@ def test_selftest_identical_builds_pass_on_a_real_result():
     done = subprocess.run(["python3", str(REPO / TOOL), "selftest", "--json", str(REAL_H264)],
                           capture_output=True, text=True)
     assert done.returncode == 0 and "selftest: PASS" in done.stdout, done.stdout
+
+
+def coded(rung: int, kbps: float, psnr: float) -> dict:
+    """A coded point as curvecheck's views hold it (PSNR-YUV only is read here)."""
+    return {"rung": rung, "kbps_coded": kbps, "pooled": {"psnr_yuv": psnr}}
+
+
+@pytest.fixture
+def psnr_only(monkeypatch):
+    sys.path.insert(0, str(REPO / "tools" / "bench"))
+    import curvecheck
+    monkeypatch.setitem(curvecheck.report.RAW, "psnr_yuv", lambda pooled: pooled["psnr_yuv"])
+    return curvecheck
+
+
+def test_the_pair_comes_from_mains_own_points(psnr_only):
+    """Coordinator 2026-12-05: candidate against main's own coded points, not the stored
+    curve's range: interpolated between main's points, bounded outside them."""
+    cc = psnr_only
+    main = [coded(500, 500.0, 36.0), coded(300, 300.0, 34.0)]
+    inside = cc.direct_metric(coded(500, 480.0, 35.0), main, "psnr_yuv")
+    at = 10 ** ((2.477121 + 2.698970) / 2)  # main's log rate halfway in quality
+    assert inside["j"] == pytest.approx(100 * (480 / at - 1), abs=0.01)
+    better = cc.direct_metric(coded(500, 500.0, 36.5), main, "psnr_yuv")
+    assert better["j"] is None and better["high"] <= 0  # at least as good at no more rate
+    worse = cc.direct_metric(coded(500, 500.0, 33.0), main, "psnr_yuv")
+    assert worse["j"] is None and worse["low"] > 0 and worse["high"] is not None  # secant
+    alone = cc.direct_metric(coded(500, 500.0, 35.9), main[:1], "psnr_yuv")
+    assert alone["high"] is None  # below main's only point: unbounded
+
+
+def test_main_alone_is_coded_below_where_a_pair_has_no_upper_bound(psnr_only):
+    cc = psnr_only
+    unbounded = {"j": None, "low": 1.0, "high": None}
+    row = {"paired_points": [{"rung": 500, **unbounded, "identical": False,
+                              "metrics": {m: unbounded for m in evidence.METRICS}}]}
+    result = {"families": {"nanocodec-h264@fast": {"clips": {"c": row}}}}
+    manifest = {"picks": {("nanocodec-h264@fast", cc.KEYED): {"c": 500}},
+                "ladders": {("nanocodec-h264@fast", cc.KEYED, "c"): [300, 500, 800]}}
+    key = ("nanocodec-h264@fast", cc.KEYED, "c")
+    assert cc.pending_support(result, manifest, {key: {500}}) == {key: 300}
+    assert cc.pending_support(result, manifest, {key: {300, 500}}) == {}  # no rung below
