@@ -1845,12 +1845,17 @@ untouched): every new output is made and checked in a staging directory, publish
 content-addressed name, and the manifest replaced in one step only when every job passed; a scene
 cut found in the stored clip is mapped to its frame's source time before the window is shortened;
 a stored clip is reused only when the same recipe made it from the same source bytes; a build
-deletes only the files its previous manifest listed, and one build of a set runs at a time.
+deletes only regular files its previous manifest listed, in the set's own directory under a name
+it publishes, by their own directory entry (never a link's target), and one build of a set runs at
+a time.
 The invariants (one implementation each, `eval/nceval/sourcetime.py` lists them): one interval
 function for dev clips AND rated cuts (a rated cut's recorded interval, else its certificate in
-`eval/clipset/sealed_intervals.json` from `python3 -m nceval.benchwindows certify`, else its whole
-source is sealed); one identity function (`benchwindows.identities`: the file's name, its content,
-a reviewed asset_id and an excerpt's original, all checked); every ffmpeg and ffprobe call on a
+`eval/clipset/sealed_intervals.json` from `python3 -m nceval.benchwindows certify`, valid only for
+the exact manifest row and source bytes it was made from and with an intact check digest, else its
+whole source is sealed: re-run `certify` after editing a sealed manifest); one identity function
+(`benchwindows.identities`: the file's name, ALWAYS its content fingerprint, a reviewed asset_id and
+an excerpt's original, all checked), and each dev clip bound by its lock to the source bytes and cut
+it was frozen from; every ffmpeg and ffprobe call on a
 source names its video stream (v:0).
 A clip built before this recipe carries the source interval its set's lock certified from the
 source's frame times (`devsets freeze`); without a recorded or certified interval a clip is

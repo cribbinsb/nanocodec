@@ -2,8 +2,10 @@
 path (built clip set -> definition -> lock -> entries -> seal) (nceval.devsets)."""
 
 import json
+import os
 import shutil
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -106,13 +108,25 @@ def built_clip(name, source, start, first, end, **extra):
             "sha256": name * 4, "job": extra.pop("job", {}), **extra}
 
 
+def lock_rows(which, certified=None):
+    """Write the published set's lock as `freeze` does (cuts as loaded, source fingerprints now,
+    check digests), with `certified` intervals for the legacy rows named in it."""
+    clips = {}
+    for r in devsets.built_entries(which):
+        member = {"sha256": r["sha256"], "cut": devsets.cut(r),
+                  "source_id": benchwindows.fingerprint(Path(r["source"]))}
+        if certified and r["name"] in certified:
+            member["certified"] = certified[r["name"]]
+        clips[r["name"]] = {**member, "check": devsets.lock_check(which, r["name"], member)}
+    devsets.LOCKS[which].write_text(json.dumps({"clips": clips}))
+
+
 def publish(world, which, clipset, rows):
     (world / "clips" / f"{clipset}.json").write_text(json.dumps({"name": clipset,
                                                                  "clips": rows}))
     devsets.DEFINITIONS[which].write_text(json.dumps({"role": which, "parts": [
         {"clipset": clipset, "dataset": "ours"}]}))
-    devsets.LOCKS[which].write_text(json.dumps({"clips": {
-        r["name"]: {"sha256": r["sha256"]} for r in rows}}))
+    lock_rows(which)
 
 
 def excerpt(world, name="excerpt.webm"):
@@ -163,9 +177,7 @@ def test_a_legacy_build_needs_its_locks_certified_interval(world):
     publish(world, "a", "set_a", [row])
     with pytest.raises(benchwindows.SealedWindowError, match="certified"):
         devsets.entries("a")
-    lock = json.loads(devsets.LOCKS["a"].read_text())
-    lock["clips"]["lg"]["certified"] = [1.0, 6.2]
-    devsets.LOCKS["a"].write_text(json.dumps(lock))
+    lock_rows("a", {"lg": [1.0, 6.2]})
     assert devsets.entries("a")[0]["certified_end"] == 6.2
 
 
@@ -214,3 +226,143 @@ def test_a_rated_vfr_cut_seals_its_recorded_end_through_the_loader(world):
     publish(world, "a", "set_a", [twin])
     with pytest.raises(benchwindows.SealedWindowError):
         devsets.entries("a")
+
+
+# --- Astra round 5 and the invariant attacks (sourcetime's docstring), through the loader ------
+
+
+def legacy_rated(world, rows, intervals):
+    """Rated "ours" rows without a recorded interval and the certificates `certify` writes for
+    them (each its interval)."""
+    (world / "ours.json").write_text(json.dumps({"clips": rows}))
+    out = {}
+    for row, interval in zip(rows, intervals):
+        key = f"ours.json|{row['name']}"
+        cert = {"cut": benchwindows.cut_digest(row),
+                "fingerprint": benchwindows.fingerprint(row["source"]), "interval": interval}
+        out[key] = {**cert, "check": benchwindows.certificate_check(key, cert)}
+    (world / "certified.json").write_text(json.dumps({"intervals": out}))
+    benchwindows.sealed.cache_clear()
+
+
+def rated_row(world, start=30.0, frames=150):
+    return {"name": "ho_drone", "source": str(world / "drone.webm"), "start": start,
+            "frames": frames, "fps": 30.0}
+
+
+def admits(world, row) -> bool:
+    publish(world, "a", "set_a", [row])
+    benchwindows.sealed.cache_clear()
+    try:
+        devsets.entries("a")
+        return True
+    except benchwindows.SealedWindowError:
+        return False
+
+
+def test_a_moved_or_lengthened_rated_cut_does_not_reuse_its_certificate(world):
+    # Astra round 5, finding 1: a 30-35 s certificate; the rated row then moved to 60 s, or
+    # lengthened to 20 s, on the same unchanged source: the source is sealed whole
+    twin = built_clip("tw", str(world / "drone.webm"), 61.0, 61.0, 63.0)
+    legacy_rated(world, [rated_row(world)], [[30.0, 35.0]])
+    assert admits(world, twin)
+    certs = (world / "certified.json").read_text()
+    (world / "ours.json").write_text(json.dumps({"clips": [rated_row(world, start=60.0)]}))
+    assert not admits(world, twin)
+    assert not admits(world, {**twin, "start": 200.0, "source_first": 200.0,
+                              "source_end": 202.0})
+    (world / "ours.json").write_text(json.dumps({"clips": [rated_row(world, frames=600)]}))
+    assert (world / "certified.json").read_text() == certs
+    assert not admits(world, {**twin, "start": 45.0, "source_first": 45.0, "source_end": 47.0})
+
+
+def test_two_rows_naming_one_cut_do_not_share_a_certificate(world):
+    # one manifest naming ho_drone twice (30 s and 60 s): the certificate made for the second
+    # row does not cover the first, so the source is sealed whole for it
+    first, second = rated_row(world), rated_row(world, start=60.0)
+    legacy_rated(world, [first, second], [[30.0, 35.0], [60.0, 65.0]])
+    (world / "ours.json").write_text(json.dumps({"clips": [first, second]}))
+    assert not admits(world, built_clip("tw", str(world / "drone.webm"), 31.0, 31.0, 33.0))
+    assert not admits(world, built_clip("tw", str(world / "drone.webm"), 200.0, 200.0, 202.0))
+
+
+def test_a_certificate_edited_by_hand_is_refused(world):
+    legacy_rated(world, [rated_row(world)], [[30.0, 35.0]])
+    twin = built_clip("tw", str(world / "drone.webm"), 200.0, 200.0, 202.0)
+    assert admits(world, twin)
+    certs = json.loads((world / "certified.json").read_text())
+    certs["intervals"]["ours.json|ho_drone"]["interval"] = [30.0, 31.0]
+    (world / "certified.json").write_text(json.dumps(certs))
+    assert not admits(world, twin)
+
+
+def test_a_source_replaced_by_another_file_of_the_same_name_and_size(world):
+    drone = world / "drone.webm"
+    legacy_rated(world, [rated_row(world)], [[30.0, 35.0]])
+    twin = built_clip("tw", str(drone), 200.0, 200.0, 202.0)
+    publish(world, "a", "set_a", [twin])
+    devsets.entries("a")
+    drone.write_bytes(b"0riginal")  # same name, same size, other bytes
+    benchwindows.sealed.cache_clear()
+    # the dev clip's lock binds the bytes it was cut from; the rated certificate its own
+    with pytest.raises(benchwindows.SealedWindowError, match="not the file it was cut from"):
+        devsets.entries("a")
+
+
+def test_a_lock_entry_edited_by_hand_is_refused(world):
+    row = built_clip("lg", excerpt(world, "lg.webm"), 1.0, None, None, recipe="legacy")
+    publish(world, "a", "set_a", [row])
+    lock_rows("a", {"lg": [1.0, 6.2]})
+    devsets.entries("a")
+    publish_def = json.loads(devsets.LOCKS["a"].read_text())
+    publish_def["clips"]["lg"]["certified"] = [1.0, 1.5]
+    devsets.LOCKS["a"].write_text(json.dumps(publish_def))
+    with pytest.raises(SystemExit, match="check digest"):
+        devsets.entries("a")
+
+
+@pytest.mark.parametrize("link", ["symlink", "hardlink", "copy"])
+def test_another_name_for_the_rated_source_is_that_source(world, link):
+    other = world / "elsewhere"
+    other.mkdir()
+    alias = other / "unrelated_title.webm"
+    if link == "symlink":
+        alias.symlink_to(world / "drone.webm")
+    elif link == "hardlink":
+        os.link(world / "drone.webm", alias)
+    else:
+        shutil.copyfile(world / "drone.webm", alias)
+    assert not admits(world, built_clip("tw", str(alias), 35.0, 35.0, 37.0))
+    assert admits(world, built_clip("tw", str(alias), 80.0, 80.0, 82.0))
+
+
+def test_renamed_copies_of_an_unrated_original_are_one_source_across_a_and_b(world):
+    # Astra round 5, finding 3: byte-identical copies of an UNRATED file under other names and
+    # other clip names, both at 1-4 s: one source; disjoint times of it still pass
+    original = excerpt(world, "unrated_walk.webm")
+    copy = world / "walk_copy_renamed.webm"
+    shutil.copyfile(original, copy)
+    a = built_clip("wa", original, 1.0, 1.0, 4.0)
+    b = built_clip("wb", str(copy), 1.0, 1.0, 4.0)
+    publish(world, "a", "set_a", [a])
+    publish(world, "b", "set_b", [b])
+    with pytest.raises(SystemExit, match="overlap"):
+        devsets.check_disjoint()
+    b = built_clip("wb", str(copy), 10.0, 10.0, 13.0)
+    publish(world, "b", "set_b", [b])
+    devsets.check_disjoint()
+
+
+def test_a_dev_cut_moved_in_its_manifest_is_refused(world):
+    # the built file's hash unchanged, its recorded source interval or origin edited: the lock
+    # holds only for the cut it was frozen from
+    row = built_clip("mv", excerpt(world, "mv.webm"), 1.0, 1.0, 6.0)
+    publish(world, "a", "set_a", [row])
+    devsets.entries("a")
+    for edit in ({"source_first": 9.0, "source_end": 14.0}, {"origin_asset": "drone",
+                                                             "origin_offset": 90.0}):
+        rows = json.loads((world / "clips/set_a.json").read_text())
+        rows["clips"][0] = {**row, **edit}
+        (world / "clips/set_a.json").write_text(json.dumps(rows))
+        with pytest.raises(SystemExit, match="its cut"):
+            devsets.entries("a")

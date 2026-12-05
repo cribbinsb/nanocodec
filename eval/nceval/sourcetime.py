@@ -7,15 +7,21 @@ its end from output time).
 Times are on ffmpeg's `-ss` timeline: a frame's presentation time less the file's start time
 (ffmpeg adds the start time to a seek position). A file is identified by content, not name.
 
-The invariants the dev sets' seal rests on (Astra's reviews 1-4, 2026-12-05), each with one
+The invariants the dev sets' seal rests on (Astra's reviews 1-5, 2026-12-05), each with one
 implementation:
   - ONE interval function for both sides: a clip's source interval is the builder's record
     (source_first, source_end) or `certified_interval` from its source's frame times, for a dev
     clip and for a rated cut alike (nceval.benchwindows.interval and .sealed); nothing is estimated
-    from frames / fps;
-  - ONE identity function: nceval.benchwindows.identities (the file's canonical name, its content
-    fingerprint, a reviewed asset_id, and an excerpt's origin_asset on the original's timeline);
-  - the clip builder deletes only paths its previous manifest listed (build_pool.retire);
+    from frames / fps; a certificate holds only for the cut it was made from (the digest of its
+    manifest row or provenance), the source bytes it was read from (`fingerprint`) and an intact
+    check digest (benchwindows.certificate_check), else the source is sealed whole or the clip
+    refused (fail closed);
+  - ONE identity function: nceval.benchwindows.identities (the file's canonical name, ALWAYS its
+    content fingerprint, a reviewed asset_id, and an excerpt's origin_asset on the original's
+    timeline); a dev clip is bound to the bytes it was cut from (its lock's source_id);
+  - the clip builder deletes only regular files its previous manifest listed, in the set's own
+    directory under a name it publishes, by their own directory entry, never a link's target
+    (build_pool.retire);
   - every ffmpeg and ffprobe call on a source names its stream (v:0).
 """
 

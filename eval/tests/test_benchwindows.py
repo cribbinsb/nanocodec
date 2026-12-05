@@ -53,7 +53,9 @@ def dev(source, start, frames=150, fps=30.0, **extra):
     rate = float(eval(str(fps))) if isinstance(fps, str) and "/" in fps else float(fps or 1)
     return {"name": f"tw_{start}", "source": str(source), "start": start, "frames": frames,
             "fps": fps, "recipe": "test-recipe", "source_first": start,
-            "source_end": start + frames / rate, **extra}
+            "source_end": start + frames / rate,
+            "source_id": benchwindows.fingerprint(source) if os.path.isfile(source) else None,
+            **extra}
 
 
 @pytest.mark.parametrize("start", [25.0, 35.0, 49.0, 50.5, 24.1])
@@ -210,15 +212,25 @@ def test_a_rated_cut_is_sealed_on_its_recorded_source_interval(sealed):
     assert not benchwindows.problems(dev(drone, 41.5, frames=60))
 
 
+def certify(sealed, rows, intervals, manifest="ours.json"):
+    """Write the certificates `benchwindows.certify` would for `rows` (each its interval)."""
+    out = {}
+    for row, interval in zip(rows, intervals):
+        key = f"{manifest}|{row['name']}"
+        cert = {"cut": benchwindows.cut_digest(row),
+                "fingerprint": benchwindows.fingerprint(row["source"]), "interval": interval}
+        out[key] = {**cert, "check": benchwindows.certificate_check(key, cert)}
+    (sealed / "certified.json").write_text(json.dumps({"intervals": out}))
+    benchwindows.sealed.cache_clear()
+
+
 def test_a_rated_cut_without_a_recorded_or_certified_interval_seals_its_whole_source(sealed):
     drone = sealed / "videos/drone.webm"
-    rated(sealed, [{"name": "ho_drone", "source": str(drone), "start": 30.0, "frames": 150,
-                    "fps": 30.0}])
+    row = {"name": "ho_drone", "source": str(drone), "start": 30.0, "frames": 150, "fps": 30.0}
+    rated(sealed, [row])
     assert benchwindows.problems(dev(drone, 200.0))
     # a current certificate (sourcetime.certified_interval of its frame times) replaces it
-    (sealed / "certified.json").write_text(json.dumps({"intervals": {"ours.json|ho_drone": {
-        "fingerprint": benchwindows.fingerprint(drone), "interval": [30.0, 40.0]}}}))
-    benchwindows.sealed.cache_clear()
+    certify(sealed, [row], [[30.0, 40.0]])
     assert not benchwindows.problems(dev(drone, 200.0))
     assert benchwindows.problems(dev(drone, 37.0, frames=60))
     # a certificate of other bytes is not this file's

@@ -42,6 +42,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 import sys
@@ -143,7 +144,7 @@ def main() -> int:
     fresh.write_text(json.dumps({"name": selection["name"], **notes, "clips": entries},
                                 indent=1) + "\n")
     fresh.replace(set_path)  # the manifest changes in one step
-    retire(previous, entries, clips_root.parent)
+    retire(previous, entries, clips_root.parent, out_dir)
     size = sum((clips_root.parent / e["yuv"]).stat().st_size for e in entries)
     print(f"wrote {set_path}: {len(entries)} clips, {size / 2**30:.2f} GiB")
     return 0
@@ -163,15 +164,39 @@ def publish(results: list[tuple[dict, Path | None]], out_dir: Path,
     return entries
 
 
-def retire(previous: dict[str, dict], entries: list[dict], data_root: Path) -> None:
+def retire(previous: dict[str, dict], entries: list[dict], data_root: Path,
+           out_dir: Path) -> None:
     """After the new manifest is published: remove each file the PREVIOUS manifest listed that
-    the new one does not, by its listed path (a file no manifest of this set listed is never
-    touched)."""
-    kept = {(data_root / e["yuv"]).resolve() for e in entries}
+    the new one does not, by its listed directory entry, never what it points to (Astra round
+    5: a listed symlink to an unlisted file deleted that file). Only a file this builder
+    published is retired: a regular file (not a link, a directory or anything else) directly in
+    the set's own directory, under a name the builder gives that clip (`published_name`); any
+    other listed path is left in place and reported. A file no manifest of this set listed is
+    never touched."""
+    kept = {os.path.normpath(data_root / e["yuv"]) for e in entries}
+    owned = out_dir.resolve()
     for old in previous.values():
-        path = (data_root / old["yuv"]).resolve()
-        if path not in kept and path.is_file():
-            path.unlink()
+        listed = Path(os.path.normpath(data_root / old["yuv"]))
+        if str(listed) in kept:
+            continue
+        try:
+            mode = listed.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        why = ("not a regular file" if not stat.S_ISREG(mode) else
+               "not in the set's directory" if listed.parent.resolve() != owned else
+               "not a name the builder publishes" if not published_name(old["name"], listed.name)
+               else None)
+        if why:
+            print(f"not retired: {listed} ({why})", flush=True)
+            continue
+        listed.unlink()
+
+
+def published_name(clip: str, name: str) -> bool:
+    """Whether `name` is a file name this builder publishes for `clip`: its content-addressed
+    name (`publish`), or the plain `<clip>.mp4` of builds before it."""
+    return re.fullmatch(re.escape(clip) + r"(\.[0-9a-f]{12})?\.mp4", name) is not None
 
 
 def forms(spec: dict) -> list[dict]:

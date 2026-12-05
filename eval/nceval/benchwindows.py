@@ -16,8 +16,10 @@ The rule, by stable ORIGINAL ASSET, not by path:
     rate, plus one frame and ROUNDING_S for a rounded output rate);
   - an exact duplicate is refused by hash: an entry whose decoded or source hash equals a sealed
     one's;
-  - it fails closed: an entry without a finite, non-negative start, a positive frame count and
-    frame rate, or a source file that exists, is refused.
+  - it fails closed: an entry without a recorded or certified source interval, or whose source
+    is not a file or not the bytes it was cut from (`source_id`), is refused; a sealed cut whose
+    certificate is not for its exact manifest row (`cut_digest`), its source's bytes and an
+    intact check digest is sealed whole.
 
 Only the manifests' names, source paths, times and hashes are read here, never a clip, so this
 module may name the release-only sets (tools/ci/check_sealed_sets.py). The graded pool's own rule
@@ -26,6 +28,7 @@ module may name the release-only sets (tools/ci/check_sealed_sets.py). The grade
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -135,8 +138,6 @@ class Sealed:
     windows: dict[str, tuple[Window, ...]]
     sequences: frozenset[str]
     hashes: frozenset[str]
-    #: content fingerprint of every sealed source file present here -> its asset ID
-    files: dict[str, str]
 
 
 def manifest_clips(name: str) -> list[dict]:
@@ -145,26 +146,54 @@ def manifest_clips(name: str) -> list[dict]:
 
 
 #: The rated and sealed cuts' certified source intervals (`certify` writes it): "manifest|clip"
-#: -> {fingerprint of the source, interval}. A cut without a current certificate is sealed WHOLE.
+#: -> {the cut's definition digest, its source's fingerprint, the interval, a check digest}. A
+#: cut without a current certificate is sealed WHOLE.
 CERTIFIED = CLIPSET_DIR / "sealed_intervals.json"
+#: Slack (s) between a cut's nominal start and its first frame's time that a certified interval
+#: may start before it (frame times are rounded to microseconds).
+START_SLACK_S = 1e-3
 
 
 def certificates() -> dict[str, dict]:
     return json.loads(CERTIFIED.read_text())["intervals"] if CERTIFIED.exists() else {}
 
 
+def cut_digest(clip: dict) -> str:
+    """The digest of a sealed cut's whole manifest row (canonical JSON): a certificate holds only
+    for the row it was made from, so a cut moved, lengthened, re-rated or renamed on the same
+    source, or a second row under the same name, is not covered by it (Astra round 5)."""
+    return hashlib.sha256(json.dumps(clip, sort_keys=True, separators=(",", ":"))
+                          .encode()).hexdigest()
+
+
+def certificate_check(key: str, cert: dict) -> str:
+    """The digest binding a certificate's key, cut, source and interval together: an interval
+    edited by hand without re-running `certify` no longer matches it."""
+    body = {"key": key, **{k: cert.get(k) for k in ("cut", "fingerprint", "interval")}}
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+
 def cut_interval(manifest: str, clip: dict, certified: dict[str, dict]) -> tuple[float, float]:
-    """A sealed cut's source interval: its recorded one, else its certificate when its source
-    file is the one certified, else the whole source (fail closed)."""
+    """A sealed cut's source interval: its recorded one, else its certificate when it was made
+    for this very row (cut_digest), from these source bytes (fingerprint), is intact
+    (certificate_check) and is a well-formed interval from the cut's start; else the whole
+    source (fail closed)."""
     first, end = clip.get("source_first"), clip.get("source_end")
     if finite(first) and finite(end) and first < end:
         return first, end
-    cert = certified.get(f"{manifest}|{clip.get('name')}")
+    key = f"{manifest}|{clip.get('name')}"
+    cert = certified.get(key)
     source = clip.get("source")
-    if cert and source and Path(source).is_file() and fingerprint(Path(source)) == \
-            cert["fingerprint"]:
-        return tuple(cert["interval"])
-    return 0.0, math.inf
+    if not (cert and source and Path(source).is_file()):
+        return 0.0, math.inf
+    span = cert.get("interval")
+    valid = (cert.get("cut") == cut_digest(clip)
+             and cert.get("fingerprint") == fingerprint(Path(source))
+             and cert.get("check") == certificate_check(key, cert)
+             and isinstance(span, list) and len(span) == 2 and all(finite(t) for t in span)
+             and 0 <= span[0] < span[1]
+             and span[0] >= float(clip.get("start") or 0.0) - START_SLACK_S)
+    return (float(span[0]), float(span[1])) if valid else (0.0, math.inf)
 
 
 @lru_cache(maxsize=1)
@@ -174,14 +203,11 @@ def sealed() -> Sealed:
     windows: dict[str, list[Window]] = {}
     hashes: set[str] = set()
     certified = certificates()
-    files = {}
     for name in MANIFESTS:
         for clip in manifest_clips(name):
             hashes |= {str(clip[k]) for k in ("sha256", "decoded_sha256", "md5") if clip.get(k)}
-            if clip.get("source") and Path(clip["source"]).is_file():
-                files[fingerprint(Path(clip["source"]))] = asset_id(clip)
             first, end = cut_interval(name, clip, certified)
-            for assets, offset in identities(clip, sealed_files={}):
+            for assets, offset in identities(clip):
                 for asset in assets:
                     windows.setdefault(asset, []).append(
                         Window(asset, first + offset, end + offset, name))
@@ -192,9 +218,9 @@ def sealed() -> Sealed:
     excluded = json.loads((CLIPSET_DIR / VC1K_SELECTION).read_text()).get("excluded", {})
     # a build-excluded recording is named, not listed with its source: its file's name
     rows += [{"name": name, "source": f"{name.removeprefix('vc1k_')}.mp4"} for name in excluded]
-    whole = {a for row in rows for assets, _ in identities(row, sealed_files={}) for a in assets}
+    whole = {a for row in rows for assets, _ in identities(row) for a in assets}
     return Sealed({k: tuple(sorted(v, key=lambda w: w.start)) for k, v in windows.items()},
-                  frozenset(whole), frozenset(hashes), files)
+                  frozenset(whole), frozenset(hashes))
 
 
 def sealed_windows() -> dict[str, tuple[Window, ...]]:
@@ -214,22 +240,23 @@ def rated_ours_windows() -> list[dict]:
     return [{k: c.get(k) for k in keys} for c in manifest_clips(RATED_OURS)]
 
 
-def identities(entry: dict, sealed_files: dict[str, str] | None = None
-               ) -> list[tuple[set[str], float]]:
+#: The namespace of a content-fingerprint identity (never a canonical name: those have no colon).
+FILE_IDENTITY = "file:"
+
+
+def identities(entry: dict) -> list[tuple[set[str], float]]:
     """THE identity of a clip (the one function the seal, the sealed index and A/B disjointness
     use): (assets, offset) pairs whose timelines its source times are checked on:
 
       - its own: the source file's canonical name, a reviewed `asset_id` (both, when both are
-        known), and, when its file's bytes are a sealed source's, that source's asset; offset 0;
+        known), and ALWAYS its file's content fingerprint (FILE_IDENTITY), so a renamed copy,
+        a hard link or a symlink of any file, sealed or not, is that file; offset 0;
       - an excerpt's original: `origin_asset`, at its `origin_offset`.
     """
     own = {a for a in (asset_id({**entry, "asset_id": None}), entry.get("asset_id")) if a}
-    files = sealed().files if sealed_files is None else sealed_files
     source = entry.get("source")
     if source and Path(source).is_file():
-        same = files.get(fingerprint(Path(source)))
-        if same:
-            own.add(same)
+        own.add(FILE_IDENTITY + fingerprint(Path(source)))
     out = [(own, 0.0)]
     if entry.get("origin_asset"):
         out.append(({str(entry["origin_asset"])}, float(entry.get("origin_offset", math.nan))))
@@ -283,8 +310,14 @@ def interval(entry: dict) -> list[tuple[set[str], float, float]] | str:
     name, source = entry.get("name", "?"), entry.get("source")
     if not source:
         return f"{name}: no source (fail closed)"
-    if not Path(source).exists():
-        return f"{name}: source {source} does not exist (fail closed)"
+    if not Path(source).is_file():
+        return f"{name}: source {source} is not a file (fail closed)"
+    # the times below are of the bytes it was cut from: a source replaced since is not those
+    recorded = entry.get("source_id")
+    if not recorded:
+        return f"{name}: no source_id binding it to its source's bytes (fail closed)"
+    if recorded != fingerprint(Path(source)):
+        return f"{name}: source {source} is not the file it was cut from (fail closed)"
     legacy = entry.get("recipe", LEGACY) == LEGACY
     first = entry.get("certified_first" if legacy else "source_first")
     end = entry.get("certified_end" if legacy else "source_end")
@@ -351,8 +384,10 @@ def certify() -> Path:
                 # no certificate: the cut stays sealed whole (cut_interval)
                 skipped.append(f"{name}|{clip['name']}: {why}")
                 continue
-            out[f"{name}|{clip['name']}"] = {"fingerprint": fingerprint(Path(source)),
-                                            "interval": [round(first, 6), round(end, 6)]}
+            key = f"{name}|{clip['name']}"
+            cert = {"cut": cut_digest(clip), "fingerprint": fingerprint(Path(source)),
+                    "interval": [round(first, 6), round(end, 6)]}
+            out[key] = {**cert, "check": certificate_check(key, cert)}
     CERTIFIED.write_text(json.dumps({"_comment": "Certified source intervals of the sealed cuts "
                                      "(python3 -m nceval.benchwindows certify; nceval.sourcetime "
                                      "certified_interval): a cut without a current entry here "

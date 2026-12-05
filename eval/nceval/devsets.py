@@ -63,7 +63,7 @@ def definition(which: str = ACTIVE) -> dict:
 #: one tested through `entries`, the production path).
 PROVENANCE = ("source", "start", "frames", "recipe", "source_first", "source_last",
               "source_end", "asset_id", "origin_asset", "origin_offset", "sha256",
-              "decoded_sha256", "source_md5")
+              "decoded_sha256", "source_md5", "source_id")
 
 
 def part_entries(part: dict, clips_root: Path) -> list[dict]:
@@ -119,30 +119,70 @@ def certify(entry: dict) -> tuple[float, float]:
     return float(entry["start"]), end
 
 
+def cut(entry: dict) -> str:
+    """A built clip's cut definition: the digest of its provenance (its built file's hash, its
+    source, start, frames, recipe, recorded interval, asset IDs and origin), as loaded; a lock
+    holds only for the cut it was frozen from (benchwindows.cut_digest, Astra round 5)."""
+    return benchwindows.cut_digest({k: entry.get(k) for k in PROVENANCE})
+
+
+def lock_check(which: str, name: str, member: dict) -> str:
+    """A lock member's check digest (benchwindows.certificate_check: one certificate form for
+    both sides): its cut, its source's bytes and its certified interval, bound together, so a
+    member edited by hand is refused."""
+    return benchwindows.certificate_check(f"devrep_{which}|{name}", {
+        "cut": member.get("cut"), "fingerprint": member.get("source_id"),
+        "interval": member.get("certified")})
+
+
 def freeze(which: str) -> Path:
     """Write the set's lock: its members as built now (after a deliberate rebuild only), each
-    with its built-file hash and, for a legacy build, the source interval certified now."""
+    with its built-file hash, its source's fingerprint now (the bytes it was cut from: a build
+    that recorded another refuses), for a legacy build the source interval certified now, and
+    their check digest."""
     rows = built_entries(which)
     undigested = [e["name"] for e in rows if not digest(e)]
     if undigested:
         raise SystemExit(f"devrep_{which}: no built-file hash for {undigested[:4]}")
     clips = {}
     for e in sorted(rows, key=lambda e: e["name"]):
-        clips[e["name"]] = {"sha256": digest(e)}
+        if not Path(e["source"]).is_file():
+            raise SystemExit(f"devrep_{which}: {e['name']}: source {e['source']} is not a file")
+        source_id = benchwindows.fingerprint(Path(e["source"]))
+        if e.get("source_id") and e["source_id"] != source_id:
+            raise SystemExit(f"devrep_{which}: {e['name']}: its source is not the file it was "
+                             f"built from (rebuild it)")
+        member = {"sha256": digest(e), "cut": cut(e), "source_id": source_id}
         if e["recipe"] == benchwindows.LEGACY:
-            clips[e["name"]]["certified"] = list(certify(e))
-    benchwindows.check(with_certified(rows, clips))
+            member["certified"] = list(certify(e))
+        clips[e["name"]] = {**member, "check": lock_check(which, e["name"], member)}
+    benchwindows.check(with_lock(which, rows, clips))
     LOCKS[which].write_text(json.dumps({"set": f"devrep_{which}", "clips": clips}, indent=1)
                             + "\n")
     return LOCKS[which]
 
 
-def with_certified(rows: list[dict], lock: dict) -> list[dict]:
-    """Each row with its lock's certified interval (legacy builds)."""
+def with_lock(which: str, rows: list[dict], lock: dict) -> list[dict]:
+    """Each row with what its lock member binds: its source's fingerprint (`source_id`) and,
+    for a legacy build, its certified interval. A member whose check digest does not match
+    (edited by hand), or whose source_id contradicts the build's own record, is refused."""
     out = []
     for e in rows:
-        span = lock.get(e["name"], {}).get("certified")
-        out.append({**e, "certified_first": span[0], "certified_end": span[1]} if span else e)
+        member = lock.get(e["name"], {})
+        if member.get("check") != lock_check(which, e["name"], member):
+            raise SystemExit(f"devrep_{which}: {e['name']}: its lock entry does not match its "
+                             f"check digest (edited by hand?): `freeze` after a deliberate "
+                             f"change")
+        if member.get("cut") != cut(e):
+            raise SystemExit(f"devrep_{which}: {e['name']}: its cut (source, times, origin) "
+                             f"is not the one its lock was frozen from: `freeze` after a "
+                             f"deliberate change")
+        if e.get("source_id") and e["source_id"] != member.get("source_id"):
+            raise SystemExit(f"devrep_{which}: {e['name']}: built from other bytes than its "
+                             f"lock records")
+        span = member.get("certified")
+        out.append({**e, "source_id": member.get("source_id"),
+                    **({"certified_first": span[0], "certified_end": span[1]} if span else {})})
     return out
 
 
@@ -162,7 +202,7 @@ def entries(which: str = ACTIVE) -> list[dict]:
         raise SystemExit(f"devrep_{which} differs from {LOCKS[which].name} ({len(changed)} clips, "
                          f"e.g. {changed[:4]}): rebuild what the lock lists, or `freeze` after a "
                          f"deliberate change")
-    out = with_certified(out, lock)
+    out = with_lock(which, out, lock)
     benchwindows.check(out)
     return out
 

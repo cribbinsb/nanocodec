@@ -289,6 +289,35 @@ def test_a_successful_build_deletes_only_what_its_previous_manifest_listed(tmp_p
     assert not (tmp_path / first).exists()  # the previous build of a, listed and replaced
 
 
+def test_retirement_unlinks_only_listed_builder_files_never_a_links_target(tmp_path,
+                                                                            monkeypatch):
+    """Astra round 5, finding 2: the previous manifest lists a symlink (to an unlisted manual
+    file), a hand-placed file under another name, a file outside the set's directory and a
+    file the builder published; an empty replacement retires only the last, by its own
+    directory entry."""
+    out = tmp_path / "clips" / "t_set"
+    other = tmp_path / "clips" / "elsewhere"
+    out.mkdir(parents=True)
+    other.mkdir()
+    (out / "manual.mp4").write_bytes(b"not ours")
+    (out / "old.0123456789ab.mp4").symlink_to(out / "manual.mp4")
+    (out / "hand.mp4").write_bytes(b"placed by hand")
+    (other / "far.0123456789ab.mp4").write_bytes(b"another set's")
+    (out / "built.0123456789ab.mp4").write_bytes(b"ours")
+    rows = [{"name": "old", "yuv": "clips/t_set/old.0123456789ab.mp4"},
+            {"name": "hand", "yuv": "clips/t_set/hand.mp4.bak"},
+            {"name": "far", "yuv": "clips/elsewhere/far.0123456789ab.mp4"},
+            {"name": "built", "yuv": "clips/t_set/built.0123456789ab.mp4"},
+            {"name": "x", "yuv": "clips/t_set/hand.mp4"}]
+    (tmp_path / "clips" / "t_set.json").write_text(json.dumps({"name": "t_set", "clips": rows}))
+    assert run_main(tmp_path, monkeypatch, []) == 0
+    assert (out / "manual.mp4").read_bytes() == b"not ours"
+    assert (out / "old.0123456789ab.mp4").is_symlink()
+    assert (out / "hand.mp4").read_bytes() == b"placed by hand"
+    assert (other / "far.0123456789ab.mp4").read_bytes() == b"another set's"
+    assert not (out / "built.0123456789ab.mp4").exists()
+
+
 def test_a_second_writer_of_the_same_set_is_refused(tmp_path, monkeypatch):
     (tmp_path / "clips").mkdir()
     held = open(tmp_path / "clips" / "t_set.lock", "w")
