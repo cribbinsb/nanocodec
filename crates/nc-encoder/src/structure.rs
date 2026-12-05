@@ -698,7 +698,10 @@ impl TemporalStructure {
             None => self.layers,
             Some(_) if self.hold_flat => 1,
             Some(_) if forced.is_some() => forced.unwrap_or(1),
-            Some(_) if self.model.as_ref().is_some_and(|model| model.ready()) => {
+            // As the rule, nothing is layered before the first observation (the
+            // key's own mini-GOP: no input measured, and no such decision in the
+            // training data).
+            Some(_) if self.trend.seen && self.model.as_ref().is_some_and(|m| m.ready()) => {
                 let pending = self.pending_inter(index);
                 match &self.model {
                     Some(model) if model.decide(&self.trace(), pending).layered => self.layers,
@@ -815,6 +818,9 @@ impl TemporalStructure {
     /// The learned decision's running state after it chose the mini-GOP
     /// starting at `index` from the state `before`.
     fn commit_model_decision(&mut self, index: u64, before: &StructureTrace) {
+        if !self.trend.seen {
+            return;
+        }
         let pending = self.pending_inter(index);
         if let Some(model) = self.model.as_mut().filter(|model| model.ready()) {
             let decision = model.decide(before, pending);
