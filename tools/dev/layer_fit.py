@@ -176,7 +176,7 @@ def bounds(a) -> None:
 
 FEATURES = ["t_camera", "t_compensable", "t_still", "t_repeat", "t_static", "t_still_motion",
             "t_jitter", "inheritance_loss", "t_quantizer", "camera", "compensable", "still",
-            "static", "still_motion", "r_qp", "r_buffer_fullness", "r_residual_sigma",
+            "static", "still_motion", "r_qp", "r_buffer_fullness",
             "r_spatial_hint", "r_temporal_hint", "r_camera_motion", "r_static_fraction",
             "r_level_q", "r_bytes_trend", "bpp", "log_pixels", "fps", "key_distance",
             "layered_now"]

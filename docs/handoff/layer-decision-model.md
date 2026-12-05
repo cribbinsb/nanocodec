@@ -140,8 +140,43 @@ Conclusions for training:
 - The clip-level component dominates (per-clip r 0.64 against per-pair 0.35): a slowly varying
   decision fits the truth better than a reactive one.
 
+## Features: the search's still evidence (step 2, 2026-12-05)
+
+`--structure-log` now also writes the full-pel search's raw evidence on the frames the
+noisy-still gate samples (one in four distance-1 frames, a rotating quarter of the superblocks;
+4e65f7dfa): `ev_moving` (coherently moving share), `ev_support` (stationary support),
+`ev_competitive` (a non-zero winner within 8 % of the zero vector: zero loses narrowly),
+`ev_isolated` (a gaining winner no neighbour corroborates: texture motion or noise matches) and
+`ev_sad_gain` (the share of the textured blocks' zero-vector SAD the winners remove).
+`layer_features.py` carries them forward and averages the last 4 readings (`*_avg`). Logs of
+the A arm on the whole pool (684 encodes, streams identical to FA3's A by SHA-256):
+`~/nanocodec-data/scratch/layer-model/logs-ev-A/A`; features
+`~/nanocodec-data/scratch/layer-model/ds/features-A.parquet`. Note: main dropped the rate
+log's `residual_sigma` (temporal-noise figure deleted); the feature lists no longer use it.
+
+Truth: the clip's open-loop cost of always L1T3 against flat (171 clips, 63 where layering
+helps; r 0.989 with real BD-J). Clip medians of the decision-time inputs:
+
+- (a) the two-input rule "layer if moving > 0.05 or support > 0.17" (found on history clips by
+  the gates work), applied per clip: score -1.08 (accuracy 0.60; it layers 58 of the 108 clips
+  where layering hurts), against A's -2.46 open loop and the per-clip oracle -4.17. Per
+  16-frame block on the running evidence: -1.13. NEGATIVE on pool truth: support > 0.17 layers
+  the noisy still homes390 (support 0.54, moving 0.000) and the water clips (support 0.29). The
+  cuts do not transfer from the history clips; no other pair of cuts in a grid of 12 beats -1.91.
+- (b) separation: no single input has a per-clip AUC above 0.73 (support 0.726, the noisy-still
+  average 0.725, competitive share 0.720, moving share 0.687, spatial hint 0.635). Held out by
+  source family (5 folds, clip-level, weighted by abs(cost)): an evidence-only logistic regression
+  -2.74 (accuracy 0.74), every content input -2.38; a depth-2 tree -2.83 (its first split is the
+  competitive share > 0.04, then camera motion < 4.5). The water pair separates on the static
+  share, not the evidence: waterfall and midnight_sun (layering hurts) 0.38-0.40, ducks and
+  toddlerfountain (layering helps) 0.01-0.03, with similar evidence (support 0.27-0.44,
+  competitive 0.17-0.39).
+- Not built: the frame-to-frame persistence of the per-block SAD pattern. The evidence lattice
+  labels a different quarter of the superblocks on each sampled frame, so persistence needs a
+  per-block map kept every frame (new per-frame state and work for one log feature). It is
+  deferred until the model shows a gap that this feature could close.
+
 ## Not done yet
 
 - H.264 medium and AV1 veryfast arms;
-  stationary support and texture-motion features (layer-gates-2's leads) are not in the
-  structure log yet (only the moving share); the closed loop (export, `layers.adaptive_model`).
+  SAD-pattern persistence feature; the closed loop (export, `layers.adaptive_model`).

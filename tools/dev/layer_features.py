@@ -27,7 +27,7 @@ STRUCT = ["t_camera", "t_compensable", "t_still", "t_repeat", "t_static", "t_sti
 #: the last EVIDENCE_SPAN observations, so every decision sees the latest readings.
 EVIDENCE = ["ev_moving", "ev_support", "ev_competitive", "ev_isolated", "ev_sad_gain"]
 EVIDENCE_SPAN = 4
-RATE = ["qp", "buffer_fullness", "residual_sigma", "spatial_hint", "temporal_hint",
+RATE = ["qp", "buffer_fullness", "spatial_hint", "temporal_hint",
         "camera_motion", "compensable", "static_fraction", "level_q", "bytes"]
 
 
