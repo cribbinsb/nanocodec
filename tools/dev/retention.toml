@@ -242,6 +242,10 @@ path = "work/devrep"
 class = "durable"
 reader = "the dev sets' baseline arms (chunk_eval-shaped runs: scores, jobs, counts) that candidate arms are judged against"
 regen = "one box job per arm (1,440 encodes for dev-A's VC-1K part on H.264) plus GPU scoring"
+# repr-set may remove inside it only the reproducible copies: each root's count-clips (raw
+# windows chunk_eval.make_count_run copies again for every new count run) and the streams of
+# scored arms; never scores, jobs or counts
+evicted_by = ["repr-set"]
 
 [[keep]]
 path = "clips/independent"

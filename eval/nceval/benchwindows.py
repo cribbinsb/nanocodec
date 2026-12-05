@@ -207,20 +207,36 @@ def sealed() -> Sealed:
         for clip in manifest_clips(name):
             hashes |= {str(clip[k]) for k in ("sha256", "decoded_sha256", "md5") if clip.get(k)}
             first, end = cut_interval(name, clip, certified)
-            for assets, offset in identities(clip):
+            for assets, offset in sealed_identities(name, clip, certified):
                 for asset in assets:
                     windows.setdefault(asset, []).append(
                         Window(asset, first + offset, end + offset, name))
     # sealed WHOLE (entry 34: only unused sequences and unused VC-1K clips are dev material):
     # the rated AOM-CTC sequences, the rated VC-1K clips' recordings and the VC-1K recordings
     # the rated selection's build excluded
-    rows = [*manifest_clips(RATED_SEQUENCES), *manifest_clips(RATED_VC1K)]
+    rows = [(m, row) for m in (RATED_SEQUENCES, RATED_VC1K) for row in manifest_clips(m)]
     excluded = json.loads((CLIPSET_DIR / VC1K_SELECTION).read_text()).get("excluded", {})
     # a build-excluded recording is named, not listed with its source: its file's name
-    rows += [{"name": name, "source": f"{name.removeprefix('vc1k_')}.mp4"} for name in excluded]
-    whole = {a for row in rows for assets, _ in identities(row) for a in assets}
+    rows += [(VC1K_SELECTION, {"name": name, "source": f"{name.removeprefix('vc1k_')}.mp4"})
+             for name in excluded]
+    whole = {a for m, row in rows for assets, _ in sealed_identities(m, row, certified)
+             for a in assets}
     return Sealed({k: tuple(sorted(v, key=lambda w: w.start)) for k, v in windows.items()},
                   frozenset(whole), frozenset(hashes))
+
+
+def sealed_identities(manifest: str, clip: dict, certified: dict[str, dict]
+                      ) -> list[tuple[set[str], float]]:
+    """A sealed cut's `identities` plus the content fingerprint its certificate recorded, whether
+    or not the file at its path is still those bytes (Astra round 6: with the rated file moved or
+    replaced, a renamed copy of the original bytes is still the rated footage). Only widens what
+    is sealed, so any certificate under the cut's key counts, valid or not."""
+    out = identities(clip)
+    recorded = certified.get(f"{manifest}|{clip.get('name')}", {}).get("fingerprint")
+    if recorded:
+        own, offset = out[0]
+        out[0] = (own | {FILE_IDENTITY + str(recorded)}, offset)
+    return out
 
 
 def sealed_windows() -> dict[str, tuple[Window, ...]]:

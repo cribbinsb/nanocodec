@@ -119,11 +119,16 @@ def certify(entry: dict) -> tuple[float, float]:
     return float(entry["start"]), end
 
 
+#: What defines a built clip's cut: its provenance and its frame rate (`certify` reads a legacy
+#: clip's start, frames and fps; Astra round 6: an fps edit kept the old certificate).
+CUT_FIELDS = (*PROVENANCE, "fps")
+
+
 def cut(entry: dict) -> str:
-    """A built clip's cut definition: the digest of its provenance (its built file's hash, its
-    source, start, frames, recipe, recorded interval, asset IDs and origin), as loaded; a lock
-    holds only for the cut it was frozen from (benchwindows.cut_digest, Astra round 5)."""
-    return benchwindows.cut_digest({k: entry.get(k) for k in PROVENANCE})
+    """A built clip's cut definition: the digest of its CUT_FIELDS (its built file's hash, its
+    source, start, frames, frame rate, recipe, recorded interval, asset IDs and origin), as
+    loaded; a lock holds only for the cut it was frozen from (benchwindows.cut_digest)."""
+    return benchwindows.cut_digest({k: entry.get(k) for k in CUT_FIELDS})
 
 
 def lock_check(which: str, name: str, member: dict) -> str:

@@ -18,7 +18,10 @@ implementation:
     refused (fail closed);
   - ONE identity function: nceval.benchwindows.identities (the file's canonical name, ALWAYS its
     content fingerprint, a reviewed asset_id, and an excerpt's origin_asset on the original's
-    timeline); a dev clip is bound to the bytes it was cut from (its lock's source_id);
+    timeline); a sealed cut also keeps the fingerprint its certificate recorded, so its
+    footage stays sealed under any name after its file moves or is replaced
+    (benchwindows.sealed_identities); a dev clip is bound to the bytes and cut (frame rate
+    included) it was frozen from (its lock's source_id and cut digest);
   - the clip builder deletes only regular files its previous manifest listed, in the set's own
     directory under a name it publishes, by their own directory entry, never a link's target
     (build_pool.retire);

@@ -366,3 +366,54 @@ def test_a_dev_cut_moved_in_its_manifest_is_refused(world):
         (world / "clips/set_a.json").write_text(json.dumps(rows))
         with pytest.raises(SystemExit, match="its cut"):
             devsets.entries("a")
+
+
+@pytest.mark.parametrize("original", ["removed", "replaced"])
+def test_a_copy_of_the_rated_bytes_stays_sealed_when_the_rated_file_moves(world, original):
+    # Astra round 6, finding 1: certified 30-35 s; the original's bytes copied under another
+    # name; the original then removed, or replaced by other bytes: the copy is still the rated
+    # footage (its certificate's fingerprint), now sealed whole
+    drone = world / "drone.webm"
+    legacy_rated(world, [rated_row(world)], [[30.0, 35.0]])
+    copy = world / "renamed_footage.webm"
+    shutil.copyfile(drone, copy)
+    assert not admits(world, built_clip("tw", str(copy), 31.0, 31.0, 33.0))
+    assert admits(world, built_clip("tw", str(copy), 80.0, 80.0, 82.0))
+    if original == "removed":
+        drone.unlink()
+    else:
+        drone.write_bytes(b"other footage entirely")
+    assert not admits(world, built_clip("tw", str(copy), 31.0, 31.0, 33.0))
+    assert not admits(world, built_clip("tw", str(copy), 80.0, 80.0, 82.0))
+
+
+def test_a_rated_recording_sealed_whole_follows_its_certified_bytes(world):
+    # the whole-recording seal (rated VC-1K) also carries its certificate's fingerprint
+    call = world / "android_indoor_call_720x1280_30_9.mp4"
+    call.write_bytes(b"rated call")
+    row = {"name": "vc1k_android_indoor_call_720x1280_30_9", "source": str(call), "start": 2.0,
+           "frames": 150, "fps": 30.0}
+    (world / "vc1k.json").write_text(json.dumps({"clips": [row]}))
+    key = f"vc1k.json|{row['name']}"
+    cert = {"cut": benchwindows.cut_digest(row), "fingerprint": benchwindows.fingerprint(call),
+            "interval": [2.0, 7.0]}
+    (world / "certified.json").write_text(json.dumps({"intervals": {
+        key: {**cert, "check": benchwindows.certificate_check(key, cert)}}}))
+    copy = world / "some_other_call.mp4"
+    shutil.copyfile(call, copy)
+    call.unlink()
+    assert not admits(world, built_clip("tw", str(copy), 40.0, 40.0, 42.0))
+
+
+def test_a_legacy_clips_frame_rate_change_needs_a_fresh_freeze(world):
+    # Astra round 6, finding 2: fps 30 -> 15 in the built manifest changes the output-time term
+    # of its certified interval; the lock no longer holds
+    row = built_clip("lg", excerpt(world, "lg.webm"), 1.0, None, None, recipe="legacy")
+    publish(world, "a", "set_a", [row])
+    lock_rows("a", {"lg": [1.0, 6.2]})
+    devsets.entries("a")
+    rows = json.loads((world / "clips/set_a.json").read_text())
+    rows["clips"][0]["fps"] = 15.0
+    (world / "clips/set_a.json").write_text(json.dumps(rows))
+    with pytest.raises(SystemExit, match="its cut"):
+        devsets.entries("a")
