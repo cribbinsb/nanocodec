@@ -529,12 +529,12 @@ REALUSE_OUTCOMES = {
 
 
 def verify_streams(toy, outcome: str, plan: str = "rust none\\nconformance 0\\nrealuse h264",
-                   transport_status: int | None = None,
+                   transport_status: int | None = None, remote: str | None = None,
                    commit: bool = True) -> subprocess.CompletedProcess:
     """`land.sh --verify streams` on a new commit, with a stub realuse script giving
     `outcome` (each call's codec appended to realuse-calls), run here (NC_VERIFY_LOCAL), or
-    with `transport_status` through a stub nc-remote that returns it and prints nothing;
-    without `commit`, again on the same head (the stub reads its outcome from outside the
+    with `transport_status` through a stub nc-remote that returns it and prints nothing (or
+    one running the shell lines `remote`); without `commit`, again on the same head (the stub reads its outcome from outside the
     tree)."""
     tmp, repo, env = toy
     summary, status = REALUSE_OUTCOMES[outcome]
@@ -552,12 +552,8 @@ def verify_streams(toy, outcome: str, plan: str = "rust none\\nconformance 0\\nr
     env = {**env, "CARGO": str(fake), "NC_VERIFY_LOCAL": "1",
            "NC_VERIFIER_STREAMS_TREE": str(tmp / "verifier-streams"),
            "NC_VERIFY_STREAMS_TARGET_DIR": str(tmp / "verifier-target")}
-    if transport_status is not None:
-        remote = tmp / "home/nanocodec-data/bin/nc-remote"
-        remote.parent.mkdir(parents=True, exist_ok=True)
-        remote.write_text(f"#!/usr/bin/env bash\nexit {transport_status}\n")
-        remote.chmod(0o755)
-        env = {**env, "NC_VERIFY_LOCAL": "0", "HOME": str(tmp / "home")}
+    if transport_status is not None or remote is not None:
+        env = stub_remote(tmp, env, remote or f"exit {transport_status}")
     if commit:
         (repo / "change").write_text(outcome + str(time.time()))
         git(repo, "add", "-A")
@@ -565,6 +561,40 @@ def verify_streams(toy, outcome: str, plan: str = "rust none\\nconformance 0\\nr
                        check=True)
     return subprocess.run(["bash", "tools/dev/land.sh", "--verify", "streams"], cwd=repo, env=env,
                           text=True, capture_output=True, timeout=LAND_TIMEOUT_SECONDS)
+
+
+def stub_remote(tmp: Path, env: dict, body: str) -> dict:
+    """A stub nc-remote running the shell lines `body`, and the env that makes land.sh's
+    verify call it."""
+    remote = tmp / "home/nanocodec-data/bin/nc-remote"
+    remote.parent.mkdir(parents=True, exist_ok=True)
+    remote.write_text(f"#!/usr/bin/env bash\n{body}\n")
+    remote.chmod(0o755)
+    return {**env, "NC_VERIFY_LOCAL": "0", "HOME": str(tmp / "home")}
+
+
+def fetch_failing_remote(tmp: Path) -> str:
+    """Stub nc-remote lines that do what the box's job runner does before a command
+    (tools/dev/nc_remote_job.py fetch_preflight) with a cargo that cannot download, and
+    run the command (touching command-ran) only if that lets it start."""
+    box = tmp / "box"
+    (box / "src").mkdir(parents=True, exist_ok=True)
+    (box / "src/Cargo.lock").write_text("version = 4\n")
+    (box / "bin").mkdir(exist_ok=True)
+    (box / "bin/cargo").write_text(
+        "#!/bin/sh\necho 'error: failed to download `bumpalo v3.20.3`' >&2\nexit 101\n")
+    (box / "bin/cargo").chmod(0o755)
+    runner = box / "runner.py"
+    runner.write_text(
+        "import os, sys\nfrom pathlib import Path\n"
+        f"sys.path.insert(0, {str(REPO / 'tools/dev')!r})\n"
+        "import nc_remote_job\n"
+        f"env = {{'PATH': {str(box / 'bin')!r} + ':' + os.environ['PATH'], "
+        f"'CARGO_HOME': {str(box / 'cargo')!r}}}\n"
+        f"status = nc_remote_job.fetch_preflight(Path({str(box / 'src')!r}), env)\n"
+        f"if status is None:\n    Path({str(tmp / 'command-ran')!r}).touch()\n"
+        "sys.exit(status or 0)\n")
+    return f"exec python3 {runner}"
 
 
 def fix_forward_lines(tmp: Path) -> list[str]:
@@ -732,3 +762,51 @@ def test_a_mismatch_on_a_new_head_leaves_the_older_verified_heads_eligible(toy):
         assert seen["stream_verified"] and seen["release"], (commit, seen)
     assert stream_eligibility(tmp, second)["head file"]
     assert not any(stream_eligibility(tmp, third).values())
+
+
+@pytest.mark.parametrize("before", ["pass", "expectations"])
+def test_a_failed_dependency_fetch_on_the_box_leaves_streams_verification_alone(toy, before):
+    """A box that cannot download Cargo.lock's crates (2026-12-05: a fresh box, offline
+    builds) stops the streams part before its command, as ENVIRONMENT INCOMPLETE: no
+    verify-failed, no streams-failed record, the earlier pass of a new head's predecessor,
+    or of the same head (an expectations-only pass retried), stays verified everywhere."""
+    tmp, repo, _ = toy
+    assert verify_streams(toy, before).returncode == (0 if before == "pass" else 3)
+    verified = git(repo, "rev-parse", "HEAD")
+    proc = verify_streams(toy, "pass", remote=fetch_failing_remote(tmp),
+                          commit=before == "pass")
+    assert proc.returncode != 0
+    assert not (tmp / "command-ran").exists()
+    run = tmp / "data/run"
+    assert "ENVIRONMENT INCOMPLETE" in proc.stderr and "STREAMS FAILED" not in proc.stderr
+    assert "failed to download" in Path(proc.stdout.split("(log ")[1].split(")")[0]).read_text()
+    assert (run / "verify-environment").read_text().startswith("streams ")
+    assert not (run / "verify-failed").exists()
+    assert "streams-failed" not in (run / "verified-history").read_text()
+    assert (run / "verified-streams-head").read_text().strip() == verified
+    assert all(stream_eligibility(tmp, verified).values())
+
+
+def test_a_failed_dependency_fetch_on_the_box_leaves_tests_verification_alone(toy):
+    """The same for the tests part: recorded as ENVIRONMENT INCOMPLETE, not a test failure
+    on the fix-forward list, and the verified tests head is kept."""
+    tmp, repo, env = toy
+    previous = git(repo, "rev-parse", "HEAD")
+    run = tmp / "data/run"
+    run.mkdir(parents=True)
+    (run / "verified-head").write_text(previous + "\n")
+    (repo / "tools/dev/land_scope.py").write_text('print("rust none")\n')
+    (repo / "tools/dev/check_docs.py").write_text("")  # the local python checks pass
+    (repo / "change").write_text("tests")
+    git(repo, "add", "-A")
+    subprocess.run(["git", "commit", "-qm", "tests"], cwd=repo, env=env, check=True)
+    env = {**stub_remote(tmp, env, fetch_failing_remote(tmp)),
+           "NC_VERIFIER_TREE": str(tmp / "verifier-tests")}
+    proc = subprocess.run(["bash", "tools/dev/land.sh", "--verify", "tests"], cwd=repo, env=env,
+                          text=True, capture_output=True, timeout=LAND_TIMEOUT_SECONDS)
+    assert proc.returncode != 0
+    assert not (tmp / "command-ran").exists()
+    assert "ENVIRONMENT INCOMPLETE" in proc.stderr and "TESTS FAILED" not in proc.stderr
+    assert (run / "verify-environment").read_text().startswith("tests ")
+    assert fix_forward_lines(tmp) == []
+    assert (run / "verified-head").read_text().strip() == previous

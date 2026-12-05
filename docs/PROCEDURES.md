@@ -350,10 +350,14 @@ in 169 s (8 workers, PC at load ~50); on the shared 64-vCPU build box 584/584 in
 835-858 s with 4-8 workers while other jobs held half its slots (now nproc/2
 workers there; at nproc/4 a free box took 109-131 s, 2026-12-03); every stream and decoded frame hash identical (494 streams). The
 box's verified-stream cache is keyed by the box's own decoder builds, so its first
-verify decodes everything once. Before a job takes its slot, the box runs `cargo fetch --locked` once per cargo home and
-Cargo.lock content (a stamp named by the lock's sha256; ~24 µs when present), so offline
-`--frozen` builds (tools/web/build.sh) work on a fresh box; a failed fetch fails the job
-(2026-12-05: a new box's first verify failed on `bumpalo`). The box is one shared AWS box:
+verify decodes everything once. Before a job takes its slot, the box warms its cargo cache: `cargo fetch --locked` once per
+cargo home and Cargo.lock content (a stamp named by the lock's sha256; ~24 µs when present),
+so offline `--frozen` builds (tools/web/build.sh) work on a fresh box (2026-12-05: a new
+box's first verify failed on `bumpalo`). It is cache warming, not a lock check (a stamp hit
+says an earlier fetch of those lock bytes succeeded, not that the manifests agree; the
+builds' own `--locked`/`--frozen` check that). A failed fetch does not start the job and
+reports ENVIRONMENT INCOMPLETE (exit 75), so a verify records the part as not verified,
+never as failed. The box is one shared AWS box:
 `~/nanocodec-data/bin/nc-remote` (`tools/dev/nc_remote.py`).
 
 ```sh

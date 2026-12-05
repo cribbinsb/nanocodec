@@ -48,14 +48,17 @@ fewer than MIN_FREE_BYTES are free, any idle one goes (never a running or waitin
 one holding unfetched outputs, nor PROTECTED; 2026-12-03: 96 job directories held 111 GB
 and a whole-pool run died with DiskBudgetExceeded).
 
-Dependencies (fetch_locked, before a job takes its slot): offline builds (`cargo build
---frozen`, tools/web/build.sh) need every crate of Cargo.lock in the box's cargo cache, and a
-new box (replaced every ~12 h, or after a reclaim) starts with whatever its image held
-(2026-12-05: 2 crates; the first verify after landing failed on `bumpalo` under --frozen).
-So `cargo fetch --locked` runs once per cargo home and Cargo.lock content, which it fetches
-for every target (wasm32 included), and a stamp named by the lock's sha256 under the cargo
-home (FETCH_STAMPS) skips it after; a failed fetch fails the job before it starts, naming
-the cause.
+Dependency cache warming (fetch_preflight, before a job takes its slot): offline builds
+(`cargo build --frozen`, tools/web/build.sh) need every crate of Cargo.lock in the box's
+cargo cache, and a new box (replaced every ~12 h, or after a reclaim) starts with whatever
+its image held (2026-12-05: 2 crates; the first verify after landing failed on `bumpalo`
+under --frozen). So `cargo fetch --locked` runs once per cargo home and Cargo.lock content,
+fetching for every target (wasm32 included), and a stamp named by the lock's sha256 under
+the cargo home (FETCH_STAMPS) skips it after. It warms the cache; it is not a lock check:
+the stamp says only that a fetch of those lock bytes once succeeded, not that today's
+manifests agree with them (the builds' own --locked/--frozen check that). A failed fetch
+does not start the job and is reported as ENVIRONMENT INCOMPLETE (INCOMPLETE), so land.sh's
+verify records the part as not verified, never as a failed check.
 
 A job records itself in ~/ncbox/jobs/NAME/waiting.json while it waits for a
 slot and in running.json while it runs; `--status` reads them. A record lives only
@@ -135,8 +138,16 @@ NOTICE_POLL_SECONDS = 10
 
 #: Under the cargo home: one empty file per Cargo.lock sha256 whose crates are all fetched.
 FETCH_STAMPS = "nanocodec-fetched"
-#: Exit status of a job not started because its locked dependencies could not be fetched.
-STATUS_FETCH_FAILED = 252
+#: The report of a box that lacks what the checks need: land.sh's verify
+#: (environment_incomplete) finds it in a part's log and records the part as not verified
+#: rather than failed; the status alone cannot say this (any job may exit with it). The
+#: same words as nc_remote_data.py's report (this file imports nothing of ours).
+INCOMPLETE = "ENVIRONMENT INCOMPLETE on the build box"
+#: Exit status of a job not started because its locked dependencies could not be fetched
+#: (EX_TEMPFAIL, as nc_remote_data.INCOMPLETE_EXIT: the check did not run).
+STATUS_FETCH_FAILED = 75
+#: cargo fetch's stdout goes to the job's stderr: the job's stdout stays the command's own.
+STDERR_FD = 2
 
 
 #: How a job's COMMAND runs: with pipefail, a pipeline's status is its failing stage's, not
@@ -284,31 +295,44 @@ def job_env(target: Path, commit: str, jobs: str, extra: list[str]) -> dict[str,
     return env
 
 
-def cargo_home(env: dict[str, str]) -> Path:
-    return Path(env.get("CARGO_HOME") or Path.home() / ".cargo")
+def cargo_home(env: dict[str, str], src: Path) -> Path:
+    """The cargo home cargo uses when run in `src`: a relative CARGO_HOME is relative to
+    src, cargo's working directory, not to this process's."""
+    return src / env["CARGO_HOME"] if env.get("CARGO_HOME") else Path.home() / ".cargo"
 
 
 def fetch_locked(src: Path, env: dict[str, str], run=subprocess.run) -> str | None:
-    """Make every crate of src/Cargo.lock present in the cargo cache (see the module doc):
-    None when they are (or the tree has no Cargo.lock), else why they are not."""
+    """Warm the cargo cache with every crate of src/Cargo.lock (see the module doc): None
+    when they are there (or the tree has no Cargo.lock), else why they are not. A stamp hit
+    proves an earlier fetch of these lock bytes, not that the manifests agree with them."""
     lock = src / "Cargo.lock"
     if not lock.is_file():
         return None
-    stamp = cargo_home(env) / FETCH_STAMPS / hashlib.sha256(lock.read_bytes()).hexdigest()
+    stamp = cargo_home(env, src) / FETCH_STAMPS / hashlib.sha256(lock.read_bytes()).hexdigest()
     if stamp.exists():
         return None
     say(f"fetching the locked dependencies (Cargo.lock {stamp.name[:12]}, new to this box)")
-    # stdout to stderr: the job's stdout stays the command's own
     result = run(["cargo", "fetch", "--locked"], cwd=src, env=env, stdin=subprocess.DEVNULL,
-                 stdout=sys.stderr)
+                 stdout=STDERR_FD)
     if result.returncode != 0:
         return (f"`cargo fetch --locked` failed (exit {result.returncode}; its output is "
-                "above): this box could not download Cargo.lock's crates (network or "
+                "above): the box could not download Cargo.lock's crates (network or "
                 "registry, or a Cargo.lock that needs updating), so offline (--frozen) "
-                "builds would fail; not starting the job")
+                "builds would fail")
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.touch()
     return None
+
+
+def fetch_preflight(src: Path, env: dict[str, str], run=subprocess.run) -> int | None:
+    """fetch_locked for a job about to start: None to go on, else the job's exit status,
+    after an ENVIRONMENT INCOMPLETE report naming the cause."""
+    failed = fetch_locked(src, env, run)
+    if failed is None:
+        return None
+    print(f"[nc-remote] {INCOMPLETE}: its cargo cache lacks the locked dependencies: "
+          f"{failed}; the job did not start", file=sys.stderr, flush=True)
+    return STATUS_FETCH_FAILED
 
 
 def spot_notice() -> str | None:
@@ -655,11 +679,10 @@ def main() -> int:
         waiting.unlink(missing_ok=True)
         return STATUS_SPOT_NOTICE
     env = job_env(target, commit, jobs, extra)
-    failed = fetch_locked(src, env)
-    if failed:
-        print(f"[nc-remote] {failed}", file=sys.stderr, flush=True)
+    failed = fetch_preflight(src, env)
+    if failed is not None:
         waiting.unlink(missing_ok=True)
-        return STATUS_FETCH_FAILED
+        return failed
     taken = take_slot(waiting, name, queue_limit)
     if taken is None:
         return STATUS_REQUEUE
