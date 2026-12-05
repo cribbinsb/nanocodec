@@ -53,6 +53,19 @@ def source_key(clip: dict) -> str | None:
     return clip.get("source") or (f"ctc:{clip['name']}" if clip.get("name") else None)
 
 
+#: The rated "ours" set's manifest: its clips' windows are what dev twins stay clear of.
+RATED_OURS = "heldout_2026-11-23b-bp4.manifest.json"
+
+
+def rated_ours_windows() -> list[dict]:
+    """The rated "ours" clips' cuts (name, source, start, frames, fps, size, class): what
+    eval/clipset/twins_select.py makes twins of. Manifest fields only, never a clip."""
+    keys = ("name", "source", "start", "frames", "fps", "width", "height", "content_class",
+            "family")
+    return [{k: c.get(k) for k in keys}
+            for c in json.loads((CLIPSET_DIR / RATED_OURS).read_text())["clips"]]
+
+
 @lru_cache(maxsize=1)
 def sealed_windows() -> dict[str, tuple[Window, ...]]:
     """{source: its sealed windows}, from MANIFESTS (every one must exist)."""

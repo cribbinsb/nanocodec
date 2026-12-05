@@ -39,7 +39,6 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO / "eval"), str(REPO / "tools" / "dev")]
 from nceval import benchwindows  # noqa: E402
 
-MANIFEST = REPO / "eval/clipset/heldout_2026-11-23b-bp4.manifest.json"
 STATS = Path("/mldata/nanocodec-datasets/content-stats-20261205")
 LEAD_IN = 0.1
 #: A short twin's frames: the benchmark's short window.
@@ -166,7 +165,7 @@ def main() -> int:
     p.add_argument("out", type=Path)
     p.add_argument("--stats", type=Path, default=STATS)
     a = p.parse_args()
-    bench = json.loads(MANIFEST.read_text())["clips"]
+    bench = benchwindows.rated_ours_windows()
     with ThreadPoolExecutor(8) as ex:
         durs = dict(zip((c["name"] for c in bench), ex.map(duration, (c["source"] for c in bench))))
     picks: dict[str, list[dict]] = {s: [] for s in SETS}
