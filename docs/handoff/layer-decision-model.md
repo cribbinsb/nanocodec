@@ -176,6 +176,56 @@ helps; r 0.989 with real BD-J). Clip medians of the decision-time inputs:
   per-block map kept every frame (new per-frame state and work for one log feature). It is
   deferred until the model shows a gap that this feature could close.
 
+## Model (step 3, 2026-12-05)
+
+Decision unit: a block of 4 mini-GOPs (step 1). Content inputs only (no QP, buffer, key
+distance). Held out by source family (5 folds). "Realised" = the step-1 estimate: 0.57 x the
+open-loop quality gain, the CPU term in full, +0.5 per change of decision. All against always
+flat, lower is better.
+
+H.264 veryfast (`layer_fit.py model`, `eval/learned/layer_train.py --folds`):
+
+| policy | open loop | realised | minus A, 95 % |
+|---|---|---|---|
+| A (main's rule) | -2.29 | -1.15 | |
+| oracle per block | -8.28 | -4.27 | |
+| GBDT depth 3, 300 trees, 39 inputs, hysteresis (upper bound) | -3.31 | -1.92 | -0.76 [-1.38, -0.21] |
+| GBDT depth 2, 30 trees | -3.26 | -1.74 | -0.59 [-1.12, -0.10] |
+| linear (ridge) / depth 2-3 trees | | -0.8 .. -1.4 | |
+| MLP 32-8, 29 inputs the structure holds, hysteresis (float) | -3.43 | -1.92 | -0.77 [-1.48, -0.15] |
+| the same, int8 quantisation-aware (exported form) | | -1.88 | -0.72 [-1.39, -0.06] |
+
+Per class (exported form minus A): videocall -3.0, texture -1.7, lowlight -1.2, crowd -0.5,
+static -0.1, bodycam 0.0, drone 0.0, pan +0.4 (worse). Training the target as the realised
+cost (0.57 g) instead of c did not help (-1.87). The GBDT's top inputs: the evidence moving
+share, bits per pixel, the static share, the still share averaged from the key.
+
+Other codecs (`/mldata/nanocodec-datasets/layer-decision-rd-20261204/{h264-medium,av1-veryfast}`):
+
+| | always L1T3 (open) | A (open) | per-clip oracle (open) | network alone: realised, minus A | ONE shared network: realised, minus A |
+|---|---|---|---|---|---|
+| H.264 veryfast | +1.14 | -2.29 | -4.17 | -1.88, -0.72 [-1.39, -0.06] | -1.83, -0.68 [-1.16, -0.22] |
+| H.264 medium | -0.06 | -2.19 | -4.05 | -1.70, -0.71 [-1.19, -0.29] | -1.73, -0.74 [-1.14, -0.38] |
+| AV1 veryfast | +5.16 | +4.46 | -1.46 | -0.58, -1.50 [-2.18, -0.85] | -0.58, -1.50 [-2.14, -0.94] |
+
+- One shared network (trained on all three, the codec not an input) matches each codec's own
+  within 0.05 everywhere: the data do not say the codecs differ. That network is exported
+  (`crates/nc-encoder/src/layer_model_weights.rs`).
+- AV1 veryfast: main's rule loses against always flat (open loop +4.46; layering hurts on most
+  pool clips: pool BD-J of L vs F +11.85 %), and the network learns to layer 21-30 % of
+  blocks. Worth a separate look at why L1T3 costs so much at AV1 veryfast.
+
+## Engine (step 4, 2026-12-05)
+
+`layers.adaptive_model=1` (default 0): `crates/nc-encoder/src/layer_model.rs` (3f2735725 and
+later). At each mini-GOP start of an adaptive, rate-controlled stream the network predicts the
+cost of layering and chooses the full pattern or flat with the 0.5 hysteresis; it replaces the
+gate limits (the debug force and the intra-refresh hold still win). Without rate control it
+does not decide (the gates do). Inputs are read from the structure's own state (no new
+measurement); the averages from the key accumulate per coded frame. The weights come from
+`eval/learned/layer_train.py`, run in the dataset directory. Identity: off, streams identical
+(3 pool clips, H.264 veryfast).
+
 ## Not done yet
 
 - H.264 medium and AV1 veryfast arms;

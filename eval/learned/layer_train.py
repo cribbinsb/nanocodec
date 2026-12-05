@@ -135,13 +135,17 @@ def main() -> None:
     p.add_argument("datasets", nargs="+")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--folds", action="store_true")
+    p.add_argument("--data-name", default=Path.cwd().name,
+                   help="the datasets' collection, for the table's record (default: this directory)")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     w = pd.concat([load(s) for s in a.datasets], ignore_index=True)
     x = w[INPUTS].astype(float).fillna(MISSING).values
     y = w.c.values
-    record = {"argv": ["eval/learned/layer_train.py", *sys.argv[1:]], "seed": a.seed,
-              "torch": torch.__version__, "datasets": a.datasets, "blocks": len(w),
+    # Paths by their last two parts only: the table records what was fitted, not where.
+    argv = [str(Path(*Path(x).parts[-2:])) if os.sep in x else x for x in sys.argv[1:]]
+    record = {"argv": ["eval/learned/layer_train.py", *argv], "seed": a.seed,
+              "torch": torch.__version__, "datasets": a.datasets, "data_name": a.data_name, "blocks": len(w),
               "clips": int(w["clip"].nunique())}
     if a.folds:
         fold = layer_fit.folds(w)
@@ -195,7 +199,8 @@ def rust_doc(net: intnet.IntNet, record: dict) -> list[str]:
         "",
         *stop_train.wrap(f"- Run: `{' '.join(record['argv'])}`, seed {record['seed']}, torch "
                          f"{record['torch']}; {record['blocks']} blocks of {record['clips']} "
-                         "graded pool clips (forced-arm labels, `tools/dev/layer_truth.py`).", ""),
+                         f"graded pool clips (dataset `{record['data_name']}`: forced-arm "
+                         "labels, `tools/dev/layer_truth.py`).", ""),
     ]
     for name, h in record.get("held_out", {}).items():
         lines += stop_train.wrap(
