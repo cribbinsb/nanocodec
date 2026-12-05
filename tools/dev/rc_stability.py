@@ -6,6 +6,8 @@ per clip of bits and quality per 4-frame chunk over time, one line per structure
   rc_stability.py run --binary BIN [--tier quick|full] [--out DIR] [--workers 8]
   rc_stability.py logs DIR...      # check existing runs: DIR/meta.json + {ARM}.rate.csv/.sse.csv
   rc_stability.py run ... --references   # also the reference encoders, for calibration
+  rc_stability.py run ... --baseline DIR # quality and rate change against an earlier run's
+                                         # DIR/runs.json (same runs matched by name)
 
 quick: 4 clips x H.264 and AV1 medium x 4 structures x 1 rate (32 encodes, about a minute
 on 8 cores); full: 16 clips x 6 codecs x {fastest, medium} x 4 structures x 2 rates
@@ -23,6 +25,7 @@ import hashlib
 import json
 import os
 import shutil
+import statistics
 import subprocess
 import sys
 from collections import Counter, defaultdict
@@ -425,6 +428,51 @@ def plot(by_clip: dict[str, list[rc.Run]], out: Path) -> None:
     print(f"plots: {out}/*.png")
 
 
+#: A run this much worse in PSNR-YUV than its baseline run is counted (owner: the quality
+#: impact of a rate-control change must be visible beside its compliance).
+WORSE_DB = 0.3
+
+
+def save_runs(by_clip: dict[str, list[rc.Run]], out: Path) -> None:
+    """Per run of ours: sequence PSNR-YUV, rate and verdict, for a later --baseline."""
+    rows = {r.name: {"psnr_yuv": r.psnr_yuv(), "rate": rc.stats(r)["rate"], "failed": rc.failed(r)}
+            for runs in by_clip.values() for r in runs if group_of(r) == "ours"}
+    (out / "runs.json").write_text(json.dumps(rows, indent=1))
+
+
+def compare(by_clip: dict[str, list[rc.Run]], baseline: Path) -> None:
+    """Per codec@preset: mean PSNR-YUV and rate change against the baseline's same runs,
+    runs worse by more than WORSE_DB, and runs that newly fail or newly pass."""
+    before = json.loads((baseline / "runs.json").read_text())
+    cells = defaultdict(list)
+    unmatched = 0
+    for runs in by_clip.values():
+        for r in runs:
+            if group_of(r) != "ours":
+                continue
+            old = before.get(r.name)
+            if old is None or old["psnr_yuv"] is None or r.psnr_yuv() is None:
+                unmatched += 1
+                continue
+            cells[r.name.split("|")[1]].append((r.psnr_yuv() - old["psnr_yuv"],
+                                                rc.stats(r)["rate"] - old["rate"],
+                                                old["failed"], rc.failed(r), r.name))
+    print(f"\nagainst baseline {baseline} ({sum(map(len, cells.values()))} runs matched, "
+          f"{unmatched} unmatched):")
+    print(f"  {'codec@preset':16} {'runs':>5} {'dPSNR-YUV dB':>13} {'worse>0.3':>10} "
+          f"{'d rate (T)':>11} {'new fail':>9} {'new pass':>9}")
+    every = []
+    for cell, rows in sorted(cells.items()):
+        every += rows
+        print(f"  {cell:16} {len(rows):5} {statistics.fmean(d for d, *_ in rows):+13.3f} "
+              f"{sum(d < -WORSE_DB for d, *_ in rows):10} "
+              f"{statistics.fmean(x for _, x, *_ in rows):+11.4f} "
+              f"{sum(not a and b for _, _, a, b, _ in rows):9} "
+              f"{sum(a and not b for _, _, a, b, _ in rows):9}")
+    for d, rate, _, _, name in sorted(every)[:5]:
+        print(f"  worst: {d:+.2f} dB, rate {rate:+.3f} T  {name}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -436,9 +484,11 @@ def main() -> int:
     run.add_argument("--references", action="store_true",
                      help="also code the clips with the reference encoders (calibration)")
     run.add_argument("--clips", help="comma-separated clip names instead of the tier's")
+    run.add_argument("--baseline", type=Path, help="an earlier run's --out directory")
     logs = sub.add_parser("logs")
     logs.add_argument("dirs", type=Path, nargs="+")
     logs.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    logs.add_argument("--baseline", type=Path, help="an earlier run's --out directory")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     missing: list[str] = []
@@ -458,6 +508,9 @@ def main() -> int:
             except (RuntimeError, subprocess.CalledProcessError) as error:
                 missing.append(f"{clip['name']}: {error}")  # fails the test, the rest still run
     failed = report(by_clip, args.out)
+    save_runs(by_clip, args.out)
+    if args.baseline:
+        compare(by_clip, args.baseline)
     plot(by_clip, args.out)
     for problem in missing:
         print(f"INCOMPLETE EVIDENCE: {problem}")

@@ -95,6 +95,8 @@ class Frame:
     key: bool
     bits: int
     sse_y: float
+    sse_u: float | None = None  # chroma SSE where the log has it (our --sse-log)
+    sse_v: float | None = None
     first_bits: int | None = None  # the first coding's bits
     predicted: float | None = None  # the forecast that first coding was made against
     qp: float | None = None
@@ -217,6 +219,17 @@ class Run:
     @property
     def psnr_y(self) -> list[float]:
         return [psnr(f.sse_y, self.samples) for f in self.frames]
+
+    def psnr_yuv(self) -> float | None:
+        """Sequence PSNR-YUV: each plane's mean per-frame PSNR, weighted 6:1:1 (JVET, as
+        `nceval.cbr_stats.weighted_yuv_per_frame`); None without chroma SSE."""
+        if any(f.sse_u is None or f.sse_v is None for f in self.frames):
+            return None
+        chroma = self.samples // 4
+        y = statistics.fmean(psnr(f.sse_y, self.samples) for f in self.frames)
+        u = statistics.fmean(psnr(f.sse_u, chroma) for f in self.frames)
+        v = statistics.fmean(psnr(f.sse_v, chroma) for f in self.frames)
+        return (6 * y + u + v) / 8
 
 
 def c1_buffer(run: Run) -> None:
@@ -424,7 +437,8 @@ def read_logs(rate_log: Path, sse_log: Path) -> list[Frame]:
     with open(rate_log, newline="") as f:
         rows = list(csv.DictReader(f))
     with open(sse_log, newline="") as f:
-        sse = {int(r["frame"]): float(r["sse_y"]) for r in csv.DictReader(f)}
+        sse = {int(r["frame"]): (float(r["sse_y"]), float(r["sse_u"]), float(r["sse_v"]))
+               for r in csv.DictReader(f)}
 
     def number(row: dict, name: str) -> float | None:
         value = row.get(name)
@@ -442,7 +456,8 @@ def read_logs(rate_log: Path, sse_log: Path) -> list[Frame]:
         if not logged:
             first = None
         frames.append(Frame(index=index, key=r["type"] == "Key", bits=int(r["bytes"]) * 8,
-                            sse_y=sse[index], first_bits=int(first) if first is not None else None,
+                            sse_y=sse[index][0], sse_u=sse[index][1], sse_v=sse[index][2],
+                            first_bits=int(first) if first is not None else None,
                             predicted=(first_forecast if first_forecast is not None
                                        else number(r, "predicted_bits")), qp=number(r, "qp"),
                             layer=int(r.get("temporal_layer") or 0), codings=codings,

@@ -183,3 +183,12 @@ def test_recode_measured_only_from_logged_first_coding_values(tmp_path):
     assert [v.status for v in results] == [rc.INCOMPLETE]
     assert rc.stats(run)["miss"] < rc.MISS_FACTOR  # the unmeasured frame is not in the basis
     assert rc.failed(run)
+
+
+def test_psnr_yuv_weights_planes_six_one_one():
+    frames = [rc.Frame(index=i, key=i == 0, bits=8000, sse_y=STEADY_SSE,
+                       sse_u=STEADY_SSE / 4 / 10, sse_v=STEADY_SSE / 4 / 10) for i in range(8)]
+    run = rc.Run("t", "h264", "flat", frames, moving_evidence(8), KBPS * 1000, FPS, PIXELS)
+    assert run.psnr_yuv() == pytest.approx((6 * 35 + 45 + 45) / 8)
+    assert rc.Run("t", "h264", "flat", steady_frames(8), moving_evidence(8), KBPS * 1000, FPS,
+                  PIXELS).psnr_yuv() is None
