@@ -21,7 +21,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = ("tools/dev/land.sh", "tools/dev/cargo-capped.sh", "tools/dev/land_priced.py",
            "tools/dev/land_stale_tree.py", "tools/dev/review_record.py", "tools/dev/land_lander.py",
-           "tools/dev/fix_forward.py")
+           "tools/dev/fix_forward.py", "tools/web/check_public_paths.py")
 #: The plan every candidate gets (land_scope.py format): no Rust, nothing to compile.
 PLAN = "rust none\\ntouched\\npython\\nshell"
 LAND_TIMEOUT_SECONDS = 25
@@ -118,6 +118,21 @@ def test_the_revert_guard_refuses_and_names_the_fix(toy):
     [result] = land(toy, [tree])
     assert result.returncode != 0 and "reverts other agents' work" in result.stdout
     _, repo, _ = toy
+    assert git(repo, "log", "-1", "--format=%s", "integ") == "base"  # nothing landed
+
+
+def test_a_data_only_change_naming_a_local_path_is_refused(toy):
+    """A regenerated results data file alone (no eval suite runs for it) is still scanned."""
+    tmp, repo, env = toy
+    tree = tmp / "data-only"
+    git(repo, "worktree", "add", "-q", "-b", "data-only", str(tree), "integ")
+    data = tree / "web/results/data/history.json"
+    data.parent.mkdir(parents=True)
+    data.write_text('{"views": {"c8i": {"source": "/home/someone/reports/history-c8i.json"}}}\n')
+    git(tree, "add", "-A")
+    subprocess.run(["git", "commit", "-qm", "data only"], cwd=tree, env=env, check=True)
+    [result] = land(toy, [tree])
+    assert result.returncode != 0 and "the results data names a local path" in result.stdout
     assert git(repo, "log", "-1", "--format=%s", "integ") == "base"  # nothing landed
 
 

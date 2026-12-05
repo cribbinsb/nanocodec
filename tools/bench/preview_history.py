@@ -232,7 +232,7 @@ def history_data(reports: Path, days_path: Path, captions_path: Path, machines: 
         path = report_path(reports, REPORT_NAME, machine)
         report = read_json(path)
         if report is None:
-            missing.append(str(path))
+            missing.append(path.name)  # published: the file name, never a local path
             continue
         full = read_json(report_path(reports, FULL_REPORT, machine))
         check = full and tracking_check(report["series"][machine], full["series"][machine])

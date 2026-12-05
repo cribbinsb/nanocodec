@@ -891,7 +891,7 @@ reports (`~/nanocodec-data/bench/bp4-prep/reports/<dataset>-<machine>.json`, too
 else writes there and no landing regenerates it. To add a report: run `preview.py`, check
 the pages locally (`python3 -m http.server -d web`, then `/results/`) and
 `python3 web/tests/results-pages.py` (every figure a page shows is in its data), commit
-the data and land it; `tools/web/publish.sh` publishes it with the rest of `web/`. The
+the data and land it; `tools/web/publish.sh` publishes it with the rest of `web/`. The data names reports by file name only: `tools/web/check_public_paths.py` refuses a local path (an absolute or home path, the data root's name, this machine's user or host name) in the results data at every landing and before publish.sh copies the site. The
 pages type no figure of their own (eval/tests/test_site.py). Decoder speed:
 `tools/dev/decoder_speed.py` into `docs/results/decoder-speed-DATE/`, which
 `tools/bench/preview_decoders.py` reads. The pre-BP-3 charts, their tools

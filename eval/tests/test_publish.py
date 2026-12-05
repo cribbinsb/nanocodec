@@ -1,0 +1,63 @@
+"""tools/web/publish.sh on a toy repository: a site that names a local path is refused before
+anything is copied to the gh-pages tree (the WASM build is skipped by its input stamp, so
+nothing is compiled and nothing is pushed)."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPTS = ("tools/web/publish.sh", "tools/web/check_public_paths.py", "tools/web/build.sh")
+TIMEOUT_SECONDS = 60
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def publish(tmp_path: Path, data: str) -> tuple[subprocess.CompletedProcess, Path]:
+    """publish.sh of a toy site whose history data is `data`; the result and the pages tree."""
+    repo, root = tmp_path / "repo", tmp_path / "data"
+    git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    for script in SCRIPTS:
+        (repo / script).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / script, repo / script)
+    (repo / "crates").mkdir()
+    (repo / "crates/README").write_text("toy\n")
+    (repo / "Cargo.lock").write_text("toy\n")
+    (repo / "web/results/data").mkdir(parents=True)
+    (repo / "web/index.html").write_text("<!doctype html>\n")
+    (repo / "web/results/data/history.json").write_text(data)
+    env = {**os.environ, "NC_DATA_ROOT": str(root), "GIT_AUTHOR_NAME": "t",
+           "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    git(repo, "add", "-A")
+    subprocess.run(["git", "commit", "-qm", "site"], cwd=repo, env=env, check=True)
+    # The persistent publish tree with its last build, stamped as current: no build runs.
+    tree = root / "worktrees/demo-publish"
+    git(repo, "worktree", "add", "-q", "--detach", str(tree), "main")
+    (tree / "web/pkg").mkdir()
+    (tree / "web/pkg/nc_web_bg.wasm").write_bytes(b"\0asm\1\0\0\0")
+    objects = "".join(git(repo, "rev-parse", f"HEAD:{p}") + "\n"
+                      for p in ("crates", "Cargo.lock", "tools/web/build.sh"))
+    (root / "targets/demo-publish").mkdir(parents=True)
+    (root / "targets/demo-publish/publish-inputs").write_text(
+        hashlib.sha256(objects.encode()).hexdigest()[:16] + "\n")
+    (root / "run").mkdir()
+    pages = root / "worktrees/gh-pages"
+    pages.mkdir()
+    result = subprocess.run(["bash", str(tree / "tools/web/publish.sh"), "toy"], cwd=tree, env=env,
+                            text=True, capture_output=True, timeout=TIMEOUT_SECONDS)
+    return result, pages
+
+
+def test_results_data_naming_a_local_path_is_refused_before_the_copy(tmp_path):
+    result, pages = publish(tmp_path, '{"views": {"c8i": {"source": "/home/someone/r.json"}}}\n')
+    assert result.returncode != 0
+    assert "names a local path" in result.stdout + result.stderr
+    assert "build skipped" in result.stdout  # the toy never compiles
+    assert not any(pages.iterdir())  # nothing copied, nothing pushed

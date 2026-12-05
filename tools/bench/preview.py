@@ -417,7 +417,7 @@ def site_data(reports: Path) -> dict:
                 views.append(view(dataset, machine, path, reports, record))
             else:
                 missing.append({"id": f"{dataset.key}-{machine}", "dataset": dataset.key,
-                                "machine": machine, "path": str(path)})
+                                "machine": machine, "path": path.name})
     families = sorted({f for v in views for f in v["values"]})
     return {
         "current_procedure": procedure_version(),
@@ -478,15 +478,16 @@ def main(argv: list[str] | None = None) -> None:
             print(f"  shown with a warning: V17 fails ({len(w['outside'])} of {w['families']} "
                   f"families more than {w['limit']} point off the median offset "
                   f"{w['median_offset']:+.2f}; same front: {w['front_same']})")
-    for path in history["missing"]:
-        print(f"history: no report found ({path})")
+    # The data names a missing report by file name only; the console gives where it was looked for.
+    for name in history["missing"]:
+        print(f"history: no report found ({a.reports / name})")
     for v in data["views"]:
         print(f"{v['id']}: {len(v['values'])} families, common set {v['common_clips']} of "
               f"{v['view_clips']} clips ({v['source']})")
         own = v["build"]["nanocodec"]
         print(f"  nanocodec build: {own['commit'] + ', ' + str(own['date']) if own else 'NOT RECORDED'}")
     for m in data["missing"]:
-        print(f"{m['id']}: no report found ({m['path']})")
+        print(f"{m['id']}: no report found ({a.reports / m['path']})")
     print(f"wrote {written.parent}")
 
 

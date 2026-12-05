@@ -10,6 +10,9 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "bench"))
 import preview as bench_site  # noqa: E402
 
+sys.path.insert(0, str(REPO / "tools" / "web"))
+import check_public_paths as public_paths  # noqa: E402
+
 SERIES = "c8i"
 BINARIES = {"nanocodec": "aa", "x264": "bb", "x265": "cc"}
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -122,6 +125,26 @@ def test_the_site_data_is_written_where_the_pages_read_it(tmp_path):
     assert bench_site.SITE_DATA == REPO / "web" / "results" / "data"
 
 
+def test_the_written_data_names_no_local_path_even_for_missing_reports(tmp_path):
+    """Partial reports (most views and one history machine missing): the emitted files carry
+    report file names only, never the directory they were looked for in."""
+    reports = tmp_path / "reports"
+    write_report(reports, "ours", FAMILIES)
+    write_report(reports, bench_site.preview_history.REPORT_NAME, HISTORY_FAMILIES)
+    data = bench_site.site_data(reports)
+    history = bench_site.preview_history.history_data(
+        reports, tmp_path / "no-days.json", tmp_path / "no-captions.json",
+        list(bench_site.AWS_MACHINES), {}, bench_site.describe, bench_site.finite,
+        bench_site.report_path)
+    assert data["missing"] and history["missing"]
+    out = tmp_path / "out"
+    bench_site.write_site(data, out, history)
+    emitted = {p.name: json.loads(p.read_text()) for p in out.glob("*.json")}
+    assert {m["path"] for m in emitted[bench_site.DATA_NAME]["missing"]} >= {"aomctc-c8i.json"}
+    assert emitted[bench_site.preview_history.DATA_NAME]["missing"] == ["history-c8g.json"]
+    assert public_paths.scan([out]) == {}
+
+
 def test_the_committed_site_data_is_the_committed_pages_data():
     """Every data file a page loads is committed beside it (the one site, web/results)."""
     pages = (REPO / "web" / "results").glob("*.js")
@@ -160,7 +183,7 @@ def test_history_frames_are_the_reports_days_per_key_interval(tmp_path):
     data = bench_site.preview_history.history_data(
         tmp_path, days, tmp_path / "no-captions.json", list(bench_site.AWS_MACHINES), {},
         bench_site.describe, bench_site.finite, bench_site.report_path)
-    assert data["missing"] == [str(bench_site.report_path(tmp_path, "history", "c8g"))]
+    assert data["missing"] == [bench_site.report_path(tmp_path, "history", "c8g").name]
     view = data["views"][SERIES]
     assert view["source"] == f"history-{SERIES}.json"  # the file name, never a local path
     k150, k600 = view["series"]["k150"], view["series"]["k600"]

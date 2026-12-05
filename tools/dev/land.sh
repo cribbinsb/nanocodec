@@ -557,6 +557,14 @@ pre_land_checks() {
         timed "uniform settings" python3 tools/ci/check_uniform_settings.py ||
             die "an unexplained cross-codec or cross-preset difference (tools/ci/check_uniform_settings.py): not landed"
     fi
+    # The results data is published as committed (tools/web/publish.sh), and a data-only
+    # change runs no eval suite (land_scope.py classes it as web): so the one check that it
+    # names no local path runs on every landing (2026-12-05: every view's `source` was the
+    # report's absolute path on the measuring PC; well under a second).
+    if [[ -f tools/web/check_public_paths.py ]]; then
+        timed "results data names no local path" python3 tools/web/check_public_paths.py web/results/data ||
+            die "the results data names a local path (above): not landed"
+    fi
     # Small modules (CLAUDE.md): no file past the line limit, no allowlisted offender
     # growing (under a second).
     if [[ -f tools/ci/check_file_size.py ]]; then

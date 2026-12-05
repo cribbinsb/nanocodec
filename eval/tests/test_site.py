@@ -6,10 +6,13 @@ The browser side (every figure a rendered results page shows is in its data) is
 web/tests/results-pages.py.
 """
 
-import json
 import re
+import sys
 
 from nceval import site
+
+sys.path.insert(0, str(site.REPO / "tools" / "web"))
+import check_public_paths as public_paths  # noqa: E402
 
 FIGURE = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:%|fps\b|kbps\b|×)")
 # Method constants the pages' prose may name: the ladder's reference frame rate
@@ -52,22 +55,20 @@ def test_every_published_page_loads_the_page_view_counter_once():
         assert "goatcounter" not in text.lower(), f"{page}: counter settings belong in page-views.js"
 
 
-def test_the_results_data_names_no_local_path():
-    # The data files are published as they are (tools/web/publish.sh); until 2026-12-05 every
-    # view's `source` held the report's absolute path on the measuring PC.
-    def strings(node, key=""):
-        if isinstance(node, dict):
-            for k, v in node.items():
-                yield from strings(v, k)
-        elif isinstance(node, list):
-            for v in node:
-                yield from strings(v, key)
-        elif isinstance(node, str):
-            yield key, node
 
-    files = sorted((site.REPO / "web" / "results" / "data").glob("*.json"))
-    assert files
-    for path in files:
-        local = [(key, value) for key, value in strings(json.loads(path.read_text()))
-                 if "/home/" in value or (key == "source" and value.startswith("/"))]
-        assert not local, (path.name, local[:3])
+def test_the_results_data_names_no_local_path():
+    # Published as committed (tools/web/publish.sh); until 2026-12-05 every view's `source`
+    # was the report's absolute path on the measuring PC. One check: check_public_paths.py.
+    data = site.REPO / "web" / "results" / "data"
+    assert sorted(data.glob("*.json"))
+    assert public_paths.scan([data]) == {}
+
+
+def test_the_public_path_check_refuses_a_data_file_naming_a_local_path(tmp_path):
+    (tmp_path / "clean.json").write_text('{"source": "history-c8i.json", "url": "x/y.json"}')
+    assert public_paths.scan([tmp_path]) == {}
+    (tmp_path / "history.json").write_text('{"source": "/srv/reports/history-c8i.json"}')
+    (tmp_path / "bp3.json").write_text('{"note": "see ~/reports"}')
+    (tmp_path / "module.wasm").write_bytes(b"\0asm\x01\0\0\0/home/someone/.cargo/registry/x.rs")
+    assert sorted(p.name for p in public_paths.scan([tmp_path])) == [
+        "bp3.json", "history.json", "module.wasm"]
