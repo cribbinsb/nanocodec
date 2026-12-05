@@ -515,7 +515,7 @@ def curvetail(results: list[Path]) -> dict:
     """The tail block and verdict over curve-check results (per clip and family; quality only,
     no CPU). Fails closed: an unresolved observation is named and the verdict is INCOMPLETE
     unless a FAIL is established; FAIL and INCOMPLETE both exit non-zero."""
-    cells, missing, declared = [], {}, 0
+    cells, missing, floors, declared = [], {}, [], 0
     for spec in results:
         codec, _, path = str(spec).partition("=")
         result = json.loads(Path(path).read_text())
@@ -523,13 +523,14 @@ def curvetail(results: list[Path]) -> dict:
         jobs = json.loads((run / "jobs.json").read_text()) if (run / "jobs.json").exists() else []
         identical = chunk_tail.identical_pairs(result, jobs, localscreen.read_records(
             run / "series" / localscreen.SERIES / "encodes.jsonl"))
-        got, lacking = chunk_tail.curvecheck_cells(result, codec, identical)
+        got, lacking, floor = chunk_tail.curvecheck_cells(result, codec, identical)
         cells += got
+        floors += floor
         missing.update({f"{codec} {k}": why for k, why in lacking.items()})
         rows = sum(len(d.get("clips") or {}) for d in result.get("families", {}).values())
         declared += result["expected_clips"] if isinstance(result.get("expected_clips"), int) \
             else rows
-    v = chunk_tail.complete_verdict(cells, missing, declared=declared)
+    v = chunk_tail.complete_verdict(cells, missing, declared=declared, floors=floors)
     measures: dict[str, int] = {}
     for c in cells:
         measures[c.get("measure", "?")] = measures.get(c.get("measure", "?"), 0) + 1

@@ -66,7 +66,7 @@ def test_curve_check_cells_take_the_paired_change_and_the_named_class():
     result = {"families": {"nanocodec-h264@medium": {"clips": {
         "ho_wm_drone_x_y": {"paired": 14.6}, "ho_vcd2_abc": {"paired": None}}}},
         "expected_clips": 2}
-    cells, missing = chunk_tail.curvecheck_cells(result, "h264")
+    cells, missing, _ = chunk_tail.curvecheck_cells(result, "h264")
     assert cells == [{"clip": "ho_wm_drone_x_y", "class": "drone", "cell": "h264@medium",
                       "codec": "h264", "score": 14.6, "measure": "legacy paired"}]
     assert list(missing) == ["h264@medium ho_vcd2_abc"]
@@ -75,7 +75,7 @@ def test_curve_check_cells_take_the_paired_change_and_the_named_class():
 def test_zero_usable_pairs_is_incomplete_not_pass():
     result = {"families": {"nanocodec-h264@slow": {"clips": {
         "ho_wm_drone_x_y": {"paired": None, "verdict": "within"}}}}, "expected_clips": 1}
-    cells, missing = chunk_tail.curvecheck_cells(result, "h264")
+    cells, missing, _ = chunk_tail.curvecheck_cells(result, "h264")
     v = chunk_tail.complete_verdict(cells, missing)
     assert v["verdict"] == "INCOMPLETE"
     assert (v["resolved"], v["expected"]) == (0, 1)
@@ -86,7 +86,7 @@ def test_a_good_pair_beside_an_unresolved_one_is_incomplete():
         "nanocodec-h264@slow": {"clips": {"a": {"paired": -1.0}}},
         "nanocodec-h264@fast": {"clips": {"b": {"paired": float("nan")}},
                                 "main_missing": ["c"]}}, "expected_clips": 2}
-    cells, missing = chunk_tail.curvecheck_cells(result, "h264")
+    cells, missing, _ = chunk_tail.curvecheck_cells(result, "h264")
     v = chunk_tail.complete_verdict(cells, missing)
     assert v["verdict"] == "INCOMPLETE"
     assert set(missing) == {"h264@fast b", "h264@fast c"}
@@ -99,7 +99,7 @@ def test_an_established_fail_stands_beside_unresolved_pairs():
 
 
 def test_no_family_at_all_is_unresolved():
-    cells, missing = chunk_tail.curvecheck_cells({"families": {}}, "av1")
+    cells, missing, _ = chunk_tail.curvecheck_cells({"families": {}}, "av1")
     assert cells == [] and missing
 
 
@@ -130,7 +130,7 @@ def test_records_prove_identity_only_when_every_planned_rate_matches():
                rec("~cand", 500, "b"), rec("~main", 500, "b")]
     identical = chunk_tail.identical_pairs(full(UNPLACED), JOBS, encodes)
     assert identical == {("nanocodec-av1@fast", "clip1")}
-    cells, missing = chunk_tail.curvecheck_cells(full(UNPLACED), "av1", identical)
+    cells, missing, _ = chunk_tail.curvecheck_cells(full(UNPLACED), "av1", identical)
     assert missing == {} and cells[0]["score"] == 0.0
     assert chunk_tail.identical_pairs(full(UNPLACED), JOBS, encodes[:3]) == set()
 
@@ -148,20 +148,20 @@ def test_a_stream_from_another_binary_does_not_count():
 
 
 def test_a_family_with_no_rows_against_an_expected_count_is_incomplete():
-    cells, missing = chunk_tail.curvecheck_cells(
+    cells, missing, _ = chunk_tail.curvecheck_cells(
         full({"nanocodec-h264@slow": {"clips": {}}}, expected=252), "h264")
     assert chunk_tail.complete_verdict(cells, missing)["verdict"] == "INCOMPLETE"
 
 
 def test_fewer_rows_than_expected_is_incomplete():
     families = {"nanocodec-h264@slow": {"clips": {"a": {"paired": 0.0}}}}
-    cells, missing = chunk_tail.curvecheck_cells(full(families, expected=2), "h264")
+    cells, missing, _ = chunk_tail.curvecheck_cells(full(families, expected=2), "h264")
     assert chunk_tail.complete_verdict(cells, missing)["verdict"] == "INCOMPLETE"
 
 
 def test_a_result_without_its_expected_count_is_not_the_full_result():
     result = {"families": {"nanocodec-h264@slow": {"clips": {"a": {"paired": 0.0}}}}}
-    cells, missing = chunk_tail.curvecheck_cells(result, "h264")
+    cells, missing, _ = chunk_tail.curvecheck_cells(result, "h264")
     assert chunk_tail.complete_verdict(cells, missing)["verdict"] == "INCOMPLETE"
 
 
@@ -201,13 +201,13 @@ def test_an_estimate_above_the_limit_with_a_null_scalar_is_a_fail(tmp_path):
     result = direct({"waterfall": ([800], [pair(800, j=13.53, low=13.53, high=13.53)])})
     with pytest.raises(SystemExit, match="FAIL"):
         run_command(tmp_path, result)
-    cells, missing = chunk_tail.curvecheck_cells(result, "h264")
+    cells, missing, _ = chunk_tail.curvecheck_cells(result, "h264")
     assert missing == {} and cells[0]["score"] == 13.53 and cells[0]["measure"] == "estimate"
 
 
 def test_a_proven_lower_bound_above_the_limit_fails_beside_unknown_rungs():
     result = direct({"w": ([300, 800], [pair(800, low=13.5)])})
-    cells, missing = chunk_tail.curvecheck_cells(result, "h264")
+    cells, missing, _ = chunk_tail.curvecheck_cells(result, "h264")
     assert chunk_tail.complete_verdict(cells, missing)["verdict"] == "FAIL"
 
 
@@ -221,7 +221,7 @@ def test_bounds_resolve_within_and_a_straddling_bound_stays_unresolved():
     result = direct({"within": ([1200], [pair(1200, high=1.26)]),
                      "straddle": ([1200], [pair(1200, high=4.0)]),
                      "same": ([300, 800], [pair(300, identical=True), pair(800, identical=True)])})
-    cells, missing = chunk_tail.curvecheck_cells(result, "h264")
+    cells, missing, _ = chunk_tail.curvecheck_cells(result, "h264")
     by = {c["clip"]: c for c in cells}
     assert by["within"]["measure"] == "bound <=" and by["within"]["score"] == 1.26
     assert by["same"]["identical"] and by["same"]["score"] == 0.0
@@ -230,7 +230,7 @@ def test_bounds_resolve_within_and_a_straddling_bound_stays_unresolved():
 
 def test_the_worst_rung_is_the_cell():
     result = direct({"c": ([300, 800], [pair(300, j=-1.0), pair(800, j=4.2)])})
-    cells, _ = chunk_tail.curvecheck_cells(result, "h264")
+    cells, _, _ = chunk_tail.curvecheck_cells(result, "h264")
     assert cells[0]["score"] == 4.2
 
 
@@ -249,3 +249,40 @@ def test_the_headline_prints_the_declared_total(tmp_path, capsys):
     with pytest.raises(SystemExit):
         run_command(tmp_path, full({"nanocodec-h264@slow": {"clips": {}}}, expected=252))
     assert "0 of 252 declared observations" in capsys.readouterr().out
+
+
+def test_a_non_finite_estimate_is_not_evidence_from_the_shell(tmp_path):
+    import json
+    import subprocess
+    path = tmp_path / "nan.json"
+    result = direct({"c": ([800], [pair(800, j=float("nan"))])})
+    path.write_text(json.dumps({**result, "run": str(tmp_path / "no-run")}))
+    done = subprocess.run([sys.executable, str(REPO / "tools" / "dev" / "chunk_eval.py"),
+                           "curvetail", f"h264={path}"], capture_output=True, text=True)
+    assert done.returncode != 0 and "TAIL VERDICT: INCOMPLETE" in done.stdout
+    assert "0 of 1 declared" in done.stdout
+
+
+def test_malformed_bounds_leave_the_rung_unresolved():
+    for bad in (pair(800, low=2.0, high=1.0), pair(800, j=4.0, low=0.0, high=1.0),
+                pair(800, high=float("inf"))):
+        cells, missing, _ = chunk_tail.curvecheck_cells(direct({"c": ([800], [bad])}), "h264")
+        assert cells == [] and list(missing) == ["h264@fast c"]
+
+
+def test_a_valid_fail_stands_beside_malformed_evidence():
+    result = direct({"bad": ([800], [pair(800, j=float("nan"))]),
+                     "breach": ([800], [pair(800, j=12.0, low=12.0, high=12.0)])})
+    cells, missing, floors = chunk_tail.curvecheck_cells(result, "h264")
+    assert chunk_tail.complete_verdict(cells, missing, floors=floors)["verdict"] == "FAIL"
+
+
+def test_two_proven_severe_intervals_of_one_clip_fail_though_unresolved():
+    result = full({
+        "nanocodec-h264@fast": {"clips": {"c": {"paired": None, "points": [{"rung": 800}],
+                                                "paired_points": [pair(800, low=6.0, high=8.0)]}}},
+        "nanocodec-h264@slow": {"clips": {"c": {"paired": None, "points": [{"rung": 800}],
+                                                "paired_points": [pair(800, low=7.0, high=9.0)]}}}})
+    cells, missing, floors = chunk_tail.curvecheck_cells(result, "h264")
+    assert cells == [] and len(missing) == 2 and len(floors) == 2
+    assert chunk_tail.complete_verdict(cells, missing, floors=floors)["verdict"] == "FAIL"

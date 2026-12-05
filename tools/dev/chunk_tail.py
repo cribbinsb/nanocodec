@@ -145,15 +145,16 @@ def identical_pairs(result: dict, jobs: list[dict], encodes: list[dict]
 
 def curvecheck_cells(result: dict, codec: str,
                      identical: set[tuple[str, str]] = frozenset()
-                     ) -> tuple[list[dict], dict[str, str]]:
+                     ) -> tuple[list[dict], dict[str, str], list[dict]]:
     """The curve check's per-clip J changes against main as cells, one per family and clip
     (nceval.curvecheck JSON): the per-rung direct pairs judged by `rung_cell` where the result
     has them, else the legacy scalar `paired` (labelled `measure`); and every expected
     observation without one ({"family clip": why}). Nothing is dropped silently (review
     2026-12-05): a pair missing, null or not finite, a clip listed as not judged or missing
     on main's side, a result that is not the full one (no families or no `expected_clips`), and
-    a count of distinct family/clip rows that differs from `expected_clips` are all unresolved."""
-    cells, missing = [], {}
+    a count of distinct family/clip rows that differs from `expected_clips` are all unresolved.
+    Third: the unresolved clips' proven floors (`rung_cell`), which can still establish a FAIL."""
+    cells, missing, floors = [], {}, []
     families = result.get("families") or {}
     direct = is_direct(result)
     rows = 0
@@ -165,10 +166,13 @@ def curvecheck_cells(result: dict, codec: str,
             paired = entry.get("paired")
             if direct:
                 judged = rung_cell(entry)
-                if judged is not None:
+                if judged.pop("resolved"):
                     cells.append({**base, **judged})
                 else:
                     missing[f"{cell} {clip}"] = "a coded rung without a decisive direct pair"
+                    if "floor" in judged:
+                        floors.append({**base, "score": judged["floor"],
+                                       "measure": judged["measure"]})
             elif isinstance(paired, (int, float)) and math.isfinite(paired):
                 cells.append({**base, "score": float(paired), "measure": "legacy paired"})
             elif (family, clip) in identical:
@@ -188,7 +192,7 @@ def curvecheck_cells(result: dict, codec: str,
         missing[f"{codec} (rows)"] = f"{rows} family/clip rows, {expected} expected"
     if not rows:
         missing.setdefault(f"{codec} (rows)", "no family/clip rows at all")
-    return cells, missing
+    return cells, missing, floors
 
 
 def is_direct(result: dict) -> bool:
@@ -197,51 +201,79 @@ def is_direct(result: dict) -> bool:
                for e in (d.get("clips") or {}).values())
 
 
-def rung_cell(entry: dict, rule: TailRule = TAIL) -> dict | None:
+def valid_pair(q: dict) -> dict | None:
+    """A direct pair's figures if they are usable evidence, else None (malformed: the rung stays
+    unresolved, review 2026-12-05): every supplied number finite, the lower bound not above the
+    upper, an estimate inside any supplied bound. Identity needs no figure."""
+    if q.get("identical") is True:
+        return {"identical": True}
+    figures = {k: q.get(k) for k in ("j", "low", "high")}
+    for value in figures.values():
+        if value is not None and not (isinstance(value, (int, float)) and math.isfinite(value)):
+            return None
+    j, low, high = figures["j"], figures["low"], figures["high"]
+    if low is not None and high is not None and low > high:
+        return None
+    if j is not None and ((low is not None and j < low) or (high is not None and j > high)):
+        return None
+    return figures
+
+
+def rung_cell(entry: dict, rule: TailRule = TAIL) -> dict:
     """A clip judged from its per-rung direct pairs (`paired_points`: a J estimate, a proven
-    interval, or producer-verified identity per rung), as the landing guard judges it:
-    - a FAIL is established by any rung's estimate or proven lower bound above
-      `catastrophic_pct`, whatever else is unknown;
-    - otherwise every coded rung (`points`) needs its pair: identical (0), an estimate, or a
-      proven upper bound at most `warn_pct`; the cell is the worst rung;
-    - a missing rung, a rung with no figure, or an upper bound above `warn_pct` without an
-      estimate (it could cross a threshold) leaves the clip unresolved (None)."""
-    pairs = {q["rung"]: q for q in entry.get("paired_points") or []}
-    worst = []
-    for q in pairs.values():
-        figure = q.get("j") if q.get("j") is not None else q.get("low")
-        if not q.get("identical") and figure is not None and figure > rule.catastrophic_pct:
-            worst.append((figure, "estimate" if q.get("j") is not None else "bound >="))
-    if worst:
-        score, kind = max(worst)
-        return {"score": score, "measure": kind}
+    interval, or producer-verified identity per rung; each validated by `valid_pair`), as the
+    landing guard judges it. Returns the cell's figures, with `resolved` False when it is not
+    decided, and `floor`: the largest valid proven lower bound (or estimate) on any rung, which
+    establishes a FAIL (one rung above `catastrophic_pct`, or with other cells the clustered
+    rule above `severe_pct`) whatever else is unknown.
+    - resolved: every coded rung (`points`) has a valid pair that is identical (0), an estimate,
+      or a proven upper bound at most `warn_pct`; the cell is the worst rung;
+    - a missing rung, a malformed or empty pair, or an upper bound above `warn_pct` without an
+      estimate leaves it unresolved."""
+    pairs = {q["rung"]: valid_pair(q) for q in entry.get("paired_points") or []}
+    floors = [(f["j"] if f.get("j") is not None else f["low"],
+               "estimate" if f.get("j") is not None else "bound >=")
+              for f in pairs.values() if f and not f.get("identical")
+              and (f.get("j") is not None or f.get("low") is not None)]
+    floor = max(floors) if floors else None
+    if floor and floor[0] > rule.catastrophic_pct:
+        return {"resolved": True, "score": floor[0], "measure": floor[1]}
     coded = {p["rung"] for p in entry.get("points") or []} | set(pairs)
     figures = []
     for rung in sorted(coded):
-        q = pairs.get(rung)
-        if q is None:
-            return None
-        if q.get("identical") is True:
+        f = pairs.get(rung)
+        if f is None:
+            figures = None
+            break
+        if f.get("identical"):
             figures.append((0.0, "identical"))
-        elif q.get("j") is not None:
-            figures.append((q["j"], "estimate"))
-        elif q.get("high") is not None and q["high"] <= rule.warn_pct:
-            figures.append((q["high"], "bound <="))
+        elif f.get("j") is not None:
+            figures.append((f["j"], "estimate"))
+        elif f.get("high") is not None and f["high"] <= rule.warn_pct:
+            figures.append((f["high"], "bound <="))
         else:
-            return None
+            figures = None
+            break
     if not figures:
-        return None
+        return {"resolved": False, **({"floor": floor[0], "measure": floor[1]} if floor else {})}
     score, kind = max(figures)
-    return {"score": score, "measure": kind,
+    return {"resolved": True, "score": score, "measure": kind,
             **({"identical": True} if all(k == "identical" for _, k in figures) else {})}
 
 
 def complete_verdict(cells: list[dict], missing: dict[str, str], key: str = "score",
-                     rule: TailRule = TAIL, declared: int | None = None) -> dict:
+                     rule: TailRule = TAIL, declared: int | None = None,
+                     floors: list[dict] = ()) -> dict:
     """`verdict` over the resolved cells, failing closed: an established FAIL stands, else any
     unresolved observation makes it INCOMPLETE (it could change the verdict). `declared`: the
-    results' own expected count, the denominator reported."""
+    results' own expected count, the denominator reported. `floors`: unresolved cells' proven
+    lower bounds, judged with the resolved cells for an established FAIL only."""
     v = verdict(cells, key, rule)
+    if v["verdict"] != "FAIL" and floors:
+        # proven floors of unresolved cells are lower bounds: a FAIL on them is established
+        with_floors = verdict([*cells, *floors], key, rule)
+        if with_floors["verdict"] == "FAIL":
+            v = with_floors
     if missing and v["verdict"] != "FAIL":
         v = {**v, "verdict": "INCOMPLETE"}
     return {**v, "missing": missing, "resolved": len(cells),
