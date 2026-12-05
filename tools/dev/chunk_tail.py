@@ -113,21 +113,15 @@ def identical_pairs(result: dict, jobs: list[dict], encodes: list[dict]
     every planned rate, where the paired change is exactly 0 even without a point on the
     baseline curve.
 
-    The producer's own verified identity comes first: a clip whose `paired_points` all carry
-    `identical: True` (tools/bench/curvecheck.py binds them to the builds). For an older result
-    without them, a planned rate counts only when the LAST record of each arm's planned job
+    Only for a legacy result (no per-rung `paired_points`; a direct-pair result states identity
+    per rung itself, `rung_cell`): a planned rate counts only when the LAST record of each arm's
+    planned job
     itself succeeded (status 0, a stream hash), was coded by that arm's manifest binary
     (`candidate_sha256` / `main_sha256`) and matches its counterpart; a failed retry after an
     identical stream leaves the pair unresolved (review 2026-12-05)."""
     out: set[tuple[str, str]] = set()
-    for family, data in result.get("families", {}).items():
-        for clip, entry in data.get("clips", {}).items():
-            points = entry.get("paired_points")
-            if points and all(q.get("identical") is True for q in points):
-                out.add((family, clip))
-    if any(e.get("paired_points") is not None for d in result.get("families", {}).values()
-           for e in d.get("clips", {}).values()):
-        return out  # the producer states identity: nothing is inferred from records
+    if is_direct(result):
+        return out  # the producer states identity per rung (`rung_cell`): nothing is inferred
     builds = {"~cand": result.get("candidate_sha256"), "~main": result.get("main_sha256")}
     last = {r["id"]: r for r in encodes if "id" in r}
     planned: dict[tuple[str, str], dict[str, dict[str, str | None]]] = {}
@@ -152,26 +146,33 @@ def identical_pairs(result: dict, jobs: list[dict], encodes: list[dict]
 def curvecheck_cells(result: dict, codec: str,
                      identical: set[tuple[str, str]] = frozenset()
                      ) -> tuple[list[dict], dict[str, str]]:
-    """The curve check's per-clip paired J changes (candidate minus main at the same points,
-    %) as cells, one per family and clip (nceval.curvecheck JSON), and every expected
+    """The curve check's per-clip J changes against main as cells, one per family and clip
+    (nceval.curvecheck JSON): the per-rung direct pairs judged by `rung_cell` where the result
+    has them, else the legacy scalar `paired` (labelled `measure`); and every expected
     observation without one ({"family clip": why}). Nothing is dropped silently (review
     2026-12-05): a pair missing, null or not finite, a clip listed as not judged or missing
     on main's side, a result that is not the full one (no families or no `expected_clips`), and
     a count of distinct family/clip rows that differs from `expected_clips` are all unresolved."""
     cells, missing = [], {}
     families = result.get("families") or {}
+    direct = is_direct(result)
     rows = 0
     for family, data in families.items():
         cell = family.removeprefix("nanocodec-")
         for clip, entry in (data.get("clips") or {}).items():
             rows += 1
+            base = {"clip": clip, "class": history_class(clip), "cell": cell, "codec": codec}
             paired = entry.get("paired")
-            if isinstance(paired, (int, float)) and math.isfinite(paired):
-                cells.append({"clip": clip, "class": history_class(clip), "cell": cell,
-                              "codec": codec, "score": float(paired)})
+            if direct:
+                judged = rung_cell(entry)
+                if judged is not None:
+                    cells.append({**base, **judged})
+                else:
+                    missing[f"{cell} {clip}"] = "a coded rung without a decisive direct pair"
+            elif isinstance(paired, (int, float)) and math.isfinite(paired):
+                cells.append({**base, "score": float(paired), "measure": "legacy paired"})
             elif (family, clip) in identical:
-                cells.append({"clip": clip, "class": history_class(clip), "cell": cell,
-                              "codec": codec, "score": 0.0, "identical": True})
+                cells.append({**base, "score": 0.0, "measure": "identical", "identical": True})
             else:
                 missing[f"{cell} {clip}"] = f"paired {paired!r} ({entry.get('verdict')})"
         for key in ("not_judged", "main_missing"):
@@ -190,15 +191,61 @@ def curvecheck_cells(result: dict, codec: str,
     return cells, missing
 
 
+def is_direct(result: dict) -> bool:
+    """Whether the result carries the guard curve check's per-rung direct pairs."""
+    return any("paired_points" in e for d in result.get("families", {}).values()
+               for e in (d.get("clips") or {}).values())
+
+
+def rung_cell(entry: dict, rule: TailRule = TAIL) -> dict | None:
+    """A clip judged from its per-rung direct pairs (`paired_points`: a J estimate, a proven
+    interval, or producer-verified identity per rung), as the landing guard judges it:
+    - a FAIL is established by any rung's estimate or proven lower bound above
+      `catastrophic_pct`, whatever else is unknown;
+    - otherwise every coded rung (`points`) needs its pair: identical (0), an estimate, or a
+      proven upper bound at most `warn_pct`; the cell is the worst rung;
+    - a missing rung, a rung with no figure, or an upper bound above `warn_pct` without an
+      estimate (it could cross a threshold) leaves the clip unresolved (None)."""
+    pairs = {q["rung"]: q for q in entry.get("paired_points") or []}
+    worst = []
+    for q in pairs.values():
+        figure = q.get("j") if q.get("j") is not None else q.get("low")
+        if not q.get("identical") and figure is not None and figure > rule.catastrophic_pct:
+            worst.append((figure, "estimate" if q.get("j") is not None else "bound >="))
+    if worst:
+        score, kind = max(worst)
+        return {"score": score, "measure": kind}
+    coded = {p["rung"] for p in entry.get("points") or []} | set(pairs)
+    figures = []
+    for rung in sorted(coded):
+        q = pairs.get(rung)
+        if q is None:
+            return None
+        if q.get("identical") is True:
+            figures.append((0.0, "identical"))
+        elif q.get("j") is not None:
+            figures.append((q["j"], "estimate"))
+        elif q.get("high") is not None and q["high"] <= rule.warn_pct:
+            figures.append((q["high"], "bound <="))
+        else:
+            return None
+    if not figures:
+        return None
+    score, kind = max(figures)
+    return {"score": score, "measure": kind,
+            **({"identical": True} if all(k == "identical" for _, k in figures) else {})}
+
+
 def complete_verdict(cells: list[dict], missing: dict[str, str], key: str = "score",
-                     rule: TailRule = TAIL) -> dict:
+                     rule: TailRule = TAIL, declared: int | None = None) -> dict:
     """`verdict` over the resolved cells, failing closed: an established FAIL stands, else any
-    unresolved observation makes it INCOMPLETE (it could change the verdict)."""
+    unresolved observation makes it INCOMPLETE (it could change the verdict). `declared`: the
+    results' own expected count, the denominator reported."""
     v = verdict(cells, key, rule)
     if missing and v["verdict"] != "FAIL":
         v = {**v, "verdict": "INCOMPLETE"}
     return {**v, "missing": missing, "resolved": len(cells),
-            "expected": len(cells) + len(missing)}
+            "expected": len(cells) + len(missing) if declared is None else declared}
 
 
 def history_class(clip: str) -> str:

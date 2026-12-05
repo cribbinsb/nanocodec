@@ -512,10 +512,10 @@ def judge(a) -> dict:
 
 
 def curvetail(results: list[Path]) -> dict:
-    """The tail block and verdict over curve-check results (paired J change per history clip
-    and family; quality only, no CPU). Fails closed: an unresolved observation is named and
-    the verdict is INCOMPLETE (non-zero exit) unless a FAIL is already established."""
-    cells, missing = [], {}
+    """The tail block and verdict over curve-check results (per clip and family; quality only,
+    no CPU). Fails closed: an unresolved observation is named and the verdict is INCOMPLETE
+    unless a FAIL is established; FAIL and INCOMPLETE both exit non-zero."""
+    cells, missing, declared = [], {}, 0
     for spec in results:
         codec, _, path = str(spec).partition("=")
         result = json.loads(Path(path).read_text())
@@ -526,29 +526,37 @@ def curvetail(results: list[Path]) -> dict:
         got, lacking = chunk_tail.curvecheck_cells(result, codec, identical)
         cells += got
         missing.update({f"{codec} {k}": why for k, why in lacking.items()})
-    v = chunk_tail.complete_verdict(cells, missing)
-    print("=== CURVE CHECK (history clips): TAIL FIRST (paired dJ %, candidate - main at the "
-          f"same points): {v['resolved']} of {v['expected']} expected observations resolved ===")
+        rows = sum(len(d.get("clips") or {}) for d in result.get("families", {}).values())
+        declared += result["expected_clips"] if isinstance(result.get("expected_clips"), int) \
+            else rows
+    v = chunk_tail.complete_verdict(cells, missing, declared=declared)
+    measures: dict[str, int] = {}
+    for c in cells:
+        measures[c.get("measure", "?")] = measures.get(c.get("measure", "?"), 0) + 1
+    print("=== CURVE CHECK (history clips): TAIL FIRST (J % against main, per clip: the worst "
+          f"rung's direct pair, or the legacy paired mean): {v['resolved']} of {declared} "
+          f"declared observations resolved; {len(missing)} unresolved entries ===")
+    print("  measures: " + ", ".join(f"{k} {n}" for k, n in sorted(measures.items())))
     print(chunk_tail.format_tail("ALL", [c["score"] for c in cells]))
     for codec in sorted({c["codec"] for c in cells}):
         print(chunk_tail.format_tail(f"codec {codec}",
                                      [c["score"] for c in cells if c["codec"] == codec]))
-    same = sum(bool(c.get("identical")) for c in cells)
-    print(f"TAIL VERDICT: {v['verdict']} ({same} observations resolved as 0 by byte-identical "
-          "candidate and main streams)")
+    print(f"TAIL VERDICT: {v['verdict']}")
     for c in v["catastrophic"]:
-        print(f"  CATASTROPHIC {c['clip']} {c['cell']}: {c['score']:+.2f}")
+        print(f"  CATASTROPHIC {c['clip']} {c['cell']}: {c['score']:+.2f} ({c.get('measure')})")
     for group, members in v["clustered"].items():
         print(f"  CLUSTER {group}: " + ", ".join(f"{c['cell']} {c['score']:+.2f}"
                                                  for c in members))
+    for c in v["warn"]:
+        print(f"  warn {c['clip']} {c['cell']}: {c['score']:+.2f} ({c.get('measure')})")
     for name, why in sorted(missing.items()):
         print(f"  UNRESOLVED {name}: {why}")
     print("worst 10:")
     for c in sorted(cells, key=lambda c: -c["score"])[:10]:
-        print(f"  {c['clip']} {c['cell']}: {c['score']:+.2f}")
-    if v["verdict"] == "INCOMPLETE":
-        raise SystemExit(f"INCOMPLETE: {len(missing)} of {v['expected']} expected observations "
-                         "unresolved (listed above)")
+        print(f"  {c['clip']} {c['cell']}: {c['score']:+.2f} ({c.get('measure')})")
+    if v["verdict"] in ("INCOMPLETE", "FAIL"):
+        raise SystemExit(f"{v['verdict']}: {len(v['catastrophic'])} catastrophic cells, "
+                         f"{len(v['clustered'])} clusters, {len(missing)} unresolved entries")
     return v
 
 
