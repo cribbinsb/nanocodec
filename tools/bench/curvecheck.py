@@ -56,11 +56,11 @@ screens never held that content at the benchmark's conditions (600 frames, a key
     candidate minus main per clip is informational here (it separates the day's own change),
     this tool's verdict judges only the distance to the stored curve. The landing evidence gate
     (tools/dev/land_benchmark_evidence.py) reads each clip's `paired_points`: candidate minus
-    main at every rung both coded, J and each metric, exactly 0 where the two streams are
-    identical, None outside the curve's range (a paired run codes a follow-up rung for a clip
-    with no finite pair). The result names each side's commit, binary and SHA-256
-    (`provenance`) and its selection; `expected` prints the plan a complete `--all` run of one
-    codec holds.
+    main at every rung both coded, J and each metric, as the interval the two sides' figures
+    or proven bounds give (never the end chord); exactly 0 where the two required builds'
+    latest successful encodes are the same stream. The result names each side's commit,
+    binary and SHA-256 (`provenance`) and its selection; `expected` prints the plan a complete
+    `--all` run of one codec holds.
   - **The limit (default 4 %) and its false alarms, ESTIMATES** (2026-12-04, the stored days
     11-28 to 12-03, all codecs). A single point reads over 3 / 4 / 5 % while its clip's
     full-curve BD-J is at most 1 % in about 1.0 / 0.5 / 0.3 % of cases: a rung disagreeing
@@ -617,29 +617,47 @@ def clip_row(base_views: dict, side_views: dict, manifest: dict, family: str, ki
             "high": decided["high"], "rung": decided["rung"]}
 
 
+def interval(cand: dict, main: dict) -> dict:
+    """Candidate minus main as an interval from each side's figure or proven bounds: `low`
+    is cand.low - main.high, `high` cand.high - main.low (None: unbounded that way); `j` the
+    exact difference when both sides have their figure."""
+    def less(x, y):
+        return None if x is None or y is None else x - y
+    return {"j": less(cand.get("j"), main.get("j")),
+            "low": less(cand.get("low"), main.get("high")),
+            "high": less(cand.get("high"), main.get("low"))}
+
+
+def window_metric(point: dict, metric: str) -> dict:
+    """One metric of a point over its windows (in log, as J): figure and bounds."""
+    rows = [w.get("metrics", {}).get(metric) for w in point["windows"].values()]
+    def combine(key: str) -> float | None:
+        values = [r.get(key) for r in rows if r]
+        return log_mean(values) if values and len(values) == len(rows) and \
+            None not in values else None
+    return {"j": combine("pct"), "low": combine("low"), "high": combine("high")}
+
+
 def paired_points(cand: list[dict], main: list[dict], identical: set[int]) -> list[dict]:
     """Candidate minus main at every rung both coded (the landing evidence gate,
-    tools/dev/land_benchmark_evidence.py, reads these): J and each metric in percentage
-    points of distance to the stored curve, each window's metric taken in log as for J.
-    Exactly 0 where the two builds coded the same stream at that rung (`identical`); None
-    where either side has no exact figure (outside the curve's range: a bound is not a pair,
-    and the end chord never stands in)."""
+    tools/dev/land_benchmark_evidence.py, reads every one: a follow-up adds evidence, it never
+    replaces the drawn rung's), as intervals: J and each metric, in percentage points of
+    distance to the stored curve. A side outside the curve's range has only its proven bound,
+    so the pair is the interval those bounds prove (`interval`); never the end chord. Exactly
+    0 where the two required builds' latest successful encodes of that point are the same
+    stream (`identical`, from `identical_streams`)."""
+    zero = {"j": 0.0, "low": 0.0, "high": 0.0}
     out = []
     for point in cand:
         other = next((q for q in main if q["rung"] == point["rung"]), None)
         if other is None:
             continue
         same = point["rung"] in identical
-        metrics = {}
-        for metric in bdj.METRICS:
-            sides = [[w.get("metrics", {}).get(metric, {}).get("pct")
-                      for w in p["windows"].values()] for p in (point, other)]
-            exact = all(v is not None for side in sides for v in side) and all(sides)
-            metrics[metric] = 0.0 if same else \
-                log_mean(sides[0]) - log_mean(sides[1]) if exact else None
-        j = 0.0 if same else (point["j"] - other["j"]
-                              if point["j"] is not None and other["j"] is not None else None)
-        out.append({"rung": point["rung"], "j": j, "metrics": metrics, "identical": same})
+        metrics = {m: dict(zero) if same else interval(window_metric(point, m),
+                                                        window_metric(other, m))
+                   for m in bdj.METRICS}
+        out.append({"rung": point["rung"], **(zero if same else interval(point, other)),
+                    "metrics": metrics, "identical": same})
     return out
 
 
@@ -704,17 +722,15 @@ def family_summary(rows: dict, paired: bool) -> dict:
 
 
 def pending_followups(result: dict, manifest: dict) -> dict[tuple, int]:
-    """{(family, kind, clip): rung} for every clip that has an interior rung left and is
-    UNDECIDED, or, in a paired run, has no finite candidate-minus-main figure (the landing
-    evidence gate refuses an unpaired clip: both outside the curve's range at the drawn rung)."""
+    """{(family, kind, clip): rung} for every UNDECIDED clip that has an interior rung left.
+    (Not for an unresolved candidate-minus-main pair: another rung cannot prove the drawn
+    rung's pair, so the landing evidence gate never lets a follow-up stand in for it.)"""
     out = {}
     for (family, kind), by_clip in manifest["picks"].items():
         rows = result["families"][family_name(family, kind)]["clips"]
         for clip, rung in by_clip.items():
             row = rows[clip]
-            unpaired = "paired_points" in row and not any(
-                q["j"] is not None for q in row["paired_points"])
-            if (row["verdict"] == UNDECIDED or unpaired) and len(row["points"]) == 1:
+            if row["verdict"] == UNDECIDED and len(row["points"]) == 1:
                 second = followup_rung(rung, manifest["ladders"][(family, kind, clip)])
                 if second is not None:
                     out[(family, kind, clip)] = second
@@ -1131,22 +1147,34 @@ def provenance(a, binaries: dict[str, Path], builds: dict[str, str]) -> dict:
                           "clips": a.clips, "single_key": a.single_key}}
 
 
-def identical_streams(run: Path) -> dict[tuple, set[int]]:
-    """{(family, kind, clip): rungs} where the candidate and main coded the same stream."""
+def identical_streams(run: Path, builds: dict[str, str]) -> dict[tuple, set[int]]:
+    """{(family, kind, clip): rungs} where the latest record of each planned job of the two
+    required builds (as run_points binds them: the run's own jobs, the last record wins, its
+    binary the manifest build's) is a successful encode, and the two streams are the same. A
+    later failed attempt, a record of another build or a job not planned leaves the point
+    unproven (2nd external review, 2026-12-05)."""
     import localscreen
-    path = run / "series" / localscreen.SERIES / "encodes.jsonl"
+    if set(builds) != {"cand", "main"}:
+        return {}
+    jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
+    latest: dict[str, dict] = {}
+    for r in localscreen.read_records(run / "series" / localscreen.SERIES / "encodes.jsonl"):
+        if r.get("id") in jobs:
+            latest[r["id"]] = r
     by_point: dict[tuple, dict[str, str]] = defaultdict(dict)
-    for r in (localscreen.read_records(path) if path.exists() else []):
-        if "stream_sha256" not in r or "id" not in r:
-            continue
-        family_part, clip, rate = r["id"].split("/", 1)[-1].split("|")
+    for job_id, r in latest.items():
+        family_part, clip, rate = job_id.split("/", 1)[-1].split("|")
         m = FAMILY_RE.match(family_part)
-        if m and rate.startswith("cbr") and rate[3:].isdigit():
-            kind = SINGLE_KEY if m.group(3) else KEYED
-            by_point[(m.group(1), kind, clip, int(rate[3:]))][m.group(2)] = r["stream_sha256"]
+        tag = m.group(2) if m else None
+        if tag not in builds or r.get("binary_sha256") != builds[tag] or \
+                r.get("status") != 0 or not r.get("stream_sha256") or \
+                not (rate.startswith("cbr") and rate[3:].isdigit()):
+            continue
+        kind = SINGLE_KEY if m.group(3) else KEYED
+        by_point[(m.group(1), kind, clip, int(rate[3:]))][tag] = r["stream_sha256"]
     out: dict[tuple, set[int]] = defaultdict(set)
     for (family, kind, clip, rung), sides in by_point.items():
-        if len(sides) == 2 and len(set(sides.values())) == 1:
+        if set(sides) == {"cand", "main"} and sides["cand"] == sides["main"]:
             out[(family, kind, clip)].add(rung)
     return out
 
@@ -1209,7 +1237,7 @@ def run(a) -> dict:
     def judged() -> dict:
         sides = {tag: views(side, manifest) for tag, side in run_points(run_dir, builds).items()}
         return judge(base, sides["cand"], manifest, a.limit_pct, sides.get("main"), followups,
-                     identical_streams(run_dir))
+                     identical_streams(run_dir, builds))
 
     try:
         base = views(day_points(baseline, a.codec, manifest), manifest)

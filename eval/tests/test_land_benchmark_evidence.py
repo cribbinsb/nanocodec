@@ -71,6 +71,11 @@ def cached_build(toy, commit: str) -> Path:
     return directory / "nanocodec"
 
 
+def exact(j: float | None) -> dict:
+    """A paired figure: exact, or (None) outside the curve on both sides: unbounded."""
+    return {"j": j, "low": j, "high": j}
+
+
 def families(codec: str, worse: dict, unpaired: tuple = (), metric: dict | None = None) -> dict:
     """Every planned family and clip with paired points: -0.5 % J except `worse` ({(preset,
     clip): J}), no pair for `unpaired` ((preset, clip)), `metric` ({(preset, clip): psnr %})."""
@@ -85,8 +90,9 @@ def families(codec: str, worse: dict, unpaired: tuple = (), metric: dict | None 
                 "verdict": "within", "j": 1.0, "rung": 500,
                 "points": [{"rung": 500, "windows": {str(w): {} for w in WINDOWS}}],
                 "main": {"verdict": "within", "j": 1.5, "rung": 500, "missing": False},
-                "paired_points": [{"rung": 500, "j": j, "identical": False,
-                                   "metrics": {"psnr_yuv": psnr, "vmaf_v1": j, "ms_ssim": j}}]}
+                "paired_points": [{"rung": 500, **exact(j), "identical": False,
+                                   "metrics": {"psnr_yuv": exact(psnr), "vmaf_v1": exact(j),
+                                               "ms_ssim": exact(j)}}]}
         out[f"nanocodec-{codec}@{preset}"] = {"verdict": "PASS", "over_limit": [],
                                               "not_judged": [], "main_missing": [],
                                               "clips": clips}
@@ -160,11 +166,20 @@ def test_the_printed_command_yields_a_result_the_recorder_takes(gate, monkeypatc
     measure = next(line for line in printed if "nceval.curvecheck run" in line)
     record_line = next(line for line in printed if line.startswith(
         "python3 tools/dev/land_benchmark_evidence.py record "))
-    argv = shlex.split(measure.split("&& ", 1)[1].rstrip(")"))
-    a = curvecheck.parser().parse_args(argv[argv.index("run"):])
+    for commit in (git(tree, "rev-parse", "HEAD"), git(tree, "merge-base", "integ", "HEAD")):
+        cached_build(gate, commit)
+    # the build tool, as the printed command calls it: the cache's exact build directory
+    (tree / "eval").mkdir()
+    (tree / "tools/dev/binary_for.sh").write_text(
+        f'#!/usr/bin/env bash\n[[ $1 == --exact ]] && echo "{tmp}/data/charts/builds/${{2:0:8}}"\n')
+    (tree / "tools/dev/binary_for.sh").chmod(0o755)
+    inner = measure.split("&& ", 1)[1].rstrip(")")
+    expanded = subprocess.run(["bash", "-c", "printf '%s\\n' " + inner.replace(
+        "python3 -m nceval.curvecheck ", "", 1)], cwd=tree / "eval", env=env, text=True,
+        capture_output=True, check=True).stdout.splitlines()
+    a = curvecheck.parser().parse_args(expanded)
     monkeypatch.chdir(tree)
-    binaries = {"cand": cached_build(gate, git(tree, "rev-parse", a.commit)),
-                "main": cached_build(gate, git(tree, "rev-parse", a.main))}
+    binaries = {"cand": Path(a.commit), "main": Path(a.main)}
     builds = {tag: hashlib.sha256(b.read_bytes()).hexdigest() for tag, b in binaries.items()}
     made = {**curvecheck.provenance(a, binaries, builds), "baseline": a.baseline,
             "families": families(a.codec[0], {})}
@@ -192,8 +207,8 @@ def test_one_clip_at_plus_12_is_refused_naming_it(gate):
     record(gate, tree, curvecheck_json(gate, tree, worse={("fast", clip): 12.0}))
     [result] = land(gate, [tree])
     assert result.returncode != 0
-    assert f"h264 {clip}: worse than +10 % in a family" in result.stdout
-    assert "nanocodec-h264@fast@500 +12.00 %" in result.stdout
+    assert "nanocodec-h264@fast rung 500 J proven worse than +10 % (at least +12.00 %)" in \
+        result.stdout
     assert landed(gate) == "base"
 
 
@@ -203,7 +218,8 @@ def test_an_unpaired_clip_is_a_failure_not_a_skip(gate):
     record(gate, tree, curvecheck_json(gate, tree, unpaired=(("medium", clip),)))
     [result] = land(gate, [tree])
     assert result.returncode != 0
-    assert f"h264 {clip}: no finite paired figure in nanocodec-h264@medium" in result.stdout
+    assert f"h264 {clip} nanocodec-h264@medium rung 500 J not proven within +10 %" in \
+        result.stdout and "unresolved" in result.stdout
 
 
 def test_one_metric_at_one_rate_point_is_refused(gate):
@@ -212,7 +228,8 @@ def test_one_metric_at_one_rate_point_is_refused(gate):
     record(gate, tree, curvecheck_json(gate, tree, metric={("fast~k600", clip): 16.0}))
     [result] = land(gate, [tree])
     assert result.returncode != 0
-    assert f"h264 {clip}: psnr_yuv +16.00 % at nanocodec-h264@fast~k600 rung 500" in result.stdout
+    assert f"h264 {clip} nanocodec-h264@fast~k600 rung 500 psnr_yuv proven worse than +15 %" \
+        in result.stdout
 
 
 def test_a_partial_draw_or_foreign_build_is_not_recorded(gate):
@@ -234,7 +251,6 @@ def test_a_partial_draw_or_foreign_build_is_not_recorded(gate):
 def test_a_shared_crate_the_cli_or_a_build_input_needs_every_codec(gate):
     for name, path in (("shared", "crates/nc-dsp/src/lib.rs"),
                        ("cli", "crates/nc-cli/src/main.rs"), ("lock", "Cargo.lock"),
-                       ("fair", "docs/benchmark-fairness.toml"),
                        ("newpresets", "crates/nc-encoder/presets/shared/x.toml")):
         tree = change(gate, name, path)
         assert tool(gate, tree, "codecs", "--target", "integ").stdout.split() == \
@@ -311,19 +327,117 @@ def test_the_owner_override_is_logged_with_the_refusal_and_outliers(gate):
     assert landed(gate) == "x"
 
 
+def point(value, rung=500, figure: dict | None = None) -> list[dict]:
+    """One paired rung: `value` exact, or `figure` ({"j", "low", "high"}) for J and metrics."""
+    figure = figure or exact(value)
+    return [{"rung": rung, **figure, "metrics": {m: figure for m in evidence.METRICS}}]
+
+
 def test_the_tail_rule():
-    point = lambda j: [{"rung": 500, "j": j, "metrics": {}}]  # noqa: E731
     two = {"a": {"drone": point(6.0), "k": point(-5.0)}, "b": {"drone": point(5.5),
                                                                "k": point(-5.0)}}
     assert [f.split(":")[0] for f in evidence.tail_failures("av1", two)] == ["av1 drone"]
     one = {"a": {"drone": point(6.0), "k": point(-5.0)}, "b": {"drone": point(4.0),
                                                                "k": point(-5.0)}}
     assert evidence.tail_failures("av1", one) == []
-    mean = {"a": {"x": point(0.8), "y": point(0.4)}}
+    # the mean weighs clip-family observations: a follow-up rung does not double a clip
+    mean = {"a": {"x": point(0.8) + point(0.8, rung=800), "y": point(0.4)}}
     assert evidence.tail_failures("av1", mean) == \
-        ["av1: mean paired J +0.60 % over 2 rate points, above +0.5 %"]
+        ["av1: mean paired J (upper bound) +0.60 % over 2 clip-family observations, "
+         "above +0.5 %"]
     nan = {"a": {"x": point(float("nan"))}}
-    assert "unevidenced" in evidence.tail_failures("av1", nan)[0]
+    assert "malformed" in evidence.tail_failures("av1", nan)[0]
+    no_metric = {"a": {"x": [{"rung": 500, **exact(0.0), "metrics": {}}]}}
+    assert "malformed" in evidence.tail_failures("av1", no_metric)[0]
+    # an interval proven inside every limit passes without an exact figure
+    bounded = {"a": {"x": point(None, figure={"j": None, "low": -30.0, "high": -1.0})}}
+    assert evidence.tail_failures("av1", bounded) == []
+
+
+@pytest.mark.parametrize("codec, family, at_least", [
+    ("h264", "nanocodec-h264@slow~k600", 28.118), ("av1", "nanocodec-av1@faster", 14.743)])
+def test_a_proven_breach_survives_a_clean_follow_up(codec, family, at_least):
+    """Astra 2026-12-05 (2nd review, 1), from the saved results: the Neda Manor drone clip's
+    candidate J at 1200 kbps against main's UPPER BOUND at that rung proves the regression;
+    a clean follow-up rung must not erase it."""
+    sys.path.insert(0, str(REPO / "tools" / "bench"))
+    import curvecheck
+    saved = Path.home() / f"nanocodec-data/scratch/chunk1/curvecheck/{codec}.json"
+    if not saved.exists():
+        pytest.skip("today's saved curve check")
+    row = json.loads(saved.read_text())["families"][family]["clips"][CLIPS[0]]
+    drawn = curvecheck.interval(row["points"][0], row["main"])
+    assert drawn["j"] is None and drawn["low"] > at_least - 0.001
+    unknown = {"j": None, "low": None, "high": None}
+    rows = [{"rung": row["main"]["rung"], **drawn, "metrics": {m: unknown for m in
+                                                               evidence.METRICS}},
+            *point(0.0, rung=800)]
+    failures = evidence.tail_failures(codec, {family: {CLIPS[0]: rows}})
+    assert any(f"J proven worse than +10 % (at least +{drawn['low']:.2f} %)" in f
+               for f in failures), failures
+
+
+def encodes_run(tmp_path, records: list[dict]) -> Path:
+    """A curvecheck run directory with one planned point coded by both builds."""
+    run = tmp_path / "run"
+    (run / "series/pc").mkdir(parents=True)
+    ids = [f"r/nanocodec-h264@fast~{tag}|clip|cbr500" for tag in ("cand", "main")]
+    (run / "jobs.json").write_text(json.dumps([{"id": i} for i in ids]))
+    (run / "series/pc/encodes.jsonl").write_text("".join(
+        json.dumps({"id": ids[0 if r.pop("tag") == "cand" else 1], **r}) + "\n"
+        for r in records))
+    return run
+
+
+@pytest.mark.parametrize("records, same", [
+    ([{"tag": "cand", "binary_sha256": "C", "status": 0, "stream_sha256": "s"},
+      {"tag": "main", "binary_sha256": "M", "status": 0, "stream_sha256": "s"}], True),
+    ([{"tag": "cand", "binary_sha256": "X", "status": 0, "stream_sha256": "s"},
+      {"tag": "main", "binary_sha256": "M", "status": 0, "stream_sha256": "s"}], False),
+    ([{"tag": "cand", "binary_sha256": "C", "status": 0, "stream_sha256": "s"},
+      {"tag": "main", "binary_sha256": "M", "status": 0, "stream_sha256": "s"},
+      {"tag": "cand", "binary_sha256": "C", "status": 1}], False)],
+    ids=["matched pair", "wrong build", "later failed attempt"])
+def test_identical_streams_need_the_latest_successful_encodes_of_both_builds(
+        tmp_path, records, same):
+    """Astra 2026-12-05 (2nd review, 2)."""
+    sys.path.insert(0, str(REPO / "tools" / "bench"))
+    import curvecheck
+    found = curvecheck.identical_streams(encodes_run(tmp_path, records),
+                                         {"cand": "C", "main": "M"})
+    assert (found.get(("nanocodec-h264@fast", curvecheck.KEYED, "clip")) == {500}) is same
+
+
+def test_a_benchmark_command_change_is_refused_and_a_comment_is_not(gate):
+    record = 'phase = {}\n[[encoder]]\ntool = "nanocodec"\ncbr = ["{BIN}/nanocodec", "{KBPS}"]\n'
+    commit_on_integ(gate, "docs/benchmark-fairness.toml")
+    _, repo, env = gate
+    (repo / "docs/benchmark-fairness.toml").write_text(record)
+    git(repo, "add", "-A")
+    subprocess.run(["git", "commit", "-qm", "record"], cwd=repo, env=env, check=True)
+    argv = change(gate, "argv", "docs/x.md")
+    (argv / "docs/benchmark-fairness.toml").write_text(record.replace('"{KBPS}"',
+                                                                      '"{KBPS}", "--new"'))
+    comment = change(gate, "comment", "docs/y.md")
+    (comment / "docs/benchmark-fairness.toml").write_text("# why\n" + record)
+    for tree in (argv, comment):
+        git(tree, "add", "-A")
+        subprocess.run(["git", "commit", "-qm", tree.name], cwd=tree, env=env, check=True)
+    refused, passed = land(gate, [argv]), land(gate, [comment])
+    assert refused[0].returncode != 0 and "changes our encoder's benchmark command" in \
+        refused[0].stdout
+    assert passed[0].returncode == 0, passed[0].stdout
+
+
+def test_an_evidence_tool_change_does_not_ride_with_a_stream_change(gate):
+    _, _, env = gate
+    tree = change(gate, "planner", "crates/nc-h264/src/lib.rs")
+    (tree / "tools/bench").mkdir(parents=True)
+    (tree / "tools/bench/curvecheck.py").write_text("# a new plan\n")
+    git(tree, "add", "-A")
+    subprocess.run(["git", "commit", "-qm", "planner too"], cwd=tree, env=env, check=True)
+    [result] = land(gate, [tree])
+    assert result.returncode != 0 and "changes the evidence's own tools" in result.stdout
 
 
 @pytest.mark.skipif(not REAL_H264.exists(), reason="today's saved H.264 curve check")

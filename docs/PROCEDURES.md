@@ -663,24 +663,31 @@ was +14..+18 % on benchmark history clips).** A change that can alter a codec's 
 only with a complete, paired curve check per codec on the history clips, recorded for its
 exact identity (as the review's: any later edit needs a new run). *Which codecs*
 (`land_benchmark_evidence.py codecs`): a codec crate or its preset directory, that codec; any
-other crate the CLI links (nc-cli included), a preset file outside a codec directory, a root
-build input (Cargo.toml, Cargo.lock, rust-toolchain.toml, .cargo/, presets/) or
-`docs/benchmark-fairness.toml`, all six; tests, docs, tooling and eval configs exempt. An
-`Exact:` commit still needs proof: the curve check or `land_benchmark_evidence.py
+other crate the CLI links (nc-cli included), a preset file outside a codec directory or a root
+build input (Cargo.toml, Cargo.lock, rust-toolchain.toml, .cargo/, presets/), all six; tests,
+docs, tooling and eval configs exempt. A change to our encoder's benchmark command
+(`docs/benchmark-fairness.toml` argv, not its comments) is refused (no curve check can measure
+it: the owner's override only), and so is a change to the evidence's own tools (curvecheck,
+report, the clip subset, preset_identity) together with stream-capable code: land them apart.
+An `Exact:` commit still needs proof: the curve check or `land_benchmark_evidence.py
 record-exact` (preset_identity.py on the merge base and HEAD, recorded only when identical).
-*Measure* the command the refusal prints (from eval/, free, ~5 min a codec): `python3 -m
-nceval.curvecheck run --commit HEAD_SHA --main BASE_SHA --codec C --baseline 2026-12-02 --all
---json OUT`; *record:* `python3 tools/dev/land_benchmark_evidence.py record --json OUT ...`.
-It refuses a result that is not the complete plan (`curvecheck.py expected`: every clip,
-preset, key schedule and window of the approved baseline), whose commits are not exactly HEAD
-and the merge base, or whose binaries are not the build cache's builds of them. *Tail rule*
-(constants at the top of the tool), on finite candidate-minus-main figures at each coded rung
-(a clip without one is refused, never skipped; curvecheck codes a follow-up rung for an
-unpaired clip): no clip above +10 % J in any family, none above +5 % in two or more, no
-single metric above +15 % at one rate point, codec mean at most +0.5 %; a refusal names each
-clip. Evidence measured on an older main counts only when main has since changed no
-stream-capable path. `selftest --json OUT` runs the guard on a result's main side against
-itself (must pass). The owner's `--owner-override` passes it too, logged in
+*Measure* the command the refusal prints (from eval/; free, ~5 min a codec; it asks
+`binary_for.sh --exact` for each commit's own build): `python3 -m nceval.curvecheck run
+--commit "$(../tools/dev/binary_for.sh --exact HEAD_SHA)/nanocodec" --main "$(...--exact
+BASE_SHA)/nanocodec" --codec C --baseline 2026-12-02 --all --json OUT`; *record:* `python3
+tools/dev/land_benchmark_evidence.py record --json OUT ...`. It refuses a result that is not
+the complete plan (`curvecheck.py expected`: every clip, preset, key schedule and window of the
+approved baseline), whose commits are not exactly HEAD and the merge base, or whose binaries
+are not the build cache's builds of them. *Tail rule* (constants at the top of the tool), on
+every coded rung (a follow-up adds evidence, never replaces the drawn rung's): each pair is
+the interval curvecheck proves from both sides' figures or bounds (exactly 0 for the two
+builds' identical latest successful streams; never the end chord), judged by its upper bound:
+no rung's J above +10 %, no clip above +5 % in two or more families, no single metric above
++15 % at one rung, mean over clip-family observations at most +0.5 %. A proven breach is named
+as one; a pair whose interval straddles a limit, or a malformed one, is unresolved and
+refused. Evidence measured on an older main counts only when main has since changed no
+stream-capable path. `selftest --json OUT` pairs a result's main side with itself through
+curvecheck's pairing (must pass). The owner's `--owner-override` passes it too, logged in
 `run/benchmark-evidence/overrides.log` with what it would have refused;
 `Accepted-outlier: <clip> <codec> <reason>` lines are allowed only with that override.
 *Guarantee:* a pre-gate land.sh (a branch opened before the gate) started after the gate is

@@ -22,7 +22,10 @@ mean of -1.15 %). Promises to "check the benchmark clips" did not hold; this gat
 links (nc-encoder, nc-analysis, nc-dsp, nc-common, nc-cli, nc-rtp, nanocodec, and any crate
 not known here), a preset file outside a codec directory, a root build input (Cargo.toml,
 Cargo.lock, rust-toolchain.toml, .cargo/, presets/: chart_refresh.BUILD_INPUTS) and the
-benchmark's encoder command record (docs/benchmark-fairness.toml) need all six. Exempt:
+a change to the benchmark's encoder command (docs/benchmark-fairness.toml: the argv itself, not
+its comments) is refused outright (curvecheck codes both arms with the stored commands, so it
+cannot measure one; the owner's override only). A change to the evidence's own tools
+(EVIDENCE_TOOLS) is refused together with a change needing evidence. Exempt:
 tests, benches, examples, fuzz targets and Markdown inside crates; crates the benchmark's
 binary does not link (NO_STREAM_CRATES); everything else (tooling, docs, eval configs: none
 is read by the published encoder command).
@@ -33,9 +36,10 @@ merge base and HEAD for those codecs (every shipped preset, CBR and fixed QP) an
 change only when every stream is identical. (Its configurations are the shipped presets and
 its rates; an option outside them is not proven.)
 
-**The evidence** per codec is the command `check` prints (from eval/):
-`python3 -m nceval.curvecheck run --commit HEAD --main BASE --codec C --baseline
-APPROVED_BASELINE --all --json OUT`. **record** accepts it only when: its selection is the
+**The evidence** per codec is the command `check` prints (from eval/; each side the build
+cache's exact build of its commit, `binary_for.sh --exact`): `python3 -m nceval.curvecheck run
+--commit <HEAD build> --main <BASE build> --codec C --baseline APPROVED_BASELINE --all --json
+OUT`. **record** accepts it only when: its selection is the
 complete one (every clip, every preset, both key schedules) and its families, clips and
 windows are exactly the plan `curvecheck.py expected` rebuilds from the approved baseline;
 its candidate and main commits are exactly this HEAD and merge base and each binary's SHA-256
@@ -48,15 +52,16 @@ invalidates it.
 **check** passes when every codec the change needs has evidence (or, for Exact-only codecs,
 an identity proof) for this exact identity and target, measured on the landing base itself or
 on a base from which main moved only in paths that cannot change streams; and the TAIL RULE
-holds per codec, on finite figures only (a missing or non-finite pair is a failure for that
-clip, never a skip): no clip worse than TAIL_ONE_PCT paired J at its worst coded rung in any
-family (preset and key schedule), none worse than TAIL_MULTI_PCT in TAIL_MULTI_FAMILIES or more
-families, no single rate point worse than TAIL_METRIC_POINT_PCT on any one metric, and the
-mean of all paired points at most MEAN_LIMIT_PCT. A refusal names each clip with its numbers.
+holds per codec on what is PROVEN (tail_failures: every coded rung, each pair an interval
+judged by its upper bound; unresolved or malformed refuses): no rung's paired J above
+TAIL_ONE_PCT, no clip above TAIL_MULTI_PCT in TAIL_MULTI_FAMILIES or more families (preset and
+key schedule), no single metric above TAIL_METRIC_POINT_PCT at one rung, and the mean over
+clip-family observations at most MEAN_LIMIT_PCT. A refusal names each clip with its numbers.
 
-**selftest --json OUT**: the guard on a real result's own main side against itself (every
-stream identical, so every pair is exactly 0): it must pass, and it checks the result's
-coverage. `curvecheck run --commit M --main M` is the end-to-end version (coded twice).
+**selftest --json OUT**: a real result's points paired with themselves through curvecheck's
+`paired_points` as identical streams (same build): every pair is exactly 0, the result must
+cover the plan, and the guard must pass. `curvecheck run --commit M --main M` is the
+end-to-end version (coded twice).
 
 **The owner's override** is land.sh's `--owner-override 'REASON'`, confirmed at a terminal by
 review_record.py's override in the same land.sh run; `override` here logs the reason, what
@@ -77,10 +82,14 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import review_record  # this directory (the script's own, first on sys.path)
 from land_priced import EXACT_PREFIX
+
+#: The metrics curvecheck pairs (nceval.bdj.METRICS; J is their mean).
+METRICS = ("psnr_yuv", "vmaf_v1", "ms_ssim")
 
 #: A clip worse than this (paired J, percentage points vs main at the same rung) at its worst
 #: coded rung in any one family refuses.
@@ -104,8 +113,18 @@ NO_STREAM_CRATES = ("nc-checkasm", "nc-capi", "nc-web")
 #: Root build inputs (tools/dev/chart_refresh.py BUILD_INPUTS, crates aside) and the
 #: benchmark's own command record: they change every codec's binary or command.
 ALL_CODEC_PATHS = re.compile(
-    r"^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.cargo/|presets/|"
-    r"docs/benchmark-fairness\.toml$)")
+    r"^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.cargo/|presets/)")
+#: The benchmark record: our encoder's command (its `nanocodec` entry's cbr and qp argv and
+#: the phase values that fill them). curvecheck codes both arms with the stored baseline's
+#: commands, so a change to that command cannot be measured by it (command_refusal).
+FAIRNESS_RECORD = "docs/benchmark-fairness.toml"
+OURS_TOOL = "nanocodec"
+#: What the evidence itself is read with: a change to one of them, together with a change
+#: that needs evidence, would judge itself with its own planner or identity check
+#: (planner_refusal): land them apart.
+EVIDENCE_TOOLS = ("tools/bench/curvecheck.py", "tools/bench/report.py",
+                  "eval/clipset/fast-subset.json", "tools/dev/preset_identity.py",
+                  "tools/dev/preset_identity_cache.py")
 PRESETS = "crates/nc-encoder/presets/"
 CRATE_PATH = re.compile(r"^crates/([^/]+)/")
 #: Paths inside a crate that cannot change a stream.
@@ -243,9 +262,7 @@ def run_codec(run: dict, where: str) -> str:
 
 
 def paired_table(run: dict) -> dict[str, dict[str, list[dict]]]:
-    return {family: {clip: [{"rung": p.get("rung"), "j": p.get("j"),
-                             "metrics": p.get("metrics", {}), "identical": p.get("identical")}
-                            for p in row.get("paired_points", [])]
+    return {family: {clip: list(row.get("paired_points") or [])
                      for clip, row in fam.get("clips", {}).items()}
             for family, fam in (run.get("families") or {}).items()}
 
@@ -336,44 +353,115 @@ def record_exact(target: str) -> Path:
 
 
 def finite(value) -> bool:
-    return isinstance(value, (int, float)) and math.isfinite(value)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def bounds(figure) -> tuple[float | None, float | None] | None:
+    """(proven low, proven high) of one paired figure {"j", "low", "high"} (None: unbounded
+    that way); None when the figure is malformed (a missing key, a non-finite number)."""
+    if not isinstance(figure, dict) or any(k not in figure for k in ("j", "low", "high")):
+        return None
+    if any(figure[k] is not None and not finite(figure[k]) for k in ("j", "low", "high")):
+        return None
+    if figure["j"] is not None:
+        return figure["j"], figure["j"]
+    return figure["low"], figure["high"]
+
+
+def judged(what: str, low: float | None, high: float | None, limit: float) -> str | None:
+    """Why `what` (an interval) is not proven at most `limit`, or None."""
+    if high is not None and high <= limit:
+        return None
+    if low is not None and low > limit:
+        return f"{what} proven worse than +{limit:g} % (at least {low:+.2f} %)"
+    shown = f"[{'-inf' if low is None else f'{low:+.2f}'}, " \
+            f"{'+inf' if high is None else f'{high:+.2f}'}] %"
+    return f"{what} not proven within +{limit:g} % ({shown}): unresolved"
 
 
 def tail_failures(codec: str, paired: dict[str, dict[str, list[dict]]]) -> list[str]:
-    """The tail rule's breaches for one codec, each naming the clip and its numbers; a clip
-    whose family observation has no finite pair at any rung (or a non-finite one) fails."""
-    failures, worst_by_clip, points = [], {}, []
+    """The tail rule's breaches for one codec, each naming the clip and its numbers. Every
+    coded rung counts (a follow-up adds evidence, never replaces the drawn rung's); a paired
+    figure is the interval curvecheck proved, so a rule passes only on what is proven: a
+    figure is judged by its upper bound, a proven breach is named as such, and a figure
+    without the bound a rule needs is unresolved, which refuses (fail closed). The mean is
+    over clip-family observations (each the mean of its rungs' upper bounds), so a clip with
+    a follow-up rung weighs as one with a single rung."""
+    failures, worst_by_clip, observations = [], {}, []
     for family, clips in sorted(paired.items()):
         for clip, rows in sorted(clips.items()):
-            js = [r.get("j") for r in rows]
-            if not rows or any(v is not None and not finite(v) for v in js) or \
-                    not any(finite(v) for v in js):
-                failures.append(f"{codec} {clip}: no finite paired figure in {family} (rungs "
-                                f"{[r.get('rung') for r in rows]}): unevidenced")
+            where = f"{codec} {clip} {family}"
+            if not rows:
+                failures.append(f"{where}: no paired figure: unevidenced")
                 continue
-            good = [(r.get("rung"), v) for r, v in zip(rows, js) if finite(v)]
-            points += [v for _, v in good]
-            rung, worst = max(good, key=lambda g: g[1])
-            worst_by_clip.setdefault(clip, []).append((family, rung, worst))
-            for r in rows:
-                for metric, v in (r.get("metrics") or {}).items():
-                    if finite(v) and v > TAIL_METRIC_POINT_PCT:
-                        failures.append(f"{codec} {clip}: {metric} {v:+.2f} % at {family} rung "
-                                        f"{r.get('rung')}, above +{TAIL_METRIC_POINT_PCT:g} %")
+            highs, worst = [], None
+            for row in rows:
+                rung = row.get("rung") if isinstance(row, dict) else None
+                j = bounds(row)
+                metrics = row.get("metrics") if isinstance(row, dict) else None
+                per_metric = {m: bounds((metrics or {}).get(m)) for m in METRICS}
+                if j is None or not isinstance(rung, int) or None in per_metric.values():
+                    failures.append(f"{where} rung {rung}: malformed paired figure: unevidenced")
+                    highs.append(None)
+                    continue
+                for why in (judged(f"{where} rung {rung} J", *j, TAIL_ONE_PCT),
+                            *(judged(f"{where} rung {rung} {m}", *b, TAIL_METRIC_POINT_PCT)
+                              for m, b in per_metric.items())):
+                    if why:
+                        failures.append(why)
+                highs.append(j[1])
+                if j[1] is not None:
+                    worst = j[1] if worst is None else max(worst, j[1])
+            if None not in highs:
+                observations.append(sum(highs) / len(highs))
+            if worst is not None:
+                worst_by_clip.setdefault(clip, []).append((family, worst))
     for clip, rows in sorted(worst_by_clip.items()):
-        shown = ", ".join(f"{f}@{r} {d:+.2f} %" for f, r, d in sorted(rows, key=lambda x: -x[2]))
-        if any(d > TAIL_ONE_PCT for *_, d in rows):
-            failures.append(f"{codec} {clip}: worse than +{TAIL_ONE_PCT:g} % in a family "
-                            f"({shown})")
-        elif sum(d > TAIL_MULTI_PCT for *_, d in rows) >= TAIL_MULTI_FAMILIES:
-            failures.append(f"{codec} {clip}: worse than +{TAIL_MULTI_PCT:g} % in "
-                            f"{TAIL_MULTI_FAMILIES}+ families ({shown})")
-    if not points:
-        failures.append(f"{codec}: no paired point at all: the run decided nothing")
-    elif (mean := sum(points) / len(points)) > MEAN_LIMIT_PCT:
-        failures.append(f"{codec}: mean paired J {mean:+.2f} % over {len(points)} rate points, "
-                        f"above +{MEAN_LIMIT_PCT:g} %")
+        over = [(f, d) for f, d in rows if d > TAIL_MULTI_PCT]
+        if len(over) >= TAIL_MULTI_FAMILIES:
+            shown = ", ".join(f"{f} {d:+.2f} %" for f, d in sorted(over, key=lambda r: -r[1]))
+            failures.append(f"{codec} {clip}: not proven within +{TAIL_MULTI_PCT:g} % in "
+                            f"{len(over)} families (upper bounds: {shown})")
+    if not observations:
+        failures.append(f"{codec}: no resolved paired observation at all")
+    elif len(observations) == sum(len(c) for c in paired.values()) and \
+            (mean := sum(observations) / len(observations)) > MEAN_LIMIT_PCT:
+        failures.append(f"{codec}: mean paired J (upper bound) {mean:+.2f} % over "
+                        f"{len(observations)} clip-family observations, above "
+                        f"+{MEAN_LIMIT_PCT:g} %")
     return failures
+
+
+def command_refusal(change: review_record.Change) -> str | None:
+    """Why the change's edit to the benchmark record's encoder command cannot be evidenced,
+    or None (no edit, or comments and other encoders only)."""
+    if not review_record.text("diff", "--name-only", change.base, change.head, "--",
+                              FAIRNESS_RECORD):
+        return None
+
+    def command(rev: str) -> object:
+        try:
+            record = tomllib.loads(review_record.text("show", f"{rev}:{FAIRNESS_RECORD}"))
+        except (subprocess.CalledProcessError, tomllib.TOMLDecodeError):
+            return None
+        ours = [e for e in record.get("encoder", []) if str(e.get("tool", "")).split()[:1]
+                == [OURS_TOOL]]
+        return [{k: e.get(k) for k in ("cbr", "qp")} for e in ours], record.get("phase")
+    if command(change.base) == command(change.head):
+        return None
+    return (f"it changes our encoder's benchmark command ({FAIRNESS_RECORD}): curvecheck codes "
+            "both arms with the stored commands, so no curve check can measure it; land it "
+            "with the owner's override")
+
+
+def planner_refusal(change: review_record.Change) -> str | None:
+    touched = review_record.text("diff", "--name-only", change.base, change.head, "--",
+                                 *EVIDENCE_TOOLS)
+    if not touched:
+        return None
+    return (f"it changes the evidence's own tools ({', '.join(touched.split())}) together with "
+            "stream-capable code, so its evidence would be judged by its own planner or "
+            "identity check: land the tool change on its own first")
 
 
 def base_refusal(found: dict, change: review_record.Change) -> str | None:
@@ -421,11 +509,15 @@ def evaluate(target: str, head: str, generated: str | None, copies: list[str]
     """(the change, codecs to measure, Exact-only codecs, why it may not land: empty when it
     may)."""
     change = review_record.identity(target, head, generated, copies)
-    measured, exact = needed_codecs(change) if change.identity else ([], [])
+    if not change.identity:
+        return change, [], [], []
+    measured, exact = needed_codecs(change)
+    why = [w for w in (command_refusal(change),) if w]
     if not measured + exact:
-        return change, measured, exact, []
+        return change, measured, exact, why
+    why += [w for w in (planner_refusal(change),) if w]
     path = record_path(change.identity)
-    return change, measured, exact, refusal(
+    return change, measured, exact, why + refusal(
         json.loads(path.read_text()) if path.exists() else None, change, target, measured, exact)
 
 
@@ -435,9 +527,13 @@ def run_json(change: review_record.Change, codec: str) -> Path:
 
 def measure_command(change: review_record.Change, codec: str) -> str:
     """The curve check that makes `codec`'s evidence: what `check` prints (run from eval/)."""
-    return (f"python3 -m nceval.curvecheck run --commit {change.head} --main {change.base} "
-            f"--codec {codec} --baseline {APPROVED_BASELINE} --all --json "
-            f"{run_json(change, codec)}")
+    # each commit's OWN build (--exact): a canonical donor build would not be the build of
+    # that commit the record requires (cached_build_sha)
+    def build(commit: str) -> str:
+        return f'"$(../tools/dev/binary_for.sh --exact {commit})/nanocodec"'
+    return (f"python3 -m nceval.curvecheck run --commit {build(change.head)} --main "
+            f"{build(change.base)} --codec {codec} --baseline {APPROVED_BASELINE} --all "
+            f"--json {run_json(change, codec)}")
 
 
 def how_to(change: review_record.Change, measured: list[str], exact: list[str]) -> str:
@@ -474,16 +570,26 @@ def check(target: str, head: str = "HEAD", generated: str | None = None,
 
 
 def selftest(path: Path) -> list[str]:
-    """The guard on the result's main side against itself: coverage of the history plan, then
-    the tail rule with every pair exactly 0 (identical builds code identical streams)."""
+    """The guard on a result's main side paired against itself through curvecheck's own
+    pairing (`paired_points`) with every point proven identical (same build, same stream):
+    every pair must be exactly 0 and the result must cover the plan. Prints, beside it, how
+    many of main's points would be unresolved without the identity proof (outside the curve's
+    range: bounds only)."""
+    sys.path.insert(0, str(tool("NC_CURVECHECK_TOOL", "tools/bench/curvecheck.py").parent))
+    import curvecheck
     run = json.loads(path.read_text())
     codec = run_codec(run, str(path))
     why = coverage(run, expected_keys(codec))
-    same = {family: {clip: [{**p, "j": 0.0, "metrics": {m: 0.0 for m in p["metrics"]},
-                             "identical": True} for p in rows] or
-                     [{"rung": None, "j": 0.0, "metrics": {}, "identical": True}]
-                     for clip, rows in clips.items()}
-            for family, clips in paired_table(run).items()}
+    same, unresolved = {}, 0
+    for family, fam in (run.get("families") or {}).items():
+        for clip, row in fam.get("clips", {}).items():
+            points = row.get("points") or []
+            same.setdefault(family, {})[clip] = curvecheck.paired_points(
+                points, points, {p["rung"] for p in points})
+            unresolved += sum(q["j"] is None for q in curvecheck.paired_points(points, points,
+                                                                                set()))
+    print(f"selftest: {unresolved} points have no exact figure on main (bounds only); "
+          "identical streams pair them at 0")
     return why + tail_failures(codec, same)
 
 
