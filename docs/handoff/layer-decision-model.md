@@ -431,3 +431,14 @@ State (keep current; scratch `~/nanocodec-data/scratch/layer-study/`, dataset
   opt-C-P-X-Y, then PC counts).
 - Trap: two box jobs of one worktree share its target: a capture lost its binary while a
   pool_ab job ran (layer_capture now codes with a private copy).
+- **Step 2, H.264 veryfast (2026-12-05, study/rank-h264-veryfast.csv):** best single features
+  by clip AUC: coded distance-1 small-vector shares e1_mv_bin_1/2 0.80-0.83 (old best input
+  0.73; borderline leak SMD 0.25-0.34, keep distance-1 versions only), structure history 0.76
+  (echoes A), still_motion m32 0.75, source d=4 best-SAD concentration 0.75, residual
+  concentration 0.73, step-normalised distance-1 difference trend 0.71 (top SHAP). Family
+  SHAP: coded MV 0.93, source d=1/2/4 0.83, growth 0.83, current inputs 0.73,
+  brightness/rate 0.56. Darkness weak alone (best dark-region noise 0.61). Main's rule:
+  109 of 171 clips never switch, videocall 6.95 changes per 100 mini-GOPs (8 clips >= 10).
+- Option arms runner: `scratch/layer-study/arms3.sh CODEC PRESET` (fresh run names, one
+  scoring pass at a time: concurrent pool_ab scoring raced in refcache.prune (fixed) and
+  evicted references).
