@@ -592,14 +592,71 @@ def test_one_name_in_two_manifests_is_two_keys(world, monkeypatch):
         f"{m}|ho_drone": benchwindows.fingerprint(r["source"]) for m, r in rows.items()}
 
 
-def test_a_changed_cut_needs_an_explicit_recut(world):
-    legacy_rated(world, [rated_row(world)], [[30.0, 35.0]])
-    (world / "ours.json").write_text(json.dumps({"clips": [rated_row(world, start=60.0)]}))
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+@pytest.mark.parametrize("recorded", [False, True])
+def test_a_changed_cut_needs_an_explicit_recut(world, recorded):
+    # Astra round 9: 30-35 s certified; its bytes copied; the rated row keeps its name and
+    # source but moves to 10 s (with recorded bounds 10-15, or none): the original window stays
+    # refused before and after the refused refresh; only the logged --recut changes it
+    source = world / "drone.mkv"
+    video(source, "gray")
+    row = {"name": "ho_drone", "source": str(source), "start": 30.0, "frames": 50, "fps": 10.0}
+    (world / "ours.json").write_text(json.dumps({"clips": [row]}))
+    benchwindows.certify()
+    copy = world / "renamed.mkv"
+    shutil.copyfile(source, copy)
+    twin = built_clip("tw", str(copy), 31.0, 31.0, 33.0)
+    assert not admits(world, twin)
+    moved = {**row, "start": 10.0, **({"source_first": 10.0, "source_end": 15.0}
+                                      if recorded else {})}
+    (world / "ours.json").write_text(json.dumps({"clips": [moved]}))
+    assert not admits(world, twin)
     refused_refresh(world)
-    # pending: the certificate is not for this row, so the source is sealed whole
-    assert not admits(world, built_clip("tw", str(world / "drone.webm"), 31.0, 31.0, 33.0))
+    assert not admits(world, twin)
+    assert not admits(world, built_clip("tw", str(copy), 25.0, 25.0, 27.0))  # sealed whole
     benchwindows.certify(recut=("ours.json|ho_drone",))
     assert benchwindows.certificate_file()["migrations"][-1]["recut"] == "ours.json|ho_drone"
+    assert admits(world, twin)
+    assert not admits(world, built_clip("tw", str(copy), 11.0, 11.0, 13.0))
+
+
+SYMMETRY_CASES = ["row renamed", "row deleted", "manifest renamed", "manifest dropped",
+                  "two rows under one key", "cut changed", "cut changed, recorded bounds"]
+
+
+def symmetry_cases(world):
+    """Every condition the certificate WRITER refuses without a migration, as the manifests it
+    leaves: (MANIFESTS, {manifest file: rows})."""
+    row = rated_row(world)
+    return {
+        "row renamed": (("ours.json",), {"ours.json": [{**row, "name": "ho_drone_v2"}]}),
+        "row deleted": (("ours.json",), {"ours.json": []}),
+        "manifest renamed": (("ours_v2.json",), {"ours_v2.json": [row]}),
+        "manifest dropped": ((), {}),
+        "two rows under one key": (("ours.json",), {"ours.json": [row, {**row, "start": 60.0}]}),
+        "cut changed": (("ours.json",), {"ours.json": [{**row, "start": 60.0}]}),
+        "cut changed, recorded bounds": (("ours.json",), {"ours.json": [
+            {**row, "start": 10.0, "source_first": 10.0, "source_end": 15.0}]}),
+    }
+
+
+@pytest.mark.parametrize("case", SYMMETRY_CASES)
+def test_what_the_writer_refuses_the_reader_seals_whole(world, monkeypatch, case):
+    # reader/writer symmetry: for each condition `certify` refuses (the table above), the loader
+    # refuses the certified bytes under another name in ANY window, before and after the
+    # refused refresh
+    legacy_rated(world, [rated_row(world)], [[30.0, 35.0]])
+    copy = world / "copy.webm"
+    shutil.copyfile(world / "drone.webm", copy)
+    assert admits(world, built_clip("tw", str(copy), 80.0, 80.0, 82.0))
+    manifests, files = symmetry_cases(world)[case]
+    for name, rows in files.items():
+        (world / name).write_text(json.dumps({"clips": rows}))
+    monkeypatch.setattr(benchwindows, "MANIFESTS", manifests)
+    for _ in ("before", "after a refused refresh"):
+        for start in (31.0, 80.0):
+            assert not admits(world, built_clip("tw", str(copy), start, start, start + 2.0))
+        refused_refresh(world)
 
 
 def test_the_command_line_refuses_without_a_migration(world):

@@ -28,9 +28,11 @@ implementation:
     that would drop a certificate (its row renamed or deleted, its manifest renamed or
     dropped, two rows under one key) or swap a row's interval for a changed cut's is refused
     before anything is written unless migrated by --rename / --retire / --recut, each logged
-    in the file's `migrations`; and the reader seals whole the bytes of any certificate no
-    current row matches (a rename still pending) and every retired fingerprint, by content
-    under any name;
+    in the file's `migrations`; and every condition the writer refuses makes the reader fail
+    closed too (Astra round 9; test_devsets' symmetry table): the bytes of a certificate no
+    current row matches (a rename pending) and every retired fingerprint are sealed whole, and
+    a row with a certificate under its key that does not hold for it (a recut pending, recorded
+    bounds or not) has its old and current source sealed whole;
   - the clip builder deletes only regular files its previous manifest listed, in the set's own
     directory under a name it publishes, by their own directory entry, never a link's target
     (build_pool.retire);

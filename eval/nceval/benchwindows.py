@@ -184,26 +184,46 @@ def certificate_check(key: str, cert: dict) -> str:
 
 
 def cut_interval(manifest: str, clip: dict, certified: dict[str, dict]) -> tuple[float, float]:
-    """A sealed cut's source interval: its recorded one, else its certificate when it was made
-    for this very row (cut_digest), from these source bytes (fingerprint), is intact
-    (certificate_check) and is a well-formed interval from the cut's start; else the whole
-    source (fail closed)."""
+    """A sealed cut's source interval, failing closed to the whole source (0, inf):
+
+      - a cut with a certificate under its key is held to it FIRST (Astra round 9): unless the
+        certificate is `certificate_holds` for this very row and these source bytes, the whole
+        source is sealed, recorded bounds or not, so a row edited, moved or rebuilt under its
+        name, or a source replaced, is sealed whole until `certify` (with its logged migration
+        where it asks for one) has run; the cut's recorded bounds, else the certificate's
+        interval, then apply;
+      - a cut without a certificate: its recorded bounds, else the whole source."""
     first, end = clip.get("source_first"), clip.get("source_end")
-    if finite(first) and finite(end) and first < end:
-        return first, end
+    recorded = finite(first) and finite(end) and first < end
     key = f"{manifest}|{clip.get('name')}"
     cert = certified.get(key)
-    source = clip.get("source")
-    if not (cert and source and Path(source).is_file()):
+    if cert is None:
+        return (first, end) if recorded else (0.0, math.inf)
+    if not certificate_holds(key, cert, clip):
         return 0.0, math.inf
+    span = cert["interval"]
+    return (first, end) if recorded else (float(span[0]), float(span[1]))
+
+
+def certificate_pending(key: str, cert: dict, clip: dict) -> bool:
+    """A certificate whose row changed since it was made (cut_digest): the writer refuses to
+    replace it without `--recut`, and the reader seals its source whole meanwhile."""
+    return cert.get("cut") != cut_digest(clip)
+
+
+def certificate_holds(key: str, cert: dict, clip: dict) -> bool:
+    """The certificate was made for this very row (not `certificate_pending`), from the bytes now
+    at its source (fingerprint), is intact (certificate_check) and holds a well-formed interval
+    from the cut's start."""
+    source = clip.get("source")
     span = cert.get("interval")
-    valid = (cert.get("cut") == cut_digest(clip)
-             and cert.get("fingerprint") == fingerprint(Path(source))
-             and cert.get("check") == certificate_check(key, cert)
-             and isinstance(span, list) and len(span) == 2 and all(finite(t) for t in span)
-             and 0 <= span[0] < span[1]
-             and span[0] >= float(clip.get("start") or 0.0) - START_SLACK_S)
-    return (float(span[0]), float(span[1])) if valid else (0.0, math.inf)
+    return (not certificate_pending(key, cert, clip)
+            and bool(source) and Path(source).is_file()
+            and cert.get("fingerprint") == fingerprint(Path(source))
+            and cert.get("check") == certificate_check(key, cert)
+            and isinstance(span, list) and len(span) == 2 and all(finite(t) for t in span)
+            and 0 <= span[0] < span[1]
+            and span[0] >= float(clip.get("start") or 0.0) - START_SLACK_S)
 
 
 @lru_cache(maxsize=1)
@@ -446,7 +466,7 @@ def migration_problems(rows: list[tuple[str, dict]], previous: dict[str, dict],
     out += [f"{k}: its row changed since it was certified (the earlier interval would be "
             f"dropped); confirm with --recut {k}"
             for (m, c), k in zip(rows, keys)
-            if k in previous and k not in recut and previous[k].get("cut") != cut_digest(c)]
+            if k in previous and k not in recut and certificate_pending(k, previous[k], c)]
     out += [f"--recut {k}: not a certified current row" for k in sorted(recut)
             if k not in previous or k not in live]
     return out
