@@ -49,9 +49,11 @@ path.
   levels routinely: test a cold-start stream, a sustained reconstruction-only interval across
   roles, and a resize; choose the cadence fallback on rate, level and quality. The rate log
   prints 0 for unmeasured (display only).
-- **Cost:** about 21 instructions per superblock in `SbSearchContext::run` for the unknown-scene
-  checks. If worth it: prepare the effective gates and network flag once per frame or row and
-  pass the unwrapped scene slice to the known path (`JudgedSads::of` re-checks availability).
+- **Cost:** about 21 instructions per superblock was the T0 self-instruction delta in
+  `SbSearchContext::run`; the profile did not isolate the cost of an individual check or explain
+  the T2 increase. If worth it: prepare the effective gates once per frame or row and pass the
+  unwrapped scene slice to the known path (`JudgedSads::of` re-checks availability). The
+  network-enable flag in the earlier suggestion is obsolete after M2 (the network is gone).
   Inspect the emitted code first.
 - **Slot identity:** the committed mapping proves a past refresh, not buffer identity; the
   encoder must keep reference selection and pool replacement in step (no path found that
@@ -82,8 +84,9 @@ ideas `source-history-removal-step-2-delete-the-zero-gate-network-m2` and `...-n
 ## Step 2b: scene-cut detector retired, landed (fbb9bfeb5)
 
 Exact: preset_identity 387/387 identical against 79715a831; instructions +0.08 % at H.264
-veryfast crowd, in functions the change does not touch (the deleted code never ran; cause read as
-inlining, not proven). Review `astra-review-source-step2b-20261204.md` (LAND). Ledger idea
+veryfast crowd, in functions the change does not touch (the deleted code never ran as automatic cut
+evaluation on the default encode, but the parent still called the optional detector constructor at
+setup; cause of the difference read as inlining, not proven). Review `astra-review-source-step2b-20261204.md` (LAND). Ledger idea
 `source-history-removal-step-2b-retire-the-scene-cut-detector`.
 
 - Removed: `scene.rs` (`SceneDetector`, `FrameCosts`), `Scene::noisy_still_residual` (F3), the
@@ -103,22 +106,32 @@ Every one below still reads the delayed source levels (scene grid, source flags,
 
 | ids | reader | status | audit step |
 |---|---|---|---|
-| A1-A6 | static flag: planner never-split, rd_split keep-plan, H.264 static/early skips and skip runs, winner-walk veto | live | 3 (stream-changing; fast path's refined accept, then the codec's test) |
+| A1-A6 | static flag: planner never-split, rd_split keep-plan, static/early skips and skip runs, winner-walk veto (A4 early skip: H.264 Veryfast-Slow, HEVC Faster/Fast, VVC Faster-Medium) | live | 3 (stream-changing; A3-A5 and C3 first: fast path's refined accept, then the codec's test) |
 | A7, K1 | search static bypass; zero-vector gates (static / one-position / skip-HME) | live | 4 (R_0.1 plus the probe, §4.3) |
 | L1, K2 | level search on the reference's source levels; quadrant search and window exit | live | 5 (reconstruction levels, A/B switch) |
-| C1-C5, J1, I1, I2 | still map (reuse, pre-key hold, still-block zero vector, periodic-key AQ, upper layers), reuse's scene change per cell, base MC concentration, first-key refine | live | 6 (one screen each, §4.4) |
+| C1, C2, C4, C5, J1, I1, I2 | still map (reuse, pre-key hold, periodic-key AQ, upper layers), reuse's scene change per cell, base MC concentration, first-key refine (C3 is a coding shortcut, step 3) | live | 6 (one screen each, §4.4) |
 | B1-B6, F1, F2, G1-G3, H1 | frame scalars: static share, compensable share, camera fit, temporal hint (RC, structure, cadence, second-reference hold, spatial rates) | live | 7 (offline fit, then closed loop) |
 | D1-D4 | noise sigma (sub-pel, inheritance, AV1 chroma/CDEF, static limit, gate shifts, upper layers) | live | 8 (disable each use separately) |
-| M1 | noise skip | off in presets; live behind `--still-camera` | owner: keep |
+| M1 | noise skip | off in presets; live behind `--still-camera` | owner: keep; step 8 (retained opt-in reader: a cell that passes the motion check still reads the source change, `noise_skip.rs:246`, so it keeps its source dependency; verify with `--still-camera` before the producer goes in step 9; preset identity cannot exercise it) |
 | N | label dump, accessors | diagnostics | with the producers |
 | E1, M2, F3 | temporal noise, gate network, cut cost | **removed** (steps 2, 2b) | done |
 
 ## Next: step 3, coding shortcuts to the reconstruction (audit §4.1 item 3)
 
 Stream-changing: the local screen per codec at the rungs each reader is live on, monotone-ladder
-rule. First commit: A3-A5 and C3 (H.264's late static skip, early skip and skip runs; the
-still-block zero vector) take the fast path's refined accept against the reconstruction, then the
-codec's own test, with the source flag left in place for the other readers. Before screening, the
+rule. First commit: A3-A5 and C3 take the fast path's refined accept against the reconstruction,
+then the codec's own test, with the source flag left in place for the other readers. Scope per
+audit §1.2: A3/A5 H.264; A4 (early skip) H.264 Veryfast-Slow, HEVC Faster/Fast, VVC
+Faster-Medium; C3 H.264 Veryfast, HEVC Fast, VP9 Veryfast/Faster. Screen each at the rungs where
+its reader is live (codec/rung screen kept). The candidate refined implementation is branch
+`work/fastpath-merged`, now being rebuilt as `work/fastpath-h264` (audit §4.2); its refined
+predicate is not on main.
+
+Outcomes a reader may authorise. C3 on main selects a zero motion vector and bypasses the mode
+trials, but residual coding remains available; the branch just above it (`inter_leaf.rs:63-79`) is
+the one that codes a skip. A refined verdict may gate C3 and still send its zero-vector leaf
+through normal residual coding. Converting that leaf to an unconditional copy is a different
+experiment and needs its own screen. C3 belongs to step 3 only. Before screening, the
 synthetic tests of §4.1 item 3: a luma ramp (the drift guard, §4.2), a chroma-only change including
 NV12, a noisy still, and a poorly coded stationary background with its transition into motion.
 A1/A2/A6 follow by their own experiments.
