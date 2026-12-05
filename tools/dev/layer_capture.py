@@ -356,11 +356,12 @@ def logs(a) -> None:
     plan.parent.mkdir(exist_ok=True)
     plan.write_text(json.dumps(items))
     print(f"plan: {len(items)} capture encodes of arm {a.arm} ({tag}) on the build box", flush=True)
+    # the capture build is this worktree's own gate build on the box
     command = [str(Path.home() / "nanocodec-data/bin/nc-remote"), "run", "--expect-minutes",
-               str(a.expect_minutes), "--data", str(plan), "--data", str(a.binary),
-               "--fetch", rel, "--",
-               f"rm -rf -- {rel} && python3 tools/dev/layer_capture.py box --jobs "
-               f"{plan.relative_to(REPO)} --out {rel} --binary {a.binary} --workers {a.workers}"]
+               str(a.expect_minutes), "--data", str(plan), "--fetch", rel, "--",
+               f"rm -rf -- {rel} && cargo build --profile gate -p nanocodec-cli -q && "
+               f"python3 tools/dev/layer_capture.py box --jobs {plan.relative_to(REPO)} "
+               f"--out {rel} --binary $PWD/target/gate/nanocodec --workers {a.workers}"]
     if subprocess.run(command, cwd=REPO).returncode:
         raise SystemExit("the box job failed")
     a.out.mkdir(parents=True, exist_ok=True)
@@ -385,8 +386,6 @@ def main() -> None:
     lg.add_argument("--tag")
     lg.add_argument("--param", action="append", default=[])
     lg.add_argument("--out", type=Path, required=True)
-    lg.add_argument("--binary", type=Path, required=True,
-                    help="the capture build, a path under ~ (uploaded to the same place)")
     lg.add_argument("--workers", type=int, default=44)
     lg.add_argument("--expect-minutes", type=int, default=15)
     a = p.parse_args()
