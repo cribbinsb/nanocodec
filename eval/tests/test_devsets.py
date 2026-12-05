@@ -32,5 +32,7 @@ def test_draw_is_seeded_and_rotates():
 
 
 def test_representativeness_flags_divergence():
-    assert "DIVERGENT" in devsets.representativeness((-1.1, -1.9, -0.3), (1.7, 0.2, 3.1))
+    # 2026-12-05, chunk 1 at H.264 medium: overlapping intervals, 2.0 standard errors apart
+    assert "DIVERGENT" in devsets.representativeness((-1.13, -2.12, -0.37), (1.72, -0.64, 4.54))
+    assert "WATCH" in devsets.representativeness((-0.27, -0.75, 0.20), (1.72, -0.64, 4.54))
     assert "consistent" in devsets.representativeness((1.2, 0.1, 2.3), (1.7, 0.2, 3.1))

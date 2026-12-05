@@ -126,17 +126,48 @@ def draw(n: int, seed: str | None = None, which: str = ACTIVE,
     return out
 
 
+#: |z| of the dev-minus-history difference beyond which they DIVERGE, and beyond which a sign
+#: disagreement is a WATCH (the intervals are 95 %: se = width / 3.92).
+DIVERGE_Z, WATCH_Z = 1.96, 1.0
+
+
 def representativeness(dev: tuple[float, float, float], history: tuple[float, float, float],
                        label: str = "") -> str:
-    """One line putting the dev-set verdict beside the history one, each (mean, low, high) in %,
-    flagged DIVERGENT when their 95 % intervals are disjoint or their signs differ while both
-    intervals exclude zero."""
+    """One line putting the dev-set verdict beside the history one, each (mean, low, high) in %
+    with a 95 % interval: DIVERGENT when their difference is beyond DIVERGE_Z standard errors,
+    WATCH when the signs disagree beyond WATCH_Z, else consistent. (Disjoint intervals alone are
+    too weak: 2026-12-05's -1.13 [-2.12, -0.37] against +1.72 [-0.64, +4.54] overlap, yet differ
+    by 2.0 standard errors, and the history was right.)"""
     (dm, dl, dh), (hm, hl, hh) = dev, history
-    disjoint = dh < hl or hh < dl
-    opposite = (dh < 0 < hl) or (hh < 0 < dl)
-    flag = "DIVERGENT" if disjoint or opposite else "consistent"
+    se = (((dh - dl) / 3.92) ** 2 + ((hh - hl) / 3.92) ** 2) ** 0.5 or 1e-9
+    z = (hm - dm) / se
+    if abs(z) > DIVERGE_Z:
+        flag = "DIVERGENT"
+    elif dm * hm < 0 and abs(z) > WATCH_Z:
+        flag = "WATCH"
+    else:
+        flag = "consistent"
     return (f"representativeness{(' ' + label) if label else ''}: dev {dm:+.2f} "
-            f"[{dl:+.2f}, {dh:+.2f}] vs history {hm:+.2f} [{hl:+.2f}, {hh:+.2f}]: {flag}")
+            f"[{dl:+.2f}, {dh:+.2f}] vs history {hm:+.2f} [{hl:+.2f}, {hh:+.2f}]: "
+            f"z {z:+.1f} {flag}")
+
+
+def dev_verdict(result: dict, cell: str | None = None) -> tuple[float, float, float]:
+    """(mean, low, high) dJ % of a dev judgement: chunk_eval's judge JSON (OVERALL, or the
+    `cell` "codec@rung" line) or pool_ab's ("pooled")."""
+    if "pooled" in result:
+        p = result["pooled"]
+        return p["dj_pct"], p["dj_low"], p["dj_high"]
+    line = next(r for r in result["codec_rungs"] if r["label"] == cell) if cell \
+        else result["overall"]
+    return line["dj_pct"], line["low"], line["high"]
+
+
+def history_verdict(result: dict, family: str) -> tuple[float, float, float]:
+    """(mean, low, high) of a curve check's candidate-minus-main per clip (`paired_mean`) for
+    one family (e.g. "nanocodec-h264@medium")."""
+    mean, low, high = result["families"][family]["paired_mean"]
+    return mean, low, high
 
 
 def status(which: str) -> str:
@@ -158,8 +189,19 @@ def main(argv: list[str] | None = None) -> None:
     d.add_argument("--n", type=int, default=24)
     d.add_argument("--seed")
     d.add_argument("--set", choices=sorted(DEFINITIONS), default=ACTIVE)
+    m = sub.add_parser("monitor", help="the representativeness line of a dev result beside "
+                                       "a curve check's")
+    m.add_argument("--dev", type=Path, required=True, help="chunk_eval judge or pool_ab JSON")
+    m.add_argument("--history", type=Path, required=True, help="nceval.curvecheck JSON")
+    m.add_argument("--cell", required=True, help="codec@rung, e.g. h264@medium")
     a = p.parse_args(argv)
-    if a.cmd == "status":
+    if a.cmd == "monitor":
+        codec, rung = a.cell.split("@")
+        dev = json.loads(a.dev.read_text())
+        print(representativeness(dev_verdict(dev, a.cell if "codec_rungs" in dev else None),
+                                 history_verdict(json.loads(a.history.read_text()),
+                                                 f"nanocodec-{codec}@{rung}"), a.cell))
+    elif a.cmd == "status":
         for which in sorted(DEFINITIONS):
             if DEFINITIONS[which].exists():
                 print(status(which))

@@ -1797,9 +1797,13 @@ it lands; nothing is tuned on it). Each definition lists built clip sets
 
 `python3 -m nceval.devsets status` lists each set; `draw --n N [--seed DAY]` gives the day's
 draw (datasets in the rated mix 97 : 100 : 34, strata in turn, rotating daily).
-`devsets.representativeness(dev, history)` is the line every evaluation prints beside its
-verdict: the dev verdict and the history (curve-check) verdict with their intervals, flagged
-DIVERGENT when the intervals are disjoint or the signs differ.
+The representativeness monitor is the line every evaluation prints beside its verdict
+(`python3 -m nceval.devsets monitor --dev JUDGE.json --history CURVECHECK.json --cell
+h264@medium`; `devsets.representativeness`): the dev verdict and the history (curve-check)
+verdict with their 95 % intervals and the z of their difference, DIVERGENT beyond 1.96 standard
+errors, WATCH when the signs disagree beyond 1.0. On 2026-12-05 it reads chunk 1's dev -1.13 vs
+history +1.72 as z +2.0 DIVERGENT, and the whole pool's -0.27 as WATCH. A DIVERGENT line stops an
+adoption until the cause is named.
 
 **The seal is by window, not by family, for these sets** (owner decision, sealed log 34):
 `eval/nceval/benchwindows.py` refuses any dev clip whose window comes within `GUARD_S` (1 s) of a
