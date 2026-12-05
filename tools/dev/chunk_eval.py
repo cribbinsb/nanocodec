@@ -229,6 +229,7 @@ def run(a) -> None:
     print(f"plan: arm {a.arm}: {len(jobs)} encodes over {len(clips)} clips on the build box, "
           f"{len(localscreen.jobs_of(count_dir))} counted on this PC; scored here "
           f"(about {len(jobs) * pool_ab.SCORE_S_PER_STREAM / 60:.0f} min when free)", flush=True)
+    print_box_disk()
     failures: list[BaseException] = []
 
     def counts() -> None:
@@ -246,6 +247,16 @@ def run(a) -> None:
         raise SystemExit(f"{a.arm}: counting failed: {failures[0]}")
     check_arm(run_dir, count_dir)
     print(f"arm {a.arm}: coded, scored and counted", flush=True)
+
+
+def print_box_disk() -> None:
+    """The build boxes' free disk, before the arm's job: the box job refuses to code under
+    pool_ab.BOX_MIN_FREE_GIB free (2026-12-05: two arms died on it at 40 GiB)."""
+    status = subprocess.run([str(pool_ab.REMOTE), "status"], capture_output=True, text=True)
+    for line in status.stdout.splitlines():
+        if "disk free" in line or "overflow box" in line:
+            print(f"box {line.strip()} (the job needs {pool_ab.BOX_MIN_FREE_GIB} GiB free)",
+                  flush=True)
 
 
 def check_arm(run: Path, count: Path) -> None:
