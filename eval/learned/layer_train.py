@@ -60,14 +60,19 @@ WEIGHT_DECAY = 1e-3
 RUST_FILE = "layer_model_weights.rs"
 
 
-def load(spec: str) -> pd.DataFrame:
-    """One dataset's blocks: labels, inputs, the adaptive rule's decision, the source family."""
+def load(spec: str, features: list[str], block: int) -> pd.DataFrame:
+    """One dataset's blocks of `block` mini-GOPs: labels, the inputs of each of the arms'
+    logs in `features` (A: main's rule; M: the model on, its own inputs: the labels are open
+    loop, the same for every arm's rows), the arm's decision, the source family."""
     path, codec, preset = spec.split(":")
     k = layer_fit.front_k(codec, preset)
-    w = layer_fit.blocks(pd.read_parquet(Path(path) / "labels-L-vs-F.parquet"), BLOCK)
+    w = layer_fit.blocks(pd.read_parquet(Path(path) / "labels-L-vs-F.parquet"), block)
     w["c"] = -w.g + k * w.cpu  # the codec's own k, whatever the labels were written with
-    f = pd.read_parquet(Path(path) / "features-A.parquet")
-    w = w.merge(f, on=["clip", "rung", "window"]).sort_values(["clip", "rung", "window"])
+    parts = []
+    for arm in features:
+        f = pd.read_parquet(Path(path) / f"features-{arm}.parquet")
+        parts.append(w.merge(f, on=["clip", "rung", "window"]).assign(arm=arm))
+    w = pd.concat(parts).sort_values(["arm", "clip", "rung", "window"])
     return w.assign(codec=codec, preset=preset, k=k).reset_index(drop=True)
 
 
@@ -112,7 +117,7 @@ def report(w: pd.DataFrame, pred: np.ndarray) -> dict:
     """Per dataset: realised estimates (layer_fit.policy_cost) of the network with hysteresis
     and of the adaptive rule, and their paired difference."""
     out = {}
-    for (codec, preset), d in w.groupby(["codec", "preset"]):
+    for (codec, preset), d in w[w.arm == "A"].groupby(["codec", "preset"]):
         p = pred[d.index]
         d = d.reset_index(drop=True)
         k = float(d.k.iloc[0])
@@ -135,18 +140,27 @@ def main() -> None:
     p.add_argument("datasets", nargs="+")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--folds", action="store_true")
+    p.add_argument("--features", default="A", help="the arms whose inputs are stacked (A,M)")
+    p.add_argument("--block", type=int, default=BLOCK, help="mini-GOPs per labelled decision")
+    p.add_argument("--exclude-fold", type=int,
+                   help="train without this source-family fold (0-4): a measurement build "
+                        "that codes only that fold's clips, for a held-out closed loop")
     p.add_argument("--data-name", default=Path.cwd().name,
                    help="the datasets' collection, for the table's record (default: this directory)")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
-    w = pd.concat([load(s) for s in a.datasets], ignore_index=True)
+    w = pd.concat([load(s, a.features.split(","), a.block) for s in a.datasets],
+                  ignore_index=True)
+    if a.exclude_fold is not None:
+        w = w[layer_fit.folds(w) != a.exclude_fold].reset_index(drop=True)
     x = w[INPUTS].astype(float).fillna(MISSING).values
     y = w.c.values
     # Paths by their last two parts only: the table records what was fitted, not where.
     argv = [str(Path(*Path(x).parts[-2:])) if os.sep in x else x for x in sys.argv[1:]]
     record = {"argv": ["eval/learned/layer_train.py", *argv], "seed": a.seed,
               "torch": torch.__version__, "datasets": a.datasets, "data_name": a.data_name, "blocks": len(w),
-              "clips": int(w["clip"].nunique())}
+              "clips": int(w["clip"].nunique()),
+              "excluded_fold": a.exclude_fold, "features": a.features, "block": a.block}
     if a.folds:
         fold = layer_fit.folds(w)
         pred = np.zeros(len(w))
@@ -202,6 +216,10 @@ def rust_doc(net: intnet.IntNet, record: dict) -> list[str]:
                          f"graded pool clips (dataset `{record['data_name']}`: forced-arm "
                          "labels, `tools/dev/layer_truth.py`).", ""),
     ]
+    if record.get("excluded_fold") is not None:
+        lines += stop_train.wrap(f"- MEASUREMENT BUILD: trained without source-family fold "
+                                 f"{record['excluded_fold']} (codes only that fold's clips in a "
+                                 "held-out closed loop); never shipped.", "")
     for name, h in record.get("held_out", {}).items():
         lines += stop_train.wrap(
             f"- Held out by source family, {name}: realised estimate {h['network']:+.2f} against "
