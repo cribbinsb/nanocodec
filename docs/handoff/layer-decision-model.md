@@ -304,6 +304,82 @@ mean starts at the first prediction and the network's early predictions (average
 not yet formed) lean flat; (2) static-class bias of the open-loop labels; (3) H.264 veryfast
 history clips worse.
 
+## The network's 29 inputs (layer_train.py INPUTS = layer_model.rs `LayerModel::inputs`)
+
+All read at a mini-GOP start from the adaptive structure's own state (no new measurement):
+- history, running averages (MotionTrend, EMA weight 0.1 per observed frame, about 10
+  frames): t_camera (global translation + zoom at the edge, per frame of reference distance),
+  t_compensable (share of scene change MC removes; distance-1 only), t_still (still-block
+  fraction), t_repeat (repeated input share), t_static (static-block share, distance-1),
+  t_still_motion (noisy-still moving share, while measured), t_jitter (camera jitter);
+- the last frame's raw signal: camera, compensable, still, static, still_motion;
+- the search's still evidence averaged over its last 4 readings (1 frame in 4, distance-1
+  frames, a rotating quarter of the superblocks, textured 8x8 blocks): ev_moving, ev_support,
+  ev_competitive (non-zero winner within 8 % of zero), ev_isolated (gain without a coherent
+  neighbour), ev_sad_gain (1 - sum best / sum zero SAD);
+- means from the last key over every inter frame: cum_ of t_static, t_compensable, t_still,
+  t_camera and the five evidence averages;
+- context: bpp (rate-control target / (w h fps)), ln(pixels), fps.
+- Prediction error is distance 1 only (compensable: HME quarter-level SADs, source against
+  source; static: half-level change against the reference's source; evidence: full-pel
+  textured 8x8 SADs). Nothing at distance 2/4; nothing normalised by quantiser or noise.
+- Excluded: QP, buffer fullness, key distance, quantizer trend, level_q, bytes trend and the
+  current structure (they predict where an open-loop label's bits fell between the forced
+  arms; the structure enters only through the hysteresis); inheritance_loss (mostly
+  unmeasured); rate log hints, r_camera_motion, r_static_fraction (not held by the structure);
+  residual_sigma (deleted on main).
+
+## Tools and how to judge a new model version
+
+- `tools/dev/layer_truth.py` forced arms' logs/counts (`logs` box, `count` PC with perf),
+  `collect` per-frame parquet; `layer_features.py LOGS/ARM DATASET JOBS.json` decision rows
+  (features-ARM.parquet; ARM = A main's rule, M model on); `layer_fit.py bounds|model` labels,
+  bounds, model comparisons (realised estimate); `layer_switch.py` switch experiments;
+  `eval/learned/layer_train.py` the exported network (run in
+  `/mldata/nanocodec-datasets/layer-decision-rd-20261204`); `layer_closed.py` the judge;
+  `layer_fold_builds.sh` the fold builds.
+- A new version, end to end (about 15 min per codec/preset, free):
+  1. features changed: add to `--structure-log` (structure_log.rs, StructureTrace), re-log A
+     (`layer_truth.py logs RUN --arm A --out DIR/A`) and M (`--param layers.adaptive_model=1`,
+     out `DIR/M`) per codec/preset (RUN = layer-truth-h264-veryfast-FA3,
+     layer-truth2-h264-medium-FL, layer-truth2-av1-veryfast-FL under pool_ab's root), then
+     `layer_features.py` into the dataset dir; add the input to INPUTS and
+     `LayerModel::inputs` in the same order.
+  2. fold tables: in the dataset dir, `layer_train.py OUT/tK h264-veryfast:h264:veryfast
+     h264-medium:h264:medium av1-veryfast:av1:veryfast --features A,M --exclude-fold K` for
+     K = 0..4, copy each `layer_model_weights.rs` to `FOLDS/foldK.rs`.
+  3. builds: `nc-remote run --data FOLDS --fetch remote-out/X -- bash -c
+     "tools/dev/layer_fold_builds.sh $HOME/<FOLDS under home> remote-out/X && cargo build -q
+     --profile gate -p nanocodec-cli && cp target/gate/nanocodec remote-out/X/base"`; copy
+     base and fold0..4 out of remote-out and delete it.
+  4. judge: `~/nanocodec-data/scratch/layer-model/closed-run.sh TAG BINDIR h264:veryfast
+     h264:medium av1:veryfast` (plan + box + GPU), then `closed-count.sh TAG:h264:veryfast
+     ...` (PC instruction counts, 8 workers, then the table; it treats darklight_1280's
+     missing BD-J as expected). Results: `closed-TAG-C-P.json`.
+  5. the shipped table: `layer_train.py` without `--exclude-fold` (add `--folds` for the
+     offline held-out record), copy into crates/nc-encoder/src/layer_model_weights.rs.
+- Traps: pool_ab's root has an 11 GB cap: delete finished runs' `series/pc/streams` and
+  `bin` (literal paths) or the next run is refused; a run name is never reused (pool_ab's
+  stale-box trap); importing pool_ab puts conda's libraries first and breaks perf
+  (`layer_closed.py count` restores the path; `layer_truth.py count` does not import it); the
+  box keeps `remote-out` between jobs (`layer_truth.py logs` now clears its directory first).
+- Curve check of a version: a MEASUREMENT commit with `adaptive_model` 1.0 by default (made
+  with commit-tree, branch work/layer-model-on, never landed) against the same tree with it
+  off as `--main`: `cd eval && python3 -m nceval.curvecheck run --commit ON --main OFF
+  --codec C --baseline 2026-12-02 --all --date 2026-12-04 --name NAME --json OUT`.
+
+## Open levers (in order)
+
+1. The temporal-distance error input (above, "Not done yet").
+2. Faster entry at the stream start: pool_otw_homes_00168 (layering worth -41 %) loses
+   +42..54 because the running mean is seeded by an unformed first prediction; try a plain
+   mean over the first decisions, or no dwell before the first change.
+3. The static-class label bias: open-loop labels lean to layering on static clips (switch
+   data: static cheap -0.76 against real +0.02 over 4 mini-GOPs); H.264 static still +2.7..3.7.
+4. AV1 veryfast pan +2.37 [-0.85, +5.58] (M layers 0.55 against A's 0.97).
+5. Apart from the model: AV1 veryfast's rule layers 0.90 and always flat beats it (open
+   loop +4.46): a gate fix may be the quick win there.
+
 ## Not done yet
 
 - Nothing is adoptable: v3 wins only on AV1 veryfast's pool (-1.15 [-2.16, -0.13]); H.264 is
