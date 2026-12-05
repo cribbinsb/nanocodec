@@ -108,6 +108,11 @@ impl CodecBackend for SkipVectorStub {
     fn use_light_params(&mut self, light: bool) {
         self.light = light;
     }
+    // The refined fast path runs only on a codec with the neighbour lookup.
+    fn tracks_coded_copies(&self) -> bool {
+        true
+    }
+
     fn skip_vector(&mut self, _: &Block, _: usize) -> Option<Mv> {
         self.asked += 1;
         self.vector

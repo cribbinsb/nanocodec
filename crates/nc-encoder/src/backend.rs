@@ -1212,6 +1212,16 @@ pub trait CodecBackend {
         false
     }
 
+    /// Whether [`CodecBackend::coded_zero_copy`] answers from the codec's
+    /// record: the refined fast path (`decision.refined_skip`) runs only on
+    /// a codec that says so, and elsewhere the switch is inert (its early
+    /// test stays). The default false keeps a codec without the lookup from
+    /// running the fast path on an always-false neighbour test (review,
+    /// 2026-12-05: at a picture's top-left corner no neighbour is asked).
+    fn tracks_coded_copies(&self) -> bool {
+        false
+    }
+
     /// Whether the [`CodecBackend::encode_block`] just made of inter `block`
     /// left its luma an exact copy of the primary reference at the zero
     /// vector (zero motion, no luma residual), before the loop filters. The

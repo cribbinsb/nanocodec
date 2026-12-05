@@ -550,6 +550,10 @@ impl CodecBackend for H264Backend {
         self.copied_reference(unit)
     }
 
+    fn tracks_coded_copies(&self) -> bool {
+        true
+    }
+
     fn copied_reference(&self, block: &Block) -> bool {
         let (col, row) = Self::mb_index(block);
         self.mbs[row * self.params.mb_cols + col]

@@ -663,7 +663,7 @@ impl<B: CodecBackend> Encoder<B> {
             // camera (a flat area passes the zero-vector tests while the
             // camera moves, as for the early test), at no finer
             // quantizer than the frame's the rule judged it at.
-            if params.refined_skip < 0.5
+            if !self.refined_switch()
                 || !self.early_static.still_camera
                 || self.leaf_qp_offset(node) < 0
             {
@@ -1024,8 +1024,15 @@ impl<B: CodecBackend> Encoder<B> {
     /// copies cost more quality than the work they saved.
     #[inline]
     fn early_offer(&self) -> bool {
-        let params = &self.frame_decision_params;
-        params.early_skip > 0. && params.refined_skip < 0.5
+        self.frame_decision_params.early_skip > 0. && !self.refined_switch()
+    }
+
+    /// Whether the refined fast path is on for this coding's settings: its
+    /// switch (`decision.refined_skip`) on a codec whose neighbour lookup
+    /// it can read (`CodecBackend::tracks_coded_copies`).
+    #[inline]
+    pub(super) fn refined_switch(&self) -> bool {
+        self.frame_decision_params.refined_skip >= 0.5 && self.backend.tracks_coded_copies()
     }
 
     /// of the test, asked before anything is computed for the block.
@@ -1120,8 +1127,7 @@ impl<B: CodecBackend> Encoder<B> {
             || self.spatial.is_some()
             || self.transplant.is_some()
             || self.repeating;
-        let params = &self.frame_decision_params;
-        if (!self.early_offer() && params.refined_skip < 0.5)
+        if (!self.early_offer() && !self.refined_switch())
             || walked
             || !self.backend.takes_static_skips()
             || !sb.is_inside(self.layer.coded_width, self.layer.coded_height)

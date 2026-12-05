@@ -279,9 +279,7 @@ impl<B: CodecBackend> Encoder<B> {
         // offers that cannot happen, and its planner and leaves decide as
         // without it.
         let on_reference = inter.is_some_and(|frame| frame.on_reference);
-        let refined = regular_decision.refined_skip >= 0.5
-            && on_reference
-            && self.early_static.still_camera();
+        let refined = self.refined_switch() && on_reference && self.early_static.still_camera();
         let rule = if refined {
             StaticRule::Refined {
                 step,
