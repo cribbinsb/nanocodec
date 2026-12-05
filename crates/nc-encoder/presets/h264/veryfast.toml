@@ -215,3 +215,16 @@ analysis.predict = 0
 # flat-curve clip) loses +3.7 to +5.1 % J from rate.cadence_scale 1.4, the reason for the old
 # pin ("lost here on worst-1% windows"): accepted for the 63-clip gain and the uniform value.
 
+
+# The refined static fast path (`decision.refined_skip`; docs/handoff/static-fast-path.md
+# "Replace design"): a macroblock whose every 8x8 cell is refined, with zero analysis vectors,
+# copied neighbours, no 4x4 luma SAD past the early test's reject bound and chroma within the
+# codec's bounds, is coded as P_Skip before any search or plan, and replaces the early skip
+# test (decision.early_skip is not offered where it is on). On at veryfast only.
+# Local sized screens 2026-12-05 (fdca357a2 vs main a5dd00e91, timed): veryfast IMPROVES THE
+# FRONT, dJ -0.24 %, dCPU -0.73 %, score -0.49 [-0.95, -0.03] (62 clips); faster DOES NOT
+# IMPROVE (futile at stage 1: dJ -0.37 %, dCPU +3.89 %, +0.74 [-0.09, +1.74]), left off with
+# fast and medium (fast loops -0.01 and -0.11, CIs across zero).
+# Codec reason: H.264's superblock is its smallest block (the macroblock), so a refined
+# macroblock joins a skip run with no source read, search or plan.
+decision.refined_skip = 1

@@ -144,4 +144,3 @@ analysis.predict = 0
 # Known cost: the dark slow-motion call (vc1k ..._darklight_720x1280_30_3684123115, a
 # flat-curve clip) loses +3.7 to +5.1 % J from rate.cadence_scale 1.4, the reason for the old
 # pin ("lost here on worst-1% windows"): accepted for the 63-clip gain and the uniform value.
-
