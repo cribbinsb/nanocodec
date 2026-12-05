@@ -442,3 +442,14 @@ State (keep current; scratch `~/nanocodec-data/scratch/layer-study/`, dataset
 - Option arms runner: `scratch/layer-study/arms3.sh CODEC PRESET` (fresh run names, one
   scoring pass at a time: concurrent pool_ab scoring raced in refcache.prune (fixed) and
   evicted references).
+- **Pooled step 2 (3 codecs, study/rank-pooled.csv):** signs stable across codecs and rungs.
+  The structure log's still evidence (ev_*) and still_motion exist only in flat streams
+  (forced L: 0 % of frames; F: 25 %); they freeze while layered, so they are leak-prone and
+  the current model's strongest inputs reveal the running structure. Without them: coded
+  distance-1 small-vector share 0.80-0.82 clip AUC, source d=4 error concentration 0.78,
+  residual kurtosis 0.75, growth r41/lin4 0.67, bpp/difficulty 0.63-0.64, remaining current
+  inputs 0.65.
+- **Option arms:** `scratch/layer-study/arms4.sh` (landing priority, resume, failed names in
+  failed-runs.txt) and `options-watch.sh` -> `options.sh` (collect frames-X, labels with all
+  arms, `eval/learned/layer_options_bounds.py`). First: H.264 veryfast L1T2 with base step 0.35
+  is worse than 0.5 by +1.57 % BD-J.
