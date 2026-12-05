@@ -172,9 +172,12 @@ def main() -> None:
 
 def scaling_table(lo: np.ndarray, per_unit: np.ndarray) -> str:
     def row(values):
-        return ", ".join(f"{float(v):.6e}" for v in values)
-    return (f"#[rustfmt::skip]\npub(super) const INPUT_ZERO: [f32; INPUT_COUNT] = [{row(lo)}];\n"
-            f"#[rustfmt::skip]\npub(super) const INPUT_PER_UNIT: [f32; INPUT_COUNT] = "
+        return ", ".join(np.format_float_positional(np.float32(v), unique=True, trim="0")
+                         for v in values)
+    # The shortest literal of each f32 scaling; the generated literals are not read by hand.
+    allow = "#[allow(clippy::unreadable_literal)]\n"
+    return (f"#[rustfmt::skip]\n{allow}pub(super) const INPUT_ZERO: [f32; INPUT_COUNT] = [{row(lo)}];\n"
+            f"#[rustfmt::skip]\n{allow}pub(super) const INPUT_PER_UNIT: [f32; INPUT_COUNT] = "
             f"[{row(per_unit)}];\n")
 
 
@@ -186,7 +189,7 @@ def rust_doc(net: intnet.IntNet, record: dict) -> list[str]:
         *stop_train.wrap(
             f"Network {' -> '.join(map(str, net.sizes))}, clipped `ReLU` in 0..=127, int8 "
             "weights, run by the nc-dsp network kernels; inputs in the order of "
-            "`layer_model.rs` `Inputs`, each byte round((v - INPUT_ZERO) * INPUT_PER_UNIT) "
+            "`layer_model.rs` `LayerModel::inputs`, each byte `round((v - INPUT_ZERO) * INPUT_PER_UNIT)` "
             "clamped to 0..=127. `OUTPUT_ONE` output units are 1.0 of the predicted cost (%, "
             "the inclusion gate's units) of layering a block of 4 mini-GOPs against flat.", ""),
         "",

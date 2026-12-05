@@ -22,6 +22,7 @@ use crate::hold::{FrameHold, signalled_timing};
 use crate::in_frame_rate::InFrameRate;
 use crate::inheritance::Inheritance;
 use crate::key_clock::KeyClock;
+use crate::layer_model::LayerModel;
 use crate::ltr::{LongTermReference, long_term_slot};
 use crate::moving_camera::MovingCamera;
 use crate::noise_skip::NoiseMap;
@@ -653,6 +654,14 @@ pub(super) fn temporal_structure(config: &EncoderConfig) -> TemporalStructure {
         Some(rule) if config.temporal_layers > 1 => {
             TemporalStructure::adaptive(config.temporal_layers, rule)
                 .with_force(params.structure_force())
+                .with_model((params.adaptive_model >= 0.5).then(|| {
+                    LayerModel::new(
+                        config.width,
+                        config.height,
+                        (f64::from(config.frame_rate.num) / f64::from(config.frame_rate.den))
+                            as f32,
+                    )
+                }))
         }
         _ => TemporalStructure::new(config.temporal_layers),
     }

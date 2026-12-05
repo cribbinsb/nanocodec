@@ -32,6 +32,7 @@ use nc_analysis::StillEvidence;
 use nc_analysis::link::{FrameLink, MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 
 use crate::layer::LayerPosition;
+use crate::layer_model::LayerModel;
 use crate::params::LayerParams;
 
 /// Most temporal layers supported.
@@ -479,8 +480,15 @@ pub struct TemporalStructure {
     slot_frame: [u64; MAX_REFERENCE_SLOTS],
     /// A debug override of the adaptive choice ([`StructureForce`]).
     force: Option<StructureForce>,
-    /// The last observed frame's signal (for [`StructureTrace`] only).
+    /// The last observed frame's signal (for [`StructureTrace`] and the
+    /// learned decision).
     last_signal: Option<MotionSignal>,
+    /// The learned decision replacing the rule's limits
+    /// (`layers.adaptive_model`), once rate control gives it a target.
+    model: Option<Box<LayerModel>>,
+    /// The last key frame's index (the learned decision's averages start
+    /// after it).
+    key_index: Option<u64>,
 }
 
 impl TemporalStructure {
@@ -504,6 +512,8 @@ impl TemporalStructure {
             slot_frame: [0; MAX_REFERENCE_SLOTS],
             force: None,
             last_signal: None,
+            model: None,
+            key_index: None,
         }
     }
 
@@ -525,6 +535,32 @@ impl TemporalStructure {
     #[must_use]
     pub fn with_force(self, force: Option<StructureForce>) -> Self {
         Self { force, ..self }
+    }
+
+    /// The structure with the learned decision (`layers.adaptive_model`) in
+    /// place of its rule's limits; no effect on a fixed structure.
+    #[must_use]
+    pub(crate) fn with_model(self, model: Option<LayerModel>) -> Self {
+        // Boxed: the model holds its own kernel table, and spatial streams keep
+        // several structures in one array.
+        Self {
+            model: model.map(Box::new),
+            ..self
+        }
+    }
+
+    /// Rate control's target (bits per second of a `width` x `height`
+    /// stream): the learned decision decides only with one.
+    pub fn set_rate_target(&mut self, bits_per_second: f32, width: usize, height: usize) {
+        if let Some(model) = self.model.as_mut() {
+            model.set_target(bits_per_second, width, height);
+        }
+    }
+
+    /// Whether the state now (after frame `index - 1`) is an inter frame's
+    /// that the learned decision has not yet added to its averages.
+    fn pending_inter(&self, index: u64) -> bool {
+        self.key_index.is_some_and(|key| index > key + 1)
     }
 
     /// What the adaptive rule reads now ([`StructureTrace`]).
@@ -601,6 +637,9 @@ impl TemporalStructure {
     /// Feed the motion of the frame just analysed (adaptive structures).
     pub fn observe(&mut self, signal: MotionSignal) {
         self.last_signal = Some(signal);
+        if let Some(model) = self.model.as_mut() {
+            model.observe_evidence(signal.evidence);
+        }
         let trend = &mut self.trend;
         trend.camera_motion.add(signal.camera_motion);
         if let Some(fraction) = signal.still_fraction {
@@ -659,6 +698,13 @@ impl TemporalStructure {
             None => self.layers,
             Some(_) if self.hold_flat => 1,
             Some(_) if forced.is_some() => forced.unwrap_or(1),
+            Some(_) if self.model.as_ref().is_some_and(|model| model.ready()) => {
+                let pending = self.pending_inter(index);
+                match &self.model {
+                    Some(model) if model.layered(&self.trace(), pending) => self.layers,
+                    _ => 1,
+                }
+            }
             Some(rule) => {
                 // Staying layered uses the limits; switching to it needs
                 // margin (`enter_ratio`).
@@ -766,6 +812,25 @@ impl TemporalStructure {
         Some(layer)
     }
 
+    /// The learned decision's averages: the state after frame `index - 1`
+    /// joins them once frame `index` is decided (a key restarts them).
+    fn accumulate_for_model(&mut self, index: u64, restart: bool) {
+        if self.model.is_none() {
+            return;
+        }
+        let pending = self.pending_inter(index).then(|| self.trace());
+        if let Some(model) = self.model.as_mut() {
+            if restart {
+                model.restart();
+            } else if let Some(trace) = pending {
+                model.accumulate(&trace);
+            }
+        }
+        if restart {
+            self.key_index = Some(index);
+        }
+    }
+
     fn advance(&mut self) {
         self.position += 1;
         if self.position == self.period() {
@@ -827,6 +892,7 @@ impl TemporalStructure {
         if self.position == 0 {
             self.pattern_layers = self.choose_pattern(index);
         }
+        self.accumulate_for_model(index, restart);
         for (slot, frame) in self.slot_frame.iter_mut().enumerate() {
             if references.refresh.contains(slot) {
                 *frame = index;

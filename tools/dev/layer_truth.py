@@ -131,7 +131,9 @@ def logs(a) -> None:
           flush=True)
     command = [str(Path.home() / "nanocodec-data/bin/nc-remote"), "run", "--expect-minutes",
                str(a.expect_minutes), "--data", str(plan), "--fetch", rel, "--",
-               f"cargo build --profile gate -p nanocodec-cli -q && "
+               # the box keeps its fetched directory between jobs: an earlier arm's logs
+               # would come back with this one's
+               f"rm -rf -- {rel} && cargo build --profile gate -p nanocodec-cli -q && "
                f"python3 tools/dev/layer_truth.py box-logs --jobs {plan.relative_to(REPO)} "
                f"--out {rel} --binary $PWD/target/gate/nanocodec --workers {a.workers}"]
     if subprocess.run(command, cwd=REPO).returncode:

@@ -496,6 +496,8 @@ param_group! {
             "adaptive, 3-layer streams: largest camera motion (luma samples/frame, running average) of an L1T3 mini-GOP; a layered mini-GOP above it is L1T2 (64 = no gate)",
         adaptive_min_quantizer: 0.0, [0.0, 1.0],
             "minimum relative quantizer for adaptive temporal layering (0 = always allow): below this (high bitrates), the adaptive gate falls back to flat distance-1 P frames",
+        adaptive_model: 0.0, [0.0, 1.0],
+            "adaptive, rate-controlled streams: 1 = the learned layer decision (`layer_model.rs`, a small network over the rule's motion averages and the search's still evidence) chooses flat or the full pattern per mini-GOP instead of the gate limits above; 0 = the gate limits",
         // Measurement only (`structure::StructureForce`): what one layer decision is worth.
         debug_force_layers: 0.0, [0.0, 3.0],
             "debug, adaptive structures: pattern layers forced on every mini-GOP starting in the forced span (0 = no override, 1 = flat, 2 = L1T2, 3 = L1T3, capped at the stream's); for measuring decisions, never a control",

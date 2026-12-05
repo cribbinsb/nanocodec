@@ -84,6 +84,8 @@ mod key_plan;
 mod key_qp;
 pub mod labels;
 mod layer;
+mod layer_model;
+mod layer_model_weights;
 mod layer_propagation;
 mod level_shave;
 mod loss_rate;

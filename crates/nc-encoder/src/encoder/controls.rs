@@ -171,6 +171,11 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         config: RateControlConfig,
     ) -> Result<(), RateControlError> {
+        self.structure.set_rate_target(
+            config.target_bps as f32,
+            self.layer.width,
+            self.layer.height,
+        );
         if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.reconfigure(config)?;
         } else {
