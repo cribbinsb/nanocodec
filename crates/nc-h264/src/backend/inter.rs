@@ -148,6 +148,26 @@ impl H264Backend {
         (MbChoice::Inter { partition, mvs }, zero)
     }
 
+    /// Write macroblock `block` as the static copy's zero-vector copy with
+    /// no residual (`arm_zero_copy`): `P_Skip` where its predicted vector
+    /// is zero (§7.4.4), else `P_L0_16x16` at the zero vector with no coded
+    /// residual (§7.3.5).
+    pub(super) fn write_zero_copy(&mut self, block: &Block) {
+        let predicted = self.predicted_vectors(block);
+        let coded = if predicted.skip == Some(Mv::ZERO) {
+            CodedMb::Skip(Mv::ZERO)
+        } else {
+            CodedMb::Inter {
+                partition: MbPartition::P16x16,
+                mvs: [Mv::ZERO; 4],
+                ref_idx: self.coded_ref_idx(),
+                mvp: Some(predicted.mvp),
+                residual: &Residual::EMPTY_INTER,
+            }
+        };
+        self.write_coded(&coded, Self::mb_index(block));
+    }
+
     /// Whether intra refresh allows each 8x8 quadrant's vector of the
     /// macroblock at column `x` (partition refinement may move a vector the
     /// engine checked; the unsplit vector always passed).

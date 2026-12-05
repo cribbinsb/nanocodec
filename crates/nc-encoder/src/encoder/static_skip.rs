@@ -1139,6 +1139,12 @@ impl<B: CodecBackend> Encoder<B> {
         if sb.log2_size() <= self.backend.min_block_log2() {
             return false;
         }
+        // A static copy (`static_copy.rs`) plans nothing: its largest
+        // leaves are each coded as the copy.
+        if self.static_copy.covers(sb) {
+            self.settled.settle(sb, AcceptedSkip::default());
+            return true;
+        }
         let walked = self.window.is_some()
             || self.random.is_some()
             || self.spatial.is_some()

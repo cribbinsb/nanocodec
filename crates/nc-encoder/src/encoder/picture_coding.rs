@@ -15,6 +15,7 @@ use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::fine_floor::GatedFloor;
 use crate::in_frame_rate::{FrameStart, watch_grid, watches_rows};
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
+use crate::mv::Mv;
 use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::partition_plan::{NoiseTest, Partition, Planner};
@@ -269,6 +270,7 @@ impl<B: CodecBackend> Encoder<B> {
         let sb = 1usize << sb_log2;
         let regular_decision = self.frame_decision_params;
         let step = self.sample_step(self.frame_quantizer) as f32;
+        self.begin_static_copy(plan, inter.is_some(), step, secondary.is_some() || replays);
         // With the fast path, the refined rule at this coding's own step
         // (the owner's "at the current QP"; `nc_analysis::refined`), where
         // the analysis measured the reference this coding copies from (its
@@ -390,7 +392,13 @@ impl<B: CodecBackend> Encoder<B> {
                 // asked nothing more), asked once for the run offer and the
                 // leaf. A refined run member reads no source (`skip_run.rs`):
                 // it is not fetched for it, and nothing else is asked of it.
-                let refined_offer = if refined_rule && self.refined_candidate(&sb) {
+                // The static copy first (`static_copy.rs`): two stored
+                // lookups, and a copy is asked nothing else.
+                let size = (self.layer.coded_width, self.layer.coded_height);
+                let copy =
+                    self.static_copy
+                        .begin_superblock(inter.and_then(|frame| frame.pre), &sb, size);
+                let refined_offer = if refined_rule && !copy && self.refined_candidate(&sb) {
                     self.refined_superblock(
                         &sb,
                         inter.filter(|_| refined_runs),
@@ -422,14 +430,17 @@ impl<B: CodecBackend> Encoder<B> {
                     let unit_index = (y >> sb_log2) * columns + (x >> sb_log2);
                     // A refined member is taken on its evidence alone; the
                     // ordinary offer asks the rest.
-                    let joins = matches!(refined_offer, Some(RefinedOffer::Accepted(_)))
-                        || self.joins_skip_run(
-                            &sb,
-                            frame,
-                            (coded_source, reference),
-                            &run,
-                            refined_offer,
-                        );
+                    let joins = (copy
+                        && self.backend.skip_vector(&sb, run.count) == Some(Mv::ZERO))
+                        || matches!(refined_offer, Some(RefinedOffer::Accepted(_)))
+                        || (!copy
+                            && self.joins_skip_run(
+                                &sb,
+                                frame,
+                                (coded_source, reference),
+                                &run,
+                                refined_offer,
+                            ));
                     if joins {
                         self.extend_skip_run(&mut run, sb, unit_index);
                         if x + (1 << sb_log2) < self.layer.coded_width {

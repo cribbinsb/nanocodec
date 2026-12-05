@@ -233,6 +233,7 @@ impl CodecBackend for H264Backend {
             residual: Box::new(Residual::empty(ResidualKind::Inter)),
             alt_residual: None,
             static_skip: None,
+            zero_copy: None,
             static_pred: Box::new(Prediction::ZERO),
             mb_pred: None,
             final_pred: None,
@@ -482,6 +483,18 @@ impl CodecBackend for H264Backend {
         armed
     }
 
+    /// `P_Skip` where its predicted vector is zero, else `P_L0_16x16` at
+    /// the zero vector with no residual (`code_macroblock`): `P_Skip`
+    /// carries only its predicted vector (§8.4.1.1). Only on the first
+    /// reference, the one the engine copies from.
+    fn arm_zero_copy(&mut self, block: &Block) -> bool {
+        let armed = self.selected_ref == 0;
+        if armed {
+            self.zero_copy = Some(Self::mb_index(block));
+        }
+        armed
+    }
+
     fn dead_zones(&self) -> Option<[f32; 2]> {
         Some(self.quantizers.inter_dead_zones())
     }
@@ -685,6 +698,7 @@ impl CodecBackend for H264Backend {
         // frame's recode).
         self.sub_vectors = None;
         self.static_skip = None;
+        self.zero_copy = None;
         self.screened_intra = None;
         self.base_qp = plan.quantizer as u8;
         self.qp = match plan.frame_type {

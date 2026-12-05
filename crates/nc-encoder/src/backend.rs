@@ -1196,6 +1196,18 @@ pub trait CodecBackend {
     /// block is then decided as usual.
     fn arm_skip(&mut self, block: &Block, mv: Mv) -> bool;
 
+    /// The static copy's syntax (`static_copy.rs`): code the next
+    /// [`CodecBackend::encode_block`] of `block` at the zero vector with no
+    /// residual, in the codec's cheapest syntax for that: its skip where
+    /// its skip vector is zero, else a zero-vector inter block with no
+    /// residual. The engine wrote the reconstruction (the co-located
+    /// reference). By default [`CodecBackend::arm_skip`] at the zero
+    /// vector, which codes exactly that in every codec whose skip takes
+    /// any vector; `false` where the codec cannot code it here.
+    fn arm_zero_copy(&mut self, block: &Block) -> bool {
+        self.arm_skip(block, Mv::ZERO)
+    }
+
     /// What the [`CodecBackend::encode_block`] just made of leaf `block`
     /// coded ([`KeptLeaf`]): its final prediction and whether it coded a
     /// residual per plane, read right after that call from the state the

@@ -99,6 +99,7 @@ mod skip_run;
 #[path = "spatial_encode.rs"]
 mod spatial_encode;
 mod staging;
+mod static_copy;
 mod static_skip;
 mod static_trial;
 mod unseen;
@@ -387,6 +388,9 @@ pub struct Encoder<B: CodecBackend> {
     /// The squares of the superblock being coded that a skip test settled
     /// before its plan (`settled_squares.rs`).
     settled: crate::settled_squares::SettledSquares,
+    /// The static copy's refined state and this coding's offer
+    /// (`static_copy.rs`, `decision.static_copy`).
+    static_copy: crate::static_copy::StaticCopy,
     /// Blocks a diagnostic caller forces to the codec's skip
     /// ([`Encoder::set_forced_skips`], `forced_skip.rs`); empty otherwise.
     forced_skips: ForcedSkips,

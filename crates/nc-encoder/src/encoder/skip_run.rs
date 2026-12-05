@@ -37,7 +37,7 @@ use nc_dsp::Dsp;
 #[derive(Debug, Default)]
 pub(super) struct SkipRun {
     start: Option<Block>,
-    count: usize,
+    pub(super) count: usize,
 }
 
 impl SkipRun {

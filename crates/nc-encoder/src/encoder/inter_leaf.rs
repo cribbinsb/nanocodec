@@ -53,6 +53,11 @@ impl<B: CodecBackend> Encoder<B> {
             self.window = window;
             return None;
         }
+        // The static copy (`static_copy.rs`): its superblock is decided.
+        if self.code_static_copy(node, (source, reference), recon) {
+            self.window = window;
+            return None;
+        }
         // The skip test proves a zero residual at the frame quantizer; a
         // block coded finer than the frame (`refined`) may well code one.
         // Skip testing, motion ranking and pricing share one analysis

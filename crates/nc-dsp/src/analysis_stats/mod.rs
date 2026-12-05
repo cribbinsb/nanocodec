@@ -69,6 +69,7 @@ impl AnalysisBlock {
     }
 
     /// Whether the block is unchanged since the previous frame.
+    #[inline]
     #[must_use]
     pub const fn is_static(&self) -> bool {
         self.sad_and_flags & STATIC != 0

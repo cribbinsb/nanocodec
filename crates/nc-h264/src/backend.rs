@@ -389,6 +389,9 @@ pub struct H264Backend {
     /// The macroblock armed as a `P_Skip` (`CodecBackend::arm_skip`),
     /// consumed by its `encode_block`.
     static_skip: Option<(usize, usize)>,
+    /// The macroblock armed as the static copy's zero-vector copy
+    /// (`CodecBackend::arm_zero_copy`), consumed by its `encode_block`.
+    zero_copy: Option<(usize, usize)>,
     /// The prediction of a skip candidate (`CodecBackend::predict_at`).
     static_pred: Box<Prediction>,
     /// The prediction buffer of the macroblock being coded, reused: every

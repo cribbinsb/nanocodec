@@ -724,3 +724,39 @@ fn av2_layered_streams_recover_at_the_next_base_frame() {
         );
     }
 }
+
+/// `preset` with the static copy on (`decision.static_copy`, loose: copies
+/// of cells refined at up to twice the frame's step).
+fn with_static_copy(preset: ParamOverrides) -> ParamOverrides {
+    let mut params = preset;
+    params.set("decision.static_copy", 2.0);
+    params
+}
+
+/// The static copy does not freeze a starved area: the starved key leaves
+/// its cells refined only at the key's coarse step, so they are coded
+/// normally, the reuse term refines them, and only then are they copied
+/// (`nc-encoder` `static_copy.rs`). Each codec's fastest rung, where the
+/// copy is meant to run.
+#[test]
+fn static_copy_presets_recover() {
+    let copy = |codec, name| with_static_copy(shipped(codec, 1, name));
+    check_preset::<nc_h264::H264Backend>(
+        Codec::H264,
+        &copy(Codec::H264, "veryfast"),
+        &LAYERED_RECOVERY,
+    );
+    check_preset::<nc_hevc::HevcBackend>(
+        Codec::Hevc,
+        &copy(Codec::Hevc, "faster"),
+        &HEVC_SCALED_RECOVERY,
+    );
+    check_preset::<nc_vvc::VvcBackend>(Codec::Vvc, &copy(Codec::Vvc, "faster"), &FLAT_RECOVERY);
+    check_preset::<nc_av1::Av1Backend>(
+        Codec::Av1,
+        &copy(Codec::Av1, "veryfast"),
+        &LAYERED_RECOVERY,
+    );
+    check_preset::<nc_vp9::Vp9Backend>(Codec::Vp9, &copy(Codec::Vp9, "veryfast"), &FLAT_RECOVERY);
+    check_preset::<nc_av2::Av2Backend>(Codec::Av2, &copy(Codec::Av2, "faster"), &LAYERED_RECOVERY);
+}

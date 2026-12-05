@@ -250,6 +250,10 @@ param_group! {
             "1 codes a block whose every 8x8 cell is refined at the coding's step (`nc_analysis::refined`: its zero-vector SAD against the reconstruction within what the frame's quantizer leaves) as the codec's zero-vector skip on that test alone, before any search, sample test or mode decision; a whole superblock of them is coded as skips before its plan: faster on still background",
         static_skip_chroma_scale: 1.0, [0.25, 4.0],
             "the shared static test's chroma bounds, as a multiple of its luma scale (`decision.static_skip`): higher skips more",
+        // The static copy (`static_copy.rs`): two stored lookups decide a
+        // whole superblock before anything else is done for it.
+        static_copy: 0.0, [0.0, 4.0],
+            "codes a superblock the scene marks static in every 8x8 cell, and whose every cell was last coded with a residual at a step at most this multiple of the frame's step (and copied unchanged since), as a zero-vector copy with no work inside it: 0 = off, 1 = already refined at this quality, higher accepts coarser (faster, lower quality)",
         static_zero_vector: 0.0, [0.0, 1.0],
             "1 codes inter blocks the stillness detector (`still.*`) marks still with the zero vector, skipping candidate search, sub-sample refinement and the intra trial: faster on static content",
         // Encoder-side approximation (a Fast lever; default exact): the

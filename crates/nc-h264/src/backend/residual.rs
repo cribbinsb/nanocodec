@@ -183,6 +183,12 @@ impl H264Backend {
             self.write_coded(&CodedMb::Skip(mv), (col, row));
             return;
         }
+        if self.zero_copy.take() == Some((col, row)) {
+            // Armed by the engine's static copy (`arm_zero_copy`), which
+            // already wrote the reconstruction.
+            self.write_zero_copy(block);
+            return;
+        }
         let mut pred = self
             .mb_pred
             .take()

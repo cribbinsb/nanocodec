@@ -179,6 +179,18 @@ impl<'a> Scene<'a> {
         })
     }
 
+    /// Grid row `row`'s static flags, left to right ([`Scene::is_static`]
+    /// of each); empty outside the grid. A whole-frame reader's row at a
+    /// time, with no per-block lookup.
+    #[inline]
+    pub fn static_row(self, row: usize) -> impl Iterator<Item = bool> + 'a {
+        let blocks = &self.pre.blocks;
+        blocks
+            .row_run(0, row, blocks.cols())
+            .iter()
+            .map(BlockStats::is_static)
+    }
+
     /// The share of the picture's blocks that are static; `None` where the
     /// scene's change was not measured (no reference, or a reference
     /// without its source's levels kept): unknown, not none static.
