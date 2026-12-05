@@ -65,7 +65,8 @@ def part_entries(part: dict, clips_root: Path) -> list[dict]:
                     "frames_available": min(c["frames"], devclips.LONG)
                     if c["frames"] >= devclips.LONG else min(c["frames"], devclips.SHORT),
                     "family": c.get("family") or c["source"], "grade": c.get("grade"),
-                    "dataset": part["dataset"], "source": c["source"], "start": c["start"],
+                    "dataset": part["dataset"], "clipset": part["clipset"],
+                    "source": c["source"], "start": c["start"],
                     "frames": c["frames"], "stratum": c.get("stratum") or c["content_class"],
                     **{k: c["job"][k] for k in ("twin_of", "gap_rule_s") if k in c.get("job", {})}})
     return out
