@@ -387,11 +387,12 @@ impl<B: CodecBackend> Encoder<B> {
                         light_params.map_or(regular_decision, |p| p.decision);
                     self.use_light_params(coded_light);
                 }
-                // The refined decision first (one flag read on most
-                // superblocks), asked once for the run offer and the leaf. A
-                // refined run member reads no source (`skip_run.rs`): it is
-                // not fetched for it, and nothing else is asked of it.
-                let refined_offer = if refined_rule {
+                // The refined decision first (one inlined eligibility bit on
+                // most superblocks: a superblock that is no candidate is
+                // asked nothing more), asked once for the run offer and the
+                // leaf. A refined run member reads no source (`skip_run.rs`):
+                // it is not fetched for it, and nothing else is asked of it.
+                let refined_offer = if refined_rule && self.refined_candidate(&sb) {
                     self.refined_superblock(
                         &sb,
                         inter.filter(|_| refined_runs),

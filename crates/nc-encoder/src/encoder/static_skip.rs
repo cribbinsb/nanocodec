@@ -492,10 +492,11 @@ impl<B: CodecBackend> Encoder<B> {
         // again where an earlier offer of the block settled it (`prior`).
         let known_vector = match prior {
             Some(RefinedOffer::Declined { vector }) => vector,
-            // The evidence's flags first, inlined: on moving content most
-            // blocks are not refined, and an ask cost ~80 instructions a
-            // macroblock (`frame_cost`, H.264 veryfast, ducks, 4406457d4).
-            _ if !self.static_evidence.refined()
+            // The block's own eligibility bit first, inlined: on moving
+            // content most blocks are no candidate, and an ask cost ~80
+            // instructions a macroblock (`frame_cost`, H.264 veryfast,
+            // ducks, 4406457d4).
+            _ if !self.refined_candidate(node)
                 || !self
                     .early_static
                     .refined_of(node)
@@ -566,8 +567,13 @@ impl<B: CodecBackend> Encoder<B> {
     /// Whether `node` is a refined candidate on its own evidence (every
     /// unit eligible, `StaticEvidence::all_static`), before its neighbours
     /// are read: false wherever the coding does not read the refined rule.
-    #[inline]
-    fn refined_candidate(&self, node: &Block) -> bool {
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        reason = "asked of every macroblock: out of line it cost ~40 instructions a call \
+                  (frame_cost, H.264 veryfast, crowd_mot17_09, gate build)"
+    )]
+    pub(super) fn refined_candidate(&self, node: &Block) -> bool {
         self.static_evidence.refined() && {
             let (first, extent) = crate::decision::analysis_cells::<B>(node);
             self.static_evidence.all_static(first, extent)
