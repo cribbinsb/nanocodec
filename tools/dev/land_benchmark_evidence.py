@@ -51,7 +51,8 @@ invalidates it.
 
 **check** passes when every codec the change needs has evidence (or, for Exact-only codecs,
 an identity proof) for this exact identity and target, measured on the landing base itself or
-on a base from which main moved only in paths that cannot change streams; and the TAIL RULE
+on a base from which main moved only in paths that cannot change streams and in none of
+what the evidence is planned or judged with (EVIDENCE_TOOLS, the fairness record); and the TAIL RULE
 holds per codec on what is PROVEN (tail_failures: every coded rung, each pair an interval
 judged by its upper bound; unresolved or malformed refuses): no rung's paired J above
 TAIL_ONE_PCT, no clip above TAIL_MULTI_PCT in TAIL_MULTI_FAMILIES or more families (preset and
@@ -123,8 +124,8 @@ OURS_TOOL = "nanocodec"
 #: that needs evidence, would judge itself with its own planner or identity check
 #: (planner_refusal): land them apart.
 EVIDENCE_TOOLS = ("tools/bench/curvecheck.py", "tools/bench/report.py",
-                  "eval/clipset/fast-subset.json", "tools/dev/preset_identity.py",
-                  "tools/dev/preset_identity_cache.py")
+                  "eval/clipset/fast-subset.json", "eval/nceval/bdj.py", "eval/nceval/pchip.py",
+                  "tools/dev/preset_identity.py", "tools/dev/preset_identity_cache.py")
 PRESETS = "crates/nc-encoder/presets/"
 CRATE_PATH = re.compile(r"^crates/([^/]+)/")
 #: Paths inside a crate that cannot change a stream.
@@ -252,6 +253,23 @@ def coverage(run: dict, expected: dict[str, dict[str, list[int]]]) -> list[str]:
     return why
 
 
+def pairing_problems(run: dict) -> list[str]:
+    """Rows whose paired figures are not exactly one per coded rung, or malformed (an
+    inverted interval, a figure outside its bounds, a missing metric)."""
+    why = []
+    for family, fam in (run.get("families") or {}).items():
+        for clip, row in (fam.get("clips") or {}).items():
+            rungs = [p.get("rung") for p in row.get("points") or []]
+            pairs = [q.get("rung") for q in row.get("paired_points") or []]
+            if sorted(rungs) != sorted(pairs) or len(set(pairs)) != len(pairs):
+                why.append(f"{family} {clip}: paired rungs {pairs}, coded rungs {rungs}")
+            for q in row.get("paired_points") or []:
+                metrics = q.get("metrics") or {}
+                if bounds(q) is None or any(bounds(metrics.get(m)) is None for m in METRICS):
+                    why.append(f"{family} {clip} rung {q.get('rung')}: malformed paired figure")
+    return why
+
+
 def run_codec(run: dict, where: str) -> str:
     matches = [FAMILY_CODEC.match(f) for f in run.get("families") or {}]
     codecs = {m[1] for m in matches if m}
@@ -287,9 +305,9 @@ def read_run(path: Path, change: review_record.Change) -> tuple[str, dict]:
             raise SystemExit(f"refused: {path}'s {side} binary ({run.get(f'{side}_binary')}) is "
                              f"not the build cache's build of {commit[:SHOWN]} "
                              f"({builds_root()}/{commit[:SHORT]}): {redo}")
-    why = coverage(run, expected_keys(codec))
+    why = coverage(run, expected_keys(codec)) + pairing_problems(run)
     if why:
-        raise SystemExit(f"refused: {path} does not cover the history plan:\n  "
+        raise SystemExit(f"refused: {path} does not cover the history plan or pairs it wrongly:\n  "
                          + "\n  ".join(why[:20]) + f"\n{redo}")
     return codec, {"json": str(path.resolve()), "json_sha256": sha256(path),
                    "candidate_sha256": run.get("candidate_sha256"),
@@ -363,9 +381,14 @@ def bounds(figure) -> tuple[float | None, float | None] | None:
         return None
     if any(figure[k] is not None and not finite(figure[k]) for k in ("j", "low", "high")):
         return None
-    if figure["j"] is not None:
-        return figure["j"], figure["j"]
-    return figure["low"], figure["high"]
+    low, high, j = figure["low"], figure["high"], figure["j"]
+    if low is not None and high is not None and low > high:
+        return None  # an inverted interval
+    if j is not None:
+        if (low is not None and j < low) or (high is not None and j > high):
+            return None  # a figure outside its own bounds
+        return j, j
+    return low, high
 
 
 def judged(what: str, low: float | None, high: float | None, limit: float) -> str | None:
@@ -472,6 +495,11 @@ def base_refusal(found: dict, change: review_record.Change) -> str | None:
         return None
     if not review_record.is_ancestor(measured, change.base):
         return f"its measured base {measured[:SHOWN]} is not an ancestor of the landing base"
+    judging = review_record.text("diff", "--name-only", measured, change.base, "--",
+                                 *EVIDENCE_TOOLS, FAIRNESS_RECORD)
+    if judging:
+        return (f"main changed what the evidence is planned or judged with since it was "
+                f"measured ({', '.join(judging.split())}): measure again on the landing base")
     moved = changed_codecs(measured, change.base)
     if moved:
         return (f"main moved since it was measured ({measured[:SHOWN]}..{change.base[:SHOWN]}) "

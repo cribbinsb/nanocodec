@@ -659,15 +659,17 @@ def direct_metric(cand: dict, main: list[dict], metric: str) -> dict:
         if qb <= qa or rb <= ra:
             return None
         return 10 ** (math.log10(ra) + (q - qa) * (math.log10(rb) - math.log10(ra)) / (qb - qa))
-    if q >= sides[-1][0]:  # at least main's best quality: main needs at least its rate
-        need = [sides[-1][1]] + ([r for r in [secant(sides[-2], sides[-1])] if r]
-                                 if len(sides) > 1 else [])
-        return {"j": None, "low": None, "high": 100 * (rate / max(need) - 1)}
-    # below main's worst quality: main's rate there is at most that point's (monotone) and,
-    # with two points, at least the secant's (concave)
-    secant_rate = secant(sides[0], sides[1]) if len(sides) > 1 else None
-    return {"j": None, "low": 100 * (rate / sides[0][1] - 1),
-            "high": 100 * (rate / secant_rate - 1) if secant_rate else None}
+    # dominance, from any of main's points (quality rises with rate): main needs at least
+    # rm for a quality at or above qm, and at most rm for one at or below it
+    high = [100 * (rate / rm - 1) for qm, rm in sides if qm <= q]
+    low = [100 * (rate / rm - 1) for qm, rm in sides if qm >= q]
+    if q > sides[-1][0] and len(sides) > 1:  # above main's best: the concave secant's rate
+        need = secant(sides[-2], sides[-1])
+        high += [100 * (rate / need - 1)] if need else []
+    if q < sides[0][0] and len(sides) > 1:  # below main's worst: the same, downwards
+        need = secant(sides[0], sides[1])
+        high += [100 * (rate / need - 1)] if need else []
+    return {"j": None, "low": max(low) if low else None, "high": min(high) if high else None}
 
 
 def combine_bounds(figures: list[dict], mean) -> dict:
@@ -796,8 +798,9 @@ def pending_support(result: dict, manifest: dict, main_rungs: dict[tuple, set[in
     """{(family, kind, clip): rung} MAIN alone is coded at, in a paired run: for every clip a
     paired figure of which has no upper bound (the candidate's quality below main's lowest
     coded point, so main's rate there is unknown), the ladder rung below main's lowest coded
-    one; with two points main's curve brackets or bounds the candidate's quality
-    (direct_metric). Main only: a candidate point there would be one more figure to pair."""
+    one, or, at the ladder's foot, the one above its only point; with two points main's
+    curve brackets or bounds the candidate's quality (direct_metric). Main only: a candidate
+    point there would be one more figure to pair."""
     out = {}
     for (family, kind), by_clip in manifest["picks"].items():
         rows = result["families"][family_name(family, kind)]["clips"]
@@ -806,10 +809,16 @@ def pending_support(result: dict, manifest: dict, main_rungs: dict[tuple, set[in
                                                       for m in q["metrics"].values())
                             for q in rows[clip].get("paired_points", []) if not q["identical"])
             coded = main_rungs.get((family, kind, clip), set())
-            below = lower_rung(min(coded), manifest["ladders"][(family, kind, clip)]) \
-                if unbounded and coded else None
-            if below is not None:
-                out[(family, kind, clip)] = below
+            ladder = manifest["ladders"][(family, kind, clip)]
+            if not unbounded or not coded:
+                continue
+            # below main's lowest point; at the ladder's foot, above its highest (two points
+            # give the concave secant's bound below the lower one)
+            extra = lower_rung(min(coded), ladder)
+            if extra is None and len(coded) == 1:
+                extra = min((r for r in ladder if r > max(coded)), default=None)
+            if extra is not None:
+                out[(family, kind, clip)] = extra
     return out
 
 

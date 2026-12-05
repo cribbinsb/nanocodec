@@ -680,13 +680,16 @@ the complete plan (`curvecheck.py expected`: every clip, preset, key schedule an
 approved baseline), whose commits are not exactly HEAD and the merge base, or whose binaries
 are not the build cache's builds of them. *Tail rule* (constants at the top of the tool), on
 every coded rung (a follow-up adds evidence, never replaces the drawn rung's): each pair is
-the interval curvecheck proves from both sides' figures or bounds (exactly 0 for the two
-builds' identical latest successful streams; never the end chord), judged by its upper bound:
+the candidate's rate over main's at equal quality from the two builds' own points in the run
+(interpolated between main's points; outside them only proven bounds: dominance, and with two
+points the concave secant; curvecheck codes main alone at a neighbouring rung where a pair has
+no upper bound; exactly 0 for identical latest successful streams), judged by its upper bound:
 no rung's J above +10 %, no clip above +5 % in two or more families, no single metric above
 +15 % at one rung, mean over clip-family observations at most +0.5 %. A proven breach is named
 as one; a pair whose interval straddles a limit, or a malformed one, is unresolved and
 refused. Evidence measured on an older main counts only when main has since changed no
-stream-capable path. `selftest --json OUT` pairs a result's main side with itself through
+stream-capable path and none of what the evidence is planned or judged with (the clip subset,
+curvecheck, report, bdj, pchip, preset_identity, the fairness record). `selftest --json OUT` pairs a result's main side with itself through
 curvecheck's pairing (must pass). The owner's `--owner-override` passes it too, logged in
 `run/benchmark-evidence/overrides.log` with what it would have refused;
 `Accepted-outlier: <clip> <codec> <reason>` lines are allowed only with that override.

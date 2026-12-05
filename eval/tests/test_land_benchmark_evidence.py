@@ -499,3 +499,34 @@ def test_main_alone_is_coded_below_where_a_pair_has_no_upper_bound(psnr_only):
     key = ("nanocodec-h264@fast", cc.KEYED, "c")
     assert cc.pending_support(result, manifest, {key: {500}}) == {key: 300}
     assert cc.pending_support(result, manifest, {key: {300, 500}}) == {}  # no rung below
+
+
+def test_main_changing_the_clip_subset_or_a_judging_tool_invalidates_the_record(gate):
+    """Astra 2026-12-05 (3rd review, 1): evidence for yesterday's plan does not land after
+    main changes what the plan or the judgement is made with."""
+    for name, path in (("subset", "eval/clipset/fast-subset.json"),
+                       ("scorer", "eval/nceval/bdj.py")):
+        tree = change(gate, f"before-{name}", f"crates/nc-h264/src/{name}.rs")
+        record(gate, tree, curvecheck_json(gate, tree))
+        commit_on_integ(gate, path)
+        [result] = land(gate, [tree])
+        assert result.returncode != 0 and "main changed what the evidence is planned or " \
+            "judged with" in result.stdout, (name, result.stdout)
+
+
+def test_inverted_or_inconsistent_figures_are_malformed():
+    """Astra 2026-12-05 (3rd review, 2)."""
+    for figure in ({"j": None, "low": 28.118, "high": 0.0}, {"j": 5.0, "low": 6.0, "high": 7.0}):
+        rows = point(None, figure=figure)
+        assert "malformed" in evidence.tail_failures("h264", {"f": {"c": rows}})[0], figure
+
+
+def test_paired_rungs_must_match_the_coded_rungs(gate):
+    tree = change(gate, "lost-rung", "crates/nc-h264/src/lib.rs")
+    run = curvecheck_json(gate, tree)
+    full = json.loads(run.read_text())
+    row = full["families"]["nanocodec-h264@fast"]["clips"][CLIPS[0]]
+    row["points"].append({"rung": 800, "windows": {str(w): {} for w in WINDOWS}})
+    run.write_text(json.dumps(full))  # the drawn rung 500 paired, the follow-up 800 not
+    done = tool(gate, tree, "record", "--json", str(run))
+    assert done.returncode != 0 and "paired rungs [500], coded rungs [500, 800]" in done.stderr
