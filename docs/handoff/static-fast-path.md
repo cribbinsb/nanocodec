@@ -150,3 +150,39 @@ than the work they saved.
   halo / copy map / trial journal (deleted, -590 lines); a skip run's unwritten members count
   as copies (`after_run > 0`), so a flush never turns a verdict and main's run-decline rule
   (fd61f484f) applies under the refined rule too.
+- Cost after ae10f5bbd (release, one binary on vs off, veryfast 60 frames): crowd17 whole
+  -0.03 % (T0 +0.32, T1 -0.54, T2 -0.17), mot20 -1.12 %, otw283 -17.15 % (T0 -19.6 %).
+  Fast loops on vs off: veryfast -1.93 [-3.72, -0.56] (dJ -0.32 %, -4.61 %), faster -0.60
+  [-2.12, +0.45], fast -0.01 [-0.93, +0.73], medium -0.11 [-1.40, +0.86]. Off = main
+  (preset_identity 387/387).
+
+## Step 4: candidate fdca357a2 (on main a5dd00e91; switch on at veryfast and faster)
+
+- Box checks: clippy, 2183 tests, landing conformance H.264 61/61, static_recovery pass;
+  preset_identity vs main 369/387 (the 18 that differ: H.264 veryfast and faster only).
+- Curve check (same tree on main 9af6fdda1, `cc-e058.log`): every H.264 preset FAILs the
+  2026-12-02 baseline including untouched ones (main's own regression: lightning_safety,
+  epic_kitchens_p11). Candidate - main: veryfast -0.73 % [-1.22, -0.31], faster -0.73 %
+  [-1.19, -0.25]; veryfast paired on the early test's loss clips: vcd2_38ab396 -1.12,
+  hustadvika -4.26, st_johannes -0.22.
+- Local sized screen veryfast: IMPROVES THE FRONT, dJ -0.24 %, dCPU -0.73 %, score -0.49
+  [-0.95, -0.03] over 62 clips (time and instructions agree). Worst clips:
+  pool_fit_lowlight_pp22_093_540p dCPU +8.9 %, pool_fit_pan_jaad_0202_540p +6.2 %.
+
+## Moving candidates (4c56dcdf5, on top of the candidate; not in the review range)
+
+The fast path's rule at a leaf's moving P_Skip vector (`refined_moving_skip`: analysis vector
+within a sample, prediction by the codec, refined cells at the candidate's SAD and
+prediction sum, 4x4 reject bound, chroma bounds). v1 without a pre-reject: veryfast fast
+loop -1.21 [-3.10, +0.29] (dJ -0.40 %, instructions -2.32 %) against -1.93 without it. With
+the search-SAD pre-reject (MOVING_SAD_MARGIN 2), release frame_cost against the candidate:
+pan_jaad_0202 whole +4.6 %, crowd17 +2.3 %, lowlight_pp22_093 +1.3 %: most macroblocks pass
+the gates, are predicted and measured, and fail; the few accepts save little.
+Attribution (pan, T0): `static_skip_test` +195 k, `luma_cell_rows` +131 k, the quad-max
+kernel +161 k, `aggregated_block` +92 k, `refined_limit_at` +77 k (derived per call: cache it
+per frame), skip-vector derivation +44 k. Not worth landing as is.
+The two flagged clips' cost in the candidate is not from moving candidates (adding them
+makes both worse): it is the early test's zero-vector copies the refined rule refuses; on the
+dark clip the refined rule's luma term (`analysis.refined_luma`) is the likely binding term
+(the audit showed the luma and drift terms remove half of crowd17's early-test copies).
+Next: measure which term refuses there before any change (a quality guard, not a speed knob).
