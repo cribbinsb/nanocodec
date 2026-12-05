@@ -74,6 +74,7 @@ impl RateController {
         share: &LayerShare,
     ) -> u32 {
         self.begin_frame(index, share);
+        self.current_inherited = layer.layer == 0;
         if key {
             self.begin_key(index);
         } else if let Some(still) = hint.static_fraction {
@@ -171,7 +172,7 @@ impl RateController {
                     Some(q.saturating_add(seed_offset).min(self.settings.max));
             }
         } else {
-            if self.stats.frames <= self.first_key_refine_frame {
+            if self.first_key_refine_due() {
                 self.startup_max_cam = self
                     .startup_max_cam
                     .max(hint.motion.map_or(0., |m| m.camera_motion));

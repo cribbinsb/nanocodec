@@ -143,7 +143,7 @@ param_group! {
             "rate control: QP units finer than the first key that the refinement frame (`rate.first_key_refine_frame`) codes its well-predicted blocks at, per block by motion-compensation goodness (0 = off): higher re-sends more of the first key's lost detail",
         // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
         first_key_refine_frame: 2.0, [1.0, 4.0],
-            "rate control, with `rate.first_key_refine_qp`: which inter frame refines the first key (1 = frame 1; 2 = frame 2, after an ordinary frame 1; 3 = split: the surest blocks on frame 1, the remaining consistent ones on frame 2)",
+            "rate control, with `rate.first_key_refine_qp`: which inter frame refines the first key (1 = frame 1; 2 = frame 2, after an ordinary frame 1; 3 = split: the surest blocks on frame 1, the remaining consistent ones on frame 2); a layered stream refines on the first base-layer (T0) frames from there, the frames later frames predict from",
         first_key_refine_from: 0.5, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: per-block MC goodness below which refinement weight is 0",
         first_key_refine_full: 0.85, [0.0, 1.0],

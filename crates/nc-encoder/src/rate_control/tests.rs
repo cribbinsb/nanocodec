@@ -1046,6 +1046,43 @@ fn r2_respects_spatial_min_inter_quantizer_and_skips_recode_learning() {
     let _ = model_before_r2;
 }
 
+/// The refinement pass each of the first `frames` frames is offered, the key
+/// first, each at `position(index)`.
+fn refine_passes(frames: u64, position: impl Fn(u64) -> LayerPosition) -> Vec<Option<u8>> {
+    let mut r = controller_with(500_000, R2_ON);
+    (0..frames)
+        .map(|index| {
+            r.select(index == 0, index, HINT, position(index), &LayerShare::WHOLE);
+            let pass = r.first_key_refine_pass().filter(|_| index > 0);
+            r.feedback(if index == 0 { 120_000 } else { 15_000 });
+            pass
+        })
+        .collect()
+}
+
+#[test]
+fn the_first_key_is_refined_on_a_frame_later_frames_predict_from() {
+    // Flat: the configured frame 2.
+    let flat = refine_passes(9, |_| LayerPosition::FLAT);
+    assert_eq!(
+        flat,
+        [None, None, Some(0), None, None, None, None, None, None]
+    );
+    // L1T3 from the key: frames 1-3 are T2, T1, T2; the T0 frame 4 refines.
+    let l1t3 = LayerPosition {
+        layer: 0,
+        layers: 3,
+        position: 0,
+        period: 4,
+    }
+    .cycle();
+    let layered = refine_passes(9, |index| l1t3[(index % 4) as usize]);
+    assert_eq!(
+        layered,
+        [None, None, None, None, Some(0), None, None, None, None]
+    );
+}
+
 #[test]
 fn periodic_key_cap_lifts_on_fixed_camera() {
     let mut r = controller_with(
