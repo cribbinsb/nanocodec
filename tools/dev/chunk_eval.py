@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""One sampled evaluation of a whole chunk of changes against a base arm, over every codec, every
+shipped rung, every rate of the ladder and every content class at once (owner, 2026-12-05: "test
+big chunks and judge if overall better"; the axes are not independent, so the full grid is not
+needed).
+
+    python3 tools/dev/chunk_eval.py run --arm main --binary BIN
+    python3 tools/dev/chunk_eval.py run --arm chunk1 --binary BIN \
+        [--param [CODEC,CODEC:]name=value ...] [--cells fastest]
+    python3 tools/dev/chunk_eval.py judge --base main --arm chunk1 [--cells fastest] [--json OUT]
+
+- **The draw (fixed, `SEED`, recorded in ROOT/draw.json):** CLIPS clips of the graded dev pool
+  (`fit_gate.clip_entries`), taken round robin over the content classes in the order of the
+  SHA-256 of seed and name (every class in proportion, nobody picks). Each clip is assigned
+  CELLS_PER_CLIP (codec, rung) cells by a rotation over the shuffled list of every shipped rung
+  of every codec (`eval/configs/front_k.json`), so each cell gets about the same number of clips
+  and each clip sees several codecs. The same seed is used for every chunk, so arms of later
+  chunks compare with earlier ones.
+- **An arm** is one build and its parameters (a `CODECS:` prefix limits one to those codecs) over
+  the draw's cells (`--cells fastest`: each codec's fastest rung only). It is one run directory
+  (ROOT/<arm>) in pool_ab's shape: the benchmark's CBR jobs on the full ladder at the screens'
+  short window, coded on the build box (pool_ab.encode_on_box), scored on this PC's GPU
+  (pool_ab.score, `--priority landing`). Arms are coded once and judged against any other arm.
+- **CPU (instructions):** the first cell of every clip (COUNTED_CELL) is coded again on this PC's
+  general cores under `perf stat -e instructions:u` (localscreen's fast loop, a separate run
+  directory ROOT/<arm>-count); each count's stream must equal the box's (determinism, checked).
+  A cell's dCPU is the log ratio of its ladder's instructions; uncounted cells take their
+  (codec, rung) mean: the CPU change of a change is mostly per rung, its quality change per clip.
+- **Judge:** per cell the screens' BD-J (devscreen.clip_quality, the benchmark's view rules) and
+  dCPU, score = dJ + k·dCPU (k the rung's front slope). One overall mean with a 95 % interval by
+  a clip bootstrap; marginals per codec, rung and class; outlier cells (|score| beyond
+  OUTLIER_SD sd of all cells). Every planned cell without a figure is named (fail loud).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tools" / "dev"))
+import pool_ab  # noqa: E402  (sets the eval and bench paths)
+from pool_ab import devscreen, fit_gate, localscreen  # noqa: E402
+
+ROOT = pool_ab.DATA / "scratch" / "chunk1" / "chunk-eval"
+FRONT_K = REPO / "eval" / "configs" / "front_k.json"
+SEED = "chunk-eval-2026-12-05"
+CLIPS = 75
+CELLS_PER_CLIP = 3
+#: The cell of each clip whose encodes are also counted (`instructions`).
+COUNTED_CELL = 0
+#: PC CPUs for the counts (the general cores, away from the timing cores' L3).
+COUNT_WORKERS = 12
+OUTLIER_SD = 3.0
+BOOTSTRAP = 4000
+#: The rungs from fastest to slowest (a codec ships a contiguous run of them).
+LADDER = ("veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
+JUSTIFY = "chunk_eval.py: one sampled whole-chunk evaluation arm (all codecs, all rungs)"
+
+
+def front_k() -> dict[str, dict[str, dict]]:
+    return json.loads(FRONT_K.read_text())["rungs"]
+
+
+def all_cells() -> list[tuple[str, str]]:
+    """Every shipped (codec, rung), fastest first within a codec."""
+    return [(codec, rung) for codec, rungs in sorted(front_k().items())
+            for rung in LADDER if rung in rungs]
+
+
+def fastest(cells: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    first: dict[str, str] = {}
+    for codec, rung in cells:
+        first.setdefault(codec, rung)
+    return set(first.items())
+
+
+def ranked(names: list[str]) -> list[str]:
+    return sorted(names, key=lambda n: hashlib.sha256(f"{SEED}|{n}".encode()).hexdigest())
+
+
+def make_draw() -> dict:
+    """The fixed draw (module doc)."""
+    pool = {c["name"]: c for c in fit_gate.clip_entries(None)}
+    by_class: dict[str, list[str]] = {}
+    for name in ranked(list(pool)):
+        by_class.setdefault(pool[name]["content_class"] or "", []).append(name)
+    clips: list[str] = []
+    while len(clips) < min(CLIPS, len(pool)):
+        for names in by_class.values():
+            if names and len(clips) < CLIPS:
+                clips.append(names.pop(0))
+    cells = ranked([f"{c}@{r}" for c, r in all_cells()])
+    assignment = {clip: [cells[(CELLS_PER_CLIP * i + j) % len(cells)]
+                         for j in range(CELLS_PER_CLIP)] for i, clip in enumerate(clips)}
+    return {"seed": SEED, "pool": len(pool), "cells": len(cells),
+            "clips": {c: {"class": pool[c]["content_class"], "cells": assignment[c]}
+                      for c in clips}}
+
+
+def draw() -> dict:
+    """The recorded draw; made once, then read, so every later arm codes the same cells."""
+    path = ROOT / "draw.json"
+    if not path.exists():
+        ROOT.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(make_draw(), indent=1) + "\n")
+    return json.loads(path.read_text())
+
+
+def cell_clips(d: dict, only: str | None) -> dict[tuple[str, str], list[str]]:
+    """{(codec, rung): its clips} of the draw, every cell or the fastest rungs' (`only`)."""
+    keep = fastest(all_cells()) if only == "fastest" else None
+    out: dict[tuple[str, str], list[str]] = {}
+    for clip, entry in d["clips"].items():
+        for cell in entry["cells"]:
+            codec, rung = cell.split("@")
+            if keep is None or (codec, rung) in keep:
+                out.setdefault((codec, rung), []).append(clip)
+    return out
+
+
+def params_for(codec: str, specs: list[str]) -> list[str]:
+    """The `--param` values that apply to `codec` (`CODECS:name=value` limits one)."""
+    out = []
+    for spec in specs:
+        codecs, sep, value = spec.rpartition(":")
+        if not sep or codec in codecs.split(","):
+            out.append(value)
+    return out
+
+
+def make_arm(name: str, binary: Path, specs: list[str], only: str | None) -> Path:
+    """The arm's run directory: the base-family jobs of every cell (devscreen.screen_jobs), its
+    build inside the run, its clips linked."""
+    run = ROOT / name
+    if (run / "jobs.json").exists():
+        return run
+    d = draw()
+    pool = {c["name"]: c for c in pool_ab.pool_clips(devscreen.SHORT)}
+    used = sorted({c for clips in cell_clips(d, only).values() for c in clips})
+    missing = [pool[c] for c in used
+               if not (fit_gate.DEV_CLIPS / f"{c}.yuv.zst").exists()]
+    if missing:
+        devscreen.make_clips(missing)
+    (run / "stage" / "clips").mkdir(parents=True)
+    (run / "series" / localscreen.SERIES).mkdir(parents=True)
+    (run / "bin").mkdir()
+    sha = devscreen.fleet.sha256(binary)
+    built = run / "bin" / f"nanocodec-{sha[:12]}"
+    shutil.copy2(binary, built)
+    jobs = []
+    for (codec, rung), clips in sorted(cell_clips(d, only).items()):
+        entries = [pool[c] for c in clips]
+        for job in devscreen.screen_jobs(codec, rung, [], params_for(codec, specs), entries):
+            if job["family"].endswith(devscreen.CAND_SUFFIX):
+                continue
+            job = pool_ab.window(job, pool[job["input"]]["frames_available"])
+            jobs.append({**job, "id": f"{name}/{job['id']}",
+                         "argv": [f"{{BIN}}/{built.name}", *job["argv"][1:]],
+                         "binary_source": str(built), "binary_sha256": sha,
+                         "cell": f"{codec}@{rung}"})
+    (run / "jobs.json").write_text(json.dumps(jobs, indent=0) + "\n")
+    for clip in used:
+        (run / "stage" / "clips" / f"{clip}.yuv.zst").symlink_to(
+            fit_gate.DEV_CLIPS / f"{clip}.yuv.zst")
+    (run / "arm.json").write_text(json.dumps({
+        "arm": name, "binary": str(binary), "binary_sha256": sha, "params": specs,
+        "cells": only or "all", "encodes": len(jobs), "clips": len(used)}, indent=1) + "\n")
+    return run
+
+
+def make_count_run(run: Path) -> Path:
+    """The counted subset (COUNTED_CELL of every clip) as its own run for the PC's fast loop."""
+    count = run.parent / f"{run.name}-count"
+    if (count / "jobs.json").exists():
+        return count
+    d = draw()
+    counted = {(c, e["cells"][COUNTED_CELL]) for c, e in d["clips"].items()}
+    jobs = [j for j in localscreen.jobs_of(run) if (j["input"], j["cell"]) in counted]
+    (count / "stage" / "clips").mkdir(parents=True)
+    (count / "series" / localscreen.SERIES).mkdir(parents=True)
+    for clip in sorted({j["input"] for j in jobs}):
+        (count / "stage" / "clips" / f"{clip}.yuv.zst").symlink_to(
+            fit_gate.DEV_CLIPS / f"{clip}.yuv.zst")
+    (count / "jobs.json").write_text(json.dumps(jobs, indent=0) + "\n")
+    return count
+
+
+def count_instructions(run: Path) -> None:
+    """The counted subset coded on this PC under perf (localscreen's fast loop, capped scope)."""
+    if not localscreen.jobs_of(run):
+        return
+    done = subprocess.run(localscreen.fastloop_command(run, COUNT_WORKERS), cwd=REPO)
+    if done.returncode:
+        raise SystemExit(f"{run.name}: the instruction fast loop failed (exit {done.returncode})")
+    shutil.rmtree(localscreen.series_dir(run) / "streams", ignore_errors=True)
+
+
+def run(a) -> None:
+    run_dir = make_arm(a.arm, a.binary, a.param, a.cells)
+    count_dir = make_count_run(run_dir)
+    jobs = localscreen.jobs_of(run_dir)
+    clips = [c for c in pool_ab.pool_clips(devscreen.SHORT)
+             if c["name"] in {j["input"] for j in jobs}]
+    print(f"plan: arm {a.arm}: {len(jobs)} encodes over {len(clips)} clips on the build box, "
+          f"{len(localscreen.jobs_of(count_dir))} counted on this PC; scored here "
+          f"(about {len(jobs) * pool_ab.SCORE_S_PER_STREAM / 60:.0f} min when free)", flush=True)
+    failures: list[BaseException] = []
+
+    def counts() -> None:
+        try:
+            count_instructions(count_dir)
+        except BaseException as why:  # noqa: BLE001 (reported below)
+            failures.append(why)
+    counter = threading.Thread(target=counts)
+    counter.start()
+    pool_ab.encode_on_box(run_dir, clips, devscreen.SHORT, a.expect_minutes, "landing",
+                          justify=JUSTIFY)
+    pool_ab.score(run_dir, "landing", root=ROOT)
+    counter.join()
+    if failures:
+        raise SystemExit(f"{a.arm}: counting failed: {failures[0]}")
+    check_arm(run_dir, count_dir)
+    print(f"arm {a.arm}: coded, scored and counted", flush=True)
+
+
+def check_arm(run: Path, count: Path) -> None:
+    """Every planned encode has a stream and a score; every counted one a count whose stream is
+    the box's (fail loud)."""
+    coded = {r["id"]: r for r in localscreen.read_records(
+        localscreen.series_dir(run) / "encodes.jsonl") if "stream_sha256" in r}
+    scored = pool_ab.scored_ids(run)
+    planned = [j["id"] for j in localscreen.jobs_of(run)]
+    lacking = [i for i in planned if i not in coded or i not in scored]
+    counted = {r["id"]: r for r in localscreen.read_records(
+        localscreen.series_dir(count) / "encodes.jsonl") if "instructions" in r}
+    uncounted = [j["id"] for j in localscreen.jobs_of(count) if j["id"] not in counted]
+    differ = [i for i, r in counted.items()
+              if i in coded and r["stream_sha256"] != coded[i]["stream_sha256"]]
+    if lacking or uncounted or differ:
+        raise SystemExit(f"{run.name}: {len(lacking)} encodes without stream or score "
+                         f"({lacking[:5]}), {len(uncounted)} without a count ({uncounted[:5]}), "
+                         f"{len(differ)} counts whose stream differs from the box's "
+                         f"({differ[:5]})")
+
+
+def arm_points(name: str) -> dict[str, dict]:
+    """{(cell, job id without the arm): point} of an arm."""
+    run = ROOT / name
+    points = devscreen.load_points(run)
+    if not points:
+        raise SystemExit(f"{name}: no points (refused by the report's checks)")
+    cells = {j["id"]: j["cell"] for j in localscreen.jobs_of(run)}
+    return {i.split("/", 1)[1]: {**p, "cell": cells[i]} for i, p in points.items()}
+
+
+def arm_counts(name: str) -> dict[str, int]:
+    """{job id without the arm: instructions}."""
+    path = localscreen.series_dir(ROOT / f"{name}-count") / "encodes.jsonl"
+    return {r["id"].split("/", 1)[1]: r["instructions"]
+            for r in localscreen.read_records(path) if "instructions" in r}
+
+
+def cell_table(base: str, arm: str, only: str | None) -> tuple[list[dict], dict]:
+    """Per (clip, cell): dJ (%), dCPU (%, counted or the rung's mean) and the score."""
+    d = draw()
+    b, c = arm_points(base), arm_points(arm)
+    bc, cc = arm_counts(base), arm_counts(arm)
+    ks = front_k()
+    rows, missing = [], {}
+    for (codec, rung), clips in sorted(cell_clips(d, only).items()):
+        family = f"nanocodec-{codec}@{rung}"
+        cand = family + devscreen.CAND_SUFFIX
+        points = {f"b|{i}": p for i, p in b.items() if p["family"] == family}
+        points.update({f"c|{i}": {**p, "family": cand} for i, p in c.items()
+                       if p["family"] == family})
+        quality, _ = devscreen.clip_quality(points, family, cand)
+        for clip in clips:
+            ids = [i for i, p in c.items() if p["family"] == family and p["input"] == clip]
+            row = {"clip": clip, "class": d["clips"][clip]["class"] or "", "codec": codec,
+                   "rung": rung, "k": ks[codec][rung]["k"]}
+            if ids and all(i in bc and i in cc for i in ids):
+                row["dcpu_pct"] = devscreen.pct(math.log(sum(cc[i] for i in ids)
+                                                         / sum(bc[i] for i in ids)))
+            if isinstance(quality.get(clip), float):
+                row["dj_pct"] = devscreen.pct(quality[clip])
+                rows.append(row)
+            else:
+                missing[f"{clip} {codec}@{rung}"] = quality.get(clip, "no points")
+    by_rung: dict[tuple[str, str], list[float]] = {}
+    for r in rows:
+        if "dcpu_pct" in r:
+            by_rung.setdefault((r["codec"], r["rung"]), []).append(r["dcpu_pct"])
+    for r in rows:
+        if "dcpu_pct" not in r:
+            counted = by_rung.get((r["codec"], r["rung"]))
+            if not counted:
+                missing[f"{r['clip']} {r['codec']}@{r['rung']}"] = "no count on its rung"
+                continue
+            r["dcpu_pct"], r["dcpu_from"] = float(np.mean(counted)), "rung mean"
+        r["score"] = r["dj_pct"] + r["k"] * r["dcpu_pct"]
+    return [r for r in rows if "score" in r], missing
+
+
+def bootstrap(rows: list[dict], key: str = "score") -> tuple[float, float, float]:
+    """Mean of `key` over the rows and its 95 % interval, resampling clips (a clip's cells move
+    together)."""
+    by_clip: dict[str, list[float]] = {}
+    for r in rows:
+        by_clip.setdefault(r["clip"], []).append(r[key])
+    groups = list(by_clip.values())
+    mean = float(np.mean([v for g in groups for v in g]))
+    if len(groups) < 2:
+        return mean, math.nan, math.nan
+    rng = np.random.default_rng(int(hashlib.sha256(SEED.encode()).hexdigest()[:8], 16))
+    sums = np.array([sum(g) for g in groups])
+    sizes = np.array([len(g) for g in groups])
+    picks = rng.integers(0, len(groups), size=(BOOTSTRAP, len(groups)))
+    means = sums[picks].sum(axis=1) / sizes[picks].sum(axis=1)
+    return mean, float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
+
+
+def line(label: str, rows: list[dict]) -> dict:
+    score, low, high = bootstrap(rows)
+    better = sum(r["score"] < 0 for r in rows)
+    out = {"label": label, "cells": len(rows), "dj_pct": float(np.mean([r["dj_pct"] for r in rows])),
+           "dcpu_pct": float(np.mean([r["dcpu_pct"] for r in rows])), "score": score,
+           "low": low, "high": high, "better": better, "worse": len(rows) - better}
+    print(f"{label:24} {out['cells']:4} {out['dj_pct']:+7.2f} {out['dcpu_pct']:+7.2f} "
+          f"{score:+7.2f} [{low:+6.2f}, {high:+6.2f}] {better:4}/{out['worse']:<4}")
+    return out
+
+
+def judge(a) -> dict:
+    rows, missing = cell_table(a.base, a.arm, a.cells)
+    if missing:
+        print(f"{len(missing)} cells without a figure:")
+        for cell, why in sorted(missing.items()):
+            print(f"  {cell}: {str(why)[:160]}")
+    print(f"{a.arm} against {a.base}: score = dJ + k·dCPU (%), 95 % interval by clip bootstrap")
+    print(f"{'':24} {'cells':>4} {'dJ':>7} {'dCPU':>7} {'score':>7} {'interval':>16} better/worse")
+    out = {"base": a.base, "arm": a.arm, "missing": missing, "rows": rows,
+           "overall": line("OVERALL", rows), "codecs": [], "rungs": [], "classes": [],
+           "codec_rungs": []}
+    for codec in sorted({r["codec"] for r in rows}):
+        out["codecs"].append(line(f"codec {codec}", [r for r in rows if r["codec"] == codec]))
+    for rung in LADDER:
+        if any(r["rung"] == rung for r in rows):
+            out["rungs"].append(line(f"rung {rung}", [r for r in rows if r["rung"] == rung]))
+    for name in sorted({r["class"] for r in rows}):
+        out["classes"].append(line(f"class {name or '-'}", [r for r in rows if r["class"] == name]))
+    for codec, rung in all_cells():
+        cell = [r for r in rows if r["codec"] == codec and r["rung"] == rung]
+        if cell:
+            out["codec_rungs"].append(line(f"{codec}@{rung}", cell))
+    sd = float(np.std([r["score"] for r in rows], ddof=1)) if len(rows) > 1 else math.nan
+    mean = out["overall"]["score"]
+    out["outliers"] = [r for r in rows if abs(r["score"] - mean) > OUTLIER_SD * sd]
+    print(f"outlier cells (|score - mean| > {OUTLIER_SD} sd = {OUTLIER_SD * sd:.2f}):")
+    for r in out["outliers"]:
+        print(f"  {r['clip']} {r['codec']}@{r['rung']} ({r['class']}): dJ {r['dj_pct']:+.2f} "
+              f"dCPU {r['dcpu_pct']:+.2f} score {r['score']:+.2f}")
+    print("worst 10 cells:")
+    for r in sorted(rows, key=lambda r: -r["score"])[:10]:
+        print(f"  {r['clip']} {r['codec']}@{r['rung']} ({r['class']}): dJ {r['dj_pct']:+.2f} "
+              f"dCPU {r['dcpu_pct']:+.2f} score {r['score']:+.2f}")
+    if a.json:
+        a.json.write_text(json.dumps(out, indent=1, default=float) + "\n")
+    return out
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    r = sub.add_parser("run", help="code, score and count one arm")
+    r.add_argument("--arm", required=True)
+    r.add_argument("--binary", type=pool_ab.binary_arg, required=True)
+    r.add_argument("--param", action="append", default=[],
+                   help="[CODEC,CODEC:]name=value, on every cell (of those codecs)")
+    r.add_argument("--expect-minutes", type=int, default=12)
+    j = sub.add_parser("judge", help="one arm against another")
+    j.add_argument("--base", required=True)
+    j.add_argument("--arm", required=True)
+    j.add_argument("--json", type=Path)
+    for q in (r, j):
+        q.add_argument("--cells", choices=["fastest"], help="only each codec's fastest rung")
+    a = p.parse_args(argv)
+    if a.command == "run":
+        run(a)
+    else:
+        judge(a)
+
+
+if __name__ == "__main__":
+    main()
