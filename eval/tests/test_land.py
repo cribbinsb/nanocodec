@@ -221,6 +221,8 @@ def test_rust_checks_build_from_the_slot_checkout_rewriting_only_changed_files(t
     tmp, repo, env = toy
     (repo / "tools/dev/land_scope.py").write_text(
         'print("rust nanocodec-a\\ntouched nanocodec-a\\npython\\nshell")\n')
+    # not this test's subject: crates the evidence gate does not know count as every codec's
+    (repo / "tools/dev/land_benchmark_evidence.py").write_text("import sys\nsys.exit(0)\n")
     for crate in ("a", "b"):
         (repo / f"crates/{crate}/src").mkdir(parents=True)
         (repo / f"crates/{crate}/src/lib.rs").write_text(f"// {crate}\n")

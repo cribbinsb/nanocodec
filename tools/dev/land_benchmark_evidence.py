@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Benchmark evidence: land.sh lands a stream-changing change only with a passing curve check
-on the benchmark history clips, recorded for its exact identity.
+"""Benchmark evidence: land.sh lands a stream-changing change only with a complete, paired
+curve check on the benchmark history clips that passes the tail rule, recorded for its exact
+identity, or with an identity proof for an `Exact:` change.
 
     python3 tools/dev/land_benchmark_evidence.py record --json OUT [--json OUT2 ...]
+    python3 tools/dev/land_benchmark_evidence.py record-exact
     python3 tools/dev/land_benchmark_evidence.py check [--head SHA] [--generated SHA
                                                         --generated-copy OUTPUT=SOURCE...]
     python3 tools/dev/land_benchmark_evidence.py override --reason TEXT [--head SHA] ...
     python3 tools/dev/land_benchmark_evidence.py codecs [--head SHA] ...
+    python3 tools/dev/land_benchmark_evidence.py selftest --json OUT
 
 (each takes --target, default $NC_LAND_TARGET or main)
 
@@ -14,41 +17,62 @@ Why (owner, 2026-12-05): twice in two weeks a change looked good on the dev pool
 and was badly worse on the benchmark history clips (+14..+18 % on drone clips inside a pool
 mean of -1.15 %). Promises to "check the benchmark clips" did not hold; this gate does.
 
-**Which codecs** (`codecs`): the paths changed by the change's commits, leaving out commits
-whose message has an `Exact:` line (land_priced.py's: streams identical): a codec crate
-(crates/nc-<codec>/) or its presets (crates/nc-encoder/presets/<codec>/) need that codec; the
-shared engine (nc-encoder, nc-analysis, nc-dsp, nc-common) needs all six. Tests, benches,
-examples, fuzz targets and Markdown in those crates, and everything outside them, are exempt.
+**Which codecs** (`codecs`): from the paths the change's commits touch. A codec crate
+(crates/nc-<codec>/) or its preset directory needs that codec; every other crate the CLI
+links (nc-encoder, nc-analysis, nc-dsp, nc-common, nc-cli, nc-rtp, nanocodec, and any crate
+not known here), a preset file outside a codec directory, a root build input (Cargo.toml,
+Cargo.lock, rust-toolchain.toml, .cargo/, presets/: chart_refresh.BUILD_INPUTS) and the
+benchmark's encoder command record (docs/benchmark-fairness.toml) need all six. Exempt:
+tests, benches, examples, fuzz targets and Markdown inside crates; crates the benchmark's
+binary does not link (NO_STREAM_CRATES); everything else (tooling, docs, eval configs: none
+is read by the published encoder command).
 
-**The evidence** is `python3 -m nceval.curvecheck run --commit HEAD --main <merge base>
---codec C --baseline 2026-12-02 --all --json OUT`, once per codec (free, ~5 min each).
-**record** reads each OUT, requires it paired against main (its `main` build) and complete
-(no family with unjudged clips or missing main points), its candidate build the branch's HEAD
-and its main build an ancestor of the merge base (both from the build cache's directory
-names, `builds/<sha8>/`), and stores per codec each clip's paired candidate-minus-main %
-under `<data root>/run/benchmark-evidence/<identity>.json`, keyed by review_record.py's change
-identity: any edit to any commit, its message included, invalidates it.
+**Exact changes:** a commit with an `Exact:` line still needs proof for its codecs: either
+the curve check below, or `record-exact`, which runs tools/dev/preset_identity.py on the
+merge base and HEAD for those codecs (every shipped preset, CBR and fixed QP) and records the
+change only when every stream is identical. (Its configurations are the shipped presets and
+its rates; an option outside them is not proven.)
 
-**check** passes when every codec the change needs has a recorded run for this exact
-identity (same target, base an ancestor of the landing base, same commit identities) and the
-TAIL RULE holds per codec: no clip worse than TAIL_ONE_PCT paired at any family (preset and
-window), no clip worse than TAIL_MULTI_PCT at TAIL_MULTI_FAMILIES or more families, and the
-mean paired delta not above MEAN_LIMIT_PCT. A failure names each clip with its numbers.
+**The evidence** per codec is the command `check` prints (from eval/):
+`python3 -m nceval.curvecheck run --commit HEAD --main BASE --codec C --baseline
+APPROVED_BASELINE --all --json OUT`. **record** accepts it only when: its selection is the
+complete one (every clip, every preset, both key schedules) and its families, clips and
+windows are exactly the plan `curvecheck.py expected` rebuilds from the approved baseline;
+its candidate and main commits are exactly this HEAD and merge base and each binary's SHA-256
+is the build cache's build of that commit (builds/<sha8>/, its COMMIT marker); every
+clip-family observation has its candidate-minus-main figures per coded rung (`paired_points`).
+It stores them under `<data root>/run/benchmark-evidence/<identity>.json` (locked, atomic),
+keyed by review_record.py's change identity: any edit to any commit, message included,
+invalidates it.
+
+**check** passes when every codec the change needs has evidence (or, for Exact-only codecs,
+an identity proof) for this exact identity and target, measured on the landing base itself or
+on a base from which main moved only in paths that cannot change streams; and the TAIL RULE
+holds per codec, on finite figures only (a missing or non-finite pair is a failure for that
+clip, never a skip): no clip worse than TAIL_ONE_PCT paired J at its worst coded rung in any
+family (preset and key schedule), none worse than TAIL_MULTI_PCT in TAIL_MULTI_FAMILIES or more
+families, no single rate point worse than TAIL_METRIC_POINT_PCT on any one metric, and the
+mean of all paired points at most MEAN_LIMIT_PCT. A refusal names each clip with its numbers.
+
+**selftest --json OUT**: the guard on a real result's own main side against itself (every
+stream identical, so every pair is exactly 0): it must pass, and it checks the result's
+coverage. `curvecheck run --commit M --main M` is the end-to-end version (coded twice).
 
 **The owner's override** is land.sh's `--owner-override 'REASON'`, confirmed at a terminal by
 review_record.py's override in the same land.sh run; `override` here logs the reason, what
-`check` would have said and every `Accepted-outlier: <clip> <codec> <reason>` line of the
-change's messages to benchmark-evidence/overrides.log. Those lines are refused without the
-override: an accepted outlier is the owner's call, never an agent's.
+`check` would have said and every `Accepted-outlier: <clip> <codec> <reason>` line to
+benchmark-evidence/overrides.log. Those lines are refused without the override.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
 import getpass
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -58,32 +82,57 @@ from pathlib import Path
 import review_record  # this directory (the script's own, first on sys.path)
 from land_priced import EXACT_PREFIX
 
-#: A clip worse than this (paired %, candidate minus main) at any one family refuses.
+#: A clip worse than this (paired J, percentage points vs main at the same rung) at its worst
+#: coded rung in any one family refuses.
 TAIL_ONE_PCT = 10.0
-#: A clip worse than this at TAIL_MULTI_FAMILIES or more families refuses.
+#: A clip worse than this in TAIL_MULTI_FAMILIES or more families refuses.
 TAIL_MULTI_PCT = 5.0
 TAIL_MULTI_FAMILIES = 2
-#: A codec's mean paired delta over all its paired clips above this refuses.
+#: One metric (PSNR-YUV, VMAF v1 or MS-SSIM) at one rate point worse than this refuses. Same
+#: builds code identical streams, so main-vs-main is exactly 0 (selftest); this bounds a
+#: single-metric collapse the J mean hides. 2026-12-05 chunk1 H.264 (a real regression): its
+#: worst single-metric points were +23 to +24 %, its worst J points +21 %.
+TAIL_METRIC_POINT_PCT = 15.0
+#: A codec's mean paired J over all its paired rate points above this refuses.
 MEAN_LIMIT_PCT = 0.5
+#: The history day the evidence is measured against (the curve check's --baseline).
+APPROVED_BASELINE = "2026-12-02"
 
 CODECS = ("h264", "hevc", "av1", "vp9", "av2", "vvc")
-#: Crates every codec's streams go through.
-SHARED_CRATES = ("nc-encoder", "nc-analysis", "nc-dsp", "nc-common")
-PRESET_DIR = re.compile(r"^crates/nc-encoder/presets/([^/]+)/")
-CRATE_PATH = re.compile(r"^crates/(nc-[^/]+)/")
-#: Paths inside a stream crate that cannot change a stream.
+#: Crates the benchmark's CLI binary does not link (crates/nc-cli/Cargo.toml).
+NO_STREAM_CRATES = ("nc-checkasm", "nc-capi", "nc-web")
+#: Root build inputs (tools/dev/chart_refresh.py BUILD_INPUTS, crates aside) and the
+#: benchmark's own command record: they change every codec's binary or command.
+ALL_CODEC_PATHS = re.compile(
+    r"^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.cargo/|presets/|"
+    r"docs/benchmark-fairness\.toml$)")
+PRESETS = "crates/nc-encoder/presets/"
+CRATE_PATH = re.compile(r"^crates/([^/]+)/")
+#: Paths inside a crate that cannot change a stream.
 NON_STREAM = re.compile(r"^crates/[^/]+/(tests|benches|examples|fuzz)/|\.md$")
-#: The family name curvecheck writes: nanocodec-<codec>@<preset>[~window].
+#: The family name curvecheck writes: nanocodec-<codec>@<preset>[~k600].
 FAMILY_CODEC = re.compile(r"^nanocodec-([a-z0-9]+)@")
-#: A build cache directory (tools/dev/build_cache.py: builds/<first 8 hex of the commit>/).
-CACHE_SHORT = re.compile(r"^[0-9a-f]{8}$")
+#: The complete selection a landing run uses (curvecheck's `selection`).
+COMPLETE_SELECTION = {"preset": None, "all": True, "single_key": True}
 OUTLIER_PREFIX = "Accepted-outlier:"
 OVERRIDE_LOG = "overrides.log"
 SHOWN = review_record.SHOWN_DIGITS
+SHORT = 8  # build cache directory names (tools/dev/build_cache.py SHORT)
 
 
 def evidence_dir() -> Path:
     return review_record.data_root() / "run" / "benchmark-evidence"
+
+
+def builds_root() -> Path:
+    return review_record.data_root() / "charts" / "builds"
+
+
+def tool(env: str, relative: str) -> Path:
+    """A repository tool, from the worktree this runs in (`env` overrides it for tests)."""
+    if os.environ.get(env):
+        return Path(os.environ[env])
+    return Path(review_record.text("rev-parse", "--show-toplevel")) / relative
 
 
 def record_path(identity: str) -> Path:
@@ -101,30 +150,34 @@ def is_exact(text: str) -> bool:
 
 def path_codecs(path: str) -> set[str]:
     """The codecs whose streams a change to `path` can alter."""
+    if ALL_CODEC_PATHS.match(path):
+        return set(CODECS)
     if NON_STREAM.search(path):
         return set()
-    preset = PRESET_DIR.match(path)
-    if preset:
-        return {preset[1]} & set(CODECS)
+    if path.startswith(PRESETS):
+        codec = path[len(PRESETS):].split("/", 1)[0]
+        return {codec} if codec in CODECS else set(CODECS)
     crate = CRATE_PATH.match(path)
-    if not crate:
+    if not crate or crate[1] in NO_STREAM_CRATES:
         return set()
-    if crate[1] in SHARED_CRATES:
-        return set(CODECS)
     codec = crate[1].removeprefix("nc-")
-    return {codec} if codec in CODECS else set()
+    return {codec} if codec in CODECS else set(CODECS)
 
 
-def needed_codecs(change: review_record.Change) -> list[str]:
-    """The codecs the change's non-Exact commits can alter, in CODECS order."""
-    needed: set[str] = set()
+def changed_codecs(old: str, new: str) -> set[str]:
+    return {c for path in review_record.text("diff", "--name-only", "--no-renames", old,
+                                             new).splitlines() for c in path_codecs(path)}
+
+
+def needed_codecs(change: review_record.Change) -> tuple[list[str], list[str]]:
+    """(codecs needing the curve check, codecs touched only by Exact commits: curve check
+    or identity proof), each in CODECS order."""
+    measured: set[str] = set()
+    exact: set[str] = set()
     for commit in change.commits:
-        if is_exact(message(commit)):
-            continue
-        for path in review_record.text("diff", "--name-only", "--no-renames", f"{commit}^1",
-                                       commit).splitlines():
-            needed |= path_codecs(path)
-    return [c for c in CODECS if c in needed]
+        codecs = changed_codecs(f"{commit}^1", commit)
+        (exact if is_exact(message(commit)) else measured).update(codecs)
+    return [c for c in CODECS if c in measured], [c for c in CODECS if c in exact - measured]
 
 
 def outlier_lines(change: review_record.Change) -> list[str]:
@@ -132,114 +185,230 @@ def outlier_lines(change: review_record.Change) -> list[str]:
             if line.strip().startswith(OUTLIER_PREFIX)]
 
 
-def cache_commit(binary: str | None) -> str | None:
-    """The commit a build cache binary (`.../<sha8>/nanocodec`) was built from, or None."""
-    if not binary:
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def cached_build_sha(commit: str) -> str | None:
+    """The SHA-256 of the build cache's binary of `commit` (its COMMIT marker naming it)."""
+    directory = builds_root() / commit[:SHORT]
+    marker, binary = directory / "COMMIT", directory / "nanocodec"
+    if not marker.is_file() or not binary.is_file() or \
+            not commit.startswith(marker.read_text().strip()):
         return None
-    short = Path(binary).parent.name
-    if not CACHE_SHORT.match(short):
-        return None
-    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{short}^{{commit}}"],
+    return sha256(binary)
+
+
+def expected_keys(codec: str) -> dict[str, dict[str, list[int]]]:
+    found = subprocess.run([sys.executable, str(tool("NC_CURVECHECK_TOOL",
+                                                     "tools/bench/curvecheck.py")),
+                            "expected", "--codec", codec, "--baseline", APPROVED_BASELINE],
                            capture_output=True, text=True)
-    return found.stdout.strip() if found.returncode == 0 else None
+    if found.returncode:
+        raise SystemExit(f"refused: the history plan of {codec} could not be rebuilt "
+                         f"(curvecheck.py expected): {found.stderr.strip()[-400:]}")
+    return json.loads(found.stdout)
+
+
+def coverage(run: dict, expected: dict[str, dict[str, list[int]]]) -> list[str]:
+    """Why the run's families, clips and windows are not exactly the expected plan."""
+    families = run.get("families") or {}
+    why = []
+    if set(families) != set(expected):
+        missing = sorted(set(expected) - set(families))
+        extra = sorted(set(families) - set(expected))
+        why.append(f"families differ from the history plan: missing {missing}, extra {extra}")
+    for family in sorted(set(families) & set(expected)):
+        clips = families[family].get("clips") or {}
+        if set(clips) != set(expected[family]):
+            why.append(f"{family}: clips differ from the plan: missing "
+                       f"{sorted(set(expected[family]) - set(clips))}, extra "
+                       f"{sorted(set(clips) - set(expected[family]))}")
+            continue
+        for clip, windows in expected[family].items():
+            for point in clips[clip].get("points") or [{}]:
+                if sorted(int(w) for w in point.get("windows", {})) != sorted(windows):
+                    why.append(f"{family} {clip}: windows {sorted(point.get('windows', {}))} "
+                               f"at rung {point.get('rung')}, the plan's {windows}")
+    return why
+
+
+def run_codec(run: dict, where: str) -> str:
+    matches = [FAMILY_CODEC.match(f) for f in run.get("families") or {}]
+    codecs = {m[1] for m in matches if m}
+    if len(codecs) != 1 or not all(matches) or not codecs <= set(CODECS):
+        raise SystemExit(f"refused: {where} must hold one codec's families "
+                         f"(nanocodec-<codec>@<preset>), found {sorted(codecs) or 'none'}")
+    return codecs.pop()
+
+
+def paired_table(run: dict) -> dict[str, dict[str, list[dict]]]:
+    return {family: {clip: [{"rung": p.get("rung"), "j": p.get("j"),
+                             "metrics": p.get("metrics", {}), "identical": p.get("identical")}
+                            for p in row.get("paired_points", [])]
+                     for clip, row in fam.get("clips", {}).items()}
+            for family, fam in (run.get("families") or {}).items()}
 
 
 def read_run(path: Path, change: review_record.Change) -> tuple[str, dict]:
     """(codec, the stored evidence) of one curvecheck JSON, or SystemExit saying why not."""
     run = json.loads(path.read_text())
-    families = run.get("families") or {}
-    matches = [FAMILY_CODEC.match(f) for f in families]
-    codecs = {m[1] for m in matches if m}
-    if len(codecs) != 1 or not all(matches) or not codecs <= set(CODECS):
-        raise SystemExit(f"refused: {path} must hold one codec's families "
-                         f"(nanocodec-<codec>@<preset>), found {sorted(codecs) or 'none'}")
-    [codec] = codecs
-    if not run.get("main"):
-        raise SystemExit(f"refused: {path} was not paired against main: run it with --main")
-    cand = cache_commit(run.get("candidate"))
-    if cand != change.head:
-        raise SystemExit(f"refused: {path}'s candidate build ({run.get('candidate')}) is not "
-                         f"this branch's HEAD {change.head[:SHOWN]}: run it with --commit "
-                         f"{change.head}")
-    main = cache_commit(run.get("main"))
-    if main is None or not review_record.is_ancestor(main, change.base):
-        raise SystemExit(f"refused: {path}'s main build ({run.get('main')}) is not a cached "
-                         f"build of an ancestor of the merge base {change.base[:SHOWN]}: run it "
-                         f"with --main {change.base}")
-    incomplete = [f"{name} ({', '.join(fam.get('not_judged', []) + fam.get('main_missing', []))})"
-                  for name, fam in families.items()
-                  if fam.get("not_judged") or fam.get("main_missing") or not fam.get("clips")]
-    if incomplete:
-        raise SystemExit(f"refused: {path} is incomplete (unjudged clips or missing main "
-                         f"points): {'; '.join(incomplete)}: let curvecheck finish its "
-                         "follow-ups, then record it")
-    paired = {name: {clip: row.get("paired") for clip, row in fam["clips"].items()}
-              for name, fam in families.items()}
-    return codec, {"json": str(path.resolve()),
-                   "json_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                   "candidate": run.get("candidate"), "main": run.get("main"),
-                   "main_commit": main, "baseline": run.get("baseline"), "paired": paired}
+    codec = run_codec(run, str(path))
+    redo = f"run the command land.sh printed (curvecheck run --commit {change.head} --main " \
+           f"{change.base} --codec {codec} --baseline {APPROVED_BASELINE} --all)"
+    selection = run.get("selection") or {}
+    if any(selection.get(k) != v for k, v in COMPLETE_SELECTION.items()) or \
+            selection.get("codec") != [codec] or run.get("baseline") != APPROVED_BASELINE:
+        raise SystemExit(f"refused: {path} is not the complete run (selection {selection}, "
+                         f"baseline {run.get('baseline')}): {redo}")
+    for side, commit in (("candidate", change.head), ("main", change.base)):
+        if run.get(f"{side}_commit") != commit:
+            raise SystemExit(f"refused: {path}'s {side} commit is {run.get(f'{side}_commit')}, "
+                             f"not {commit}: {redo}")
+        built = cached_build_sha(commit)
+        if built is None or built != run.get(f"{side}_sha256"):
+            raise SystemExit(f"refused: {path}'s {side} binary ({run.get(f'{side}_binary')}) is "
+                             f"not the build cache's build of {commit[:SHOWN]} "
+                             f"({builds_root()}/{commit[:SHORT]}): {redo}")
+    why = coverage(run, expected_keys(codec))
+    if why:
+        raise SystemExit(f"refused: {path} does not cover the history plan:\n  "
+                         + "\n  ".join(why[:20]) + f"\n{redo}")
+    return codec, {"json": str(path.resolve()), "json_sha256": sha256(path),
+                   "candidate_sha256": run.get("candidate_sha256"),
+                   "main_sha256": run.get("main_sha256"), "baseline": run.get("baseline"),
+                   "paired": paired_table(run)}
 
 
-def record(target: str, paths: list[Path]) -> Path:
-    change = review_record.identity(target)
-    if not change.identity:
-        raise SystemExit(f"refused: the branch has no commit over {target}")
+def update_record(change: review_record.Change, target: str, update) -> Path:
+    """Apply `update(record)` to the change's record under a lock, written atomically (codec
+    runs recorded in parallel never overwrite each other)."""
     out = record_path(change.identity)
-    found = json.loads(out.read_text()) if out.exists() else {}
-    codecs = found.get("codecs", {}) if found.get("identity") == change.identity else {}
-    for path in paths:
-        codec, evidence = read_run(path, change)
-        codecs[codec] = evidence
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({
-        "identity": change.identity, "target": target, "base": change.base,
-        "head": change.head, "commit_identities": change.commit_identities, "codecs": codecs,
-        "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")},
-        indent=1) + "\n")
+    with open(out.parent / ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        found = json.loads(out.read_text()) if out.exists() else {}
+        if found.get("identity") != change.identity or found.get("base") != change.base:
+            found = {}
+        found.update({"identity": change.identity, "target": target, "base": change.base,
+                      "head": change.head, "commit_identities": change.commit_identities})
+        found.setdefault("codecs", {})
+        found.setdefault("exact", {})
+        update(found)
+        found["date"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        temp = out.with_suffix(f".tmp{os.getpid()}")
+        temp.write_text(json.dumps(found, indent=1) + "\n")
+        temp.replace(out)
     return out
 
 
-def tail_failures(codec: str, paired: dict[str, dict[str, float | None]]) -> list[str]:
-    """The tail rule's breaches for one codec, each naming the clip and its numbers."""
-    by_clip: dict[str, list[tuple[str, float]]] = {}
-    for family, clips in paired.items():
-        for clip, delta in clips.items():
-            if delta is not None:
-                by_clip.setdefault(clip, []).append((family, delta))
-    failures = []
-    for clip, rows in sorted(by_clip.items()):
-        shown = ", ".join(f"{f} {d:+.2f} %" for f, d in sorted(rows, key=lambda r: -r[1]))
-        if any(d > TAIL_ONE_PCT for _, d in rows):
-            failures.append(f"{codec} {clip}: worse than +{TAIL_ONE_PCT:g} % at a family "
+def current_change(target: str) -> review_record.Change:
+    change = review_record.identity(target)
+    if not change.identity:
+        raise SystemExit(f"refused: the branch has no commit over {target}")
+    return change
+
+
+def record(target: str, paths: list[Path]) -> Path:
+    change = current_change(target)
+    runs = dict(read_run(path, change) for path in paths)
+    return update_record(change, target, lambda r: r["codecs"].update(runs))
+
+
+def record_exact(target: str) -> Path:
+    """Run preset_identity.py on the merge base and HEAD for the codecs the change can alter;
+    record the change as exact only when every stream is identical."""
+    change = current_change(target)
+    measured, exact = needed_codecs(change)
+    codecs = measured + exact
+    if not codecs:
+        raise SystemExit("refused: this change alters no codec's streams: nothing to prove")
+    done = subprocess.run([sys.executable, str(tool("NC_PRESET_IDENTITY_TOOL",
+                                                    "tools/dev/preset_identity.py")),
+                           change.base, change.head, "--codecs", ",".join(codecs)],
+                          capture_output=True, text=True)
+    sys.stdout.write(done.stdout[-4000:])
+    if done.returncode:
+        raise SystemExit(f"refused: preset_identity.py found differing streams (exit "
+                         f"{done.returncode}): this change is not exact; measure it")
+    proof = {"codecs": codecs, "output_sha256": hashlib.sha256(done.stdout.encode()).hexdigest()}
+    return update_record(change, target, lambda r: r.update(exact=proof))
+
+
+def finite(value) -> bool:
+    return isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def tail_failures(codec: str, paired: dict[str, dict[str, list[dict]]]) -> list[str]:
+    """The tail rule's breaches for one codec, each naming the clip and its numbers; a clip
+    whose family observation has no finite pair at any rung (or a non-finite one) fails."""
+    failures, worst_by_clip, points = [], {}, []
+    for family, clips in sorted(paired.items()):
+        for clip, rows in sorted(clips.items()):
+            js = [r.get("j") for r in rows]
+            if not rows or any(v is not None and not finite(v) for v in js) or \
+                    not any(finite(v) for v in js):
+                failures.append(f"{codec} {clip}: no finite paired figure in {family} (rungs "
+                                f"{[r.get('rung') for r in rows]}): unevidenced")
+                continue
+            good = [(r.get("rung"), v) for r, v in zip(rows, js) if finite(v)]
+            points += [v for _, v in good]
+            rung, worst = max(good, key=lambda g: g[1])
+            worst_by_clip.setdefault(clip, []).append((family, rung, worst))
+            for r in rows:
+                for metric, v in (r.get("metrics") or {}).items():
+                    if finite(v) and v > TAIL_METRIC_POINT_PCT:
+                        failures.append(f"{codec} {clip}: {metric} {v:+.2f} % at {family} rung "
+                                        f"{r.get('rung')}, above +{TAIL_METRIC_POINT_PCT:g} %")
+    for clip, rows in sorted(worst_by_clip.items()):
+        shown = ", ".join(f"{f}@{r} {d:+.2f} %" for f, r, d in sorted(rows, key=lambda x: -x[2]))
+        if any(d > TAIL_ONE_PCT for *_, d in rows):
+            failures.append(f"{codec} {clip}: worse than +{TAIL_ONE_PCT:g} % in a family "
                             f"({shown})")
-        elif sum(d > TAIL_MULTI_PCT for _, d in rows) >= TAIL_MULTI_FAMILIES:
-            failures.append(f"{codec} {clip}: worse than +{TAIL_MULTI_PCT:g} % at "
+        elif sum(d > TAIL_MULTI_PCT for *_, d in rows) >= TAIL_MULTI_FAMILIES:
+            failures.append(f"{codec} {clip}: worse than +{TAIL_MULTI_PCT:g} % in "
                             f"{TAIL_MULTI_FAMILIES}+ families ({shown})")
-    deltas = [d for rows in by_clip.values() for _, d in rows]
-    if not deltas:
-        failures.append(f"{codec}: no paired clip at all: the run decided nothing")
-    elif (mean := sum(deltas) / len(deltas)) > MEAN_LIMIT_PCT:
-        failures.append(f"{codec}: mean paired delta {mean:+.2f} % over {len(deltas)} clip "
-                        f"points, above +{MEAN_LIMIT_PCT:g} %")
+    if not points:
+        failures.append(f"{codec}: no paired point at all: the run decided nothing")
+    elif (mean := sum(points) / len(points)) > MEAN_LIMIT_PCT:
+        failures.append(f"{codec}: mean paired J {mean:+.2f} % over {len(points)} rate points, "
+                        f"above +{MEAN_LIMIT_PCT:g} %")
     return failures
 
 
+def base_refusal(found: dict, change: review_record.Change) -> str | None:
+    """Why the record's measured base does not stand for the landing base: it must be it, or
+    an ancestor from which main changed no path that can alter any codec's streams."""
+    measured = found.get("base", "")
+    if measured == change.base:
+        return None
+    if not review_record.is_ancestor(measured, change.base):
+        return f"its measured base {measured[:SHOWN]} is not an ancestor of the landing base"
+    moved = changed_codecs(measured, change.base)
+    if moved:
+        return (f"main moved since it was measured ({measured[:SHOWN]}..{change.base[:SHOWN]}) "
+                f"in paths that alter {', '.join(c for c in CODECS if c in moved)}: "
+                "measure again on the landing base")
+    return None
+
+
 def refusal(found: dict | None, change: review_record.Change, target: str,
-            needed: list[str]) -> list[str]:
+            measured: list[str], exact: list[str]) -> list[str]:
     """Why the record `found` does not let `change` land, one line each (empty: it passes)."""
+    needed = measured + exact
     if found is None:
         return [f"no benchmark evidence is recorded for this exact change (needs "
                 f"{', '.join(needed)})"]
     if found.get("identity") != change.identity or found.get("target") != target:
         return ["its evidence record names another change or target"]
-    if not review_record.is_ancestor(found.get("base", ""), change.base):
-        return [f"its measured base {found.get('base', '')[:SHOWN]} is not an ancestor of the "
-                f"landing base {change.base[:SHOWN]}"]
     if found.get("commit_identities") != change.commit_identities:
         return ["its measured commit list differs from the candidate's"]
-    codecs = found.get("codecs", {})
-    missing = [c for c in needed if c not in codecs]
+    moved = base_refusal(found, change)
+    if moved:
+        return [moved]
+    codecs, proven = found.get("codecs", {}), set(found.get("exact", {}).get("codecs", []))
+    missing = [c for c in measured if c not in codecs] + \
+        [c for c in exact if c not in codecs and c not in proven]
     why = [f"no benchmark evidence for {', '.join(missing)}"] if missing else []
     for codec in needed:
         if codec in codecs:
@@ -247,39 +416,53 @@ def refusal(found: dict | None, change: review_record.Change, target: str,
     return why
 
 
-def evaluate(target: str, head: str, generated: str | None,
-             copies: list[str]) -> tuple[review_record.Change, list[str], list[str]]:
-    """(the change, the codecs it needs, why it may not land: empty when it may)."""
+def evaluate(target: str, head: str, generated: str | None, copies: list[str]
+             ) -> tuple[review_record.Change, list[str], list[str], list[str]]:
+    """(the change, codecs to measure, Exact-only codecs, why it may not land: empty when it
+    may)."""
     change = review_record.identity(target, head, generated, copies)
-    needed = needed_codecs(change) if change.identity else []
-    if not needed:
-        return change, needed, []
+    measured, exact = needed_codecs(change) if change.identity else ([], [])
+    if not measured + exact:
+        return change, measured, exact, []
     path = record_path(change.identity)
-    return change, needed, refusal(json.loads(path.read_text()) if path.exists() else None,
-                                   change, target, needed)
+    return change, measured, exact, refusal(
+        json.loads(path.read_text()) if path.exists() else None, change, target, measured, exact)
 
 
-def how_to(target: str, change: review_record.Change, needed: list[str]) -> str:
-    runs = "\n".join(f"  python3 -m nceval.curvecheck run --commit {change.head} --main "
-                     f"{change.base} --codec {c} --baseline 2026-12-02 --all --json "
-                     f"{evidence_dir()}/runs/{change.head[:SHOWN]}-{c}.json" for c in needed)
-    jsons = " ".join(f"--json {evidence_dir()}/runs/{change.head[:SHOWN]}-{c}.json"
-                     for c in needed)
-    return (f"Owner rule (2026-12-05): a stream-changing change lands only with a paired curve "
-            f"check on the benchmark history clips for every codec it can alter "
+def run_json(change: review_record.Change, codec: str) -> Path:
+    return evidence_dir() / "runs" / f"{change.head[:SHOWN]}-{codec}.json"
+
+
+def measure_command(change: review_record.Change, codec: str) -> str:
+    """The curve check that makes `codec`'s evidence: what `check` prints (run from eval/)."""
+    return (f"python3 -m nceval.curvecheck run --commit {change.head} --main {change.base} "
+            f"--codec {codec} --baseline {APPROVED_BASELINE} --all --json "
+            f"{run_json(change, codec)}")
+
+
+def how_to(change: review_record.Change, measured: list[str], exact: list[str]) -> str:
+    needed = measured + exact
+    runs = "\n".join(f"  (cd eval && {measure_command(change, c)})" for c in needed)
+    jsons = " ".join(f"--json {run_json(change, c)}" for c in needed)
+    exact_note = (f"\nThe Exact-only codecs ({', '.join(exact)}) may instead be proven "
+                  "identical: python3 tools/dev/land_benchmark_evidence.py record-exact"
+                  if exact else "")
+    return (f"Owner rule (2026-12-05): a stream-changing change lands only with a complete, "
+            f"paired curve check on the benchmark history clips for every codec it can alter "
             f"({', '.join(needed)}), recorded for its exact content (any later edit, message "
-            f"included, needs a new run). Measure (from eval/, free, ~5 min a codec):\n{runs}\n"
-            f"then record:\n  python3 tools/dev/land_benchmark_evidence.py record {jsons}\n"
-            f"Tail rule: no clip above +{TAIL_ONE_PCT:g} % at any family, none above "
-            f"+{TAIL_MULTI_PCT:g} % at {TAIL_MULTI_FAMILIES}+ families, codec mean at most "
-            f"+{MEAN_LIMIT_PCT:g} %. A streams-identical change says `{EXACT_PREFIX} <how>`.\n"
+            f"included, needs a new run). Measure (free, ~5 min a codec, on the build box):\n"
+            f"{runs}\nthen record:\n  python3 tools/dev/land_benchmark_evidence.py record "
+            f"{jsons}{exact_note}\n"
+            f"Tail rule: every clip paired; none above +{TAIL_ONE_PCT:g} % in any family, none "
+            f"above +{TAIL_MULTI_PCT:g} % in {TAIL_MULTI_FAMILIES}+ families, no metric point "
+            f"above +{TAIL_METRIC_POINT_PCT:g} %, codec mean at most +{MEAN_LIMIT_PCT:g} %.\n"
             f"Owner only, at a terminal: land.sh --owner-override 'REASON' (logged; "
             f"`{OUTLIER_PREFIX} <clip> <codec> <reason>` lines only with it).")
 
 
 def check(target: str, head: str = "HEAD", generated: str | None = None,
           copies: list[str] | None = None) -> str | None:
-    change, needed, why = evaluate(target, head, generated, copies or [])
+    change, measured, exact, why = evaluate(target, head, generated, copies or [])
     if change.identity and outlier_lines(change):
         why = [f"the messages carry `{OUTLIER_PREFIX}` lines, which only the owner's override "
                "may (land.sh --owner-override 'REASON')"] + why
@@ -287,7 +470,21 @@ def check(target: str, head: str = "HEAD", generated: str | None = None,
         return None
     return (f"REFUSED (benchmark evidence, identity {change.identity[:16]}, head "
             f"{change.head[:SHOWN]}):\n" + "\n".join(f"  {w}" for w in why) + "\n"
-            + how_to(target, change, needed))
+            + how_to(change, measured, exact))
+
+
+def selftest(path: Path) -> list[str]:
+    """The guard on the result's main side against itself: coverage of the history plan, then
+    the tail rule with every pair exactly 0 (identical builds code identical streams)."""
+    run = json.loads(path.read_text())
+    codec = run_codec(run, str(path))
+    why = coverage(run, expected_keys(codec))
+    same = {family: {clip: [{**p, "j": 0.0, "metrics": {m: 0.0 for m in p["metrics"]},
+                             "identical": True} for p in rows] or
+                     [{"rung": None, "j": 0.0, "metrics": {}, "identical": True}]
+                     for clip, rows in clips.items()}
+            for family, clips in paired_table(run).items()}
+    return why + tail_failures(codec, same)
 
 
 def override(target: str, reason: str, head: str = "HEAD", generated: str | None = None,
@@ -296,11 +493,11 @@ def override(target: str, reason: str, head: str = "HEAD", generated: str | None
     confirmed at a terminal in the same run): the reason, what check said, the outliers."""
     if not reason.strip():
         raise SystemExit("refused: an override needs a reason")
-    change, needed, why = evaluate(target, head, generated, copies or [])
+    change, measured, exact, why = evaluate(target, head, generated, copies or [])
     line = json.dumps({
         "date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "user": getpass.getuser(), "head": change.head, "identity": change.identity,
-        "reason": reason, "codecs": needed, "refusal": why,
+        "reason": reason, "codecs": measured + exact, "refusal": why,
         "accepted_outliers": outlier_lines(change) if change.identity else []})
     log = evidence_dir() / OVERRIDE_LOG
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -312,13 +509,13 @@ def override(target: str, reason: str, head: str = "HEAD", generated: str | None
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="step", required=True)
-    for name in ("codecs", "record", "check", "override"):
+    for name in ("codecs", "record", "record-exact", "check", "override", "selftest"):
         p = sub.add_parser(name)
         p.add_argument("--target", default=os.environ.get("NC_LAND_TARGET", "main"))
-        if name == "record":
+        if name in ("record", "selftest"):
             p.add_argument("--json", type=Path, action="append", required=True,
                            help="a curvecheck run's --json output (repeatable, one per codec)")
-        else:
+        elif name != "record-exact":
             p.add_argument("--head", default="HEAD", help="the exact commit judged")
             p.add_argument("--generated", help="the commit land.sh made on top (the head)")
             p.add_argument("--generated-copy", action="append", default=[],
@@ -329,9 +526,17 @@ def main() -> int:
     if a.step == "record":
         print(record(a.target, a.json))
         return 0
+    if a.step == "record-exact":
+        print(record_exact(a.target))
+        return 0
+    if a.step == "selftest":
+        why = [w for path in a.json for w in selftest(path)]
+        print("\n".join(why) if why else "selftest: PASS (identical builds pass the guard)")
+        return 1 if why else 0
     common = (a.target, a.head, a.generated, a.generated_copy)
     if a.step == "codecs":
-        print(" ".join(evaluate(*common)[1]))
+        _, measured, exact, _ = evaluate(*common)
+        print(" ".join(measured + exact))
     elif a.step == "check":
         why = check(*common)
         if why:

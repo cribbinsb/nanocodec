@@ -53,8 +53,14 @@ screens never held that content at the benchmark's conditions (600 frames, a key
     the 12-03 regression was three clips, not the mean), whatever else is missing; else
     INCOMPLETE when any expected point is missing or undecided; else PASS. The mean with its
     95 % bootstrap interval is printed beside it. `--main`: main's build codes the same points;
-    candidate minus main per clip is informational (it separates the day's own change), the
-    gate judges only the distance to the stored curve.
+    candidate minus main per clip is informational here (it separates the day's own change),
+    this tool's verdict judges only the distance to the stored curve. The landing evidence gate
+    (tools/dev/land_benchmark_evidence.py) reads each clip's `paired_points`: candidate minus
+    main at every rung both coded, J and each metric, exactly 0 where the two streams are
+    identical, None outside the curve's range (a paired run codes a follow-up rung for a clip
+    with no finite pair). The result names each side's commit, binary and SHA-256
+    (`provenance`) and its selection; `expected` prints the plan a complete `--all` run of one
+    codec holds.
   - **The limit (default 4 %) and its false alarms, ESTIMATES** (2026-12-04, the stored days
     11-28 to 12-03, all codecs). A single point reads over 3 / 4 / 5 % while its clip's
     full-curve BD-J is at most 1 % in about 1.0 / 0.5 / 0.3 % of cases: a rung disagreeing
@@ -611,9 +617,37 @@ def clip_row(base_views: dict, side_views: dict, manifest: dict, family: str, ki
             "high": decided["high"], "rung": decided["rung"]}
 
 
+def paired_points(cand: list[dict], main: list[dict], identical: set[int]) -> list[dict]:
+    """Candidate minus main at every rung both coded (the landing evidence gate,
+    tools/dev/land_benchmark_evidence.py, reads these): J and each metric in percentage
+    points of distance to the stored curve, each window's metric taken in log as for J.
+    Exactly 0 where the two builds coded the same stream at that rung (`identical`); None
+    where either side has no exact figure (outside the curve's range: a bound is not a pair,
+    and the end chord never stands in)."""
+    out = []
+    for point in cand:
+        other = next((q for q in main if q["rung"] == point["rung"]), None)
+        if other is None:
+            continue
+        same = point["rung"] in identical
+        metrics = {}
+        for metric in bdj.METRICS:
+            sides = [[w.get("metrics", {}).get(metric, {}).get("pct")
+                      for w in p["windows"].values()] for p in (point, other)]
+            exact = all(v is not None for side in sides for v in side) and all(sides)
+            metrics[metric] = 0.0 if same else \
+                log_mean(sides[0]) - log_mean(sides[1]) if exact else None
+        j = 0.0 if same else (point["j"] - other["j"]
+                              if point["j"] is not None and other["j"] is not None else None)
+        out.append({"rung": point["rung"], "j": j, "metrics": metrics, "identical": same})
+    return out
+
+
 def judge(base_views: dict, cand_views: dict, manifest: dict, limit: float,
-          main_views: dict | None = None, followups: dict | None = None) -> dict:
-    """Every planned family and clip judged; the overall verdict and the counts."""
+          main_views: dict | None = None, followups: dict | None = None,
+          identical: dict | None = None) -> dict:
+    """Every planned family and clip judged; the overall verdict and the counts.
+    `identical`: {(family, kind, clip): rungs where both builds coded the same stream}."""
     if not math.isfinite(limit) or limit < 0:
         raise Refusal(f"a per-clip limit must be a finite non-negative %, not {limit}")
     followups = followups or {}
@@ -636,6 +670,9 @@ def judge(base_views: dict, cand_views: dict, manifest: dict, limit: float,
                 same = next((q for q in main["points"] if q["rung"] == row["rung"]), None)
                 if row["j"] is not None and same is not None and same["j"] is not None:
                     row["paired"] = row["j"] - same["j"]
+                row["paired_points"] = paired_points(
+                    row["points"], main["points"],
+                    (identical or {}).get((family, kind, clip), set()))
             rows[clip] = row
         families[family_name(family, kind)] = family_summary(rows, main_views is not None)
     verdicts = {f["verdict"] for f in families.values()}
@@ -667,12 +704,17 @@ def family_summary(rows: dict, paired: bool) -> dict:
 
 
 def pending_followups(result: dict, manifest: dict) -> dict[tuple, int]:
-    """{(family, kind, clip): rung} for every UNDECIDED clip that has an interior rung left."""
+    """{(family, kind, clip): rung} for every clip that has an interior rung left and is
+    UNDECIDED, or, in a paired run, has no finite candidate-minus-main figure (the landing
+    evidence gate refuses an unpaired clip: both outside the curve's range at the drawn rung)."""
     out = {}
     for (family, kind), by_clip in manifest["picks"].items():
         rows = result["families"][family_name(family, kind)]["clips"]
         for clip, rung in by_clip.items():
-            if rows[clip]["verdict"] == UNDECIDED and len(rows[clip]["points"]) == 1:
+            row = rows[clip]
+            unpaired = "paired_points" in row and not any(
+                q["j"] is not None for q in row["paired_points"])
+            if (row["verdict"] == UNDECIDED or unpaired) and len(row["points"]) == 1:
                 second = followup_rung(rung, manifest["ladders"][(family, kind, clip)])
                 if second is not None:
                     out[(family, kind, clip)] = second
@@ -1059,6 +1101,73 @@ def run_dir_of(name: str) -> Path:
     return ROOT / name
 
 
+def build_commit(text: str | None, binary: Path | None) -> str | None:
+    """The full commit a build came from: `text` itself when it names a commit, else the
+    build cache directory's COMMIT marker (tools/dev/build_cache.py) when `binary` is a cached
+    build; None for any other binary (a hand-made build has no provenance)."""
+    candidates = [text] if text and "/" not in text else []
+    marker = binary.parent / "COMMIT" if binary is not None else None
+    if marker is not None and marker.is_file():
+        candidates.append(marker.read_text().strip())
+    for name in candidates:
+        found = subprocess.run(["git", "rev-parse", "--verify", "--quiet",
+                                f"{name}^{{commit}}"], capture_output=True, text=True)
+        if found.returncode == 0:
+            return found.stdout.strip()
+    return None
+
+
+def provenance(a, binaries: dict[str, Path], builds: dict[str, str]) -> dict:
+    """What the run measured: each side as asked, the binary used, its SHA-256 and the commit
+    it was built from (the landing evidence gate binds a result to commits with these)."""
+    main = binaries.get("main")
+    return {"candidate": str(a.commit), "candidate_binary": str(binaries["cand"]),
+            "candidate_sha256": builds["cand"],
+            "candidate_commit": build_commit(str(a.commit), binaries["cand"]),
+            "main": str(a.main) if a.main else None,
+            "main_binary": str(main) if main else None, "main_sha256": builds.get("main"),
+            "main_commit": build_commit(str(a.main), main) if a.main else None,
+            "selection": {"codec": a.codec, "preset": a.preset, "all": a.all,
+                          "clips": a.clips, "single_key": a.single_key}}
+
+
+def identical_streams(run: Path) -> dict[tuple, set[int]]:
+    """{(family, kind, clip): rungs} where the candidate and main coded the same stream."""
+    import localscreen
+    path = run / "series" / localscreen.SERIES / "encodes.jsonl"
+    by_point: dict[tuple, dict[str, str]] = defaultdict(dict)
+    for r in (localscreen.read_records(path) if path.exists() else []):
+        if "stream_sha256" not in r or "id" not in r:
+            continue
+        family_part, clip, rate = r["id"].split("/", 1)[-1].split("|")
+        m = FAMILY_RE.match(family_part)
+        if m and rate.startswith("cbr") and rate[3:].isdigit():
+            kind = SINGLE_KEY if m.group(3) else KEYED
+            by_point[(m.group(1), kind, clip, int(rate[3:]))][m.group(2)] = r["stream_sha256"]
+    out: dict[tuple, set[int]] = defaultdict(set)
+    for (family, kind, clip, rung), sides in by_point.items():
+        if len(sides) == 2 and len(set(sides.values())) == 1:
+            out[(family, kind, clip)].add(rung)
+    return out
+
+
+def expected_keys(baseline: str, codec: str) -> dict[str, dict[str, list[int]]]:
+    """{family: {clip: windows}} a complete landing run of `codec` must hold: every clip of
+    the fast subset, every preset, both key schedules (the plan of `run --all`)."""
+    a = argparse.Namespace(codec=[codec], preset=None, all=True, clips=DEFAULT_CLIPS,
+                           single_key=True, date="2000-01-01")
+    manifest = plan(resolve_baseline(baseline, [codec]), a)
+    out: dict[str, dict[str, list[int]]] = defaultdict(dict)
+    for (family, kind, clip), windows in manifest["windows"].items():
+        out[family_name(family, kind)][clip] = list(windows)
+    return dict(out)
+
+
+def write_json(path: Path, result: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, indent=1, default=str) + "\n")
+
+
 def run(a) -> dict:
     import build_cache
     import pool_ab
@@ -1090,9 +1199,8 @@ def run(a) -> dict:
     else:
         make_run(run_dir, name, baseline, manifest, binaries, builds, record)
     (run_dir / pool_ab.OWNER).write_text(f"{os.getpid()}\n")
-    about = {"candidate": str(a.commit), "candidate_sha256": builds["cand"],
-             "main": str(a.main) if a.main else None, "main_sha256": builds.get("main"),
-             "baseline": baseline, "baseline_commit": commit, "date": a.date,
+    about = {**provenance(a, binaries, builds), "baseline": baseline,
+             "baseline_commit": commit, "date": a.date,
              "run": str(run_dir), "limit_pct": a.limit_pct,
              "clips": len({c for p in manifest["picks"].values() for c in p}),
              "expected_clips": sum(len(p) for p in manifest["picks"].values())}
@@ -1100,7 +1208,8 @@ def run(a) -> dict:
 
     def judged() -> dict:
         sides = {tag: views(side, manifest) for tag, side in run_points(run_dir, builds).items()}
-        return judge(base, sides["cand"], manifest, a.limit_pct, sides.get("main"), followups)
+        return judge(base, sides["cand"], manifest, a.limit_pct, sides.get("main"), followups,
+                     identical_streams(run_dir))
 
     try:
         base = views(day_points(baseline, a.codec, manifest), manifest)
@@ -1172,7 +1281,7 @@ def finite_pct(text: str) -> float:
     return value
 
 
-def main(argv: list[str] | None = None) -> int:
+def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
     r = sub.add_parser("run", help="code one point per clip with a build and judge it")
@@ -1202,7 +1311,18 @@ def main(argv: list[str] | None = None) -> int:
         q.add_argument("--no-single-key", dest="single_key", action="store_false",
                        help="leave out the single-key (~k600) families")
         q.add_argument("--json", type=Path)
-    a = p.parse_args(argv)
+    e = sub.add_parser("expected", help="the families, clips and windows a complete --all run "
+                       "of one codec holds (JSON; read by the landing evidence gate)")
+    e.add_argument("--codec", required=True)
+    e.add_argument("--baseline", required=True)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = parser().parse_args(argv)
+    if a.command == "expected":
+        print(json.dumps(expected_keys(a.baseline, a.codec), sort_keys=True))
+        return 0
     if a.clips < 1:
         raise Refusal("--clips must be at least 1")
     try:
@@ -1230,7 +1350,7 @@ def run_command(a) -> int:
                       f"{s['coded']}")
             status = EXIT[result["verdict"]]
     if a.json:
-        a.json.write_text(json.dumps(result, indent=1, default=str) + "\n")
+        write_json(a.json, result)
     return status
 
 
