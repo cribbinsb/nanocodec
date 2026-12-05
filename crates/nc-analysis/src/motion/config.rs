@@ -4,8 +4,8 @@
 //! `analysis.*` params. The search itself is `motion.rs` and its submodules.
 
 use super::{
-    HME_RANGE_X, HME_RANGE_Y, MAX_PREDICT_RADIUS, MAX_PREDICT_STEPS, MAX_WINDOW_HALF_HEIGHT,
-    MAX_WINDOW_HALF_WIDTH,
+    HME_RANGE_X, HME_RANGE_Y, MAX_DISTANCE_SCALE, MAX_HME_SCALED_RANGE, MAX_PREDICT_RADIUS,
+    MAX_PREDICT_STEPS, MAX_WINDOW_HALF_HEIGHT, MAX_WINDOW_HALF_WIDTH,
 };
 use crate::linear_threshold::LinearThreshold;
 #[cfg(doc)]
@@ -31,6 +31,18 @@ pub struct SearchConfig {
     pub hme_range_x: i16,
     /// HME window half-height, quarter-resolution samples (0..=[`HME_RANGE_Y`]).
     pub hme_range_y: i16,
+    /// The largest factor the reference distance widens the HME window by
+    /// ([`hme_window`](Self::hme_window); 1: the window is the same at every
+    /// distance, up to [`MAX_DISTANCE_SCALE`]). Motion grows with the
+    /// distance: a distance-4 frame's vectors are about four times a
+    /// distance-1 frame's, and its search was measured furthest from an
+    /// exhaustive one (`docs/handoff/hierarchical-p.md` "Search reach at
+    /// distance").
+    pub hme_distance_scale: u32,
+    /// The frame's reference distance (set per frame by the analyzer).
+    pub distance: u32,
+    /// The coarse search's corrections (off: main's search).
+    pub corrections: SearchCorrections,
     /// Half-resolution refinement of the HME vector (SVT's level 1).
     pub hme_level1: bool,
     /// Level 1 runs only on frames whose mean 8x8 luma variance is below
@@ -67,6 +79,21 @@ pub struct SearchConfig {
     pub motion_evidence: Option<super::EvidenceLattice>,
 }
 
+/// Two corrections of the coarse search (Astra's review 2026-12-05,
+/// findings 2 and 3), off by default: each changes streams at every
+/// reference distance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SearchCorrections {
+    /// The HME window centre is held inside the level borders per axis, by
+    /// that axis' window; off, both axes by the widest window
+    /// ([`MAX_HME_SCALED_RANGE`]), which cuts a vertical seed at 64 luma.
+    pub centre_per_axis: bool,
+    /// The predictive search's coarse walk returns zero where zero's
+    /// quarter-level SAD (which it measures) is below every position it
+    /// walked.
+    pub walk_keeps_zero: bool,
+}
+
 /// The predictive search's settings (`predict.rs`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PredictConfig {
@@ -88,12 +115,11 @@ pub struct PredictConfig {
     /// (else a descent from it).
     pub window: bool,
     /// The largest factor the reference distance scales the descent's
-    /// steps and the walk's position budget by (1: no scaling); a
+    /// steps and the walk's position budget by, and divides the walk's
+    /// trigger by (1: no scaling); a
     /// distance-4 frame's vectors are about four times a distance-1
     /// frame's.
     pub distance_scale: u32,
-    /// The frame's reference distance (set per frame by the analyzer).
-    pub distance: u32,
     /// The audit (`predict.rs`, "Audit").
     pub audit: AuditConfig,
     /// Diagnostic: every superblock on the hierarchical path runs both
@@ -112,7 +138,6 @@ impl Default for PredictConfig {
             floor_per_sample: PREDICT_FLOOR_PER_SAMPLE,
             window: true,
             distance_scale: 1,
-            distance: 1,
             audit: AuditConfig::default(),
             compare: false,
         }
@@ -135,6 +160,9 @@ impl Default for SearchConfig {
             window_exit_per_sample: 0.0,
             hme_range_x: HME_RANGE_X,
             hme_range_y: HME_RANGE_Y,
+            hme_distance_scale: 1,
+            distance: 1,
+            corrections: SearchCorrections::default(),
             hme_level1: true,
             hme_level1_max_variance: f32::INFINITY,
             mixed_motion: true,
@@ -198,6 +226,7 @@ impl SearchConfig {
             window_half_height: self.window_half_height.clamp(0, MAX_WINDOW_HALF_HEIGHT),
             hme_range_x: self.hme_range_x.clamp(1, HME_RANGE_X),
             hme_range_y: self.hme_range_y.clamp(0, HME_RANGE_Y),
+            hme_distance_scale: self.hme_distance_scale.clamp(1, MAX_DISTANCE_SCALE),
             predict: PredictConfig {
                 radius: self.predict.radius.clamp(0, MAX_PREDICT_RADIUS),
                 steps: self.predict.steps.min(MAX_PREDICT_STEPS),
@@ -205,6 +234,28 @@ impl SearchConfig {
             },
             ..self
         }
+    }
+
+    /// The factor this frame's reference distance scales distance-dependent
+    /// search effort by: the distance, at most `limit` (each at least 1).
+    pub(super) fn distance_factor(&self, limit: u32) -> u32 {
+        self.distance.clamp(1, limit.clamp(1, MAX_DISTANCE_SCALE))
+    }
+
+    /// This frame's HME window half-width and half-height, quarter-resolution
+    /// samples: the configured window widened by the distance factor
+    /// ([`hme_distance_scale`](Self::hme_distance_scale)), each at most
+    /// [`MAX_HME_SCALED_RANGE`] so the window stays inside the level
+    /// borders. At distance 1, or with a scale of 1, it is the configured
+    /// window. The cost is in positions: the default 33x9 window becomes
+    /// 33x17 at distance 2 and 33x33 at distance 4 (x is already at its
+    /// largest), on the frames at that distance only.
+    pub(crate) fn hme_window(&self) -> (i16, i16) {
+        let factor = self.distance_factor(self.hme_distance_scale) as i16;
+        (
+            (self.hme_range_x * factor).min(MAX_HME_SCALED_RANGE),
+            (self.hme_range_y * factor).min(MAX_HME_SCALED_RANGE),
+        )
     }
 
     pub(super) fn window_x(self) -> std::ops::RangeInclusive<i16> {

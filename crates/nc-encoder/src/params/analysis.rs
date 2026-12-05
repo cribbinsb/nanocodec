@@ -58,6 +58,18 @@ param_group! {
             "HME window half-width in quarter-resolution samples (x4 luma): lower is faster, misses fast motion until it is seeded",
         hme_range_y: 4.0, [0.0, 4.0],
             "HME window half-height in quarter-resolution samples (x4 luma): lower is faster, misses vertical motion until it is seeded",
+        // Off until judged with the layer structure (Astra's review
+        // 2026-12-05, finding 2); on, it changes distance-1 streams on the
+        // HME path (docs/handoff/hierarchical-p.md "Search reach at
+        // distance").
+        hme_centre_per_axis: 0.0, [0.0, 1.0],
+            "1 holds the HME window centre inside the level borders per axis by that axis' window (an accurate vertical seed beyond 64 luma is kept); 0 holds both axes by the widest window",
+        // Off (1) until judged with the layer structure; distance-1 streams
+        // are the same at any value (docs/handoff/hierarchical-p.md "Search
+        // reach at distance": HME path at distance 4, analysis SAD -4.4 %,
+        // +0.5..+1.3 % instructions on layered streams).
+        hme_distance_scale: 1.0, [1.0, 4.0],
+            "largest factor the reference distance widens the HME window (and the predictive search's wide walk) by, each side at most ±64 luma: 1 keeps the window at every distance; higher finds the larger motion of frames predicted from further back, at more positions on those frames only",
         // The predictive search (`nc_analysis::motion` `predict.rs`, the
         // owner's analysis redesign 2026-12-03): off until judged on real
         // encodes; starting values from the design hand-over.
@@ -73,8 +85,11 @@ param_group! {
             "a 64x64 luma SAD per sample at or below this never makes the predictive search walk: lower walks more often",
         predict_window: 1.0, [0.0, 1.0],
             "1: the predictive search's recovery ends with the full-pel window around the coarse walk's vector; 0: a descent from it (fewer positions)",
+        // Off until judged (Astra's review 2026-12-05, finding 3).
+        predict_walk_keeps_zero: 0.0, [0.0, 1.0],
+            "1: the predictive search's coarse walk returns zero where zero's quarter-level SAD is below every position it walked",
         predict_distance_scale: 0.0, [0.0, 1.0],
-            "1: the predictive search's descent steps and coarse-walk budget grow with the reference distance",
+            "1: the predictive search's descent steps and coarse-walk budget grow with the reference distance, and its walk trigger is divided by it",
         predict_audit: 0.0, [0.0, 1.0],
             "1: on base frames a learned share of superblocks also runs the hierarchical search, keeps the better vectors, and the share rises where that search wins",
         search_compare: 0.0, [0.0, 1.0],
@@ -177,6 +192,13 @@ impl AnalysisParams {
             window_exit_per_sample: self.window_exit_sad_per_pixel,
             hme_range_x: self.hme_range_x.round() as i16,
             hme_range_y: self.hme_range_y.round() as i16,
+            hme_distance_scale: self.hme_distance_scale.round() as u32,
+            // Frame-dependent: set per frame by the analyzer.
+            distance: 1,
+            corrections: nc_analysis::motion::SearchCorrections {
+                centre_per_axis: self.hme_centre_per_axis >= 0.5,
+                walk_keeps_zero: self.predict_walk_keeps_zero >= 0.5,
+            },
             hme_level1: self.hme_level1 >= 0.5,
             hme_level1_max_variance: if self.hme_level1_max_variance > 0.0 {
                 self.hme_level1_max_variance
@@ -215,7 +237,6 @@ impl AnalysisParams {
                     ..nc_analysis::motion::AuditConfig::default()
                 },
                 compare: self.search_compare >= 0.5,
-                ..nc_analysis::motion::PredictConfig::default()
             },
             // Frame-dependent: the frame's λ, set per frame.
             mv_cost_per_bit: 0.0,

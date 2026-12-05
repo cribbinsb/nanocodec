@@ -816,7 +816,7 @@ impl Analyzer {
         let noise_hint = last.as_ref().map_or(0.0, |l| l.noise_sigma);
         let ratio = DistanceRatio::new(link.reference.distance, self.last_distance);
         // The predictive search's frame-dependent settings.
-        self.search.predict.distance = link.reference.distance;
+        self.search.distance = link.reference.distance;
         self.search.predict.audit.share = self.audit.share();
         self.search.predict.audit.phase = self.serial as u32;
         let seeds = TemporalSeeds::of(last.as_ref().filter(|_| run_motion), ratio);

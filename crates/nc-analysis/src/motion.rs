@@ -74,7 +74,7 @@ mod zero_sads;
 pub use config::{
     AuditConfig, GateCell, ONE_POSITION_SAD_PER_SAMPLE, PREDICT_FLOOR_PER_SAMPLE, PREDICT_TRIGGER,
     PredictConfig, SEED_CANDIDATES, SKIP_HME_SAD_PER_SAMPLE, STATIC_SAD_PER_SAMPLE, SearchConfig,
-    SeedCandidates, WINDOW_EXIT_FEATURES, ZERO_GATE_FEATURES, ZeroVectorGates,
+    SearchCorrections, SeedCandidates, WINDOW_EXIT_FEATURES, ZERO_GATE_FEATURES, ZeroVectorGates,
 };
 pub use evidence::EvidenceLattice;
 pub use evidence::SbEvidence;
@@ -114,8 +114,14 @@ pub const HME_RANGE_X: i16 = 16;
 /// window centre (last frame's vector or the camera motion) once it has
 /// been seen.
 pub const HME_RANGE_Y: i16 = 4;
+/// Largest HME window half-width or half-height once widened for the
+/// reference distance ([`SearchConfig::hme_window`]), in quarter-resolution
+/// samples. A window centre is held within `HME_LIMIT` less the window on
+/// each axis, so any window stays inside the level borders `HME_LIMIT`
+/// sets; this cap keeps half the reach for the centre (the seed).
+pub const MAX_HME_SCALED_RANGE: i16 = HME_RANGE_X;
 /// Positions per row of the largest HME window.
-const HME_ROW_POSITIONS: usize = 2 * HME_RANGE_X as usize + 1;
+const HME_ROW_POSITIONS: usize = 2 * MAX_HME_SCALED_RANGE as usize + 1;
 /// Half-resolution refinement window: x in -4..=3, y in -1..=1 half-res
 /// samples (8x3, as SVT's level 1).
 const L1_RANGE_X: i16 = 4;
@@ -1199,7 +1205,8 @@ fn mixed_candidates(
 
 /// Largest quarter-resolution vector component the HME may reach (128 luma
 /// samples, 10% of the picture width per frame at 720p). A seeded window
-/// centre can be at most `HME_LIMIT - HME_RANGE_X` from zero, so this also
+/// centre can be at most `HME_LIMIT` less the window from zero on each
+/// axis, so this also
 /// bounds how far steady motion can be followed. It sets the frame and
 /// pyramid borders, which every frame pays to fill, so it is no larger than
 /// live camera motion needs.

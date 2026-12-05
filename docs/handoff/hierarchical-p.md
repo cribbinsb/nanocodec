@@ -1258,6 +1258,37 @@ gate (4 per pixel of SAD) may fire on noise in dark content, and a noise-relativ
 gate might let the fast rungs gain. A local screen whose stage 2 runs past its
 caller's `timeout` is taken up with `nceval.quick --local --resume RUN`.
 
+## Search reach at distance (me-distance, 2026-12-05)
+
+Question (owner): does the motion search collapse at reference distance 2 and 4? Branch
+`work/me-distance-exact`; all four pieces are off by default (main's streams exactly).
+
+- **Code.** The coarse (quarter-level) window is ±64 x ±16 luma around the best of zero, last
+  frame's vector and the camera motion; the seeds are rescaled by distance ratio
+  (`link.rs`), nothing else scaled with distance. H.264 medium and slower rungs take the
+  predictive search (`predict.rs`), whose walk trigger compares a superblock with its
+  neighbours, so a frame-wide miss never triggered.
+- **Classic search, exhaustive oracle** (`/mldata/nanocodec-datasets/mv-oracle-2026-12-03`, 57
+  clips with both distances): analysis 16x16 SAD over the oracle's +8.1 % at d=1, +20.7 % at
+  d=4; a ±64 square around zero +0.6 % / +6.8 %. The scaled temporal seed lands within 16 luma
+  of the oracle vector on 72 % of blocks at d=1, 50 % at d=4.
+- **Current encoder** (mv_range records, 6 clips, 30 frames, H.264 medium, rung 800, fixed
+  L1T3; analysis SAD / coded bytes / coded SSE at d=4 against main): the predictive path is not
+  search-limited: an always-walk, radius-2, distance-scaled search gives -1.2 % / -0.3 % /
+  -0.2 %; `fit_pan_bdd_ce82`, `pool_dancers` and the darklight call do not move. The classic
+  path (predict 0, the fast rungs) gains with `analysis.hme_distance_scale` 4: -4.4 % / -0.8 % /
+  -0.6 % at d=4, -2.3 % SAD at d=2; `pool_bodycam_oxford_street` -14 % / -3.1 % / -8.4 %.
+  Instructions (perf, 150 frames): +0.5 % (L1T2) to +1.3 % (L1T3) on the classic path, about 0
+  on the predictive one; flat streams identical.
+- **Params** (all off): `analysis.hme_distance_scale` (window grows by min(d, scale), each side
+  at most ±64 luma; quarter-level positions 297 / 561 / 1089 at d=1/2/4),
+  `analysis.predict_distance_scale` (also divides the walk trigger by the distance factor),
+  `analysis.predict_walk_keeps_zero` and `analysis.hme_centre_per_axis` (Astra's review
+  2026-12-05, findings 3 and 2; both change distance-1 streams).
+- **Not the cause of the layered losses.** The large L1T3 losses on still clips are the bit
+  split: T1 frames spend 13-14 % of P bits that nothing keeps and T0 sits about 2 QP coarser
+  than flat's chain (`pool_meva_hospital_g301`, `fit_static_otw283`).
+
 ## Next steps
 
 - **Overall default:** layering as the overall default is Mark's call. It

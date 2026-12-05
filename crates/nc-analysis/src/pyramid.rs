@@ -20,7 +20,7 @@ use nc_dsp::Dsp;
 const HALF_BORDER: usize = 32;
 /// Border of the quarter level: the quarter-resolution search reaches at
 /// most `HME_LIMIT` samples past its 16-sample block (the window centre
-/// within `HME_LIMIT - HME_RANGE_X`, plus the window), and the block itself
+/// within `HME_LIMIT` less the window on each axis, plus the window), and the block itself
 /// overhangs a picture narrower than it. The half level's border here
 /// wrote ~90 KB more border stores per 720p frame.
 const QUARTER_BORDER: usize = crate::motion::HME_LIMIT as usize + crate::motion::HME_BLOCK;

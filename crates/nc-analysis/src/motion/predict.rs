@@ -274,12 +274,11 @@ impl SbSearchContext<'_, '_> {
     }
 
     /// The factor the reference distance scales the descent's steps and
-    /// the walk's budget by (1 unless `distance_scale`).
+    /// the walk's budget by, and divides the walk's trigger by (1 unless
+    /// `distance_scale`).
     fn distance_scale(&self) -> u32 {
-        let predict = self.inputs.config.predict;
-        predict
-            .distance
-            .clamp(1, predict.distance_scale.clamp(1, MAX_DISTANCE_SCALE))
+        let config = self.inputs.config;
+        config.distance_factor(config.predict.distance_scale)
     }
 
     /// The predictive search of this superblock (module docs).
@@ -539,7 +538,13 @@ impl SbSearchContext<'_, '_> {
         }
         let known = &mut known[..n];
         known.sort_by(f32::total_cmp);
-        per_sample > config.predict.trigger * known[(n - 1) / 2]
+        // The neighbourhood is this frame's, as bad as this superblock where
+        // a whole frame at a long reference distance missed its motion (the
+        // seeds were extrapolated over the distance): the trigger is divided
+        // by the distance factor (at the default 1.25 and distance 4, about
+        // every superblock above the floor walks). Distance 1 is unchanged.
+        let factor = self.distance_scale() as f32;
+        per_sample > config.predict.trigger / factor * known[(n - 1) / 2]
     }
 
     /// Last frame's SAD per luma sample of this superblock with its four

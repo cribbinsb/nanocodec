@@ -11,9 +11,9 @@ use nc_dsp::{Dsp, ScanBest};
 
 use super::predict::PositionCounts;
 use super::{
-    HALF_BLOCK, HME_BLOCK, HME_LIMIT, HME_RANGE_X, HME_RANGE_Y, HME_ROW_POSITIONS, HME_SCALE,
-    HmeSads, HmeSeed, HmeTrace, L1_RANGE_X, L1_RANGE_Y, L1_REGION_HEIGHT, L1_REGION_WIDTH,
-    L1_ROW_POSITIONS, L1_ROWS, Level, SB, SEED_CANDIDATES, SearchConfig, to_quarter,
+    HALF_BLOCK, HME_BLOCK, HME_LIMIT, HME_ROW_POSITIONS, HME_SCALE, HmeSads, HmeSeed, HmeTrace,
+    L1_RANGE_X, L1_RANGE_Y, L1_REGION_HEIGHT, L1_REGION_WIDTH, L1_ROW_POSITIONS, L1_ROWS, Level,
+    MAX_HME_SCALED_RANGE, SB, SEED_CANDIDATES, SearchConfig, to_quarter,
 };
 use crate::global::GlobalMotion;
 use crate::grid::Grid;
@@ -110,8 +110,7 @@ impl LevelSearch<'_, '_> {
         let (x, y) = self.quarter_origin();
         let src = q.source(x, y, HME_BLOCK);
         let (seed, centre, cost, zero) = self.hme_centre(&src, x, y);
-        let config = self.config;
-        let (range_x, range_y) = (config.hme_range_x, config.hme_range_y);
+        let (range_x, range_y) = self.config.hme_window();
         let mut positions = [0u32; HME_ROW_POSITIONS];
         let row = &mut positions[..=2 * range_x as usize];
         let rows = 2 * range_y as usize + 1;
@@ -339,7 +338,7 @@ impl LevelSearch<'_, '_> {
             y1: WALK_HALF_HEIGHT,
         };
         let widened = repeated_minimum(&first, best);
-        let (range_x, range_y) = (self.config.hme_range_x, self.config.hme_range_y);
+        let (range_x, range_y) = self.config.hme_window();
         let scan = |region: Region, best: &mut WalkBest| {
             self.scan_region(&src, (x, y), start, region, best)
         };
@@ -357,9 +356,19 @@ impl LevelSearch<'_, '_> {
             let budget = (2 * range_x as usize + 1) * (2 * range_y as usize + 1) * budget_scale;
             grow(region, reach, budget, &mut best, scan);
         }
+        let walked = Mv::new(start.x + best.offset.x, start.y + best.offset.y);
+        // Zero was measured above: with `corrections.walk_keeps_zero` it
+        // wins where the walk found nothing better (a strictly smaller SAD;
+        // ties keep the walk's vector), so the recovery never centres on a
+        // worse match than no motion. One comparison, no extra SAD.
+        let (quarter, sad) = if self.config.corrections.walk_keeps_zero && zero < best.sad {
+            (Mv::ZERO, zero)
+        } else {
+            (walked, best.sad)
+        };
         Walk {
-            quarter: Mv::new(start.x + best.offset.x, start.y + best.offset.y),
-            sad: best.sad,
+            quarter,
+            sad,
             zero,
             widened,
         }
@@ -427,13 +436,30 @@ impl LevelSearch<'_, '_> {
         let mut best = (u32::MAX, Mv::ZERO, HmeSeed::Zero);
         let mut zero = 0;
         let mut tried = 0;
+        // A centre is held far enough inside the level borders for this
+        // frame's window (its reach, centre plus window, is at most
+        // `HME_LIMIT`): per axis by that axis' window
+        // (`corrections.centre_per_axis`), else both axes by the widest
+        // window, which cuts an accurate vertical seed at 64 luma under the
+        // 9-row window.
+        let (range_x, range_y) = if self.config.corrections.centre_per_axis {
+            self.config.hme_window()
+        } else {
+            (MAX_HME_SCALED_RANGE, MAX_HME_SCALED_RANGE)
+        };
+        let hold = |mv: Mv| {
+            Mv::new(
+                mv.x.clamp(range_x - HME_LIMIT, HME_LIMIT - range_x),
+                mv.y.clamp(range_y - HME_LIMIT, HME_LIMIT - range_y),
+            )
+        };
         let kinds = [HmeSeed::Temporal, HmeSeed::Global];
         let candidates = seeds
             .into_iter()
             .zip(kinds)
             .filter_map(|(mv, kind)| mv.map(|mv| (to_quarter(mv), kind)));
         for (mv, kind) in std::iter::once((Mv::ZERO, HmeSeed::Zero)).chain(candidates) {
-            let mv = mv.clamped(HME_LIMIT - HME_RANGE_X.max(HME_RANGE_Y));
+            let mv = hold(mv);
             if tried > 0 && mv == Mv::ZERO {
                 continue;
             }
