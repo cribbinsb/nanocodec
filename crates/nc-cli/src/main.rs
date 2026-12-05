@@ -826,8 +826,9 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
 /// the controller's plan of the frame (`RatePlanTrace`), and the wall time
 /// of reading and encoding it (microseconds; a re-coded frame's includes
 /// every coding), its temporal layer (0 for a base-layer frame), and last
-/// its coded over predicted bits and whether that was flagged as a gross
-/// misprediction (`rate.mispredict_factor`).
+/// its first coding's bits over the forecast that priced it, whether that
+/// was flagged as a gross misprediction (`rate.mispredict_factor`), and that
+/// forecast (`predicted_bits` is the kept coding's: a re-code's goal).
 fn write_rate_row(
     log: &mut impl Write,
     index: u32,
@@ -845,7 +846,7 @@ fn write_rate_row(
     };
     writeln!(
         log,
-        "{index},{kind},{},{},{},{:.6},{},{},{},{},{:.0},{},{width},{height},{:.0},{:.0},{},{:.3},{:.4},{:.0},{:.0},{:.0},{},{encode_us},{:.1},{:.1},{:.3},{:.4},{},{:.0},{},{:.3},{}",
+        "{index},{kind},{},{},{},{:.6},{},{},{},{},{:.0},{},{width},{height},{:.0},{:.0},{},{:.3},{:.4},{:.0},{:.0},{:.0},{},{encode_us},{:.1},{:.1},{:.3},{:.4},{},{:.0},{},{:.3},{},{:.0}",
         frame.metadata.quantizer,
         stats.current_quantizer,
         frame.data.len(),
@@ -873,7 +874,8 @@ fn write_rate_row(
         stats.plan.room_bits,
         frame.metadata.temporal_layer,
         stats.plan.misprediction_ratio,
-        u8::from(stats.plan.mispredicted)
+        u8::from(stats.plan.mispredicted),
+        stats.plan.forecast_first_bits
     )
 }
 
@@ -1193,9 +1195,7 @@ fn report_rate<B: CodecBackend>(
     encode_us: u128,
 ) -> Result<(), String> {
     let rate_stats = encoder.rate_control_stats();
-    if coded {
-        warnings.frame(index, frame, rate_stats.as_ref());
-    }
+    warnings.frame((index, coded), frame, rate_stats.as_ref());
     if let Some(log) = rate_log {
         let stats = rate_stats.ok_or("rate statistics unavailable")?;
         let size = last_layer_reconstruction(frame, encoder).map_or_else(
@@ -1217,7 +1217,7 @@ fn run<B: CodecBackend, S: FrameSink>(
     let (mut encoder, labels) = start_encoder::<B>(args, config)?;
     let mut rate_log = args.rate_log.as_deref().map(stdio::create).transpose()?;
     if let Some(log) = &mut rate_log {
-        writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps,key_loan_bits,recoded_frames,width,height,budget_bits,predicted_bits,level_q,cadence_offset,static_fraction,excess_bits,debit_bits,capacity_bits,codings,encode_us,spatial_hint,temporal_hint,camera_motion,compensable,first_coding_bits,room_bits,temporal_layer,misprediction_ratio,mispredicted").map_err(|error|error.to_string())?;
+        writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps,key_loan_bits,recoded_frames,width,height,budget_bits,predicted_bits,level_q,cadence_offset,static_fraction,excess_bits,debit_bits,capacity_bits,codings,encode_us,spatial_hint,temporal_hint,camera_motion,compensable,first_coding_bits,room_bits,temporal_layer,misprediction_ratio,mispredicted,forecast_first_bits").map_err(|error|error.to_string())?;
     }
     let mut analysis_log = args
         .analysis_log
@@ -1309,7 +1309,7 @@ fn run<B: CodecBackend, S: FrameSink>(
         out.finish().map_err(|e| e.to_string())?;
     }
     sink.finish(end_pts)?;
-    rate_warning::RateWarnings::finish(
+    warnings.finish(
         encoder.rate_misprediction_summary().as_ref(),
         encoder.rate_control_stats().as_ref(),
     )

@@ -336,8 +336,13 @@ impl RateControlStats {
 pub struct RatePlanTrace {
     /// Bits the frame was budgeted, after the debt correction.
     pub budget_bits: f64,
-    /// Bits the frame's model predicted at its quantizer.
+    /// Bits forecast for the coding kept: the model at the frame's quantizer,
+    /// or after a re-code the goal it was re-coded to.
     pub predicted_bits: f64,
+    /// Bits forecast for the frame's first coding (equal to
+    /// `predicted_bits` without a re-code): the denominator of
+    /// `misprediction_ratio`.
+    pub forecast_first_bits: f64,
     /// The room before the frame's re-code ceiling at its plan
     /// (`RateController::recode_quantizer`), in bits.
     pub room_bits: f64,
@@ -372,7 +377,9 @@ pub struct RatePlanTrace {
     /// Coded bits of the first coding attempt (before any re-code; equals the
     /// committed frame's bits when `codings == 1`).
     pub first_coding_bits: u64,
-    /// The frame's coded bits over `predicted_bits`.
+    /// The first coding's bits over the forecast that priced it (before any
+    /// re-code's goal replaced `predicted_bits`): what the misprediction
+    /// watch judges.
     pub misprediction_ratio: f64,
     /// The frame was flagged as a gross misprediction (`misprediction.rs`).
     pub mispredicted: bool,
@@ -923,6 +930,9 @@ pub(crate) struct RateController {
     last_peak: f64,
     last_key: bool,
     last_predicted: f64,
+    /// The forecast of the frame's first coding, which a re-code's goal
+    /// does not replace: what the misprediction watch judges.
+    first_forecast: f64,
     /// The debit term (`rate.debit`): bits of excess (debt beyond the
     /// scheduled key loan) not yet repaid, accumulated over the repay
     /// horizon and never negative; `None` when off ([`Self::debit`]).
@@ -1093,6 +1103,7 @@ impl RateController {
             last_peak: 1.,
             last_key: false,
             last_predicted: 1.,
+            first_forecast: 1.,
             debit: (params.debit >= 0.5).then_some(0.),
             debit_credit: f64::from(params.debit_credit),
             debit_margin: if params.debit >= 0.5 {

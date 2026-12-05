@@ -25,6 +25,10 @@ const RATE_UNDERSHOOT: f64 = 0.90;
 pub(super) struct RateWarnings {
     lines: u32,
     fullness_before: f64,
+    /// The target in force summed over the input frames, and their count:
+    /// the stream's mean target when the rate changed mid-stream.
+    target_sum: f64,
+    frames: u32,
 }
 
 impl RateWarnings {
@@ -32,17 +36,27 @@ impl RateWarnings {
         Self {
             lines: 0,
             fullness_before: 0.,
+            target_sum: 0.,
+            frames: 0,
         }
     }
 
-    /// Warn about input frame `index` (just coded) when rate control
-    /// mispredicted it; `stats` is the controller's state after it.
+    /// Warn about input frame `index` (just encoded; `coded` when it was
+    /// sent) when rate control mispredicted it; `stats` is the controller's
+    /// state after it.
     pub(super) fn frame(
         &mut self,
-        index: u32,
+        (index, coded): (u32, bool),
         frame: &EncodedFrame,
         stats: Option<&RateControlStats>,
     ) {
+        if let Some(stats) = stats {
+            self.target_sum += stats.target_bps as f64;
+            self.frames += 1;
+        }
+        if !coded {
+            return;
+        }
         let fullness = stats.map_or(0., |s| s.buffer_fullness);
         let before = std::mem::replace(&mut self.fullness_before, fullness);
         let Some(miss) = frame.metadata.rate_misprediction else {
@@ -58,10 +72,11 @@ impl RateWarnings {
         };
         eprintln!(
             "{RATE_WARNING_MARKER} MISPREDICTION frame {index} role {role}: predicted {} bits, \
-             coded {} bits (x{:.2}), buffer {before:.2} -> {fullness:.2}{}",
+             first coding {} bits (x{:.2}), kept {} bits, buffer {before:.2} -> {fullness:.2}{}",
             miss.predicted_bits,
             miss.coded_bits,
             miss.ratio(),
+            miss.kept_bits,
             if self.lines == MAX_FRAME_LINES {
                 " (further frames: see the summary)"
             } else {
@@ -73,11 +88,14 @@ impl RateWarnings {
     /// The end-of-encode summary lines; an error when the run must fail
     /// (`rate.fail_on_misprediction`).
     pub(super) fn finish(
+        &self,
         summary: Option<&MispredictionSummary>,
         stats: Option<&RateControlStats>,
     ) -> Result<(), String> {
-        if let Some(stats) = stats {
-            warn_rate_hit(stats);
+        if let Some(stats) = stats
+            && self.frames > 0
+        {
+            warn_rate_hit(stats, self.target_sum / f64::from(self.frames));
         }
         let Some(summary) = summary.filter(|s| s.count > 0) else {
             return Ok(());
@@ -99,18 +117,18 @@ impl RateWarnings {
     }
 }
 
-/// The stream's spend over its target, the unpaid loan of its last key
-/// excluded (`RateControlStats::key_loan_bits`): `None` before a second.
-fn rate_hit(stats: &RateControlStats) -> Option<f64> {
+/// The stream's spend over its mean target `target_bps`, the unpaid loan of
+/// its last key excluded (`RateControlStats::key_loan_bits`): `None` before
+/// a second.
+fn rate_hit(stats: &RateControlStats, target_bps: f64) -> Option<f64> {
     let seconds = stats.total_bits as f64 / stats.actual_bps.max(1.);
-    (stats.actual_bps > 0. && seconds >= 1. && stats.target_bps > 0).then(|| {
-        (stats.total_bits as f64 - stats.key_loan_bits) / (stats.target_bps as f64 * seconds)
-    })
+    (stats.actual_bps > 0. && seconds >= 1. && target_bps > 0.)
+        .then(|| (stats.total_bits as f64 - stats.key_loan_bits) / (target_bps * seconds))
 }
 
-/// Warn when the stream's rate is far off its target.
-fn warn_rate_hit(stats: &RateControlStats) {
-    let Some(hit) = rate_hit(stats) else {
+/// Warn when the stream's rate is far off its mean target `target_bps`.
+fn warn_rate_hit(stats: &RateControlStats, target_bps: f64) {
+    let Some(hit) = rate_hit(stats, target_bps) else {
         return;
     };
     let verdict = if hit > RATE_OVERSHOOT {
@@ -121,10 +139,10 @@ fn warn_rate_hit(stats: &RateControlStats) {
         return;
     };
     eprintln!(
-        "{RATE_WARNING_MARKER} RATE {verdict}: coded {:.0} bps over {} frames against a target of {} bps ({:.1} % with the key loan excluded)",
+        "{RATE_WARNING_MARKER} RATE {verdict}: coded {:.0} bps over {} frames against a mean target of {:.0} bps ({:.1} % with the key loan excluded)",
         stats.actual_bps,
         stats.frames,
-        stats.target_bps,
+        target_bps,
         hit * 100.,
     );
 }

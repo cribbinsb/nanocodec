@@ -280,15 +280,20 @@ impl RateController {
         self.record_loss_coded(bits, uniform, refined);
     }
 
-    /// Judge the frame's bits against its prediction (diagnostic only).
+    /// Judge the frame's first coding against the forecast that priced it
+    /// (a re-code corrects a miss, it does not undo it); `bits` is the kept
+    /// coding's (diagnostic only).
     fn watch_prediction(&mut self, bits: u64) {
-        let (frame, predicted) = (self.stats.frames, self.last_predicted);
+        let first = self.coding.first_bits.unwrap_or(bits);
+        let (frame, predicted) = (self.stats.frames, self.first_forecast);
         let drain = self.channel_drain();
-        self.misprediction.observe(frame, (predicted, bits), drain);
+        self.misprediction
+            .observe(frame, (predicted, first), bits, drain);
         let flagged = self.misprediction.latest().is_some();
         self.stats.mispredicted_frames += u64::from(flagged);
         self.stats.plan.mispredicted = flagged;
-        self.stats.plan.misprediction_ratio = bits as f64 / predicted.max(1.);
+        self.stats.plan.misprediction_ratio = first as f64 / predicted.max(1.);
+        self.stats.plan.forecast_first_bits = predicted;
     }
 
     /// The latest frame's misprediction flag (`None` within the band).

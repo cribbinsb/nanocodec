@@ -193,6 +193,7 @@ impl RateController {
         self.last_peak =
             self.settings.peak / self.frame_fps + (self.settings.capacity - self.occupancy);
         self.last_predicted = self.predicted_bits(q, budget);
+        self.first_forecast = self.last_predicted;
         self.last_budget = budget;
         let cadence_offset = if key || !layer.is_flat() {
             0.
@@ -238,6 +239,7 @@ impl RateController {
         self.current = q;
         self.coding.forced = true;
         self.last_predicted = self.predicted_bits(q, self.last_budget);
+        self.first_forecast = self.last_predicted;
         self.stats.plan.predicted_bits = self.last_predicted;
         q
     }
@@ -455,6 +457,7 @@ impl RateController {
     /// buffer drains and the target debt falls by an under-spent inter
     /// budget. The models are untouched (nothing was coded).
     pub fn drop_frame(&mut self) {
+        self.misprediction.clear_latest();
         self.pass_interval();
         self.stats.dropped_frames += 1;
     }
@@ -470,6 +473,7 @@ impl RateController {
     /// `bodycam_antare_0815`, an exact repeat after the first key coded the
     /// next frame at QP 27 instead of 30, `J_real` +2.5% H.264, +4.4% AV1).
     pub fn hold_frame(&mut self) {
+        self.misprediction.clear_latest();
         self.held_interval(0.);
     }
 
@@ -479,6 +483,7 @@ impl RateController {
     /// The models learn nothing from it: its bits measure the codec's skip
     /// syntax, not what the content costs.
     pub fn repeat_frame(&mut self, bits: u64) {
+        self.misprediction.clear_latest();
         self.held_interval(bits as f64);
         self.stats.total_bits = self.stats.total_bits.saturating_add(bits);
         self.stats.max_frame_bits = self.stats.max_frame_bits.max(bits);

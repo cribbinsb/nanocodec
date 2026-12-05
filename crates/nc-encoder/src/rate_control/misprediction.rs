@@ -25,8 +25,10 @@ pub const MISPREDICTION_FRAMES_KEPT: usize = 32;
 pub struct RateMisprediction {
     /// Bits the controller's model predicted at the frame's quantizer.
     pub predicted_bits: u32,
-    /// Bits the frame was coded in.
+    /// Bits of the frame's first coding.
     pub coded_bits: u32,
+    /// Bits of the coding kept (differs after a re-code).
+    pub kept_bits: u32,
 }
 
 impl RateMisprediction {
@@ -98,10 +100,17 @@ impl MispredictionWatch {
         }
     }
 
-    /// Judge frame `frame`, predicted at `predicted`
-    /// bits and coded in `coded`, where the target drains `frame_bits` per
-    /// frame interval; the verdict is [`Self::latest`].
-    pub(super) fn observe(&mut self, frame: u64, (predicted, coded): (f64, u64), frame_bits: f64) {
+    /// Judge frame `frame`, its first coding predicted at `predicted`
+    /// bits and coded in `coded` (the coding kept: `kept` bits), where the
+    /// target drains `frame_bits` per frame interval; the verdict is
+    /// [`Self::latest`].
+    pub(super) fn observe(
+        &mut self,
+        frame: u64,
+        (predicted, coded): (f64, u64),
+        kept: u64,
+        frame_bits: f64,
+    ) {
         let predicted = predicted.max(1.);
         let coded_f = coded as f64;
         let factor = (coded_f / predicted).max(predicted / coded_f.max(1.));
@@ -110,6 +119,7 @@ impl MispredictionWatch {
             .then(|| RateMisprediction {
                 predicted_bits: saturate_u32(predicted.round()),
                 coded_bits: saturate_u32(coded_f),
+                kept_bits: saturate_u32(kept as f64),
             });
         if self.latest.is_some() {
             let summary = &mut self.summary;
@@ -119,6 +129,12 @@ impl MispredictionWatch {
                 summary.frames.push(frame);
             }
         }
+    }
+
+    /// Forget the latest frame's flag: the frame now passing (held,
+    /// dropped or a coded repeat) had no forecast.
+    pub(super) fn clear_latest(&mut self) {
+        self.latest = None;
     }
 
     /// The latest frame's flag, `None` when it was within the band.
@@ -147,11 +163,11 @@ mod tests {
     #[test]
     fn flags_gross_overshoot_and_undershoot_only() {
         let mut w = watch();
-        w.observe(0, (10_000., 25_000), 16_000.);
+        w.observe(0, (10_000., 25_000), 0, 16_000.);
         assert_eq!(w.latest(), None, "2.5x is inside the band");
-        w.observe(1, (18_375., 161_752), 16_000.);
+        w.observe(1, (18_375., 161_752), 0, 16_000.);
         assert_eq!(w.latest().map(|m| m.coded_bits), Some(161_752));
-        w.observe(2, (60_000., 10_000), 16_000.);
+        w.observe(2, (60_000., 10_000), 0, 16_000.);
         assert!(w.latest().is_some(), "a sixfold undershoot is flagged");
         assert_eq!(w.summary().count, 2);
         assert_eq!(w.summary().frames, vec![1, 2]);
@@ -161,7 +177,7 @@ mod tests {
     #[test]
     fn ignores_small_frames() {
         let mut w = watch();
-        w.observe(0, (100., 2_000), 16_000.);
+        w.observe(0, (100., 2_000), 0, 16_000.);
         assert_eq!(w.latest(), None);
         assert_eq!(w.summary().count, 0);
     }
