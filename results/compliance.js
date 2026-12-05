@@ -4,7 +4,7 @@
 // table, and the exclusion check of each family that lost clips (section 9).
 // Data: data/bp3.json (tools/bench/preview.py).
 import { control, el, fail, loadData, pct, segmented, table } from './common.js';
-import { banner, chosenMachine, datasetChoices, machineFor, machinePicker, statement, viewTitle, viewsOn } from './bp3.js';
+import { banner, chosenMachine, datasetChoices, machineFor, machinePicker, reportsVersion, statement, viewTitle, viewsOn } from './bp3.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const DATASET_PARAM = 'set';
@@ -124,6 +124,7 @@ async function main() {
   const root = document.getElementById('compliance');
   try {
     const data = await loadData('bp3');
+    reportsVersion(data);
     const datasets = Object.keys(data.datasets).filter((d) => datasetChoices(data, d).ready.length);
     if (!datasets.includes(state.dataset)) [state.dataset] = datasets;
     let machine = machineFor(data, state.dataset, chosenMachine(data.machines, data.views));

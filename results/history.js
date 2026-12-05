@@ -7,7 +7,7 @@
 import { paretoFront, frontierLine } from './frontier.js';
 import { drawScatter } from './chart.js';
 import { plotDomain } from './domain.js';
-import { CODEC_NAMES, control, el, fail, loadData, pct, segmented, table } from './common.js';
+import { CODEC_NAMES, control, dayName, el, fail, loadData, pct, segmented, table, versionBanner } from './common.js';
 import { SPEED_UNIT, chosenMachine, machinePicker, speed, zeroName } from './bp3.js';
 
 const SHAPES = {
@@ -65,6 +65,24 @@ function ladders(frame) {
 }
 
 const rungsText = (frame) => Object.entries(frame.rungs).map(([codec, rungs]) => `${CODEC_NAMES[codec]} (${rungs.join(', ')})`).join('; ');
+/** The version banner: the newest build of every machine's series (each frame is one day's
+ *  build; its data records a commit and a day, and a version only where the frame has one), each
+ *  with where it was shown when they differ, and the range of days shown. */
+function historyVersion(data, procedures) {
+  const newest = [];
+  const days = new Set();
+  for (const [machine, view] of Object.entries(data.views)) {
+    for (const [key, series] of Object.entries(view.series)) {
+      series.forEach((frame) => days.add(frame.id));
+      const last = series.at(-1);
+      if (last) newest.push({ version: last.version, commit: last.commit, date: last.id, machine: data.machines[machine].label, part: data.keys[key] });
+    }
+  }
+  const ordered = [...days].sort();
+  versionBanner('History up to nanocodec', newest,
+    [...(ordered.length ? [`${ordered.length} daily builds from ${dayName(ordered[0])} to ${dayName(ordered.at(-1))}`] : []), `procedure ${procedures}`]);
+}
+
 const notRecorded = () => el('strong', { class: 'not-recorded' }, 'not recorded');
 const complianceText = (view) => (view?.compliance?.length ? view.compliance.map((c) => `${c.label} ${c.value}`).join('; ') : null);
 
@@ -234,6 +252,7 @@ async function main() {
     const data = await loadData('history');
     const procedures = [...new Set(Object.values(data.views).map((v) => v.procedure || 'not recorded'))].join(', ');
     document.querySelector('.results-banner').append(`Benchmark procedure ${procedures} (the history reports' record; current: ${data.current_procedure}).`);
+    historyVersion(data, procedures);
     document.querySelector('.history-notes').replaceChildren(...data.notes.map((n) => el('li', {}, n)));
     const absent = document.querySelector('.history-absent');
     state.key = data.primary_key;
