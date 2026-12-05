@@ -1309,10 +1309,7 @@ fn run<B: CodecBackend, S: FrameSink>(
         out.finish().map_err(|e| e.to_string())?;
     }
     sink.finish(end_pts)?;
-    warnings.finish(
-        encoder.rate_misprediction_summary().as_ref(),
-        encoder.rate_control_stats().as_ref(),
-    )
+    rate_warning::RateWarnings::finish(encoder.rate_misprediction_summary().as_ref())
 }
 
 /// Whether `frame` is a key frame (containers index them for seeking).
