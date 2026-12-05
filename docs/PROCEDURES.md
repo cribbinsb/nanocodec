@@ -931,8 +931,7 @@ interval) of the same two public collections at 1080p (3), 720p (4) and 360p (1)
 people walking, people in water, a pan, people at desks, low light, a static camera,
 forward motion and a dark drift, each at a rung of the CBR ladder (each rung twice,
 scaled as the benchmark scales it). Every shipped preset codes every cut with the
-record's CBR command (`pgo_train.py --set`, `nceval.fairness.command`, the SVC presets
-without the flat `--temporal-layers`), our decoder decodes each stream, and the 344
+record's CBR command (`pgo_train.py --set`, `nceval.fairness.command`), our decoder decodes each stream, and the 344
 encodes run JOBS at a time. Dev-pool clips cannot be used: the training set must be
 disjoint from every dataset and tuning set (eval/tests/test_content_id.py). Measured on
 held-out clips (none in either set), streams identical, H.264 veryfast/medium, HEVC
@@ -1668,7 +1667,8 @@ intended differences (below):
 - **How ours is run:** the record's CBR and Fixed QP conditions
   (`nceval.fairness.own_conditions` reads docs/benchmark-fairness.toml: `--strict-buffer`,
   `--peak-bitrate` = target, the phase's `rate.key_cap_buffer`, `rate.first_key_lookahead_off=1`,
-  `hold.enable=0`, `stream.encoder_info=0`, `--temporal-layers 1`). `NC_CONDITIONS=default`
+  `hold.enable=0`, `stream.encoder_info=0`; no `--temporal-layers`, so each preset's own
+  structure applies, as procedure rule 4 gives every encoder). `NC_CONDITIONS=default`
   studies the shipped defaults instead (said loudly; its points carry their own identity).
   Until 2026-11-24 dev ran the shipped defaults (lookahead on, 1.15 bound, peak 2x, hold on).
 - **Ladder, metrics (VMAF v1.0.16, libvmaf PSNR and float MS-SSIM), machines, CPU weight:**

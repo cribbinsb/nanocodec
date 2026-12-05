@@ -50,8 +50,8 @@ family = "nanocodec-{codec}@{preset}"
 tool = "nanocodec"
 version = "the run's commit (manifest), one binary for every rung"
 build = "release, fat LTO, -C target-cpu=x86-64-v3 (workspace .cargo/config.toml); PGO only for a release, trained on clips disjoint from every dataset (nceval.content_id). Measured on 0.6.0: the plain build takes 0.984-1.031x the PGO build's time (response M3). The BP-3 run's PGO build: anchors/x86_64-opt-bp3/nanocodec (BUILD.json: commit, SHA-256, training on eval/clipset/pgo_training_2026-11-23.json)"
-cbr = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--bitrate", "{KBPS}", "--buffer-ms", "1000", "--peak-bitrate", "{KBPS}", "--strict-buffer", "--param", "rate.first_key_lookahead_off=1", "--param", "hold.enable=1", "--param", "hold.code_skip=1", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
-qp = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--temporal-layers", "1", "--output", "{OUTPUT}", "--qp", "{QP}", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
+cbr = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--output", "{OUTPUT}", "--bitrate", "{KBPS}", "--buffer-ms", "1000", "--peak-bitrate", "{KBPS}", "--strict-buffer", "--param", "rate.first_key_lookahead_off=1", "--param", "hold.enable=1", "--param", "hold.code_skip=1", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
+qp = ["{BIN}/nanocodec", "encode", "--codec", "{CODEC}", "--input", "{INPUT}", "--width", "{W}", "--height", "{H}", "--fps", "{FPS_NUM}/{FPS_DEN}", "--frames", "{N}", "--intra-period", "{KEYINT}", "--output", "{OUTPUT}", "--qp", "{QP}", "--param", "hold.enable=0", "--param", "stream.encoder_info=0", "{PRESET_ARGS}"]
 [[encoder.why]]
 flags = "--bitrate --buffer-ms 1000 --peak-bitrate {KBPS}"
 controls = "CBR target; 1 s buffer; drain at the target"
@@ -83,10 +83,10 @@ value = "on (owner, 2026-11-23: an allowed coding tool in standard syntax)"
 fair = "each reference uses resize where its project's recommended real-time configuration does: libvpx's and libaom's real-time examples set it off (vpx_temporal_svc_encoder.c rc_resize_allowed = 0; svc_encoder_rtc.cc rc_resize_mode = 0), SVT's RTC default is off; scoring upscales any size-changed frame with one pinned filter for all (section 6)"
 remaining = "measured: response Q3 (how often ours switches, its BD effect, and the references with dynamic resize on)"
 [[encoder.why]]
-flags = "--intra-period {KEYINT} --temporal-layers 1"
-controls = "one key frame per clip; flat P"
-value = "the shared key interval and structure"
-fair = "same as every reference (--keyint, --kf-max-dist, -k)"
+flags = "--intra-period {KEYINT}"
+controls = "one key frame per clip; the encoder's own real-time structure, temporal layers included (no --temporal-layers: since 2026-12-05 an explicit count is coded exactly, 1 flat; the preset's own structure, e.g. H.264's gated L1T3, applies without one)"
+value = "the shared key interval; the preset's structure (owner, 2026-12-05: the commands drop --temporal-layers 1, which coded the same streams under its earlier meaning)"
+fair = "the key interval as every reference (--keyint, --kf-max-dist, -k); the structure as procedure section 3 rule 4 (BP-4.0) gives every encoder: its own real-time structure, temporal layers included"
 remaining = "none"
 [[encoder.why]]
 flags = "--preset {PRESET}"
