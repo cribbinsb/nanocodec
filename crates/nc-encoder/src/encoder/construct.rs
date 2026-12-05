@@ -137,7 +137,10 @@ impl<B: CodecBackend> Encoder<B> {
                 frame_buffers(&picture, (coded_width, coded_height), slots).map_err(bad_dims)?;
             let analyzer = backend
                 .supports_inter()
-                .then(|| frame_analyzer(&picture, slots, structure.reads_repeats()))
+                .then(|| {
+                    let reads = (structure.reads_repeats(), backend.tracks_coded_copies());
+                    frame_analyzer(&picture, slots, reads)
+                })
                 .flatten();
             let layer_params = LayerParams::from_overrides(&config.params);
             let layer = LayerState {
@@ -712,10 +715,12 @@ pub(super) fn configured_cadence(config: &EncoderConfig) -> QpCadence {
 /// picture is too small for the analysis pyramid. A single-layer stream
 /// and each spatial layer have one, matched against the reconstructions
 /// in that layer's own reference pool.
+/// `refined_capable`: whether the codec can run the refined fast path
+/// (`CodecBackend::tracks_coded_copies`).
 pub(super) fn frame_analyzer(
     config: &EncoderConfig,
     slots: usize,
-    detect_repeats: bool,
+    (detect_repeats, refined_capable): (bool, bool),
 ) -> Option<Analyzer> {
     let mut analyzer =
         Analyzer::with_reference_slots(config.width, config.height, Dsp::new(), slots).ok()?;
@@ -734,10 +739,12 @@ pub(super) fn frame_analyzer(
     // The static skip's SAD form and the refined fast path's chroma veto
     // read the chroma cells pre-analysis measures
     // (`nc_analysis::chroma_cells`), where the preset runs either
-    // (`decision.static_skip`, `decision.refined_skip`; the early test's own
-    // form reads frequencies).
+    // (`decision.static_skip`, `decision.refined_skip` on a codec that can
+    // run it: forced on elsewhere it buys no work; the early test's own form
+    // reads frequencies).
     let decision = DecisionParams::from_overrides(&config.params);
-    analyzer.set_chroma_cells(decision.static_skip > 0. || decision.refined_skip >= 0.5);
+    let refined = refined_capable && decision.refined_skip >= 0.5;
+    analyzer.set_chroma_cells(decision.static_skip > 0. || refined);
     Some(analyzer)
 }
 

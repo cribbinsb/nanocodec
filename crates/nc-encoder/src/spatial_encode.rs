@@ -233,7 +233,10 @@ fn spatial_layer_state<B: CodecBackend>(
     let (references, padding) = frame_buffers(&layer_cfg, coded, pool_slots).map_err(bad_dims)?;
     let analyzer = backend
         .supports_inter()
-        .then(|| frame_analyzer(&layer_cfg, pool_slots, reads_repeats))
+        .then(|| {
+            let reads = (reads_repeats, backend.tracks_coded_copies());
+            frame_analyzer(&layer_cfg, pool_slots, reads)
+        })
         .flatten();
     // A lower layer codes the frame resampled to its size, a new picture;
     // the top layer reads the stream-size frame in place.
