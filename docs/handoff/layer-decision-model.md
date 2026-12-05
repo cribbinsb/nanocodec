@@ -402,3 +402,32 @@ All read at a mini-GOP start from the adaptive structure's own state (no new mea
 
 - H.264 medium and AV1 veryfast arms;
   SAD-pattern persistence feature; the closed loop (export, `layers.adaptive_model`).
+
+## Feature study (owner's order 2026-12-05: wide features, model ceiling; second agent)
+
+State (keep current; scratch `~/nanocodec-data/scratch/layer-study/`, dataset
+`/mldata/nanocodec-datasets/layer-decision-rd-20261204/study/`):
+- **Alignment finding:** in adaptive streams the key's mini-GOP is frames 0-1 and every layered T0
+  sits at frame % 4 == 2 (all L-arm encodes). layer_fit's windows 4w..4w+3 straddle two
+  mini-GOPs. `tools/dev/layer_study.py` aligns: mini-GOP m = frames 4m+2..4m+5, decided after
+  frame 4m+1; blocks of 4 from m = 1.
+- **QP hierarchy per structure (rate logs, 2026-12-05):** flat: 3 levels, period 4 (8 in the
+  first 100 frames); adaptive L1T3: T0/T1/T2 3 levels (cbr_base_step_ratio 0.35, middle 0.7);
+  adaptive L1T2: only 2 levels (both T0 positions equal; base_cadence applies only to fixed
+  structures); fixed L1T2 (layers.adaptive=0, count=2): 3 levels (T0 alternates ~1.6 QP).
+- **Capture:** `--frame-stats` (crates/nc-cli/src/frame_stats.rs: the label records per frame,
+  compact binary, dropped at once; stream identical) and `tools/dev/layer_capture.py` (box,
+  reduce to ~95 per-frame columns, delete). Arms A, F, L per codec/preset:
+  `scratch/layer-study/capture.sh` (resumable: re-run until no GAPS). A (H.264 veryfast)
+  streams identical to the scored FA3 A streams (480 of 480 checked).
+- **Source features:** `tools/dev/layer_source_features.py` (GPU, d = 1/2/4, arm-independent):
+  study/source-features.parquet (171 clips).
+- **Decision rows:** `layer_study.py features` (~2700 columns: e1_ distance-1 capture, ea_ all
+  frames (leak-prone), src_, st_ the current inputs, rs_ rate state, hist_); labels
+  `layer_study.py labels` (any arm against F). Step 2: `eval/learned/layer_study_rank.py`
+  (run with `~/nanocodec-data/venv-layer-study/bin/python`: xgboost, shap, lightgbm).
+- **Option arms** (layer_truth.OPTIONS: F0/F10/F20/Fns flat cadence variants, T2/T2s L1T2,
+  L3w/L3s L1T3 step ratios): `scratch/layer-study/arms.sh CODEC PRESET` (pool_ab pairs
+  opt-C-P-X-Y, then PC counts).
+- Trap: two box jobs of one worktree share its target: a capture lost its binary while a
+  pool_ab job ran (layer_capture now codes with a private copy).
