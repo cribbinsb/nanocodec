@@ -220,6 +220,30 @@ regen = "eval/clipset/build_pool.py from /mldata"
 release = true
 
 [[keep]]
+path = "clips/devtwin_?"
+class = "durable"
+reader = "the representative dev sets' 'ours' part (nceval.devsets: eval/clipset/devrep_{a,b}.json)"
+regen = "eval/clipset/twins_select.py + build_pool.py from /mldata (about 10 min of the PC's CPU)"
+
+[[keep]]
+path = "clips/vc1k_devrep_?"
+class = "durable"
+reader = "the representative dev sets' VC-1K part (nceval.devsets)"
+regen = "eval/clipset/select_vc1k.py --dev --name vc1k_devrep_X --seed ... + build_pool.py"
+
+[[keep]]
+path = "clips/aomctc_devrep_?"
+class = "durable"
+reader = "the representative dev sets' AOM-CTC part (nceval.devsets)"
+regen = "eval/clipset/aomctc_devrep.py from /mldata/nanocodec-datasets/dev-clips-20261205/aomctc"
+
+[[keep]]
+path = "work/devrep"
+class = "durable"
+reader = "the dev sets' baseline arms (chunk_eval-shaped runs: scores, jobs, counts) that candidate arms are judged against"
+regen = "one box job per arm (1,440 encodes for dev-A's VC-1K part on H.264) plus GPU scoring"
+
+[[keep]]
 path = "clips/independent"
 class = "durable"
 reader = "independent*.json: the held-out charts (sealed, SEALED_SETS)"

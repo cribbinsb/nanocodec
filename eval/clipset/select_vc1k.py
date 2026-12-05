@@ -176,6 +176,12 @@ def main() -> int:
     parser.add_argument("--dev", action="store_true",
                         help="the development set for the pool, disjoint from the measurement set")
     parser.add_argument("--exclude", type=Path, help="JSON {clip name: reason} to skip")
+    parser.add_argument("--name", help=f"the selection's name (default {NAME}, --dev {DEV_NAME})")
+    parser.add_argument("--seed", help=f"the draw's seed (default {SEED}, --dev {DEV_SEED})")
+    parser.add_argument("--disjoint-from", type=Path, action="append", default=[],
+                        help="--dev: also skip every clip of this selection (repeatable): "
+                             "further dev sets, each disjoint from the others "
+                             "(owner, 2026-12-05: the unused VC-1K clips are dev material)")
     parser.add_argument("--inventory", type=Path,
                         help="the source-rate stub build_pool.py --inventory reads "
                              "(default inventory/vc1k.json, --dev inventory/vc1k_dev.json)")
@@ -186,10 +192,14 @@ def main() -> int:
     if args.qp_clipset:
         return write_qp_clipset(args.qp_clipset)
     name, seed = (DEV_NAME, DEV_SEED) if args.dev else (NAME, SEED)
+    name, seed = args.name or name, args.seed or seed
     count = args.count or (DEV_COUNT if args.dev else DEFAULT_COUNT)
     inventory = args.inventory or DATA_ROOT / "inventory" / f"{'vc1k_dev' if args.dev else 'vc1k'}.json"
     excluded = json.loads(args.exclude.read_text()) if args.exclude else {}
     held_out = measurement_names() if args.dev else set()
+    for other in args.disjoint_from:
+        selection = json.loads(other.read_text())
+        held_out |= {c["name"] for c in selection["clips"]} | set(selection.get("excluded", {}))
     files = [f.strip() for f in (SOURCE_DIR / EVEN_FPS_LIST).read_text().splitlines() if f.strip()]
     entries = [{"file": f, "name": clip_name(f), **labels(f)} for f in files]
     candidates = [e for e in entries if e["name"] not in excluded and e["name"] not in held_out]

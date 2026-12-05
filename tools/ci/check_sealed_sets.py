@@ -46,6 +46,12 @@ ALLOWED_NAMES = {
                                      "the PGO training set disjoint from the sealed set",
     "tools/bench/preview_pages.py": "publish: the clips page lists the published benchmark's "
                                     "clip names and manifest numbers only; it never reads a clip",
+    "eval/nceval/benchwindows.py": "reads the manifests' source paths and window times only, to "
+                                    "refuse dev windows that overlap a sealed benchmark window "
+                                    "(owner, 2026-12-05; sealed log 34)",
+    "tools/dev/content_stats.py": "content statistics (pixels only, no encode, no result) of the "
+                                  "benchmark clips, to choose unsealed dev clips like them "
+                                  "(sealed log 32)",
     THIS: "this check",
 }
 ALLOWED_ENV = {
@@ -53,6 +59,12 @@ ALLOWED_ENV = {
     "eval/tests/test_sealing.py": "tests the seal",
     "eval/clipset/bench_raw.py": "refuses the sealed set unless the switch is set on its "
                                  "command line",
+    "eval/nceval/benchwindows.py": "reads the manifests' source paths and window times only, to "
+                                    "refuse dev windows that overlap a sealed benchmark window "
+                                    "(owner, 2026-12-05; sealed log 34)",
+    "tools/dev/content_stats.py": "content statistics (pixels only, no encode, no result) of the "
+                                  "benchmark clips, to choose unsealed dev clips like them "
+                                  "(sealed log 32)",
     THIS: "this check",
 }
 ALLOWED_EXCLUSION = {
@@ -62,6 +74,12 @@ ALLOWED_EXCLUSION = {
     "eval/nceval/nndata/splits.py": "keeps sealed families out of the learned-search data",
     "tools/dev/aws_heldout_chart.py": "keeps sealed families out of a held-out chart draw",
     "eval/tests/test_sealing.py": "tests the seal",
+    "eval/nceval/benchwindows.py": "reads the manifests' source paths and window times only, to "
+                                    "refuse dev windows that overlap a sealed benchmark window "
+                                    "(owner, 2026-12-05; sealed log 34)",
+    "tools/dev/content_stats.py": "content statistics (pixels only, no encode, no result) of the "
+                                  "benchmark clips, to choose unsealed dev clips like them "
+                                  "(sealed log 32)",
     THIS: "this check",
 }
 EXCLUSION = re.compile(r"\bexclusion_only\b")

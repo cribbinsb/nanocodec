@@ -1764,6 +1764,57 @@ reason (`fleet.RELEASE_LIMIT`), so its screen gives NO VERDICT rather than loopi
   waits in line (up to 90 min, then fails loudly; never a fallback to the
   PC), always keeping the build box's 96 vCPU free while it is not running.
 
+### Representative dev sets (dev-A active, dev-B confirmation)
+
+**Why (owner, 2026-12-05: "we spent ages wasting time because the dev clips are not
+representative ... it's completely crippling").** The graded dev pool came from other datasets
+than the published rating's: about 96 % of the rated "ours" clips come from collections the pool
+never drew (Wikimedia Commons, vcd2 calls, epic_kitchens, UCF_Crimes, YouTube-UGC). So L1T2
+(chunk 1) read -1.13 % (7 of 7 cells better) on the dev evaluation and +1.72 % at H.264 medium on
+the history clips, carried by drones (+14..+21 %) and an orchestra (+13..+19 %). Measured the same
+day: under the dev tool's own conditions those history clips give the same losses (neda_manor
++16.3, orchestra +14.0, rva_jaani +11.5); non-overlapping windows of the same source videos do too
+(+19, +17, +25); the chunk evaluation's 6-7 cells per codec and rung never drew the pool clips
+that also fail (otw portrait crowd +10/+16, VC-1K slow outdoor +5..+9). The record:
+`~/nanocodec-data/scratch/repr-set/` (twins-, test-i-, neighbours-, wholepool-*.json).
+
+**The definition (`eval/nceval/devsets.py`, the one module every dev judgement reads).** Two
+disjoint sets mirror the three rated datasets: dev-A (`eval/clipset/devrep_a.json`, ACTIVE:
+tools judge on it) and dev-B (`devrep_b.json`, CONFIRMATION: a result is confirmed there before
+it lands; nothing is tuned on it). Each definition lists built clip sets
+(`~/nanocodec-data/clips/<set>.json`, made by `eval/clipset/build_pool.py`):
+
+- **"ours" (97 rated):** for each rated clip a TWIN, a window of its own source file
+  (`eval/clipset/twins_select.py`: the benchmark clip's length, size and frame rate; 10 s from
+  every sealed window where the source allows, else at least 1 s; not in the source's opening
+  10 %), else a SIMILAR clip of the same dataset and category, nearest in the content space;
+- **VC-1K (100 rated):** clips of VC-1K never used, by the benchmark's own stratified draw
+  (`select_vc1k.py --dev --name ... --seed ... --disjoint-from ...`), no grade filter (the rated
+  100 had none); strata the dataset has run out of (dark and low-light outdoor) are listed as a
+  shortfall, with vcd2 substitutes marked as such;
+- **AOM-CTC (34 rated):** CTC sequences the rated set does not use (A1 720p, A3/A5 10-bit, E),
+  converted as the benchmark converts (`eval/clipset/aomctc_devrep.py`).
+
+`python3 -m nceval.devsets status` lists each set; `draw --n N [--seed DAY]` gives the day's
+draw (datasets in the rated mix 97 : 100 : 34, strata in turn, rotating daily).
+`devsets.representativeness(dev, history)` is the line every evaluation prints beside its
+verdict: the dev verdict and the history (curve-check) verdict with their intervals, flagged
+DIVERGENT when the intervals are disjoint or the signs differ.
+
+**The seal is by window, not by family, for these sets** (owner decision, sealed log 34):
+`eval/nceval/benchwindows.py` refuses any dev clip whose window comes within `GUARD_S` (1 s) of a
+sealed window of the same source (the rated sets, the earlier held-out draws, the independent
+sets); `devsets.entries` applies it to every clip. The graded pool's own whole-family rule
+(`nceval.pool`) is unchanged.
+
+**Sizing a verdict to see a tail.** A tail that hits one clip in N is missed by a draw of n
+clips with probability (1 - 1/N)^n. Measured on chunk 1's L1T2 (whole graded pool, H.264 medium,
+like-for-like): 7 % of the pool's clips were worse than +5 % and 1.2 % worse than +10 %, against
+13 % and 10 % of the 30 history clips; a 7-clip cell (the chunk evaluation's shape) showed no clip
+above +5 % in 60 % of resamples and read a negative mean in 62 %. So a structure, layer or rate
+change is judged first on a 48-clip draw of the active dev set at ONE rung per codec (medium),
+then on 16 clips at the other rungs, with the curve check as the guard.
+
 ### Re-fit (offline re-optimisation from whole-pool captures)
 
 Owner, 2026-12-03: tuned values with an observable ground truth are re-fitted from captured
@@ -2694,6 +2745,9 @@ builds and one sweep tuned `rate.key_cap_buffer` on it).
   measurements.
 - The next sealed set is drawn the same way (`eval/clipset/select_heldout.py`), from
   collections the `used` scan shows untouched.
+- Its source files outside the sealed windows are dev material (owner, 2026-12-05; sealed log
+  34): `nceval.benchwindows` refuses a dev window within 1 s of a sealed one ("Representative dev
+  sets").
 
 ### Sanity report
 
