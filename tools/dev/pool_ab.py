@@ -74,7 +74,7 @@ import fit_gate  # noqa: E402
 import localscreen  # noqa: E402
 import refcache  # noqa: E402
 import skip_model  # noqa: E402  (screen_clips, spearman)
-from nceval import diskguard  # noqa: E402
+from nceval import diskguard, rate_warnings  # noqa: E402
 
 DATA = Path.home() / "nanocodec-data"
 #: The runs: the agents' scratch, swept when finished (retention.toml).
@@ -586,10 +586,21 @@ def scored_ids(run: Path) -> set[str]:
     return {i for i, r in last.items() if "per_frame" in r and "refused" not in r}
 
 
+def rate_warning_banner(run: Path) -> dict[str, dict]:
+    """Print a loud banner for the run's encodes whose encoder warned that rate control was
+    grossly wrong (box.py `rate_warnings`, nceval.rate_warnings); return them by id."""
+    records = localscreen.read_records(run / "series" / localscreen.SERIES / "encodes.jsonl")
+    warned = {r["id"]: r["rate_warnings"] for r in records if r.get("rate_warnings")}
+    if warned:
+        print(rate_warnings.banner(run.name, warned), flush=True)
+    return warned
+
+
 def judge(run: Path, screens: list[str], allow_partial: bool = False) -> dict:
     """Per clip quality (BD-J, %), pooled, per class, worst, and against the screens. Every
     clip of the run without a figure is named; unless every clip has one (or
     `allow_partial`), there is no table: its first line says NO TABLE."""
+    rate_warning_banner(run)
     jobs = json.loads((run / "jobs.json").read_text())
     base = next(j["family"] for j in jobs if not j["family"].endswith(devscreen.CAND_SUFFIX))
     cand = base + devscreen.CAND_SUFFIX

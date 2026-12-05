@@ -55,7 +55,7 @@ use crate::psy::ActivityMap;
 use crate::psy_rd::{PsyParams, PsyRd, SourceEnergies};
 use crate::qp_cadence::{LayerLadder, QpCadence};
 use crate::random_decisions::RandomDecisions;
-use crate::rate_control::{ForcedQuantizer, RateController};
+use crate::rate_control::{ForcedQuantizer, RateController, RateMisprediction};
 use crate::references::ReferencePool;
 use crate::refresh::{RefreshSweep, RefreshWindow};
 use crate::resolution::ResolutionPolicy;
@@ -153,6 +153,11 @@ pub struct FrameMetadata {
     /// this frame: AV1, VP9 and AV2 streams carry no frame numbers that
     /// would tell their decoders.
     pub references: ReferencedFrames,
+    /// Rate control coded the frame far from its own prediction
+    /// (`rate_control/misprediction.rs`): a loud diagnostic, `None` within
+    /// the band, without rate control, and on spatial units (whose layers'
+    /// counts are in [`RateControlStats::mispredicted_frames`]).
+    pub rate_misprediction: Option<RateMisprediction>,
 }
 
 /// One coded frame.
@@ -632,7 +637,12 @@ impl<B: CodecBackend> Encoder<B> {
         self.layer.analyzer = analyzer;
         self.layer.input = own_input;
         self.update_references(pool, padding, &decision);
-        coded_frame(data, &plan, &decision, start.time)
+        let misprediction = self
+            .layer
+            .rate_control
+            .as_ref()
+            .and_then(RateController::last_misprediction);
+        coded_frame(data, &plan, &decision, (start.time, misprediction))
     }
 }
 

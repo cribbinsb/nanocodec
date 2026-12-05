@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import tempdirs
+from . import rate_warnings, tempdirs
 from .codecs import Codec
 from .config import Paths
 from .conformance import GateResult, coded_format_from_layer_md5, gate_stream
@@ -69,9 +69,10 @@ def encode_streamed(command: EncodeCommand, fmt: YuvFormat, sinks: list[FrameSin
     The caller holds the CPU slots (nceval.slots) for the encoder and sinks.
     """
     output = PipeOutput(fmt, sinks)
+    argv = command(output.path)
     with ProcessSet() as processes:
         try:
-            process = processes.spawn(command(output.path), "encode",
+            process = processes.spawn(argv, "encode",
                                       pass_fds=output.pass_fds, log_stdout=True, env=env)
         except BaseException:
             output.close_unstarted()
@@ -88,7 +89,15 @@ def encode_streamed(command: EncodeCommand, fmt: YuvFormat, sinks: list[FrameSin
         if process.returncode:
             raise ProcessFailed(f"encode failed ({process.returncode}): "
                                 f"{processes.stderr_text(process)[-400:]}")
+        announce_rate_warnings(argv, processes.stderr_text(process))
     return output.frames
+
+
+def announce_rate_warnings(argv: list[str], stderr: str) -> None:
+    """Print a loud banner when our encoder warned that rate control was
+    grossly wrong (nceval.rate_warnings), named by its output stream."""
+    label = argv[argv.index("--output") + 1] if "--output" in argv[:-1] else argv[0]
+    rate_warnings.announce(label, stderr)
 
 
 def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: StreamSpec,
@@ -213,6 +222,7 @@ def run_encoder(cmd: list[str], pass_fds: tuple[int, ...], env: dict[str, str] |
         if process.returncode:
             raise ProcessFailed(f"encode failed ({process.returncode}): "
                                 f"{processes.stderr_text(process)[-400:]}")
+        announce_rate_warnings(cmd, processes.stderr_text(process))
 
 
 @functools.lru_cache(maxsize=None)

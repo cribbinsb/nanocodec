@@ -19,6 +19,7 @@ use crate::layer::LayerPosition;
 use crate::partition::Block;
 use crate::partition_plan::{Partition, Planner};
 use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
+use crate::rate_control::RateMisprediction;
 
 use crate::block_error::luma_mse;
 use crate::references::ReferencePool;
@@ -309,7 +310,7 @@ pub(super) fn coded_frame(
     data: Vec<u8>,
     plan: &FramePlan,
     decision: &FrameDecision,
-    time: FrameTime,
+    (time, rate_misprediction): (FrameTime, Option<RateMisprediction>),
 ) -> EncodedFrame {
     EncodedFrame {
         data,
@@ -322,6 +323,7 @@ pub(super) fn coded_frame(
             held: false,
             quantizer: plan.quantizer,
             references: decision.referenced,
+            rate_misprediction,
         },
         layers: Vec::new(),
     }

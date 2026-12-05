@@ -62,7 +62,8 @@ from aws_session import (BudgetExceeded, NoCapacity, RemoteFailure, Session,  # 
                          SessionSpec, SharedClients, say)
 
 #: The nceval modules the box side imports (standard library, numpy, xxhash).
-BOX_MODULES = ("__init__.py", "codecs.py", "streamstrip.py", "display.py", "yuv.py")
+BOX_MODULES = ("__init__.py", "codecs.py", "streamstrip.py", "display.py", "yuv.py",
+               "rate_warnings.py")
 BOX_SCRIPTS = ("box.py", "pinning.py", "score.py", "halfload.py", "streamcheck.py")
 TMPFS = "/mnt/nanocodec-clips"
 #: The timing CPU (section 5); vCPU 0 keeps the system and the harness.

@@ -33,6 +33,9 @@ mod feedback;
 mod frame_plan;
 mod key_budget;
 mod levels;
+mod misprediction;
+use misprediction::MispredictionWatch;
+pub use misprediction::{MISPREDICTION_FRAMES_KEPT, MispredictionSummary, RateMisprediction};
 
 /// Runtime target and low-delay controller tuning; quantizer bounds are actual QP/qindex.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -292,6 +295,9 @@ pub struct RateControlStats {
     /// Frames coded a second time, coarser, because the first coding would
     /// have overflowed the buffer (`rate.recode_overflow`).
     pub recoded_frames: u64,
+    /// Frames coded far outside their prediction (`rate.mispredict_factor`):
+    /// a grossly mispredicting controller, flagged loudly by the CLI.
+    pub mispredicted_frames: u64,
     /// Bits of the last periodic key's planned loan not yet repaid by the
     /// following inter frames: `actual_bps` minus this over the elapsed
     /// time is the rate the controller is converging to, so a rate check
@@ -318,6 +324,7 @@ impl RateControlStats {
             target_unreachable_frames: 0,
             dropped_frames: 0,
             recoded_frames: 0,
+            mispredicted_frames: 0,
             key_loan_bits: 0.,
             plan: RatePlanTrace::default(),
         }
@@ -365,6 +372,10 @@ pub struct RatePlanTrace {
     /// Coded bits of the first coding attempt (before any re-code; equals the
     /// committed frame's bits when `codings == 1`).
     pub first_coding_bits: u64,
+    /// The frame's coded bits over `predicted_bits`.
+    pub misprediction_ratio: f64,
+    /// The frame was flagged as a gross misprediction (`misprediction.rs`).
+    pub mispredicted: bool,
 }
 /// A quantizer imposed on the next frame in place of the one rate control
 /// planned ([`crate::Encoder::force_next_quantizer`]): an oracle for
@@ -766,6 +777,8 @@ pub(crate) struct RateController {
     quality_floor: QualityFloor,
     /// Whether the quality cap raised the current frame's quantizer.
     quality_capped: bool,
+    /// Coded bits against predictions (`misprediction.rs`): diagnostic only.
+    misprediction: MispredictionWatch,
     /// The least cadence strength the structure set for the next frame
     /// (`set_cadence_depth`).
     cadence_depth: Option<f64>,
@@ -1004,6 +1017,7 @@ impl RateController {
             last_level_mean_offset: 0.,
             quality_floor: QualityFloor::new(params, calibration.sample_step_scale),
             quality_capped: false,
+            misprediction: MispredictionWatch::of(params),
             cadence_depth: None,
             seed: q,
             model: [None; MODEL_CLASSES],

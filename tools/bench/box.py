@@ -57,6 +57,7 @@ HERE = Path(__file__).absolute().parent
 sys.path.insert(0, str(HERE))
 from nceval.codecs import Codec  # noqa: E402  (shipped beside this file)
 from nceval.streamstrip import strip  # noqa: E402
+from nceval import rate_warnings  # noqa: E402  (shipped beside this file)
 import pinning  # noqa: E402  (shipped beside this file)
 
 #: V7 (section 10): steal share of the encode CPU, wall over CPU time. The wall time includes
@@ -391,7 +392,8 @@ def timed_encode(job: dict, cpu: int, group: Path | None, paths: dict[str, Path]
                 "cpu_s": darwin["cycles"] / DARWIN_REF_HZ, "time_measure": "cycles at 4.0 GHz",
                 **darwin, "major_faults": 0, "working_threads": sampler.working(),
                 "cpus_allowed": [], "mhz_median": None, "mhz_min": None, "status": status,
-                "stderr_head": stderr_path.read_bytes()[:STDERR_KEPT].decode(errors="replace")}
+                "stderr_head": stderr_path.read_bytes()[:STDERR_KEPT].decode(errors="replace"),
+            "rate_warnings": rate_warnings.scan(stderr_path.read_text(errors="replace"))}
     cpu_s = usage.ru_utime + usage.ru_stime
     return {"start_unix": start_unix,  # with end_unix, each slot's gaps between encodes
             "end_unix": round(time.time(), 1),  # for the driver's measured rates
@@ -402,7 +404,8 @@ def timed_encode(job: dict, cpu: int, group: Path | None, paths: dict[str, Path]
             "mhz_median": sorted(sampler.mhz)[len(sampler.mhz) // 2] if sampler.mhz else None,
             "mhz_min": min(sampler.mhz) if sampler.mhz else None,
             "status": status,
-            "stderr_head": stderr_path.read_bytes()[:STDERR_KEPT].decode(errors="replace")}
+            "stderr_head": stderr_path.read_bytes()[:STDERR_KEPT].decode(errors="replace"),
+            "rate_warnings": rate_warnings.scan(stderr_path.read_text(errors="replace"))}
 
 
 def check_timing(rec: dict) -> None:

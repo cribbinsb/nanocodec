@@ -262,8 +262,9 @@ pub use zero_residual::{
 };
 
 pub use rate_control::{
-    ForcedQuantizer, RateControlConfig, RateControlError, RateControlStats, RateModel,
-    RatePlanTrace, STRICT_RECODE_CEILING,
+    ForcedQuantizer, MISPREDICTION_FRAMES_KEPT, MispredictionSummary, RateControlConfig,
+    RateControlError, RateControlStats, RateMisprediction, RateModel, RatePlanTrace,
+    STRICT_RECODE_CEILING,
 };
 pub use spatial::{
     CombinedCbrBuffer, EnhancementIntra, InterLayerMode, MAX_SPATIAL_LAYERS, OperatingPointSpec,

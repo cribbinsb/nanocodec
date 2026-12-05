@@ -411,5 +411,13 @@ param_group! {
         // fast rungs pin it off.
         prekey_quiet: 1.0, [0.0, 10.0],
             "seconds before a scheduled periodic key in which inter frames get no cadence base boost and hold still blocks at the quality they have (`ReuseTerm::hold_still`; 0 = off): whatever they refined there the key codes again",
+        // Diagnostics (`rate_control/misprediction.rs`): no decision reads
+        // these, so streams do not depend on them.
+        mispredict_factor: 3.0, [1.5, 100.0],
+            "diagnostic: a frame coded at more than this factor over or under its rate-control prediction is reported as a misprediction (stderr warning, rate log, `RateControlStats::mispredicted_frames`); streams are unchanged",
+        mispredict_min_gap: 1.0, [0.0, 100.0],
+            "diagnostic: a misprediction is reported only when coded and predicted bits differ by more than this many frame intervals of the target rate (small frames' large factors move nothing)",
+        fail_on_misprediction: 0.0, [0.0, 1.0],
+            "diagnostic: 1 makes `nanocodec encode` exit non-zero (after writing the stream) when any frame was reported as a rate-control misprediction: for tests and label generators",
     }
 }

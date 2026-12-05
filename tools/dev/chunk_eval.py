@@ -277,7 +277,8 @@ def print_box_disk() -> None:
 
 def check_arm(run: Path, count: Path) -> None:
     """Every planned encode has a stream and a score; every counted one a count whose stream is
-    the box's (fail loud)."""
+    the box's (fail loud); encodes whose encoder warned of rate control are announced."""
+    pool_ab.rate_warning_banner(run)
     coded = {r["id"]: r for r in localscreen.read_records(
         localscreen.series_dir(run) / "encodes.jsonl") if "stream_sha256" in r}
     scored = pool_ab.scored_ids(run)

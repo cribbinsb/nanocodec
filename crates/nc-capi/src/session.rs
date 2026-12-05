@@ -467,6 +467,7 @@ fn no_packet() -> EncodedFrame {
             held: false,
             quantizer: 0,
             references: nc_encoder::ReferencedFrames::NONE,
+            rate_misprediction: None,
         },
         layers: Vec::new(),
     }

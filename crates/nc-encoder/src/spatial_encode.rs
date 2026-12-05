@@ -35,7 +35,8 @@ use crate::encoder::picture_coding::bit_count;
 use crate::encoder::staging::source_padding;
 use crate::encoder::{EncodedFrame, Encoder, FrameMetadata, LayerState};
 use crate::rate_control::{
-    RateControlConfig, RateControlStats, RateController, RecodeRule, quantizer_for_step,
+    MispredictionSummary, RateControlConfig, RateControlStats, RateController, RecodeRule,
+    quantizer_for_step,
 };
 use crate::spatial::{
     CombinedCbrBuffer, EnhancementClock, EnhancementIntra, InterLayerMode, MAX_SPATIAL_LAYERS,
@@ -567,6 +568,29 @@ impl SpatialSession {
         layer.rate_control.as_ref().map(RateController::stats)
     }
 
+    /// Every spatial layer's misprediction verdicts merged.
+    pub(super) fn combined_misprediction_summary(
+        &self,
+        active: &LayerState,
+    ) -> Option<MispredictionSummary> {
+        let mut merged: Option<MispredictionSummary> = None;
+        for sid in 0..self.config.layers {
+            let layer = self.layer(active, sid);
+            let Some(summary) = layer
+                .rate_control
+                .as_ref()
+                .map(RateController::misprediction_summary)
+            else {
+                continue;
+            };
+            let out = merged.get_or_insert_with(|| summary.clone());
+            if sid > 0 {
+                out.merge(summary);
+            }
+        }
+        merged
+    }
+
     pub(super) fn combined_rate_control_stats(
         &self,
         active: &LayerState,
@@ -576,6 +600,7 @@ impl SpatialSession {
         let mut peak_overflows = 0u64;
         let mut target_unreachable = 0u64;
         let mut recoded_frames = 0u64;
+        let mut mispredicted_frames = 0u64;
         let mut key_loan_bits = 0.0f64;
         let mut out_q = s0.current_quantizer;
         for sid in 0..self.config.layers {
@@ -583,6 +608,7 @@ impl SpatialSession {
             peak_overflows += st.peak_overflows;
             target_unreachable += st.target_unreachable_frames;
             recoded_frames += st.recoded_frames;
+            mispredicted_frames += st.mispredicted_frames;
             key_loan_bits += st.key_loan_bits;
             if sid == self.output_spatial_id && st.frames > 0 {
                 out_q = st.current_quantizer;
@@ -601,6 +627,7 @@ impl SpatialSession {
             target_unreachable_frames: target_unreachable,
             dropped_frames: s0.dropped_frames,
             recoded_frames,
+            mispredicted_frames,
             key_loan_bits,
             plan: s0.plan,
         })
@@ -953,6 +980,7 @@ impl<B: CodecBackend> Encoder<B> {
                 held: false,
                 quantizer: out_quantizer,
                 references: tu_refs,
+                rate_misprediction: None,
             },
             layers,
         }

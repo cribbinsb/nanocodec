@@ -92,6 +92,7 @@ impl<B: CodecBackend> Encoder<B> {
                 held: true,
                 quantizer: 0,
                 references: ReferencedFrames::NONE,
+                rate_misprediction: None,
             },
             layers: Vec::new(),
         }
@@ -144,6 +145,7 @@ impl<B: CodecBackend> Encoder<B> {
                 held: false,
                 quantizer: 0,
                 references: ReferencedFrames::NONE,
+                rate_misprediction: None,
             },
             layers: Vec::new(),
         }

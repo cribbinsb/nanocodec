@@ -2,7 +2,10 @@
 //! frame's bits, loss and acknowledgement feedback, the start-up and first-key
 //! observations, and the first key's refinement overrides.
 
-use super::{Complexity, KEY_MODEL, RateControlStats, RateController};
+use super::{
+    Complexity, KEY_MODEL, MispredictionSummary, RateControlStats, RateController,
+    RateMisprediction,
+};
 use crate::aq::FirstKeyRefine;
 use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, nearest_quantizer, step_ratio};
 use crate::skip_budget;
@@ -162,6 +165,7 @@ impl RateController {
     pub fn feedback(&mut self, bits: u64) {
         let refined = std::mem::take(&mut self.last_refine_applied);
         self.last_refine_mean_qp = 0.;
+        self.watch_prediction(bits);
         if !refined {
             self.learn(bits);
         }
@@ -274,6 +278,28 @@ impl RateController {
             self.first_key_model.features = None;
         }
         self.record_loss_coded(bits, uniform, refined);
+    }
+
+    /// Judge the frame's bits against its prediction (diagnostic only).
+    fn watch_prediction(&mut self, bits: u64) {
+        let (frame, key, predicted) = (self.stats.frames, self.last_key, self.last_predicted);
+        let drain = self.channel_drain();
+        self.misprediction
+            .observe(frame, key, (predicted, bits), drain);
+        let flagged = self.misprediction.latest().is_some();
+        self.stats.mispredicted_frames += u64::from(flagged);
+        self.stats.plan.mispredicted = flagged;
+        self.stats.plan.misprediction_ratio = bits as f64 / predicted.max(1.);
+    }
+
+    /// The latest frame's misprediction flag (`None` within the band).
+    pub const fn last_misprediction(&self) -> Option<RateMisprediction> {
+        self.misprediction.latest()
+    }
+
+    /// The misprediction watch's verdict over the stream so far.
+    pub fn misprediction_summary(&self) -> &MispredictionSummary {
+        self.misprediction.summary()
     }
 
     /// Loss-aware CBR's view of the coded frame: refinement bits it spent

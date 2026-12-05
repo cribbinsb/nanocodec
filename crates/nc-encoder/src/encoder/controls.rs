@@ -15,8 +15,8 @@ use crate::params::RateParams;
 use crate::partition::Block;
 use crate::partition_plan::Partition;
 use crate::rate_control::{
-    ForcedQuantizer, RateControlConfig, RateControlError, RateControlStats, RateController,
-    RateModel,
+    ForcedQuantizer, MispredictionSummary, RateControlConfig, RateControlError, RateControlStats,
+    RateController, RateModel,
 };
 use crate::transplant::{PartitionLog, Transplant};
 use nc_analysis::{Analyzer, Scene};
@@ -234,6 +234,21 @@ impl<B: CodecBackend> Encoder<B> {
             return spatial.combined_rate_control_stats(&self.layer);
         }
         self.layer.rate_control.as_ref().map(RateController::stats)
+    }
+
+    /// Rate control's misprediction verdict over the stream so far (every
+    /// spatial layer's together), or `None` in fixed-QP mode: callers
+    /// report it loudly and, when it asks (`rate.fail_on_misprediction`),
+    /// fail the run.
+    #[must_use]
+    pub fn rate_misprediction_summary(&self) -> Option<MispredictionSummary> {
+        if let Some(spatial) = self.spatial.as_ref() {
+            return spatial.combined_misprediction_summary(&self.layer);
+        }
+        self.layer
+            .rate_control
+            .as_ref()
+            .map(|controller| controller.misprediction_summary().clone())
     }
 
     /// Code the next frame at `forced` instead of the quantizer rate
