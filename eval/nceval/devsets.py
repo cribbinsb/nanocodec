@@ -37,7 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import benchwindows, devclips
+from . import benchwindows, devclips, sourcetime
 from .config import load_paths
 
 CLIPSET_DIR = Path(__file__).resolve().parents[1] / "clipset"
@@ -50,6 +50,9 @@ LOCKS = {ACTIVE: CLIPSET_DIR / "devrep_a.lock.json",
          CONFIRMATION: CLIPSET_DIR / "devrep_b.lock.json"}
 #: Bootstrap resamples of the monitor's dev interval.
 BOOTSTRAP = 4000
+#: The clip builder's halving rate (eval/clipset/build_pool.py MAX_FPS x 1.02): a legacy build
+#: of a source above it kept every other frame.
+HALVED_ABOVE_FPS = 30 * 1.02
 #: The published rating's datasets and their clip counts: the draw's dataset weights.
 RATED_MIX = {"ours": 97, "vc1k": 100, "aomctc": 34}
 
@@ -58,9 +61,17 @@ def definition(which: str = ACTIVE) -> dict:
     return json.loads(DEFINITIONS[which].read_text())
 
 
+#: The built clip fields that carry source identity and source time through to the seal (each
+#: one tested through `entries`, the production path).
+PROVENANCE = ("source", "start", "frames", "recipe", "source_first", "source_last",
+              "source_end", "asset_id", "origin_asset", "origin_offset", "sha256",
+              "decoded_sha256", "source_md5")
+
+
 def part_entries(part: dict, clips_root: Path) -> list[dict]:
-    """One part's clips as clip entries (devclips.clip_entry's fields plus provenance): the built
-    clip set's clips, those `part["names"]` lists, or all of them."""
+    """One part's clips as clip entries (devclips.clip_entry's fields plus their provenance):
+    the built clip set's clips, those `part["names"]` lists, or all of them. Provenance is taken
+    from the built entry, else from the job that built it, never dropped."""
     built = json.loads((clips_root / f"{part['clipset']}.json").read_text())["clips"]
     wanted = set(part.get("names") or [c["name"] for c in built])
     missing = wanted - {c["name"] for c in built}
@@ -70,6 +81,7 @@ def part_entries(part: dict, clips_root: Path) -> list[dict]:
     for c in built:
         if c["name"] not in wanted:
             continue
+        job = c.get("job", {})
         out.append({"name": c["name"], "width": c["width"], "height": c["height"],
                     "fps": c["fps"], "source_kbps": c["source_kbps"],
                     "content_class": c["content_class"],
@@ -77,14 +89,11 @@ def part_entries(part: dict, clips_root: Path) -> list[dict]:
                     if c["frames"] >= devclips.LONG else min(c["frames"], devclips.SHORT),
                     "family": c.get("family") or c["source"], "grade": c.get("grade"),
                     "dataset": part["dataset"], "clipset": part["clipset"],
-                    "source": c["source"], "start": c["start"],
-                    "frames": c["frames"], "stratum": c.get("stratum") or c["content_class"],
-                    **({"source_end": c["source_end"]} if "source_end" in c else {}),
-                    "recipe": c.get("recipe", "legacy"),
-                    **{k: c[k] for k in ("sha256", "decoded_sha256", "source_md5", "asset_id")
-                       if c.get(k)},
-                    **{k: c["job"][k] for k in ("twin_of", "gap_rule_s", "asset_id")
-                       if k in c.get("job", {})}})
+                    "stratum": c.get("stratum") or c["content_class"],
+                    **{k: job[k] for k in ("twin_of", "gap_rule_s") if k in job},
+                    **{k: job[k] for k in PROVENANCE if k in job and k not in ("start",)},
+                    **{k: c[k] for k in PROVENANCE if k in c},
+                    "recipe": c.get("recipe", benchwindows.LEGACY)})
     return out
 
 
@@ -98,59 +107,90 @@ def built_entries(which: str) -> list[dict]:
     return [e for part in definition(which)["parts"] for e in part_entries(part, root)]
 
 
+def certify(entry: dict) -> tuple[float, float]:
+    """A legacy build's source interval, certified from its source's frame times: from its
+    start to the later of the two ends its builder could have made (its frames taken one for one
+    from start, every other one above MAX_FPS; or its frames' output time from start), plus the
+    last frame's own display. Conservative: it can only widen what is checked."""
+    times = sourcetime.frame_times(entry["source"])
+    step = 2 if sourcetime.span(times) and \
+        len(times) / sourcetime.span(times) > HALVED_ABOVE_FPS else 1
+    _, _, one_for_one = sourcetime.taken_interval(times, float(entry["start"]),
+                                                  int(entry["frames"]), step)
+    timed = float(entry["start"]) + entry["frames"] / float(entry["fps"])
+    later = [t for t in times if t >= timed - 1e-6]
+    return float(entry["start"]), max(one_for_one, later[0] if later else timed)
+
+
 def freeze(which: str) -> Path:
-    """Write the set's lock: its members as built now (after a deliberate rebuild only)."""
+    """Write the set's lock: its members as built now (after a deliberate rebuild only), each
+    with its built-file hash and, for a legacy build, the source interval certified now."""
     rows = built_entries(which)
-    benchwindows.check(rows)
     undigested = [e["name"] for e in rows if not digest(e)]
     if undigested:
         raise SystemExit(f"devrep_{which}: no built-file hash for {undigested[:4]}")
-    LOCKS[which].write_text(json.dumps({"set": f"devrep_{which}", "clips": {
-        e["name"]: digest(e) for e in sorted(rows, key=lambda e: e["name"])}}, indent=1) + "\n")
+    clips = {}
+    for e in sorted(rows, key=lambda e: e["name"]):
+        clips[e["name"]] = {"sha256": digest(e)}
+        if e["recipe"] == benchwindows.LEGACY:
+            clips[e["name"]]["certified"] = list(certify(e))
+    benchwindows.check(with_certified(rows, clips))
+    LOCKS[which].write_text(json.dumps({"set": f"devrep_{which}", "clips": clips}, indent=1)
+                            + "\n")
     return LOCKS[which]
 
 
+def with_certified(rows: list[dict], lock: dict) -> list[dict]:
+    """Each row with its lock's certified interval (legacy builds)."""
+    out = []
+    for e in rows:
+        span = lock.get(e["name"], {}).get("certified")
+        out.append({**e, "certified_first": span[0], "certified_end": span[1]} if span else e)
+    return out
+
+
 def entries(which: str = ACTIVE) -> list[dict]:
-    """Every clip of a dev set: exactly its lock's members as built then, each admitted by the
-    sealed-window and sequence guard (nceval.benchwindows)."""
+    """Every clip of a dev set: exactly its lock's members as built then (hash for hash), with
+    their certified intervals, each admitted by the seal (nceval.benchwindows)."""
     out = built_entries(which)
     names = [e["name"] for e in out]
     if len(names) != len(set(names)):
         raise SystemExit(f"devrep_{which}: a clip is listed twice")
     lock = json.loads(LOCKS[which].read_text())["clips"]
     now = {e["name"]: digest(e) for e in out}
-    if now != lock:
-        changed = sorted(set(now) ^ set(lock)) + sorted(n for n in now if n in lock and
-                                                        now[n] != lock[n])
+    locked = {n: v["sha256"] for n, v in lock.items()}
+    if now != locked:
+        changed = sorted(set(now) ^ set(locked)) + sorted(n for n in now if n in locked and
+                                                          now[n] != locked[n])
         raise SystemExit(f"devrep_{which} differs from {LOCKS[which].name} ({len(changed)} clips, "
                          f"e.g. {changed[:4]}): rebuild what the lock lists, or `freeze` after a "
                          f"deliberate change")
+    out = with_certified(out, lock)
     benchwindows.check(out)
     return out
 
 
-def source_end(e: dict) -> float:
-    """The end of the source interval a clip's frames come from (benchwindows.problems)."""
-    return e.get("source_end") or e["start"] + e["frames"] / e["fps"] + 1 / e["fps"] + \
-        benchwindows.ROUNDING_S
-
-
 def check_disjoint(a: list[dict] | None = None, b: list[dict] | None = None) -> None:
-    """dev-A and dev-B share no clip and no overlapping window of one original asset. (Disjoint
-    windows of one shoot are a repeat on new frames, not independent evidence.)"""
+    """dev-A and dev-B share no clip and no overlapping source interval of one original asset
+    (benchwindows.interval: the seal's own reading). Disjoint windows of one shoot are a repeat
+    on new frames, not independent evidence."""
     a = entries(ACTIVE) if a is None else a
     b = entries(CONFIRMATION) if b is None else b
     shared = {e["name"] for e in a} & {e["name"] for e in b}
     if shared:
         raise SystemExit(f"dev-A and dev-B share {sorted(shared)[:5]}")
-    by_asset: dict[str, list[dict]] = {}
-    for y in b:
-        by_asset.setdefault(benchwindows.asset_id(y), []).append(y)
+    spans = {}
+    for e in (*a, *b):
+        found = benchwindows.interval(e)
+        if isinstance(found, str):
+            raise SystemExit(found)
+        spans[e["name"]] = found
     for x in a:
-        for y in by_asset.get(benchwindows.asset_id(x), ()):
-            if x["start"] < source_end(y) and y["start"] < source_end(x):
-                raise SystemExit(f"{x['name']} and {y['name']} overlap in "
-                                 f"{benchwindows.asset_id(x)}")
+        xa, x0, x1 = spans[x["name"]]
+        for y in b:
+            ya, y0, y1 = spans[y["name"]]
+            if xa & ya and x0 < y1 and y0 < x1:
+                raise SystemExit(f"{x['name']} and {y['name']} overlap in {sorted(xa & ya)}")
 
 
 def quotas(available: dict[str, int], n: int) -> dict[str, int]:
@@ -258,7 +298,8 @@ def status(which: str, rows: list[dict]) -> str:
     legacy = sum(1 for e in rows if e.get("recipe", "legacy") == "legacy")
     return (f"devrep_{which} ({d['role']}): {len(rows)} clips "
             f"{json.dumps(counts)}; target {json.dumps(d.get('target', {}))}; "
-            f"{legacy} built before the source-time builder (audited, not builder-verified)")
+            f"{legacy} built before the source-time builder (source interval certified from "
+            f"frame times in the lock)")
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -46,18 +46,20 @@ def sealed(tmp_path, monkeypatch):
 
 
 def dev(source, start, frames=150, fps=30.0, **extra):
+    """A dev clip as the builder records it: its source interval from its frames' times."""
+    rate = float(eval(str(fps))) if isinstance(fps, str) and "/" in fps else float(fps or 1)
     return {"name": f"tw_{start}", "source": str(source), "start": start, "frames": frames,
-            "fps": fps, **extra}
+            "fps": fps, "recipe": "test-recipe", "source_first": start,
+            "source_end": start + frames / rate, **extra}
 
 
-@pytest.mark.parametrize("start", [25.0, 35.0, 49.0, 50.5, 24.0])
+@pytest.mark.parametrize("start", [25.0, 35.0, 49.0, 50.5, 24.1])
 def test_overlapping_or_too_close_is_refused(sealed, start):
-    # 150 frames = 5 s (+1 frame and the rounding slack on the final cut): 24.0 ends 0.92 s
-    # before 30; 50.5 starts 0.5 s after 50
+    # 150 frames = 5 s: 24.1 ends 0.9 s before 30; 50.5 starts 0.5 s after 50
     assert benchwindows.problems(dev(sealed / "videos/drone.webm", start))
 
 
-@pytest.mark.parametrize("start", [0.0, 23.8, 51.0, 80.0])
+@pytest.mark.parametrize("start", [0.0, 23.9, 51.0, 80.0])
 def test_window_beyond_the_guard_passes(sealed, start):
     assert not benchwindows.problems(dev(sealed / "videos/drone.webm", start))
 
@@ -95,14 +97,19 @@ def test_an_exact_duplicate_is_refused_by_hash(sealed):
 
 
 @pytest.mark.parametrize("bad", [{"source": None}, {"source": "/nonexistent/x.webm"},
-                                 {"start": math.nan}, {"start": -1.0}, {"start": math.inf},
-                                 {"frames": 0}, {"fps": 0}, {"fps": "nan"}])
+                                 {"source_first": math.nan}, {"source_first": -1.0},
+                                 {"source_end": math.inf}, {"source_end": None},
+                                 {"source_end": 70.0},  # before its first frame
+                                 {"origin_offset": math.nan}, {"origin_offset": "x"},
+                                 {"recipe": "legacy"},  # a legacy build without certification
+                                 {"recipe": "legacy", "certified_first": 80.0,
+                                  "certified_end": math.nan}])
 def test_what_cannot_be_checked_is_refused(sealed, bad):
     entry = {**dev(sealed / "videos/drone.webm", 80.0), **bad}
     assert benchwindows.problems(entry)
 
 
-def test_the_final_cut_counts_its_spare_and_rounding(sealed):
+def test_the_final_cut_counts_its_spare(sealed):
     # 5.5 s stored (150 frames + spare) ending 0.95 s before the sealed window: refused, though
     # the 5.0 s coded window alone would keep 1.45 s
     assert benchwindows.problems(dev(sealed / "videos/drone.webm", 23.55, frames=165))
@@ -153,10 +160,14 @@ def test_rated_and_build_excluded_vc1k_recordings_are_sealed_whole(sealed):
 
 
 def test_the_recorded_source_interval_is_what_is_checked(sealed):
-    # a variable-rate cut whose 150 frames span 9 s of source: 20-29 s comes within 1 s of 30
+    # a variable-rate cut whose 150 frames span 9.5 s of source: 20-29.5 s comes within 1 s of 30
     entry = dev(sealed / "videos/drone.webm", 20.0, source_end=29.5)
     assert benchwindows.problems(entry)
     assert not benchwindows.problems({**entry, "source_end": 28.5})
+    # a legacy build is checked on its lock's certified interval, never an estimate
+    legacy = {**entry, "recipe": "legacy", "certified_first": 20.0, "certified_end": 29.5}
+    assert benchwindows.problems(legacy)
+    assert not benchwindows.problems({**legacy, "certified_end": 28.5})
 
 
 def test_a_renamed_copy_of_a_sealed_file_is_that_file(sealed):

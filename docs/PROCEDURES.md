@@ -1841,9 +1841,14 @@ other one above 30 fps), so a variable-rate window holds exactly its own frames,
 times of the first and last frame taken (`source_first`, `source_last`, and `source_end` where the
 last one's display ends) are recorded for the seal; a build whose encode duplicated or dropped a
 frame, or whose rate cannot be established, FAILS (exit 1, nothing published, the previous set
-untouched); a stored clip is reused only when the same recipe made it from the same source file.
-Clips built before this recipe are listed by `devsets status` as audited, not builder-verified
-(docs/analysis/clip-repeat-audit-2026-12-05.md).
+untouched): every new output is made and checked in a staging directory, published under a
+content-addressed name, and the manifest replaced in one step only when every job passed; a scene
+cut found in the stored clip is mapped to its frame's source time before the window is shortened;
+a stored clip is reused only when the same recipe made it from the same source bytes. Source time
+has one implementation, `eval/nceval/sourcetime.py`, used by the builder, the locks and the seal.
+A clip built before this recipe carries the source interval its set's lock certified from the
+source's frame times (`devsets freeze`); without a recorded or certified interval a clip is
+refused (docs/analysis/clip-repeat-audit-2026-12-05.md).
 
 **Sizing a verdict to see a tail.** A tail that hits one clip in N is missed by a draw of n
 clips with probability (1 - 1/N)^n. Measured on chunk 1's L1T2 (whole graded pool, H.264 medium,

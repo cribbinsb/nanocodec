@@ -26,7 +26,6 @@ module may name the release-only sets (tools/ci/check_sealed_sets.py). The grade
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import re
@@ -34,6 +33,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
+
+from . import sourcetime
 
 CLIPSET_DIR = Path(__file__).resolve().parents[1] / "clipset"
 #: Every cut whose window is sealed: the three rated datasets' manifests, the earlier held-out
@@ -110,20 +111,9 @@ def asset_id(entry: dict) -> str | None:
     return canonical(entry["name"], sequence=True) if entry.get("name") else None
 
 
-#: Bytes from each end of a file that, with its size, make its content fingerprint: a renamed
-#: copy or a symlink under another name is still the same file.
-FINGERPRINT_BYTES = 1 << 20
-
-
 def fingerprint(path: Path) -> str:
-    """The file's size and the SHA-256 of its first and last FINGERPRINT_BYTES."""
-    size = path.stat().st_size
-    h = hashlib.sha256(str(size).encode())
-    with path.open("rb") as f:
-        h.update(f.read(FINGERPRINT_BYTES))
-        f.seek(max(0, size - FINGERPRINT_BYTES))
-        h.update(f.read(FINGERPRINT_BYTES))
-    return h.hexdigest()
+    """The source file's content fingerprint (nceval.sourcetime)."""
+    return sourcetime.fingerprint(path)
 
 
 def frame_rate(value) -> float:
@@ -233,48 +223,66 @@ class SealedWindowError(RuntimeError):
     """A dev clip touches a sealed benchmark window or sequence, or cannot be checked."""
 
 
-def problems(entry: dict) -> list[str]:
-    """Why `entry` (a dev clip: name, source, start, frames, fps; optional asset_id and hashes)
-    may not be dev material; empty when it may."""
-    name = entry.get("name", "?")
-    source = entry.get("source")
+#: A build that records its clips' source interval (eval/clipset/build_pool.py BUILD_RECIPE and
+#: the CTC conversion); any other entry is a legacy build and needs a certified interval.
+LEGACY = "legacy"
+
+
+def finite(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and \
+        math.isfinite(value)
+
+
+def interval(entry: dict) -> tuple[set[str], float, float] | str:
+    """The original assets and the [first, end) source-time interval (on the original's
+    timeline) an entry's frames come from, or why it has none it can be checked by. The ONE
+    reading of a clip's source time, used by the seal and by dev-A/dev-B disjointness:
+
+      - a new-recipe build records `source_first` and `source_end` (the builder's source-time
+        cut); a legacy build carries the `certified_first` / `certified_end` its set's lock
+        certified from the source's frame times (nceval.devsets.freeze); nothing is estimated;
+      - an excerpt's times move by its finite `origin_offset` onto its `origin_asset`;
+      - the asset is the entry's own ID and, when the file's bytes are a sealed source's, that
+        source's."""
+    name, source = entry.get("name", "?"), entry.get("source")
     if not source:
-        return [f"{name}: no source: refused (fail closed)"]
+        return f"{name}: no source (fail closed)"
     if not Path(source).exists():
-        return [f"{name}: source {source} does not exist: refused (fail closed)"]
-    start = entry.get("start")
-    fps = frame_rate(entry.get("fps"))
-    frames = entry.get("frames")
-    if not (isinstance(start, (int, float)) and math.isfinite(start) and start >= 0):
-        return [f"{name}: start {start!r} is not a finite non-negative time: refused"]
-    if not (isinstance(frames, int) and frames > 0 and math.isfinite(fps) and fps > 0):
-        return [f"{name}: frames {frames!r} / fps {entry.get('fps')!r} invalid: refused"]
+        return f"{name}: source {source} does not exist (fail closed)"
+    offset = entry.get("origin_offset", 0.0)
+    if not finite(offset):
+        return f"{name}: origin_offset {offset!r} is not finite"
+    legacy = entry.get("recipe", LEGACY) == LEGACY
+    first = entry.get("certified_first" if legacy else "source_first")
+    end = entry.get("certified_end" if legacy else "source_end")
+    if not (finite(first) and finite(end) and 0 <= first < end):
+        return (f"{name}: no {'certified' if legacy else 'recorded'} source interval "
+                f"({first!r}, {end!r}) (fail closed)")
+    assets = {asset_id(entry)}
+    same_file = sealed().files.get(fingerprint(Path(source)))
+    if same_file:
+        assets.add(same_file)
+    return assets, first + offset, end + offset
+
+
+def problems(entry: dict) -> list[str]:
+    """Why `entry` (a dev clip) may not be dev material; empty when it may."""
+    name = entry.get("name", "?")
+    found = interval(entry)
+    if isinstance(found, str):
+        return [found]
+    assets, first, end = found
     out = []
-    asset = asset_id(entry)
-    # a sealed source file under any name or path is that file's asset (content fingerprint)
-    same_file = sealed().files.get(fingerprint(Path(source).resolve()))
-    assets = {asset} | ({same_file} if same_file else set())
-    # an excerpt's times are its original's from its recorded offset
-    offset = float(entry.get("origin_offset") or 0.0)
-    start += offset
     if assets & rated_sequences():
-        out.append(f"{name}: {asset} is a rated AOM-CTC sequence or VC-1K recording (sealed "
-                   f"whole)")
+        out.append(f"{name}: {sorted(assets)} is a rated AOM-CTC sequence or VC-1K recording "
+                   f"(sealed whole)")
     for key in ("sha256", "decoded_sha256", "md5", "source_md5"):
         if entry.get(key) and str(entry[key]) in sealed().hashes:
             out.append(f"{name}: its {key} equals a sealed clip's (an exact duplicate)")
-    # the source interval the cut's frames come from: as its builder recorded it (cut in
-    # source time), else its frames at its rate, one frame and the rounding slack longer
-    # (legacy builds, retimed on output time)
-    end = entry.get("source_end")
-    if isinstance(end, (int, float)) and math.isfinite(end) and end > start - offset:
-        end += offset
-    else:
-        end = start + frames / fps + 1 / fps + ROUNDING_S
     for w in (w for a in assets for w in sealed_windows().get(a, ())):
-        if start < w.end + GUARD_S and w.start < end + GUARD_S:
-            out.append(f"{name}: {start:.2f}-{end:.2f} s of asset {asset} is within {GUARD_S} s "
-                       f"of {w.manifest}'s {w.start:.2f}-{w.end:.2f} s")
+        if first < w.end + GUARD_S and w.start < end + GUARD_S:
+            out.append(f"{name}: {first:.2f}-{end:.2f} s of {sorted(assets)} is within "
+                       f"{GUARD_S} s of {w.manifest}'s {w.start:.2f}-{w.end:.2f} s")
     return out
 
 

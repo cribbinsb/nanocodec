@@ -101,8 +101,8 @@ def main() -> int:
                           "content_class": f"ctc_{ctc_class(s)}", "stratum": ctc_class(s),
                           "source": str(s), "start": 0.0, "family": str(s), "grade": "A",
                           "bit_depth": h["bit_depth"], "decoded_sha256": digest,
-                          "source_md5": md5s.get(s.name), "source_end": round(
-                              aomctc_bp3.CLIP_FRAMES / fps, 6),
+                          "source_md5": md5s.get(s.name), "source_first": 0.0,
+                          "source_end": round(aomctc_bp3.CLIP_FRAMES / fps, 6),
                           "recipe": RECIPE, "job": {}})
             print(f"{name}: {s.name} -> {out.name}", flush=True)
         (DATA_ROOT / "clips" / f"{name}.json").write_text(json.dumps(

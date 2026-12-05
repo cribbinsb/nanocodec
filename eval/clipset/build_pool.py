@@ -37,15 +37,19 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
+import shutil
 import subprocess
+import time
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 import dupcheck  # noqa: E402
+from nceval import sourcetime  # noqa: E402
 
 DEFAULT_DATA_ROOT = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 DEFAULT_INVENTORY = DEFAULT_DATA_ROOT / "inventory" / "inventory.json"
@@ -92,36 +96,71 @@ def main() -> int:
                          f"{sorted({n for n in names if names.count(n) > 1})}")
 
     failures: list[str] = []
+    # every new output is made and checked in a staging directory first; nothing the current
+    # clip set lists is touched until every job has passed
+    staging = out_dir / f".staging-{os.getpid()}-{int(time.time())}"
+    staging.mkdir()
 
-    def build(job: dict) -> dict | None:
-        job = {**job, "recipe": BUILD_RECIPE, "source_id": source_id(job["source"])}
-        out = out_dir / f"{job['name']}.mp4"
+    def build(job: dict) -> tuple[dict, Path | None] | None:
+        job = {**job, "recipe": BUILD_RECIPE,
+               "source_id": sourcetime.fingerprint(job["source"])}
         old = previous.get(job["name"])
-        # a stored clip is reused only when the same recipe made it from the same source file
-        if old and out.exists() and old.get("job") == job and old.get("sha256") == sha256(out):
-            return old
+        live = clips_root.parent / old["yuv"] if old else None
+        # a stored clip is reused only when the same recipe made it from the same source bytes
+        if old and live.exists() and old.get("job") == job and old.get("sha256") == sha256(live):
+            return old, None
         try:
-            return encode(job, out, inventory, clips_root.parent)
+            return encode(job, staging, inventory)
         except IntegrityError as why:
             failures.append(f"{job['name']}: {why}")
             print(f"{job['name']}: REFUSED: {why}", flush=True)
             return None
 
-    with ThreadPoolExecutor(args.workers) as pool:
-        entries = [e for e in pool.map(build, jobs) if e is not None]
-    if failures:
-        # a failed integrity check is not a selection choice: nothing is published, and the
-        # previous clip set (and every file it lists) stays as it was
-        print(f"{len(failures)} clips failed an integrity check; {set_path} not written:\n  " +
-              "\n  ".join(failures), flush=True)
-        return 1
+    try:
+        with ThreadPoolExecutor(args.workers) as pool:
+            results = [r for r in pool.map(build, jobs) if r is not None]
+        if failures:
+            # a failed integrity check is not a selection choice: nothing is published; the
+            # current clip set and every file it lists stay byte for byte as they were
+            print(f"{len(failures)} clips failed an integrity check; {set_path} unchanged:\n  "
+                  + "\n  ".join(failures), flush=True)
+            return 1
+        entries = publish(results, out_dir, clips_root.parent)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     # the selection's own notes (strata, licence, samples) travel with the clip set
     notes = {k: v for k, v in selection.items() if k not in ("name", "clips")}
-    set_path.write_text(json.dumps({"name": selection["name"], **notes, "clips": entries},
-                                   indent=1) + "\n")
+    fresh = set_path.with_name(set_path.name + ".new")
+    fresh.write_text(json.dumps({"name": selection["name"], **notes, "clips": entries},
+                                indent=1) + "\n")
+    fresh.replace(set_path)  # the manifest changes in one step
+    retire(out_dir, entries, clips_root.parent)
     size = sum((clips_root.parent / e["yuv"]).stat().st_size for e in entries)
     print(f"wrote {set_path}: {len(entries)} clips, {size / 2**30:.2f} GiB")
     return 0
+
+
+def publish(results: list[tuple[dict, Path | None]], out_dir: Path,
+            data_root: Path) -> list[dict]:
+    """Move each staged output to its content-addressed name (`<clip>.<sha256[:12]>.mp4`: a
+    file the current set lists is never overwritten) and point its entry there."""
+    entries = []
+    for entry, staged in results:
+        if staged is not None:
+            final = out_dir / f"{entry['name']}.{entry['sha256'][:12]}.mp4"
+            staged.replace(final)
+            entry = {**entry, "yuv": str(final.relative_to(data_root))}
+        entries.append(entry)
+    return entries
+
+
+def retire(out_dir: Path, entries: list[dict], data_root: Path) -> None:
+    """Remove the clip files of this set that the new manifest no longer lists (after it is
+    published), one listed path at a time."""
+    listed = {(data_root / e["yuv"]).resolve() for e in entries}
+    for f in sorted(out_dir.glob("*.mp4")):
+        if f.resolve() not in listed:
+            f.unlink()
 
 
 def forms(spec: dict) -> list[dict]:
@@ -165,45 +204,11 @@ def probe(path: str) -> dict:
     # ffmpeg applies a phone's display rotation before the scale filter: size it as shown
     width, height = ((stream["height"], stream["width"]) if rotation % 180
                      else (stream["width"], stream["height"]))
-    frames, duration = video_span(path)
+    times = sourcetime.frame_times(path)
+    frames, duration = len(times), sourcetime.span(times)
     fps, vfr = frame_rate(frames, duration, ratio(stream.get("avg_frame_rate")),
                           ratio(stream.get("r_frame_rate")), path)
     return {"width": width, "height": height, "fps": fps, "vfr": vfr, "duration": duration}
-
-
-def video_times(path: str) -> list[float]:
-    """The video frames' times (s) on ffmpeg's `-ss` timeline, sorted: packet presentation
-    times less the file's start time (ffmpeg adds the start time to a seek position)."""
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                          "packet=pts_time:format=start_time", "-of", "json", path],
-                         capture_output=True, text=True, check=True).stdout
-    data = json.loads(out)
-    origin = float(data.get("format", {}).get("start_time") or 0.0)
-    return sorted(float(p["pts_time"]) - origin for p in data.get("packets", [])
-                  if p.get("pts_time") not in (None, "N/A"))
-
-
-def taken_span(path: str, start: float, frames: int, step: int) -> tuple[float, float, float]:
-    """The source times of the first and last of `frames` frames taken one in `step` from
-    `start` (the frames a source-time cut keeps), and where the last one's display ends: the
-    next source frame's time (its own local spacing, not the average's)."""
-    times = [t for t in video_times(path) if t >= start - 1e-6]
-    index = (frames - 1) * step
-    if len(times) <= index:
-        raise IntegrityError(f"{path}: {len(times)} frames from {start} s, not {index + 1}")
-    after = times[index + 1] if len(times) > index + 1 else \
-        times[index] + (times[index] - times[index - 1] if index else 0.0)
-    return times[0], times[index], after
-
-
-def video_span(path: str) -> tuple[int, float]:
-    """(video frames, their time span in s) from the video packets' own timestamps: a
-    container duration can be the audio's, and a packet count includes none of it. The span of
-    n frames is (last - first) * n / (n - 1)."""
-    times = video_times(path)
-    if len(times) < 2:
-        return len(times), 0.0
-    return len(times), (times[-1] - times[0]) * len(times) / (len(times) - 1)
 
 
 def frame_rate(frames: int, duration: float, average: float, base: float,
@@ -243,23 +248,23 @@ class IntegrityError(RuntimeError):
 BUILD_RECIPE = "camera-1to1-sourcetrim-2026-12-05"
 
 
-def source_id(path: str) -> str:
-    """The source file's identity for reuse: its resolved path, size and modification time."""
-    resolved = Path(path).resolve()
-    st = resolved.stat()
-    return f"{resolved}:{st.st_size}:{int(st.st_mtime)}"
+#: Scene-cut retries a clip may take: each must shorten the window.
+MAX_CUT_RETRIES = 3
 
 
-def encode(job: dict, out: Path, inventory: dict, data_root: Path,
-           seconds: float | None = None) -> dict | None:
-    """One clip: the source window [start, start + seconds) cut in SOURCE time, its frames taken
-    one for one (every other one for a source above MAX_FPS) and retimed to a constant rate.
-    Returns None for a deliberate exclusion (too short, a scene cut too early); raises
-    IntegrityError for a clip the builder cannot vouch for."""
+def encode(job: dict, staging: Path, inventory: dict, seconds: float | None = None,
+           retries: int = 0) -> tuple[dict, Path] | None:
+    """One clip, made in `staging`: the source window [start, start + seconds) cut in SOURCE
+    time, its frames taken one for one (every other one for a source above MAX_FPS) and
+    retimed to a constant rate. Returns (entry, staged file), or None for a deliberate exclusion
+    (too short, a scene cut too early); raises IntegrityError for a clip the builder cannot
+    vouch for. Its staged file is removed on every path but success."""
     try:
         source = probe(job["source"])
-    except RateError as why:
-        raise IntegrityError(str(why)) from why
+        times = sourcetime.frame_times(job["source"])
+    except (RateError, sourcetime.SourceTimeError, subprocess.CalledProcessError,
+            KeyError, IndexError, ValueError) as why:
+        raise IntegrityError(f"the source cannot be read: {why}") from why
     width, height = output_size(source["width"], source["height"], job["max_height"])
     native = source["fps"]
     # a selection's counted rate (select_heldout.py) may stand for the probed one only where the
@@ -270,9 +275,19 @@ def encode(job: dict, out: Path, inventory: dict, data_root: Path,
                                  f"rate {native:.3f}")
         native = job["source_fps"]
     halve = native > MAX_FPS * (1 + RATE_TOLERANCE)
-    fps = native / 2 if halve else native
+    step = 2 if halve else 1
+    fps = native / step
     start = float(job.get("start") or 0.0)
     seconds = seconds or job.get("seconds")
+    if not (math.isfinite(start) and start >= 0 and (seconds is None or
+                                                     (math.isfinite(seconds) and seconds > 0))):
+        raise IntegrityError(f"window start {start} / seconds {seconds} invalid")
+    # the frames the cut reads and keeps, in source time: the stored clip must hold the kept
+    # ones, one for one; the seal covers every frame read
+    consumed = sourcetime.window(times, start, seconds)
+    kept = consumed[::step]
+    if not kept:
+        raise IntegrityError(f"no source frame in [{start}, {start} + {seconds})")
     keyint = round(fps)
     # trimmed on SOURCE time first (after the input seek, the source window starts at 0), so a
     # variable-rate window holds exactly the frames of [start, start + seconds); then every
@@ -285,7 +300,7 @@ def encode(job: dict, out: Path, inventory: dict, data_root: Path,
         rate = ["-crf", str(CAMERA_CRF), "-maxrate", f"{cap}k", "-bufsize", f"{cap}k"]
     else:
         rate = ["-crf", str(NEAR_LOSSLESS_CRF)]
-    staged = out.with_name(out.name + ".part.mp4")
+    staged = staging / f"{job['name']}.{retries}.mp4"
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y",
            *(["-ss", f"{start:.6f}"] if start else []), "-i", job["source"],
            "-an", "-vf", ",".join(filters), "-fps_mode", "cfr", "-r", f"{fps:.6f}",
@@ -293,64 +308,73 @@ def encode(job: dict, out: Path, inventory: dict, data_root: Path,
            "-g", str(keyint), "-keyint_min", str(keyint), "-sc_threshold", "0",
            "-pix_fmt", "yuv420p", "-movflags", "+faststart",
            "-progress", "pipe:1", "-nostats", str(staged)]
-    progress = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
     try:
+        progress = subprocess.run(cmd, capture_output=True, text=True)
+        if progress.returncode:
+            raise IntegrityError(f"ffmpeg exited {progress.returncode}: "
+                                 f"{progress.stderr.strip()[-200:]}")
         # the build may not add or drop frames (coordinator, 2026-12-05): ffmpeg's final
-        # progress record must report both counts, both zero (the halving's `select` is by
-        # design and not counted there)
-        counts = resampled(progress)
+        # progress record must report both counts, both zero, and the stored clip must hold
+        # exactly the frames the source-time cut keeps
+        counts = resampled(progress.stdout)
         if counts["dup_frames"] or counts["drop_frames"]:
             raise IntegrityError(f"the encode duplicated {counts['dup_frames']} and dropped "
                                  f"{counts['drop_frames']} frames")
         frames = count_frames(staged)
+        if frames != len(kept):
+            raise IntegrityError(f"{frames} frames stored, {len(kept)} in the source window")
         if frames < MIN_SECONDS * fps:
             print(f"{job['name']}: only {frames} frames from {start}s, dropped", flush=True)
+            staged.unlink()
             return None
         cuts = scene_cuts(staged)
         if cuts:
-            keep = cuts[0] - CUT_MARGIN_SECONDS
-            if keep < MIN_SECONDS:
-                print(f"{job['name']}: scene cut at {cuts[0]:.1f}s, dropped", flush=True)
+            staged.unlink()
+            # the cut is found in the stored clip's (retimed) time: its frame's SOURCE time
+            # bounds the shorter window
+            frame = min(int(cuts[0] * fps), frames - 1)
+            keep = kept[frame] - start - CUT_MARGIN_SECONDS
+            current = seconds if seconds else kept[-1] - start
+            if keep < MIN_SECONDS or keep >= current - 1e-6 or retries >= MAX_CUT_RETRIES:
+                print(f"{job['name']}: scene cut at source {kept[frame]:.2f}s, dropped",
+                      flush=True)
                 return None
-            print(f"{job['name']}: scene cut at {cuts[0]:.1f}s, cut to {keep:.1f}s",
-                  flush=True)
-            # output time follows source time (a halved clip keeps every other frame at half
-            # the rate), so the cut's time bounds the source window too
-            return encode(job, out, inventory, data_root, keep)
+            print(f"{job['name']}: scene cut at source {kept[frame]:.2f}s, cut to "
+                  f"{keep:.2f}s", flush=True)
+            return encode(job, staging, inventory, keep, retries + 1)
         # repeats are recorded, not refused: the source's own (low-rate CCTV, held frames) are
         # content the rated sets hold too; measured over the same source frames
         built_share, _ = dupcheck.repeat_share(str(staged))
-        source_share, _ = dupcheck.repeat_share(job["source"], start,
-                                                frames * (2 if halve else 1))
+        source_share, _ = dupcheck.repeat_share(job["source"], start, frames * step)
+        digest = sha256(staged)
     except BaseException:
         staged.unlink(missing_ok=True)
         raise
-    staged.replace(out)
-    stored_kbps = out.stat().st_size * 8 / (frames / fps) / 1000
+    stored_kbps = staged.stat().st_size * 8 / (frames / fps) / 1000
     source_kbps = stored_kbps
     original = inventory.get(job["source"])
     if job["form"] == "camera" and original and original.get("source_kbps"):
         ratio = min(1.0, width * height * fps /
                     (original["width"] * original["height"] * original["fps"]))
         source_kbps = min(stored_kbps, original["source_kbps"] * ratio)
-    first, last, after = taken_span(job["source"], start, frames, 2 if halve else 1)
-    entry = {"name": job["name"], "yuv": str(out.relative_to(data_root)),
-             "width": width, "height": height, "fps": round(fps, 3), "frames": frames,
+    entry = {"name": job["name"], "yuv": "", "width": width, "height": height,
+             "fps": round(fps, 3), "frames": frames,
              "source_kbps": round(source_kbps, 1), "stored_kbps": round(stored_kbps, 1),
              "content_class": job["content_class"], "split": "train",
              "family": job.get("family") or job["source"], "form": job["form"],
              "source": job["source"], "start": start,
-             # the source times of the first and last frame taken; the seal reads the interval
-             # up to where the last one's display ends (benchwindows.problems)
-             "source_first": round(first, 6), "source_last": round(last, 6),
-             "source_end": round(after, 6),
-             "sha256": sha256(out), "cut_checked": True, "recipe": BUILD_RECIPE,
+             # the source times of the first and last frame kept, and where the last one's
+             # display ends: the interval the seal checks (benchwindows.problems)
+             "source_first": round(kept[0], 6), "source_last": round(kept[-1], 6),
+             "source_end": round(sourcetime.display_end(times, consumed[-1]), 6),
+             "sha256": digest, "cut_checked": True, "recipe": BUILD_RECIPE,
              "repeat_share": round(built_share, 3),
              "source_repeat_share": round(source_share, 3),
-             **{k: job[k] for k in CARRIED_FIELDS if k in job}, "job": job}
+             **{k: job[k] for k in (*CARRIED_FIELDS, "origin_asset", "origin_offset")
+                if k in job}, "job": job}
     print(f"{job['name']}: {width}x{height} {frames} frames, {stored_kbps:.0f} kbps stored, "
           f"source {source_kbps:.0f} kbps", flush=True)
-    return entry
+    return entry, staged
 
 
 def resampled(progress: str) -> dict[str, int]:

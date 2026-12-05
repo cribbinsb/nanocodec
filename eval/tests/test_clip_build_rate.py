@@ -94,19 +94,19 @@ def test_an_integrity_failure_fails_the_build_and_publishes_nothing(tmp_path, mo
     assert not (tmp_path / "clips" / "t_set.json").exists()
 
 
-def vfr_fixture(tmp_path, colours=("black", "white")):
-    """8 s of one colour at 10 fps, then 8 s of another at 30 fps, as one file (Astra's
-    fixture)."""
+def segments_fixture(tmp_path, segments, name="vfr.mkv"):
+    """One file of (colour, rate, seconds) segments, frame times as the rates give them."""
     parts = []
-    for colour, rate, name in ((colours[0], 10, "a.mkv"), (colours[1], 30, "b.mkv")):
+    for i, (colour, rate, seconds) in enumerate(segments):
+        part = tmp_path / f"{name}.{i}.mkv"
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                        f"color=c={colour}:s=16x16:r={rate}:d=8", "-c:v", "ffv1",
-                        str(tmp_path / name)], check=True)
-        parts.append(f"file '{tmp_path / name}'")
-    (tmp_path / "list.txt").write_text("\n".join(parts) + "\n")
-    source = tmp_path / "vfr.mkv"
+                        f"color=c={colour}:s=16x16:r={rate}:d={seconds}", "-c:v", "ffv1",
+                        str(part)], check=True)
+        parts.append(f"file '{part}'")
+    (tmp_path / f"{name}.txt").write_text("\n".join(parts) + "\n")
+    source = tmp_path / name
     subprocess.run(["ffmpeg", "-v", "error", "-f", "concat", "-safe", "0", "-i",
-                    str(tmp_path / "list.txt"), "-c", "copy", str(source)], check=True)
+                    str(tmp_path / f"{name}.txt"), "-c", "copy", str(source)], check=True)
     return source
 
 
@@ -117,42 +117,141 @@ def luma(path):
     return np.frombuffer(raw, np.uint8).reshape(-1, 16 * 16)
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
-def test_a_window_across_sparse_and_dense_frames_records_its_true_span(tmp_path):
-    """6-9 s of the fixture: 20 sparse dark frames (6-8 s) then 30 dense lighter ones (8-9 s),
-    the two greys close enough that the builder's scene-cut check does not shorten the clip."""
-    source = vfr_fixture(tmp_path, ("0x101010", "0x1c1c1c"))
-    job = {"name": "w2", "source": str(source), "start": 6.0, "seconds": 3.0,
-           "content_class": "static", "form": "camera", "max_height": 16}
-    build_pool.MIN_SECONDS, saved = 1.0, build_pool.MIN_SECONDS
-    try:
-        entry = build_pool.encode(job, tmp_path / "w2.mp4", {}, tmp_path)
-    finally:
-        build_pool.MIN_SECONDS = saved
-    frames = luma(tmp_path / "w2.mp4")
-    assert len(frames) == 50 and entry["frames"] == 50
-    dark = frames.mean(1) < 22
-    assert dark.sum() == 20 and dark[:20].all()
-    assert entry["source_first"] == pytest.approx(6.0, abs=1e-3)
+def build_one(tmp_path, job):
+    """encode() as main runs it: in a staging directory; returns (entry, staged file)."""
+    staging = tmp_path / "staging"
+    staging.mkdir(exist_ok=True)
+    return build_pool.encode({"content_class": "static", "form": "camera", "max_height": 16,
+                              **job}, staging, {})
+
+
+#: Two greys close enough that the scene-cut check sees no cut between them.
+DARK, LIGHT = "0x101010", "0x1c1c1c"
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+
+
+@needs_ffmpeg
+def test_a_window_is_cut_in_source_time(tmp_path):
+    """Astra's case at the production minimum: 8 s at 10 fps then 8 s at 30 fps (20 fps on
+    average). A 9-second window from 0 holds 80 + 30 = 110 frames and ends at source 9 s; an
+    output-time limit (9 s at 20 fps = 180 frames) would have run to source 11 s."""
+    source = segments_fixture(tmp_path, [(DARK, 10, 8), (LIGHT, 30, 8)])
+    entry, staged = build_one(tmp_path, {"name": "w", "source": str(source), "start": 0.0,
+                                         "seconds": 9.0})
+    frames = luma(staged)
+    assert len(frames) == 110 == entry["frames"]
+    assert (frames.mean(1) < 22).sum() == 80
+    assert entry["source_first"] == pytest.approx(0.0, abs=1e-3)
     assert entry["source_last"] == pytest.approx(9.0 - 1 / 30, abs=1e-3)
     assert entry["source_end"] == pytest.approx(9.0, abs=1e-3)
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
-def test_a_window_is_cut_in_source_time(tmp_path):
-    """Astra's case: a 5-second window from 0 holds 50 black frames and nothing of second 8
-    onwards (the fixture averages 20 fps, so an output-time limit would reach second 8)."""
-    source = vfr_fixture(tmp_path)
-    job = {"name": "w", "source": str(source), "start": 0.0, "seconds": 5.0,
-           "content_class": "static", "form": "camera", "max_height": 16}
-    out = tmp_path / "w.mp4"
-    # a 5 s clip is above MIN_SECONDS (4 s): no minimum to lower, but keep the call explicit
-    build_pool.MIN_SECONDS, saved = 1.0, build_pool.MIN_SECONDS
+@needs_ffmpeg
+def test_a_window_across_sparse_and_dense_frames_records_its_true_span(tmp_path):
+    """6-10 s of the fixture: 20 sparse frames (6-8 s) then 60 dense ones (8-10 s)."""
+    source = segments_fixture(tmp_path, [(DARK, 10, 8), (LIGHT, 30, 8)])
+    entry, staged = build_one(tmp_path, {"name": "w2", "source": str(source), "start": 6.0,
+                                         "seconds": 4.0})
+    frames = luma(staged)
+    assert len(frames) == 80 == entry["frames"]
+    dark = frames.mean(1) < 22
+    assert dark.sum() == 20 and dark[:20].all()
+    assert entry["source_first"] == pytest.approx(6.0, abs=1e-3)
+    assert entry["source_end"] == pytest.approx(10.0, abs=1e-3)
+
+
+@needs_ffmpeg
+def test_a_scene_cut_on_variable_rate_input_shortens_the_window_in_source_time(tmp_path):
+    """Astra's loop case at the production minimum: 30 fps black, slowing to 10 fps white at
+    source 5 s (19.1 fps on average). The cut is found at stored second 7.9; it is source second
+    5.0, so the retry takes [0, 4.8) and the clip is 144 black frames, once."""
+    source = segments_fixture(tmp_path, [("black", 30, 5), ("white", 10, 6)])
+    entry, staged = build_one(tmp_path, {"name": "cut", "source": str(source), "start": 0.0,
+                                         "seconds": 11.0})
+    frames = luma(staged)
+    assert len(frames) == 144 == entry["frames"]
+    assert frames.max() < 64
+    assert entry["source_end"] == pytest.approx(4.8, abs=0.04)
+
+
+@needs_ffmpeg
+def test_a_failed_rebuild_leaves_the_clip_set_and_its_files_byte_for_byte(tmp_path, monkeypatch):
+    """Generation 1 builds clip a. Generation 2 changes a (it builds fine) and adds b, whose
+    source cannot be read: the build fails, and the manifest and every file it lists are the
+    generation-1 bytes; nothing staged is left behind."""
+    source = segments_fixture(tmp_path, [(DARK, 10, 8), (LIGHT, 30, 8)])
+    broken = tmp_path / "broken.mkv"
+    broken.write_bytes(b"not a video")
+    inventory = tmp_path / "inv.json"
+    inventory.write_text(json.dumps({"clips": []}))
+
+    def run(clips):
+        selection = tmp_path / "sel.json"
+        selection.write_text(json.dumps({"name": "t_set", "clips": clips}))
+        monkeypatch.setattr(sys, "argv", ["build_pool.py", str(selection), "--data-root",
+                                          str(tmp_path), "--inventory", str(inventory),
+                                          "--workers", "1"])
+        return build_pool.main()
+
+    clip_a = {"name": "a", "source": str(source), "start": 0.0, "seconds": 9.0,
+              "content_class": "static", "height": 16}
+    assert run([clip_a]) == 0
+    manifest = tmp_path / "clips" / "t_set.json"
+    before = manifest.read_bytes()
+    listed = {e["yuv"]: (tmp_path / e["yuv"]).read_bytes()
+              for e in json.loads(before)["clips"]}
+    clip_b = {"name": "b", "source": str(broken), "start": 0.0, "seconds": 5.0,
+              "content_class": "static", "height": 16}
+    assert run([{**clip_a, "seconds": 8.5}, clip_b]) == 1
+    assert manifest.read_bytes() == before
+    assert {p: (tmp_path / p).read_bytes() for p in listed} == listed
+    assert not list((tmp_path / "clips" / "t_set").glob(".staging-*"))
+    assert sorted(p.name for p in (tmp_path / "clips" / "t_set").iterdir()) == \
+        sorted(Path(p).name for p in listed)
+
+
+@needs_ffmpeg
+def test_the_whole_path_from_build_to_seal(tmp_path, monkeypatch):
+    """build_pool.main writes the clip set; devsets loads it through its definition and lock;
+    the seal judges the interval the builder recorded. A rated window at 10.5-12 s of the same
+    file: a 0-9.6 s cut (last frame shown until 9.6) comes within the 1 s guard and is refused;
+    a 0-9 s cut is admitted. (At 20 fps on average an output-time reading of the 9 s cut, 180
+    frames, would have run to source 11 s.)"""
+    from types import SimpleNamespace
+    from nceval import benchwindows, devsets
+    source = segments_fixture(tmp_path, [(DARK, 10, 8), (LIGHT, 30, 8)])
+    (tmp_path / "rated.json").write_text(json.dumps({"clips": [
+        {"name": "rated", "source": str(source), "start": 10.5, "seconds": 1.5}]}))
+    for name in ("ctc.json", "vc1k.json"):
+        (tmp_path / name).write_text(json.dumps({"clips": []}))
+    (tmp_path / "sel.json").write_text(json.dumps({"clips": [], "excluded": {}}))
+    monkeypatch.setattr(benchwindows, "CLIPSET_DIR", tmp_path)
+    monkeypatch.setattr(benchwindows, "MANIFESTS", ("rated.json",))
+    monkeypatch.setattr(benchwindows, "RATED_SEQUENCES", "ctc.json")
+    monkeypatch.setattr(benchwindows, "RATED_VC1K", "vc1k.json")
+    monkeypatch.setattr(benchwindows, "VC1K_SELECTION", "sel.json")
+    benchwindows.sealed.cache_clear()
+    monkeypatch.setattr(devsets, "load_paths", lambda: SimpleNamespace(clips=tmp_path / "clips"))
+    monkeypatch.setattr(devsets, "DEFINITIONS", {"a": tmp_path / "def_a.json"})
+    monkeypatch.setattr(devsets, "LOCKS", {"a": tmp_path / "lock_a.json"})
+    inventory = tmp_path / "inv.json"
+    inventory.write_text(json.dumps({"clips": []}))
+    (tmp_path / "def_a.json").write_text(json.dumps({"role": "active", "parts": [
+        {"clipset": "t_set", "dataset": "ours"}]}))
     try:
-        entry = build_pool.encode(job, out, {}, tmp_path)
+        for seconds, admitted in ((9.6, False), (9.0, True)):
+            selection = tmp_path / "sel_build.json"
+            selection.write_text(json.dumps({"name": "t_set", "clips": [
+                {"name": "a", "source": str(source), "start": 0.0, "seconds": seconds,
+                 "content_class": "static", "height": 16}]}))
+            monkeypatch.setattr(sys, "argv", ["build_pool.py", str(selection), "--data-root",
+                                              str(tmp_path), "--inventory", str(inventory)])
+            assert build_pool.main() == 0
+            if admitted:
+                devsets.freeze("a")
+                assert devsets.entries("a")[0]["source_end"] == pytest.approx(9.0, abs=1e-3)
+            else:
+                with pytest.raises(benchwindows.SealedWindowError):
+                    devsets.freeze("a")
     finally:
-        build_pool.MIN_SECONDS = saved
-    assert entry is not None and entry["source_end"] == 5.0
-    frames = luma(out)
-    assert len(frames) == 50
-    assert frames.max() < 64  # all black: nothing from source second 8 onwards
+        benchwindows.sealed.cache_clear()
