@@ -74,6 +74,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import build_pool
+
 DATA_ROOT = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 SOURCE_DIR = Path("/mldata/downloaded_datasets/other/vc1k")
 EVEN_FPS_LIST = "all_even_fps.txt"
@@ -152,20 +154,18 @@ def interleaved(entries: list[dict], seed: str = SEED) -> list[dict]:
 
 
 def probe(file: str) -> dict:
-    """The displayed size (rotation applied), frame rate and video bit rate."""
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                          "stream=width,height,r_frame_rate,bit_rate:stream_side_data=rotation",
-                          "-of", "json", str(SOURCE_DIR / file)],
-                         capture_output=True, text=True, check=True).stdout
-    stream = json.loads(out)["streams"][0]
-    rotation = next((int(d["rotation"]) for d in stream.get("side_data_list", [])
-                     if "rotation" in d), 0)
-    width, height = stream["width"], stream["height"]
-    if rotation % 180:
-        width, height = height, width
-    num, den = (int(x) for x in stream["r_frame_rate"].split("/"))
-    return {"width": width, "height": height, "fps": num / den,
-            "source_kbps": round(int(stream["bit_rate"]) / 1000, 1)}
+    """The displayed size (rotation applied), the real frame rate (build_pool.probe: frames over
+    duration, never r_frame_rate, which reads 120/1 on these variable-rate phone files) and the
+    video bit rate (the container's where the stream has none)."""
+    path = str(SOURCE_DIR / file)
+    shown = build_pool.probe(path)
+    out = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=bit_rate:format=bit_rate", "-of", "json", path],
+        capture_output=True, text=True, check=True).stdout)
+    rate = out["streams"][0].get("bit_rate") or out["format"]["bit_rate"]
+    return {"width": shown["width"], "height": shown["height"], "fps": shown["fps"],
+            "source_kbps": round(int(rate) / 1000, 1)}
 
 
 def main() -> int:

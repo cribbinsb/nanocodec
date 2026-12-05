@@ -44,6 +44,9 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dupcheck  # noqa: E402
+
 DEFAULT_DATA_ROOT = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 DEFAULT_INVENTORY = DEFAULT_DATA_ROOT / "inventory" / "inventory.json"
 PARALLEL_ENCODES = 6
@@ -118,19 +121,60 @@ def forms(spec: dict) -> list[dict]:
              "max_height": MAX_HEIGHT}]
 
 
+#: Two frame-rate readings that differ by more than this share disagree.
+RATE_TOLERANCE = 0.02
+
+
+def ratio(text: str | None) -> float:
+    num, _, den = (text or "0/1").partition("/")
+    try:
+        return float(num) / float(den or 1)
+    except (ValueError, ZeroDivisionError):
+        return 0.0
+
+
 def probe(path: str) -> dict:
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                          "stream=width,height,r_frame_rate:stream_side_data=rotation", "-of", "json",
-                          path],
+    """The displayed size and the REAL frame rate: frames over duration, with the average rate
+    as its cross-check. r_frame_rate is not a rate: a variable-rate phone file reads 120/1 there
+    (2026-12-05: a ~30 fps VC-1K call was built at 60 fps from it, every other frame invented).
+    `vfr`: the file's base rate differs from its average, so its frames are taken one for one."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+                          "-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate,"
+                          "nb_read_packets,duration:stream_side_data=rotation:format=duration",
+                          "-of", "json", path],
                          capture_output=True, text=True, check=True).stdout
-    stream = json.loads(out)["streams"][0]
-    num, den = (int(x) for x in stream["r_frame_rate"].split("/"))
+    data = json.loads(out)
+    stream = data["streams"][0]
     rotation = next((int(d["rotation"]) for d in stream.get("side_data_list", [])
                      if "rotation" in d), 0)
     # ffmpeg applies a phone's display rotation before the scale filter: size it as shown
     width, height = ((stream["height"], stream["width"]) if rotation % 180
                      else (stream["width"], stream["height"]))
-    return {"width": width, "height": height, "fps": num / den}
+    duration = float(stream.get("duration") or data.get("format", {}).get("duration") or 0)
+    fps, vfr = frame_rate(int(stream.get("nb_read_packets") or 0), duration,
+                          ratio(stream.get("avg_frame_rate")), ratio(stream.get("r_frame_rate")),
+                          path)
+    return {"width": width, "height": height, "fps": fps, "vfr": vfr}
+
+
+def frame_rate(frames: int, duration: float, average: float, base: float,
+               label: str = "") -> tuple[float, bool]:
+    """(the real rate, whether the file's declared rates disagree with it): frames over
+    duration, the one reading a variable-rate file cannot misstate (2026-12-05: vcd2 calls of
+    226 frames in 15.03 s declare 30/1 average and base). A declared rate (average, then base)
+    replaces it when it agrees (an exact rational such as 30000/1001); a file with no frame
+    count or duration is refused."""
+    if not (frames > 1 and duration > 0):
+        raise RateError(f"{label}: no frame count and duration to take a rate from "
+                        f"({frames} frames, {duration:.3f} s)")
+    counted = frames / duration
+    declared = [r for r in (average, base) if r and abs(r - counted) <= RATE_TOLERANCE * counted]
+    fps = declared[0] if declared else counted
+    return fps, not declared or abs(base - fps) > RATE_TOLERANCE * fps
+
+
+class RateError(RuntimeError):
+    """A source whose frame rate cannot be established: refused, never guessed."""
 
 
 def output_size(width: int, height: int, max_height: int) -> tuple[int, int]:
@@ -142,15 +186,26 @@ def output_size(width: int, height: int, max_height: int) -> tuple[int, int]:
 
 def encode(job: dict, out: Path, inventory: dict, data_root: Path,
            seconds: float | None = None) -> dict | None:
-    source = probe(job["source"])
+    try:
+        source = probe(job["source"])
+    except RateError as why:
+        print(f"{job['name']}: refused: {why}", flush=True)
+        return None
     width, height = output_size(source["width"], source["height"], job["max_height"])
     # a variable-rate capture's real rate, counted by its selection (select_heldout.py)
     native = job.get("source_fps", source["fps"])
-    fps = native / 2 if native > MAX_FPS else native
+    # frames are taken one for one at the real rate (a variable-rate file is retimed to its
+    # average, never resampled: resampling up invents frames, down drops them); only a source
+    # clearly above MAX_FPS keeps every other frame. Never more frames than the source has.
+    halve = native > MAX_FPS * (1 + RATE_TOLERANCE)
+    fps = native / 2 if halve else native
     seconds = seconds or job.get("seconds")
     keyint = round(fps)
-    filters = ([f"fps={fps:g}"] if fps != source["fps"] else []) + \
-        [f"scale={width}:{height}:flags=lanczos"]
+    # retimed on a fine timebase, so the constant-rate output keeps every frame exactly once
+    # (on a webm's 1/1000 timebase the rounded times made the CFR muxer repeat frames)
+    filters = ((["select=not(mod(n\\,2))"] if halve else []) +
+               ["settb=1/1000000", f"setpts=N/({fps:.6f}*TB)",
+                f"scale={width}:{height}:flags=lanczos"])
     if job["form"] == "camera":
         cap = round(CAMERA_KBPS_720P * width * height / PIXELS_720P)
         rate = ["-crf", str(CAMERA_CRF), "-maxrate", f"{cap}k", "-bufsize", f"{cap}k"]
@@ -159,17 +214,33 @@ def encode(job: dict, out: Path, inventory: dict, data_root: Path,
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y",
            *(["-ss", str(job["start"])] if job.get("start") else []), "-i", job["source"],
            *(["-t", str(seconds)] if seconds else []), "-an", "-vf", ",".join(filters),
+           "-fps_mode", "cfr", "-r", f"{fps:.6f}",
            "-c:v", "libx264", "-threads", str(ENCODE_THREADS), "-preset", "medium", *rate,
            "-g", str(keyint),
            "-keyint_min", str(keyint), "-sc_threshold", "0", "-pix_fmt", "yuv420p",
            "-movflags", "+faststart", str(out)]
-    subprocess.run(cmd, check=True)
+    # the build may not add or drop frames (coordinator, 2026-12-05): ffmpeg's own count of the
+    # frames its constant-rate output duplicated or dropped must be zero (the halving's `select`
+    # is not counted there; it is by design)
+    progress = subprocess.run([*cmd[:-1], "-progress", "pipe:1", "-nostats", cmd[-1]],
+                              check=True, capture_output=True, text=True).stdout
+    counts = resampled(progress)
+    if counts.get("dup_frames") or counts.get("drop_frames"):
+        out.unlink()
+        print(f"{job['name']}: refused: the encode duplicated {counts.get('dup_frames')} and "
+              f"dropped {counts.get('drop_frames')} frames", flush=True)
+        return None
     frames = count_frames(out)
     if frames < MIN_SECONDS * fps:
         out.unlink()
         print(f"{job['name']}: only {frames} frames from {job.get('start', 0)}s, dropped",
               flush=True)
         return None
+    # repeats are recorded, not refused: the source's own (low-rate CCTV, held frames) are
+    # content the rated sets hold too
+    built_share, _ = dupcheck.repeat_share(str(out))
+    source_share, _ = dupcheck.repeat_share(job["source"], float(job.get("start") or 0.0),
+                                            frames)
     cuts = scene_cuts(out)
     if cuts:
         keep = cuts[0] - CUT_MARGIN_SECONDS
@@ -193,10 +264,22 @@ def encode(job: dict, out: Path, inventory: dict, data_root: Path,
              "family": job.get("family") or job["source"], "form": job["form"],
              "source": job["source"], "start": job.get("start", 0.0),
              "sha256": sha256(out), "cut_checked": True,
+             "repeat_share": round(built_share, 3),
+             "source_repeat_share": round(source_share, 3),
              **{k: job[k] for k in CARRIED_FIELDS if k in job}, "job": job}
     print(f"{job['name']}: {width}x{height} {frames} frames, {stored_kbps:.0f} kbps stored, "
           f"source {source_kbps:.0f} kbps", flush=True)
     return entry
+
+
+def resampled(progress: str) -> dict[str, int]:
+    """ffmpeg's final dup_frames and drop_frames from its `-progress` output."""
+    counts: dict[str, int] = {}
+    for line in progress.splitlines():
+        key, _, value = line.partition("=")
+        if key in ("dup_frames", "drop_frames") and value.strip().isdigit():
+            counts[key] = int(value)
+    return counts
 
 
 def count_frames(path: Path) -> int:
