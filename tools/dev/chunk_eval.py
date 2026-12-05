@@ -11,7 +11,8 @@ needed).
 
 - **The draw (fixed, `SEED`, recorded in ROOT/draw.json):** CLIPS clips of the graded dev pool
   (`fit_gate.clip_entries`), taken round robin over the content classes in the order of the
-  SHA-256 of seed and name (every class in proportion, nobody picks). Each clip is assigned
+  SHA-256 of seed and name (nobody picks): classes balanced while each has clips left,
+  not in proportion to their pool sizes (the owner's design: every class appears, balanced). Each clip is assigned
   CELLS_PER_CLIP (codec, rung) cells by a rotation over the shuffled list of every shipped rung
   of every codec (`eval/configs/front_k.json`), so each cell gets about the same number of clips
   and each clip sees several codecs. The same seed is used for every chunk, so arms of later
@@ -160,7 +161,12 @@ def make_arm(name: str, binary: Path, specs: list[str], only: str | None) -> Pat
     """The arm's run directory: the base-family jobs of every cell (devscreen.screen_jobs), its
     build inside the run, its clips linked."""
     run = ROOT / name
+    sha = devscreen.fleet.sha256(binary)
     if (run / "jobs.json").exists():
+        made = json.loads((run / "arm.json").read_text())
+        asked = {"binary_sha256": sha, "params": specs, "cells": only or "all"}
+        if any(made.get(key) != value for key, value in asked.items()):
+            raise SystemExit(f"arm {name} exists with {made}, not {asked}: name a new arm")
         return run
     d = draw()
     pool = {c["name"]: c for c in pool_ab.pool_clips(devscreen.SHORT)}
@@ -172,7 +178,6 @@ def make_arm(name: str, binary: Path, specs: list[str], only: str | None) -> Pat
     (run / "stage" / "clips").mkdir(parents=True)
     (run / "series" / localscreen.SERIES).mkdir(parents=True)
     (run / "bin").mkdir()
-    sha = devscreen.fleet.sha256(binary)
     built = run / "bin" / f"nanocodec-{sha[:12]}"
     shutil.copy2(binary, built)
     jobs = []
@@ -347,44 +352,64 @@ def cell_table(base: str, arm: str, only: str | None) -> tuple[list[dict], dict]
     return [r for r in rows if "score" in r], missing
 
 
-def bootstrap(rows: list[dict], key: str = "score") -> tuple[float, float, float]:
-    """Mean of `key` over the rows and its 95 % interval, resampling clips (a clip's cells move
-    together)."""
-    by_clip: dict[str, list[float]] = {}
-    for r in rows:
-        by_clip.setdefault(r["clip"], []).append(r[key])
-    groups = list(by_clip.values())
-    mean = float(np.mean([v for g in groups for v in g]))
-    if len(groups) < 2:
+def bootstrap(rows: list[dict]) -> tuple[float, float, float]:
+    """Mean score over the rows and its 95 % interval, resampling clips (a clip's cells move
+    together). An uncounted cell's dCPU is its rung's mean over the counted cells, and each
+    draw re-estimates that mean from the counted cells it drew (a rung with none drawn keeps
+    the whole sample's), so the interval carries the imputation's uncertainty too."""
+    clips = sorted({r["clip"] for r in rows})
+    mean = float(np.mean([r["score"] for r in rows]))
+    if len(clips) < 2:
         return mean, math.nan, math.nan
+    index = {c: i for i, c in enumerate(clips)}
+    rungs = sorted({(r["codec"], r["rung"]) for r in rows})
+    rung_of = np.array([rungs.index((r["codec"], r["rung"])) for r in rows])
+    clip_of = np.array([index[r["clip"]] for r in rows])
+    dj = np.array([r["dj_pct"] for r in rows])
+    k = np.array([r["k"] for r in rows])
+    counted = np.array(["dcpu_from" not in r for r in rows])
+    cpu = np.array([r["dcpu_pct"] for r in rows])
     rng = np.random.default_rng(int(hashlib.sha256(SEED.encode()).hexdigest()[:8], 16))
-    sums = np.array([sum(g) for g in groups])
-    sizes = np.array([len(g) for g in groups])
-    picks = rng.integers(0, len(groups), size=(BOOTSTRAP, len(groups)))
-    means = sums[picks].sum(axis=1) / sizes[picks].sum(axis=1)
+    means = np.empty(BOOTSTRAP)
+    for b in range(BOOTSTRAP):
+        weight = np.bincount(rng.integers(0, len(clips), len(clips)), minlength=len(clips))
+        w = weight[clip_of].astype(float)
+        drawn = w * counted
+        sums = np.bincount(rung_of, weights=drawn * cpu, minlength=len(rungs))
+        totals = np.bincount(rung_of, weights=drawn, minlength=len(rungs))
+        rung_mean = np.where(totals > 0, sums / np.maximum(totals, 1e-12), np.nan)
+        filled = np.where(counted, cpu, rung_mean[rung_of])
+        filled = np.where(np.isnan(filled), cpu, filled)
+        means[b] = np.sum(w * (dj + k * filled)) / np.sum(w)
     return mean, float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
 
 
 def line(label: str, rows: list[dict]) -> dict:
     score, low, high = bootstrap(rows)
     better = sum(r["score"] < 0 for r in rows)
+    counted = sum("dcpu_from" not in r for r in rows)
     out = {"label": label, "cells": len(rows), "dj_pct": float(np.mean([r["dj_pct"] for r in rows])),
            "dcpu_pct": float(np.mean([r["dcpu_pct"] for r in rows])), "score": score,
-           "low": low, "high": high, "better": better, "worse": len(rows) - better}
-    print(f"{label:24} {out['cells']:4} {out['dj_pct']:+7.2f} {out['dcpu_pct']:+7.2f} "
-          f"{score:+7.2f} [{low:+6.2f}, {high:+6.2f}] {better:4}/{out['worse']:<4}")
+           "low": low, "high": high, "better": better, "worse": len(rows) - better,
+           "cpu_counted": counted}
+    print(f"{label:24} {out['cells']:4} {counted:4} {out['dj_pct']:+7.2f} "
+          f"{out['dcpu_pct']:+7.2f} {score:+7.2f} [{low:+6.2f}, {high:+6.2f}] "
+          f"{better:4}/{out['worse']:<4}")
     return out
 
 
 def judge(a) -> dict:
     rows, missing = cell_table(a.base, a.arm, a.cells)
     if missing:
-        print(f"{len(missing)} cells without a figure:")
+        print(f"INCOMPLETE: {len(missing)} cells without a figure:")
         for cell, why in sorted(missing.items()):
             print(f"  {cell}: {str(why)[:160]}")
     print(f"{a.arm} against {a.base}: score = dJ + k·dCPU (%), 95 % interval by clip bootstrap")
-    print(f"{'':24} {'cells':>4} {'dJ':>7} {'dCPU':>7} {'score':>7} {'interval':>16} better/worse")
-    out = {"base": a.base, "arm": a.arm, "missing": missing, "rows": rows,
+    print(f"{'':24} {'cells':>4} {'cpu#':>4} {'dJ':>7} {'dCPU':>7} {'score':>7} "
+          f"{'interval':>16} better/worse  (cpu#: cells with counted CPU; the rest at their "
+          "rung's mean)")
+    out = {"base": a.base, "arm": a.arm, "missing": missing, "complete": not missing,
+           "rows": rows,
            "overall": line("OVERALL", rows), "codecs": [], "rungs": [], "classes": [],
            "codec_rungs": []}
     for codec in sorted({r["codec"] for r in rows}):
@@ -411,6 +436,8 @@ def judge(a) -> dict:
               f"dCPU {r['dcpu_pct']:+.2f} score {r['score']:+.2f}")
     if a.json:
         a.json.write_text(json.dumps(out, indent=1, default=float) + "\n")
+    if missing:
+        raise SystemExit(f"INCOMPLETE: {len(missing)} cells without a figure (listed above)")
     return out
 
 
