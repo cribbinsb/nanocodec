@@ -179,7 +179,13 @@ FEATURES = ["t_camera", "t_compensable", "t_still", "t_repeat", "t_static", "t_s
             "static", "still_motion", "r_qp", "r_buffer_fullness",
             "r_spatial_hint", "r_temporal_hint", "r_camera_motion", "r_static_fraction",
             "r_level_q", "r_bytes_trend", "bpp", "log_pixels", "fps", "key_distance",
-            "layered_now"]
+            "layered_now", "ev_moving_avg", "ev_support_avg", "ev_competitive_avg",
+            "ev_isolated_avg", "ev_sad_gain_avg"]
+#: Inputs averaged from the key to the decision as well (causal clip-level context: the
+#: switch experiments find the clip-level part of the truth dominant).
+CUMULATIVE = ["t_static", "t_compensable", "t_still", "t_camera", "ev_moving_avg",
+              "ev_support_avg", "ev_competitive_avg", "ev_isolated_avg", "ev_sad_gain_avg",
+              "r_spatial_hint", "r_temporal_hint"]
 
 
 #: Rate control's state and the key distance: they predict where an open-loop label's bits
@@ -200,61 +206,127 @@ def folds(w: pd.DataFrame, n: int = 5) -> np.ndarray:
     return fam.values
 
 
+#: Switch-experiment correction (docs/handoff/layer-decision-model.md, "Switch experiments"):
+#: a 4-mini-GOP block realises about this share of its open-loop rate-equivalent gain, and
+#: each change of decision costs about this many points (the median carry-over of a one-block
+#: excursion).
+REALISED_SHARE = 0.57
+TOGGLE_COST = 0.5
+
+
+def blocks(w: pd.DataFrame, block: int) -> pd.DataFrame:
+    """Windows grouped `block` to a decision, the inputs at the block's first window."""
+    w = w.copy()
+    w["window"] = (w.window - 1) // block * block + 1
+    return w.groupby(["clip", "rung", "window"]).agg(
+        c=("c", "sum"), g=("g", "sum"), cpu=("cpu", "sum"), cls=("cls", "first")).reset_index()
+
+
+def with_cumulative(f: pd.DataFrame) -> pd.DataFrame:
+    f = f.sort_values(["clip", "rung", "window"]).copy()
+    for c in CUMULATIVE:
+        f[f"cum_{c}"] = f.groupby(["clip", "rung"])[c].transform(
+            lambda s: s.expanding().mean())
+    return f
+
+
+def policy_cost(w: pd.DataFrame, chosen: np.ndarray, k: float) -> tuple[pd.Series, pd.Series]:
+    """Per clip (mean over rungs): the open-loop cost of layering the `chosen` blocks, and the
+    realised estimate (REALISED_SHARE of the quality gain, the CPU in full, TOGGLE_COST per
+    change of decision, the first block's against flat)."""
+    chosen = chosen.astype(float)
+    open_loop = (w.c * chosen).groupby([w["clip"], w.rung]).sum()
+    real = ((-REALISED_SHARE * w.g + k * w.cpu) * chosen).groupby([w["clip"], w.rung]).sum()
+    prev = pd.Series(chosen, index=w.index).groupby([w["clip"], w.rung]).shift(fill_value=0.0)
+    toggles = (np.abs(chosen - prev)).groupby([w["clip"], w.rung]).sum()
+    real = real + TOGGLE_COST * toggles
+    return (open_loop.groupby(level=0).mean(), real.groupby(level=0).mean())
+
+
+def hysteresis(score: np.ndarray, w: pd.DataFrame, margin: float) -> np.ndarray:
+    """Decisions from a predicted cost per block (negative: layer) that change only when the
+    prediction passes zero by `margin` (the toggle cost), starting flat."""
+    out = np.zeros(len(score))
+    state, last = 0.0, None
+    for i, (key, s) in enumerate(zip(zip(w["clip"], w.rung), score)):
+        if key != last:
+            state, last = 0.0, key
+        if state == 0.0 and s < -margin:
+            state = 1.0
+        elif state == 1.0 and s > margin:
+            state = 0.0
+        out[i] = state
+    return out
+
+
 def model(a) -> None:
     from sklearn.ensemble import HistGradientBoostingRegressor
-    from sklearn.inspection import permutation_importance
-    from sklearn.linear_model import LogisticRegression
+    from sklearn.linear_model import Ridge
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
-    w = pd.read_parquet(a.dataset / "labels-L-vs-F.parquet")
-    f = pd.read_parquet(a.dataset / f"features-{a.arm}.parquet")
-    if a.block > 1:  # one decision per block of windows, its inputs at the block's start
-        w["window"] = (w.window - 1) // a.block * a.block + 1
-        w = w.groupby(["clip", "rung", "window"]).agg(
-            c=("c", "sum"), g=("g", "sum"), cpu=("cpu", "sum"), cls=("cls", "first")).reset_index()
-    w = w.merge(f, on=["clip", "rung", "window"], how="inner")
-    features = [c for c in FEATURES if c not in RATE_STATE] if a.content_only else FEATURES
-    x = w[features].astype(float).fillna(-1.0).values
-    y = w.c.values
+    from sklearn.tree import DecisionTreeRegressor
+    k = front_k(a.codec, a.preset)
+    w = blocks(pd.read_parquet(a.dataset / "labels-L-vs-F.parquet"), a.block)
+    f = with_cumulative(pd.read_parquet(a.dataset / f"features-{a.arm}.parquet"))
+    w = w.merge(f, on=["clip", "rung", "window"], how="inner").sort_values(
+        ["clip", "rung", "window"]).reset_index(drop=True)
+    content = [c for c in FEATURES if c not in RATE_STATE] + [f"cum_{c}" for c in CUMULATIVE]
+    small = a.small.split(",") if a.small else []
     fold = folds(w)
-    preds = {"gbdt": np.zeros(len(w)), "logistic": np.zeros(len(w))}
-    imp = []
-    for k in range(5):
-        tr, te = fold != k, fold == k
-        g = HistGradientBoostingRegressor(max_depth=4, max_iter=300, learning_rate=0.05,
-                                          min_samples_leaf=200)
-        g.fit(x[tr], y[tr])
-        preds["gbdt"][te] = g.predict(x[te])
-        if k == 0:
-            pi = permutation_importance(g, x[te], y[te], n_repeats=3, random_state=0,
-                                        scoring="neg_mean_squared_error")
-            imp = sorted(zip(pi.importances_mean, features), reverse=True)
-        lg = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000))
-        lg.fit(x[tr], (y[tr] < 0).astype(int), logisticregression__sample_weight=np.abs(y[tr]))
-        preds["logistic"][te] = -lg.decision_function(x[te])
-    rows = {"always flat": realised(w, np.zeros(len(w))),
-            "always L1T3": realised(w, np.ones(len(w))),
-            f"{a.arm} decisions (open loop)": realised(w, w.layered_now.values.astype(float)
-                                                       if a.arm == "A" else np.zeros(len(w))),
-            "oracle per window": realised(w, (y < 0).astype(float))}
+    y = w.c.values
+    specs = {
+        "gbdt depth 3, content": (content, lambda: HistGradientBoostingRegressor(
+            max_depth=3, max_iter=300, learning_rate=0.05, min_samples_leaf=200)),
+        "linear, content": (content, lambda: make_pipeline(StandardScaler(), Ridge(alpha=10))),
+        "tree depth 2, content": (content, lambda: DecisionTreeRegressor(
+            max_depth=2, min_samples_leaf=500)),
+        "tree depth 3, content": (content, lambda: DecisionTreeRegressor(
+            max_depth=3, min_samples_leaf=500)),
+    }
+    if small:
+        specs[f"linear, {len(small)} inputs"] = (small, lambda: make_pipeline(
+            StandardScaler(), Ridge(alpha=10)))
+    preds = {}
+    for name, (cols, make) in specs.items():
+        x = w[cols].astype(float).fillna(-1.0).values
+        p = np.zeros(len(w))
+        for fk in range(5):
+            m = make()
+            m.fit(x[fold != fk], y[fold != fk])
+            p[fold == fk] = m.predict(x[fold == fk])
+        preds[name] = p
+    rows = {"always flat": np.zeros(len(w)), "always L1T3": np.ones(len(w)),
+            f"{a.arm} decisions": w.layered_now.values.astype(float),
+            "oracle per block": (y < 0).astype(float)}
     for name, p in preds.items():
-        rows[f"{name} held out"] = realised(w, (p < 0).astype(float))
-    table = pd.DataFrame(rows)
+        rows[f"{name}"] = (p < 0).astype(float)
+        rows[f"{name}, hysteresis"] = hysteresis(p, w, TOGGLE_COST)
     cls = w.groupby("clip").cls.first()
-    table["class"] = cls
     names = sorted(cls.unique())
-    print(f"held out by source family, 5 folds; {len(w)} windows, {table.shape[0]} clips")
-    print(f"{'policy':34} {'all':>8} {'95% CI':>18} " + " ".join(f"{c[:8]:>8}" for c in names))
-    for name in rows:
-        v = table[name].values
-        lo, hi = bootstrap(v)
-        by = table.groupby("class")[name].mean()
-        print(f"{name:34} {v.mean():+8.2f} [{lo:+7.2f},{hi:+7.2f}] " +
-              " ".join(f"{by[c]:+8.2f}" for c in names))
-    print("GBDT permutation importance (fold 0, MSE):")
-    for v, n in imp[:12]:
-        print(f"  {n:22} {v:.4f}")
-    table.to_csv(a.dataset / f"model-heldout-{a.arm}.csv")
+    print(f"{a.codec} {a.preset}: held out by source family, 5 folds; {len(w)} blocks of "
+          f"{a.block} mini-GOPs, {cls.size} clips; cost vs always flat (lower better); "
+          f"realised = {REALISED_SHARE} x quality + CPU + {TOGGLE_COST} per toggle")
+    print(f"{'policy':38} {'open':>7} {'real':>7} {'95% CI real':>17} {'layered':>7} " +
+          " ".join(f"{c[:8]:>8}" for c in names))
+    table = {}
+    for name, chosen in rows.items():
+        open_loop, real = policy_cost(w, chosen, k)
+        lo, hi = bootstrap(real.values)
+        by = real.groupby(cls).mean()
+        table[name] = real
+        print(f"{name:38} {open_loop.mean():+7.2f} {real.mean():+7.2f} [{lo:+6.2f},{hi:+6.2f}] "
+              f"{chosen.mean():7.2f} " + " ".join(f"{by[c]:+8.2f}" for c in names))
+    if a.importance:
+        g = HistGradientBoostingRegressor(max_depth=3, max_iter=300, learning_rate=0.05,
+                                          min_samples_leaf=200)
+        from sklearn.inspection import permutation_importance
+        x = w[content].astype(float).fillna(-1.0).values
+        g.fit(x[fold != 0], y[fold != 0])
+        pi = permutation_importance(g, x[fold == 0], y[fold == 0], n_repeats=3, random_state=0)
+        print("GBDT permutation importance (fold 0):")
+        for v, n in sorted(zip(pi.importances_mean, content), reverse=True)[:15]:
+            print(f"  {n:24} {v:.4f}")
+    pd.DataFrame(table).assign(cls=cls).to_csv(a.dataset / f"model-heldout-{a.arm}.csv")
 
 
 def main() -> None:
@@ -270,8 +342,11 @@ def main() -> None:
     m = sub.add_parser("model")
     m.add_argument("dataset", type=Path)
     m.add_argument("--arm", default="A")
-    m.add_argument("--block", type=int, default=1, help="windows per decision")
-    m.add_argument("--content-only", action="store_true")
+    m.add_argument("--block", type=int, default=4, help="windows per decision")
+    m.add_argument("--codec", default="h264")
+    m.add_argument("--preset", default="veryfast")
+    m.add_argument("--small", help="comma-separated inputs of a small linear model")
+    m.add_argument("--importance", action="store_true")
     a = p.parse_args()
     {"bounds": bounds, "model": model}[a.command](a)
 
