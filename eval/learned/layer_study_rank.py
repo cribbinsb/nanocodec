@@ -45,8 +45,11 @@ def family_of(name: str) -> str:
         return "f structure history"
     if base.startswith("st_"):
         return "current inputs (structure log)"
-    if base in ("bpp", "log_pixels", "fps"):
-        return "context"
+    if base in ("bpp", "log_pixels", "fps") or base.startswith("rc_"):
+        return "g brightness/rate"
+    if base.startswith("src_") and base.split("_", 1)[1].startswith(
+            ("luma_", "dark", "chroma_sat", "noise_dark", "noise_bright", "noise_rel")):
+        return "g brightness/rate"
     b = base.split("_", 1)[1]
     if base.startswith("src_"):
         if b.startswith(("r21", "r41", "lin4", "scsum", "gain_41", "edge_41", "agree_41")):

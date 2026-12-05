@@ -14,6 +14,9 @@ Per frame t and distance d in (1, 2, 4) (t >= d; the clip's first frame is its k
   top-10 % share, the vector field's mean / p90 length (luma samples), zero-vector share and
   neighbour agreement, and the share of blocks whose best vector sits on the search edge (motion
   beyond the window: prediction at that distance fails).
+- brightness: luma mean, p10/p50/p90, shares below 32 and 64, contrast (std), chroma
+  saturation (mean |U-128|, |V-128|), the noise estimate in the dark (luma < 64) and bright
+  regions and their ratio, noise relative to contrast and to gradient.
 - texture and noise: mean gradient magnitude and textured share (quarter resolution), a noise
   sigma estimate (Immerkaer's Laplacian, full-resolution luma), and the persistence of the
   distance-1 best-SAD map (its correlation with the previous frame's: coherent texture motion
@@ -44,18 +47,44 @@ DISTANCES = (1, 2, 4)
 SEARCH = 10
 #: Block side at quarter resolution.
 BLOCK = 4
+#: Dark: luma below this (8-bit samples).
+DARK = 64
 #: SAD per sample added per quarter sample of vector length (|x| + |y|).
 VECTOR_PENALTY = 0.02
 #: Textured: quarter-resolution block variance above this (luma samples squared).
 TEXTURED_VARIANCE = 16.0
 
 
-def read_luma(clip: str, w: int, h: int, frames: int) -> np.ndarray:
+def read_frames(clip: str, w: int, h: int, frames: int) -> tuple[np.ndarray, np.ndarray]:
+    """Luma [n, h, w] and both chroma planes [n, 2, h/2 * w/2] of the clip's first frames."""
+    size = w * h * 3 // 2
     raw = subprocess.run(["bash", "-c", f"zstd -qdc {CLIPS / clip}.yuv.zst | head -c "
-                          f"{w * h * 3 // 2 * frames}"], capture_output=True, check=True).stdout
-    n = len(raw) // (w * h * 3 // 2)
-    y = np.frombuffer(raw[: n * w * h * 3 // 2], np.uint8).reshape(n, w * h * 3 // 2)[:, : w * h]
-    return y.reshape(n, h, w)
+                          f"{size * frames}"], capture_output=True, check=True).stdout
+    n = len(raw) // size
+    a = np.frombuffer(raw[: n * size], np.uint8).reshape(n, size)
+    chroma = a[:, w * h:].reshape(n, 2, -1)
+    return a[:, : w * h].reshape(n, h, w), chroma
+
+
+def brightness(y: torch.Tensor, chroma: np.ndarray, dev) -> dict:
+    """Darkness and colour per frame: luma mean, percentiles, dark shares, contrast, chroma
+    saturation, and the noise estimate within the dark region (luma below DARK)."""
+    n = y.shape[0]
+    flat = y.reshape(n, -1)
+    sub = flat[:, :: max(1, flat.shape[1] // 200000)]
+    q = torch.quantile(sub, torch.tensor([0.1, 0.5, 0.9], device=dev), dim=1)
+    c = torch.from_numpy(chroma.astype(np.float32)).to(dev)
+    k = torch.tensor([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], dtype=y.dtype, device=dev)
+    r = F.conv2d(y[:, None], k[None, None]).abs()[:, 0]
+    inner = y[:, 1:-1, 1:-1]
+    dark = (inner < DARK).float()
+    scale = np.sqrt(np.pi / 2) / 6
+    out = {"luma_mean": flat.mean(1), "luma_p10": q[0], "luma_p50": q[1], "luma_p90": q[2],
+           "dark32": (flat < 32).float().mean(1), "dark64": (flat < DARK).float().mean(1),
+           "luma_std": flat.std(1), "chroma_sat": (c - 128).abs().mean((1, 2)),
+           "noise_dark": (r * dark).sum((1, 2)) * scale / dark.sum((1, 2)).clamp(min=1),
+           "noise_bright": (r * (1 - dark)).sum((1, 2)) * scale / (1 - dark).sum((1, 2)).clamp(min=1)}
+    return {k: v.cpu().numpy() for k, v in out.items()}
 
 
 def noise_sigma(y: torch.Tensor) -> torch.Tensor:
@@ -114,10 +143,11 @@ def frame_stats(zero, best, vx, vy, tex, prefix: str) -> dict:
 
 
 def clip_features(clip: str, w: int, h: int, frames: int, dev) -> pd.DataFrame:
-    y8 = read_luma(clip, w, h, frames)
+    y8, chroma = read_frames(clip, w, h, frames)
     y = torch.from_numpy(y8.astype(np.float32)).to(dev)
     n = y.shape[0]
     sigma = noise_sigma(y).cpu().numpy()
+    bright = brightness(y, chroma, dev)
     half = F.avg_pool2d(y[:, None], 2)[:, 0]
     quarter = F.avg_pool2d(half[:, None], 2)[:, 0]
     hq, wq = (quarter.shape[1] // BLOCK) * BLOCK, (quarter.shape[2] // BLOCK) * BLOCK
@@ -131,7 +161,10 @@ def clip_features(clip: str, w: int, h: int, frames: int, dev) -> pd.DataFrame:
     gy = (quarter[:, 1:] - quarter[:, :-1]).abs().mean((1, 2))
     df = pd.DataFrame({"clip": clip, "frame": np.arange(n), "noise_sigma_src": sigma,
                        "grad_q": (gx + gy).cpu().numpy() / 2,
-                       "textured_q": tex.float().mean((1, 2)).cpu().numpy()})
+                       "textured_q": tex.float().mean((1, 2)).cpu().numpy(), **bright})
+    df["noise_rel_std"] = sigma / np.maximum(df.luma_std, 1.0)
+    df["noise_rel_grad"] = sigma / np.maximum(df.grad_q, 0.1)
+    df["noise_dark_ratio"] = df.noise_dark / np.maximum(df.noise_bright, 0.05)
     for d in DISTANCES:
         if n <= d:
             continue

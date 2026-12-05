@@ -178,6 +178,22 @@ def structure_history(e: pd.DataFrame, at: np.ndarray) -> dict:
     return {k: np.array(v, float) for k, v in out.items()}
 
 
+def rate_context(out: dict) -> dict:
+    """The rate operating point against the content's difficulty: bits per pixel over the
+    source's distance-1 prediction error and over its gradient energy (m16 means), the log of
+    the coded step and the step over the source noise (rate state from the running stream:
+    analysis only, `rs_`)."""
+    eps = 1e-3
+    bpp = out["bpp"]
+    r = {"rc_bpp_over_sad1": bpp / (out["src_s1_best__m16"] + eps),
+         "rc_bpp_over_sad4": bpp / (out["src_s4_best__m16"] + eps),
+         "rc_bpp_over_grad": bpp / (out["src_grad_q__m16"] + eps),
+         "rc_log_bpp": np.log(bpp) * np.ones_like(out["src_grad_q__m16"])}
+    r["rs_log_step"] = np.log(np.maximum(out["rs_step__m16"], eps))
+    r["rs_step_over_noise"] = out["rs_step__m16"] / np.maximum(out["src_noise_sigma_src__m16"], 0.25)
+    return r
+
+
 def structure_rows(sdir: Path, name: str) -> pd.DataFrame | None:
     s = sdir / f"{name}.structure.csv"
     if not s.exists():
@@ -230,6 +246,7 @@ def features(a) -> None:
         out["bpp"] = job["kbps"] * 1000 / (m["width"] * m["height"] * m["fps"])
         out["log_pixels"] = np.log(m["width"] * m["height"])
         out["fps"] = m["fps"]
+        out.update(rate_context(out))
         out["family"] = m["family"]
         out["cls"] = job.get("class", "")
         rows.append(pd.DataFrame(out))
