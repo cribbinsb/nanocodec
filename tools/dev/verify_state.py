@@ -14,12 +14,17 @@ prints `failures` every pass (owner, 2026-12-04: two VVC round-trip tests failed
 for 11 hours, listed in fix-forward with nobody alerted).
 
 `stream_verified` is the one answer to "did this commit pass stream verification", for
-everything that consumes it (land.sh, release.py's base, verify_schedule.py's hourly record):
-true only if the commit's latest streams verdict is a pass. run/verified-history holds every
+everything that consumes it (release.py's base, verify_schedule.py's hourly record, the
+`streams-verified` command): true only if the commit's latest streams verdict is a pass. run/verified-history holds every
 verdict in order (`streams SHA DATE` for a pass, `streams-failed SHA DATE` for a fatal one),
 so a mismatch on a head that earlier passed with expectations only (the same-head retry
 land.sh makes while a realuse expectation is outstanding) takes that pass back everywhere,
 and a later clean pass restores it (review astra-review-realuse-in-verify-3-20261205).
+Its limit: a pass recorded only outside the history (a verify log kept from before the
+history existed, or the head file alone) counts only where the caller passes it in
+`passed`. release.py does (its kept logs and the head files); the hourly scheduler asks
+about the head land.sh has just verified, whose verdict the history always holds; the
+command passes none, so for such a log-only commit it answers no where release.py says yes.
 """
 
 from __future__ import annotations
@@ -85,22 +90,28 @@ def open_failures(run: Path | None = None, latest: bool = False) -> list[str]:
     return out
 
 
+def read_lines(path: Path) -> list[str]:
+    """`path`'s lines, or none when it is absent: read without the writer's lock, so a
+    verifier may remove it between any check and the read (review 4)."""
+    try:
+        return path.read_text().splitlines()
+    except FileNotFoundError:
+        return []
+
+
 def stream_verdict(commit: str, run: Path | None = None) -> str | None:
     """`commit`'s latest streams verdict (STREAMS_PASS or STREAMS_FATAL; full hashes), or
     None when the history holds none. run/verify-failed names the newest fatal head and is
     removed by any later pass, so a head it names counts as fatal whatever the history says."""
     run = run or run_dir()
-    failed = run / "verify-failed"
-    if failed.is_file() and failed.read_text().split()[:1] == [commit]:
+    failed = read_lines(run / "verify-failed")
+    if failed and failed[0].split()[:1] == [commit]:
         return STREAMS_FATAL
-    history = run / "verified-history"
     latest = None
-    if history.is_file():
-        for line in history.read_text().splitlines():
-            words = line.split()
-            if len(words) >= 2 and words[1] == commit and words[0] in (STREAMS_PASS,
-                                                                        STREAMS_FATAL):
-                latest = words[0]
+    for line in read_lines(run / "verified-history"):
+        words = line.split()
+        if len(words) >= 2 and words[1] == commit and words[0] in (STREAMS_PASS, STREAMS_FATAL):
+            latest = words[0]
     return latest
 
 

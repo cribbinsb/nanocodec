@@ -747,11 +747,16 @@ verify_streams_locked() {
         exec 6>&-
     fi
     head=$(git rev-parse "$target")
-    base=$(cat "$state" 2>/dev/null || cat "$data_root/run/verified-head" 2>/dev/null || git rev-parse "$target~1")
     # An outstanding realuse expectation failure (its head already counted as verified,
     # so the failing case is in no later range, nor in this head's own) reruns every
-    # realuse case until they pass, on this head too.
+    # realuse case until they pass, on this head too. Each entry is `HEAD BASE LOG
+    # PRIOR`: BASE the range it was verified from, PRIOR the streams head file before it
+    # (`-`: none), which a later fatal verdict on HEAD restores (below).
     local outstanding=$data_root/run/realuse-outstanding
+    # With no streams head file (none before a rolled-back pass), the first outstanding
+    # entry's base scopes the range again: only the range, never eligibility.
+    base=$(cat "$state" 2>/dev/null || awk '{ print $2; exit }' "$outstanding" 2>/dev/null | grep . ||
+        cat "$data_root/run/verified-head" 2>/dev/null || git rev-parse "$target~1")
     if [[ "$head" == "$base" && ! -s "$outstanding" ]]; then
         printf '== streams verified: %s %s (nothing new)\n' "$target" "${head:0:9}"
         return 0
@@ -772,18 +777,20 @@ verify_streams_locked() {
     fi
     if ((status == 0 || status == REALUSE_EXPECTATIONS_STATUS)); then
         # Every stream decoded bit-exactly: the head is verified either way.
+        local prior_marker
+        prior_marker=$(cat "$state" 2>/dev/null || printf -- -)
         printf '%s\n' "$head" >"$state"
         record_verified streams "$head"
         rm -f "$failed"
         printf '== streams verified: %s %s\n' "$target" "${head:0:9}"
         if ((status == REALUSE_EXPECTATIONS_STATUS)); then
-            printf '%s %s %s\n' "$head" "$base" "$log" >>"$outstanding"
+            printf '%s %s %s %s\n' "$head" "$base" "$log" "$prior_marker" >>"$outstanding"
             python3 "$repo_root/tools/dev/fix_forward.py" add "$head" "$base" "$log"
             report_failure "REALUSE EXPECTATIONS FAILED (streams bit-exact; fix forward; listed in run/fix-forward)" \
                 "$head" "$base" "$log"
         elif [[ -s "$outstanding" ]]; then  # every realuse case ran (realuse all) and passed
             local entry_log
-            while read -r _ _ entry_log; do
+            while read -r _ _ entry_log _; do
                 python3 "$repo_root/tools/dev/fix_forward.py" forget "$entry_log"
             done <"$outstanding"
             rm -f "$outstanding"
@@ -794,13 +801,16 @@ verify_streams_locked() {
         printf '%s %s %s\n' "$head" "$base" "$log" >"$failed"
         # The fatal verdict supersedes any earlier pass of this head (an expectations-only
         # one, before a same-head retry): the history takes it back for every reader
-        # (verify_state.py stream_verified), and the head file goes back to the base that
-        # pass was verified from, so the next verify covers that range again.
+        # (verify_state.py stream_verified), and the head file goes back to what it held
+        # before that pass (the head's first outstanding entry's PRIOR; removed if there
+        # was none), never to the pass's comparison base, which may never have passed
+        # (the tests head or the parent; review astra-review-realuse-in-verify-4). The
+        # entry's BASE scopes the next verify's range when no head file is left.
         record_verified streams-failed "$head"
         if [[ "$(cat "$state" 2>/dev/null)" == "$head" ]]; then
             local prior
-            prior=$(awk -v h="$head" '$1 == h { print $2; exit }' "$outstanding" 2>/dev/null)
-            if [[ -n "$prior" && "$prior" != "$head" ]]; then
+            prior=$(awk -v h="$head" '$1 == h { print $4; exit }' "$outstanding" 2>/dev/null)
+            if [[ -n "$prior" && "$prior" != - && "$prior" != "$head" ]]; then
                 printf '%s\n' "$prior" >"$state"
             else
                 rm -f "$state"

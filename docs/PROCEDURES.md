@@ -685,9 +685,10 @@ landing conformance and, beside it, `tools/ci/realuse_conformance.sh`, minutes; 
 and is the only failure that reverts (a realuse expectation failure with every stream bit-exact
 verifies the head and goes on `run/fix-forward`). `run/verified-history` holds every streams
 verdict in order (`streams-failed SHA` for a fatal one): a commit is stream-verified only while
-its latest verdict is a pass (`tools/dev/verify_state.py` `stream_verified`, which land.sh,
-release.py and the hourly scheduler all read), so a mismatch on a retry of a head that passed
-takes the pass back.
+its latest verdict is a pass (`tools/dev/verify_state.py` `stream_verified`, which release.py,
+the hourly scheduler and `verify_state.py streams-verified` read), so a mismatch on a retry of a
+head that passed takes the pass back and restores the streams head file it replaced. A pass known
+only outside the history (an old kept verify log) counts in release.py alone, which supplies it.
 **tests**: fmt, clippy (host, aarch64 and wasm32 of the changed crates; until 2026-11-28 the
 cross-target lints ran nightly only), workspace tests, checkasm, the browser module and page tests, the eval
 suite; success writes `run/verified-head`; failure appends `head base log` to `run/fix-forward`,

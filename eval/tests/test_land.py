@@ -674,12 +674,15 @@ def stream_eligibility(tmp: Path, commit: str) -> dict[str, bool]:
 
 
 def test_a_mismatch_on_a_same_head_retry_takes_the_earlier_pass_back_everywhere(toy):
-    """Expectations only, then a mismatch, then a clean pass, all on one commit: after the
-    mismatch the commit is stream-verified to no consumer (head file, history, release
-    selection, the scheduler's view) and the next verify covers its range again; the clean
-    pass restores it everywhere."""
+    """Expectations only, then a mismatch, then a clean pass, all on one commit, with no
+    streams head file or history before: after the mismatch the commit is stream-verified
+    to no consumer (head file, history, release selection, the scheduler's view), its
+    never-verified parent (the first verify's comparison base) has not become one, and the
+    next verify covers the first one's range again; the clean pass restores the commit
+    everywhere."""
     tmp, repo, _ = toy
-    before = git(repo, "rev-parse", "HEAD")
+    parent = git(repo, "rev-parse", "HEAD")
+    assert not any(stream_eligibility(tmp, parent).values())
     assert verify_streams(toy, "expectations").returncode == 3
     head = git(repo, "rev-parse", "HEAD")
     assert all(stream_eligibility(tmp, head).values())
@@ -687,15 +690,32 @@ def test_a_mismatch_on_a_same_head_retry_takes_the_earlier_pass_back_everywhere(
     assert proc.returncode == 1, proc.stderr
     assert "STREAMS FAILED" in proc.stderr
     assert not any(stream_eligibility(tmp, head).values())
+    assert not any(stream_eligibility(tmp, parent).values())
     run = tmp / "data/run"
-    assert (run / "verified-streams-head").read_text().strip() == before  # the range again
+    assert not (run / "verified-streams-head").exists()  # there was none before
     assert (run / "realuse-outstanding").read_text().startswith(head)
     proc = verify_streams(toy, "pass", commit=False)
     assert proc.returncode == 0, proc.stderr
-    assert f"{before[:9]}..{head[:9]}" in proc.stdout
+    assert f"{parent[:9]}..{head[:9]}" in proc.stdout  # the first verify's range again
     assert all(stream_eligibility(tmp, head).values())
+    assert not any(stream_eligibility(tmp, parent).values())
     assert not (run / "verify-failed").exists()
     assert not (run / "realuse-outstanding").exists()
+
+
+def test_a_mismatch_on_a_same_head_retry_restores_the_previous_streams_head(toy):
+    """With a verified streams head before the expectations-only pass, the mismatch puts
+    that head back in the head file, still eligible everywhere, and the failed commit is
+    eligible nowhere."""
+    tmp, repo, _ = toy
+    assert verify_streams(toy, "pass").returncode == 0
+    previous = git(repo, "rev-parse", "HEAD")
+    assert verify_streams(toy, "expectations").returncode == 3
+    head = git(repo, "rev-parse", "HEAD")
+    assert verify_streams(toy, "mismatch", commit=False).returncode == 1
+    assert (tmp / "data/run/verified-streams-head").read_text().strip() == previous
+    assert all(stream_eligibility(tmp, previous).values())
+    assert not any(stream_eligibility(tmp, head).values())
 
 
 def test_a_mismatch_on_a_new_head_leaves_the_older_verified_heads_eligible(toy):
