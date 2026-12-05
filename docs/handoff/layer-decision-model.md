@@ -453,3 +453,12 @@ State (keep current; scratch `~/nanocodec-data/scratch/layer-study/`, dataset
   failed-runs.txt) and `options-watch.sh` -> `options.sh` (collect frames-X, labels with all
   arms, `eval/learned/layer_options_bounds.py`). First: H.264 veryfast L1T2 with base step 0.35
   is worse than 0.5 by +1.57 % BD-J.
+- **Option bounds, H.264 veryfast (whole-clip c vs F, per-clip oracle):** {F, L1T3} -4.05;
+  {F, T2, L} -4.42; flat QP variants -2.30; all options (F0/F10/F20/Fns/T2/T2s/L) -5.95
+  (upper bound: selection over 8 noisy options). Fixed: F0 +9.52, F10 +1.30, F20 -0.22,
+  Fns +1.25, L1T3 +1.38, adaptive L1T2 +2.43 (2-level QP), T2s +3.24. F20 (cadence 2.0) best
+  flat variant on 43 % of clips: a preset candidate, not a model output. L3w/L3s dropped
+  (owner: L1T3 being replaced by L1T2); H.264 medium / AV1 option arms stopped (medium comes
+  from l1t2-pool's sweep). Labels to be regenerated on the chunk-1 build.
+- Stopped here (2026-12-05 ~09:00) on the coordinator's order; agents B (switch data) and D
+  (ceiling, ablations) continue from study/.
