@@ -144,8 +144,10 @@ def leak_scores(study: Path, cps: list[str], cols: list[str]) -> pd.Series:
         pf, pl = study / f"features-F-{cp}.parquet", study / f"features-L-{cp}.parquet"
         if not (pf.exists() and pl.exists()):
             continue
-        f = pd.read_parquet(pf, columns=["clip", "rung", *[c for c in cols]])
-        l = pd.read_parquet(pl, columns=["clip", "rung", *[c for c in cols]])
+        import pyarrow.parquet as pq
+        have = set(pq.read_schema(pf).names) & set(pq.read_schema(pl).names)
+        use = ["clip", "rung", *[c for c in cols if c in have]]
+        f, l = pd.read_parquet(pf, columns=use), pd.read_parquet(pl, columns=use)
         mf, ml = f.groupby(["clip", "rung"]).mean(), l.groupby(["clip", "rung"]).mean()
         both = mf.index.intersection(ml.index)
         diff = (ml.loc[both] - mf.loc[both]).mean()
