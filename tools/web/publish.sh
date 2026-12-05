@@ -82,8 +82,10 @@ python3 "$tree/tools/web/check_public_paths.py" "$tree/web" ||
 stage "pushing to gh-pages"
 # web/ is the whole site: the demo, the usage docs and the results pages with their data
 # (web/results/data, written by tools/bench/preview.py and committed).
-rsync -a --delete --exclude .git --exclude .nojekyll --exclude tests \
-  "$tree/web/" "$pages/"
+# What is left out comes from the scan's own list, so every file copied is a file scanned.
+mapfile -t not_published < <(python3 "$tree/tools/web/check_public_paths.py" --excludes)
+((${#not_published[@]})) || { stage "refused: no exclude list from check_public_paths.py"; exit 1; }
+rsync -a --delete "${not_published[@]/#/--exclude=}" "$tree/web/" "$pages/"
 cd "$pages"
 git add -A
 git commit -q -m "Browser demo build from $head${message:+: $message}"

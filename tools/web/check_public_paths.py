@@ -2,6 +2,7 @@
 """Refuse public files that name the build or measuring machine's local paths.
 
     python3 tools/web/check_public_paths.py DIR_OR_FILE...
+    python3 tools/web/check_public_paths.py --excludes    (the names the copy leaves out)
 
 Everything under web/ is published as it is (tools/web/publish.sh), so a local path that a
 generator or the compiler writes into a file goes public: until 2026-12-05 the results data
@@ -31,8 +32,10 @@ from pathlib import Path
 FIXED_PATTERNS = (b"/home/", b"/Users/", b"/root/", b"nanocodec-data")
 #: Searched in text files only: two bytes that random binary data contains by chance.
 TEXT_PATTERNS = (b"~/",)
-#: Names never published (publish.sh excludes them; a worktree's `.git` file) or not ours.
-SKIPPED_DIRS = {".git", "tests", "node_modules"}
+#: Names publish.sh never copies, at any depth: it passes each to rsync as `--exclude` (read
+#: from `--excludes`), so the scan reads exactly the files the copy transfers (a worktree's
+#: `.git` file, the gh-pages tree's own `.nojekyll`, the page tests, any installed packages).
+NOT_PUBLISHED = (".git", ".nojekyll", "tests", "node_modules")
 #: Shortest user or host name searched for: a shorter one matches ordinary text.
 MIN_NAME = 4
 
@@ -89,7 +92,7 @@ def files_under(root: Path):
         yield root
         return
     for path in sorted(root.rglob("*")):
-        if path.is_file() and not SKIPPED_DIRS & set(path.relative_to(root).parts):
+        if path.is_file() and not set(NOT_PUBLISHED) & set(path.relative_to(root).parts):
             yield path
 
 
@@ -103,6 +106,9 @@ def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
+    if argv == ["--excludes"]:
+        print("\n".join(NOT_PUBLISHED))
+        return 0
     bad = scan([Path(a) for a in argv])
     for path, found in bad.items():
         print(f"{path}: names {', '.join(found)}", file=sys.stderr)

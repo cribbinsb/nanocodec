@@ -8,11 +8,14 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = ("tools/web/publish.sh", "tools/web/check_public_paths.py", "tools/web/build.sh")
 TIMEOUT_SECONDS = 60
+sys.path.insert(0, str(REPO / "tools" / "web"))
+import check_public_paths as public_paths  # noqa: E402
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -71,3 +74,22 @@ def test_a_built_module_naming_a_local_path_is_refused_before_the_copy(tmp_path)
     assert result.returncode != 0
     assert "nc_web_bg.wasm: names /home/" in result.stdout + result.stderr
     assert not any(pages.iterdir())
+
+
+def test_every_file_the_copy_transfers_is_a_file_the_scan_reads(tmp_path):
+    """publish.sh's rsync takes its excludes from the scanner: a file it would copy (here an
+    installed package's metadata, untracked, naming a path) is never one the scan skipped."""
+    web = tmp_path / "web"
+    for name in ("index.html", "pkg/nc_web_bg.wasm", "node_modules/a/meta.json",
+                 "tests/page.py", "docs/tests/x.html", "results/data/history.json", ".nojekyll"):
+        (web / name).parent.mkdir(parents=True, exist_ok=True)
+        (web / name).write_text("{}")
+    excludes = subprocess.run(["python3", REPO / "tools/web/check_public_paths.py", "--excludes"],
+                              check=True, capture_output=True, text=True).stdout.split()
+    assert "node_modules" in excludes
+    listed = subprocess.run(
+        ["rsync", "-a", "--dry-run", "--out-format=%n", *(f"--exclude={e}" for e in excludes),
+         f"{web}/", str(tmp_path / "pages")], check=True, capture_output=True, text=True).stdout
+    copied = {line for line in listed.split() if not line.endswith("/")}
+    scanned = {str(p.relative_to(web)) for p in public_paths.files_under(web)}
+    assert copied == scanned == {"index.html", "pkg/nc_web_bg.wasm", "results/data/history.json"}
