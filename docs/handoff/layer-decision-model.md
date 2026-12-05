@@ -309,6 +309,17 @@ history clips worse.
 - Nothing is adoptable: v3 wins only on AV1 veryfast's pool (-1.15 [-2.16, -0.13]); H.264 is
   neutral on the pool and H.264 veryfast is worse on the history clips (+3.02). The off path
   (the gate cascade) is untouched; no deletion is planned until a version adopts.
+- FIRST next step (owner, 2026-12-05): the inputs hold no prediction error at temporal
+  distance 2 or 4. Every error input is distance 1 (compensable: HME quarter-level SAD ratio,
+  source against source; static: half-level change; evidence SAD gain: textured 8x8,
+  sampled distance-1 frames), and none is normalised by the quantiser step or noise sigma.
+  Layering pays where err(d=4)/err(d=1) stays small. Plan: (a) log the base/T1 frames'
+  distance-4/2 best and zero SAD next to the T2 frames' distance-1 figures (free while
+  layered); (c) the growth of scene-change sums over 1/2/4 accumulated frames (free); check
+  whether a flat mini-GOP of an adaptive stream still holds an older picture in a non-zero
+  slot, and build (b), a sparse lattice probe at distance 2/4 (one quarter-resolution older
+  picture, about 58 KB at 720p), only if (a)/(c) carry signal. Normalise the error inputs by
+  quantiser step and noise. Judge each with `layer_closed.py` (held out, whole pool).
 - Next levers: faster entry at the stream start (a plain mean over the first decisions instead
   of a running mean seeded by an unformed prediction); the static-class label bias; and, apart
   from the model, AV1 veryfast's rule over-layering (A layers 0.90, always flat beats it).
