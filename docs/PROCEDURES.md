@@ -658,6 +658,20 @@ and byte diff unchanged, no merge, same target, reviewed base an ancestor of mai
 over other files keeps the review), report unchanged and still LAND; its own regenerated-examples commit holds only
 `nceval.site --outputs` copies, each equal to its source. *Owner override:*
 `land.sh --owner-override 'REASON'`, confirmed at a terminal, logged in `run/reviews/overrides.log`.
+**The benchmark evidence gate (owner, 2026-12-05: twice a change good on the dev pool's mean
+was +14..+18 % on benchmark history clips).** A change that can alter a codec's streams (a
+codec crate or its presets: that codec; nc-encoder, nc-analysis, nc-dsp, nc-common: all six;
+commits with an `Exact:` line, tests, docs and tooling exempt; `land_benchmark_evidence.py
+codecs` lists them) lands only with a paired curve check per codec, recorded for its exact
+identity (as the review's: any later edit needs a new run). *Measure* (free, ~5 min a codec,
+from eval/): `python3 -m nceval.curvecheck run --commit HEAD_SHA --main BASE_SHA --codec C
+--baseline 2026-12-02 --all --json OUT`; *record:* `python3 tools/dev/land_benchmark_evidence.py
+record --json OUT [--json OUT2 ...]` (refuses a run not paired with main, incomplete, or not of
+this HEAD). *Tail rule* (constants at the top of the tool): no clip above +10 % paired at any
+family, none above +5 % at two or more, codec mean at most +0.5 %; a refusal names each clip.
+The owner's `--owner-override` passes it too, logged in `run/benchmark-evidence/overrides.log`
+with what it would have refused; `Accepted-outlier: <clip> <codec> <reason>` lines are
+allowed only with that override.
 *Guarantee:* a pre-gate land.sh (a branch opened before the gate) started after the gate is
 installed cannot land unless the candidate itself edits `land_stale_tree.py`, `land_guard.py`
 or `land_priced.py` (copies before af40be30e only warned on a guard failure: not covered).

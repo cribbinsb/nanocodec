@@ -33,6 +33,9 @@
 # without the designated reviewer's LAND for its exact content (tools/dev/review_record.py:
 # every commit's diff byte for byte, the report's own verdict and hash); `--owner-override
 # REASON` is the owner's bypass, confirmed at a terminal and logged, never an agent's.
+# The benchmark evidence guard (tools/dev/land_benchmark_evidence.py) refuses a change that can
+# alter streams without a recorded, passing paired curve check on the benchmark history clips
+# for each codec it touches; the same override bypasses it (logged).
 #
 # The revert guard (tools/dev/land_guard.py) refuses a candidate that puts back the
 # old text of recently landed commits (a stale tree after `git reset --soft` onto a
@@ -165,6 +168,7 @@ main() {
             exit 0
         fi
         review_guard "$base" "$candidate"  # fail fast, before the checks
+        evidence_guard "$base" "$candidate"
         regenerate_site "$base"
         # the one commit every later step judges and the swap lands: the candidate, or the
         # regeneration commit this lander just made on it
@@ -186,6 +190,7 @@ main() {
         [[ "$(git rev-parse HEAD)" == "$final" ]] ||
             die "HEAD moved from ${final:0:9} during the checks: run land.sh again"
         review_guard "$base" "$final" final  # the literal commit the swap lands
+        evidence_guard "$base" "$final" final
         if git update-ref -m "land.sh: $branch" "refs/heads/$target" "$final" "$base" 2>/dev/null; then
             rm -f -- "$generated_record"
             printf '== landed %s on %s in %ds (verify beside: land.sh --verify)\n' \
@@ -346,6 +351,37 @@ review_guard() {  # review_guard BASE COMMIT [final]
         return 0
     fi
     python3 "$checker" check --target "$target" --head "$2" "${exclude[@]}" || exit 1
+}
+
+# The benchmark evidence guard (land_benchmark_evidence.py; owner, 2026-12-05: twice a change
+# good on the dev pool's mean was +14..+18 % on benchmark history clips): a change that can
+# alter a codec's streams needs a paired curve check on the history clips for that codec,
+# recorded for its exact identity, that passes the tail rule. Run like review_guard: the
+# TARGET's copies of the gate and the modules it imports, early and on the final commit. Under
+# the owner's override (confirmed at a terminal by review_guard just before) it only logs.
+evidence_guard() {  # evidence_guard BASE COMMIT [final]
+    local dir=$shim_dir/evidence exclude=() path file
+    mkdir -p "$dir"
+    for file in land_benchmark_evidence.py review_record.py land_priced.py land_lander.py; do
+        if git cat-file -e "$1:tools/dev/$file" 2>/dev/null; then
+            git show "$1:tools/dev/$file" >"$dir/$file"
+        else
+            cp "tools/dev/$file" "$dir/$file"
+            printf '== evidence gate: %s has no %s yet: using the candidate'"'"'s\n' "$target" "$file"
+        fi
+    done
+    if [[ -n "$generated" && "$2" == "$generated" ]]; then
+        exclude=(--generated "$generated")
+        for path in "${site_copies[@]}"; do exclude+=(--generated-copy "${path/$'\t'/=}"); done
+    fi
+    if [[ -n "$override" ]]; then
+        [[ "${3:-}" == final ]] || return 0
+        python3 "$dir/land_benchmark_evidence.py" override --target "$target" --head "$2" \
+            --reason "$override" "${exclude[@]}" || die "refused: the override was not logged"
+        return 0
+    fi
+    python3 "$dir/land_benchmark_evidence.py" check --target "$target" --head "$2" \
+        "${exclude[@]}" || exit 1
 }
 
 # The revert guard (tools/dev/land_guard.py): a candidate whose diff puts back the

@@ -21,6 +21,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = ("tools/dev/land.sh", "tools/dev/cargo-capped.sh", "tools/dev/land_priced.py",
            "tools/dev/land_stale_tree.py", "tools/dev/review_record.py", "tools/dev/land_lander.py",
+           "tools/dev/land_benchmark_evidence.py",
            "tools/dev/fix_forward.py", "tools/web/check_public_paths.py")
 #: The plan every candidate gets (land_scope.py format): no Rust, nothing to compile.
 PLAN = "rust none\\ntouched\\npython\\nshell"
@@ -407,19 +408,24 @@ def test_the_swap_lands_the_commit_checked_even_if_head_moves_after_the_check(to
     commits in the tree right after its final check passes."""
     tmp, repo, env = toy
     checker = repo / "tools/dev/review_record.py"
+    # imported (by land_benchmark_evidence.py) it is the real module; run, the sneaking one
     checker.write_text(
-        "import os, subprocess, sys\n"
+        "import os, runpy, subprocess, sys\n"
         "from pathlib import Path\n"
-        "count = Path(os.environ['SNEAK_COUNTER'])\n"
-        "calls = int(count.read_text()) if count.exists() else 0\n"
-        "calls += sys.argv[1] == 'check'\n"
-        "count.write_text(str(calls))\n"
-        "rc = subprocess.run([sys.executable, os.environ['REAL_CHECKER'], *sys.argv[1:]]).returncode\n"
-        "if rc == 0 and sys.argv[1] == 'check' and calls == 2:\n"
-        "    Path('sneaked').write_text('unreviewed')\n"
-        "    subprocess.run(['git', 'add', 'sneaked'], check=True)\n"
-        "    subprocess.run(['git', 'commit', '-qm', 'sneaked'], check=True)\n"
-        "sys.exit(rc)\n")
+        "if __name__ != '__main__':\n"
+        "    globals().update(runpy.run_path(os.environ['REAL_CHECKER']))\n"
+        "else:\n"
+        "    count = Path(os.environ['SNEAK_COUNTER'])\n"
+        "    calls = int(count.read_text()) if count.exists() else 0\n"
+        "    calls += sys.argv[1] == 'check'\n"
+        "    count.write_text(str(calls))\n"
+        "    rc = subprocess.run([sys.executable, os.environ['REAL_CHECKER'],\n"
+        "                         *sys.argv[1:]]).returncode\n"
+        "    if rc == 0 and sys.argv[1] == 'check' and calls == 2:\n"
+        "        Path('sneaked').write_text('unreviewed')\n"
+        "        subprocess.run(['git', 'add', 'sneaked'], check=True)\n"
+        "        subprocess.run(['git', 'commit', '-qm', 'sneaked'], check=True)\n"
+        "    sys.exit(rc)\n")
     # 3rd review, 2: the announcement and the prebuilds named HEAD, not the landed commit
     (repo / "tools/dev/chart_refresh.py").write_text("BUILD_INPUTS = ['f_m', 'sneaked']\n")
     (repo / "tools/dev/aws_cpu_ab.py").write_text(
