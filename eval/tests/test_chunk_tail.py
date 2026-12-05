@@ -65,6 +65,56 @@ def test_under_covered_classes_are_flagged():
 def test_curve_check_cells_take_the_paired_change_and_the_named_class():
     result = {"families": {"nanocodec-h264@medium": {"clips": {
         "ho_wm_drone_x_y": {"paired": 14.6}, "ho_vcd2_abc": {"paired": None}}}}}
-    cells = chunk_tail.curvecheck_cells(result, "h264")
+    cells, missing = chunk_tail.curvecheck_cells(result, "h264")
     assert cells == [{"clip": "ho_wm_drone_x_y", "class": "drone", "cell": "h264@medium",
                       "codec": "h264", "score": 14.6}]
+    assert list(missing) == ["h264@medium ho_vcd2_abc"]
+
+
+def test_zero_usable_pairs_is_incomplete_not_pass():
+    result = {"families": {"nanocodec-h264@slow": {"clips": {
+        "ho_wm_drone_x_y": {"paired": None, "verdict": "within"}}}}}
+    cells, missing = chunk_tail.curvecheck_cells(result, "h264")
+    v = chunk_tail.complete_verdict(cells, missing)
+    assert v["verdict"] == "INCOMPLETE"
+    assert (v["resolved"], v["expected"]) == (0, 1)
+
+
+def test_a_good_pair_beside_an_unresolved_one_is_incomplete():
+    result = {"families": {
+        "nanocodec-h264@slow": {"clips": {"a": {"paired": -1.0}}},
+        "nanocodec-h264@fast": {"clips": {"b": {"paired": float("nan")}},
+                                "main_missing": ["c"]}}}
+    cells, missing = chunk_tail.curvecheck_cells(result, "h264")
+    v = chunk_tail.complete_verdict(cells, missing)
+    assert v["verdict"] == "INCOMPLETE"
+    assert set(missing) == {"h264@fast b", "h264@fast c"}
+
+
+def test_an_established_fail_stands_beside_unresolved_pairs():
+    cells = [{"clip": "a", "class": "", "cell": "h264@slow", "score": 12.0}]
+    v = chunk_tail.complete_verdict(cells, {"h264@fast b": "main missing"})
+    assert v["verdict"] == "FAIL"
+
+
+def test_no_family_at_all_is_unresolved():
+    cells, missing = chunk_tail.curvecheck_cells({"families": {}}, "av1")
+    assert cells == [] and missing
+
+
+def test_identical_streams_resolve_an_unplaced_pair_as_zero():
+    def rec(arm, rate, sha):
+        return {"id": f"run/nanocodec-av1@fast{arm}|clip1|cbr{rate}", "stream_sha256": sha}
+    encodes = [rec("~cand", 300, "a"), rec("~main", 300, "a"),
+               rec("~cand", 500, "b"), rec("~main", 500, "b")]
+    identical = chunk_tail.identical_pairs(encodes)
+    assert identical == {("nanocodec-av1@fast", "clip1")}
+    result = {"families": {"nanocodec-av1@fast": {"clips": {"clip1": {"paired": None}}}}}
+    cells, missing = chunk_tail.curvecheck_cells(result, "av1", identical)
+    assert missing == {} and cells[0]["score"] == 0.0
+
+
+def test_one_differing_rate_keeps_the_pair_unresolved():
+    encodes = [{"id": "run/nanocodec-av1@fast~cand|clip1|cbr300", "stream_sha256": "a"},
+               {"id": "run/nanocodec-av1@fast~main|clip1|cbr300", "stream_sha256": "b"}]
+    assert chunk_tail.identical_pairs(encodes) == set()

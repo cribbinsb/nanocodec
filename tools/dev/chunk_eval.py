@@ -513,27 +513,40 @@ def judge(a) -> dict:
 
 def curvetail(results: list[Path]) -> dict:
     """The tail block and verdict over curve-check results (paired J change per history clip
-    and family; quality only, no CPU)."""
-    cells = []
+    and family; quality only, no CPU). Fails closed: an unresolved observation is named and
+    the verdict is INCOMPLETE (non-zero exit) unless a FAIL is already established."""
+    cells, missing = [], {}
     for spec in results:
         codec, _, path = str(spec).partition("=")
-        cells += chunk_tail.curvecheck_cells(json.loads(Path(path).read_text()), codec)
+        result = json.loads(Path(path).read_text())
+        records = Path(result.get("run", "")) / "series" / localscreen.SERIES / "encodes.jsonl"
+        identical = chunk_tail.identical_pairs(localscreen.read_records(records))
+        got, lacking = chunk_tail.curvecheck_cells(result, codec, identical)
+        cells += got
+        missing.update({f"{codec} {k}": why for k, why in lacking.items()})
+    v = chunk_tail.complete_verdict(cells, missing)
     print("=== CURVE CHECK (history clips): TAIL FIRST (paired dJ %, candidate - main at the "
-          "same points) ===")
+          f"same points): {v['resolved']} of {v['expected']} expected observations resolved ===")
     print(chunk_tail.format_tail("ALL", [c["score"] for c in cells]))
     for codec in sorted({c["codec"] for c in cells}):
         print(chunk_tail.format_tail(f"codec {codec}",
                                      [c["score"] for c in cells if c["codec"] == codec]))
-    v = chunk_tail.verdict(cells)
-    print(f"TAIL VERDICT: {v['verdict']}")
+    same = sum(bool(c.get("identical")) for c in cells)
+    print(f"TAIL VERDICT: {v['verdict']} ({same} observations resolved as 0 by byte-identical "
+          "candidate and main streams)")
     for c in v["catastrophic"]:
         print(f"  CATASTROPHIC {c['clip']} {c['cell']}: {c['score']:+.2f}")
     for group, members in v["clustered"].items():
         print(f"  CLUSTER {group}: " + ", ".join(f"{c['cell']} {c['score']:+.2f}"
                                                  for c in members))
+    for name, why in sorted(missing.items()):
+        print(f"  UNRESOLVED {name}: {why}")
     print("worst 10:")
     for c in sorted(cells, key=lambda c: -c["score"])[:10]:
         print(f"  {c['clip']} {c['cell']}: {c['score']:+.2f}")
+    if v["verdict"] == "INCOMPLETE":
+        raise SystemExit(f"INCOMPLETE: {len(missing)} of {v['expected']} expected observations "
+                         "unresolved (listed above)")
     return v
 
 

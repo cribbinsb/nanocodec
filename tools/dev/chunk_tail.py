@@ -107,18 +107,67 @@ def coverage(class_clips: dict[str, int], rule: TailRule = TAIL) -> dict[str, st
             for name, n in sorted(class_clips.items())}
 
 
-def curvecheck_cells(result: dict, codec: str) -> list[dict]:
+def identical_pairs(encodes: list[dict]) -> set[tuple[str, str]]:
+    """{(family without the arm suffix, clip)} whose candidate and main streams are byte-equal at
+    every rate both coded (curve-check run records: ids `RUN/FAMILY|CLIP|RATE`, families
+    `nanocodec-C@R~cand[~kN]` / `~main`): there the paired change is exactly 0, even where the
+    curve check could not place a point on the baseline curve."""
+    streams: dict[tuple[str, str, str], dict[str, str]] = {}
+    for record in encodes:
+        sha = record.get("stream_sha256")
+        if not sha:
+            continue
+        family, clip, rate = record["id"].split("/", 1)[1].split("|")
+        for arm in ("~cand", "~main"):
+            if arm in family:
+                key = (family.replace(arm, "", 1), clip, rate)
+                streams.setdefault(key, {})[arm] = sha
+    by_cell: dict[tuple[str, str], bool] = {}
+    for (family, clip, _), arms in streams.items():
+        same = len(arms) == 2 and arms["~cand"] == arms["~main"]
+        by_cell[(family, clip)] = by_cell.get((family, clip), True) and same
+    return {cell for cell, same in by_cell.items() if same}
+
+
+def curvecheck_cells(result: dict, codec: str,
+                     identical: set[tuple[str, str]] = frozenset()
+                     ) -> tuple[list[dict], dict[str, str]]:
     """The curve check's per-clip paired J changes (candidate minus main at the same points,
-    %) as cells, one per family and clip (nceval.curvecheck JSON)."""
-    out = []
+    %) as cells, one per family and clip (nceval.curvecheck JSON), and every expected
+    observation without one ({"family clip": why}): a clip whose pair is missing, null or not
+    finite, or that the family lists as not judged or missing on main's side. Nothing is
+    dropped silently (Astra 2026-12-05: a result with only unresolved pairs read PASS)."""
+    cells, missing = [], {}
     for family, data in result.get("families", {}).items():
+        cell = family.removeprefix("nanocodec-")
         for clip, entry in data.get("clips", {}).items():
             paired = entry.get("paired")
             if isinstance(paired, (int, float)) and math.isfinite(paired):
-                out.append({"clip": clip, "class": history_class(clip),
-                            "cell": family.removeprefix("nanocodec-"),
-                            "codec": codec, "score": float(paired)})
-    return out
+                cells.append({"clip": clip, "class": history_class(clip), "cell": cell,
+                              "codec": codec, "score": float(paired)})
+            elif (family, clip) in identical:
+                cells.append({"clip": clip, "class": history_class(clip), "cell": cell,
+                              "codec": codec, "score": 0.0, "identical": True})
+            else:
+                missing[f"{cell} {clip}"] = f"paired {paired!r} ({entry.get('verdict')})"
+        for key in ("not_judged", "main_missing"):
+            for clip in data.get(key) or []:
+                if (family, clip) not in identical:
+                    missing.setdefault(f"{cell} {clip}", key.replace("_", " "))
+    if not result.get("families"):
+        missing[f"{codec} (no family)"] = "the result has no families"
+    return cells, missing
+
+
+def complete_verdict(cells: list[dict], missing: dict[str, str], key: str = "score",
+                     rule: TailRule = TAIL) -> dict:
+    """`verdict` over the resolved cells, failing closed: an established FAIL stands, else any
+    unresolved observation makes it INCOMPLETE (it could change the verdict)."""
+    v = verdict(cells, key, rule)
+    if missing and v["verdict"] != "FAIL":
+        v = {**v, "verdict": "INCOMPLETE"}
+    return {**v, "missing": missing, "resolved": len(cells),
+            "expected": len(cells) + len(missing)}
 
 
 def history_class(clip: str) -> str:
