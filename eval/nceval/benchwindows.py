@@ -169,7 +169,8 @@ def cut_digest(clip: dict) -> str:
 def certificate_check(key: str, cert: dict) -> str:
     """The digest binding a certificate's key, cut, source and interval together: an interval
     edited by hand without re-running `certify` no longer matches it."""
-    body = {"key": key, **{k: cert.get(k) for k in ("cut", "fingerprint", "interval")}}
+    body = {"key": key, **{k: cert.get(k) for k in ("cut", "fingerprint", "interval")},
+            **({"prior": cert["prior"]} if cert.get("prior") else {})}
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
 
@@ -220,7 +221,7 @@ def sealed() -> Sealed:
     rows += [(VC1K_SELECTION, {"name": name, "source": f"{name.removeprefix('vc1k_')}.mp4"})
              for name in excluded]
     whole = {a for m, row in rows for assets, _ in sealed_identities(m, row, certified)
-             for a in assets}
+             for a in assets} | retired_fingerprints(certified)
     return Sealed({k: tuple(sorted(v, key=lambda w: w.start)) for k, v in windows.items()},
                   frozenset(whole), frozenset(hashes))
 
@@ -237,6 +238,13 @@ def sealed_identities(manifest: str, clip: dict, certified: dict[str, dict]
         own, offset = out[0]
         out[0] = (own | {FILE_IDENTITY + str(recorded)}, offset)
     return out
+
+
+def retired_fingerprints(certified: dict[str, dict]) -> set[str]:
+    """The earlier source bytes of every certified cut (`prior`: its source was replaced since):
+    sealed whole, since no current interval was measured on them."""
+    return {FILE_IDENTITY + str(fp) for cert in certified.values()
+            for fp in cert.get("prior", [])}
 
 
 def sealed_windows() -> dict[str, tuple[Window, ...]]:
@@ -380,15 +388,23 @@ def check(entries: list[dict]) -> None:
 
 def certify() -> Path:
     """Write CERTIFIED: every sealed cut with a local source and no recorded interval, its
-    interval by sourcetime.certified_interval (the dev sets' legacy certificates use the same)."""
-    out, skipped = {}, []
+    interval by sourcetime.certified_interval (the dev sets' legacy certificates use the same).
+
+    Never weakens what is sealed (Astra round 7): a cut whose source cannot be read now keeps
+    its previous certificate unchanged (its fingerprint stays an identity; its interval no longer
+    applies, so the source is sealed whole), and a cut whose source bytes changed carries every
+    earlier fingerprint in `prior` (those bytes are sealed whole, `retired_fingerprints`). The
+    file is replaced in one step."""
+    previous = certificates()
+    out, skipped, carried = {}, [], []
     for name in MANIFESTS:
         for clip in manifest_clips(name):
+            key = f"{name}|{clip['name']}"
             source = clip.get("source")
-            if not source or not Path(source).is_file():
-                continue
-            fps = frame_rate(clip.get("fps")) if clip.get("fps") else None
             try:
+                if not source or not Path(source).is_file():
+                    raise sourcetime.SourceTimeError(f"source {source} is not a file")
+                fps = frame_rate(clip.get("fps")) if clip.get("fps") else None
                 times = sourcetime.frame_times(source)
                 step = 2 if sourcetime.span(times) and \
                     len(times) / sourcetime.span(times) > HALVED_ABOVE_FPS else 1
@@ -397,19 +413,31 @@ def certify() -> Path:
                     fps=fps if fps and math.isfinite(fps) else None,
                     seconds=clip.get("seconds"), step=step)
             except (sourcetime.SourceTimeError, subprocess.CalledProcessError) as why:
-                # no certificate: the cut stays sealed whole (cut_interval)
-                skipped.append(f"{name}|{clip['name']}: {why}")
+                # no new certificate: the cut stays sealed whole (cut_interval); an earlier one
+                # is carried forward so its recorded bytes stay an identity
+                if source:
+                    skipped.append(f"{key}: {why}")
+                if key in previous:
+                    out[key] = previous[key]
+                    carried.append(key)
                 continue
-            key = f"{name}|{clip['name']}"
             cert = {"cut": cut_digest(clip), "fingerprint": fingerprint(Path(source)),
                     "interval": [round(first, 6), round(end, 6)]}
+            old = previous.get(key, {})
+            prior = sorted({*old.get("prior", []), old.get("fingerprint")} - {None,
+                                                                             cert["fingerprint"]})
+            if prior:
+                cert["prior"] = prior
             out[key] = {**cert, "check": certificate_check(key, cert)}
-    CERTIFIED.write_text(json.dumps({"_comment": "Certified source intervals of the sealed cuts "
-                                     "(python3 -m nceval.benchwindows certify; nceval.sourcetime "
-                                     "certified_interval): a cut without a current entry here "
-                                     "is sealed whole.", "uncertified": skipped,
-                                     "intervals": out}, indent=0) + "\n")
-    print(f"{len(out)} cuts certified; {len(skipped)} left sealed whole")
+    fresh = CERTIFIED.with_name(CERTIFIED.name + ".new")
+    fresh.write_text(json.dumps({"_comment": "Certified source intervals of the sealed cuts "
+                                 "(python3 -m nceval.benchwindows certify; nceval.sourcetime "
+                                 "certified_interval): a cut without a current entry here "
+                                 "is sealed whole.", "uncertified": skipped,
+                                 "intervals": out}, indent=0) + "\n")
+    fresh.replace(CERTIFIED)
+    print(f"{len(out) - len(carried)} cuts certified; {len(carried)} earlier certificates "
+          f"carried forward; {len(skipped)} without a new certificate (sealed whole)")
     return CERTIFIED
 
 

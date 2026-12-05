@@ -417,3 +417,47 @@ def test_a_legacy_clips_frame_rate_change_needs_a_fresh_freeze(world):
     (world / "clips/set_a.json").write_text(json.dumps(rows))
     with pytest.raises(SystemExit, match="its cut"):
         devsets.entries("a")
+
+
+def test_regenerating_certificates_keeps_a_missing_sources_fingerprint(world):
+    # Astra round 7, finding 2: certified 30-35 s; the original's bytes moved to another name;
+    # the production `certify` re-run cannot read the original: its certificate is carried
+    # forward, so the renamed copy is still refused (now sealed whole)
+    drone = world / "drone.webm"
+    legacy_rated(world, [rated_row(world)], [[30.0, 35.0]])
+    moved = world / "moved_footage.webm"
+    drone.rename(moved)
+    benchwindows.certify()
+    assert "ours.json|ho_drone" in benchwindows.certificates()
+    assert not admits(world, built_clip("tw", str(moved), 31.0, 31.0, 33.0))
+    assert not admits(world, built_clip("tw", str(moved), 80.0, 80.0, 82.0))
+
+
+def video(path, colour, seconds=40):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    f"color=c={colour}:s=16x16:r=10:d={seconds}", "-c:v", "ffv1", str(path)],
+                   check=True)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_regenerating_certificates_after_a_replacement_seals_the_old_bytes_whole(world):
+    # a certifiable original, certified by the production `certify`; its bytes copied under
+    # another name; the original replaced by another certifiable video and `certify` re-run:
+    # the new certificate is of the new bytes, and the old bytes (the copy) stay sealed whole
+    source = world / "drone.mkv"
+    video(source, "gray")
+    row = {"name": "ho_drone", "source": str(source), "start": 30.0, "frames": 50, "fps": 10.0}
+    (world / "ours.json").write_text(json.dumps({"clips": [row]}))
+    benchwindows.certify()
+    copy = world / "renamed.mkv"
+    shutil.copyfile(source, copy)
+    assert not admits(world, built_clip("tw", str(copy), 31.0, 31.0, 33.0))
+    assert admits(world, built_clip("tw", str(copy), 10.0, 10.0, 12.0))
+    video(source, "white")
+    benchwindows.certify()
+    cert = benchwindows.certificates()["ours.json|ho_drone"]
+    assert cert["fingerprint"] == benchwindows.fingerprint(source)
+    assert cert["prior"] == [benchwindows.fingerprint(copy)]
+    assert not admits(world, built_clip("tw", str(copy), 10.0, 10.0, 12.0))
+    # the new bytes are certified on their own interval
+    assert admits(world, built_clip("tw", str(source), 10.0, 10.0, 12.0))

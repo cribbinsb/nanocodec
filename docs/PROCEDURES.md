@@ -1852,7 +1852,8 @@ The invariants (one implementation each, `eval/nceval/sourcetime.py` lists them)
 function for dev clips AND rated cuts (a rated cut's recorded interval, else its certificate in
 `eval/clipset/sealed_intervals.json` from `python3 -m nceval.benchwindows certify`, valid only for
 the exact manifest row and source bytes it was made from and with an intact check digest, else its
-whole source is sealed: re-run `certify` after editing a sealed manifest); one identity function
+whole source is sealed: re-run `certify` after editing a sealed manifest; a re-run keeps every
+earlier certificate it cannot renew and every earlier source fingerprint, so it never unseals); one identity function
 (`benchwindows.identities`: the file's name, ALWAYS its content fingerprint, a reviewed asset_id and
 an excerpt's original, all checked), and each dev clip bound by its lock to the source bytes and cut
 it was frozen from; every ffmpeg and ffprobe call on a
