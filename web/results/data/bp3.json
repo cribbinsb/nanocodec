@@ -930,7 +930,7 @@
     "c8i/box0-181904-0": "V6: box0-181904-0's start check set is None of the series level"
    },
    "same_streams": {},
-   "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/ours-c8i.json",
+   "source": "ours-c8i.json",
    "distinct_clips": 92,
    "untimed_points": [
     {
@@ -37083,7 +37083,7 @@
    "speed_provisional": false,
    "refused_windows": {},
    "same_streams": {},
-   "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/vc1k-out-of-sample-c8i.json",
+   "source": "vc1k-out-of-sample-c8i.json",
    "distinct_clips": 90,
    "untimed_points": [
     {
@@ -37124,7 +37124,7 @@
    ],
    "beside": {
     "label": "with the 9 in-sample clips",
-    "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/vc1k-c8i.json",
+    "source": "vc1k-c8i.json",
     "view_clips": 104,
     "common_clips": 103,
     "excluded_clips": {},
@@ -54105,7 +54105,7 @@
    "speed_provisional": false,
    "refused_windows": {},
    "same_streams": {},
-   "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/aomctc-c8i.json",
+   "source": "aomctc-c8i.json",
    "distinct_clips": 34,
    "untimed_points": [],
    "excluded_clips": {},
@@ -54133,7 +54133,7 @@
    ],
    "beside": {
     "label": "without the 12 in-sample clips (A2 only)",
-    "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/aomctc-out-of-sample-c8i.json",
+    "source": "aomctc-out-of-sample-c8i.json",
     "view_clips": 22,
     "common_clips": 22,
     "excluded_clips": {
@@ -75702,7 +75702,7 @@
     "c8i/box0-181904-0": "V6: box0-181904-0's start check set is None of the series level"
    },
    "same_streams": {},
-   "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/fast-c8i.json",
+   "source": "fast-c8i.json",
    "distinct_clips": 30,
    "untimed_points": [],
    "excluded_clips": {},
@@ -108775,7 +108775,7 @@
    "speed_provisional": false,
    "refused_windows": {},
    "same_streams": {},
-   "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/ours-c8g.json",
+   "source": "ours-c8g.json",
    "distinct_clips": 92,
    "untimed_points": [],
    "excluded_clips": {},
@@ -144910,7 +144910,7 @@
    "speed_provisional": false,
    "refused_windows": {},
    "same_streams": {},
-   "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/vc1k-out-of-sample-c8g.json",
+   "source": "vc1k-out-of-sample-c8g.json",
    "distinct_clips": 90,
    "untimed_points": [],
    "excluded_clips": {
@@ -144945,7 +144945,7 @@
    ],
    "beside": {
     "label": "with the 9 in-sample clips",
-    "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/vc1k-c8g.json",
+    "source": "vc1k-c8g.json",
     "view_clips": 104,
     "common_clips": 103,
     "excluded_clips": {},
@@ -161923,7 +161923,7 @@
    "speed_provisional": false,
    "refused_windows": {},
    "same_streams": {},
-   "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/aomctc-c8g.json",
+   "source": "aomctc-c8g.json",
    "distinct_clips": 34,
    "untimed_points": [],
    "excluded_clips": {},
@@ -161951,7 +161951,7 @@
    ],
    "beside": {
     "label": "without the 12 in-sample clips (A2 only)",
-    "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/aomctc-out-of-sample-c8g.json",
+    "source": "aomctc-out-of-sample-c8g.json",
     "view_clips": 22,
     "common_clips": 22,
     "excluded_clips": {
@@ -183517,7 +183517,7 @@
    "speed_provisional": false,
    "refused_windows": {},
    "same_streams": {},
-   "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/fast-c8g.json",
+   "source": "fast-c8g.json",
    "distinct_clips": 30,
    "untimed_points": [],
    "excluded_clips": {},
@@ -216587,7 +216587,7 @@
    "speed_provisional": false,
    "refused_windows": {},
    "same_streams": {},
-   "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/fast-mac-m4.json",
+   "source": "fast-mac-m4.json",
    "distinct_clips": 30,
    "untimed_points": [],
    "excluded_clips": {},
@@ -249659,7 +249659,7 @@
    "speed_provisional": false,
    "refused_windows": {},
    "same_streams": {},
-   "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/fast-jetson-a78ae.json",
+   "source": "fast-jetson-a78ae.json",
    "distinct_clips": 30,
    "untimed_points": [
     {

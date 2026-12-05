@@ -162,6 +162,7 @@ def test_history_frames_are_the_reports_days_per_key_interval(tmp_path):
         bench_site.describe, bench_site.finite, bench_site.report_path)
     assert data["missing"] == [str(bench_site.report_path(tmp_path, "history", "c8g"))]
     view = data["views"][SERIES]
+    assert view["source"] == f"history-{SERIES}.json"  # the file name, never a local path
     k150, k600 = view["series"]["k150"], view["series"]["k600"]
     assert [f["id"] for f in k150] == ["2026-11-09", "2026-11-10"]  # oldest first
     assert k150[0]["rungs"] == {"av1": ["fast", "slow"]} and k150[0]["commit"] == "a" * 9
@@ -207,9 +208,11 @@ def test_a_dataset_shows_its_headline_report_with_the_other_view_beside_it(tmp_p
     write_report(tmp_path, "vc1k-out-of-sample", FAMILIES)
     write_report(tmp_path, "vc1k", FAMILIES | {"nanocodec-av1@fast": row(-29.0)}, common_clips=9)
     (view,) = bench_site.site_data(tmp_path)["views"]
-    assert view["dataset"] == "vc1k" and view["source"].endswith("vc1k-out-of-sample-c8i.json")
+    # the report's file name only: the published data names no local path
+    assert view["dataset"] == "vc1k" and view["source"] == "vc1k-out-of-sample-c8i.json"
     assert view["values"]["nanocodec-av1@fast"]["bd"]["j"]["mean"] == -30.0
     beside = view["beside"]
+    assert beside["source"] == "vc1k-c8i.json"
     assert beside["common_clips"] == 9 and beside["values"]["nanocodec-av1@fast"]["bd"]["j"]["mean"] == -29.0
     (tuned,) = view["in_sample"]  # the in-sample record's VC-1K set
     assert len(tuned["clips"]) == 9

@@ -6,6 +6,7 @@ The browser side (every figure a rendered results page shows is in its data) is
 web/tests/results-pages.py.
 """
 
+import json
 import re
 
 from nceval import site
@@ -49,3 +50,24 @@ def test_every_published_page_loads_the_page_view_counter_once():
         text = page.read_text()
         assert text.count("page-views.js") == 1, page
         assert "goatcounter" not in text.lower(), f"{page}: counter settings belong in page-views.js"
+
+
+def test_the_results_data_names_no_local_path():
+    # The data files are published as they are (tools/web/publish.sh); until 2026-12-05 every
+    # view's `source` held the report's absolute path on the measuring PC.
+    def strings(node, key=""):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                yield from strings(v, k)
+        elif isinstance(node, list):
+            for v in node:
+                yield from strings(v, key)
+        elif isinstance(node, str):
+            yield key, node
+
+    files = sorted((site.REPO / "web" / "results" / "data").glob("*.json"))
+    assert files
+    for path in files:
+        local = [(key, value) for key, value in strings(json.loads(path.read_text()))
+                 if "/home/" in value or (key == "source" and value.startswith("/"))]
+        assert not local, (path.name, local[:3])

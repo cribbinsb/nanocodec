@@ -190,7 +190,7 @@ def machine_view(report: dict, machine: str, builds: dict[str, dict], captions: 
                     if variant == key]
               for key in KEYS}
     return {
-        "source": str(source), "procedure": dig(report, "provenance", "procedure", "report"),
+        "source": source.name, "procedure": dig(report, "provenance", "procedure", "report"),
         "view_clips": body["view_clips"], "common_clips": body["common_clips"],
         "zero_line": body["zero_line"], "series": series,
         "references": references(families, describe, finite),

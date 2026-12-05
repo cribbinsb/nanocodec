@@ -326,7 +326,7 @@ def beside(dataset: Dataset, machine: str, reports: Path) -> dict | None:
         return None
     report = json.loads(path.read_text())
     body = report["series"][machine]
-    return {"label": dataset.beside_label, "source": str(path),
+    return {"label": dataset.beside_label, "source": path.name,
             "view_clips": body["view_clips"], "common_clips": body["common_clips"],
             "excluded_clips": report.get("excluded_clips", {}),
             "values": {f: finite({"bd": family_values(row, {})["bd"],
@@ -361,7 +361,7 @@ def view(dataset: Dataset, machine: str, path: Path, reports: Path | None = None
         "build": build_identity(checked, set(manifests[0]["binaries"])),
         "envelope": report["envelope"], "speed_provisional": report["speed_provisional"],
         "refused_windows": report["refused_boxes"],
-        "same_streams": twins, "source": str(path),
+        "same_streams": twins, "source": path.name,
         "distinct_clips": max((row["clips"] for f, row in families.items()
                                if row["headline_set"] == COMMON_HEADLINE), default=0),
         "untimed_points": report.get("untimed_points", []),
