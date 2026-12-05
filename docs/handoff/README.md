@@ -6,6 +6,8 @@ next steps, gotchas, and where its worktree/build dir is.
 
 Latest continuation and experiment state: [overnight.md](overnight.md).
 
+AV1 medium and VP9 fast speed loss 12-02..12-04 (bisect, per-function reading, the five trades with fast-loop figures, open items, the VP9 per-side border cut, cross-codec to-do): [av1-vp9-speed.md](av1-vp9-speed.md).
+
 Source-history removal (reference validity from the reconstruction, step 1 landed; reviewer notes; step 2 next): [source-history-removal.md](source-history-removal.md).
 
 VMAFx on the GPU (our patches, scoring servers, frame-0 fix, throughput and where the time goes): [vmafx-gpu.md](vmafx-gpu.md).
