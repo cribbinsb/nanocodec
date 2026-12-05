@@ -128,3 +128,36 @@ def test_source_cut_and_flash(histogram, luma, expected):
     evidence.histogram[10], evidence.luma[10] = histogram, luma
     run = rc.Run("t", "h264", "flat", steady_frames(20), evidence, KBPS * 1000, FPS, PIXELS)
     assert (10 in run.cuts) is expected
+
+
+def test_c7_worse_chunk_starts_pulse_too():
+    """Review 2: starts 8 dB worse must not pass as a negative (cancelling) pulse."""
+    frames = steady_frames()
+    for i in range(1, 300):
+        if i % 150 and (i % 150) % rc.CHUNK == 0:
+            replace(frames, i, sse_y=STEADY_SSE * 10 ** 0.8)
+    assert "C7" in failing(run_of(frames))
+
+
+def test_c8_later_cut_does_not_erase_a_missed_deadline():
+    """Review 2: six out-of-band chunks after the key at 150, then a cut at 182."""
+    frames = steady_frames()
+    for i in range(154, 178):
+        replace(frames, i, bits=int(0.2 * DRAIN), predicted=0.2 * DRAIN)
+    evidence = moving_evidence()
+    evidence.histogram[182] = 1.0
+    assert "C8" in failing(run_of(frames, evidence))
+
+
+def test_c3_recode_without_first_forecast_is_incomplete():
+    frames = steady_frames()
+    replace(frames, 60, codings=2, first_forecast_logged=False)
+    run = run_of(frames)
+    assert any(v.check == "C3" and v.status == rc.INCOMPLETE for v in run.violations)
+    assert rc.failed(run)
+
+
+def test_settle_verdict():
+    assert rc.settle_verdict([False, True, True, True, True]) is True
+    assert rc.settle_verdict([False] * 6) is False
+    assert rc.settle_verdict([False, True]) is None

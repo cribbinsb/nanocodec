@@ -70,6 +70,9 @@ HISTOGRAM_BINS = 32
 PSNR_CAP_DB = 100.0
 
 PASS, FAIL, EXCUSED = "PASS", "FAIL", "EXCUSED"
+#: A check that could not measure what it must (a re-coded frame without its first coding's
+#: forecast): reported apart, and it fails a compliance run as a FAIL does.
+INCOMPLETE = "INCOMPLETE"
 CHECKS = {
     "C1": "buffer never over",
     "C2": "rate within [0.85, 1.01] T (resolved static excused)",
@@ -77,7 +80,7 @@ CHECKS = {
     "C4": "no non-key frame > 10 drains",
     "C5": "chunk bits within 8x of the trailing 2 s median",
     "C6": "chunk quality <= 6 dB under the recent best",
-    "C7": "chunk-start pulse <= 2.5 dB",
+    "C7": "chunk-start |pulse| <= 2.5 dB",
     "C8": "settles in 4 chunks; codings <= 3",
 }
 
@@ -97,6 +100,7 @@ class Frame:
     qp: float | None = None
     layer: int = 0
     codings: int = 1
+    first_forecast_logged: bool = True  # the log carries the first coding's own forecast
 
 
 @dataclass(frozen=True)
@@ -122,7 +126,7 @@ class Chunk:
 @dataclass(frozen=True)
 class Violation:
     check: str
-    status: str  # FAIL or EXCUSED
+    status: str  # FAIL, EXCUSED or INCOMPLETE
     where: str
     detail: str
     value: float
@@ -244,6 +248,12 @@ def c3_forecast(run: Run) -> None:
     for f in run.frames:
         if f.predicted is None:
             continue
+        if f.codings > 1 and not f.first_forecast_logged:
+            # the first coding was discarded and its forecast is not in the log: the kept
+            # packet against the kept forecast is only a diagnostic, never a pass
+            run.violations.append(Violation(
+                "C3", INCOMPLETE, f"frame {f.index}", f"re-coded ({f.codings} codings) without "
+                "forecast_first_bits: first coding not measurable", math.nan))
         actual = f.first_bits if f.first_bits is not None and f.codings > 1 else f.bits
         ratio = max(actual, floor) / max(f.predicted, floor)
         if not 1 / MISS_FACTOR <= ratio <= MISS_FACTOR:
@@ -292,12 +302,16 @@ def c6_quality(run: Run) -> None:
 
 
 def chunk_pulse(run: Run) -> float | None:
-    """`jreal.periodic_pulse` with every steady chunk's first frame in the key's role: its
-    PSNR-Y over the median of the up-to-8 non-start frames before it, averaged."""
+    """`jreal.periodic_pulse` with every steady chunk's first frame in the key's role: each
+    start's PSNR-Y over the median of the up-to-8 non-start frames before it; the mean of
+    their magnitudes, so better and worse starts cannot cancel."""
     starts = {c.start for c in run.chunks}
     mask = [f.key or f.index in starts for f in run.frames]
-    judged = [c.start for c in run.chunks if not c.key and not c.changed]
-    return periodic_pulse(run.psnr_y, mask, judged)
+    psnr_y = run.psnr_y
+    jumps = [periodic_pulse(psnr_y, mask, [c.start]) for c in run.chunks
+             if not c.key and not c.changed]
+    jumps = [abs(j) for j in jumps if j is not None]
+    return statistics.fmean(jumps) if jumps else None
 
 
 def key_pulse(run: Run) -> float | None:
@@ -332,16 +346,35 @@ def c8_settle(run: Run) -> None:
             continue
         median = run.trailing_median(at)
         index = run.chunks.index(at)
-        after = run.chunks[index + 1:index + 1 + 2 * SETTLE_CHUNKS]
-        if median is None or len(after) < 2 * SETTLE_CHUNKS or any(c.changed for c in after):
-            continue  # nothing to compare against, or the source moved on
+        if median is None:
+            continue  # nothing to compare against
+        after = []
+        for c in run.chunks[index + 1:index + 1 + 2 * SETTLE_CHUNKS]:
+            if c.changed or c.key:
+                break  # a later source change or key ends the observation, never undoes it
+            after.append(c)
         inside = [median / SETTLE_BAND <= c.bits <= SETTLE_BAND * median
                   or abs(c.bits - median) <= FLOOR_DRAINS * run.drain for c in after]
-        if not any(all(inside[n:n + SETTLE_CHUNKS]) for n in range(SETTLE_CHUNKS + 1)):
+        if settle_verdict(inside) is False:
             kind = "key" if event in run.keys else "switch"
             run.flag("C8", f"{kind} at frame {event}", f"chunks after it not back within "
                      f"[M/2, 2M] of {median:.0f} b within {SETTLE_CHUNKS} chunks",
                      float(inside.count(False)), excused=False)
+
+
+def settle_verdict(inside: list[bool]) -> bool | None:
+    """Whether some run of SETTLE_CHUNKS in-band chunks starts within SETTLE_CHUNKS chunks of
+    the event: True settled, False missed (every candidate start already has an out-of-band
+    chunk in the observed prefix), None not yet decidable (the observation ended early)."""
+    undecided = False
+    for start in range(SETTLE_CHUNKS + 1):
+        window = inside[start:start + SETTLE_CHUNKS]
+        if False in window:
+            continue
+        if len(window) == SETTLE_CHUNKS:
+            return True
+        undecided = True
+    return None if undecided else False
 
 
 def stats(run: Run) -> dict[str, float]:
@@ -379,7 +412,7 @@ def check(run: Run) -> Run:
 
 
 def failed(run: Run) -> bool:
-    return any(v.status == FAIL for v in run.violations)
+    return any(v.status in (FAIL, INCOMPLETE) for v in run.violations)
 
 
 # --- reading logs and sources -------------------------------------------------------------
@@ -404,12 +437,16 @@ def read_logs(rate_log: Path, sse_log: Path) -> list[Frame]:
         ratio = number(r, "misprediction_ratio")  # first coding's bits / its forecast
         if first_forecast is None and ratio:
             first_forecast = number(r, "first_coding_bits") / ratio
+        logged = "forecast_first_bits" in r or "misprediction_ratio" in r
         first = number(r, "first_coding_bits") if first_forecast is not None else None
         frames.append(Frame(index=index, key=r["type"] == "Key", bits=int(r["bytes"]) * 8,
                             sse_y=sse[index], first_bits=int(first) if first is not None else None,
                             predicted=(first_forecast if first_forecast is not None
                                        else number(r, "predicted_bits")), qp=number(r, "qp"),
-                            layer=int(r.get("temporal_layer") or 0), codings=codings))
+                            layer=int(r.get("temporal_layer") or 0), codings=codings,
+                            first_forecast_logged=logged))
+    if [f.index for f in frames] != list(range(len(frames))):
+        raise ValueError(f"{rate_log}: frame indices are not 0..{len(frames) - 1}")
     return frames
 
 

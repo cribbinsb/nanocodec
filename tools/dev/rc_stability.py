@@ -124,23 +124,31 @@ def frame_bytes(clip: dict) -> int:
     return clip["width"] * clip["height"] * 3 // 2
 
 
-def source_evidence(command: list[str], clip: dict) -> rc.Evidence:
+def source_evidence(command: list[str], clip: dict, expected: int) -> rc.Evidence:
+    """The source's content evidence; exactly `expected` whole frames or an error."""
     size, luma = frame_bytes(clip), clip["width"] * clip["height"]
     with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
         def frames():
             while chunk := proc.stdout.read(size):
                 if len(chunk) < size:
-                    break
+                    raise RuntimeError(f"{clip['name']}: source ends in a partial frame")
                 yield chunk[:luma]
         result = rc.evidence(rc.luma_frames(frames(), clip["width"], clip["height"]))
+    if proc.returncode:
+        raise RuntimeError(f"{clip['name']}: source reader exited {proc.returncode}")
+    if len(result.activity) != expected:
+        raise RuntimeError(f"{clip['name']}: {len(result.activity)} source frames, "
+                           f"{expected} expected")
     return result
 
 
 def make_run(name: str, codec: str, structure: str, frames: list[rc.Frame], ev: rc.Evidence,
              kbps: float, fps: float, clip: dict) -> rc.Run:
-    count = min(len(frames), len(ev.activity))
-    ev = rc.Evidence(ev.activity[:count], ev.histogram[:count], ev.luma[:count])
-    return rc.check(rc.Run(name, codec, structure, frames[:count], ev, kbps * 1000.0, fps,
+    """A checked run; its frames must be exactly the source's (no silent truncation)."""
+    if len(frames) != len(ev.activity):
+        raise RuntimeError(f"{name}: {len(frames)} coded frames for {len(ev.activity)} source "
+                           "frames")
+    return rc.check(rc.Run(name, codec, structure, frames, ev, kbps * 1000.0, fps,
                            clip["width"] * clip["height"]))
 
 
@@ -149,26 +157,31 @@ def make_run(name: str, codec: str, structure: str, frames: list[rc.Frame], ev: 
 LOG_ARMS = {"F": "flat", "T2": "l1t2", "L3": "l1t3", "A": "adaptive"}
 
 
-def runs_from_logs(dirs: list[Path]) -> dict[str, list[rc.Run]]:
-    clips, out = manifest(), {}
+def runs_from_logs(dirs: list[Path]) -> tuple[dict[str, list[rc.Run]], list[str]]:
+    """Runs keyed by clip and rate, and the requested directories that could not be read
+    (each one makes the test fail)."""
+    clips, out, missing = manifest(), {}, []
     for d in dirs:
         meta_path = d / "meta.json"
         if not meta_path.exists():
-            print(f"SKIPPED {d}: no meta.json (its encode did not finish)", flush=True)
+            missing.append(f"{d}: no meta.json (its encode did not finish)")
             continue
         meta = json.loads(meta_path.read_text())
         clip = find_clip(clips, meta["clip"])
         num, den = (int(x) for x in meta["fps"].split("/"))
         argv = meta["argv"]
         codec = argv[argv.index("--codec") + 1]
-        ev = source_evidence(decode_command(clip, meta["frames"]), clip)
+        ev = source_evidence(decode_command(clip, meta["frames"]), clip, meta["frames"])
         runs = []
         for arm, structure in LOG_ARMS.items():
             frames = rc.read_logs(d / f"{arm}.rate.csv", d / f"{arm}.sse.csv")
             runs.append(make_run(f"{clip['name'][:40]}|{codec}@medium|{structure}|{meta['kbps']}k",
                                  codec, structure, frames, ev, meta["kbps"], num / den, clip))
-        out[clip["name"]] = runs
-    return out
+        key = f"{clip['name']}|{meta['kbps']}k"
+        if key in out:
+            raise SystemExit(f"{d}: a second run of {key}")
+        out[key] = runs
+    return out, missing
 
 
 # --- the encode mode ----------------------------------------------------------------------
@@ -186,9 +199,11 @@ def encode_clip(binary: Path, clip: dict, tier: dict, out: Path, workers: int,
     yuv = work / "source.yuv"
     with open(yuv, "wb") as sink:
         subprocess.run(decode_command(clip, frames), stdout=sink, check=True)
-    frames = yuv.stat().st_size // frame_bytes(clip)
+    if yuv.stat().st_size != frames * frame_bytes(clip):
+        raise RuntimeError(f"{clip['name']}: decoded {yuv.stat().st_size} bytes, "
+                           f"{frames} frames expected")
     num, den = fps_of(clip)
-    ev = source_evidence(["cat", "--", str(yuv)], clip)
+    ev = source_evidence(["cat", "--", str(yuv)], clip, frames)
     jobs = []
     for codec in tier["codecs"]:
         for preset in tier["presets"]:
@@ -280,17 +295,44 @@ def group_of(run: rc.Run) -> str:
 
 def table(runs: list[rc.Run], title: str) -> bool:
     print(f"\n{title}: {len(runs)} runs")
-    print(f"{'check':4} {'what':58} {'runs failed':>12} {'fails':>6} {'excused':>8}")
+    print(f"{'check':4} {'what':48} {'runs failed':>12} {'fails':>6} {'excused':>8} "
+          f"{'incomplete':>10}")
     any_fail = False
     for code, what in rc.CHECKS.items():
+        if code == "C3" and not any(f.predicted is not None for r in runs for f in r.frames):
+            print(f"{code:4} {what:48} {'N/A: no forecasts in this encoder':>40}")
+            continue
         hits = [v for r in runs for v in r.violations if v.check == code]
         fails = [v for v in hits if v.status == rc.FAIL]
-        failing_runs = {r.name for r in runs if any(v.check == code and v.status == rc.FAIL
+        incomplete = [v for v in hits if v.status == rc.INCOMPLETE]
+        failing_runs = {r.name for r in runs if any(v.check == code and v.status in
+                                                    (rc.FAIL, rc.INCOMPLETE)
                                                     for v in r.violations)}
-        any_fail |= bool(fails)
-        print(f"{code:4} {what:58} {len(failing_runs):5}/{len(runs):<6} {len(fails):6} "
-              f"{len(hits) - len(fails):8}  {'FAIL' if fails else 'PASS'}")
+        any_fail |= bool(fails or incomplete)
+        verdict = "FAIL" if fails else "INCOMPLETE" if incomplete else "PASS"
+        print(f"{code:4} {what:48} {len(failing_runs):5}/{len(runs):<6} {len(fails):6} "
+              f"{len(hits) - len(fails) - len(incomplete):8} {len(incomplete):10}  {verdict}")
     return any_fail
+
+
+def structure_rates(runs: list[rc.Run]) -> None:
+    """The spec's structure comparison: per clip, codec, preset and rate, each structure's
+    whole-run rate and their spread (reported; 5 % is far off)."""
+    cells = defaultdict(dict)
+    for r in runs:
+        clip, encoder, _, kbps = r.name.split("|")
+        cells[(clip, encoder, kbps)][r.structure] = rc.stats(r)["rate"]
+    spreads = sorted(((max(v.values()) - min(v.values()), k, v) for k, v in cells.items()
+                      if len(v) > 1), reverse=True)
+    if not spreads:
+        return
+    far = [s for s in spreads if s[0] > 0.05]
+    print(f"\nrate spread between structures (max - min, of T): median "
+          f"{spreads[len(spreads) // 2][0]:.3f}, max {spreads[0][0]:.3f}; over 0.05 in "
+          f"{len(far)}/{len(spreads)} cells")
+    for spread, key, rates in spreads[:5]:
+        print(f"  {spread:.3f} {'|'.join(key)}: "
+              + ", ".join(f"{k} {v:.3f}" for k, v in sorted(rates.items())))
 
 
 def report(by_clip: dict[str, list[rc.Run]], out: Path) -> bool:
@@ -312,6 +354,7 @@ def report(by_clip: dict[str, list[rc.Run]], out: Path) -> bool:
             cells.append(f"{column[len(column) // 2]:.2f}/{column[-1]:.2f}" if column else "n/a")
         print(f"  {name:18}" + "".join(f"{c:>18}" for c in cells))
     ours = [r for r in runs if group_of(r) == "ours"]
+    structure_rates(ours)
     print("\nfailing runs by structure:", dict(Counter(r.structure for r in ours if rc.failed(r))),
           "of", dict(Counter(r.structure for r in ours)))
     print("\nworst offenders (per check, by size):")
@@ -372,7 +415,7 @@ def plot(by_clip: dict[str, list[rc.Run]], out: Path) -> None:
         for ax in axes[-1]:
             ax.set_xlabel("seconds (grey: source changed)")
         fig.tight_layout()
-        fig.savefig(out / f"{clip[:60]}.png", dpi=80)
+        fig.savefig(out / f"{clip[:60].replace('|', '-')}.png", dpi=80)
         plt.close(fig)
     print(f"plots: {out}/*.png")
 
@@ -393,8 +436,9 @@ def main() -> int:
     logs.add_argument("--out", type=Path, default=DEFAULT_OUT)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
+    missing: list[str] = []
     if args.mode == "logs":
-        by_clip = runs_from_logs(args.dirs)
+        by_clip, missing = runs_from_logs(args.dirs)
     else:
         tier, clips, by_clip = TIERS[args.tier], manifest(), {}
         names = args.clips.split(",") if args.clips else tier["clips"]
@@ -407,7 +451,9 @@ def main() -> int:
                                                 args.references)
     failed = report(by_clip, args.out)
     plot(by_clip, args.out)
-    return 1 if failed else 0
+    for problem in missing:
+        print(f"INCOMPLETE EVIDENCE: {problem}")
+    return 1 if failed or missing else 0
 
 
 if __name__ == "__main__":

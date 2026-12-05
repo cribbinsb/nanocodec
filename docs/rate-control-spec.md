@@ -17,12 +17,12 @@ excused ones marked EXCUSED; any other one fails the run.
 |---|---|---|
 | C1 | The buffer never overruns (replay of the frame sizes, `nceval.cbr_stats.replay_buffer`). | 0 frames; never excused |
 | C2 | Whole-stream rate within a band of the target (the upper bound from 5 s on, the first key's loan horizon). Undershoot is allowed only where static content is fully resolved: static by the source measure and at >= 45 dB PSNR-Y or at the finest step (`rate.max_quality_qp`); elsewhere it counts. | 0.85-1.01 T |
-| C3 | A frame's first coding against the forecast it was made with (`predicted_bits`; planned boosts such as keys, refinement and the cadence's HQ frame must be in it). A re-coded frame is scored on its first attempt (`first_coding_bits` against `forecast_first_bits` where the build logs it; on main, which lacks it, the kept packet against `predicted_bits`). Floors at d/4 on both sides. | within 4x either way |
+| C3 | A frame's first coding against the forecast it was made with (`predicted_bits`; planned boosts such as keys, refinement and the cadence's HQ frame must be in it). A re-coded frame is scored on its first attempt (`first_coding_bits` against `forecast_first_bits` where the build logs it; a re-coded frame without that forecast, as on main, is INCOMPLETE: listed, and it fails a run of our encoder, since the discarded first coding cannot be measured). Floors at d/4 on both sides. | within 4x either way |
 | C4 | No non-key frame bigger than 10 drains (its ratio to the key is listed). | 10 d |
 | C5 | Bits per chunk against the median of the chunks of the 2 s before it (since the last source change; at least three; differences under 2 d ignored). | within 8x either way |
 | C6 | Chunk quality (pooled luma SSE) against the best of the four chunks before it. | <= 6 dB drop |
-| C7 | No pulsing: the key-frame pulse measure `nceval.jreal.periodic_pulse` (the frame's PSNR-Y over the median of up to 8 frames before it) applied to every chunk's first frame (T0 / cadence HQ frame), averaged over the stream. | <= 2.5 dB |
-| C8 | After a periodic key or a structure switch, chunk bits back within [M/2, 2M] of the 2 s median before it within 4 chunks; and at most 3 codings per frame. | 4 chunks; 3 codings |
+| C7 | No pulsing: the key-frame pulse measure `nceval.jreal.periodic_pulse` (the frame's PSNR-Y over the median of up to 8 frames before it) applied to every chunk's first frame (T0 / cadence HQ frame); the mean of the jumps' magnitudes, so better and worse starts cannot cancel. | <= 2.5 dB |
+| C8 | After a periodic key or a structure switch, chunk bits back within [M/2, 2M] of the 2 s median before it, for four chunks in a row starting within 4 chunks; a later source change ends the observation but never undoes a missed deadline; and at most 3 codings per frame. | 4 chunks; 3 codings |
 
 **Not required:** constant bits per frame or chunk (spend follows content); equal quality per
 frame or layer (the split between layers is free, only the visible pulse C7 is bounded);
@@ -33,22 +33,38 @@ the layer split is free, the pulse is bounded like the key pulse (C7); flat, L1T
 adaptive structures must each pass on their own; the rate differences between them are
 reported (5 % is far off).
 
-**Basis.** Round numbers set so that competent CBR encoders pass: three references (x264
-veryfast zerolatency, libvpx VP9 cpu9, SVT-AV1 M12 RTC; the benchmark's commands,
-`nceval.fairness`) on the same eight dev clips, two rungs (300 and 800 kbps at 720p30, scaled),
-300 frames, keys every 150 (`rc_stability.py run --tier calibrate --references`). Ours is main
-6aafa3184, H.264 medium, four structures, same clips and rates.
+**Basis.** Round numbers checked against three reference encoders (x264 veryfast zerolatency,
+libvpx VP9 cpu9, SVT-AV1 M12 RTC; the benchmark's commands, `nceval.fairness`) on eight dev
+clips, two rungs (300 and 800 kbps at 720p30, scaled), 300 frames, keys every 150
+(`rc_stability.py run --tier calibrate --references`). Ours is main 6aafa3184, H.264 medium,
+four structures, same clips and rates.
 
 | Raw measure, median / max over runs | x264 | libvpx | SVT-AV1 | ours (main) | Limit |
 |---|---|---|---|---|---|
 | rate / T | 0.99 / 1.08 | 1.06 / 1.28 | 1.02 / 1.03 | 0.99 / 1.04 | 0.85-1.01 |
-| first coding / forecast (either way) | - | - | - | 4.14 / 30.6 | 4 |
+| first coding / forecast (either way) | N/A | N/A | N/A | 4.14 / 30.6 | 4 |
 | largest non-key frame, drains | 1.9 / 5.1 | 2.8 / 16.9 | 4.2 / 13.7 | 4.7 / 17.4 | 10 |
 | chunk / trailing median (either way) | 1.0 / 5.7 | 1.5 / 3.3 | 1.0 / 6.0 | 1.6 / 9.8 | 8 |
 | chunk quality drop, dB | 2.7 / 5.0 | 2.7 / 4.7 | 2.8 / 12.7 | 3.6 / 8.7 | 6 |
-| chunk-start pulse, dB | -0.0 / 0.2 | -0.1 / 0.1 | 1.3 / 2.2 | 0.8 / 2.9 | 2.5 |
+| chunk-start pulse magnitude, dB | 0.33 / 0.82 | 0.35 / 0.88 | 1.39 / 2.18 | 1.10 / 2.89 | 2.5 |
 
-Gross failures, runs failing / runs: x264 passes C3-C8 everywhere (C2: overshoot on 4 of 15);
-libvpx fails C1 8/15 and C4 2/15; SVT-AV1 fails C4 1/15, C6 2/15, C8 1/15. Ours (60 runs) fails
-C3 28, C4 13, C5 5, C6 9, C7 3, C8 4; C1 and C2 pass. The libvpx and SVT-AV1 C4 cases follow
-their own tiny keys on a static clip.
+Runs failing each check (FAIL or INCOMPLETE), of 15 per reference and 60 of ours:
+
+| Encoder | C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 |
+|---|---|---|---|---|---|---|---|---|
+| x264 | 0 | 4 | N/A | 0 | 0 | 0 | 0 | 0 |
+| libvpx | 8 | 13 | N/A | 2 | 0 | 0 | 0 | 0 |
+| SVT-AV1 | 0 | 9 | N/A | 1 | 0 | 2 | 0 | 1 |
+| ours (main) | 0 | 0 | 28 (83 frames INCOMPLETE) | 13 | 5 | 9 | 3 | 4 |
+
+**The rate band and the references.** Under the benchmark's own commands the references
+overshoot the target over these 10 s windows (libvpx median 1.06, worst 1.28; x264 worst 1.08;
+SVT-AV1 worst 1.03), so C2's upper limit of 1.01 is not something they meet: it is our own
+policy (the target is a ceiling, `rate.debit`), not a property of competent CBR encoders. C2 is
+informative for the references; for ours it is kept at 1.01 from 5 s on (ours: worst 1.04, on a
+4.3 s clip inside the loan horizon). The libvpx and SVT-AV1 C4 cases follow their own tiny keys
+on a static clip.
+
+**Structures.** Each structure is judged on its own; the rate spread between flat, L1T2, L1T3
+and adaptive on the same clip, codec and rate is reported (calibration: median 0.011 T, worst
+0.054 T).
