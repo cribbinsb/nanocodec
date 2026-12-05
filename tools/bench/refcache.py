@@ -122,13 +122,24 @@ def prune(cache: Path = CACHE, cap: int = CAP_BYTES) -> int:
     """Least recently used files out until the cache holds at most `cap` bytes; bytes freed.
     A file a pass has staged (`stage`: a second link) stays: removing it frees nothing, and
     the pass's link keeps it either way."""
-    files = sorted((p for p in cache.glob("*.yuv")), key=lambda p: p.stat().st_mtime)
-    total = sum(p.stat().st_size for p in files)
+    # another pass may prune (or stage) concurrently: a file gone between the listing and
+    # its stat is skipped
+    stats = []
+    for p in cache.glob("*.yuv"):
+        try:
+            stats.append((p, p.stat()))
+        except FileNotFoundError:
+            continue
+    stats.sort(key=lambda ps: ps[1].st_mtime)
+    total = sum(st.st_size for _, st in stats)
     freed = 0
-    for path in files:
+    for path, _ in stats:
         if total - freed <= cap:
             break
-        st = path.stat()
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            continue
         if st.st_nlink > 1:
             continue
         freed += st.st_size
