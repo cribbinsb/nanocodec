@@ -112,3 +112,22 @@ def test_untyped_vvc_frames_take_their_packet_key_flag():
     # Typed frames (H.264/HEVC/AV1) keep the decoder's answer.
     assert frame_type({"key_frame": 1, "pict_type": "I"}, [False], 0) == "I"
     assert frame_type({"key_frame": 0, "pict_type": "P"}, [True], 0) == "P"
+
+
+def test_one_layer_is_the_presets_own_structure_unless_flat_is_asked_for(monkeypatch):
+    """CodingStructure: one layer keeps our preset's structure (no option, the historical
+    command); `own_structure=False` asks for a flat control (`--temporal-layers 1`)."""
+    from nceval import encoders
+    from nceval.clips import Clip
+    from nceval.encoders.base import CodingStructure, EncodeJob
+    monkeypatch.setattr(encoders.nanocodec, "find_tool", lambda name, paths=None: Path(name))
+    encoder = next(e for e in nanocodec_encoders() if e.codec == Codec.H264)
+    clip = Clip("c", Path("c.yuv"), 64, 48, 30.0, 10, 1000.0, "x", "dev")
+
+    def flags(structure):
+        job = EncodeJob(clip, 30, structure, 10, Path("o.264"))
+        cmd = encoder.command(job, None)
+        return cmd[cmd.index("--temporal-layers"):][:2] if "--temporal-layers" in cmd else []
+    assert flags(CodingStructure(300)) == []
+    assert flags(CodingStructure(300, own_structure=False)) == ["--temporal-layers", "1"]
+    assert flags(CodingStructure(300, 3)) == ["--temporal-layers", "3"]

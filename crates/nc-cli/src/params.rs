@@ -15,7 +15,7 @@ use std::path::Path;
 use nc_av1::Av1Backend;
 use nc_encoder::{
     Codec, CodecBackend, InterLayerMode, ParamOverrides, ScalabilityMode, Speed, engine_specs,
-    preset_params, speeds,
+    preset_params, requested_temporal_layers, speeds,
 };
 use nc_h264::H264Backend;
 use nc_hevc::HevcBackend;
@@ -26,20 +26,27 @@ const INTER_LAYER_PARAM: &str = "spatial.inter_layer";
 /// Build the overrides of a `codec` encode from `args`: `--preset NAME`
 /// (`medium` when absent; with `--scalability`, the rung's file for that many
 /// spatial layers), then `named` (the named settings such as
-/// `--still-camera`, `nc_encoder::still_camera_params`), `--params FILE`,
-/// optional `--scalability`, and any number of `--param name=value`, later
-/// settings winning.
+/// `--still-camera`, `nc_encoder::still_camera_params`), then the explicit
+/// temporal layer count `temporal_layers` (`--temporal-layers` or
+/// `--scalability`'s T, `nc_encoder::requested_temporal_layers`; `None`
+/// keeps the preset's own structure), `--params FILE`, `--scalability`'s
+/// spatial settings, and any number of `--param name=value`, later settings
+/// winning.
 pub fn overrides_from_args_with_scalability(
     args: &[String],
     codec: Codec,
     named: &ParamOverrides,
     scalability: Option<ScalabilityMode>,
+    temporal_layers: Option<u8>,
 ) -> Result<ParamOverrides, String> {
     let preset = flag_value(args, "--preset").unwrap_or_else(|| Speed::Medium.name().to_owned());
     let spatial_layers = scalability.map_or(1, ScalabilityMode::spatial_layers);
     let mut overrides =
         preset_params(codec, spatial_layers, &preset).map_err(|e| format!("--preset: {e}"))?;
     overrides = overrides.overlaid_with(named);
+    if let Some(count) = temporal_layers {
+        overrides = overrides.overlaid_with(&requested_temporal_layers(count));
+    }
     if let Some(path) = flag_value(args, "--params") {
         let text = crate::stdio::read_text(Path::new(&path))?;
         apply_file_text(&mut overrides, &text, &path)?;
@@ -60,12 +67,6 @@ pub fn overrides_from_args_with_scalability(
         } else if overrides.contains("spatial.layers") {
             overrides.set("spatial.layers", 1.0);
         }
-        if overrides.contains("layers.count") {
-            overrides.set("layers.count", f32::from(mode.temporal_layers()));
-        }
-        if mode.temporal_layers() == 1 && overrides.contains("layers.adaptive") {
-            overrides.set("layers.adaptive", 0.0);
-        }
     }
     for (i, arg) in args.iter().enumerate() {
         if arg == "--param" {
@@ -78,7 +79,7 @@ pub fn overrides_from_args_with_scalability(
 
 #[cfg(test)]
 pub fn overrides_from_args(args: &[String], codec: Codec) -> Result<ParamOverrides, String> {
-    overrides_from_args_with_scalability(args, codec, &ParamOverrides::default(), None)
+    overrides_from_args_with_scalability(args, codec, &ParamOverrides::default(), None, None)
 }
 
 /// `nanocodec params [--codec C]`: every parameter with its default, range
@@ -215,6 +216,7 @@ mod tests {
                 Codec::Vp9,
                 &ParamOverrides::default(),
                 ScalabilityMode::parse(mode),
+                ScalabilityMode::parse(mode).map(ScalabilityMode::temporal_layers),
             )
             .unwrap()
         };
@@ -225,8 +227,36 @@ mod tests {
         );
         assert_eq!(
             layered("L1T1", "fast"),
-            overrides_from_args(&args(&["--preset", "fast"]), Codec::Vp9).unwrap()
+            overrides_from_args(&args(&["--preset", "fast"]), Codec::Vp9)
+                .unwrap()
+                .overlaid_with(&requested_temporal_layers(1))
         );
+    }
+    #[test]
+    fn a_layer_request_wins_over_the_preset_and_yields_to_params() {
+        let with = |extra: &[&str], count| {
+            let mut list = vec!["--preset", "veryfast"];
+            list.extend_from_slice(extra);
+            overrides_from_args_with_scalability(
+                &args(&list),
+                Codec::H264,
+                &ParamOverrides::default(),
+                None,
+                count,
+            )
+            .unwrap()
+        };
+        let preset = with(&[], None);
+        assert_eq!(preset.get("layers.count"), Some(3.0));
+        assert_eq!(preset.get("layers.adaptive"), Some(1.0));
+        for count in 1..=3 {
+            let requested = with(&[], Some(count));
+            assert_eq!(requested.get("layers.count"), Some(f32::from(count)));
+            assert_eq!(requested.get("layers.adaptive"), Some(0.0));
+        }
+        let pinned = with(&["--param", "layers.adaptive=1"], Some(2));
+        assert_eq!(pinned.get("layers.count"), Some(2.0));
+        assert_eq!(pinned.get("layers.adaptive"), Some(1.0));
     }
     #[test]
     fn named_settings_lie_over_the_preset_and_under_params() {
@@ -235,6 +265,7 @@ mod tests {
             &args(&["--preset", "fast", "--param", "decision.noise_skip=2"]),
             Codec::Av1,
             &named,
+            None,
             None,
         )
         .unwrap();

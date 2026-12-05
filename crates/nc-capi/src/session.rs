@@ -9,7 +9,7 @@ use nc_common::RawFrame;
 use nc_encoder::{
     Codec, CodecBackend, ColourDescription, ColourInfo, ConfigError, EncodedFrame, Encoder,
     EncoderConfig, FrameRate, IntraRefresh, ParamOverrides, RateControlConfig, RateControlError,
-    SessionSwitches, StreamSignal, TimingSignal,
+    SessionSwitches, StreamSignal, TimingSignal, requested_temporal_layers,
 };
 
 /// Leaf block size the engine starts from (16x16), as the CLI's default.
@@ -36,8 +36,11 @@ pub struct SessionConfig {
     pub quantizer: u32,
     /// Frames between key frames (ignored while intra refresh is on).
     pub intra_period: u32,
-    /// Temporal layers (1–3).
-    pub temporal_layers: u8,
+    /// The temporal layer count the caller asked for: exactly that many
+    /// fixed layers (1 flat, 2 L1T2, 3 L1T3,
+    /// `nc_encoder::requested_temporal_layers`), under `params`; `None` =
+    /// the codec's own structure (H.264: gated L1T3).
+    pub temporal_layers: Option<u8>,
     /// Frames per intra-refresh sweep; 0 = periodic keys.
     pub intra_refresh_period: u32,
     /// Frames between long-term reference marks; 0 = no LTR.
@@ -80,7 +83,7 @@ impl SessionConfig {
             frame_rate: FrameRate { num: 30, den: 1 },
             quantizer: default_quantizer(codec),
             intra_period: 300,
-            temporal_layers: 1,
+            temporal_layers: None,
             intra_refresh_period: 0,
             ltr_interval: 0,
             target_kbps: 0,
@@ -219,11 +222,17 @@ impl Session {
     ///
     /// A [`SessionError`] if the engine rejects the configuration.
     pub fn new(config: &SessionConfig) -> Result<Self, SessionError> {
-        let mut params = if config.still_camera {
-            nc_encoder::still_camera_params(config.codec).overlaid_with(&config.params)
+        // Under the caller's parameters, as the CLI lays them: the
+        // still-camera handling, then an asked-for layer count.
+        let mut base = if config.still_camera {
+            nc_encoder::still_camera_params(config.codec)
         } else {
-            config.params.clone()
+            ParamOverrides::default()
         };
+        if let Some(count) = config.temporal_layers {
+            base = base.overlaid_with(&requested_temporal_layers(count));
+        }
+        let mut params = base.overlaid_with(&config.params);
         if config.film_grain {
             nc_av1::enable_film_grain(config.codec, config.film_grain_strength, &mut params)?;
         }
@@ -246,7 +255,7 @@ impl Session {
             intra_period: config.intra_period,
             block_log2: DEFAULT_BLOCK_LOG2,
             key_qp_offset: None,
-            temporal_layers: config.temporal_layers,
+            temporal_layers: config.temporal_layers.unwrap_or(1),
             signal: config.signal,
             params,
         };
@@ -499,15 +508,56 @@ mod tests {
         }
     }
 
+    /// Each frame's temporal layer over a panning texture, coding `codec`
+    /// with the layer count `requested` and `params`.
+    fn coded_layers(codec: Codec, requested: Option<u8>, params: &[(&str, f32)]) -> Vec<u8> {
+        let (w, h) = (64, 48);
+        let mut config = SessionConfig::new(codec, w, h);
+        config.temporal_layers = requested;
+        for &(name, value) in params {
+            config.params.set(name, value);
+        }
+        let mut session = Session::new(&config).unwrap();
+        (0..13usize)
+            .map(|index| {
+                let mut frame: Vec<u8> = (0..h)
+                    .flat_map(|y| (0..w).map(move |x| (((x + index) * 37) ^ (y * 59)) as u8))
+                    .collect();
+                frame.resize(w * h * 3 / 2, 128);
+                let raw = RawFrame::packed_nv12(&frame, w, h).unwrap();
+                session.encode(&raw, None).unwrap().metadata.temporal_layer
+            })
+            .collect()
+    }
+
+    /// A requested count is coded exactly on every C API codec, over the
+    /// codec's own structure; a `layers.*` parameter wins over it.
+    #[test]
+    fn a_requested_layer_count_is_coded_exactly() {
+        const L1T2: [u8; 13] = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0];
+        const L1T3: [u8; 13] = [0, 2, 1, 2, 0, 2, 1, 2, 0, 2, 1, 2, 0];
+        for codec in [Codec::H264, Codec::Hevc, Codec::Av1, Codec::Vp9] {
+            assert_eq!(coded_layers(codec, Some(1), &[]), [0; 13], "{codec:?}");
+            assert_eq!(coded_layers(codec, Some(2), &[]), L1T2, "{codec:?}");
+            assert_eq!(coded_layers(codec, Some(3), &[]), L1T3, "{codec:?}");
+        }
+        assert_eq!(coded_layers(Codec::Hevc, None, &[]), [0; 13]);
+        assert_eq!(
+            coded_layers(Codec::Hevc, Some(1), &[("layers.count", 2.0)]),
+            L1T2
+        );
+    }
+
     /// Intra refresh set at creation beside temporal layers codes the
     /// layers (fixed, the sweep on the base layer), as the CLI does; turned
-    /// on later it would hold the adaptive layers flat, so it is refused.
+    /// on later beside adaptive layers it would hold them flat, so it is
+    /// refused.
     #[test]
     fn intra_refresh_beside_temporal_layers_codes_the_layers() {
         let (w, h) = (64, 48);
         let frame = vec![90u8; w * h * 3 / 2];
         let mut config = SessionConfig::new(Codec::Hevc, w, h);
-        config.temporal_layers = 2;
+        config.temporal_layers = Some(2);
         config.intra_refresh_period = 4;
         let mut session = Session::new(&config).unwrap();
         let layers: Vec<u8> = (0..6)
@@ -519,6 +569,7 @@ mod tests {
         assert!(layers.iter().any(|&layer| layer > 0), "{layers:?}");
 
         config.intra_refresh_period = 0;
+        config.params.set("layers.adaptive", 1.0);
         let mut adaptive = Session::new(&config).unwrap();
         assert!(adaptive.set_intra_refresh(4).is_err());
     }

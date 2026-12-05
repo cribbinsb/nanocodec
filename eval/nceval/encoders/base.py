@@ -30,7 +30,13 @@ from ..config import Paths
 class CodingStructure:
     """The low-delay GOP shape shared by every encoder in a comparison."""
     intra_period_frames: int
-    temporal_layers: int = 1  # 1 = flat P; 2/3 = dyadic hierarchical P
+    #: 2/3 = dyadic hierarchical P on every frame; 1 = one layer: see `own_structure`.
+    temporal_layers: int = 1
+    #: With one layer: True lets an encoder with its own (adaptive) layering keep it, as the
+    #: benchmark codes ours (no --temporal-layers); False asks for a flat control
+    #: (`--temporal-layers 1`, coded exactly since 2026-12-05). The references code flat P
+    #: either way.
+    own_structure: bool = True
 
 
 @dataclass(frozen=True)

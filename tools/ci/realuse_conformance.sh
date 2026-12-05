@@ -88,15 +88,13 @@ SCENE_CASES=(
 # Intra refresh instead of periodic keys, at fixed QP and under rate
 # control (recovery itself is tested in each decoder's unit tests); period 7
 # puts range edges inside superblocks (HEVC splits nodes there). With fixed
-# temporal layers the sweep runs on the base layer (layers asked for beside
-# intra refresh are fixed by default, and the stream must carry them: some
-# access unit above layer 0); with a long-term reference a recovery frame
-# restarts it.
+# temporal layers the sweep runs on the base layer (an explicit layer count
+# is fixed, and the stream must carry it: some access unit above layer 0);
+# with a long-term reference a recovery frame restarts it.
 REFRESH_CASES=(
   "--intra-refresh 4"
   "--intra-refresh 3 --bitrate 300"
   "--intra-refresh 7"
-  "--intra-refresh 8 --temporal-layers 3 --param layers.adaptive=0"
   "--intra-refresh 8 --temporal-layers 3"
   "--intra-refresh 6 --temporal-layers 2 --bitrate 300"
   "--intra-refresh 6 --scalability L1T3 --bitrate 300"
@@ -126,7 +124,7 @@ RESIZE_CASES=(
 # left out of the stream and the reconstruction; every decoder must decode
 # the rest exactly, the reconstruction must hold one frame fewer, the rate log
 # must show the lost frame coded, and the frame after the loss must be of the
-# given type. Flat (layers.count=1) and without a long-term reference it is a
+# given type. Flat (--temporal-layers 1) and without a long-term reference it is a
 # key frame. A "disposable" lost frame is one no frame references: its loss
 # needs no repair, so the reconstruction must equal the uninterrupted one
 # without that frame. H.264's default (gated L1T3) codes this source layered
@@ -136,18 +134,17 @@ RESIZE_CASES=(
 # inter frame. With two
 # fixed temporal layers frame 10 is a T0 frame (recovered from the LTR
 # marked at frame 8) and frame 9 a T1 frame, whose loss needs no recovery
-# at all; the adaptive structure (the default) may code either flat. With
-# three fixed layers frame 10 is a T1 frame, also recovered from the LTR.
+# at all (an explicit count is coded exactly since 2026-12-05). With three
+# fixed layers frame 10 is a T1 frame, also recovered from the LTR.
 LOST=9
-L1T2="--temporal-layers 2 --param layers.adaptive=0"
-L1T3="--temporal-layers 3 --param layers.adaptive=0"
+L1T2="--temporal-layers 2"
+L1T3="--temporal-layers 3"
 LOSS_CASES=(
-  "all|--param layers.count=1 --simulate-loss $LOST --bitrate 300|Key"
+  "all|--temporal-layers 1 --simulate-loss $LOST --bitrate 300|Key"
   "h264|--simulate-loss $LOST --bitrate 300|Inter|disposable"
   "hevc vvc av1 vp9 av2|--simulate-loss $LOST --bitrate 300|Key"
   "all|--ltr-interval 4 --simulate-loss $LOST --bitrate 300|Inter"
   "all|$L1T2 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
-  "all|--temporal-layers 2 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
   "all|$L1T3 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
   "all|$L1T2 --simulate-loss $LOST --bitrate 300|Inter|disposable"
 )

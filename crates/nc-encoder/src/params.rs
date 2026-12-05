@@ -470,10 +470,12 @@ param_group! {
         adaptive_noise_compensable: 0.03, [0.0, 1.0],
             "deprecated (v0.12.0 noisy-still compensable limit): 0 switches the noisy-still gate off, as `layers.adaptive_noise_max_motion=0`; the former defaults 0.03 and 0.2 have no effect; any other value is refused (its units no longer apply: set `layers.adaptive_noise_max_motion`)",
         // A parameter so that presets can turn layering on; the stream
-        // setting (`EncoderConfig::temporal_layers`, `--temporal-layers`)
-        // applies only while this is not set (`Encoder::new`).
+        // setting (`EncoderConfig::temporal_layers`) applies only while this
+        // is not set (`Encoder::new`). Front ends turn an explicit layer
+        // count (`--temporal-layers`, the C API's field) into this and
+        // `layers.adaptive = 0` (`requested_temporal_layers`).
         count: 1.0, [1.0, crate::structure::MAX_TEMPORAL_LAYERS as f32],
-            "temporal layers when set (a preset or --param): 1 flat, 2 L1T2, 3 L1T3; it takes precedence over --temporal-layers",
+            "temporal layers when set (a preset, --temporal-layers N or --param): 1 flat, 2 L1T2, 3 L1T3; a --param setting wins over --temporal-layers",
         // Layer propagation (`layer_propagation.rs`, 2026-11-18; screened
         // in docs/handoff/block-aq.md "Layer propagation retry").
         propagation: 0.0, [0.0, 1.0],

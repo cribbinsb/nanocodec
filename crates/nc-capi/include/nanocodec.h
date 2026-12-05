@@ -53,7 +53,10 @@ typedef struct nc_encoder_config {
     uint32_t fps_num, fps_den;  /* nominal frame rate */
     uint32_t quantizer;         /* fixed QP (AV1: qindex), or the bitrate seed */
     uint32_t intra_period;      /* frames between key frames */
-    uint32_t temporal_layers;   /* 1..3 (hierarchical P) */
+    uint32_t temporal_layers;   /* 0 = the codec's own structure (the default; H.264
+                                   codes gated L1T3), 1 = flat, 2 = fixed L1T2, 3 = fixed
+                                   L1T3 (hierarchical P, top layer droppable); a
+                                   layers.* nc_param wins over it */
     uint32_t intra_refresh_period; /* frames per refresh sweep; 0 = periodic keys */
     uint32_t ltr_interval;      /* frames between long-term reference marks; 0 = none */
     uint32_t target_kbps;       /* 0 = fixed quantizer */

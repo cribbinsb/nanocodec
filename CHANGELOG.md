@@ -4,6 +4,24 @@
 
 ### Configuration
 
+- **Behaviour change: an explicit temporal layer count is now coded exactly.** `--temporal-layers
+  N` and `--scalability LxTN` (CLI), `nc_encoder_config.temporal_layers` 1 to 3 (C API) and the
+  demo's layer choice now code exactly N layers on every frame (`layers.count=N`,
+  `layers.adaptive=0`): 1 is flat, 2 is L1T2, 3 is L1T3. Without a count (no option; C API 0;
+  the demo's new default "Preset's own") the preset's own structure applies, as before. A
+  `--param` / `--params` / `nc_param` setting of `layers.count` or `layers.adaptive` still wins
+  over the count. Before, 1 meant the same as no count (H.264 at every rung and AV1
+  faster/veryfast, AV2 fast/faster kept their adaptive three layers), 2 and 3 went through the
+  adaptive rule and often coded flat, and a preset's `layers.count` won (H.264 veryfast asked
+  for 2 coded 3). Who is affected: a CLI caller passing `--temporal-layers 1` to H.264 or to
+  those AV1/AV2 rungs now gets a flat stream (drop the option to keep the preset's structure);
+  callers passing 2 or 3 get fixed layers instead of adaptive ones; a C caller that set
+  `temporal_layers = 1` explicitly (the old default value) now gets a flat stream:
+  `nc_encoder_config_default` now fills 0 (the codec's own structure), so a caller that keeps
+  the default is unchanged. The C struct's layout is unchanged. The web module's
+  `BrowserEncoder` takes the count as a new optional last argument, `temporal_layers`
+  (absent: the preset's own structure).
+
 - **`layers.adaptive_max_noise_residual` and `layers.adaptive_noise_compensable` are
   deprecated:** the noisy-still layer gate now reads a share of coherently moving blocks,
   `layers.adaptive_noise_max_motion` (0 switches it off). The old names still load: a

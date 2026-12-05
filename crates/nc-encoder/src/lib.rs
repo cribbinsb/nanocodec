@@ -241,7 +241,7 @@ pub use resolution_evidence::PROBE_BAND_ROWS;
 pub use row_filter::RowFilter;
 pub use rtp_frames::{rtp_layer_frames, rtp_layer_structure};
 pub use second_reference::{holds_second_reference, second_reference_enabled, uses_long_term_slot};
-pub use session_switches::SessionSwitches;
+pub use session_switches::{SessionSwitches, requested_temporal_layers};
 pub use shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 pub use source_reach::SourceReach;
 pub use still_camera::still_camera_params;

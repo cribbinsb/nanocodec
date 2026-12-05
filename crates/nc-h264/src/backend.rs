@@ -985,8 +985,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // the running averages show repeated inputs (share > 0.25), a mostly
     // static scene (static fraction > 0.68), a shaking camera (jitter
     // > 2) or motion past the search reach (16 px/frame); the engine's
-    // CBR layer step ratios. An explicit `--temporal-layers` replaces
-    // these; `--param layers.count=1` keeps a stream flat.
+    // CBR layer step ratios. An explicit `--temporal-layers N` replaces
+    // these (N fixed layers; 1 keeps a stream flat).
     // J_real vs flat (k 0.1, PSNR-YUV / VMAF v1 / MS-SSIM thirds, full
     // gate): TRAIN 18 clips -8.6% (-6.7 / -6.7 / -10.9), VAL 11 clips
     // -5.7% (-2.3 / -3.1 / -10.9), no guard; 900-frame single-key runs

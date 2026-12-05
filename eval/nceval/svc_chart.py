@@ -449,11 +449,13 @@ class SvcBench:
                     source: Path, size: tuple[int, int], extra: list[str],
                     binary: Path | None = None, codec: Codec = Codec.AV1) -> list[str]:
         num, den = fps_fraction(clip.fps)
+        # One layer keeps the preset's own structure, as the benchmark codes it.
+        structure = ["--temporal-layers", str(layers)] if layers > 1 else []
         return [str(binary or self.binary), "encode", "--codec", codec.value,
                 "--input", str(source),
                 "--width", str(size[0]), "--height", str(size[1]), "--fps", f"{num}/{den}",
                 "--frames", str(self.frames), "--intra-period", str(self.intra),
-                "--temporal-layers", str(layers), "--output", str(out),
+                *structure, "--output", str(out),
                 *own_mode(kbps, None, fairness.conditions()),
                 *self.own_params(preset, codec), *extra]
 
@@ -1172,7 +1174,7 @@ def single_layer_argv(bench: SvcBench, codec: Codec, clip: Clip) -> list[str]:
     return ["{BIN}/nanocodec", "encode", "--codec", codec.value, "--input", "{INPUT}",
             "--width", str(clip.width), "--height", str(clip.height), "--fps", f"{num}/{den}",
             "--frames", str(FRAMES), "--intra-period", str(bench.intra),
-            "--temporal-layers", "1", "--output", "{OUTPUT}",
+            "--output", "{OUTPUT}",
             *own_mode(kbps, None, fairness.conditions())]
 
 

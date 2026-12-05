@@ -199,3 +199,13 @@ def test_a_screens_last_unit_settles_before_another_screens_unit_starts(tmp_path
     records = [json.loads(line) for line in log_path.read_text().splitlines()]
     refs = [r["seq"] for r in records if "reference" in r]
     assert refs == [0, 5, 7]  # start; screen a's last job (no pair between its own units); end
+
+
+def test_an_explicit_layer_count_runs_as_planned():
+    """box.py runs a plan's command as written: a new plan's explicit flat request is
+    honoured whatever the binary is called (legacy plans are translated where they are read,
+    nceval.legacy_layers)."""
+    job = {"argv": ["{BIN}/renamed-candidate", "encode", "--temporal-layers", "1", "--output",
+                    "{OUTPUT}"]}
+    assert box.concrete(job, {"BIN": "/b", "OUTPUT": "/o"}) == [
+        "/b/renamed-candidate", "encode", "--temporal-layers", "1", "--output", "/o"]

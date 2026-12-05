@@ -119,8 +119,9 @@ class Nanocodec(EncoderAdapter):
                "--fps", f"{num}/{den}", "--qp", str(job.quantizer), "--frames", str(job.frames),
                "--intra-period", str(job.structure.intra_period_frames),
                "--output", str(job.bitstream)]
-        # Flat streams keep their historical command line (and fingerprint).
-        if job.structure.temporal_layers > 1:
+        # One layer with the preset's own structure keeps the historical command line (and
+        # fingerprint); a count above 1 or a requested flat control is coded exactly.
+        if job.structure.temporal_layers > 1 or not job.structure.own_structure:
             cmd += ["--temporal-layers", str(job.structure.temporal_layers)]
         if job.recon:
             cmd += ["--display-recon", str(job.recon)]

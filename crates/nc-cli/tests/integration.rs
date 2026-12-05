@@ -31,3 +31,4 @@ mod sse_log_cli;
 mod static_chroma_veto;
 mod static_recovery;
 mod stdio_cli;
+mod temporal_layers_cli;

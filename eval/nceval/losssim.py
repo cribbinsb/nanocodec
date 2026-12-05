@@ -116,8 +116,10 @@ def preset_params(codec: str, preset: str) -> list[str]:
 def session_command(binary: Path, cfg: RunConfig, clip: Clip, source: Path, kbps: int) -> list[str]:
     num, den = fps_fraction(clip.fps)
     params = preset_params(cfg.codec, cfg.preset) + list(cfg.params)
+    # One layer keeps the preset's own structure (as the benchmark codes it); a count above 1
+    # is coded exactly unless the preset's own `layers.*` values, passed as --param, win.
     layer_flags = (["--scalability", cfg.scalability] if cfg.scalability
-                   else ["--temporal-layers", str(cfg.layers)])
+                   else ["--temporal-layers", str(cfg.layers)] if cfg.layers > 1 else [])
     op_flags = ["--operating-point", str(cfg.operating_point)] if cfg.operating_point else []
     ltr_flags = ["--ltr-interval", str(cfg.ltr)] if cfg.ltr else []
     return [str(binary), "session", "--codec", cfg.codec, "--input", str(source),

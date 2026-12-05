@@ -290,11 +290,13 @@ class Family:
         common = {"w": str(clip.width), "h": str(clip.height), "n": str(frames)}
         if self.own:
             mode = own_mode(kbps, qp, self.own_conditions())
+            # One layer keeps the preset's own structure, as the benchmark record codes it;
+            # a count above 1 is coded exactly (`--temporal-layers N`, fixed layers).
+            structure = ["--temporal-layers", str(layers)] if layers > 1 else []
             cmd = [str(self.tool), "encode", "--codec", self.codec.value, "--input",
                    str(clip.yuv), "--width", common["w"], "--height", common["h"],
                    "--fps", f"{num}/{den}", "--frames", common["n"], "--intra-period",
-                   str(intra), "--temporal-layers", str(layers), "--output", str(out), *mode,
-                   *self.extra]
+                   str(intra), *structure, "--output", str(out), *mode, *self.extra]
             return cmd + (["--display-recon", str(recon)] if recon else [])
         if self.kind in ("x264", "x265"):
             return self._x26x_command(clip, frames, intra, out, kbps, qp, layers)

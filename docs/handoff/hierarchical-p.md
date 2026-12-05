@@ -15,6 +15,21 @@ Rate control must handle these structures as part of its normal test matrix.
 `EncoderConfig::temporal_layers` (CLI `--temporal-layers 1|2|3`) selects the
 structure; 1 is the flat IPP chain, byte-identical to before.
 
+**Explicit counts are exact (owner, 2026-12-05).** A caller's count (CLI
+`--temporal-layers N` or `--scalability LxTN`, the C API's `temporal_layers`
+1..3, the web module's `BrowserEncoder` `temporal_layers`) becomes `layers.count=N layers.adaptive=0`
+(`nc_encoder::requested_temporal_layers`), laid over the preset and under the
+caller's own `--param`/`--params`: exactly N layers on every frame, 1 flat.
+Without a count (CLI: no option; C API: 0, the default; web: "Preset's own")
+the preset's own structure applies, e.g. H.264's gated L1T3. Before, 1 and
+"not given" were the same and kept a layered preset's layers, 2 and 3 went
+through the adaptive rule (often coding flat) and lost to a preset's
+`layers.count` (veryfast asked for 2 coded 3).
+Stored own-encoder commands from before the change carry `--temporal-layers 1`
+meaning the preset's structure: the benchmark record and the chart timing plan were
+migrated; history days re-run by curvecheck and fastfront are translated where they
+are read (`nceval.legacy_layers`, decided by the day's encoder commit).
+
 ```text
 flat  T0 <- T0 <- T0 ...                         slot 0
 L1T2  pos0 T0 -> prev T0 (d=2), refresh slot 0   pos1 T1 -> pos0 (d=1), non-reference
@@ -246,7 +261,7 @@ resumes). Restart it on native VMAF when allowed. Clips: handheld_mot17_11, crow
 pan_jaad_0117, static_meva_hospital. Include ladder 0.6 as a variant. A win
 is most plausible on static/low-motion content, where the T0 cost is small.
 
-## Adaptive structure (`layers.adaptive`, on whenever `--temporal-layers` > 1)
+## Adaptive structure (`layers.adaptive`: a layered preset's, or with `--param layers.adaptive=1`)
 
 **VAL-150 confirmation** (nceval.screen `--clips val`, staged, full gate,
 binary 54cbb3c with hysteresis; adaptive 3-layer vs flat; `val2.log`):
@@ -295,21 +310,22 @@ binary 54cbb3c with hysteresis; adaptive 3-layer vs flat; `val2.log`):
   airport's loss is mixed (HEVC VMAF −12.5%).
 
 **Presets can set the layer count:** `layers.count` (1-3) takes precedence
-over `--temporal-layers` / `EncoderConfig::temporal_layers` whenever a preset
-or `--param` sets it (`encoder.rs::configured_temporal_layers`; to force flat
-under a layered preset, pass `--param layers.count=1`). Unset, streams are
+over `EncoderConfig::temporal_layers` whenever a preset or `--param` sets it
+(`encoder.rs::configured_temporal_layers`); an explicit `--temporal-layers N`
+sets it too, over the preset (since 2026-12-05). Unset, streams are
 byte-identical to before.
 
-Since VAL confirmed, `layers.adaptive` defaults to 1. This applies only
-when `--temporal-layers` > 1; plain flat remains the overall default.
+Since VAL confirmed, `layers.adaptive` defaults to 1. It acts on a layered
+preset's structure; an explicit `--temporal-layers N` fixes the layers
+(`layers.adaptive=0`) since 2026-12-05.
 Whether layering becomes the overall default is Mark's call, after the
 rate-control agent fixes layered CBR. `layers.adaptive=0` gives the fixed
 patterns.
 
 ### Design
 
-With `--temporal-layers N` (adaptive is the default), each mini-GOP is flat
-or the full N-layer pattern (`structure.rs::TemporalStructure::adaptive`),
+With adaptive layering (a preset's, or `--param layers.adaptive=1` beside
+`--temporal-layers N`), each mini-GOP is flat or the full N-layer pattern (`structure.rs::TemporalStructure::adaptive`),
 switching only at T0 frames.
 
 - **Decision:** layered while the running averages (weight 0.1 per frame) of

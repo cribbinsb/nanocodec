@@ -254,14 +254,18 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
             opt(
                 "--temporal-layers",
                 "1|2|3",
-                "Hierarchical-P temporal layers; the top layer is droppable. Not with \
-                 --scalability.",
+                "Exactly this many hierarchical-P temporal layers on every frame: 1 flat, 2 \
+                 L1T2, 3 L1T3 (`layers.count=N layers.adaptive=0`); the top layer is \
+                 droppable. Without it (or --scalability) the preset's own structure applies, \
+                 which may be adaptive layering. A `--param`/`--params` setting of \
+                 `layers.count` or `layers.adaptive` wins over it. Not with --scalability.",
             ),
             opt(
                 "--scalability",
                 "LxTy[_KEY]",
                 "Scalability mode L1T1..L3T3: spatial layers (L2, L3: 2:1 steps) and temporal \
-                 layers in one stream; `_KEY` codes K-SVC.",
+                 layers in one stream; `_KEY` codes K-SVC. Its temporal count is exact, as \
+                 --temporal-layers N (L2T1: flat spatial layers).",
             ),
         ],
     },

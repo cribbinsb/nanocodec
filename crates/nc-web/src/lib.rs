@@ -266,7 +266,10 @@ const SPATIAL_LAYERS_PARAM: &str = "spatial.layers";
 /// free-form `overrides` (`options::parse_overrides`), then film grain
 /// synthesis (AV1 only) at its default strength when `film_grain` is set,
 /// then the psychovisual RD strength `psy_rd` when set
-/// (`nc_encoder::SessionSwitches`, as the CLI's `--psy-rd`).
+/// (`nc_encoder::SessionSwitches`, as the CLI's `--psy-rd`). An asked-for
+/// layer count `temporal_layers` (`nc_encoder::requested_temporal_layers`)
+/// lies over the still-camera settings and under `overrides`, as the CLI
+/// lays `--temporal-layers` under `--param`.
 fn encoder_params(
     codec: Codec,
     preset_name: &str,
@@ -275,6 +278,7 @@ fn encoder_params(
     film_grain: bool,
     still_camera: bool,
     psy_rd: Option<f32>,
+    temporal_layers: Option<u8>,
 ) -> Result<ParamOverrides, String> {
     let overrides = options::parse_overrides(codec, overrides).map_err(|errors| {
         errors
@@ -294,6 +298,9 @@ fn encoder_params(
     }
     if still_camera {
         params = params.overlaid_with(&nc_encoder::still_camera_params(codec));
+    }
+    if let Some(count) = temporal_layers {
+        params = params.overlaid_with(&nc_encoder::requested_temporal_layers(count));
     }
     let mut params = params.overlaid_with(&overrides);
     if film_grain {
@@ -330,6 +337,9 @@ impl BrowserEncoder {
     /// (`psy.rd_strength`, 0-8, over `overrides`; `psy_rd.rs` in
     /// nc-encoder): mode decision keeps the source's texture energy, at a
     /// cost in PSNR/VMAF/MS-SSIM.
+    /// `temporal_layers` (optional) asks for exactly that many temporal
+    /// layers on every frame (1 flat, 2 L1T2, 3 L1T3), as the CLI's
+    /// `--temporal-layers`; absent, the preset's own structure applies.
     /// # Errors
     /// Rejects invalid codecs, presets, overrides, configurations, film
     /// grain outside AV1, unknown colours, a negative or non-finite `psy_rd`,
@@ -349,6 +359,7 @@ impl BrowserEncoder {
         still_camera: Option<bool>,
         spatial_layers: Option<u8>,
         psy_rd: Option<f32>,
+        temporal_layers: Option<u8>,
     ) -> Result<Self, JsValue> {
         if width > 1920 || height > 1080 || width < 64 || height < 64 {
             return Err(js_error("Use dimensions between 64x64 and 1920x1080"));
@@ -359,6 +370,11 @@ impl BrowserEncoder {
         // As the C API: 0 is off, a negative or non-finite strength an error.
         if psy_rd.is_some_and(|strength| !strength.is_finite() || strength < 0.0) {
             return Err(js_error("psy_rd must be a finite strength of 0 or more"));
+        }
+        if temporal_layers
+            .is_some_and(|count| !(1..=nc_encoder::MAX_TEMPORAL_LAYERS).contains(&count))
+        {
+            return Err(js_error("temporal_layers must be 1, 2 or 3"));
         }
         let codec = options::parse_codec(codec).ok_or_else(|| js_error("Unknown codec"))?;
         let colour = colour.unwrap_or_else(|| "bt601".to_owned());
@@ -373,7 +389,9 @@ impl BrowserEncoder {
             intra_period: key_interval,
             block_log2: block_log2(codec),
             key_qp_offset: None,
-            temporal_layers: 1,
+            // Not asked for: the engine's flat setting under the preset's own
+            // structure, as the CLI without --temporal-layers.
+            temporal_layers: temporal_layers.unwrap_or(1),
             signal: nc_encoder::StreamSignal {
                 colour: signalled_colour(codec, matrix),
                 ..Default::default()
@@ -386,6 +404,7 @@ impl BrowserEncoder {
                 film_grain,
                 still_camera.unwrap_or(false),
                 psy_rd.filter(|&strength| strength > 0.0),
+                temporal_layers,
             )
             .map_err(js_error)?,
         };
@@ -1490,7 +1509,7 @@ mod preset_tests {
             assert_eq!(fast.value(spec), expected);
         }
         assert!(
-            encoder_params(Codec::Av1, "medium", 1, "", false, false, None)
+            encoder_params(Codec::Av1, "medium", 1, "", false, false, None, None)
                 .unwrap()
                 .is_empty()
         );
@@ -1499,7 +1518,7 @@ mod preset_tests {
     #[test]
     fn film_grain_is_av1_only() {
         let fast = nc_encoder::preset_params(Codec::Av1, 1, "fast").unwrap();
-        let grain = encoder_params(Codec::Av1, "fast", 1, "", true, false, None).unwrap();
+        let grain = encoder_params(Codec::Av1, "fast", 1, "", true, false, None, None).unwrap();
         let enable = nc_av1::Av1Backend::PARAM_SPECS
             .iter()
             .flat_map(|specs| specs.iter())
@@ -1508,7 +1527,7 @@ mod preset_tests {
         assert_eq!(fast.value(enable), 0.0);
         assert_eq!(grain.value(enable), 1.0);
         for codec in [Codec::H264, Codec::Hevc, Codec::Vvc, Codec::Vp9, Codec::Av2] {
-            assert!(encoder_params(codec, "medium", 1, "", true, false, None).is_err());
+            assert!(encoder_params(codec, "medium", 1, "", true, false, None, None).is_err());
         }
     }
 
@@ -1529,6 +1548,7 @@ mod preset_tests {
             false,
             false,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(params.value(spec("av1.pre_tx_skip_score")), 60.0);
@@ -1537,8 +1557,17 @@ mod preset_tests {
             1.0,
             "the rest of Fast stays"
         );
-        let error = encoder_params(Codec::Av1, "medium", 1, "\nav1.nope=1", false, false, None)
-            .unwrap_err();
+        let error = encoder_params(
+            Codec::Av1,
+            "medium",
+            1,
+            "\nav1.nope=1",
+            false,
+            false,
+            None,
+            None,
+        )
+        .unwrap_err();
         assert!(
             error.starts_with("parameter line 2: unknown parameter"),
             "{error}"
@@ -1555,10 +1584,11 @@ mod preset_tests {
             false,
             false,
             Some(1.5),
+            None,
         )
         .unwrap();
         assert_eq!(on.get("psy.rd_strength"), Some(1.5));
-        let off = encoder_params(Codec::Hevc, "medium", 1, "", false, false, None).unwrap();
+        let off = encoder_params(Codec::Hevc, "medium", 1, "", false, false, None, None).unwrap();
         assert_eq!(off.get("psy.rd_strength"), None);
     }
 
@@ -1572,6 +1602,7 @@ mod preset_tests {
             false,
             true,
             None,
+            None,
         )
         .unwrap();
         let expected = nc_encoder::still_camera_params(Codec::Av1);
@@ -1581,7 +1612,7 @@ mod preset_tests {
         );
         assert_eq!(on.get("rate.skip_budget"), expected.get("rate.skip_budget"));
         assert_eq!(on.get("decision.noise_skip"), Some(2.0));
-        let off = encoder_params(Codec::Av1, "fast", 1, "", false, false, None).unwrap();
+        let off = encoder_params(Codec::Av1, "fast", 1, "", false, false, None, None).unwrap();
         assert_eq!(
             off,
             nc_encoder::preset_params(Codec::Av1, 1, "fast").unwrap()
@@ -1591,21 +1622,80 @@ mod preset_tests {
     #[test]
     fn layers_come_from_the_rung_s_layered_file() {
         let layers = |codec, preset, layers| {
-            encoder_params(codec, preset, layers, "", false, false, None)
+            encoder_params(codec, preset, layers, "", false, false, None, None)
                 .map(|p| p.get(SPATIAL_LAYERS_PARAM))
         };
         assert_eq!(layers(Codec::Av1, "fast", 3), Ok(Some(3.0)));
         assert_eq!(layers(Codec::Vp9, "medium", 2), Ok(Some(2.0)));
         assert!(layers(Codec::Av1, "faster", 2).is_err());
         assert!(layers(Codec::H264, "medium", 2).is_err());
-        assert!(encoder_params(Codec::H264, "veryfast", 1, "", false, false, None).is_ok());
-        assert!(encoder_params(Codec::Hevc, "veryfast", 1, "", false, false, None).is_err());
+        assert!(encoder_params(Codec::H264, "veryfast", 1, "", false, false, None, None).is_ok());
+        assert!(encoder_params(Codec::Hevc, "veryfast", 1, "", false, false, None, None).is_err());
     }
 }
 
 #[cfg(test)]
 mod input_tests {
     use super::*;
+
+    /// (temporal layers, every parameter) an encoder resolved.
+    fn resolved<B: CodecBackend>(encoder: &Encoder<B>) -> (u8, Vec<(String, f32)>) {
+        let config = encoder.config();
+        let params = config
+            .params
+            .names()
+            .map(|n| (n.to_owned(), config.params.get(n).unwrap()));
+        (config.temporal_layers, params.collect())
+    }
+
+    /// The page's layer choice resolves to the configuration the CLI builds for
+    /// `--preset P [--temporal-layers N]` (nc-cli `params.rs`: the preset, then
+    /// `requested_temporal_layers` over it; `EncoderConfig::temporal_layers` the
+    /// count, 1 without one), so the same choice codes the same stream; without a
+    /// choice it is the CLI without the option (and the C API's 0).
+    #[test]
+    fn a_layer_choice_resolves_as_the_cli_option() {
+        for (name, codec, preset) in [
+            ("h264", Codec::H264, "medium"),
+            ("av1", Codec::Av1, "veryfast"),
+        ] {
+            for request in [None, Some(1), Some(2), Some(3)] {
+                let web = BrowserEncoder::new(
+                    name, 64, 64, 30, 30, 300, preset, None, false, None, None, None, None, request,
+                )
+                .unwrap();
+                let mut params = nc_encoder::preset_params(codec, 1, preset).unwrap();
+                if let Some(count) = request {
+                    params = params.overlaid_with(&nc_encoder::requested_temporal_layers(count));
+                }
+                let cli = EncoderConfig {
+                    codec,
+                    width: 64,
+                    height: 64,
+                    frame_rate: FrameRate { num: 30, den: 1 },
+                    quantizer: 30,
+                    intra_period: 300,
+                    block_log2: block_log2(codec),
+                    key_qp_offset: None,
+                    temporal_layers: request.unwrap_or(1),
+                    signal: nc_encoder::StreamSignal::default(),
+                    params,
+                };
+                let (web_side, cli_side) = match (&web.inner, codec) {
+                    (EncoderKind::H264(encoder), Codec::H264) => (
+                        resolved(encoder),
+                        resolved(&Encoder::<nc_h264::H264Backend>::new(cli).unwrap()),
+                    ),
+                    (EncoderKind::Av1(encoder), Codec::Av1) => (
+                        resolved(encoder),
+                        resolved(&Encoder::<nc_av1::Av1Backend>::new(cli).unwrap()),
+                    ),
+                    _ => unreachable!("the codecs above"),
+                };
+                assert_eq!(web_side, cli_side, "{name} {preset} {request:?}");
+            }
+        }
+    }
 
     /// `rgba` as a source frame (BT.601, the RGBA path) and its packed I420.
     fn source_of(width: usize, height: usize, rgba: &[u8]) -> (SourceFrame, Vec<u8>) {
@@ -1641,6 +1731,7 @@ mod input_tests {
             let make = || {
                 BrowserEncoder::new(
                     codec, width, height, qp, 30, 300, "fast", None, false, None, None, None, None,
+                    None,
                 )
                 .unwrap()
             };
@@ -1678,6 +1769,7 @@ mod input_tests {
                 "fast",
                 Some(overrides.to_owned()),
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -1743,6 +1835,7 @@ mod input_tests {
             "fast",
             Some("spatial.layers=3\nhold.enable=0".to_owned()),
             false,
+            None,
             None,
             None,
             None,
@@ -1849,6 +1942,7 @@ mod input_tests {
             None,
             Some(3),
             None,
+            None,
         )
         .unwrap();
         let mut ksvc_extractors: Vec<nc_av1::Av1StreamExtractor> = (0..3u8)
@@ -1898,6 +1992,7 @@ mod input_tests {
             None,
             None,
             Some(3),
+            None,
             None,
         )
         .unwrap();
@@ -1973,6 +2068,7 @@ mod input_tests {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
             let mut decoder = BrowserDecoder::new(codec).unwrap();
@@ -2009,6 +2105,7 @@ mod input_tests {
                 None,
                 None,
                 Some(3),
+                None,
                 None,
             )
             .unwrap();

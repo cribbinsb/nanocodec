@@ -76,8 +76,8 @@ use nc_common::{Picture, yuv};
 use crate::input::{FrameReader, InputFormat};
 use nc_encoder::{
     Codec, CodecBackend, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType,
-    MICROS_PER_SECOND, ParamOverrides, RateControlConfig, RateControlStats, ScalabilityMode,
-    SessionSwitches, StreamSignal, TimingSignal,
+    MAX_TEMPORAL_LAYERS, MICROS_PER_SECOND, ParamOverrides, RateControlConfig, RateControlStats,
+    ScalabilityMode, SessionSwitches, StreamSignal, TimingSignal,
 };
 use nc_h264::H264Backend;
 use nc_hevc::HevcBackend;
@@ -432,7 +432,9 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             get("--key-qp-offset").as_deref(),
             rate_control.is_some(),
         )?,
-        temporal_layers: parse_temporal_layers(args)?,
+        // Not asked for: the engine's flat setting, under the preset's own
+        // structure (`layers.count` from the preset or the codec wins).
+        temporal_layers: requested_temporal_layers(args)?.unwrap_or(1),
         signal: StreamSignal {
             colour: colour::parse(get)?,
             timing: parse_timing(get("--timing").as_deref(), timestamps.is_some(), codec)?,
@@ -521,19 +523,24 @@ fn parse_scalability(args: &[String]) -> Result<Option<ScalabilityMode>, String>
     })
 }
 
-/// Temporal layer count from `--scalability` or `--temporal-layers` (default 1).
-fn parse_temporal_layers(args: &[String]) -> Result<u8, String> {
+/// The temporal layer count the caller asked for, from `--scalability` or
+/// `--temporal-layers`; `None` when neither names one, so the preset's own
+/// structure applies (`params::overrides_from_args_with_scalability`).
+fn requested_temporal_layers(args: &[String]) -> Result<Option<u8>, String> {
     if let Some(mode) = parse_scalability(args)? {
-        return Ok(mode.temporal_layers());
+        return Ok(Some(mode.temporal_layers()));
     }
     if !args.iter().any(|a| a == "--temporal-layers") {
-        return Ok(1);
+        return Ok(None);
     }
     let value = params::flag_value(args, "--temporal-layers")
         .ok_or_else(|| "missing --temporal-layers".to_string())?;
-    value
-        .parse::<u8>()
-        .map_err(|_| format!("bad value for --temporal-layers: {value}"))
+    match value.parse::<u8>() {
+        Ok(count) if (1..=MAX_TEMPORAL_LAYERS).contains(&count) => Ok(Some(count)),
+        _ => Err(format!(
+            "bad value for --temporal-layers: {value} (expected 1..={MAX_TEMPORAL_LAYERS})"
+        )),
+    }
 }
 
 /// The heuristic parameters (`--preset`, `--still-camera`, `--params`,
@@ -556,6 +563,7 @@ fn encode_params(args: &[String], codec: Codec, fixed_qp: bool) -> Result<ParamO
         codec,
         &named,
         parse_scalability(args)?,
+        requested_temporal_layers(args)?,
     )?;
     // `--intra-refresh N`, `--ltr-interval N`, `--qp` without `--bitrate`
     // and `--psy-rd STRENGTH` stand for parameters, mapped as every front

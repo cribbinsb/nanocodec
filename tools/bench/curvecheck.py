@@ -100,7 +100,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "dev"))
 import report  # noqa: E402
-from nceval import bdj, fairness, retention  # noqa: E402
+from nceval import bdj, fairness, legacy_layers, retention  # noqa: E402
 from nceval.pchip import Pchip  # noqa: E402
 
 DATA = Path.home() / "nanocodec-data"
@@ -868,9 +868,13 @@ def point_jobs(name: str, run: Path, templates: dict, points: dict[tuple, int],
             run_dir, job = templates[(family, kind, clip, rung)]
             check_conditions(job)
             fam = f"{family}~{tag}" + (report.SINGLE_KEY_SUFFIX if kind == SINGLE_KEY else "")
+            # The day's command as this build must run it to code what the day coded
+            # (nceval.legacy_layers); the stored argv stays the job's identity (jobs_digest).
+            argv, translated = legacy_layers.current_argv(job["argv"], job["history_commit"])
             jobs.append({**{k: v for k, v in job.items() if not k.startswith("history_")},
                          "family": fam, "id": f"{name}/{fam}|{clip}|cbr{rung}",
-                         "argv": [f"{{BIN}}/{named}", *job["argv"][1:]],
+                         "argv": [f"{{BIN}}/{named}", *argv[1:]],
+                         **({"argv_recorded": job["argv"]} if translated else {}),
                          "binary_source": str(run / "bin" / named), "binary_sha256": digest,
                          "unit": clip, "unit_order": len(jobs),
                          "baseline_id": job["id"], "baseline_run": str(run_dir)})

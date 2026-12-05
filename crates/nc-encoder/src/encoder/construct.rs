@@ -438,8 +438,8 @@ pub(super) fn rate_mode_settings(params: &ParamOverrides) -> ParamOverrides {
 
 /// The backend's `DEFAULT_PARAMS` that apply to `config`. The backend's
 /// temporal-structure defaults (H.264 Default's gated L1T3) step aside when
-/// the caller sets the structure itself (a layer count above 1: an explicit
-/// `--temporal-layers` keeps the engine's own layer settings) or asks for a
+/// the caller sets the structure itself (a layer count above 1, which front
+/// ends pass with `requested_temporal_layers`) or asks for a
 /// second reference in a codec that cannot signal one beside layers
 /// (`CodecBackend::SECOND_REFERENCE_WITH_LAYERS`).
 /// With `rate.fixed_qp_profile` the backend's `FIXED_QP_PARAMS` follow.
