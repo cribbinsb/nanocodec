@@ -262,26 +262,9 @@ def reduce_cmd(a) -> None:
     write_csv(reduce_capture(Path(a.capture)), Path(a.out))
 
 
-#: Option arms (multi-option study): joint reference-structure and QP-hierarchy designs from
-#: existing parameters. F and L are layer_truth's; these add on top of them.
-OPTION_ARMS = {
-    "F0": ("F", ["rate.cadence_scale=0"]),
-    "F10": ("F", ["rate.cadence_scale=1.0"]),
-    "F20": ("F", ["rate.cadence_scale=2.0"]),
-    "T2": ("L", ["layers.debug_force_layers=2", "layers.debug_force_from=4"]),
-    "T2s": ("L", ["layers.debug_force_layers=2", "layers.debug_force_from=4",
-                  "layers.cbr_base_step_ratio_two=0.35"]),
-    "L3w": ("L", ["layers.cbr_base_step_ratio=0.5"]),
-    "L3s": ("L", ["layers.cbr_base_step_ratio=0.25"]),
-}
-
-
 def arm_params(arm: str) -> list[str]:
     import layer_truth
-    if arm in layer_truth.ARMS:
-        return list(layer_truth.ARMS[arm])
-    base, extra = OPTION_ARMS[arm]
-    return list(layer_truth.ARMS[base]) + extra
+    return list(layer_truth.ARMS[arm])
 
 
 def strip_arm_params(argv: list[str]) -> list[str]:
@@ -292,7 +275,7 @@ def strip_arm_params(argv: list[str]) -> list[str]:
             skip = False
             continue
         if arg == "--param" and (argv[i + 1].startswith("layers.")
-                                 or argv[i + 1].startswith("rate.cadence_scale")):
+                                 or argv[i + 1].startswith("rate.cadence_")):
             skip = True
             continue
         out.append(arg)

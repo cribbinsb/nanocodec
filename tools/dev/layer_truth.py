@@ -49,6 +49,25 @@ ARMS = {
           "layers.adaptive_min_quantizer=0", "layers.adaptive_deep_max_camera_motion=64"],
     "A": [],
 }
+#: Option arms of the multi-option study (docs/handoff/layer-decision-model.md, "Options"):
+#: joint designs of reference structure and QP hierarchy from existing parameters, each on
+#: top of F or L. Every arm states its cadence scale, so a pool_ab candidate coded on top of
+#: another arm's base parameters (the last `--param` wins) is exactly this arm.
+OPTIONS = {
+    "F0": ("F", ["rate.cadence_scale=0"]),
+    "F10": ("F", ["rate.cadence_scale=1.0"]),
+    "F20": ("F", ["rate.cadence_scale=2.0"]),
+    "Fns": ("F", ["rate.cadence_scale=1.4", "rate.cadence_startup_period=0"]),
+    "T2": ("L", ["rate.cadence_scale=1.4", "layers.debug_force_layers=2",
+                 "layers.debug_force_from=4"]),
+    "T2s": ("L", ["rate.cadence_scale=1.4", "layers.debug_force_layers=2",
+                  "layers.debug_force_from=4", "layers.cbr_base_step_ratio_two=0.35"]),
+    "L3w": ("L", ["rate.cadence_scale=1.4", "layers.debug_force_layers=0",
+                  "layers.cbr_base_step_ratio=0.5"]),
+    "L3s": ("L", ["rate.cadence_scale=1.4", "layers.debug_force_layers=0",
+                  "layers.cbr_base_step_ratio=0.25"]),
+}
+ARMS.update({name: ARMS[base] + extra for name, (base, extra) in OPTIONS.items()})
 LOG_KINDS = ("structure", "rate")
 #: Each logged encode's user-space instructions (perf), for the label's CPU term, where the
 #: box allows counting (kernel.perf_event_paranoid at most 2).
@@ -68,7 +87,7 @@ def base_argv(job: dict) -> list[str]:
         if skip:
             skip = False
             continue
-        if arg == "--param" and argv[i + 1].startswith("layers."):
+        if arg == "--param" and argv[i + 1].startswith(("layers.", "rate.cadence_")):
             skip = True
             continue
         out.append(arg)
