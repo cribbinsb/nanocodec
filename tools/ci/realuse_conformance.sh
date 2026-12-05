@@ -111,8 +111,16 @@ RESIZE_CASES=(
 
 # Loss recovery: the frame given to --simulate-loss is reported lost and
 # left out of the stream and the reconstruction; every decoder must decode
-# the rest exactly, and the frame after the loss must be of the given type.
-# With a long-term reference the recovery frame is an inter frame. With two
+# the rest exactly, the reconstruction must hold one frame fewer, the rate log
+# must show the lost frame coded, and the frame after the loss must be of the
+# given type. Flat (layers.count=1) and without a long-term reference it is a
+# key frame. A "disposable" lost frame is one no frame references: its loss
+# needs no repair, so the reconstruction must equal the uninterrupted one
+# without that frame. H.264's default (gated L1T3) codes this source layered
+# since 45eff5c99, frame 9 on its top layer (nal_ref_idc 0): pinned here, so
+# a preset change that moves it shows as a failure to re-pin; the other
+# codecs code it flat. With a long-term reference the recovery frame is an
+# inter frame. With two
 # fixed temporal layers frame 10 is a T0 frame (recovered from the LTR
 # marked at frame 8) and frame 9 a T1 frame, whose loss needs no recovery
 # at all; the adaptive structure (the default) may code either flat. With
@@ -121,12 +129,14 @@ LOST=9
 L1T2="--temporal-layers 2 --param layers.adaptive=0"
 L1T3="--temporal-layers 3 --param layers.adaptive=0"
 LOSS_CASES=(
-  "all|--simulate-loss $LOST --bitrate 300|Key"
+  "all|--param layers.count=1 --simulate-loss $LOST --bitrate 300|Key"
+  "h264|--simulate-loss $LOST --bitrate 300|Inter|disposable"
+  "hevc vvc av1 vp9 av2|--simulate-loss $LOST --bitrate 300|Key"
   "all|--ltr-interval 4 --simulate-loss $LOST --bitrate 300|Inter"
   "all|$L1T2 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
   "all|--temporal-layers 2 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
   "all|$L1T3 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
-  "all|$L1T2 --simulate-loss $LOST --bitrate 300|Inter"
+  "all|$L1T2 --simulate-loss $LOST --bitrate 300|Inter|disposable"
 )
 
 # Second reference (refs.second, engine second_reference.rs): the last
@@ -296,17 +306,34 @@ stream_path() {
   esac
 }
 
+# Encode codec $1 into stream $2 and reconstruction $3 with "${@:4}" as extra flags.
+encode() {
+  local codec=$1 stream=$2 recon=$3 q
+  shift 3
+  case $codec in h264) q=30 ;; hevc | vvc) q=32 ;; av1 | vp9) q=120 ;; av2) q=140 ;; esac
+  "$NANOCODEC" encode --codec "$codec" --input "${SRC:-$WORK/src.yuv}" --width "$W" --height "$H" \
+    --fps 30 --qp "$q" --frames "$FRAMES" --intra-period "$PERIOD" "$@" \
+    --output "$stream" --recon "$recon"
+}
+
+# Whether reconstruction $2 is reconstruction $1 with frame $3 (from 0) left out.
+is_without_frame() {
+  python3 - "$1" "$2" "$3" "$((W * H * 3 / 2))" <<'PY'
+import sys
+full, lossy = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read()
+frame, size = int(sys.argv[3]), int(sys.argv[4])
+sys.exit(0 if full[:frame * size] + full[(frame + 1) * size:] == lossy else 1)
+PY
+}
+
 # Encode with "$@" as extra flags, then check every decoder against the
 # reconstruction; prints the status (PASS or FAIL(decoder)).
 encode_and_check() {
   local codec=$1
   shift
-  local q stream
-  case $codec in h264) q=30 ;; hevc | vvc) q=32 ;; av1 | vp9) q=120 ;; av2) q=140 ;; esac
+  local stream
   stream=$(stream_path "$codec")
-  "$NANOCODEC" encode --codec "$codec" --input "${SRC:-$WORK/src.yuv}" --width "$W" --height "$H" \
-    --fps 30 --qp "$q" --frames "$FRAMES" --intra-period "$PERIOD" "$@" \
-    --output "$stream" --recon "$WORK/recon.yuv"
+  encode "$codec" "$stream" "$WORK/recon.yuv" "$@"
   local want status=PASS
   want=$(md5 "$WORK/recon.yuv")
   for dec in $(standard_decode "$codec" "$stream"); do
@@ -402,13 +429,23 @@ for codec in "${CODECS[@]}"; do
     printf '%-5s %-77s %s\n' "$codec" "$flags" "$status"
   done
   for entry in "${LOSS_CASES[@]}"; do
-    IFS='|' read -r codecs flags recovery <<<"$entry"
+    IFS='|' read -r codecs flags recovery kind <<<"$entry"
     [[ $codecs == all || " $codecs " == *" $codec "* ]] || continue
     # shellcheck disable=SC2086 # flags are intentionally word-split
     status=$(encode_and_check "$codec" $flags --rate-log "$WORK/rate.csv")
     lost=$(sed -n 's/.*--simulate-loss \([0-9]*\).*/\1/p' <<<"$flags")
     got=$(awk -F, -v f=$((lost + 1)) '$1 == f { print $2 }' "$WORK/rate.csv")
+    coded=$(awk -F, -v f="$lost" '$1 == f && ($2 == "Key" || $2 == "Inter")' "$WORK/rate.csv" | wc -l)
+    bytes=$(stat -c %s "$WORK/recon.yuv")
+    [[ $status != PASS || $coded == 1 ]] || status="FAIL(lost frame $lost coded $coded times)"
+    [[ $status != PASS || $bytes == $(((FRAMES - 1) * W * H * 3 / 2)) ]] ||
+      status="FAIL(reconstruction of $bytes bytes, not $((FRAMES - 1)) frames)"
     [[ $status != PASS || $got == "$recovery" ]] || status="FAIL(recovery frame $got)"
+    if [[ $status == PASS && $kind == disposable ]]; then
+      # shellcheck disable=SC2086 # flags are intentionally word-split
+      encode "$codec" "$WORK/whole.bin" "$WORK/whole.yuv" ${flags/--simulate-loss $lost/}
+      is_without_frame "$WORK/whole.yuv" "$WORK/recon.yuv" "$lost" || status="FAIL(not disposable)"
+    fi
     [[ $status == PASS ]] || failures=$((failures + 1))
     printf '%-5s %-65s %-5s %s\n' "$codec" "$flags" "$got" "$status"
   done
