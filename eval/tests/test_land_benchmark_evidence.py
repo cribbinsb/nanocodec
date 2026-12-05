@@ -207,8 +207,8 @@ def test_one_clip_at_plus_12_is_refused_naming_it(gate):
     record(gate, tree, curvecheck_json(gate, tree, worse={("fast", clip): 12.0}))
     [result] = land(gate, [tree])
     assert result.returncode != 0
-    assert "nanocodec-h264@fast rung 500 J proven worse than +10 % (at least +12.00 %)" in \
-        result.stdout
+    assert "nanocodec-h264@fast rung 500 J +12.00 % (interpolated between main's own points), " \
+        "above +10 %" in result.stdout
     assert landed(gate) == "base"
 
 
@@ -228,7 +228,7 @@ def test_one_metric_at_one_rate_point_is_refused(gate):
     record(gate, tree, curvecheck_json(gate, tree, metric={("fast~k600", clip): 16.0}))
     [result] = land(gate, [tree])
     assert result.returncode != 0
-    assert f"h264 {clip} nanocodec-h264@fast~k600 rung 500 psnr_yuv proven worse than +15 %" \
+    assert f"h264 {clip} nanocodec-h264@fast~k600 rung 500 psnr_yuv +16.00 % (interpolated" \
         in result.stdout
 
 
@@ -473,19 +473,29 @@ def psnr_only(monkeypatch):
 
 
 def test_the_pair_comes_from_mains_own_points(psnr_only):
-    """Coordinator 2026-12-05: candidate against main's own coded points, not the stored
-    curve's range: interpolated between main's points, bounded outside them."""
+    """Coordinator 2026-12-05: candidate against main's own coded points, by the benchmark's
+    envelope and interpolation; outside them only the monotone bounds (Astra, 4th review)."""
     cc = psnr_only
     main = [coded(500, 500.0, 36.0), coded(300, 300.0, 34.0)]
     inside = cc.direct_metric(coded(500, 480.0, 35.0), main, "psnr_yuv")
-    at = 10 ** ((2.477121 + 2.698970) / 2)  # main's log rate halfway in quality
-    assert inside["j"] == pytest.approx(100 * (480 / at - 1), abs=0.01)
+    assert inside["j"] is not None and inside["low"] == inside["high"] == inside["j"]
     better = cc.direct_metric(coded(500, 500.0, 36.5), main, "psnr_yuv")
-    assert better["j"] is None and better["high"] <= 0  # at least as good at no more rate
-    worse = cc.direct_metric(coded(500, 500.0, 33.0), main, "psnr_yuv")
-    assert worse["j"] is None and worse["low"] > 0 and worse["high"] is not None  # secant
+    assert better["j"] is None and better["low"] is None and better["high"] <= 0
+    # Astra's first counterexample: below main's worst point there is no upper bound (a main
+    # point at (33, 180) would make it +22 %): no concavity is assumed
+    below = cc.direct_metric(coded(300, 220.0, 33.0), main, "psnr_yuv")
+    assert below["high"] is None and below["low"] == pytest.approx(100 * (220 / 300 - 1))
     alone = cc.direct_metric(coded(500, 500.0, 35.9), main[:1], "psnr_yuv")
-    assert alone["high"] is None  # below main's only point: unbounded
+    assert alone["high"] is None and alone["low"] == pytest.approx(0.0)
+
+
+def test_a_dominated_main_point_never_yields_an_interpolation(psnr_only):
+    """Astra's second counterexample (4th review): main (34, 600) is dominated by (36, 300);
+    the candidate (35, 380) costs at least +26.67 % on the envelope."""
+    cc = psnr_only
+    main = [coded(800, 600.0, 34.0), coded(300, 300.0, 36.0), coded(1200, 800.0, 38.0)]
+    found = cc.direct_metric(coded(500, 380.0, 35.0), main, "psnr_yuv")
+    assert found["j"] is None and found["low"] == pytest.approx(100 * (380 / 300 - 1))
 
 
 def test_main_alone_is_coded_below_where_a_pair_has_no_upper_bound(psnr_only):
@@ -498,7 +508,22 @@ def test_main_alone_is_coded_below_where_a_pair_has_no_upper_bound(psnr_only):
                 "ladders": {("nanocodec-h264@fast", cc.KEYED, "c"): [300, 500, 800]}}
     key = ("nanocodec-h264@fast", cc.KEYED, "c")
     assert cc.pending_support(result, manifest, {key: {500}}) == {key: 300}
-    assert cc.pending_support(result, manifest, {key: {300, 500}}) == {}  # no rung below
+    # past the ladder's foot, a diagnostic rate below it
+    assert cc.pending_support(result, manifest, {key: {300, 500}}) == {
+        key: int(300 * cc.DIAGNOSTIC_FACTOR)}
+
+
+def test_a_diagnostic_point_is_the_foot_job_at_a_scaled_rate(psnr_only):
+    cc = psnr_only
+    foot = {"id": "f|c|cbr300", "kbps": 178, "rung": 300,
+            "argv": ["{BIN}/nanocodec", "--bitrate", "178", "--peak-bitrate", "178", "--frames",
+                     "178"]}
+    templates = {("f", "key", "c", 300): (Path("/run"), foot),
+                 ("f", "key", "c", 500): (Path("/run"), {**foot, "rung": 500})}
+    _, job = cc.diagnostic_template(templates, ("f", "key", "c"), 180)
+    assert job["kbps"] == 107 and job["rung"] == 180
+    assert job["argv"] == ["{BIN}/nanocodec", "--bitrate", "107", "--peak-bitrate", "107",
+                           "--frames", "178"]
 
 
 def test_main_changing_the_clip_subset_or_a_judging_tool_invalidates_the_record(gate):

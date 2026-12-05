@@ -395,6 +395,9 @@ def judged(what: str, low: float | None, high: float | None, limit: float) -> st
     """Why `what` (an interval) is not proven at most `limit`, or None."""
     if high is not None and high <= limit:
         return None
+    if low is not None and low == high:
+        return (f"{what} {low:+.2f} % (interpolated between main's own points), above "
+                f"+{limit:g} %")
     if low is not None and low > limit:
         return f"{what} proven worse than +{limit:g} % (at least {low:+.2f} %)"
     shown = f"[{'-inf' if low is None else f'{low:+.2f}'}, " \

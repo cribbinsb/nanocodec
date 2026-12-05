@@ -680,10 +680,11 @@ the complete plan (`curvecheck.py expected`: every clip, preset, key schedule an
 approved baseline), whose commits are not exactly HEAD and the merge base, or whose binaries
 are not the build cache's builds of them. *Tail rule* (constants at the top of the tool), on
 every coded rung (a follow-up adds evidence, never replaces the drawn rung's): each pair is
-the candidate's rate over main's at equal quality from the two builds' own points in the run
-(interpolated between main's points; outside them only proven bounds: dominance, and with two
-points the concave secant; curvecheck codes main alone at a neighbouring rung where a pair has
-no upper bound; exactly 0 for identical latest successful streams), judged by its upper bound:
+the candidate's rate over main's at equal quality from the two builds' own points in the run,
+by the benchmark's envelope and interpolation (between main's points an estimate; outside them
+only the monotone bound, no curve shape assumed; where a pair has no upper bound curvecheck
+codes main alone below the candidate's quality: the rung below, past the ladder's foot a
+diagnostic rate; exactly 0 for identical latest successful streams), judged by its upper bound:
 no rung's J above +10 %, no clip above +5 % in two or more families, no single metric above
 +15 % at one rung, mean over clip-family observations at most +0.5 %. A proven breach is named
 as one; a pair whose interval straddles a limit, or a malformed one, is unresolved and

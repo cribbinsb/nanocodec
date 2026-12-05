@@ -157,7 +157,10 @@ BOX_MINUTES_PER_1000 = {"veryfast": 1.0, "faster": 1.5, "fast": 2.0, "medium": 2
 MIN_BOX_MINUTES = 10
 #: Rounds of main-only support rungs (pending_support): each adds the rung below main's
 #: lowest for the clips still without a bounded pair.
-SUPPORT_ROUNDS = 2
+SUPPORT_ROUNDS = 3
+#: Past the ladder's foot, main's support point is coded at this fraction of its lowest rate
+#: (a diagnostic rate, not a benchmark rung: it only bounds main's curve below).
+DIAGNOSTIC_FACTOR = 0.6
 JUSTIFY = ("curvecheck: one point per held-out history clip against the stored curves, the "
            "regression guard before a stream-changing landing (quality only, untimed)")
 FAMILY_RE = re.compile(r"^(nanocodec-[a-z0-9]+@[a-z]+)~([^~]+)(~k600)?$")
@@ -635,41 +638,31 @@ def quality_rate(point: dict, metric: str) -> tuple[float, float] | None:
 
 def direct_metric(cand: dict, main: list[dict], metric: str) -> dict:
     """The candidate point's rate over main's at equal quality on `metric` (%), from MAIN'S
-    OWN coded points of the same clip and window (the drawn rung and any follow-up), never the
-    stored history curve: between two of main's points, main's log rate is interpolated
-    linearly in quality; above main's best point main needs at least that point's rate there
-    (quality rises with rate), so the figure has only an upper bound; below its worst, only a
-    lower bound. `low`/`high` are the proven bounds (None: unbounded that way)."""
+    OWN coded points of the same clip and window (the drawn rung, any follow-up and support
+    rungs), never the stored history curve, by the benchmark's own rules: main's points go
+    through the benchmark envelope (a point another dominates is dropped: nceval.bdj.rd_curve)
+    and the benchmark's interpolation (`metric_distance`, PCHIP in log rate). Between main's
+    points that is the figure (an interpolated estimate); outside them only the monotone bound
+    (quality rises with rate, nothing more is assumed: 4th external review, 2026-12-05): above
+    main's best quality main needs at least that point's rate (an upper bound on the penalty),
+    below its worst at most that point's (a lower bound). One envelope point gives the same
+    two bounds. `low`/`high` None: unbounded that way."""
     none = {"j": None, "low": None, "high": None}
-    own = quality_rate(cand, metric)
-    sides = sorted(q for q in (quality_rate(p, metric) for p in main) if q is not None)
-    if own is None or not sides:
+    if quality_rate(cand, metric) is None:
         return none
-    q, rate = own
-    for (q1, r1), (q2, r2) in zip(sides, sides[1:]):
-        if q1 <= q <= q2 and q2 > q1:
-            at = math.log10(r1) + (q - q1) * (math.log10(r2) - math.log10(r1)) / (q2 - q1)
-            pct = 100 * (rate / 10 ** at - 1)
-            return {"j": pct, "low": pct, "high": pct}
-    def secant(a: tuple[float, float], b: tuple[float, float]) -> float | None:
-        """The rate where the line through main's points a and b (quality against log rate)
-        reaches quality q; on a concave curve (diminishing returns) the curve lies below the
-        line outside [a, b], so main needs AT LEAST this rate for q there."""
-        (qa, ra), (qb, rb) = a, b
-        if qb <= qa or rb <= ra:
-            return None
-        return 10 ** (math.log10(ra) + (q - qa) * (math.log10(rb) - math.log10(ra)) / (qb - qa))
-    # dominance, from any of main's points (quality rises with rate): main needs at least
-    # rm for a quality at or above qm, and at most rm for one at or below it
-    high = [100 * (rate / rm - 1) for qm, rm in sides if qm <= q]
-    low = [100 * (rate / rm - 1) for qm, rm in sides if qm >= q]
-    if q > sides[-1][0] and len(sides) > 1:  # above main's best: the concave secant's rate
-        need = secant(sides[-2], sides[-1])
-        high += [100 * (rate / need - 1)] if need else []
-    if q < sides[0][0] and len(sides) > 1:  # below main's worst: the same, downwards
-        need = secant(sides[0], sides[1])
-        high += [100 * (rate / need - 1)] if need else []
-    return {"j": None, "low": max(low) if low else None, "high": min(high) if high else None}
+    try:
+        found = metric_distance(main, cand, metric)
+        return {"j": found["pct"], "low": found["low"], "high": found["high"]}
+    except bdj.NoBd:
+        pass  # fewer than two envelope points: the monotone bounds of the one there is
+    q, rate = quality_rate(cand, metric)
+    sides = [s for s in (quality_rate(p, metric) for p in main) if s is not None]
+    if not sides:
+        return none
+    qm, rm = max(sides, key=lambda s: (s[0], -s[1]))  # the envelope's single point
+    pct = 100 * (rate / rm - 1)
+    return {"j": pct if q == qm else None, "low": pct if q <= qm else None,
+            "high": pct if q >= qm else None}
 
 
 def combine_bounds(figures: list[dict], mean) -> dict:
@@ -798,8 +791,8 @@ def pending_support(result: dict, manifest: dict, main_rungs: dict[tuple, set[in
     """{(family, kind, clip): rung} MAIN alone is coded at, in a paired run: for every clip a
     paired figure of which has no upper bound (the candidate's quality below main's lowest
     coded point, so main's rate there is unknown), the ladder rung below main's lowest coded
-    one, or, at the ladder's foot, the one above its only point; with two points main's
-    curve brackets or bounds the candidate's quality (direct_metric). Main only: a candidate
+    one, or past the ladder's foot a diagnostic rate below it (iterated, SUPPORT_ROUNDS, until
+    main's points bracket the candidate's quality: direct_metric). Main only: a candidate
     point there would be one more figure to pair."""
     out = {}
     for (family, kind), by_clip in manifest["picks"].items():
@@ -812,11 +805,10 @@ def pending_support(result: dict, manifest: dict, main_rungs: dict[tuple, set[in
             ladder = manifest["ladders"][(family, kind, clip)]
             if not unbounded or not coded:
                 continue
-            # below main's lowest point; at the ladder's foot, above its highest (two points
-            # give the concave secant's bound below the lower one)
-            extra = lower_rung(min(coded), ladder)
-            if extra is None and len(coded) == 1:
-                extra = min((r for r in ladder if r > max(coded)), default=None)
+            # a main point BELOW the candidate's quality: the ladder rung below main's lowest,
+            # past the ladder's foot a diagnostic rate (DIAGNOSTIC_FACTOR of main's lowest)
+            extra = lower_rung(min(coded), ladder) or \
+                int(min(coded) * DIAGNOSTIC_FACTOR)
             if extra is not None:
                 out[(family, kind, clip)] = extra
     return out
@@ -1000,6 +992,42 @@ def templates_of(baseline: str) -> dict[tuple, tuple[Path, dict]]:
     return out
 
 
+#: The command flags that carry a CBR point's rate (fairness record: --bitrate {KBPS}
+#: --peak-bitrate {KBPS}).
+RATE_FLAGS = ("--bitrate", "--peak-bitrate")
+
+
+def diagnostic_template(templates: dict, key: tuple, rung: int) -> tuple[Path, dict]:
+    """A main-only support point below the ladder's foot (pending_support): the foot's job,
+    its rate scaled by rung / foot rung, the same command otherwise."""
+    foot = min(r for (*k, r) in templates if tuple(k) == key)
+    run_dir, job = templates[(*key, foot)]
+    kbps = max(1, round(job["kbps"] * rung / foot))
+    argv = list(job["argv"])
+    for i, arg in enumerate(argv[:-1]):
+        if arg in RATE_FLAGS:
+            argv[i + 1] = str(kbps)
+    return run_dir, {**job, "argv": argv, "kbps": kbps, "rung": rung,
+                     "id": f"{job['id']}~diagnostic{rung}"}
+
+
+def support_rungs(value: int | list[int]) -> list[int]:
+    """A manifest's support entry: a list of rungs (one rung in runs of 2026-12-05 morning)."""
+    return [value] if isinstance(value, int) else list(value)
+
+
+def with_support(manifest: dict, run: Path) -> dict:
+    """The manifest with main's support rungs (the run manifest's "support", diagnostic rates
+    below the ladder's foot included) in its ladders: what main's points are viewed with."""
+    record = json.loads((run / MANIFEST).read_text())
+    ladders = {k: list(v) for k, v in manifest["ladders"].items()}
+    for joined, rungs in record.get("support", {}).items():
+        family, kind, clip = joined.split("|")
+        ladders[(family, kind, clip)] = sorted(set(ladders.get((family, kind, clip), [])) |
+                                               set(support_rungs(rungs)))
+    return {**manifest, "ladders": ladders}
+
+
 def point_jobs(name: str, run: Path, templates: dict, points: dict[tuple, int],
                builds: dict[str, str]) -> list[dict]:
     """The jobs coding `points` ({(family, kind, clip): rung}) with each build ({tag: SHA-256}):
@@ -1008,7 +1036,8 @@ def point_jobs(name: str, run: Path, templates: dict, points: dict[tuple, int],
     for tag, digest in builds.items():
         named = f"nanocodec-{tag}"
         for (family, kind, clip), rung in sorted(points.items()):
-            run_dir, job = templates[(family, kind, clip, rung)]
+            run_dir, job = templates.get((family, kind, clip, rung)) or \
+                diagnostic_template(templates, (family, kind, clip), rung)
             check_conditions(job)
             fam = f"{family}~{tag}" + (report.SINGLE_KEY_SUFFIX if kind == SINGLE_KEY else "")
             # The day's command as this build must run it to code what the day coded
@@ -1096,9 +1125,14 @@ def add_followups(run: Path, name: str, baseline: str, followups: dict,
         job["unit_order"] = len(jobs) + i
     (run / "jobs.json").write_text(json.dumps(jobs + new, indent=0) + "\n")
     record = json.loads((run / MANIFEST).read_text())
-    kept = {tuple(k.split("|")): r for k, r in record.get(field, {}).items()} \
-        if field == "support" else {}
-    record[field] = {"|".join(k): r for k, r in sorted({**kept, **followups}.items())}
+    if field == "support":  # every round's rungs kept: {key: [rungs]}
+        support = {k: support_rungs(v) for k, v in record.get(field, {}).items()}
+        for key, rung in followups.items():
+            joined = "|".join(key)
+            support[joined] = sorted(set(support.get(joined, [])) | {rung})
+        record[field] = dict(sorted(support.items()))
+    else:
+        record[field] = {"|".join(k): r for k, r in sorted(followups.items())}
     (run / MANIFEST).write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
 
 
@@ -1323,7 +1357,8 @@ def run(a) -> dict:
     result, base, followups = None, None, {}
 
     def judged() -> dict:
-        sides = {tag: views(side, manifest) for tag, side in run_points(run_dir, builds).items()}
+        sides = {tag: views(side, with_support(manifest, run_dir) if tag == "main" else manifest)
+                 for tag, side in run_points(run_dir, builds).items()}
         return judge(base, sides["cand"], manifest, a.limit_pct, sides.get("main"), followups,
                      identical_streams(run_dir, builds))
 
@@ -1341,7 +1376,7 @@ def run(a) -> dict:
         for _ in range(SUPPORT_ROUNDS if "main" in builds else 0):
             main_rungs: dict[tuple, set[int]] = defaultdict(set)
             for (family, kind, clip, _w), curve in views(
-                    run_points(run_dir, builds)["main"], manifest).items():
+                    run_points(run_dir, builds)["main"], with_support(manifest, run_dir)).items():
                 main_rungs[(family, kind, clip)].update(p["rung"] for p in curve)
             support = pending_support(result, manifest, main_rungs)
             if not support:
