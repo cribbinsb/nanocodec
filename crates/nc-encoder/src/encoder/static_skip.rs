@@ -1044,10 +1044,10 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Whether the refined fast path is on for this coding's settings: its
     /// switch (`decision.refined_skip`) on a codec whose neighbour lookup
-    /// it can read (`CodecBackend::tracks_coded_copies`).
+    /// it can read (`CodecBackend::CODED_COPIES`).
     #[inline]
     pub(super) fn refined_switch(&self) -> bool {
-        self.frame_decision_params.refined_skip >= 0.5 && self.backend.tracks_coded_copies()
+        self.frame_decision_params.refined_skip >= 0.5 && B::CODED_COPIES.provided()
     }
 
     /// of the test, asked before anything is computed for the block.

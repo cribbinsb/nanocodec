@@ -52,6 +52,13 @@ impl CodecBackend for Vp9Backend {
     const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "compound prediction pairs the fixed reference with a variable one, never itself (VP9 §6.4.17)",
     );
+    /// Not implemented: the lookup from the codec's own block record is on
+    /// `work/fastpath-5` (8e2afde68), off because the refined evidence costs more
+    /// than it saves at the large-block codecs' fast rungs (`frame_cost`,
+    /// 2026-12-05); the early skip test decides here.
+    const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: the coded-copy lookup (work/fastpath-5); the early skip test decides",
+    );
     const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "not implemented: PARTITION_HORZ and PARTITION_VERT leaves (VP9 §6.4.3); codec-hook-inventory-2026-12-04.md tool families",
     );

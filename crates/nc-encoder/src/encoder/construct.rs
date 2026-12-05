@@ -138,7 +138,7 @@ impl<B: CodecBackend> Encoder<B> {
             let analyzer = backend
                 .supports_inter()
                 .then(|| {
-                    let reads = (structure.reads_repeats(), backend.tracks_coded_copies());
+                    let reads = (structure.reads_repeats(), B::CODED_COPIES.provided());
                     frame_analyzer(&picture, slots, reads)
                 })
                 .flatten();
@@ -716,7 +716,7 @@ pub(super) fn configured_cadence(config: &EncoderConfig) -> QpCadence {
 /// and each spatial layer have one, matched against the reconstructions
 /// in that layer's own reference pool.
 /// `refined_capable`: whether the codec can run the refined fast path
-/// (`CodecBackend::tracks_coded_copies`).
+/// (`CodecBackend::CODED_COPIES`).
 pub(super) fn frame_analyzer(
     config: &EncoderConfig,
     slots: usize,

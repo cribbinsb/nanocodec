@@ -528,6 +528,13 @@ pub trait CodecBackend {
     /// refused without it.
     const PRIMARY_PAIR: Support;
 
+    /// Whether the backend answers [`CodecBackend::coded_zero_copy`] from its
+    /// own record of its coded blocks. The refined fast path
+    /// (`decision.refined_skip`) runs only where it is provided; elsewhere the
+    /// switch is inert and the codec keeps its early skip test, a whole path
+    /// of its own (not refused: no setting is left without a decision).
+    const CODED_COPIES: Support;
+
     /// Whether the current inter frame supports low-delay bi-prediction from
     /// the primary reference at two vectors ([`ReferenceChoice::PrimaryPair`];
     /// HEVC/VVC generalised B slices). The engine tries it only with
@@ -1205,21 +1212,11 @@ pub trait CodecBackend {
     /// vector prediction keeps one) at any time until the coding ends;
     /// false where it is not coded yet. The refined fast path's neighbour
     /// test (`decision::refined_static`) reads it: the engine keeps no copy
-    /// of that state. The default reports no copies, which is always
-    /// correct (no refined block with a coded neighbour is accepted).
+    /// of that state. Read only where [`CodecBackend::CODED_COPIES`] is
+    /// provided.
     fn coded_zero_copy(&self, unit: &Block) -> bool {
         let _ = unit;
-        false
-    }
-
-    /// Whether [`CodecBackend::coded_zero_copy`] answers from the codec's
-    /// record: the refined fast path (`decision.refined_skip`) runs only on
-    /// a codec that says so, and elsewhere the switch is inert (its early
-    /// test stays). The default false keeps a codec without the lookup from
-    /// running the fast path on an always-false neighbour test (review,
-    /// 2026-12-05: at a picture's top-left corner no neighbour is asked).
-    fn tracks_coded_copies(&self) -> bool {
-        false
+        unreachable_hook("coded_zero_copy", Self::CODED_COPIES)
     }
 
     /// Whether the [`CodecBackend::encode_block`] just made of inter `block`

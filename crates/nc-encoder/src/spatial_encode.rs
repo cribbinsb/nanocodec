@@ -234,7 +234,7 @@ fn spatial_layer_state<B: CodecBackend>(
     let analyzer = backend
         .supports_inter()
         .then(|| {
-            let reads = (reads_repeats, backend.tracks_coded_copies());
+            let reads = (reads_repeats, B::CODED_COPIES.provided());
             frame_analyzer(&layer_cfg, pool_slots, reads)
         })
         .flatten();

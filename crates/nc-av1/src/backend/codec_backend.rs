@@ -65,6 +65,13 @@ impl CodecBackend for Av1Backend {
     const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "compound prediction pairs two distinct references (AV1 §5.11.25 read_ref_frames)",
     );
+    /// Not implemented: the lookup from the codec's own block record is on
+    /// `work/fastpath-5` (8e2afde68), off because the refined evidence costs more
+    /// than it saves at the large-block codecs' fast rungs (`frame_cost`,
+    /// 2026-12-05); the early skip test decides here.
+    const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: the coded-copy lookup (work/fastpath-5); the early skip test decides",
+    );
     const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Provided;
 
     // Answers that are this codec's syntax facts (no trait defaults:

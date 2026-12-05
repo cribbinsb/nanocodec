@@ -42,6 +42,8 @@ impl CodecBackend for H264Backend {
     const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "the subset codes P slices only: no B-slice bi-prediction (H.264 §7.4.3 slice_type)",
     );
+    /// The macroblock records (`mbs`) answer `coded_zero_copy`.
+    const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Provided;
     const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "16x8 and 8x16 macroblock partitions are coded through sub_block_motion, not as engine leaves (H.264 §7.4.5 mb_type)",
     );
@@ -548,10 +550,6 @@ impl CodecBackend for H264Backend {
     /// as it is coded.
     fn coded_zero_copy(&self, unit: &Block) -> bool {
         self.copied_reference(unit)
-    }
-
-    fn tracks_coded_copies(&self) -> bool {
-        true
     }
 
     fn copied_reference(&self, block: &Block) -> bool {

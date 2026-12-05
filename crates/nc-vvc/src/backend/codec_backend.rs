@@ -35,6 +35,13 @@ impl CodecBackend for VvcBackend {
     const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
         "not implemented: generalised-B bi-prediction from one picture (H.266 §7.4.11.7); codec-hook-inventory-2026-12-04.md tool families",
     );
+    /// Not implemented: the lookup from the codec's own block record is on
+    /// `work/fastpath-5` (8e2afde68), off because the refined evidence costs more
+    /// than it saves at the large-block codecs' fast rungs (`frame_cost`,
+    /// 2026-12-05); the early skip test decides here.
+    const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: the coded-copy lookup (work/fastpath-5); the early skip test decides",
+    );
     const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Provided;
 
     // Answers that are this codec's syntax facts (no trait defaults:

@@ -35,8 +35,11 @@ struct SkipVectorStub {
 impl CodecBackend for SkipVectorStub {
     type LeafChoices = ();
 
+    const COMPOUND: crate::Support = crate::Support::Unsupported("test backend");
+    const PRIMARY_PAIR: crate::Support = crate::Support::Unsupported("test backend");
+    const CODED_COPIES: crate::Support = crate::Support::Provided;
+
     crate::test_backend::inert_hooks!(
-        families,
         square,
         filters,
         stream,
@@ -108,9 +111,10 @@ impl CodecBackend for SkipVectorStub {
     fn use_light_params(&mut self, light: bool) {
         self.light = light;
     }
-    // The refined fast path runs only on a codec with the neighbour lookup.
-    fn tracks_coded_copies(&self) -> bool {
-        true
+    // The refined fast path runs only on a codec with the neighbour lookup:
+    // the stub records no coded blocks, so none is a copy.
+    fn coded_zero_copy(&self, _: &Block) -> bool {
+        false
     }
 
     fn skip_vector(&mut self, _: &Block, _: usize) -> Option<Mv> {
