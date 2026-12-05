@@ -519,8 +519,10 @@ def curvetail(results: list[Path]) -> dict:
     for spec in results:
         codec, _, path = str(spec).partition("=")
         result = json.loads(Path(path).read_text())
-        records = Path(result.get("run", "")) / "series" / localscreen.SERIES / "encodes.jsonl"
-        identical = chunk_tail.identical_pairs(localscreen.read_records(records))
+        run = Path(result.get("run", ""))
+        jobs = json.loads((run / "jobs.json").read_text()) if (run / "jobs.json").exists() else []
+        identical = chunk_tail.identical_pairs(result, jobs, localscreen.read_records(
+            run / "series" / localscreen.SERIES / "encodes.jsonl"))
         got, lacking = chunk_tail.curvecheck_cells(result, codec, identical)
         cells += got
         missing.update({f"{codec} {k}": why for k, why in lacking.items()})

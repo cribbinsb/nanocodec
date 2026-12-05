@@ -107,26 +107,46 @@ def coverage(class_clips: dict[str, int], rule: TailRule = TAIL) -> dict[str, st
             for name, n in sorted(class_clips.items())}
 
 
-def identical_pairs(encodes: list[dict]) -> set[tuple[str, str]]:
-    """{(family without the arm suffix, clip)} whose candidate and main streams are byte-equal at
-    every rate both coded (curve-check run records: ids `RUN/FAMILY|CLIP|RATE`, families
-    `nanocodec-C@R~cand[~kN]` / `~main`): there the paired change is exactly 0, even where the
-    curve check could not place a point on the baseline curve."""
-    streams: dict[tuple[str, str, str], dict[str, str]] = {}
-    for record in encodes:
-        sha = record.get("stream_sha256")
-        if not sha:
+def identical_pairs(result: dict, jobs: list[dict], encodes: list[dict]
+                    ) -> set[tuple[str, str]]:
+    """{(family, clip)} the curve check proves byte-identical between the candidate and main at
+    every planned rate, where the paired change is exactly 0 even without a point on the
+    baseline curve.
+
+    The producer's own verified identity comes first: a clip whose `paired_points` all carry
+    `identical: True` (tools/bench/curvecheck.py binds them to the builds). For an older result
+    without them, a planned rate counts only when the LAST record of each arm's planned job
+    itself succeeded (status 0, a stream hash), was coded by that arm's manifest binary
+    (`candidate_sha256` / `main_sha256`) and matches its counterpart; a failed retry after an
+    identical stream leaves the pair unresolved (review 2026-12-05)."""
+    out: set[tuple[str, str]] = set()
+    for family, data in result.get("families", {}).items():
+        for clip, entry in data.get("clips", {}).items():
+            points = entry.get("paired_points")
+            if points and all(q.get("identical") is True for q in points):
+                out.add((family, clip))
+    if any(e.get("paired_points") is not None for d in result.get("families", {}).values()
+           for e in d.get("clips", {}).values()):
+        return out  # the producer states identity: nothing is inferred from records
+    builds = {"~cand": result.get("candidate_sha256"), "~main": result.get("main_sha256")}
+    last = {r["id"]: r for r in encodes if "id" in r}
+    planned: dict[tuple[str, str], dict[str, dict[str, str | None]]] = {}
+    for job in jobs:
+        family, clip, rate = job["id"].split("/", 1)[1].split("|")
+        arm = next((a for a in builds if a in family), None)
+        if arm is None:
             continue
-        family, clip, rate = record["id"].split("/", 1)[1].split("|")
-        for arm in ("~cand", "~main"):
-            if arm in family:
-                key = (family.replace(arm, "", 1), clip, rate)
-                streams.setdefault(key, {})[arm] = sha
-    by_cell: dict[tuple[str, str], bool] = {}
-    for (family, clip, _), arms in streams.items():
-        same = len(arms) == 2 and arms["~cand"] == arms["~main"]
-        by_cell[(family, clip)] = by_cell.get((family, clip), True) and same
-    return {cell for cell, same in by_cell.items() if same}
+        record = last.get(job["id"], {})
+        good = (record.get("status") == 0 and record.get("stream_sha256")
+                and builds[arm] and record.get("binary_sha256") == builds[arm])
+        key = (family.replace(arm, "", 1), clip)
+        planned.setdefault(key, {}).setdefault(rate, {})[arm] = (
+            record["stream_sha256"] if good else None)
+    for (family, clip), rates in planned.items():
+        if rates and all(len(arms) == 2 and None not in arms.values()
+                         and arms["~cand"] == arms["~main"] for arms in rates.values()):
+            out.add((family, clip))
+    return out
 
 
 def curvecheck_cells(result: dict, codec: str,
@@ -134,13 +154,17 @@ def curvecheck_cells(result: dict, codec: str,
                      ) -> tuple[list[dict], dict[str, str]]:
     """The curve check's per-clip paired J changes (candidate minus main at the same points,
     %) as cells, one per family and clip (nceval.curvecheck JSON), and every expected
-    observation without one ({"family clip": why}): a clip whose pair is missing, null or not
-    finite, or that the family lists as not judged or missing on main's side. Nothing is
-    dropped silently (Astra 2026-12-05: a result with only unresolved pairs read PASS)."""
+    observation without one ({"family clip": why}). Nothing is dropped silently (review
+    2026-12-05): a pair missing, null or not finite, a clip listed as not judged or missing
+    on main's side, a result that is not the full one (no families or no `expected_clips`), and
+    a count of distinct family/clip rows that differs from `expected_clips` are all unresolved."""
     cells, missing = [], {}
-    for family, data in result.get("families", {}).items():
+    families = result.get("families") or {}
+    rows = 0
+    for family, data in families.items():
         cell = family.removeprefix("nanocodec-")
-        for clip, entry in data.get("clips", {}).items():
+        for clip, entry in (data.get("clips") or {}).items():
+            rows += 1
             paired = entry.get("paired")
             if isinstance(paired, (int, float)) and math.isfinite(paired):
                 cells.append({"clip": clip, "class": history_class(clip), "cell": cell,
@@ -154,8 +178,15 @@ def curvecheck_cells(result: dict, codec: str,
             for clip in data.get(key) or []:
                 if (family, clip) not in identical:
                     missing.setdefault(f"{cell} {clip}", key.replace("_", " "))
-    if not result.get("families"):
+    expected = result.get("expected_clips")
+    if not families:
         missing[f"{codec} (no family)"] = "the result has no families"
+    if not isinstance(expected, int):
+        missing[f"{codec} (expected count)"] = "not the full result: no expected_clips"
+    elif rows != expected:
+        missing[f"{codec} (rows)"] = f"{rows} family/clip rows, {expected} expected"
+    if not rows:
+        missing.setdefault(f"{codec} (rows)", "no family/clip rows at all")
     return cells, missing
 
 
