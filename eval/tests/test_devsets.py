@@ -666,3 +666,25 @@ def test_the_command_line_refuses_without_a_migration(world):
         benchwindows.main(["certify"])
     benchwindows.main(["certify", "--retire", "ours.json|ho_drone"])
     assert benchwindows.certificate_file()["retired"]
+
+
+def test_an_excerpt_of_a_deleted_rated_row_is_refused_until_migrated(world):
+    # Astra round 10: the rated row deleted by hand (certify refuses): an excerpt linked to the
+    # original by its origin name is not loaded against the inconsistent manifest
+    legacy_rated(world, [rated_row(world)], [[30.0, 35.0]])
+    entry = built_clip("tw", excerpt(world), 2.0, 2.0, 4.0, origin_asset="drone",
+                       origin_offset=29.0)
+    assert not admits(world, entry)
+    (world / "ours.json").write_text(json.dumps({"clips": []}))
+    benchwindows.sealed.cache_clear()
+    with pytest.raises(benchwindows.SealedWindowError, match="its row is gone"):
+        devsets.entries("a")
+
+
+def test_identical_duplicate_rated_rows_are_refused(world):
+    legacy_rated(world, [rated_row(world)], [[30.0, 35.0]])
+    (world / "ours.json").write_text(json.dumps({"clips": [rated_row(world)] * 2}))
+    publish(world, "a", "set_a", [built_clip("tw", excerpt(world), 2.0, 2.0, 4.0)])
+    benchwindows.sealed.cache_clear()
+    with pytest.raises(benchwindows.SealedWindowError, match="share this name"):
+        devsets.entries("a")

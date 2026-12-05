@@ -235,6 +235,14 @@ def sealed() -> Sealed:
     data = certificate_file()
     certified = data.get("intervals", {})
     live: set[str] = set()
+    # the manifests and certificates must agree by key before anything is checked against them
+    # (Astra round 10: a deleted row lost its origin name, a duplicate row its certificate)
+    disagree = unmigrated_keys([(m, c) for m in MANIFESTS for c in manifest_clips(m)],
+                               certified, set())
+    if disagree:
+        raise SealedWindowError("the sealed manifests and their certificates disagree (python3 "
+                                "-m nceval.benchwindows certify with a migration):\n  "
+                                + "\n  ".join(disagree))
     for name in MANIFESTS:
         for clip in manifest_clips(name):
             live.add(f"{name}|{clip.get('name')}")
@@ -446,17 +454,25 @@ def expand_renames(rename: dict[str, str], previous: dict[str, dict]) -> dict[st
     return out
 
 
+def unmigrated_keys(rows: list[tuple[str, dict]], previous: dict[str, dict],
+                    migrated: set[str]) -> list[str]:
+    """Where the manifests and certificates disagree by key: two rows under one key, or a
+    certified key with no row and no migration (`certify` refuses; `sealed` refuses to load)."""
+    keys = [f"{m}|{c.get('name')}" for m, c in rows]
+    out = [f"{k}: two rows of one manifest share this name (one certificate key)"
+           for k, n in Counter(keys).items() if n > 1]
+    return out + [f"{k}: its row is gone (renamed, deleted or its manifest dropped); migrate it "
+                  f"with --rename {k}=NEW or --retire {k}"
+                  for k in sorted(previous.keys() - set(keys) - migrated)]
+
+
 def migration_problems(rows: list[tuple[str, dict]], previous: dict[str, dict],
                        rename: dict[str, str], retire: set[str], recut: set[str]) -> list[str]:
     """Why a refresh with these migrations would drop a sealed fingerprint or interval, or name a
     key it cannot migrate; empty when it may proceed."""
     keys = [f"{m}|{c.get('name')}" for m, c in rows]
     live = set(keys)
-    out = [f"{k}: two rows of one manifest share this name (one certificate key)"
-           for k, n in Counter(keys).items() if n > 1]
-    out += [f"{k}: its row is gone (renamed, deleted or its manifest dropped); migrate it with "
-            f"--rename {k}=NEW or --retire {k}"
-            for k in sorted(previous.keys() - live - rename.keys() - retire)]
+    out = unmigrated_keys(rows, previous, rename.keys() | retire)
     out += [f"--rename {k}={v}: {k} is not an earlier certificate gone from the manifests"
             for k, v in rename.items() if k not in previous or k in live]
     out += [f"--rename {k}={v}: {v} is not a current manifest row"
