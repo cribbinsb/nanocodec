@@ -294,12 +294,24 @@ against 5216f3178 (the same tree, model off), candidate - main: veryfast +3.02 %
 +5.46] (WORSE), faster -1.18, fast -0.64, medium -0.93, slow -1.26, slower +1.90, k600 families
 -3.1..+3.4; none of the others significant.
 
+Curve check, AV1 and AV2 (same pair): only the presets with an adaptive structure change
+(elsewhere candidate - main is exactly 0): AV1 veryfast +1.01 [-2.22, +4.10] (k600 +3.35),
+AV1 faster +0.24 (k600 -2.17), AV2 fast -0.03 (k600 -1.61), AV2 faster -2.38 [-6.80, +1.73]
+(k600 -4.01): all inside noise.
+
 Open: (1) late entry on clips where layering pays from the start (homes_00168): the running
 mean starts at the first prediction and the network's early predictions (averages from the key
 not yet formed) lean flat; (2) static-class bias of the open-loop labels; (3) H.264 veryfast
 history clips worse.
 
 ## Not done yet
+
+- Nothing is adoptable: v3 wins only on AV1 veryfast's pool (-1.15 [-2.16, -0.13]); H.264 is
+  neutral on the pool and H.264 veryfast is worse on the history clips (+3.02). The off path
+  (the gate cascade) is untouched; no deletion is planned until a version adopts.
+- Next levers: faster entry at the stream start (a plain mean over the first decisions instead
+  of a running mean seeded by an unformed prediction); the static-class label bias; and, apart
+  from the model, AV1 veryfast's rule over-layering (A layers 0.90, always flat beats it).
 
 - H.264 medium and AV1 veryfast arms;
   SAD-pattern persistence feature; the closed loop (export, `layers.adaptive_model`).
