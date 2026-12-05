@@ -7,9 +7,10 @@
 //! candidates, its split decision and its descent, meeting the same rule
 //! again at each node it visits.
 //!
-//! Per frame, one pass builds a bitmap of the 16x16 units that may be
-//! copied, and a node's test is a mask of it ([`StaticCopy::covers`]); a
-//! unit's bit is set where:
+//! Per frame, one pass builds a byte map of the 16x16 units that may be
+//! copied, and a node's test reads its rows of it ([`StaticCopy::covers`]:
+//! one byte for a 16x16, four rows of four for a 64x64); a unit is set
+//! where:
 //!
 //! 1. **Static for copy:** each of its four 8x8 cells changed by at most
 //!    `decision.static_copy_change` times the frame's static limit against
@@ -62,8 +63,8 @@ const NOT_REFINED: u8 = u8::MAX;
 /// In a frame's coded map: no piece of the unit was coded other than as a
 /// copy.
 const COPIES_ONLY: u8 = 254;
-/// Bits per bitmap word.
-const WORD_BITS: usize = u64::BITS as usize;
+/// A unit set in a byte map.
+const SET: u8 = u8::MAX;
 
 /// The log-step code of sample step `step`: monotone, so codes compare as
 /// steps do.
@@ -101,24 +102,22 @@ pub(crate) struct CopyCoding {
 }
 
 /// The refined state of each reference slot's picture, and this coding's
-/// bitmaps.
+/// maps.
 #[derive(Debug, Default)]
 pub(crate) struct StaticCopy {
     /// Units per row and rows.
     cols: usize,
     rows: usize,
-    /// Bitmap words per unit row.
-    words: usize,
     /// Per slot, per unit (raster): the step code of its last coding,
     /// [`NOT_REFINED`] where it is not refined.
     states: [Vec<u8>; MAX_REFERENCE_SLOTS],
     /// The slots whose state is known.
     known: SlotMask,
-    /// This coding's units static for copy, per row `words` words.
-    still: Vec<u64>,
-    /// This coding's units to copy (static and refined).
-    copies: Vec<u64>,
-    /// Whether any bit of `copies` is set: the test of every node of a
+    /// This coding's units static for copy ([`SET`], else 0), per unit.
+    still: Vec<u8>,
+    /// This coding's units to copy (static and refined): [`SET`], else 0.
+    copies: Vec<u8>,
+    /// Whether any unit of `copies` is set: the test of every node of a
     /// frame without one is this one compare.
     any: bool,
     /// Whether this coding keeps the state (the parameter is on) and may
@@ -129,13 +128,14 @@ pub(crate) struct StaticCopy {
     /// A frame's coded map, per unit: the coarsest code of its pieces coded
     /// other than as a copy ([`COPIES_ONLY`] where none was).
     coded: Vec<u8>,
-    /// A frame's map of units with a piece coded as a copy.
-    copied: Vec<bool>,
+    /// A frame's map of units with a piece coded as a copy ([`SET`], else
+    /// 0).
+    copied: Vec<u8>,
 }
 
 impl StaticCopy {
     /// Start coding `coding` of a `width` x `height` picture whose scene is
-    /// `pre`: the bitmaps of the units static for copy and to copy.
+    /// `pre`: the maps of the units static for copy and to copy.
     pub fn begin_coding(
         &mut self,
         coding: CopyCoding,
@@ -158,7 +158,7 @@ impl StaticCopy {
             .known
             .contains(coding.reference.slot)
             .then(|| step_code(coding.step * coding.refined_scale));
-        self.build_bitmaps(
+        self.build_maps(
             (changes, cell_cols),
             change_limit,
             refined,
@@ -166,42 +166,44 @@ impl StaticCopy {
         );
     }
 
-    /// Set the bits of the units whose four cells' change is within
-    /// `change_limit`, and of those whose state in `slot` is within
-    /// `refined` (a step code; `None`: the state is unknown).
-    fn build_bitmaps(
+    /// Set the units whose four cells' change is within `change_limit` in
+    /// `still`, and of those the ones whose state in `slot` is within
+    /// `refined` (a step code; `None`: the state is unknown) in `copies`:
+    /// one zipped pass a unit row.
+    fn build_maps(
         &mut self,
         (changes, cell_cols): (&[u16], usize),
         change_limit: u32,
         refined: Option<u8>,
         slot: usize,
     ) {
+        let limit = u16::try_from(change_limit).unwrap_or(u16::MAX);
         let cell_rows = changes.len() / cell_cols.max(1);
         let whole_cols = self.cols.min(cell_cols / 2);
+        // An unknown state refines nothing: read as every unit not refined.
+        let unknown = vec![NOT_REFINED; self.cols * self.rows];
+        let (codes, refined) = match refined {
+            Some(code) => (&self.states[slot][..], code),
+            None => (&unknown[..], 0),
+        };
+        let mut any = 0;
         for row in 0..self.rows.min(cell_rows / 2) {
             let top = &changes[2 * row * cell_cols..][..2 * whole_cols];
             let bottom = &changes[(2 * row + 1) * cell_cols..][..2 * whole_cols];
-            // An unknown state refines nothing: no codes to compare.
-            let codes = match refined {
-                Some(_) => &self.states[slot][row * self.cols..][..whole_cols],
-                None => &[][..],
-            };
-            let words = row * self.words;
+            let units = row * self.cols..row * self.cols + whole_cols;
             // Each unit's two cells of the 8x8 grid in each of its rows.
             let pairs = top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0);
-            for (col, (t, b)) in pairs.enumerate() {
-                let change = u32::from(t[0].max(t[1]).max(b[0]).max(b[1]));
-                if change > change_limit {
-                    continue;
-                }
-                let bit = 1u64 << (col % WORD_BITS);
-                self.still[words + col / WORD_BITS] |= bit;
-                if refined.is_some_and(|limit| codes[col] <= limit) {
-                    self.copies[words + col / WORD_BITS] |= bit;
-                    self.any = true;
-                }
+            let maps = self.still[units.clone()]
+                .iter_mut()
+                .zip(&mut self.copies[units.clone()]);
+            for (((t, b), (still, copy)), &code) in pairs.zip(maps).zip(&codes[units]) {
+                let change = t[0].max(t[1]).max(b[0]).max(b[1]);
+                *still = if change <= limit { SET } else { 0 };
+                *copy = *still & if code <= refined { SET } else { 0 };
+                any |= *copy;
             }
         }
+        self.any = any != 0;
     }
 
     /// Size the maps for a `width` x `height` picture; a new size forgets
@@ -215,46 +217,30 @@ impl StaticCopy {
             return;
         }
         (self.cols, self.rows) = (cols, rows);
-        self.words = cols.div_ceil(WORD_BITS);
-        self.still = vec![0; self.words * rows];
-        self.copies = vec![0; self.words * rows];
+        self.still = vec![0; cols * rows];
+        self.copies = vec![0; cols * rows];
         self.states = Default::default();
         self.known = SlotMask::NONE;
     }
 
     /// Whether block `node` is a copy: every unit it covers is set in this
-    /// coding's bitmap. A frame with no unit set answers at once.
+    /// coding's map. A frame with none set answers at once; a 16x16 is one
+    /// byte.
     #[inline]
     pub fn covers(&self, node: &Block) -> bool {
-        self.any
-            && node.width() >= 1 << UNIT_LOG2
-            && node.height() >= 1 << UNIT_LOG2
-            && self.all_set(node)
-    }
-
-    /// Whether every unit of `node` is set in `copies`, a row of words at a
-    /// time.
-    fn all_set(&self, node: &Block) -> bool {
-        let (c0, r0) = (node.x >> UNIT_LOG2, node.y >> UNIT_LOG2);
-        let (c1, r1) = (
-            c0 + (node.width() >> UNIT_LOG2),
-            r0 + (node.height() >> UNIT_LOG2),
-        );
-        if c1 > self.cols || r1 > self.rows {
+        if !self.any {
             return false;
         }
-        (r0..r1).all(|row| {
-            let words = &self.copies[row * self.words..][..self.words];
-            (c0..c1).step_by(WORD_BITS).all(|start| {
-                let end = c1.min((start / WORD_BITS + 1) * WORD_BITS);
-                let span = end - start;
-                let mask = if span == WORD_BITS {
-                    u64::MAX
-                } else {
-                    ((1u64 << span) - 1) << (start % WORD_BITS)
-                };
-                words[start / WORD_BITS] & mask == mask
-            })
+        let (c0, r0) = (node.x >> UNIT_LOG2, node.y >> UNIT_LOG2);
+        let (cols, rows) = (node.width() >> UNIT_LOG2, node.height() >> UNIT_LOG2);
+        if cols == 0 || rows == 0 || c0 + cols > self.cols || r0 + rows > self.rows {
+            return false;
+        }
+        (r0..r0 + rows).all(|row| {
+            let start = row * self.cols + c0;
+            self.copies[start..start + cols]
+                .iter()
+                .all(|&unit| unit == SET)
         })
     }
 
@@ -308,7 +294,7 @@ impl StaticCopy {
         self.coded.clear();
         self.coded.resize(self.cols * self.rows, COPIES_ONLY);
         self.copied.clear();
-        self.copied.resize(self.cols * self.rows, false);
+        self.copied.resize(self.cols * self.rows, 0);
         let unit = 1usize << UNIT_LOG2;
         for block in blocks {
             let ((x, y), (width, height)) = (block.origin(), block.extent());
@@ -329,7 +315,7 @@ impl StaticCopy {
                 if whole {
                     self.coded[units].fill(code);
                 } else if block.copy {
-                    self.copied[units].fill(true);
+                    self.copied[units].fill(SET);
                 } else {
                     for coded in &mut self.coded[units] {
                         *coded = if *coded == COPIES_ONLY {
@@ -348,21 +334,18 @@ impl StaticCopy {
     /// where its source counted as static, else is not refined; a unit of
     /// both takes the coarser.
     fn merge(&self, state: &mut [u8], carried: bool) {
-        for (row, cells) in state.chunks_exact_mut(self.cols).enumerate() {
-            let words = &self.still[row * self.words..][..self.words];
-            let base = row * self.cols;
-            for (col, cell) in cells.iter_mut().enumerate() {
-                let still = carried && words[col / WORD_BITS] >> (col % WORD_BITS) & 1 != 0;
-                let kept = if still { *cell } else { NOT_REFINED };
-                let coded = self.coded[base + col];
-                *cell = if coded == COPIES_ONLY {
-                    kept
-                } else if self.copied[base + col] {
-                    coded.max(kept)
-                } else {
-                    coded
-                };
-            }
+        let carried = if carried { SET } else { 0 };
+        let maps = self.still.iter().zip(&self.coded).zip(&self.copied);
+        for (cell, ((&still, &coded), &copied)) in state.iter_mut().zip(maps) {
+            // NOT_REFINED is all ones: or-ing the inverted mask unrefines.
+            let kept = *cell | !(still & carried);
+            *cell = if coded == COPIES_ONLY {
+                kept
+            } else if copied == SET {
+                coded.max(kept)
+            } else {
+                coded
+            };
         }
     }
 }

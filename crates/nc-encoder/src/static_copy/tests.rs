@@ -1,4 +1,4 @@
-//! The static copy's state and bitmap rules.
+//! The static copy's state and map rules.
 
 use super::*;
 use crate::coded_blocks::{Carry, CarrySource};
