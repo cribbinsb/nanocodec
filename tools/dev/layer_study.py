@@ -144,6 +144,40 @@ def aggregate(frame: pd.DataFrame, cols: list[str], prefix: str, at: np.ndarray)
     return out
 
 
+def structure_history(e: pd.DataFrame, at: np.ndarray) -> dict:
+    """The running structure at each decision (on-policy inputs: the encoder knows them): per
+    mini-GOP whether it was layered (a frame above T0 in it), the current state, how many
+    mini-GOPs it has held, the changes and layered share over the last 4, 8 and 16 mini-GOPs
+    and since the key, and the frames since the key."""
+    layer = e.set_index("frame").temporal_layer
+    n_mg = int((at.max() + 1 - PHASE) // GOP)
+    mg_layered = np.array([float((layer.reindex(range(GOP * m + PHASE, GOP * m + PHASE + GOP))
+                                  .fillna(0) > 0).any()) for m in range(n_mg)])
+    out = {k: [] for k in ("hist_layered_now", "hist_held", "hist_changes4", "hist_changes8",
+                           "hist_changes16", "hist_changes_key", "hist_layered4",
+                           "hist_layered8", "hist_layered16", "hist_layered_key",
+                           "hist_frames_since_key")}
+    for f in at:
+        m = int((f + 1 - PHASE) // GOP)  # decision for mini-GOP m: mini-GOPs < m are known
+        past = mg_layered[:m]
+        if len(past) == 0:
+            past = np.zeros(1)
+        ch = np.abs(np.diff(past)) if len(past) > 1 else np.zeros(1)
+        now = past[-1]
+        held = 1
+        while held < len(past) and past[-held - 1] == now:
+            held += 1
+        out["hist_layered_now"].append(now)
+        out["hist_held"].append(held)
+        for span in (4, 8, 16):
+            out[f"hist_changes{span}"].append(ch[-span:].sum())
+            out[f"hist_layered{span}"].append(past[-span:].mean())
+        out["hist_changes_key"].append(ch.sum())
+        out["hist_layered_key"].append(past.mean())
+        out["hist_frames_since_key"].append(f + 1)
+    return {k: np.array(v, float) for k, v in out.items()}
+
+
 def structure_rows(sdir: Path, name: str) -> pd.DataFrame | None:
     s = sdir / f"{name}.structure.csv"
     if not s.exists():
@@ -182,9 +216,7 @@ def features(a) -> None:
         out.update(aggregate(ea, ecols, "ea_", at))
         rs = e[["frame", "quantizer", "step", "rate_fullness", "rate_level_q"]].copy()
         out.update(aggregate(rs, ["quantizer", "step", "rate_fullness", "rate_level_q"], "rs_", at))
-        layered = (e.temporal_layer > 0).astype(float)
-        e["layered"] = layered.rolling(GOP, min_periods=1).max()
-        out.update(aggregate(e, ["layered"], "hist_", at))
+        out.update(structure_history(e, at))
         s = structure_rows(cap, name)
         if s is not None:
             cols = [c for c in STRUCT + [f"{c}_avg" for c in EVIDENCE] if c in s]
