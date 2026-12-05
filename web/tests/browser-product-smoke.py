@@ -18,7 +18,7 @@ import re
 import struct
 import sys
 import threading
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 web = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(web.parent / 'tools/web'))
@@ -441,7 +441,12 @@ try:
             picker.select_option('30')
         # Let that restart configure its encoders first: on a loaded machine they could
         # otherwise post their configs after the reset below and count as the webcam's.
-        burst = "['vp9', 'av2'].every(codec => window.workerConfigs.some(c => c.codec === codec && c.width === 384 && c.fps === 10))"
+        # The wait names the last change too (the key interval: 30 s at 10 fps), since on a
+        # loaded machine the changes can be more than app.js RESTART_DELAY_MS apart and
+        # restart the comparison more than once; an earlier restart's configs would
+        # otherwise end the wait before the last one's.
+        burst = ("['vp9', 'av2'].every(codec => window.workerConfigs.some(c => c.codec === codec && c.width === 384"
+                 " && c.fps === 10 && c.keyInterval === 300))")
         page.wait_for_function(burst, timeout=60000)
         # Choosing the webcam starts it (camera access is asked for at once). Playwright's
         # WebKit on Linux refuses getUserMedia whatever its mock-device settings, so there
@@ -449,7 +454,15 @@ try:
         live_source = 'scene' if args.engine == 'webkit' else 'camera'
         page.evaluate('window.workerFrames.length = 0; window.workerConfigs.length = 0')
         page.locator(f'[data-source="{live_source}"]').click()
-        page.wait_for_function("window.workerConfigs.length === 2 && window.workerFrames.length >= 16", timeout=60000)
+        live_started = "window.workerConfigs.length === 2 && window.workerFrames.length >= 16"
+        try:
+            page.wait_for_function(live_started, timeout=60000)
+        except PlaywrightTimeoutError:
+            # What the page reached, so a timeout says which half of the condition failed.
+            print(f'{live_source} wait timed out:', page.evaluate(
+                "JSON.stringify({configs: window.workerConfigs.map(c => [c.codec, c.width, c.fps, c.keyInterval]),"
+                " frames: window.workerFrames.length})"))
+            raise
         if live_source == 'camera':
             assert page.locator('#source-name').inner_text() == 'Webcam'
         assert not errors, errors
