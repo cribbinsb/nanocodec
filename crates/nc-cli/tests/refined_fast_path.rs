@@ -546,7 +546,7 @@ fn a_sign_cancelling_chroma_pair_in_one_4x4_is_coded_as_without_the_path() {
             let mut encoder = encoder(fast, 1, 300, &ordinary_off);
             for t in 0..BLIND_FRAMES {
                 let source = frame(t);
-                let coded = encoder.encode_at(&source, t as i64 * FRAME_US);
+                encoder.encode_at(&source, t as i64 * FRAME_US);
                 let (a, b) = (
                     source.plane(PlaneIndex::U).view(),
                     encoder.reconstruction().plane(PlaneIndex::U).view(),
