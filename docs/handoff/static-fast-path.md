@@ -260,3 +260,11 @@ VVC -0.18 [-1.42, +0.64], AV1 -1.18 [-3.14, -0.05], VP9 -0.87 [-2.14, +0.02], AV
 +1.3. Left over: the AV2 dark call +10.3 % dJ (-5.9 % CPU; H.264 +4.7, others +1 to +2), over the
 screen's 8 % look line. P=0 identity on a0f68fed5: 387/387. Reported before adding the reuse-term
 step comparison (the coordinator's condition).
+
+**Next candidate, not built (coordinator, 2026-12-05):** compare the state with the block's own
+step (its reuse-term quantizer offset) instead of the frame's step. Evidence: the dark call
+(vc1k android indoor slow darklight) at P=1 is AV2 +10.3 % dJ, H.264 +4.7 %; its copies are not
+stale (copy error a median 0.04 of the step); the loss grows with the rate and halves from P=2
+to P=1 (AV2 1200 k: 44.89 / 44.64 / 44.49 dB at P 0 / 1 / 2), consistent with copies pre-empting
+the reuse term's finer coding of still blocks. Cost: one more lookup per unit in the frame-start
+pass. The adoption screen goes ahead at P=1 without it.
