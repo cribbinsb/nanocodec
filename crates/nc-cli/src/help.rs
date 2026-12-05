@@ -454,6 +454,12 @@ const ENCODE_DEVELOPER_GROUPS: &[GroupDoc] = &[GroupDoc {
             "Per frame, what the adaptive temporal structure's rule reads (CSV: running \
                  averages, inheritance loss, quantizer trend, the frame's raw motion signal).",
         ),
+        opt(
+            "--frame-stats",
+            "FILE",
+            "Research capture: every frame's label records (superblocks, motion grid, leaves) \
+                 as compact binary for the layer study (slow; the stream is unchanged).",
+        ),
     ],
 }];
 

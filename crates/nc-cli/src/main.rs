@@ -59,6 +59,7 @@ mod sse_log;
 mod stat;
 mod stdio;
 mod structure_log;
+mod frame_stats;
 mod timestamps;
 
 use std::io::{Read, Write};
@@ -118,6 +119,7 @@ const ENCODE_OUTPUT_FLAGS: &[&str] = &[
     "--rate-log",
     "--analysis-log",
     "--structure-log",
+    "--frame-stats",
     "--partition-record",
     "--forced-skips-log",
     "--timestamps-out",
@@ -184,6 +186,8 @@ struct EncodeArgs {
     analysis_log: Option<PathBuf>,
     /// `--structure-log`: the adaptive structure's inputs per frame (`structure_log.rs`).
     structure_log: Option<PathBuf>,
+    /// `--frame-stats`: per-frame label records for the layer study (`frame_stats.rs`).
+    frame_stats: Option<PathBuf>,
     /// `--partition-record` / `--partition-replay`: the transplant oracle.
     transplant: Transplant,
     /// `--forced-skips`: blocks coded as the codec's skip, by input frame
@@ -451,6 +455,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         key_offsets,
         analysis_log: get("--analysis-log").map(PathBuf::from),
         structure_log: get("--structure-log").map(PathBuf::from),
+        frame_stats: get("--frame-stats").map(PathBuf::from),
         transplant: parse_transplant(get("--partition-record"), get("--partition-replay"))?,
         forced_skips: get("--forced-skips")
             .map(|path| forced_skips::parse(&read_text(&path)?))
@@ -1193,6 +1198,10 @@ fn run<B: CodecBackend, S: FrameSink>(
         .map(stdio::create)
         .transpose()?;
     let mut structure_log = structure_log::StructureLog::open(args.structure_log.as_deref())?;
+    if args.frame_stats.is_some() && args.label_dump.is_some() {
+        return Err("--frame-stats and --label-dump both take the labels".into());
+    }
+    let mut frame_stats = frame_stats::FrameStats::start(args.frame_stats.as_deref(), &mut encoder)?;
     let mut input = FrameReader::open(&args.input, args.input_format)?;
     let mut timestamps_out = args
         .timestamps_out
@@ -1259,10 +1268,13 @@ fn run<B: CodecBackend, S: FrameSink>(
             key_oracle::write_record(log, index, &analysis).map_err(|error| error.to_string())?;
         }
         structure_log.row(index, || encoder.structure_trace())?;
+        frame_stats.drain(&mut encoder)?;
         recon_out.write(index, &frame, &encoder, coded, lost)?;
         frame_boundary::frame_done(index);
     }
     structure_log.finish()?;
+    frame_stats.drain(&mut encoder)?;
+    frame_stats.finish()?;
     if let Some(log) = &mut analysis_log {
         log.flush().map_err(|error| error.to_string())?;
     }
