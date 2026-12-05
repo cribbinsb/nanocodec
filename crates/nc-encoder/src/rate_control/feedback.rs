@@ -10,10 +10,20 @@ use crate::skip_budget;
 /// The `rate.first_key_refine_frame` value that splits the refinement over
 /// the two frames after the key.
 const SPLIT_REFINE: u64 = 3;
-/// The split schedule's passes ([`FirstKeyRefine::pass`]), in order.
-const SPLIT_PASSES: [u8; 2] = [1, 2];
-/// The single-shot schedule's one pass.
-const SINGLE_PASS: [u8; 1] = [0];
+/// The split schedule: each pass ([`FirstKeyRefine::pass`]) and the frame
+/// after the key it falls due on, in order.
+const SPLIT_PASSES: [RefinePass; 2] = [
+    RefinePass { due: 1, pass: 1 },
+    RefinePass { due: 2, pass: 2 },
+];
+
+/// One pass of the first-key refinement schedule: due from frame `due` (frames
+/// coded since the stream's start), as [`FirstKeyRefine::pass`] `pass`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RefinePass {
+    due: u64,
+    pass: u8,
+}
 
 impl RateController {
     /// Whether the controller wants the frame-0 luma plane to predict the
@@ -246,12 +256,7 @@ impl RateController {
         // Clipping it independently of a large scheduled key loan invents
         // negative excess (and undeserved extra P budget). Response is already
         // bounded by budget()'s correction clamp; physical VBV is separate.
-        if !self.last_key && self.current_inherited {
-            let (first, passes) = self.first_key_refine_schedule();
-            if self.stats.frames >= first && self.first_key_refine_offered < passes.len() {
-                self.first_key_refine_offered += 1;
-            }
-        }
+        self.settle_first_key_refine();
         self.stats.frames += 1;
         self.stats.total_bits = self.stats.total_bits.saturating_add(bits);
         self.stats.current_quantizer = self.current;
@@ -310,23 +315,48 @@ impl RateController {
         self.stats
     }
 
-    /// The first-key refinement's schedule (`rate.first_key_refine_frame`):
-    /// the first frame after the key that may refine, and the passes
-    /// ([`FirstKeyRefine::pass`]) the inherited frames from it take in turn.
-    fn first_key_refine_schedule(&self) -> (u64, &'static [u8]) {
+    /// The first-key refinement's next outstanding pass
+    /// (`rate.first_key_refine_frame`), or `None` once every pass was taken
+    /// or expired.
+    fn next_first_key_refine(&self) -> Option<RefinePass> {
+        let settled = self.first_key_refine_settled;
         if self.first_key_refine_frame == SPLIT_REFINE {
-            (1, &SPLIT_PASSES)
+            SPLIT_PASSES.get(settled).copied()
         } else {
-            (self.first_key_refine_frame, &SINGLE_PASS)
+            (settled == 0).then_some(RefinePass {
+                due: self.first_key_refine_frame,
+                pass: 0,
+            })
+        }
+    }
+
+    /// The next pass if it is due on the frame just planned.
+    fn due_first_key_refine(&self) -> Option<RefinePass> {
+        self.next_first_key_refine()
+            .filter(|next| next.due <= self.stats.frames)
+    }
+
+    /// Settle the schedule after the frame just coded: a frame that
+    /// refreshes the base prediction chain takes the pass due on it; a
+    /// later key expires every pass already due (the refinement belongs to
+    /// the first key's picture chain, as before: a key at the due frame
+    /// left nothing to refine), while passes not yet due stay scheduled.
+    fn settle_first_key_refine(&mut self) {
+        if self.last_key {
+            while self.due_first_key_refine().is_some() {
+                self.first_key_refine_settled += 1;
+            }
+        } else if self.current_inherited && self.due_first_key_refine().is_some() {
+            self.first_key_refine_settled += 1;
         }
     }
 
     /// The first-key refinement pass ([`FirstKeyRefine::pass`]) of the
     /// inter frame being planned; `None` where it does not refine
-    /// (`rate.first_key_refine_*`). The passes go to the first inherited
-    /// frames (flat, or a layered stream's base layer) from the schedule's
-    /// first frame on: a refinement on a frame no later frame predicts from
-    /// is lost after its mini-GOP. (Under L1T3 from the first key, the
+    /// (`rate.first_key_refine_*`). A due pass goes to the first frame that
+    /// refreshes the base prediction chain
+    /// ([`crate::layer::LayerPosition::refreshes_base_chain`]): a refinement on a frame
+    /// only its own mini-GOP predicts from is lost after it. (Under L1T3 from the first key, the
     /// default frame 2 is a T1 frame only frame 3 references: H.264 Medium,
     /// 7 pool clips x 2 rates, 150 frames, -0.46 dB PSNR-YUV over the clip
     /// and -0.93 dB over frames 0-39 against the same stream with the key's
@@ -337,17 +367,13 @@ impl RateController {
         if self.first_key_refine_qp <= 0. || !self.current_inherited {
             return None;
         }
-        let (first, passes) = self.first_key_refine_schedule();
-        if self.stats.frames < first {
-            return None;
-        }
-        passes.get(self.first_key_refine_offered).copied()
+        self.due_first_key_refine().map(|due| due.pass)
     }
 
     /// Whether the first-key refinement still has a pass to offer: the
     /// start-up camera motion it reads is gathered until then.
     pub(super) fn first_key_refine_due(&self) -> bool {
-        self.first_key_refine_offered < self.first_key_refine_schedule().1.len()
+        self.next_first_key_refine().is_some()
     }
 
     /// The first-key refinement of the inter frame being planned at

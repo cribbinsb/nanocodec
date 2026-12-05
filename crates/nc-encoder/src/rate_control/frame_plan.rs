@@ -74,7 +74,7 @@ impl RateController {
         share: &LayerShare,
     ) -> u32 {
         self.begin_frame(index, share);
-        self.current_inherited = layer.layer == 0;
+        self.current_inherited = layer.refreshes_base_chain();
         if key {
             self.begin_key(index);
         } else if let Some(still) = hint.static_fraction {

@@ -845,12 +845,10 @@ pub(crate) struct RateController {
     first_key_keep_loan: f64,
     first_key_refine_qp: f64,
     first_key_refine_frame: u64,
-    /// Inherited inter frames (flat, or a layered stream's base layer) at or
-    /// after the first-key refinement's first frame that were offered a
-    /// refinement pass (`first_key_refine_pass`).
-    first_key_refine_offered: usize,
-    /// Whether the frame being planned is one later frames predict from: a
-    /// flat frame or a base-layer (T0) frame of a layered mini-GOP.
+    /// First-key refinement passes taken or expired (`first_key_refine_pass`).
+    first_key_refine_settled: usize,
+    /// Whether the frame being planned refreshes the base prediction chain
+    /// ([`crate::layer::LayerPosition::refreshes_base_chain`]).
     current_inherited: bool,
     startup_max_cam: f64,
     first_key_refine_from: f64,
@@ -1038,7 +1036,7 @@ impl RateController {
             first_key_keep_loan: f64::from(params.first_key_keep_loan),
             first_key_refine_qp: f64::from(params.first_key_refine_qp),
             first_key_refine_frame: params.first_key_refine_frame.round().clamp(1., 4.) as u64,
-            first_key_refine_offered: 0,
+            first_key_refine_settled: 0,
             current_inherited: true,
             startup_max_cam: 0.,
             first_key_refine_from: f64::from(params.first_key_refine_from),

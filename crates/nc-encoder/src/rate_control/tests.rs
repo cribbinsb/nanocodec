@@ -1046,41 +1046,122 @@ fn r2_respects_spatial_min_inter_quantizer_and_skips_recode_learning() {
     let _ = model_before_r2;
 }
 
-/// The refinement pass each of the first `frames` frames is offered, the key
-/// first, each at `position(index)`.
-fn refine_passes(frames: u64, position: impl Fn(u64) -> LayerPosition) -> Vec<Option<u8>> {
-    let mut r = controller_with(500_000, R2_ON);
-    (0..frames)
+/// The refinement pass each frame is offered, frame `i` coded at
+/// `positions[i]`, a key where `keys` holds its index (frame 0 always), with
+/// `rate.first_key_refine_frame` at `frame`.
+fn refine_passes(frame: f32, keys: &[u64], positions: &[LayerPosition]) -> Vec<Option<u8>> {
+    let mut params = R2_ON.to_vec();
+    params.push(("rate.first_key_refine_frame", frame));
+    let mut r = controller_with(500_000, &params);
+    (0..positions.len() as u64)
         .map(|index| {
-            r.select(index == 0, index, HINT, position(index), &LayerShare::WHOLE);
-            let pass = r.first_key_refine_pass().filter(|_| index > 0);
-            r.feedback(if index == 0 { 120_000 } else { 15_000 });
+            let key = index == 0 || keys.contains(&index);
+            r.select(
+                key,
+                index,
+                HINT,
+                positions[index as usize],
+                &LayerShare::WHOLE,
+            );
+            let pass = r.first_key_refine_pass().filter(|_| !key);
+            r.feedback(if key { 120_000 } else { 15_000 });
             pass
         })
         .collect()
 }
 
-#[test]
-fn the_first_key_is_refined_on_a_frame_later_frames_predict_from() {
-    // Flat: the configured frame 2.
-    let flat = refine_passes(9, |_| LayerPosition::FLAT);
-    assert_eq!(
-        flat,
-        [None, None, Some(0), None, None, None, None, None, None]
-    );
-    // L1T3 from the key: frames 1-3 are T2, T1, T2; the T0 frame 4 refines.
-    let l1t3 = LayerPosition {
+/// `frames` positions of a structure repeating `cycle` from the key.
+fn repeating(cycle: &[LayerPosition], frames: usize) -> Vec<LayerPosition> {
+    cycle.iter().copied().cycle().take(frames).collect()
+}
+
+/// The frame indices offered a pass, with the pass.
+fn offered(passes: &[Option<u8>]) -> Vec<(usize, u8)> {
+    passes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, pass)| pass.map(|pass| (index, pass)))
+        .collect()
+}
+
+fn l1t3() -> Vec<LayerPosition> {
+    LayerPosition {
         layer: 0,
         layers: 3,
         position: 0,
         period: 4,
     }
-    .cycle();
-    let layered = refine_passes(9, |index| l1t3[(index % 4) as usize]);
+    .cycle()
+}
+
+#[test]
+fn the_first_key_is_refined_on_a_frame_that_refreshes_the_base_chain() {
+    let flat = repeating(&[LayerPosition::FLAT], 10);
+    assert_eq!(offered(&refine_passes(2., &[], &flat)), [(2, 0)]);
+    // L1T3 from the key: frames 1-3 are T2, T1, T2; the T0 frame 4 refines.
     assert_eq!(
-        layered,
-        [None, None, None, None, Some(0), None, None, None, None]
+        offered(&refine_passes(2., &[], &repeating(&l1t3(), 10))),
+        [(4, 0)]
     );
+    // Split: the two passes on the first two base-chain frames.
+    assert_eq!(offered(&refine_passes(3., &[], &flat)), [(1, 1), (2, 2)]);
+    assert_eq!(
+        offered(&refine_passes(3., &[], &repeating(&l1t3(), 10))),
+        [(4, 1), (8, 2)]
+    );
+}
+
+#[test]
+fn a_later_key_expires_the_passes_already_due() {
+    let flat = repeating(&[LayerPosition::FLAT], 10);
+    // Flat, as index-based scheduling did: a key at the due frame leaves
+    // nothing to refine; a key before it leaves the pass scheduled; a key
+    // after it changes nothing.
+    assert_eq!(offered(&refine_passes(2., &[2], &flat)), []);
+    assert_eq!(offered(&refine_passes(2., &[1], &flat)), [(2, 0)]);
+    for key in [3, 4] {
+        assert_eq!(offered(&refine_passes(2., &[key], &flat)), [(2, 0)]);
+    }
+    // Split, a key between the passes: the second pass expires with it.
+    assert_eq!(offered(&refine_passes(3., &[2], &flat)), [(1, 1)]);
+    // L1T3, the deferred pass expires on a key before the T0 frame.
+    let mut layered = repeating(&l1t3(), 3);
+    layered.extend(repeating(&l1t3(), 7));
+    assert_eq!(offered(&refine_passes(2., &[3], &layered)), []);
+    // Split under L1T3: a key between frame 4's pass and frame 8's.
+    let mut layered = repeating(&l1t3(), 6);
+    layered.extend(repeating(&l1t3(), 8));
+    assert_eq!(offered(&refine_passes(3., &[6], &layered)), [(4, 1)]);
+}
+
+#[test]
+fn a_decimated_enhancement_layer_refines_on_its_flat_chain() {
+    use crate::spatial::{InterLayerMode, SpatialStructure};
+    // Two spatial layers, L1T3, S1 every second unit, predicting from S0:
+    // S1 is a flat chain signalled at temporal ID 1 or more
+    // (`decimated_enhancement_temporal_id`), every picture of it refreshing
+    // the chain later S1 pictures predict from.
+    let mut plan = SpatialStructure::with_layers(2, 3, 2, InterLayerMode::On, None);
+    let mut s0 = Vec::new();
+    let mut s1 = Vec::new();
+    for unit in 0..16 {
+        for layer in plan.next_temporal_unit_layers(unit == 0, 2).layer_plans() {
+            let chain = if layer.spatial_id == 0 {
+                &mut s0
+            } else {
+                &mut s1
+            };
+            chain.push(layer.references.position);
+            if layer.spatial_id == 1 && layer.layer_frame_index > 0 {
+                assert!(layer.temporal_id >= 1, "S1 not decimated: {layer:?}");
+                assert!(!layer.references.refresh.is_empty());
+            }
+        }
+    }
+    assert!(s1.iter().all(|position| position.refreshes_base_chain()));
+    assert_eq!(offered(&refine_passes(2., &[], &s1)), [(2, 0)]);
+    // S0 keeps its own L1T3 chain: T1 and T2 pictures do not refresh it.
+    assert_eq!(offered(&refine_passes(2., &[], &s0)), [(4, 0)]);
 }
 
 #[test]

@@ -58,4 +58,17 @@ impl LayerPosition {
     pub const fn is_flat(self) -> bool {
         self.layers <= 1
     }
+
+    /// Whether this frame refreshes its layer's base prediction chain, the
+    /// one every later frame of the layer descends from: any frame of a
+    /// locally flat chain (`layers`, `period` and `position` are the layer's
+    /// own temporal plan; a decimated spatial enhancement layer's flat chain
+    /// keeps them while signalling a raised temporal ID for its operating
+    /// points, `spatial.rs`), or the base (T0) frame of a layered mini-GOP.
+    /// T1 frames, top-layer frames and inter-layer scratch pictures only
+    /// serve their own mini-GOP.
+    #[must_use]
+    pub const fn refreshes_base_chain(self) -> bool {
+        self.is_flat() || self.layer == 0
+    }
 }
