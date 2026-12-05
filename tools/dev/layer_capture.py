@@ -334,6 +334,11 @@ def logs(a) -> None:
     items = [(f"{tag}__{layer_truth.safe(j['id'])}",
               [*strip_arm_params(j["argv"][1:]), *(x for p in params for x in ("--param", p))],
               j["input"]) for j in base]
+    done = a.out / tag
+    items = [it for it in items if not (done / f"{it[0]}.done").exists()]
+    if not items:
+        print(f"{tag}: every encode captured already")
+        return
     rel = f"remote-out/layer-capture/{tag}"
     plan = REPO / "remote-out" / f"layer-capture-{tag}.json"
     plan.parent.mkdir(exist_ok=True)
@@ -342,13 +347,18 @@ def logs(a) -> None:
     # the capture build is this worktree's own gate build on the box
     command = [str(Path.home() / "nanocodec-data/bin/nc-remote"), "run", "--expect-minutes",
                str(a.expect_minutes), "--data", str(plan), "--fetch", rel, "--",
+               # a private copy: another job of this worktree may rebuild the target meanwhile
                f"rm -rf -- {rel} && cargo build --profile gate -p nanocodec-cli -q && "
+               f"mkdir -p {rel} && cp target/gate/nanocodec {rel}.bin && "
                f"python3 tools/dev/layer_capture.py box --jobs {plan.relative_to(REPO)} "
-               f"--out {rel} --binary $PWD/target/gate/nanocodec --workers {a.workers}"]
+               f"--out {rel} --binary $PWD/{rel}.bin --workers {a.workers}"]
     if subprocess.run(command, cwd=REPO).returncode:
         raise SystemExit("the box job failed")
     a.out.mkdir(parents=True, exist_ok=True)
     subprocess.run(["rsync", "-a", f"{REPO / rel}/", f"{a.out}/{tag}/"], check=True)
+    missing = [it[0] for it in items if not (done / f"{it[0]}.done").exists()]
+    if missing:
+        raise SystemExit(f"{len(missing)} encodes not captured (run again for the rest)")
     subprocess.run(["rm", "-r", "--", str(REPO / rel)], check=True)
 
 
