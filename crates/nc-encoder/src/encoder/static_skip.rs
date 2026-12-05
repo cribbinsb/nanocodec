@@ -171,9 +171,9 @@ pub(super) struct EarlyStatic {
     /// being coded, asked once as its offers begin and read again by its
     /// leaf (an H.264 macroblock is both): the neighbour reads cost a static
     /// clip's T0 frame 0.44 M instructions each time they were asked
-    /// (`frame_cost`, H.264 veryfast, otw283, ce47a1301). Forgotten where
-    /// a coding write could change it: a coding's start and a skip run's
-    /// flush (a member whose analysis vector moved becomes a still copy).
+    /// (`frame_cost`, H.264 veryfast, otw283, ce47a1301). Forgotten as a
+    /// coding starts; a skip run's flush does not change it (its members
+    /// already counted as copies, `decision::refined_static`).
     refined: Option<(Block, bool)>,
 }
 
@@ -188,14 +188,6 @@ impl EarlyStatic {
     #[inline]
     pub(super) fn forget_refined(&mut self) {
         self.refined = None;
-    }
-
-    /// Forget a remembered refusal ([`Self::note_refined`] false): coding
-    /// copies only adds still neighbours, so a block found refined stays
-    /// refined, and one refused may no longer be.
-    #[inline]
-    pub(super) fn forget_unrefined(&mut self) {
-        self.refined = self.refined.filter(|&(_, refined)| refined);
     }
 
     /// The remembered refined decision of `node`, where it is the one noted.
@@ -499,10 +491,10 @@ impl<B: CodecBackend> Encoder<B> {
             // instructions a macroblock (`frame_cost`, H.264 veryfast,
             // ducks, 4406457d4).
             _ if !self.refined_candidate(node)
-                || !self
-                    .early_static
-                    .refined_of(node)
-                    .unwrap_or_else(|| refined_static::<B>(&self.static_evidence, node)) =>
+                || !self.early_static.refined_of(node).unwrap_or_else(|| {
+                    let pending = after_run > 0;
+                    refined_static::<B>(&self.static_evidence, &self.backend, node, pending)
+                }) =>
             {
                 SkipVector::Unknown
             }
@@ -557,10 +549,10 @@ impl<B: CodecBackend> Encoder<B> {
         // (callgrind, H.264 veryfast, 30 frames, streams identical,
         // 2026-12-04): -0.52 % instructions a P frame on a 540p crowd clip,
         // -0.17 % on a 720p one, -0.39 % on a static one. Under the refined
-        // rule only for a block that is no refined candidate whatever its
-        // neighbours: a candidate's verdict can turn once the run's flush
-        // turns its pending left neighbour into a copy.
-        if run_member && accepted.is_none() && !self.refined_candidate(node) {
+        // rule too: a run member's pending left neighbours already count as
+        // the copies the run's flush makes them (`decision::refined_static`),
+        // so the leaf's refined verdict is the join's.
+        if run_member && accepted.is_none() {
             self.early_static.run_declined = Some(*node);
         }
         accepted
@@ -1035,7 +1027,6 @@ impl<B: CodecBackend> Encoder<B> {
         let params = &self.frame_decision_params;
         params.early_skip > 0. && params.refined_skip < 0.5
     }
-
 
     /// of the test, asked before anything is computed for the block.
     /// `predictable`: whether a moving candidate may be offered (the codec

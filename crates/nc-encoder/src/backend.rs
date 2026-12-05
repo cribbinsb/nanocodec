@@ -1198,6 +1198,20 @@ pub trait CodecBackend {
     /// that kept it (HEVC, VP9, VVC, AV2 reported no copies; 2026-12-04).
     fn kept_leaf(&self, block: &Block) -> KeptLeaf;
 
+    /// Whether the block of the codec's smallest size at `unit`'s position,
+    /// coded earlier in the coding in progress, is a zero-vector copy of the
+    /// primary reference with no luma residual ([`KeptLeaf::zero_copy`]),
+    /// read from the codec's own record of its coded blocks (its motion
+    /// vector prediction keeps one) at any time until the coding ends;
+    /// false where it is not coded yet. The refined fast path's neighbour
+    /// test (`decision::refined_static`) reads it: the engine keeps no copy
+    /// of that state. The default reports no copies, which is always
+    /// correct (no refined block with a coded neighbour is accepted).
+    fn coded_zero_copy(&self, unit: &Block) -> bool {
+        let _ = unit;
+        false
+    }
+
     /// Whether the [`CodecBackend::encode_block`] just made of inter `block`
     /// left its luma an exact copy of the primary reference at the zero
     /// vector (zero motion, no luma residual), before the loop filters. The

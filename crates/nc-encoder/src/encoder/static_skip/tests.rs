@@ -10,7 +10,7 @@ use super::*;
 use crate::backend::{BlockDecision, FramePlan};
 use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal};
 use crate::params::ParamOverrides;
-use crate::static_evidence::{CellSamples, StaticEvidence, StaticRule};
+use crate::static_evidence::{CellSamples, StaticRule};
 use nc_analysis::{Analyzer, FrameAnalysis, SourceChain};
 use nc_common::{PlaneIndex, SourceFetch};
 
@@ -264,75 +264,6 @@ fn a_run_member_without_the_codecs_skip_is_never_a_zero_candidate() {
     assert!(run.is_none(), "a run member needs the codec's zero skip");
     let leaf = encoder.skip_candidate(&block, &frame, (true, 0, true), none);
     assert!(leaf.is_some(), "a leaf is offered; arm_skip decides");
-}
-
-/// The static evidence of the still picture under the refined rule with
-/// 4x4 leaves (HEVC, AV1, VVC): narrower than an 8x8 cell.
-fn narrow_evidence() -> StaticEvidence {
-    let picture = still_picture();
-    let analysis = still_analysis(&picture);
-    let mut evidence = StaticEvidence::default();
-    let rule = StaticRule::Refined {
-        step: STEP,
-        min_log2: 2,
-        clean_sad: 0,
-    };
-    let dsp = nc_dsp::Dsp::new();
-    let mut source = SourceFetch::whole(Source::from_picture(&picture));
-    evidence.begin(
-        (SIDE, SIDE),
-        (Some(analysis.pre()), analysis.motion()),
-        rule,
-        CellSamples {
-            dsp: &dsp,
-            source: &mut source,
-            reference: &picture,
-        },
-    );
-    evidence
-}
-
-#[test]
-fn a_cell_coded_otherwise_is_never_a_copy_again_within_the_coding() {
-    let mut evidence = narrow_evidence();
-    // The control: a cell both of whose 4x8 halves are copies is a still
-    // neighbour of the cell right of it.
-    evidence.coded((16, 0), (4, 8), true);
-    evidence.coded((20, 0), (4, 8), true);
-    assert!(evidence.neighbours_still((3, 0), (1, 1)));
-    // Coded otherwise, then a copy beside it in the same cell: still Other.
-    evidence.coded((0, 0), (4, 8), false);
-    evidence.coded((4, 0), (4, 8), true);
-    assert!(!evidence.neighbours_still((1, 0), (1, 1)));
-    // A copy first, then coded otherwise: Other.
-    evidence.coded((0, 16), (4, 4), true);
-    evidence.coded((4, 16), (4, 4), false);
-    evidence.coded((0, 20), (8, 4), true);
-    assert!(!evidence.neighbours_still((1, 2), (1, 1)));
-    // A whole-cell copy over a narrow block coded otherwise: still Other.
-    evidence.coded((32, 32), (4, 4), false);
-    evidence.coded((32, 32), (8, 8), true);
-    assert!(!evidence.neighbours_still((5, 4), (1, 1)));
-}
-
-#[test]
-fn a_discarded_trial_takes_its_narrow_writes_with_it() {
-    let mut evidence = narrow_evidence();
-    let mark = evidence.mark();
-    evidence.coded((0, 0), (4, 8), false);
-    evidence.coded((4, 0), (4, 8), true);
-    assert!(!evidence.neighbours_still((1, 0), (1, 1)));
-    evidence.undo(mark);
-    // Pending again at a zero analysis vector: still.
-    assert!(evidence.neighbours_still((1, 0), (1, 1)));
-    // A kept trial's writes, restored, keep Other.
-    evidence.coded((0, 0), (4, 8), false);
-    evidence.coded((4, 0), (4, 8), true);
-    let mut kept = Vec::new();
-    evidence.keep(mark, &mut kept);
-    evidence.undo(mark);
-    evidence.restore(mark, &kept);
-    assert!(!evidence.neighbours_still((1, 0), (1, 1)));
 }
 
 #[test]

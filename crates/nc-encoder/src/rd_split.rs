@@ -663,11 +663,10 @@ impl<B: CodecBackend> Encoder<B> {
             list: [Candidate::Leaf; MAX_CANDIDATES],
             len: 0,
         };
+        let pre = frame.and_then(|frame| frame.pre);
         let static_node = rd.static_nodes == StaticNodes::KeepPlan
             && !matches!(planned, Planned::Below(1..))
-            && frame
-                .and_then(|f| f.pre)
-                .is_some_and(|pre| is_static::<B>(pre, node));
+            && pre.is_some_and(|pre| is_static::<B>(pre, node));
         let (leaf, split) = match planned {
             Planned::Plan(Partition::Leaf(_)) => {
                 candidates.push(Candidate::Leaf);

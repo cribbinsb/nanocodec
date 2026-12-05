@@ -79,13 +79,11 @@ impl CodedBlock {
     }
 
     /// Its top-left luma sample.
-    #[inline]
     pub fn origin(&self) -> (usize, usize) {
         (usize::from(self.x), usize::from(self.y))
     }
 
     /// Its luma width and height.
-    #[inline]
     pub fn extent(&self) -> (usize, usize) {
         (1 << self.log2_width, 1 << self.log2_height)
     }

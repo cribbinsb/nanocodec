@@ -147,8 +147,9 @@ pub(crate) fn is_static<B: CodecBackend>(pre: &PreAnalysis, block: &Block) -> bo
 /// refined`; owner, 2026-12-03: static only on "fully refined" background,
 /// "at the current QP"), the analysis' best vector zero on every 16x16
 /// square it covers, and its left and top neighbours still
-/// ([`StaticEvidence::neighbours_still`]). False where the coding does not
-/// read the refined rule.
+/// ([`neighbours_copied`]; `left_pending`: the blocks left of it are
+/// zero-vector skips not written yet, a skip run's members). False where
+/// the coding does not read the refined rule.
 ///
 /// Whole-pool H.264 records (162 clips, rungs 300 and 800, medium,
 /// referenced frames; truth: main's full path coded a zero-vector
@@ -160,12 +161,42 @@ pub(crate) fn is_static<B: CodecBackend>(pre: &PreAnalysis, block: &Block) -> bo
 /// place: 26.2 % at 0.088 %. The per-cell tests are read from flags
 /// [`StaticEvidence`] computes once per coding.
 #[inline]
-pub(crate) fn refined_static<B: CodecBackend>(evidence: &StaticEvidence, block: &Block) -> bool {
+pub(crate) fn refined_static<B: CodecBackend>(
+    evidence: &StaticEvidence,
+    backend: &B,
+    block: &Block,
+    left_pending: bool,
+) -> bool {
     if !evidence.refined() {
         return false;
     }
     let (first, extent) = analysis_cells::<B>(block);
-    evidence.all_static(first, extent) && evidence.neighbours_still(first, extent)
+    evidence.all_static(first, extent) && neighbours_copied(backend, block, left_pending)
+}
+
+/// Whether the blocks of the codec's smallest size along `block`'s left
+/// and top edges are coded as zero-vector copies of the primary reference
+/// with no luma residual ([`CodecBackend::coded_zero_copy`]); those left of
+/// it count as copies where `left_pending` (a skip run's members, written
+/// after it); a picture edge does not count against it. In coding order
+/// both edges are coded before the block (raster macroblocks, Z-order
+/// quadtrees), so the codec's own record answers: the engine keeps no
+/// second map of coded blocks (a per-unit map with a halo, writes per coded
+/// block and a trial journal cost a 720p crowd clip about 0.2 M
+/// instructions a frame, `frame_cost`, H.264 veryfast, 816c85750).
+fn neighbours_copied<B: CodecBackend>(backend: &B, block: &Block, left_pending: bool) -> bool {
+    let unit_log2 = backend.min_block_log2();
+    let unit = 1usize << unit_log2;
+    let copied = |x: usize, y: usize| backend.coded_zero_copy(&Block::square(x, y, unit_log2));
+    let left = left_pending
+        || block.x == 0
+        || (block.y..block.y + block.height())
+            .step_by(unit)
+            .all(|y| copied(block.x - unit, y));
+    left && (block.y == 0
+        || (block.x..block.x + block.width())
+            .step_by(unit)
+            .all(|x| copied(x, block.y - unit)))
 }
 
 /// Whether every 4x4 luma SAD of `block`, a refined candidate

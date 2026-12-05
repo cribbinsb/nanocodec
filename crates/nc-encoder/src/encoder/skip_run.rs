@@ -186,7 +186,7 @@ impl<B: CodecBackend> Encoder<B> {
         pictures: Option<(&Source<'_>, &Picture)>,
         run: &SkipRun,
     ) -> Option<RefinedOffer> {
-        let refined = refined_static::<B>(&self.static_evidence, sb);
+        let refined = refined_static::<B>(&self.static_evidence, &self.backend, sb, run.count > 0);
         self.early_static.note_refined(*sb, refined);
         let frame = frame.filter(|_| refined)?;
         Some(self.refined_run_offer(sb, frame, pictures, run))
@@ -237,9 +237,6 @@ impl<B: CodecBackend> Encoder<B> {
         let Some(start) = run.start.take().filter(|_| count > 0) else {
             return;
         };
-        // The members become copies, which can make a neighbour still: a
-        // remembered refusal no longer holds (an empty run writes nothing).
-        self.early_static.forget_unrefined();
         self.backend.code_skip_run(&start, count);
         if runs.deferred.is_empty() {
             copy_run(&self.dsp, &start, count, reference, recon);

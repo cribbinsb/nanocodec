@@ -543,6 +543,13 @@ impl CodecBackend for H264Backend {
         skipped as f32 / coded.max(1) as f32
     }
 
+    /// A macroblock's record (`mbs`) is kept for the whole coding and
+    /// cleared as the next begins; a skip run writes its members' records
+    /// as it is coded.
+    fn coded_zero_copy(&self, unit: &Block) -> bool {
+        self.copied_reference(unit)
+    }
+
     fn copied_reference(&self, block: &Block) -> bool {
         let (col, row) = Self::mb_index(block);
         self.mbs[row * self.params.mb_cols + col]
