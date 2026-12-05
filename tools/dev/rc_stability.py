@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""Rate-control stability test (docs/rate-control-spec.md): real clips through the real
+encoder, eight gross checks (eval/nceval/rc_stability.py), a compliance table and one PNG
+per clip of bits and quality per 4-frame chunk over time, one line per structure.
+
+  rc_stability.py run --binary BIN [--tier quick|full] [--out DIR] [--workers 8]
+  rc_stability.py logs DIR...      # check existing runs: DIR/meta.json + {ARM}.rate.csv/.sse.csv
+  rc_stability.py run ... --references   # also the reference encoders, for calibration
+
+quick: 4 clips x H.264 and AV1 medium x 4 structures x 1 rate (32 encodes, about a minute
+on 8 cores); full: 16 clips x 6 codecs x {fastest, medium} x 4 structures x 2 rates
+(1,536 encodes of up to 300 frames, about 15-20 minutes on 8 cores). Local only. Clips come
+from the dev sets (never rated or sealed clips) by name, checked against the manifest's
+SHA-256; a missing clip is reported loudly and the run fails. Each clip is decoded once to a
+scratch YUV, deleted with the streams when its encodes are parsed. Exit status 1 on any FAIL.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "eval"))
+
+from nceval import fairness, rate_ladder  # noqa: E402
+from nceval import rc_stability as rc  # noqa: E402
+
+DATA = Path.home() / "nanocodec-data"
+ANCHORS = DATA / "anchors" / "x86_64-opt-bp4" / "bin"
+#: The calibration references (benchmark families, nceval.fairness): their stream suffix.
+REFERENCES = {"x264-veryfast": ".264", "libvpx-vp9-cpu9": ".ivf", "svtav1-m12": ".ivf"}
+CLIPS = DATA / "clips"
+DEV_SETS = ("devtwin_a", "vc1k_devrep_a", "aomctc_devrep_a")
+DEFAULT_OUT = DATA / "scratch" / "rc-spec" / "run"
+STRUCTURES = {"flat": ["--temporal-layers", "1"], "l1t2": ["--temporal-layers", "2"],
+              "l1t3": ["--temporal-layers", "3"], "adaptive": []}
+FASTEST = {"h264": "veryfast", "hevc": "faster", "av1": "veryfast", "vp9": "veryfast",
+           "av2": "faster", "vvc": "faster"}
+KEY_INTERVAL = 150
+#: The declared clips: content classes and hard cases (cuts and flashes, static, pans,
+#: low light, film rate, high motion, long clips with periodic keys).
+QUICK_CLIPS = ("at_ho_caltech_set08_v005", "at_ho_ucf_crimes_normal_videos283_x264",
+               "at_ho_wm_night_shanghai_bund_fireworks_show_20250502_vi",
+               "vc1k_android_indoor_fastmotion_goodlight_720x1280_30_3683766437")
+FULL_CLIPS = QUICK_CLIPS + (
+    "at_ho_epic_kitchens_p03_111", "at_ho_wm_city_lexington_av_63_st_escalator_video_vc",
+    "at_ho_wm_drone_drone_video_of_albu_and_its_manor_july_2",
+    "at_ho_wm_music_lightning_safety_awareness_week_detectin_367d",
+    "at_ho_wm_night_urban_fox_at_night", "at_ho_wm_night_night_of_the_living_dead_ten_minutes_to_",
+    "am_ho_wm_texture_nohsngithiang_falls",
+    "vc1k_android_indoor_slowmotion_lowlight_720x1280_30_3685145382",
+    "vc1k_android_outdoor_mediummotion_goodlight_720x1280_30_3686945131",
+    "ctcdev_MixedCoding_NewsIntroAnchor_1280x720_2997fps",
+    "ctcdev_Crosswalk_1280x720_5994fps_10bit_420", "ctcdev_SparksElevator_480x270p_5994_10bit")
+#: Threshold calibration: ours (H.264 medium) beside the references on eight clips.
+CALIBRATION_CLIPS = FULL_CLIPS[:4] + ("at_ho_epic_kitchens_p03_111",
+                                      "at_ho_wm_music_lightning_safety_awareness_week_detectin_367d",
+                                      "ctcdev_MixedCoding_NewsIntroAnchor_1280x720_2997fps",
+                                      "vc1k_android_outdoor_mediummotion_goodlight_720x1280_30_3686945131")
+TIERS = {
+    "quick": dict(clips=QUICK_CLIPS, codecs=("h264", "av1"), presets=("medium",), rungs=(500,),
+                  frames=150),
+    "calibrate": dict(clips=CALIBRATION_CLIPS, codecs=("h264",), presets=("medium",),
+                      rungs=(300, 800), frames=300),
+    "full": dict(clips=FULL_CLIPS, codecs=("h264", "hevc", "av1", "vp9", "av2", "vvc"),
+                 presets=("fastest", "medium"), rungs=(300, 800), frames=300),
+}
+
+
+def manifest() -> dict[str, dict]:
+    out = {}
+    for name in DEV_SETS:
+        for clip in json.loads((CLIPS / f"{name}.json").read_text())["clips"]:
+            out[clip["name"]] = clip
+    return out
+
+
+def find_clip(clips: dict[str, dict], name: str) -> dict:
+    hits = [c for n, c in clips.items() if n.startswith(name)]
+    if len(hits) != 1:
+        raise SystemExit(f"clip {name!r}: {len(hits)} matches in {', '.join(DEV_SETS)}")
+    return hits[0]
+
+
+def fps_of(clip: dict) -> tuple[int, int]:
+    return rate_ladder.frame_rate(clip["fps"])
+
+
+def decode_command(clip: dict, frames: int) -> list[str]:
+    """ffmpeg argv writing the clip's first frames as 8-bit I420 to stdout."""
+    path = DATA / clip["yuv"]
+    head = ["ffmpeg", "-v", "error", "-nostdin"]
+    tail = ["-frames:v", str(frames), "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"]
+    if path.suffix == ".zst":
+        raw = "yuv420p10le" if clip.get("bit_depth", 8) > 8 else "yuv420p"
+        num, den = fps_of(clip)
+        return ["sh", "-c", "zstd -dc -- \"$0\" | \"$@\"", str(path), *head, "-f", "rawvideo",
+                "-pix_fmt", raw, "-s", f"{clip['width']}x{clip['height']}", "-r",
+                f"{num}/{den}", "-i", "-", *tail]
+    return [*head, "-i", str(path), "-map", "0:v:0", *tail]
+
+
+def check_hash(clip: dict) -> None:
+    path = DATA / clip["yuv"]
+    if not path.exists():
+        raise SystemExit(f"MISSING CLIP {clip['name']}: {path} (the test cannot run without it)")
+    expected = clip.get("sha256")
+    if expected:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest != expected:
+            raise SystemExit(f"CLIP CHANGED {clip['name']}: sha256 {digest} != {expected}")
+
+
+def frame_bytes(clip: dict) -> int:
+    return clip["width"] * clip["height"] * 3 // 2
+
+
+def source_evidence(command: list[str], clip: dict) -> rc.Evidence:
+    size, luma = frame_bytes(clip), clip["width"] * clip["height"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
+        def frames():
+            while chunk := proc.stdout.read(size):
+                if len(chunk) < size:
+                    break
+                yield chunk[:luma]
+        result = rc.evidence(rc.luma_frames(frames(), clip["width"], clip["height"]))
+    return result
+
+
+def make_run(name: str, codec: str, structure: str, frames: list[rc.Frame], ev: rc.Evidence,
+             kbps: float, fps: float, clip: dict) -> rc.Run:
+    count = min(len(frames), len(ev.activity))
+    ev = rc.Evidence(ev.activity[:count], ev.histogram[:count], ev.luma[:count])
+    return rc.check(rc.Run(name, codec, structure, frames[:count], ev, kbps * 1000.0, fps,
+                           clip["width"] * clip["height"]))
+
+
+# --- the existing-logs mode ---------------------------------------------------------------
+
+LOG_ARMS = {"F": "flat", "T2": "l1t2", "L3": "l1t3", "A": "adaptive"}
+
+
+def runs_from_logs(dirs: list[Path]) -> dict[str, list[rc.Run]]:
+    clips, out = manifest(), {}
+    for d in dirs:
+        meta_path = d / "meta.json"
+        if not meta_path.exists():
+            print(f"SKIPPED {d}: no meta.json (its encode did not finish)", flush=True)
+            continue
+        meta = json.loads(meta_path.read_text())
+        clip = find_clip(clips, meta["clip"])
+        num, den = (int(x) for x in meta["fps"].split("/"))
+        argv = meta["argv"]
+        codec = argv[argv.index("--codec") + 1]
+        ev = source_evidence(decode_command(clip, meta["frames"]), clip)
+        runs = []
+        for arm, structure in LOG_ARMS.items():
+            frames = rc.read_logs(d / f"{arm}.rate.csv", d / f"{arm}.sse.csv")
+            runs.append(make_run(f"{clip['name'][:40]}|{codec}@medium|{structure}|{meta['kbps']}k",
+                                 codec, structure, frames, ev, meta["kbps"], num / den, clip))
+        out[clip["name"]] = runs
+    return out
+
+
+# --- the encode mode ----------------------------------------------------------------------
+
+def kbps_for(clip: dict, rung: int) -> int | None:
+    kbps = rate_ladder.scaled_kbps(rung, clip["width"], clip["height"], clip["fps"])
+    return kbps if rate_ladder.allowed(kbps, clip["source_kbps"]) else None
+
+
+def encode_clip(binary: Path, clip: dict, tier: dict, out: Path, workers: int,
+                references: bool) -> list[rc.Run]:
+    frames = min(tier["frames"], clip["frames"])
+    work = out / "work" / clip["name"][:48]
+    work.mkdir(parents=True, exist_ok=True)
+    yuv = work / "source.yuv"
+    with open(yuv, "wb") as sink:
+        subprocess.run(decode_command(clip, frames), stdout=sink, check=True)
+    frames = yuv.stat().st_size // frame_bytes(clip)
+    num, den = fps_of(clip)
+    ev = source_evidence(["cat", "--", str(yuv)], clip)
+    jobs = []
+    for codec in tier["codecs"]:
+        for preset in tier["presets"]:
+            rung_name = FASTEST[codec] if preset == "fastest" else "medium"
+            for rung in tier["rungs"]:
+                kbps = kbps_for(clip, rung)
+                if kbps is None:
+                    print(f"  {clip['name'][:40]} rung {rung}: over half the source rate, "
+                          "not coded", flush=True)
+                    continue
+                for structure in STRUCTURES:
+                    jobs.append((codec, rung_name, structure, kbps))
+    if references:
+        for rung in tier["rungs"]:
+            kbps = kbps_for(clip, rung)
+            if kbps is not None:
+                jobs += [(family, "ref", "reference", kbps) for family in REFERENCES]
+
+    def one(job):
+        codec, preset, structure, kbps = job
+        if preset == "ref":
+            return reference_run(codec, clip, yuv, frames, kbps, ev, work)
+        stem = work / f"{codec}-{preset}-{structure}-{kbps}"
+        conditions = [a.replace("{KBPS}", str(kbps)) for a in fairness.own_conditions("cbr")]
+        argv = [str(binary), "encode", "--codec", codec, "--input", str(yuv),
+                "--width", str(clip["width"]), "--height", str(clip["height"]),
+                "--fps", f"{num}/{den}", "--frames", str(frames), "--intra-period",
+                str(KEY_INTERVAL), "--output", f"{stem}.bin", "--bitrate", str(kbps),
+                *conditions, *([] if preset == "medium" else ["--preset", preset]),
+                *STRUCTURES[structure], "--rate-log", f"{stem}.rate.csv",
+                "--sse-log", f"{stem}.sse.csv", "--sse-reference", str(yuv)]
+        done = subprocess.run(argv, capture_output=True, text=True)
+        if done.returncode:
+            raise RuntimeError(f"{stem.name}: encoder failed: {done.stderr[-400:]}")
+        parsed = rc.read_logs(Path(f"{stem}.rate.csv"), Path(f"{stem}.sse.csv"))
+        for suffix in (".bin", ".rate.csv", ".sse.csv"):
+            Path(f"{stem}{suffix}").unlink()
+        name = f"{clip['name'][:40]}|{codec}@{preset}|{structure}|{kbps}k"
+        return make_run(name, codec, structure, parsed, ev, kbps, num / den, clip)
+    try:
+        with cf.ThreadPoolExecutor(workers) as pool:
+            return list(pool.map(one, jobs))
+    finally:
+        shutil.rmtree(work)
+
+
+def reference_run(family: str, clip: dict, yuv: Path, frames: int, kbps: int,
+                  ev: rc.Evidence, work: Path) -> rc.Run:
+    """A reference encoder under the benchmark's CBR command: frame sizes and key flags from
+    its packets (ffprobe), luma SSE from decoding its stream (ffmpeg) against the source."""
+    import numpy as np
+    num, den = fps_of(clip)
+    stream = work / f"{family}-{kbps}{REFERENCES[family]}"
+    argv = fairness.command(family, "cbr", dict(
+        BIN=str(ANCHORS), INPUT=str(yuv), OUTPUT=str(stream), W=clip["width"], H=clip["height"],
+        FPS_NUM=num, FPS_DEN=den, N=frames, KEYINT=KEY_INTERVAL, KBPS=kbps, CFG=""))
+    done = subprocess.run(argv, capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(f"{family}: failed: {done.stderr[-400:]}")
+    probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries",
+                            "packet=size,flags", "-of", "csv=p=0", str(stream)],
+                           capture_output=True, text=True, check=True).stdout.split()
+    packets = [(int(size), "K" in flags) for size, flags in (line.split(",") for line in probe)]
+    width, height = clip["width"], clip["height"]
+    size, luma = frame_bytes(clip), width * height
+    source = np.memmap(yuv, np.uint8, "r")
+    sse = []
+    with subprocess.Popen(["ffmpeg", "-v", "error", "-nostdin", "-i", str(stream), "-f",
+                           "rawvideo", "-pix_fmt", "yuv420p", "-"], stdout=subprocess.PIPE) as dec:
+        while (raw := dec.stdout.read(size)) and len(raw) == size:
+            n = len(sse)
+            ref = source[n * size:n * size + luma].astype(np.int32)
+            got = np.frombuffer(raw, np.uint8, luma).astype(np.int32)
+            sse.append(float(((ref - got) ** 2).sum()))
+    stream.unlink()
+    if not len(packets) == len(sse) == frames:
+        raise RuntimeError(f"{family}: {len(packets)} packets, {len(sse)} pictures, {frames} frames")
+    coded = [rc.Frame(index=i, key=key, bits=bits * 8, sse_y=e)
+             for i, ((bits, key), e) in enumerate(zip(packets, sse))]
+    return make_run(f"{clip['name'][:40]}|{family}|flat|{kbps}k", family, "reference", coded,
+                    ev, kbps, num / den, clip)
+
+
+# --- report -------------------------------------------------------------------------------
+
+def group_of(run: rc.Run) -> str:
+    return run.codec if run.structure == "reference" else "ours"
+
+
+def table(runs: list[rc.Run], title: str) -> bool:
+    print(f"\n{title}: {len(runs)} runs")
+    print(f"{'check':4} {'what':58} {'runs failed':>12} {'fails':>6} {'excused':>8}")
+    any_fail = False
+    for code, what in rc.CHECKS.items():
+        hits = [v for r in runs for v in r.violations if v.check == code]
+        fails = [v for v in hits if v.status == rc.FAIL]
+        failing_runs = {r.name for r in runs if any(v.check == code and v.status == rc.FAIL
+                                                    for v in r.violations)}
+        any_fail |= bool(fails)
+        print(f"{code:4} {what:58} {len(failing_runs):5}/{len(runs):<6} {len(fails):6} "
+              f"{len(hits) - len(fails):8}  {'FAIL' if fails else 'PASS'}")
+    return any_fail
+
+
+def report(by_clip: dict[str, list[rc.Run]], out: Path) -> bool:
+    runs = [r for rs in by_clip.values() for r in rs]
+    groups = defaultdict(list)
+    for r in runs:
+        groups[group_of(r)].append(r)
+    any_fail = table(groups.pop("ours", []), f"OURS on {len(by_clip)} clips")
+    for family, members in sorted(groups.items()):
+        table(members, f"reference {family} (calibration only, never fails the test)")
+    print("\nraw basis (median / max over runs; violation or not):")
+    print(f"  {'group':18}" + "".join(f"{k:>18}" for k in rc.stats(runs[0])))
+    for name, members in sorted({**groups, "ours": [r for r in runs if group_of(r) == "ours"]}
+                                .items()):
+        values = [rc.stats(r) for r in members]
+        cells = []
+        for key in values[0]:
+            column = sorted(v[key] for v in values if v[key] == v[key])
+            cells.append(f"{column[len(column) // 2]:.2f}/{column[-1]:.2f}" if column else "n/a")
+        print(f"  {name:18}" + "".join(f"{c:>18}" for c in cells))
+    ours = [r for r in runs if group_of(r) == "ours"]
+    print("\nfailing runs by structure:", dict(Counter(r.structure for r in ours if rc.failed(r))),
+          "of", dict(Counter(r.structure for r in ours)))
+    print("\nworst offenders (per check, by size):")
+    for code in rc.CHECKS:
+        worst = sorted(((v, r) for r in ours for v in r.violations
+                        if v.check == code and v.status == rc.FAIL),
+                       key=lambda p: -max(p[0].value, 1 / p[0].value if p[0].value > 0 else 0))
+        for v, r in worst[:4]:
+            print(f"  {code} {r.name}  {v.where}: {v.detail}")
+    summary = [{"run": r.name, "group": group_of(r), "structure": r.structure,
+                "violations": [v.__dict__ for v in r.violations]} for r in runs]
+    (out / "violations.json").write_text(json.dumps(summary, indent=1))
+    print(f"\nevery violation (FAIL and EXCUSED): {out / 'violations.json'}")
+    return any_fail
+
+
+def plot(by_clip: dict[str, list[rc.Run]], out: Path) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    colours = {"flat": "#1f77b4", "l1t2": "#2ca02c", "l1t3": "#d62728", "adaptive": "#9467bd",
+               "x264-veryfast": "#8c564b", "libvpx-vp9-cpu9": "#e377c2",
+               "svtav1-m12": "#7f7f7f"}
+    for clip, runs in by_clip.items():
+        cells = defaultdict(list)
+        for r in runs:
+            head = r.name.split("|")[1] if group_of(r) == "ours" else "references"
+            cells[f"{head}|{r.name.rsplit('|', 1)[1]}"].append(r)
+        fig, axes = plt.subplots(len(cells), 2, figsize=(14, 2.6 * len(cells)), squeeze=False)
+        for row, (cell, members) in enumerate(sorted(cells.items())):
+            bits_ax, q_ax = axes[row]
+            for r in members:
+                t = [c.start / r.fps for c in r.chunks]
+                label = r.structure if group_of(r) == "ours" else r.codec
+                colour = colours.get(label, "black")
+                bits_ax.plot(t, [c.bits / (rc.CHUNK * r.drain) for c in r.chunks], color=colour,
+                             lw=1, label=label)
+                q_ax.plot(t, [c.psnr for c in r.chunks], color=colour, lw=1, label=label)
+                for v in r.violations:
+                    if v.status != rc.FAIL or not v.where.startswith(("chunk", "frame")):
+                        continue
+                    first = int(v.where.split()[1].split("-")[0])
+                    chunk = r.chunk_of(first)
+                    if chunk:
+                        bits_ax.annotate(v.check, (chunk.start / r.fps,
+                                                   chunk.bits / (rc.CHUNK * r.drain)),
+                                         color=colour, fontsize=7)
+            for c in members[0].chunks:
+                if c.changed:
+                    for ax in (bits_ax, q_ax):
+                        ax.axvspan(c.start / members[0].fps, c.end / members[0].fps,
+                                   color="#cccccc", alpha=0.4, lw=0)
+            bits_ax.set_ylabel("chunk bits / allowance")
+            bits_ax.set_yscale("log")
+            q_ax.set_ylabel("chunk PSNR-Y (dB)")
+            bits_ax.set_title(cell, fontsize=9, loc="left")
+            bits_ax.legend(fontsize=7, loc="upper right")
+        for ax in axes[-1]:
+            ax.set_xlabel("seconds (grey: source changed)")
+        fig.tight_layout()
+        fig.savefig(out / f"{clip[:60]}.png", dpi=80)
+        plt.close(fig)
+    print(f"plots: {out}/*.png")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="mode", required=True)
+    run = sub.add_parser("run")
+    run.add_argument("--binary", type=Path, required=True)
+    run.add_argument("--tier", choices=TIERS, default="quick")
+    run.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    run.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1))
+    run.add_argument("--references", action="store_true",
+                     help="also code the clips with the reference encoders (calibration)")
+    run.add_argument("--clips", help="comma-separated clip names instead of the tier's")
+    logs = sub.add_parser("logs")
+    logs.add_argument("dirs", type=Path, nargs="+")
+    logs.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    if args.mode == "logs":
+        by_clip = runs_from_logs(args.dirs)
+    else:
+        tier, clips, by_clip = TIERS[args.tier], manifest(), {}
+        names = args.clips.split(",") if args.clips else tier["clips"]
+        chosen = [find_clip(clips, name) for name in names]
+        for clip in chosen:
+            check_hash(clip)
+        for clip in chosen:
+            print(f"{clip['name'][:60]} ...", flush=True)
+            by_clip[clip["name"]] = encode_clip(args.binary, clip, tier, args.out, args.workers,
+                                                args.references)
+    failed = report(by_clip, args.out)
+    plot(by_clip, args.out)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
