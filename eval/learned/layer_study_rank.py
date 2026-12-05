@@ -150,9 +150,13 @@ def leak_scores(study: Path, cps: list[str], cols: list[str]) -> pd.Series:
         f, l = pd.read_parquet(pf, columns=use), pd.read_parquet(pl, columns=use)
         mf, ml = f.groupby(["clip", "rung"]).mean(), l.groupby(["clip", "rung"]).mean()
         both = mf.index.intersection(ml.index)
-        diff = (ml.loc[both] - mf.loc[both]).mean()
-        sd = mf.loc[both].std().replace(0, np.nan)
-        out.append((diff / sd).abs())
+        d = ml.loc[both] - mf.loc[both]
+        sd = pd.concat([mf.loc[both], ml.loc[both]]).std().replace(0, np.nan)
+        smd = (d.mean() / sd).abs()
+        # a feature one forced arm mostly lacks (measured only under one structure) says which
+        # structure runs: leak-prone whatever its values
+        smd[d.notna().mean() < 0.5] = np.inf
+        out.append(smd)
     return pd.concat(out, axis=1).max(axis=1) if out else pd.Series(np.nan, index=cols)
 
 
