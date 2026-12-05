@@ -342,6 +342,9 @@ def report(by_clip: dict[str, list[rc.Run]], out: Path) -> bool:
     groups = defaultdict(list)
     for r in runs:
         groups[group_of(r)].append(r)
+    if not runs:
+        print("\nNO RUNS: nothing was measured")
+        return True
     any_fail = table(groups.pop("ours", []), f"OURS on {len(by_clip)} clips")
     for family, members in sorted(groups.items()):
         table(members, f"reference {family} (calibration only, never fails the test)")

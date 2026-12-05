@@ -254,6 +254,7 @@ def c3_forecast(run: Run) -> None:
             run.violations.append(Violation(
                 "C3", INCOMPLETE, f"frame {f.index}", f"re-coded ({f.codings} codings) without "
                 "forecast_first_bits: first coding not measurable", math.nan))
+            continue
         actual = f.first_bits if f.first_bits is not None and f.codings > 1 else f.bits
         ratio = max(actual, floor) / max(f.predicted, floor)
         if not 1 / MISS_FACTOR <= ratio <= MISS_FACTOR:
@@ -381,7 +382,8 @@ def stats(run: Run) -> dict[str, float]:
     """The raw size of what each check measures, violation or not (the calibration basis)."""
     floor = run.drain / 4
     misses = [max(f.first_bits if f.first_bits is not None and f.codings > 1 else f.bits, floor)
-              / max(f.predicted, floor) for f in run.frames if f.predicted is not None]
+              / max(f.predicted, floor) for f in run.frames
+              if f.predicted is not None and (f.codings == 1 or f.first_forecast_logged)]
     ratios, drops, recent = [], [], []
     for c in run.chunks:
         if c.key:

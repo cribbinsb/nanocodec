@@ -170,7 +170,8 @@ def test_recode_measured_only_from_logged_first_coding_values(tmp_path):
               "misprediction_ratio,temporal_layer\n")
     rate = tmp_path / "r.csv"
     rows = ["0,Key,30,10000,80000,1,80000,1.0,0"]
-    rows += [f"{i},Inter,30,1250,10000,{2 if i == 5 else 1},"
+    # frame 5's kept packet (100,000 b) is 10x its kept forecast: it must not be graded
+    rows += [f"{i},Inter,30,{12500 if i == 5 else 1250},10000,{2 if i == 5 else 1},"
              f"{300000 if i == 5 else 10000},1.0,0" for i in range(1, 40)]
     rate.write_text(header + "\n".join(rows) + "\n")
     sse = tmp_path / "s.csv"
@@ -178,6 +179,7 @@ def test_recode_measured_only_from_logged_first_coding_values(tmp_path):
     frames = rc.read_logs(rate, sse)
     assert not frames[5].first_forecast_logged and frames[5].first_bits is None
     run = run_of(frames, moving_evidence(40))
-    assert any(v.check == "C3" and v.status == rc.INCOMPLETE and v.where == "frame 5"
-               for v in run.violations)
+    results = [v for v in run.violations if v.check == "C3" and v.where == "frame 5"]
+    assert [v.status for v in results] == [rc.INCOMPLETE]
+    assert rc.stats(run)["miss"] < rc.MISS_FACTOR  # the unmeasured frame is not in the basis
     assert rc.failed(run)
