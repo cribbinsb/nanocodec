@@ -337,29 +337,67 @@ def logs(a) -> None:
     done = a.out / tag
     items = [it for it in items if not (done / f"{it[0]}.done").exists()]
     if not items:
-        print(f"{tag}: every encode captured already")
+        check_dir(done, [f"{tag}__{layer_truth.safe(j['id'])}" for j in base])
         return
-    rel = f"remote-out/layer-capture/{tag}"
-    plan = REPO / "remote-out" / f"layer-capture-{tag}.json"
+    # unique per output directory and arm: parallel captures of several codecs share the box
+    rel = f"remote-out/layer-capture/{a.out.name}-{tag}"
+    plan = REPO / "remote-out" / f"layer-capture-{a.out.name}-{tag}.json"
     plan.parent.mkdir(exist_ok=True)
     plan.write_text(json.dumps(items))
     print(f"plan: {len(items)} capture encodes of arm {a.arm} ({tag}) on the build box", flush=True)
     # the capture build is this worktree's own gate build on the box
     command = [str(Path.home() / "nanocodec-data/bin/nc-remote"), "run", "--expect-minutes",
-               str(a.expect_minutes), "--data", str(plan), "--fetch", rel, "--",
+               str(a.expect_minutes), *(["--justify", a.justify] if a.justify else []),
+               "--data", str(plan), "--fetch", rel, "--",
                # a private copy: another job of this worktree may rebuild the target meanwhile
                f"rm -rf -- {rel} && cargo build --profile gate -p nanocodec-cli -q && "
                f"mkdir -p {rel} && cp target/gate/nanocodec {rel}.bin && "
                f"python3 tools/dev/layer_capture.py box --jobs {plan.relative_to(REPO)} "
                f"--out {rel} --binary $PWD/{rel}.bin --workers {a.workers}"]
     if subprocess.run(command, cwd=REPO).returncode:
-        raise SystemExit("the box job failed")
+        raise SystemExit(f"CAPTURE FAILED {a.out.name} {tag}: the box job failed or was refused")
     a.out.mkdir(parents=True, exist_ok=True)
     subprocess.run(["rsync", "-a", f"{REPO / rel}/", f"{a.out}/{tag}/"], check=True)
-    missing = [it[0] for it in items if not (done / f"{it[0]}.done").exists()]
-    if missing:
-        raise SystemExit(f"{len(missing)} encodes not captured (run again for the rest)")
     subprocess.run(["rm", "-r", "--", str(REPO / rel)], check=True)
+    check_dir(done, [f"{tag}__{layer_truth.safe(j['id'])}" for j in base])
+
+
+#: Columns every reduced capture must hold (a reader relies on them).
+REQUIRED = ("frame", "key", "temporal_layer", "ref_distance", "step", "best_sad_mean",
+            "res_mean", "mv_len_mean", "leaf_intra_share")
+
+
+def check_dir(directory: Path, names: list[str]) -> None:
+    """The manifest check: every expected encode has its stream digest, a non-empty reduced
+    capture with the required columns and every frame, and its structure and rate logs; any
+    gap names the missing encodes and stops (partial data never flows on)."""
+    bad = []
+    for name in names:
+        frames = directory / f"{name}.frames.csv"
+        if not (directory / f"{name}.done").exists() or not frames.exists():
+            bad.append(f"{name}: not captured")
+            continue
+        with open(frames) as fh:
+            header = fh.readline().strip().split(",")
+            rows = sum(1 for _ in fh)
+        missing = [c for c in REQUIRED if c not in header]
+        if missing or rows < 2:
+            bad.append(f"{name}: {rows} rows, missing columns {missing}")
+        for kind in ("structure", "rate"):
+            if not (directory / f"{name}.{kind}.csv").exists():
+                bad.append(f"{name}: no {kind} log")
+    if bad:
+        print("\n".join(bad[:20]))
+        raise SystemExit(f"CAPTURE INCOMPLETE {directory}: {len(bad)} of {len(names)} encodes "
+                         "missing or damaged (run again for the rest)")
+    print(f"CAPTURE COMPLETE {directory}: {len(names)} encodes")
+
+
+def check(a) -> None:
+    import layer_truth
+    jobs = json.loads((a.run / "jobs.json").read_text())
+    check_dir(a.dir, [f"{a.tag}__{layer_truth.safe(j['id'])}" for j in jobs
+                      if not j["family"].endswith("~cand")])
 
 
 def main() -> None:
@@ -381,8 +419,13 @@ def main() -> None:
     lg.add_argument("--out", type=Path, required=True)
     lg.add_argument("--workers", type=int, default=44)
     lg.add_argument("--expect-minutes", type=int, default=15)
+    lg.add_argument("--justify", help="nc-remote's reason for a job over 15 min")
+    ck = sub.add_parser("check")
+    ck.add_argument("run", type=Path)
+    ck.add_argument("dir", type=Path)
+    ck.add_argument("--tag", required=True)
     a = p.parse_args()
-    {"reduce": reduce_cmd, "box": box, "logs": logs}[a.command](a)
+    {"reduce": reduce_cmd, "box": box, "logs": logs, "check": check}[a.command](a)
 
 
 if __name__ == "__main__":
