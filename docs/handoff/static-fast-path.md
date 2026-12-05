@@ -186,3 +186,69 @@ makes both worse): it is the early test's zero-vector copies the refined rule re
 dark clip the refined rule's luma term (`analysis.refined_luma`) is the likely binding term
 (the audit showed the luma and drift terms remove half of crowd17's early-test copies).
 Next: measure which term refuses there before any change (a quality guard, not a speed knob).
+
+## The static copy (work/cheap-static, 2026-12-05): state for a successor
+
+Owner's rule: "only the tree is culled when the whole block is covered with static". Branch
+`work/cheap-static` (worktree `~/nanocodec-data/worktrees/cheap-static`), on main 49d5ca285;
+beside main's skip tests, which are untouched. One parameter, `decision.static_copy` (P, 0 =
+off, streams identical to main). Nothing landed; no quality judgement has passed yet.
+
+**Design as built** (`crates/nc-encoder/src/static_copy.rs`, engine side
+`encoder/static_copy.rs`):
+- Per 16x16 unit and per reference slot, one byte: the log-step code of the step the unit was
+  last coded at with a residual or intra (`step_code`, 16 codes an octave), carried through
+  zero-vector copies of a static source. Written once per coded reference frame from the kept
+  coding's blocks (`coded_blocks.rs`; `map_coded` then the branchless `merge`); a key sets every
+  unit to the key's step; spatial-layer, transplanted and repeat codings forget the slots they
+  replace.
+- Per frame, a byte map of the units to copy: all four 8x8 cells static by the shared static
+  flag's test (scene change within the frame's static limit; `PreAnalysis::scene_limit`,
+  `Scene::changes`) AND the reference's unit refined at a step <= P x the frame's step.
+- Frame gate `MIN_STATIC_SHARE` 0.35, judged on every 4th unit row: under it no lookups, no upkeep,
+  slots forgotten (a frame under it costs 4-7 k instructions at 720p).
+- The cull: `Planner::plan_node` makes any node whose every 16x16 is set a copy leaf (no descent);
+  every other node runs exactly as main (no forced split). Leaves read the same map
+  (`code_static_copy`); H.264 macroblocks read their superblock's verdict and join skip runs at a
+  zero P_Skip vector. Codec hook: `CodecBackend::arm_zero_copy` (default `arm_skip` at zero;
+  H.264 writes `P_L0_16x16` at zero with no residual where `P_Skip`'s vector is not zero).
+- No camera gate: the global-motion fit read a still laptop camera as moving on 56 of 59 frames
+  (translation median 2.45 samples, video call), which kept the call from ever being refined.
+- Cell labels gained a `scene` column (scene change, static limit) for the area tables.
+
+**Checks (as of 4326e07d1):** P=0 identity 387/387; conformance with P=2 on every preset of six
+codecs 732/732 bit-exact; `static_recovery` 15/15 including `the_fixture_exercises_the_static_copy`
+(not VP9 Veryfast: its streams are identical with and without the copy on that picture);
+clippy clean.
+
+**Cost (frame_cost, fastest rungs, 30 frames, 720p; `~/nanocodec-data/scratch/cheap-static/own12.txt`):**
+P=0 0.1 k; frames under the gate 4-7 k; phone indoor and CCTV -8 to -34 % instructions for
+150-195 k (720p) / 15-19 k (320x240) of own cost. Accepted by the coordinator.
+
+**Stage A (fast loop, instructions, fastest rung, P=2, static test at 2x the limit, draw
+2026-12-05):** score H.264 +1.31, HEVC +0.07, VVC +5.68, AV1 -4.28, VP9 +0.77, AV2 +5.33; a pan
++22 to +32 % dJ, the dark call up to +147 %, low light up to +46 %: the 2x test admits real change.
+
+**Stage A2 (same, static test at 1x = the shared flag):** H.264 -1.65, HEVC -1.51, VVC +0.07,
+AV1 -2.66, VP9 -1.58, AV2 +2.13. Pan now +0.5 to +4.8; still destructive: AV2 dark call +38.2 %,
+drone +8 to +11 % (H.264, VP9, AV2), AV2 low light pp22 +16.5 %. Wins: meva hospital -27 to -35 %
+CPU with better quality; otw homes -2 to -27 % CPU.
+
+**Why (per-unit evidence, `stale.py`, `copied.py`):** the dark call's copies are not stale (copy
+error per sample a median 0.04 of the step, p99 0.17); the loss grows with the rate (AV2 at equal
+rate: -0.3 dB PSNR-Y at 300 k, -0.6 at 1200 k) and halves at P=1 (1200 k: P0 44.89, P1 44.64, P2
+44.49 dB): P=2 copies references coarser than the current coding. At P=1 the remainder is likely
+the reuse term: it codes still blocks finer than the frame step, which the copy pre-empts (the
+state compares with the frame step only).
+
+**Decided (coordinator, 2026-12-05):** `decision.static_copy_change` deleted (the copy reads the
+shared static flag's test). Next: stage A3 = A2 at P=1. If positive on most codecs with no
+destructive clip: the sized screen (medium rung at P=1; at the fastest rung P=1 vs P=2 for H.264,
+HEVC, AV1), then rc_stability quick, static_recovery, conformance, one `Reviewed:` range. If the
+AV2 dark call or the drone stay destructive at P=1: report before adding the one candidate
+judgement (compare the state with the block's own reuse-term step, not the frame step).
+
+**Run recipe:** `~/nanocodec-data/scratch/cheap-static/stageA2.sh` (six `nceval.quick --local
+--fast-loop --draw 2026-12-05` arms, about 30 min); the profile table runs as ONE nc-remote job
+(`remote-out/v5stage/run.sh` in the worktree, clips uploaded with `--clip`, results fetched to
+`remote-out/v5`), and its box job directory is removed after the fetch.

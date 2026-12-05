@@ -253,9 +253,7 @@ param_group! {
         // The static copy (`static_copy.rs`): two stored lookups decide a
         // whole superblock before anything else is done for it.
         static_copy: 0.0, [0.0, 8.0],
-            "the static copy: a block whose every 16x16 unit is static (`decision.static_copy_change`) and was last coded with a residual at a step at most this multiple of the frame's step (copied unchanged since) is a zero-vector copy, and the partition search does not go into it: 0 = off, 1 = refined at this quality, higher accepts coarser references (faster, lower quality)",
-        static_copy_change: 1.0, [1.0, 16.0],
-            "the static copy's static test: a 16x16 unit counts as static where each 8x8 cell's scene change is at most this multiple of the frame's static limit (1 = the shared static flag's bound): higher admits more change (faster, lower quality)",
+            "the static copy: a block whose every 16x16 unit is static (the shared static flag's test) and was last coded with a residual at a step at most this multiple of the frame's step (copied unchanged since) is a zero-vector copy, and the partition search does not go into it: 0 = off, 1 = refined at this quality, higher accepts coarser references (faster, lower quality)",
         static_zero_vector: 0.0, [0.0, 1.0],
             "1 codes inter blocks the stillness detector (`still.*`) marks still with the zero vector, skipping candidate search, sub-sample refinement and the intra trial: faster on static content",
         // Encoder-side approximation (a Fast lever; default exact): the

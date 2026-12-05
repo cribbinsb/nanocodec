@@ -739,7 +739,6 @@ fn av2_layered_streams_recover_at_the_next_base_frame() {
 fn with_static_copy(preset: ParamOverrides) -> ParamOverrides {
     let mut params = preset;
     params.set("decision.static_copy", 2.0);
-    params.set("decision.static_copy_change", 2.0);
     params
 }
 

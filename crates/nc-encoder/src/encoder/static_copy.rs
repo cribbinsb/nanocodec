@@ -37,7 +37,6 @@ impl<B: CodecBackend> Encoder<B> {
         let params = &self.frame_decision_params;
         let coding = CopyCoding {
             refined_scale: params.static_copy,
-            change_scale: params.static_copy_change,
             step,
             reference: plan.references.reference,
             offered,

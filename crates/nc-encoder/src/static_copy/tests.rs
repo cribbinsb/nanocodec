@@ -24,7 +24,6 @@ fn scene(change: impl Fn(usize, usize) -> u16) -> PreAnalysis {
 fn coding(refined_scale: f32, step: f32, reference: ReferenceLink) -> CopyCoding {
     CopyCoding {
         refined_scale,
-        change_scale: 1.,
         step,
         reference,
         offered: true,

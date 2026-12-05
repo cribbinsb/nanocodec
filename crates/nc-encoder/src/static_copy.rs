@@ -12,18 +12,19 @@
 //! one byte for a 16x16, four rows of four for a 64x64); a unit is set
 //! where:
 //!
-//! 1. **Static for copy:** each of its four 8x8 cells changed by at most
-//!    `decision.static_copy_change` times the frame's static limit against
-//!    the reference's source (pre-analysis' scene change, the measurement
-//!    the shared static flag reads at 1x; that flag itself is unchanged);
+//! 1. **Static:** each of its four 8x8 cells is static by the shared
+//!    static flag's test: its scene change against the reference's source
+//!    within the frame's static limit (`scene_change::static_level_limit`;
+//!    read here from the stored change and limit, so a row is one zipped
+//!    pass, not four flag lookups per unit);
 //! 2. **Refined:** the reference picture's unit was last *coded* (with a
 //!    residual, or as intra) at a sample step at most `decision.static_copy`
 //!    times this frame's step, and only copied unchanged since.
 //!
-//! Two parameters, not one: (1) is how much change in the source still
-//! counts as nothing, (2) how coarse a copied reference may be; one is the
-//! scene's, the other the coding's, and their area and quality effects are
-//! measured apart (docs: the area-vs-threshold table).
+//! One parameter: a looser static test (a multiple of the limit) admitted
+//! real change on pans, drones and low light at 2x (fast loop, 2026-12-05:
+//! a pan +22 to +32 % dJ), while the clips that gain are mostly static at 1x
+//! (docs/handoff/static-fast-path.md, "The static copy").
 //!
 //! The refined state is kept, never measured: one byte per unit (a log-step
 //! code, [`step_code`]) for the picture in each reference slot, written in
@@ -76,8 +77,8 @@ const COPIES_ONLY: u8 = 254;
 /// slots are forgotten, rebuilt by later codings once the scene is static
 /// enough), so a frame with little static area pays only the frame-start
 /// pass. Speed heuristic, set from the 720p profile (2026-12-05, fastest
-/// rungs, `decision.static_copy_change` 2; static share at x2 from the
-/// encoder's cell labels): a video call at 9 % and a drone at 17 % gained
+/// rungs, measured with a static test at twice the limit; share at that test
+/// from the encoder's cell labels): a video call at 9 % and a drone at 17 % gained
 /// under 1 % of instructions against a 0.1-0.24 M upkeep; a phone outdoors at
 /// 21 % gained only on H.264 (-7.7 %; -0.3 to -1.9 % elsewhere); a phone
 /// indoors at 74 % and a CCTV camera at 92 % gained 8-34 % on every codec.
@@ -127,8 +128,6 @@ struct SuperblockVerdict {
 pub(crate) struct CopyCoding {
     /// `decision.static_copy`: 0 = off.
     pub refined_scale: f32,
-    /// `decision.static_copy_change`.
-    pub change_scale: f32,
     /// The coding's sample step.
     pub step: f32,
     /// The reference it predicts from.
@@ -201,7 +200,7 @@ impl StaticCopy {
             self.trusted = false;
             return;
         };
-        let change_limit = (static_limit as f32 * coding.change_scale) as u32;
+        let change_limit = static_limit;
         // Too little static area for the copy to pay: the frame is coded
         // without it, keeps no state and forgets its slots'. Judged on a
         // sample of unit rows first, so such a frame pays a quarter pass.
