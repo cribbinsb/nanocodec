@@ -30,7 +30,15 @@ fi
 # branch per block (decode speed within noise, docs/handoff/browser-demo.md
 # "Build"), where a third, analysis-only module cost a third build per
 # publish and a second 8 MB download for its viewers.
-base_flags="${RUSTFLAGS:-} -C link-arg=-zstack-size=8388608"
+# The modules are published, and the compiler writes source paths into them (panic
+# locations): 2026-12-05 the live modules carried the cargo registry's absolute path under
+# the builder's home. Each local prefix is remapped to a neutral name; with several matches
+# the last flag wins, so the home directory comes first and the narrower prefixes after it.
+# publish.sh refuses a site that still names one (tools/web/check_public_paths.py).
+cargo_home=$(realpath -m "${CARGO_HOME:-$HOME/.cargo}")
+remap="--remap-path-prefix=$HOME=home --remap-path-prefix=$cargo_home=cargo"
+remap+=" --remap-path-prefix=$repo_root=nanocodec"
+base_flags="${RUSTFLAGS:-} -C link-arg=-zstack-size=8388608 $remap"
 target_root=${CARGO_TARGET_DIR:-$repo_root/target}
 # PKG_DIR builds elsewhere (e.g. a benchmark A/B) without replacing web/pkg.
 pkg_dir=${PKG_DIR:-web/pkg}

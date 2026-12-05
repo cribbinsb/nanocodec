@@ -7,9 +7,8 @@
 # Jetson 1.80x / 1.60x HEVC Fast (Default 2.47x / 2.14x), x86 2.05x / 1.91x;
 # with the refinement off and SAO class reuse (below) 1.71x / 1.51x and
 # 1.87x / 1.68x.
-# Evidence: docs/handoff/vvc.md "vvc-fast", logs in
-# ~/nanocodec-data/work/vvc-fast/logs (lev-*.log: each lever alone vs Default,
-# proxy-4 clips, 60 f).
+# Evidence: docs/handoff/vvc.md "vvc-fast" and its lever logs (each lever
+# alone vs Default, proxy-4 clips, 60 f).
 #
 # P-frame intra CUs DC-only outside intra-dense pictures (HEVC Fast's
 # hevc.inter_intra_dc_only; intra-dense pictures keep the ranked search):

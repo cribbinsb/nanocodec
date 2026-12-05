@@ -289,6 +289,24 @@ mod tests {
         }
     }
 
+    /// The files are compiled into every binary, the published browser modules included:
+    /// a comment naming a local path goes public with them (2026-12-05: VVC faster's
+    /// evidence comment named a work directory under the home directory).
+    #[test]
+    fn no_built_in_file_names_a_local_path() {
+        const LOCAL_PATHS: [&str; 3] = ["~/", "/home/", "nanocodec-data"];
+        let texts = PRESET_FILES
+            .iter()
+            .map(|file| file.text)
+            .chain([SLOWEST_SHARED]);
+        for text in texts {
+            for (number, line) in text.lines().enumerate() {
+                let named = LOCAL_PATHS.iter().find(|path| line.contains(*path));
+                assert!(named.is_none(), "line {}: {line}", number + 1);
+            }
+        }
+    }
+
     #[test]
     fn the_slowest_rung_is_the_shared_bundle_under_the_codec_file() {
         let shared = parse_file(SLOWEST_SHARED).unwrap();

@@ -1,5 +1,5 @@
-"""tools/web/publish.sh on a toy repository: a site that names a local path is refused before
-anything is copied to the gh-pages tree (the WASM build is skipped by its input stamp, so
+"""tools/web/publish.sh on a toy repository: a site that names a local path (in its data or a
+built module) is refused before anything is copied to the gh-pages tree (the WASM build is skipped by its input stamp, so
 nothing is compiled and nothing is pushed)."""
 
 from __future__ import annotations
@@ -20,8 +20,10 @@ def git(cwd: Path, *args: str) -> str:
                           text=True).stdout.strip()
 
 
-def publish(tmp_path: Path, data: str) -> tuple[subprocess.CompletedProcess, Path]:
-    """publish.sh of a toy site whose history data is `data`; the result and the pages tree."""
+def publish(tmp_path: Path, data: str, module: bytes = b"\0asm\1\0\0\0"
+            ) -> tuple[subprocess.CompletedProcess, Path]:
+    """publish.sh of a toy site whose history data is `data` and whose built module (untracked,
+    as the build leaves it) is `module`; the result and the pages tree."""
     repo, root = tmp_path / "repo", tmp_path / "data"
     git(tmp_path, "init", "-q", "-b", "main", str(repo))
     for script in SCRIPTS:
@@ -41,7 +43,7 @@ def publish(tmp_path: Path, data: str) -> tuple[subprocess.CompletedProcess, Pat
     tree = root / "worktrees/demo-publish"
     git(repo, "worktree", "add", "-q", "--detach", str(tree), "main")
     (tree / "web/pkg").mkdir()
-    (tree / "web/pkg/nc_web_bg.wasm").write_bytes(b"\0asm\1\0\0\0")
+    (tree / "web/pkg/nc_web_bg.wasm").write_bytes(module)
     objects = "".join(git(repo, "rev-parse", f"HEAD:{p}") + "\n"
                       for p in ("crates", "Cargo.lock", "tools/web/build.sh"))
     (root / "targets/demo-publish").mkdir(parents=True)
@@ -61,3 +63,11 @@ def test_results_data_naming_a_local_path_is_refused_before_the_copy(tmp_path):
     assert "names a local path" in result.stdout + result.stderr
     assert "build skipped" in result.stdout  # the toy never compiles
     assert not any(pages.iterdir())  # nothing copied, nothing pushed
+
+
+def test_a_built_module_naming_a_local_path_is_refused_before_the_copy(tmp_path):
+    module = b"\0asm\1\0\0\0/home/someone/.cargo/registry/src/x/externref.rs"
+    result, pages = publish(tmp_path, '{"views": {}}\n', module)
+    assert result.returncode != 0
+    assert "nc_web_bg.wasm: names /home/" in result.stdout + result.stderr
+    assert not any(pages.iterdir())

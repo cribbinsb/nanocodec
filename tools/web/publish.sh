@@ -72,11 +72,12 @@ if [[ $smoke == 1 ]]; then
   python3 web/tests/browser-product-smoke.py
 fi
 
-# Nothing that names a local path goes public (tools/web/check_public_paths.py; 2026-12-05:
-# the results data named the measuring PC's report paths).
-stage "checking the results data names no local path"
-python3 "$tree/tools/web/check_public_paths.py" "$tree/web/results/data" ||
-  { stage "refused: the results data names a local path (above): nothing published"; exit 1; }
+# Nothing that names a local path goes public (tools/web/check_public_paths.py): every file
+# about to be copied, the built modules included (2026-12-05: the results data named the
+# measuring PC's report paths, and the modules the cargo registry's path under the home).
+stage "checking the site names no local path"
+python3 "$tree/tools/web/check_public_paths.py" "$tree/web" ||
+  { stage "refused: the site names a local path (above): nothing published"; exit 1; }
 
 stage "pushing to gh-pages"
 # web/ is the whole site: the demo, the usage docs and the results pages with their data
