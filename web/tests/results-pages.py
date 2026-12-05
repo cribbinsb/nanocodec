@@ -192,7 +192,7 @@ def check_associations(browser, base: str, problems: list[str]) -> None:
     # one point measured on another build (site --binary-for): credited to that build only
     svc.pop("version")
     ours = [r for r in svc["rows"] if r["ours"]]
-    ours[0]["build"] = {"commit": "b" * 40, "version": "nanocodec 9.8.7"}
+    ours[0]["quality_build"] = {"commit": "b" * 40, "version": "nanocodec 9.8.7"}
     builds, page = rendered_builds(browser, f"{base}/svc.html", "svc", svc)
     expect("svc, one point on another build", builds, [
         f"{NOT_RECORDED} ({'; '.join(r['label'] for r in ours[1:])}) · commit {commit} · 27 Nov 2026",
@@ -200,6 +200,23 @@ def check_associations(browser, base: str, problems: list[str]) -> None:
     if f"nanocodec 9.8.7 (bbbbbbbbb) for {ours[0]['label']}" not in page.inner_text("main"):
         problems.append("svc, one point on another build: the note does not credit that point's build")
     page.context.close()
+
+    # speeds come from a timing summary with its own (one per machine) build: never credited to
+    # the quality builds; "timing build not recorded" where the summary names none
+    machines = {m: d["label"] for m, d in svc["machines"].items()}
+    for recorded, wanted in ((None, ["timing build not recorded"]),
+                             ("d" * 40, [f"{machines['c8i']} timing build commit ddddddddd",
+                                         f"{machines['c8g']} timing build not recorded"])):
+        if recorded:
+            svc["timing"]["c8i"]["build"] = recorded
+        _, page = rendered_builds(browser, f"{base}/svc.html", "svc", svc)
+        banner, text = page.inner_text(".version-banner"), page.inner_text("main")
+        for part in wanted:
+            if part not in banner or text.count(part) < 3:  # the banner, the note, the Build row
+                problems.append(f"svc, timing build {recorded}: {part!r} not in the banner, note and Build row")
+        if "quality" not in banner.lower():
+            problems.append(f"svc: the banner {banner!r} does not say its builds are the quality builds")
+        page.context.close()
 
 
 def allowed_values(names: tuple[str, ...]) -> set[str]:

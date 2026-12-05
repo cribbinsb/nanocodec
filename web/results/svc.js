@@ -85,13 +85,20 @@ function findings(data) {
 }
 
 const COMMIT_SHOWN = 9;
-/** Our points' builds: each row's own record (svc.json rows[].build, nceval.svc_chart `site`:
- *  the binary it was measured on), else the record's `--binary` build (`build`, `version`); a
- *  release only where the record has one. */
+/** Our points' quality builds: each row's own record (svc.json rows[].quality_build,
+ *  nceval.svc_chart `site`: the binary its streams were coded and scored on), else the record's
+ *  `--binary` build (`build`, `version`); a release only where the record has one. */
 const ownBuilds = (data) => {
   const ours = data.rows.filter((r) => r.ours);
-  return (ours.length ? ours : [{}]).map((r) => ({ version: (r.build || data).version,
-    commit: (r.build?.commit || data.build).slice(0, COMMIT_SHOWN), date: data.date, machine: r.label }));
+  return (ours.length ? ours : [{}]).map((r) => ({ version: (r.quality_build || data).version,
+    commit: (r.quality_build?.commit || data.build).slice(0, COMMIT_SHOWN), date: data.date, machine: r.label }));
+};
+/** The builds the speeds were timed with: each timing summary's `build` where it records one
+ *  (tools/dev/svc_timing.py stages one binary per machine and today records none). */
+const timingBuild = (data) => {
+  const timings = Object.entries(data.timing);
+  if (!timings.some(([, t]) => t.build)) return 'timing build not recorded';
+  return timings.map(([m, t]) => `${data.machines[m].label} timing build ${t.build ? `commit ${t.build.slice(0, COMMIT_SHOWN)}` : 'not recorded'}`).join('; ');
 };
 /** The builds as prose: "0.7.0 (ce89975ea)", each with its points when there is more than one. */
 const ownBuild = (data) => {
@@ -104,7 +111,7 @@ function conditions(data) {
   const scored = data.clips.filter((c) => c.scored);
   const timings = Object.entries(data.timing).map(([m, t]) => `${data.machines[m].label}: AWS ${t.machine} (${t.region}, spot; one encode at a time), ${t.date}, ${t.rounds} rounds`);
   return [
-    ['Build', `nanocodec ${ownBuild(data)}. Quality from the gate build of that commit (the same streams); speed from its plain release build (fat LTO, no PGO) on x86, built on the timing box on Arm.`],
+    ['Build', `quality build nanocodec ${ownBuild(data)}: the gate build of that commit (the same streams). Speed: ${timingBuild(data)}; a plain release build (fat LTO, no PGO) on x86, built on the timing box on Arm.`],
     ['Clips', `${scored.length} of ${data.clips.length} development clips, 720p, ${data.frames} frames each, one key frame (${data.clips.filter((c) => !c.scored).map((c) => c.name).join(', ') || 'none'} left out for every point: some point lacks a reliable rate overlap with x264 medium there). These are development clips, not the benchmark's held-out sets.`],
     ['Rates', `the benchmark ladder, ${data.ladder_kbps.join(' / ')} kbps at 720p30 (scaled per clip, capped at half its source rate), CBR, ${data.buffer_ms} ms buffer; the rate is the whole stream, every layer.`],
     ['Ours', `the benchmark's CBR conditions (${data.own_conditions.join(' ')}), presets l2-medium, l2-fast, l3-medium, l3-fast; the spatial layers split the rate by our default shares.`],
@@ -118,10 +125,10 @@ async function main() {
   const root = document.getElementById('svc');
   try {
     const data = await loadData('svc');
-    versionBanner('SVC results for nanocodec', ownBuilds(data));
+    versionBanner('SVC quality results for nanocodec', ownBuilds(data), [timingBuild(data)]);
     let machine = chosenMachine(data.machines);
     document.querySelector('.svc-banner').replaceChildren(
-      `Measured ${data.date} on nanocodec ${ownBuild(data)}, on development clips with the benchmark's ladder and CBR conditions; not part of the benchmark procedure's reports. `,
+      `Quality measured ${data.date} on nanocodec ${ownBuild(data)} (${timingBuild(data)}), on development clips with the benchmark's ladder and CBR conditions; not part of the benchmark procedure's reports. `,
       el('a', { href: '#conditions' }, 'Conditions'), '.');
     root.querySelector('.svc-findings').replaceChildren(...findings(data));
     root.querySelector('.svc-conditions').replaceChildren(...conditions(data).map(([k, v]) => el('li', {}, el('strong', {}, `${k}: `), v)));

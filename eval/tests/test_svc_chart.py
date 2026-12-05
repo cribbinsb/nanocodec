@@ -69,7 +69,8 @@ def test_layer_rates_follow_the_point_layer_count(tmp_path: Path):
 
 
 def test_a_point_measured_on_another_build_is_credited_to_that_build(monkeypatch, tmp_path: Path):
-    # site --binary-for: the results page must name the build each point was measured on
+    # site --binary-for: the results page must name the build each point's quality was measured
+    # on (its row's `quality_build`; speeds come from a separate timing summary)
     lines = {tmp_path / "default": "nanocodec 1.0.0 " + "a" * 40,
              tmp_path / "other": "nanocodec 2.0.0 " + "b" * 40,
              tmp_path / "unversioned": "nanocodec " + "c" * 40}

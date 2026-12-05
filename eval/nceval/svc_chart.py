@@ -1712,16 +1712,18 @@ def site(args: argparse.Namespace) -> None:
         extra["speed"] = {machine: (record["points"].get(p.family) or {}).get("fps")
                           for machine, record in timing.items()}
         rows.append(site_row(p, point, extra))
-    # Each of our rows names its own build; the page lists the distinct ones (web/results/svc.js).
+    # Each of our rows names the build its QUALITY was measured on; the page lists the distinct
+    # ones (web/results/svc.js). Its speed comes from the timing summary, which stages one binary
+    # per machine (tools/dev/svc_timing.py) and records no build: the page says so.
     builds = own_builds(Path(args.binary), binary_overrides(args.binary_for),
                         [row["family"] for row in rows if row["ours"]])
     for row in rows:
         if row["ours"]:
-            row["build"] = builds[row["family"]]
+            row["quality_build"] = builds[row["family"]]
     default = build_record(Path(args.binary))
     record = {
         "date": datetime.date.today().isoformat(),
-        # --binary's build: every point not given another by --binary-for
+        # --binary's build: the quality build of every point not given another by --binary-for
         "build": default["commit"],
         "clips": [{"name": c.name, "class": c.content_class, "width": c.width,
                    "height": c.height, "fps": c.fps, "scored": c in used} for c in clips],
