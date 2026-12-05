@@ -37,7 +37,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO / "eval"), str(REPO / "tools" / "dev")]
-from nceval import benchwindows  # noqa: E402
+from nceval import benchwindows, rate_ladder  # noqa: E402
 
 STATS = Path("/mldata/nanocodec-datasets/content-stats-20261205")
 LEAD_IN = 0.1
@@ -148,6 +148,15 @@ def similar(bench: list[dict], stats: Path, used: set[str]) -> dict[str, list[st
     return out
 
 
+def whole_ladder(row: dict, c: dict) -> bool:
+    """Every rung of the ladder within half the candidate's source rate, at the benchmark clip's
+    size (2026-12-05: a 3 kbps still-image upload was picked and gave no point at all)."""
+    w = round(row["width"] * c["height"] / row["height"] / 2) * 2
+    return all(rate_ladder.allowed(rate_ladder.scaled_kbps(r, w, c["height"], c["fps"]),
+                                   row.get("source_kbps") or 0.0)
+               for r in rate_ladder.LADDER_720P30_KBPS)
+
+
 def entry(c: dict, set_name: str, source: str, start: float, length: float, kind: str,
           gap: float, dur: float) -> dict:
     seconds = length + (SPARE if not benchwindows.conflicts(
@@ -203,7 +212,7 @@ def main() -> int:
             for cand in ranked.get(c["name"], []):
                 row = by_name[cand]
                 dur = row["frames"] / max(row["fps"], 1.0)
-                if row["source"] in used or dur < length + 2.0:
+                if row["source"] in used or dur < length + 2.0 or not whole_ladder(row, c):
                     continue
                 used.add(row["source"])
                 start = max(1.0, LEAD_IN * dur) if dur - LEAD_IN * dur > length + SPARE else 1.0
