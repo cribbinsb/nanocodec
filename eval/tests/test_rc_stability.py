@@ -190,5 +190,21 @@ def test_psnr_yuv_weights_planes_six_one_one():
                        sse_u=STEADY_SSE / 4 / 10, sse_v=STEADY_SSE / 4 / 10) for i in range(8)]
     run = rc.Run("t", "h264", "flat", frames, moving_evidence(8), KBPS * 1000, FPS, PIXELS)
     assert run.psnr_yuv() == pytest.approx((6 * 35 + 45 + 45) / 8)
+    exact = [rc.Frame(**{**f.__dict__, "sse_u": 0.0, "sse_v": 0.0}) for f in frames]
+    capped = rc.Run("t", "h264", "flat", exact, moving_evidence(8), KBPS * 1000, FPS, PIXELS)
+    assert capped.psnr_yuv() == pytest.approx((6 * 35 + 60 + 60) / 8)  # the benchmark's cap
     assert rc.Run("t", "h264", "flat", steady_frames(8), moving_evidence(8), KBPS * 1000, FPS,
                   PIXELS).psnr_yuv() is None
+
+
+def test_baseline_must_not_be_the_output_directory(tmp_path):
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[2] / "tools" / "dev" / "rc_stability.py"
+    spec = importlib.util.spec_from_file_location("rc_stability_cli", path)
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    (tmp_path / "runs.json").write_text("{}")
+    with pytest.raises(SystemExit):
+        cli.check_baseline(tmp_path / ".", tmp_path)
+    cli.check_baseline(tmp_path / "other", tmp_path)  # a different directory is fine

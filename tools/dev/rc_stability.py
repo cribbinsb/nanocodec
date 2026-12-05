@@ -473,6 +473,18 @@ def compare(by_clip: dict[str, list[rc.Run]], baseline: Path) -> None:
         print(f"  worst: {d:+.2f} dB, rate {rate:+.3f} T  {name}")
 
 
+def check_baseline(out: Path, baseline: Path | None) -> None:
+    """Refuse a baseline that is the output directory: the run would overwrite its
+    runs.json and then compare with itself."""
+    if baseline is None:
+        return
+    if baseline.resolve() == out.resolve():
+        raise SystemExit(f"--baseline {baseline} is the --out directory: give the run its own "
+                         "--out")
+    if not (baseline / "runs.json").exists():
+        raise SystemExit(f"--baseline {baseline}: no runs.json")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -490,6 +502,7 @@ def main() -> int:
     logs.add_argument("--out", type=Path, default=DEFAULT_OUT)
     logs.add_argument("--baseline", type=Path, help="an earlier run's --out directory")
     args = parser.parse_args()
+    check_baseline(args.out, args.baseline)
     args.out.mkdir(parents=True, exist_ok=True)
     missing: list[str] = []
     if args.mode == "logs":

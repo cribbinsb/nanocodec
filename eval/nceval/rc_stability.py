@@ -20,7 +20,9 @@ from typing import Iterable, Iterator
 import numpy as np
 
 from .cbr_stats import replay_buffer
+from .framepipe import psnr_from_mse
 from .jreal import periodic_pulse
+from .metrics import psnr_measurement
 
 #: Frames per chunk (crates/nc-encoder/src/chunk.rs CHUNK_FRAMES): chunks start at each key.
 CHUNK = 4
@@ -221,15 +223,15 @@ class Run:
         return [psnr(f.sse_y, self.samples) for f in self.frames]
 
     def psnr_yuv(self) -> float | None:
-        """Sequence PSNR-YUV: each plane's mean per-frame PSNR, weighted 6:1:1 (JVET, as
-        `nceval.cbr_stats.weighted_yuv_per_frame`); None without chroma SSE."""
+        """Sequence PSNR-YUV by the benchmark's own reducer (per-plane, per-frame PSNR
+        capped as `framepipe.psnr_from_mse`, then `metrics.psnr_measurement`); None
+        without chroma SSE."""
         if any(f.sse_u is None or f.sse_v is None for f in self.frames):
             return None
         chroma = self.samples // 4
-        y = statistics.fmean(psnr(f.sse_y, self.samples) for f in self.frames)
-        u = statistics.fmean(psnr(f.sse_u, chroma) for f in self.frames)
-        v = statistics.fmean(psnr(f.sse_v, chroma) for f in self.frames)
-        return (6 * y + u + v) / 8
+        mse = [(f.sse_y / self.samples, f.sse_u / chroma, f.sse_v / chroma)
+               for f in self.frames]
+        return psnr_measurement(psnr_from_mse(mse)).summary["psnr_yuv"]
 
 
 def c1_buffer(run: Run) -> None:
