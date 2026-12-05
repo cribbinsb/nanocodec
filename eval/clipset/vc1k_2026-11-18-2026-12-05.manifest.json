@@ -1053,8 +1053,8 @@
    "content_class": "videocall",
    "family": "/mldata/downloaded_datasets/other/vc1k/android_indoor_mediummotion_lowlight_720x1280_30_3688853878.mp4",
    "stratum": "medium/low/indoor",
-   "source_kbps": 6960.6,
-   "stored_kbps": 6960.6,
+   "source_kbps": 6819.9,
+   "stored_kbps": 6819.9,
    "sha256": "4fd2b62955c1f8a0727bdda5e51f43e7700e89524a8b9335937eff9ba8e426d1",
    "stored": "/home/mark/nanocodec-data/clips/bench_raw/vc1k_2026-11-18-2026-12-05/vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3688853878.mp4",
    "frames": 150,
@@ -1073,7 +1073,9 @@
     "stored": "clips/vc1k_2026-11-18/vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3688853878.mp4",
     "sha256": "c94f987657f9d5105c1f24166e2e61e4b6ebb10446e3c1c22693c1e669f3d72a",
     "decoded_sha256": "722a945fb2922ad26a0ce243645891a6edb807f89be6380cf45c5b4dcfc119ba",
-    "frames_available": 150
+    "frames_available": 150,
+    "stored_kbps": 6960.6,
+    "source_kbps": 6960.6
    }
   },
   {
@@ -1307,7 +1309,7 @@
    "family": "/mldata/downloaded_datasets/other/vc1k/ios_outdoor_mediummotion_mediumlight_720x1280_30_3686106789.MOV",
    "stratum": "medium/medium/outdoor",
    "source_kbps": 2455.2,
-   "stored_kbps": 6671.9,
+   "stored_kbps": 6428.1,
    "sha256": "717607c9e62b5559c8260533b071088b20ede5a01bccddf9450ee5a8344a8b67",
    "stored": "/home/mark/nanocodec-data/clips/bench_raw/vc1k_2026-11-18-2026-12-05/vc1k_ios_outdoor_mediummotion_mediumlight_720x1280_30_3686106789.mp4",
    "frames": 150,
@@ -1326,7 +1328,9 @@
     "stored": "clips/vc1k_2026-11-18/vc1k_ios_outdoor_mediummotion_mediumlight_720x1280_30_3686106789.mp4",
     "sha256": "964c2f0c5062645eaecc0740a27c46c5abc742f8b1dd0f4d03f49935bbcd43ae",
     "decoded_sha256": "62540c50ef1e9ebc7af448cfbe526894fd05740f3a004bc6f836e2ff27ddc26d",
-    "frames_available": 150
+    "frames_available": 150,
+    "stored_kbps": 6671.9,
+    "source_kbps": 2455.2
    }
   },
   {

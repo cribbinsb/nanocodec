@@ -6,6 +6,7 @@
 encoder and reads no result.
 
     NC_RELEASE_MEASURE=1 python3 eval/clipset/rated_rebuild.py [--dry-run] MANIFEST VERSION NAME...
+    NC_RELEASE_MEASURE=1 python3 eval/clipset/rated_rebuild.py --refresh-rates VERSIONED_MANIFEST
 
 `--dry-run` writes nothing: per clip, its rated rate and frames, its source's real rate (frames
 over duration, build_pool.probe), the rate and source interval a rebuild would take, and whether
@@ -78,15 +79,57 @@ def rebuild(clip: dict, out_dir: Path, staging: Path) -> dict:
     staged.replace(mp4)
     decoded = decode(mp4, out_dir / f"{clip['name']}.yuv.zst", clip["width"], clip["height"],
                      int(clip["frames"]))
-    keep = ("fps", "frames", "stored", "sha256", "decoded_sha256", "frames_available")
     return {**clip, "fps": entry["fps"], "frames": entry["frames"],
+            **bitrates(entry["stored_kbps"], clip),
             "frames_available": entry["frames"], "stored": str(mp4),
             "sha256": entry["sha256"], "decoded_sha256": decoded,
             "source_first": entry["source_first"], "source_last": entry["source_last"],
             "source_end": entry["source_end"], "repeat_share": entry["repeat_share"],
             "source_repeat_share": entry["source_repeat_share"],
             "build": f"builder-verified: eval/clipset/build_pool.py {build_pool.BUILD_RECIPE}",
-            "bp4_build": {k: clip.get(k) for k in keep}}
+            "bp4_build": {k: clip.get(k) for k in BP4_FIELDS}}
+
+
+#: The BP-4 build's fields a rebuilt row replaces, kept under its `bp4_build`.
+BP4_FIELDS = ("fps", "frames", "stored", "sha256", "decoded_sha256", "frames_available",
+              "stored_kbps", "source_kbps")
+
+
+def bitrates(stored_kbps: float, bp4: dict) -> dict:
+    """A rebuilt clip's rates as the builder records them (Astra's review of the manifests): its
+    stored bitrate, and its source rate capped at it (build_pool.encode), keeping the BP-4
+    row's stricter original-source limit."""
+    stored = round(stored_kbps, 1)
+    limit = bp4.get("source_kbps")
+    return {"stored_kbps": stored,
+            "source_kbps": round(min(stored, float(limit)), 1) if limit else stored}
+
+
+def refresh_rates(manifest: Path) -> list[tuple[str, dict, dict]]:
+    """Rewrite a versioned manifest's rebuilt rows' rates from their stored files (the builder's
+    arithmetic at the source's exact real rate), in one step; (name, old, new) per row. For a
+    manifest written before the rates were carried (2026-12-05), whose rows still hold the BP-4
+    rates."""
+    data = json.loads(manifest.read_text())
+    changes = []
+    for row in data["clips"]:
+        if "bp4_build" not in row:
+            continue
+        bp4 = row["bp4_build"]
+        old = {k: row.get(k) for k in ("stored_kbps", "source_kbps")}
+        for k, v in old.items():
+            bp4.setdefault(k, v)
+        source = build_pool.probe(row["source"])["fps"]
+        fps = source / (2 if source > build_pool.MAX_FPS * (1 + build_pool.RATE_TOLERANCE) else 1)
+        if round(fps, 3) != row["fps"]:
+            raise SystemExit(f"{row['name']}: the source's rate {fps:.3f} is not the row's "
+                             f"{row['fps']}")
+        row.update(bitrates(build_pool.stored_rate(Path(row["stored"]), row["frames"], fps), bp4))
+        changes.append((row["name"], old, {k: row[k] for k in old}))
+    fresh = manifest.with_name(manifest.name + ".new")
+    fresh.write_text(json.dumps(data, indent=1) + "\n")
+    fresh.replace(manifest)
+    return changes
 
 
 def plan(clip: dict) -> dict:
@@ -114,13 +157,22 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true", help="write nothing; print the plan")
+    p.add_argument("--refresh-rates", action="store_true",
+                   help="MANIFEST is a versioned manifest: rewrite its rebuilt rows' stored and "
+                   "source rates from their stored files (no VERSION or NAME)")
     p.add_argument("manifest", type=Path)
-    p.add_argument("version")
-    p.add_argument("names", nargs="+")
+    p.add_argument("version", nargs="?")
+    p.add_argument("names", nargs="*")
     a = p.parse_args(argv)
     if not sealing.release_measurement():
         raise SystemExit(f"refused: a rated set is rebuilt only with {sealing.RELEASE_ENV}=1 "
                          f"set by hand (nceval.sealing)")
+    if a.refresh_rates:
+        for name, old, new in refresh_rates(a.manifest):
+            print(f"{name}: {old} -> {new}")
+        return 0
+    if not (a.version and a.names):
+        p.error("VERSION and at least one NAME are required")
     data = json.loads(a.manifest.read_text())
     stem = a.manifest.name.removesuffix(".manifest.json")
     clips = {c["name"]: c for c in data["clips"]}

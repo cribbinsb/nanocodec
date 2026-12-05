@@ -25,7 +25,8 @@ def rated(tmp_path, monkeypatch):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
                     "testsrc=s=64x36:r=10:d=16", "-c:v", "ffv1", str(source)], check=True)
     rows = [{"name": n, "source": str(source), "start": start, "frames": 60, "fps": fps,
-             "width": 64, "height": 36, "content_class": "test", "source_kbps": 100.0}
+             "width": 64, "height": 36, "content_class": "test", "source_kbps": 100.0,
+             "stored_kbps": 120.0}
             for n, start, fps in (("ho_off", 1.0, 12), ("ho_ok", 9.0, 10.0))]
     manifest = tmp_path / "manifest" / "rated-bp4.manifest.json"
     manifest.parent.mkdir()
@@ -78,6 +79,20 @@ def test_a_run_rebuilds_the_named_clip_and_overwrites_nothing(rated):
     off, ok = new
     assert (off["frames"], off["fps"], off["bp4_build"]["fps"]) == (60, 10.0, 12)
     assert off["build"].startswith("builder-verified") and ok["build"] == "BP-4 build"
+    # the builder's rates (Astra's review of the manifests): the stored file's bitrate, and the
+    # source rate capped at it, keeping the BP-4 row's stricter limit
+    stored = rated_rebuild.build_pool.stored_rate(Path(off["stored"]), 60, 10.0)
+    assert off["stored_kbps"] == round(stored, 1)
+    assert off["source_kbps"] == round(min(stored, 100.0), 1)
+    assert (off["bp4_build"]["source_kbps"], ok["source_kbps"]) == (100.0, 100.0)
+    # a manifest written before the rates were carried is corrected in place from its files
+    target = rated.with_name("rated-v2.manifest.json")
+    data = json.loads(target.read_text())
+    for k in ("stored_kbps", "source_kbps"):  # the row as first written: the BP-4 rates
+        data["clips"][0][k] = data["clips"][0]["bp4_build"].pop(k)
+    target.write_text(json.dumps(data))
+    assert rated_rebuild.main(["--refresh-rates", str(target)]) == 0
+    assert json.loads(target.read_text())["clips"] == new
     raw = rated.parents[1] / "data/clips/bench_raw/rated-v2"
     assert (raw / "ho_ok.yuv.zst").resolve().read_bytes() == b"current"
     assert (raw / "ho_off.yuv.zst").stat().st_size > 0

@@ -405,7 +405,7 @@ def encode(job: dict, staging: Path, inventory: dict, seconds: float | None = No
     except BaseException:
         staged.unlink(missing_ok=True)
         raise
-    stored_kbps = staged.stat().st_size * 8 / (frames / fps) / 1000
+    stored_kbps = stored_rate(staged, frames, fps)
     source_kbps = stored_kbps
     original = inventory.get(job["source"])
     if job["form"] == "camera" and original and original.get("source_kbps"):
@@ -430,6 +430,11 @@ def encode(job: dict, staging: Path, inventory: dict, seconds: float | None = No
     print(f"{job['name']}: {width}x{height} {frames} frames, {stored_kbps:.0f} kbps stored, "
           f"source {source_kbps:.0f} kbps", flush=True)
     return entry, staged
+
+
+def stored_rate(path: Path, frames: int, fps: float) -> float:
+    """A stored clip's bitrate (kbps): its file's bits over its frames' duration."""
+    return path.stat().st_size * 8 / (frames / fps) / 1000
 
 
 def resampled(progress: str) -> dict[str, int]:

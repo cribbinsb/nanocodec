@@ -396,7 +396,7 @@
    "content_class": "videocall",
    "family": "/mldata/downloaded_datasets/other/vcd2_more/38ab396237c2e3d0014917609733b2a3.mkv",
    "source_kbps": 3820.8,
-   "stored_kbps": 3820.8,
+   "stored_kbps": 3830.4,
    "sha256": "6c24c9295796a6fe417e96fc5301949624dec66bc5a671e518d388871a939413",
    "stored": "/home/mark/nanocodec-data/clips/bench_raw/heldout_2026-11-23b-2026-12-05/ho_vcd2_38ab396237c2e3d0014917609733b2a3.mp4",
    "frames": 150,
@@ -415,7 +415,9 @@
     "stored": "clips/heldout_2026-11-23/ho_vcd2_38ab396237c2e3d0014917609733b2a3.mp4",
     "sha256": "46cabad2ae79aeca7ec26b52a067e91d6c57b5a24e53aa3fc7fb86cae88e57c2",
     "decoded_sha256": "beeafdbe7ac36e17879ae59083cdfdc1819b3ab90c444c936c0c43da98a08ef3",
-    "frames_available": 150
+    "frames_available": 150,
+    "stored_kbps": 3820.8,
+    "source_kbps": 3820.8
    }
   },
   {
@@ -466,7 +468,7 @@
    "content_class": "videocall",
    "family": "/mldata/downloaded_datasets/other/vcd2_more/491c7510d5bb7f9ada8e5b45e3a294de.mkv",
    "source_kbps": 4709.6,
-   "stored_kbps": 4709.6,
+   "stored_kbps": 4722.2,
    "sha256": "bd36573f1a60766ef3ea7878903997e1a6e35a51841b58f7fe299812c9ecfae4",
    "stored": "/home/mark/nanocodec-data/clips/bench_raw/heldout_2026-11-23b-2026-12-05/ho_vcd2_491c7510d5bb7f9ada8e5b45e3a294de.mp4",
    "frames": 150,
@@ -485,7 +487,9 @@
     "stored": "clips/heldout_2026-11-23/ho_vcd2_491c7510d5bb7f9ada8e5b45e3a294de.mp4",
     "sha256": "736a8915e03714e2473271ee4abba09434f05f2f88687a947c9ea8cc4d8a39c7",
     "decoded_sha256": "0b9d0c217c499bf6925a6c7d802f9d59a2ee72c886c06609774af1c345c7a797",
-    "frames_available": 150
+    "frames_available": 150,
+    "stored_kbps": 4709.6,
+    "source_kbps": 4709.6
    }
   },
   {
@@ -574,7 +578,7 @@
    "content_class": "videocall",
    "family": "/mldata/downloaded_datasets/other/vcd2_more/9ec5e33af533a8bf00ee5af7059c5098.mkv",
    "source_kbps": 1419.7,
-   "stored_kbps": 1419.7,
+   "stored_kbps": 1435.3,
    "sha256": "113e6b4befd660ee8726c6dc711aebb0fb6aeb57b0fa22706cc36b5d43e077cb",
    "stored": "/home/mark/nanocodec-data/clips/bench_raw/heldout_2026-11-23b-2026-12-05/ho_vcd2_9ec5e33af533a8bf00ee5af7059c5098.mp4",
    "frames": 150,
@@ -593,7 +597,9 @@
     "stored": "clips/heldout_2026-11-23/ho_vcd2_9ec5e33af533a8bf00ee5af7059c5098.mp4",
     "sha256": "26bcfd5ce151ad4d0c737b56c851ebe5207cbfd5a2e23cc1737ac3c60bd69099",
     "decoded_sha256": "f127a386dca51751bd5dc04d2cec72fa682882518f0a531eb809182df5fc3da0",
-    "frames_available": 150
+    "frames_available": 150,
+    "stored_kbps": 1419.7,
+    "source_kbps": 1419.7
    }
   },
   {
@@ -625,7 +631,7 @@
    "content_class": "videocall",
    "family": "/mldata/downloaded_datasets/other/vcd2_more/f62c21e3002cc30d30f8a69c7bd0c82f.mkv",
    "source_kbps": 4663.3,
-   "stored_kbps": 4663.3,
+   "stored_kbps": 4705.9,
    "sha256": "bda7729367f8696bdf0407864757e94db5e049aa8c081ce8b03c176462210d8a",
    "stored": "/home/mark/nanocodec-data/clips/bench_raw/heldout_2026-11-23b-2026-12-05/ho_vcd2_f62c21e3002cc30d30f8a69c7bd0c82f.mp4",
    "frames": 150,
@@ -644,7 +650,9 @@
     "stored": "clips/heldout_2026-11-23/ho_vcd2_f62c21e3002cc30d30f8a69c7bd0c82f.mp4",
     "sha256": "f4028ea301313cdd562120f98ad6a562ff11aca9381976bdfee232846d547bbd",
     "decoded_sha256": "36a62a03452c0b665d19d9c6b623cb307ee1f268bf3aafdc58bfeac10b186f13",
-    "frames_available": 150
+    "frames_available": 150,
+    "stored_kbps": 4663.3,
+    "source_kbps": 4663.3
    }
   },
   {
@@ -695,7 +703,7 @@
    "content_class": "static",
    "family": "/mldata/downloaded_datasets/other/wikimedia_commons_videos/city_traffic/H_street_festival_37366897252_-video.webm",
    "source_kbps": 2333.2,
-   "stored_kbps": 2703.0,
+   "stored_kbps": 2688.3,
    "sha256": "ec22a0f951840b90a593450aac25b26edd42b982b0accecd04a0ffb4ccb38d10",
    "stored": "/home/mark/nanocodec-data/clips/bench_raw/heldout_2026-11-23b-2026-12-05/ho_wm_city_h_street_festival_37366897252_video.mp4",
    "frames": 150,
@@ -714,7 +722,9 @@
     "stored": "clips/heldout_2026-11-23/ho_wm_city_h_street_festival_37366897252_video.mp4",
     "sha256": "a14c7bd77c51f0e16bb1d9d2425c121175b163aa63b8bf52e2f4803ba35c9aa9",
     "decoded_sha256": "ac8f15ff8b40a60f779c1f54cf0e7bac09517230a52c3447c71d30a2da3d24ee",
-    "frames_available": 150
+    "frames_available": 150,
+    "stored_kbps": 2703.0,
+    "source_kbps": 2333.2
    }
   },
   {
@@ -1334,8 +1344,8 @@
    "fps": 24.39,
    "content_class": "lowlight",
    "family": "/mldata/downloaded_datasets/other/wikimedia_commons_videos/night_lowlight/Night_of_the_Living_Dead_-_Ten_Minutes_to_Three.webm",
-   "source_kbps": 3673.0,
-   "stored_kbps": 3673.0,
+   "source_kbps": 3631.0,
+   "stored_kbps": 3631.0,
    "sha256": "4db02d04cc290370aa7ee400d8519b8c4f8448a60562e1f397854e7d2232089e",
    "stored": "/home/mark/nanocodec-data/clips/bench_raw/heldout_2026-11-23b-2026-12-05/ho_wm_night_night_of_the_living_dead_ten_minutes_to_.mp4",
    "frames": 150,
@@ -1354,7 +1364,9 @@
     "stored": "clips/heldout_2026-11-23/ho_wm_night_night_of_the_living_dead_ten_minutes_to_.mp4",
     "sha256": "db460d8d0ea22a81cb25813e292750be6decb4b6481a5ea0a9407a44ba164013",
     "decoded_sha256": "53da6a526289a3d147be671f209df79943eaa983f58d85e695703244b747639f",
-    "frames_available": 150
+    "frames_available": 150,
+    "stored_kbps": 3673.0,
+    "source_kbps": 3673.0
    }
   },
   {
