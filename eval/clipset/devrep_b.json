@@ -8,7 +8,7 @@
   "aomctc": 10
  },
  "shortfall": {
-  "vc1k": "strata VC-1K has run out of (every dark and low-light outdoor cell, fast/dark, fast/low, fast/medium/outdoor, medium/dark/indoor, medium/medium/outdoor): 0 clips; vcd2 substitutes to be marked",
+  "vc1k": "11 VC-1K strata have no unused clip (all dark and low-light outdoor cells, fast/dark, fast/low, fast/medium/outdoor, medium/dark/indoor, medium/medium/outdoor): vcd2 substitutes, one per rated clip of those strata alternately to A and B, marked substitute_for in their selection",
   "ours": "clips build_pool.py dropped for a scene cut in the window are missing (see the built set)",
   "aomctc": "the 4K class-E sequences are left out (nothing rated is above 1080p)"
  },
@@ -24,6 +24,11 @@
   {
    "clipset": "aomctc_devrep_b",
    "dataset": "aomctc"
+  },
+  {
+   "clipset": "vc1k_subst_b",
+   "dataset": "vc1k",
+   "note": "vcd2 calls standing in for VC-1K strata the dataset ran out of (eval/clipset/vc1k_substitutes.py)"
   }
  ]
 }
