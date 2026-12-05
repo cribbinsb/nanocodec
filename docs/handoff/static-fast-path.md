@@ -252,3 +252,11 @@ judgement (compare the state with the block's own reuse-term step, not the frame
 --fast-loop --draw 2026-12-05` arms, about 30 min); the profile table runs as ONE nc-remote job
 (`remote-out/v5stage/run.sh` in the worktree, clips uploaded with `--clip`, results fetched to
 `remote-out/v5`), and its box job directory is removed after the fetch.
+
+**Stage A3 (a0f68fed5, P=1, the shared static flag, same draw; `stageA3-<codec>.json`):** all six
+FAST LOOP BETTER: H.264 -0.88 [-2.73, +0.40] (dJ +0.48, dCPU -3.89 %), HEVC -0.70 [-1.59, -0.08],
+VVC -0.18 [-1.42, +0.64], AV1 -1.18 [-3.14, -0.05], VP9 -0.87 [-2.14, +0.02], AV2 -0.17 [-1.84,
++1.45]. Drone fixed (-0.4 to +0.9 % dJ, -2 to -19 % CPU), pan +0.5 to +2.3, low light within
++1.3. Left over: the AV2 dark call +10.3 % dJ (-5.9 % CPU; H.264 +4.7, others +1 to +2), over the
+screen's 8 % look line. P=0 identity on a0f68fed5: 387/387. Reported before adding the reuse-term
+step comparison (the coordinator's condition).
