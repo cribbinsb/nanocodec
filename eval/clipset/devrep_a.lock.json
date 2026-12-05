@@ -724,7 +724,7 @@
    "sha256": "3b3fbe1b5b64bbc7321a42e4e404eeb54082c6c3fe888b7bc19d2dcdd217a8c5",
    "certified": [
     2.0,
-    17.309021626499984
+    17.305034
    ]
   },
   "vc1k_android_indoor_fastmotion_mediumlight_720x1280_30_3685145437": {
@@ -745,14 +745,14 @@
    "sha256": "2063d2d035bb2740b4baab01f5f829566e2381704791e076cad31d9242bddf39",
    "certified": [
     2.0,
-    20.08425233447416
+    20.091177999999996
    ]
   },
   "vc1k_android_indoor_mediummotion_goodlight_720x1280_30_3687156555": {
    "sha256": "e47284680d72f017e8ece4fc2a4155546b037ab8b611e4f1fc720c567ce3cb6d",
    "certified": [
     2.0,
-    19.466666666666665
+    19.455367000000003
    ]
   },
   "vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3685145444": {
@@ -773,7 +773,7 @@
    "sha256": "a4d980812c395b7943e8a445226bb246359fd1177bc57e9928133960301bbd41",
    "certified": [
     2.0,
-    18.695428823694666
+    18.657589
    ]
   },
   "vc1k_android_indoor_mediummotion_mediumlight_720x1280_30_3684826403": {
@@ -822,7 +822,7 @@
    "sha256": "f9816c1b78d332fdf75658402cd457d6962f06bd614e3a49c29f67fcb097867d",
    "certified": [
     2.0,
-    16.333333333333336
+    16.300031999999998
    ]
   },
   "vc1k_android_indoor_slowmotion_lowlight_720x1280_30_3683766450": {
@@ -850,7 +850,7 @@
    "sha256": "3ea20a9aa8becba11c86b80d97da7a70fb694e455a418beb6958912ab8876e17",
    "certified": [
     2.0,
-    18.646054082962863
+    18.641833000000002
    ]
   },
   "vc1k_android_indoor_slowmotion_lowlight_720x1280_30_3686879619": {
@@ -885,7 +885,7 @@
    "sha256": "f17c6f63c337f1eb54d9bc3971691455c58f4629571be4f98a8a803d31545b58",
    "certified": [
     2.0,
-    19.3
+    19.299733000000003
    ]
   },
   "vc1k_android_outdoor_fastmotion_goodlight_720x1280_30_3688089384": {
@@ -913,7 +913,7 @@
    "sha256": "7b0505c888d2ae45217cc82eecb1a3c581b58645b1d1c778bd05d84cadbd4733",
    "certified": [
     2.0,
-    18.044389477554567
+    18.040867
    ]
   },
   "vc1k_android_outdoor_mediummotion_goodlight_720x1280_30_3686945131": {
@@ -927,7 +927,7 @@
    "sha256": "7775c21381ce9dfc9530948c6ff65c74ba8de2515c75d5ac3a7622abc13d99f2",
    "certified": [
     2.0,
-    19.217217217217218
+    19.199133000000003
    ]
   },
   "vc1k_android_outdoor_slowmotion_goodlight_720x1280_30_3684826395": {
@@ -948,7 +948,7 @@
    "sha256": "9f769c1162989f23de212ddc61e9b7c9dcb8e63d319b385172ef58e809b61f96",
    "certified": [
     2.0,
-    17.433333333333334
+    17.421533
    ]
   },
   "vc1k_android_outdoor_slowmotion_mediumlight_720x1280_30_3684302398": {

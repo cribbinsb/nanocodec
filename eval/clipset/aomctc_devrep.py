@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 import aomctc_bp3  # noqa: E402
-from nceval import benchwindows  # noqa: E402
+from nceval import benchwindows, sourcetime  # noqa: E402
 
 DATA_ROOT = Path.home() / "nanocodec-data"
 MAX_HEIGHT = 1080
@@ -45,10 +45,20 @@ def source_md5s(src: Path) -> dict[str, str]:
     return out
 
 
+def source_interval(s: Path) -> dict[str, float]:
+    """The source interval of the first CLIP_FRAMES frames, by the one implementation of source
+    time (nceval.sourcetime)."""
+    times = sourcetime.frame_times(str(s))
+    first, last, end = sourcetime.taken_interval(times, 0.0, aomctc_bp3.CLIP_FRAMES, 1)
+    return {"source_first": round(first, 6), "source_last": round(last, 6),
+            "source_end": round(end, 6)}
+
+
 def usable(s: Path, md5s: dict[str, str]) -> bool:
     """Not a rated sequence (any variant: entry 34 permits unused sequences only) and not the
     same file as a rated clip."""
-    if benchwindows.canonical(s.name) in benchwindows.rated_sequences():
+    if any(assets & benchwindows.rated_sequences()
+           for assets, _ in benchwindows.identities({"source": str(s)})):
         print(f"left out (a rated sequence): {s.name}")
         return False
     if md5s.get(s.name) in benchwindows.sealed().hashes:
@@ -101,8 +111,8 @@ def main() -> int:
                           "content_class": f"ctc_{ctc_class(s)}", "stratum": ctc_class(s),
                           "source": str(s), "start": 0.0, "family": str(s), "grade": "A",
                           "bit_depth": h["bit_depth"], "decoded_sha256": digest,
-                          "source_md5": md5s.get(s.name), "source_first": 0.0,
-                          "source_end": round(aomctc_bp3.CLIP_FRAMES / fps, 6),
+                          "source_md5": md5s.get(s.name),
+                          **source_interval(s),
                           "recipe": RECIPE, "job": {}})
             print(f"{name}: {s.name} -> {out.name}", flush=True)
         (DATA_ROOT / "clips" / f"{name}.json").write_text(json.dumps(

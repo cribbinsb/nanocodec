@@ -35,6 +35,7 @@ selection and SHA-256 still match are not rebuilt. Never writes under /mldata.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import math
@@ -86,8 +87,6 @@ def main() -> int:
     out_dir = clips_root / selection["name"]
     out_dir.mkdir(parents=True, exist_ok=True)
     set_path = clips_root / f"{selection['name']}.json"
-    previous = ({c["name"]: c for c in json.loads(set_path.read_text())["clips"]}
-                if set_path.exists() else {})
     jobs = [job for spec in selection["clips"] for job in forms(spec)]
     names = [job["name"] for job in jobs]
     if len(names) != len(set(names)):
@@ -95,6 +94,16 @@ def main() -> int:
         raise SystemExit("duplicate clip names: "
                          f"{sorted({n for n in names if names.count(n) > 1})}")
 
+    # one writer per clip set: a second build of the same set is refused, so publication and
+    # retirement never race another writer's
+    lock = open(clips_root / f"{selection['name']}.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as why:
+        raise SystemExit(f"refused: another build of {selection['name']} is running") from why
+    # the previous manifest is read under the lock: what this build may retire
+    previous = ({c["name"]: c for c in json.loads(set_path.read_text())["clips"]}
+                if set_path.exists() else {})
     failures: list[str] = []
     # every new output is made and checked in a staging directory first; nothing the current
     # clip set lists is touched until every job has passed
@@ -130,11 +139,11 @@ def main() -> int:
         shutil.rmtree(staging, ignore_errors=True)
     # the selection's own notes (strata, licence, samples) travel with the clip set
     notes = {k: v for k, v in selection.items() if k not in ("name", "clips")}
-    fresh = set_path.with_name(set_path.name + ".new")
+    fresh = set_path.with_name(f"{set_path.name}.{os.getpid()}.new")
     fresh.write_text(json.dumps({"name": selection["name"], **notes, "clips": entries},
                                 indent=1) + "\n")
     fresh.replace(set_path)  # the manifest changes in one step
-    retire(out_dir, entries, clips_root.parent)
+    retire(previous, entries, clips_root.parent)
     size = sum((clips_root.parent / e["yuv"]).stat().st_size for e in entries)
     print(f"wrote {set_path}: {len(entries)} clips, {size / 2**30:.2f} GiB")
     return 0
@@ -154,13 +163,15 @@ def publish(results: list[tuple[dict, Path | None]], out_dir: Path,
     return entries
 
 
-def retire(out_dir: Path, entries: list[dict], data_root: Path) -> None:
-    """Remove the clip files of this set that the new manifest no longer lists (after it is
-    published), one listed path at a time."""
-    listed = {(data_root / e["yuv"]).resolve() for e in entries}
-    for f in sorted(out_dir.glob("*.mp4")):
-        if f.resolve() not in listed:
-            f.unlink()
+def retire(previous: dict[str, dict], entries: list[dict], data_root: Path) -> None:
+    """After the new manifest is published: remove each file the PREVIOUS manifest listed that
+    the new one does not, by its listed path (a file no manifest of this set listed is never
+    touched)."""
+    kept = {(data_root / e["yuv"]).resolve() for e in entries}
+    for old in previous.values():
+        path = (data_root / old["yuv"]).resolve()
+        if path not in kept and path.is_file():
+            path.unlink()
 
 
 def forms(spec: dict) -> list[dict]:
@@ -279,6 +290,15 @@ def encode(job: dict, staging: Path, inventory: dict, seconds: float | None = No
     fps = native / step
     start = float(job.get("start") or 0.0)
     seconds = seconds or job.get("seconds")
+    exact = job.get("exact_frames")
+    if exact:
+        # a rated clip rebuilt for the next measurement: its first `exact` frames from its
+        # start, one for one (the source window ends where the last one's display ends)
+        try:
+            _, _, end = sourcetime.taken_interval(times, start, int(exact), step)
+        except sourcetime.SourceTimeError as why:
+            raise IntegrityError(str(why)) from why
+        seconds = end - start
     if not (math.isfinite(start) and start >= 0 and (seconds is None or
                                                      (math.isfinite(seconds) and seconds > 0))):
         raise IntegrityError(f"window start {start} / seconds {seconds} invalid")
@@ -292,7 +312,12 @@ def encode(job: dict, staging: Path, inventory: dict, seconds: float | None = No
     # trimmed on SOURCE time first (after the input seek, the source window starts at 0), so a
     # variable-rate window holds exactly the frames of [start, start + seconds); then every
     # other frame for a halved source; then retimed one for one on a fine timebase
-    filters = ([f"trim=duration={seconds:.6f}"] if seconds else []) + \
+    # ffmpeg's trim counts its duration from the first frame it receives (the first frame at or
+    # after `start`), and it ends halfway between the last frame read and the next one, so a
+    # seek's rounding of frame times can neither add nor lose a frame at the boundary
+    after = sourcetime.display_end(times, consumed[-1])
+    trim = (consumed[-1] + after) / 2 - consumed[0] if seconds else None
+    filters = ([f"trim=duration={trim:.6f}"] if trim else []) + \
         (["select=not(mod(n\\,2))"] if halve else []) + \
         ["settb=1/1000000", f"setpts=N/({fps:.6f}*TB)", f"scale={width}:{height}:flags=lanczos"]
     if job["form"] == "camera":
@@ -303,7 +328,9 @@ def encode(job: dict, staging: Path, inventory: dict, seconds: float | None = No
     staged = staging / f"{job['name']}.{retries}.mp4"
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y",
            *(["-ss", f"{start:.6f}"] if start else []), "-i", job["source"],
-           "-an", "-vf", ",".join(filters), "-fps_mode", "cfr", "-r", f"{fps:.6f}",
+           # the stream probed and timed (v:0) is the one encoded
+           "-map", "0:v:0", "-an", "-vf", ",".join(filters), "-fps_mode", "cfr",
+           "-r", f"{fps:.6f}",
            "-c:v", "libx264", "-threads", str(ENCODE_THREADS), "-preset", "medium", *rate,
            "-g", str(keyint), "-keyint_min", str(keyint), "-sc_threshold", "0",
            "-pix_fmt", "yuv420p", "-movflags", "+faststart",
@@ -323,11 +350,14 @@ def encode(job: dict, staging: Path, inventory: dict, seconds: float | None = No
         frames = count_frames(staged)
         if frames != len(kept):
             raise IntegrityError(f"{frames} frames stored, {len(kept)} in the source window")
+        if exact and frames != int(exact):
+            raise IntegrityError(f"{frames} frames stored, {exact} wanted")
         if frames < MIN_SECONDS * fps:
             print(f"{job['name']}: only {frames} frames from {start}s, dropped", flush=True)
             staged.unlink()
             return None
-        cuts = scene_cuts(staged)
+        # a rated clip's window is fixed: a cut in it is recorded, never cut away
+        cuts = [] if exact else scene_cuts(staged)
         if cuts:
             staged.unlink()
             # the cut is found in the stored clip's (retimed) time: its frame's SOURCE time
@@ -404,7 +434,8 @@ def count_frames(path: Path) -> int:
 
 
 def scene_cuts(path: Path) -> list[float]:
-    log = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(path), "-vf",
+    log = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(path),
+                          "-map", "0:v:0", "-vf",
                           f"scdet=threshold={SCENE_CUT_THRESHOLD}", "-f", "null", "-"],
                          capture_output=True, text=True, check=True).stderr
     return [float(t) for t in _SCDET_TIME.findall(log)]

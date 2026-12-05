@@ -50,9 +50,7 @@ LOCKS = {ACTIVE: CLIPSET_DIR / "devrep_a.lock.json",
          CONFIRMATION: CLIPSET_DIR / "devrep_b.lock.json"}
 #: Bootstrap resamples of the monitor's dev interval.
 BOOTSTRAP = 4000
-#: The clip builder's halving rate (eval/clipset/build_pool.py MAX_FPS x 1.02): a legacy build
-#: of a source above it kept every other frame.
-HALVED_ABOVE_FPS = 30 * 1.02
+
 #: The published rating's datasets and their clip counts: the draw's dataset weights.
 RATED_MIX = {"ours": 97, "vc1k": 100, "aomctc": 34}
 
@@ -108,18 +106,17 @@ def built_entries(which: str) -> list[dict]:
 
 
 def certify(entry: dict) -> tuple[float, float]:
-    """A legacy build's source interval, certified from its source's frame times: from its
-    start to the later of the two ends its builder could have made (its frames taken one for one
-    from start, every other one above MAX_FPS; or its frames' output time from start), plus the
-    last frame's own display. Conservative: it can only widen what is checked."""
+    """A legacy build's source interval from its source's frame times, by the one implementation
+    the sealed side uses too (sourcetime.certified_interval): from its start to the latest end
+    its builder could have made (its frames one for one, every other one above the halving rate;
+    its frames' output time; each to its last frame's display end). Conservative."""
     times = sourcetime.frame_times(entry["source"])
     step = 2 if sourcetime.span(times) and \
-        len(times) / sourcetime.span(times) > HALVED_ABOVE_FPS else 1
-    _, _, one_for_one = sourcetime.taken_interval(times, float(entry["start"]),
-                                                  int(entry["frames"]), step)
-    timed = float(entry["start"]) + entry["frames"] / float(entry["fps"])
-    later = [t for t in times if t >= timed - 1e-6]
-    return float(entry["start"]), max(one_for_one, later[0] if later else timed)
+        len(times) / sourcetime.span(times) > benchwindows.HALVED_ABOVE_FPS else 1
+    first, end = sourcetime.certified_interval(times, float(entry["start"]),
+                                               frames=int(entry["frames"]),
+                                               fps=float(entry["fps"]), step=step)
+    return float(entry["start"]), end
 
 
 def freeze(which: str) -> Path:
@@ -186,11 +183,12 @@ def check_disjoint(a: list[dict] | None = None, b: list[dict] | None = None) -> 
             raise SystemExit(found)
         spans[e["name"]] = found
     for x in a:
-        xa, x0, x1 = spans[x["name"]]
         for y in b:
-            ya, y0, y1 = spans[y["name"]]
-            if xa & ya and x0 < y1 and y0 < x1:
-                raise SystemExit(f"{x['name']} and {y['name']} overlap in {sorted(xa & ya)}")
+            for xa, x0, x1 in spans[x["name"]]:
+                for ya, y0, y1 in spans[y["name"]]:
+                    if xa & ya and x0 < y1 and y0 < x1:
+                        raise SystemExit(f"{x['name']} and {y['name']} overlap in "
+                                         f"{sorted(xa & ya)}")
 
 
 def quotas(available: dict[str, int], n: int) -> dict[str, int]:

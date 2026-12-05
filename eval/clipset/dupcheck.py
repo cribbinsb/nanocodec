@@ -55,8 +55,8 @@ def differences(path: str, start: float = 0.0, frames: int | None = None,
     w, h = raw_size or size(path)
     width = int(round(w * CHECK_HEIGHT / h / 2)) * 2
     scale = ["-vf", f"scale={width}:{CHECK_HEIGHT}:flags=area,format=gray"]
-    tail = [*(["-frames:v", str(frames)] if frames else []), "-fps_mode", "passthrough",
-            *scale, "-f", "rawvideo", "-"]
+    tail = ["-map", "0:v:0", *(["-frames:v", str(frames)] if frames else []),
+            "-fps_mode", "passthrough", *scale, "-f", "rawvideo", "-"]
     if raw_size:
         stored = subprocess.run(["zstd", "-qdcf", path], capture_output=True, check=True).stdout
         if len(stored) % (w * h * 3 // 2):

@@ -6,6 +6,17 @@ its end from output time).
 
 Times are on ffmpeg's `-ss` timeline: a frame's presentation time less the file's start time
 (ffmpeg adds the start time to a seek position). A file is identified by content, not name.
+
+The invariants the dev sets' seal rests on (Astra's reviews 1-4, 2026-12-05), each with one
+implementation:
+  - ONE interval function for both sides: a clip's source interval is the builder's record
+    (source_first, source_end) or `certified_interval` from its source's frame times, for a dev
+    clip and for a rated cut alike (nceval.benchwindows.interval and .sealed); nothing is estimated
+    from frames / fps;
+  - ONE identity function: nceval.benchwindows.identities (the file's canonical name, its content
+    fingerprint, a reviewed asset_id, and an excerpt's origin_asset on the original's timeline);
+  - the clip builder deletes only paths its previous manifest listed (build_pool.retire);
+  - every ffmpeg and ffprobe call on a source names its stream (v:0).
 """
 
 from __future__ import annotations
@@ -91,3 +102,27 @@ def taken_interval(times: list[float], start: float, frames: int,
     if frames < 1 or len(kept) <= index:
         raise SourceTimeError(f"{len(kept)} frames from {start} s, not {index + 1}")
     return kept[0], kept[index], display_end(times, kept[index])
+
+
+def certified_interval(times: list[float], start: float, frames: int | None = None,
+                       fps: float | None = None, seconds: float | None = None,
+                       step: int = 1) -> tuple[float, float]:
+    """(first, end): the source interval a cut from `start` can hold, whichever way its builder
+    took it, conservatively (it can only widen what is checked): its first frame at or after
+    `start`, to the latest of (a) its `frames` taken one for one (one in `step`), (b) `frames`
+    at `fps` of output time from `start`, (c) `seconds` of source time from `start`, each to
+    where its last frame's display ends."""
+    kept = [t for t in times if t >= start - 1e-6]
+    if not kept:
+        raise SourceTimeError(f"no frame at or after {start} s")
+    ends = []
+    if frames:
+        index = min((int(frames) - 1) * step, len(kept) - 1)
+        ends.append(display_end(times, kept[index]))
+    for length in ((frames / fps) if frames and fps else None, seconds):
+        if length:
+            inside = [t for t in kept if t < start + length - 1e-6]
+            ends.append(display_end(times, inside[-1] if inside else kept[0]))
+    if not ends:
+        raise SourceTimeError("a cut needs frames or seconds")
+    return kept[0], max(ends)

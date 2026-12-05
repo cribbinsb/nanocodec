@@ -1,0 +1,5513 @@
+{
+"_comment": "Certified source intervals of the sealed cuts (python3 -m nceval.benchwindows certify; nceval.sourcetime certified_interval): a cut without a current entry here is sealed whole.",
+"uncertified": [
+"independent.json|ind_video_inof_fd_outfd_light_ffcam_001: no frame at or after 2.0 s",
+"independent.json|ind_video_mall_escalators: no frame at or after 2.0 s",
+"independent.json|ind_video_mot_test: no frame at or after 2.0 s",
+"independent.json|ind_video_ukof_ld_indoor_light_ohcam_004: no frame at or after 2.0 s"
+],
+"intervals": {
+"heldout_2026-11-23b-bp4.manifest.json|ho_caltech_set08_v005": {
+"fingerprint": "2d05f8ac24c1c708495a475c86a733c06b6f1a09744077cc0a2ab99ed6613652",
+"interval": [
+8.2,
+32.2
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_epic_kitchens_p03_111": {
+"fingerprint": "1836eb7adf06b29672b7e547a9830bc3ba114e9a39fb258afda7481fcbb678fe",
+"interval": [
+2.3,
+26.3
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_epic_kitchens_p07_116": {
+"fingerprint": "7d2afea4b4125a865803927e8288af342c3b3ad0d08d087ed353ca1361dea703",
+"interval": [
+9.7,
+33.7
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_epic_kitchens_p09_105": {
+"fingerprint": "4502bf3ba893c47b37582c6ff420357d38985789d03d507ede0dc8e9c32d6707",
+"interval": [
+19.4,
+43.4
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_epic_kitchens_p11_107": {
+"fingerprint": "0534e58dc62a7536c7327222466bbb4ec84ecbdc02dd7c6d9e23fc8c53a143d3",
+"interval": [
+51.3,
+75.3
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_epic_kitchens_p12_105": {
+"fingerprint": "0b1a21f76f7cd7fa99b3efc3fe160f4be36addf695393a5bac6bd4b1a9a83d49",
+"interval": [
+117.3,
+141.3
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_epic_kitchens_p28_110": {
+"fingerprint": "d80126bbe6f1568358028e3258eeaf2684173c805a8815e3c16d3f3e5920ccef",
+"interval": [
+67.3,
+91.3
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_epic_kitchens_p30_112": {
+"fingerprint": "b688e6eb702194e317f8bae16fc75f2b850aba0948b20b19e66c23768d307b21",
+"interval": [
+7.5,
+31.5
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_epic_kitchens_p33_108": {
+"fingerprint": "09fcd1f47c9751a6d82c280620c7838fd0d364334e11a79f37faf82ca4896466",
+"interval": [
+126.6,
+150.6
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_epic_kitchens_p34_105": {
+"fingerprint": "807ee8c634cd6a8cfe211b0def6e18dd7189a5133767584da768e965d7c2c752",
+"interval": [
+8.2,
+32.2
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_epic_kitchens_p35_101": {
+"fingerprint": "b21120cbf3b3a919b302bf1afef64edfb1d43bf2fa8fbfc6760e5ce296832051",
+"interval": [
+151.2,
+175.2
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_ucf_crimes_normal_videos283_x264": {
+"fingerprint": "47495e22fb47c8e9322f2238773e207f58db9e4bfaa03acfde24fcb4f9ed8ff9",
+"interval": [
+2.7,
+22.7
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_ucf_crimes_normal_videos683_x264": {
+"fingerprint": "71128c78d0c8c9690095e5d78a34089e913d8407f90da6187fe79b09adc6e9ff",
+"interval": [
+3.7,
+23.7
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_ucf_crimes_normal_videos_063_x264": {
+"fingerprint": "6680bcb819690a1f56194c3d0715f8b925cd1e0c660451376182751c606ea8eb",
+"interval": [
+2.0,
+7.0
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_ucf_crimes_normal_videos_210_x264": {
+"fingerprint": "6861f2ef614093ee446ce15e0ba0348a4539e2d4898629601efb17b3a66c9cdc",
+"interval": [
+2.2,
+22.2
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_ucf_crimes_normal_videos_877_x264": {
+"fingerprint": "aa34311b89d3998c90a4d3428d29e87499f9534ff2110b2bdd44e95d1606fa3c",
+"interval": [
+3.3,
+23.3
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_ucf_crimes_shooting053_x264": {
+"fingerprint": "542de8f089f0c65d0862ee2670b482edbf64f8254dbd13917d0f1e6537dba456",
+"interval": [
+2.1,
+22.1
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_ugc_vlog_vlog_1080p_21f5_crf_10_ss_00_t_20_0": {
+"fingerprint": "e6eb893dd5edc1bdc9df8e974d38949b4743bbb4f851dad8fae34b1d660fb337",
+"interval": [
+3.0,
+8.0
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_ugc_vlog_vlog_720p_372d_crf_10_ss_00_t_20_0": {
+"fingerprint": "1eb1a14926bc73394bfaa4a964023637eba36d1220dd2a745140ea4c36fe78f2",
+"interval": [
+2.8,
+7.8
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_ugc_vlog_vlog_720p_60f8_crf_10_ss_00_t_20_0": {
+"fingerprint": "ef46b48e818ff8487775a5a03423830bed13afde12b0ac476be418d24c9b7337",
+"interval": [
+2.8,
+7.8
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_vcd2_38ab396237c2e3d0014917609733b2a3": {
+"fingerprint": "e28d8841e7a939f71dcc5fa1fe088a49b9ffdffa031bfb0bb633aa5f28114045",
+"interval": [
+2.0,
+11.434
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_vcd2_454a4368ed9678b8c3300e26aa0d02d7": {
+"fingerprint": "cf52492a8b0475f5af0e160bd16feb20b47d05e42c69e24801094955d9222dce",
+"interval": [
+2.0,
+7.0
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_vcd2_4833396856d9e8505e39dc9b4d60d570": {
+"fingerprint": "cdb0c911cb2bd2767f7993d74f669368d9ec3abbf403b7fdc0b42a915066aad7",
+"interval": [
+2.2,
+7.567
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_vcd2_491c7510d5bb7f9ada8e5b45e3a294de": {
+"fingerprint": "3b189d0a4f873af0c72d12095a3c3d5693f61525c86289f340776a82eaaa0f01",
+"interval": [
+2.133,
+9.633
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_vcd2_5d6e321656bd27c0a9c882d046933cbc": {
+"fingerprint": "71759e244a950ef6190354b8a207960dd2f39c10d99428802300637b175dc9de",
+"interval": [
+2.1,
+7.1
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_vcd2_677fd570ad379e5423024ba65ec60558": {
+"fingerprint": "8cdda5b9c6a2f63cf44e0e4da65b04547a2d670ee100ae85e43d652f08ac63e2",
+"interval": [
+2.3,
+7.334
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_vcd2_6b83399c8bd909c7e2336c3097a39402": {
+"fingerprint": "e292f2e31d13b331fc066f498e2a8e98c78d8fd1e99ce97b9cdc000c5f9129bd",
+"interval": [
+2.3,
+7.3
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_vcd2_80e6de8318d8449c5c74f65c2fec0799": {
+"fingerprint": "cc569c16cb0d1d08c3aeb101eee5d0712e28bfb598a157e091370fcdd505177e",
+"interval": [
+2.3,
+7.3
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_vcd2_9ec5e33af533a8bf00ee5af7059c5098": {
+"fingerprint": "1ef4e5dfa27863919b310eb92cc53e18501ecbfc68286570a4b0dc0b53d8ceff",
+"interval": [
+2.134,
+11.134
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_vcd2_a52793153eff90e37b3a5ce0b67cc7ae": {
+"fingerprint": "120e1c92e55a58f6606b2a7b3059f0852856c04c51a4d0fb2b00884bc57d92f3",
+"interval": [
+2.0,
+7.0
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_vcd2_f62c21e3002cc30d30f8a69c7bd0c82f": {
+"fingerprint": "679784c349ce3e96491f58c62ce9fe32edb153338bd1e6d381e84803be5b5fce",
+"interval": [
+2.0,
+8.634
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_vcd2_fac675bc4591ea68efda419845af84de": {
+"fingerprint": "d5389959c101b679f9621005db23fc096c8374f1ea55a527a54256375103c4d2",
+"interval": [
+2.0,
+7.034
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_city_2025_01_10_st_johannes_der_t_ufer_gerchs": {
+"fingerprint": "cdcb3ff009d8bafd30ca4ce98ec5476ab420f8dbf5949747e562134288e74399",
+"interval": [
+4.905,
+9.91
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_city_h_street_festival_37366897252_video": {
+"fingerprint": "41668a460d0023157487f6423c370ab9ce065bef7b7dfb62ce76ca03f3301fa0",
+"interval": [
+2.403,
+7.403
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_city_lexington_av_63_st_escalator_video_vc": {
+"fingerprint": "3c6402989978222f52dee26f423e71731f57f557e84131e4e8415d7a7170b7da",
+"interval": [
+3.4034,
+8.4084
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_city_mbta_route_sl1_bus_switching_power_at_si": {
+"fingerprint": "532b0edb1ebe613f1c48bbdbfeb98d2cc8ca1f469aee9acae44619dcc2235165",
+"interval": [
+3.618,
+8.623
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_city_moscow_pervyi_krasnokursantskiy_proezd_2": {
+"fingerprint": "a30681c6f3b31004579548107852a6855089ad698231804e7f63bb04ff3767ea",
+"interval": [
+2.0,
+8.0
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_city_saint_petersburg_peterhofskoe_shosse_201": {
+"fingerprint": "24b944dc62ae2f88d4211eeace2c74aa9cfcbd255a1e0dd6b4c25da1abe2c36b",
+"interval": [
+2.61,
+7.615
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_city_st_lukes_church_west_norwood_london_febr": {
+"fingerprint": "90573c007b9d003b6955677cf1b98aa5ba00d2faa6c862ce4ead1b2f399fa64b",
+"interval": [
+3.305,
+8.307
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_drone_3_29_2025_drone_dji_20250329114938_0002_": {
+"fingerprint": "42ed7f2eb8be0eca45050291215b6bbdb7736d79e8ea29e650c591255c0b06ea",
+"interval": [
+12.219,
+17.224
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_drone_3_29_2025_drone_dji_20250329115205_0003_": {
+"fingerprint": "1fce8dc723638fdcb5cd84825f6dc124ed5bfb29f43ae6155aec3adbb1aebae0",
+"interval": [
+118.926,
+123.931
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_drone_bhimganj_high_school_drone_shot": {
+"fingerprint": "70e66834c58ecacff373af2914ee77610d865e6267ef38824cb04d67b79efd98",
+"interval": [
+10.9,
+15.9
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_drone_deutsche_welle_daily_drone_elstertalbr_c": {
+"fingerprint": "a8fb48505d491b53c522073cded8cb8e82bff2c6eff50650d00c7082aceb2eb5",
+"interval": [
+25.52,
+49.52
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_drone_deutsche_welle_daily_drone_getreideernte": {
+"fingerprint": "224758b6aef9f42930c751a6a2ce2a277c31fc173ffcb04dce1ca86f22373b10",
+"interval": [
+46.8,
+52.8
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_drone_deutsche_welle_daily_drone_rapsfeld": {
+"fingerprint": "c411ef4bd9acb1a6d42dce70ea46d56b2d4ca002c38b65b9b282353e54743332",
+"interval": [
+13.92,
+37.92
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_drone_drone_video_of_albu_and_its_manor_july_2": {
+"fingerprint": "f25783c29ae2df541e2c7e32f45f49f898c56d78cb978c7e4aeafb8b211b3426",
+"interval": [
+10.611,
+30.631
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_drone_drone_video_of_annelinn_2021": {
+"fingerprint": "c718f336e5d4005590831a6ee8e4822354c69a80cd1894b73e66bae048bedf2f",
+"interval": [
+6.006,
+26.026
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_drone_drone_video_of_j_neda_manor_july_2021": {
+"fingerprint": "9202ef26dd77cb5da493ca06e3e0d30124128206ac608799d4f4338e292794ac",
+"interval": [
+58.425,
+78.445
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_drone_drone_video_of_j_rva_jaani_july_2021": {
+"fingerprint": "d480220423d17b781b7c151d50ab72dca50488cb3fcd18491aa99bc64064dd7c",
+"interval": [
+34.902,
+39.907
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_drone_drone_video_of_valgehobusem_e_its_tower_": {
+"fingerprint": "f94d9af75ae163e6f38928d1f66d802139e9ae1559fd97825c38426234a15a09",
+"interval": [
+13.313,
+33.333
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_drone_flying_a_drone_in_new_mexico": {
+"fingerprint": "96cb7b2b143de350ead9014a53619f8381063f9b3eb53b985293525b0468d77e",
+"interval": [
+29.407,
+54.432
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_drone_point_of_the_mountain_drone_flight": {
+"fingerprint": "7d75ba4ae1b12b7f03847f391a4b4cbcbf07336a801236ec67620d8d4a8ca54d",
+"interval": [
+26.126,
+46.146
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_festivals_63_xalqaro_gullar_festivali_avtokarvoni": {
+"fingerprint": "1f4213c6f6d9320a43003352190bab6374b41890c706862f9e07e1db938f1684",
+"interval": [
+11.118,
+16.123
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_festivals_the_festival_of_ramadan_has_arrived": {
+"fingerprint": "24f731efaf8c3e4fb68a53a384a83a608c2ca959b3ffa85efffffac5d757d72e",
+"interval": [
+4.2,
+9.2
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_music_batman_cultural_dance_2": {
+"fingerprint": "bc49ce656fa4f4582468f0b3dcb516849b0da29faa81d1e835839b5e73be338e",
+"interval": [
+2.603,
+7.603
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_music_earth_to_space_a_national_symphony_orche": {
+"fingerprint": "270f4cb524fce39de76effc6fef5c12951b19f771d370c1ec0556f73a43bc41d",
+"interval": [
+11.932,
+31.932
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_music_free_open_air_concert_pan_pot": {
+"fingerprint": "ff1c48ee911ceeb9a4bc77c50aa9bb5739731da858a8cc740cd6f24817f93047",
+"interval": [
+3.11,
+8.115
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_music_lightning_safety_awareness_week_detectin_18f92a": {
+"fingerprint": "da05c5e160e1359969bb1e47611359f714f4932efb89861731fe12f58fff1ffc",
+"interval": [
+10.518,
+30.538
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_music_lightning_safety_awareness_week_detectin_367db3": {
+"fingerprint": "b1e99d8e7686153da0a4d3c18afcb1acd489019b70de4757528bf2d4f5143996",
+"interval": [
+20.528,
+40.548
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_music_square_dancing_at_the_gjoa_haven_communi": {
+"fingerprint": "52acbfce7d20a818241bcc9b37fd7c7833f9e78b05ebdaf6eaf4744b8825d8a4",
+"interval": [
+3.814,
+9.814
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_night_20251106_213507_shengli_night_market_wal": {
+"fingerprint": "06c36662a78f0e36f0b8e912d2fbbc0fba359c1bac0533872d31c181732800fe",
+"interval": [
+55.207,
+75.207
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_night_fourth_of_july_murica_at_night": {
+"fingerprint": "aa11b1879f3b5374a5414f54c365080ad8e42dd0e5bd3051b2b367d445135803",
+"interval": [
+4.018,
+24.038
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_night_intercitynotte_1963_on_the_train_ferry_f": {
+"fingerprint": "4ab7fe317883833979ef74cb69cf9abaa5da49f7f4f86b92d2c44d55a0c2c3a1",
+"interval": [
+7.3,
+12.3
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_night_late_night_celebration": {
+"fingerprint": "a30904e468b9f100557be47ac56223507f9087139fedace6a9a99ed56eee3ce4",
+"interval": [
+40.327,
+64.327
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_night_mccs_okinawa_hosts_2025_mma_fight_night_": {
+"fingerprint": "831b14576b067bb8d361682149abb4ff4c5f777153f07c386c22a53db119df38",
+"interval": [
+21.829,
+41.849
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_night_microsorum_scolopendria_at_night": {
+"fingerprint": "6726bd228d2023717711038095cc531ad33875fc2e82c7080d40a15fd909e697",
+"interval": [
+16.03,
+41.055
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_night_night_of_the_living_dead_ten_minutes_to_": {
+"fingerprint": "fe800a9ebe4d7cbb92dbb0c2f1caa7470125f08bcfb3d56981b309d84d678d63",
+"interval": [
+18.833,
+25.065
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_night_shanghai_bund_fireworks_show_20250502_vi": {
+"fingerprint": "568ca784188c0d072a7b4a6e9fdef024a05707bf00b5e47178343dcb91adf547",
+"interval": [
+6.507,
+26.507
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_night_snails_and_slugs_at_night_in_dnipro_by_b": {
+"fingerprint": "f326960bd681b7c85a37d1bbfee53ff69a64aeff2c3c2f6626ab57468dc7cf42",
+"interval": [
+4.414,
+9.414
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_night_urban_fox_at_night": {
+"fingerprint": "0ae4fb019036d6c435b6b2b802dd64c765c447c2ad88597cfb3cabfb23cec714",
+"interval": [
+36.103,
+56.123
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_night_yellow_crowned_night_heron_nyctanassa_vi": {
+"fingerprint": "4cde066c4ece781c5665b1ddbaba677a53e9cf95b97d3e20605cfe32e12060df",
+"interval": [
+2.134,
+8.134
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_texture_20180407_132600_ess_na_crub_waterfall": {
+"fingerprint": "a6cf7c2089141317651f2362036149ad7434501aad650bb1334b3c6d042e20a3",
+"interval": [
+2.2,
+7.221
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_texture_amtrak_cascades_airo_venture_trainset_pu": {
+"fingerprint": "ba77efd47c5e3e404d68e6cddfcc3e9d0cdadfa5d3b488d095e69d3e1f766bda",
+"interval": [
+3.01,
+23.03
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_texture_cascade_de_syratu": {
+"fingerprint": "04306f7e684006eb6d20d044f164030310f5c78abda5c64b49b5028f03ee7fa6",
+"interval": [
+3.007,
+8.007
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_texture_cascade_du_saint_vincent": {
+"fingerprint": "ad2f363448306fc25f542756d2e65f21a2c47b6eb4a01a871b9a2897a98f7b7f",
+"interval": [
+3.714,
+23.714
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_texture_chorla_ghat_sep_2020": {
+"fingerprint": "7ec53cc945909108b7e7d1e8736766caf1cd7253d307399f3ae1053e96a87877",
+"interval": [
+2.406408,
+7.562996
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_texture_hustadvika_trollkyrkja_lub_2025_07_27_mo": {
+"fingerprint": "5b7860b85c0fd61988f87a62ea459dbf2b41eb4b1dc9992076f40c80bdc255df",
+"interval": [
+3.123,
+9.123
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_texture_limestone_outcrops_and_mountain_scrub_on": {
+"fingerprint": "65c7a9efec2b42ed7a240dcc5539837bc152ef25a788d3ffacdda86a5e076c13",
+"interval": [
+3.515,
+23.535
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_texture_mravaltskaro_rainbow_hills": {
+"fingerprint": "5ee6eec8adeb5dfbe6c81c742f620a5e30c3e3e919d52c3520159dcadf3b1cac",
+"interval": [
+3.207,
+8.207
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_texture_naturschutzgebiet_spittergrund_lub_2025_": {
+"fingerprint": "1708adfa83d84d52f6353e030828bba61bfda4f6171b9c0f4080670ace53ddca",
+"interval": [
+2.003,
+8.003
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_texture_nohsngithiang_falls": {
+"fingerprint": "2c6d93e1f59b41ab93774ae2c03b3acb27e49ee6c5e59eea84ccd2e8d0bdeb07",
+"interval": [
+4.34,
+29.34
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_texture_rain_falling_on_road_gnangarra": {
+"fingerprint": "6db495f8f958f1dba7f6db03c86d265461e7130ac0182f812af0e19d9a5405bb",
+"interval": [
+2.617,
+7.622
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_texture_rain_in_houston_texas_during_hurricane_h": {
+"fingerprint": "41e4a2cc7f43f9fe84a918eb340fd34313f0ce2838187a60e163df03677e058c",
+"interval": [
+2.405,
+7.41
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|ho_wm_texture_yellowstone_lower_falls_20190716_085646_": {
+"fingerprint": "2ba2bbadaebf1cf13536de0a9923b88f7b26ea94d10c85e1b1b55879ce3b08ab",
+"interval": [
+5.014,
+25.014
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|hob_epic_kitchens_p26_113": {
+"fingerprint": "e9b37289d7e6b563f1738b4abaa566edfedaada7f7e3e703e002547dd1d0755c",
+"interval": [
+52.2,
+58.2
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|hob_ucf_crimes_normal_videos_927_x264": {
+"fingerprint": "e1f2b15e1dc26ba9be50d13cc04c8a45cd66c8a61c0172913839d46420d6cdc3",
+"interval": [
+34.1,
+54.1
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|hob_ugc_vlog_vlog_1080p_2394_crf_10_ss_00_t_20_0": {
+"fingerprint": "599961341045d1756f10636bac7c6c320748582766c316857bbde2b913f47445",
+"interval": [
+7.2,
+12.2
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|hob_vcd2_7b688897b5bb4eeb7f64b96c72bf5733": {
+"fingerprint": "ff010d2b0db3d7eb9cafe63d21b95a537014fc5cd81df717e9fd6fb80c9b98d6",
+"interval": [
+8.2,
+13.2
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|hob_vcd2_983b4a77468a28343780ef95ebf54a28": {
+"fingerprint": "a960aeb7345063cae30eb165629e6a1570df91fff0a10554ef33b87232f114f1",
+"interval": [
+6.6,
+11.634
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|hob_vcd2_fb8462836f87987983f542020df7158c": {
+"fingerprint": "894c04b0229c79544df1f875342e02a321e312c86958514ca4974f9186fd2163",
+"interval": [
+3.2,
+8.267
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|hob_wm_city_fox_theatre_interior_2024_st_louis_mo": {
+"fingerprint": "c0e74927a0725a7f14488cb03abfc6a028e251c44da59b74b78c4dbf1226e41a",
+"interval": [
+5.809,
+10.814
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|hob_wm_festivals_canada_day_music_festival_2021_vanier_pa": {
+"fingerprint": "540b7cee9f44b9a994e3ae48be1c91dc22295e93edf62e5a0e182fe94a8bbac4",
+"interval": [
+12.326,
+17.331
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|hob_wm_festivals_mariachi_azteca_de_praga_festival_ambasa": {
+"fingerprint": "25bf4cd6478a651468a9569c5b59815689e3ef622d5784bf55e0c69ce621e8d2",
+"interval": [
+20.828,
+25.833
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|hob_wm_music_1st_armored_division_band_plays_concert_": {
+"fingerprint": "3d3b2acf22acacbadbef70339b0495346f82ef16fbeb47aa7566678a60a5fa15",
+"interval": [
+13.229,
+19.485
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|hob_wm_music_ululation": {
+"fingerprint": "9d07a5ce4f223c4222476da6547a36f2f13d4f29bbd58b58f12f89ea9171255b",
+"interval": [
+12.707,
+17.707
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|hob_wm_texture_amtrak_cascades_airo_venture_trainset_pu": {
+"fingerprint": "fa6043d749174b2f98c23169a6916be4566070bda4612ae9161509fd558f4d31",
+"interval": [
+8.415,
+13.42
+]
+},
+"heldout_2026-11-23b-bp4.manifest.json|hob_wm_texture_minnehaha_falls_minneapolis": {
+"fingerprint": "ce2290e4bcf4afc112ee11db3fd95a8603204584b2b1e06e896203f03eaef4db",
+"interval": [
+10.022,
+15.05
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_caltech_set08_v005": {
+"fingerprint": "2d05f8ac24c1c708495a475c86a733c06b6f1a09744077cc0a2ab99ed6613652",
+"interval": [
+8.2,
+14.2
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_epic_kitchens_p03_111": {
+"fingerprint": "1836eb7adf06b29672b7e547a9830bc3ba114e9a39fb258afda7481fcbb678fe",
+"interval": [
+2.3,
+8.3
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_epic_kitchens_p07_116": {
+"fingerprint": "7d2afea4b4125a865803927e8288af342c3b3ad0d08d087ed353ca1361dea703",
+"interval": [
+9.7,
+15.7
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_epic_kitchens_p09_105": {
+"fingerprint": "4502bf3ba893c47b37582c6ff420357d38985789d03d507ede0dc8e9c32d6707",
+"interval": [
+19.4,
+25.4
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_epic_kitchens_p11_107": {
+"fingerprint": "0534e58dc62a7536c7327222466bbb4ec84ecbdc02dd7c6d9e23fc8c53a143d3",
+"interval": [
+51.3,
+57.3
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_epic_kitchens_p12_105": {
+"fingerprint": "0b1a21f76f7cd7fa99b3efc3fe160f4be36addf695393a5bac6bd4b1a9a83d49",
+"interval": [
+117.3,
+123.3
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_epic_kitchens_p28_110": {
+"fingerprint": "d80126bbe6f1568358028e3258eeaf2684173c805a8815e3c16d3f3e5920ccef",
+"interval": [
+67.3,
+73.3
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_epic_kitchens_p30_112": {
+"fingerprint": "b688e6eb702194e317f8bae16fc75f2b850aba0948b20b19e66c23768d307b21",
+"interval": [
+7.5,
+13.5
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_epic_kitchens_p33_108": {
+"fingerprint": "09fcd1f47c9751a6d82c280620c7838fd0d364334e11a79f37faf82ca4896466",
+"interval": [
+126.6,
+132.6
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_epic_kitchens_p34_105": {
+"fingerprint": "807ee8c634cd6a8cfe211b0def6e18dd7189a5133767584da768e965d7c2c752",
+"interval": [
+8.2,
+14.2
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_epic_kitchens_p35_101": {
+"fingerprint": "b21120cbf3b3a919b302bf1afef64edfb1d43bf2fa8fbfc6760e5ce296832051",
+"interval": [
+151.2,
+157.2
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_ucf_crimes_normal_videos283_x264": {
+"fingerprint": "47495e22fb47c8e9322f2238773e207f58db9e4bfaa03acfde24fcb4f9ed8ff9",
+"interval": [
+2.7,
+7.7
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_ucf_crimes_normal_videos683_x264": {
+"fingerprint": "71128c78d0c8c9690095e5d78a34089e913d8407f90da6187fe79b09adc6e9ff",
+"interval": [
+3.7,
+8.7
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_ucf_crimes_normal_videos_063_x264": {
+"fingerprint": "6680bcb819690a1f56194c3d0715f8b925cd1e0c660451376182751c606ea8eb",
+"interval": [
+2.0,
+7.0
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_ucf_crimes_normal_videos_210_x264": {
+"fingerprint": "6861f2ef614093ee446ce15e0ba0348a4539e2d4898629601efb17b3a66c9cdc",
+"interval": [
+2.2,
+7.2
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_ucf_crimes_normal_videos_877_x264": {
+"fingerprint": "aa34311b89d3998c90a4d3428d29e87499f9534ff2110b2bdd44e95d1606fa3c",
+"interval": [
+3.3,
+8.3
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_ucf_crimes_shooting053_x264": {
+"fingerprint": "542de8f089f0c65d0862ee2670b482edbf64f8254dbd13917d0f1e6537dba456",
+"interval": [
+2.1,
+7.1
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_ugc_vlog_vlog_1080p_21f5_crf_10_ss_00_t_20_0": {
+"fingerprint": "e6eb893dd5edc1bdc9df8e974d38949b4743bbb4f851dad8fae34b1d660fb337",
+"interval": [
+3.0,
+8.0
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_ugc_vlog_vlog_720p_372d_crf_10_ss_00_t_20_0": {
+"fingerprint": "1eb1a14926bc73394bfaa4a964023637eba36d1220dd2a745140ea4c36fe78f2",
+"interval": [
+2.8,
+7.8
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_ugc_vlog_vlog_720p_60f8_crf_10_ss_00_t_20_0": {
+"fingerprint": "ef46b48e818ff8487775a5a03423830bed13afde12b0ac476be418d24c9b7337",
+"interval": [
+2.8,
+7.8
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_vcd2_38ab396237c2e3d0014917609733b2a3": {
+"fingerprint": "e28d8841e7a939f71dcc5fa1fe088a49b9ffdffa031bfb0bb633aa5f28114045",
+"interval": [
+2.0,
+11.434
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_vcd2_454a4368ed9678b8c3300e26aa0d02d7": {
+"fingerprint": "cf52492a8b0475f5af0e160bd16feb20b47d05e42c69e24801094955d9222dce",
+"interval": [
+2.0,
+7.0
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_vcd2_4833396856d9e8505e39dc9b4d60d570": {
+"fingerprint": "cdb0c911cb2bd2767f7993d74f669368d9ec3abbf403b7fdc0b42a915066aad7",
+"interval": [
+2.2,
+7.567
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_vcd2_491c7510d5bb7f9ada8e5b45e3a294de": {
+"fingerprint": "3b189d0a4f873af0c72d12095a3c3d5693f61525c86289f340776a82eaaa0f01",
+"interval": [
+2.133,
+9.633
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_vcd2_5d6e321656bd27c0a9c882d046933cbc": {
+"fingerprint": "71759e244a950ef6190354b8a207960dd2f39c10d99428802300637b175dc9de",
+"interval": [
+2.1,
+7.1
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_vcd2_677fd570ad379e5423024ba65ec60558": {
+"fingerprint": "8cdda5b9c6a2f63cf44e0e4da65b04547a2d670ee100ae85e43d652f08ac63e2",
+"interval": [
+2.3,
+7.334
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_vcd2_6b83399c8bd909c7e2336c3097a39402": {
+"fingerprint": "e292f2e31d13b331fc066f498e2a8e98c78d8fd1e99ce97b9cdc000c5f9129bd",
+"interval": [
+2.3,
+7.3
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_vcd2_80e6de8318d8449c5c74f65c2fec0799": {
+"fingerprint": "cc569c16cb0d1d08c3aeb101eee5d0712e28bfb598a157e091370fcdd505177e",
+"interval": [
+2.3,
+7.3
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_vcd2_9ec5e33af533a8bf00ee5af7059c5098": {
+"fingerprint": "1ef4e5dfa27863919b310eb92cc53e18501ecbfc68286570a4b0dc0b53d8ceff",
+"interval": [
+2.134,
+11.134
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_vcd2_a52793153eff90e37b3a5ce0b67cc7ae": {
+"fingerprint": "120e1c92e55a58f6606b2a7b3059f0852856c04c51a4d0fb2b00884bc57d92f3",
+"interval": [
+2.0,
+7.0
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_vcd2_f62c21e3002cc30d30f8a69c7bd0c82f": {
+"fingerprint": "679784c349ce3e96491f58c62ce9fe32edb153338bd1e6d381e84803be5b5fce",
+"interval": [
+2.0,
+8.634
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_vcd2_fac675bc4591ea68efda419845af84de": {
+"fingerprint": "d5389959c101b679f9621005db23fc096c8374f1ea55a527a54256375103c4d2",
+"interval": [
+2.0,
+7.034
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_city_2025_01_10_st_johannes_der_t_ufer_gerchs": {
+"fingerprint": "cdcb3ff009d8bafd30ca4ce98ec5476ab420f8dbf5949747e562134288e74399",
+"interval": [
+4.905,
+9.91
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_city_h_street_festival_37366897252_video": {
+"fingerprint": "41668a460d0023157487f6423c370ab9ce065bef7b7dfb62ce76ca03f3301fa0",
+"interval": [
+2.403,
+7.403
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_city_lexington_av_63_st_escalator_video_vc": {
+"fingerprint": "3c6402989978222f52dee26f423e71731f57f557e84131e4e8415d7a7170b7da",
+"interval": [
+3.4034,
+8.4084
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_city_mbta_route_sl1_bus_switching_power_at_si": {
+"fingerprint": "532b0edb1ebe613f1c48bbdbfeb98d2cc8ca1f469aee9acae44619dcc2235165",
+"interval": [
+3.618,
+8.623
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_city_moscow_pervyi_krasnokursantskiy_proezd_2": {
+"fingerprint": "a30681c6f3b31004579548107852a6855089ad698231804e7f63bb04ff3767ea",
+"interval": [
+2.0,
+8.0
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_city_saint_petersburg_peterhofskoe_shosse_201": {
+"fingerprint": "24b944dc62ae2f88d4211eeace2c74aa9cfcbd255a1e0dd6b4c25da1abe2c36b",
+"interval": [
+2.61,
+7.615
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_city_st_lukes_church_west_norwood_london_febr": {
+"fingerprint": "90573c007b9d003b6955677cf1b98aa5ba00d2faa6c862ce4ead1b2f399fa64b",
+"interval": [
+3.305,
+8.307
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_drone_3_29_2025_drone_dji_20250329114938_0002_": {
+"fingerprint": "42ed7f2eb8be0eca45050291215b6bbdb7736d79e8ea29e650c591255c0b06ea",
+"interval": [
+12.219,
+17.224
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_drone_3_29_2025_drone_dji_20250329115205_0003_": {
+"fingerprint": "1fce8dc723638fdcb5cd84825f6dc124ed5bfb29f43ae6155aec3adbb1aebae0",
+"interval": [
+118.926,
+123.931
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_drone_bhimganj_high_school_drone_shot": {
+"fingerprint": "70e66834c58ecacff373af2914ee77610d865e6267ef38824cb04d67b79efd98",
+"interval": [
+10.9,
+15.9
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_drone_deutsche_welle_daily_drone_elstertalbr_c": {
+"fingerprint": "a8fb48505d491b53c522073cded8cb8e82bff2c6eff50650d00c7082aceb2eb5",
+"interval": [
+25.52,
+31.52
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_drone_deutsche_welle_daily_drone_getreideernte": {
+"fingerprint": "224758b6aef9f42930c751a6a2ce2a277c31fc173ffcb04dce1ca86f22373b10",
+"interval": [
+46.8,
+52.8
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_drone_deutsche_welle_daily_drone_rapsfeld": {
+"fingerprint": "c411ef4bd9acb1a6d42dce70ea46d56b2d4ca002c38b65b9b282353e54743332",
+"interval": [
+13.92,
+19.92
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_drone_drone_video_of_albu_and_its_manor_july_2": {
+"fingerprint": "f25783c29ae2df541e2c7e32f45f49f898c56d78cb978c7e4aeafb8b211b3426",
+"interval": [
+10.611,
+15.616
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_drone_drone_video_of_annelinn_2021": {
+"fingerprint": "c718f336e5d4005590831a6ee8e4822354c69a80cd1894b73e66bae048bedf2f",
+"interval": [
+6.006,
+11.011
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_drone_drone_video_of_j_neda_manor_july_2021": {
+"fingerprint": "9202ef26dd77cb5da493ca06e3e0d30124128206ac608799d4f4338e292794ac",
+"interval": [
+58.425,
+63.43
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_drone_drone_video_of_j_rva_jaani_july_2021": {
+"fingerprint": "d480220423d17b781b7c151d50ab72dca50488cb3fcd18491aa99bc64064dd7c",
+"interval": [
+34.902,
+39.907
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_drone_drone_video_of_valgehobusem_e_its_tower_": {
+"fingerprint": "f94d9af75ae163e6f38928d1f66d802139e9ae1559fd97825c38426234a15a09",
+"interval": [
+13.313,
+18.318
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_drone_flying_a_drone_in_new_mexico": {
+"fingerprint": "96cb7b2b143de350ead9014a53619f8381063f9b3eb53b985293525b0468d77e",
+"interval": [
+29.407,
+35.664
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_drone_point_of_the_mountain_drone_flight": {
+"fingerprint": "7d75ba4ae1b12b7f03847f391a4b4cbcbf07336a801236ec67620d8d4a8ca54d",
+"interval": [
+26.126,
+31.131
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_festivals_63_xalqaro_gullar_festivali_avtokarvoni": {
+"fingerprint": "1f4213c6f6d9320a43003352190bab6374b41890c706862f9e07e1db938f1684",
+"interval": [
+11.118,
+16.123
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_festivals_the_festival_of_ramadan_has_arrived": {
+"fingerprint": "24f731efaf8c3e4fb68a53a384a83a608c2ca959b3ffa85efffffac5d757d72e",
+"interval": [
+4.2,
+9.2
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_music_batman_cultural_dance_2": {
+"fingerprint": "bc49ce656fa4f4582468f0b3dcb516849b0da29faa81d1e835839b5e73be338e",
+"interval": [
+2.603,
+7.603
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_music_earth_to_space_a_national_symphony_orche": {
+"fingerprint": "270f4cb524fce39de76effc6fef5c12951b19f771d370c1ec0556f73a43bc41d",
+"interval": [
+11.932,
+16.932
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_music_free_open_air_concert_pan_pot": {
+"fingerprint": "ff1c48ee911ceeb9a4bc77c50aa9bb5739731da858a8cc740cd6f24817f93047",
+"interval": [
+3.11,
+8.115
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_music_lightning_safety_awareness_week_detectin_18f92a": {
+"fingerprint": "da05c5e160e1359969bb1e47611359f714f4932efb89861731fe12f58fff1ffc",
+"interval": [
+10.518,
+15.523
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_music_lightning_safety_awareness_week_detectin_367db3": {
+"fingerprint": "b1e99d8e7686153da0a4d3c18afcb1acd489019b70de4757528bf2d4f5143996",
+"interval": [
+20.528,
+25.533
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_music_square_dancing_at_the_gjoa_haven_communi": {
+"fingerprint": "52acbfce7d20a818241bcc9b37fd7c7833f9e78b05ebdaf6eaf4744b8825d8a4",
+"interval": [
+3.814,
+9.814
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_night_20251106_213507_shengli_night_market_wal": {
+"fingerprint": "06c36662a78f0e36f0b8e912d2fbbc0fba359c1bac0533872d31c181732800fe",
+"interval": [
+55.207,
+60.207
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_night_fourth_of_july_murica_at_night": {
+"fingerprint": "aa11b1879f3b5374a5414f54c365080ad8e42dd0e5bd3051b2b367d445135803",
+"interval": [
+4.018,
+9.023
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_night_intercitynotte_1963_on_the_train_ferry_f": {
+"fingerprint": "4ab7fe317883833979ef74cb69cf9abaa5da49f7f4f86b92d2c44d55a0c2c3a1",
+"interval": [
+7.3,
+12.3
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_night_late_night_celebration": {
+"fingerprint": "a30904e468b9f100557be47ac56223507f9087139fedace6a9a99ed56eee3ce4",
+"interval": [
+40.327,
+46.327
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_night_mccs_okinawa_hosts_2025_mma_fight_night_": {
+"fingerprint": "831b14576b067bb8d361682149abb4ff4c5f777153f07c386c22a53db119df38",
+"interval": [
+21.829,
+26.834
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_night_microsorum_scolopendria_at_night": {
+"fingerprint": "6726bd228d2023717711038095cc531ad33875fc2e82c7080d40a15fd909e697",
+"interval": [
+16.03,
+22.286
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_night_night_of_the_living_dead_ten_minutes_to_": {
+"fingerprint": "fe800a9ebe4d7cbb92dbb0c2f1caa7470125f08bcfb3d56981b309d84d678d63",
+"interval": [
+18.833,
+25.065
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_night_shanghai_bund_fireworks_show_20250502_vi": {
+"fingerprint": "568ca784188c0d072a7b4a6e9fdef024a05707bf00b5e47178343dcb91adf547",
+"interval": [
+6.507,
+11.507
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_night_snails_and_slugs_at_night_in_dnipro_by_b": {
+"fingerprint": "f326960bd681b7c85a37d1bbfee53ff69a64aeff2c3c2f6626ab57468dc7cf42",
+"interval": [
+4.414,
+9.414
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_night_urban_fox_at_night": {
+"fingerprint": "0ae4fb019036d6c435b6b2b802dd64c765c447c2ad88597cfb3cabfb23cec714",
+"interval": [
+36.103,
+41.108
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_night_yellow_crowned_night_heron_nyctanassa_vi": {
+"fingerprint": "4cde066c4ece781c5665b1ddbaba677a53e9cf95b97d3e20605cfe32e12060df",
+"interval": [
+2.134,
+8.134
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_texture_20180407_132600_ess_na_crub_waterfall": {
+"fingerprint": "a6cf7c2089141317651f2362036149ad7434501aad650bb1334b3c6d042e20a3",
+"interval": [
+2.2,
+7.221
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_texture_amtrak_cascades_airo_venture_trainset_pu": {
+"fingerprint": "ba77efd47c5e3e404d68e6cddfcc3e9d0cdadfa5d3b488d095e69d3e1f766bda",
+"interval": [
+3.01,
+8.015
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_texture_cascade_de_syratu": {
+"fingerprint": "04306f7e684006eb6d20d044f164030310f5c78abda5c64b49b5028f03ee7fa6",
+"interval": [
+3.007,
+8.007
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_texture_cascade_du_saint_vincent": {
+"fingerprint": "ad2f363448306fc25f542756d2e65f21a2c47b6eb4a01a871b9a2897a98f7b7f",
+"interval": [
+3.714,
+8.714
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_texture_chorla_ghat_sep_2020": {
+"fingerprint": "7ec53cc945909108b7e7d1e8736766caf1cd7253d307399f3ae1053e96a87877",
+"interval": [
+2.406408,
+7.562996
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_texture_hustadvika_trollkyrkja_lub_2025_07_27_mo": {
+"fingerprint": "5b7860b85c0fd61988f87a62ea459dbf2b41eb4b1dc9992076f40c80bdc255df",
+"interval": [
+3.123,
+9.123
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_texture_limestone_outcrops_and_mountain_scrub_on": {
+"fingerprint": "65c7a9efec2b42ed7a240dcc5539837bc152ef25a788d3ffacdda86a5e076c13",
+"interval": [
+3.515,
+8.52
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_texture_mravaltskaro_rainbow_hills": {
+"fingerprint": "5ee6eec8adeb5dfbe6c81c742f620a5e30c3e3e919d52c3520159dcadf3b1cac",
+"interval": [
+3.207,
+8.207
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_texture_naturschutzgebiet_spittergrund_lub_2025_": {
+"fingerprint": "1708adfa83d84d52f6353e030828bba61bfda4f6171b9c0f4080670ace53ddca",
+"interval": [
+2.003,
+8.003
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_texture_nohsngithiang_falls": {
+"fingerprint": "2c6d93e1f59b41ab93774ae2c03b3acb27e49ee6c5e59eea84ccd2e8d0bdeb07",
+"interval": [
+4.34,
+10.59
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_texture_rain_falling_on_road_gnangarra": {
+"fingerprint": "6db495f8f958f1dba7f6db03c86d265461e7130ac0182f812af0e19d9a5405bb",
+"interval": [
+2.617,
+7.622
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_texture_rain_in_houston_texas_during_hurricane_h": {
+"fingerprint": "41e4a2cc7f43f9fe84a918eb340fd34313f0ce2838187a60e163df03677e058c",
+"interval": [
+2.405,
+7.41
+]
+},
+"heldout_2026-11-23b.manifest.json|ho_wm_texture_yellowstone_lower_falls_20190716_085646_": {
+"fingerprint": "2ba2bbadaebf1cf13536de0a9923b88f7b26ea94d10c85e1b1b55879ce3b08ab",
+"interval": [
+5.014,
+10.014
+]
+},
+"heldout_2026-11-23b.manifest.json|hob_epic_kitchens_p26_113": {
+"fingerprint": "e9b37289d7e6b563f1738b4abaa566edfedaada7f7e3e703e002547dd1d0755c",
+"interval": [
+52.2,
+58.2
+]
+},
+"heldout_2026-11-23b.manifest.json|hob_ucf_crimes_normal_videos_927_x264": {
+"fingerprint": "e1f2b15e1dc26ba9be50d13cc04c8a45cd66c8a61c0172913839d46420d6cdc3",
+"interval": [
+34.1,
+39.1
+]
+},
+"heldout_2026-11-23b.manifest.json|hob_ugc_vlog_vlog_1080p_2394_crf_10_ss_00_t_20_0": {
+"fingerprint": "599961341045d1756f10636bac7c6c320748582766c316857bbde2b913f47445",
+"interval": [
+7.2,
+12.2
+]
+},
+"heldout_2026-11-23b.manifest.json|hob_vcd2_7b688897b5bb4eeb7f64b96c72bf5733": {
+"fingerprint": "ff010d2b0db3d7eb9cafe63d21b95a537014fc5cd81df717e9fd6fb80c9b98d6",
+"interval": [
+8.2,
+13.2
+]
+},
+"heldout_2026-11-23b.manifest.json|hob_vcd2_983b4a77468a28343780ef95ebf54a28": {
+"fingerprint": "a960aeb7345063cae30eb165629e6a1570df91fff0a10554ef33b87232f114f1",
+"interval": [
+6.6,
+11.634
+]
+},
+"heldout_2026-11-23b.manifest.json|hob_vcd2_fb8462836f87987983f542020df7158c": {
+"fingerprint": "894c04b0229c79544df1f875342e02a321e312c86958514ca4974f9186fd2163",
+"interval": [
+3.2,
+8.267
+]
+},
+"heldout_2026-11-23b.manifest.json|hob_wm_city_fox_theatre_interior_2024_st_louis_mo": {
+"fingerprint": "c0e74927a0725a7f14488cb03abfc6a028e251c44da59b74b78c4dbf1226e41a",
+"interval": [
+5.809,
+10.814
+]
+},
+"heldout_2026-11-23b.manifest.json|hob_wm_festivals_canada_day_music_festival_2021_vanier_pa": {
+"fingerprint": "540b7cee9f44b9a994e3ae48be1c91dc22295e93edf62e5a0e182fe94a8bbac4",
+"interval": [
+12.326,
+17.331
+]
+},
+"heldout_2026-11-23b.manifest.json|hob_wm_festivals_mariachi_azteca_de_praga_festival_ambasa": {
+"fingerprint": "25bf4cd6478a651468a9569c5b59815689e3ef622d5784bf55e0c69ce621e8d2",
+"interval": [
+20.828,
+25.833
+]
+},
+"heldout_2026-11-23b.manifest.json|hob_wm_music_1st_armored_division_band_plays_concert_": {
+"fingerprint": "3d3b2acf22acacbadbef70339b0495346f82ef16fbeb47aa7566678a60a5fa15",
+"interval": [
+13.229,
+19.485
+]
+},
+"heldout_2026-11-23b.manifest.json|hob_wm_music_ululation": {
+"fingerprint": "9d07a5ce4f223c4222476da6547a36f2f13d4f29bbd58b58f12f89ea9171255b",
+"interval": [
+12.707,
+17.707
+]
+},
+"heldout_2026-11-23b.manifest.json|hob_wm_texture_amtrak_cascades_airo_venture_trainset_pu": {
+"fingerprint": "fa6043d749174b2f98c23169a6916be4566070bda4612ae9161509fd558f4d31",
+"interval": [
+8.415,
+13.42
+]
+},
+"heldout_2026-11-23b.manifest.json|hob_wm_texture_minnehaha_falls_minneapolis": {
+"fingerprint": "ce2290e4bcf4afc112ee11db3fd95a8603204584b2b1e06e896203f03eaef4db",
+"interval": [
+10.022,
+15.05
+]
+},
+"heldout_2026-11-23.json|ho_caltech_set00_v005": {
+"fingerprint": "fab2526edd24ebec39b9ec8830816b6a9fea9d1f6ee19d4c922dd701fc7cc4c6",
+"interval": [
+7.52,
+14.12
+]
+},
+"heldout_2026-11-23.json|ho_caltech_set01_v005": {
+"fingerprint": "f3b39929d7cf28afd5640308c846f3ea359f2b874830c49fd7360ad1cacbd8c3",
+"interval": [
+26.92,
+33.52
+]
+},
+"heldout_2026-11-23.json|ho_caltech_set02_v003": {
+"fingerprint": "1d6be3bd33570f0624eee1a761ce7a0f0ce7935924fc3bb82607581e578af119",
+"interval": [
+16.92,
+23.52
+]
+},
+"heldout_2026-11-23.json|ho_caltech_set03_v002": {
+"fingerprint": "7cd99775f83da62d37b3410d8a998b13ea740e3857e312a56ea884e207ee1765",
+"interval": [
+7.52,
+14.12
+]
+},
+"heldout_2026-11-23.json|ho_caltech_set04_v011": {
+"fingerprint": "fa8858fae0f562d80aac79edfa5b2f2e3e26dc14bf6330bcaf0eb14f4e0ccc83",
+"interval": [
+4.0,
+10.6
+]
+},
+"heldout_2026-11-23.json|ho_caltech_set05_v009": {
+"fingerprint": "66c8e75a6f32635c70a9dc6142369644509a5b11d589c916c71b70f1cce7f83e",
+"interval": [
+2.92,
+9.52
+]
+},
+"heldout_2026-11-23.json|ho_caltech_set06_v009": {
+"fingerprint": "ccbd1a8c317f7aa7d60ec2fa1e2e7f6d016a2fe9ea967ed4c76dd2e3c33f3843",
+"interval": [
+2.12,
+8.72
+]
+},
+"heldout_2026-11-23.json|ho_caltech_set07_v008": {
+"fingerprint": "1afee01be9528f1da50cf712ed9c97765a6876e98d1d95e1156e2c810d1e4497",
+"interval": [
+5.8,
+12.4
+]
+},
+"heldout_2026-11-23.json|ho_caltech_set08_v005": {
+"fingerprint": "2d05f8ac24c1c708495a475c86a733c06b6f1a09744077cc0a2ab99ed6613652",
+"interval": [
+8.2,
+14.8
+]
+},
+"heldout_2026-11-23.json|ho_caltech_set09_v000": {
+"fingerprint": "527d50357e6cd893b26371056c3ae2b69fd270a52f57e3c6f07982886b3dd6b1",
+"interval": [
+17.2,
+23.8
+]
+},
+"heldout_2026-11-23.json|ho_caltech_set10_v008": {
+"fingerprint": "60ffa068fa2be4ad28216556e694ccb9b8ac66039f89d0a624babbb29c21de14",
+"interval": [
+2.52,
+9.12
+]
+},
+"heldout_2026-11-23.json|ho_epic_kitchens_p01_107": {
+"fingerprint": "5947fabe2431d14aab4e761fbcce733655185b3722938a154d1d5c479c44bb81",
+"interval": [
+38.7,
+45.3
+]
+},
+"heldout_2026-11-23.json|ho_epic_kitchens_p02_116": {
+"fingerprint": "c1a6eb1b23320886e7facd1baae7bb514fb60d801ec59111832b9395a8da7ae3",
+"interval": [
+31.6,
+38.2
+]
+},
+"heldout_2026-11-23.json|ho_epic_kitchens_p03_111": {
+"fingerprint": "1836eb7adf06b29672b7e547a9830bc3ba114e9a39fb258afda7481fcbb678fe",
+"interval": [
+2.3,
+8.9
+]
+},
+"heldout_2026-11-23.json|ho_epic_kitchens_p07_116": {
+"fingerprint": "7d2afea4b4125a865803927e8288af342c3b3ad0d08d087ed353ca1361dea703",
+"interval": [
+9.7,
+16.3
+]
+},
+"heldout_2026-11-23.json|ho_epic_kitchens_p09_105": {
+"fingerprint": "4502bf3ba893c47b37582c6ff420357d38985789d03d507ede0dc8e9c32d6707",
+"interval": [
+19.4,
+26.0
+]
+},
+"heldout_2026-11-23.json|ho_epic_kitchens_p11_107": {
+"fingerprint": "0534e58dc62a7536c7327222466bbb4ec84ecbdc02dd7c6d9e23fc8c53a143d3",
+"interval": [
+51.3,
+57.9
+]
+},
+"heldout_2026-11-23.json|ho_epic_kitchens_p12_105": {
+"fingerprint": "0b1a21f76f7cd7fa99b3efc3fe160f4be36addf695393a5bac6bd4b1a9a83d49",
+"interval": [
+117.3,
+123.9
+]
+},
+"heldout_2026-11-23.json|ho_epic_kitchens_p22_105": {
+"fingerprint": "3671a79bed46a4329466a821cfe28da7d5c6b4dd58c826b4962ef88718704dda",
+"interval": [
+44.4,
+51.0
+]
+},
+"heldout_2026-11-23.json|ho_epic_kitchens_p28_110": {
+"fingerprint": "d80126bbe6f1568358028e3258eeaf2684173c805a8815e3c16d3f3e5920ccef",
+"interval": [
+67.3,
+73.9
+]
+},
+"heldout_2026-11-23.json|ho_epic_kitchens_p30_112": {
+"fingerprint": "b688e6eb702194e317f8bae16fc75f2b850aba0948b20b19e66c23768d307b21",
+"interval": [
+7.5,
+14.1
+]
+},
+"heldout_2026-11-23.json|ho_epic_kitchens_p33_108": {
+"fingerprint": "09fcd1f47c9751a6d82c280620c7838fd0d364334e11a79f37faf82ca4896466",
+"interval": [
+126.6,
+133.2
+]
+},
+"heldout_2026-11-23.json|ho_epic_kitchens_p34_105": {
+"fingerprint": "807ee8c634cd6a8cfe211b0def6e18dd7189a5133767584da768e965d7c2c752",
+"interval": [
+8.2,
+14.8
+]
+},
+"heldout_2026-11-23.json|ho_epic_kitchens_p35_101": {
+"fingerprint": "b21120cbf3b3a919b302bf1afef64edfb1d43bf2fa8fbfc6760e5ce296832051",
+"interval": [
+151.2,
+157.8
+]
+},
+"heldout_2026-11-23.json|ho_stock_lighthouse_01_4k": {
+"fingerprint": "91d5b0f8c1ac4412fb6f74fcb4d871b6b41dc5673f41ffa6eed0632716a11b4f",
+"interval": [
+19.227542,
+26.109417
+]
+},
+"heldout_2026-11-23.json|ho_stock_sea_waves_01_4k": {
+"fingerprint": "c14ab52a5f5a88d38d29ef76827982e9f71cbea212a32bd6332b008152a27c71",
+"interval": [
+22.939583,
+29.821458
+]
+},
+"heldout_2026-11-23.json|ho_stock_wind_sock_01_4k": {
+"fingerprint": "1c5547bb672375530ed6d92dd3940d8f33987541a76ac5a75edd322ee096c46d",
+"interval": [
+18.101417,
+25.025
+]
+},
+"heldout_2026-11-23.json|ho_ucf_crimes_burglary050_x264": {
+"fingerprint": "6e14c26d5645812f89b1ba488fe14c244f13b60098b33ef62a70ba3e0e968ef1",
+"interval": [
+2.0,
+7.5
+]
+},
+"heldout_2026-11-23.json|ho_ucf_crimes_fighting043_x264": {
+"fingerprint": "5440d7e1da2e0584b8fde2f4b98c9ad5220d86848f06c197357c9dea3e2877b5",
+"interval": [
+2.2,
+7.7
+]
+},
+"heldout_2026-11-23.json|ho_ucf_crimes_normal_videos283_x264": {
+"fingerprint": "47495e22fb47c8e9322f2238773e207f58db9e4bfaa03acfde24fcb4f9ed8ff9",
+"interval": [
+2.7,
+8.2
+]
+},
+"heldout_2026-11-23.json|ho_ucf_crimes_normal_videos334_x264": {
+"fingerprint": "6d51e635045993ef2030a7e88c6822b6521c84331f4bc209eb7842b55a9b18db",
+"interval": [
+2.1,
+7.6
+]
+},
+"heldout_2026-11-23.json|ho_ucf_crimes_normal_videos683_x264": {
+"fingerprint": "71128c78d0c8c9690095e5d78a34089e913d8407f90da6187fe79b09adc6e9ff",
+"interval": [
+3.7,
+9.2
+]
+},
+"heldout_2026-11-23.json|ho_ucf_crimes_normal_videos_063_x264": {
+"fingerprint": "6680bcb819690a1f56194c3d0715f8b925cd1e0c660451376182751c606ea8eb",
+"interval": [
+2.0,
+7.5
+]
+},
+"heldout_2026-11-23.json|ho_ucf_crimes_normal_videos_210_x264": {
+"fingerprint": "6861f2ef614093ee446ce15e0ba0348a4539e2d4898629601efb17b3a66c9cdc",
+"interval": [
+2.2,
+7.7
+]
+},
+"heldout_2026-11-23.json|ho_ucf_crimes_normal_videos_877_x264": {
+"fingerprint": "aa34311b89d3998c90a4d3428d29e87499f9534ff2110b2bdd44e95d1606fa3c",
+"interval": [
+3.3,
+8.8
+]
+},
+"heldout_2026-11-23.json|ho_ucf_crimes_roadaccidents143_x264": {
+"fingerprint": "2fe39bd93607f05ab996ba348bd7e2767850a85f6900d9bde4bbcd4edb16a152",
+"interval": [
+2.0,
+7.5
+]
+},
+"heldout_2026-11-23.json|ho_ucf_crimes_robbery129_x264": {
+"fingerprint": "f2f803c83cc547fad117f9695611b23251c42b1195e190cb82e1d46946ff8afa",
+"interval": [
+2.3,
+7.8
+]
+},
+"heldout_2026-11-23.json|ho_ucf_crimes_shooting026_x264": {
+"fingerprint": "9434a3719773de7890ce5f90d3505ecf165936260481a978b620c469df97dea5",
+"interval": [
+2.2,
+7.7
+]
+},
+"heldout_2026-11-23.json|ho_ucf_crimes_shooting053_x264": {
+"fingerprint": "542de8f089f0c65d0862ee2670b482edbf64f8254dbd13917d0f1e6537dba456",
+"interval": [
+2.1,
+7.6
+]
+},
+"heldout_2026-11-23.json|ho_ucf_crimes_stealing063_x264": {
+"fingerprint": "f5e6295fc92f1b848f9ae901a7f5a8f1a5c9aafbfab1bace9884dc9ee8d719d9",
+"interval": [
+3.6,
+9.1
+]
+},
+"heldout_2026-11-23.json|ho_ugc_vlog_vlog_1080p_21f5_crf_10_ss_00_t_20_0": {
+"fingerprint": "e6eb893dd5edc1bdc9df8e974d38949b4743bbb4f851dad8fae34b1d660fb337",
+"interval": [
+3.0,
+8.5
+]
+},
+"heldout_2026-11-23.json|ho_ugc_vlog_vlog_1080p_23cb_crf_10_ss_00_t_20_0": {
+"fingerprint": "a73bf92f4308f22a7eda31cd93f0f476ab0161a83548639edbdc4704e1548314",
+"interval": [
+4.8,
+10.3
+]
+},
+"heldout_2026-11-23.json|ho_ugc_vlog_vlog_1080p_4f26_crf_10_ss_00_t_20_0": {
+"fingerprint": "edd032410153691b3dfd00b8cbf1366b28a766de1b69318ccec9b4c9f7e45a7d",
+"interval": [
+4.6,
+10.1
+]
+},
+"heldout_2026-11-23.json|ho_ugc_vlog_vlog_1080p_7e8c_crf_10_ss_00_t_20_0": {
+"fingerprint": "50dc317f77c5d6d76b0dea61ff8a89e5bc3927516aff52767ab0ebc9efb37690",
+"interval": [
+2.0,
+7.5
+]
+},
+"heldout_2026-11-23.json|ho_ugc_vlog_vlog_2160p_4f98_crf_10_ss_00_t_20_0": {
+"fingerprint": "aa5917fef35b95be3abbe61fdb2589faeb04e5611f8f5dcb668a390493ffef87",
+"interval": [
+4.9,
+10.4
+]
+},
+"heldout_2026-11-23.json|ho_ugc_vlog_vlog_2160p_6f92_crf_10_ss_00_t_20_0": {
+"fingerprint": "d3e5dedb3365388a706f978bcc578b7355b280c8d1d569e31b9e9be840adffb7",
+"interval": [
+5.1,
+10.6
+]
+},
+"heldout_2026-11-23.json|ho_ugc_vlog_vlog_2160p_7324_crf_10_ss_00_t_20_0": {
+"fingerprint": "be754d428cdc7c66d9c925a48ec803affcc8174099267b48591f6e37cd1fc1fd",
+"interval": [
+5.1,
+10.6
+]
+},
+"heldout_2026-11-23.json|ho_ugc_vlog_vlog_2160p_7b5c_crf_10_ss_00_t_20_0": {
+"fingerprint": "996cb68217fe2e7dbcc1d772c049e11d17d5f2240a6a3f5feb152cfff6124f20",
+"interval": [
+3.5,
+9.0
+]
+},
+"heldout_2026-11-23.json|ho_ugc_vlog_vlog_720p_155f_crf_10_ss_00_t_20_0": {
+"fingerprint": "1a977276d86f8394c65114719ae44f79e193cebca4c6d6e3e60c42f062e8cd92",
+"interval": [
+3.3,
+8.8
+]
+},
+"heldout_2026-11-23.json|ho_ugc_vlog_vlog_720p_2929_crf_10_ss_00_t_20_0": {
+"fingerprint": "46274f006da4cd2a6ef1b0e167a2e8fb58e8157db476a5c80db906868e721f57",
+"interval": [
+4.7,
+10.2
+]
+},
+"heldout_2026-11-23.json|ho_ugc_vlog_vlog_720p_372d_crf_10_ss_00_t_20_0": {
+"fingerprint": "1eb1a14926bc73394bfaa4a964023637eba36d1220dd2a745140ea4c36fe78f2",
+"interval": [
+2.8,
+8.3
+]
+},
+"heldout_2026-11-23.json|ho_ugc_vlog_vlog_720p_60f8_crf_10_ss_00_t_20_0": {
+"fingerprint": "ef46b48e818ff8487775a5a03423830bed13afde12b0ac476be418d24c9b7337",
+"interval": [
+2.8,
+8.3
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_152a0f0f03bf772831b34f3b3fd3019d": {
+"fingerprint": "225d0b8b9ae261dc8bc5a5221d718cb8348e1b65fcfb5432d0b405465c43337c",
+"interval": [
+2.3,
+7.8
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_176140b8ad3e15593aa75f542fb82ccb": {
+"fingerprint": "2f217afaea4a731ff4e9ff009f310d4e42d58bdb4243d92d830bd6b1cd10ca82",
+"interval": [
+2.0,
+13.0
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_2041181a8bf9c6c6b292359acb628040": {
+"fingerprint": "8b635d04a8d8d507b2ed509d78c63c2f4953ffa178a5490514adee4d6a73f6e2",
+"interval": [
+2.2,
+10.534
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_32981336f7abd4c3fe5590f75d7af7ae": {
+"fingerprint": "dc3391b86561562809b4ec1cd7eb707101655aba77cbc2153bf2f66929be886d",
+"interval": [
+2.1,
+10.4
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_38ab396237c2e3d0014917609733b2a3": {
+"fingerprint": "e28d8841e7a939f71dcc5fa1fe088a49b9ffdffa031bfb0bb633aa5f28114045",
+"interval": [
+2.0,
+12.4
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_454a4368ed9678b8c3300e26aa0d02d7": {
+"fingerprint": "cf52492a8b0475f5af0e160bd16feb20b47d05e42c69e24801094955d9222dce",
+"interval": [
+2.0,
+7.5
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_4833396856d9e8505e39dc9b4d60d570": {
+"fingerprint": "cdb0c911cb2bd2767f7993d74f669368d9ec3abbf403b7fdc0b42a915066aad7",
+"interval": [
+2.2,
+8.1
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_491c7510d5bb7f9ada8e5b45e3a294de": {
+"fingerprint": "3b189d0a4f873af0c72d12095a3c3d5693f61525c86289f340776a82eaaa0f01",
+"interval": [
+2.133,
+10.4
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_5d6e321656bd27c0a9c882d046933cbc": {
+"fingerprint": "71759e244a950ef6190354b8a207960dd2f39c10d99428802300637b175dc9de",
+"interval": [
+2.1,
+7.6
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_677fd570ad379e5423024ba65ec60558": {
+"fingerprint": "8cdda5b9c6a2f63cf44e0e4da65b04547a2d670ee100ae85e43d652f08ac63e2",
+"interval": [
+2.3,
+7.8
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_69cf31e12dcd9f073d5660806393e533": {
+"fingerprint": "18bcd2e0fedebc238f06e5f785eab052580c06cb2a4f1a415362982b7faf1996",
+"interval": [
+2.3,
+7.8
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_6b83399c8bd909c7e2336c3097a39402": {
+"fingerprint": "e292f2e31d13b331fc066f498e2a8e98c78d8fd1e99ce97b9cdc000c5f9129bd",
+"interval": [
+2.3,
+7.8
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_73db9b44314c81ef90ea2441a0b84b9e": {
+"fingerprint": "c9e3528b30871dc028f9f42ca9a4843124fdc1ce33619bc34d1cb3ec215a8a87",
+"interval": [
+2.2,
+7.7
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_80e6de8318d8449c5c74f65c2fec0799": {
+"fingerprint": "cc569c16cb0d1d08c3aeb101eee5d0712e28bfb598a157e091370fcdd505177e",
+"interval": [
+2.3,
+7.8
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_88975d56c8aad33ed37ab4d30f70da35": {
+"fingerprint": "1c7969e3c8bf176dad12747925f7273321b049ef4c5f47d95e0708c111d9d439",
+"interval": [
+2.1,
+7.6
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_8edbe50589cfe97972deb32be7dd4768": {
+"fingerprint": "1d8cebdae4a6f74127c446970fd7d89252e7b42133c5dac7b93a84e951bf2e8f",
+"interval": [
+2.1,
+7.6
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_9ec5e33af533a8bf00ee5af7059c5098": {
+"fingerprint": "1ef4e5dfa27863919b310eb92cc53e18501ecbfc68286570a4b0dc0b53d8ceff",
+"interval": [
+2.134,
+11.934
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_a4ace18cc4ae68e232749b983c59f8c3": {
+"fingerprint": "0a517d24250f77717a3897949edfce60a714911f85e32da9ec4d63f16bf9bef1",
+"interval": [
+2.2,
+7.7
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_a52793153eff90e37b3a5ce0b67cc7ae": {
+"fingerprint": "120e1c92e55a58f6606b2a7b3059f0852856c04c51a4d0fb2b00884bc57d92f3",
+"interval": [
+2.0,
+7.534
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_a7be3b7c182eae519d60a37f3d72ca12": {
+"fingerprint": "98a7a6b2c823e08521eed1ebdfe5a995de77ae0461e6c97277c659770b386cc6",
+"interval": [
+2.2,
+9.1
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_bb0758d45673b0c6adb113f97522bba2": {
+"fingerprint": "65a03c05195de6c37e0c50a44388a347e0b8bb00355e42dd9a1a922a2738072a",
+"interval": [
+2.0,
+13.033
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_da14835bb31dab98af155dc3009dbf30": {
+"fingerprint": "37dd29e9acc06e5d664dc59a864d8307900072b6253aa962a0301490b2c03b1c",
+"interval": [
+2.034,
+12.434
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_f62c21e3002cc30d30f8a69c7bd0c82f": {
+"fingerprint": "679784c349ce3e96491f58c62ce9fe32edb153338bd1e6d381e84803be5b5fce",
+"interval": [
+2.0,
+9.267
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_f987711d651b125cdd77621a2bfd411b": {
+"fingerprint": "6c85b8b37ca3919eaccb23e9913f4f423d5b25f81a6053dbea46b180b0676bc7",
+"interval": [
+2.333,
+7.8
+]
+},
+"heldout_2026-11-23.json|ho_vcd2_fac675bc4591ea68efda419845af84de": {
+"fingerprint": "d5389959c101b679f9621005db23fc096c8374f1ea55a527a54256375103c4d2",
+"interval": [
+2.0,
+7.5
+]
+},
+"heldout_2026-11-23.json|ho_wm_city_2025_01_10_st_johannes_der_t_ufer_gerchs": {
+"fingerprint": "cdcb3ff009d8bafd30ca4ce98ec5476ab420f8dbf5949747e562134288e74399",
+"interval": [
+4.905,
+10.511
+]
+},
+"heldout_2026-11-23.json|ho_wm_city_a_woman_s_way_7aug09_j130466_copy_a": {
+"fingerprint": "3f2051af17d7d93b835e85f9a8f02c906f11604a029f02041968dae2393aa6e0",
+"interval": [
+6.5,
+13.417
+]
+},
+"heldout_2026-11-23.json|ho_wm_city_h_street_festival_37366897252_video": {
+"fingerprint": "41668a460d0023157487f6423c370ab9ce065bef7b7dfb62ce76ca03f3301fa0",
+"interval": [
+2.403,
+7.903
+]
+},
+"heldout_2026-11-23.json|ho_wm_city_khabarovsk_lm_99_2022_08_1660500000": {
+"fingerprint": "4b3247c637d2aa9ddb7c96c04f64ed9b09155ae4ace87b132a832994ac86a0c7",
+"interval": [
+4.014,
+9.514
+]
+},
+"heldout_2026-11-23.json|ho_wm_city_lexington_av_63_st_escalator_video_vc": {
+"fingerprint": "3c6402989978222f52dee26f423e71731f57f557e84131e4e8415d7a7170b7da",
+"interval": [
+3.4034,
+9.009
+]
+},
+"heldout_2026-11-23.json|ho_wm_city_mbta_route_sl1_bus_switching_power_at_si": {
+"fingerprint": "532b0edb1ebe613f1c48bbdbfeb98d2cc8ca1f469aee9acae44619dcc2235165",
+"interval": [
+3.618,
+9.223
+]
+},
+"heldout_2026-11-23.json|ho_wm_city_moscow_pervyi_krasnokursantskiy_proezd_2": {
+"fingerprint": "a30681c6f3b31004579548107852a6855089ad698231804e7f63bb04ff3767ea",
+"interval": [
+2.0,
+8.6
+]
+},
+"heldout_2026-11-23.json|ho_wm_city_saint_petersburg_peterhofskoe_shosse_201": {
+"fingerprint": "24b944dc62ae2f88d4211eeace2c74aa9cfcbd255a1e0dd6b4c25da1abe2c36b",
+"interval": [
+2.61,
+8.215
+]
+},
+"heldout_2026-11-23.json|ho_wm_city_st_lukes_church_west_norwood_london_febr": {
+"fingerprint": "90573c007b9d003b6955677cf1b98aa5ba00d2faa6c862ce4ead1b2f399fa64b",
+"interval": [
+3.305,
+8.907
+]
+},
+"heldout_2026-11-23.json|ho_wm_city_the_way_of_the_cross_21aug09_j130839_cop": {
+"fingerprint": "455b63fff62b53709cfd75687fd8fe47335b7f355e8178223e31e160fbe5edff",
+"interval": [
+9.125,
+16.0
+]
+},
+"heldout_2026-11-23.json|ho_wm_city_video_de_la_avenida_ignacio_zaragoza_maz": {
+"fingerprint": "b1657347716bfe7cb28e2ef8cb9fdc2916c97fb4dce547c45cee293af102e6cf",
+"interval": [
+17.714,
+23.214
+]
+},
+"heldout_2026-11-23.json|ho_wm_city_where_there_s_a_will_there_s_a_way_21apr": {
+"fingerprint": "5ac2068b85d436ac483f1bee2c9afb31f42f4a1da2662196abd614b400dcaa4e",
+"interval": [
+3.0,
+9.917
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_3_26_2025_drone_2": {
+"fingerprint": "331d30b6d12c5211afea06801a105b7bddfca7631587a8092640019dda82255f",
+"interval": [
+41.415,
+47.021
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_3_29_2025_drone_dji_20250329110642_0004_": {
+"fingerprint": "9fc0747e80d3f2fc68a04f6b9cb7aa7588df26163a047ec302f2303af1005497",
+"interval": [
+43.717,
+49.323
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_3_29_2025_drone_dji_20250329114938_0002_": {
+"fingerprint": "42ed7f2eb8be0eca45050291215b6bbdb7736d79e8ea29e650c591255c0b06ea",
+"interval": [
+12.219,
+17.825
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_3_29_2025_drone_dji_20250329115205_0003_": {
+"fingerprint": "1fce8dc723638fdcb5cd84825f6dc124ed5bfb29f43ae6155aec3adbb1aebae0",
+"interval": [
+118.926,
+124.531
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_bhimganj_high_school_drone_shot": {
+"fingerprint": "70e66834c58ecacff373af2914ee77610d865e6267ef38824cb04d67b79efd98",
+"interval": [
+10.9,
+16.4
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_deutsche_welle_daily_drone_burg_gleichen": {
+"fingerprint": "bf22fad9b2524ab87e13592be5deb6c987d15e39256863c538bd7d1920a9958a",
+"interval": [
+55.0,
+61.6
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_deutsche_welle_daily_drone_elstertalbr_c": {
+"fingerprint": "a8fb48505d491b53c522073cded8cb8e82bff2c6eff50650d00c7082aceb2eb5",
+"interval": [
+25.52,
+32.12
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_deutsche_welle_daily_drone_getreideernte": {
+"fingerprint": "224758b6aef9f42930c751a6a2ce2a277c31fc173ffcb04dce1ca86f22373b10",
+"interval": [
+46.8,
+53.4
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_deutsche_welle_daily_drone_k_hdorf": {
+"fingerprint": "3123be9d839f09d170c103e7f855b1014ad5cb98dcec5a330d3d8e33c73205e3",
+"interval": [
+13.72,
+20.32
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_deutsche_welle_daily_drone_maasholm_schl": {
+"fingerprint": "682493376a12d5bc817339a73d12098360568717c52650c6dd6eb7a9acf1206e",
+"interval": [
+5.2,
+11.8
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_deutsche_welle_daily_drone_rapsfeld": {
+"fingerprint": "c411ef4bd9acb1a6d42dce70ea46d56b2d4ca002c38b65b9b282353e54743332",
+"interval": [
+13.92,
+20.52
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_drone_video_of_albu_and_its_manor_july_2": {
+"fingerprint": "f25783c29ae2df541e2c7e32f45f49f898c56d78cb978c7e4aeafb8b211b3426",
+"interval": [
+10.611,
+16.216
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_drone_video_of_annelinn_2021": {
+"fingerprint": "c718f336e5d4005590831a6ee8e4822354c69a80cd1894b73e66bae048bedf2f",
+"interval": [
+6.006,
+11.612
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_drone_video_of_j_neda_manor_july_2021": {
+"fingerprint": "9202ef26dd77cb5da493ca06e3e0d30124128206ac608799d4f4338e292794ac",
+"interval": [
+58.425,
+64.031
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_drone_video_of_j_rva_jaani_july_2021": {
+"fingerprint": "d480220423d17b781b7c151d50ab72dca50488cb3fcd18491aa99bc64064dd7c",
+"interval": [
+34.902,
+40.507
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_drone_video_of_valgehobusem_e_its_tower_": {
+"fingerprint": "f94d9af75ae163e6f38928d1f66d802139e9ae1559fd97825c38426234a15a09",
+"interval": [
+13.313,
+18.919
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_flying_a_drone_in_new_mexico": {
+"fingerprint": "96cb7b2b143de350ead9014a53619f8381063f9b3eb53b985293525b0468d77e",
+"interval": [
+29.407,
+36.331
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_forpost_uav_in_ukraine": {
+"fingerprint": "d7d4496b93e68c8ef9d690685a306732c85b5ae9d22c5fd3083c6d7097b70485",
+"interval": [
+36.603,
+43.203
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_point_of_the_mountain_drone_flight": {
+"fingerprint": "7d75ba4ae1b12b7f03847f391a4b4cbcbf07336a801236ec67620d8d4a8ca54d",
+"interval": [
+26.126,
+31.732
+]
+},
+"heldout_2026-11-23.json|ho_wm_drone_russian_vdv_trying_to_shoot_down_ukraini": {
+"fingerprint": "e142227bb6744a8b95095e2413141a360f9080bbc0e170e6a4932fa36bbf7e45",
+"interval": [
+5.014,
+11.614
+]
+},
+"heldout_2026-11-23.json|ho_wm_festivals_4th_usa_science_engineering_festival_201": {
+"fingerprint": "244d43730e99f6fe56e903c8abca71292b8e9694530a443c00f22b5fc10a653e",
+"interval": [
+5.312,
+10.918
+]
+},
+"heldout_2026-11-23.json|ho_wm_festivals_63_xalqaro_gullar_festivali_avtokarvoni": {
+"fingerprint": "1f4213c6f6d9320a43003352190bab6374b41890c706862f9e07e1db938f1684",
+"interval": [
+11.118,
+16.724
+]
+},
+"heldout_2026-11-23.json|ho_wm_festivals_brem_art_festival_des_tambours_edition_2": {
+"fingerprint": "3693ccd69aeecebd51498ed25534b3ed9a1a4690f5b7434a6337cb15e5588cf3",
+"interval": [
+68.115,
+73.721
+]
+},
+"heldout_2026-11-23.json|ho_wm_festivals_brem_art_festival_des_tambours_lathroh": {
+"fingerprint": "e414e2cbf294a6a1d4678f57aed669c5e363864ddca092c49532c46d57bfa217",
+"interval": [
+10.214,
+16.814
+]
+},
+"heldout_2026-11-23.json|ho_wm_festivals_brem_art_recap_du_festival_des_tambours": {
+"fingerprint": "e1ece12079fec510f29315cf280196cda8a3b0109d58c672df8cdfee3da3f08f",
+"interval": [
+8.514,
+15.114
+]
+},
+"heldout_2026-11-23.json|ho_wm_festivals_mariachi_azteca_de_praga_festival_ambasa": {
+"fingerprint": "b1bf6a3d6987326607ab13f16b15118635fef0fdd5c901ab4931bcf355b38453",
+"interval": [
+4.207,
+9.707
+]
+},
+"heldout_2026-11-23.json|ho_wm_festivals_pacific_update_yokota_air_base_sakura_fe_2f8a41": {
+"fingerprint": "6d4890dae68c706de16f847db7a3c2883fc2e9a3821a5c327e933a89d4b4790e",
+"interval": [
+11.719,
+17.324
+]
+},
+"heldout_2026-11-23.json|ho_wm_festivals_pacific_update_yokota_air_base_sakura_fe_759895": {
+"fingerprint": "cf52519d133bfd53a6d3885017310e2ce79f42a7365b36d9e76118633cc689b0",
+"interval": [
+26.1,
+31.705
+]
+},
+"heldout_2026-11-23.json|ho_wm_festivals_spot_yokota_sakura_festival_promotional_": {
+"fingerprint": "a113ff674551beed29076a0a8c0729a237b9f30b5b2e508bcb344ce591750a39",
+"interval": [
+15.422,
+21.028
+]
+},
+"heldout_2026-11-23.json|ho_wm_festivals_st_agatha_festival_974873": {
+"fingerprint": "ef5ea3e921892943638c5372d7eb535300d3067ded1b2b3c4bfdd6ef94036772",
+"interval": [
+17.424,
+23.03
+]
+},
+"heldout_2026-11-23.json|ho_wm_festivals_the_festival_of_ramadan_has_arrived": {
+"fingerprint": "24f731efaf8c3e4fb68a53a384a83a608c2ca959b3ffa85efffffac5d757d72e",
+"interval": [
+4.2,
+9.7
+]
+},
+"heldout_2026-11-23.json|ho_wm_festivals_toka_ebisu_festival_993055": {
+"fingerprint": "d55e640d83530d010b93863331662b734dbb5b48909daefb04ad755ad10d6e4c",
+"interval": [
+2.71,
+8.315
+]
+},
+"heldout_2026-11-23.json|ho_wm_festivals_yokota_air_base_friendship_festival_26_1": {
+"fingerprint": "8652409f2a4b2b1e042a94b8af4047d990a4e7d85d7f423c3890f4d180078252",
+"interval": [
+3.21,
+8.816
+]
+},
+"heldout_2026-11-23.json|ho_wm_music_afn_naples_b_roll_nettuno_memorial_day_c": {
+"fingerprint": "8986070d095bae6e1bf64b8ee0706bc199f9811654cbcb5a61e1f4362c1cab0b",
+"interval": [
+6.413,
+12.019
+]
+},
+"heldout_2026-11-23.json|ho_wm_music_batman_cultural_dance_2": {
+"fingerprint": "bc49ce656fa4f4582468f0b3dcb516849b0da29faa81d1e835839b5e73be338e",
+"interval": [
+2.603,
+8.103
+]
+},
+"heldout_2026-11-23.json|ho_wm_music_camp_foster_festival_2026_1014047": {
+"fingerprint": "53621e58efa8281a708f3640895885492a814973b416d415fea67632b645520f",
+"interval": [
+6.113,
+11.719
+]
+},
+"heldout_2026-11-23.json|ho_wm_music_earth_to_space_a_national_symphony_orche": {
+"fingerprint": "270f4cb524fce39de76effc6fef5c12951b19f771d370c1ec0556f73a43bc41d",
+"interval": [
+11.932,
+17.432
+]
+},
+"heldout_2026-11-23.json|ho_wm_music_free_open_air_concert_pan_pot": {
+"fingerprint": "ff1c48ee911ceeb9a4bc77c50aa9bb5739731da858a8cc740cd6f24817f93047",
+"interval": [
+3.11,
+8.716
+]
+},
+"heldout_2026-11-23.json|ho_wm_music_german_and_american_one_year_partnership": {
+"fingerprint": "9cd82bb783080cf9059698c0b8718447caab6b0cfcea71f146e349ec6b055b88",
+"interval": [
+9.927,
+16.527
+]
+},
+"heldout_2026-11-23.json|ho_wm_music_lightning_safety_awareness_week_detectin_18f92a": {
+"fingerprint": "da05c5e160e1359969bb1e47611359f714f4932efb89861731fe12f58fff1ffc",
+"interval": [
+10.518,
+16.123
+]
+},
+"heldout_2026-11-23.json|ho_wm_music_lightning_safety_awareness_week_detectin_367db3": {
+"fingerprint": "b1e99d8e7686153da0a4d3c18afcb1acd489019b70de4757528bf2d4f5143996",
+"interval": [
+20.528,
+26.1
+]
+},
+"heldout_2026-11-23.json|ho_wm_music_matsuri_festival_at_yokota_air_base_no_g": {
+"fingerprint": "4a209e8aba1dbd29489059e024c525978b5dd5ffe21b6e620e2a80e063c2b2d5",
+"interval": [
+13.32,
+18.926
+]
+},
+"heldout_2026-11-23.json|ho_wm_music_navy_band_performs_outdoor_concert_durin": {
+"fingerprint": "4eda102b0f910d55fef5df06c5253240371724b095abc650184bd8527b973a41",
+"interval": [
+17.625,
+23.23
+]
+},
+"heldout_2026-11-23.json|ho_wm_music_square_dancing_at_the_gjoa_haven_communi": {
+"fingerprint": "52acbfce7d20a818241bcc9b37fd7c7833f9e78b05ebdaf6eaf4744b8825d8a4",
+"interval": [
+3.814,
+10.414
+]
+},
+"heldout_2026-11-23.json|ho_wm_music_us_navy_band_performs_outdoor_concert_du": {
+"fingerprint": "4d2c6266ca1f395d4bc28970688729daaf899782f93ee44ea701c3806c23b4cf",
+"interval": [
+17.625,
+23.23
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_20251106_213507_shengli_night_market_wal": {
+"fingerprint": "06c36662a78f0e36f0b8e912d2fbbc0fba359c1bac0533872d31c181732800fe",
+"interval": [
+55.207,
+60.707
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_adygea_night": {
+"fingerprint": "d3dba958e02b1aca6b262c92806c1d933eb4e95b592c4fb87fa603337a74f231",
+"interval": [
+3.003,
+8.609
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_canmore_fireworks": {
+"fingerprint": "7042ac2b5b446c4776918fdce76148a70b2d84d1907692511d8bd5840082503b",
+"interval": [
+41.022,
+46.627
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_cfas_national_night_out_1029907": {
+"fingerprint": "8bcc3ec28e0d02d2794fd93d271f986576ff3fe45498d83254b9fa12218094a0",
+"interval": [
+3.41,
+9.016
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_cfay_hosts_first_responders_night_984139": {
+"fingerprint": "db5a124a262ef40475f1a92074180cc10b522a1af5fb42d7fbd4c888e9bece75",
+"interval": [
+16.407,
+21.907
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_core26_welcome_to_the_high_north_this_is": {
+"fingerprint": "ebe148aa7d66bfed976a909deb3bdaed43f87fd5f813273141e88a18df27a9ff",
+"interval": [
+5.513,
+12.436
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_first_responders_night_984243": {
+"fingerprint": "8d1bad8e01cbdf47f72d7edeec25ed7cf4499a3cf54d099536fb030482d3b68d",
+"interval": [
+47.121,
+52.726
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_fourth_of_july_murica_at_night": {
+"fingerprint": "aa11b1879f3b5374a5414f54c365080ad8e42dd0e5bd3051b2b367d445135803",
+"interval": [
+4.018,
+9.624
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_intercitynotte_1963_on_the_train_ferry_f": {
+"fingerprint": "4ab7fe317883833979ef74cb69cf9abaa5da49f7f4f86b92d2c44d55a0c2c3a1",
+"interval": [
+7.3,
+12.8
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_late_night_celebration": {
+"fingerprint": "a30904e468b9f100557be47ac56223507f9087139fedace6a9a99ed56eee3ce4",
+"interval": [
+40.327,
+46.927
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_mccs_okinawa_hosts_2025_mma_fight_night_": {
+"fingerprint": "831b14576b067bb8d361682149abb4ff4c5f777153f07c386c22a53db119df38",
+"interval": [
+21.829,
+27.401
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_microsorum_scolopendria_at_night": {
+"fingerprint": "6726bd228d2023717711038095cc531ad33875fc2e82c7080d40a15fd909e697",
+"interval": [
+16.03,
+22.912
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_national_night_out_2026_1028865": {
+"fingerprint": "7fb3da7c06a817b99e3e5f5359555dc890548310f06104366529dbccd616c3fb",
+"interval": [
+12.019,
+17.625
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_night_of_the_living_dead_ten_minutes_to_": {
+"fingerprint": "fe800a9ebe4d7cbb92dbb0c2f1caa7470125f08bcfb3d56981b309d84d678d63",
+"interval": [
+18.833,
+25.639
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_roman_candle_jakarta_nye2020": {
+"fingerprint": "c4ae8216e807e89add210a1b26021f8fc0d53d427f01363389c75a2d8aa8a8a0",
+"interval": [
+4.316,
+9.922
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_shanghai_bund_fireworks_show_20250502_vi": {
+"fingerprint": "568ca784188c0d072a7b4a6e9fdef024a05707bf00b5e47178343dcb91adf547",
+"interval": [
+6.507,
+12.007
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_snails_and_slugs_at_night_in_dnipro_by_b": {
+"fingerprint": "f326960bd681b7c85a37d1bbfee53ff69a64aeff2c3c2f6626ab57468dc7cf42",
+"interval": [
+4.414,
+9.914
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_urban_fox_at_night": {
+"fingerprint": "0ae4fb019036d6c435b6b2b802dd64c765c447c2ad88597cfb3cabfb23cec714",
+"interval": [
+36.103,
+41.708
+]
+},
+"heldout_2026-11-23.json|ho_wm_night_yellow_crowned_night_heron_nyctanassa_vi": {
+"fingerprint": "4cde066c4ece781c5665b1ddbaba677a53e9cf95b97d3e20605cfe32e12060df",
+"interval": [
+2.134,
+8.734
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_10th_mountain_division_begins_joint_exer": {
+"fingerprint": "63ebd330d2041e92d0dfcd533392ab59265128856289127c9251e2471b7357e7",
+"interval": [
+18.125,
+23.731
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_20180407_132600_ess_na_crub_waterfall": {
+"fingerprint": "a6cf7c2089141317651f2362036149ad7434501aad650bb1334b3c6d042e20a3",
+"interval": [
+2.2,
+7.805
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_2019_06_05_orage_belfort": {
+"fingerprint": "b2d9b8e98698b573d97f4b9e94e200d5873b54f52cde8dc54a0fdc5e010c4dd1",
+"interval": [
+23.413,
+29.019
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_amtrak_cascades_airo_venture_trainset_pu": {
+"fingerprint": "ba77efd47c5e3e404d68e6cddfcc3e9d0cdadfa5d3b488d095e69d3e1f766bda",
+"interval": [
+3.01,
+8.616
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_cascade_de_syratu": {
+"fingerprint": "04306f7e684006eb6d20d044f164030310f5c78abda5c64b49b5028f03ee7fa6",
+"interval": [
+3.007,
+8.507
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_cascade_du_saint_vincent": {
+"fingerprint": "ad2f363448306fc25f542756d2e65f21a2c47b6eb4a01a871b9a2897a98f7b7f",
+"interval": [
+3.714,
+9.214
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_chorla_ghat_sep_2020": {
+"fingerprint": "7ec53cc945909108b7e7d1e8736766caf1cd7253d307399f3ae1053e96a87877",
+"interval": [
+2.406408,
+8.113032
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_hustadvika_trollkyrkja_lub_2025_07_27_mo": {
+"fingerprint": "5b7860b85c0fd61988f87a62ea459dbf2b41eb4b1dc9992076f40c80bdc255df",
+"interval": [
+3.123,
+9.723
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_limestone_outcrops_and_mountain_scrub_on": {
+"fingerprint": "65c7a9efec2b42ed7a240dcc5539837bc152ef25a788d3ffacdda86a5e076c13",
+"interval": [
+3.515,
+9.104
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_meerestiefen_am_polarkreis": {
+"fingerprint": "1bb31a541ce2460c027c6688750e08d2eff84adcb6998b1f3e83e884eb1b7fd1",
+"interval": [
+23.327,
+29.927
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_mravaltskaro_rainbow_hills": {
+"fingerprint": "5ee6eec8adeb5dfbe6c81c742f620a5e30c3e3e919d52c3520159dcadf3b1cac",
+"interval": [
+3.207,
+8.707
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_mt_hagen_sing_sing_video": {
+"fingerprint": "ccb22245176360866eb59be0c1fcedd64520313d6fd69a1d33778041b65a822e",
+"interval": [
+3.414,
+10.014
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_naturschutzgebiet_spittergrund_lub_2025_": {
+"fingerprint": "1708adfa83d84d52f6353e030828bba61bfda4f6171b9c0f4080670ace53ddca",
+"interval": [
+2.003,
+8.603
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_nohsngithiang_falls": {
+"fingerprint": "2c6d93e1f59b41ab93774ae2c03b3acb27e49ee6c5e59eea84ccd2e8d0bdeb07",
+"interval": [
+4.34,
+11.215
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_phe_phe_falls": {
+"fingerprint": "19c5492b8e34c1fdcfec18973640cdd9c9679d63c7d814066a2c74351430a9ca",
+"interval": [
+8.34,
+15.215
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_rain_falling_on_road_gnangarra": {
+"fingerprint": "6db495f8f958f1dba7f6db03c86d265461e7130ac0182f812af0e19d9a5405bb",
+"interval": [
+2.617,
+8.222
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_rain_in_houston_texas_during_hurricane_h": {
+"fingerprint": "41e4a2cc7f43f9fe84a918eb340fd34313f0ce2838187a60e163df03677e058c",
+"interval": [
+2.405,
+8.011
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_rainbow_over_niagara_falls_in_canada": {
+"fingerprint": "59cf676fa107abbf2d9bba5e5be798c0409b37470801f9cb1a615eb955a4c840",
+"interval": [
+12.215,
+17.821
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_riva_ridge_mt_belvedere_maj_sherrod_9974_31ee80": {
+"fingerprint": "72d611eba74f39fc714f6d5f9e452c4fb3bfecfa753e511dc0d7b14952cbc0ee",
+"interval": [
+5.212,
+10.818
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_riva_ridge_mt_belvedere_maj_sherrod_9974_33fdf4": {
+"fingerprint": "99c30f9db09b60f4848eb36fcba9959ff34508831cf311b410e432ffe3c1847d",
+"interval": [
+10.217,
+15.823
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_wie_bilden_sich_regentropfen": {
+"fingerprint": "7a5a3a3f8ed6359e66183a8deabda9304cd2290fa0730d7aaa1421d6c05516c4",
+"interval": [
+15.214,
+21.814
+]
+},
+"heldout_2026-11-23.json|ho_wm_texture_yellowstone_lower_falls_20190716_085646_": {
+"fingerprint": "2ba2bbadaebf1cf13536de0a9923b88f7b26ea94d10c85e1b1b55879ce3b08ab",
+"interval": [
+5.014,
+10.514
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_fastmotion_darklight_720x1280_30_3683766447": {
+"fingerprint": "936ad361322a9d4bfd689477e759743ce642f44090c0df7ecd994a3f6aa87a26",
+"interval": [
+2.033044,
+7.032233
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_fastmotion_darklight_1280x720_30_3687971791": {
+"fingerprint": "4c97adcbf59c84f60bdbd9ad2d85a016b2cbed4852cb021816bb1991b89523b5",
+"interval": [
+2.031367,
+7.026511
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_fastmotion_goodlight_720x1280_30_3685486335": {
+"fingerprint": "37cf0bd057f11d1de77b05b00e8b13fb1413d286d741ee73ce365b65bbe7b209",
+"interval": [
+2.001667,
+22.023333
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_fastmotion_goodlight_720x1280_30_3685067937": {
+"fingerprint": "fe70cdc84b5d8deab69a6476cd38809f906bfde5f44ba1e4ad39dae421a6ac33",
+"interval": [
+2.032867,
+7.091878
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_fastmotion_goodlight_1280x720_30_3687533669": {
+"fingerprint": "1e23d1673523aa83cebbd6fc74caae3c0caf8ba715a7572e97c9af80135b97c1",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_fastmotion_goodlight_1280x720_30_3687971805": {
+"fingerprint": "ba0a8088bf6558ae86487a3b424c661c63df1c8a4a0e6d0178597c79cb241648",
+"interval": [
+2.004989,
+7.0229
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_fastmotion_goodlight_720x1280_30_3686558231": {
+"fingerprint": "1cdb5be6300f2101ffd03ecab8da7a61293b794ebdcc0d3ec6eea6788985eba1",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3685144678": {
+"fingerprint": "436c05e9fc0be06af3838424214bf0be36ef36bfc8536d2a342af56261f6c267",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_fastmotion_goodlight_720x1280_30_3687663258": {
+"fingerprint": "136447c591ecdfa2416bf31912f0b3a7aca08b635daef7582792c7083493a43e",
+"interval": [
+2.026178,
+7.021744
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_fastmotion_goodlight_1280x720_30_3685145432": {
+"fingerprint": "4432b1bf4ff6d9d15d1934d9055740bfbfaf9c93133f6ac6ea72bc3a97db1352",
+"interval": [
+2.032789,
+7.032
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3683837770": {
+"fingerprint": "5c77b463e7c9dd0c28cbec4d648bc9a4501a364d2cdb45df532e58aad54126dc",
+"interval": [
+2.001667,
+7.006667
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_fastmotion_goodlight_720x1280_30_3686410910": {
+"fingerprint": "a626b71f58f7a12a26b88b4b43199f289b7949e6ecf3639332cb6c31ecbf47bb",
+"interval": [
+2.019356,
+7.017233
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_fastmotion_lowlight_720x1280_30_3685120546": {
+"fingerprint": "f21f28d7c922f0a9b8beace445fb9e71bc3d90f3de9675e036738d76ded5a2e5",
+"interval": [
+2.001667,
+7.006667
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_fastmotion_lowlight_720x1280_30_3685067956": {
+"fingerprint": "7788a5054f95cfb11c74bd7f99fd192722838bf9df8e83ed31033a4383e92dc8",
+"interval": [
+2.032944,
+7.032422
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_fastmotion_lowlight_720x1280_30_3685145372": {
+"fingerprint": "84b4efb33b59b0c07e363829053c4a277361644045f24ae0b253855fa05241b2",
+"interval": [
+2.000011,
+7.000022
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_fastmotion_lowlight_720x1280_30_3685067957": {
+"fingerprint": "055b60266d0f878a9390053360d5f13fb1101ac475ce4a1c221d06a8567781b4",
+"interval": [
+2.032978,
+7.032267
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_fastmotion_lowlight_720x1280_30_3688962954": {
+"fingerprint": "a648fda8d061783f4c7c67aa8014f86860253d6623c8ea79bbdd8f2a46b79801",
+"interval": [
+2.0264,
+7.092389
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_fastmotion_lowlight_720x1280_30_3685120508": {
+"fingerprint": "2e2838e84b9808a873caa6fb894dea119e3f1d7194b2440d29d29a18cda1a35b",
+"interval": [
+2.004422,
+7.015511
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3685195046": {
+"fingerprint": "fc4c68567a1b4cf285a6d0ef5c8d177a32095e8c41676dbffbda1748b8dc0203",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_fastmotion_mediumlight_720x1280_30_3685120607": {
+"fingerprint": "5a6539b87b67de419e8fba9be220cff090466e21247966cbca8ea5ed0f0a81a1",
+"interval": [
+2.031078,
+7.025522
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_fastmotion_mediumlight_1280x720_30_3686709646": {
+"fingerprint": "1f521371da52718e6a88404a29fc8af4217beefeee4cd08f2a8c3b7a361ea024",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_fastmotion_mediumlight_1280x720_30_3687403040": {
+"fingerprint": "0b935aae656186a3409f6276134772038e987ba5436039ec8bdffe3eb28c68df",
+"interval": [
+2.026111,
+7.091556
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3685486303": {
+"fingerprint": "4dfb66ed4928e50bbb943de6084235cea85959dc40c13045751bd551d782411c",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_fastmotion_mediumlight_720x1280_30_3686537791": {
+"fingerprint": "910a55d3364349fe56292a1cd3455b99cbce3cb012d719cadb5fcdd603dcd32f",
+"interval": [
+2.001667,
+7.006667
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_fastmotion_mediumlight_720x1280_30_3685120542": {
+"fingerprint": "f28092d15347d80d2d6a8a43e28fa50d981e6a39dd70acfea6069dc2994ca46f",
+"interval": [
+2.019844,
+7.016633
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_fastmotion_mediumlight_720x1280_30_3686879579": {
+"fingerprint": "ce29101b25fc21c6a9c08f17adae4ec9c39ecac17b27451da08cb9c45b6306d7",
+"interval": [
+2.001167,
+7.088911
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_fastmotion_mediumlight_720x1280_30_3687403074": {
+"fingerprint": "a49e5fefa1ea2f58527cb5e7c35867538a2c24270b2c6edf8004bbcc2bde9bd4",
+"interval": [
+2.026289,
+7.092933
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_mediummotion_darklight_1280x720_25_3687403076": {
+"fingerprint": "291a75ca25122f0b06d5b36d2285be40087cf690e7e1724976f4959408670a41",
+"interval": [
+2.000167,
+8.039633
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_mediummotion_darklight_720x1280_30_3685195149": {
+"fingerprint": "e0314f57b871c590797e5dcf8c6c0e64dbcf3f478977ad7d7677dca71a895e9b",
+"interval": [
+2.006822,
+7.023878
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_mediummotion_darklight_1280x720_25_3686179217": {
+"fingerprint": "daea9cb01d4505e14764b4e9dd694891dd2ca632a1c3a9c5c097353e9785ffac",
+"interval": [
+2.008667,
+8.060056
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_mediummotion_darklight_720x1280_30_3683570083": {
+"fingerprint": "3605b984fd503881f799cb5bcb3b6201a63768ee90a021e5b96f10410aa45593",
+"interval": [
+2.009256,
+7.033478
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_mediummotion_darklight_720x1280_30_3688962952": {
+"fingerprint": "a5a3489283a64d7b255c494227b1fbf1094cc33511770b198b532792781b29c6",
+"interval": [
+2.0264,
+7.092356
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_mediummotion_darklight_720x1280_30_3685120604": {
+"fingerprint": "90252a483e8dc727e46ce27f9aff4adec9ccbf0b3cfc67fea33bf10c993a4c84",
+"interval": [
+2.030322,
+7.074789
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_mediummotion_goodlight_720x1280_30_3685144692": {
+"fingerprint": "622108f105c3261055a44fb2f251688376770c5901c2a01544d0e89f4c6563da",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_mediummotion_goodlight_720x1280_30_3687403072": {
+"fingerprint": "d91f6af7b4d7c2ab96e8420193e41b5f4b8efc3dda665bffc3e96bd99452449f",
+"interval": [
+2.032556,
+7.030589
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_mediummotion_goodlight_1280x720_30_3685486349": {
+"fingerprint": "a6ee5bd3e8c10171338bce57301c9cba7300cbfa284cf595a50e28aa14aef7ca",
+"interval": [
+2.001667,
+7.006667
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_mediummotion_goodlight_1280x720_30_3688602054": {
+"fingerprint": "cc409f3441d8f13bcef24efdb72a6a6237037e5e2c20e519daaa75d1c4263d80",
+"interval": [
+2.004356,
+7.012633
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_mediummotion_goodlight_720x1280_30_3685120568": {
+"fingerprint": "5c7b82deed6fe8e8b2d5c7c3115a7bf092f1acc44764e1e165592b42ce5fc74b",
+"interval": [
+2.001667,
+7.006667
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_mediummotion_goodlight_720x1280_30_3686106796": {
+"fingerprint": "de038f6881c9b185bb462642aae75bbae53002131a0efbdfc2b3d29dc2e78991",
+"interval": [
+2.001667,
+7.006667
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_mediummotion_goodlight_720x1280_30_3684711818": {
+"fingerprint": "a6aff89a2dfdd2c81949b1d122b4c6d3bac60aec97959dc0eee55e392d061607",
+"interval": [
+2.027744,
+7.095533
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_mediummotion_goodlight_1280x720_30_3687533671": {
+"fingerprint": "2e34ed19432ba52f675115afe24015c31bc53980ff11a0c6b1f4744f58106419",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_mediummotion_goodlight_1280x720_30_3688089392": {
+"fingerprint": "54f339d029d1ce2a0b8e057b212656708f3eab2a673d273f5473a2e157a2302e",
+"interval": [
+2.031778,
+7.027956
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_mediummotion_goodlight_720x1280_30_3685120579": {
+"fingerprint": "dbf341c05acd70a5cd3d91c72259c282a76587e4b528eb8791362338220885bc",
+"interval": [
+2.001667,
+7.006667
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_mediummotion_goodlight_720x1280_24_3687720256": {
+"fingerprint": "b898f3c08b71b5ac07c5025f0071ad878c09097e58a4f2e744c59aec00865aab",
+"interval": [
+2.041567,
+8.290867
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_mediummotion_lowlight_720x1280_30_3686537795": {
+"fingerprint": "44a54e758fd74b44ccbdd56556caec6f1105355089663baed8244ab4416ca703",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3686537763": {
+"fingerprint": "f27a6a56476d67ecb5baad6ec12bd186292596b6ac558347d9647de8ee1d7c7f",
+"interval": [
+2.004244,
+7.099789
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3688492094": {
+"fingerprint": "fdaca3c8b997cfcfac8a8676f050ec213337dd58d1d348e375e0dea484889439",
+"interval": [
+2.013356,
+7.046744
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3688853878": {
+"fingerprint": "bae60b1b8c17d9dcb7a0c3f20fa99a03929b6a0d01d470f1fafbb6bcb776881e",
+"interval": [
+2.004011,
+7.047433
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3683984627": {
+"fingerprint": "10b022d6e3b5ba95dda81bc059c5d9c92d8ec90105ce780113a835cbb8ea79df",
+"interval": [
+2.003856,
+7.013178
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_mediummotion_lowlight_720x1280_30_3685586878": {
+"fingerprint": "e6c5862030c5c4e99b572bb1d17cbaf74a9a9dcb8b6fe73d9c527e4ce2597042",
+"interval": [
+2.001667,
+7.006667
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_mediummotion_lowlight_720x1280_30_3685120525": {
+"fingerprint": "017ecda5563252d3bb0530cbefd632359a10d4d1f77dbbf730010500c18b9c2c",
+"interval": [
+2.018411,
+7.014944
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_mediummotion_lowlight_1280x720_30_3687663171": {
+"fingerprint": "97389c1db77c2827f536cfe535d1dd374ffca2b176edb455e0a2afa6bf0c4e00",
+"interval": [
+2.001667,
+22.023333
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_mediummotion_lowlight_720x1280_30_3684302390": {
+"fingerprint": "af96300fadfc0d685c2dbdf3a43e4a82ab7a35ce1592fd7845384770c35e88fb",
+"interval": [
+2.005156,
+7.0177
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_mediummotion_lowlight_720x1280_30_3684329763": {
+"fingerprint": "3eda2ce56577bf7d93fb26584a09b69c30ce4fdeea313ac57ce9643068d505a7",
+"interval": [
+2.032678,
+7.031078
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_mediummotion_mediumlight_720x1280_30_3685486318": {
+"fingerprint": "ef7bc5abfeb9f760adfba364b8c7c341e4a23e8541d48a5796b86bdbcced24a0",
+"interval": [
+2.001667,
+7.006667
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_mediummotion_mediumlight_720x1280_30_3686879624": {
+"fingerprint": "8b03963057902329b2fb14e3dd07dacb50c6fa68c6b9c6c3d4838bb612288223",
+"interval": [
+2.0119,
+7.1268
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_mediummotion_mediumlight_1280x720_30_3687390484": {
+"fingerprint": "7b8c9602628736e1c8a56b3f013e14abd863304029f5d16846e61551251a4f74",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_mediummotion_mediumlight_1280x720_30_3687403043": {
+"fingerprint": "ec2c26e31de5f9e4b6f295367d84a29ad668da3bb63a00b33662f31e2bb2e686",
+"interval": [
+2.026111,
+7.091667
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_mediummotion_mediumlight_720x1280_30_3685486316": {
+"fingerprint": "00fc0c6e05cd85d15ab135340c1af6271e7ba2fef3146ee9d110fc66b4402d60",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_mediummotion_mediumlight_720x1280_30_3686106789": {
+"fingerprint": "f0b9d7ea4d713361ebba7b9149f28f5f2aae66836dd4cf57e3049666f57fa53c",
+"interval": [
+2.001667,
+7.413333
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_mediummotion_mediumlight_720x1280_30_3684302456": {
+"fingerprint": "851e755ee6536f446fc35471f99f7a6e6c350dd0acdef7450b03c156c397917b",
+"interval": [
+2.005256,
+7.0184
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_mediummotion_mediumlight_1280x720_30_3686558228": {
+"fingerprint": "c7257112101afb875142ffa34560535eb70dbb8f6c4c0c89e1db851012adeda2",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_mediummotion_mediumlight_720x1280_30_3685144696": {
+"fingerprint": "92b88be196fb8325b6f812b588d53759d8b0d8d14fa03b9b2b0369cbde15435c",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_darklight_720x1280_30_3684302409": {
+"fingerprint": "eb702419f1f17e23f9c74d562f9dc0374546085623e3acb90ced5195075010bc",
+"interval": [
+2.032678,
+7.030111
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_darklight_1280x720_30_3688244638": {
+"fingerprint": "5823157a3bac7c2c5c3a19c0d50dcf13ccbf5045826b834c965f685a07f9cbf6",
+"interval": [
+2.030389,
+7.118544
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_darklight_720x1280_25_3686179205": {
+"fingerprint": "c65be7e162a2a89590ad22a14d7313f282a7a2e9fd57dba7a117ea4e6a3387c9",
+"interval": [
+2.001667,
+8.0064
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_darklight_1280x720_30_3689905294": {
+"fingerprint": "8124b883f79d272fc4caba948900d91b734e59208f89ec97912f9b3b11290cba",
+"interval": [
+2.011778,
+7.032622
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_darklight_720x1280_30_3684123114": {
+"fingerprint": "acfb61e4ba67bc6436bcdb6c0688a03eb3730b65329db0ddc40e776713a0fe9d",
+"interval": [
+2.024522,
+7.003078
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_slowmotion_darklight_1280x720_30_3689905293": {
+"fingerprint": "c7b68e207b85912924410ef135b50971a5fb93051fdfc1e96bcc7d3bcd8ad835",
+"interval": [
+2.013178,
+7.067633
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_slowmotion_goodlight_720x1280_30_3683837792": {
+"fingerprint": "d17d3e5f52f70d6dd028dbd21beaa554100e219dfa4a49473af86134604ae2c4",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_goodlight_720x1280_30_3683766445": {
+"fingerprint": "1deb398872e48b7a4b39ab1bd6d63a138277be127a56babcc04ed6d0ecc3fcf2",
+"interval": [
+2.033178,
+7.032856
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_slowmotion_goodlight_1280x720_30_3687390482": {
+"fingerprint": "cab71b38e18d4e6c321d1801598f49d90b8b008a7fc71cb445d01238f9c6b392",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_goodlight_1280x720_30_3687515866": {
+"fingerprint": "05ae6472548fb4e818b7914ae6b1ae80af63e12e47e5c111cd724bdb90c071f8",
+"interval": [
+2.000111,
+7.000556
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_slowmotion_goodlight_720x1280_30_3683837796": {
+"fingerprint": "bbad298d26a88d48b682bd314639768647b167f659166031b0d3983c492b969e",
+"interval": [
+2.001667,
+7.036667
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_goodlight_720x1280_30_3688602076": {
+"fingerprint": "d2462dc9afd04daa9cfbe14d1b1a787206d2ade6a449131a23285e5d7e41afeb",
+"interval": [
+2.004911,
+7.017267
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_slowmotion_goodlight_720x1280_30_3683837783": {
+"fingerprint": "2e554595818b71cc97b2e4a9abbfddd5fe5494edbbfa4f9e4d63e3706f6ef74e",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_slowmotion_goodlight_720x1280_30_3686879590": {
+"fingerprint": "3af72216e55a9ccbb382517a4ff9fc95a7d02344ece6b81a3c8cf67edbaa884a",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_slowmotion_goodlight_1280x720_30_3687533665": {
+"fingerprint": "3cdf086658bf236a7337b2ce060fa3dcd21e8e42769370fb9fe73c230e78f49c",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_slowmotion_goodlight_1280x720_30_3687403056": {
+"fingerprint": "6a1602e658ca1af5c3d58167ccd2d31eb4ad024084706e2fb2d150534e024052",
+"interval": [
+2.004522,
+7.003411
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_slowmotion_goodlight_720x1280_30_3685144673": {
+"fingerprint": "004377f37b39724805ed6b599944813c65b17630ce094b60ac157faf9f785989",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_slowmotion_goodlight_720x1280_30_3685120499": {
+"fingerprint": "1cdadc0a48b3647c9d560e75b48a4d086033b101c2b8d2d9d7b63ea8b6d20eaf",
+"interval": [
+2.029278,
+7.019311
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_slowmotion_lowlight_720x1280_30_3685486350": {
+"fingerprint": "d44bbbe143238dd732d6aac9875c2e1c08be44ed7442ee05411664b37ad4a310",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_lowlight_720x1280_30_3684329765": {
+"fingerprint": "0d650c4b221e4f6cba480289b6ccb8f3a1d8aa065061f7b901d715325b191836",
+"interval": [
+2.027233,
+7.094922
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_lowlight_1280x720_25_3687403080": {
+"fingerprint": "fa45be95e23636b1f468da239f01fb1f5959161137ceee9c4a21ed279b2b8780",
+"interval": [
+2.008033,
+8.032511
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_lowlight_720x1280_30_3683570068": {
+"fingerprint": "b1f5ee306e0b97b9a7747ebda042dc4c3edea1ae42b821bc067869b52ce0f723",
+"interval": [
+2.013289,
+7.046522
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_lowlight_1280x720_30_3689905288": {
+"fingerprint": "8f06fb6616fb229708d969c1776261da200610b6c8b9e8ca57dc1ff768f4e263",
+"interval": [
+2.033667,
+7.121378
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_slowmotion_lowlight_720x1280_30_3684302436": {
+"fingerprint": "bf5961267370f744ffc1af27fa75c181a7744fcc546d74907a36755a64fd42f0",
+"interval": [
+2.033056,
+7.032389
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_slowmotion_lowlight_1280x720_30_3685800581": {
+"fingerprint": "80de46562838fd7cce2be8ff58b3dc14ab794e70cff041c5d296e9ae57d7f69b",
+"interval": [
+2.0266,
+7.0266
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_slowmotion_lowlight_720x1280_30_3688244631": {
+"fingerprint": "c33426d141a7c555aa4caaac3175a8844c66b6e1d714453969fc9c210350a16d",
+"interval": [
+2.029278,
+7.019311
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_slowmotion_mediumlight_720x1280_30_3683837790": {
+"fingerprint": "01c533b2e5f034f2ddb985b7e764b31f75f646314b19237b0e5bf4cadcb7a190",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_mediumlight_720x1280_30_3685591320": {
+"fingerprint": "a4953a609f91fb47388bcdb84826157288a5fc06283fe5d9d2d2039dc62d0249",
+"interval": [
+2.0264,
+7.126133
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_slowmotion_mediumlight_1280x720_30_3687663173": {
+"fingerprint": "124a672582624f7bf08a7802a700754b312012edbf89b6824811680f574abe29",
+"interval": [
+2.001667,
+22.023333
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_mediumlight_1280x720_30_3687403084": {
+"fingerprint": "3a92358fcaf186fc7dc0cdb09c625390e2536ed573b14cc2f648b1decd9f57eb",
+"interval": [
+2.0211,
+7.020878
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_indoor_slowmotion_mediumlight_720x1280_30_3685120557": {
+"fingerprint": "71d465286aa27c88b7218a853ef08941ef62a416f7a6f578fe9e6f5fbd6035c5",
+"interval": [
+2.0,
+22.001667
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_indoor_slowmotion_mediumlight_720x1280_30_3686410894": {
+"fingerprint": "f59f1e7c04997c6eff87e6afd39f37b62fb482115a08f1c6a9024ad52fdd083f",
+"interval": [
+2.004522,
+7.015889
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_slowmotion_mediumlight_720x1280_30_3684819017": {
+"fingerprint": "ca89f1ce403e2bd2d6a21b81a7ad390296a8c299cab606a1c41c0a2e55ffedfd",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_slowmotion_mediumlight_720x1280_30_3686179193": {
+"fingerprint": "df29cd6bffaeecdcb171770874c4ddfdb34f0a78eb7c2c23dab4f8d10f5f46d8",
+"interval": [
+2.027044,
+7.091756
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_slowmotion_mediumlight_720x1280_30_3683837800": {
+"fingerprint": "da10eb8bc6224b39d3e87b19512c0baf31c05b5d462476e033149bf37bfc7d42",
+"interval": [
+2.0,
+7.001667
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_android_outdoor_slowmotion_mediumlight_720x1280_30_3684302397": {
+"fingerprint": "02b4969ac098812203c6398d9a35f987d6f5f30cb4103bdef9b7a64f37fa0d6f",
+"interval": [
+2.031778,
+7.027956
+]
+},
+"vc1k_2026-11-18-bp4.manifest.json|vc1k_ios_outdoor_slowmotion_mediumlight_720x1280_30_3685486322": {
+"fingerprint": "44fffbc8a7e0b89a7f9d3cbe5a23c1d364c37f95d0a603af89828c87be1ebc21",
+"interval": [
+2.0,
+7.0
+]
+},
+"vc1k.json|vc1k_android_indoor_fastmotion_darklight_720x1280_30_3683766447": {
+"fingerprint": "936ad361322a9d4bfd689477e759743ce642f44090c0df7ecd994a3f6aa87a26",
+"interval": [
+2.033044,
+7.532156
+]
+},
+"vc1k.json|vc1k_android_outdoor_fastmotion_darklight_1280x720_30_3687971791": {
+"fingerprint": "4c97adcbf59c84f60bdbd9ad2d85a016b2cbed4852cb021816bb1991b89523b5",
+"interval": [
+2.031367,
+7.526033
+]
+},
+"vc1k.json|vc1k_ios_indoor_fastmotion_goodlight_720x1280_30_3685486335": {
+"fingerprint": "37cf0bd057f11d1de77b05b00e8b13fb1413d286d741ee73ce365b65bbe7b209",
+"interval": [
+2.001667,
+7.508333
+]
+},
+"vc1k.json|vc1k_android_indoor_fastmotion_goodlight_720x1280_30_3685067937": {
+"fingerprint": "fe70cdc84b5d8deab69a6476cd38809f906bfde5f44ba1e4ad39dae421a6ac33",
+"interval": [
+2.032867,
+7.532856
+]
+},
+"vc1k.json|vc1k_ios_indoor_fastmotion_goodlight_1280x720_30_3687533669": {
+"fingerprint": "1e23d1673523aa83cebbd6fc74caae3c0caf8ba715a7572e97c9af80135b97c1",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_indoor_fastmotion_goodlight_1280x720_30_3687971805": {
+"fingerprint": "ba0a8088bf6558ae86487a3b424c661c63df1c8a4a0e6d0178597c79cb241648",
+"interval": [
+2.004989,
+7.521367
+]
+},
+"vc1k.json|vc1k_ios_indoor_fastmotion_goodlight_720x1280_30_3686558231": {
+"fingerprint": "1cdb5be6300f2101ffd03ecab8da7a61293b794ebdcc0d3ec6eea6788985eba1",
+"interval": [
+2.0,
+7.516667
+]
+},
+"vc1k.json|vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3685144678": {
+"fingerprint": "436c05e9fc0be06af3838424214bf0be36ef36bfc8536d2a342af56261f6c267",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_outdoor_fastmotion_goodlight_720x1280_30_3687663258": {
+"fingerprint": "136447c591ecdfa2416bf31912f0b3a7aca08b635daef7582792c7083493a43e",
+"interval": [
+2.026178,
+7.521522
+]
+},
+"vc1k.json|vc1k_android_outdoor_fastmotion_goodlight_1280x720_30_3685145432": {
+"fingerprint": "4432b1bf4ff6d9d15d1934d9055740bfbfaf9c93133f6ac6ea72bc3a97db1352",
+"interval": [
+2.032789,
+7.531833
+]
+},
+"vc1k.json|vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3683837770": {
+"fingerprint": "5c77b463e7c9dd0c28cbec4d648bc9a4501a364d2cdb45df532e58aad54126dc",
+"interval": [
+2.001667,
+7.506667
+]
+},
+"vc1k.json|vc1k_android_outdoor_fastmotion_goodlight_720x1280_30_3686410910": {
+"fingerprint": "a626b71f58f7a12a26b88b4b43199f289b7949e6ecf3639332cb6c31ecbf47bb",
+"interval": [
+2.019356,
+7.517011
+]
+},
+"vc1k.json|vc1k_ios_indoor_fastmotion_lowlight_720x1280_30_3685120546": {
+"fingerprint": "f21f28d7c922f0a9b8beace445fb9e71bc3d90f3de9675e036738d76ded5a2e5",
+"interval": [
+2.001667,
+7.506667
+]
+},
+"vc1k.json|vc1k_android_indoor_fastmotion_lowlight_720x1280_30_3685067956": {
+"fingerprint": "7788a5054f95cfb11c74bd7f99fd192722838bf9df8e83ed31033a4383e92dc8",
+"interval": [
+2.032944,
+7.532278
+]
+},
+"vc1k.json|vc1k_android_indoor_fastmotion_lowlight_720x1280_30_3685145372": {
+"fingerprint": "84b4efb33b59b0c07e363829053c4a277361644045f24ae0b253855fa05241b2",
+"interval": [
+2.000011,
+7.500033
+]
+},
+"vc1k.json|vc1k_android_indoor_fastmotion_lowlight_720x1280_30_3685067957": {
+"fingerprint": "055b60266d0f878a9390053360d5f13fb1101ac475ce4a1c221d06a8567781b4",
+"interval": [
+2.032978,
+7.532356
+]
+},
+"vc1k.json|vc1k_android_outdoor_fastmotion_lowlight_720x1280_30_3688962954": {
+"fingerprint": "a648fda8d061783f4c7c67aa8014f86860253d6623c8ea79bbdd8f2a46b79801",
+"interval": [
+2.0264,
+7.599067
+]
+},
+"vc1k.json|vc1k_android_outdoor_fastmotion_lowlight_720x1280_30_3685120508": {
+"fingerprint": "2e2838e84b9808a873caa6fb894dea119e3f1d7194b2440d29d29a18cda1a35b",
+"interval": [
+2.004422,
+7.516589
+]
+},
+"vc1k.json|vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3685195046": {
+"fingerprint": "fc4c68567a1b4cf285a6d0ef5c8d177a32095e8c41676dbffbda1748b8dc0203",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_indoor_fastmotion_mediumlight_720x1280_30_3685120607": {
+"fingerprint": "5a6539b87b67de419e8fba9be220cff090466e21247966cbca8ea5ed0f0a81a1",
+"interval": [
+2.031078,
+7.524967
+]
+},
+"vc1k.json|vc1k_ios_indoor_fastmotion_mediumlight_1280x720_30_3686709646": {
+"fingerprint": "1f521371da52718e6a88404a29fc8af4217beefeee4cd08f2a8c3b7a361ea024",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_indoor_fastmotion_mediumlight_1280x720_30_3687403040": {
+"fingerprint": "0b935aae656186a3409f6276134772038e987ba5436039ec8bdffe3eb28c68df",
+"interval": [
+2.026111,
+7.598167
+]
+},
+"vc1k.json|vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3685486303": {
+"fingerprint": "4dfb66ed4928e50bbb943de6084235cea85959dc40c13045751bd551d782411c",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_ios_outdoor_fastmotion_mediumlight_720x1280_30_3686537791": {
+"fingerprint": "910a55d3364349fe56292a1cd3455b99cbce3cb012d719cadb5fcdd603dcd32f",
+"interval": [
+2.001667,
+7.508333
+]
+},
+"vc1k.json|vc1k_android_outdoor_fastmotion_mediumlight_720x1280_30_3685120542": {
+"fingerprint": "f28092d15347d80d2d6a8a43e28fa50d981e6a39dd70acfea6069dc2994ca46f",
+"interval": [
+2.019844,
+7.513511
+]
+},
+"vc1k.json|vc1k_android_outdoor_fastmotion_mediumlight_720x1280_30_3686879579": {
+"fingerprint": "ce29101b25fc21c6a9c08f17adae4ec9c39ecac17b27451da08cb9c45b6306d7",
+"interval": [
+2.001167,
+7.597689
+]
+},
+"vc1k.json|vc1k_android_outdoor_fastmotion_mediumlight_720x1280_30_3687403074": {
+"fingerprint": "a49e5fefa1ea2f58527cb5e7c35867538a2c24270b2c6edf8004bbcc2bde9bd4",
+"interval": [
+2.026289,
+7.599544
+]
+},
+"vc1k.json|vc1k_android_indoor_mediummotion_darklight_1280x720_25_3687403076": {
+"fingerprint": "291a75ca25122f0b06d5b36d2285be40087cf690e7e1724976f4959408670a41",
+"interval": [
+2.000167,
+8.639611
+]
+},
+"vc1k.json|vc1k_android_outdoor_mediummotion_darklight_720x1280_30_3685195149": {
+"fingerprint": "e0314f57b871c590797e5dcf8c6c0e64dbcf3f478977ad7d7677dca71a895e9b",
+"interval": [
+2.006822,
+7.525578
+]
+},
+"vc1k.json|vc1k_android_outdoor_mediummotion_darklight_1280x720_25_3686179217": {
+"fingerprint": "daea9cb01d4505e14764b4e9dd694891dd2ca632a1c3a9c5c097353e9785ffac",
+"interval": [
+2.008667,
+8.661222
+]
+},
+"vc1k.json|vc1k_android_outdoor_mediummotion_darklight_720x1280_30_3683570083": {
+"fingerprint": "3605b984fd503881f799cb5bcb3b6201a63768ee90a021e5b96f10410aa45593",
+"interval": [
+2.009256,
+7.535811
+]
+},
+"vc1k.json|vc1k_android_outdoor_mediummotion_darklight_720x1280_30_3688962952": {
+"fingerprint": "a5a3489283a64d7b255c494227b1fbf1094cc33511770b198b532792781b29c6",
+"interval": [
+2.0264,
+7.598856
+]
+},
+"vc1k.json|vc1k_android_outdoor_mediummotion_darklight_720x1280_30_3685120604": {
+"fingerprint": "90252a483e8dc727e46ce27f9aff4adec9ccbf0b3cfc67fea33bf10c993a4c84",
+"interval": [
+2.030322,
+7.579344
+]
+},
+"vc1k.json|vc1k_ios_indoor_mediummotion_goodlight_720x1280_30_3685144692": {
+"fingerprint": "622108f105c3261055a44fb2f251688376770c5901c2a01544d0e89f4c6563da",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_indoor_mediummotion_goodlight_720x1280_30_3687403072": {
+"fingerprint": "d91f6af7b4d7c2ab96e8420193e41b5f4b8efc3dda665bffc3e96bd99452449f",
+"interval": [
+2.032556,
+7.530322
+]
+},
+"vc1k.json|vc1k_ios_indoor_mediummotion_goodlight_1280x720_30_3685486349": {
+"fingerprint": "a6ee5bd3e8c10171338bce57301c9cba7300cbfa284cf595a50e28aa14aef7ca",
+"interval": [
+2.001667,
+7.508333
+]
+},
+"vc1k.json|vc1k_android_indoor_mediummotion_goodlight_1280x720_30_3688602054": {
+"fingerprint": "cc409f3441d8f13bcef24efdb72a6a6237037e5e2c20e519daaa75d1c4263d80",
+"interval": [
+2.004356,
+7.512633
+]
+},
+"vc1k.json|vc1k_ios_indoor_mediummotion_goodlight_720x1280_30_3685120568": {
+"fingerprint": "5c7b82deed6fe8e8b2d5c7c3115a7bf092f1acc44764e1e165592b42ce5fc74b",
+"interval": [
+2.001667,
+7.506667
+]
+},
+"vc1k.json|vc1k_ios_outdoor_mediummotion_goodlight_720x1280_30_3686106796": {
+"fingerprint": "de038f6881c9b185bb462642aae75bbae53002131a0efbdfc2b3d29dc2e78991",
+"interval": [
+2.001667,
+7.506667
+]
+},
+"vc1k.json|vc1k_android_outdoor_mediummotion_goodlight_720x1280_30_3684711818": {
+"fingerprint": "a6aff89a2dfdd2c81949b1d122b4c6d3bac60aec97959dc0eee55e392d061607",
+"interval": [
+2.027744,
+7.602889
+]
+},
+"vc1k.json|vc1k_ios_outdoor_mediummotion_goodlight_1280x720_30_3687533671": {
+"fingerprint": "2e34ed19432ba52f675115afe24015c31bc53980ff11a0c6b1f4744f58106419",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_outdoor_mediummotion_goodlight_1280x720_30_3688089392": {
+"fingerprint": "54f339d029d1ce2a0b8e057b212656708f3eab2a673d273f5473a2e157a2302e",
+"interval": [
+2.031778,
+7.527578
+]
+},
+"vc1k.json|vc1k_ios_outdoor_mediummotion_goodlight_720x1280_30_3685120579": {
+"fingerprint": "dbf341c05acd70a5cd3d91c72259c282a76587e4b528eb8791362338220885bc",
+"interval": [
+2.001667,
+7.508333
+]
+},
+"vc1k.json|vc1k_android_outdoor_mediummotion_goodlight_720x1280_24_3687720256": {
+"fingerprint": "b898f3c08b71b5ac07c5025f0071ad878c09097e58a4f2e744c59aec00865aab",
+"interval": [
+2.041567,
+8.915867
+]
+},
+"vc1k.json|vc1k_ios_indoor_mediummotion_lowlight_720x1280_30_3686537795": {
+"fingerprint": "44a54e758fd74b44ccbdd56556caec6f1105355089663baed8244ab4416ca703",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3686537763": {
+"fingerprint": "f27a6a56476d67ecb5baad6ec12bd186292596b6ac558347d9647de8ee1d7c7f",
+"interval": [
+2.004244,
+7.609344
+]
+},
+"vc1k.json|vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3688492094": {
+"fingerprint": "fdaca3c8b997cfcfac8a8676f050ec213337dd58d1d348e375e0dea484889439",
+"interval": [
+2.013356,
+7.550078
+]
+},
+"vc1k.json|vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3688853878": {
+"fingerprint": "bae60b1b8c17d9dcb7a0c3f20fa99a03929b6a0d01d470f1fafbb6bcb776881e",
+"interval": [
+2.004011,
+7.515044
+]
+},
+"vc1k.json|vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3683984627": {
+"fingerprint": "10b022d6e3b5ba95dda81bc059c5d9c92d8ec90105ce780113a835cbb8ea79df",
+"interval": [
+2.003856,
+7.5146
+]
+},
+"vc1k.json|vc1k_ios_outdoor_mediummotion_lowlight_720x1280_30_3685586878": {
+"fingerprint": "e6c5862030c5c4e99b572bb1d17cbaf74a9a9dcb8b6fe73d9c527e4ce2597042",
+"interval": [
+2.001667,
+7.508333
+]
+},
+"vc1k.json|vc1k_android_outdoor_mediummotion_lowlight_720x1280_30_3685120525": {
+"fingerprint": "017ecda5563252d3bb0530cbefd632359a10d4d1f77dbbf730010500c18b9c2c",
+"interval": [
+2.018411,
+7.511167
+]
+},
+"vc1k.json|vc1k_ios_outdoor_mediummotion_lowlight_1280x720_30_3687663171": {
+"fingerprint": "97389c1db77c2827f536cfe535d1dd374ffca2b176edb455e0a2afa6bf0c4e00",
+"interval": [
+2.001667,
+7.508333
+]
+},
+"vc1k.json|vc1k_android_outdoor_mediummotion_lowlight_720x1280_30_3684302390": {
+"fingerprint": "af96300fadfc0d685c2dbdf3a43e4a82ab7a35ce1592fd7845384770c35e88fb",
+"interval": [
+2.005156,
+7.518589
+]
+},
+"vc1k.json|vc1k_android_outdoor_mediummotion_lowlight_720x1280_30_3684329763": {
+"fingerprint": "3eda2ce56577bf7d93fb26584a09b69c30ce4fdeea313ac57ce9643068d505a7",
+"interval": [
+2.032678,
+7.530911
+]
+},
+"vc1k.json|vc1k_ios_indoor_mediummotion_mediumlight_720x1280_30_3685486318": {
+"fingerprint": "ef7bc5abfeb9f760adfba364b8c7c341e4a23e8541d48a5796b86bdbcced24a0",
+"interval": [
+2.001667,
+7.508333
+]
+},
+"vc1k.json|vc1k_android_indoor_mediummotion_mediumlight_720x1280_30_3686879624": {
+"fingerprint": "8b03963057902329b2fb14e3dd07dacb50c6fa68c6b9c6c3d4838bb612288223",
+"interval": [
+2.0119,
+7.6383
+]
+},
+"vc1k.json|vc1k_ios_indoor_mediummotion_mediumlight_1280x720_30_3687390484": {
+"fingerprint": "7b8c9602628736e1c8a56b3f013e14abd863304029f5d16846e61551251a4f74",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_indoor_mediummotion_mediumlight_1280x720_30_3687403043": {
+"fingerprint": "ec2c26e31de5f9e4b6f295367d84a29ad668da3bb63a00b33662f31e2bb2e686",
+"interval": [
+2.026111,
+7.598167
+]
+},
+"vc1k.json|vc1k_ios_indoor_mediummotion_mediumlight_720x1280_30_3685486316": {
+"fingerprint": "00fc0c6e05cd85d15ab135340c1af6271e7ba2fef3146ee9d110fc66b4402d60",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_ios_outdoor_mediummotion_mediumlight_720x1280_30_3686106789": {
+"fingerprint": "f0b9d7ea4d713361ebba7b9149f28f5f2aae66836dd4cf57e3049666f57fa53c",
+"interval": [
+2.001667,
+7.513333
+]
+},
+"vc1k.json|vc1k_android_outdoor_mediummotion_mediumlight_720x1280_30_3684302456": {
+"fingerprint": "851e755ee6536f446fc35471f99f7a6e6c350dd0acdef7450b03c156c397917b",
+"interval": [
+2.005256,
+7.519711
+]
+},
+"vc1k.json|vc1k_ios_outdoor_mediummotion_mediumlight_1280x720_30_3686558228": {
+"fingerprint": "c7257112101afb875142ffa34560535eb70dbb8f6c4c0c89e1db851012adeda2",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_ios_outdoor_mediummotion_mediumlight_720x1280_30_3685144696": {
+"fingerprint": "92b88be196fb8325b6f812b588d53759d8b0d8d14fa03b9b2b0369cbde15435c",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_darklight_720x1280_30_3684302409": {
+"fingerprint": "eb702419f1f17e23f9c74d562f9dc0374546085623e3acb90ced5195075010bc",
+"interval": [
+2.032678,
+7.530456
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_darklight_1280x720_30_3688244638": {
+"fingerprint": "5823157a3bac7c2c5c3a19c0d50dcf13ccbf5045826b834c965f685a07f9cbf6",
+"interval": [
+2.030389,
+7.553722
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_darklight_720x1280_25_3686179205": {
+"fingerprint": "c65be7e162a2a89590ad22a14d7313f282a7a2e9fd57dba7a117ea4e6a3387c9",
+"interval": [
+2.001667,
+8.607022
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_darklight_1280x720_30_3689905294": {
+"fingerprint": "8124b883f79d272fc4caba948900d91b734e59208f89ec97912f9b3b11290cba",
+"interval": [
+2.011778,
+7.534733
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_darklight_720x1280_30_3684123114": {
+"fingerprint": "acfb61e4ba67bc6436bcdb6c0688a03eb3730b65329db0ddc40e776713a0fe9d",
+"interval": [
+2.024522,
+7.501022
+]
+},
+"vc1k.json|vc1k_android_outdoor_slowmotion_darklight_1280x720_30_3689905293": {
+"fingerprint": "c7b68e207b85912924410ef135b50971a5fb93051fdfc1e96bcc7d3bcd8ad835",
+"interval": [
+2.013178,
+7.536122
+]
+},
+"vc1k.json|vc1k_ios_indoor_slowmotion_goodlight_720x1280_30_3683837792": {
+"fingerprint": "d17d3e5f52f70d6dd028dbd21beaa554100e219dfa4a49473af86134604ae2c4",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_goodlight_720x1280_30_3683766445": {
+"fingerprint": "1deb398872e48b7a4b39ab1bd6d63a138277be127a56babcc04ed6d0ecc3fcf2",
+"interval": [
+2.033178,
+7.532822
+]
+},
+"vc1k.json|vc1k_ios_indoor_slowmotion_goodlight_1280x720_30_3687390482": {
+"fingerprint": "cab71b38e18d4e6c321d1801598f49d90b8b008a7fc71cb445d01238f9c6b392",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_goodlight_1280x720_30_3687515866": {
+"fingerprint": "05ae6472548fb4e818b7914ae6b1ae80af63e12e47e5c111cd724bdb90c071f8",
+"interval": [
+2.000111,
+7.500556
+]
+},
+"vc1k.json|vc1k_ios_indoor_slowmotion_goodlight_720x1280_30_3683837796": {
+"fingerprint": "bbad298d26a88d48b682bd314639768647b167f659166031b0d3983c492b969e",
+"interval": [
+2.001667,
+7.536667
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_goodlight_720x1280_30_3688602076": {
+"fingerprint": "d2462dc9afd04daa9cfbe14d1b1a787206d2ade6a449131a23285e5d7e41afeb",
+"interval": [
+2.004911,
+7.518956
+]
+},
+"vc1k.json|vc1k_ios_outdoor_slowmotion_goodlight_720x1280_30_3683837783": {
+"fingerprint": "2e554595818b71cc97b2e4a9abbfddd5fe5494edbbfa4f9e4d63e3706f6ef74e",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_outdoor_slowmotion_goodlight_720x1280_30_3686879590": {
+"fingerprint": "3af72216e55a9ccbb382517a4ff9fc95a7d02344ece6b81a3c8cf67edbaa884a",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_ios_outdoor_slowmotion_goodlight_1280x720_30_3687533665": {
+"fingerprint": "3cdf086658bf236a7337b2ce060fa3dcd21e8e42769370fb9fe73c230e78f49c",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_outdoor_slowmotion_goodlight_1280x720_30_3687403056": {
+"fingerprint": "6a1602e658ca1af5c3d58167ccd2d31eb4ad024084706e2fb2d150534e024052",
+"interval": [
+2.004522,
+7.503267
+]
+},
+"vc1k.json|vc1k_ios_outdoor_slowmotion_goodlight_720x1280_30_3685144673": {
+"fingerprint": "004377f37b39724805ed6b599944813c65b17630ce094b60ac157faf9f785989",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_outdoor_slowmotion_goodlight_720x1280_30_3685120499": {
+"fingerprint": "1cdadc0a48b3647c9d560e75b48a4d086033b101c2b8d2d9d7b63ea8b6d20eaf",
+"interval": [
+2.029278,
+7.518311
+]
+},
+"vc1k.json|vc1k_ios_indoor_slowmotion_lowlight_720x1280_30_3685486350": {
+"fingerprint": "d44bbbe143238dd732d6aac9875c2e1c08be44ed7442ee05411664b37ad4a310",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_lowlight_720x1280_30_3684329765": {
+"fingerprint": "0d650c4b221e4f6cba480289b6ccb8f3a1d8aa065061f7b901d715325b191836",
+"interval": [
+2.027233,
+7.6017
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_lowlight_1280x720_25_3687403080": {
+"fingerprint": "fa45be95e23636b1f468da239f01fb1f5959161137ceee9c4a21ed279b2b8780",
+"interval": [
+2.008033,
+8.634856
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_lowlight_720x1280_30_3683570068": {
+"fingerprint": "b1f5ee306e0b97b9a7747ebda042dc4c3edea1ae42b821bc067869b52ce0f723",
+"interval": [
+2.013289,
+7.549844
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_lowlight_1280x720_30_3689905288": {
+"fingerprint": "8f06fb6616fb229708d969c1776261da200610b6c8b9e8ca57dc1ff768f4e263",
+"interval": [
+2.033667,
+7.523089
+]
+},
+"vc1k.json|vc1k_android_outdoor_slowmotion_lowlight_720x1280_30_3684302436": {
+"fingerprint": "bf5961267370f744ffc1af27fa75c181a7744fcc546d74907a36755a64fd42f0",
+"interval": [
+2.033056,
+7.532322
+]
+},
+"vc1k.json|vc1k_android_outdoor_slowmotion_lowlight_1280x720_30_3685800581": {
+"fingerprint": "80de46562838fd7cce2be8ff58b3dc14ab794e70cff041c5d296e9ae57d7f69b",
+"interval": [
+2.0266,
+7.5266
+]
+},
+"vc1k.json|vc1k_android_outdoor_slowmotion_lowlight_720x1280_30_3688244631": {
+"fingerprint": "c33426d141a7c555aa4caaac3175a8844c66b6e1d714453969fc9c210350a16d",
+"interval": [
+2.029278,
+7.518311
+]
+},
+"vc1k.json|vc1k_ios_indoor_slowmotion_mediumlight_720x1280_30_3683837790": {
+"fingerprint": "01c533b2e5f034f2ddb985b7e764b31f75f646314b19237b0e5bf4cadcb7a190",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_mediumlight_720x1280_30_3685591320": {
+"fingerprint": "a4953a609f91fb47388bcdb84826157288a5fc06283fe5d9d2d2039dc62d0249",
+"interval": [
+2.0264,
+7.598933
+]
+},
+"vc1k.json|vc1k_ios_indoor_slowmotion_mediumlight_1280x720_30_3687663173": {
+"fingerprint": "124a672582624f7bf08a7802a700754b312012edbf89b6824811680f574abe29",
+"interval": [
+2.001667,
+7.508333
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_mediumlight_1280x720_30_3687403084": {
+"fingerprint": "3a92358fcaf186fc7dc0cdb09c625390e2536ed573b14cc2f648b1decd9f57eb",
+"interval": [
+2.0211,
+7.520878
+]
+},
+"vc1k.json|vc1k_ios_indoor_slowmotion_mediumlight_720x1280_30_3685120557": {
+"fingerprint": "71d465286aa27c88b7218a853ef08941ef62a416f7a6f578fe9e6f5fbd6035c5",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_indoor_slowmotion_mediumlight_720x1280_30_3686410894": {
+"fingerprint": "f59f1e7c04997c6eff87e6afd39f37b62fb482115a08f1c6a9024ad52fdd083f",
+"interval": [
+2.004522,
+7.517456
+]
+},
+"vc1k.json|vc1k_ios_outdoor_slowmotion_mediumlight_720x1280_30_3684819017": {
+"fingerprint": "ca89f1ce403e2bd2d6a21b81a7ad390296a8c299cab606a1c41c0a2e55ffedfd",
+"interval": [
+2.0,
+7.5
+]
+},
+"vc1k.json|vc1k_android_outdoor_slowmotion_mediumlight_720x1280_30_3686179193": {
+"fingerprint": "df29cd6bffaeecdcb171770874c4ddfdb34f0a78eb7c2c23dab4f8d10f5f46d8",
+"interval": [
+2.027044,
+7.598256
+]
+},
+"vc1k.json|vc1k_ios_outdoor_slowmotion_mediumlight_720x1280_30_3683837800": {
+"fingerprint": "da10eb8bc6224b39d3e87b19512c0baf31c05b5d462476e033149bf37bfc7d42",
+"interval": [
+2.0,
+7.501667
+]
+},
+"vc1k.json|vc1k_android_outdoor_slowmotion_mediumlight_720x1280_30_3684302397": {
+"fingerprint": "02b4969ac098812203c6398d9a35f987d6f5f30cb4103bdef9b7a64f37fa0d6f",
+"interval": [
+2.031778,
+7.527578
+]
+},
+"vc1k.json|vc1k_ios_outdoor_slowmotion_mediumlight_720x1280_30_3685486322": {
+"fingerprint": "44fffbc8a7e0b89a7f9d3cbe5a23c1d364c37f95d0a603af89828c87be1ebc21",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_answer_suite_sounds_mot20_04_esc50": {
+"fingerprint": "db6d7b72bce49399339915618914a48d31be92062d5c1027883e5ee8dbc91d2c",
+"interval": [
+2.0,
+8.6
+]
+},
+"independent.json|ind_antare_bwc_intruder_removed_fixed_01": {
+"fingerprint": "6209ad2865720e4dc13e87f4bcb800e6fe9094d4fd8e90806a27fbc1afcd3b51",
+"interval": [
+2.0,
+18.5
+]
+},
+"independent.json|ind_antare_bwc_knife_drawn_fixed_06": {
+"fingerprint": "7ad7abc5da4c508f20a6bdcd9a45ebbe7ac995e32b5b6b15f6ff4bf6d56994ec",
+"interval": [
+2.0,
+18.5
+]
+},
+"independent.json|ind_antare_bwc_refused_entry_fixed_03": {
+"fingerprint": "99d022b3a0f07023a62af112b3d7343ddca1f65949823ef90e80c54ed95fe9b3",
+"interval": [
+2.0,
+18.5
+]
+},
+"independent.json|ind_base_clip1": {
+"fingerprint": "1d21a2663199bfd4c8df3ebb92a9434f85ac758ec3e6763aae4ccbba42ececb0",
+"interval": [
+2.063344,
+13.045644
+]
+},
+"independent.json|ind_base_clip2": {
+"fingerprint": "f1e4228e43869da700015a25d6f26a712e5a7764ceb51047802fcaf9ab98fbee",
+"interval": [
+2.063344,
+13.045644
+]
+},
+"independent.json|ind_base_ukof_ld_indoor_light_ohcam_003": {
+"fingerprint": "5e5c7bafc69c0759cfe1c6dba6f4cf38e73b69f10d5e895c50395ce9bd876c36",
+"interval": [
+2.063356,
+13.045656
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00c17a92_d4803287": {
+"fingerprint": "9e1c578f0482ff0d1ba77745b1184355b433356429f5f593fbc6e6633ad11403",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00c29c52_f9524f1e": {
+"fingerprint": "12bfe30f885568afe38023ef2c317ed7d3cc10bde93a59d0750b2dcb72c25fc9",
+"interval": [
+2.018683,
+7.624283
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00c41a61_4ba25ad4": {
+"fingerprint": "1d25754aa352fe9cd68f1717ab0b999b89372cca8e9f2e0d0c23c9fdda649ed4",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00c4c672_26d36ad8": {
+"fingerprint": "dd7031bf9262e0b4d103f04eb6ed5713b099527612f6a7d02f3522ad1319ba06",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00c50078_6298b9c1": {
+"fingerprint": "6c933576012ac4098aae4f12e1965f5f81cb8d340e357c83e5dbe011376944bf",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00c87627_b7f6f46c": {
+"fingerprint": "c6e2a4ef4b2b3948fde8c476598059f66cce79101a484453320d3aa99486a60c",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00ca8821_db8033d5": {
+"fingerprint": "bdbbfd48fdf9c199c7767fe14529df55af1fb21fbc78ec734ab72d1f73bd4c01",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00ccf2e8_ac055be6": {
+"fingerprint": "279e8f2357a34d4491e05cf7ca6843336c3a685af1ebdccb6ec8ca52c6a1a7b1",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00ccf2e8_f8c69860": {
+"fingerprint": "d211dfea4b4735b8243e8a4d120c26c6d6501b89781bedca9965d756d8b0cc9d",
+"interval": [
+2.016667,
+13.016667
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00ce6f6d_50bbee62": {
+"fingerprint": "f80b7e01c15a25a436f98cf5fcf77bf03a32632c0d392c0669d7237fde4f8aae",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00cea101_06f21d5e": {
+"fingerprint": "20c5236adf779983bdd96871f6f88d8846c06311b85f51569703a065e538a5b0",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00cef86b_d8d105b9": {
+"fingerprint": "11d4589888cafea9ec3e07bdbca4762bbc22b7f92618e7c2c2ff098503ee3aab",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00d0f034_6d666f7b": {
+"fingerprint": "855a10aca695293a5aee2653cc97940dc509021f0f83a2b8c162b83aa95e9302",
+"interval": [
+2.002,
+13.013
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00d1bafa_1b47b41c": {
+"fingerprint": "ca3b381e579ad37f6b3c1f2842cf4e2a4006733d43a91747aacf21df4aede1a3",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00d4b6b7_7d0a60bf": {
+"fingerprint": "8222b7041107b82be56011bde6570768a8c37e8ab70375843885fa731922ecf0",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00d4b6b7_a0b1a3e0": {
+"fingerprint": "1d3cb6d4fb04c91fa510d97f5f27108a6125a7d27047fff88525c136cc061a05",
+"interval": [
+2.018683,
+13.029683
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00d5edb9_f0077df3": {
+"fingerprint": "ad3c374a81c2bc3a2a94473f6ec5f8aeae9ecaceb69c0f11b0e938cb17ad8a33",
+"interval": [
+2.016667,
+7.616667
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00d77344_9fe25620": {
+"fingerprint": "6708fbb119f44f5acd07fe6b2906872bc71d3820dd596480656863c334ac6728",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00d79c0a_a2b85ca4": {
+"fingerprint": "012b7408f83ffd3c9d6ccb8f4a9408e9c6e60e614a33231d6a690feff5032796",
+"interval": [
+2.018683,
+13.029683
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00d84b1d_21e6fe01": {
+"fingerprint": "be779e49c7b5b48fc27497371a17234c5a1268e2830e4700c2716c1a9c37470b",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00d8944b_e157478b": {
+"fingerprint": "a0aeffa01c11f536b944a84c958663d3f3420e30ad20a9a964860ecad6fdfd6b",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00d8d95a_74aa476a": {
+"fingerprint": "2f04e09711fce47961588094ec71959c556085bcb2ea0cf4a35a2a389a701f5f",
+"interval": [
+2.002,
+13.013
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00d9e313_038310a2": {
+"fingerprint": "d4b5bf42e1043d095ad9a5f1b626ca123db383a2a18ebe83a3acc3c3e5d01bb5",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_bdd100k_mot_bdd_00d9e313_7d75bb18": {
+"fingerprint": "b32b5efa1121d99628efd0783ea3f14b2458bde5b8bc27c0bc014e690bf12f94",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bwc_videotext_video145": {
+"fingerprint": "82195c599a7bc6dd278eadbba2dd5a0e516975510117c4248ee6177c277a56c5",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bwc_videotext_video190": {
+"fingerprint": "511111e31edf34d2886a764cc2f1e92a991ace31a63b66bc6babf658d0f0b24d",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_bwc_videotext_video219": {
+"fingerprint": "916e3b021b8559d5d0b664e302bb9727ac282d4244279134db8d473e8cec4a51",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bwc_videotext_video279": {
+"fingerprint": "03c70df9d703d08e3f9ff69a26fdde0ae50c470817e14104164e87f25457cdba",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_bwc_videotext_video28": {
+"fingerprint": "22c590848ce54dfec56da4756021fc898d7f372dcd3a2edbd695fa8f12ac5e26",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bwc_videotext_video283": {
+"fingerprint": "b3b2be31efd0b1b3e2ab049d001b3bf26a7bd15959f39fa2023afa922d3f5a6d",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_bwc_videotext_video289": {
+"fingerprint": "6c075f7e4a3740c325352d408896b03ae15644048445737dbc9bf4b4dc336275",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_bwc_videotext_video295": {
+"fingerprint": "31e1b6b6f7e384257f74ff8172927162b8811b01857eb350c50b473929a0c4cb",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_bwc_videotext_video317": {
+"fingerprint": "94ac04547642cc4461b826013226ad548dd7c80f51af7749aa51f6c004e1ea77",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_bwc_videotext_video321": {
+"fingerprint": "880c157aca2db5077e0acc26c1d54c2bbc03a24dfb340a1b60fbbd4809f39093",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bwc_videotext_video33": {
+"fingerprint": "ccb4f50620b423256250b7ba5496503b03ef80bae5840e1315949447bd89234d",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_bwc_videotext_video345": {
+"fingerprint": "9ee2f15f9d5f2b645e612cece41137f0fe620469d6ee7bd27e02d7a6a1aff31b",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bwc_videotext_video347": {
+"fingerprint": "8df53f30ad483c01f339a9183c70067e7603866ec4742f302c5ea6b0ea96dd2c",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bwc_videotext_video354": {
+"fingerprint": "0244cc982bba19f4f584fd96b1f6699346d42b2bb1b36d6b0afbd885e706cf9a",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_bwc_videotext_video47": {
+"fingerprint": "0e14e6433da91aa97711e6ca4d21249e561d8dcb4f9a34eb4c5aae7d7ae834f1",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_bwc_videotext_video58": {
+"fingerprint": "e14f0db10e06b98b1eec7177e198299dce5f6fed462260a611674c4019dba49a",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_bwc_videotext_video61": {
+"fingerprint": "43a33d270bc8474fe200f1a968f34fe621ec0e56cb18b0032263da8488aa61a6",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_bwc_videotext_video88": {
+"fingerprint": "77335f22affe9d5fe6f598c545a50ee99d17a1dcc0ddf8f15d29de3a331dcb4a",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_cctv_inof_ld_in_llight_ffcam_001": {
+"fingerprint": "daf8ca3e7b67f3c7cf033252ff5eb626605568b9dfdfacdd443088d94381205a",
+"interval": [
+2.02,
+13.118
+]
+},
+"independent.json|ind_cctv_inof_ld_out_light_ffcam_002": {
+"fingerprint": "f38a55185c0742e359c890afbb5c13af624e500010718657db9665ffb88ed4d5",
+"interval": [
+2.0,
+13.0
+]
+},
+"independent.json|ind_cctv_uid_vid_00047": {
+"fingerprint": "ffb5610d0c3944d6512da485b5180802aaf8169788d3842cde45d07a670eff30",
+"interval": [
+2.0,
+8.916667
+]
+},
+"independent.json|ind_cctv_uid_vid_00054": {
+"fingerprint": "1740b019106ab427a0a85dfc5224e035c60334cca0adf8cbf6c4fd0c12b044c8",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_cctv_ukof_hd_indoor_light_ohcam_002_under100mb": {
+"fingerprint": "de48b59123fcb417b99f3d75b4a4688b7a2735c33a7487c4d8d5bc5cbf77d334",
+"interval": [
+2.0,
+13.0
+]
+},
+"independent.json|ind_cctv_ukof_ld_indoor_light_ohcam_009": {
+"fingerprint": "6928373d49a65e144204dc54b29fd91dd0036294ea2b8a7b58c0c67f4ec38b05",
+"interval": [
+2.063344,
+13.045644
+]
+},
+"independent.json|ind_cctv_ukof_ld_indoor_light_ohcam_011": {
+"fingerprint": "36f2238b65b009a549294148b1237068c0d0f0951c63799f133428254f8540c4",
+"interval": [
+2.063344,
+13.045644
+]
+},
+"independent.json|ind_cevo_april25_inof_ld_in_light_ffcam_002": {
+"fingerprint": "eae4f747d1f59fcc1f35ca6e944ccbd0fdd2317cae799382457d65bf15bfcb5a",
+"interval": [
+2.0,
+18.5
+]
+},
+"independent.json|ind_cevo_april25_inof_ld_outld_light_ffcam_001": {
+"fingerprint": "a14b0b5cda3693e6a16ae03b1541ddd13f2eca69261137b927a06558879c8e48",
+"interval": [
+2.0,
+13.0
+]
+},
+"independent.json|ind_cevo_april25_inof_md_out_light_ffcam_003": {
+"fingerprint": "9b6a837584c406d986c6eaa085b3504f371a1fa0f7fa3599a024a290d97e45b9",
+"interval": [
+2.0,
+10.3
+]
+},
+"independent.json|ind_cevo_ukof_hd_indoor_light_ohcam_001": {
+"fingerprint": "1d21a2663199bfd4c8df3ebb92a9434f85ac758ec3e6763aae4ccbba42ececb0",
+"interval": [
+2.063344,
+13.045644
+]
+},
+"independent.json|ind_cevo_ukof_ld_indoor_light_ohcam_007": {
+"fingerprint": "60455dda2f6b623c716fc077d71cd0bbc58c7a995ccb83585846f2d42492e3a1",
+"interval": [
+2.063344,
+13.045644
+]
+},
+"independent.json|ind_cevo_ukof_md_indoor_light_ohcam_001_1280x768": {
+"fingerprint": "9e8869264cdf39b11fb369cbd39fd8dbf7f493548d148314d9c7be87a6ad677d",
+"interval": [
+2.0,
+13.0
+]
+},
+"independent.json|ind_chirla_chirla_seq_020_camera_2_2023_07_26_13_21_40": {
+"fingerprint": "473091a556165905751769b070fc8896716f7c5656e3e4f6c08a43f3ba102f20",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_chirla_chirla_seq_026_camera_3_2023_12_05_12_12_13": {
+"fingerprint": "17374db9f71c9de7961a85cb0c1ea082cef2cd0a73ae59d1a6df5340d1ff7879",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0015": {
+"fingerprint": "305d19b896a5d9d6e69e9aebe0953cc1f51973e3f711d5bcbb0b1be7388b2d4c",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_jaad_video_0018": {
+"fingerprint": "19a166430be870ea147d7f4178dbf3d6ec546e43d3e521aa4aeeab8e7b54a611",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_jaad_video_0019": {
+"fingerprint": "280d11c353e06543b329c7952b8fa3e030623e725199c8ac50b4975cef1e5553",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_jaad_video_0023": {
+"fingerprint": "1ab8f810a24cd6f7382ac6dc1fe60ae1878c083858640043e6ba3dd2852b7462",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_jaad_video_0042": {
+"fingerprint": "84afcb449db49481c6ec9d450e791b022cf85351383265d4e6e295ee86928c39",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_jaad_video_0051": {
+"fingerprint": "cdc3bbcd1dbee708e9bc16f0c5465889d2a7f4fca59928b4cbeae0f30338786b",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_jaad_video_0076": {
+"fingerprint": "b1fe1a3324145f61a3c23df1aa840b2f4fd25f64b289c5dc796cf5e3da032192",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0102": {
+"fingerprint": "78af6d32f7f60057615684172e863a9024a667b58500ad23ec0e29eb9c06287a",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0113": {
+"fingerprint": "5a8addae4494efd87362317effbd0c5ecb255af2bd31b5f2c78f4fd8bca4403b",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0115": {
+"fingerprint": "67f5bb75e75079ee41fedbae25b5ff5ca48d58be7235f98cd4ad7bbed17553c7",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0134": {
+"fingerprint": "2a68e0298b4f2fd105226c8f6f5e357987bc032e848352f416bfb56e9f7122a9",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0145": {
+"fingerprint": "1ca110679983dab003b78d420e19affb5243a1b639883f745ed385027549c937",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0150": {
+"fingerprint": "c3e8f1c3d45946cc6b87f40c3ef3fc2f74cb58791a3c5abee8048717d253ac77",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0151": {
+"fingerprint": "65c35f5c834e1e5225bfe25dc40687f62ebd887e1a2d0608c54cea12e5accff4",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0153": {
+"fingerprint": "7de95befe3bcec9e1b161d7b6643b7bb13853639902871e991c90b9869eef3cd",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0182": {
+"fingerprint": "409709aaa2a0a867dabbf76761cfca7e8d8b57ee5f62dffc2b31a0c4fcf8db23",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0183": {
+"fingerprint": "1b1abbb9d26103900f64854d2a1b21b85f7f47bb42288acd2e33b6040d5e7b26",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0197": {
+"fingerprint": "4e8806a2abcbafef2aa1028fd8c545b4693dbf216ca8ab16194ceb2aac31aeb1",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0221": {
+"fingerprint": "3d7bf44f31f49c222b6c97c41841888ec66e83601678f18ee525585408ca3603",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0232": {
+"fingerprint": "6e5fb7ce7b852b3f65fd40cae8415f6160d83dc1692817885cfc08ca8db579d4",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0233": {
+"fingerprint": "b46c6c06cb0205e9da3a5be05b96fbd49081cd0e4fb233a1425d5a4b58c594af",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0276": {
+"fingerprint": "b734824a681cdea63f352e4f8cfa019ec56bff14b680aa8aed8d88f1c5b84ae7",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0281": {
+"fingerprint": "b8969363cb9cf587782cdf0fc7cabc7fbcf125e587a13a931a938b396b428ba7",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0298": {
+"fingerprint": "9b3ea27bf3a1d422b27cbf7749665e886e763ba8f47b656cca8ccc3c3855b66e",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0318": {
+"fingerprint": "3223f616bda5793f0dab511956f4c5f5e6ad1b010980fdbb89f3bfde587fa67f",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_jaad_video_0332": {
+"fingerprint": "6d567ce7f266f093ec393dfa62032d1431894e0834ab99a4208c07c4b93444ba",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_meva_2018_03_07_17_00_00_17_05_00_bus_g508": {
+"fingerprint": "6c8240e72fcd37c474db4096d90aa347fb3df782d843b2a859580ea80cb563c5",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_meva_2018_03_07_17_05_00_17_10_00_bus_g508": {
+"fingerprint": "0bec63a0edaeb7afffabff007e999059e28e4cd9853ecaad2c1c7064e1d02bc9",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_meva_2018_03_13_16_10_00_16_15_00_bus_g505": {
+"fingerprint": "1fe48b796bb9ef0ed3a954f26c5044f9e54924f4c3a1298046a8009c76c87a15",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_mot_mot17_05": {
+"fingerprint": "39dedfd69f571335fba0f425aa5a35a9c0942d8092228dd681236338b1bf120b",
+"interval": [
+2.0,
+13.857143
+]
+},
+"independent.json|ind_mot_mot20_01": {
+"fingerprint": "cc53f01c50d16f113af2720b34507439909c9affe85d6a23d143e0b8890ff076",
+"interval": [
+2.0,
+8.6
+]
+},
+"independent.json|ind_mp4_london": {
+"fingerprint": "af2d28195e721ed54e6dcb95915db08205c15039b091e0051d60fcbb37787e3b",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_mp4_pedestrians2": {
+"fingerprint": "ea1fcf12429e37a9f122864b39c5a287df89db74c348933a848e22404e7157c7",
+"interval": [
+2.0,
+8.6
+]
+},
+"independent.json|ind_mp4_waiting_area1": {
+"fingerprint": "7c10e8ab3322a75f187238932bfc47aa90826bf9d2fadd1f2440387406a8befa",
+"interval": [
+2.0,
+8.6
+]
+},
+"independent.json|ind_otw_homes_00120": {
+"fingerprint": "1c5783f4fea4dbf1d5089a07bc8890df117edc424b898bcb752c03bf641f772a",
+"interval": [
+2.017463,
+13.030824
+]
+},
+"independent.json|ind_otw_homes_00310": {
+"fingerprint": "c6964818dcb514eb08a2165b229b95aa499f90114e909e631df6fb3bdd460f48",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_otw_homes_00347": {
+"fingerprint": "b84c53246308fd1d911080fd0b99041785567b018344bf14ad0683401bf6441f",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_otw_homes_00394": {
+"fingerprint": "7013a3e13a030dfb64b3bf107ad5a14ab7ce38a011ab217f1f81a8633060c0aa",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_otw_homes_00401": {
+"fingerprint": "4e9d53bf41498ad3ccd5b4eee65aa51a838e517a43c085145aa6abafbf133ba5",
+"interval": [
+2.011493,
+7.610147
+]
+},
+"independent.json|ind_otw_homes_00558": {
+"fingerprint": "91c590a131b018d71e05bc4c7de1fe1536bb153ab1823f65d7f14dc92e0ad760",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_personpath22_uid_vid_00008": {
+"fingerprint": "376bf3b052b258952d0339288d753db0a76d1d1fdf495051157b45422b607f8d",
+"interval": [
+2.0,
+8.916667
+]
+},
+"independent.json|ind_personpath22_uid_vid_00010": {
+"fingerprint": "a6695063529fbbaba3419e93b4441845ec364caa72fc16704a9dc51421c56402",
+"interval": [
+2.0,
+8.916667
+]
+},
+"independent.json|ind_personpath22_uid_vid_00016": {
+"fingerprint": "6971606dd4a5cdaf33d29d39b925a9a150167b3fbc2e91e3949fbcbd16544b7b",
+"interval": [
+2.002,
+8.925583
+]
+},
+"independent.json|ind_personpath22_uid_vid_00019": {
+"fingerprint": "86e0d413d23646dc85bcca33a1669b5b4a8cd818f8c330c8a44094a993fa2458",
+"interval": [
+2.0,
+8.916667
+]
+},
+"independent.json|ind_personpath22_uid_vid_00020": {
+"fingerprint": "1cdb490947b9e899660fd50a594042f24c1f610ce05205c41a4daf5a9827c153",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00026": {
+"fingerprint": "05e5266050a5daba3754834525041abf54410fae3322cfcd680d2f0c243b8450",
+"interval": [
+2.002,
+8.925583
+]
+},
+"independent.json|ind_personpath22_uid_vid_00029": {
+"fingerprint": "8b6f30658173b7d5017f6007dbdee83bfd01d37b830f03588eadbc630f66765d",
+"interval": [
+2.0,
+8.916667
+]
+},
+"independent.json|ind_personpath22_uid_vid_00038": {
+"fingerprint": "f81b3b249a20d024605531d503a1806bef0f6f46e9abc837c6c476208d8f8168",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00057": {
+"fingerprint": "a1caf31bf0814467bfd1f3350ac2b1bbab5166fbc2f1e2e7d1c9d1f899326264",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00075": {
+"fingerprint": "4e9ec71523c9ccfef5ebebf3c74f9fc8f44845cab05b55130622f499af336ef7",
+"interval": [
+2.0,
+8.916667
+]
+},
+"independent.json|ind_personpath22_uid_vid_00076": {
+"fingerprint": "d7485f16954c0fef42025e25df24bba3f1d43a568b052b99b9912c429d839263",
+"interval": [
+2.0,
+8.916667
+]
+},
+"independent.json|ind_personpath22_uid_vid_00078": {
+"fingerprint": "309604d0bdbcb3e1e4111e7c78660cb8a8ce8477d8f8eba4a42c1c13653c0b74",
+"interval": [
+2.002,
+8.925583
+]
+},
+"independent.json|ind_personpath22_uid_vid_00079": {
+"fingerprint": "507deb354a9f73b78290b3a6192c812505e353673151bcf1f8c9c16680168104",
+"interval": [
+2.0,
+8.916667
+]
+},
+"independent.json|ind_personpath22_uid_vid_00088": {
+"fingerprint": "6dbe12197f34a97f1cbb9dad16bb614ba9aac3d7524c32d9b1801bb1b877f29e",
+"interval": [
+2.002,
+8.925583
+]
+},
+"independent.json|ind_personpath22_uid_vid_00090": {
+"fingerprint": "ac7b19ccb532de904b8699acd0401815902ff681dd55ac262b9921d7abd70a04",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00092": {
+"fingerprint": "be73d7555570685a0179d3085ae429292e6eb32b5f1bf4ab44a21c5fee397f53",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00101": {
+"fingerprint": "dc0c6c43f79bb8cba9564d69ae9a8357aa6bb68cb3653e2a45ad311a45ad4fe8",
+"interval": [
+2.0,
+8.916667
+]
+},
+"independent.json|ind_personpath22_uid_vid_00105": {
+"fingerprint": "3d3a61bb3acc22127f90e1dc441094af5f1ec068842fd8d701d260920c7f1fb0",
+"interval": [
+2.0,
+13.0
+]
+},
+"independent.json|ind_personpath22_uid_vid_00106": {
+"fingerprint": "dbcc762d0f9823aaaedfa6132ec02a72a8d5749743bd5f47a72fdf85e8a93cf8",
+"interval": [
+2.0,
+13.0
+]
+},
+"independent.json|ind_personpath22_uid_vid_00120": {
+"fingerprint": "898555efee2ee372575e040efd587c8e5c565d64ddbf31275f699947741ddbfe",
+"interval": [
+2.002002,
+7.607608
+]
+},
+"independent.json|ind_personpath22_uid_vid_00127": {
+"fingerprint": "81043e0f3e083016cec5c571f1ac1924e896ab425d8af5247dfdb3aaa21551d4",
+"interval": [
+2.015288,
+7.817929
+]
+},
+"independent.json|ind_personpath22_uid_vid_00142": {
+"fingerprint": "c4b8d0183e77e243e174161e88f00fe6afaa41121d981188079f5bfa6633949d",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_personpath22_uid_vid_00154": {
+"fingerprint": "b628b43330abed6e16853792584931867bc0e511f85c11326f1cb449fbeca07a",
+"interval": [
+2.0,
+8.6
+]
+},
+"independent.json|ind_personpath22_uid_vid_00156": {
+"fingerprint": "2c5bab2ad4b56071765d779dc9000684ea19e7a94439eecfb5187416fc922080",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00161": {
+"fingerprint": "0b98b8c1f32eef6ebe2817ebde3048fb937a086772a47462741b3d6b005ddce2",
+"interval": [
+2.0,
+8.6
+]
+},
+"independent.json|ind_personpath22_uid_vid_00171": {
+"fingerprint": "c9dcf4f9b4bdf1621f2c11e14845a225749cef02c52d136693d5c93391623a99",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00172": {
+"fingerprint": "ba8a91f1912114dff0e0b18be9da90806205292bae99f4c2eb0f0414b92875c5",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00173": {
+"fingerprint": "004352155f9cf324868b2e06e184f73b81d590e18bf2c5be439323e29af33f70",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00177": {
+"fingerprint": "4c28702614d8084c7883f48fb849e9d3940d907fb112ead13d41069fc90473a9",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00187": {
+"fingerprint": "3f16fb17d19f4bca2cd69a2575efcb25b453b968295d7cde24ab6a38ab6432c6",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00190": {
+"fingerprint": "8902ddea64a7ff2e94b7b6b4514ea4134d325fb5cbdc73318384835671375b11",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00195": {
+"fingerprint": "c3354a0809b8a431a363e35d87d2dd17e036fae8a8421642f3cf984ea77459c2",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00200": {
+"fingerprint": "5aa94c912a9642031995a2e7df468c0513c0daaa27b3eac8a878a7a32e555ed0",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00208": {
+"fingerprint": "0611f8d6897536b1cac5c80b6f43a8c5f837b3688faa1b7c4fc3fe91bea0c3c2",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00212": {
+"fingerprint": "46feb544a2eea1825ac142ab34ff473ebfaa9259ff8faa443ab63cf4afb227bc",
+"interval": [
+2.0,
+8.6
+]
+},
+"independent.json|ind_personpath22_uid_vid_00214": {
+"fingerprint": "dc201fdf064914c122dc2d9c428bffbed6605da616970b203da9ca75a1ed7ce2",
+"interval": [
+2.002,
+8.925583
+]
+},
+"independent.json|ind_personpath22_uid_vid_00216": {
+"fingerprint": "56bd038ef0d98aa0c3c3f92a2e473f6737e94c1e6dd07f3cfdc2ecbee7d6b102",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_personpath22_uid_vid_00231": {
+"fingerprint": "acf526314cdd2aae7e80eb8bb3384c57372021867824d01acc4a17e4cf55dae4",
+"interval": [
+2.002,
+7.6076
+]
+},
+"independent.json|ind_uvg_vcm_uvgvcm_floorballtrain": {
+"fingerprint": "6f61552866f728d46ba37bb09466ad0a2a4178c96fb3b2939aa7166557024fa9",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_uvg_vcm_uvgvcm_highwayview": {
+"fingerprint": "af7c59f92149abee32e48b15b5de17f260b00b677e6f5a9933e32b9e30ea10de",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_uvg_vcm_uvgvcm_jobfair": {
+"fingerprint": "79299b9b263ed67a34627c5d6e5067b5e8a3e51665de1753bbef2282a2dc0b3b",
+"interval": [
+2.0,
+7.5
+]
+},
+"independent.json|ind_video_mot20_07": {
+"fingerprint": "506a6051f0bafeb3edf3713d8fab027ed21fef7f10f0212a1b74db9234f0f41d",
+"interval": [
+2.0,
+8.6
+]
+},
+"independent_long.json|indl_answer_suite_sounds_mot20_04_esc50": {
+"fingerprint": "db6d7b72bce49399339915618914a48d31be92062d5c1027883e5ee8dbc91d2c",
+"interval": [
+2.0,
+26.6
+]
+},
+"independent_long.json|indl_base_clip1": {
+"fingerprint": "1d21a2663199bfd4c8df3ebb92a9434f85ac758ec3e6763aae4ccbba42ececb0",
+"interval": [
+2.063344,
+43.063922
+]
+},
+"independent_long.json|indl_base_clip2": {
+"fingerprint": "f1e4228e43869da700015a25d6f26a712e5a7764ceb51047802fcaf9ab98fbee",
+"interval": [
+2.063344,
+43.063933
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00c17a92_d4803287": {
+"fingerprint": "9e1c578f0482ff0d1ba77745b1184355b433356429f5f593fbc6e6633ad11403",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00c29c52_f9524f1e": {
+"fingerprint": "12bfe30f885568afe38023ef2c317ed7d3cc10bde93a59d0750b2dcb72c25fc9",
+"interval": [
+2.018683,
+22.605917
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00c41a61_4ba25ad4": {
+"fingerprint": "1d25754aa352fe9cd68f1717ab0b999b89372cca8e9f2e0d0c23c9fdda649ed4",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00c4c672_26d36ad8": {
+"fingerprint": "dd7031bf9262e0b4d103f04eb6ed5713b099527612f6a7d02f3522ad1319ba06",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00c50078_6298b9c1": {
+"fingerprint": "6c933576012ac4098aae4f12e1965f5f81cb8d340e357c83e5dbe011376944bf",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00c87627_b7f6f46c": {
+"fingerprint": "c6e2a4ef4b2b3948fde8c476598059f66cce79101a484453320d3aa99486a60c",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00ca8821_db8033d5": {
+"fingerprint": "bdbbfd48fdf9c199c7767fe14529df55af1fb21fbc78ec734ab72d1f73bd4c01",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00ccf2e8_ac055be6": {
+"fingerprint": "279e8f2357a34d4491e05cf7ca6843336c3a685af1ebdccb6ec8ca52c6a1a7b1",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00ce6f6d_50bbee62": {
+"fingerprint": "f80b7e01c15a25a436f98cf5fcf77bf03a32632c0d392c0669d7237fde4f8aae",
+"interval": [
+2.002,
+22.7227
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00cea101_06f21d5e": {
+"fingerprint": "20c5236adf779983bdd96871f6f88d8846c06311b85f51569703a065e538a5b0",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00cef86b_d8d105b9": {
+"fingerprint": "11d4589888cafea9ec3e07bdbca4762bbc22b7f92618e7c2c2ff098503ee3aab",
+"interval": [
+2.002,
+22.7227
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00d1bafa_1b47b41c": {
+"fingerprint": "ca3b381e579ad37f6b3c1f2842cf4e2a4006733d43a91747aacf21df4aede1a3",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00d4b6b7_7d0a60bf": {
+"fingerprint": "8222b7041107b82be56011bde6570768a8c37e8ab70375843885fa731922ecf0",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00d5edb9_f0077df3": {
+"fingerprint": "ad3c374a81c2bc3a2a94473f6ec5f8aeae9ecaceb69c0f11b0e938cb17ad8a33",
+"interval": [
+2.016667,
+22.6
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00d77344_9fe25620": {
+"fingerprint": "6708fbb119f44f5acd07fe6b2906872bc71d3820dd596480656863c334ac6728",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00d84b1d_21e6fe01": {
+"fingerprint": "be779e49c7b5b48fc27497371a17234c5a1268e2830e4700c2716c1a9c37470b",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00d8944b_e157478b": {
+"fingerprint": "a0aeffa01c11f536b944a84c958663d3f3420e30ad20a9a964860ecad6fdfd6b",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00d9e313_038310a2": {
+"fingerprint": "d4b5bf42e1043d095ad9a5f1b626ca123db383a2a18ebe83a3acc3c3e5d01bb5",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_bdd100k_mot_bdd_00d9e313_7d75bb18": {
+"fingerprint": "b32b5efa1121d99628efd0783ea3f14b2458bde5b8bc27c0bc014e690bf12f94",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bwc_videotext_video190": {
+"fingerprint": "511111e31edf34d2886a764cc2f1e92a991ace31a63b66bc6babf658d0f0b24d",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_bwc_videotext_video219": {
+"fingerprint": "916e3b021b8559d5d0b664e302bb9727ac282d4244279134db8d473e8cec4a51",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bwc_videotext_video28": {
+"fingerprint": "22c590848ce54dfec56da4756021fc898d7f372dcd3a2edbd695fa8f12ac5e26",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bwc_videotext_video283": {
+"fingerprint": "b3b2be31efd0b1b3e2ab049d001b3bf26a7bd15959f39fa2023afa922d3f5a6d",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_bwc_videotext_video289": {
+"fingerprint": "6c075f7e4a3740c325352d408896b03ae15644048445737dbc9bf4b4dc336275",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_bwc_videotext_video295": {
+"fingerprint": "31e1b6b6f7e384257f74ff8172927162b8811b01857eb350c50b473929a0c4cb",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_bwc_videotext_video317": {
+"fingerprint": "94ac04547642cc4461b826013226ad548dd7c80f51af7749aa51f6c004e1ea77",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_bwc_videotext_video321": {
+"fingerprint": "880c157aca2db5077e0acc26c1d54c2bbc03a24dfb340a1b60fbbd4809f39093",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bwc_videotext_video33": {
+"fingerprint": "ccb4f50620b423256250b7ba5496503b03ef80bae5840e1315949447bd89234d",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_bwc_videotext_video345": {
+"fingerprint": "9ee2f15f9d5f2b645e612cece41137f0fe620469d6ee7bd27e02d7a6a1aff31b",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bwc_videotext_video347": {
+"fingerprint": "8df53f30ad483c01f339a9183c70067e7603866ec4742f302c5ea6b0ea96dd2c",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bwc_videotext_video354": {
+"fingerprint": "0244cc982bba19f4f584fd96b1f6699346d42b2bb1b36d6b0afbd885e706cf9a",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_bwc_videotext_video47": {
+"fingerprint": "0e14e6433da91aa97711e6ca4d21249e561d8dcb4f9a34eb4c5aae7d7ae834f1",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_bwc_videotext_video58": {
+"fingerprint": "e14f0db10e06b98b1eec7177e198299dce5f6fed462260a611674c4019dba49a",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_bwc_videotext_video61": {
+"fingerprint": "43a33d270bc8474fe200f1a968f34fe621ec0e56cb18b0032263da8488aa61a6",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_bwc_videotext_video88": {
+"fingerprint": "77335f22affe9d5fe6f598c545a50ee99d17a1dcc0ddf8f15d29de3a331dcb4a",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_cctv_uid_vid_00047": {
+"fingerprint": "ffb5610d0c3944d6512da485b5180802aaf8169788d3842cde45d07a670eff30",
+"interval": [
+2.0,
+27.708333
+]
+},
+"independent_long.json|indl_cctv_uid_vid_00054": {
+"fingerprint": "1740b019106ab427a0a85dfc5224e035c60334cca0adf8cbf6c4fd0c12b044c8",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_cctv_ukof_hd_indoor_light_ohcam_002_under100mb": {
+"fingerprint": "de48b59123fcb417b99f3d75b4a4688b7a2735c33a7487c4d8d5bc5cbf77d334",
+"interval": [
+2.0,
+43.0
+]
+},
+"independent_long.json|indl_cevo_april25_inof_ld_in_light_ffcam_002": {
+"fingerprint": "eae4f747d1f59fcc1f35ca6e944ccbd0fdd2317cae799382457d65bf15bfcb5a",
+"interval": [
+2.0,
+63.5
+]
+},
+"independent_long.json|indl_cevo_april25_inof_ld_outld_light_ffcam_001": {
+"fingerprint": "a14b0b5cda3693e6a16ae03b1541ddd13f2eca69261137b927a06558879c8e48",
+"interval": [
+2.0,
+43.0
+]
+},
+"independent_long.json|indl_cevo_april25_inof_md_out_light_ffcam_003": {
+"fingerprint": "9b6a837584c406d986c6eaa085b3504f371a1fa0f7fa3599a024a290d97e45b9",
+"interval": [
+2.0,
+32.8
+]
+},
+"independent_long.json|indl_cevo_ukof_hd_indoor_light_ohcam_001": {
+"fingerprint": "1d21a2663199bfd4c8df3ebb92a9434f85ac758ec3e6763aae4ccbba42ececb0",
+"interval": [
+2.063344,
+43.063922
+]
+},
+"independent_long.json|indl_chirla_chirla_seq_020_camera_2_2023_07_26_13_21_40": {
+"fingerprint": "473091a556165905751769b070fc8896716f7c5656e3e4f6c08a43f3ba102f20",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_chirla_chirla_seq_026_camera_3_2023_12_05_12_12_13": {
+"fingerprint": "17374db9f71c9de7961a85cb0c1ea082cef2cd0a73ae59d1a6df5340d1ff7879",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_meva_2018_03_07_17_00_00_17_05_00_bus_g508": {
+"fingerprint": "6c8240e72fcd37c474db4096d90aa347fb3df782d843b2a859580ea80cb563c5",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_meva_2018_03_07_17_05_00_17_10_00_bus_g508": {
+"fingerprint": "0bec63a0edaeb7afffabff007e999059e28e4cd9853ecaad2c1c7064e1d02bc9",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_meva_2018_03_13_16_10_00_16_15_00_bus_g505": {
+"fingerprint": "1fe48b796bb9ef0ed3a954f26c5044f9e54924f4c3a1298046a8009c76c87a15",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_mot_mot17_05": {
+"fingerprint": "39dedfd69f571335fba0f425aa5a35a9c0942d8092228dd681236338b1bf120b",
+"interval": [
+2.0,
+46.0
+]
+},
+"independent_long.json|indl_mp4_pedestrians2": {
+"fingerprint": "ea1fcf12429e37a9f122864b39c5a287df89db74c348933a848e22404e7157c7",
+"interval": [
+2.0,
+26.6
+]
+},
+"independent_long.json|indl_otw_homes_00120": {
+"fingerprint": "1c5783f4fea4dbf1d5089a07bc8890df117edc424b898bcb752c03bf641f772a",
+"interval": [
+2.017463,
+42.73052
+]
+},
+"independent_long.json|indl_otw_homes_00310": {
+"fingerprint": "c6964818dcb514eb08a2165b229b95aa499f90114e909e631df6fb3bdd460f48",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_otw_homes_00394": {
+"fingerprint": "7013a3e13a030dfb64b3bf107ad5a14ab7ce38a011ab217f1f81a8633060c0aa",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_otw_homes_00401": {
+"fingerprint": "4e9d53bf41498ad3ccd5b4eee65aa51a838e517a43c085145aa6abafbf133ba5",
+"interval": [
+2.011493,
+22.729867
+]
+},
+"independent_long.json|indl_otw_homes_00558": {
+"fingerprint": "91c590a131b018d71e05bc4c7de1fe1536bb153ab1823f65d7f14dc92e0ad760",
+"interval": [
+2.0,
+22.5
+]
+},
+"independent_long.json|indl_personpath22_uid_vid_00008": {
+"fingerprint": "376bf3b052b258952d0339288d753db0a76d1d1fdf495051157b45422b607f8d",
+"interval": [
+2.0,
+27.708333
+]
+},
+"independent_long.json|indl_personpath22_uid_vid_00038": {
+"fingerprint": "f81b3b249a20d024605531d503a1806bef0f6f46e9abc837c6c476208d8f8168",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_personpath22_uid_vid_00057": {
+"fingerprint": "a1caf31bf0814467bfd1f3350ac2b1bbab5166fbc2f1e2e7d1c9d1f899326264",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_personpath22_uid_vid_00076": {
+"fingerprint": "d7485f16954c0fef42025e25df24bba3f1d43a568b052b99b9912c429d839263",
+"interval": [
+2.0,
+27.708333
+]
+},
+"independent_long.json|indl_personpath22_uid_vid_00092": {
+"fingerprint": "be73d7555570685a0179d3085ae429292e6eb32b5f1bf4ab44a21c5fee397f53",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_personpath22_uid_vid_00106": {
+"fingerprint": "dbcc762d0f9823aaaedfa6132ec02a72a8d5749743bd5f47a72fdf85e8a93cf8",
+"interval": [
+2.0,
+43.0
+]
+},
+"independent_long.json|indl_personpath22_uid_vid_00156": {
+"fingerprint": "2c5bab2ad4b56071765d779dc9000684ea19e7a94439eecfb5187416fc922080",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_personpath22_uid_vid_00161": {
+"fingerprint": "0b98b8c1f32eef6ebe2817ebde3048fb937a086772a47462741b3d6b005ddce2",
+"interval": [
+2.0,
+26.6
+]
+},
+"independent_long.json|indl_personpath22_uid_vid_00177": {
+"fingerprint": "4c28702614d8084c7883f48fb849e9d3940d907fb112ead13d41069fc90473a9",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_personpath22_uid_vid_00190": {
+"fingerprint": "8902ddea64a7ff2e94b7b6b4514ea4134d325fb5cbdc73318384835671375b11",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_personpath22_uid_vid_00200": {
+"fingerprint": "5aa94c912a9642031995a2e7df468c0513c0daaa27b3eac8a878a7a32e555ed0",
+"interval": [
+2.002,
+22.6226
+]
+},
+"independent_long.json|indl_personpath22_uid_vid_00212": {
+"fingerprint": "46feb544a2eea1825ac142ab34ff473ebfaa9259ff8faa443ab63cf4afb227bc",
+"interval": [
+2.0,
+26.6
+]
+},
+"independent_long.json|indl_personpath22_uid_vid_00214": {
+"fingerprint": "dc201fdf064914c122dc2d9c428bffbed6605da616970b203da9ca75a1ed7ce2",
+"interval": [
+2.002,
+27.736042
+]
+},
+"independent_long.json|indl_personpath22_uid_vid_00231": {
+"fingerprint": "acf526314cdd2aae7e80eb8bb3384c57372021867824d01acc4a17e4cf55dae4",
+"interval": [
+2.002,
+22.6226
+]
+}
+}
+}

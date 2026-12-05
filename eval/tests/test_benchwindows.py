@@ -22,6 +22,7 @@ def sealed(tmp_path, monkeypatch):
     drone.write_bytes(b"x")
     (tmp_path / "ours.json").write_text(json.dumps({"clips": [
         {"name": "ho_drone", "source": str(drone), "start": 30.0, "frames": 600, "fps": 30.0,
+         "source_first": 30.0, "source_end": 50.0,
          "sha256": "aa" * 32, "decoded_sha256": "bb" * 32}]}))
     (tmp_path / "ctc.json").write_text(json.dumps({"clips": [
         {"name": "Johnny_1280x720_60", "start": 0, "frames": 130, "fps": "60/1",
@@ -32,7 +33,8 @@ def sealed(tmp_path, monkeypatch):
     rated_call.write_bytes(b"v")
     (tmp_path / "vc1k-rated.json").write_text(json.dumps({"clips": [
         {"name": "vc1k_android_indoor_slowmotion_darklight_720x1280_30_111",
-         "source": str(rated_call), "start": 2.0, "frames": 150, "fps": 30.0}]}))
+         "source": str(rated_call), "start": 2.0, "frames": 150, "fps": 30.0,
+         "source_first": 2.0, "source_end": 7.0}]}))
     (tmp_path / "vc1k-selection.json").write_text(json.dumps({"clips": [], "excluded": {
         "vc1k_ios_outdoor_fastmotion_goodlight_1280x720_30_222": "cut short"}}))
     monkeypatch.setattr(benchwindows, "CLIPSET_DIR", tmp_path)
@@ -40,6 +42,7 @@ def sealed(tmp_path, monkeypatch):
     monkeypatch.setattr(benchwindows, "RATED_SEQUENCES", "ctc.json")
     monkeypatch.setattr(benchwindows, "RATED_VC1K", "vc1k-rated.json")
     monkeypatch.setattr(benchwindows, "VC1K_SELECTION", "vc1k-selection.json")
+    monkeypatch.setattr(benchwindows, "CERTIFIED", tmp_path / "certified.json")
     benchwindows.sealed.cache_clear()
     yield tmp_path
     benchwindows.sealed.cache_clear()
@@ -101,6 +104,8 @@ def test_an_exact_duplicate_is_refused_by_hash(sealed):
                                  {"source_end": math.inf}, {"source_end": None},
                                  {"source_end": 70.0},  # before its first frame
                                  {"origin_offset": math.nan}, {"origin_offset": "x"},
+                                 {"origin_asset": "drone"},  # an origin without an offset
+                                 {"origin_asset": "drone", "origin_offset": math.nan},
                                  {"recipe": "legacy"},  # a legacy build without certification
                                  {"recipe": "legacy", "certified_first": 80.0,
                                   "certified_end": math.nan}])
@@ -187,3 +192,44 @@ def test_an_excerpt_is_checked_on_its_originals_timeline(sealed):
     entry = dev(excerpt, 2.0, origin_asset="drone", origin_offset=28.0)
     assert benchwindows.problems(entry)
     assert not benchwindows.problems({**entry, "origin_offset": 60.0})
+
+
+def rated(sealed, rows):
+    """Replace the rated "ours" manifest's rows (the loader re-reads it)."""
+    (sealed / "ours.json").write_text(json.dumps({"clips": rows}))
+    benchwindows.sealed.cache_clear()
+
+
+def test_a_rated_cut_is_sealed_on_its_recorded_source_interval(sealed):
+    # Astra round 4: a VFR rated cut from 30 s, 150 frames at an output rate of 30 fps, whose
+    # frames span source 30-40 s; frames/fps would say 30-35 s
+    drone = sealed / "videos/drone.webm"
+    rated(sealed, [{"name": "ho_drone", "source": str(drone), "start": 30.0, "frames": 150,
+                    "fps": 30.0, "source_first": 30.0, "source_end": 40.0}])
+    assert benchwindows.problems(dev(drone, 37.0, frames=60))
+    assert not benchwindows.problems(dev(drone, 41.5, frames=60))
+
+
+def test_a_rated_cut_without_a_recorded_or_certified_interval_seals_its_whole_source(sealed):
+    drone = sealed / "videos/drone.webm"
+    rated(sealed, [{"name": "ho_drone", "source": str(drone), "start": 30.0, "frames": 150,
+                    "fps": 30.0}])
+    assert benchwindows.problems(dev(drone, 200.0))
+    # a current certificate (sourcetime.certified_interval of its frame times) replaces it
+    (sealed / "certified.json").write_text(json.dumps({"intervals": {"ours.json|ho_drone": {
+        "fingerprint": benchwindows.fingerprint(drone), "interval": [30.0, 40.0]}}}))
+    benchwindows.sealed.cache_clear()
+    assert not benchwindows.problems(dev(drone, 200.0))
+    assert benchwindows.problems(dev(drone, 37.0, frames=60))
+    # a certificate of other bytes is not this file's
+    drone.write_bytes(b"other bytes")
+    benchwindows.sealed.cache_clear()
+    assert benchwindows.problems(dev(drone, 200.0))
+
+
+def test_an_own_asset_id_does_not_hide_the_original(sealed):
+    excerpt = sealed / "excerpt.webm"
+    excerpt.write_bytes(b"excerpt")
+    entry = dev(excerpt, 2.0, asset_id="excerpt_own_id", origin_asset="drone",
+                origin_offset=28.0)
+    assert benchwindows.problems(entry)

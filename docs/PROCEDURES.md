@@ -1844,8 +1844,14 @@ frame, or whose rate cannot be established, FAILS (exit 1, nothing published, th
 untouched): every new output is made and checked in a staging directory, published under a
 content-addressed name, and the manifest replaced in one step only when every job passed; a scene
 cut found in the stored clip is mapped to its frame's source time before the window is shortened;
-a stored clip is reused only when the same recipe made it from the same source bytes. Source time
-has one implementation, `eval/nceval/sourcetime.py`, used by the builder, the locks and the seal.
+a stored clip is reused only when the same recipe made it from the same source bytes; a build
+deletes only the files its previous manifest listed, and one build of a set runs at a time.
+The invariants (one implementation each, `eval/nceval/sourcetime.py` lists them): one interval
+function for dev clips AND rated cuts (a rated cut's recorded interval, else its certificate in
+`eval/clipset/sealed_intervals.json` from `python3 -m nceval.benchwindows certify`, else its whole
+source is sealed); one identity function (`benchwindows.identities`: the file's name, its content,
+a reviewed asset_id and an excerpt's original, all checked); every ffmpeg and ffprobe call on a
+source names its video stream (v:0).
 A clip built before this recipe carries the source interval its set's lock certified from the
 source's frame times (`devsets freeze`); without a recorded or certified interval a clip is
 refused (docs/analysis/clip-repeat-audit-2026-12-05.md).

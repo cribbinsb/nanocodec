@@ -79,7 +79,8 @@ def world(tmp_path, monkeypatch):
     drone = tmp_path / "drone.webm"
     drone.write_bytes(b"original")
     (tmp_path / "ours.json").write_text(json.dumps({"clips": [
-        {"name": "ho_drone", "source": str(drone), "start": 30.0, "frames": 600, "fps": 30.0}]}))
+        {"name": "ho_drone", "source": str(drone), "start": 30.0, "frames": 600, "fps": 30.0,
+         "source_first": 30.0, "source_end": 50.0}]}))
     for name in ("ctc.json", "vc1k.json"):
         (tmp_path / name).write_text(json.dumps({"clips": []}))
     (tmp_path / "sel.json").write_text(json.dumps({"clips": [], "excluded": {}}))
@@ -88,6 +89,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(benchwindows, "RATED_SEQUENCES", "ctc.json")
     monkeypatch.setattr(benchwindows, "RATED_VC1K", "vc1k.json")
     monkeypatch.setattr(benchwindows, "VC1K_SELECTION", "sel.json")
+    monkeypatch.setattr(benchwindows, "CERTIFIED", tmp_path / "certified.json")
     benchwindows.sealed.cache_clear()
     monkeypatch.setattr(devsets, "load_paths", lambda: SimpleNamespace(clips=tmp_path / "clips"))
     monkeypatch.setattr(devsets, "DEFINITIONS", {w: tmp_path / f"def_{w}.json" for w in "ab"})
@@ -190,3 +192,25 @@ def test_freeze_certifies_a_legacy_span_from_frame_times(world):
     devsets.freeze("a")
     first, end = json.loads(devsets.LOCKS["a"].read_text())["clips"]["lg2"]["certified"]
     assert first == 1.0 and end == pytest.approx(2.5, abs=1e-3)
+
+
+def test_both_asset_ids_through_the_loader(world):
+    # Astra round 4: an excerpt that also names its own asset_id is still checked on its
+    # original's timeline (30-35 s of the sealed 30-50 s)
+    row = built_clip("ex3", excerpt(world, "ex3.webm"), 2.0, 2.0, 7.0, asset_id="ex3_own",
+                     origin_asset="drone", origin_offset=28.0)
+    publish(world, "a", "set_a", [row])
+    with pytest.raises(benchwindows.SealedWindowError):
+        devsets.entries("a")
+
+
+def test_a_rated_vfr_cut_seals_its_recorded_end_through_the_loader(world):
+    # the rated cut's recorded source end (40 s), not its frames/fps (35 s), bounds it
+    (world / "ours.json").write_text(json.dumps({"clips": [
+        {"name": "ho_drone", "source": str(world / "drone.webm"), "start": 30.0, "frames": 150,
+         "fps": 30.0, "source_first": 30.0, "source_end": 40.0}]}))
+    benchwindows.sealed.cache_clear()
+    twin = built_clip("tw", str(world / "drone.webm"), 37.0, 37.0, 39.0)
+    publish(world, "a", "set_a", [twin])
+    with pytest.raises(benchwindows.SealedWindowError):
+        devsets.entries("a")

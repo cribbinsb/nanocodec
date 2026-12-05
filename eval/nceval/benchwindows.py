@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import subprocess
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
@@ -98,12 +99,10 @@ def canonical(name: str, sequence: bool | None = None) -> str:
 
 
 def asset_id(entry: dict) -> str | None:
-    """An entry's asset: its reviewed `asset_id`, else its source file's canonical name (a CTC
-    manifest row without a source: its sequence name)."""
+    """An entry's own asset name: its reviewed `asset_id`, else its source file's canonical name
+    (a CTC manifest row without a source: its sequence name). Part of `identities`."""
     if entry.get("asset_id"):
         return str(entry["asset_id"])
-    if entry.get("origin_asset"):  # an excerpt: its original, with its time offset
-        return str(entry["origin_asset"])
     if entry.get("source"):
         # a symlink or a second spelling of the path names the file it resolves to
         source = Path(str(entry["source"]))
@@ -121,13 +120,6 @@ def frame_rate(value) -> float:
         return float(Fraction(str(value)))
     except (ValueError, ZeroDivisionError):
         return math.nan
-
-
-def window_length(clip: dict) -> float:
-    """A cut's length in seconds: frames over frame rate, else its `seconds` (NaN: unknown)."""
-    if clip.get("frames") and clip.get("fps"):
-        return clip["frames"] / frame_rate(clip["fps"])
-    return float(clip.get("seconds") or math.nan)
 
 
 @dataclass(frozen=True)
@@ -152,33 +144,55 @@ def manifest_clips(name: str) -> list[dict]:
     return [c for c in (data["clips"] if isinstance(data, dict) else data) if isinstance(c, dict)]
 
 
+#: The rated and sealed cuts' certified source intervals (`certify` writes it): "manifest|clip"
+#: -> {fingerprint of the source, interval}. A cut without a current certificate is sealed WHOLE.
+CERTIFIED = CLIPSET_DIR / "sealed_intervals.json"
+
+
+def certificates() -> dict[str, dict]:
+    return json.loads(CERTIFIED.read_text())["intervals"] if CERTIFIED.exists() else {}
+
+
+def cut_interval(manifest: str, clip: dict, certified: dict[str, dict]) -> tuple[float, float]:
+    """A sealed cut's source interval: its recorded one, else its certificate when its source
+    file is the one certified, else the whole source (fail closed)."""
+    first, end = clip.get("source_first"), clip.get("source_end")
+    if finite(first) and finite(end) and first < end:
+        return first, end
+    cert = certified.get(f"{manifest}|{clip.get('name')}")
+    source = clip.get("source")
+    if cert and source and Path(source).is_file() and fingerprint(Path(source)) == \
+            cert["fingerprint"]:
+        return tuple(cert["interval"])
+    return 0.0, math.inf
+
+
 @lru_cache(maxsize=1)
 def sealed() -> Sealed:
-    """The sealed windows by asset, the sealed whole sequences and the sealed hashes."""
+    """The sealed windows by asset (every identity of every sealed cut, its interval by
+    `cut_interval`), the sealed whole sequences and the sealed hashes."""
     windows: dict[str, list[Window]] = {}
     hashes: set[str] = set()
-    for name in MANIFESTS:
-        for clip in manifest_clips(name):
-            hashes |= {str(clip[k]) for k in ("sha256", "decoded_sha256", "md5") if clip.get(k)}
-            asset = asset_id(clip)
-            if asset is None:
-                continue
-            start = float(clip.get("start") or 0.0)
-            length = window_length(clip)
-            end = start + length if math.isfinite(length) else math.inf
-            windows.setdefault(asset, []).append(Window(asset, start, end, name))
-    # sealed WHOLE (entry 34: only unused sequences and unused VC-1K clips are dev material):
-    # the rated AOM-CTC sequences, the rated VC-1K clips' recordings and the VC-1K recordings
-    # the rated selection's build excluded
-    whole = {asset_id(c) for c in manifest_clips(RATED_SEQUENCES)}
-    whole |= {asset_id(c) for c in manifest_clips(RATED_VC1K)}
-    excluded = json.loads((CLIPSET_DIR / VC1K_SELECTION).read_text()).get("excluded", {})
-    whole |= {canonical(name.removeprefix("vc1k_") + ".mp4") for name in excluded}
+    certified = certificates()
     files = {}
     for name in MANIFESTS:
         for clip in manifest_clips(name):
+            hashes |= {str(clip[k]) for k in ("sha256", "decoded_sha256", "md5") if clip.get(k)}
             if clip.get("source") and Path(clip["source"]).is_file():
-                files[fingerprint(Path(clip["source"]).resolve())] = asset_id(clip)
+                files[fingerprint(Path(clip["source"]))] = asset_id(clip)
+            first, end = cut_interval(name, clip, certified)
+            for assets, offset in identities(clip, sealed_files={}):
+                for asset in assets:
+                    windows.setdefault(asset, []).append(
+                        Window(asset, first + offset, end + offset, name))
+    # sealed WHOLE (entry 34: only unused sequences and unused VC-1K clips are dev material):
+    # the rated AOM-CTC sequences, the rated VC-1K clips' recordings and the VC-1K recordings
+    # the rated selection's build excluded
+    rows = [*manifest_clips(RATED_SEQUENCES), *manifest_clips(RATED_VC1K)]
+    excluded = json.loads((CLIPSET_DIR / VC1K_SELECTION).read_text()).get("excluded", {})
+    # a build-excluded recording is named, not listed with its source: its file's name
+    rows += [{"name": name, "source": f"{name.removeprefix('vc1k_')}.mp4"} for name in excluded]
+    whole = {a for row in rows for assets, _ in identities(row, sealed_files={}) for a in assets}
     return Sealed({k: tuple(sorted(v, key=lambda w: w.start)) for k, v in windows.items()},
                   frozenset(whole), frozenset(hashes), files)
 
@@ -200,20 +214,45 @@ def rated_ours_windows() -> list[dict]:
     return [{k: c.get(k) for k in keys} for c in manifest_clips(RATED_OURS)]
 
 
+def identities(entry: dict, sealed_files: dict[str, str] | None = None
+               ) -> list[tuple[set[str], float]]:
+    """THE identity of a clip (the one function the seal, the sealed index and A/B disjointness
+    use): (assets, offset) pairs whose timelines its source times are checked on:
+
+      - its own: the source file's canonical name, a reviewed `asset_id` (both, when both are
+        known), and, when its file's bytes are a sealed source's, that source's asset; offset 0;
+      - an excerpt's original: `origin_asset`, at its `origin_offset`.
+    """
+    own = {a for a in (asset_id({**entry, "asset_id": None}), entry.get("asset_id")) if a}
+    files = sealed().files if sealed_files is None else sealed_files
+    source = entry.get("source")
+    if source and Path(source).is_file():
+        same = files.get(fingerprint(Path(source)))
+        if same:
+            own.add(same)
+    out = [(own, 0.0)]
+    if entry.get("origin_asset"):
+        out.append(({str(entry["origin_asset"])}, float(entry.get("origin_offset", math.nan))))
+    return out
+
+
 def conflicts(source: str, start: float, end: float, guard: float = GUARD_S) -> list[Window]:
-    """The sealed windows of `source`'s asset that [start, end) comes within `guard` s of (a
-    rated sequence: every window)."""
-    asset = canonical(source)
-    if asset in rated_sequences():
-        return [Window(asset, 0.0, math.inf, RATED_SEQUENCES)]
-    return [w for w in sealed_windows().get(asset, ())
-            if start < w.end + guard and w.start < end + guard]
+    """The sealed windows of `source`'s identities that [start, end) comes within `guard` s of
+    (a rated sequence or recording: every window): for selection tools (eval/clipset)."""
+    found = []
+    for assets, offset in identities({"source": source}):
+        if assets & rated_sequences():
+            found.append(Window(sorted(assets)[0], 0.0, math.inf, RATED_SEQUENCES))
+        found += [w for a in assets for w in sealed_windows().get(a, ())
+                  if start + offset < w.end + guard and w.start < end + offset + guard]
+    return found
 
 
 def gap(source: str, start: float, end: float) -> float | None:
-    """The distance (s) from [start, end) to the nearest sealed window of `source`'s asset
-    (None: the asset has none); negative when they overlap."""
-    windows = sealed_windows().get(canonical(source), ())
+    """The distance (s) from [start, end) to the nearest sealed window of `source`'s
+    identities (None: none); negative when they overlap."""
+    windows = [w for assets, _ in identities({"source": source}) for a in assets
+               for w in sealed_windows().get(a, ())]
     if not windows:
         return None
     return min(max(w.start - end, start - w.end) for w in windows)
@@ -233,36 +272,33 @@ def finite(value) -> bool:
         math.isfinite(value)
 
 
-def interval(entry: dict) -> tuple[set[str], float, float] | str:
-    """The original assets and the [first, end) source-time interval (on the original's
-    timeline) an entry's frames come from, or why it has none it can be checked by. The ONE
-    reading of a clip's source time, used by the seal and by dev-A/dev-B disjointness:
+def interval(entry: dict) -> list[tuple[set[str], float, float]] | str:
+    """THE source interval of a dev clip on each of its identities' timelines (the one function
+    the seal and A/B disjointness use), or why it has none it can be checked by:
 
-      - a new-recipe build records `source_first` and `source_end` (the builder's source-time
-        cut); a legacy build carries the `certified_first` / `certified_end` its set's lock
-        certified from the source's frame times (nceval.devsets.freeze); nothing is estimated;
-      - an excerpt's times move by its finite `origin_offset` onto its `origin_asset`;
-      - the asset is the entry's own ID and, when the file's bytes are a sealed source's, that
-        source's."""
+      - a new-recipe build's recorded `source_first` / `source_end`; a legacy build's
+        `certified_first` / `certified_end` (its set's lock, sourcetime.certified_interval);
+        nothing is estimated;
+      - each `identities` pair moves it by its offset, which must be finite."""
     name, source = entry.get("name", "?"), entry.get("source")
     if not source:
         return f"{name}: no source (fail closed)"
     if not Path(source).exists():
         return f"{name}: source {source} does not exist (fail closed)"
-    offset = entry.get("origin_offset", 0.0)
-    if not finite(offset):
-        return f"{name}: origin_offset {offset!r} is not finite"
     legacy = entry.get("recipe", LEGACY) == LEGACY
     first = entry.get("certified_first" if legacy else "source_first")
     end = entry.get("certified_end" if legacy else "source_end")
     if not (finite(first) and finite(end) and 0 <= first < end):
         return (f"{name}: no {'certified' if legacy else 'recorded'} source interval "
                 f"({first!r}, {end!r}) (fail closed)")
-    assets = {asset_id(entry)}
-    same_file = sealed().files.get(fingerprint(Path(source)))
-    if same_file:
-        assets.add(same_file)
-    return assets, first + offset, end + offset
+    if ("origin_asset" in entry) != ("origin_offset" in entry):
+        return f"{name}: an excerpt needs both origin_asset and origin_offset (fail closed)"
+    spans = []
+    for assets, offset in identities(entry):
+        if not finite(offset):
+            return f"{name}: origin_offset {entry.get('origin_offset')!r} is not finite"
+        spans.append((assets, first + offset, end + offset))
+    return spans
 
 
 def problems(entry: dict) -> list[str]:
@@ -271,18 +307,18 @@ def problems(entry: dict) -> list[str]:
     found = interval(entry)
     if isinstance(found, str):
         return [found]
-    assets, first, end = found
     out = []
-    if assets & rated_sequences():
-        out.append(f"{name}: {sorted(assets)} is a rated AOM-CTC sequence or VC-1K recording "
-                   f"(sealed whole)")
     for key in ("sha256", "decoded_sha256", "md5", "source_md5"):
         if entry.get(key) and str(entry[key]) in sealed().hashes:
             out.append(f"{name}: its {key} equals a sealed clip's (an exact duplicate)")
-    for w in (w for a in assets for w in sealed_windows().get(a, ())):
-        if first < w.end + GUARD_S and w.start < end + GUARD_S:
-            out.append(f"{name}: {first:.2f}-{end:.2f} s of {sorted(assets)} is within "
-                       f"{GUARD_S} s of {w.manifest}'s {w.start:.2f}-{w.end:.2f} s")
+    for assets, first, end in found:
+        if assets & rated_sequences():
+            out.append(f"{name}: {sorted(assets)} is a rated AOM-CTC sequence or VC-1K "
+                       f"recording (sealed whole)")
+        for w in (w for a in assets for w in sealed_windows().get(a, ())):
+            if first < w.end + GUARD_S and w.start < end + GUARD_S:
+                out.append(f"{name}: {first:.2f}-{end:.2f} s of {sorted(assets)} is within "
+                           f"{GUARD_S} s of {w.manifest}'s {w.start:.2f}-{w.end:.2f} s")
     return out
 
 
@@ -291,3 +327,49 @@ def check(entries: list[dict]) -> None:
     bad = [p for e in entries for p in problems(e)]
     if bad:
         raise SealedWindowError("dev clips that are not dev material:\n  " + "\n  ".join(bad))
+
+
+def certify() -> Path:
+    """Write CERTIFIED: every sealed cut with a local source and no recorded interval, its
+    interval by sourcetime.certified_interval (the dev sets' legacy certificates use the same)."""
+    out, skipped = {}, []
+    for name in MANIFESTS:
+        for clip in manifest_clips(name):
+            source = clip.get("source")
+            if not source or not Path(source).is_file():
+                continue
+            fps = frame_rate(clip.get("fps")) if clip.get("fps") else None
+            try:
+                times = sourcetime.frame_times(source)
+                step = 2 if sourcetime.span(times) and \
+                    len(times) / sourcetime.span(times) > HALVED_ABOVE_FPS else 1
+                first, end = sourcetime.certified_interval(
+                    times, float(clip.get("start") or 0.0), frames=clip.get("frames"),
+                    fps=fps if fps and math.isfinite(fps) else None,
+                    seconds=clip.get("seconds"), step=step)
+            except (sourcetime.SourceTimeError, subprocess.CalledProcessError) as why:
+                # no certificate: the cut stays sealed whole (cut_interval)
+                skipped.append(f"{name}|{clip['name']}: {why}")
+                continue
+            out[f"{name}|{clip['name']}"] = {"fingerprint": fingerprint(Path(source)),
+                                            "interval": [round(first, 6), round(end, 6)]}
+    CERTIFIED.write_text(json.dumps({"_comment": "Certified source intervals of the sealed cuts "
+                                     "(python3 -m nceval.benchwindows certify; nceval.sourcetime "
+                                     "certified_interval): a cut without a current entry here "
+                                     "is sealed whole.", "uncertified": skipped,
+                                     "intervals": out}, indent=0) + "\n")
+    print(f"{len(out)} cuts certified; {len(skipped)} left sealed whole")
+    return CERTIFIED
+
+
+#: The clip builder's halving rate (eval/clipset/build_pool.py MAX_FPS x 1.02): a cut of a source
+#: above it may have kept every other frame.
+HALVED_ABOVE_FPS = 30 * 1.02
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:] == ["certify"]:
+        print(f"wrote {certify()}")
+    else:
+        raise SystemExit("usage: python3 -m nceval.benchwindows certify")

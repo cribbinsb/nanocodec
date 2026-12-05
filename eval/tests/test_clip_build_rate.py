@@ -221,7 +221,8 @@ def test_the_whole_path_from_build_to_seal(tmp_path, monkeypatch):
     from nceval import benchwindows, devsets
     source = segments_fixture(tmp_path, [(DARK, 10, 8), (LIGHT, 30, 8)])
     (tmp_path / "rated.json").write_text(json.dumps({"clips": [
-        {"name": "rated", "source": str(source), "start": 10.5, "seconds": 1.5}]}))
+        {"name": "rated", "source": str(source), "start": 10.5, "seconds": 1.5,
+         "source_first": 10.5, "source_end": 12.0}]}))
     for name in ("ctc.json", "vc1k.json"):
         (tmp_path / name).write_text(json.dumps({"clips": []}))
     (tmp_path / "sel.json").write_text(json.dumps({"clips": [], "excluded": {}}))
@@ -230,6 +231,7 @@ def test_the_whole_path_from_build_to_seal(tmp_path, monkeypatch):
     monkeypatch.setattr(benchwindows, "RATED_SEQUENCES", "ctc.json")
     monkeypatch.setattr(benchwindows, "RATED_VC1K", "vc1k.json")
     monkeypatch.setattr(benchwindows, "VC1K_SELECTION", "sel.json")
+    monkeypatch.setattr(benchwindows, "CERTIFIED", tmp_path / "certified.json")
     benchwindows.sealed.cache_clear()
     monkeypatch.setattr(devsets, "load_paths", lambda: SimpleNamespace(clips=tmp_path / "clips"))
     monkeypatch.setattr(devsets, "DEFINITIONS", {"a": tmp_path / "def_a.json"})
@@ -255,3 +257,79 @@ def test_the_whole_path_from_build_to_seal(tmp_path, monkeypatch):
                     devsets.freeze("a")
     finally:
         benchwindows.sealed.cache_clear()
+
+
+def run_main(tmp_path, monkeypatch, clips, name="t_set"):
+    """build_pool.main on a selection of `clips` under tmp_path (its data root)."""
+    inventory = tmp_path / "inv.json"
+    inventory.write_text(json.dumps({"clips": []}))
+    selection = tmp_path / "sel.json"
+    selection.write_text(json.dumps({"name": name, "clips": clips}))
+    monkeypatch.setattr(sys, "argv", ["build_pool.py", str(selection), "--data-root",
+                                      str(tmp_path), "--inventory", str(inventory),
+                                      "--workers", "1"])
+    return build_pool.main()
+
+
+@needs_ffmpeg
+def test_a_successful_build_deletes_only_what_its_previous_manifest_listed(tmp_path,
+                                                                          monkeypatch):
+    """Astra round 4: an unmanaged file in the set's directory survives every build; a clip the
+    new manifest drops is removed by its listed path."""
+    source = segments_fixture(tmp_path, [(DARK, 10, 8), (LIGHT, 30, 8)])
+    out = tmp_path / "clips" / "t_set"
+    out.mkdir(parents=True)
+    (out / "manual.mp4").write_bytes(b"not ours")
+    clip = {"name": "a", "source": str(source), "start": 0.0, "seconds": 9.0,
+            "content_class": "static", "height": 16}
+    assert run_main(tmp_path, monkeypatch, [clip]) == 0
+    first = json.loads((tmp_path / "clips" / "t_set.json").read_text())["clips"][0]["yuv"]
+    assert run_main(tmp_path, monkeypatch, [{**clip, "seconds": 8.5}]) == 0
+    assert (out / "manual.mp4").read_bytes() == b"not ours"
+    assert not (tmp_path / first).exists()  # the previous build of a, listed and replaced
+
+
+def test_a_second_writer_of_the_same_set_is_refused(tmp_path, monkeypatch):
+    (tmp_path / "clips").mkdir()
+    held = open(tmp_path / "clips" / "t_set.lock", "w")
+    import fcntl
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        with pytest.raises(SystemExit, match="another build"):
+            run_main(tmp_path, monkeypatch, [])
+    finally:
+        held.close()
+
+
+@needs_ffmpeg
+def test_the_first_video_stream_is_the_one_encoded(tmp_path):
+    """Astra round 4: two video tracks of equal length, black 16x16 first and white 32x32
+    second; the builder probes v:0 and must encode v:0."""
+    for colour, size, name in (("black", "16x16", "v0.mkv"), ("white", "32x32", "v1.mkv")):
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        f"color=c={colour}:s={size}:r=10:d=8", "-c:v", "ffv1",
+                        str(tmp_path / name)], check=True)
+    source = tmp_path / "two.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(tmp_path / "v0.mkv"), "-i",
+                    str(tmp_path / "v1.mkv"), "-map", "0:v", "-map", "1:v", "-c", "copy",
+                    str(source)], check=True)
+    entry, staged = build_one(tmp_path, {"name": "two", "source": str(source), "start": 0.0,
+                                         "seconds": 6.0})
+    assert (entry["width"], entry["height"]) == (16, 16)
+    assert luma(staged).max() < 64
+
+
+@needs_ffmpeg
+def test_a_window_starting_between_frames_of_a_late_starting_file(tmp_path):
+    """The file's frames start at 0.033 s (a phone recording's start time) and the window starts
+    between two frames: ffmpeg's seek and the builder's frame times agree on which 50 frames are
+    taken; the trim counts from the first frame taken."""
+    plain = segments_fixture(tmp_path, [(DARK, 10, 12)], name="plain.mkv")
+    source = tmp_path / "late.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(plain), "-c", "copy",
+                    "-output_ts_offset", "0.033", str(source)], check=True)
+    entry, staged = build_one(tmp_path, {"name": "late", "source": str(source), "start": 2.05,
+                                         "exact_frames": 50})
+    assert entry["frames"] == 50 == len(luma(staged))
+    assert entry["source_first"] == pytest.approx(2.1, abs=1e-3)
+    assert entry["source_end"] == pytest.approx(7.1, abs=1e-3)
