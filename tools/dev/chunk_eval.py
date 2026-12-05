@@ -52,6 +52,8 @@ import pool_ab  # noqa: E402  (sets the eval and bench paths)
 from pool_ab import devscreen, fit_gate, localscreen  # noqa: E402
 
 ROOT = pool_ab.DATA / "scratch" / "chunk1" / "chunk-eval"
+#: The counted clips' coded windows (`make_count_run`), shared by every arm.
+COUNT_CLIPS = ROOT / "count-clips"
 FRONT_K = REPO / "eval" / "configs" / "front_k.json"
 SEED = "chunk-eval-2026-12-05"
 CLIPS = 75
@@ -188,9 +190,16 @@ def make_count_run(run: Path) -> Path:
     jobs = [j for j in localscreen.jobs_of(run) if (j["input"], j["cell"]) in counted]
     (count / "stage" / "clips").mkdir(parents=True)
     (count / "series" / localscreen.SERIES).mkdir(parents=True)
+    # the fast loop codes a clip file whole (box.encode_job's V9: exactly the job's frames),
+    # so the counted clips are their coded window's first frames, made once for every arm
+    pool = {c["name"]: c for c in pool_ab.pool_clips(devscreen.SHORT)}
     for clip in sorted({j["input"] for j in jobs}):
-        (count / "stage" / "clips" / f"{clip}.yuv.zst").symlink_to(
-            fit_gate.DEV_CLIPS / f"{clip}.yuv.zst")
+        entry = pool[clip]
+        window = COUNT_CLIPS / f"{clip}.yuv.zst"
+        COUNT_CLIPS.mkdir(parents=True, exist_ok=True)
+        pool_ab.copy_frames(fit_gate.DEV_CLIPS / f"{clip}.yuv.zst", window,
+                            entry["width"] * entry["height"] * 3 // 2 * entry["frames_available"])
+        (count / "stage" / "clips" / f"{clip}.yuv.zst").symlink_to(window)
     (count / "jobs.json").write_text(json.dumps(jobs, indent=0) + "\n")
     return count
 
