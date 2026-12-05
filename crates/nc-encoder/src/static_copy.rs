@@ -81,7 +81,14 @@ const COPIES_ONLY: u8 = 254;
 /// under 1 % of instructions against a 0.1-0.24 M upkeep; a phone outdoors at
 /// 21 % gained only on H.264 (-7.7 %; -0.3 to -1.9 % elsewhere); a phone
 /// indoors at 74 % and a CCTV camera at 92 % gained 8-34 % on every codec.
-const MIN_STATIC_SHARE: f32 = 0.25;
+/// Per frame (30 frames each): the drone's share is at most 0.29 and the call's
+/// 0.12, the phone outdoors over 0.35 on about a sixth of its frames, the phone
+/// indoors and the CCTV camera never under 0.68; 0.35 leaves those two whole
+/// and turns the copy off on every frame of the first two.
+const MIN_STATIC_SHARE: f32 = 0.35;
+
+/// The share gate samples every this many unit rows ([`MIN_STATIC_SHARE`]).
+const SHARE_SAMPLE_ROWS: usize = 4;
 
 /// A unit set in a byte map.
 const SET: u8 = u8::MAX;
@@ -164,6 +171,9 @@ pub(crate) struct StaticCopy {
     /// this instead of the map) and whether any unit of it is set (where
     /// none is, its plan's nodes are answered with one compare).
     superblock: Option<SuperblockVerdict>,
+    /// Scratch of [`Self::build_maps`]: a row of the larger of each scene
+    /// cell column's two cells.
+    pair_max: Vec<u16>,
     /// A frame's coded map, per unit: the coarsest code of its pieces coded
     /// other than as a copy ([`COPIES_ONLY`] where none was).
     coded: Vec<u8>,
@@ -186,27 +196,86 @@ impl StaticCopy {
         self.trusted = self.keeping && coding.recorded;
         self.any = false;
         self.resize(size);
-        self.still.fill(0);
-        self.copies.fill(0);
         let changes = pre.and_then(|pre| pre.scene().changes());
         let (true, Some((changes, cell_cols, static_limit))) = (self.trusted, changes) else {
             self.trusted = false;
             return;
         };
         let change_limit = (static_limit as f32 * coding.change_scale) as u32;
+        // Too little static area for the copy to pay: the frame is coded
+        // without it, keeps no state and forgets its slots'. Judged on a
+        // sample of unit rows first, so such a frame pays a quarter pass.
+        if self.sampled_share((changes, cell_cols), change_limit) < MIN_STATIC_SHARE {
+            self.trusted = false;
+            return;
+        }
+        self.still.fill(0);
+        self.copies.fill(0);
         let refined = (coding.offered && self.known.contains(coding.reference.slot))
             .then(|| step_code(coding.step * coding.refined_scale));
-        let still_units = self.build_maps(
+        self.build_maps(
             (changes, cell_cols),
             change_limit,
             refined,
             coding.reference.slot,
         );
-        // Too little static area for the copy to pay: the frame is coded
-        // without it, keeps no state and forgets its slots'.
-        if (still_units as f32) < MIN_STATIC_SHARE * (self.cols * self.rows) as f32 {
-            self.any = false;
-            self.trusted = false;
+    }
+
+    /// The share of the units of every [`SHARE_SAMPLE_ROWS`]th unit row
+    /// whose four cells' change is within `change_limit`.
+    fn sampled_share(&mut self, (changes, cell_cols): (&[u16], usize), change_limit: u32) -> f32 {
+        let limit = u16::try_from(change_limit).unwrap_or(u16::MAX);
+        let cell_rows = changes.len() / cell_cols.max(1);
+        let whole_cols = self.cols.min(cell_cols / 2);
+        let (mut still, mut units) = (0usize, 0usize);
+        for row in (0..self.rows.min(cell_rows / 2)).step_by(SHARE_SAMPLE_ROWS) {
+            still += self.row_still(changes, cell_cols, row, whole_cols, limit, None);
+            units += self.cols;
+        }
+        if units == 0 {
+            0.
+        } else {
+            still as f32 / units as f32
+        }
+    }
+
+    /// Unit row `row`'s units (`whole_cols` of them) whose four cells'
+    /// change is within `limit`, counted and, with `out`, set in it.
+    fn row_still(
+        &mut self,
+        changes: &[u16],
+        cell_cols: usize,
+        row: usize,
+        whole_cols: usize,
+        limit: u16,
+        out: Option<&mut [u8]>,
+    ) -> usize {
+        let top = &changes[2 * row * cell_cols..][..2 * whole_cols];
+        let bottom = &changes[(2 * row + 1) * cell_cols..][..2 * whole_cols];
+        // Zipped passes, so each vectorises: the larger of each column's two
+        // cells, then of each unit's two columns, against the limit.
+        self.pair_max.resize(2 * whole_cols, 0);
+        for ((max, &t), &b) in self.pair_max.iter_mut().zip(top).zip(bottom) {
+            *max = t.max(b);
+        }
+        let pairs = self.pair_max.as_chunks::<2>().0;
+        match out {
+            Some(out) => {
+                let mut count = 0;
+                for (still, pair) in out.iter_mut().zip(pairs) {
+                    *still = if pair[0].max(pair[1]) <= limit {
+                        SET
+                    } else {
+                        0
+                    };
+                    count += usize::from(*still & 1);
+                }
+                count
+            }
+            None => pairs
+                .iter()
+                .filter(|pair| pair[0].max(pair[1]) <= limit)
+                .count(),
         }
     }
 
@@ -220,36 +289,26 @@ impl StaticCopy {
         change_limit: u32,
         refined: Option<u8>,
         slot: usize,
-    ) -> usize {
+    ) {
         let limit = u16::try_from(change_limit).unwrap_or(u16::MAX);
         let cell_rows = changes.len() / cell_cols.max(1);
         let whole_cols = self.cols.min(cell_cols / 2);
-        // An unknown state refines nothing: read as every unit not refined.
-        let unknown = vec![NOT_REFINED; self.cols * self.rows];
-        let (codes, refined) = match refined {
-            Some(code) => (&self.states[slot][..], code),
-            None => (&unknown[..], 0),
-        };
-        let (mut any, mut still_units) = (0, 0usize);
+        let mut still = std::mem::take(&mut self.still);
         for row in 0..self.rows.min(cell_rows / 2) {
-            let top = &changes[2 * row * cell_cols..][..2 * whole_cols];
-            let bottom = &changes[(2 * row + 1) * cell_cols..][..2 * whole_cols];
-            let units = row * self.cols..row * self.cols + whole_cols;
-            // Each unit's two cells of the 8x8 grid in each of its rows.
-            let pairs = top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0);
-            let maps = self.still[units.clone()]
-                .iter_mut()
-                .zip(&mut self.copies[units.clone()]);
-            for (((t, b), (still, copy)), &code) in pairs.zip(maps).zip(&codes[units]) {
-                let change = t[0].max(t[1]).max(b[0]).max(b[1]);
-                *still = if change <= limit { SET } else { 0 };
-                *copy = *still & if code <= refined { SET } else { 0 };
-                any |= *copy;
-                still_units += usize::from(*still & 1);
-            }
+            let units = &mut still[row * self.cols..][..whole_cols];
+            self.row_still(changes, cell_cols, row, whole_cols, limit, Some(units));
         }
-        self.any = any != 0;
-        still_units
+        self.still = still;
+        // An unknown state refines nothing: no unit is copied.
+        if let Some(refined) = refined {
+            let codes = &self.states[slot];
+            let mut any = 0;
+            for ((copy, &still), &code) in self.copies.iter_mut().zip(&self.still).zip(codes) {
+                *copy = still & if code <= refined { SET } else { 0 };
+                any |= *copy;
+            }
+            self.any = any != 0;
+        }
     }
 
     /// Size the maps for a `width` x `height` picture; a new size forgets
