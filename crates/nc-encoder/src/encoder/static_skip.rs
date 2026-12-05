@@ -19,7 +19,9 @@
 //! other work on a block, as real-time encoders test the skip first: to a
 //! whole superblock before its partition plan and mode decision
 //! (`settle_superblock`, the settled squares the planner reads), and to a
-//! leaf before its decision. The levels, cheapest first:
+//! leaf before its decision (not where the refined fast path is on,
+//! `decision.refined_skip`: its test replaces this one, `early_offer`).
+//! The levels, cheapest first:
 //!
 //! 1. Free, from the analysis: pre-analysis marks every cell static, or
 //!    the analysis motion search bypassed the block's superblock on its
@@ -885,7 +887,7 @@ impl<B: CodecBackend> Encoder<B> {
         known_vector: SkipVector,
     ) -> Option<SkipCandidate> {
         let params = &self.frame_decision_params;
-        let early_on = params.early_skip > 0.;
+        let early_on = self.early_offer();
         let late = static_block && params.static_skip > 0.;
         let early = early_on && self.largest_block(node);
         if !late && !early {
@@ -1010,7 +1012,31 @@ impl<B: CodecBackend> Encoder<B> {
         })
     }
 
-    /// Whether `node` may be offered a static skip at all: the free level
+    /// Whether the early test is offered (`decision.early_skip` above 0):
+    /// never where the refined fast path is on (`decision.refined_skip`),
+    /// whose test replaces it (owner, 2026-12-05: "one skip decision, not
+    /// two"). A block is then tested once for a copy: the fast path's
+    /// stored evidence where it is a refined candidate, the static
+    /// background's own test (`decision.static_skip`) where the scene
+    /// marks it static; the early test's frequencies are not asked.
+    ///
+    /// Measured (fast loop, H.264 veryfast, 16 clips, instructions,
+    /// 9e0163c4c, against the fast path off): the fast path replacing the
+    /// early test, dJ -0.32 %, instructions -3.92 %, score -1.68 [-3.37,
+    /// -0.41]; running in front of it, dJ -0.18 %, -3.71 %, -1.47 [-3.57,
+    /// +0.08]; replacing the static background's test as well, dJ -0.28 %,
+    /// -0.94 %, -0.61 [-2.59, +1.12] (the dark and panning clips lose up to
+    /// 18 % instructions without it). Per macroblock (veryfast, 60 frames):
+    /// on a crowd clip the early test accepted 73,451 zero-vector copies,
+    /// the fast path 34,597 (27,648 of them both): the early test's extra
+    /// copies cost more quality than the work they saved.
+    #[inline]
+    fn early_offer(&self) -> bool {
+        let params = &self.frame_decision_params;
+        params.early_skip > 0. && params.refined_skip < 0.5
+    }
+
+
     /// of the test, asked before anything is computed for the block.
     /// `predictable`: whether a moving candidate may be offered (the codec
     /// can predict into the reconstruction); where it may not (a member of
@@ -1025,7 +1051,7 @@ impl<B: CodecBackend> Encoder<B> {
         let params = &self.frame_decision_params;
         static_block
             || params.noise_skip > 0.
-            || (params.early_skip > 0.
+            || (self.early_offer()
                 && self.largest_block(node)
                 && (predictable || self.early_static.search_bypassed(node)))
     }
@@ -1104,7 +1130,7 @@ impl<B: CodecBackend> Encoder<B> {
             || self.transplant.is_some()
             || self.repeating;
         let params = &self.frame_decision_params;
-        if (params.early_skip <= 0. && params.refined_skip < 0.5)
+        if (!self.early_offer() && params.refined_skip < 0.5)
             || walked
             || !self.backend.takes_static_skips()
             || !sb.is_inside(self.layer.coded_width, self.layer.coded_height)
