@@ -51,6 +51,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "dev"))
 import pool_ab  # noqa: E402  (sets the eval and bench paths)
 from pool_ab import devscreen, fit_gate, localscreen  # noqa: E402
+import chunk_tail  # noqa: E402
 
 ROOT = pool_ab.DATA / "scratch" / "chunk1" / "chunk-eval"
 #: The counted clips' coded windows (`make_count_run`), shared by every arm.
@@ -325,6 +326,7 @@ def cell_table(base: str, arm: str, only: str | None) -> tuple[list[dict], dict]
         points.update({f"c|{i}": {**p, "family": cand} for i, p in c.items()
                        if p["family"] == family})
         quality, _ = devscreen.clip_quality(points, family, cand)
+        worst = worst_points(points, family, cand)
         for clip in clips:
             ids = [i for i, p in c.items() if p["family"] == family and p["input"] == clip]
             row = {"clip": clip, "class": d["clips"][clip]["class"] or "", "codec": codec,
@@ -334,6 +336,7 @@ def cell_table(base: str, arm: str, only: str | None) -> tuple[list[dict], dict]
                                                          / sum(bc[i] for i in ids)))
             if isinstance(quality.get(clip), float):
                 row["dj_pct"] = devscreen.pct(quality[clip])
+                row["worst_point_pct"] = worst.get(clip, math.nan)
                 rows.append(row)
             else:
                 missing[f"{clip} {codec}@{rung}"] = quality.get(clip, "no points")
@@ -350,6 +353,20 @@ def cell_table(base: str, arm: str, only: str | None) -> tuple[list[dict], dict]
             r["dcpu_pct"], r["dcpu_from"] = float(np.mean(counted)), "rung mean"
         r["score"] = r["dj_pct"] + r["k"] * r["dcpu_pct"]
     return [r for r in rows if "score" in r], missing
+
+
+def worst_points(points: dict, base: str, cand: str) -> dict[str, float]:
+    """{clip: its worst single rate point (chunk_tail.point_deltas), over its windows}."""
+    report = devscreen.report
+    test, _ = report.curves(report.with_windows(points))
+    out: dict[str, float] = {}
+    for window, curve in test.get(cand, {}).items():
+        deltas = chunk_tail.point_deltas(report.bdj_curve(test.get(base, {}).get(window, [])),
+                                         report.bdj_curve(curve))
+        if deltas:
+            clip = report.base_clip(window)
+            out[clip] = max(out.get(clip, -math.inf), max(deltas))
+    return out
 
 
 def bootstrap(rows: list[dict]) -> tuple[float, float, float]:
@@ -398,19 +415,72 @@ def line(label: str, rows: list[dict]) -> dict:
     return out
 
 
+def tail_first(rows: list[dict], base: str, arm: str) -> dict:
+    """The headline (chunk_tail): coverage, the tail per arm and codec, the verdict, the worst."""
+    d = draw()
+    classes: dict[str, int] = {}
+    for clip in {r["clip"] for r in rows}:
+        name = d["clips"][clip]["class"] or "-"
+        classes[name] = classes.get(name, 0) + 1
+    print(f"=== {arm} against {base}: TAIL FIRST (score = dJ + k·dCPU, %, per clip and rung) ===")
+    print("coverage (clips per class in this table): " + ", ".join(
+        f"{name} {n}" + ("" if flag == "ok" else " UNDER-COVERED")
+        for (name, n), flag in zip(sorted(classes.items()),
+                                   chunk_tail.coverage(classes).values())))
+    for name, flag in chunk_tail.coverage(classes).items():
+        if flag != "ok":
+            print(f"  {name}: {flag}")
+    print(chunk_tail.format_tail("ALL cells", [r["score"] for r in rows]))
+    print(chunk_tail.format_tail("ALL worst rate points",
+                                 [r["worst_point_pct"] for r in rows
+                                  if math.isfinite(r.get("worst_point_pct", math.nan))]))
+    for codec in sorted({r["codec"] for r in rows}):
+        print(chunk_tail.format_tail(f"codec {codec}",
+                                     [r["score"] for r in rows if r["codec"] == codec]))
+    cells = [{**r, "cell": f"{r['codec']}@{r['rung']}"} for r in rows]
+    v = chunk_tail.verdict(cells)
+    rule = chunk_tail.TAIL
+    print(f"TAIL VERDICT: {v['verdict']} (FAIL: a cell > +{rule.catastrophic_pct:g}, or two cells "
+          f"of one clip or class > +{rule.severe_pct:g}; WARN: > +{rule.warn_pct:g})")
+    for c in v["catastrophic"]:
+        print(f"  CATASTROPHIC {c['clip']} {c['cell']} ({c['class']}): score {c['score']:+.2f} "
+              f"dJ {c['dj_pct']:+.2f} dCPU {c['dcpu_pct']:+.2f}")
+    for group, members in v["clustered"].items():
+        print(f"  CLUSTER {group}: " + ", ".join(f"{c['clip']} {c['cell']} {c['score']:+.2f}"
+                                                 for c in members))
+    for c in v["warn"]:
+        print(f"  warn {c['clip']} {c['cell']} ({c['class']}): score {c['score']:+.2f}")
+    print("worst 10 cells (clip, class, codec@rung, dJ, dCPU, score, worst rate point):")
+    for r in sorted(cells, key=lambda r: -r["score"])[:10]:
+        print(f"  {r['clip']} ({r['class']}) {r['cell']}: dJ {r['dj_pct']:+.2f} dCPU "
+              f"{r['dcpu_pct']:+.2f} score {r['score']:+.2f} point {r['worst_point_pct']:+.2f}")
+    return v
+
+
+def tail_first_quiet(rows: list[dict]) -> dict:
+    """The tail verdict for the JSON (printed by `tail_first`)."""
+    v = chunk_tail.verdict([{**r, "cell": f"{r['codec']}@{r['rung']}"} for r in rows])
+    return {"verdict": v["verdict"], "catastrophic": v["catastrophic"],
+            "clustered": v["clustered"], "warn": v["warn"],
+            "scores": chunk_tail.tail_lines([r["score"] for r in rows])}
+
+
 def judge(a) -> dict:
     rows, missing = cell_table(a.base, a.arm, a.cells)
     if missing:
         print(f"INCOMPLETE: {len(missing)} cells without a figure:")
         for cell, why in sorted(missing.items()):
             print(f"  {cell}: {str(why)[:160]}")
-    print(f"{a.arm} against {a.base}: score = dJ + k·dCPU (%), 95 % interval by clip bootstrap")
+    tail_first(rows, a.base, a.arm)
+    print(f"MEAN TABLE: {a.arm} against {a.base}: score = dJ + k·dCPU (%), 95 % interval by clip "
+          "bootstrap")
     print(f"{'':24} {'cells':>4} {'cpu#':>4} {'dJ':>7} {'dCPU':>7} {'score':>7} "
           f"{'interval':>16} better/worse  (cpu#: cells with counted CPU; the rest at their "
           "rung's mean)")
     out = {"base": a.base, "arm": a.arm, "missing": missing, "complete": not missing,
            "rows": rows,
-           "overall": line("OVERALL", rows), "codecs": [], "rungs": [], "classes": [],
+           "tail": tail_first_quiet(rows), "overall": line("OVERALL", rows), "codecs": [],
+           "rungs": [], "classes": [],
            "codec_rungs": []}
     for codec in sorted({r["codec"] for r in rows}):
         out["codecs"].append(line(f"codec {codec}", [r for r in rows if r["codec"] == codec]))
@@ -441,6 +511,32 @@ def judge(a) -> dict:
     return out
 
 
+def curvetail(results: list[Path]) -> dict:
+    """The tail block and verdict over curve-check results (paired J change per history clip
+    and family; quality only, no CPU)."""
+    cells = []
+    for spec in results:
+        codec, _, path = str(spec).partition("=")
+        cells += chunk_tail.curvecheck_cells(json.loads(Path(path).read_text()), codec)
+    print("=== CURVE CHECK (history clips): TAIL FIRST (paired dJ %, candidate - main at the "
+          "same points) ===")
+    print(chunk_tail.format_tail("ALL", [c["score"] for c in cells]))
+    for codec in sorted({c["codec"] for c in cells}):
+        print(chunk_tail.format_tail(f"codec {codec}",
+                                     [c["score"] for c in cells if c["codec"] == codec]))
+    v = chunk_tail.verdict(cells)
+    print(f"TAIL VERDICT: {v['verdict']}")
+    for c in v["catastrophic"]:
+        print(f"  CATASTROPHIC {c['clip']} {c['cell']}: {c['score']:+.2f}")
+    for group, members in v["clustered"].items():
+        print(f"  CLUSTER {group}: " + ", ".join(f"{c['cell']} {c['score']:+.2f}"
+                                                 for c in members))
+    print("worst 10:")
+    for c in sorted(cells, key=lambda c: -c["score"])[:10]:
+        print(f"  {c['clip']} {c['cell']}: {c['score']:+.2f}")
+    return v
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
@@ -456,9 +552,13 @@ def main(argv: list[str] | None = None) -> None:
     j.add_argument("--json", type=Path)
     for q in (r, j):
         q.add_argument("--cells", help="'+'-joined: 'fastest', CODEC,CODEC, 'random:N' (cell_clips)")
+    c = sub.add_parser("curvetail", help="the tail verdict of curve-check results")
+    c.add_argument("results", nargs="+", type=Path, help="CODEC=nceval.curvecheck JSON")
     a = p.parse_args(argv)
     if a.command == "run":
         run(a)
+    elif a.command == "curvetail":
+        curvetail(a.results)
     else:
         judge(a)
 
