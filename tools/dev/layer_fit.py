@@ -181,11 +181,9 @@ FEATURES = ["t_camera", "t_compensable", "t_still", "t_repeat", "t_static", "t_s
             "r_level_q", "r_bytes_trend", "bpp", "log_pixels", "fps", "key_distance",
             "layered_now", "ev_moving_avg", "ev_support_avg", "ev_competitive_avg",
             "ev_isolated_avg", "ev_sad_gain_avg"]
-#: Inputs averaged from the key to the decision as well (causal clip-level context: the
-#: switch experiments find the clip-level part of the truth dominant).
+#: Inputs also averaged from the key to the decision (`layer_features.py`).
 CUMULATIVE = ["t_static", "t_compensable", "t_still", "t_camera", "ev_moving_avg",
-              "ev_support_avg", "ev_competitive_avg", "ev_isolated_avg", "ev_sad_gain_avg",
-              "r_spatial_hint", "r_temporal_hint"]
+              "ev_support_avg", "ev_competitive_avg", "ev_isolated_avg", "ev_sad_gain_avg"]
 
 
 #: Rate control's state and the key distance: they predict where an open-loop label's bits
@@ -220,14 +218,6 @@ def blocks(w: pd.DataFrame, block: int) -> pd.DataFrame:
     w["window"] = (w.window - 1) // block * block + 1
     return w.groupby(["clip", "rung", "window"]).agg(
         c=("c", "sum"), g=("g", "sum"), cpu=("cpu", "sum"), cls=("cls", "first")).reset_index()
-
-
-def with_cumulative(f: pd.DataFrame) -> pd.DataFrame:
-    f = f.sort_values(["clip", "rung", "window"]).copy()
-    for c in CUMULATIVE:
-        f[f"cum_{c}"] = f.groupby(["clip", "rung"])[c].transform(
-            lambda s: s.expanding().mean())
-    return f
 
 
 def policy_cost(w: pd.DataFrame, chosen: np.ndarray, k: float) -> tuple[pd.Series, pd.Series]:
@@ -267,7 +257,7 @@ def model(a) -> None:
     from sklearn.tree import DecisionTreeRegressor
     k = front_k(a.codec, a.preset)
     w = blocks(pd.read_parquet(a.dataset / "labels-L-vs-F.parquet"), a.block)
-    f = with_cumulative(pd.read_parquet(a.dataset / f"features-{a.arm}.parquet"))
+    f = pd.read_parquet(a.dataset / f"features-{a.arm}.parquet")
     w = w.merge(f, on=["clip", "rung", "window"], how="inner").sort_values(
         ["clip", "rung", "window"]).reset_index(drop=True)
     content = [c for c in FEATURES if c not in RATE_STATE] + [f"cum_{c}" for c in CUMULATIVE]

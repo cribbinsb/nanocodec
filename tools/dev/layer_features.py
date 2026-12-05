@@ -3,13 +3,14 @@
 (`layer_truth.py count`: `--structure-log` and `--rate-log`), joined to the window labels
 (`layer_fit.py bounds`): docs/handoff/layer-decision-model.md.
 
-    python3 tools/dev/layer_features.py LOGS_DIR/ARM DATASET_DIR
+    python3 tools/dev/layer_features.py LOGS_DIR/ARM DATASET_DIR POOL_AB_RUN/jobs.json
 
 The decision for window w is taken at its T0 frame 4w, before that frame is analysed: its
 inputs are what the logs held after frame 4w - 1 (the structure rule's running averages and
 the last frame's raw signal; rate control's state: QP, buffer fullness, noise sigma, hints,
 camera motion, compensable share), plus the rung's bits per pixel, the picture size, the
-frame rate and the key distance.
+frame rate and the key distance. Bits per pixel are the job's own target (`kbps`, the rung
+scaled to the clip's picture size), as the encoder knows it.
 """
 import sys
 from pathlib import Path
@@ -27,12 +28,18 @@ STRUCT = ["t_camera", "t_compensable", "t_still", "t_repeat", "t_static", "t_sti
 #: the last EVIDENCE_SPAN observations, so every decision sees the latest readings.
 EVIDENCE = ["ev_moving", "ev_support", "ev_competitive", "ev_isolated", "ev_sad_gain"]
 EVIDENCE_SPAN = 4
+#: Inputs also averaged over every inter frame from the key to the decision (causal
+#: clip-level context; the encoder accumulates them as it observes each frame).
+CUMULATIVE = ["t_static", "t_compensable", "t_still", "t_camera", "ev_moving_avg",
+              "ev_support_avg", "ev_competitive_avg", "ev_isolated_avg", "ev_sad_gain_avg"]
 RATE = ["qp", "buffer_fullness", "spatial_hint", "temporal_hint",
         "camera_motion", "compensable", "static_fraction", "level_q", "bytes"]
 
 
 def main() -> None:
     logs, out = Path(sys.argv[1]), Path(sys.argv[2])
+    import json
+    kbps = {(j["input"], j["rung"]): j["kbps"] for j in json.loads(Path(sys.argv[3]).read_text())}
     import fit_gate
     meta = {c["name"]: c for c in fit_gate.clip_entries(None)}
     rows = []
@@ -47,10 +54,13 @@ def main() -> None:
             d[f"{c}_avg"] = seen.rolling(EVIDENCE_SPAN, min_periods=1).mean().reindex(
                 d.index).ffill()
             d[c] = d[c].ffill()
+        inter = d.frame > 0  # the key (frame 0) is not observed
+        for c in CUMULATIVE:
+            d[f"cum_{c}"] = d[c].where(inter).expanding().mean()
         d["r_bytes_trend"] = d.r_bytes.rolling(8, min_periods=1).mean()
         m = meta[clip]
         d["clip"], d["rung"] = clip, int(rung[3:])
-        d["bpp"] = d.rung * 1000 / (m["width"] * m["height"] * m["fps"])
+        d["bpp"] = kbps[(clip, d.rung.iloc[0])] * 1000 / (m["width"] * m["height"] * m["fps"])
         d["log_pixels"] = np.log(m["width"] * m["height"])
         d["fps"] = m["fps"]
         d["family"] = m["family"]
