@@ -1,57 +1,121 @@
-"""The sealed benchmark windows (nceval.benchwindows): a dev window of a benchmark clip's source is
-refused when it overlaps, or comes within GUARD_S of, a sealed window; a window beyond it passes."""
+"""The sealed benchmark windows and sequences (nceval.benchwindows; sealed log 34): a dev clip is
+admitted by its ORIGINAL ASSET and the time interval of its final cut, a rated AOM-CTC sequence
+is sealed whole, an exact duplicate is refused by hash, and anything that cannot be checked is
+refused (Astra's review of 2026-12-05: each case below passed the first version)."""
 
 import json
+import math
+import os
 
 import pytest
 
 from nceval import benchwindows
 
-SOURCE = "/videos/drone.webm"
-
 
 @pytest.fixture
 def sealed(tmp_path, monkeypatch):
-    """One sealed window: 30-50 s of SOURCE (600 frames at 30 fps), and a CTC sequence."""
-    (tmp_path / "bench.json").write_text(json.dumps({"clips": [
-        {"name": "ho_drone", "source": SOURCE, "start": 30.0, "frames": 600, "fps": 30},
-        {"name": "Ctc_1280x720", "source": None, "start": 0, "frames": 130, "fps": "60/1"}]}))
+    """A rated cut at 30-50 s of drone.webm and the rated CTC sequence Johnny_1280x720_60, with
+    the real manifests' field shapes; the sources exist on disk."""
+    videos = tmp_path / "videos"
+    videos.mkdir()
+    drone = videos / "drone.webm"
+    drone.write_bytes(b"x")
+    (tmp_path / "ours.json").write_text(json.dumps({"clips": [
+        {"name": "ho_drone", "source": str(drone), "start": 30.0, "frames": 600, "fps": 30.0,
+         "sha256": "aa" * 32, "decoded_sha256": "bb" * 32}]}))
+    (tmp_path / "ctc.json").write_text(json.dumps({"clips": [
+        {"name": "Johnny_1280x720_60", "start": 0, "frames": 130, "fps": "60/1",
+         "md5": "cc" * 16, "decoded_sha256": "dd" * 32}]}))
     monkeypatch.setattr(benchwindows, "CLIPSET_DIR", tmp_path)
-    monkeypatch.setattr(benchwindows, "MANIFESTS", ("bench.json",))
-    benchwindows.sealed_windows.cache_clear()
-    yield
-    benchwindows.sealed_windows.cache_clear()
+    monkeypatch.setattr(benchwindows, "MANIFESTS", ("ours.json", "ctc.json"))
+    monkeypatch.setattr(benchwindows, "RATED_SEQUENCES", "ctc.json")
+    benchwindows.sealed.cache_clear()
+    yield tmp_path
+    benchwindows.sealed.cache_clear()
 
 
-def dev(start, frames=150, fps=30, source=SOURCE):
-    return {"name": f"tw_{start}", "source": source, "start": start, "frames": frames, "fps": fps}
+def dev(source, start, frames=150, fps=30.0, **extra):
+    return {"name": f"tw_{start}", "source": str(source), "start": start, "frames": frames,
+            "fps": fps, **extra}
 
 
-@pytest.mark.parametrize("start", [25.0, 35.0, 49.0, 50.5, 24.5])
+@pytest.mark.parametrize("start", [25.0, 35.0, 49.0, 50.5, 24.0])
 def test_overlapping_or_too_close_is_refused(sealed, start):
-    # 150 frames = 5 s: 25-30 touches 30, 50.5 starts 0.5 s after the end, 24.5-29.5 ends 0.5 s
-    # before the start: all inside the 1 s guard
-    with pytest.raises(benchwindows.SealedWindowError):
-        benchwindows.check([dev(start)])
+    # 150 frames = 5 s (+1 frame and the rounding slack on the final cut): 24.0 ends 0.92 s
+    # before 30; 50.5 starts 0.5 s after 50
+    assert benchwindows.problems(dev(sealed / "videos/drone.webm", start))
 
 
-@pytest.mark.parametrize("start", [0.0, 23.9, 51.0, 80.0])
+@pytest.mark.parametrize("start", [0.0, 23.8, 51.0, 80.0])
 def test_window_beyond_the_guard_passes(sealed, start):
-    benchwindows.check([dev(start)])
+    assert not benchwindows.problems(dev(sealed / "videos/drone.webm", start))
 
 
-def test_other_source_and_gap(sealed):
-    benchwindows.check([dev(31.0, source="/videos/other.webm")])
-    assert benchwindows.gap(SOURCE, 60.0, 65.0) == pytest.approx(10.0)
-    assert benchwindows.gap("/videos/other.webm", 0, 5) is None
+def test_a_symlink_a_second_mount_or_a_copy_is_the_same_asset(sealed):
+    other = sealed / "mount2"
+    other.mkdir()
+    os.symlink(sealed / "videos/drone.webm", other / "drone.webm")
+    copy = sealed / "downloads" / "Drone.webm"
+    copy.parent.mkdir()
+    copy.write_bytes(b"y")
+    for source in (other / "drone.webm", copy):
+        assert benchwindows.problems(dev(source, 35.0))
 
 
-def test_ctc_sequence_windows_are_sealed_by_name(sealed):
-    assert benchwindows.conflicts("ctc:Ctc_1280x720", 1.0, 2.0)
-    assert not benchwindows.conflicts("ctc:Ctc_1280x720", 4.0, 6.0)
+def test_a_rated_ctc_sequence_is_sealed_whole_in_any_directory_and_variant(sealed):
+    # Astra's case: the rated Johnny's own metadata, as a file in an eligible class directory
+    eligible = sealed / "a3_720p"
+    eligible.mkdir()
+    for name in ("Johnny_1280x720_60.y4m", "Johnny_1920x1080_60_10bit.y4m"):
+        (eligible / name).write_bytes(b"z")
+        for start in (0.0, 1.5):  # its rated window and any other
+            assert any("rated AOM-CTC sequence" in p for p in
+                       benchwindows.problems(dev(eligible / name, start, 130, "60/1")))
+    assert benchwindows.conflicts(str(eligible / "Johnny_1280x720_60.y4m"), 5.0, 6.0)
+
+
+def test_an_exact_duplicate_is_refused_by_hash(sealed):
+    other = sealed / "videos/unrelated.webm"
+    other.write_bytes(b"w")
+    assert any("duplicate" in p for p in benchwindows.problems(
+        dev(other, 0.0, decoded_sha256="bb" * 32)))
+    assert any("duplicate" in p for p in benchwindows.problems(
+        dev(other, 0.0, source_md5="cc" * 16)))
+
+
+@pytest.mark.parametrize("bad", [{"source": None}, {"source": "/nonexistent/x.webm"},
+                                 {"start": math.nan}, {"start": -1.0}, {"start": math.inf},
+                                 {"frames": 0}, {"fps": 0}, {"fps": "nan"}])
+def test_what_cannot_be_checked_is_refused(sealed, bad):
+    entry = {**dev(sealed / "videos/drone.webm", 80.0), **bad}
+    assert benchwindows.problems(entry)
+
+
+def test_the_final_cut_counts_its_spare_and_rounding(sealed):
+    # 5.5 s stored (150 frames + spare) ending 0.95 s before the sealed window: refused, though
+    # the 5.0 s coded window alone would keep 1.45 s
+    assert benchwindows.problems(dev(sealed / "videos/drone.webm", 23.55, frames=165))
+
+
+def test_check_raises(sealed):
+    with pytest.raises(benchwindows.SealedWindowError):
+        benchwindows.check([dev(sealed / "videos/drone.webm", 35.0)])
+
+
+def test_canonical_asset_ids():
+    c = benchwindows.canonical
+    assert c("Johnny_1280x720_60.y4m") == c("Johnny_1920x1080_60") == "johnny"
+    assert c("BlueSky_360p25.y4m") == c("BlueSky_360p25_v2", True) == "bluesky"
+    assert c("ControlledBurn_1280x720p30_420", True) == "controlledburn"
+    assert c("FoodMarket2_1280x720_5994fps_10bit_420.y4m") == "foodmarket"  # KNOWN_VARIANTS
+    # an ordinary file keeps its whole stem: dates and numbers are part of a title
+    assert c("/a/2025-01-10_St._Johannes.webm") == c("/b/2025-01-10_St._Johannes.webm")
+    assert c("/a/2025-01-10_St._Johannes.webm") != c("/a/2025-01-11_Other.webm")
 
 
 def test_real_manifests_load():
-    benchwindows.sealed_windows.cache_clear()
-    windows = benchwindows.sealed_windows()
-    assert sum(len(v) for v in windows.values()) >= 97 + 100 + 34
+    benchwindows.sealed.cache_clear()
+    s = benchwindows.sealed()
+    assert sum(len(v) for v in s.windows.values()) >= 97 + 100
+    assert len(s.sequences) >= 30  # 34 rated rows; resolution variants share an asset ID
+    assert "johnny" in s.sequences

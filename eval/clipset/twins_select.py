@@ -47,6 +47,9 @@ STEP = 0.5
 #: Spare seconds after the window (build_pool.py's scene-cut margin), kept only where the guard
 #: still holds.
 SPARE = 0.5
+#: What admission adds to a cut's end (nceval.benchwindows.problems): one frame (at 20 fps or
+#: more) and the output-rate rounding slack; proposals keep the same margin.
+CUT_SLACK = 0.05 + benchwindows.ROUNDING_S
 SETS = ("devtwin_a", "devtwin_b")
 KIND_TAG = {"twin": "t", "twin150": "s", "similar": "m"}
 
@@ -72,7 +75,8 @@ def twin_starts(source: str, dur: float, length: float) -> tuple[list[float], fl
     for gap in (benchwindows.PREFERRED_GAP_S, benchwindows.GUARD_S):
         taken: list[float] = []
         for _ in range(2):
-            ok = [s for s in grid if clear(source, s, s + length + SPARE, gap, taken, length)]
+            ok = [s for s in grid
+                  if clear(source, s, s + length + SPARE + CUT_SLACK, gap, taken, length)]
             if not ok:
                 break
             # the start farthest from every sealed window and earlier twin
@@ -95,7 +99,7 @@ def twin_starts_avoiding(source: str, dur: float, length: float, taken: list[flo
     for gap in (benchwindows.PREFERRED_GAP_S, benchwindows.GUARD_S):
         out: list[float] = []
         for s in grid:
-            end = s + length + SPARE
+            end = s + length + SPARE + CUT_SLACK
             if benchwindows.conflicts(source, s, end, gap):
                 continue
             if any(s < t + taken_length + gap and t < end + gap for t in taken):
@@ -160,7 +164,7 @@ def whole_ladder(row: dict, c: dict) -> bool:
 def entry(c: dict, set_name: str, source: str, start: float, length: float, kind: str,
           gap: float, dur: float) -> dict:
     seconds = length + (SPARE if not benchwindows.conflicts(
-        source, start, start + length + SPARE, benchwindows.GUARD_S) else 0.0)
+        source, start, start + length + SPARE + CUT_SLACK, benchwindows.GUARD_S) else 0.0)
     return {"name": f"{set_name.split('_')[1][0]}{KIND_TAG[kind]}_{c['name']}", "source": source,
             "start": round(start, 2), "seconds": round(seconds, 3),
             "content_class": c["content_class"], "height": c["height"], "family": source,

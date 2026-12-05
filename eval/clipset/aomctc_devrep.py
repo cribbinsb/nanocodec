@@ -21,14 +21,38 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 import aomctc_bp3  # noqa: E402
+from nceval import benchwindows  # noqa: E402
 
 DATA_ROOT = Path.home() / "nanocodec-data"
 MAX_HEIGHT = 1080
 #: The CTC folder of each class.
 CLASSES = {"a1_4k_720p": "A1", "a3_720p": "A3", "a5_270p": "A5", "e_nonpristine": "E"}
 SETS = ("aomctc_devrep_a", "aomctc_devrep_b")
+
+
+def source_md5s(src: Path) -> dict[str, str]:
+    """{file name: MD5} from the CTC folders' own .md5 lists (checked when fetched)."""
+    out = {}
+    for listing in src.rglob("*.md5"):
+        for line in listing.read_text().splitlines():
+            parts = line.split()
+            if len(parts) == 2:
+                out[Path(parts[1].lstrip("*")).name] = parts[0].lower()
+    return out
+
+
+def usable(s: Path, md5s: dict[str, str]) -> bool:
+    """Not a rated sequence (any variant: entry 34 permits unused sequences only) and not the
+    same file as a rated clip."""
+    if benchwindows.canonical(s.name) in benchwindows.rated_sequences():
+        print(f"left out (a rated sequence): {s.name}")
+        return False
+    if md5s.get(s.name) in benchwindows.sealed().hashes:
+        print(f"left out (the same file as a rated clip): {s.name}")
+        return False
+    return True
 
 
 def ctc_class(path: Path) -> str:
@@ -41,6 +65,10 @@ def main() -> int:
     p.add_argument("src", type=Path)
     a = p.parse_args()
     sources = sorted(a.src.rglob("*.y4m"))
+    md5s = source_md5s(a.src)
+    # the split is made over every fetched sequence of at most MAX_HEIGHT lines (nothing rated is
+    # larger) and the seal is applied after, so a newly sealed sequence never moves another one
+    # between dev-A and dev-B
     by_class: dict[str, list[Path]] = {}
     for s in sources:
         header = aomctc_bp3.y4m_header(s)
@@ -52,7 +80,8 @@ def main() -> int:
     for members in by_class.values():
         for i, s in enumerate(sorted(members, key=lambda x: hashlib.sha256(x.stem.encode())
                                      .hexdigest())):
-            split[SETS[i % 2]].append(s)
+            if usable(s, md5s):
+                split[SETS[i % 2]].append(s)
     for name, members in split.items():
         out_dir = DATA_ROOT / "clips" / name
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -69,7 +98,8 @@ def main() -> int:
                           "source_kbps": round(frame_bytes * 8 * fps / 1000, 1),
                           "content_class": f"ctc_{ctc_class(s)}", "stratum": ctc_class(s),
                           "source": str(s), "start": 0.0, "family": str(s), "grade": "A",
-                          "bit_depth": h["bit_depth"], "decoded_sha256": digest, "job": {}})
+                          "bit_depth": h["bit_depth"], "decoded_sha256": digest,
+                          "source_md5": md5s.get(s.name), "job": {}})
             print(f"{name}: {s.name} -> {out.name}", flush=True)
         (DATA_ROOT / "clips" / f"{name}.json").write_text(json.dumps(
             {"name": name, "_comment": "AOM-CTC sequences the rated dataset does not use; "

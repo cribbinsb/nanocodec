@@ -1,5 +1,6 @@
-"""The representative dev sets: the one definition every dev judgement reads (owner, 2026-12-05:
-"the dev clips are not representative of the whole set ... we MUST stop this").
+"""The representative dev sets: their one definition, for the dev judgements that use them
+(owner, 2026-12-05: "the dev clips are not representative of the whole set ... we MUST stop
+this").
 
 Why: the graded dev pool came from other datasets than the published rating's, so a change could
 read -1.15 % on it and +1.7 % on the benchmark's history clips. On 2026-12-05 the L1T2 losses of
@@ -33,12 +34,21 @@ import hashlib
 import json
 from pathlib import Path
 
+import numpy as np
+
 from . import benchwindows, devclips
 from .config import load_paths
 
 CLIPSET_DIR = Path(__file__).resolve().parents[1] / "clipset"
 ACTIVE, CONFIRMATION = "a", "b"
-DEFINITIONS = {ACTIVE: CLIPSET_DIR / "devrep_a.json", CONFIRMATION: CLIPSET_DIR / "devrep_b.json"}
+DEFINITIONS = {ACTIVE: CLIPSET_DIR / "devrep_a.json",
+               CONFIRMATION: CLIPSET_DIR / "devrep_b.json"}
+#: Each set's frozen membership: clip name -> the built file's hash (`freeze` writes it; every
+#: read checks it, so a rebuilt or added clip cannot change a set silently).
+LOCKS = {ACTIVE: CLIPSET_DIR / "devrep_a.lock.json",
+         CONFIRMATION: CLIPSET_DIR / "devrep_b.lock.json"}
+#: Bootstrap resamples of the monitor's dev interval.
+BOOTSTRAP = 4000
 #: The published rating's datasets and their clip counts: the draw's dataset weights.
 RATED_MIX = {"ours": 97, "vc1k": 100, "aomctc": 34}
 
@@ -68,32 +78,68 @@ def part_entries(part: dict, clips_root: Path) -> list[dict]:
                     "dataset": part["dataset"], "clipset": part["clipset"],
                     "source": c["source"], "start": c["start"],
                     "frames": c["frames"], "stratum": c.get("stratum") or c["content_class"],
-                    **{k: c["job"][k] for k in ("twin_of", "gap_rule_s") if k in c.get("job", {})}})
+                    **{k: c[k] for k in ("sha256", "decoded_sha256", "source_md5", "asset_id")
+                       if c.get(k)},
+                    **{k: c["job"][k] for k in ("twin_of", "gap_rule_s", "asset_id")
+                       if k in c.get("job", {})}})
     return out
 
 
-def entries(which: str = ACTIVE) -> list[dict]:
-    """Every clip of a dev set, checked against the sealed windows."""
+def digest(entry: dict) -> str:
+    """A built clip's identity: its stored file's hash, else its decoded frames' hash."""
+    return entry.get("sha256") or entry.get("decoded_sha256") or ""
+
+
+def built_entries(which: str) -> list[dict]:
     root = load_paths().clips
-    out = [e for part in definition(which)["parts"] for e in part_entries(part, root)]
+    return [e for part in definition(which)["parts"] for e in part_entries(part, root)]
+
+
+def freeze(which: str) -> Path:
+    """Write the set's lock: its members as built now (after a deliberate rebuild only)."""
+    rows = built_entries(which)
+    benchwindows.check(rows)
+    LOCKS[which].write_text(json.dumps({"set": f"devrep_{which}", "clips": {
+        e["name"]: digest(e) for e in sorted(rows, key=lambda e: e["name"])}}, indent=1) + "\n")
+    return LOCKS[which]
+
+
+def entries(which: str = ACTIVE) -> list[dict]:
+    """Every clip of a dev set: exactly its lock's members as built then, each admitted by the
+    sealed-window and sequence guard (nceval.benchwindows)."""
+    out = built_entries(which)
     names = [e["name"] for e in out]
     if len(names) != len(set(names)):
         raise SystemExit(f"devrep_{which}: a clip is listed twice")
+    lock = json.loads(LOCKS[which].read_text())["clips"]
+    now = {e["name"]: digest(e) for e in out}
+    if now != lock:
+        changed = sorted(set(now) ^ set(lock)) + sorted(n for n in now if n in lock and
+                                                        now[n] != lock[n])
+        raise SystemExit(f"devrep_{which} differs from {LOCKS[which].name} ({len(changed)} clips, "
+                         f"e.g. {changed[:4]}): rebuild what the lock lists, or `freeze` after a "
+                         f"deliberate change")
     benchwindows.check(out)
     return out
 
 
-def check_disjoint() -> None:
-    """dev-A and dev-B share no clip and no window of one source file."""
-    a, b = entries(ACTIVE), entries(CONFIRMATION)
+def check_disjoint(a: list[dict] | None = None, b: list[dict] | None = None) -> None:
+    """dev-A and dev-B share no clip and no overlapping window of one original asset. (Disjoint
+    windows of one shoot are a repeat on new frames, not independent evidence.)"""
+    a = entries(ACTIVE) if a is None else a
+    b = entries(CONFIRMATION) if b is None else b
     shared = {e["name"] for e in a} & {e["name"] for e in b}
     if shared:
         raise SystemExit(f"dev-A and dev-B share {sorted(shared)[:5]}")
+    by_asset: dict[str, list[dict]] = {}
+    for y in b:
+        by_asset.setdefault(benchwindows.asset_id(y), []).append(y)
     for x in a:
-        for y in b:
-            if x["source"] == y["source"] and x["start"] < y["start"] + y["frames"] / y["fps"] \
+        for y in by_asset.get(benchwindows.asset_id(x), ()):
+            if x["start"] < y["start"] + y["frames"] / y["fps"] \
                     and y["start"] < x["start"] + x["frames"] / x["fps"]:
-                raise SystemExit(f"{x['name']} and {y['name']} overlap in {x['source']}")
+                raise SystemExit(f"{x['name']} and {y['name']} overlap in "
+                                 f"{benchwindows.asset_id(x)}")
 
 
 def quotas(available: dict[str, int], n: int) -> dict[str, int]:
@@ -107,7 +153,10 @@ def draw(n: int, seed: str | None = None, which: str = ACTIVE,
     dataset, strata (VC-1K's motion/light/environment, ours' content class) taken in turn, each
     in a seeded hash order, so a draw spreads over the strata and rotates daily."""
     seed = seed or devclips.default_seed()
-    pool = entries(which) if pool is None else pool
+    if pool is None:
+        pool = entries(which)
+        check_disjoint(*((pool, entries(CONFIRMATION)) if which == ACTIVE
+                         else (entries(ACTIVE), pool)))
     by_dataset: dict[str, dict[str, list[dict]]] = {}
     for e in pool:
         by_dataset.setdefault(e["dataset"], {}).setdefault(e["stratum"], []).append(e)
@@ -127,19 +176,20 @@ def draw(n: int, seed: str | None = None, which: str = ACTIVE,
     return out
 
 
-#: |z| of the dev-minus-history difference beyond which they DIVERGE, and beyond which a sign
-#: disagreement is a WATCH (the intervals are 95 %: se = width / 3.92).
+#: |z| of the dev-minus-history quality difference beyond which the monitor says DIVERGENT,
+#: and beyond which a sign disagreement is a WATCH (95 % intervals: se = width / 3.92). An
+#: indicator, not a calibrated test: the dev figure pools rates and the history one is a point
+#: per clip, and footage of one source is not independent.
 DIVERGE_Z, WATCH_Z = 1.96, 1.0
 
 
-def representativeness(dev: tuple[float, float, float], history: tuple[float, float, float],
-                       label: str = "") -> str:
-    """One line putting the dev-set verdict beside the history one, each (mean, low, high) in %
-    with a 95 % interval: DIVERGENT when their difference is beyond DIVERGE_Z standard errors,
-    WATCH when the signs disagree beyond WATCH_Z, else consistent. (Disjoint intervals alone are
-    too weak: 2026-12-05's -1.13 [-2.12, -0.37] against +1.72 [-0.64, +4.54] overlap, yet differ
-    by 2.0 standard errors, and the history was right.)"""
-    (dm, dl, dh), (hm, hl, hh) = dev, history
+def representativeness(dev: tuple[float, float, float, int],
+                       history: tuple[float, float, float, int], label: str = "") -> str:
+    """One line putting the dev set's QUALITY change beside the history's, each (mean, low,
+    high, clips) in dJ % with a 95 % interval, both quality only (CPU stays in the dev adoption
+    decision, never here): DIVERGENT beyond DIVERGE_Z standard errors, WATCH when the signs
+    disagree beyond WATCH_Z, else consistent."""
+    (dm, dl, dh, dn), (hm, hl, hh, hn) = dev, history
     se = (((dh - dl) / 3.92) ** 2 + ((hh - hl) / 3.92) ** 2) ** 0.5 or 1e-9
     z = (hm - dm) / se
     if abs(z) > DIVERGE_Z:
@@ -148,31 +198,39 @@ def representativeness(dev: tuple[float, float, float], history: tuple[float, fl
         flag = "WATCH"
     else:
         flag = "consistent"
-    return (f"representativeness{(' ' + label) if label else ''}: dev {dm:+.2f} "
-            f"[{dl:+.2f}, {dh:+.2f}] vs history {hm:+.2f} [{hl:+.2f}, {hh:+.2f}]: "
-            f"z {z:+.1f} {flag}")
+    return (f"representativeness{(' ' + label) if label else ''} (dJ, quality only; an "
+            f"indicator): dev {dm:+.2f} [{dl:+.2f}, {dh:+.2f}] on {dn} clips vs history "
+            f"{hm:+.2f} [{hl:+.2f}, {hh:+.2f}] on {hn} clips: z {z:+.1f} {flag}")
 
 
-def dev_verdict(result: dict, cell: str | None = None) -> tuple[float, float, float]:
-    """(mean, low, high) % of a dev judgement: pool_ab's pooled dJ, or chunk_eval's score
-    (dJ + k·dCPU: its interval is the score's) on the OVERALL or the `cell` "codec@rung" line."""
+def bootstrap(values: list[float], seed: int = 0) -> tuple[float, float, float, int]:
+    v = np.asarray(values, dtype=float)
+    rng = np.random.default_rng(seed)
+    means = rng.choice(v, (BOOTSTRAP, len(v))).mean(1)
+    return float(v.mean()), float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5)), \
+        len(v)
+
+
+def dev_verdict(result: dict, cell: str | None = None) -> tuple[float, float, float, int]:
+    """The dev judgement's quality change (dJ %, mean, 95 % bootstrap interval over clips,
+    clips): pool_ab's per-clip dJ, or chunk_eval's cells of `cell` ("codec@rung"), dJ only."""
     if "pooled" in result:
-        p = result["pooled"]
-        return p["dj_pct"], p["dj_low"], p["dj_high"]
-    line = next(r for r in result["codec_rungs"] if r["label"] == cell) if cell \
-        else result["overall"]
-    return line["score"], line["low"], line["high"]
+        return bootstrap([c["dj_pct"] for c in result["clips"].values()])
+    codec, rung = cell.split("@")
+    return bootstrap([r["dj_pct"] for r in result["rows"]
+                      if r["codec"] == codec and r["rung"] == rung])
 
 
-def history_verdict(result: dict, family: str) -> tuple[float, float, float]:
-    """(mean, low, high) of a curve check's candidate-minus-main per clip (`paired_mean`) for
-    one family (e.g. "nanocodec-h264@medium")."""
-    mean, low, high = result["families"][family]["paired_mean"]
-    return mean, low, high
+def history_verdict(result: dict, family: str) -> tuple[float, float, float, int]:
+    """A curve check's candidate-minus-main quality per clip (`paired`, dJ %) for one family
+    (e.g. "nanocodec-h264@medium"): its mean and interval (`paired_mean`), and the clips."""
+    fam = result["families"][family]
+    mean, low, high = fam["paired_mean"]
+    clips = sum(1 for row in fam["clips"].values() if row.get("paired") is not None)
+    return mean, low, high, clips
 
 
-def status(which: str) -> str:
-    rows = entries(which)
+def status(which: str, rows: list[dict]) -> str:
     counts: dict[str, int] = {}
     for e in rows:
         counts[e["dataset"]] = counts.get(e["dataset"], 0) + 1
@@ -190,6 +248,8 @@ def main(argv: list[str] | None = None) -> None:
     d.add_argument("--n", type=int, default=24)
     d.add_argument("--seed")
     d.add_argument("--set", choices=sorted(DEFINITIONS), default=ACTIVE)
+    f = sub.add_parser("freeze", help="write a set's lock after a deliberate rebuild")
+    f.add_argument("--set", choices=sorted(DEFINITIONS), required=True)
     m = sub.add_parser("monitor", help="the representativeness line of a dev result beside "
                                        "a curve check's")
     m.add_argument("--dev", type=Path, required=True, help="chunk_eval judge or pool_ab JSON")
@@ -198,14 +258,20 @@ def main(argv: list[str] | None = None) -> None:
     a = p.parse_args(argv)
     if a.cmd == "monitor":
         codec, rung = a.cell.split("@")
-        dev = json.loads(a.dev.read_text())
-        print(representativeness(dev_verdict(dev, a.cell if "codec_rungs" in dev else None),
-                                 history_verdict(json.loads(a.history.read_text()),
-                                                 f"nanocodec-{codec}@{rung}"), a.cell))
+        line = representativeness(dev_verdict(json.loads(a.dev.read_text()), a.cell),
+                                  history_verdict(json.loads(a.history.read_text()),
+                                                  f"nanocodec-{codec}@{rung}"), a.cell)
+        print(line)
+        if line.endswith("DIVERGENT"):
+            raise SystemExit(1)
+    elif a.cmd == "freeze":
+        print(f"wrote {freeze(a.set)}")
     elif a.cmd == "status":
+        sets = {w: entries(w) for w in sorted(DEFINITIONS)}
+        check_disjoint(sets[ACTIVE], sets[CONFIRMATION])
         for which in sorted(DEFINITIONS):
-            if DEFINITIONS[which].exists():
-                print(status(which))
+            print(status(which, sets[which]))
+        print("dev-A and dev-B: disjoint")
     else:
         for e in draw(a.n, a.seed, a.set):
             print(f"{e['dataset']:7s} {e['stratum']:22s} {e['name']}")

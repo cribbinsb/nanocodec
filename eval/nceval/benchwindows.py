@@ -1,21 +1,34 @@
-"""The benchmark's sealed WINDOWS: dev material may come from a benchmark clip's source file,
-never from the window the benchmark codes (owner, 2026-12-05: "find different non-overlapping
-periods in larger original clips, or similar clips instead"; docs/results/sealed-log.md 34).
+"""The benchmark's sealed WINDOWS and SEQUENCES: what a dev clip may never come from (owner,
+2026-12-05: "find different non-overlapping periods in larger original clips, or similar clips
+instead"; docs/results/sealed-log.md 34).
 
-The rule: a dev window [start, end) of a source file is refused when it comes within GUARD_S of
-any sealed window of the same file (the benchmark's, and every earlier held-out or measurement
-cut of it). PREFERRED_GAP_S is the gap the dev-set builders keep where the source is long enough.
-Only the manifests' source paths, start times and lengths are read here: never a clip, never a
-result, so this module is allowed to name the release-only sets (tools/ci/check_sealed_sets.py).
+The rule, by stable ORIGINAL ASSET, not by path:
 
-The graded pool's own rule (nceval.pool: a whole source family of a sealed set stays out) is
-unchanged; this module admits the dev sets (nceval.devsets), whose clips are cut from those
-families' sources outside the sealed windows.
+  - every source is known by its asset ID (`asset_id`): the canonical name of the original
+    (the file's stem without resolution, rate, bit-depth or version tokens, lower case, so a
+    symlink, a second mount, a downloaded copy or a CTC resolution variant of one original all
+    map to one ID), or the reviewed `asset_id` an entry carries for an alternate encode or an
+    excerpt whose frame zero moved (KNOWN_VARIANTS lists the ones found so far);
+  - a rated AOM-CTC sequence is sealed WHOLE: no window of any variant of it is dev material
+    (entry 34 permits unused sequences only);
+  - any other sealed cut seals its window of its asset: a dev window [start, end) is refused
+    when it comes within GUARD_S of it, measured on the FINAL cut (its frames over its frame
+    rate, plus one frame and ROUNDING_S for a rounded output rate);
+  - an exact duplicate is refused by hash: an entry whose decoded or source hash equals a sealed
+    one's;
+  - it fails closed: an entry without a finite, non-negative start, a positive frame count and
+    frame rate, or a source file that exists, is refused.
+
+Only the manifests' names, source paths, times and hashes are read here, never a clip, so this
+module may name the release-only sets (tools/ci/check_sealed_sets.py). The graded pool's own rule
+(nceval.pool: a whole source family of a sealed set stays out) is unchanged.
 """
 
 from __future__ import annotations
 
 import json
+import math
+import re
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
@@ -27,34 +40,128 @@ CLIPSET_DIR = Path(__file__).resolve().parents[1] / "clipset"
 MANIFESTS = ("heldout_2026-11-23b-bp4.manifest.json", "heldout_2026-11-23b.manifest.json",
              "heldout_2026-11-23.json", "vc1k_2026-11-18-bp4.manifest.json", "vc1k.json",
              "aomctc_bp3.manifest.json", "independent.json", "independent_long.json")
+#: The manifest whose sequences are sealed whole (entry 34: only unused sequences are dev
+#: material), and the rated "ours" manifest the twins are made from.
+RATED_SEQUENCES = "aomctc_bp3.manifest.json"
+RATED_OURS = "heldout_2026-11-23b-bp4.manifest.json"
 #: The least gap between a dev window and a sealed one (s): non-overlapping, one second apart.
 GUARD_S = 1.0
 #: The gap kept where the source allows it (owner, 2026-12-05).
 PREFERRED_GAP_S = 10.0
+#: Slack for a rounded output frame rate (build_pool.py stores fps to 3 decimals): an end time
+#: may be off by this much over a few hundred frames.
+ROUNDING_S = 0.05
+#: Name tokens that mark a resolution, rate, bit depth, chroma format or version, not the
+#: original: the asset ID is the stem up to the first of them.
+_VARIANT_TOKEN = re.compile(r"^(\d+x\d+p?\d*|\d+p\d*|\d+fps|\d+p?\d*fps|\d+bit|420p?|444|sdr|hdr|"
+                            r"v\d+|\d{2,3}|\d{4}|\d+p)$", re.IGNORECASE)
+#: Reviewed variants that the name rule cannot see (alternate encodes, edits, crops): asset ID
+#: -> the original's asset ID.
+KNOWN_VARIANTS = {
+    # AOM CTC A1 FoodMarket2 and A2 FoodMarket: footage of the same market shoot (Netflix);
+    # treated as one asset, conservatively
+    "foodmarket2": "foodmarket",
+}
+
+
+#: Raw sequence files (CTC and derf conventions): their names carry size, rate and version
+#: tokens, which the asset ID drops.
+SEQUENCE_SUFFIXES = (".y4m", ".yuv", ".yuv.zst")
+
+
+def canonical(name: str, sequence: bool | None = None) -> str:
+    """The asset ID of a file or sequence name (module doc). A raw sequence's name (or a bare
+    name: a CTC manifest row) drops its first size/rate/bit-depth/version token and what follows;
+    any other file keeps its whole stem (Wikimedia titles, dataset IDs carry dates and numbers
+    that are part of the name). Spaces, dashes and underscores are one separator."""
+    base = Path(name).name
+    if sequence is None:
+        sequence = base.endswith(SEQUENCE_SUFFIXES) or "." not in base
+    for ext in (".yuv.zst", ".y4m", ".yuv", ".mp4", ".webm", ".mkv", ".mov", ".ogv", ".avi",
+                ".mpg", ".mpeg", ".m4v", ".ts"):
+        if base.lower().endswith(ext):
+            base = base[: -len(ext)]
+            break
+    tokens = []
+    for t in re.split(r"[_\- ]+", base):
+        if sequence and tokens and _VARIANT_TOKEN.match(t):
+            break
+        tokens.append(t.lower())
+    key = "_".join(t for t in tokens if t)
+    return KNOWN_VARIANTS.get(key, key)
+
+
+def asset_id(entry: dict) -> str | None:
+    """An entry's asset: its reviewed `asset_id`, else its source file's canonical name (a CTC
+    manifest row without a source: its sequence name)."""
+    if entry.get("asset_id"):
+        return str(entry["asset_id"])
+    if entry.get("source"):
+        return canonical(str(entry["source"]))
+    return canonical(entry["name"], sequence=True) if entry.get("name") else None
+
+
+def frame_rate(value) -> float:
+    try:
+        return float(Fraction(str(value)))
+    except (ValueError, ZeroDivisionError):
+        return math.nan
+
+
+def window_length(clip: dict) -> float:
+    """A cut's length in seconds: frames over frame rate, else its `seconds` (NaN: unknown)."""
+    if clip.get("frames") and clip.get("fps"):
+        return clip["frames"] / frame_rate(clip["fps"])
+    return float(clip.get("seconds") or math.nan)
 
 
 @dataclass(frozen=True)
 class Window:
-    source: str
+    asset: str
     start: float
     end: float
     manifest: str
 
 
-def window_length(clip: dict) -> float:
-    """A cut's length in seconds: frames over frame rate, else its `seconds`."""
-    if clip.get("frames") and clip.get("fps"):
-        return clip["frames"] / float(Fraction(str(clip["fps"])))
-    return float(clip.get("seconds") or 0.0)
+@dataclass(frozen=True)
+class Sealed:
+    windows: dict[str, tuple[Window, ...]]
+    sequences: frozenset[str]
+    hashes: frozenset[str]
 
 
-def source_key(clip: dict) -> str | None:
-    """The file a cut came from: its source path, or (a CTC sequence, no local source) its name."""
-    return clip.get("source") or (f"ctc:{clip['name']}" if clip.get("name") else None)
+def manifest_clips(name: str) -> list[dict]:
+    data = json.loads((CLIPSET_DIR / name).read_text())
+    return [c for c in (data["clips"] if isinstance(data, dict) else data) if isinstance(c, dict)]
 
 
-#: The rated "ours" set's manifest: its clips' windows are what dev twins stay clear of.
-RATED_OURS = "heldout_2026-11-23b-bp4.manifest.json"
+@lru_cache(maxsize=1)
+def sealed() -> Sealed:
+    """The sealed windows by asset, the sealed whole sequences and the sealed hashes."""
+    windows: dict[str, list[Window]] = {}
+    hashes: set[str] = set()
+    for name in MANIFESTS:
+        for clip in manifest_clips(name):
+            hashes |= {str(clip[k]) for k in ("sha256", "decoded_sha256", "md5") if clip.get(k)}
+            asset = asset_id(clip)
+            if asset is None:
+                continue
+            start = float(clip.get("start") or 0.0)
+            length = window_length(clip)
+            end = start + length if math.isfinite(length) else math.inf
+            windows.setdefault(asset, []).append(Window(asset, start, end, name))
+    sequences = frozenset(asset_id(c) for c in manifest_clips(RATED_SEQUENCES))
+    return Sealed({k: tuple(sorted(v, key=lambda w: w.start)) for k, v in windows.items()},
+                  sequences, frozenset(hashes))
+
+
+def sealed_windows() -> dict[str, tuple[Window, ...]]:
+    return sealed().windows
+
+
+def rated_sequences() -> frozenset[str]:
+    """The asset IDs of the rated AOM-CTC sequences (sealed whole)."""
+    return sealed().sequences
 
 
 def rated_ours_windows() -> list[dict]:
@@ -62,58 +169,66 @@ def rated_ours_windows() -> list[dict]:
     eval/clipset/twins_select.py makes twins of. Manifest fields only, never a clip."""
     keys = ("name", "source", "start", "frames", "fps", "width", "height", "content_class",
             "family")
-    return [{k: c.get(k) for k in keys}
-            for c in json.loads((CLIPSET_DIR / RATED_OURS).read_text())["clips"]]
-
-
-@lru_cache(maxsize=1)
-def sealed_windows() -> dict[str, tuple[Window, ...]]:
-    """{source: its sealed windows}, from MANIFESTS (every one must exist)."""
-    by_source: dict[str, list[Window]] = {}
-    for name in MANIFESTS:
-        data = json.loads((CLIPSET_DIR / name).read_text())
-        for clip in data["clips"] if isinstance(data, dict) else data:
-            key = source_key(clip)
-            if key is None:
-                continue
-            start = float(clip.get("start") or 0.0)
-            by_source.setdefault(key, []).append(
-                Window(key, start, start + window_length(clip), name))
-    return {k: tuple(sorted(v, key=lambda w: w.start)) for k, v in by_source.items()}
+    return [{k: c.get(k) for k in keys} for c in manifest_clips(RATED_OURS)]
 
 
 def conflicts(source: str, start: float, end: float, guard: float = GUARD_S) -> list[Window]:
-    """The sealed windows of `source` that [start, end) comes within `guard` seconds of."""
-    return [w for w in sealed_windows().get(source, ())
+    """The sealed windows of `source`'s asset that [start, end) comes within `guard` s of (a
+    rated sequence: every window)."""
+    asset = canonical(source)
+    if asset in rated_sequences():
+        return [Window(asset, 0.0, math.inf, RATED_SEQUENCES)]
+    return [w for w in sealed_windows().get(asset, ())
             if start < w.end + guard and w.start < end + guard]
 
 
 def gap(source: str, start: float, end: float) -> float | None:
-    """The distance (s) from [start, end) to the nearest sealed window of `source` (None: the
-    source has none); negative when they overlap."""
-    windows = sealed_windows().get(source, ())
+    """The distance (s) from [start, end) to the nearest sealed window of `source`'s asset
+    (None: the asset has none); negative when they overlap."""
+    windows = sealed_windows().get(canonical(source), ())
     if not windows:
         return None
     return min(max(w.start - end, start - w.end) for w in windows)
 
 
 class SealedWindowError(RuntimeError):
-    """A dev clip's window touches a sealed benchmark window."""
+    """A dev clip touches a sealed benchmark window or sequence, or cannot be checked."""
+
+
+def problems(entry: dict) -> list[str]:
+    """Why `entry` (a dev clip: name, source, start, frames, fps; optional asset_id and hashes)
+    may not be dev material; empty when it may."""
+    name = entry.get("name", "?")
+    source = entry.get("source")
+    if not source:
+        return [f"{name}: no source: refused (fail closed)"]
+    if not Path(source).exists():
+        return [f"{name}: source {source} does not exist: refused (fail closed)"]
+    start = entry.get("start")
+    fps = frame_rate(entry.get("fps"))
+    frames = entry.get("frames")
+    if not (isinstance(start, (int, float)) and math.isfinite(start) and start >= 0):
+        return [f"{name}: start {start!r} is not a finite non-negative time: refused"]
+    if not (isinstance(frames, int) and frames > 0 and math.isfinite(fps) and fps > 0):
+        return [f"{name}: frames {frames!r} / fps {entry.get('fps')!r} invalid: refused"]
+    out = []
+    asset = asset_id(entry)
+    if asset in rated_sequences():
+        out.append(f"{name}: {asset} is a rated AOM-CTC sequence (sealed whole)")
+    for key in ("sha256", "decoded_sha256", "md5", "source_md5"):
+        if entry.get(key) and str(entry[key]) in sealed().hashes:
+            out.append(f"{name}: its {key} equals a sealed clip's (an exact duplicate)")
+    # the final cut: its frames at its rate, one frame and the rounding slack longer
+    end = start + frames / fps + 1 / fps + ROUNDING_S
+    for w in sealed_windows().get(asset, ()):
+        if start < w.end + GUARD_S and w.start < end + GUARD_S:
+            out.append(f"{name}: {start:.2f}-{end:.2f} s of asset {asset} is within {GUARD_S} s "
+                       f"of {w.manifest}'s {w.start:.2f}-{w.end:.2f} s")
+    return out
 
 
 def check(entries: list[dict]) -> None:
-    """Refuse any entry whose (`source`, `start`, length) comes within GUARD_S of a sealed
-    window. Entries without a source (no file of a sealed set) pass."""
-    bad = []
-    for e in entries:
-        if not e.get("source"):
-            continue
-        start = float(e.get("start") or 0.0)
-        hits = conflicts(e["source"], start, start + window_length(e))
-        if hits:
-            bad.append(f"{e['name']}: {start:.1f}-{start + window_length(e):.1f} s of "
-                       f"{e['source']} is within {GUARD_S} s of {hits[0].manifest}'s "
-                       f"{hits[0].start:.1f}-{hits[0].end:.1f} s")
+    """Refuse the list when any entry has `problems`."""
+    bad = [p for e in entries for p in problems(e)]
     if bad:
-        raise SealedWindowError("dev windows overlapping sealed benchmark windows:\n  " +
-                                "\n  ".join(bad))
+        raise SealedWindowError("dev clips that are not dev material:\n  " + "\n  ".join(bad))

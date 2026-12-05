@@ -32,7 +32,23 @@ def test_draw_is_seeded_and_rotates():
 
 
 def test_representativeness_flags_divergence():
-    # 2026-12-05, chunk 1 at H.264 medium: overlapping intervals, 2.0 standard errors apart
-    assert "DIVERGENT" in devsets.representativeness((-1.13, -2.12, -0.37), (1.72, -0.64, 4.54))
-    assert "WATCH" in devsets.representativeness((-0.27, -0.75, 0.20), (1.72, -0.64, 4.54))
-    assert "consistent" in devsets.representativeness((1.2, 0.1, 2.3), (1.7, 0.2, 3.1))
+    # 2026-12-05, chunk 1 at H.264 medium (dJ on both sides): overlapping intervals, 2 standard
+    # errors apart
+    assert "DIVERGENT" in devsets.representativeness((-1.13, -2.12, -0.37, 38),
+                                                     (1.72, -0.64, 4.54, 30))
+    assert "WATCH" in devsets.representativeness((-0.27, -0.75, 0.20, 171), (1.72, -0.64, 4.54, 30))
+    assert "consistent" in devsets.representativeness((1.2, 0.1, 2.3, 50), (1.7, 0.2, 3.1, 30))
+
+
+def test_monitor_compares_quality_only():
+    # a CPU-only change: the score moves, dJ does not; the monitor reads dJ
+    rows = [{"codec": "h264", "rung": "medium", "dj_pct": 0.0, "score": 5.0, "clip": f"c{i}"}
+            for i in range(20)]
+    mean, low, high, n = devsets.dev_verdict({"rows": rows}, "h264@medium")
+    assert (mean, low, high, n) == (0.0, 0.0, 0.0, 20)
+    history = {"families": {"nanocodec-h264@medium": {
+        "paired_mean": [0.1, -0.5, 0.7],
+        "clips": {"a": {"paired": 0.2}, "b": {"paired": 0.0}, "c": {}}}}}
+    assert devsets.history_verdict(history, "nanocodec-h264@medium") == (0.1, -0.5, 0.7, 2)
+    assert "consistent" in devsets.representativeness(
+        (mean, low, high, n), devsets.history_verdict(history, "nanocodec-h264@medium"))

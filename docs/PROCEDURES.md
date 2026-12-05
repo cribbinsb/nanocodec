@@ -1778,7 +1778,10 @@ day: under the dev tool's own conditions those history clips give the same losse
 that also fail (otw portrait crowd +10/+16, VC-1K slow outdoor +5..+9). The record:
 `~/nanocodec-data/scratch/repr-set/` (twins-, test-i-, neighbours-, wholepool-*.json).
 
-**The definition (`eval/nceval/devsets.py`, the one module every dev judgement reads).** Two
+**The definition (`eval/nceval/devsets.py`: the one definition of the dev sets; its callers
+today are the dev-set chunk_eval runner and the selector's training data, and chunk_eval takes
+`--definition {a,b}` from it once this lands; the graded-pool screens, `nceval.quick` and
+pool_ab, still draw the graded pool until they are moved).** Two
 disjoint sets mirror the three rated datasets: dev-A (`eval/clipset/devrep_a.json`, ACTIVE:
 tools judge on it) and dev-B (`devrep_b.json`, CONFIRMATION: a result is confirmed there before
 it lands; nothing is tuned on it). Each definition lists built clip sets
@@ -1795,21 +1798,37 @@ it lands; nothing is tuned on it). Each definition lists built clip sets
 - **AOM-CTC (34 rated):** CTC sequences the rated set does not use (A1 720p, A3/A5 10-bit, E),
   converted as the benchmark converts (`eval/clipset/aomctc_devrep.py`).
 
-`python3 -m nceval.devsets status` lists each set; `draw --n N [--seed DAY]` gives the day's
-draw (datasets in the rated mix 97 : 100 : 34, strata in turn, rotating daily).
-The representativeness monitor is the line every evaluation prints beside its verdict
-(`python3 -m nceval.devsets monitor --dev JUDGE.json --history CURVECHECK.json --cell
-h264@medium`; `devsets.representativeness`): the dev verdict and the history (curve-check)
-verdict with their 95 % intervals and the z of their difference, DIVERGENT beyond 1.96 standard
-errors, WATCH when the signs disagree beyond 1.0. On 2026-12-05 it reads chunk 1's dev -1.13 vs
-history +1.72 as z +2.0 DIVERGENT, and the whole pool's -0.27 as WATCH. A DIVERGENT line stops an
-adoption until the cause is named.
+`python3 -m nceval.devsets status` lists each set and checks that dev-A and dev-B are disjoint
+(no clip, no overlapping window of one original asset; disjoint windows of one shoot are a
+repeat on new frames, not independent evidence); `draw --n N [--seed DAY]` gives the day's draw
+(datasets in the rated mix 97 : 100 : 34, strata in turn, rotating daily) and runs the same
+check. Membership is frozen: `eval/clipset/devrep_<a|b>.lock.json` lists each clip and its built
+file's hash, every read refuses a set that differs from its lock, and `devsets freeze --set X`
+rewrites a lock only after a deliberate rebuild (in the same commit as the reason).
 
-**The seal is by window, not by family, for these sets** (owner decision, sealed log 34):
-`eval/nceval/benchwindows.py` refuses any dev clip whose window comes within `GUARD_S` (1 s) of a
-sealed window of the same source (the rated sets, the earlier held-out draws, the independent
-sets); `devsets.entries` applies it to every clip. The graded pool's own whole-family rule
-(`nceval.pool`) is unchanged.
+**Who runs the representativeness monitor, and what it means.** The agent that runs a dev
+adoption evaluation (today: a chunk_eval arm on a dev set; `--definition` once chunk_eval takes
+it) runs the history curve check for the same build pair and prints
+`python3 -m nceval.devsets monitor --dev JUDGE.json --history CURVECHECK.json --cell
+h264@medium` beside its verdict. The monitor compares QUALITY with quality (dJ on both sides,
+with each side's clip count); the CPU-inclusive score stays the dev adoption decision and never
+enters it. It exits 1 on DIVERGENT (beyond 1.96 standard errors); a DIVERGENT or WATCH line goes
+to the coordinator with the verdict, and the adoption waits until the coordinator names the
+cause. It is an indicator, not a calibrated test: the dev figure pools a ladder of rates per clip,
+the history one is a point per clip, and footage of one source is not independent. On 2026-12-05
+it reads chunk 1's dev dJ -1.13 on 7 clips vs history +1.72 on 22 as z +2.0 DIVERGENT, the whole
+pool's -0.27 as WATCH, and dev-A's +0.56 on 175 clips as consistent.
+
+**The seal is by original asset and window, not by family, for these sets** (owner decision,
+sealed log 34; `eval/nceval/benchwindows.py`, applied by `devsets.entries` to every clip and by
+the builders at selection): a source is known by its asset ID (the original's canonical name, so
+a symlink, a second mount, a downloaded copy or a CTC resolution variant is one asset; reviewed
+alternate edits in `KNOWN_VARIANTS` or an entry's `asset_id`); a rated AOM-CTC sequence is sealed
+whole; any other sealed cut seals its window, and a dev clip's FINAL cut (its stored frames at its
+rate, plus a frame and the rate-rounding slack) must keep 1 s from it; a decoded or source hash
+equal to a sealed one is refused; a clip without a source file that exists, or without finite
+non-negative timing, is refused. The graded pool's own whole-family rule (`nceval.pool`) is
+unchanged.
 
 **Sizing a verdict to see a tail.** A tail that hits one clip in N is missed by a draw of n
 clips with probability (1 - 1/N)^n. Measured on chunk 1's L1T2 (whole graded pool, H.264 medium,
