@@ -83,3 +83,38 @@ cheaply in its skip runs, so the fast path repeats main's decision with dearer m
 170 instructions a macroblock against 0.3 % of a T2 frame = ~8 a macroblock. Per-macroblock
 evidence cannot reach that budget; reaching it needs the fast path to replace main's ordinary
 offer on these blocks rather than run before it (a design change for the owner).
+
+## Replace design (owner decision 2026-12-05: one skip decision, not two)
+
+Brief: the fast path's test replaces main's early-skip offer (`decision.early_skip`) on the
+blocks it covers; skip runs stay, fed by the one test; moving candidates in the same test.
+
+**Step 1 (rebase).** Rebased onto main 9af6fdda1 (clean; one clippy fix in the test,
+9e0163c4c). Clippy and workspace tests pass; preset_identity (`--strip-metadata`) main vs
+9e0163c4c: 387/387 identical.
+
+**Step 2 (audit).** A shadow audit (uncommitted diagnostic,
+`~/nanocodec-data/scratch/fastpath-h264/audit/`: `skip_audit.rs` + `run_audit.py`) asks
+every macroblock of a skip-run coding, in coding order on the real path's state, both
+verdicts: main's offer (run join: scene flag or search bypass, then the SAD / frequency
+test at the zero vector; where the join is not offered, the leaf's moving candidate) and
+the fast path's (eligibility, neighbours, skip vector, stored / sample luma and chroma).
+The audit changes no stream (checked per clip). H.264 veryfast, 60 frames, rung 800
+(mot20: 474 kbps, its source cap), `decision.refined_skip=1`, macroblock counts:
+
+| clip | old zero accepts | fast accepts | both | old only (inelig / neighb / rule off / chroma+luma) | fast only | old moving accepts |
+|---|---|---|---|---|---|---|
+| quick:crowd_mot17_09 | 73,451 | 34,597 | 27,648 | 45,803 (31,786 / 1,910 / 12,107 / 0) | 6,949 | 3,497 |
+| pool_crowd_mot20_02_540p | 37,715 | 30,917 | 22,426 | 15,289 (12,898 / 1,981 / 378 / 32) | 8,491 | 6,363 |
+| pool_ducks_take_off_pristine | 0 | 0 | 0 | 0 | 0 | 0 |
+| fit_static_otw283 | 177,040 | 185,327 | 172,789 | 4,251 (2,335 / 1,369 / 0 / 547) | 12,538 | 31 |
+| main:static_otw_homes390 | 65,789 | 87,912 | 50,520 | 15,269 (13,680 / 1,481 / 0 / 108) | 37,392 | 30 |
+
+"Rule off": frames where the refined rule is not read (off the reference or a moving
+camera) but main's scene-flag gate still offers. The refined rule's terms: raising
+`analysis.refined_step` to 0.6 or 1.0 changes nothing measurable (the step term does not
+bind here); dropping the luma and drift terms (`refined_luma=0`, `refined_drift=1`) halves
+crowd17's ineligible old accepts (31,786 -> 13,771) but nearly doubles homes390's fast
+accepts (87,912 -> 164,511), most of them blocks main's own test refuses.
+The three history clips (vcd2_38ab396, st_johannes, hustadvika) are in a sealed set: the
+audit cannot read them; they come through the curve check (step 4).
