@@ -8,11 +8,26 @@ showed two speed losses on both chips:
   with BD-J 1.07 better.
 - VP9 fast: 137 / 98 fell to 126 / 92 (-7.8 % / -6.1 %), with BD-J 2.85 better.
 
-Both losses arrived between 12-02 and 12-03 (history commit 91960d8a7).
+Both losses were already visible by 12-03 (history commit 91960d8a7): AV1 medium 97.20 to
+92.04 on c8i and 79.68 to 74.55 on c8g, VP9 fast 136.69 to 125.16 on c8i. AV1 medium then fell
+further on 12-04 (92.04 to 91.11 on c8i, 74.55 to 73.54 on c8g). The history report confirms
+these endpoint speeds and the BD-J point differences.
 
-**The finding.** The losses are not waste. Almost all of the extra instructions come from
-setting changes that passed the front gate, plus two analysis changes the owner ordered. One
-exact cut was found and landed: c8be11928 (VP9 border reads, below).
+**The finding (what is and is not established).**
+
+- In the bisected interval (bc39d6fb2..91960d8a7), selected analysis and settings changes
+  explain most of the net instruction increase on the moving diagnostic clip.
+- The static AV1 clip moves the other way (-1.3 % then -3.1 %).
+- Part of the later range (91960d8a7..06a99aa47) is not bisected.
+- The edge-copy cut, c8be11928 (VP9 border reads, below), is a demonstrated instance of
+  avoidable work.
+- Two instruction counts on the PC cannot bound a throughput average across the benchmark
+  corpus on two other CPUs. Even numerically, both VP9 diagnostic instruction increases to
+  12-04 (+16.4 % moving, +14.2 % static) exceed the magnitude of the reported throughput loss
+  (-7.8 % / -6.1 %).
+- So this note does not show that the benchmark losses are not waste, and it does not explain
+  the benchmark slowdown by itself.
+- The fast loops below are ranking only, never adoption evidence.
 
 ## How it was measured
 
@@ -24,16 +39,17 @@ exact cut was found and landed: c8be11928 (VP9 border reads, below).
 - Per-function figures: callgrind through `frame_cost.py --remote`, 60 frames, mean per
   inter frame (the first 5 inter frames are left out).
 
-These are instruction counts, not time. Two named clips are diagnosis only, not evidence.
+These are instruction counts, not time. Two named clips are diagnosis only, not evidence, and
+the fast loops further down are ranking only, never adoption evidence.
 
 | Instructions | moving clip | static clip |
 |---|---|---|
 | AV1 medium: bc39d6fb2 → 91960d8a7 → 06a99aa47 | 8.918G → 10.625G (+19.1 %) → 11.061G (+24.0 %) | 12.624G → 12.460G (-1.3 %) → 12.236G (-3.1 %) |
 | VP9 fast: same commits | 7.196G → 8.280G (+15.1 %) → 8.378G (+16.4 %) | 6.168G → 6.671G (+8.2 %) → 7.041G (+14.2 %) |
 
-Byte counts barely move, so the instructions do show the loss on moving content. On the static
-clip AV1 goes the other way. The benchmark's -6 % to -8 % is a mix over the pool, which these
-two clips only bracket.
+Byte counts barely move. On the static clip AV1 goes the other way. The benchmark's -6 % to
+-8 % is a throughput average over the pool on two other CPUs; two instruction counts on the PC
+do not bound it (see the finding above).
 
 ## Bisect (first parent, bc39d6fb2..91960d8a7)
 
@@ -70,7 +86,7 @@ moving clip and +0.681G (+5.7 %) on the static clip. Some commit in 91960d8a7..2
 - The VP9 12-04 rise on the static clip (+0.37G) is not bisected. c5c1834a6 accounts for
   +0.10G of it.
 
-## Per function: more work, not costlier work
+## Per function: where the instructions moved
 
 **81c79b7a3, AV1 medium, moving clip.** Inter frames cost +8.41 %; the streams differ; bytes go
 from 166,965 to 166,841.
@@ -79,8 +95,13 @@ from 166,965 to 166,841.
   8-wide `put_taps` +313k, `compensable_share` +266k, `code_block` +254k, `measure_four`
   +242k, `measure` +217k, `rank_cached_exact` +209k, `plan_node` +201k.
 - Shrank: the 16-wide variance and MC kernels (-244k, -232k).
-- Reading: the encoder searches and codes more, smaller blocks. This is a change in decisions,
-  not the same work costing more. Analysis-side growth is only about 0.5M per frame (~0.8 %).
+- Reading: 8-wide kernel instruction totals rose and 16-wide totals fell. That establishes a
+  shift in where the work was spent, and is consistent with more small-block search or coding.
+  It is a diagnosis, not an observed count: more candidate trials on the same committed
+  partitions, a different mix of filter phases, or a changed cost per call would also move
+  these totals, and similar byte counts do not distinguish them. "Splits deeper" needs a
+  final-leaf histogram, and "not costlier work" needs call counts with instructions per call;
+  neither was taken. Analysis-side growth is only about 0.5M per frame (~0.8 %).
 
 **eb8f662d6, VP9 fast, moving clip.** Inter frames cost +14.0 %.
 
@@ -88,7 +109,9 @@ from 166,965 to 166,841.
   `cheapest_inter_mode` +259k, `plan_node` +212k.
 - Shrank: coefficient cost, coefficient writing and the inverse transform, together about
   -1.3M.
-- Reading: the regular settings do more sub-pel search and code fewer coefficients.
+- Reading: the regular settings are consistent with more sub-pel search and fewer coded
+  coefficients. The coefficient-cost and coefficient-writing drop is a total, not a measured
+  count of coefficients, so this inference carries the same caveat as the AV1 one above.
 
 **3729739e7, AV1 medium.** Inter frames cost +6.75 %. `forward_64` +758k, `forward_32` +749k,
 `quantize_words` +488k and trellis +402k: transforms that the pre-transform skip used to avoid.
@@ -99,18 +122,24 @@ about +0.5M).
 
 ## The trades: fast loops of reverting each one
 
-Free local fast loops on main 555a79838: 16 clips, instructions, ranking only (never an
-adoption). Score = dJ + k·dCPU.
+Five free local fast loops of reverting each setting, on main 555a79838: 16 clips,
+instructions, ranking only (never adoption evidence). Score = dJ + k·dCPU. They are separate
+from the earlier landing screens in the last column, which used the sized screen. The fast
+loops give no reason to replace the previously screened settings, but do not independently
+settle adoption.
 
 | Revert | dJ | instructions | score | What the landing commit recorded |
 |---|---|---|---|---|
-| AV1 medium `av1.pre_tx_skip=1` | +1.47 % | -5.17 % | +0.74 [-0.37, +1.73], worse | dJ -1.37 %, dCPU +5.79 %, score -0.56 |
+| AV1 medium `av1.pre_tx_skip=1` | +1.47 % | -5.17 % | +0.74 [-0.37, +1.73], point estimate worse, interval spans zero | dJ -1.37 %, dCPU +5.79 %, score -0.56 |
 | AV1 medium `layers.propagation=0` | +1.50 % | -1.80 % | +1.24 [+0.24, +2.41], worse | dJ -0.87 %, dCPU +2.00 %, score -0.59 |
 | VP9 fast: overlay back, `rd_trim_block=0` | +3.34 % | -9.43 % | +1.71 [+0.24, +2.86], worse | dJ -2.92 %, dCPU +9.43 %, score -1.29 |
 | VP9 fast `planner.split_selector=0` | +1.38 % | -1.21 % | +1.18 [+0.17, +2.20], worse | dJ -2.35 %, dCPU +3.01 %, score -1.83 |
-| VP9 fast `rate.prekey_quiet=0` | +0.06 % | -0.76 % | -0.07 [-0.47, +0.31], noise | dJ -0.41 %, dCPU +1.57 %, score -0.14 [-0.42, +0.12] (`--unify`) |
+| VP9 fast `rate.prekey_quiet=0` | +0.06 % | -0.76 % | -0.07 [-0.47, +0.31], noise | dJ -0.41 %, dCPU +1.57 %, score -0.14 [-0.42, +0.12] (`--unify`); this is the screen of the three-setting key-rate bundle in e3e58ee8b, not of `rate.prekey_quiet` alone |
 
-Reverting any of the first four loses on the score, so they stay.
+In the first four rows the reversal point estimate is worse, but only the interval for AV1
+`layers.propagation`, VP9 overlay and VP9 `split_selector` excludes zero; AV1 pre-transform
+skip's interval spans zero. Only the `rate.prekey_quiet` fast loop (last row, left columns)
+isolates that setting; the landing figure beside it is for the whole bundle.
 
 81c79b7a3 and 0195463b8 were landed on correctness gates by the owner's order; neither has a
 single setting to revert. For 174319cec the landing screen at medium read dJ -0.47 %,
@@ -118,19 +147,22 @@ dCPU +0.95 %, score -0.33 [-0.86, +0.25].
 
 ## Open items
 
-1. **`rate.prekey_quiet` at VP9 fast: no gain shown.** It landed under the `--unify` allowance
-   (upper bound +0.12), not as a front improvement. It costs +11 % instructions on the static
-   clip, and the fast loop shows nothing for it. The owner decides whether to screen reverting
-   it.
-2. **81c79b7a3's +6.6 % on AV1 medium moving content has no quality figure.** The encoder now
-   splits deeper; this may be a threshold calibration of the recon-based analysis. It needs a
-   quality figure before it can be called waste or a gain.
+1. **`rate.prekey_quiet` at VP9 fast: isolated lever still open.** The bundle landed under the
+   `--unify` allowance (upper bound +0.12), not as a front improvement; that screen covered the
+   three e3e58ee8b settings together. The isolated setting costs +11 % instructions on the
+   static clip, and only its own reversal fast loop (ranking only) isolates it: it shows
+   nothing for it. The owner decides whether to screen reverting it.
+2. **81c79b7a3's +6.6 % on AV1 medium moving content has no quality figure.** The kernel
+   totals are consistent with more small-block search or coding (see the per-function
+   section; not a leaf histogram); this may be a threshold calibration of the recon-based
+   analysis. It needs a quality figure before it can be called waste or a gain.
 
 ## Landed: c8be11928 (exact)
 
 **The problem.** VP9 inter prediction read the reference border in place only when the whole
 plane's coded size equalled its visible size. At 540p (coded height 544), and at widths that
-are not a multiple of 8, every block touching any picture edge built a copied window instead.
+are not a multiple of 8, every block whose tap window crosses the visible edge built a copied
+window instead.
 That copy was about 2.2 % of VP9 fast's inter-frame instructions.
 
 **The fix.** Each side is now checked separately:
@@ -138,11 +170,13 @@ That copy was about 2.2 % of VP9 fast's inter-frame instructions.
 - the top and left borders are always read in place;
 - the right and bottom borders only where the coded size equals the visible size.
 
+A direct read also requires the complete tap window to fit the allocation.
+
 **Gain** (instructions):
 
 - VP9 fast, 150 frames: -1.38 % on the moving clip, -1.05 % on the static clip.
 - Every VP9 rung at 540p: -0.3 % to -1.9 %.
-- 720p: unchanged.
+- 720p: the selected windows are unchanged, which alone establishes no timing result.
 
 **Checks:**
 
