@@ -7,12 +7,14 @@ stale integration worktree is moved to the new head.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -643,3 +645,70 @@ def test_an_outstanding_realuse_failure_on_the_verified_head_itself_is_retried(t
     assert not (run / "realuse-outstanding").exists()
     assert fix_forward_lines(tmp) == []
     assert len(list((tmp / "data/run/land-logs").glob(f"verify-streams-{git(repo, 'rev-parse', 'HEAD')[:9]}*.log"))) == 2
+
+
+def load_tool(path: str):
+    spec = importlib.util.spec_from_file_location(Path(path).stem, REPO / path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def stream_eligibility(tmp: Path, commit: str) -> dict[str, bool]:
+    """Whether `commit` counts as stream-verified to each consumer: the head file land.sh
+    and mirrors read, verify_state.stream_verified (land.sh's history, the hourly
+    scheduler) and release.py's base selection (history, head file, kept logs)."""
+    run = tmp / "data/run"
+    verify_state, release = load_tool("tools/dev/verify_state.py"), load_tool("tools/release/release.py")
+    marker = run / "verified-streams-head"
+    with patch.object(release, "RUN", run), \
+            patch.object(release, "VERIFY_HISTORY", run / "verified-history"), \
+            patch.object(release, "VERIFY_HEADS", {"streams": marker,
+                                                   "tests": run / "verified-head"}), \
+            patch.object(release, "VERIFY_LOGS", run / "land-logs"), \
+            patch.object(release, "full_commit", lambda c: c if len(c) == 40 else None):
+        released = commit in release.verified_commits()["streams"]
+    return {"head file": marker.is_file() and marker.read_text().strip() == commit,
+            "stream_verified": verify_state.stream_verified(commit, run),
+            "release": released}
+
+
+def test_a_mismatch_on_a_same_head_retry_takes_the_earlier_pass_back_everywhere(toy):
+    """Expectations only, then a mismatch, then a clean pass, all on one commit: after the
+    mismatch the commit is stream-verified to no consumer (head file, history, release
+    selection, the scheduler's view) and the next verify covers its range again; the clean
+    pass restores it everywhere."""
+    tmp, repo, _ = toy
+    before = git(repo, "rev-parse", "HEAD")
+    assert verify_streams(toy, "expectations").returncode == 3
+    head = git(repo, "rev-parse", "HEAD")
+    assert all(stream_eligibility(tmp, head).values())
+    proc = verify_streams(toy, "mismatch", commit=False)
+    assert proc.returncode == 1, proc.stderr
+    assert "STREAMS FAILED" in proc.stderr
+    assert not any(stream_eligibility(tmp, head).values())
+    run = tmp / "data/run"
+    assert (run / "verified-streams-head").read_text().strip() == before  # the range again
+    assert (run / "realuse-outstanding").read_text().startswith(head)
+    proc = verify_streams(toy, "pass", commit=False)
+    assert proc.returncode == 0, proc.stderr
+    assert f"{before[:9]}..{head[:9]}" in proc.stdout
+    assert all(stream_eligibility(tmp, head).values())
+    assert not (run / "verify-failed").exists()
+    assert not (run / "realuse-outstanding").exists()
+
+
+def test_a_mismatch_on_a_new_head_leaves_the_older_verified_heads_eligible(toy):
+    """A fatal verdict takes back only its own commit."""
+    tmp, repo, _ = toy
+    assert verify_streams(toy, "pass").returncode == 0
+    first = git(repo, "rev-parse", "HEAD")
+    assert verify_streams(toy, "pass").returncode == 0
+    second = git(repo, "rev-parse", "HEAD")
+    assert verify_streams(toy, "mismatch").returncode == 1
+    third = git(repo, "rev-parse", "HEAD")
+    for commit in (first, second):
+        seen = stream_eligibility(tmp, commit)
+        assert seen["stream_verified"] and seen["release"], (commit, seen)
+    assert stream_eligibility(tmp, second)["head file"]
+    assert not any(stream_eligibility(tmp, third).values())

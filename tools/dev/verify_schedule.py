@@ -57,6 +57,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 from nceval import heartbeat  # noqa: E402
+sys.path.insert(0, str(REPO / "tools" / "dev"))
+import verify_state  # noqa: E402
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 RUN = DATA / "run"
 LOGS = RUN / "land-logs"
@@ -168,8 +170,11 @@ def hourly() -> int:
             if f"a {part} {ALREADY_RUNNING}" in text:
                 complete = False
                 continue
-            verified = (RUN / state).read_text().strip() if (RUN / state).is_file() else ""
-            result = "pass" if verified == head else "fail"
+            if part == "streams":  # its latest verdict: a mismatch after a pass takes it back
+                passed = verify_state.stream_verified(head, RUN)
+            else:
+                passed = (RUN / state).is_file() and (RUN / state).read_text().strip() == head
+            result = "pass" if passed else "fail"
             record(status, f"hourly/{part}", result, head, LOGS / part_log, fix_forward=False)
         if complete:
             status["parts"]["hourly"] = {"commit": head, "exit": code}

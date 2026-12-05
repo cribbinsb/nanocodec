@@ -292,12 +292,15 @@ def sha256(path: Path) -> str:
 
 def verified_commits() -> dict[str, set[str]]:
     """Every commit each part of `land.sh --verify` passed (full hashes): the durable
-    history, the current head files and the verify logs still kept (LOG_DAYS)."""
+    history, the current head files and the verify logs still kept (LOG_DAYS). A streams
+    pass counts only while it is the commit's latest streams verdict
+    (verify_state.stream_verified): a later mismatch on the same commit takes it back."""
     found: dict[str, set[str]] = {"streams": set(), "tests": set()}
     if VERIFY_HISTORY.is_file():
         for line in VERIFY_HISTORY.read_text().splitlines():
             part, commit, *_ = line.split()
-            found[part].add(commit)
+            if part in found:  # not `streams-failed`: verify_state reads the verdicts
+                found[part].add(commit)
     for part, path in VERIFY_HEADS.items():
         if path.is_file():
             found[part].add(path.read_text().strip())
@@ -306,8 +309,12 @@ def verified_commits() -> dict[str, set[str]]:
             match = VERIFIED_LINE.match(line.strip())
             if match:
                 found[match[1]].add(match[2])
-    return {part: {full_commit(c) for c in commits if full_commit(c)}
+    full = {part: {full_commit(c) for c in commits if full_commit(c)}
             for part, commits in found.items()}
+    verify_state = load_module("verify_state", REPO / "tools" / "dev" / "verify_state.py")
+    full["streams"] = {c for c in full["streams"]
+                       if verify_state.stream_verified(c, RUN, full["streams"])}
+    return full
 
 
 def full_commit(commit: str) -> str | None:

@@ -149,7 +149,7 @@ require_globs = ["streams/*.hevc", "streams2/*.ivf"]
 [[keep]]
 path = "run"
 class = "durable"
-reader = "land.sh (verified-history, verified-head, land queue and locks), release.py (verified heads)"
+reader = "land.sh (verified-history, verified-head, land queue and locks), release.py (verified heads), verify_state.py (stream verdicts)"
 regen = "not regenerable: release.py picks its base from run/verified-history"
 
 [[keep]]

@@ -3,6 +3,7 @@
 
     python3 tools/dev/verify_state.py failures [--latest] # one line per open failure
     python3 tools/dev/verify_state.py summary LOG          # the failing tests one log names
+    python3 tools/dev/verify_state.py streams-verified SHA # exit 0 only if SHA is stream-verified
 
 `land.sh --verify` lists a failed tests verify in `run/fix-forward` and a failed streams
 verify in `run/verify-failed` (each line: head, base, log); a later passing verify clears
@@ -11,6 +12,14 @@ FAILED`, `X --- FAILED`), pytest tests (`FAILED tests/...`), and the failed chec
 (`==== rust checks FAILED`). land.sh puts the summary in its alert; the progress check
 prints `failures` every pass (owner, 2026-12-04: two VVC round-trip tests failed on main
 for 11 hours, listed in fix-forward with nobody alerted).
+
+`stream_verified` is the one answer to "did this commit pass stream verification", for
+everything that consumes it (land.sh, release.py's base, verify_schedule.py's hourly record):
+true only if the commit's latest streams verdict is a pass. run/verified-history holds every
+verdict in order (`streams SHA DATE` for a pass, `streams-failed SHA DATE` for a fatal one),
+so a mismatch on a head that earlier passed with expectations only (the same-head retry
+land.sh makes while a realuse expectation is outstanding) takes that pass back everywhere,
+and a later clean pass restores it (review astra-review-realuse-in-verify-3-20261205).
 """
 
 from __future__ import annotations
@@ -29,6 +38,8 @@ GROUP_PATTERN = re.compile(r"^==== (\w+) checks FAILED$", re.M)
 NAMED = 6
 #: The verifier's failure lists under run/, and what each holds.
 LISTS = (("fix-forward", "TESTS"), ("verify-failed", "STREAMS"))
+#: run/verified-history's verdict words for the streams part (land.sh record_verified).
+STREAMS_PASS, STREAMS_FATAL = "streams", "streams-failed"
 
 
 def run_dir() -> Path:
@@ -74,11 +85,41 @@ def open_failures(run: Path | None = None, latest: bool = False) -> list[str]:
     return out
 
 
+def stream_verdict(commit: str, run: Path | None = None) -> str | None:
+    """`commit`'s latest streams verdict (STREAMS_PASS or STREAMS_FATAL; full hashes), or
+    None when the history holds none. run/verify-failed names the newest fatal head and is
+    removed by any later pass, so a head it names counts as fatal whatever the history says."""
+    run = run or run_dir()
+    failed = run / "verify-failed"
+    if failed.is_file() and failed.read_text().split()[:1] == [commit]:
+        return STREAMS_FATAL
+    history = run / "verified-history"
+    latest = None
+    if history.is_file():
+        for line in history.read_text().splitlines():
+            words = line.split()
+            if len(words) >= 2 and words[1] == commit and words[0] in (STREAMS_PASS,
+                                                                        STREAMS_FATAL):
+                latest = words[0]
+    return latest
+
+
+def stream_verified(commit: str, run: Path | None = None,
+                    passed: frozenset[str] | set[str] = frozenset()) -> bool:
+    """Whether `commit` is stream-verified: its latest streams verdict is a pass. `passed`:
+    passes a caller found outside the history (release.py's older verify logs), which count
+    only when the history holds no verdict for the commit."""
+    verdict = stream_verdict(commit, run)
+    return verdict == STREAMS_PASS or (verdict is None and commit in passed)
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["failures"]:
         lines = open_failures(latest="--latest" in argv)
         print("\n".join(lines) if lines else "verify: no open failures")
         return 1 if lines else 0
+    if len(argv) == 2 and argv[0] == "streams-verified":
+        return 0 if stream_verified(argv[1]) else 1
     if len(argv) == 2 and argv[0] == "summary":
         print(summary(Path(argv[1])))
         return 0

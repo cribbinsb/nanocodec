@@ -41,7 +41,8 @@ def git(cwd: Path, *args: str) -> str:
 def test_a_failing_test_fails_the_tests_verify_loudly(tmp_path):
     repo = tmp_path / "repo"
     git(tmp_path, "init", "-q", "-b", "integ", str(repo))
-    for script in ("tools/dev/land.sh", "tools/dev/cargo-capped.sh", "tools/dev/verify_state.py"):
+    for script in ("tools/dev/land.sh", "tools/dev/cargo-capped.sh", "tools/dev/verify_state.py",
+                   "tools/dev/fix_forward.py"):
         (repo / script).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / script, repo / script)
     for name, text in STUBS.items():

@@ -704,7 +704,9 @@ sync_integration_tree_locked() {
 #     verifies that day were a stale generated file and a renamed label).
 # Each success also appends `PART HEAD DATE` to run/verified-history, never
 # pruned: a release picks its commit from it (tools/release/release.py), long
-# after the check logs are gone.
+# after the check logs are gone. A fatal streams verdict appends
+# `streams-failed HEAD DATE`: a head's latest streams verdict decides whether it
+# counts as verified, for every reader (tools/dev/verify_state.py stream_verified).
 # Both parts copy the binaries they built for the head (the gate CLI, nc-checkasm)
 # into ~/nanocodec-data/charts/builds/<commit>/ (cache_binaries): tools/dev/binary_for.sh.
 # A part already running elsewhere is skipped (the next call covers its heads).
@@ -790,6 +792,20 @@ verify_streams_locked() {
         :
     else
         printf '%s %s %s\n' "$head" "$base" "$log" >"$failed"
+        # The fatal verdict supersedes any earlier pass of this head (an expectations-only
+        # one, before a same-head retry): the history takes it back for every reader
+        # (verify_state.py stream_verified), and the head file goes back to the base that
+        # pass was verified from, so the next verify covers that range again.
+        record_verified streams-failed "$head"
+        if [[ "$(cat "$state" 2>/dev/null)" == "$head" ]]; then
+            local prior
+            prior=$(awk -v h="$head" '$1 == h { print $2; exit }' "$outstanding" 2>/dev/null)
+            if [[ -n "$prior" && "$prior" != "$head" ]]; then
+                printf '%s\n' "$prior" >"$state"
+            else
+                rm -f "$state"
+            fi
+        fi
         report_failure "STREAMS FAILED (revert or fix at once)" "$head" "$base" "$log"
     fi
     return "$status"
@@ -918,7 +934,8 @@ cache_binaries() {
         printf '== note: build_cache.py store failed for %s\n' "${2:0:9}"
 }
 
-# `record_verified PART HEAD`: the durable record of one verified head.
+# `record_verified VERDICT HEAD`: the durable record of one verdict (PART for a pass,
+# streams-failed for a fatal streams verdict).
 record_verified() {
     printf '%s %s %s\n' "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$data_root/run/verified-history"
 }
