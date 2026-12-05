@@ -12,10 +12,18 @@
 //! coding them flat; it was fitted on forced flat and forced L1T3 encodes
 //! of the graded pool (`docs/handoff/layer-decision-model.md`).
 //!
-//! Why hysteresis: switch experiments (two encodes differing in one
-//! decision) measured a change of structure costing about 0.5 point of
-//! the clip's rate-equivalent gain (`HYSTERESIS`), so the decision changes
-//! only when the prediction passes zero by that margin.
+//! Why the decision is slow by construction: switch experiments (two
+//! encodes differing in one decision) found the value of layering mostly
+//! a property of the clip (per-clip correlation 0.64 against 0.35 per
+//! decision, the per-decision noise about 3.6 points) and a change of
+//! structure costing at least 0.5 point, much more on noisy still scenes
+//! (whole-pool closed loop with the raw prediction: toggling on static
+//! clips lost up to 35 %). So the decision reads a running mean of the
+//! predictions (`SMOOTHING`), changes only when that passes zero by
+//! `HYSTERESIS`, and never within `MIN_DWELL` mini-GOPs of the last change.
+//! Offline (held-out predictions on the pool, `docs/handoff/
+//! layer-decision-model.md`) this changes structure 1.0-1.2 times per 100
+//! mini-GOPs against main's rule's 3.3-5.1.
 //!
 //! The inputs' order and scaling are the training's (`layer_train.py`
 //! `INPUTS`, `to_bytes`); an input not measured yet reads `MISSING`, which
@@ -27,9 +35,14 @@ use nc_dsp::Dsp;
 use crate::layer_model_weights as net;
 use crate::structure::{StillObservation, StructureTrace};
 
-/// The margin (predicted cost, %) a prediction must pass zero by to change
-/// the decision (module docs).
-const HYSTERESIS: f32 = 2.0;
+/// The margin (predicted cost, %) the running mean must pass zero by to
+/// change the decision (module docs).
+const HYSTERESIS: f32 = 0.5;
+/// Weight of each new prediction in the running mean (about the last eight
+/// mini-GOPs).
+const SMOOTHING: f32 = 0.125;
+/// Mini-GOPs after a change of structure before the next may happen.
+const MIN_DWELL: u32 = 4;
 /// The value an input not measured yet takes (below every scaling's zero).
 const MISSING: f32 = -1.0;
 /// Still evidence readings averaged (`layer_features.py` `EVIDENCE_SPAN`).
@@ -54,6 +67,19 @@ pub(crate) struct LayerModel {
     evidence: Vec<[f32; EVIDENCE_VALUES]>,
     /// Sums and counts of the per-frame values averaged from the key.
     cumulative: [(f32, u32); CUMULATIVE_VALUES],
+    /// The running mean of the predictions since the key; `None` before the
+    /// first.
+    smoothed: Option<f32>,
+    /// Mini-GOPs decided since the last change of structure.
+    since_change: u32,
+}
+
+/// One mini-GOP's decision and the running mean it was taken on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Decision {
+    /// Whether the mini-GOP is layered.
+    pub layered: bool,
+    smoothed: f32,
 }
 
 impl LayerModel {
@@ -65,6 +91,8 @@ impl LayerModel {
             bits_per_pixel: None,
             evidence: Vec::with_capacity(EVIDENCE_SPAN),
             cumulative: [(0.0, 0); CUMULATIVE_VALUES],
+            smoothed: None,
+            since_change: MIN_DWELL,
         }
     }
 
@@ -92,6 +120,8 @@ impl LayerModel {
     /// Forget the averages from the last key (a key frame restarts them).
     pub fn restart(&mut self) {
         self.cumulative = [(0.0, 0); CUMULATIVE_VALUES];
+        self.smoothed = None;
+        self.since_change = MIN_DWELL;
     }
 
     /// Add the state after an inter frame (`trace`) to the averages from
@@ -105,17 +135,35 @@ impl LayerModel {
         }
     }
 
-    /// Whether the next mini-GOP is layered, from the state `trace` (whose
-    /// pattern is the current mini-GOP's choice); `pending`: `trace`, the
-    /// state after an inter frame, is not accumulated yet and counts in the
-    /// averages as [`LayerModel::accumulate`] will count it.
-    pub fn layered(&self, trace: &StructureTrace, pending: bool) -> bool {
+    /// The next mini-GOP's decision from the state `trace` (whose pattern is
+    /// the current mini-GOP's choice); `pending`: `trace`, the state after an
+    /// inter frame, is not accumulated yet and counts in the averages as
+    /// [`LayerModel::accumulate`] will count it. Nothing changes until
+    /// [`LayerModel::commit`].
+    pub fn decide(&self, trace: &StructureTrace, pending: bool) -> Decision {
         let cost = self.predicted_cost(trace, pending);
-        if trace.pattern_layers > 1 {
-            cost < HYSTERESIS
+        let smoothed = self.smoothed.map_or(cost, |s| s + SMOOTHING * (cost - s));
+        let now = trace.pattern_layers > 1;
+        let layered = if self.since_change + 1 < MIN_DWELL {
+            now
+        } else if now {
+            smoothed < HYSTERESIS
         } else {
-            cost < -HYSTERESIS
-        }
+            smoothed < -HYSTERESIS
+        };
+        Decision { layered, smoothed }
+    }
+
+    /// Record `decision`'s running mean and whether the structure changed
+    /// (`layered_before` to `layered_after`: what was coded, which a debug
+    /// force or a hold may have decided instead).
+    pub fn commit(&mut self, decision: Decision, layered_before: bool, layered_after: bool) {
+        self.smoothed = Some(decision.smoothed);
+        self.since_change = if layered_after == layered_before {
+            self.since_change.saturating_add(1)
+        } else {
+            0
+        };
     }
 
     /// The network's predicted cost of layering (%, negative: layer).

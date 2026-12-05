@@ -701,7 +701,7 @@ impl TemporalStructure {
             Some(_) if self.model.as_ref().is_some_and(|model| model.ready()) => {
                 let pending = self.pending_inter(index);
                 match &self.model {
-                    Some(model) if model.layered(&self.trace(), pending) => self.layers,
+                    Some(model) if model.decide(&self.trace(), pending).layered => self.layers,
                     _ => 1,
                 }
             }
@@ -812,6 +812,16 @@ impl TemporalStructure {
         Some(layer)
     }
 
+    /// The learned decision's running state after it chose the mini-GOP
+    /// starting at `index` from the state `before`.
+    fn commit_model_decision(&mut self, index: u64, before: &StructureTrace) {
+        let pending = self.pending_inter(index);
+        if let Some(model) = self.model.as_mut().filter(|model| model.ready()) {
+            let decision = model.decide(before, pending);
+            model.commit(decision, before.pattern_layers > 1, self.pattern_layers > 1);
+        }
+    }
+
     /// The learned decision's averages: the state after frame `index - 1`
     /// joins them once frame `index` is decided (a key restarts them).
     fn accumulate_for_model(&mut self, index: u64, restart: bool) {
@@ -890,7 +900,9 @@ impl TemporalStructure {
             self.position = 0;
         }
         if self.position == 0 {
+            let before = self.trace();
             self.pattern_layers = self.choose_pattern(index);
+            self.commit_model_decision(index, &before);
         }
         self.accumulate_for_model(index, restart);
         for (slot, frame) in self.slot_frame.iter_mut().enumerate() {
