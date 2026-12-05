@@ -22,6 +22,9 @@
 //!   Every backend takes it.
 //! - A backend whose planner can split a superblock prices its cheapest
 //!   inter leaf for the planner (`planner_leaf_bits` above 0).
+//! - A cadence period is on the four-frame chunk grid (1, 4 or 8 after
+//!   rounding): the backend's own defaults build, an off-grid setting is
+//!   refused through the public validation, a fractional one rounds as before.
 use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, Encoder, EncoderConfig, FramePlan,
@@ -327,7 +330,36 @@ fn prices_its_cheapest_leaf<B: CodecBackend>(codec: Codec) {
     }
 }
 
+fn keeps_cadence_periods_on_the_grid<B: CodecBackend>(codec: Codec) {
+    assert!(
+        Encoder::<B>::new(config(codec, ParamOverrides::default())).is_ok(),
+        "{codec:?}"
+    );
+    for name in [
+        "rate.cadence_period",
+        "rate.cadence_startup_period",
+        "fixed_qp.rate.cadence_period",
+    ] {
+        let with = |value: f32| {
+            let mut params = ParamOverrides::default();
+            params.set(name, value);
+            nc_encoder::validate_params::<B>(&params)
+        };
+        assert!(with(3.6).is_ok(), "{codec:?} {name} 3.6 rounds to 4");
+        assert!(with(8.1).is_ok(), "{codec:?} {name} 8.1 rounds to 8");
+        assert!(
+            matches!(with(16.), Err(ConfigError::Unsupported(_))),
+            "{codec:?} {name} 16 is off the grid"
+        );
+        assert!(
+            matches!(with(5.6), Err(ConfigError::Unsupported(_))),
+            "{codec:?} {name} 5.6 rounds to 6, off the grid"
+        );
+    }
+}
+
 fn check<B: CodecBackend>(codec: Codec) {
+    keeps_cadence_periods_on_the_grid::<B>(codec);
     refuses_the_pinned_settings::<B>(codec);
     refuses_what_it_lacks::<B>(codec);
     codes_its_optional_paths::<B>(codec);

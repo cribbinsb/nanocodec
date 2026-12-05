@@ -33,7 +33,7 @@ use crate::params::{
 };
 use crate::psy::ActivityMap;
 use crate::psy_rd::{PsyParams, SourceEnergies};
-use crate::qp_cadence::QpCadence;
+use crate::qp_cadence::{QpCadence, cadence_grid_refusal};
 use crate::random_decisions::{DebugRng, RandomDecisions};
 use crate::rate_control::rate_cadence;
 use crate::references::ReferencePool;
@@ -682,6 +682,12 @@ pub(super) fn validated_params<B: CodecBackend>(
     fixed_qp_only.validate(&specs).map_err(ConfigError::Param)?;
     // Deprecated v0.12.0 limits: off or a former default only (`RETIRED_NOISE_GATE`).
     if let Some(refusal) = retired_refusal(&params).or_else(|| retired_refusal(&fixed_qp_only)) {
+        return Err(ConfigError::Unsupported(refusal));
+    }
+    // Cadence periods on the chunk grid only (`chunk.rs`).
+    if let Some(refusal) =
+        cadence_grid_refusal(&params).or_else(|| cadence_grid_refusal(&fixed_qp_only))
+    {
         return Err(ConfigError::Unsupported(refusal));
     }
     let (light, framed) = params.split_prefix(LIGHT_PREFIX);

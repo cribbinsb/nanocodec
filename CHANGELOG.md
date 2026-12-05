@@ -4,6 +4,16 @@
 
 ### Configuration
 
+- **`rate.cadence_period` and `rate.cadence_startup_period` accept only 1, 4 or 8** (0 also
+  for the start-up period, meaning none), after rounding to the nearest integer as before (3.6
+  is 4 and 8.1 is 8; 5.6, which is 6, is refused; the raw range stays 1 to 16). The QP cadence now runs on a grid of four-coded-frame
+  chunks from each key: 4 boosts the first frame of every chunk, 8 that of every other chunk.
+  Any other period, which the range allowed before (1 to 16, e.g. 2, 3, 5, 6 or 16), is
+  refused when the encoder is configured, through every path that takes named parameters
+  (CLI `--param`, Rust `ParamOverrides`, the C API's named float parameters, the web module's
+  textual overrides). Every configuration that is still accepted codes exactly as before; every
+  shipped preset and codec default is one of them.
+
 - **Behaviour change: an explicit temporal layer count is now coded exactly.** `--temporal-layers
   N` and `--scalability LxTN` (CLI), `nc_encoder_config.temporal_layers` 1 to 3 (C API) and the
   demo's layer choice now code exactly N layers on every frame (`layers.count=N`,

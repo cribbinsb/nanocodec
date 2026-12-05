@@ -5,11 +5,11 @@ param_group! {
     /// (`qp_cadence.rs`, `rate_control.rs`).
     pub struct RateParams ("rate") {
         cadence_period: 4.0, [1.0, 16.0],
-            "pseudo-layer period (SVT flat IPP uses 4); 1 codes every P frame at the same quantizer",
+            "pseudo-layer period on the four-frame chunk grid: 4 boosts every chunk's first frame (SVT flat IPP), 8 every even chunk's; 1 codes every P frame at the same quantizer; rounded first, other values are refused",
         cadence_base_boost: 3.0, [0.0, 12.0],
             "QP units finer on every period-th P frame: higher refines inherited background more but spends more there",
         cadence_startup_period: 8.0, [0.0, 16.0],
-            "pseudo-layer period of the first `rate.cadence_startup_frames` after a key (0 = `rate.cadence_period` throughout): a deeper start-up cadence refines what the frames after a key inherit, the ordinary period keeps long static scenes from spending most bits on rare base frames",
+            "pseudo-layer period of the first `rate.cadence_startup_frames` after a key (0 = `rate.cadence_period` throughout; 1, 4 or 8 as `rate.cadence_period`, other values are refused): a deeper start-up cadence refines what the frames after a key inherit, the ordinary period keeps long static scenes from spending most bits on rare base frames",
         cadence_startup_base_boost: 0.0, [0.0, 12.0],
             "with `rate.cadence_startup_period`, QP units finer on its base frames (0 = `rate.cadence_base_boost`)",
         cadence_startup_frames: 100.0, [0.0, 3600.0],
