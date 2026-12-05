@@ -785,7 +785,7 @@ fn stream<B: CodecBackend>(codec: Codec, params: ParamOverrides) -> Vec<u8> {
 /// nothing). Not VP9 Veryfast: its streams with and without the copy are
 /// identical on this picture (2026-12-05), so the stream does not show
 /// whether the copy was taken (its own decision may code the same
-/// zero-vector skips); its copy is exercised on real clips (frame_cost:
+/// zero-vector skips); its copy is exercised on real clips (`frame_cost`:
 /// 85-91 % of a static-camera clip copied).
 #[test]
 fn the_fixture_exercises_the_static_copy() {

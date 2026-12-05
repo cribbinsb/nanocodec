@@ -94,6 +94,15 @@ pub(crate) enum FrameOutcome<'a> {
     },
 }
 
+/// What [`StaticCopy::begin_superblock`] found of the superblock being
+/// coded.
+#[derive(Debug, Clone, Copy)]
+struct SuperblockVerdict {
+    block: Block,
+    copy: bool,
+    any_set: bool,
+}
+
 /// The settings of one coding ([`StaticCopy::begin_coding`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CopyCoding {
@@ -138,10 +147,11 @@ pub(crate) struct StaticCopy {
     trusted: bool,
     /// Whether the parameter is on: the coding's blocks are recorded.
     keeping: bool,
-    /// The superblock being coded and whether it is a copy
-    /// ([`Self::begin_superblock`]): its leaf of the same size (an H.264
-    /// macroblock) reads the verdict instead of the map.
-    superblock: Option<(Block, bool)>,
+    /// The superblock being coded ([`Self::begin_superblock`]): whether
+    /// it is a copy (its leaf of the same size, an H.264 macroblock, reads
+    /// this instead of the map) and whether any unit of it is set (where
+    /// none is, its plan's nodes are answered with one compare).
+    superblock: Option<SuperblockVerdict>,
     /// A frame's coded map, per unit: the coarsest code of its pieces coded
     /// other than as a copy ([`COPIES_ONLY`] where none was).
     coded: Vec<u8>,
@@ -248,8 +258,14 @@ impl StaticCopy {
                   macroblock with the parameter off (callgrind, frame_cost)"
     )]
     pub fn begin_superblock(&mut self, sb: &Block) -> bool {
-        let copy = self.any && self.map_covers(sb);
-        self.superblock = Some((*sb, copy));
+        // A 16x16 superblock (an H.264 macroblock) is one unit: one read.
+        let copy = self.any && self.node_set(sb);
+        let any_set = copy || (self.any && sb.width() > 1 << UNIT_LOG2 && self.any_unit(sb));
+        self.superblock = Some(SuperblockVerdict {
+            block: *sb,
+            copy,
+            any_set,
+        });
         copy
     }
 
@@ -270,9 +286,37 @@ impl StaticCopy {
         // The superblock's own verdict, for its leaf of the same size (an
         // H.264 macroblock): one compare, the map is not read again.
         match self.superblock {
-            Some((sb, copy)) if sb == *node => copy,
-            _ => self.map_covers(node),
+            Some(verdict) if verdict.block == *node => verdict.copy,
+            Some(verdict) if !verdict.any_set && verdict.block.contains(node) => false,
+            _ => self.node_set(node),
         }
+    }
+
+    /// Whether every unit of `node` is set: a 16x16 (every H.264 macroblock)
+    /// is one byte read here; a larger node reads its rows out of line.
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        reason = "a 16x16's byte: out of line it cost ~48 instructions an H.264 macroblock \
+                  (173 k a 720p frame, callgrind, frame_cost)"
+    )]
+    fn node_set(&self, node: &Block) -> bool {
+        if node.width() == 1 << UNIT_LOG2 && node.height() == 1 << UNIT_LOG2 {
+            let (col, row) = (node.x >> UNIT_LOG2, node.y >> UNIT_LOG2);
+            return col < self.cols && self.copies.get(row * self.cols + col) == Some(&SET);
+        }
+        self.map_covers(node)
+    }
+
+    /// Whether any unit of `sb` is set: its rows of the map.
+    #[inline(never)]
+    fn any_unit(&self, sb: &Block) -> bool {
+        let (c0, r0) = (sb.x >> UNIT_LOG2, sb.y >> UNIT_LOG2);
+        let c1 = (c0 + (sb.width() >> UNIT_LOG2).max(1)).min(self.cols);
+        let r1 = (r0 + (sb.height() >> UNIT_LOG2).max(1)).min(self.rows);
+        (r0..r1).any(|row| {
+            self.copies[row * self.cols + c0.min(c1)..row * self.cols + c1].contains(&SET)
+        })
     }
 
     /// Whether every unit of `node` is set: its rows of the map (one byte
@@ -399,13 +443,11 @@ impl StaticCopy {
         for (cell, ((&still, &coded), &copied)) in state.iter_mut().zip(maps) {
             // NOT_REFINED is all ones: or-ing the inverted mask unrefines.
             let kept = *cell | !(still & carried);
-            *cell = if coded == COPIES_ONLY {
-                kept
-            } else if copied == SET {
-                coded.max(kept)
-            } else {
-                coded
-            };
+            // Without branches, so the pass vectorises: `only` selects
+            // `kept`, `copied` the coarser of the coded pieces and `kept`.
+            let only = if coded == COPIES_ONLY { SET } else { 0 };
+            let pieces = (coded.max(kept) & copied) | (coded & !copied);
+            *cell = (kept & only) | (pieces & !only);
         }
     }
 }
