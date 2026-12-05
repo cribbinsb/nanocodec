@@ -37,7 +37,7 @@
  ],
  "views": {
   "c8i": {
-   "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/history-c8i.json",
+   "source": "history-c8i.json",
    "procedure": "BP-4.0",
    "view_clips": 42,
    "common_clips": 42,
@@ -15380,7 +15380,7 @@
    }
   },
   "c8g": {
-   "source": "/home/mark/nanocodec-data/bench/bp4-prep/reports/history-c8g.json",
+   "source": "history-c8g.json",
    "procedure": "BP-4.0",
    "view_clips": 42,
    "common_clips": 42,
