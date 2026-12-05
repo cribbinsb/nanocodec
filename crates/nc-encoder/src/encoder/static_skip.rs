@@ -86,9 +86,24 @@ use nc_common::{Picture, Source};
 const EARLY_SAD_SCALE: f32 = 1.0;
 
 /// The 4x4 luma SAD past which the refined fast path leaves a block to the
-/// ordinary offers: the early test's reject bound (`EARLY_REJECT_SCALE`
-/// times the codec's 4x4 bound `luma`), past which it refuses a cell
-/// unread.
+/// ordinary offers, and up to which it accepts one: the early test's reject
+/// bound (`EARLY_REJECT_SCALE` times the codec's 4x4 bound `luma`), past
+/// which that test refuses a cell unread.
+///
+/// What is guaranteed: an accepted block is a true copy of the reference
+/// (`P_Skip` at zero), every 8x8 cell is refined at the coding's step, and
+/// no 4x4's residual SAD is over 3 bounds. What is not: that the ordinary
+/// coder would code nothing there. A 4x4 between 1 and 3 bounds can hold a
+/// coefficient the quantizer keeps (review, 2026-12-05: at H.264 QP 24,
+/// bound 20, a row [+25, 0, 0, -25] has SAD 50 and an (1, 1) coefficient
+/// that quantises to 2; a local contrast change can stay uncoded while the
+/// cell stays refined; `tests`, `a_refined_copy_leaves_no_4x4_over_three_
+/// bounds_and_may_leave_one_under`). Measured (fast loops, H.264 veryfast,
+/// 16 clips, instructions, against this): at 1 bound (chroma at 1) dJ
+/// +0.13 %, instructions +12.68 %, score +4.55 [+1.09, +8.08]; at 2 bounds
+/// +0.05 %, +4.70 %, +1.68 [+0.27, +3.26]: the tighter bounds cost clearly
+/// and gain nothing pooled. Follow-up: an exact check of the 4x4s between 1
+/// and 3 bounds by the codec's own quantiser (a `CodecBackend` hook).
 pub(super) fn hot_4x4_bound(luma: u32) -> u32 {
     (luma as f32 * EARLY_REJECT_SCALE) as u32
 }

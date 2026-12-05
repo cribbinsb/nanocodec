@@ -144,6 +144,15 @@ fn still_analysis(picture: &Picture) -> FrameAnalysis {
 /// An encoder of the stub with the fast path on, its frame state set as a
 /// still frame's coding begins under the refined rule.
 fn fast_path_encoder(analysis: &FrameAnalysis, picture: &Picture) -> Encoder<SkipVectorStub> {
+    fast_path_encoder_on(analysis, picture, picture)
+}
+
+/// [`fast_path_encoder`] of a coding of `source` from `picture`.
+fn fast_path_encoder_on(
+    analysis: &FrameAnalysis,
+    source: &Picture,
+    picture: &Picture,
+) -> Encoder<SkipVectorStub> {
     let mut params = ParamOverrides::default();
     params.set("decision.refined_skip", 1.0);
     let mut encoder = Encoder::<SkipVectorStub>::new(EncoderConfig {
@@ -167,7 +176,7 @@ fn fast_path_encoder(analysis: &FrameAnalysis, picture: &Picture) -> Encoder<Ski
         clean_sad: 0,
     };
     let dsp = nc_dsp::Dsp::new();
-    let mut source = SourceFetch::whole(Source::from_picture(picture));
+    let mut source = SourceFetch::whole(Source::from_picture(source));
     encoder.static_evidence.begin(
         (SIDE, SIDE),
         (Some(analysis.pre()), analysis.motion()),
@@ -328,5 +337,43 @@ fn a_settings_class_switch_takes_the_new_classs_static_bounds() {
             assert_ne!(before, cached, "the classes' bounds differ (light {light})");
         }
         encoder.use_light_params(false);
+    }
+}
+
+/// What the refined accept guarantees, and what it does not (review,
+/// 2026-12-05): an accepted block is a true copy (the codec's zero-vector
+/// skip) and no 4x4 of its residual is over `EARLY_REJECT_SCALE` times the
+/// codec's 4x4 bound; a 4x4 between one and that many bounds (a local
+/// contrast change, `[+a, 0, 0, -a]` in one row: the ordinary coder may
+/// code it) is accepted, one past it is not.
+#[test]
+fn a_refined_copy_leaves_no_4x4_over_three_bounds_and_may_leave_one_under() {
+    let reference = still_picture();
+    let block = Block::square(16, 16, 4);
+    let probe = fast_path_encoder(&still_analysis(&reference), &reference);
+    let bound = probe.static_limits([1.0, 1.0]).expect("the stub's bounds")[0];
+    let within = (3 * bound) / 2;
+    for (amplitude, accepted) in [(within, true), (within + 1, false)] {
+        assert!(2 * amplitude > bound, "between one and three bounds");
+        let mut source = reference.clone();
+        let mut luma = source.plane_mut(PlaneIndex::Y).view_mut();
+        let row = luma.row_mut(20);
+        row[20] += amplitude as u8;
+        row[23] -= amplitude as u8;
+        let analyzer = Analyzer::new(SIDE, SIDE, nc_dsp::Dsp::new()).unwrap();
+        let mut chain = SourceChain::new(analyzer);
+        let _ = chain.analyze(&reference).unwrap();
+        let analysis = chain.analyze(&source).unwrap().clone();
+        let mut encoder = fast_path_encoder_on(&analysis, &source, &reference);
+        encoder.backend.vector = Some(Mv::ZERO);
+        let frame = inputs(&analysis);
+        let pictures = Some((&Source::from_picture(&source), &reference));
+        let offer = encoder.refined_skip(&block, &frame, pictures, 0, None);
+        assert_eq!(
+            matches!(offer, RefinedOffer::Accepted(skip) if skip.vector == Mv::ZERO),
+            accepted,
+            "4x4 SAD {} against the bound {bound}: {offer:?}",
+            2 * amplitude
+        );
     }
 }
