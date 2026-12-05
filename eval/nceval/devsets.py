@@ -154,14 +154,14 @@ def representativeness(dev: tuple[float, float, float], history: tuple[float, fl
 
 
 def dev_verdict(result: dict, cell: str | None = None) -> tuple[float, float, float]:
-    """(mean, low, high) dJ % of a dev judgement: chunk_eval's judge JSON (OVERALL, or the
-    `cell` "codec@rung" line) or pool_ab's ("pooled")."""
+    """(mean, low, high) % of a dev judgement: pool_ab's pooled dJ, or chunk_eval's score
+    (dJ + k·dCPU: its interval is the score's) on the OVERALL or the `cell` "codec@rung" line."""
     if "pooled" in result:
         p = result["pooled"]
         return p["dj_pct"], p["dj_low"], p["dj_high"]
     line = next(r for r in result["codec_rungs"] if r["label"] == cell) if cell \
         else result["overall"]
-    return line["dj_pct"], line["low"], line["high"]
+    return line["score"], line["low"], line["high"]
 
 
 def history_verdict(result: dict, family: str) -> tuple[float, float, float]:
