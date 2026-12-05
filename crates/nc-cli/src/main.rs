@@ -1192,14 +1192,7 @@ fn run<B: CodecBackend, S: FrameSink>(
         .as_deref()
         .map(stdio::create)
         .transpose()?;
-    let mut structure_log = args
-        .structure_log
-        .as_deref()
-        .map(stdio::create)
-        .transpose()?;
-    if let Some(log) = &mut structure_log {
-        writeln!(log, "{}", structure_log::HEADER).map_err(|error| error.to_string())?;
-    }
+    let mut structure_log = structure_log::StructureLog::open(args.structure_log.as_deref())?;
     let mut input = FrameReader::open(&args.input, args.input_format)?;
     let mut timestamps_out = args
         .timestamps_out
@@ -1265,16 +1258,11 @@ fn run<B: CodecBackend, S: FrameSink>(
         {
             key_oracle::write_record(log, index, &analysis).map_err(|error| error.to_string())?;
         }
-        if let Some(log) = &mut structure_log {
-            structure_log::write_row(log, index, &encoder.structure_trace())
-                .map_err(|error| error.to_string())?;
-        }
+        structure_log.row(index, || encoder.structure_trace())?;
         recon_out.write(index, &frame, &encoder, coded, lost)?;
         frame_boundary::frame_done(index);
     }
-    if let Some(log) = &mut structure_log {
-        log.flush().map_err(|error| error.to_string())?;
-    }
+    structure_log.finish()?;
     if let Some(log) = &mut analysis_log {
         log.flush().map_err(|error| error.to_string())?;
     }

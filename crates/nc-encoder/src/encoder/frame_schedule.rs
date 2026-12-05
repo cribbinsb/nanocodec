@@ -281,19 +281,18 @@ pub(super) fn motion_signal(
     // picture is static, still, or noise that no motion removes?
     let scene = frame.scene();
     let camera = scene.camera_motion()?;
+    let evidence = adjacent.then(|| scene.still_evidence()).flatten();
     Some(MotionSignal {
         camera_motion: camera_displacement(camera, width) / distance.max(1) as f32,
         compensable: adjacent.then(|| scene.compensable_share()).flatten(),
         still_fraction: scene.still().map(|still| still.fraction),
         repeat: frame.repeat,
         static_fraction: adjacent.then(|| scene.static_share()).flatten(),
-        still: adjacent
-            .then(|| scene.still_evidence())
-            .flatten()
-            .map(|evidence| match evidence.supported_motion() {
-                Some(motion) => StillObservation::Measured { motion },
-                None => StillObservation::Unavailable,
-            }),
+        still: evidence.map(|evidence| match evidence.supported_motion() {
+            Some(motion) => StillObservation::Measured { motion },
+            None => StillObservation::Unavailable,
+        }),
+        evidence,
     })
 }
 

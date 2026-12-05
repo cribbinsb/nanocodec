@@ -121,6 +121,17 @@ pub struct SbEvidence {
     pub moving: u8,
     /// Textured blocks whose zero vector won or is competitive.
     pub stationary: u8,
+    /// Of the stationary blocks, those whose winner is not zero but within
+    /// [`COMPETITIVE_PERCENT`] of it (zero loses narrowly).
+    pub competitive: u8,
+    /// Textured blocks whose winner gains but that no neighbour corroborates
+    /// (texture motion or noise matches: water, foliage).
+    pub isolated: u8,
+    /// The textured blocks' zero-vector SADs (the winner's where zero won),
+    /// on the rows the search measured. At most 64 blocks of 64 * 255.
+    pub zero_sad: u32,
+    /// The textured blocks' winning SADs on the same rows.
+    pub best_sad: u32,
 }
 
 /// A textured block's outcome before the coherence test.
@@ -163,19 +174,30 @@ impl SbEvidence {
                 }
                 let i = r * BLOCKS_PER_SB + c;
                 let MotionBlock { mv, sad } = best.block(i);
+                let zero_sad = if mv == Mv::ZERO {
+                    sad
+                } else {
+                    zero.block(i).sad
+                };
+                evidence.zero_sad += zero_sad;
+                evidence.best_sad += sad;
                 let outcome = if mv == Mv::ZERO {
                     Outcome::Stationary
                 } else {
-                    classify(mv, sad, zero.block(i).sad)
+                    classify(mv, sad, zero_sad)
                 };
                 match outcome {
                     Outcome::Abstain => {}
-                    Outcome::Stationary => evidence.stationary += 1,
+                    Outcome::Stationary => {
+                        evidence.stationary += 1;
+                        evidence.competitive += u8::from(mv != Mv::ZERO);
+                    }
                     Outcome::Gains(mv) => gains.add(i, mv),
                 }
             }
         }
         evidence.moving = gains.coherent((cols, rows));
+        evidence.isolated = gains.count() - evidence.moving;
         evidence
     }
 }
@@ -207,6 +229,11 @@ impl Gains {
             mask: 0,
             mvs: [Mv::ZERO; BLOCKS_PER_SB * BLOCKS_PER_SB],
         }
+    }
+
+    fn count(&self) -> u8 {
+        // At most 64 bits are set.
+        self.mask.count_ones() as u8
     }
 
     fn add(&mut self, i: usize, mv: Mv) {

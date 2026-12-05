@@ -116,6 +116,15 @@ pub struct StillEvidence {
     pub moving: f32,
     /// Share of the frame's 8x8 blocks that are stationary support.
     pub support: f32,
+    /// Share of the frame's 8x8 blocks whose non-zero winner is within the
+    /// competitive margin of the zero vector (part of `support`).
+    pub competitive: f32,
+    /// Share of the frame's 8x8 blocks whose winner gains without a
+    /// corroborating neighbour.
+    pub isolated: f32,
+    /// The share of the textured blocks' zero-vector SAD their winners
+    /// remove (0 where nothing textured was labelled).
+    pub sad_gain: f32,
 }
 
 /// Least stationary support (share of the frame's blocks) for the frame to
@@ -143,11 +152,16 @@ impl StillEvidence {
         let cells = SB / BLOCK;
         let size = (sb.cols(), sb.rows());
         let (mut moving, mut support, mut labelled) = (0u64, 0u64, 0u64);
+        let (mut competitive, mut isolated, mut zero_sad, mut best_sad) = (0u64, 0u64, 0u64, 0u64);
         for row in 0..sb.rows() {
             for col in (0..sb.cols()).filter(|&col| lattice.contains((col, row), size)) {
                 let evidence = sb.get(col, row).evidence;
                 moving += u64::from(evidence.moving);
                 support += u64::from(evidence.stationary);
+                competitive += u64::from(evidence.competitive);
+                isolated += u64::from(evidence.isolated);
+                zero_sad += u64::from(evidence.zero_sad);
+                best_sad += u64::from(evidence.best_sad);
                 let visible = |at: usize, of: usize| cells.min(of.saturating_sub(at * cells));
                 labelled += (visible(col, blocks.0) * visible(row, blocks.1)) as u64;
             }
@@ -156,6 +170,13 @@ impl StillEvidence {
         Some(Self {
             moving: moving as f32 / blocks,
             support: support as f32 / blocks,
+            competitive: competitive as f32 / blocks,
+            isolated: isolated as f32 / blocks,
+            sad_gain: if zero_sad > 0 {
+                (zero_sad - best_sad.min(zero_sad)) as f32 / zero_sad as f32
+            } else {
+                0.0
+            },
         })
     }
 

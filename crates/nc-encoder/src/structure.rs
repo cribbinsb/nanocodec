@@ -28,6 +28,7 @@
 //! layer (or keep T0 alone) and still decode what is left. A key frame
 //! refreshes every slot and restarts the pattern at position 0.
 
+use nc_analysis::StillEvidence;
 use nc_analysis::link::{FrameLink, MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 
 use crate::layer::LayerPosition;
@@ -351,6 +352,9 @@ pub struct MotionSignal {
     /// distances, which are deliberately not sampled and leave the gate's
     /// last adjacent decision as it was.
     pub still: Option<StillObservation>,
+    /// The search's raw still evidence behind `still` (adjacent frames the
+    /// gate sampled), for the structure log only: the rule reads `still`.
+    pub evidence: Option<StillEvidence>,
 }
 
 /// What one adjacent frame tells the noisy-still gate: its two readings
@@ -948,6 +952,7 @@ pub(crate) mod tests {
             repeat: None,
             static_fraction: None,
             still: None,
+            evidence: None,
         };
         let panning = MotionSignal {
             camera_motion: 8.0,
@@ -956,6 +961,7 @@ pub(crate) mod tests {
             repeat: None,
             static_fraction: None,
             still: None,
+            evidence: None,
         };
         let mut s = TemporalStructure::adaptive(3, rule);
         let mut layers = Vec::new();
@@ -1001,6 +1007,7 @@ pub(crate) mod tests {
                     repeat: None,
                     static_fraction: None,
                     still: None,
+                    evidence: None,
                 });
             }
             layers
@@ -1033,6 +1040,7 @@ pub(crate) mod tests {
             repeat: None,
             static_fraction: None,
             still: None,
+            evidence: None,
         };
         // A still scene layers at a coarse quantizer and stays flat at a fine one.
         for (quantizer, layered) in [(0.8, true), (0.2, false)] {
@@ -1078,6 +1086,7 @@ pub(crate) mod tests {
                     repeat: None,
                     static_fraction: Some(0.3),
                     still: Some(StillObservation::Measured { motion }),
+                    evidence: None,
                 });
             }
             layers[8..].iter().any(|&l| l > 0)
@@ -1110,6 +1119,7 @@ pub(crate) mod tests {
             static_fraction: None,
             repeat: None,
             still: None,
+            evidence: None,
         };
         let mut s = TemporalStructure::adaptive(3, rule);
         let mut index = 0;
@@ -1162,6 +1172,7 @@ pub(crate) mod tests {
             repeat: None,
             static_fraction: None,
             still: None,
+            evidence: None,
         };
         let mut s = TemporalStructure::adaptive(3, rule);
         let mut flat = Vec::new();
@@ -1202,12 +1213,13 @@ pub(crate) mod tests {
             repeat: None,
             static_fraction: None,
             still: None,
+            evidence: None,
         };
         // Between the enter (0.612) and stay (0.68) limits: a flat stream
         // stays flat, a layered one stays layered.
         let mut flat = TemporalStructure::adaptive(3, rule);
         flat.observe(signal(0.65));
-        assert_eq!(flat.choose_pattern(), 1);
+        assert_eq!(flat.choose_pattern(0), 1);
         let mut layered = TemporalStructure::adaptive(3, rule);
         layered.observe(signal(0.3));
         layered.next(0, true);
@@ -1216,7 +1228,7 @@ pub(crate) mod tests {
         for _ in 0..40 {
             layered.observe(signal(0.65));
         }
-        assert_eq!(layered.choose_pattern(), 3);
+        assert_eq!(layered.choose_pattern(0), 3);
     }
 
     #[test]
@@ -1243,23 +1255,24 @@ pub(crate) mod tests {
             repeat: None,
             static_fraction: None,
             still: None,
+            evidence: None,
         };
         let mut s = TemporalStructure::adaptive(2, rule);
         s.observe(crowd);
-        assert_eq!(s.choose_pattern(), 1);
+        assert_eq!(s.choose_pattern(0), 1);
         s.observe(MotionSignal {
             still_fraction: Some(0.9),
             ..crowd
         });
         // The running average (0.36) is still below the minimum.
-        assert_eq!(s.choose_pattern(), 1);
+        assert_eq!(s.choose_pattern(0), 1);
         for _ in 0..40 {
             s.observe(MotionSignal {
                 still_fraction: Some(0.9),
                 ..crowd
             });
         }
-        assert_eq!(s.choose_pattern(), 2);
+        assert_eq!(s.choose_pattern(0), 2);
         // A frame whose still map is unknown leaves the still trend as it was.
         let still = s.trend.still_fraction.value();
         s.observe(MotionSignal {
@@ -1267,7 +1280,7 @@ pub(crate) mod tests {
             ..crowd
         });
         assert_eq!(s.trend.still_fraction.value(), still);
-        assert_eq!(s.choose_pattern(), 2);
+        assert_eq!(s.choose_pattern(0), 2);
     }
 
     #[test]
@@ -1293,15 +1306,16 @@ pub(crate) mod tests {
             repeat: Some(false),
             static_fraction: Some(0.2),
             still: None,
+            evidence: None,
         };
         let mut s = TemporalStructure::adaptive(3, rule);
         s.observe(handheld);
         // No jitter measured yet: flat until two distance-1 frames two
         // apart have been seen.
-        assert_eq!(s.choose_pattern(), 1);
+        assert_eq!(s.choose_pattern(0), 1);
         s.observe(handheld);
         s.observe(handheld);
-        assert_eq!(s.choose_pattern(), 3);
+        assert_eq!(s.choose_pattern(0), 3);
         // Every other input repeated: the trend settles near one half.
         for frame in 0..40 {
             s.observe(MotionSignal {
@@ -1309,7 +1323,7 @@ pub(crate) mod tests {
                 ..handheld
             });
         }
-        assert_eq!(s.choose_pattern(), 1);
+        assert_eq!(s.choose_pattern(0), 1);
         // A mostly static scene stays flat too.
         let mut s = TemporalStructure::adaptive(3, rule);
         for _ in 0..3 {
@@ -1318,7 +1332,7 @@ pub(crate) mod tests {
                 ..handheld
             });
         }
-        assert_eq!(s.choose_pattern(), 1);
+        assert_eq!(s.choose_pattern(0), 1);
         // A shaking camera stays flat: camera motion alternating 4 and 10
         // samples per frame between distance-1 frames two apart.
         let mut s = TemporalStructure::adaptive(3, rule);
@@ -1328,14 +1342,14 @@ pub(crate) mod tests {
                 ..handheld
             });
         }
-        assert_eq!(s.choose_pattern(), 1);
+        assert_eq!(s.choose_pattern(0), 1);
         // Undetected (None) leaves the trend as it is.
         s.observe(MotionSignal {
             repeat: None,
             static_fraction: None,
             ..handheld
         });
-        assert_eq!(s.choose_pattern(), 1);
+        assert_eq!(s.choose_pattern(0), 1);
     }
 
     #[test]
@@ -1357,6 +1371,7 @@ pub(crate) mod tests {
             repeat: None,
             static_fraction: None,
             still: None,
+            evidence: None,
         };
         let near = MotionSignal {
             compensable: Some(0.8),
@@ -1399,6 +1414,7 @@ pub(crate) mod tests {
             repeat: None,
             static_fraction: Some(0.3),
             still,
+            evidence: None,
         }
     }
 

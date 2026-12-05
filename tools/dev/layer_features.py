@@ -23,6 +23,10 @@ WINDOW = 4
 STRUCT = ["t_camera", "t_compensable", "t_still", "t_repeat", "t_static", "t_still_motion",
           "t_jitter", "inheritance_loss", "t_quantizer", "camera", "compensable", "still",
           "static", "still_motion"]
+#: The search's raw still evidence (sampled frames only): carried forward, and averaged over
+#: the last EVIDENCE_SPAN observations, so every decision sees the latest readings.
+EVIDENCE = ["ev_moving", "ev_support", "ev_competitive", "ev_isolated", "ev_sad_gain"]
+EVIDENCE_SPAN = 4
 RATE = ["qp", "buffer_fullness", "residual_sigma", "spatial_hint", "temporal_hint",
         "camera_motion", "compensable", "static_fraction", "level_q", "bytes"]
 
@@ -38,6 +42,11 @@ def main() -> None:
         r = pd.read_csv(str(log).replace(".structure.csv", ".rate.csv"))
         r = r[["frame", *RATE, "temporal_layer"]].rename(columns={c: f"r_{c}" for c in RATE})
         d = s.merge(r, on="frame")
+        for c in (c for c in EVIDENCE if c in d):
+            seen = d[c].dropna()
+            d[f"{c}_avg"] = seen.rolling(EVIDENCE_SPAN, min_periods=1).mean().reindex(
+                d.index).ffill()
+            d[c] = d[c].ffill()
         d["r_bytes_trend"] = d.r_bytes.rolling(8, min_periods=1).mean()
         m = meta[clip]
         d["clip"], d["rung"] = clip, int(rung[3:])
