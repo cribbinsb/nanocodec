@@ -144,3 +144,8 @@ analysis.predict = 0
 # Known cost: the dark slow-motion call (vc1k ..._darklight_720x1280_30_3684123115, a
 # flat-curve clip) loses +3.7 to +5.1 % J from rate.cadence_scale 1.4, the reason for the old
 # pin ("lost here on worst-1% windows"): accepted for the 63-clip gain and the uniform value.
+
+# The refined static fast path (decision.refined_skip, on at veryfast and faster) is off here:
+# the landing-guard pairing of the chunk-2 H.264 history run (work/bench-guard 465c9e5d5)
+# proved ho_wm_texture_nohsngithiang_falls at least +13.5 % at fast (800 kbps) and +13.1 % at
+# fast~k600 (faster +0.9 high bound, veryfast +0.06); this rung keeps main's early skip test.
