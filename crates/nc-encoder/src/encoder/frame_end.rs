@@ -55,7 +55,7 @@ impl<B: CodecBackend> Encoder<B> {
         } = *decision;
         let motion = analysis.and_then(|a| a.motion());
         self.backend.commit_frame();
-        self.observe_static_copy(key, &references, plan.quantizer, analysis);
+        self.observe_static_copy(key, &references, plan.quantizer);
         if let Some(control) = self.in_frame.as_mut() {
             control.commit();
         }
@@ -89,13 +89,7 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// The static copy's refined state after the frame just coded
     /// (`static_copy.rs`): from the blocks its kept coding coded.
-    fn observe_static_copy(
-        &mut self,
-        key: bool,
-        references: &FrameReferences,
-        quantizer: u32,
-        analysis: Option<&FrameAnalysis>,
-    ) {
+    fn observe_static_copy(&mut self, key: bool, references: &FrameReferences, quantizer: u32) {
         let outcome = if key {
             FrameOutcome::Key {
                 step: self.sample_step(quantizer) as f32,
@@ -104,11 +98,9 @@ impl<B: CodecBackend> Encoder<B> {
             FrameOutcome::Inter {
                 blocks: &self.layer.coded_blocks,
                 reference: references.reference,
-                pre: analysis.map(FrameAnalysis::pre),
             }
         };
-        let size = (self.layer.coded_width, self.layer.coded_height);
-        self.static_copy.observe(outcome, references.refresh, size);
+        self.static_copy.observe(outcome, references.refresh);
     }
 
     /// The label dump's cells of the frame just finished (`labels::CellLabel`,
@@ -127,6 +119,9 @@ impl<B: CodecBackend> Encoder<B> {
         let still = analysis.scene().still();
         // Residual: each cell's zero-vector SAD against the reference.
         let zeros = analysis.residual();
+        // Scene: each cell's change against the reference's source, and the
+        // frame's static limit on it.
+        let changes = pre.scene().changes();
         let reuse = self.layer.reuse.as_ref();
         let propagation = self.layer.aq.as_ref().and_then(BlockAq::propagation_state);
         let nan = f32::NAN;
@@ -150,6 +145,12 @@ impl<B: CodecBackend> Encoder<B> {
                         still.map_or(nan, |s| f32::from(*s.static_runs.get(col, row))),
                         zeros.zero_sad(cell).map_or(nan, |sad| sad.luma() as f32),
                     ],
+                    scene: changes.map_or([nan; 2], |(sads, _, limit)| {
+                        [
+                            sads.get(cell).map_or(nan, |&sad| f32::from(sad)),
+                            limit as f32,
+                        ]
+                    }),
                 }
             })
             .collect();

@@ -97,6 +97,11 @@ pub struct PreAnalysis {
     /// reference (a first frame, or one whose reference slot holds nothing
     /// yet).
     pub(crate) scene_sads: Option<Vec<u16>>,
+    /// The largest level SAD of [`PreAnalysis::scene_sads`] a static
+    /// block may have in this frame (`scene_change::static_level_limit`):
+    /// the bound its static flags were set against. `None` with
+    /// `scene_sads`.
+    pub(crate) scene_limit: Option<u32>,
     /// The frame's refined rule (`refined.rs`): whether the reference
     /// already holds a block as well as this frame's quantizer would code
     /// it, read through [`crate::Residual::block_refined`].
@@ -611,6 +616,7 @@ impl PrePass {
         assert_eq!(self.done(), self.rows(), "pre-analysis finished early");
         PreAnalysis {
             scene_sads: self.analysis.scene_sads,
+            scene_limit: self.scene.as_ref().map(ScenePass::static_limit),
             refined: self.analysis.refined,
             row_marks: self.analysis.row_marks,
             chroma_mark: self.analysis.chroma_mark,
@@ -678,6 +684,7 @@ fn whole_frame(
         blocks,
         macroblock_energy,
         scene_sads: None,
+        scene_limit: None,
         refined: RefinedRule::default(),
         row_marks: None,
         chroma_mark: None,
@@ -868,6 +875,7 @@ mod tests {
         let flat = |cols, rows| PreAnalysis {
             macroblock_energy: crate::grid::Grid::filled(0, 0, 0),
             scene_sads: None,
+            scene_limit: None,
             refined: crate::refined::RefinedRule::default(),
             row_marks: None,
             chroma_mark: None,
@@ -886,6 +894,7 @@ mod tests {
         let against = |scene_sads| PreAnalysis {
             macroblock_energy: Grid::filled(0, 0, 0),
             scene_sads,
+            scene_limit: None,
             refined: crate::refined::RefinedRule::default(),
             row_marks: None,
             chroma_mark: None,

@@ -202,6 +202,7 @@ mod tests {
         }
         PreAnalysis {
             scene_sads: None,
+            scene_limit: None,
             refined: crate::refined::RefinedRule::default(),
             row_marks: None,
             chroma_mark: None,

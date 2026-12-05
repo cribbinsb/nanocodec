@@ -222,6 +222,7 @@ mod tests {
             chroma_mark: None,
             chroma_cells: None,
             scene_sads: scene,
+            scene_limit: None,
             refined: crate::refined::RefinedRule::default(),
         }
     }

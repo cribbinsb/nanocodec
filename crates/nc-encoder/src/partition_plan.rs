@@ -362,6 +362,9 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     /// The squares a skip test settled before the plan
     /// (`settled_squares.rs`): coded as their skips, never measured.
     pub settled: &'a crate::settled_squares::SettledSquares,
+    /// The static copy's bitmap (`static_copy.rs`): a node it covers is a
+    /// copy, and the plan does not go into it.
+    pub static_copy: &'a crate::static_copy::StaticCopy,
     /// [`Self::leaf_bits`], computed on first use: the backend prices it
     /// from about thirty CDFs, which do not change while one superblock is
     /// planned, and every costed node needs it (re-pricing it per node was
@@ -589,6 +592,9 @@ impl<B: CodecBackend> Planner<'_, B> {
         let may_be_leaf = inside && node.log2_size() <= limits.max_log2;
         let lambda = self.backend.lambda() * self.params.lambda_scale;
 
+        if inside && self.static_copy.covers(&node) {
+            return self.copy_plan(node, limits);
+        }
         if inside && let Some(plan) = self.settled_plan(node, limits, can_split) {
             return plan;
         }
@@ -808,6 +814,21 @@ impl<B: CodecBackend> Planner<'_, B> {
         }
         (can_split && self.settled.any_settled_quadrant(&node))
             .then(|| self.split(node, limits, [Known::NONE; 4]))
+    }
+
+    /// (cost, plan) of `node`, a static copy (`static_copy.rs`): a leaf with
+    /// nothing measured, or above the codec's largest leaf its quarters
+    /// (copies too). Speed heuristic. What it skips: everything the plan does
+    /// inside the node. Why it is safe: every 16x16 under it is static and
+    /// its reference already refined at this quality; the leaf is coded as
+    /// the zero-vector copy whatever the plan's cost. Its cost (0, as a
+    /// settled square's) enters the parent's split decision unmeasured.
+    fn copy_plan(&self, node: Block, limits: Limits) -> (f32, Partition) {
+        if node.log2_size() <= self.backend.max_leaf_log2() {
+            (0.0, Partition::Leaf(None))
+        } else {
+            self.split(node, limits, [Known::NONE; 4])
+        }
     }
 
     /// (cost, plan) of `node` split into its four quarters, each planned
@@ -1520,6 +1541,7 @@ mod tests {
             lambda_headroom: 1.0,
             step: 1.0,
             settled: &crate::settled_squares::SettledSquares::default(),
+            static_copy: &crate::static_copy::StaticCopy::default(),
             leaf_bits: OnceCell::new(),
             margins: RefCell::default(),
             record_inputs: false,

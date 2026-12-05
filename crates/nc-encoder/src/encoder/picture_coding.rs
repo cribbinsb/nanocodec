@@ -270,7 +270,7 @@ impl<B: CodecBackend> Encoder<B> {
         let sb = 1usize << sb_log2;
         let regular_decision = self.frame_decision_params;
         let step = self.sample_step(self.frame_quantizer) as f32;
-        self.begin_static_copy(plan, inter.is_some(), step, secondary.is_some() || replays);
+        self.begin_static_copy(plan, inter, step, secondary.is_some() || replays);
         // With the fast path, the refined rule at this coding's own step
         // (the owner's "at the current QP"; `nc_analysis::refined`), where
         // the analysis measured the reference this coding copies from (its
@@ -392,12 +392,9 @@ impl<B: CodecBackend> Encoder<B> {
                 // asked nothing more), asked once for the run offer and the
                 // leaf. A refined run member reads no source (`skip_run.rs`):
                 // it is not fetched for it, and nothing else is asked of it.
-                // The static copy first (`static_copy.rs`): two stored
-                // lookups, and a copy is asked nothing else.
-                let size = (self.layer.coded_width, self.layer.coded_height);
-                let copy =
-                    self.static_copy
-                        .begin_superblock(inter.and_then(|frame| frame.pre), &sb, size);
+                // The static copy first (`static_copy.rs`): a superblock it
+                // covers whole is asked nothing else.
+                let copy = self.static_copy.covers(&sb);
                 let refined_offer = if refined_rule && !copy && self.refined_candidate(&sb) {
                     self.refined_superblock(
                         &sb,
@@ -505,6 +502,7 @@ impl<B: CodecBackend> Encoder<B> {
                     lambda_headroom: plan.lambda_scale,
                     step,
                     settled: &self.settled,
+                    static_copy: &self.static_copy,
                     leaf_bits: OnceCell::new(),
                     margins: RefCell::default(),
                     // The label dump records the value network's inputs; the

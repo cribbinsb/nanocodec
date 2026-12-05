@@ -419,4 +419,5 @@ pub const CELL: &[Spec<CellLabel>] = &[
     col!("reuse", "<f4", [8], |r, _| r.reuse),
     col!("propagation", "<f4", [3], |r, _| r.propagation),
     col!("still", "<f4", [2], |r, _| r.still),
+    col!("scene", "<f4", [2], |r, _| r.scene),
 ];

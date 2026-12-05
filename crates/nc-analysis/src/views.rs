@@ -179,16 +179,19 @@ impl<'a> Scene<'a> {
         })
     }
 
-    /// Grid row `row`'s static flags, left to right ([`Scene::is_static`]
-    /// of each); empty outside the grid. A whole-frame reader's row at a
-    /// time, with no per-block lookup.
-    #[inline]
-    pub fn static_row(self, row: usize) -> impl Iterator<Item = bool> + 'a {
-        let blocks = &self.pre.blocks;
-        blocks
-            .row_run(0, row, blocks.cols())
-            .iter()
-            .map(BlockStats::is_static)
+    /// The scene's change of every 8x8 block (raster, [`Scene::change`] of
+    /// each), its grid's columns, and the frame's static limit (a block at
+    /// or under it is static): a whole-frame reader that sets its own bound
+    /// against the frame's reads them in one pass. `None` where the change
+    /// was not measured.
+    #[must_use]
+    pub fn changes(self) -> Option<(&'a [u16], usize, u32)> {
+        let pre = self.pre;
+        Some((
+            pre.scene_sads.as_deref()?,
+            pre.blocks.cols(),
+            pre.scene_limit?,
+        ))
     }
 
     /// The share of the picture's blocks that are static; `None` where the
@@ -741,10 +744,22 @@ impl PreAnalysis {
             macroblock_energy: Grid::filled(0, 0, 0),
             static_fraction: static_share,
             scene_sads,
+            scene_limit: None,
             refined: crate::refined::RefinedRule::default(),
             row_marks: None,
             chroma_mark: None,
             chroma_cells: None,
+        }
+    }
+
+    /// [`PreAnalysis::from_blocks`] whose scene change was measured against
+    /// static limit `limit`.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    #[must_use]
+    pub fn from_blocks_with_limit(blocks: Grid<BlockStats>, limit: u32) -> Self {
+        Self {
+            scene_limit: Some(limit),
+            ..Self::from_blocks(blocks, 0.)
         }
     }
 

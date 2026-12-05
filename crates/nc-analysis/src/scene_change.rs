@@ -95,6 +95,11 @@ pub(crate) struct ScenePass {
 }
 
 impl ScenePass {
+    /// The largest level SAD of a static block in this frame.
+    pub(crate) fn static_limit(&self) -> u32 {
+        self.static_limit
+    }
+
     /// A pass over a grid `cols` blocks wide, against `scene`.
     pub(crate) fn new(cols: usize, scene: &SceneReference<'_>) -> Self {
         Self {

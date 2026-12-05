@@ -665,6 +665,10 @@ pub struct CellLabel {
     /// Pre-analysis: the still map's run at the cell (frames its source has
     /// been still) and its zero-vector SAD against the reference.
     pub still: [f32; 2],
+    /// Pre-analysis: the cell's scene change (level SAD against the
+    /// reference's source) and the frame's static limit on it (NaN where
+    /// not measured): the static copy's static test (`static_copy.rs`).
+    pub scene: [f32; 2],
 }
 
 impl FrameLabels {
