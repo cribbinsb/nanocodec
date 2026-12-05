@@ -118,3 +118,35 @@ crowd17's ineligible old accepts (31,786 -> 13,771) but nearly doubles homes390'
 accepts (87,912 -> 164,511), most of them blocks main's own test refuses.
 The three history clips (vcd2_38ab396, st_johannes, hustadvika) are in a sealed set: the
 audit cannot read them; they come through the curve check (step 4).
+
+**Decision check (free fast loops, 16 clips, CPU = instructions, base 9e0163c4c with the
+switch off = main's streams).** H.264 veryfast:
+
+| arm | dJ | instructions | score [95 %] |
+|---|---|---|---|
+| refined_skip=1 (fast path in front of the early test) | -0.18 % | -3.71 % | -1.47 [-3.57, +0.08] |
+| refined_skip=1, early_skip=0 (replace) | -0.32 % | -3.92 % | -1.68 [-3.37, -0.41] |
+| refined_skip=1, early_skip=0, static_skip=0 (fast path the only zero-vector test) | -0.28 % | -0.94 % | -0.61 [-2.59, +1.12] |
+
+Replace at the other rungs: faster -0.39 [-1.89, +0.70] (dJ -0.26 %, -0.46 %); fast +0.14
+[-0.76, +0.93] (worse); medium -0.02 [-1.31, +0.97]. The static background's scene-flag SAD
+test (`decision.static_skip`) stays: without it the dark and panning clips lose 5-18 %
+instructions. So the early test's extra copies (crowd17: 45,803 of its 73,451) cost more J
+than the work they saved.
+
+## Step 3 (816c85750, ae10f5bbd)
+
+- 816c85750: `Encoder::early_offer()`: the early test is not offered where
+  `decision.refined_skip` is on (engine-wide). On = 9e0163c4c's refined_skip=1 +
+  early_skip=0 (preset_identity h264 54/54 identical).
+  Cost (release, one binary, so no inlining noise; veryfast 60 frames; switch off vs on):
+  crowd17 whole +0.51 % (T0 +0.80, T1 -0.04, T2 +0.61); mot20 (474 kbps) -0.35 %. T0
+  attribution: evidence ~790 k (`begin` 307 k, quad-max kernels 311 k, `RefinedRow::word`
+  93 k, `measure_cells` 77 k), offer and tracking ~420 k (`refined_skip` 163 k,
+  `note_static_evidence` 128 k, `neighbours_still` 50 k, `refined_static` 47 k,
+  `refined_superblock` 35 k), against the early test's ~840 k gone.
+- ae10f5bbd: the neighbour test reads the codec's own coded-block record
+  (`CodecBackend::coded_zero_copy`; H.264: its macroblock records) instead of the evidence's
+  halo / copy map / trial journal (deleted, -590 lines); a skip run's unwritten members count
+  as copies (`after_run > 0`), so a flush never turns a verdict and main's run-decline rule
+  (fd61f484f) applies under the refined rule too.
