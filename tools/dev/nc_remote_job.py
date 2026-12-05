@@ -48,6 +48,15 @@ fewer than MIN_FREE_BYTES are free, any idle one goes (never a running or waitin
 one holding unfetched outputs, nor PROTECTED; 2026-12-03: 96 job directories held 111 GB
 and a whole-pool run died with DiskBudgetExceeded).
 
+Dependencies (fetch_locked, before a job takes its slot): offline builds (`cargo build
+--frozen`, tools/web/build.sh) need every crate of Cargo.lock in the box's cargo cache, and a
+new box (replaced every ~12 h, or after a reclaim) starts with whatever its image held
+(2026-12-05: 2 crates; the first verify after landing failed on `bumpalo` under --frozen).
+So `cargo fetch --locked` runs once per cargo home and Cargo.lock content, which it fetches
+for every target (wasm32 included), and a stamp named by the lock's sha256 under the cargo
+home (FETCH_STAMPS) skips it after; a failed fetch fails the job before it starts, naming
+the cause.
+
 A job records itself in ~/ncbox/jobs/NAME/waiting.json while it waits for a
 slot and in running.json while it runs; `--status` reads them. A record lives only
 as long as its process on this boot (live_records): one whose process is gone, or
@@ -122,6 +131,12 @@ UNDECLARED_SHOWN = 8
 #: The spot interruption notice (IMDSv2), posted about two minutes before a reclaim.
 IMDS = "http://169.254.169.254/latest"
 NOTICE_POLL_SECONDS = 10
+
+
+#: Under the cargo home: one empty file per Cargo.lock sha256 whose crates are all fetched.
+FETCH_STAMPS = "nanocodec-fetched"
+#: Exit status of a job not started because its locked dependencies could not be fetched.
+STATUS_FETCH_FAILED = 252
 
 
 #: How a job's COMMAND runs: with pipefail, a pipeline's status is its failing stage's, not
@@ -267,6 +282,33 @@ def job_env(target: Path, commit: str, jobs: str, extra: list[str]) -> dict[str,
         key, _, value = item.partition("=")
         env[key] = value
     return env
+
+
+def cargo_home(env: dict[str, str]) -> Path:
+    return Path(env.get("CARGO_HOME") or Path.home() / ".cargo")
+
+
+def fetch_locked(src: Path, env: dict[str, str], run=subprocess.run) -> str | None:
+    """Make every crate of src/Cargo.lock present in the cargo cache (see the module doc):
+    None when they are (or the tree has no Cargo.lock), else why they are not."""
+    lock = src / "Cargo.lock"
+    if not lock.is_file():
+        return None
+    stamp = cargo_home(env) / FETCH_STAMPS / hashlib.sha256(lock.read_bytes()).hexdigest()
+    if stamp.exists():
+        return None
+    say(f"fetching the locked dependencies (Cargo.lock {stamp.name[:12]}, new to this box)")
+    # stdout to stderr: the job's stdout stays the command's own
+    result = run(["cargo", "fetch", "--locked"], cwd=src, env=env, stdin=subprocess.DEVNULL,
+                 stdout=sys.stderr)
+    if result.returncode != 0:
+        return (f"`cargo fetch --locked` failed (exit {result.returncode}; its output is "
+                "above): this box could not download Cargo.lock's crates (network or "
+                "registry, or a Cargo.lock that needs updating), so offline (--frozen) "
+                "builds would fail; not starting the job")
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    return None
 
 
 def spot_notice() -> str | None:
@@ -612,6 +654,12 @@ def main() -> int:
               file=sys.stderr, flush=True)
         waiting.unlink(missing_ok=True)
         return STATUS_SPOT_NOTICE
+    env = job_env(target, commit, jobs, extra)
+    failed = fetch_locked(src, env)
+    if failed:
+        print(f"[nc-remote] {failed}", file=sys.stderr, flush=True)
+        waiting.unlink(missing_ok=True)
+        return STATUS_FETCH_FAILED
     taken = take_slot(waiting, name, queue_limit)
     if taken is None:
         return STATUS_REQUEUE
@@ -625,7 +673,7 @@ def main() -> int:
     running = job_dir / "running.json"
     process = subprocess.Popen([*JOB_SHELL, command], cwd=src,
                                stdin=subprocess.DEVNULL,
-                               env=job_env(target, commit, jobs, extra), start_new_session=True)
+                               env=env, start_new_session=True)
     running.write_text(json.dumps({"slot": slot_name, "pid": process.pid, "command": command,
                                    "started": now(), "tree": tree_key}))
     abandoned = threading.Event()
