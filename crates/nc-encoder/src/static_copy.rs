@@ -125,6 +125,10 @@ pub(crate) struct StaticCopy {
     trusted: bool,
     /// Whether the parameter is on: the coding's blocks are recorded.
     keeping: bool,
+    /// The superblock being coded and whether it is a copy
+    /// ([`Self::begin_superblock`]): its leaf of the same size (an H.264
+    /// macroblock) reads the verdict instead of the map.
+    superblock: Option<(Block, bool)>,
     /// A frame's coded map, per unit: the coarsest code of its pieces coded
     /// other than as a copy ([`COPIES_ONLY`] where none was).
     coded: Vec<u8>,
@@ -143,6 +147,7 @@ impl StaticCopy {
         size: (usize, usize),
     ) {
         self.keeping = coding.refined_scale > 0.;
+        self.superblock = None;
         self.trusted = self.keeping && coding.offered;
         self.any = false;
         self.resize(size);
@@ -223,6 +228,15 @@ impl StaticCopy {
         self.known = SlotMask::NONE;
     }
 
+    /// Whether superblock `sb`, about to be coded, is a copy
+    /// ([`Self::covers`]), remembered for its leaves.
+    #[inline]
+    pub fn begin_superblock(&mut self, sb: &Block) -> bool {
+        let copy = self.covers(sb);
+        self.superblock = Some((*sb, copy));
+        copy
+    }
+
     /// Whether block `node` is a copy: every unit it covers is set in this
     /// coding's map. A frame with none set answers at once; a 16x16 is one
     /// byte.
@@ -230,6 +244,11 @@ impl StaticCopy {
     pub fn covers(&self, node: &Block) -> bool {
         if !self.any {
             return false;
+        }
+        if let Some((sb, copy)) = self.superblock
+            && sb == *node
+        {
+            return copy;
         }
         let (c0, r0) = (node.x >> UNIT_LOG2, node.y >> UNIT_LOG2);
         let (cols, rows) = (node.width() >> UNIT_LOG2, node.height() >> UNIT_LOG2);
@@ -296,6 +315,10 @@ impl StaticCopy {
         self.copied.clear();
         self.copied.resize(self.cols * self.rows, 0);
         let unit = 1usize << UNIT_LOG2;
+        // A frame's blocks share few steps: the code (a logarithm) is taken
+        // once per step change, not per block.
+        // Compared by their bits: the same step is the same value.
+        let mut last = (f64::NAN.to_bits(), NOT_REFINED);
         for block in blocks {
             let ((x, y), (width, height)) = (block.origin(), block.extent());
             let whole = width >= unit && height >= unit;
@@ -305,9 +328,17 @@ impl StaticCopy {
             let code = if block.carried.is_some_and(|carry| carry.share >= 1.) {
                 NOT_REFINED
             } else {
-                step_code(block.step as f32)
+                if block.step.to_bits() != last.0 {
+                    last = (block.step.to_bits(), step_code(block.step as f32));
+                }
+                last.1
             };
             let (c0, r0) = (x >> UNIT_LOG2, y >> UNIT_LOG2);
+            if width == unit && height == unit {
+                // One unit (every H.264 macroblock): one store.
+                self.coded[r0 * self.cols + c0] = code;
+                continue;
+            }
             let c1 = ((x + width - 1) >> UNIT_LOG2).min(self.cols - 1) + 1;
             let r1 = ((y + height - 1) >> UNIT_LOG2).min(self.rows - 1) + 1;
             for row in r0..r1 {

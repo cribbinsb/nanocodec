@@ -394,7 +394,7 @@ impl<B: CodecBackend> Encoder<B> {
                 // it is not fetched for it, and nothing else is asked of it.
                 // The static copy first (`static_copy.rs`): a superblock it
                 // covers whole is asked nothing else.
-                let copy = self.static_copy.covers(&sb);
+                let copy = self.static_copy.begin_superblock(&sb);
                 let refined_offer = if refined_rule && !copy && self.refined_candidate(&sb) {
                     self.refined_superblock(
                         &sb,
