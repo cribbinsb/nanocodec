@@ -430,15 +430,15 @@ def read_logs(rate_log: Path, sse_log: Path) -> list[Frame]:
     frames = []
     for r in rows:
         index, codings = int(r["frame"]), int(r.get("codings") or 1)
-        # `predicted_bits` is the KEPT coding's forecast (a re-code's goal); the first
-        # coding's own forecast is `forecast_first_bits` where the build logs it. Without
-        # it a re-coded frame is scored on its kept packet against the kept forecast.
+        # `predicted_bits` is the KEPT coding's forecast (a re-code's goal). A re-coded
+        # frame is measured only from the logged values of its first coding's forecast
+        # (`forecast_first_bits`) and size (`first_coding_bits`); nothing is derived (some
+        # builds' `misprediction_ratio` describes the kept coding), else it is INCOMPLETE.
         first_forecast = number(r, "forecast_first_bits")
-        ratio = number(r, "misprediction_ratio")  # first coding's bits / its forecast
-        if first_forecast is None and ratio:
-            first_forecast = number(r, "first_coding_bits") / ratio
-        logged = "forecast_first_bits" in r or "misprediction_ratio" in r
-        first = number(r, "first_coding_bits") if first_forecast is not None else None
+        first = number(r, "first_coding_bits")
+        logged = first_forecast is not None and first is not None
+        if not logged:
+            first = None
         frames.append(Frame(index=index, key=r["type"] == "Key", bits=int(r["bytes"]) * 8,
                             sse_y=sse[index], first_bits=int(first) if first is not None else None,
                             predicted=(first_forecast if first_forecast is not None

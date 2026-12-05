@@ -161,3 +161,23 @@ def test_settle_verdict():
     assert rc.settle_verdict([False, True, True, True, True]) is True
     assert rc.settle_verdict([False] * 6) is False
     assert rc.settle_verdict([False, True]) is None
+
+
+def test_recode_measured_only_from_logged_first_coding_values(tmp_path):
+    """Review 3: a kept-coding `misprediction_ratio` of 1 must not stand in for the first
+    coding's forecast: a 300,000-bit first coding kept as 10,000 bits is INCOMPLETE."""
+    header = ("frame,type,qp,bytes,predicted_bits,codings,first_coding_bits,"
+              "misprediction_ratio,temporal_layer\n")
+    rate = tmp_path / "r.csv"
+    rows = ["0,Key,30,10000,80000,1,80000,1.0,0"]
+    rows += [f"{i},Inter,30,1250,10000,{2 if i == 5 else 1},"
+             f"{300000 if i == 5 else 10000},1.0,0" for i in range(1, 40)]
+    rate.write_text(header + "\n".join(rows) + "\n")
+    sse = tmp_path / "s.csv"
+    sse.write_text("frame,sse_y,sse_u,sse_v\n" + "".join(f"{i},10,1,1\n" for i in range(40)))
+    frames = rc.read_logs(rate, sse)
+    assert not frames[5].first_forecast_logged and frames[5].first_bits is None
+    run = run_of(frames, moving_evidence(40))
+    assert any(v.check == "C3" and v.status == rc.INCOMPLETE and v.where == "frame 5"
+               for v in run.violations)
+    assert rc.failed(run)
