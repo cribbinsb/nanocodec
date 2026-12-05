@@ -119,20 +119,29 @@ def draw() -> dict:
 
 
 def cell_clips(d: dict, only: str | None) -> dict[tuple[str, str], list[str]]:
-    """{(codec, rung): its clips} of the draw: every cell, or `only` the fastest rungs'
-    ("fastest") or those codecs' ("h264,av1")."""
-    if only == "fastest":
-        keep = fastest(all_cells())
-    elif only:
-        keep = {(c, r) for c, r in all_cells() if c in only.split(",")}
-    else:
-        keep = None
+    """{(codec, rung): its clips} of the draw: every cell, or `only` some, as "+"-joined parts:
+    "fastest" (each codec's fastest rung), codecs ("h264,av1") and "random:N" (N clip cells of
+    the other parts' complement, first by the SHA-256 of seed and name: the re-sample beside a
+    re-run of the cells a fix changes)."""
+    pairs = [(clip, tuple(cell.split("@"))) for clip, entry in d["clips"].items()
+             for cell in entry["cells"]]
+    if only:
+        keep: set[tuple[str, str]] = set()
+        sample = 0
+        for part in only.split("+"):
+            if part == "fastest":
+                keep |= fastest(all_cells())
+            elif part.startswith("random:"):
+                sample = int(part.removeprefix("random:"))
+            else:
+                keep |= {(c, r) for c, r in all_cells() if c in part.split(",")}
+        rest = {f"{clip}|{c}@{r}" for clip, (c, r) in pairs if (c, r) not in keep}
+        drawn = set(ranked(sorted(rest))[:sample])
+        pairs = [(clip, cell) for clip, cell in pairs
+                 if cell in keep or f"{clip}|{cell[0]}@{cell[1]}" in drawn]
     out: dict[tuple[str, str], list[str]] = {}
-    for clip, entry in d["clips"].items():
-        for cell in entry["cells"]:
-            codec, rung = cell.split("@")
-            if keep is None or (codec, rung) in keep:
-                out.setdefault((codec, rung), []).append(clip)
+    for clip, cell in pairs:
+        out.setdefault(cell, []).append(clip)
     return out
 
 
@@ -419,7 +428,7 @@ def main(argv: list[str] | None = None) -> None:
     j.add_argument("--arm", required=True)
     j.add_argument("--json", type=Path)
     for q in (r, j):
-        q.add_argument("--cells", help="'fastest' (each codec's fastest rung) or CODEC,CODEC")
+        q.add_argument("--cells", help="'+'-joined: 'fastest', CODEC,CODEC, 'random:N' (cell_clips)")
     a = p.parse_args(argv)
     if a.command == "run":
         run(a)
