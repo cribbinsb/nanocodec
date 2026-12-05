@@ -230,7 +230,12 @@ impl StaticCopy {
 
     /// Whether superblock `sb`, about to be coded, is a copy
     /// ([`Self::covers`]), remembered for its leaves.
-    #[inline]
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        reason = "asked of every superblock: out of line it cost ~7 instructions an H.264 \
+                  macroblock with the parameter off (callgrind, frame_cost)"
+    )]
     pub fn begin_superblock(&mut self, sb: &Block) -> bool {
         let copy = self.covers(sb);
         self.superblock = Some((*sb, copy));
@@ -238,13 +243,23 @@ impl StaticCopy {
     }
 
     /// Whether block `node` is a copy: every unit it covers is set in this
-    /// coding's map. A frame with none set answers at once; a 16x16 is one
-    /// byte.
-    #[inline]
+    /// coding's map. Inlined at every caller: a frame with none set (the
+    /// parameter off, a moving camera, nothing refined) answers with one
+    /// compare and no call.
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        reason = "asked of every plan node and leaf: out of line it cost 25-42 k instructions \
+                  a 720p frame with the parameter off (callgrind, frame_cost, H.264 and VVC)"
+    )]
     pub fn covers(&self, node: &Block) -> bool {
-        if !self.any {
-            return false;
-        }
+        self.any && self.covers_set(node)
+    }
+
+    /// [`Self::covers`] in a frame with units set: the superblock's verdict,
+    /// else the node's rows of the map (one byte for a 16x16).
+    #[inline(never)]
+    fn covers_set(&self, node: &Block) -> bool {
         if let Some((sb, copy)) = self.superblock
             && sb == *node
         {
