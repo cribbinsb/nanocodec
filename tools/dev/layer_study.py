@@ -202,7 +202,10 @@ def features(a) -> None:
         name = f.name[: -len(".frames.csv")]
         _, _, clip, rung = name.split("__")
         rung = int(rung[3:])
-        e = pd.read_csv(f).sort_values("frame").reset_index(drop=True)
+        # a few encodes (8 of 684 at H.264 veryfast) record a frame index twice (re-coded or
+        # held frames); the last record is the kept coding
+        e = pd.read_csv(f).drop_duplicates("frame", keep="last").sort_values("frame") \
+            .reset_index(drop=True)
         n = int(e.frame.max()) + 1
         at = np.array([GOP * m + PHASE - 1 for m in range(1, (n - PHASE) // GOP)])
         ecols = [c for c in e.columns if c not in CONTEXT and c not in RATE_STATE]
