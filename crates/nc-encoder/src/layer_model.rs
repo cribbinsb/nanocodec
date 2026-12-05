@@ -29,7 +29,7 @@ use crate::structure::{StillObservation, StructureTrace};
 
 /// The margin (predicted cost, %) a prediction must pass zero by to change
 /// the decision (module docs).
-const HYSTERESIS: f32 = 0.5;
+const HYSTERESIS: f32 = 2.0;
 /// The value an input not measured yet takes (below every scaling's zero).
 const MISSING: f32 = -1.0;
 /// Still evidence readings averaged (`layer_features.py` `EVIDENCE_SPAN`).
