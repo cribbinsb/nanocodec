@@ -38,7 +38,9 @@ Independently of the class, the landing conformance check
 the standard decoders and ours) runs when a change can alter a stream or
 the check itself: the candidate reaches nc-cli (any encoder, codec, DSP or
 embedded-preset change), changes a CONFORMANCE_FILES file, or needs the
-full gate.
+full gate. The deployment-feature conformance script
+(tools/ci/realuse_conformance.sh: loss recovery, intra refresh, frame drop,
+resizes...) runs for the same codecs, and for all six when it changes itself.
 
 It prints that table for the candidate's files on stderr and the plan on
 stdout, one `key value...` line per key, which land.sh reads:
@@ -71,6 +73,9 @@ stdout, one `key value...` line per key, which land.sh reads:
                                      presets/<codec>/*.toml changed (a change to
                                      shared code, nc-cli, a top-level preset or the
                                      check itself runs all)
+    realuse 0 | all | <codec>...     run tools/ci/realuse_conformance.sh for those
+                                     codecs: the conformance plan, or all when the
+                                     script itself changed
     docs   <file>...                 files for tools/dev/check_docs.py
     python <file>...                 files to byte-compile
     shell  <file>...                 files for bash -n
@@ -106,8 +111,13 @@ CONFORMANCE_FILES = (
     "eval/nceval/framestats.py", "eval/nceval/yuv.py", "eval/nceval/jm_split.py",
     "eval/nceval/dav2d_crop.py",
 )
+#: The deployment-feature conformance script, run beside the landing conformance check.
+REALUSE_SCRIPT = "tools/ci/realuse_conformance.sh"
 # The crate every stream is encoded by: a change it depends on can alter streams.
 ENCODER_CRATE = "nanocodec-cli"
+#: Its directory (the package name is not the directory: a CLI change beside a codec's
+#: once checked that codec alone, review 2026-12-05).
+ENCODER_DIR = "crates/nc-cli/"
 #: Codec crates, by the codec name tools/ci/landing_conformance.py --codecs takes:
 #: a change reaching only some of them needs only their streams checked.
 CODEC_CRATES = {"nanocodec-h264": "h264", "nanocodec-hevc": "hevc", "nanocodec-vvc": "vvc", "nanocodec-av1": "av1",
@@ -120,7 +130,9 @@ NON_STREAM_CRATES = {"nanocodec-web", "nanocodec-capi", "nc-checkasm", "nanocode
 #: the paths whose change runs each: at load 60 they timed out and refused
 #: unrelated landings (a VVC preset change, twice, 2026-11-15).
 EVAL_SCOPED_TESTS = {
-    "test_land.py": ("tools/dev/land.sh", "tools/dev/cargo-capped.sh"),
+    "test_land.py": ("tools/dev/land.sh", "tools/dev/cargo-capped.sh", "tools/dev/fix_forward.py"),
+    # The real script with the pinned decoders (about 20 s).
+    "test_realuse_conformance.py": ("tools/ci/realuse_conformance.sh",),
     "test_land_guard.py": ("tools/dev/land_guard.py",),
     "test_land_scope.py": ("tools/dev/land_scope.py", "tools/dev/check_docs.py"),
     "test_streaming.py": ("eval/nceval/slots.py", "eval/nceval/framepipe.py",
@@ -275,9 +287,15 @@ def conformance_codecs(changed, affected, full):
             return ["all"]
         if named:
             codecs.update(named)
-        elif path.startswith(f"crates/{ENCODER_CRATE}/"):
+        elif path.startswith(ENCODER_DIR):
             return ["all"]
     return sorted(codecs) or ["all"]
+
+
+def realuse_codecs(changed, conformance):
+    """The realuse plan: the conformance plan `conformance`, or ["all"] when the script
+    itself changed (its own change needs no landing conformance run)."""
+    return ["all"] if REALUSE_SCRIPT in changed else conformance
 
 
 def needs_conformance(changed, affected, full):
@@ -364,6 +382,7 @@ def plan_for_paths(root, changed):
     conformance = conformance_codecs(changed, closure(code_crates, dependents), full)
     out = [("rust", rust), ("eval", [str(int(eval_tests))]), ("web", [str(int(web))]),
            ("page", [str(int(page))]), ("conformance", conformance),
+           ("realuse", realuse_codecs(changed, conformance)),
            ("checkasm", [str(int(checkasm))]),
            ("eval_skip", eval_skipped(changed, full)),
            ("touched", sorted(crates))]

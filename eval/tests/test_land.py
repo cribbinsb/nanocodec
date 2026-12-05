@@ -18,7 +18,8 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = ("tools/dev/land.sh", "tools/dev/cargo-capped.sh", "tools/dev/land_priced.py",
-           "tools/dev/land_stale_tree.py", "tools/dev/review_record.py", "tools/dev/land_lander.py")
+           "tools/dev/land_stale_tree.py", "tools/dev/review_record.py", "tools/dev/land_lander.py",
+           "tools/dev/fix_forward.py")
 #: The plan every candidate gets (land_scope.py format): no Rust, nothing to compile.
 PLAN = "rust none\\ntouched\\npython\\nshell"
 LAND_TIMEOUT_SECONDS = 25
@@ -514,3 +515,131 @@ def test_land_sh_exports_the_token_the_guards_expect():
     sys.path.insert(0, str(REPO / "tools/dev"))
     import land_lander
     assert f"LANDER_TOKEN={land_lander.LANDER_TOKEN}\n" in (REPO / "tools/dev/land.sh").read_text()
+
+
+#: The realuse stub's outcomes: its output and exit status (tools/ci/realuse_conformance.sh).
+REALUSE_OUTCOMES = {
+    "pass": ("realuse conformance: mismatches=0 expectations=0", 0),
+    "expectations": ("realuse conformance: mismatches=0 expectations=1", 3),
+    "mismatch": ("realuse conformance: mismatches=1 expectations=0", 1),
+    "stopped": ("", 3),  # exit 3 without the summary: the script stopped, not an expectation
+}
+
+
+def verify_streams(toy, outcome: str, plan: str = "rust none\\nconformance 0\\nrealuse h264",
+                   transport_status: int | None = None,
+                   commit: bool = True) -> subprocess.CompletedProcess:
+    """`land.sh --verify streams` on a new commit, with a stub realuse script giving
+    `outcome` (each call's codec appended to realuse-calls), run here (NC_VERIFY_LOCAL), or
+    with `transport_status` through a stub nc-remote that returns it and prints nothing;
+    without `commit`, again on the same head (the stub reads its outcome from outside the
+    tree)."""
+    tmp, repo, env = toy
+    summary, status = REALUSE_OUTCOMES[outcome]
+    (tmp / "realuse-summary").write_text(summary + "\n")
+    (tmp / "realuse-status").write_text(f"{status}\n")
+    (repo / "tools/dev/land_scope.py").write_text(f'print("{plan}")\n')
+    stub = repo / "tools/ci/realuse_conformance.sh"
+    stub.parent.mkdir(parents=True, exist_ok=True)
+    stub.write_text(f"#!/usr/bin/env bash\necho \"$1\" >> {tmp / 'realuse-calls'}\n"
+                    f"cat {tmp / 'realuse-summary'}\nexit $(cat {tmp / 'realuse-status'})\n")
+    stub.chmod(0o755)
+    fake = tmp / "fake-cargo"
+    fake.write_text("#!/usr/bin/env bash\nexit 0\n")
+    fake.chmod(0o755)
+    env = {**env, "CARGO": str(fake), "NC_VERIFY_LOCAL": "1",
+           "NC_VERIFIER_STREAMS_TREE": str(tmp / "verifier-streams"),
+           "NC_VERIFY_STREAMS_TARGET_DIR": str(tmp / "verifier-target")}
+    if transport_status is not None:
+        remote = tmp / "home/nanocodec-data/bin/nc-remote"
+        remote.parent.mkdir(parents=True, exist_ok=True)
+        remote.write_text(f"#!/usr/bin/env bash\nexit {transport_status}\n")
+        remote.chmod(0o755)
+        env = {**env, "NC_VERIFY_LOCAL": "0", "HOME": str(tmp / "home")}
+    if commit:
+        (repo / "change").write_text(outcome + str(time.time()))
+        git(repo, "add", "-A")
+        subprocess.run(["git", "commit", "-qm", f"realuse {outcome}"], cwd=repo, env=env,
+                       check=True)
+    return subprocess.run(["bash", "tools/dev/land.sh", "--verify", "streams"], cwd=repo, env=env,
+                          text=True, capture_output=True, timeout=LAND_TIMEOUT_SECONDS)
+
+
+def fix_forward_lines(tmp: Path) -> list[str]:
+    path = tmp / "data/run/fix-forward"
+    return path.read_text().splitlines() if path.exists() else []
+
+
+@pytest.mark.parametrize("outcome", ["expectations", "mismatch", "stopped", "transport"])
+def test_streams_verify_reverts_a_realuse_mismatch_and_lists_an_expectation_failure(toy, outcome):
+    """An expectation failure with every stream bit-exact verifies the head and goes on the
+    fix-forward list; a stream mismatch, a script that stopped, or a transport returning 3
+    without the worker's verdict is the revert kind."""
+    tmp, repo, _ = toy
+    if outcome == "transport":
+        proc = verify_streams(toy, "pass", transport_status=3)
+    else:
+        proc = verify_streams(toy, outcome)
+    head = git(repo, "rev-parse", "HEAD")
+    run = tmp / "data/run"
+    verified = run / "verified-streams-head"
+    listed = "\n".join(fix_forward_lines(tmp))
+    if outcome == "expectations":
+        assert proc.returncode == 3, proc.stderr
+        assert verified.read_text().strip() == head
+        assert not (run / "verify-failed").exists()
+        assert listed.startswith(head) and "/verify-streams-" in listed
+        assert (run / "realuse-outstanding").read_text().startswith(head)
+        assert "REALUSE EXPECTATIONS FAILED" in proc.stderr
+    else:
+        assert proc.returncode != 0
+        assert not verified.exists()
+        assert (run / "verify-failed").read_text().startswith(head)
+        assert head not in listed
+        assert "STREAMS FAILED" in proc.stderr
+
+
+@pytest.mark.parametrize("outcome", ["expectations", "pass"])
+def test_an_outstanding_realuse_failure_reruns_every_codec_and_clears_only_when_they_pass(
+        toy, outcome):
+    """After an H.264 expectation failure (its head counted as verified), a docs-only range
+    still runs every codec's realuse cases: failing again keeps the failure listed; passing
+    clears it, and only it."""
+    tmp, _, _ = toy
+    run = tmp / "data/run"
+    run.mkdir(parents=True)
+    old = f"{'a' * 40} {'b' * 40} {tmp}/land-logs/verify-streams-aaaaaaaaa.log"
+    other = f"{'c' * 40} {'d' * 40} {tmp}/land-logs/verify-ccccccccc.log"
+    (run / "realuse-outstanding").write_text(old + "\n")
+    (run / "fix-forward").write_text(f"{old}\n{other}\n")
+    proc = verify_streams(toy, outcome, plan="rust none\\nconformance 0\\nrealuse 0")
+    assert sorted((tmp / "realuse-calls").read_text().split()) == sorted(
+        ["h264", "hevc", "vvc", "av1", "vp9", "av2"])
+    lines = fix_forward_lines(tmp)
+    if outcome == "expectations":
+        assert proc.returncode == 3, proc.stderr
+        assert old in lines and other in lines and len(lines) == 3
+        assert (run / "realuse-outstanding").read_text().startswith(old)
+    else:
+        assert proc.returncode == 0, proc.stderr
+        assert lines == [other]
+        assert not (run / "realuse-outstanding").exists()
+
+
+def test_an_outstanding_realuse_failure_on_the_verified_head_itself_is_retried(toy):
+    """Exit 3 verifies the head; verifying the same head again still reruns every codec
+    (no "nothing new"), keeps the first run's log, and clears the entry when they pass."""
+    tmp, repo, _ = toy
+    assert verify_streams(toy, "expectations").returncode == 3
+    run = tmp / "data/run"
+    first_log = (run / "realuse-outstanding").read_text().split()[2]
+    (tmp / "realuse-calls").unlink()
+    proc = verify_streams(toy, "pass", commit=False)
+    assert proc.returncode == 0, proc.stderr
+    assert "nothing new" not in proc.stdout
+    assert sorted((tmp / "realuse-calls").read_text().split()) == sorted(
+        ["h264", "hevc", "vvc", "av1", "vp9", "av2"])
+    assert Path(first_log).exists()  # the retry wrote a log of its own
+    assert not (run / "realuse-outstanding").exists()
+    assert fix_forward_lines(tmp) == []
+    assert len(list((tmp / "data/run/land-logs").glob(f"verify-streams-{git(repo, 'rev-parse', 'HEAD')[:9]}*.log"))) == 2

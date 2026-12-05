@@ -15,10 +15,23 @@
 # which their decoders cannot recover by; no colour description cases).
 #
 # Usage: tools/ci/realuse_conformance.sh [codec ...]   (default: all).
+#
+# Two kinds of failure, told apart by the exit status and the last line
+# ("realuse conformance: mismatches=N expectations=M"): a stream mismatch
+# (MISMATCH: a decoder's output differs from the reconstruction) exits 1; an
+# expectation failure alone (FAIL: a frame type, key position, drop count or
+# disposable frame not as expected while every decoder is bit-exact) exits
+# EXPECTATIONS_STATUS. land.sh --verify reverts on the first and lists the
+# second for fixing forward (realuse_check). Any other non-zero exit (the
+# script itself stopped) counts as a mismatch there.
 # Needs the pinned decoders from tools/anchors/build_anchors.sh and a release
 # build of nanocodec (cargo build --release -p nanocodec-cli).
 
 set -euo pipefail
+
+#: Exit status when every stream decodes bit-exactly but an expectation failed
+#: (tools/dev/land.sh REALUSE_EXPECTATIONS_STATUS).
+EXPECTATIONS_STATUS=3
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 ANCHORS=${NC_ANCHORS:-$HOME/nanocodec-data/anchors/$(uname -m)}/bin
@@ -197,7 +210,7 @@ jm_decode() {
     return
   fi
   rm -f "$WORK"/cvs-*.264 "$out"
-  python3 - "$stream" "$WORK/cvs" <<'PY'
+  python3 - "$stream" "$WORK/cvs" <<'PY' || return
 import re, sys
 data = open(sys.argv[1], "rb").read()
 starts = [m.start() for m in re.finditer(b"\x00\x00\x00\x01", data) if data[m.start() + 4] & 0x1F == 7]
@@ -205,45 +218,49 @@ for n, (a, b) in enumerate(zip(starts, starts[1:] + [len(data)])):
     open(f"{sys.argv[2]}-{n:03d}.264", "wb").write(data[a:b])
 PY
   for part in "$WORK"/cvs-*.264; do
-    (cd "$WORK" && "$ANCHORS/ldecod" -i "$part" -o "$WORK/jm-part.yuv" >/dev/null)
-    cat "$WORK/jm-part.yuv" >>"$out"
+    rm -f "$WORK/jm-part.yuv"
+    (cd "$WORK" && "$ANCHORS/ldecod" -i "$part" -o "$WORK/jm-part.yuv" >/dev/null) || return
+    cat "$WORK/jm-part.yuv" >>"$out" || return
   done
 }
 
-# Decode $2 (codec $1) with every standard decoder into $WORK/<decoder>.yuv
-# and print the decoder names. ffmpeg writes its native pixel format, so a
-# full-range stream is not range-converted, and passes frames through
-# without duplicating any to fill timestamp gaps.
-standard_decode() {
-  local codec=$1 stream=$2
-  case $codec in
-    h264)
-      jm_decode "$stream" "$WORK/jm.yuv"
-      ffmpeg -v error -y -xerror -err_detect explode -f h264 -i "$stream" -noautoscale -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
-      echo jm ffmpeg ;;
-    hevc)
-      "$ANCHORS/TAppDecoder" -b "$stream" -o "$WORK/hm.yuv" -d 8 >/dev/null
-      ffmpeg -v error -y -xerror -err_detect explode -f hevc -i "$stream" -noautoscale -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
-      echo hm ffmpeg ;;
-    vvc)
-      "$ANCHORS/vvdecapp" -v 0 -t 1 -b "$stream" -o "$WORK/vvdec.yuv"
-      ffmpeg -v error -y -xerror -err_detect explode -f vvc -c:v vvc -i "$stream" -noautoscale -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
-      echo vvdec ffmpeg ;;
-    av1)
-      "$ANCHORS/aomdec" --rawvideo --i420 -o "$WORK/aomdec.yuv" "$stream"
-      "$ANCHORS/dav1d" -q -i "$stream" -o "$WORK/dav1d.yuv"
-      ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -noautoscale -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
-      echo aomdec dav1d ffmpeg ;;
-    vp9)
-      "$ANCHORS/vpxdec" --rawvideo --i420 -o "$WORK/vpxdec.yuv" "$stream"
-      ffmpeg -v error -y -xerror -err_detect explode -c:v vp9 -i "$stream" -noautoscale -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
-      echo vpxdec ffmpeg ;;
-    av2)
-      "$ANCHORS/avmdec" --rawvideo -o "$WORK/avmdec.yuv" "$stream" >/dev/null 2>&1
+# The standard decoders of codec $1, each writing $WORK/<name>.yuv (decode_with).
+decoders_for() {
+  case $1 in
+    h264) echo jm ffmpeg ;; hevc) echo hm ffmpeg ;; vvc) echo vvdec ffmpeg ;;
+    av1) echo aomdec dav1d ffmpeg ;; vp9) echo vpxdec ffmpeg ;; av2) echo avmdec dav2d ;;
+  esac
+}
+
+# Decode stream $3 (codec $2) with standard decoder $1 into $WORK/$1.yuv; the status is the
+# decoder's (every command checked: callers run it under `if`, where errexit is off).
+# ffmpeg writes its native pixel format, so a full-range stream is not range-converted,
+# and passes frames through without duplicating any to fill timestamp gaps.
+decode_with() {
+  local dec=$1 codec=$2 stream=$3 out=$WORK/$1.yuv
+  local ffmpeg_in=(-f "$codec")
+  case $codec in vvc) ffmpeg_in=(-f vvc -c:v vvc) ;; vp9) ffmpeg_in=(-c:v vp9) ;; esac
+  case $dec in
+    jm) jm_decode "$stream" "$out" ;;
+    hm) "$ANCHORS/TAppDecoder" -b "$stream" -o "$out" -d 8 >/dev/null ;;
+    vvdec) "$ANCHORS/vvdecapp" -v 0 -t 1 -b "$stream" -o "$out" ;;
+    aomdec) "$ANCHORS/aomdec" --rawvideo --i420 -o "$out" "$stream" ;;
+    dav1d) "$ANCHORS/dav1d" -q -i "$stream" -o "$out" ;;
+    vpxdec) "$ANCHORS/vpxdec" --rawvideo --i420 -o "$out" "$stream" ;;
+    avmdec) "$ANCHORS/avmdec" --rawvideo -o "$out" "$stream" >/dev/null 2>&1 ;;
+    dav2d)
       # dav2d ignores the conformance window: crop its coded-size frames.
-      "$ANCHORS/dav2d" -q -i "$stream" -o "$WORK/dav2d-coded.yuv" --muxer yuv
-      crop_coded "$WORK/dav2d-coded.yuv" "$WORK/dav2d.yuv"
-      echo avmdec dav2d ;;
+      rm -f "$WORK/dav2d-coded.yuv"
+      "$ANCHORS/dav2d" -q -i "$stream" -o "$WORK/dav2d-coded.yuv" --muxer yuv &&
+        crop_coded "$WORK/dav2d-coded.yuv" "$out" ;;
+    ffmpeg)
+      if [[ $codec == av1 ]]; then
+        ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -noautoscale -fps_mode passthrough \
+          -f rawvideo "$out"
+      else
+        ffmpeg -v error -y -xerror -err_detect explode "${ffmpeg_in[@]}" -i "$stream" -noautoscale \
+          -fps_mode passthrough -f rawvideo "$out"
+      fi ;;
   esac
 }
 
@@ -252,25 +269,31 @@ standard_decode() {
 # resize cases) when set.
 crop_coded() {
   python3 - "$1" "$2" "${FRAME_SIZES:-0:${W}x$H}" <<'PY'
-import sys
+import itertools, sys
 src, dst, plan = sys.argv[1], sys.argv[2], sys.argv[3].split()
 data = open(src, "rb").read()
-sizes = []
-for segment in plan:
-    count, size = segment.split(":")
-    w, h = map(int, size.split("x"))
-    sizes += [(w, h)] * (int(count) or 1 << 30)
+def sizes():
+    # Lazily: count 0 (the last segment, "until the end") repeats without a bound; a
+    # list of 2**30 sizes took 8 GB and 11 s per decode (2026-12-05).
+    for segment in plan:
+        count, size = segment.split(":")
+        w, h = map(int, size.split("x"))
+        yield from itertools.repeat((w, h), int(count)) if int(count) else itertools.repeat((w, h))
 out, base = bytearray(), 0
-for w, h in sizes:
+for w, h in sizes():
     if base >= len(data):
         break
     cw, ch = -(-w // 8) * 8, -(-h // 8) * 8
+    if base + cw * ch * 3 // 2 > len(data):
+        sys.exit(f"dav2d output ends inside a {cw}x{ch} coded frame")
     for pw, ph, pcw, off in ((w, h, cw, 0), (w // 2, h // 2, cw // 2, cw * ch),
                              (w // 2, h // 2, cw // 2, cw * ch * 5 // 4)):
         for y in range(ph):
             row = base + off + y * pcw
             out += data[row:row + pw]
     base += cw * ch * 3 // 2
+if base != len(data):
+    sys.exit(f"dav2d output has {len(data) - base} bytes past the frame-size plan")
 open(dst, "wb").write(out)
 PY
 }
@@ -327,35 +350,70 @@ PY
 }
 
 # Encode with "$@" as extra flags, then check every decoder against the
-# reconstruction; prints the status (PASS or FAIL(decoder)).
+# reconstruction; prints the status: PASS, or MISMATCH(...) for a decoder whose output
+# differs or any command (the encoder, a decoder, a hash) that failed. Every output (stream,
+# reconstruction, rate log, decoded frames) is removed first, so no case reads another's.
+# Callers capture its stdout as the verdict, so every command's own stdout goes to stderr
+# (a decoder's diagnostic once became the verdict, counted as an expectation: review
+# 2026-12-05).
 encode_and_check() {
   local codec=$1
   shift
-  local stream
+  local stream want got status=PASS code dec
   stream=$(stream_path "$codec")
-  encode "$codec" "$stream" "$WORK/recon.yuv" "$@"
-  local want status=PASS
-  want=$(md5 "$WORK/recon.yuv")
-  for dec in $(standard_decode "$codec" "$stream"); do
-    [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || withheld_sweep_ok "$dec" "$stream" \
-      "$WORK/recon.yuv" "$WORK/$dec.yuv" || status="FAIL($dec)"
+  rm -f "$stream" "$WORK/recon.yuv" "$WORK/rate.csv" "$WORK/own.yuv"
+  encode "$codec" "$stream" "$WORK/recon.yuv" "$@" >&2 || { echo "MISMATCH(encoder exit $?)"; return; }
+  want=$(md5 "$WORK/recon.yuv") || { echo "MISMATCH(no reconstruction)"; return; }
+  for dec in $(decoders_for "$codec"); do
+    rm -f "$WORK/$dec.yuv"
+    code=0
+    decode_with "$dec" "$codec" "$stream" >&2 || code=$?
+    if ((code != 0)); then
+      status="MISMATCH($dec exit $code)"
+    elif ! got=$(md5 "$WORK/$dec.yuv"); then
+      status="MISMATCH($dec wrote nothing)"
+    elif [[ $got != "$want" ]] && ! withheld_sweep_ok "$dec" "$stream" \
+      "$WORK/recon.yuv" "$WORK/$dec.yuv" >&2; then
+      status="MISMATCH($dec)"
+    fi
   done
-  "$NANOCODEC" decode --codec "$codec" --input "$stream" --output "$WORK/own.yuv"
-  [[ $(md5 "$WORK/own.yuv") == "$want" ]] || status="FAIL(own)"
+  code=0
+  "$NANOCODEC" decode --codec "$codec" --input "$stream" --output "$WORK/own.yuv" >&2 || code=$?
+  if ((code != 0)); then
+    status="MISMATCH(own exit $code)"
+  elif ! got=$(md5 "$WORK/own.yuv"); then
+    status="MISMATCH(own wrote nothing)"
+  elif [[ $got != "$want" ]]; then
+    status="MISMATCH(own)"
+  fi
   echo "$status"
 }
 
 CODECS=("$@")
 ((${#CODECS[@]})) || CODECS=(h264 hevc vvc av1 vp9 av2)
 
-failures=0
+mismatches=0 expectations=0
+# Count a case's status: PASS, MISMATCH(...) (a stream mismatch) or FAIL(...) (an
+# expectation); anything else (a stray line in the verdict) is counted as a mismatch.
+tally() {
+  case $1 in
+    PASS) ;;
+    FAIL\(*\)) [[ $1 != *$'\n'* ]] && expectations=$((expectations + 1)) || mismatches=$((mismatches + 1)) ;;
+    *) mismatches=$((mismatches + 1)) ;;
+  esac
+}
 for codec in "${CODECS[@]}"; do
   stream=$(stream_path "$codec")
   # AV2 has no colour signalling yet, and VP9's color_config codes the
   # matrix and range only (no primaries or transfer for ffprobe to
   # report); neither recovers by intra refresh.
+  # Their encoder refuses --timing variable (the IVF container holds the time base): until
+  # 2026-12-05 the unchecked failure decoded the previous case's files and passed.
   colour_cases=("${COLOUR_CASES[@]}") refresh_cases=("${REFRESH_CASES[@]}")
-  [[ $codec == av2 || $codec == vp9 ]] && colour_cases=() refresh_cases=()
+  timing_cases=("${TIMING_CASES[@]}")
+  if [[ $codec == av2 || $codec == vp9 ]]; then
+    colour_cases=() refresh_cases=() timing_cases=("${TIMING_CASES[@]/--timing variable/}")
+  fi
   for entry in "${colour_cases[@]}"; do
     flags=${entry%%|*} expected=${entry##*|}
     # shellcheck disable=SC2086 # flags are intentionally word-split
@@ -364,10 +422,11 @@ for codec in "${CODECS[@]}"; do
       -show_entries stream=color_range,color_primaries,color_transfer,color_space \
       -of csv=p=0 "$stream" | head -1)
     [[ $status != PASS || $got == "$expected" ]] || status="FAIL(ffprobe $got)"
-    [[ $status == PASS ]] || failures=$((failures + 1))
+    tally "$status"
     printf '%-5s %-36s %-40s %s\n' "$codec" "$flags" "$got" "$status"
   done
-  for flags in "${TIMING_CASES[@]}"; do
+  for flags in "${timing_cases[@]}"; do
+    [[ -n $flags ]] || continue
     # shellcheck disable=SC2086 # flags are intentionally word-split
     status=$(encode_and_check "$codec" $flags)
     if [[ $status == PASS && $codec == av1 && $flags == *--timestamps* ]]; then
@@ -377,7 +436,7 @@ for codec in "${CODECS[@]}"; do
       ts_file=$(sed -n 's/.*--timestamps \([^ ]*\).*/\1/p' <<<"$flags")
       [[ $got == "$(tail -n +2 "$ts_file")" ]] || status="FAIL(ivf timestamps)"
     fi
-    [[ $status == PASS ]] || failures=$((failures + 1))
+    tally "$status"
     printf '%-5s %-77s %s\n' "$codec" "${flags//$WORK\//}" "$status"
   done
   for entry in "${RECONFIG_CASES[@]}"; do
@@ -388,23 +447,23 @@ for codec in "${CODECS[@]}"; do
       got=$(awk -F, -v f="${check%%:*}" '$1 == f { print $10 }' "$WORK/rate.csv")
       [[ $status != PASS || $got == "${check##*:}" ]] || status="FAIL(target at ${check%%:*}: $got)"
     done
-    [[ $status == PASS ]] || failures=$((failures + 1))
+    tally "$status"
     printf '%-5s %-77s %s
 ' "$codec" "$flags" "$status"
   done
   for flags in "${RESIZE_CASES[@]}"; do
     # shellcheck disable=SC2086 # flags are intentionally word-split
+    rate_log=()  # the rate log needs rate control; its keys are checked on this same stream
+    [[ $flags != *--bitrate* ]] || rate_log=(--rate-log "$WORK/rate.csv")
     status=$(SRC=$WORK/resize.yuv JM_SPLIT=1 FRAME_SIZES="10:${W}x$H 8:$RESIZE_TO 6:${W}x$H" \
-      encode_and_check "$codec" $flags)
+      encode_and_check "$codec" $flags "${rate_log[@]}")
     if [[ $status == PASS && $flags == *--bitrate* ]]; then
-      # shellcheck disable=SC2086 # flags are intentionally word-split
-      SRC=$WORK/resize.yuv encode_and_check "$codec" $flags --rate-log "$WORK/rate.csv" >/dev/null
       keys=$(awk -F, '$2 == "Key" { printf "%s ", $1 }' "$WORK/rate.csv")
       # The switch keys at 10 and 18 restart the 12-frame key schedule (b6d34d473: an
       # unscheduled key restarts it), so no periodic key falls within the 24 frames.
       [[ $keys == "0 10 18 " ]] || status="FAIL(keys at $keys)"
     fi
-    [[ $status == PASS ]] || failures=$((failures + 1))
+    tally "$status"
     printf '%-5s %-77s %s\n' "$codec" "$flags" "$status"
   done
   for flags in "${DROP_CASES[@]}"; do
@@ -413,7 +472,7 @@ for codec in "${CODECS[@]}"; do
     status=$(encode_and_check "$codec" $flags --rate-log "$WORK/rate.csv")
     dropped=$(grep -c ',Dropped,' "$WORK/rate.csv" || true)
     [[ $status != PASS || $dropped -gt 0 ]] || status="FAIL(nothing dropped)"
-    [[ $status == PASS ]] || failures=$((failures + 1))
+    tally "$status"
     printf '%-5s %-65s %2d dropped %s\n' "$codec" "$flags" "$dropped" "$status"
   done
   for flags in "${refresh_cases[@]}"; do
@@ -425,7 +484,7 @@ for codec in "${CODECS[@]}"; do
         --list | awk '$1 > 0' | wc -l)
       ((upper > 0)) || status="FAIL(no access unit above layer 0)"
     fi
-    [[ $status == PASS ]] || failures=$((failures + 1))
+    tally "$status"
     printf '%-5s %-77s %s\n' "$codec" "$flags" "$status"
   done
   for entry in "${LOSS_CASES[@]}"; do
@@ -443,17 +502,21 @@ for codec in "${CODECS[@]}"; do
     [[ $status != PASS || $got == "$recovery" ]] || status="FAIL(recovery frame $got)"
     if [[ $status == PASS && $kind == disposable ]]; then
       # shellcheck disable=SC2086 # flags are intentionally word-split
-      encode "$codec" "$WORK/whole.bin" "$WORK/whole.yuv" ${flags/--simulate-loss $lost/}
-      is_without_frame "$WORK/whole.yuv" "$WORK/recon.yuv" "$lost" || status="FAIL(not disposable)"
+      rm -f "$WORK/whole.bin" "$WORK/whole.yuv"
+      if ! encode "$codec" "$WORK/whole.bin" "$WORK/whole.yuv" ${flags/--simulate-loss $lost/}; then
+        status="MISMATCH(encoder exit)"
+      elif ! is_without_frame "$WORK/whole.yuv" "$WORK/recon.yuv" "$lost"; then
+        status="FAIL(not disposable)"
+      fi
     fi
-    [[ $status == PASS ]] || failures=$((failures + 1))
+    tally "$status"
     printf '%-5s %-65s %-5s %s\n' "$codec" "$flags" "$got" "$status"
   done
   if [[ $SECOND_REF_CODECS == *" $codec "* ]]; then
     for flags in "${SECOND_REF_CASES[@]}"; do
       # shellcheck disable=SC2086 # flags are intentionally word-split
       status=$(PERIOD=1000 SRC=$WORK/cut.yuv encode_and_check "$codec" $flags)
-      [[ $status == PASS ]] || failures=$((failures + 1))
+      tally "$status"
       printf '%-5s %-77s %s\n' "$codec" "$flags" "$status"
     done
   fi
@@ -464,13 +527,12 @@ for codec in "${CODECS[@]}"; do
       --rate-log "$WORK/rate.csv")
     keys=$(awk -F, '$2 == "Key" { printf "%s ", $1 }' "$WORK/rate.csv")
     [[ $status != PASS || $keys == "$expected" ]] || status="FAIL(keys at $keys)"
-    [[ $status == PASS ]] || failures=$((failures + 1))
+    tally "$status"
     printf '%-5s %-65s keys %-8s %s\n' "$codec" "$flags" "$keys" "$status"
   done
 done
 
-if ((failures)); then
-  echo "realuse conformance: $failures failure(s)"
-  exit 1
-fi
+echo "realuse conformance: mismatches=$mismatches expectations=$expectations"
+((mismatches == 0)) || exit 1
+((expectations == 0)) || exit "$EXPECTATIONS_STATUS"
 echo "realuse conformance: all streams bit-exact with the standard decoders and our own"

@@ -88,6 +88,12 @@ SYNC_LOCK_TIMEOUT=30
 STALE_SEARCH_DEPTH=200
 #: Lines of a failed verify log printed.
 FAILURE_TAIL=60
+#: The streams part's status when every stream decodes bit-exactly but a realuse
+#: expectation failed (tools/ci/realuse_conformance.sh EXPECTATIONS_STATUS): fixed
+#: forward, never reverted (coordinator, 2026-12-05: only a stream mismatch reverts).
+REALUSE_EXPECTATIONS_STATUS=3
+#: The streams worker's verdict line for that status (conformance_check, streams_verdict_is).
+STREAMS_VERDICT="== streams verdict:"
 #: Days check logs are kept.
 LOG_DAYS=3
 
@@ -684,10 +690,13 @@ sync_integration_tree_locked() {
 # `land.sh --verify [streams|tests]` (default both, in that order): checks of
 # everything landed since the last head each part verified, in its own worktree
 # and target dir, so neither holds up landing nor the other part.
-#   streams: the landing conformance check alone (minutes). Success records the
+#   streams: the landing conformance check and, beside it, the deployment-feature
+#     script tools/ci/realuse_conformance.sh (minutes). Success records the
 #     head in run/verified-streams-head (mirrors and publishing use it);
 #     failure writes run/verify-failed (head, base, log): a stream mismatch,
-#     the only failure that reverts a landing.
+#     the only failure that reverts a landing. A realuse expectation failure
+#     with every stream bit-exact (REALUSE_EXPECTATIONS_STATUS) records the head
+#     as verified and appends `head base log` to run/fix-forward, with the alert.
 #   tests: fmt, clippy, workspace tests, checkasm, the browser module, the eval
 #     suite (tens of minutes). Success records run/verified-head and empties
 #     run/fix-forward; failure appends `head base log` to run/fix-forward: its
@@ -737,21 +746,46 @@ verify_streams_locked() {
     fi
     head=$(git rev-parse "$target")
     base=$(cat "$state" 2>/dev/null || cat "$data_root/run/verified-head" 2>/dev/null || git rev-parse "$target~1")
-    if [[ "$head" == "$base" ]]; then
+    # An outstanding realuse expectation failure (its head already counted as verified,
+    # so the failing case is in no later range, nor in this head's own) reruns every
+    # realuse case until they pass, on this head too.
+    local outstanding=$data_root/run/realuse-outstanding
+    if [[ "$head" == "$base" && ! -s "$outstanding" ]]; then
         printf '== streams verified: %s %s (nothing new)\n' "$target" "${head:0:9}"
         return 0
     fi
     verifier_tree "${NC_VERIFIER_STREAMS_TREE:-$data_root/worktrees/verifier-streams}" "$head"
     log=$logs/verify-streams-${head:0:9}.log
+    # A retry of the same head keeps the first run's log (an outstanding entry names it).
+    [[ ! -e "$log" ]] || log=$logs/verify-streams-${head:0:9}-$(date +%s).log
     scope=$(cd "$tree" && python3 tools/dev/land_scope.py "$base") || return 1
+    [[ ! -s "$outstanding" ]] || scope=$(sed 's/^realuse .*/realuse all/' <<<"$scope")
     printf '== verifying streams %s %s..%s (log %s)\n' "$target" "${base:0:9}" "${head:0:9}" "$log"
     local target_dir=${NC_VERIFY_STREAMS_TARGET_DIR:-$data_root/targets/verifier-streams}
     verify_part streams "$tree" "$head" "$scope" "$target_dir" >"$log" 2>&1 || status=$?
-    if ((status == 0)); then
+    # Exit 3 counts as expectations only with the worker's own verdict in the log (a
+    # transport could return 3 for anything): otherwise it is a failure like any other.
+    if ((status == REALUSE_EXPECTATIONS_STATUS)) && ! streams_verdict_is expectations "$log"; then
+        status=1
+    fi
+    if ((status == 0 || status == REALUSE_EXPECTATIONS_STATUS)); then
+        # Every stream decoded bit-exactly: the head is verified either way.
         printf '%s\n' "$head" >"$state"
         record_verified streams "$head"
         rm -f "$failed"
         printf '== streams verified: %s %s\n' "$target" "${head:0:9}"
+        if ((status == REALUSE_EXPECTATIONS_STATUS)); then
+            printf '%s %s %s\n' "$head" "$base" "$log" >>"$outstanding"
+            python3 "$repo_root/tools/dev/fix_forward.py" add "$head" "$base" "$log"
+            report_failure "REALUSE EXPECTATIONS FAILED (streams bit-exact; fix forward; listed in run/fix-forward)" \
+                "$head" "$base" "$log"
+        elif [[ -s "$outstanding" ]]; then  # every realuse case ran (realuse all) and passed
+            local entry_log
+            while read -r _ _ entry_log; do
+                python3 "$repo_root/tools/dev/fix_forward.py" forget "$entry_log"
+            done <"$outstanding"
+            rm -f "$outstanding"
+        fi
     elif environment_incomplete streams "$head" "$base" "$log"; then
         :
     else
@@ -762,7 +796,7 @@ verify_streams_locked() {
 }
 
 verify_tests() {
-    local state=$data_root/run/verified-head list=$data_root/run/fix-forward
+    local state=$data_root/run/verified-head
     local head base log scope tree status=0
     exec 9>>"$data_root/run/verify.lock"
     flock -n 9 || { printf '== a tests verifier is already running\n'; return 0; }
@@ -774,9 +808,9 @@ verify_tests() {
     fi
     verifier_tree "${NC_VERIFIER_TREE:-$data_root/worktrees/verifier}" "$head"
     log=$logs/verify-${head:0:9}.log
-    # the conformance check is the streams part's
+    # the conformance checks (landing and realuse) are the streams part's
     scope=$(cd "$tree" && python3 tools/dev/land_scope.py "$base") || return 1
-    scope=$(sed 's/^conformance .*/conformance 0/' <<<"$scope")
+    scope=$(sed 's/^conformance .*/conformance 0/; s/^realuse .*/realuse 0/' <<<"$scope")
     printf '== verifying tests %s %s..%s (log %s)\n' "$target" "${base:0:9}" "${head:0:9}" "$log"
     printf '== live: tail -f %s.parts/{python,rust}\n' "$log"
     local target_dir=${NC_VERIFY_TARGET_DIR:-$data_root/targets/verifier} began_at
@@ -790,16 +824,13 @@ verify_tests() {
         record_verified tests "$head"
         # Only this part's lines go: the nightly verifier's (tools/dev/verify_schedule.py,
         # logs under land-logs/nightly-*) stay until their own checks pass.
-        if [[ -f "$list" ]]; then
-            grep -v ' [^ ]*/verify-[0-9a-f]*\.log$' "$list" >"$list.new" || true
-            mv "$list.new" "$list"
-        fi
+        python3 "$repo_root/tools/dev/fix_forward.py" drop '/verify-[0-9a-f]*\.log$'
         printf '== tests verified: %s %s\n' "$target" "${head:0:9}"
     elif environment_incomplete tests "$head" "$base" "$log"; then
         :
     else
-        printf '%s %s %s\n' "$head" "$base" "$log" >>"$list"
-        report_failure "TESTS FAILED (fix forward; listed in $list)" "$head" "$base" "$log"
+        python3 "$repo_root/tools/dev/fix_forward.py" add "$head" "$base" "$log"
+        report_failure "TESTS FAILED (fix forward; listed in run/fix-forward)" "$head" "$base" "$log"
     fi
     return "$status"
 }
@@ -1061,17 +1092,83 @@ rust_checks() {
     fi
 }
 
+# The landing conformance check and, beside it, the deployment-feature script
+# (realuse_check), each for the codecs its plan line names.
 conformance_check() {
     local -n p=$1
-    [[ "${p[conformance]}" != 0 ]] || return 0
-    local codecs=()
+    [[ "${p[conformance]}" != 0 || "${p[realuse]:-0}" != 0 ]] || return 0
+    local codecs=() realuse="" status=0
     [[ "${p[conformance]}" == all ]] || codecs=(--codecs "${p[conformance]// /,}")
     # The gate profile: release code generation, incremental, no LTO (same streams).
-    printf '== landing conformance (every shipped preset vs the standard decoders and ours)\n'
     timed "conformance build" cargo build --profile gate --quiet -p nanocodec-cli || return 1
-    NC_NANOCODEC_BIN="$CARGO_TARGET_DIR/gate" timed "landing conformance" \
-        python3 tools/ci/landing_conformance.py "${codecs[@]}" \
-            --workers "${NC_CONFORMANCE_WORKERS:-4}" || return 1
+    if [[ "${p[realuse]:-0}" != 0 ]]; then
+        mkdir -p -- "$CARGO_TARGET_DIR"  # its logs' home (a build with nothing to do may not make it)
+        timed "realuse conformance" realuse_check "${p[realuse]}" >"$CARGO_TARGET_DIR/realuse-check.log" 2>&1 &
+        realuse=$!
+    fi
+    if [[ "${p[conformance]}" != 0 ]]; then
+        printf '== landing conformance (every shipped preset vs the standard decoders and ours)\n'
+        NC_NANOCODEC_BIN="$CARGO_TARGET_DIR/gate" timed "landing conformance" \
+            python3 tools/ci/landing_conformance.py "${codecs[@]}" \
+                --workers "${NC_CONFORMANCE_WORKERS:-4}" || status=1
+    fi
+    if [[ -n "$realuse" ]]; then
+        local realuse_status=0
+        wait "$realuse" || realuse_status=$?
+        printf '== realuse conformance (deployment features: loss recovery, intra refresh, ...)\n'
+        cat -- "$CARGO_TARGET_DIR/realuse-check.log"
+        if ((realuse_status == REALUSE_EXPECTATIONS_STATUS)); then
+            ((status != 0)) || status=$REALUSE_EXPECTATIONS_STATUS
+        elif ((realuse_status != 0)); then
+            status=1
+        fi
+    fi
+    # The verdict the verifier checks before it takes exit 3 as expectations only.
+    ((status != REALUSE_EXPECTATIONS_STATUS)) || printf '%s expectations\n' "$STREAMS_VERDICT"
+    return "$status"
+}
+
+# Whether log $2 holds exactly one streams verdict line, and it is $1.
+streams_verdict_is() {
+    [[ $(grep -c "^$STREAMS_VERDICT " "$2") == 1 ]] && grep -qx "$STREAMS_VERDICT $1" "$2"
+}
+
+# `realuse_check all|CODEC...`: tools/ci/realuse_conformance.sh with the gate build, one
+# process per codec side by side (each codec's lines printed in order). Until 2026-12-04
+# only the nightly ran it, and a stale loss expectation went unseen from 45eff5c99 on.
+# Returns 1 on a stream mismatch, REALUSE_EXPECTATIONS_STATUS when only expectations
+# failed, 0 otherwise.
+realuse_check() {
+    local codecs=($1) codec code status=0 expectations=0
+    [[ "$1" != all ]] || codecs=(h264 hevc vvc av1 vp9 av2)
+    local -A pid=()
+    for codec in "${codecs[@]}"; do
+        timed "realuse $codec" env NANOCODEC="$CARGO_TARGET_DIR/gate/nanocodec" \
+            tools/ci/realuse_conformance.sh "$codec" >"$CARGO_TARGET_DIR/realuse-$codec.log" 2>&1 &
+        pid[$codec]=$!
+    done
+    for codec in "${codecs[@]}"; do
+        code=0
+        wait "${pid[$codec]}" || code=$?
+        cat -- "$CARGO_TARGET_DIR/realuse-$codec.log"
+        if ((code == 0)) && realuse_summary_is "$CARGO_TARGET_DIR/realuse-$codec.log" 0; then
+            :
+        elif ((code == REALUSE_EXPECTATIONS_STATUS)) &&
+            realuse_summary_is "$CARGO_TARGET_DIR/realuse-$codec.log" '[1-9][0-9]*'; then
+            expectations=1
+        else
+            status=1  # a mismatch, or no single matching summary (the script stopped): the revert kind
+        fi
+    done
+    ((status != 0 || expectations == 0)) || status=$REALUSE_EXPECTATIONS_STATUS
+    return "$status"
+}
+
+# Whether realuse log $1 holds exactly one summary line, with no mismatch and
+# expectations matching $2 (a regular expression).
+realuse_summary_is() {
+    [[ $(grep -c '^realuse conformance: mismatches=' "$1") == 1 ]] &&
+        grep -qx "realuse conformance: mismatches=0 expectations=$2" "$1"
 }
 
 main "$@"

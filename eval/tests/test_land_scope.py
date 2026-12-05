@@ -94,6 +94,20 @@ def test_the_conformance_check_codes_only_the_changed_codecs(graph, paths, codec
     assert land_scope.conformance_codecs(paths, affected, False) == codecs
 
 
+@pytest.mark.parametrize("paths, realuse", [
+    (["crates/nc-encoder/src/lib.rs"], "all"),
+    (["crates/nc-vp9/src/lib.rs"], "vp9"),
+    (["crates/nc-cli/src/main.rs", "crates/nc-vp9/src/lib.rs"], "all"),
+    (["tools/ci/realuse_conformance.sh"], "all"),
+    (["docs/STATUS.md"], "0"),
+    (["docs/STATUS.md", "eval/nceval/tune.py"], "0"),
+])
+def test_the_realuse_script_runs_for_stream_changes_not_docs(paths, realuse):
+    out = land_scope.plan_for_paths(ROOT, paths)
+    assert [line.split(" ", 1)[1] for line in out.splitlines()
+            if line.startswith("realuse ")] == [realuse]
+
+
 def test_browser_module_and_checkasm_run_only_for_their_own_crates():
     def plan_of(path):
         out = land_scope.plan_for_paths(ROOT, [path])

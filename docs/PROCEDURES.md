@@ -764,8 +764,10 @@ Pre-flight, before launching `--real` (2026-11-21; `land.sh --verify` runs synta
 - `python3 tools/dev/retention.py verify-release` (every durable store the charts read);
 - `nc-remote run -- 'cargo build -q --release -p nanocodec-cli && python3 -I
   tools/ci/syntax_stress.py --quick'` at the base;
-- the suites neither verify nor `check.sh` runs, on the build box at the base:
-  `tools/ci/realuse_conformance.sh`, `tools/ci/temporal_layers_conformance.sh` and the decoder
+- the suites neither verify nor `check.sh` runs, on the build box at the base (verify's
+  streams part runs `tools/ci/realuse_conformance.sh` for stream-changing ranges since
+  2026-12-05; a release runs it here too): `tools/ci/realuse_conformance.sh`,
+  `tools/ci/temporal_layers_conformance.sh` and the decoder
   conformance suites (`tools/ci/{hevc,vp9,av1,vvc}_conformance.sh`, `h264_conformance.sh`; the
   counts in "Build and check"): 2026-11-21 found HEVC `extract` broken since 0.5.0 this way;
   each with `--json` (and `JSON_DIR=` for `tools/ci/wasm_conformance.sh`, the browser module
