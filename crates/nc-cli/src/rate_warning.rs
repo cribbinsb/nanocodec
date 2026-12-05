@@ -54,7 +54,7 @@ impl RateWarnings {
         }
         let role = match frame.metadata.frame_type {
             FrameType::Key => "key".to_string(),
-            _ => format!("T{}", frame.metadata.temporal_layer),
+            FrameType::Inter => format!("T{}", frame.metadata.temporal_layer),
         };
         eprintln!(
             "{RATE_WARNING_MARKER} MISPREDICTION frame {index} role {role}: predicted {} bits, \

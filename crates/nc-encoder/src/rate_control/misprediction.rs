@@ -18,24 +18,22 @@ use crate::params::RateParams;
 /// How many flagged frame indices the summary keeps (the count is exact).
 pub const MISPREDICTION_FRAMES_KEPT: usize = 32;
 
-/// One frame coded far from its prediction.
+/// One frame coded far from its prediction (the frame itself is the one
+/// whose metadata carries it). Bits are u32: a frame of 4 Gbit is out of
+/// any level's range, and the frame metadata stays small.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateMisprediction {
-    /// Index of the frame among the frames the controller coded.
-    pub frame: u64,
-    /// The frame was a key.
-    pub key: bool,
     /// Bits the controller's model predicted at the frame's quantizer.
-    pub predicted_bits: u64,
+    pub predicted_bits: u32,
     /// Bits the frame was coded in.
-    pub coded_bits: u64,
+    pub coded_bits: u32,
 }
 
 impl RateMisprediction {
     /// Coded over predicted bits (above 1 is an overshoot).
     #[must_use]
     pub fn ratio(&self) -> f64 {
-        self.coded_bits as f64 / self.predicted_bits.max(1) as f64
+        f64::from(self.coded_bits) / f64::from(self.predicted_bits.max(1))
     }
 }
 
@@ -100,26 +98,18 @@ impl MispredictionWatch {
         }
     }
 
-    /// Judge frame `frame` (a key when `key`), predicted at `predicted`
+    /// Judge frame `frame`, predicted at `predicted`
     /// bits and coded in `coded`, where the target drains `frame_bits` per
     /// frame interval; the verdict is [`Self::latest`].
-    pub(super) fn observe(
-        &mut self,
-        frame: u64,
-        key: bool,
-        (predicted, coded): (f64, u64),
-        frame_bits: f64,
-    ) {
+    pub(super) fn observe(&mut self, frame: u64, (predicted, coded): (f64, u64), frame_bits: f64) {
         let predicted = predicted.max(1.);
         let coded_f = coded as f64;
         let factor = (coded_f / predicted).max(predicted / coded_f.max(1.));
         let gap = (coded_f - predicted).abs();
         self.latest = (factor > self.band.factor && gap > self.band.min_gap_frames * frame_bits)
             .then(|| RateMisprediction {
-                frame,
-                key,
-                predicted_bits: predicted.round() as u64,
-                coded_bits: coded,
+                predicted_bits: saturate_u32(predicted.round()),
+                coded_bits: saturate_u32(coded_f),
             });
         if self.latest.is_some() {
             let summary = &mut self.summary;
@@ -141,6 +131,11 @@ impl MispredictionWatch {
     }
 }
 
+/// `bits` as u32, saturating (frames never get near the bound).
+fn saturate_u32(bits: f64) -> u32 {
+    bits.min(f64::from(u32::MAX)) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,11 +147,11 @@ mod tests {
     #[test]
     fn flags_gross_overshoot_and_undershoot_only() {
         let mut w = watch();
-        w.observe(0, false, (10_000., 25_000), 16_000.);
+        w.observe(0, (10_000., 25_000), 16_000.);
         assert_eq!(w.latest(), None, "2.5x is inside the band");
-        w.observe(1, false, (18_375., 161_752), 16_000.);
+        w.observe(1, (18_375., 161_752), 16_000.);
         assert_eq!(w.latest().map(|m| m.coded_bits), Some(161_752));
-        w.observe(2, false, (60_000., 10_000), 16_000.);
+        w.observe(2, (60_000., 10_000), 16_000.);
         assert!(w.latest().is_some(), "a sixfold undershoot is flagged");
         assert_eq!(w.summary().count, 2);
         assert_eq!(w.summary().frames, vec![1, 2]);
@@ -166,7 +161,7 @@ mod tests {
     #[test]
     fn ignores_small_frames() {
         let mut w = watch();
-        w.observe(0, false, (100., 2_000), 16_000.);
+        w.observe(0, (100., 2_000), 16_000.);
         assert_eq!(w.latest(), None);
         assert_eq!(w.summary().count, 0);
     }

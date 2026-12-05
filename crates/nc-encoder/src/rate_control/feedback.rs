@@ -282,10 +282,9 @@ impl RateController {
 
     /// Judge the frame's bits against its prediction (diagnostic only).
     fn watch_prediction(&mut self, bits: u64) {
-        let (frame, key, predicted) = (self.stats.frames, self.last_key, self.last_predicted);
+        let (frame, predicted) = (self.stats.frames, self.last_predicted);
         let drain = self.channel_drain();
-        self.misprediction
-            .observe(frame, key, (predicted, bits), drain);
+        self.misprediction.observe(frame, (predicted, bits), drain);
         let flagged = self.misprediction.latest().is_some();
         self.stats.mispredicted_frames += u64::from(flagged);
         self.stats.plan.mispredicted = flagged;

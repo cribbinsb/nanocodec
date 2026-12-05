@@ -1184,6 +1184,30 @@ fn last_layer_reconstruction<'a, B: CodecBackend>(
         .and_then(|layer| encoder.layer_reconstruction(layer.spatial_id))
 }
 
+/// The frame's rate-control report: a loud warning when rate control
+/// mispredicted it (`rate_warning.rs`) and its `--rate-log` row.
+fn report_rate<B: CodecBackend>(
+    (warnings, rate_log): (&mut rate_warning::RateWarnings, Option<&mut impl Write>),
+    (index, frame, coded): (u32, &EncodedFrame, bool),
+    encoder: &Encoder<B>,
+    encode_us: u128,
+) -> Result<(), String> {
+    let rate_stats = encoder.rate_control_stats();
+    if coded {
+        warnings.frame(index, frame, rate_stats.as_ref());
+    }
+    if let Some(log) = rate_log {
+        let stats = rate_stats.ok_or("rate statistics unavailable")?;
+        let size = last_layer_reconstruction(frame, encoder).map_or_else(
+            || encoder.reconstruction_size(),
+            |picture| (picture.width(), picture.height()),
+        );
+        write_rate_row(log, index, frame, &stats, size, encode_us)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 /// Encode every input frame with backend `B` into `sink`.
 fn run<B: CodecBackend, S: FrameSink>(
     args: &EncodeArgs,
@@ -1248,19 +1272,12 @@ fn run<B: CodecBackend, S: FrameSink>(
             out.write(frame.metadata.timestamp_us)
                 .map_err(|e| e.to_string())?;
         }
-        let rate_stats = encoder.rate_control_stats();
-        if coded {
-            warnings.frame(index, &frame, rate_stats.as_ref());
-        }
-        if let Some(log) = &mut rate_log {
-            let stats = rate_stats.ok_or("rate statistics unavailable")?;
-            let size = last_layer_reconstruction(&frame, &encoder).map_or_else(
-                || encoder.reconstruction_size(),
-                |picture| (picture.width(), picture.height()),
-            );
-            write_rate_row(log, index, &frame, &stats, size, encode_us)
-                .map_err(|error| error.to_string())?;
-        }
+        report_rate(
+            (&mut warnings, rate_log.as_mut()),
+            (index, &frame, coded),
+            &encoder,
+            encode_us,
+        )?;
         // The cell analysis is built only for the log: reading it out costs
         // about 1 % of a veryfast encode.
         if let Some(log) = &mut analysis_log
