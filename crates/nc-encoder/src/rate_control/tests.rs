@@ -1364,3 +1364,32 @@ fn an_unmeasured_inter_frame_borrows_the_hint_and_teaches_nothing() {
     assert!(next.1 > 0. && measured_next.1 > 0.);
     assert_ne!(next, measured_next);
 }
+
+#[test]
+fn uncoded_frames_clear_the_misprediction() {
+    let mut r = controller(500_000);
+    r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+    r.feedback(1);
+    r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+    r.feedback(10_000_000);
+    assert!(r.stats().plan.mispredicted && r.last_misprediction().is_some());
+    r.hold_frame();
+    assert!(!r.stats().plan.mispredicted && r.last_misprediction().is_none());
+    assert_eq!(r.stats().plan.misprediction_ratio, 0.);
+}
+
+#[test]
+fn first_forecast_follows_the_refinement_shift() {
+    let mut r = controller(500_000);
+    r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+    r.feedback(200_000);
+    let q = r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+    let planned = r.last_predicted;
+    let shifted = r.apply_first_key_mc_frame_shift(6.);
+    assert!(shifted < q);
+    assert_eq!(
+        r.last_predicted, planned,
+        "the plan's forecast is untouched"
+    );
+    assert!(r.first_forecast > planned || r.model[INTER_MODEL].is_none());
+}

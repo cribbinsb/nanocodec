@@ -296,6 +296,16 @@ impl RateController {
         self.stats.plan.forecast_first_bits = predicted;
     }
 
+    /// Forget the latest frame's misprediction (flag and rate-log fields):
+    /// the frame now passing (held, dropped or a coded repeat) had no
+    /// forecast.
+    pub(super) fn clear_misprediction(&mut self) {
+        self.misprediction.clear_latest();
+        self.stats.plan.mispredicted = false;
+        self.stats.plan.misprediction_ratio = 0.;
+        self.stats.plan.forecast_first_bits = 0.;
+    }
+
     /// The latest frame's misprediction flag (`None` within the band).
     pub const fn last_misprediction(&self) -> Option<RateMisprediction> {
         self.misprediction.latest()
@@ -446,6 +456,10 @@ impl RateController {
         if q < self.current {
             self.current = q;
         }
+        // The diagnostic forecast of the first coding is at the quantizer
+        // the refinement shifted to; the plan's own (`last_predicted`) is
+        // left as it was, so streams do not depend on the diagnostic.
+        self.first_forecast = self.predicted_bits(self.current, self.last_budget);
         self.current
     }
 

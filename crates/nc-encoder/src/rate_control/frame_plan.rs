@@ -389,7 +389,7 @@ impl RateController {
 
     /// The bits the current frame's model slot predicts at quantizer `q`
     /// for its complexity hint (`fallback` before the slot has a model).
-    fn predicted_bits(&self, q: u32, fallback: f64) -> f64 {
+    pub(super) fn predicted_bits(&self, q: u32, fallback: f64) -> f64 {
         let exponent = self.settings.config.rate_exponent;
         self.model[self.current_slot].map_or_else(
             || {
@@ -457,7 +457,7 @@ impl RateController {
     /// buffer drains and the target debt falls by an under-spent inter
     /// budget. The models are untouched (nothing was coded).
     pub fn drop_frame(&mut self) {
-        self.misprediction.clear_latest();
+        self.clear_misprediction();
         self.pass_interval();
         self.stats.dropped_frames += 1;
     }
@@ -473,7 +473,7 @@ impl RateController {
     /// `bodycam_antare_0815`, an exact repeat after the first key coded the
     /// next frame at QP 27 instead of 30, `J_real` +2.5% H.264, +4.4% AV1).
     pub fn hold_frame(&mut self) {
-        self.misprediction.clear_latest();
+        self.clear_misprediction();
         self.held_interval(0.);
     }
 
@@ -483,7 +483,7 @@ impl RateController {
     /// The models learn nothing from it: its bits measure the codec's skip
     /// syntax, not what the content costs.
     pub fn repeat_frame(&mut self, bits: u64) {
-        self.misprediction.clear_latest();
+        self.clear_misprediction();
         self.held_interval(bits as f64);
         self.stats.total_bits = self.stats.total_bits.saturating_add(bits);
         self.stats.max_frame_bits = self.stats.max_frame_bits.max(bits);

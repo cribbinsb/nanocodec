@@ -25,10 +25,12 @@ const RATE_UNDERSHOOT: f64 = 0.90;
 pub(super) struct RateWarnings {
     lines: u32,
     fullness_before: f64,
-    /// The target in force summed over the input frames, and their count:
-    /// the stream's mean target when the rate changed mid-stream.
-    target_sum: f64,
-    frames: u32,
+    /// The target in force times each frame interval, summed, and the
+    /// intervals' total (microseconds): the stream's time-weighted mean
+    /// target when the rate changed mid-stream.
+    target_bit_us: f64,
+    span_us: f64,
+    last_timestamp_us: Option<i64>,
 }
 
 impl RateWarnings {
@@ -36,8 +38,9 @@ impl RateWarnings {
         Self {
             lines: 0,
             fullness_before: 0.,
-            target_sum: 0.,
-            frames: 0,
+            target_bit_us: 0.,
+            span_us: 0.,
+            last_timestamp_us: None,
         }
     }
 
@@ -50,10 +53,13 @@ impl RateWarnings {
         frame: &EncodedFrame,
         stats: Option<&RateControlStats>,
     ) {
-        if let Some(stats) = stats {
-            self.target_sum += stats.target_bps as f64;
-            self.frames += 1;
+        let now = frame.metadata.timestamp_us;
+        if let (Some(stats), Some(previous)) = (stats, self.last_timestamp_us) {
+            let interval = (now - previous).max(0) as f64;
+            self.target_bit_us += stats.target_bps as f64 * interval;
+            self.span_us += interval;
         }
+        self.last_timestamp_us = Some(now);
         if !coded {
             return;
         }
@@ -93,9 +99,9 @@ impl RateWarnings {
         stats: Option<&RateControlStats>,
     ) -> Result<(), String> {
         if let Some(stats) = stats
-            && self.frames > 0
+            && self.span_us > 0.
         {
-            warn_rate_hit(stats, self.target_sum / f64::from(self.frames));
+            warn_rate_hit(stats, self.target_bit_us / self.span_us);
         }
         let Some(summary) = summary.filter(|s| s.count > 0) else {
             return Ok(());
@@ -145,4 +151,63 @@ fn warn_rate_hit(stats: &RateControlStats, target_bps: f64) {
         target_bps,
         hit * 100.,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nc_encoder::{FrameMetadata, ReferencedFrames};
+
+    fn frame_at(timestamp_us: i64) -> EncodedFrame {
+        EncodedFrame {
+            data: Vec::new(),
+            metadata: FrameMetadata {
+                index: 0,
+                frame_type: FrameType::Inter,
+                temporal_layer: 0,
+                timestamp_us,
+                dropped: false,
+                held: false,
+                quantizer: 30,
+                references: ReferencedFrames::NONE,
+                rate_misprediction: None,
+            },
+            layers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mean_target_weights_each_rate_by_its_time() {
+        let mut w = RateWarnings::new();
+        let mut stats = RateControlStats {
+            current_quantizer: 30,
+            buffer_fullness: 0.5,
+            actual_bps: 0.,
+            total_bits: 0,
+            frames: 0,
+            target_bps: 300_000,
+            buffer_overflows: 0,
+            max_frame_bits: 0,
+            peak_overflows: 0,
+            target_unreachable_frames: 0,
+            dropped_frames: 0,
+            recoded_frames: 0,
+            mispredicted_frames: 0,
+            key_loan_bits: 0.,
+            plan: nc_encoder::RatePlanTrace::default(),
+        };
+        // 300 kbps for 1 s of 10 ms frames, then 600 kbps for 3 s of 30 ms frames.
+        for i in 0..=100 {
+            w.frame((i, true), &frame_at(i64::from(i) * 10_000), Some(&stats));
+        }
+        stats.target_bps = 600_000;
+        for i in 1..=100 {
+            w.frame(
+                (100 + i, true),
+                &frame_at(1_000_000 + i64::from(i) * 30_000),
+                Some(&stats),
+            );
+        }
+        assert!((w.target_bit_us / w.span_us - 525_000.).abs() < 1.);
+    }
 }
