@@ -101,7 +101,9 @@ def decode_command(clip: dict, frames: int) -> list[str]:
     head = ["ffmpeg", "-v", "error", "-nostdin"]
     tail = ["-frames:v", str(frames), "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"]
     if path.suffix == ".zst":
-        raw = "yuv420p10le" if clip.get("bit_depth", 8) > 8 else "yuv420p"
+        # the stored set is already 8-bit 4:2:0 (recipe aomctc-bp3-convert); `bit_depth` is
+        # the original's: the frame-count checks catch a wrong reading
+        raw = "yuv420p"
         num, den = fps_of(clip)
         return ["sh", "-c", "zstd -dc -- \"$0\" | \"$@\"", str(path), *head, "-f", "rawvideo",
                 "-pix_fmt", raw, "-s", f"{clip['width']}x{clip['height']}", "-r",
@@ -447,8 +449,11 @@ def main() -> int:
             check_hash(clip)
         for clip in chosen:
             print(f"{clip['name'][:60]} ...", flush=True)
-            by_clip[clip["name"]] = encode_clip(args.binary, clip, tier, args.out, args.workers,
-                                                args.references)
+            try:
+                by_clip[clip["name"]] = encode_clip(args.binary, clip, tier, args.out,
+                                                    args.workers, args.references)
+            except (RuntimeError, subprocess.CalledProcessError) as error:
+                missing.append(f"{clip['name']}: {error}")  # fails the test, the rest still run
     failed = report(by_clip, args.out)
     plot(by_clip, args.out)
     for problem in missing:
