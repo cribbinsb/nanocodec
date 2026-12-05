@@ -17,7 +17,7 @@ needed).
   and each clip sees several codecs. The same seed is used for every chunk, so arms of later
   chunks compare with earlier ones.
 - **An arm** is one build and its parameters (a `CODECS:` prefix limits one to those codecs) over
-  the draw's cells (`--cells fastest`: each codec's fastest rung only). It is one run directory
+  the draw's cells (`--cells fastest`: each codec's fastest rung only; `--cells hevc,vp9`: those codecs'). It is one run directory
   (ROOT/<arm>) in pool_ab's shape: the benchmark's CBR jobs on the full ladder at the screens'
   short window, coded on the build box (pool_ab.encode_on_box), scored on this PC's GPU
   (pool_ab.score, `--priority landing`). Arms are coded once and judged against any other arm.
@@ -119,8 +119,14 @@ def draw() -> dict:
 
 
 def cell_clips(d: dict, only: str | None) -> dict[tuple[str, str], list[str]]:
-    """{(codec, rung): its clips} of the draw, every cell or the fastest rungs' (`only`)."""
-    keep = fastest(all_cells()) if only == "fastest" else None
+    """{(codec, rung): its clips} of the draw: every cell, or `only` the fastest rungs'
+    ("fastest") or those codecs' ("h264,av1")."""
+    if only == "fastest":
+        keep = fastest(all_cells())
+    elif only:
+        keep = {(c, r) for c, r in all_cells() if c in only.split(",")}
+    else:
+        keep = None
     out: dict[tuple[str, str], list[str]] = {}
     for clip, entry in d["clips"].items():
         for cell in entry["cells"]:
@@ -401,7 +407,7 @@ def main(argv: list[str] | None = None) -> None:
     j.add_argument("--arm", required=True)
     j.add_argument("--json", type=Path)
     for q in (r, j):
-        q.add_argument("--cells", choices=["fastest"], help="only each codec's fastest rung")
+        q.add_argument("--cells", help="'fastest' (each codec's fastest rung) or CODEC,CODEC")
     a = p.parse_args(argv)
     if a.command == "run":
         run(a)
