@@ -29,11 +29,17 @@ import concurrent.futures as cf
 import hashlib
 import json
 import math
+import os
 import shutil
 import sys
 from pathlib import Path
 
 import numpy as np
+
+#: The caller's library path: importing pool_ab's scorer modules puts the conda environment's
+#: libraries first (for the GPU scorer), and the system perf then fails to load its own
+#: (libexpat: "undefined symbol"); the counted encodes run with the caller's.
+CALLER_LIBRARY_PATH = os.environ.get("LD_LIBRARY_PATH")
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "dev"))
@@ -104,6 +110,10 @@ def count(a) -> None:
     out = run_dir / "logs"
     out.mkdir(exist_ok=True)
     layer_truth.PERF = True
+    if CALLER_LIBRARY_PATH is None:
+        os.environ.pop("LD_LIBRARY_PATH", None)
+    else:
+        os.environ["LD_LIBRARY_PATH"] = CALLER_LIBRARY_PATH
     items = []
     for j in jobs:
         binary = f"taskset -c {layer_truth.LOCAL_CPUS} {run_dir / 'bin' / Path(j['argv'][0]).name}"
