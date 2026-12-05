@@ -71,6 +71,18 @@ const NOT_REFINED: u8 = u8::MAX;
 /// In a frame's coded map: no piece of the unit was coded other than as a
 /// copy.
 const COPIES_ONLY: u8 = 254;
+/// The least share of a frame's units static for copy at which the copy
+/// runs on it: below it the frame neither copies nor keeps the state (its
+/// slots are forgotten, rebuilt by later codings once the scene is static
+/// enough), so a frame with little static area pays only the frame-start
+/// pass. Speed heuristic, set from the 720p profile (2026-12-05, fastest
+/// rungs, `decision.static_copy_change` 2; static share at x2 from the
+/// encoder's cell labels): a video call at 9 % and a drone at 17 % gained
+/// under 1 % of instructions against a 0.1-0.24 M upkeep; a phone outdoors at
+/// 21 % gained only on H.264 (-7.7 %; -0.3 to -1.9 % elsewhere); a phone
+/// indoors at 74 % and a CCTV camera at 92 % gained 8-34 % on every codec.
+const MIN_STATIC_SHARE: f32 = 0.25;
+
 /// A unit set in a byte map.
 const SET: u8 = u8::MAX;
 
@@ -184,12 +196,18 @@ impl StaticCopy {
         let change_limit = (static_limit as f32 * coding.change_scale) as u32;
         let refined = (coding.offered && self.known.contains(coding.reference.slot))
             .then(|| step_code(coding.step * coding.refined_scale));
-        self.build_maps(
+        let still_units = self.build_maps(
             (changes, cell_cols),
             change_limit,
             refined,
             coding.reference.slot,
         );
+        // Too little static area for the copy to pay: the frame is coded
+        // without it, keeps no state and forgets its slots'.
+        if (still_units as f32) < MIN_STATIC_SHARE * (self.cols * self.rows) as f32 {
+            self.any = false;
+            self.trusted = false;
+        }
     }
 
     /// Set the units whose four cells' change is within `change_limit` in
@@ -202,7 +220,7 @@ impl StaticCopy {
         change_limit: u32,
         refined: Option<u8>,
         slot: usize,
-    ) {
+    ) -> usize {
         let limit = u16::try_from(change_limit).unwrap_or(u16::MAX);
         let cell_rows = changes.len() / cell_cols.max(1);
         let whole_cols = self.cols.min(cell_cols / 2);
@@ -212,7 +230,7 @@ impl StaticCopy {
             Some(code) => (&self.states[slot][..], code),
             None => (&unknown[..], 0),
         };
-        let mut any = 0;
+        let (mut any, mut still_units) = (0, 0usize);
         for row in 0..self.rows.min(cell_rows / 2) {
             let top = &changes[2 * row * cell_cols..][..2 * whole_cols];
             let bottom = &changes[(2 * row + 1) * cell_cols..][..2 * whole_cols];
@@ -227,9 +245,11 @@ impl StaticCopy {
                 *still = if change <= limit { SET } else { 0 };
                 *copy = *still & if code <= refined { SET } else { 0 };
                 any |= *copy;
+                still_units += usize::from(*still & 1);
             }
         }
         self.any = any != 0;
+        still_units
     }
 
     /// Size the maps for a `width` x `height` picture; a new size forgets
@@ -337,10 +357,11 @@ impl StaticCopy {
     }
 
     /// Whether this coding keeps the state, and so records the coded
-    /// blocks it is written from.
+    /// blocks it is written from (not a key, which sets every unit, nor a
+    /// frame the share gate leaves without the copy).
     #[inline]
     pub fn keeps_state(&self) -> bool {
-        self.keeping
+        self.trusted
     }
 
     /// Update the state after a coded frame whose reconstruction replaced

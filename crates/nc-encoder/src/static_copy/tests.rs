@@ -182,3 +182,24 @@ fn the_parameter_off_offers_nothing() {
     assert!(!state.keeps_state());
     assert!(!state.covers(&Block::square(0, 0, 4)));
 }
+
+#[test]
+fn a_frame_with_little_static_area_copies_nothing_and_forgets() {
+    let mut state = keyed(8.);
+    // One unit of eight static: under MIN_STATIC_SHARE.
+    let pre = scene(|col, row| if col < 2 && row < 2 { 0 } else { 500 });
+    state.begin_coding(coding(1., 8., SLOT_0), Some(&pre), SIZE);
+    assert!(!state.covers(&Block::square(0, 0, 4)));
+    assert!(!state.keeps_state());
+    let outcome = FrameOutcome::Inter {
+        blocks: &[],
+        reference: SLOT_0,
+    };
+    state.observe(outcome, SlotMask::only(0));
+    let still = scene(|_, _| 0);
+    state.begin_coding(coding(1., 8., SLOT_0), Some(&still), SIZE);
+    assert!(
+        !state.covers(&Block::square(0, 0, 4)),
+        "the slot was forgotten"
+    );
+}
