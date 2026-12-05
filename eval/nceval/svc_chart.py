@@ -1668,6 +1668,20 @@ def site_row(p: ChartPoint, point: SvcPoint | None, extra: dict) -> dict:
             "clips": p.scored, **extra}
 
 
+def build_record(binary: Path) -> dict:
+    """{"commit", "version"?} of one of our binaries, as the results site shows it ("version"
+    left out where the binary names no release)."""
+    info = buildinfo.info_of(Path(binary).resolve())
+    version = buildinfo.version_name(info["version"] or "")
+    return {"commit": info["commit"], **({"version": version} if version else {})}
+
+
+def own_builds(default: Path, overrides: dict[str, Path], families: list[str]) -> dict[str, dict]:
+    """Each of our points' build by family: the binary it was measured on (`--binary-for`,
+    else `--binary`), so a point measured on another build is never credited to the default."""
+    return {family: build_record(overrides.get(family, default)) for family in families}
+
+
 def site(args: argparse.Namespace) -> None:
     """The results site's SVC record (SITE_FILE in --out): every measured point's BDs (the
     cached measurements of `measure`), its lower operating points and 720p receiver view,
@@ -1698,16 +1712,24 @@ def site(args: argparse.Namespace) -> None:
         extra["speed"] = {machine: (record["points"].get(p.family) or {}).get("fps")
                           for machine, record in timing.items()}
         rows.append(site_row(p, point, extra))
+    # Each of our rows names its own build; the page lists the distinct ones (web/results/svc.js).
+    builds = own_builds(Path(args.binary), binary_overrides(args.binary_for),
+                        [row["family"] for row in rows if row["ours"]])
+    for row in rows:
+        if row["ours"]:
+            row["build"] = builds[row["family"]]
+    default = build_record(Path(args.binary))
     record = {
         "date": datetime.date.today().isoformat(),
-        "build": buildinfo.info_of(Path(args.binary).resolve())["commit"],
+        # --binary's build: every point not given another by --binary-for
+        "build": default["commit"],
         "clips": [{"name": c.name, "class": c.content_class, "width": c.width,
                    "height": c.height, "fps": c.fps, "scored": c in used} for c in clips],
         "frames": FRAMES, "ladder_kbps": list(LADDER_KBPS), "buffer_ms": BUFFER_MS,
         "own_conditions": fairness.own_conditions("cbr"),
         "anchor": ANCHOR, "timing": {m: {k: v for k, v in r.items() if k != "points"}
                                      for m, r in timing.items()},
-        "rows": rows}
+        "rows": rows} | ({"version": default["version"]} if "version" in default else {})
     out = Path(args.out) / SITE_FILE
     out.write_text(json.dumps(record, indent=1) + "\n")
     print(f"wrote {out}: {len(rows)} rows, {len(used)} of {len(clips)} clips scored")

@@ -3,7 +3,7 @@
 // each stream's lower operating points. Data: data/svc.json (nceval.svc_chart `site`, through
 // tools/bench/preview_pages.py); every figure is the record's.
 import { drawScatter } from './chart.js';
-import { control, el, fail, fps, loadData, pct, segmented, table, versionBanner } from './common.js';
+import { control, distinctBuilds, el, fail, fps, loadData, pct, segmented, table, versionBanner } from './common.js';
 import { chosenMachine, machinePicker } from './bp3.js';
 
 const CODECS = { all: 'AV1 and VP9', av1: 'AV1', vp9: 'VP9' };
@@ -85,11 +85,19 @@ function findings(data) {
 }
 
 const COMMIT_SHOWN = 9;
-/** The build the record names: its release only where the record has one (svc.json `version`,
- *  nceval.svc_chart), always its commit. */
+/** Our points' builds: each row's own record (svc.json rows[].build, nceval.svc_chart `site`:
+ *  the binary it was measured on), else the record's `--binary` build (`build`, `version`); a
+ *  release only where the record has one. */
+const ownBuilds = (data) => {
+  const ours = data.rows.filter((r) => r.ours);
+  return (ours.length ? ours : [{}]).map((r) => ({ version: (r.build || data).version,
+    commit: (r.build?.commit || data.build).slice(0, COMMIT_SHOWN), date: data.date, machine: r.label }));
+};
+/** The builds as prose: "0.7.0 (ce89975ea)", each with its points when there is more than one. */
 const ownBuild = (data) => {
-  const commit = data.build.slice(0, COMMIT_SHOWN);
-  return data.version ? `${data.version.replace(/^nanocodec\s+/, '')} (${commit})` : `${commit} (version not recorded)`;
+  const groups = distinctBuilds(ownBuilds(data));
+  return groups.map((g) => `${g.version ? `${g.version} (${g.commit})` : `${g.commit} (version not recorded)`}`
+    + (groups.length > 1 ? ` for ${g.scopes.join(', ')}` : '')).join('; ');
 };
 
 function conditions(data) {
@@ -110,7 +118,7 @@ async function main() {
   const root = document.getElementById('svc');
   try {
     const data = await loadData('svc');
-    versionBanner('SVC results for nanocodec', [{ version: data.version, commit: data.build.slice(0, COMMIT_SHOWN), date: data.date }]);
+    versionBanner('SVC results for nanocodec', ownBuilds(data));
     let machine = chosenMachine(data.machines);
     document.querySelector('.svc-banner').replaceChildren(
       `Measured ${data.date} on nanocodec ${ownBuild(data)}, on development clips with the benchmark's ladder and CBR conditions; not part of the benchmark procedure's reports. `,

@@ -66,3 +66,18 @@ def test_layer_rates_follow_the_point_layer_count(tmp_path: Path):
     three = next(p for p in svc_chart.POINTS if p.kind == "simulcast" and p.layers == 3)
     assert two.layer_rates(600) == svcbase.split_rate(600)
     assert three.layer_rates(600) == svcbase.split_rate3(600)
+
+
+def test_a_point_measured_on_another_build_is_credited_to_that_build(monkeypatch, tmp_path: Path):
+    # site --binary-for: the results page must name the build each point was measured on
+    lines = {tmp_path / "default": "nanocodec 1.0.0 " + "a" * 40,
+             tmp_path / "other": "nanocodec 2.0.0 " + "b" * 40,
+             tmp_path / "unversioned": "nanocodec " + "c" * 40}
+    monkeypatch.setattr(svc_chart.buildinfo, "info_of",
+                        lambda binary: svc_chart.buildinfo.parse_version(lines[Path(binary)]) | {"binary": str(binary)})
+    builds = svc_chart.own_builds(tmp_path / "default",
+                                  {"l2-fast": tmp_path / "other", "l3-fast": tmp_path / "unversioned"},
+                                  ["l2-medium", "l2-fast", "l3-fast"])
+    assert builds == {"l2-medium": {"commit": "a" * 40, "version": "nanocodec 1.0.0"},
+                      "l2-fast": {"commit": "b" * 40, "version": "nanocodec 2.0.0"},
+                      "l3-fast": {"commit": "c" * 40}}  # no release named: none recorded

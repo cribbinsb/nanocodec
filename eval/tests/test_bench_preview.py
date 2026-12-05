@@ -196,6 +196,8 @@ def test_history_frames_are_the_reports_days_per_key_interval(tmp_path):
     # a day the days file does not list is the report's own build
     assert k600[1]["commit"] == COMMIT[:9] and k600[1]["label"] == "2026-11-26"
     assert k600[1]["caption"][0] == bench_site.preview_history.BENCHMARK_CAPTION
+    # each frame's version is its build's in the report's provenance, else not recorded
+    assert k600[1]["version"] == "nanocodec 9.9.9" and "version" not in k150[0]
     assert set(view["references"]) == {"x264-medium"}  # no +drop row, no metric-tuned twin
     assert view["references"]["x264-medium"]["clips"] == 3  # the common set
     json.dumps(data, allow_nan=False)
@@ -266,3 +268,16 @@ def test_a_history_failing_its_tracking_check_is_shown_with_the_check(tmp_path):
         tmp_path, tmp_path / "days.json", tmp_path / "no-captions.json", [SERIES], {},
         bench_site.describe, bench_site.finite, bench_site.report_path)
     assert data["views"][SERIES]["tracking_check"]["passed"]
+
+
+def test_a_history_frame_finds_its_version_by_full_commit_and_never_by_an_ambiguous_prefix():
+    known = bench_site.preview_history.versions({"provenance": {"encoders": {
+        "nanocodec-123456789": {"commit": "123456789" + "a" * 31, "version": "nanocodec 1.0.0 x"},
+        "nanocodec-123456789b": {"commit": "123456789" + "b" * 31, "version": "nanocodec 2.0.0 y"},
+        "x264": {"commit": "123456789" + "c" * 31, "version": "nanocodec 9.0.0 z"}}}})
+    version_of = bench_site.preview_history.version_of
+    assert version_of("123456789" + "a" * 31, known) == "nanocodec 1.0.0"
+    assert version_of("123456789" + "b" * 31, known) == "nanocodec 2.0.0"
+    assert version_of("123456789", known) is None  # two builds share the prefix
+    assert version_of("123456789a", known) == "nanocodec 1.0.0"  # a unique abbreviation
+    assert version_of("123456789c", known) is None  # not one of our builds

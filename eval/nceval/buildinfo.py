@@ -53,6 +53,16 @@ def parse_version(line: str) -> dict:
             "diff": diff.removeprefix(".") or None, "version": line or None}
 
 
+def version_name(line: str) -> str | None:
+    """"nanocodec X.Y.Z" of a `nanocodec --version` line or a provenance record's version
+    ("nanocodec 0.6.0 COMMIT", "nanocodec 0.1.0 COMMIT (this build has no --version: ...)"),
+    as the results pages show it; None where the line names no release."""
+    words = line.split()
+    if len(words) >= 2 and words[0] == "nanocodec" and words[1][:1].isdigit() and "." in words[1]:
+        return f"nanocodec {words[1]}"
+    return None
+
+
 def stamp_problem(info: dict, commit: str) -> str | None:
     """Why a build (build_info or parse_version) is not exactly `commit` (None: it is).
 

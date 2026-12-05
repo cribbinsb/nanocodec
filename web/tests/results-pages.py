@@ -189,6 +189,18 @@ def check_associations(browser, base: str, problems: list[str]) -> None:
                 problems.append(f"svc with version {version}: the page also names nanocodec {named}")
         page.context.close()
 
+    # one point measured on another build (site --binary-for): credited to that build only
+    svc.pop("version")
+    ours = [r for r in svc["rows"] if r["ours"]]
+    ours[0]["build"] = {"commit": "b" * 40, "version": "nanocodec 9.8.7"}
+    builds, page = rendered_builds(browser, f"{base}/svc.html", "svc", svc)
+    expect("svc, one point on another build", builds, [
+        f"{NOT_RECORDED} ({'; '.join(r['label'] for r in ours[1:])}) · commit {commit} · 27 Nov 2026",
+        f"9.8.7 ({ours[0]['label']}) · commit bbbbbbbbb · 27 Nov 2026"])
+    if f"nanocodec 9.8.7 (bbbbbbbbb) for {ours[0]['label']}" not in page.inner_text("main"):
+        problems.append("svc, one point on another build: the note does not credit that point's build")
+    page.context.close()
+
 
 def allowed_values(names: tuple[str, ...]) -> set[str]:
     """Every number in these data files at the roundings the pages use, without sign."""
