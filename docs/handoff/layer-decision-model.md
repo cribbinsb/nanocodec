@@ -226,6 +226,44 @@ measurement); the averages from the key accumulate per coded frame. The weights 
 `eval/learned/layer_train.py`, run in the dataset directory. Identity: off, streams identical
 (3 pool clips, H.264 veryfast).
 
+## Closed loop (step 4, 2026-12-05)
+
+Judge (coordinator's steer): `tools/dev/layer_closed.py`, the whole graded pool (171 clips x 4
+rungs) of M (model on) against A (main's rule), each clip's M coded by the build whose network
+was trained WITHOUT the clip's source-family fold (5 builds, `layer_fold_builds.sh`,
+`layer_train.py --exclude-fold K`); quality = pool_ab's BD-J, CPU = perf instructions of every
+encode on the PC (counted streams checked against the scored by SHA-256), score = dJ + k dCPU,
+plus each arm's layered share and structure changes per 100 mini-GOPs. About 15 min per
+codec/preset, free. The 16-clip fast loops (intervals +-2..5) were dropped as the judge.
+Trap: importing pool_ab puts conda's libraries first in LD_LIBRARY_PATH and the system perf
+then fails ("undefined symbol XML_..."); `count` restores the caller's path.
+
+Fast loops first (16 clips, 6bc58474d hysteresis 0.5 / 767a788a8 hysteresis 2.0): H.264
+veryfast +0.22 / +0.24, H.264 medium +3.20 / -0.38, AV1 veryfast -1.45 / -1.55 (static noisy
+clips toggled; otw_homes_00004 +35).
+
+v1 (on-policy rows: features of A's and of the model's own encodes, `features-M.parquet`;
+per-mini-GOP decision, hysteresis 2.0), whole pool, held out:
+
+| | dJ | dCPU | score [95 %] | layered A / M | changes per 100 mini-GOPs A / M |
+|---|---|---|---|---|---|
+| H.264 veryfast | +0.61 | +0.12 | +0.66 [-0.13, +1.44] | 0.43 / 0.43 | 2.5 / 1.6 |
+| H.264 medium | +2.71 | | | | |
+| AV1 veryfast | -3.30 | | | | |
+
+H.264 veryfast by class: static +2.65 [+1.13, +4.18] (M layers 0.52 against A's 0.19 and
+changes 4.7 against 0.4 per 100), texture -0.47, pan -0.67. The open-loop labels lean towards
+layering on static clips (step 1: static cheap -0.76 against real +0.02 over 4 mini-GOPs).
+
+CPU sign: layering is cheaper (forced arms: L1T3 fewer instructions than flat on 96 % of
+clips; -6.5 / -7.6 / -9.2 % for H.264 veryfast / medium / AV1 veryfast); M's higher
+instructions in the fast loops came from layering less there.
+
+v2 (9b7be5a19, slow by construction): a running mean of the predictions (weight 1/8),
+hysteresis 0.5 on it, minimum dwell 4 mini-GOPs; offline 1.0-1.2 changes per 100 against A's
+3.3-5.1 (`~/nanocodec-data/scratch/layer-model/slowsim2.py`); a block-16 label was no better
+offline.
+
 ## Not done yet
 
 - H.264 medium and AV1 veryfast arms;
