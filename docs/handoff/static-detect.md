@@ -1083,7 +1083,7 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/aq.rs:apply_periodic_key_aq` | Residual | how well does the reference predict each block in place? |
 | `nc-encoder/src/aq.rs:bit_weight_of` | Residual | what is left to code of the block at the zero vector? |
 | `nc-encoder/src/aq.rs:cells_to_code` | Residual | what is left to code of each block at the zero vector? |
-| `nc-encoder/src/decision.rs:is_static` | Residual | would this coding's quantizer leave every cell as it is? |
+| `nc-encoder/src/decision.rs:is_static` | Scene | did every cell of the block stay static against its reference's source? |
 | `nc-encoder/src/encoder/block_plan.rs:cadence_depth` | Scene | how does the picture move, and how much of it is static? |
 | `nc-encoder/src/encoder/block_plan.rs:plan_blocks` | Scene | which blocks have been still for several frames? |
 | `nc-encoder/src/encoder/block_walk.rs:sub_block_vectors` | Residual | the 8x8 field's vectors, as search seeds. |
@@ -1103,7 +1103,6 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/encoder/label_coding.rs:record_leaf_label` | Residual | how did the search treat this superblock? |
 | `nc-encoder/src/encoder/picture_coding.rs:code_frame` | Residual | which superblocks did the search leave at the zero vector? |
 | `nc-encoder/src/encoder/picture_coding.rs:code_frame` | Scene | is the camera still? |
-| `nc-encoder/src/encoder/picture_coding.rs:code_picture` | Residual | the refined limit at this coding's own step (the owner's "at the current QP"; `nc_analysis::refined`). |
 | `nc-encoder/src/encoder/picture_coding.rs:code_picture` | Scene | how far did the camera move? |
 | `nc-encoder/src/encoder/picture_coding.rs:frame_inputs` | Scene | which blocks have been still for several frames? |
 | `nc-encoder/src/encoder/rate_plan.rs:frame_plan_with_rc_key` | Scene | how does the picture move (the QP cadence's motion gate)? |
@@ -1113,6 +1112,7 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/encoder/search_seeds.rs:square_search_sad` | Residual | the search's match SAD against the reconstruction. |
 | `nc-encoder/src/encoder/search_seeds.rs:square_search_vector` | Residual | the search's vector for this square, as a seed. |
 | `nc-encoder/src/encoder/static_skip.rs:sads_within` | Residual | the chroma cells' SADs, where the analysis measured them (it measured this reference: the luma verdict above is from its cells). |
+| `nc-encoder/src/encoder/static_skip.rs:stored_verdicts` | Residual | are the block's chroma cells within the codec's bounds against the reconstruction it copies? |
 | `nc-encoder/src/encoder/static_skip.rs:worst_analysis_cell` | Residual | the worst zero-vector SAD of the node's blocks. |
 | `nc-encoder/src/encoder/static_trial.rs:analysis_zero_sad` | Residual | the node's summed zero-vector SAD. |
 | `nc-encoder/src/fine_floor.rs:opens` | Residual | how did the search treat this superblock? |
@@ -1141,6 +1141,7 @@ a reader has no comment, calls a raw accessor, or this table is stale.
 | `nc-encoder/src/spatial_encode/upper_layers.rs:code_spatial_layer` | Scene | the sensor noise level. |
 | `nc-encoder/src/spatial_encode/upper_layers.rs:code_spatial_layer` | Scene | which blocks have been still for several frames? |
 | `nc-encoder/src/spatial_encode/upper_layers.rs:plan_spatial_reuse_and_aq` | Scene | which blocks have been still for several frames? |
+| `nc-encoder/src/static_evidence.rs:begin` | Residual | which cells are refined at this coding's step against the reconstruction it copies, with zero vectors? |
 <!-- reader-table:end -->
 
 ## The level is the unit (2026-12-03)

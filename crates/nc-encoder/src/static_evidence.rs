@@ -180,6 +180,8 @@ impl StaticEvidence {
         let side = 1usize << self.unit_shift;
         self.unit_cols = self.cols.div_ceil(side);
         let unit_rows = self.rows.div_ceil(side);
+        // Residual: which cells are refined at this coding's step against
+        // the reconstruction it copies, with zero vectors?
         let Some(field) = pre
             .zip(motion)
             .map(|(pre, motion)| motion.residual_with(pre))

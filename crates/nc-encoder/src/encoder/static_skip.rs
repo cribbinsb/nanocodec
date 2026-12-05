@@ -766,6 +766,8 @@ impl<B: CodecBackend> Encoder<B> {
         // Exactly from the stored chroma SADs and the largest 4x4 SADs the
         // evidence measured of a candidate unit; otherwise only where the
         // stored SADs settle every cell (the samples decide the rest).
+        // Residual: are the block's chroma cells within the codec's bounds
+        // against the reconstruction it copies?
         let stored = frame
             .pre
             .filter(|_| frame.on_reference)

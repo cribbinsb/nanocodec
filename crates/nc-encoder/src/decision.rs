@@ -136,6 +136,8 @@ pub(crate) const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
 #[inline]
 pub(crate) fn is_static<B: CodecBackend>(pre: &PreAnalysis, block: &Block) -> bool {
     let ((col, row), (columns, rows)) = analysis_cells::<B>(block);
+    // Scene: did every cell of the block stay static against its
+    // reference's source?
     pre.scene().all_static(col, row, columns, rows)
 }
 
