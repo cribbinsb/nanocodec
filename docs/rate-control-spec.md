@@ -55,7 +55,7 @@ Runs failing each check (FAIL or INCOMPLETE), of 15 per reference and 60 of ours
 | x264 | 0 | 4 | N/A | 0 | 0 | 0 | 0 | 0 |
 | libvpx | 8 | 13 | N/A | 2 | 0 | 0 | 0 | 0 |
 | SVT-AV1 | 0 | 9 | N/A | 1 | 0 | 2 | 0 | 1 |
-| ours (main) | 0 | 0 | 28 (83 frames INCOMPLETE) | 13 | 5 | 9 | 3 | 4 |
+| ours (main) | 0 | 0 | 28: 27 with a measured 4x miss, 1 only INCOMPLETE (83 re-coded frames unmeasurable in 17 runs) | 13 | 5 | 9 | 3 | 4 |
 
 **The rate band and the references.** Under the benchmark's own commands the references
 overshoot the target over these 10 s windows (libvpx median 1.06, worst 1.28; x264 worst 1.08;
