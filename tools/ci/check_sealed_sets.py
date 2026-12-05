@@ -52,6 +52,9 @@ ALLOWED_NAMES = {
     "tools/dev/content_stats.py": "content statistics (pixels only, no encode, no result) of the "
                                   "benchmark clips, to choose unsealed dev clips like them "
                                   "(sealed log 32)",
+    "eval/clipset/rated_rebuild.py": "release-preparation tool: rebuilds named rated clips for "
+                                     "the next measurement (owner, 2026-12-05; sealed log 35), "
+                                     "refused without the release switch",
     THIS: "this check",
 }
 ALLOWED_ENV = {
@@ -65,6 +68,9 @@ ALLOWED_ENV = {
     "tools/dev/content_stats.py": "content statistics (pixels only, no encode, no result) of the "
                                   "benchmark clips, to choose unsealed dev clips like them "
                                   "(sealed log 32)",
+    "eval/clipset/rated_rebuild.py": "release-preparation tool: rebuilds named rated clips for "
+                                     "the next measurement (owner, 2026-12-05; sealed log 35), "
+                                     "refused without the release switch",
     THIS: "this check",
 }
 ALLOWED_EXCLUSION = {
