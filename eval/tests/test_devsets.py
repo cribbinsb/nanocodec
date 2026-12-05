@@ -52,3 +52,9 @@ def test_monitor_compares_quality_only():
     assert devsets.history_verdict(history, "nanocodec-h264@medium") == (0.1, -0.5, 0.7, 2)
     assert "consistent" in devsets.representativeness(
         (mean, low, high, n), devsets.history_verdict(history, "nanocodec-h264@medium"))
+
+
+def test_monitor_without_data_is_incomplete_not_consistent():
+    nothing = devsets.dev_verdict({"rows": []}, "h264@medium")
+    assert "INCOMPLETE" in devsets.representativeness(nothing, (1.7, -0.6, 4.5, 22))
+    assert "INCOMPLETE" in devsets.representativeness((0.5, 0.1, 0.9, 20), (1.7, -0.6, 4.5, 0))

@@ -26,6 +26,7 @@ module may name the release-only sets (tools/ci/check_sealed_sets.py). The grade
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -44,6 +45,10 @@ MANIFESTS = ("heldout_2026-11-23b-bp4.manifest.json", "heldout_2026-11-23b.manif
 #: material), and the rated "ours" manifest the twins are made from.
 RATED_SEQUENCES = "aomctc_bp3.manifest.json"
 RATED_OURS = "heldout_2026-11-23b-bp4.manifest.json"
+#: The rated VC-1K clips and their selection (its `excluded`: recordings its build dropped):
+#: each recording is sealed whole, not by window.
+RATED_VC1K = "vc1k_2026-11-18-bp4.manifest.json"
+VC1K_SELECTION = "vc1k.json"
 #: The least gap between a dev window and a sealed one (s): non-overlapping, one second apart.
 GUARD_S = 1.0
 #: The gap kept where the source allows it (owner, 2026-12-05).
@@ -96,9 +101,29 @@ def asset_id(entry: dict) -> str | None:
     manifest row without a source: its sequence name)."""
     if entry.get("asset_id"):
         return str(entry["asset_id"])
+    if entry.get("origin_asset"):  # an excerpt: its original, with its time offset
+        return str(entry["origin_asset"])
     if entry.get("source"):
-        return canonical(str(entry["source"]))
+        # a symlink or a second spelling of the path names the file it resolves to
+        source = Path(str(entry["source"]))
+        return canonical(str(source.resolve()) if source.exists() else str(source))
     return canonical(entry["name"], sequence=True) if entry.get("name") else None
+
+
+#: Bytes from each end of a file that, with its size, make its content fingerprint: a renamed
+#: copy or a symlink under another name is still the same file.
+FINGERPRINT_BYTES = 1 << 20
+
+
+def fingerprint(path: Path) -> str:
+    """The file's size and the SHA-256 of its first and last FINGERPRINT_BYTES."""
+    size = path.stat().st_size
+    h = hashlib.sha256(str(size).encode())
+    with path.open("rb") as f:
+        h.update(f.read(FINGERPRINT_BYTES))
+        f.seek(max(0, size - FINGERPRINT_BYTES))
+        h.update(f.read(FINGERPRINT_BYTES))
+    return h.hexdigest()
 
 
 def frame_rate(value) -> float:
@@ -128,6 +153,8 @@ class Sealed:
     windows: dict[str, tuple[Window, ...]]
     sequences: frozenset[str]
     hashes: frozenset[str]
+    #: content fingerprint of every sealed source file present here -> its asset ID
+    files: dict[str, str]
 
 
 def manifest_clips(name: str) -> list[dict]:
@@ -150,9 +177,20 @@ def sealed() -> Sealed:
             length = window_length(clip)
             end = start + length if math.isfinite(length) else math.inf
             windows.setdefault(asset, []).append(Window(asset, start, end, name))
-    sequences = frozenset(asset_id(c) for c in manifest_clips(RATED_SEQUENCES))
+    # sealed WHOLE (entry 34: only unused sequences and unused VC-1K clips are dev material):
+    # the rated AOM-CTC sequences, the rated VC-1K clips' recordings and the VC-1K recordings
+    # the rated selection's build excluded
+    whole = {asset_id(c) for c in manifest_clips(RATED_SEQUENCES)}
+    whole |= {asset_id(c) for c in manifest_clips(RATED_VC1K)}
+    excluded = json.loads((CLIPSET_DIR / VC1K_SELECTION).read_text()).get("excluded", {})
+    whole |= {canonical(name.removeprefix("vc1k_") + ".mp4") for name in excluded}
+    files = {}
+    for name in MANIFESTS:
+        for clip in manifest_clips(name):
+            if clip.get("source") and Path(clip["source"]).is_file():
+                files[fingerprint(Path(clip["source"]).resolve())] = asset_id(clip)
     return Sealed({k: tuple(sorted(v, key=lambda w: w.start)) for k, v in windows.items()},
-                  sequences, frozenset(hashes))
+                  frozenset(whole), frozenset(hashes), files)
 
 
 def sealed_windows() -> dict[str, tuple[Window, ...]]:
@@ -160,7 +198,7 @@ def sealed_windows() -> dict[str, tuple[Window, ...]]:
 
 
 def rated_sequences() -> frozenset[str]:
-    """The asset IDs of the rated AOM-CTC sequences (sealed whole)."""
+    """The asset IDs sealed whole: the rated AOM-CTC sequences and VC-1K recordings."""
     return sealed().sequences
 
 
@@ -213,14 +251,27 @@ def problems(entry: dict) -> list[str]:
         return [f"{name}: frames {frames!r} / fps {entry.get('fps')!r} invalid: refused"]
     out = []
     asset = asset_id(entry)
-    if asset in rated_sequences():
-        out.append(f"{name}: {asset} is a rated AOM-CTC sequence (sealed whole)")
+    # a sealed source file under any name or path is that file's asset (content fingerprint)
+    same_file = sealed().files.get(fingerprint(Path(source).resolve()))
+    assets = {asset} | ({same_file} if same_file else set())
+    # an excerpt's times are its original's from its recorded offset
+    offset = float(entry.get("origin_offset") or 0.0)
+    start += offset
+    if assets & rated_sequences():
+        out.append(f"{name}: {asset} is a rated AOM-CTC sequence or VC-1K recording (sealed "
+                   f"whole)")
     for key in ("sha256", "decoded_sha256", "md5", "source_md5"):
         if entry.get(key) and str(entry[key]) in sealed().hashes:
             out.append(f"{name}: its {key} equals a sealed clip's (an exact duplicate)")
-    # the final cut: its frames at its rate, one frame and the rounding slack longer
-    end = start + frames / fps + 1 / fps + ROUNDING_S
-    for w in sealed_windows().get(asset, ()):
+    # the source interval the cut's frames come from: as its builder recorded it (cut in
+    # source time), else its frames at its rate, one frame and the rounding slack longer
+    # (legacy builds, retimed on output time)
+    end = entry.get("source_end")
+    if isinstance(end, (int, float)) and math.isfinite(end) and end > start - offset:
+        end += offset
+    else:
+        end = start + frames / fps + 1 / fps + ROUNDING_S
+    for w in (w for a in assets for w in sealed_windows().get(a, ())):
         if start < w.end + GUARD_S and w.start < end + GUARD_S:
             out.append(f"{name}: {start:.2f}-{end:.2f} s of asset {asset} is within {GUARD_S} s "
                        f"of {w.manifest}'s {w.start:.2f}-{w.end:.2f} s")

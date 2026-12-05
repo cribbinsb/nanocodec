@@ -1827,8 +1827,23 @@ alternate edits in `KNOWN_VARIANTS` or an entry's `asset_id`); a rated AOM-CTC s
 whole; any other sealed cut seals its window, and a dev clip's FINAL cut (its stored frames at its
 rate, plus a frame and the rate-rounding slack) must keep 1 s from it; a decoded or source hash
 equal to a sealed one is refused; a clip without a source file that exists, or without finite
-non-negative timing, is refused. The graded pool's own whole-family rule (`nceval.pool`) is
-unchanged.
+non-negative timing, is refused. The rated VC-1K recordings and those the rated selection's build
+excluded are sealed whole, like the rated CTC sequences. A source is also recognised by content (its size and
+the hash of its first and last MiB), so a renamed copy of a sealed file is that file; an excerpt
+whose frame zero moved carries `origin_asset` and `origin_offset` and is checked on its original's
+timeline. The graded pool's own whole-family rule
+(`nceval.pool`) is unchanged.
+
+**How dev clips are built (`eval/clipset/build_pool.py`, recipe `BUILD_RECIPE`).** The rate is
+the source's real one (frames over the video's own time span; a declared rate only where it
+agrees within 2 %); the window is cut in SOURCE time and its frames are taken one for one (every
+other one above 30 fps), so a variable-rate window holds exactly its own frames, and the source
+times of the first and last frame taken (`source_first`, `source_last`, and `source_end` where the
+last one's display ends) are recorded for the seal; a build whose encode duplicated or dropped a
+frame, or whose rate cannot be established, FAILS (exit 1, nothing published, the previous set
+untouched); a stored clip is reused only when the same recipe made it from the same source file.
+Clips built before this recipe are listed by `devsets status` as audited, not builder-verified
+(docs/analysis/clip-repeat-audit-2026-12-05.md).
 
 **Sizing a verdict to see a tail.** A tail that hits one clip in N is missed by a draw of n
 clips with probability (1 - 1/N)^n. Measured on chunk 1's L1T2 (whole graded pool, H.264 medium,

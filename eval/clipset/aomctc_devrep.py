@@ -30,6 +30,8 @@ MAX_HEIGHT = 1080
 #: The CTC folder of each class.
 CLASSES = {"a1_4k_720p": "A1", "a3_720p": "A3", "a5_270p": "A5", "e_nonpristine": "E"}
 SETS = ("aomctc_devrep_a", "aomctc_devrep_b")
+#: How these clips are made: the benchmark's own CTC conversion, frame for frame.
+RECIPE = "aomctc-bp3-convert"
 
 
 def source_md5s(src: Path) -> dict[str, str]:
@@ -99,7 +101,9 @@ def main() -> int:
                           "content_class": f"ctc_{ctc_class(s)}", "stratum": ctc_class(s),
                           "source": str(s), "start": 0.0, "family": str(s), "grade": "A",
                           "bit_depth": h["bit_depth"], "decoded_sha256": digest,
-                          "source_md5": md5s.get(s.name), "job": {}})
+                          "source_md5": md5s.get(s.name), "source_end": round(
+                              aomctc_bp3.CLIP_FRAMES / fps, 6),
+                          "recipe": RECIPE, "job": {}})
             print(f"{name}: {s.name} -> {out.name}", flush=True)
         (DATA_ROOT / "clips" / f"{name}.json").write_text(json.dumps(
             {"name": name, "_comment": "AOM-CTC sequences the rated dataset does not use; "

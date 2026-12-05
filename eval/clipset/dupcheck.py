@@ -58,12 +58,13 @@ def differences(path: str, start: float = 0.0, frames: int | None = None,
     tail = [*(["-frames:v", str(frames)] if frames else []), "-fps_mode", "passthrough",
             *scale, "-f", "rawvideo", "-"]
     if raw_size:
-        decode = subprocess.Popen(["zstd", "-qdcf", path], stdout=subprocess.PIPE)
+        stored = subprocess.run(["zstd", "-qdcf", path], capture_output=True, check=True).stdout
+        if len(stored) % (w * h * 3 // 2):
+            raise RuntimeError(f"{path}: {len(stored)} bytes is not a whole number of "
+                               f"{w}x{h} frames")
         raw = subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p",
-                              "-s", f"{w}x{h}", "-i", "-", *tail], stdin=decode.stdout,
+                              "-s", f"{w}x{h}", "-i", "-", *tail], input=stored,
                              capture_output=True, check=True).stdout
-        decode.stdout.close()
-        decode.wait()
     else:
         cmd = ["ffmpeg", "-v", "error", *(["-ss", f"{start:.3f}"] if start else []), "-i",
                path, *tail]

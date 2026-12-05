@@ -26,9 +26,20 @@ def sealed(tmp_path, monkeypatch):
     (tmp_path / "ctc.json").write_text(json.dumps({"clips": [
         {"name": "Johnny_1280x720_60", "start": 0, "frames": 130, "fps": "60/1",
          "md5": "cc" * 16, "decoded_sha256": "dd" * 32}]}))
+    calls = tmp_path / "vc1k"
+    calls.mkdir()
+    rated_call = calls / "android_indoor_slowmotion_darklight_720x1280_30_111.mp4"
+    rated_call.write_bytes(b"v")
+    (tmp_path / "vc1k-rated.json").write_text(json.dumps({"clips": [
+        {"name": "vc1k_android_indoor_slowmotion_darklight_720x1280_30_111",
+         "source": str(rated_call), "start": 2.0, "frames": 150, "fps": 30.0}]}))
+    (tmp_path / "vc1k-selection.json").write_text(json.dumps({"clips": [], "excluded": {
+        "vc1k_ios_outdoor_fastmotion_goodlight_1280x720_30_222": "cut short"}}))
     monkeypatch.setattr(benchwindows, "CLIPSET_DIR", tmp_path)
-    monkeypatch.setattr(benchwindows, "MANIFESTS", ("ours.json", "ctc.json"))
+    monkeypatch.setattr(benchwindows, "MANIFESTS", ("ours.json", "ctc.json", "vc1k-rated.json"))
     monkeypatch.setattr(benchwindows, "RATED_SEQUENCES", "ctc.json")
+    monkeypatch.setattr(benchwindows, "RATED_VC1K", "vc1k-rated.json")
+    monkeypatch.setattr(benchwindows, "VC1K_SELECTION", "vc1k-selection.json")
     benchwindows.sealed.cache_clear()
     yield tmp_path
     benchwindows.sealed.cache_clear()
@@ -119,3 +130,49 @@ def test_real_manifests_load():
     assert sum(len(v) for v in s.windows.values()) >= 97 + 100
     assert len(s.sequences) >= 30  # 34 rated rows; resolution variants share an asset ID
     assert "johnny" in s.sequences
+
+
+def test_a_differently_named_symlink_to_a_rated_file_is_refused(sealed):
+    eligible = sealed / "a3_720p"
+    eligible.mkdir()
+    (eligible / "Johnny_1280x720_60.y4m").write_bytes(b"z")
+    os.symlink(eligible / "Johnny_1280x720_60.y4m", sealed / "harmless_name.y4m")
+    assert benchwindows.problems(dev(sealed / "harmless_name.y4m", 0.0, 130, "60/1"))
+
+
+def test_rated_and_build_excluded_vc1k_recordings_are_sealed_whole(sealed):
+    rated = sealed / "vc1k/android_indoor_slowmotion_darklight_720x1280_30_111.mp4"
+    # its rated window is 2-7 s; any other window of the recording is refused too
+    assert any("sealed whole" in p for p in benchwindows.problems(dev(rated, 10.0)))
+    excluded = sealed / "vc1k/ios_outdoor_fastmotion_goodlight_1280x720_30_222.mp4"
+    excluded.write_bytes(b"e")
+    assert any("sealed whole" in p for p in benchwindows.problems(dev(excluded, 3.0)))
+    unused = sealed / "vc1k/ios_indoor_slowmotion_goodlight_720x1280_30_333.mp4"
+    unused.write_bytes(b"u")
+    assert not benchwindows.problems(dev(unused, 2.0))
+
+
+def test_the_recorded_source_interval_is_what_is_checked(sealed):
+    # a variable-rate cut whose 150 frames span 9 s of source: 20-29 s comes within 1 s of 30
+    entry = dev(sealed / "videos/drone.webm", 20.0, source_end=29.5)
+    assert benchwindows.problems(entry)
+    assert not benchwindows.problems({**entry, "source_end": 28.5})
+
+
+def test_a_renamed_copy_of_a_sealed_file_is_that_file(sealed):
+    # identity by content: the same bytes under another name and directory
+    copy = sealed / "elsewhere"
+    copy.mkdir()
+    (copy / "unrelated_title.webm").write_bytes((sealed / "videos/drone.webm").read_bytes())
+    benchwindows.sealed.cache_clear()
+    assert benchwindows.problems(dev(copy / "unrelated_title.webm", 35.0))
+    assert not benchwindows.problems(dev(copy / "unrelated_title.webm", 80.0))
+
+
+def test_an_excerpt_is_checked_on_its_originals_timeline(sealed):
+    excerpt = sealed / "excerpt_of_drone.webm"
+    excerpt.write_bytes(b"different bytes")
+    # frame zero of the excerpt is second 28 of the rated drone video: its 2-7 s are 30-35 s
+    entry = dev(excerpt, 2.0, origin_asset="drone", origin_offset=28.0)
+    assert benchwindows.problems(entry)
+    assert not benchwindows.problems({**entry, "origin_offset": 60.0})

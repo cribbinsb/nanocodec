@@ -1,8 +1,10 @@
 # Repeated frames in built clips: audit, 2026-12-05
 
-Numbers only; no clip, frame or stream is published. Every figure below is from stored data
-(the clip stores, the manifests, the BP-4 runs' stored points); nothing was encoded for sections
-1-4. Tools: `eval/clipset/dupcheck.py` (a frame repeats when its mean absolute luma difference
+Numbers only; no clip, frame or stream is published. Our encoder coded nothing for sections 1-4:
+their figures are from stored data (the clip stores, the manifests, the BP-4 runs' stored points),
+except section 2's re-cuts of two rated vcd2 windows and one amtrak window from their sources with
+x264 (lossless and CRF 16, with and without the `fps` filter), made only to find what introduced
+the repeats; no rated clip was changed. Section 6 coded 12 dev clips with our encoder. Tools: `eval/clipset/dupcheck.py` (a frame repeats when its mean absolute luma difference
 from the frame before, at 180 lines, is under 0.05 levels or under 15 % of its neighbours'),
 `tools/bench/report.py` (the published report's own code, `--exclude-clips`). Working files:
 `~/nanocodec-data/scratch/repr-set/` (`repeat-audit.csv`, `repeat-sources.txt`, `audit/`).
@@ -62,8 +64,20 @@ own rate and are not affected).
 ## 4. Effect on the published "ours" headline (BP-4, both chips)
 
 `report.py` on the published runs reproduces the published report exactly (largest BD-J
-difference 0.00). The figures below leave out all four flagged clips; the amtrak clip turned out not
-to be a build defect (section 2), and a three-clip exclusion has not been computed. Without the four clips (the common set loses 5 clip-windows, 128 -> 123):
+difference 0.00).
+
+**The three vcd2 clips (the build defects) left out** (the common set loses 3 clip-windows,
+128 -> 125):
+
+| | c8i | c8g |
+|---|---|---|
+| our 35 families' BD-J change | -0.25 to -0.95 (mean -0.44) | -0.24 to -0.95 (mean -0.44) |
+| the 34 reference families' change | -0.96 to +1.25 (mean -0.12) | -0.96 to +1.24 (mean -0.12) |
+| largest single changes | openh264-baseline +1.25, x264-ultrafast -0.96, nanocodec-vp9@veryfast -0.95 | the same within 0.01 |
+| front membership | changes: svtav1-m13 and nanocodec-vp9@veryfast leave the front | unchanged |
+
+**All four flagged clips left out** (the amtrak clip is not a build defect, section 2; kept for
+comparison; 128 -> 123 clip-windows): (the common set loses 5 clip-windows, 128 -> 123):
 
 | | c8i | c8g |
 |---|---|---|

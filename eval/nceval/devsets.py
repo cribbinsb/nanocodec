@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -78,6 +79,8 @@ def part_entries(part: dict, clips_root: Path) -> list[dict]:
                     "dataset": part["dataset"], "clipset": part["clipset"],
                     "source": c["source"], "start": c["start"],
                     "frames": c["frames"], "stratum": c.get("stratum") or c["content_class"],
+                    **({"source_end": c["source_end"]} if "source_end" in c else {}),
+                    "recipe": c.get("recipe", "legacy"),
                     **{k: c[k] for k in ("sha256", "decoded_sha256", "source_md5", "asset_id")
                        if c.get(k)},
                     **{k: c["job"][k] for k in ("twin_of", "gap_rule_s", "asset_id")
@@ -99,6 +102,9 @@ def freeze(which: str) -> Path:
     """Write the set's lock: its members as built now (after a deliberate rebuild only)."""
     rows = built_entries(which)
     benchwindows.check(rows)
+    undigested = [e["name"] for e in rows if not digest(e)]
+    if undigested:
+        raise SystemExit(f"devrep_{which}: no built-file hash for {undigested[:4]}")
     LOCKS[which].write_text(json.dumps({"set": f"devrep_{which}", "clips": {
         e["name"]: digest(e) for e in sorted(rows, key=lambda e: e["name"])}}, indent=1) + "\n")
     return LOCKS[which]
@@ -123,6 +129,12 @@ def entries(which: str = ACTIVE) -> list[dict]:
     return out
 
 
+def source_end(e: dict) -> float:
+    """The end of the source interval a clip's frames come from (benchwindows.problems)."""
+    return e.get("source_end") or e["start"] + e["frames"] / e["fps"] + 1 / e["fps"] + \
+        benchwindows.ROUNDING_S
+
+
 def check_disjoint(a: list[dict] | None = None, b: list[dict] | None = None) -> None:
     """dev-A and dev-B share no clip and no overlapping window of one original asset. (Disjoint
     windows of one shoot are a repeat on new frames, not independent evidence.)"""
@@ -136,8 +148,7 @@ def check_disjoint(a: list[dict] | None = None, b: list[dict] | None = None) -> 
         by_asset.setdefault(benchwindows.asset_id(y), []).append(y)
     for x in a:
         for y in by_asset.get(benchwindows.asset_id(x), ()):
-            if x["start"] < y["start"] + y["frames"] / y["fps"] \
-                    and y["start"] < x["start"] + x["frames"] / x["fps"]:
+            if x["start"] < source_end(y) and y["start"] < source_end(x):
                 raise SystemExit(f"{x['name']} and {y['name']} overlap in "
                                  f"{benchwindows.asset_id(x)}")
 
@@ -190,6 +201,9 @@ def representativeness(dev: tuple[float, float, float, int],
     decision, never here): DIVERGENT beyond DIVERGE_Z standard errors, WATCH when the signs
     disagree beyond WATCH_Z, else consistent."""
     (dm, dl, dh, dn), (hm, hl, hh, hn) = dev, history
+    if not (dn > 0 and hn > 0 and all(math.isfinite(v) for v in (dm, dl, dh, hm, hl, hh))):
+        return (f"representativeness{(' ' + label) if label else ''}: INCOMPLETE (dev "
+                f"{dn} clips, history {hn} clips, non-finite or missing figures)")
     se = (((dh - dl) / 3.92) ** 2 + ((hh - hl) / 3.92) ** 2) ** 0.5 or 1e-9
     z = (hm - dm) / se
     if abs(z) > DIVERGE_Z:
@@ -205,6 +219,8 @@ def representativeness(dev: tuple[float, float, float, int],
 
 def bootstrap(values: list[float], seed: int = 0) -> tuple[float, float, float, int]:
     v = np.asarray(values, dtype=float)
+    if not len(v) or not np.isfinite(v).all():
+        return math.nan, math.nan, math.nan, int(np.isfinite(v).sum())
     rng = np.random.default_rng(seed)
     means = rng.choice(v, (BOOTSTRAP, len(v))).mean(1)
     return float(v.mean()), float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5)), \
@@ -215,6 +231,10 @@ def dev_verdict(result: dict, cell: str | None = None) -> tuple[float, float, fl
     """The dev judgement's quality change (dJ %, mean, 95 % bootstrap interval over clips,
     clips): pool_ab's per-clip dJ, or chunk_eval's cells of `cell` ("codec@rung"), dJ only."""
     if "pooled" in result:
+        # pool_ab's result is one codec at one rung: it must be the cell asked for
+        arm = json.loads((Path(result["run"]) / "arm.json").read_text())
+        if f"{arm['codec']}@{arm['preset']}" != cell:
+            raise SystemExit(f"{result['run']} is {arm['codec']}@{arm['preset']}, not {cell}")
         return bootstrap([c["dj_pct"] for c in result["clips"].values()])
     codec, rung = cell.split("@")
     return bootstrap([r["dj_pct"] for r in result["rows"]
@@ -235,8 +255,10 @@ def status(which: str, rows: list[dict]) -> str:
     for e in rows:
         counts[e["dataset"]] = counts.get(e["dataset"], 0) + 1
     d = definition(which)
+    legacy = sum(1 for e in rows if e.get("recipe", "legacy") == "legacy")
     return (f"devrep_{which} ({d['role']}): {len(rows)} clips "
-            f"{json.dumps(counts)}; target {json.dumps(d.get('target', {}))}")
+            f"{json.dumps(counts)}; target {json.dumps(d.get('target', {}))}; "
+            f"{legacy} built before the source-time builder (audited, not builder-verified)")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -264,6 +286,8 @@ def main(argv: list[str] | None = None) -> None:
         print(line)
         if line.endswith("DIVERGENT"):
             raise SystemExit(1)
+        if "INCOMPLETE" in line:
+            raise SystemExit(2)
     elif a.cmd == "freeze":
         print(f"wrote {freeze(a.set)}")
     elif a.cmd == "status":
