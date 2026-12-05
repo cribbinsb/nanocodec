@@ -6,8 +6,8 @@ import { paretoFront, frontierLine } from './frontier.js';
 import { drawScatter, pinSwatch, swatch } from './chart.js';
 import { CODEC_NAMES, control, el, fail, loadData, pct, segmented, table } from './common.js';
 import {
-  NAMES, SHORT, SPEED_UNIT, allChoices, banner, chosenMachine, clipsNote, datasetChoices, interval, machineFor, machinePicker, mean, speed,
-  speedName, statement, viewOf, viewTitle, viewsOn, zeroFamily, zeroName,
+  NAMES, SHORT, SPEED_UNIT, allChoices, banner, chosenMachine, clipsNote, datasetChoices, interval, machineFor, machinePicker, mean, reportsVersion,
+  speed, speedName, statement, viewOf, viewTitle, viewsOn, zeroFamily, zeroName,
 } from './bp3.js';
 
 const SHAPES = {
@@ -366,6 +366,7 @@ async function main() {
     const data = await loadData('bp3');
     state.machine = chosenMachine(data.machines, data.views);
     applyLink(data);
+    reportsVersion(data);
     banner(data, state.machine);
     legend(data, root);
     render(data, root);
