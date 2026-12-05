@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "clipset"))
 import rated_rebuild  # noqa: E402
-from nceval import sealing  # noqa: E402
+from nceval import benchwindows, sealing  # noqa: E402
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 
@@ -37,7 +37,20 @@ def rated(tmp_path, monkeypatch):
     monkeypatch.setattr(rated_rebuild, "DATA", tmp_path / "data")
     monkeypatch.setitem(rated_rebuild.RAW_STORES, "rated-bp4", "bp4-rated")
     monkeypatch.setenv(sealing.RELEASE_ENV, "1")
-    return manifest
+    # the seal reads this directory: the rated manifest and its versions, no other sealed set
+    for name in ("ctc.json", "vc1k.json"):
+        (manifest.parent / name).write_text(json.dumps({"clips": []}))
+    (manifest.parent / "sel.json").write_text(json.dumps({"clips": [], "excluded": {}}))
+    monkeypatch.setattr(benchwindows, "CLIPSET_DIR", manifest.parent)
+    monkeypatch.setattr(benchwindows, "MANIFESTS", (manifest.name,))
+    monkeypatch.setattr(benchwindows, "VERSIONED_STEMS", ("rated",))
+    monkeypatch.setattr(benchwindows, "RATED_SEQUENCES", "ctc.json")
+    monkeypatch.setattr(benchwindows, "RATED_VC1K", "vc1k.json")
+    monkeypatch.setattr(benchwindows, "VC1K_SELECTION", "sel.json")
+    monkeypatch.setattr(benchwindows, "CERTIFIED", tmp_path / "certified.json")
+    benchwindows.sealed.cache_clear()
+    yield manifest
+    benchwindows.sealed.cache_clear()
 
 
 def test_refused_without_the_release_switch(rated, monkeypatch):
@@ -70,3 +83,20 @@ def test_a_run_rebuilds_the_named_clip_and_overwrites_nothing(rated):
     assert (raw / "ho_off.yuv.zst").stat().st_size > 0
     with pytest.raises(SystemExit, match="exist"):
         rated_rebuild.main([str(rated), "v2", "ho_off"])
+    # the rebuilt cut is sealed as soon as its manifest exists (Astra's review): its interval and
+    # both hashes, and an exact copy of the rebuilt clip is refused as dev material
+    benchwindows.sealed.cache_clear()
+    sealed = benchwindows.sealed()
+    assert {off["sha256"], off["decoded_sha256"]} <= sealed.hashes
+    assert any(w.manifest == "rated-v2.manifest.json" and
+               (w.start, w.end) == (off["source_first"], off["source_end"])
+               for ws in sealed.windows.values() for w in ws)
+    assert [n for n, _ in benchwindows.sealed_rows()] == ["rated-bp4.manifest.json"] * 2 + \
+        ["rated-v2.manifest.json"]  # its BP-4 rows are sealed in the BP-4 manifest
+    stored = Path(off["stored"])
+    copy = stored.with_name("renamed_copy.mp4")
+    shutil.copyfile(stored, copy)
+    dev = {"name": "dev", "source": str(copy), "start": 0.0, "frames": 60, "fps": 10.0,
+           "recipe": "r", "source_first": 0.0, "source_end": 6.0,
+           "source_id": benchwindows.fingerprint(copy), "decoded_sha256": off["decoded_sha256"]}
+    assert any("duplicate" in p for p in benchwindows.problems(dev))

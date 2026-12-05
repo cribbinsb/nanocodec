@@ -22,7 +22,8 @@ frames decoded by the pinned clip decoder into the raw store the benchmark codes
   - eval/clipset/<manifest stem minus "-bp4">-<VERSION>.manifest.json: the manifest with each
     rebuilt clip's new fields (frames, fps, stored, decoded_sha256, source interval, repeat
     shares, `build` = the builder-verified marker) and its BP-4 fields under `bp4_build`; every
-    other clip marked `build` = "BP-4 build".
+    other clip marked `build` = "BP-4 build". Written last, in one step: from then on the seal
+    (nceval.benchwindows.manifest_names) refuses dev material from the rebuilt cuts too.
 """
 
 from __future__ import annotations
@@ -160,7 +161,11 @@ def main(argv: list[str] | None = None) -> int:
                                f"docs/analysis/clip-repeat-audit-2026-12-05.md); every other "
                                f"clip is the BP-4 build. Raw clips: {out_dir}",
            "clips": [rebuilt.get(n) or {**c, "build": "BP-4 build"} for n, c in clips.items()]}
-    target.write_text(json.dumps(new, indent=1) + "\n")
+    # written last and in one step: the seal (nceval.benchwindows.manifest_names) reads every
+    # versioned manifest it finds, so the rebuilt cuts are sealed the moment it exists
+    fresh = target.with_name(target.name + ".new")
+    fresh.write_text(json.dumps(new, indent=1) + "\n")
+    fresh.replace(target)
     print(f"wrote {target} and {out_dir}")
     return 0
 

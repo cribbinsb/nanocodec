@@ -62,6 +62,8 @@ ALLOWED_ENV = {
     "eval/tests/test_sealing.py": "tests the seal",
     "eval/clipset/bench_raw.py": "refuses the sealed set unless the switch is set on its "
                                  "command line",
+    "eval/tests/test_rated_rebuild.py": "tests the rebuild tool's refusal without the switch on "
+                                        "a synthetic manifest",
     "eval/nceval/benchwindows.py": "reads the manifests' source paths and window times only, to "
                                     "refuse dev windows that overlap a sealed benchmark window "
                                     "(owner, 2026-12-05; sealed log 34)",

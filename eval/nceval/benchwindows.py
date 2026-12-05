@@ -142,6 +142,27 @@ class Sealed:
     hashes: frozenset[str]
 
 
+#: The rated sets a release rebuild versions (eval/clipset/rated_rebuild.py writes
+#: "<stem>-<version>.manifest.json" beside the BP-4 manifest): each version's REBUILT rows (those
+#: carrying `bp4_build`) are sealed cuts too, found by the seal itself (Astra's review of the
+#: rebuild tool); their other rows are the BP-4 manifest's, sealed there.
+VERSIONED_STEMS = ("heldout_2026-11-23b", "vc1k_2026-11-18")
+
+
+def manifest_names() -> list[str]:
+    """Every manifest the seal reads: MANIFESTS and each versioned rated manifest on disk."""
+    found = sorted(p.name for stem in VERSIONED_STEMS
+                   for p in CLIPSET_DIR.glob(f"{stem}-*.manifest.json"))
+    return [*MANIFESTS, *(n for n in found if n not in MANIFESTS)]
+
+
+def sealed_rows() -> list[tuple[str, dict]]:
+    """(manifest, row) for every sealed cut (manifest_names): a versioned manifest's rebuilt rows
+    only. The one enumeration the seal and `certify` share."""
+    return [(name, clip) for name in manifest_names() for clip in manifest_clips(name)
+            if name in MANIFESTS or "bp4_build" in clip]
+
+
 def manifest_clips(name: str) -> list[dict]:
     data = json.loads((CLIPSET_DIR / name).read_text())
     return [c for c in (data["clips"] if isinstance(data, dict) else data) if isinstance(c, dict)]
@@ -237,21 +258,20 @@ def sealed() -> Sealed:
     live: set[str] = set()
     # the manifests and certificates must agree by key before anything is checked against them
     # (Astra round 10: a deleted row lost its origin name, a duplicate row its certificate)
-    disagree = unmigrated_keys([(m, c) for m in MANIFESTS for c in manifest_clips(m)],
-                               certified, set())
+    rows = sealed_rows()
+    disagree = unmigrated_keys(rows, certified, set())
     if disagree:
         raise SealedWindowError("the sealed manifests and their certificates disagree (python3 "
                                 "-m nceval.benchwindows certify with a migration):\n  "
                                 + "\n  ".join(disagree))
-    for name in MANIFESTS:
-        for clip in manifest_clips(name):
-            live.add(f"{name}|{clip.get('name')}")
-            hashes |= {str(clip[k]) for k in ("sha256", "decoded_sha256", "md5") if clip.get(k)}
-            first, end = cut_interval(name, clip, certified)
-            for assets, offset in sealed_identities(name, clip, certified):
-                for asset in assets:
-                    windows.setdefault(asset, []).append(
-                        Window(asset, first + offset, end + offset, name))
+    for name, clip in rows:
+        live.add(f"{name}|{clip.get('name')}")
+        hashes |= {str(clip[k]) for k in ("sha256", "decoded_sha256", "md5") if clip.get(k)}
+        first, end = cut_interval(name, clip, certified)
+        for assets, offset in sealed_identities(name, clip, certified):
+            for asset in assets:
+                windows.setdefault(asset, []).append(
+                    Window(asset, first + offset, end + offset, name))
     # sealed WHOLE (entry 34: only unused sequences and unused VC-1K clips are dev material):
     # the rated AOM-CTC sequences, the rated VC-1K clips' recordings and the VC-1K recordings
     # the rated selection's build excluded
@@ -511,7 +531,7 @@ def certify(rename: dict[str, str] | None = None, retire: tuple[str, ...] = (),
     retired = dict(data.get("retired", {}))
     rename = expand_renames(rename or {}, previous)
     retire_set, recut_set = set(retire), set(recut)
-    rows = [(name, clip) for name in MANIFESTS for clip in manifest_clips(name)]
+    rows = sealed_rows()
     refused = migration_problems(rows, previous, rename, retire_set, recut_set)
     if refused:
         raise CertificateRefusal("certificate refresh refused (nothing written):\n  "
