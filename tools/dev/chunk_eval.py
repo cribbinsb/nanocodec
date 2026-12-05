@@ -136,12 +136,13 @@ def cell_clips(d: dict, only: str | None) -> dict[tuple[str, str], list[str]]:
     return out
 
 
-def params_for(codec: str, specs: list[str]) -> list[str]:
-    """The `--param` values that apply to `codec` (`CODECS:name=value` limits one)."""
+def params_for(codec: str, rung: str, specs: list[str]) -> list[str]:
+    """The `--param` values that apply to `codec` at `rung` (`CELLS:name=value` limits one to
+    CELLS, a comma list of codecs and codec@rung cells)."""
     out = []
     for spec in specs:
-        codecs, sep, value = spec.rpartition(":")
-        if not sep or codec in codecs.split(","):
+        cells, sep, value = spec.rpartition(":")
+        if not sep or {codec, f"{codec}@{rung}"} & set(cells.split(",")):
             out.append(value)
     return out
 
@@ -168,7 +169,7 @@ def make_arm(name: str, binary: Path, specs: list[str], only: str | None) -> Pat
     jobs = []
     for (codec, rung), clips in sorted(cell_clips(d, only).items()):
         entries = [pool[c] for c in clips]
-        for job in devscreen.screen_jobs(codec, rung, [], params_for(codec, specs), entries):
+        for job in devscreen.screen_jobs(codec, rung, [], params_for(codec, rung, specs), entries):
             if job["family"].endswith(devscreen.CAND_SUFFIX):
                 continue
             job = pool_ab.window(job, pool[job["input"]]["frames_available"])
@@ -411,7 +412,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--arm", required=True)
     r.add_argument("--binary", type=pool_ab.binary_arg, required=True)
     r.add_argument("--param", action="append", default=[],
-                   help="[CODEC,CODEC:]name=value, on every cell (of those codecs)")
+                   help="[CELLS:]name=value on every cell, or on CELLS (codecs and codec@rung cells)")
     r.add_argument("--expect-minutes", type=int, default=12)
     j = sub.add_parser("judge", help="one arm against another")
     j.add_argument("--base", required=True)
