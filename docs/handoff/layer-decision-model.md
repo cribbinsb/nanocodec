@@ -248,8 +248,8 @@ per-mini-GOP decision, hysteresis 2.0), whole pool, held out:
 | | dJ | dCPU | score [95 %] | layered A / M | changes per 100 mini-GOPs A / M |
 |---|---|---|---|---|---|
 | H.264 veryfast | +0.61 | +0.12 | +0.66 [-0.13, +1.44] | 0.43 / 0.43 | 2.5 / 1.6 |
-| H.264 medium | +2.71 | | | | |
-| AV1 veryfast | -3.30 | | | | |
+| H.264 medium | +2.71 | +0.83 | +2.90 [+1.57, +4.22] | 0.44 / 0.44 | 2.4 / 1.0 |
+| AV1 veryfast | -3.30 | +4.44 | -0.75 [-1.64, +0.13] | 0.90 / 0.40 | 3.1 / 1.6 |
 
 H.264 veryfast by class: static +2.65 [+1.13, +4.18] (M layers 0.52 against A's 0.19 and
 changes 4.7 against 0.4 per 100), texture -0.47, pan -0.67. The open-loop labels lean towards
@@ -263,6 +263,41 @@ v2 (9b7be5a19, slow by construction): a running mean of the predictions (weight 
 hysteresis 0.5 on it, minimum dwell 4 mini-GOPs; offline 1.0-1.2 changes per 100 against A's
 3.3-5.1 (`~/nanocodec-data/scratch/layer-model/slowsim2.py`); a block-16 label was no better
 offline.
+
+v2 (9b7be5a19): H.264 veryfast -0.23 [-1.06, +0.60], H.264 medium +3.59 [+2.14, +5.03]
+(static +12.8), AV1 veryfast -1.80 [-2.69, -0.91].
+
+**Bug found by the closed loop (fixed 473d03084):** the network decided before the first
+observation, so it layered the key's own mini-GOP (never in its training data; the rule
+requires `trend.seen`). That raises rate control's start-up quantizer (first 40 frames QP
+35.7 against 34.2) and costs about 1 dB for about 100 frames: static_otw_homes432 H.264
+medium 500 kbps, M = forced L1T3 with the key's mini-GOP forced layered (309,486 bytes each),
+1 dB under forced L1T3 (307,568 bytes); M with the key's mini-GOP forced flat = A exactly.
+Layering from the key is itself costly (a finding for rate control's start-up).
+
+v3 (v2 + the fix; final on-policy weights 5216f3178; fold builds from the same tables):
+
+| | dJ | dCPU | score [95 %] | layered A / M | changes per 100 A / M |
+|---|---|---|---|---|---|
+| H.264 veryfast (170) | -0.03 | +0.13 | +0.02 [-0.89, +0.93] | 0.43 / 0.43 | 2.5 / 1.3 |
+| H.264 medium | -0.53 | +0.69 | -0.38 [-1.23, +0.47] | 0.44 / 0.44 | 2.4 / 1.1 |
+| AV1 veryfast | -3.69 | +4.43 | -1.15 [-2.16, -0.13] | 0.90 / 0.37 | 3.1 / 1.2 |
+
+By class: H.264 static still loses (veryfast +3.66, medium +2.72: M layers 0.44-0.53 against
+A's 0.16-0.19) and pool_otw_homes_00168 +42..54 (layering worth -41 % there; A layers from the
+first mini-GOP, M enters late through the running mean and the hysteresis); pan, lowlight,
+texture and videocall gain (-1.3..-2.3). AV1: videocall -4.4, drone -5.3, lowlight -3.2,
+pan +2.4.
+
+Curve check, H.264, the 30 history clips (never fitted), cb71184eb (model on by default) paired
+against 5216f3178 (the same tree, model off), candidate - main: veryfast +3.02 % [+0.73,
++5.46] (WORSE), faster -1.18, fast -0.64, medium -0.93, slow -1.26, slower +1.90, k600 families
+-3.1..+3.4; none of the others significant.
+
+Open: (1) late entry on clips where layering pays from the start (homes_00168): the running
+mean starts at the first prediction and the network's early predictions (averages from the key
+not yet formed) lean flat; (2) static-class bias of the open-loop labels; (3) H.264 veryfast
+history clips worse.
 
 ## Not done yet
 
