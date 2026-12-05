@@ -14,13 +14,12 @@ use nc_common::{Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Start the static copy's coding of `plan` at sample step `step`
-    /// (`inter`: an inter frame's inputs). Offered only on a still camera
-    /// (the frame's camera motion, `EarlyStatic::still_camera`: a moving
-    /// camera's flat areas pass the static test while they move), and not
-    /// where another tool decides or walks the blocks (intra refresh, random
-    /// decisions, spatial layers, a transplant, a repeat frame) or the
-    /// coding is `special` (a second reference, a replayed re-code): those
-    /// codings forget the state of the slots they replace.
+    /// (`inter`: an inter frame's inputs). Offered except where another tool
+    /// decides or walks the blocks (intra refresh, random decisions, spatial
+    /// layers, a transplant, a repeat frame) or the coding is `special` (a
+    /// second reference, a replayed re-code). The state is updated from
+    /// every coding but those whose blocks are not this layer's own record
+    /// (spatial layers, a transplant, a repeat frame), which forget it.
     pub(super) fn begin_static_copy(
         &mut self,
         plan: &FramePlan,
@@ -28,14 +27,12 @@ impl<B: CodecBackend> Encoder<B> {
         step: f32,
         special: bool,
     ) {
-        let offered = inter.is_some()
+        let recorded = self.spatial.is_none() && self.transplant.is_none() && !self.repeating;
+        let offered = recorded
+            && inter.is_some()
             && !special
-            && self.early_static.still_camera()
             && self.window.is_none()
             && self.random.is_none()
-            && self.spatial.is_none()
-            && self.transplant.is_none()
-            && !self.repeating
             && self.backend.takes_static_skips();
         let params = &self.frame_decision_params;
         let coding = CopyCoding {
@@ -44,6 +41,7 @@ impl<B: CodecBackend> Encoder<B> {
             step,
             reference: plan.references.reference,
             offered,
+            recorded,
         };
         let size = (self.layer.coded_width, self.layer.coded_height);
         self.static_copy

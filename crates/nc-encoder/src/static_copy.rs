@@ -30,10 +30,18 @@
 //! one pass at the end of each reference frame from the blocks its kept
 //! coding coded (`coded_blocks.rs`). A unit is not refined where it was
 //! coded without a residual at another vector, or copied while its source
-//! changed beyond (1); a unit coded in pieces takes its coarsest piece. A
-//! frame coded where the copy is not offered (a moving camera, intra
-//! refresh, random decisions, spatial layers, repeat frames, a transplanted
-//! or replayed coding, a second reference) forgets the slots it replaces.
+//! changed beyond (1); a unit coded in pieces takes its coarsest piece. The
+//! update runs on every coded reference frame, offered the copy or not; only
+//! a coding whose blocks are not this layer's own record (spatial layers, a
+//! transplant, a repeat frame) forgets the slots it replaces, and a key
+//! resets them.
+//!
+//! No camera gate: the per-unit scene change against the reference's source
+//! is the test. The frame's global-motion fit was one (translation under half
+//! a sample, `noise_skip::camera_is_still`), but on a still laptop camera it
+//! read a median 2.45 samples (p90 5.2; 56 of 59 frames over the bound, a
+//! 720p video call), so it offered nothing there and, forgetting the state
+//! on every frame it failed, kept the call from ever being refined.
 //! A key sets every unit to the key's frame step: a starved key is coarse,
 //! so its area is coded normally until a coding refines it
 //! (`crates/nc-cli/tests/static_recovery.rs`, `static_copy_presets_recover`);
@@ -99,6 +107,10 @@ pub(crate) struct CopyCoding {
     pub reference: ReferenceLink,
     /// Whether the copy may be offered here (the caller's list).
     pub offered: bool,
+    /// Whether this coding's blocks are the layer's own record, so it
+    /// updates the state (the caller's list); otherwise it forgets the slots
+    /// it replaces.
+    pub recorded: bool,
 }
 
 /// The refined state of each reference slot's picture, and this coding's
@@ -121,7 +133,8 @@ pub(crate) struct StaticCopy {
     /// frame without one is this one compare.
     any: bool,
     /// Whether this coding keeps the state (the parameter is on) and may
-    /// update it (offered): otherwise it forgets the slots it replaces.
+    /// update it (`CopyCoding::recorded`): otherwise it forgets the slots it
+    /// replaces.
     trusted: bool,
     /// Whether the parameter is on: the coding's blocks are recorded.
     keeping: bool,
@@ -148,7 +161,7 @@ impl StaticCopy {
     ) {
         self.keeping = coding.refined_scale > 0.;
         self.superblock = None;
-        self.trusted = self.keeping && coding.offered;
+        self.trusted = self.keeping && coding.recorded;
         self.any = false;
         self.resize(size);
         self.still.fill(0);
@@ -159,9 +172,7 @@ impl StaticCopy {
             return;
         };
         let change_limit = (static_limit as f32 * coding.change_scale) as u32;
-        let refined = self
-            .known
-            .contains(coding.reference.slot)
+        let refined = (coding.offered && self.known.contains(coding.reference.slot))
             .then(|| step_code(coding.step * coding.refined_scale));
         self.build_maps(
             (changes, cell_cols),
@@ -237,7 +248,7 @@ impl StaticCopy {
                   macroblock with the parameter off (callgrind, frame_cost)"
     )]
     pub fn begin_superblock(&mut self, sb: &Block) -> bool {
-        let copy = self.covers(sb);
+        let copy = self.any && self.map_covers(sb);
         self.superblock = Some((*sb, copy));
         copy
     }
@@ -253,18 +264,21 @@ impl StaticCopy {
                   a 720p frame with the parameter off (callgrind, frame_cost, H.264 and VVC)"
     )]
     pub fn covers(&self, node: &Block) -> bool {
-        self.any && self.covers_set(node)
+        if !self.any {
+            return false;
+        }
+        // The superblock's own verdict, for its leaf of the same size (an
+        // H.264 macroblock): one compare, the map is not read again.
+        match self.superblock {
+            Some((sb, copy)) if sb == *node => copy,
+            _ => self.map_covers(node),
+        }
     }
 
-    /// [`Self::covers`] in a frame with units set: the superblock's verdict,
-    /// else the node's rows of the map (one byte for a 16x16).
+    /// Whether every unit of `node` is set: its rows of the map (one byte
+    /// for a 16x16).
     #[inline(never)]
-    fn covers_set(&self, node: &Block) -> bool {
-        if let Some((sb, copy)) = self.superblock
-            && sb == *node
-        {
-            return copy;
-        }
+    fn map_covers(&self, node: &Block) -> bool {
         let (c0, r0) = (node.x >> UNIT_LOG2, node.y >> UNIT_LOG2);
         let (cols, rows) = (node.width() >> UNIT_LOG2, node.height() >> UNIT_LOG2);
         if cols == 0 || rows == 0 || c0 + cols > self.cols || r0 + rows > self.rows {

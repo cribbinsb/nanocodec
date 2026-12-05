@@ -127,17 +127,6 @@ fn encode<B: CodecBackend>(
     (starve, reuse): (bool, bool),
     frames: usize,
 ) -> Vec<f64> {
-    // The rate controller's seed quantizer (the CLI's default).
-    let quantizer = match codec {
-        Codec::Av1 | Codec::Vp9 | Codec::Av2 => 180,
-        _ => 32,
-    };
-    // The CLI's default block size.
-    let block_log2 = match codec {
-        Codec::Av2 => 3,
-        Codec::Vvc => 5,
-        _ => 4,
-    };
     let mut params = preset.clone();
     params.set("persist.reuse", if reuse { 1. } else { 0. });
     // Isolate mid-stream `persist.reuse` recovery after STARVED_KEY from
@@ -157,6 +146,37 @@ fn encode<B: CodecBackend>(
         // copies staying degraded.
         params.set("layers.propagation", 0.);
     }
+    let mut encoder = new_encoder::<B>(codec, params);
+    let rate = |target| RateControlConfig::new(target);
+    (0..frames)
+        .map(|index| {
+            if starve && index == STARVED_KEY {
+                encoder.set_rate_control(rate(STARVED_BPS)).unwrap();
+                encoder.request_keyframe();
+            } else if starve && index == STARVED_KEY + 1 {
+                encoder.set_rate_control(rate(TARGET_BPS)).unwrap();
+            }
+            let source = frame(index);
+            encoder.encode(&source);
+            static_psnr(&source, encoder.reconstruction())
+        })
+        .collect()
+}
+
+/// An encoder of `codec` for this test's pictures at `params`, in CBR at
+/// the normal target.
+fn new_encoder<B: CodecBackend>(codec: Codec, params: ParamOverrides) -> Encoder<B> {
+    // The rate controller's seed quantizer (the CLI's default).
+    let quantizer = match codec {
+        Codec::Av1 | Codec::Vp9 | Codec::Av2 => 180,
+        _ => 32,
+    };
+    // The CLI's default block size.
+    let block_log2 = match codec {
+        Codec::Av2 => 3,
+        Codec::Vvc => 5,
+        _ => 4,
+    };
     let mut encoder = Encoder::<B>::new(EncoderConfig {
         codec,
         width: WIDTH,
@@ -171,21 +191,10 @@ fn encode<B: CodecBackend>(
         params,
     })
     .unwrap();
-    let rate = |target| RateControlConfig::new(target);
-    encoder.set_rate_control(rate(TARGET_BPS)).unwrap();
-    (0..frames)
-        .map(|index| {
-            if starve && index == STARVED_KEY {
-                encoder.set_rate_control(rate(STARVED_BPS)).unwrap();
-                encoder.request_keyframe();
-            } else if starve && index == STARVED_KEY + 1 {
-                encoder.set_rate_control(rate(TARGET_BPS)).unwrap();
-            }
-            let source = frame(index);
-            encoder.encode(&source);
-            static_psnr(&source, encoder.reconstruction())
-        })
-        .collect()
+    encoder
+        .set_rate_control(RateControlConfig::new(TARGET_BPS))
+        .unwrap();
+    encoder
 }
 
 /// A shipped preset's parameters: the rung `name` of `codec` for
@@ -730,6 +739,7 @@ fn av2_layered_streams_recover_at_the_next_base_frame() {
 fn with_static_copy(preset: ParamOverrides) -> ParamOverrides {
     let mut params = preset;
     params.set("decision.static_copy", 2.0);
+    params.set("decision.static_copy_change", 2.0);
     params
 }
 
@@ -759,4 +769,38 @@ fn static_copy_presets_recover() {
     );
     check_preset::<nc_vp9::Vp9Backend>(Codec::Vp9, &copy(Codec::Vp9, "veryfast"), &FLAT_RECOVERY);
     check_preset::<nc_av2::Av2Backend>(Codec::Av2, &copy(Codec::Av2, "faster"), &LAYERED_RECOVERY);
+}
+
+/// The stream of the first `STARVED_KEY` frames, undisturbed, at `params`.
+fn stream<B: CodecBackend>(codec: Codec, params: ParamOverrides) -> Vec<u8> {
+    let mut encoder = new_encoder::<B>(codec, params);
+    (0..STARVED_KEY)
+        .flat_map(|index| encoder.encode(&frame(index)).data)
+        .collect()
+}
+
+/// The fixture exercises the static copy: on each codec's fastest rung its
+/// still half, refined by the key, is copied, so the stream differs from the
+/// stream without it (otherwise `static_copy_presets_recover` proves
+/// nothing). Not VP9 Veryfast: its streams with and without the copy are
+/// identical on this picture (2026-12-05), so the stream does not show
+/// whether the copy was taken (its own decision may code the same
+/// zero-vector skips); its copy is exercised on real clips (frame_cost:
+/// 85-91 % of a static-camera clip copied).
+#[test]
+fn the_fixture_exercises_the_static_copy() {
+    fn differs<B: CodecBackend>(codec: Codec, name: &str) {
+        let preset = shipped(codec, 1, name);
+        let without = stream::<B>(codec, preset.clone());
+        let with = stream::<B>(codec, with_static_copy(preset));
+        assert_ne!(
+            without, with,
+            "{codec:?} {name}: the static copy took nothing"
+        );
+    }
+    differs::<nc_h264::H264Backend>(Codec::H264, "veryfast");
+    differs::<nc_hevc::HevcBackend>(Codec::Hevc, "faster");
+    differs::<nc_vvc::VvcBackend>(Codec::Vvc, "faster");
+    differs::<nc_av1::Av1Backend>(Codec::Av1, "veryfast");
+    differs::<nc_av2::Av2Backend>(Codec::Av2, "faster");
 }

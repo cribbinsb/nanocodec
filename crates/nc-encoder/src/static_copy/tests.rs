@@ -28,6 +28,7 @@ fn coding(refined_scale: f32, step: f32, reference: ReferenceLink) -> CopyCoding
         step,
         reference,
         offered: true,
+        recorded: true,
     }
 }
 
@@ -159,9 +160,10 @@ fn each_slot_keeps_its_own_picture_and_untrusted_codings_forget() {
     );
     state.begin_coding(coding(1., 8., SLOT_0), Some(&pre), SIZE);
     assert!(state.covers(&Block::square(0, 0, 4)), "slot 0 is untouched");
-    // A coding where the copy is not offered forgets what it replaces.
+    // A coding whose blocks are not the layer's own record forgets what it
+    // replaces.
     let mut off = coding(1., 8., SLOT_0);
-    off.offered = false;
+    off.recorded = false;
     state.begin_coding(off, Some(&pre), SIZE);
     let outcome = FrameOutcome::Inter {
         blocks: &[],
