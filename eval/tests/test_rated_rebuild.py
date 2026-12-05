@@ -91,6 +91,9 @@ def test_a_run_rebuilds_the_named_clip_and_overwrites_nothing(rated):
     for k in ("stored_kbps", "source_kbps"):  # the row as first written: the BP-4 rates
         data["clips"][0][k] = data["clips"][0]["bp4_build"].pop(k)
     target.write_text(json.dumps(data))
+    before = target.read_bytes()
+    assert rated_rebuild.main(["--dry-run", "--refresh-rates", str(target)]) == 0
+    assert target.read_bytes() == before  # a dry run writes nothing
     assert rated_rebuild.main(["--refresh-rates", str(target)]) == 0
     assert json.loads(target.read_text())["clips"] == new
     raw = rated.parents[1] / "data/clips/bench_raw/rated-v2"

@@ -105,11 +105,11 @@ def bitrates(stored_kbps: float, bp4: dict) -> dict:
             "source_kbps": round(min(stored, float(limit)), 1) if limit else stored}
 
 
-def refresh_rates(manifest: Path) -> list[tuple[str, dict, dict]]:
+def refresh_rates(manifest: Path, write: bool = True) -> list[tuple[str, dict, dict]]:
     """Rewrite a versioned manifest's rebuilt rows' rates from their stored files (the builder's
     arithmetic at the source's exact real rate), in one step; (name, old, new) per row. For a
     manifest written before the rates were carried (2026-12-05), whose rows still hold the BP-4
-    rates."""
+    rates. With `write` False (a dry run) the manifest is left as it is."""
     data = json.loads(manifest.read_text())
     changes = []
     for row in data["clips"]:
@@ -126,6 +126,8 @@ def refresh_rates(manifest: Path) -> list[tuple[str, dict, dict]]:
                              f"{row['fps']}")
         row.update(bitrates(build_pool.stored_rate(Path(row["stored"]), row["frames"], fps), bp4))
         changes.append((row["name"], old, {k: row[k] for k in old}))
+    if not write:
+        return changes
     fresh = manifest.with_name(manifest.name + ".new")
     fresh.write_text(json.dumps(data, indent=1) + "\n")
     fresh.replace(manifest)
@@ -168,8 +170,10 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"refused: a rated set is rebuilt only with {sealing.RELEASE_ENV}=1 "
                          f"set by hand (nceval.sealing)")
     if a.refresh_rates:
-        for name, old, new in refresh_rates(a.manifest):
+        for name, old, new in refresh_rates(a.manifest, write=not a.dry_run):
             print(f"{name}: {old} -> {new}")
+        if a.dry_run:
+            print(f"dry run: {a.manifest} not written")
         return 0
     if not (a.version and a.names):
         p.error("VERSION and at least one NAME are required")
