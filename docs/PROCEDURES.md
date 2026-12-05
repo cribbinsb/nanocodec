@@ -1853,7 +1853,11 @@ function for dev clips AND rated cuts (a rated cut's recorded interval, else its
 `eval/clipset/sealed_intervals.json` from `python3 -m nceval.benchwindows certify`, valid only for
 the exact manifest row and source bytes it was made from and with an intact check digest, else its
 whole source is sealed: re-run `certify` after editing a sealed manifest; a re-run keeps every
-earlier certificate it cannot renew and every earlier source fingerprint, so it never unseals); one identity function
+earlier certificate it cannot renew and every earlier source fingerprint, so it never unseals; it
+refuses, writing nothing, when a certified row was renamed or deleted, a manifest renamed or
+dropped, or a row's cut changed, until each is migrated explicitly with `--rename OLD=NEW` (a key
+or a whole manifest), `--retire KEY` (its bytes sealed whole under no row) or `--recut KEY`, all
+logged in the file's `migrations`); one identity function
 (`benchwindows.identities`: the file's name, ALWAYS its content fingerprint, a reviewed asset_id and
 an excerpt's original, all checked), and each dev clip bound by its lock to the source bytes and cut
 it was frozen from; every ffmpeg and ffprobe call on a

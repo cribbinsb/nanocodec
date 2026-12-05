@@ -20,9 +20,17 @@ implementation:
     content fingerprint, a reviewed asset_id, and an excerpt's origin_asset on the original's
     timeline); a sealed cut also keeps the fingerprint its certificate recorded, so its
     footage stays sealed under any name after its file moves or is replaced
-    (benchwindows.sealed_identities); re-certifying never weakens that (a certificate it cannot
-    renew is carried forward, replaced bytes are kept in `prior` and sealed whole); a dev clip is bound to the bytes and cut (frame rate
+    (benchwindows.sealed_identities); a dev clip is bound to the bytes and cut (frame rate
     included) it was frozen from (its lock's source_id and cut digest);
+  - a fingerprint once sealed is never unsealed by regeneration; only an explicit, logged
+    migration can remove it (benchwindows.certify, Astra rounds 7-8): a certificate it cannot
+    renew is carried forward; replaced bytes are kept in `prior` and sealed whole; a refresh
+    that would drop a certificate (its row renamed or deleted, its manifest renamed or
+    dropped, two rows under one key) or swap a row's interval for a changed cut's is refused
+    before anything is written unless migrated by --rename / --retire / --recut, each logged
+    in the file's `migrations`; and the reader seals whole the bytes of any certificate no
+    current row matches (a rename still pending) and every retired fingerprint, by content
+    under any name;
   - the clip builder deletes only regular files its previous manifest listed, in the set's own
     directory under a name it publishes, by their own directory entry, never a link's target
     (build_pool.retire);

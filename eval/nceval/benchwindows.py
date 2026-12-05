@@ -33,7 +33,9 @@ import json
 import math
 import re
 import subprocess
+from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
@@ -154,8 +156,15 @@ CERTIFIED = CLIPSET_DIR / "sealed_intervals.json"
 START_SLACK_S = 1e-3
 
 
+def certificate_file() -> dict:
+    """CERTIFIED's whole content: `intervals` (by "manifest|clip"), `retired` (fingerprint ->
+    the key it was retired from: sealed whole, independent of any row) and `migrations` (the
+    log of explicit migrations, `certify`)."""
+    return json.loads(CERTIFIED.read_text()) if CERTIFIED.exists() else {}
+
+
 def certificates() -> dict[str, dict]:
-    return json.loads(CERTIFIED.read_text())["intervals"] if CERTIFIED.exists() else {}
+    return certificate_file().get("intervals", {})
 
 
 def cut_digest(clip: dict) -> str:
@@ -203,9 +212,12 @@ def sealed() -> Sealed:
     `cut_interval`), the sealed whole sequences and the sealed hashes."""
     windows: dict[str, list[Window]] = {}
     hashes: set[str] = set()
-    certified = certificates()
+    data = certificate_file()
+    certified = data.get("intervals", {})
+    live: set[str] = set()
     for name in MANIFESTS:
         for clip in manifest_clips(name):
+            live.add(f"{name}|{clip.get('name')}")
             hashes |= {str(clip[k]) for k in ("sha256", "decoded_sha256", "md5") if clip.get(k)}
             first, end = cut_interval(name, clip, certified)
             for assets, offset in sealed_identities(name, clip, certified):
@@ -221,7 +233,7 @@ def sealed() -> Sealed:
     rows += [(VC1K_SELECTION, {"name": name, "source": f"{name.removeprefix('vc1k_')}.mp4"})
              for name in excluded]
     whole = {a for m, row in rows for assets, _ in sealed_identities(m, row, certified)
-             for a in assets} | retired_fingerprints(certified)
+             for a in assets} | retired_fingerprints(certified, live, data.get("retired", {}))
     return Sealed({k: tuple(sorted(v, key=lambda w: w.start)) for k, v in windows.items()},
                   frozenset(whole), frozenset(hashes))
 
@@ -240,11 +252,17 @@ def sealed_identities(manifest: str, clip: dict, certified: dict[str, dict]
     return out
 
 
-def retired_fingerprints(certified: dict[str, dict]) -> set[str]:
-    """The earlier source bytes of every certified cut (`prior`: its source was replaced since):
-    sealed whole, since no current interval was measured on them."""
-    return {FILE_IDENTITY + str(fp) for cert in certified.values()
-            for fp in cert.get("prior", [])}
+def retired_fingerprints(certified: dict[str, dict], live: set[str],
+                         retired: dict[str, str]) -> set[str]:
+    """The source bytes sealed whole because no current interval was measured on them for any
+    current row: every certified cut's earlier bytes (`prior`: its source was replaced since),
+    the current and earlier bytes of a certificate no current manifest row matches (its row was
+    renamed, deleted or its manifest dropped, with no migration yet: Astra round 8), and the
+    fingerprints an explicit migration retired (`certify`), whatever the rows are now called."""
+    out = {FILE_IDENTITY + str(fp) for cert in certified.values() for fp in cert.get("prior", [])}
+    out |= {FILE_IDENTITY + str(cert["fingerprint"]) for key, cert in certified.items()
+            if key not in live and cert.get("fingerprint")}
+    return out | {FILE_IDENTITY + str(fp) for fp in retired}
 
 
 def sealed_windows() -> dict[str, tuple[Window, ...]]:
@@ -386,59 +404,146 @@ def check(entries: list[dict]) -> None:
         raise SealedWindowError("dev clips that are not dev material:\n  " + "\n  ".join(bad))
 
 
-def certify() -> Path:
+class CertificateRefusal(RuntimeError):
+    """A certificate refresh that would unseal a fingerprint or an interval without an explicit
+    migration: the certificate file is left as it was."""
+
+
+def expand_renames(rename: dict[str, str], previous: dict[str, dict]) -> dict[str, str]:
+    """Key renames ("manifest|clip" -> "manifest|clip"); a bare manifest name renames every
+    earlier key of that manifest to the same clip name under the new one."""
+    out = {}
+    for old, new in rename.items():
+        if "|" in old or "|" in new:
+            out[old] = new
+        else:
+            moved = {key: f"{new}|{key.split('|', 1)[1]}" for key in previous
+                     if key.split("|", 1)[0] == old}
+            if not moved:
+                raise CertificateRefusal(f"--rename {old}={new}: no earlier certificate of "
+                                         f"manifest {old}")
+            out |= moved
+    return out
+
+
+def migration_problems(rows: list[tuple[str, dict]], previous: dict[str, dict],
+                       rename: dict[str, str], retire: set[str], recut: set[str]) -> list[str]:
+    """Why a refresh with these migrations would drop a sealed fingerprint or interval, or name a
+    key it cannot migrate; empty when it may proceed."""
+    keys = [f"{m}|{c.get('name')}" for m, c in rows]
+    live = set(keys)
+    out = [f"{k}: two rows of one manifest share this name (one certificate key)"
+           for k, n in Counter(keys).items() if n > 1]
+    out += [f"{k}: its row is gone (renamed, deleted or its manifest dropped); migrate it with "
+            f"--rename {k}=NEW or --retire {k}"
+            for k in sorted(previous.keys() - live - rename.keys() - retire)]
+    out += [f"--rename {k}={v}: {k} is not an earlier certificate gone from the manifests"
+            for k, v in rename.items() if k not in previous or k in live]
+    out += [f"--rename {k}={v}: {v} is not a current manifest row"
+            for k, v in rename.items() if v not in live]
+    out += [f"--retire {k}: not an earlier certificate gone from the manifests"
+            for k in sorted(retire) if k not in previous or k in live]
+    out += [f"{k}: its row changed since it was certified (the earlier interval would be "
+            f"dropped); confirm with --recut {k}"
+            for (m, c), k in zip(rows, keys)
+            if k in previous and k not in recut and previous[k].get("cut") != cut_digest(c)]
+    out += [f"--recut {k}: not a certified current row" for k in sorted(recut)
+            if k not in previous or k not in live]
+    return out
+
+
+def certify(rename: dict[str, str] | None = None, retire: tuple[str, ...] = (),
+            recut: tuple[str, ...] = ()) -> Path:
     """Write CERTIFIED: every sealed cut with a local source and no recorded interval, its
     interval by sourcetime.certified_interval (the dev sets' legacy certificates use the same).
 
-    Never weakens what is sealed (Astra round 7): a cut whose source cannot be read now keeps
-    its previous certificate unchanged (its fingerprint stays an identity; its interval no longer
-    applies, so the source is sealed whole), and a cut whose source bytes changed carries every
-    earlier fingerprint in `prior` (those bytes are sealed whole, `retired_fingerprints`). The
-    file is replaced in one step."""
-    previous = certificates()
+    Never weakens what is sealed (Astra rounds 7 and 8; sourcetime's docstring):
+      - a cut whose source cannot be read now keeps its previous certificate unchanged (its
+        fingerprint stays an identity; its interval no longer applies, so the source is sealed
+        whole), and a cut whose source bytes changed carries every earlier fingerprint in
+        `prior` (those bytes are sealed whole, `retired_fingerprints`);
+      - a refresh that would drop a certificate (its row renamed or deleted, its manifest
+        renamed or dropped, two rows under one key) or replace a row's interval with another
+        row's (its cut changed) is refused before anything is written, unless each is
+        migrated explicitly: `rename` (old key, or a whole manifest, -> new: the old history
+        joins the new row's, in `prior` when its bytes differ, else retired), `retire` (the
+        old key's fingerprints sealed whole in `retired`, under no row) or `recut` (the row's
+        new cut replaces its interval). Each migration is logged in the file's `migrations`.
+    The file is replaced in one step."""
+    data = certificate_file()
+    previous = data.get("intervals", {})
+    retired = dict(data.get("retired", {}))
+    rename = expand_renames(rename or {}, previous)
+    retire_set, recut_set = set(retire), set(recut)
+    rows = [(name, clip) for name in MANIFESTS for clip in manifest_clips(name)]
+    refused = migration_problems(rows, previous, rename, retire_set, recut_set)
+    if refused:
+        raise CertificateRefusal("certificate refresh refused (nothing written):\n  "
+                                 + "\n  ".join(refused))
+    when = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    migrations = list(data.get("migrations", []))
+    migrations += [{"date": when, "rename": [k, v]} for k, v in sorted(rename.items())]
+    migrations += [{"date": when, "retire": k} for k in sorted(retire_set)]
+    migrations += [{"date": when, "recut": k} for k in sorted(recut_set)]
+    for key in retire_set:
+        retired |= {fp: key for fp in history(previous[key])}
+    inherited: dict[str, set[str]] = {}
+    for old, new in rename.items():
+        inherited.setdefault(new, set()).update(history(previous[old]))
     out, skipped, carried = {}, [], []
-    for name in MANIFESTS:
-        for clip in manifest_clips(name):
-            key = f"{name}|{clip['name']}"
-            source = clip.get("source")
-            try:
-                if not source or not Path(source).is_file():
-                    raise sourcetime.SourceTimeError(f"source {source} is not a file")
-                fps = frame_rate(clip.get("fps")) if clip.get("fps") else None
-                times = sourcetime.frame_times(source)
-                step = 2 if sourcetime.span(times) and \
-                    len(times) / sourcetime.span(times) > HALVED_ABOVE_FPS else 1
-                first, end = sourcetime.certified_interval(
-                    times, float(clip.get("start") or 0.0), frames=clip.get("frames"),
-                    fps=fps if fps and math.isfinite(fps) else None,
-                    seconds=clip.get("seconds"), step=step)
-            except (sourcetime.SourceTimeError, subprocess.CalledProcessError) as why:
-                # no new certificate: the cut stays sealed whole (cut_interval); an earlier one
-                # is carried forward so its recorded bytes stay an identity
-                if source:
-                    skipped.append(f"{key}: {why}")
-                if key in previous:
-                    out[key] = previous[key]
-                    carried.append(key)
-                continue
-            cert = {"cut": cut_digest(clip), "fingerprint": fingerprint(Path(source)),
-                    "interval": [round(first, 6), round(end, 6)]}
-            old = previous.get(key, {})
-            prior = sorted({*old.get("prior", []), old.get("fingerprint")} - {None,
-                                                                             cert["fingerprint"]})
-            if prior:
-                cert["prior"] = prior
-            out[key] = {**cert, "check": certificate_check(key, cert)}
+    for name, clip in rows:
+        key = f"{name}|{clip['name']}"
+        source = clip.get("source")
+        try:
+            if not source or not Path(source).is_file():
+                raise sourcetime.SourceTimeError(f"source {source} is not a file")
+            fps = frame_rate(clip.get("fps")) if clip.get("fps") else None
+            times = sourcetime.frame_times(source)
+            step = 2 if sourcetime.span(times) and \
+                len(times) / sourcetime.span(times) > HALVED_ABOVE_FPS else 1
+            first, end = sourcetime.certified_interval(
+                times, float(clip.get("start") or 0.0), frames=clip.get("frames"),
+                fps=fps if fps and math.isfinite(fps) else None,
+                seconds=clip.get("seconds"), step=step)
+        except (sourcetime.SourceTimeError, subprocess.CalledProcessError) as why:
+            # no new certificate: the cut stays sealed whole (cut_interval); an earlier one
+            # is carried forward so its recorded bytes stay an identity, and a renamed row's
+            # inherited bytes, with no fresh certificate to hold them, are retired
+            if source:
+                skipped.append(f"{key}: {why}")
+            if key in previous:
+                out[key] = previous[key]
+                carried.append(key)
+            retired |= {fp: key for fp in inherited.get(key, set())
+                        - {out.get(key, {}).get("fingerprint")}}
+            continue
+        cert = {"cut": cut_digest(clip), "fingerprint": fingerprint(Path(source)),
+                "interval": [round(first, 6), round(end, 6)]}
+        earlier = history(previous.get(key, {})) | inherited.get(key, set())
+        prior = sorted(earlier - {cert["fingerprint"]})
+        if prior:
+            cert["prior"] = prior
+        out[key] = {**cert, "check": certificate_check(key, cert)}
     fresh = CERTIFIED.with_name(CERTIFIED.name + ".new")
     fresh.write_text(json.dumps({"_comment": "Certified source intervals of the sealed cuts "
                                  "(python3 -m nceval.benchwindows certify; nceval.sourcetime "
                                  "certified_interval): a cut without a current entry here "
-                                 "is sealed whole.", "uncertified": skipped,
-                                 "intervals": out}, indent=0) + "\n")
+                                 "is sealed whole; a retired fingerprint is sealed whole.",
+                                 "uncertified": skipped, "intervals": out,
+                                 "retired": dict(sorted(retired.items())),
+                                 "migrations": migrations}, indent=0) + "\n")
     fresh.replace(CERTIFIED)
+    for entry in migrations[len(data.get("migrations", [])):]:
+        print(f"migration: {entry}")
     print(f"{len(out) - len(carried)} cuts certified; {len(carried)} earlier certificates "
-          f"carried forward; {len(skipped)} without a new certificate (sealed whole)")
+          f"carried forward; {len(skipped)} without a new certificate (sealed whole); "
+          f"{len(retired)} retired fingerprints")
     return CERTIFIED
+
+
+def history(cert: dict) -> set[str]:
+    """Every source fingerprint a certificate has recorded: its current one and `prior`."""
+    return {fp for fp in (cert.get("fingerprint"), *cert.get("prior", [])) if fp}
 
 
 #: The clip builder's halving rate (eval/clipset/build_pool.py MAX_FPS x 1.02): a cut of a source
@@ -446,9 +551,27 @@ def certify() -> Path:
 HALVED_ABOVE_FPS = 30 * 1.02
 
 
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+    parser = argparse.ArgumentParser(prog="python3 -m nceval.benchwindows")
+    parser.add_argument("command", choices=["certify"])
+    parser.add_argument("--rename", action="append", default=[], metavar="OLD=NEW",
+                        help="move a gone row's (or a whole manifest's) fingerprint history to "
+                        "its new key")
+    parser.add_argument("--retire", action="append", default=[], metavar="KEY",
+                        help="seal a gone row's fingerprints whole, under no row")
+    parser.add_argument("--recut", action="append", default=[], metavar="KEY",
+                        help="accept a changed row's new interval in place of its old one")
+    args = parser.parse_args(argv)
+    if any("=" not in r for r in args.rename):
+        parser.error("--rename takes OLD=NEW")
+    try:
+        path = certify(dict(r.split("=", 1) for r in args.rename), tuple(args.retire),
+                       tuple(args.recut))
+    except CertificateRefusal as why:
+        raise SystemExit(str(why)) from None
+    print(f"wrote {path}")
+
+
 if __name__ == "__main__":
-    import sys
-    if sys.argv[1:] == ["certify"]:
-        print(f"wrote {certify()}")
-    else:
-        raise SystemExit("usage: python3 -m nceval.benchwindows certify")
+    main()

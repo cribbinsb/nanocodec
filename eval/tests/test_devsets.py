@@ -461,3 +461,151 @@ def test_regenerating_certificates_after_a_replacement_seals_the_old_bytes_whole
     assert not admits(world, built_clip("tw", str(copy), 10.0, 10.0, 12.0))
     # the new bytes are certified on their own interval
     assert admits(world, built_clip("tw", str(source), 10.0, 10.0, 12.0))
+
+
+# --- Astra round 8: a fingerprint once sealed is never unsealed by regeneration ---------------
+
+
+def refused_refresh(world, **migrations):
+    """Run the production `certify`, expecting a refusal that leaves the file byte for byte."""
+    before = (world / "certified.json").read_bytes()
+    with pytest.raises(benchwindows.CertificateRefusal):
+        benchwindows.certify(**migrations)
+    assert (world / "certified.json").read_bytes() == before
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_renaming_a_rated_row_keeps_its_fingerprint_history(world):
+    # Astra round 8: 30-35 s certified; its bytes copied under another name; the source replaced
+    # twice, each certified; then only the rated row's name corrected: the copy (the first
+    # bytes) stays refused before a refresh, after a refused refresh and after the migrated one
+    source = world / "drone.mkv"
+    video(source, "gray")
+    row = {"name": "ho_drone", "source": str(source), "start": 30.0, "frames": 50, "fps": 10.0}
+    (world / "ours.json").write_text(json.dumps({"clips": [row]}))
+    benchwindows.certify()
+    copy = world / "renamed.mkv"
+    shutil.copyfile(source, copy)
+    for colour in ("white", "black"):
+        video(source, colour)
+        benchwindows.certify()
+    twin = built_clip("tw", str(copy), 31.0, 31.0, 33.0)
+    assert not admits(world, twin)
+    (world / "ours.json").write_text(json.dumps({"clips": [{**row, "name": "ho_drone_corrected"}]}))
+    assert not admits(world, twin)
+    refused_refresh(world)
+    assert not admits(world, twin)
+    benchwindows.certify(rename={"ours.json|ho_drone": "ours.json|ho_drone_corrected"})
+    data = benchwindows.certificate_file()
+    assert set(data["intervals"]) == {"ours.json|ho_drone_corrected"}
+    assert benchwindows.fingerprint(copy) in data["intervals"]["ours.json|ho_drone_corrected"][
+        "prior"]
+    assert data["migrations"][-1]["rename"] == ["ours.json|ho_drone", "ours.json|ho_drone_corrected"]
+    assert not admits(world, twin)
+    assert not admits(world, built_clip("tw", str(copy), 10.0, 10.0, 12.0))
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_a_rename_on_unchanged_bytes_keeps_the_interval(world):
+    source = world / "drone.mkv"
+    video(source, "gray")
+    row = {"name": "ho_drone", "source": str(source), "start": 30.0, "frames": 50, "fps": 10.0}
+    (world / "ours.json").write_text(json.dumps({"clips": [row]}))
+    benchwindows.certify()
+    copy = world / "renamed.mkv"
+    shutil.copyfile(source, copy)
+    (world / "ours.json").write_text(json.dumps({"clips": [{**row, "name": "ho_drone_v2"}]}))
+    # pending: the unmatched certificate seals its bytes whole
+    assert not admits(world, built_clip("tw", str(copy), 10.0, 10.0, 12.0))
+    benchwindows.certify(rename={"ours.json|ho_drone": "ours.json|ho_drone_v2"})
+    assert not admits(world, built_clip("tw", str(copy), 31.0, 31.0, 33.0))
+    assert admits(world, built_clip("tw", str(copy), 10.0, 10.0, 12.0))
+
+
+def test_deleting_a_rated_row_needs_an_explicit_retirement(world):
+    drone = world / "drone.webm"
+    legacy_rated(world, [rated_row(world)], [[30.0, 35.0]])
+    copy = world / "copy.webm"
+    shutil.copyfile(drone, copy)
+    (world / "ours.json").write_text(json.dumps({"clips": []}))
+    assert not admits(world, built_clip("tw", str(copy), 80.0, 80.0, 82.0))
+    refused_refresh(world)
+    refused_refresh(world, retire=("ours.json|nonexistent",))
+    assert not admits(world, built_clip("tw", str(copy), 80.0, 80.0, 82.0))
+    benchwindows.certify(retire=("ours.json|ho_drone",))
+    data = benchwindows.certificate_file()
+    assert data["intervals"] == {}
+    assert data["retired"] == {benchwindows.fingerprint(copy): "ours.json|ho_drone"}
+    assert not admits(world, built_clip("tw", str(copy), 80.0, 80.0, 82.0))
+    # a later refresh keeps the retirement, under no row
+    benchwindows.certify()
+    assert not admits(world, built_clip("tw", str(copy), 80.0, 80.0, 82.0))
+
+
+def test_a_dropped_or_renamed_manifest_needs_a_migration(world, monkeypatch):
+    drone = world / "drone.webm"
+    legacy_rated(world, [rated_row(world)], [[30.0, 35.0]])
+    copy = world / "copy.webm"
+    shutil.copyfile(drone, copy)
+    (world / "ours_v2.json").write_text((world / "ours.json").read_text())
+    monkeypatch.setattr(benchwindows, "MANIFESTS", ("ours_v2.json",))
+    assert not admits(world, built_clip("tw", str(copy), 80.0, 80.0, 82.0))
+    refused_refresh(world)
+    refused_refresh(world, rename={"other.json": "ours_v2.json"})
+    benchwindows.certify(rename={"ours.json": "ours_v2.json"})
+    assert benchwindows.certificate_file()["retired"] == {
+        benchwindows.fingerprint(copy): "ours_v2.json|ho_drone"}
+    assert not admits(world, built_clip("tw", str(copy), 80.0, 80.0, 82.0))
+
+
+def test_a_missing_manifest_file_writes_nothing(world):
+    legacy_rated(world, [rated_row(world)], [[30.0, 35.0]])
+    before = (world / "certified.json").read_bytes()
+    (world / "ours.json").unlink()
+    with pytest.raises(FileNotFoundError):
+        benchwindows.certify()
+    assert (world / "certified.json").read_bytes() == before
+
+
+def test_two_rows_under_one_key_are_refused(world):
+    first, second = rated_row(world), rated_row(world, start=60.0)
+    legacy_rated(world, [first], [[30.0, 35.0]])
+    (world / "ours.json").write_text(json.dumps({"clips": [first, second]}))
+    refused_refresh(world)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_one_name_in_two_manifests_is_two_keys(world, monkeypatch):
+    # the same clip name in two manifests, on different sources: two certificates, neither
+    # overwriting the other's fingerprint
+    rows = {}
+    for manifest, colour in (("ours.json", "gray"), ("ours2.json", "white")):
+        source = world / f"{colour}.mkv"
+        video(source, colour)
+        rows[manifest] = {"name": "ho_drone", "source": str(source), "start": 30.0,
+                          "frames": 50, "fps": 10.0}
+        (world / manifest).write_text(json.dumps({"clips": [rows[manifest]]}))
+    monkeypatch.setattr(benchwindows, "MANIFESTS", ("ours.json", "ours2.json"))
+    benchwindows.certify()
+    certs = benchwindows.certificates()
+    assert {k: v["fingerprint"] for k, v in certs.items()} == {
+        f"{m}|ho_drone": benchwindows.fingerprint(r["source"]) for m, r in rows.items()}
+
+
+def test_a_changed_cut_needs_an_explicit_recut(world):
+    legacy_rated(world, [rated_row(world)], [[30.0, 35.0]])
+    (world / "ours.json").write_text(json.dumps({"clips": [rated_row(world, start=60.0)]}))
+    refused_refresh(world)
+    # pending: the certificate is not for this row, so the source is sealed whole
+    assert not admits(world, built_clip("tw", str(world / "drone.webm"), 31.0, 31.0, 33.0))
+    benchwindows.certify(recut=("ours.json|ho_drone",))
+    assert benchwindows.certificate_file()["migrations"][-1]["recut"] == "ours.json|ho_drone"
+
+
+def test_the_command_line_refuses_without_a_migration(world):
+    legacy_rated(world, [rated_row(world)], [[30.0, 35.0]])
+    (world / "ours.json").write_text(json.dumps({"clips": []}))
+    with pytest.raises(SystemExit, match="--retire ours.json\\|ho_drone"):
+        benchwindows.main(["certify"])
+    benchwindows.main(["certify", "--retire", "ours.json|ho_drone"])
+    assert benchwindows.certificate_file()["retired"]
