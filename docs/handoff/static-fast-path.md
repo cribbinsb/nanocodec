@@ -281,3 +281,36 @@ that reached it. Reading: on the timed screen's draw the CPU saving is about 1-3
 loop's instruction counts showed 2-6 % on its draw, which holds more static-camera clips), not
 enough to pay for +0.3-1.4 % dJ; the losses are static-camera content with moving subjects
 (volleyball, vidyo3, the dark call). No preset value set; nothing to land.
+
+**For the successor (option 2: the block's own step).**
+- Where the per-block step is at hand when the copy's maps are built: `begin_static_copy`
+  (`encoder/static_copy.rs`) runs inside `code_picture`, after the frame's per-block analysis
+  (`encoder/block_plan.rs`, step 3 of the pipeline) has planned the reuse term
+  (`self.layer.reuse`, `ReuseTerm::plan`). `ReuseTerm::offsets()` is every 8x8 cell's planned
+  offset in QP units (negative = finer; empty when none), `ReuseTerm::finest_offset(block, cols)`
+  the finest over a block; block AQ's total per-leaf offset is `Encoder::leaf_qp_offset`
+  (`block_walk.rs`) and `BlockAq::finest_offset_qp`. A cell's step is the frame step times
+  `2^(offset / QP_UNITS_PER_OCTAVE)` (`qp_cadence.rs`). The natural change: in `build_maps`,
+  compare each unit's state code with `step_code(step x 2^(finest offset of its four cells /
+  QP_UNITS_PER_OCTAVE) x P)` instead of one frame-wide limit (one more zipped input per unit row).
+- Test clips (diagnosis only, `--clips` is never evidence): the dark call
+  `vc1k_android_indoor_slowmotion_darklight_720x1280_30_3684123115` (set `vc1k_dev`), `external_uvg_volleyball_720p`,
+  `pool_vidyo3_pristine`, `pool_waterfall_pristine`, `pool_meva_hospital_g301` (the win that the AV1
+  hard check flagged). Fast loop on named clips, one codec:
+  `cd eval && python3 -m nceval.quick --codec h264 --preset veryfast --param decision.static_copy=1
+  --commit <sha> --local --fast-loop --clips <a>,<b>,... --json OUT` (CPU = instructions).
+  Same draw as stages A-A3: `--fast-loop --draw 2026-12-05`. Sized screen: drop `--fast-loop`
+  and `--draw` (screenF.sh in `~/nanocodec-data/scratch/cheap-static/`).
+- Profile table, ONE nc-remote job: from the worktree, `clips=$(sed 's/^/--clip /'
+  remote-out/v5stage/clips.txt | tr '\n' ' ')` then `~/nanocodec-data/bin/nc-remote run --name
+  cheap-static-table --expect-minutes 10 --justify "..." $clips --data remote-out/v5stage --fetch
+  remote-out/v5 -- "cargo build --profile gate -p nanocodec-cli && bash remote-out/v5stage/run.sh"`
+  (run.sh: 6 codecs x 5 clips x P (0,1) and (2,4), frame_cost --labels on the box; edit its
+  `--arm` params, now without `decision.static_copy_change`). Parse with
+  `python3 ~/nanocodec-data/scratch/cheap-static/own_table.py` (StaticCopy self-cost per inter
+  frame, instruction change, static-skip area; the last table is `own12.txt` there); then remove the box job directory path by path
+  (`rmbox.py` with a literal list). `remote-out/` is git-ignored: it holds the staged clip
+  entries, not committed.
+- Per-unit evidence scripts: `stale.py` (copied cells' copy error / step, luma, change/limit,
+  from the label dump) and `copied.py` (copied area per setting); `share.py` (per-frame static
+  share) and `area.py` (area vs threshold), all in `~/nanocodec-data/scratch/cheap-static/`.
