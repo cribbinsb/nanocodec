@@ -346,7 +346,6 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn records_coded_blocks(&self) -> bool {
         (self.layer.reuse.is_some() && self.reuse_frame.is_some())
             || self.layer.aq.as_ref().is_some_and(BlockAq::propagates)
-            || self.static_copy.keeps_state()
     }
 
     /// Record a coded block, if the frame's blocks are recorded.

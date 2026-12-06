@@ -4,7 +4,7 @@
 //! reconstruction the co-located reference).
 
 use super::{Encoder, FrameInputs};
-use crate::backend::{CodecBackend, FramePlan};
+use crate::backend::CodecBackend;
 use crate::mv::Mv;
 use crate::partition::Block;
 use crate::static_copy::CopyCoding;
@@ -13,34 +13,30 @@ use crate::still_skip::copy_skip_prediction;
 use nc_common::{Picture, Source};
 
 impl<B: CodecBackend> Encoder<B> {
-    /// Start the static copy's coding of `plan` at sample step `step`
+    /// Start the static copy's coding at sample step `step`
     /// (`inter`: an inter frame's inputs). Offered except where another tool
     /// decides or walks the blocks (intra refresh, random decisions, spatial
-    /// layers, a transplant, a repeat frame) or the coding is `special` (a
-    /// second reference, a replayed re-code). The state is updated from
-    /// every coding but those whose blocks are not this layer's own record
-    /// (spatial layers, a transplant, a repeat frame), which forget it.
+    /// layers, a transplant, a repeat frame), the coding is `special` (a
+    /// second reference, a replayed re-code), or the analysis measured
+    /// another reference than the one it predicts from.
     pub(super) fn begin_static_copy(
         &mut self,
-        plan: &FramePlan,
         inter: Option<&FrameInputs<'_>>,
         step: f32,
         special: bool,
     ) {
-        let recorded = self.spatial.is_none() && self.transplant.is_none() && !self.repeating;
-        let offered = recorded
-            && inter.is_some()
+        let offered = self.spatial.is_none()
+            && self.transplant.is_none()
+            && !self.repeating
+            && inter.is_some_and(|frame| frame.on_reference)
             && !special
             && self.window.is_none()
             && self.random.is_none()
             && self.backend.takes_static_skips();
-        let params = &self.frame_decision_params;
         let coding = CopyCoding {
-            refined_scale: params.static_copy,
+            step_scale: self.frame_decision_params.static_copy,
             step,
-            reference: plan.references.reference,
             offered,
-            recorded,
         };
         let size = (self.layer.coded_width, self.layer.coded_height);
         self.static_copy

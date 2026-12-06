@@ -10,82 +10,53 @@
 //! Per frame, one pass builds a byte map of the 16x16 units that may be
 //! copied, and a node's test reads its rows of it ([`StaticCopy::covers`]:
 //! one byte for a 16x16, four rows of four for a 64x64); a unit is set
-//! where:
+//! where each of its four 8x8 cells is:
 //!
-//! 1. **Static:** each of its four 8x8 cells is static by the shared
-//!    static flag's test: its scene change against the reference's source
-//!    within the frame's static limit (`scene_change::static_level_limit`;
-//!    read here from the stored change and limit, so a row is one zipped
-//!    pass, not four flag lookups per unit);
-//! 2. **Refined:** the reference picture's unit was last *coded* (with a
-//!    residual, or as intra) at a sample step at most `decision.static_copy`
-//!    times this frame's step, and only copied unchanged since.
+//! 1. **Static:** its scene change against the reference's source within
+//!    the frame's static limit (the shared static flag's test,
+//!    `scene_change::static_level_limit`; read here from the stored change
+//!    and limit, so a row is one zipped pass, not four flag lookups a unit);
+//! 2. **Refined:** its zero-vector luma SAD against the reference's
+//!    RECONSTRUCTION within the shared refined rule (`nc_analysis::refined`:
+//!    its step, luma and noise terms) read at `decision.static_copy` times
+//!    this frame's step, without the rule's signed-drift term (the change
+//!    against the reconstruction is not stored: measuring it would read the
+//!    reference again; the SAD bounds it).
 //!
-//! One parameter: a looser static test (a multiple of the limit) admitted
-//! real change on pans, drones and low light at 2x (fast loop, 2026-12-05:
-//! a pan +22 to +32 % dJ), while the clips that gain are mostly static at 1x
-//! (docs/handoff/static-fast-path.md, "The static copy").
+//! Both are the pre-analysis' own measurements of this frame, made before
+//! it is coded (full-resolution 8x8 SADs, `PrePass::run_to`): the map costs
+//! no sample read and keeps no state. The refined test is the one that
+//! bounds the copy's error: a frame-to-frame static test alone admitted
+//! slow drift (H.264 veryfast `external_uvg_volleyball_720p`, 800 kbps, an
+//! earlier form that kept each unit's last coded step instead, a0f68fed5:
+//! the source moved a median 0.33 a sample a frame but 1.38 (p90 5.21)
+//! since a copy run began, the copies' error followed it, and luma PSNR fell
+//! 1.3 dB at equal bytes). A coarse or stale reference shows in the same SAD,
+//! so no record of how each unit was coded is needed.
 //!
-//! The refined state is kept, never measured: one byte per unit (a log-step
-//! code, [`step_code`]) for the picture in each reference slot, written in
-//! one pass at the end of each reference frame from the blocks its kept
-//! coding coded (`coded_blocks.rs`). A unit is not refined where it was
-//! coded without a residual at another vector, or copied while its source
-//! changed beyond (1); a unit coded in pieces takes its coarsest piece. The
-//! update runs on every coded reference frame, offered the copy or not; only
-//! a coding whose blocks are not this layer's own record (spatial layers, a
-//! transplant, a repeat frame) forgets the slots it replaces, and a key
-//! resets them.
-//!
-//! No camera gate: the per-unit scene change against the reference's source
-//! is the test. The frame's global-motion fit was one (translation under half
-//! a sample, `noise_skip::camera_is_still`), but on a still laptop camera it
-//! read a median 2.45 samples (p90 5.2; 56 of 59 frames over the bound, a
-//! 720p video call), so it offered nothing there and, forgetting the state
-//! on every frame it failed, kept the call from ever being refined.
-//! A key sets every unit to the key's frame step: a starved key is coarse,
-//! so its area is coded normally until a coding refines it
-//! (`crates/nc-cli/tests/static_recovery.rs`, `static_copy_presets_recover`);
-//! a damaged area likewise, its last coding set its step.
-//!
-//! Approximate by design: the scene change is luma only; a unit's step is
-//! its blocks' (quantizer offsets included) but a key's is the frame's; the
-//! block's own quantizer offset in this frame (AQ, the reuse term) is not
-//! read; a block reaching past the coded picture is never a copy.
+//! The SAD is measured against the slot the analysis read; a coding that
+//! predicts from another (`FrameInputs::on_reference` false) copies nothing.
+//! A block reaching past the coded picture is never a copy.
 
-use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::{RefinedRow, Residual};
 
-use crate::coded_blocks::CodedBlock;
 use crate::partition::Block;
 
 /// log2 of a unit's side (16x16 luma samples).
 const UNIT_LOG2: u8 = 4;
-/// Codes per octave of sample step: a code is about 4 % of step.
-const CODES_PER_OCTAVE: f32 = 16.;
-/// The code of step 1 (steps below 1/2^(this/16) share code 0).
-const CODE_OF_STEP_ONE: f32 = 32.;
-/// The largest code a step takes.
-const MAX_CODE: u8 = 253;
-/// A unit no coding has refined.
-const NOT_REFINED: u8 = u8::MAX;
-/// In a frame's coded map: no piece of the unit was coded other than as a
-/// copy.
-const COPIES_ONLY: u8 = 254;
 /// The least share of a frame's units static for copy at which the copy
-/// runs on it: below it the frame neither copies nor keeps the state (its
-/// slots are forgotten, rebuilt by later codings once the scene is static
-/// enough), so a frame with little static area pays only the frame-start
-/// pass. Speed heuristic, set from the 720p profile (2026-12-05, fastest
-/// rungs, measured with a static test at twice the limit; share at that test
-/// from the encoder's cell labels): a video call at 9 % and a drone at 17 % gained
-/// under 1 % of instructions against a 0.1-0.24 M upkeep; a phone outdoors at
-/// 21 % gained only on H.264 (-7.7 %; -0.3 to -1.9 % elsewhere); a phone
-/// indoors at 74 % and a CCTV camera at 92 % gained 8-34 % on every codec.
-/// Per frame (30 frames each): the drone's share is at most 0.29 and the call's
-/// 0.12, the phone outdoors over 0.35 on about a sixth of its frames, the phone
-/// indoors and the CCTV camera never under 0.68; 0.35 leaves those two whole
-/// and turns the copy off on every frame of the first two.
+/// runs on it: below it the frame pays only a sampled pass. Speed
+/// heuristic, set from the 720p profile (2026-12-05, fastest rungs,
+/// measured with a static test at twice the limit; share at that test from
+/// the encoder's cell labels): a video call at 9 % and a drone at 17 %
+/// gained under 1 % of instructions; a phone outdoors at 21 % gained only on
+/// H.264 (-7.7 %; -0.3 to -1.9 % elsewhere); a phone indoors at 74 % and a
+/// CCTV camera at 92 % gained 8-34 % on every codec. Per frame (30 frames
+/// each): the drone's share is at most 0.29 and the call's 0.12, the phone
+/// outdoors over 0.35 on about a sixth of its frames, the phone indoors and
+/// the CCTV camera never under 0.68; 0.35 leaves those two whole and turns
+/// the copy off on every frame of the first two.
 const MIN_STATIC_SHARE: f32 = 0.35;
 
 /// The share gate samples every this many unit rows ([`MIN_STATIC_SHARE`]).
@@ -94,25 +65,8 @@ const SHARE_SAMPLE_ROWS: usize = 4;
 /// A unit set in a byte map.
 const SET: u8 = u8::MAX;
 
-/// The log-step code of sample step `step`: monotone, so codes compare as
-/// steps do.
-fn step_code(step: f32) -> u8 {
-    (CODES_PER_OCTAVE * step.log2() + CODE_OF_STEP_ONE)
-        .round()
-        .clamp(0., f32::from(MAX_CODE)) as u8
-}
-
-/// What a finished frame did to the pictures the state is about.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum FrameOutcome<'a> {
-    /// A key coded every unit at `step`.
-    Key { step: f32 },
-    /// An inter frame: `blocks` its kept coding, predicted from `reference`.
-    Inter {
-        blocks: &'a [CodedBlock],
-        reference: ReferenceLink,
-    },
-}
+/// 8x8 cells a [`RefinedRow::word`] tests.
+const CELLS_PER_WORD: usize = u64::BITS as usize;
 
 /// What [`StaticCopy::begin_superblock`] found of the superblock being
 /// coded.
@@ -126,104 +80,82 @@ struct SuperblockVerdict {
 /// The settings of one coding ([`StaticCopy::begin_coding`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CopyCoding {
-    /// `decision.static_copy`: 0 = off.
-    pub refined_scale: f32,
+    /// `decision.static_copy`: the multiple of the coding's step the
+    /// refined rule is read at; 0 = off.
+    pub step_scale: f32,
     /// The coding's sample step.
     pub step: f32,
-    /// The reference it predicts from.
-    pub reference: ReferenceLink,
-    /// Whether the copy may be offered here (the caller's list).
+    /// Whether the copy may be offered here (the caller's list, which
+    /// includes that the analysis measured the reference it predicts from).
     pub offered: bool,
-    /// Whether this coding's blocks are the layer's own record, so it
-    /// updates the state (the caller's list); otherwise it forgets the slots
-    /// it replaces.
-    pub recorded: bool,
 }
 
-/// The refined state of each reference slot's picture, and this coding's
-/// maps.
+/// This coding's map of the units to copy.
 #[derive(Debug, Default)]
 pub(crate) struct StaticCopy {
     /// Units per row and rows.
     cols: usize,
     rows: usize,
-    /// Per slot, per unit (raster): the step code of its last coding,
-    /// [`NOT_REFINED`] where it is not refined.
-    states: [Vec<u8>; MAX_REFERENCE_SLOTS],
-    /// The slots whose state is known.
-    known: SlotMask,
-    /// This coding's units static for copy ([`SET`], else 0), per unit.
-    still: Vec<u8>,
-    /// This coding's units to copy (static and refined): [`SET`], else 0.
+    /// This coding's units to copy: [`SET`], else 0.
     copies: Vec<u8>,
     /// Whether any unit of `copies` is set: the test of every node of a
     /// frame without one is this one compare.
     any: bool,
-    /// Whether this coding keeps the state (the parameter is on) and may
-    /// update it (`CopyCoding::recorded`): otherwise it forgets the slots it
-    /// replaces.
-    trusted: bool,
-    /// Whether the parameter is on: the coding's blocks are recorded.
-    keeping: bool,
     /// The superblock being coded ([`Self::begin_superblock`]): whether
     /// it is a copy (its leaf of the same size, an H.264 macroblock, reads
     /// this instead of the map) and whether any unit of it is set (where
     /// none is, its plan's nodes are answered with one compare).
     superblock: Option<SuperblockVerdict>,
-    /// Scratch of [`Self::build_maps`]: a row of the larger of each scene
-    /// cell column's two cells.
+    /// Scratch of the row passes: a row of the larger of each scene cell
+    /// column's two cells.
     pair_max: Vec<u16>,
-    /// A frame's coded map, per unit: the coarsest code of its pieces coded
-    /// other than as a copy ([`COPIES_ONLY`] where none was).
-    coded: Vec<u8>,
-    /// A frame's map of units with a piece coded as a copy ([`SET`], else
-    /// 0).
-    copied: Vec<u8>,
+    /// Scratch of [`Self::build_map`]: a unit row's two cell rows' refined
+    /// words, and-ed.
+    refined: Vec<u64>,
 }
 
 impl StaticCopy {
-    /// Start coding `coding` of a `width` x `height` picture whose scene is
-    /// `pre`: the maps of the units static for copy and to copy.
+    /// Start coding `coding` of a `width` x `height` picture whose
+    /// pre-analysis is `pre`: the map of the units to copy.
     pub fn begin_coding(
         &mut self,
         coding: CopyCoding,
         pre: Option<&PreAnalysis>,
         size: (usize, usize),
     ) {
-        self.keeping = coding.refined_scale > 0.;
         self.superblock = None;
-        self.trusted = self.keeping && coding.recorded;
         self.any = false;
-        self.resize(size);
-        let changes = pre.and_then(|pre| pre.scene().changes());
-        let (true, Some((changes, cell_cols, static_limit))) = (self.trusted, changes) else {
-            self.trusted = false;
-            return;
-        };
-        let change_limit = static_limit;
-        // Too little static area for the copy to pay: the frame is coded
-        // without it, keeps no state and forgets its slots'. Judged on a
-        // sample of unit rows first, so such a frame pays a quarter pass.
-        if self.sampled_share((changes, cell_cols), change_limit) < MIN_STATIC_SHARE {
-            self.trusted = false;
+        if coding.step_scale <= 0. || !coding.offered {
             return;
         }
-        self.still.fill(0);
-        self.copies.fill(0);
-        let refined = (coding.offered && self.known.contains(coding.reference.slot))
-            .then(|| step_code(coding.step * coding.refined_scale));
-        self.build_maps(
-            (changes, cell_cols),
-            change_limit,
-            refined,
-            coding.reference.slot,
+        let Some(pre) = pre else {
+            return;
+        };
+        let Some((changes, cell_cols, static_limit)) = pre.scene().changes() else {
+            return;
+        };
+        self.resize(size);
+        let scene = (
+            changes,
+            cell_cols,
+            u16::try_from(static_limit).unwrap_or(u16::MAX),
         );
+        // Too little static area for the copy to pay: the frame is coded
+        // without it. Judged on a sample of unit rows first, so such a frame
+        // pays a quarter pass.
+        if self.sampled_share(scene) < MIN_STATIC_SHARE {
+            return;
+        }
+        let residual = pre.residual();
+        let limit = residual
+            .refined_limit_at(coding.step * coding.step_scale)
+            .without_drift();
+        self.build_map(scene, residual, limit);
     }
 
     /// The share of the units of every [`SHARE_SAMPLE_ROWS`]th unit row
-    /// whose four cells' change is within `change_limit`.
-    fn sampled_share(&mut self, (changes, cell_cols): (&[u16], usize), change_limit: u32) -> f32 {
-        let limit = u16::try_from(change_limit).unwrap_or(u16::MAX);
+    /// whose four cells' change is within the static limit.
+    fn sampled_share(&mut self, (changes, cell_cols, limit): (&[u16], usize, u16)) -> f32 {
         let cell_rows = changes.len() / cell_cols.max(1);
         let whole_cols = self.cols.min(cell_cols / 2);
         let (mut still, mut units) = (0usize, 0usize);
@@ -278,40 +210,53 @@ impl StaticCopy {
         }
     }
 
-    /// Set the units whose four cells' change is within `change_limit` in
-    /// `still`, and of those the ones whose state in `slot` is within
-    /// `refined` (a step code; `None`: the state is unknown) in `copies`:
-    /// one zipped pass a unit row.
-    fn build_maps(
+    /// Set the units whose four cells are static (`scene`) and refined at
+    /// `limit` (`residual`'s SADs): per unit row, the static pass, then the
+    /// two cell rows' refined words and-ed, a unit's two bits read from them.
+    fn build_map(
         &mut self,
-        (changes, cell_cols): (&[u16], usize),
-        change_limit: u32,
-        refined: Option<u8>,
-        slot: usize,
+        (changes, cell_cols, static_limit): (&[u16], usize, u16),
+        residual: Residual<'_>,
+        limit: nc_analysis::refined::RefinedLimit,
     ) {
-        let limit = u16::try_from(change_limit).unwrap_or(u16::MAX);
         let cell_rows = changes.len() / cell_cols.max(1);
         let whole_cols = self.cols.min(cell_cols / 2);
-        let mut still = std::mem::take(&mut self.still);
+        let cells = residual.refined_cells(limit);
+        let words = (2 * whole_cols).div_ceil(CELLS_PER_WORD);
+        let mut copies = std::mem::take(&mut self.copies);
+        copies.fill(0);
+        let mut any = 0;
         for row in 0..self.rows.min(cell_rows / 2) {
-            let units = &mut still[row * self.cols..][..whole_cols];
-            self.row_still(changes, cell_cols, row, whole_cols, limit, Some(units));
-        }
-        self.still = still;
-        // An unknown state refines nothing: no unit is copied.
-        if let Some(refined) = refined {
-            let codes = &self.states[slot];
-            let mut any = 0;
-            for ((copy, &still), &code) in self.copies.iter_mut().zip(&self.still).zip(codes) {
-                *copy = still & if code <= refined { SET } else { 0 };
-                any |= *copy;
+            let units = &mut copies[row * self.cols..][..whole_cols];
+            if self.row_still(
+                changes,
+                cell_cols,
+                row,
+                whole_cols,
+                static_limit,
+                Some(units),
+            ) == 0
+            {
+                continue;
             }
-            self.any = any != 0;
+            let (top, bottom) = (cells.row(2 * row), cells.row(2 * row + 1));
+            self.refined.clear();
+            self.refined
+                .extend((0..words).map(|word| both_rows(&top, &bottom, word)));
+            for (col, unit) in units.iter_mut().enumerate() {
+                let cell = 2 * col;
+                let pair = self.refined[cell / CELLS_PER_WORD] >> (cell % CELLS_PER_WORD);
+                // A unit's two cells are adjacent bits of one word (64 is
+                // even): both set, or not refined.
+                *unit &= if pair & 3 == 3 { SET } else { 0 };
+                any |= *unit;
+            }
         }
+        self.copies = copies;
+        self.any = any != 0;
     }
 
-    /// Size the maps for a `width` x `height` picture; a new size forgets
-    /// every slot.
+    /// Size the map for a `width` x `height` picture.
     fn resize(&mut self, (width, height): (usize, usize)) {
         let (cols, rows) = (
             width.div_ceil(1 << UNIT_LOG2),
@@ -321,10 +266,7 @@ impl StaticCopy {
             return;
         }
         (self.cols, self.rows) = (cols, rows);
-        self.still = vec![0; cols * rows];
         self.copies = vec![0; cols * rows];
-        self.states = Default::default();
-        self.known = SlotMask::NONE;
     }
 
     /// Whether superblock `sb`, about to be coded, is a copy
@@ -413,122 +355,12 @@ impl StaticCopy {
                 .all(|&unit| unit == SET)
         })
     }
+}
 
-    /// Whether this coding keeps the state, and so records the coded
-    /// blocks it is written from (not a key, which sets every unit, nor a
-    /// frame the share gate leaves without the copy).
-    #[inline]
-    pub fn keeps_state(&self) -> bool {
-        self.trusted
-    }
-
-    /// Update the state after a coded frame whose reconstruction replaced
-    /// `refresh` (none: a frame no later frame predicts from, which changes
-    /// nothing here).
-    pub fn observe(&mut self, outcome: FrameOutcome<'_>, refresh: SlotMask) {
-        let Some(first) = (0..MAX_REFERENCE_SLOTS).find(|&slot| refresh.contains(slot)) else {
-            return;
-        };
-        let trusted = match outcome {
-            FrameOutcome::Key { .. } => self.keeping,
-            FrameOutcome::Inter { .. } => self.trusted,
-        };
-        if !trusted || self.cols == 0 {
-            self.known.0 &= !refresh.0;
-            return;
-        }
-        let mut state = std::mem::take(&mut self.states[first]);
-        state.resize(self.cols * self.rows, NOT_REFINED);
-        match outcome {
-            FrameOutcome::Key { step } => state.fill(step_code(step)),
-            FrameOutcome::Inter { blocks, reference } => {
-                let carried = self.known.contains(reference.slot);
-                if reference.slot != first && carried {
-                    state.copy_from_slice(&self.states[reference.slot]);
-                }
-                self.map_coded(blocks);
-                self.merge(&mut state, carried);
-            }
-        }
-        for slot in (first + 1..MAX_REFERENCE_SLOTS).filter(|&slot| refresh.contains(slot)) {
-            self.states[slot].clone_from(&state);
-        }
-        self.states[first] = state;
-        self.known.0 |= refresh.0;
-    }
-
-    /// The frame's coded map from its kept coding's `blocks`: a block coded
-    /// other than as a copy gives its units its step's code (no residual:
-    /// not refined); a piece smaller than a unit takes the coarsest of the
-    /// unit's pieces, and a copy piece marks the unit copied.
-    fn map_coded(&mut self, blocks: &[CodedBlock]) {
-        self.coded.clear();
-        self.coded.resize(self.cols * self.rows, COPIES_ONLY);
-        self.copied.clear();
-        self.copied.resize(self.cols * self.rows, 0);
-        let unit = 1usize << UNIT_LOG2;
-        // A frame's blocks share few steps: the code (a logarithm) is taken
-        // once per step change, not per block.
-        // Compared by their bits: the same step is the same value.
-        let mut last = (f64::NAN.to_bits(), NOT_REFINED);
-        for block in blocks {
-            let ((x, y), (width, height)) = (block.origin(), block.extent());
-            let whole = width >= unit && height >= unit;
-            if whole && block.copy {
-                continue;
-            }
-            let code = if block.carried.is_some_and(|carry| carry.share >= 1.) {
-                NOT_REFINED
-            } else {
-                if block.step.to_bits() != last.0 {
-                    last = (block.step.to_bits(), step_code(block.step as f32));
-                }
-                last.1
-            };
-            let (c0, r0) = (x >> UNIT_LOG2, y >> UNIT_LOG2);
-            if width == unit && height == unit {
-                // One unit (every H.264 macroblock): one store.
-                self.coded[r0 * self.cols + c0] = code;
-                continue;
-            }
-            let c1 = ((x + width - 1) >> UNIT_LOG2).min(self.cols - 1) + 1;
-            let r1 = ((y + height - 1) >> UNIT_LOG2).min(self.rows - 1) + 1;
-            for row in r0..r1 {
-                let units = row * self.cols + c0..row * self.cols + c1;
-                if whole {
-                    self.coded[units].fill(code);
-                } else if block.copy {
-                    self.copied[units].fill(SET);
-                } else {
-                    for coded in &mut self.coded[units] {
-                        *coded = if *coded == COPIES_ONLY {
-                            code
-                        } else {
-                            (*coded).max(code)
-                        };
-                    }
-                }
-            }
-        }
-    }
-
-    /// The new state, in one zipped pass: a unit coded whole takes its code;
-    /// a copied unit keeps the reference's state (`carried`: it is known)
-    /// where its source counted as static, else is not refined; a unit of
-    /// both takes the coarser.
-    fn merge(&self, state: &mut [u8], carried: bool) {
-        let carried = if carried { SET } else { 0 };
-        let maps = self.still.iter().zip(&self.coded).zip(&self.copied);
-        for (cell, ((&still, &coded), &copied)) in state.iter_mut().zip(maps) {
-            // NOT_REFINED is all ones: or-ing the inverted mask unrefines.
-            let kept = *cell | !(still & carried);
-            // Without branches, so the pass vectorises: `only` selects
-            // `kept`, `copied` the coarser of the coded pieces and `kept`.
-            let only = if coded == COPIES_ONLY { SET } else { 0 };
-            let pieces = (coded.max(kept) & copied) | (coded & !copied);
-            *cell = (kept & only) | (pieces & !only);
-        }
-    }
+/// The refined test of cells `64 * word` to `64 * word + 63` of two cell
+/// rows, and-ed: a bit is set where the cell of both rows is refined.
+fn both_rows(top: &RefinedRow<'_>, bottom: &RefinedRow<'_>, word: usize) -> u64 {
+    top.word(word) & bottom.word(word)
 }
 
 #[cfg(test)]

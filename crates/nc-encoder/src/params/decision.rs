@@ -250,10 +250,10 @@ param_group! {
             "1 codes a block whose every 8x8 cell is refined at the coding's step (`nc_analysis::refined`: its zero-vector SAD against the reconstruction within what the frame's quantizer leaves) as the codec's zero-vector skip on that test alone, before any search, sample test or mode decision; a whole superblock of them is coded as skips before its plan: faster on still background",
         static_skip_chroma_scale: 1.0, [0.25, 4.0],
             "the shared static test's chroma bounds, as a multiple of its luma scale (`decision.static_skip`): higher skips more",
-        // The static copy (`static_copy.rs`): two stored lookups decide a
-        // whole superblock before anything else is done for it.
-        static_copy: 0.0, [0.0, 8.0],
-            "the static copy: a block whose every 16x16 unit is static (the shared static flag's test) and was last coded with a residual at a step at most this multiple of the frame's step (copied unchanged since) is a zero-vector copy, and the partition search does not go into it: 0 = off, 1 = refined at this quality, higher accepts coarser references (faster, lower quality)",
+        // The static copy (`static_copy.rs`): one byte of a per-frame map
+        // decides a whole superblock before anything else is done for it.
+        static_copy: 0.0, [0.0, 2.0],
+            "the static copy: a block whose every 8x8 cell is static (the shared static flag's test) and refined by the shared rule (`nc_analysis::refined`: its zero-vector SAD against the reference's reconstruction) read at this multiple of the frame's step is a zero-vector copy, and the partition search does not go into it: 0 = off; higher copies blocks further from the source (faster, lower quality)",
         static_zero_vector: 0.0, [0.0, 1.0],
             "1 codes inter blocks the stillness detector (`still.*`) marks still with the zero vector, skipping candidate search, sub-sample refinement and the intra trial: faster on static content",
         // Encoder-side approximation (a Fast lever; default exact): the

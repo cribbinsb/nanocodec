@@ -763,6 +763,13 @@ impl PreAnalysis {
         }
     }
 
+    /// This fixture with the refined rule `refined` (`refined.rs`).
+    #[cfg(any(test, feature = "test-fixtures"))]
+    #[must_use]
+    pub fn with_refinement(self, refined: crate::refined::RefinedRule) -> Self {
+        Self { refined, ..self }
+    }
+
     /// The scene view of the blocks analysed so far (per-block answers
     /// only).
     #[must_use]

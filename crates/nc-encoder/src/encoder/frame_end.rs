@@ -25,7 +25,6 @@ use crate::block_error::luma_mse;
 use crate::references::ReferencePool;
 use crate::reuse::CodedFrame;
 use crate::second_reference::SecondReference;
-use crate::static_copy::FrameOutcome;
 use crate::structure::FrameReferences;
 use crate::threshold_control::{FrameEvidence, Tool};
 use crate::timeline::FrameTime;
@@ -55,7 +54,6 @@ impl<B: CodecBackend> Encoder<B> {
         } = *decision;
         let motion = analysis.and_then(|a| a.motion());
         self.backend.commit_frame();
-        self.observe_static_copy(key, &references, plan.quantizer);
         if let Some(control) = self.in_frame.as_mut() {
             control.commit();
         }
@@ -85,22 +83,6 @@ impl<B: CodecBackend> Encoder<B> {
             self.gather_resolution_evidence(stream_luma, coded_source, recon);
         }
         self.record_label_cells(analysis);
-    }
-
-    /// The static copy's refined state after the frame just coded
-    /// (`static_copy.rs`): from the blocks its kept coding coded.
-    fn observe_static_copy(&mut self, key: bool, references: &FrameReferences, quantizer: u32) {
-        let outcome = if key {
-            FrameOutcome::Key {
-                step: self.sample_step(quantizer) as f32,
-            }
-        } else {
-            FrameOutcome::Inter {
-                blocks: &self.layer.coded_blocks,
-                reference: references.reference,
-            }
-        };
-        self.static_copy.observe(outcome, references.refresh);
     }
 
     /// The label dump's cells of the frame just finished (`labels::CellLabel`,

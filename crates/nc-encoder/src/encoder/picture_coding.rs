@@ -270,7 +270,7 @@ impl<B: CodecBackend> Encoder<B> {
         let sb = 1usize << sb_log2;
         let regular_decision = self.frame_decision_params;
         let step = self.sample_step(self.frame_quantizer) as f32;
-        self.begin_static_copy(plan, inter, step, secondary.is_some() || replays);
+        self.begin_static_copy(inter, step, secondary.is_some() || replays);
         // With the fast path, the refined rule at this coding's own step
         // (the owner's "at the current QP"; `nc_analysis::refined`), where
         // the analysis measured the reference this coding copies from (its
