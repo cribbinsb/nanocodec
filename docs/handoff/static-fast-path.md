@@ -268,3 +268,16 @@ stale (copy error a median 0.04 of the step); the loss grows with the rate and h
 to P=1 (AV2 1200 k: 44.89 / 44.64 / 44.49 dB at P 0 / 1 / 2), consistent with copies pre-empting
 the reuse term's finer coding of still blocks. Cost: one more lookup per unit in the frame-start
 pass. The adoption screen goes ahead at P=1 without it.
+
+**Adoption screen at the fastest rungs (a0f68fed5, P=1, `nceval.quick --local`, timed on CPUs
+14-15; `~/nanocodec-data/scratch/cheap-static/screenF-<codec>.{json,log}`): DOES NOT IMPROVE on
+all six.** H.264 veryfast stage-1 mean +0.96 (UB +2.61, futile; mean dJ +1.35 %, dCPU -1.13 %;
+LOOK uvg volleyball +16.4 % dJ). HEVC faster 62 clips mean -0.14, UB +0.18 (dJ +0.27, dCPU
+-1.35; worst waterfall +6.8). VVC faster +0.67, UB +1.04 (dJ +0.72, dCPU -0.54). AV1 veryfast
+stopped by the hard check (meva hospital +6.84 % dJ at -28.3 % CPU over the +5 % line; hard mean
+score -1.45). VP9 veryfast +0.05, UB +0.45 (dJ +0.62, dCPU -1.37; volleyball +5.5). AV2 faster
++0.45, UB +1.47 (dJ +0.90, dCPU -2.74; LOOK vidyo3 +9.3 %). Local CPU check agreed on every arm
+that reached it. Reading: on the timed screen's draw the CPU saving is about 1-3 % (the fast
+loop's instruction counts showed 2-6 % on its draw, which holds more static-camera clips), not
+enough to pay for +0.3-1.4 % dJ; the losses are static-camera content with moving subjects
+(volleyball, vidyo3, the dark call). No preset value set; nothing to land.
