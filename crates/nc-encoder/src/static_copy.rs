@@ -38,8 +38,9 @@
 //! predicts from another (`FrameInputs::on_reference` false) copies nothing.
 //! A block reaching past the coded picture is never a copy.
 
+use nc_analysis::Residual;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_analysis::{RefinedRow, Residual};
+use nc_analysis::refined::RefinedLimit;
 
 use crate::partition::Block;
 
@@ -64,9 +65,6 @@ const SHARE_SAMPLE_ROWS: usize = 4;
 
 /// A unit set in a byte map.
 const SET: u8 = u8::MAX;
-
-/// 8x8 cells a [`RefinedRow::word`] tests.
-const CELLS_PER_WORD: usize = u64::BITS as usize;
 
 /// What [`StaticCopy::begin_superblock`] found of the superblock being
 /// coded.
@@ -110,8 +108,9 @@ pub(crate) struct StaticCopy {
     /// column's two cells.
     pair_max: Vec<u16>,
     /// Scratch of [`Self::build_map`]: a unit row's two cell rows' refined
-    /// words, and-ed.
-    refined: Vec<u64>,
+    /// tests, a byte a cell.
+    refined_top: Vec<u8>,
+    refined_bottom: Vec<u8>,
 }
 
 impl StaticCopy {
@@ -212,19 +211,20 @@ impl StaticCopy {
 
     /// Set the units whose four cells are static (`scene`) and refined at
     /// `limit` (`residual`'s SADs): per unit row, the static pass, then the
-    /// two cell rows' refined words and-ed, a unit's two bits read from them.
+    /// two cell rows' refined bytes, a unit set where its four are.
     fn build_map(
         &mut self,
         (changes, cell_cols, static_limit): (&[u16], usize, u16),
         residual: Residual<'_>,
-        limit: nc_analysis::refined::RefinedLimit,
+        limit: RefinedLimit,
     ) {
         let cell_rows = changes.len() / cell_cols.max(1);
         let whole_cols = self.cols.min(cell_cols / 2);
         let cells = residual.refined_cells(limit);
-        let words = (2 * whole_cols).div_ceil(CELLS_PER_WORD);
         let mut copies = std::mem::take(&mut self.copies);
         copies.fill(0);
+        self.refined_top.resize(2 * whole_cols, 0);
+        self.refined_bottom.resize(2 * whole_cols, 0);
         let mut any = 0;
         for row in 0..self.rows.min(cell_rows / 2) {
             let units = &mut copies[row * self.cols..][..whole_cols];
@@ -239,16 +239,12 @@ impl StaticCopy {
             {
                 continue;
             }
-            let (top, bottom) = (cells.row(2 * row), cells.row(2 * row + 1));
-            self.refined.clear();
-            self.refined
-                .extend((0..words).map(|word| both_rows(&top, &bottom, word)));
-            for (col, unit) in units.iter_mut().enumerate() {
-                let cell = 2 * col;
-                let pair = self.refined[cell / CELLS_PER_WORD] >> (cell % CELLS_PER_WORD);
-                // A unit's two cells are adjacent bits of one word (64 is
-                // even): both set, or not refined.
-                *unit &= if pair & 3 == 3 { SET } else { 0 };
+            cells.row(2 * row).bytes_into(&mut self.refined_top);
+            cells.row(2 * row + 1).bytes_into(&mut self.refined_bottom);
+            let top = self.refined_top.as_chunks::<2>().0;
+            let bottom = self.refined_bottom.as_chunks::<2>().0;
+            for ((unit, t), b) in units.iter_mut().zip(top).zip(bottom) {
+                *unit &= t[0] & t[1] & b[0] & b[1];
                 any |= *unit;
             }
         }
@@ -355,12 +351,6 @@ impl StaticCopy {
                 .all(|&unit| unit == SET)
         })
     }
-}
-
-/// The refined test of cells `64 * word` to `64 * word + 63` of two cell
-/// rows, and-ed: a bit is set where the cell of both rows is refined.
-fn both_rows(top: &RefinedRow<'_>, bottom: &RefinedRow<'_>, word: usize) -> u64 {
-    top.word(word) & bottom.word(word)
 }
 
 #[cfg(test)]

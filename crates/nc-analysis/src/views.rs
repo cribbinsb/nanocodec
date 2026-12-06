@@ -700,6 +700,20 @@ impl RefinedRow<'_> {
             })
     }
 
+    /// The refined test of every cell of the row, one byte a cell into the
+    /// front of `out` (`u8::MAX` refined, else 0): one branch-free pass, for
+    /// a reader that combines it with other per-cell maps. As [`Self::all`],
+    /// a drift bound with no measured change fails closed (every byte 0).
+    pub fn bytes_into(&self, out: &mut [u8]) {
+        if self.limit.bounds_drift() {
+            out.fill(0);
+            return;
+        }
+        for (byte, block) in out.iter_mut().zip(self.blocks) {
+            *byte = 0u8.wrapping_sub(u8::from(self.admits(*block, 0)));
+        }
+    }
+
     /// Whether one cell, of signed change `diff`, is refined; branch-free
     /// (no SAD: not refined).
     #[inline]
