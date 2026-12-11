@@ -1714,7 +1714,7 @@
       "label": "2026-11-17",
       "tick": "11-17",
       "commit": "1f85eff44",
-      "version": "nanocodec 0.2.0",
+      "version": "nanocodec 0.3.0",
       "codecs": [
        "av1",
        "av2",
@@ -5524,7 +5524,6 @@
       "label": "2026-11-29",
       "tick": "11-29",
       "commit": "fedbc7c67",
-      "version": "nanocodec 0.9.0",
       "codecs": [
        "av1",
        "av2",
@@ -6896,7 +6895,6 @@
       "label": "2026-12-03",
       "tick": "12-03",
       "commit": "91960d8a7",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -7239,7 +7237,6 @@
       "label": "2026-12-04",
       "tick": "12-04",
       "commit": "06a99aa47",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -7582,7 +7579,6 @@
       "label": "2026-12-09",
       "tick": "12-09",
       "commit": "943ed9d79",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -7925,7 +7921,6 @@
       "label": "2026-12-10",
       "tick": "12-10",
       "commit": "de20933e6",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -8268,7 +8263,7 @@
       "label": "2026-12-11",
       "tick": "12-11",
       "commit": "a36cdea70",
-      "version": "nanocodec 0.12.0",
+      "version": "nanocodec 0.13.0",
       "codecs": [
        "av1",
        "av2",
@@ -10273,7 +10268,7 @@
       "label": "2026-11-17",
       "tick": "11-17",
       "commit": "1f85eff44",
-      "version": "nanocodec 0.2.0",
+      "version": "nanocodec 0.3.0",
       "codecs": [
        "av1",
        "av2",
@@ -14083,7 +14078,6 @@
       "label": "2026-11-29",
       "tick": "11-29",
       "commit": "fedbc7c67",
-      "version": "nanocodec 0.9.0",
       "codecs": [
        "av1",
        "av2",
@@ -15455,7 +15449,6 @@
       "label": "2026-12-03",
       "tick": "12-03",
       "commit": "91960d8a7",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -15798,7 +15791,6 @@
       "label": "2026-12-04",
       "tick": "12-04",
       "commit": "06a99aa47",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -16141,7 +16133,6 @@
       "label": "2026-12-09",
       "tick": "12-09",
       "commit": "943ed9d79",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -16484,7 +16475,6 @@
       "label": "2026-12-10",
       "tick": "12-10",
       "commit": "de20933e6",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -16827,7 +16817,7 @@
       "label": "2026-12-11",
       "tick": "12-11",
       "commit": "a36cdea70",
-      "version": "nanocodec 0.12.0",
+      "version": "nanocodec 0.13.0",
       "codecs": [
        "av1",
        "av2",
@@ -17414,9 +17404,12 @@
    },
    "tracking_check": {
     "families": 64,
-    "median_offset": 0.3559367082335583,
+    "median_offset": 0.5750088166039307,
     "limit": 1.0,
-    "outside": {},
+    "outside": {
+     "nanocodec-h264@medium": -0.6228538204836713,
+     "nanocodec-h264@veryfast": -0.55571956989326
+    },
     "offsets": {
      "kvazaar-superfast": -0.2130876221189837,
      "kvazaar-ultrafast": -0.0887747401941521,
@@ -17425,41 +17418,41 @@
      "libaom-av1-cpu8": 0.5718599842345053,
      "libvpx-vp9-cpu7": -0.051649391523834604,
      "libvpx-vp9-cpu9": 1.049863752405713,
-     "nanocodec-av1@fast": 1.0047953972161139,
-     "nanocodec-av1@faster": 0.5902876811190865,
-     "nanocodec-av1@medium": 0.3451729731336357,
-     "nanocodec-av1@slow": 0.8010985899681344,
-     "nanocodec-av1@slower": 0.43752845813263974,
-     "nanocodec-av1@veryfast": 0.12445911621727035,
-     "nanocodec-av2@fast": 0.32454636726176744,
-     "nanocodec-av2@faster": 0.05954777292805602,
-     "nanocodec-av2@medium": 0.5057537164437989,
-     "nanocodec-av2@slow": 0.3455011159477195,
-     "nanocodec-av2@slower": 0.2910108785704466,
-     "nanocodec-h264@fast": 0.19221383029669692,
-     "nanocodec-h264@faster": 0.373073002687657,
-     "nanocodec-h264@medium": -0.09700569596300745,
-     "nanocodec-h264@slow": -0.008680893899477127,
-     "nanocodec-h264@slower": -0.03645351449074852,
-     "nanocodec-h264@veryfast": 0.2022391743961176,
-     "nanocodec-hevc@fast": 0.40406985570864506,
-     "nanocodec-hevc@faster": -0.10913947521689948,
-     "nanocodec-hevc@medium": 0.5343421761324798,
-     "nanocodec-hevc@slow": 0.6138242682740156,
-     "nanocodec-hevc@slower": 0.4238347102544182,
-     "nanocodec-hevc@veryslow": 0.24043379323094882,
-     "nanocodec-vp9@fast": 0.0906997839828243,
-     "nanocodec-vp9@faster": 0.23873507020033102,
-     "nanocodec-vp9@medium": 0.40520833976256654,
-     "nanocodec-vp9@slow": 0.4190779943600731,
-     "nanocodec-vp9@slower": 0.21179813695661664,
-     "nanocodec-vp9@veryfast": 0.41003352994172104,
-     "nanocodec-vvc@fast": 0.8497529975051599,
-     "nanocodec-vvc@faster": 0.6547058971514588,
-     "nanocodec-vvc@medium": 0.9187242314012565,
-     "nanocodec-vvc@slow": 0.8757639016116769,
-     "nanocodec-vvc@slower": 0.5265767016750758,
-     "nanocodec-vvc@veryslow": 0.37881952701271615,
+     "nanocodec-av1@fast": 0.6628620041785425,
+     "nanocodec-av1@faster": 0.9142230339003632,
+     "nanocodec-av1@medium": 0.5894616303048323,
+     "nanocodec-av1@slow": 0.8028181607199087,
+     "nanocodec-av1@slower": 0.6978565579813534,
+     "nanocodec-av1@veryfast": 0.7204616033905396,
+     "nanocodec-av2@fast": 0.7344963344129667,
+     "nanocodec-av2@faster": 0.5249515389877928,
+     "nanocodec-av2@medium": 0.5800960047234582,
+     "nanocodec-av2@slow": 0.7143698021938718,
+     "nanocodec-av2@slower": 0.6527974932009926,
+     "nanocodec-h264@fast": -0.1014786128579166,
+     "nanocodec-h264@faster": -0.238037927969855,
+     "nanocodec-h264@medium": -0.6228538204836713,
+     "nanocodec-h264@slow": -0.3113590278227605,
+     "nanocodec-h264@slower": -0.2231920359390962,
+     "nanocodec-h264@veryfast": -0.55571956989326,
+     "nanocodec-hevc@fast": 0.9368311337690294,
+     "nanocodec-hevc@faster": 0.22134538406782767,
+     "nanocodec-hevc@medium": 0.8504622794487489,
+     "nanocodec-hevc@slow": 0.9002938781669485,
+     "nanocodec-hevc@slower": 0.7960288489205212,
+     "nanocodec-hevc@veryslow": 0.8567382358888764,
+     "nanocodec-vp9@fast": 0.7588759625710182,
+     "nanocodec-vp9@faster": 0.14784738341297654,
+     "nanocodec-vp9@medium": 0.6785571385780784,
+     "nanocodec-vp9@slow": 0.6343001963368238,
+     "nanocodec-vp9@slower": 0.9831375922903831,
+     "nanocodec-vp9@veryfast": 0.3510886086946421,
+     "nanocodec-vvc@fast": 0.7461028214905383,
+     "nanocodec-vvc@faster": 0.578157648973356,
+     "nanocodec-vvc@medium": 0.6039406156474243,
+     "nanocodec-vvc@slow": 0.786237023813932,
+     "nanocodec-vvc@slower": 0.8060887642271055,
+     "nanocodec-vvc@veryslow": 0.8908791715259454,
      "openh264-baseline": 0.24025079016410444,
      "openh264-baseline~cabac": -0.3297551064909712,
      "svtav1-m10": 0.6662930530000661,
@@ -17484,7 +17477,7 @@
      "x265-veryfast": 0.11339187331480538
     },
     "front_same": true,
-    "passed": true,
+    "passed": false,
     "subset_clips": 42,
     "full_clips": 128
    }
@@ -19165,7 +19158,7 @@
       "label": "2026-11-17",
       "tick": "11-17",
       "commit": "1f85eff44",
-      "version": "nanocodec 0.2.0",
+      "version": "nanocodec 0.3.0",
       "codecs": [
        "av1",
        "av2",
@@ -22975,7 +22968,6 @@
       "label": "2026-11-29",
       "tick": "11-29",
       "commit": "fedbc7c67",
-      "version": "nanocodec 0.9.0",
       "codecs": [
        "av1",
        "av2",
@@ -24347,7 +24339,6 @@
       "label": "2026-12-03",
       "tick": "12-03",
       "commit": "91960d8a7",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -24690,7 +24681,6 @@
       "label": "2026-12-04",
       "tick": "12-04",
       "commit": "06a99aa47",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -25033,7 +25023,6 @@
       "label": "2026-12-09",
       "tick": "12-09",
       "commit": "943ed9d79",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -25376,7 +25365,6 @@
       "label": "2026-12-10",
       "tick": "12-10",
       "commit": "de20933e6",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -25719,7 +25707,7 @@
       "label": "2026-12-11",
       "tick": "12-11",
       "commit": "a36cdea70",
-      "version": "nanocodec 0.12.0",
+      "version": "nanocodec 0.13.0",
       "codecs": [
        "av1",
        "av2",
@@ -27722,7 +27710,7 @@
       "label": "2026-11-17",
       "tick": "11-17",
       "commit": "1f85eff44",
-      "version": "nanocodec 0.2.0",
+      "version": "nanocodec 0.3.0",
       "codecs": [
        "av1",
        "av2",
@@ -31532,7 +31520,6 @@
       "label": "2026-11-29",
       "tick": "11-29",
       "commit": "fedbc7c67",
-      "version": "nanocodec 0.9.0",
       "codecs": [
        "av1",
        "av2",
@@ -32904,7 +32891,6 @@
       "label": "2026-12-03",
       "tick": "12-03",
       "commit": "91960d8a7",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -33247,7 +33233,6 @@
       "label": "2026-12-04",
       "tick": "12-04",
       "commit": "06a99aa47",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -33590,7 +33575,6 @@
       "label": "2026-12-09",
       "tick": "12-09",
       "commit": "943ed9d79",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -33933,7 +33917,6 @@
       "label": "2026-12-10",
       "tick": "12-10",
       "commit": "de20933e6",
-      "version": "nanocodec 0.12.0",
       "codecs": [
        "av1",
        "av2",
@@ -34276,7 +34259,7 @@
       "label": "2026-12-11",
       "tick": "12-11",
       "commit": "a36cdea70",
-      "version": "nanocodec 0.12.0",
+      "version": "nanocodec 0.13.0",
       "codecs": [
        "av1",
        "av2",
@@ -34863,9 +34846,12 @@
    },
    "tracking_check": {
     "families": 64,
-    "median_offset": 0.4843264002032583,
+    "median_offset": 0.6815423316161606,
     "limit": 1.0,
-    "outside": {},
+    "outside": {
+     "nanocodec-h264@medium": -0.5160829686565211,
+     "nanocodec-h264@veryfast": -0.4301778776331582
+    },
     "offsets": {
      "kvazaar-superfast": -0.09708355986102113,
      "kvazaar-ultrafast": 0.02908089935197644,
@@ -34874,41 +34860,41 @@
      "libaom-av1-cpu8": 0.6943533800756487,
      "libvpx-vp9-cpu7": 0.09104155880268641,
      "libvpx-vp9-cpu9": 1.2134314918761646,
-     "nanocodec-av1@fast": 1.1227251700667935,
-     "nanocodec-av1@faster": 0.7121845071474624,
-     "nanocodec-av1@medium": 0.45658199245737663,
-     "nanocodec-av1@slow": 0.9138481537268106,
-     "nanocodec-av1@slower": 0.5389471225903719,
-     "nanocodec-av1@veryfast": 0.2544928584720605,
-     "nanocodec-av2@fast": 0.4306391769798026,
-     "nanocodec-av2@faster": 0.167997597689574,
-     "nanocodec-av2@medium": 0.6084685195325505,
-     "nanocodec-av2@slow": 0.4419799856030764,
-     "nanocodec-av2@slower": 0.3827533264907004,
-     "nanocodec-h264@fast": 0.3103813540414482,
-     "nanocodec-h264@faster": 0.5045547397286212,
-     "nanocodec-h264@medium": 0.019559256330301977,
-     "nanocodec-h264@slow": 0.10770176906851603,
-     "nanocodec-h264@slower": 0.07377203110168828,
-     "nanocodec-h264@veryfast": 0.33367721802496497,
-     "nanocodec-hevc@fast": 0.5160448100892161,
-     "nanocodec-hevc@faster": 0.010916992571022632,
-     "nanocodec-hevc@medium": 0.6461051742224448,
-     "nanocodec-hevc@slow": 0.7291105974915126,
-     "nanocodec-hevc@slower": 0.5318250868505459,
-     "nanocodec-hevc@veryslow": 0.33982302744433923,
-     "nanocodec-vp9@fast": 0.21413003030152922,
-     "nanocodec-vp9@faster": 0.3722207097234822,
-     "nanocodec-vp9@medium": 0.5293134589610595,
-     "nanocodec-vp9@slow": 0.5365224911105813,
-     "nanocodec-vp9@slower": 0.3175642269735306,
-     "nanocodec-vp9@veryfast": 0.5445127046594678,
-     "nanocodec-vvc@fast": 0.9585417413343507,
-     "nanocodec-vvc@faster": 0.7624046844346601,
-     "nanocodec-vvc@medium": 1.0245989420575299,
-     "nanocodec-vvc@slow": 0.9816632649187866,
-     "nanocodec-vvc@slower": 0.6233549672078027,
-     "nanocodec-vvc@veryslow": 0.4653907799959711,
+     "nanocodec-av1@fast": 0.7771513362370506,
+     "nanocodec-av1@faster": 1.0285857224224593,
+     "nanocodec-av1@medium": 0.6879041154625227,
+     "nanocodec-av1@slow": 0.9006495138537574,
+     "nanocodec-av1@slower": 0.7929162677691579,
+     "nanocodec-av1@veryfast": 0.8397275690041219,
+     "nanocodec-av2@fast": 0.8197061260583212,
+     "nanocodec-av2@faster": 0.6265834749672905,
+     "nanocodec-av2@medium": 0.6751805477697985,
+     "nanocodec-av2@slow": 0.8039936573045097,
+     "nanocodec-av2@slower": 0.7423647010294587,
+     "nanocodec-h264@fast": 0.018551516768126497,
+     "nanocodec-h264@faster": -0.10878881790303296,
+     "nanocodec-h264@medium": -0.5160829686565211,
+     "nanocodec-h264@slow": -0.20440488404605262,
+     "nanocodec-h264@slower": -0.1234942418416729,
+     "nanocodec-h264@veryfast": -0.4301778776331582,
+     "nanocodec-hevc@fast": 1.0424475022783923,
+     "nanocodec-hevc@faster": 0.33601116089298344,
+     "nanocodec-hevc@medium": 0.9575250878958315,
+     "nanocodec-hevc@slow": 1.0066282931535468,
+     "nanocodec-hevc@slower": 0.8958871426153152,
+     "nanocodec-hevc@veryslow": 0.9566330536449357,
+     "nanocodec-vp9@fast": 0.8820568842670973,
+     "nanocodec-vp9@faster": 0.2828407710501679,
+     "nanocodec-vp9@medium": 0.7988744995883081,
+     "nanocodec-vp9@slow": 0.7452429908249911,
+     "nanocodec-vp9@slower": 1.0945421390717414,
+     "nanocodec-vp9@veryfast": 0.49505422575075997,
+     "nanocodec-vvc@fast": 0.860423536560095,
+     "nanocodec-vvc@faster": 0.6919470415768814,
+     "nanocodec-vvc@medium": 0.7051163546137147,
+     "nanocodec-vvc@slow": 0.8868785204640446,
+     "nanocodec-vvc@slower": 0.9028455467983179,
+     "nanocodec-vvc@veryslow": 0.9860838575133002,
      "openh264-baseline": 0.3842108172084977,
      "openh264-baseline~cabac": -0.23015328720149597,
      "svtav1-m10": 0.8247741946480689,
@@ -34933,7 +34919,7 @@
      "x265-veryfast": 0.21443451518045897
     },
     "front_same": true,
-    "passed": true,
+    "passed": false,
     "subset_clips": 42,
     "full_clips": 128
    }
@@ -34942,11 +34928,3454 @@
  "missing": [],
  "clip_sets": {
   "fast": "fast subset (30 clips of \"ours\"), every day",
+  "ours": "\"ours\" held-out set, 97 clips",
   "vc1k": "VC-1K, all 100 clips (its 9 in-sample clips included)",
   "aomctc": "AOM-CTC, 34 clips (its 12 low-delay clips are in-sample)"
  },
  "fast_set": "fast",
  "set_views": {
+  "ours": {
+   "c8i": {
+    "source": "history-full-ours-c8i.json",
+    "procedure": "BP-4.0",
+    "view_clips": 137,
+    "common_clips": 128,
+    "zero_line": {
+     "psnr_yuv": "x264-medium~psnr",
+     "ms_ssim": "x264-medium~ssim",
+     "vmaf_v1": "x264-medium~psnr",
+     "j": "x264-medium~psnr"
+    },
+    "series": {
+     "k150": [
+      {
+       "id": "2026-11-26",
+       "label": "2026-11-26",
+       "tick": "11-26",
+       "commit": "23c962d8b",
+       "version": "nanocodec 0.6.0",
+       "codecs": [
+        "av1",
+        "av2",
+        "h264",
+        "hevc",
+        "vp9",
+        "vvc"
+       ],
+       "rungs": {
+        "av1": [
+         "fast",
+         "faster",
+         "medium",
+         "slow",
+         "slower",
+         "veryfast"
+        ],
+        "av2": [
+         "fast",
+         "faster",
+         "medium",
+         "slow",
+         "slower"
+        ],
+        "h264": [
+         "fast",
+         "faster",
+         "medium",
+         "slow",
+         "slower",
+         "veryfast"
+        ],
+        "hevc": [
+         "fast",
+         "faster",
+         "medium",
+         "slow",
+         "slower",
+         "veryslow"
+        ],
+        "vp9": [
+         "fast",
+         "faster",
+         "medium",
+         "slow",
+         "slower",
+         "veryfast"
+        ],
+        "vvc": [
+         "fast",
+         "faster",
+         "medium",
+         "slow",
+         "slower",
+         "veryslow"
+        ]
+       },
+       "caption": [
+        "The BP-4 benchmark build: the build the main results pages measure."
+       ],
+       "view": {
+        "clips": 92,
+        "values": {
+         "av1@fast": {
+          "j": -25.627744514997016,
+          "low": -28.327749466486303,
+          "high": -22.72327504734235,
+          "speed": 135.74035029146484,
+          "clips": 92
+         },
+         "av1@faster": {
+          "j": -24.188358989163568,
+          "low": -28.09920349068043,
+          "high": -20.038177175101403,
+          "speed": 161.66846161585295,
+          "clips": 92
+         },
+         "av1@medium": {
+          "j": -30.87394456096514,
+          "low": -33.46925891248676,
+          "high": -28.267273389558596,
+          "speed": 91.01897818144955,
+          "clips": 92
+         },
+         "av1@slow": {
+          "j": -33.98841833426513,
+          "low": -36.506915421500764,
+          "high": -31.36397345766595,
+          "speed": 59.20157393227813,
+          "clips": 92
+         },
+         "av1@slower": {
+          "j": -37.50928881431073,
+          "low": -40.14667157169587,
+          "high": -34.88406546231517,
+          "speed": 29.38871658416018,
+          "clips": 92
+         },
+         "av1@veryfast": {
+          "j": -14.635410311020935,
+          "low": -19.231415643818337,
+          "high": -9.603734653799474,
+          "speed": 212.457998254429,
+          "clips": 92
+         },
+         "av2@fast": {
+          "j": -31.966164275384312,
+          "low": -35.11134999491144,
+          "high": -28.5835811104575,
+          "speed": 93.82390211026019,
+          "clips": 92
+         },
+         "av2@faster": {
+          "j": -25.636157553151058,
+          "low": -29.319190265987654,
+          "high": -21.791898217002082,
+          "speed": 137.3526186126033,
+          "clips": 92
+         },
+         "av2@medium": {
+          "j": -34.71095971475013,
+          "low": -37.37839416142206,
+          "high": -31.878562715457065,
+          "speed": 74.4800000447101,
+          "clips": 92
+         },
+         "av2@slow": {
+          "j": -35.69396737140031,
+          "low": -38.35733631055045,
+          "high": -32.87904396240214,
+          "speed": 58.837192805806104,
+          "clips": 92
+         },
+         "av2@slower": {
+          "j": -41.542350298106754,
+          "low": -44.11335160106359,
+          "high": -38.800507300257465,
+          "speed": 10.27999022233249,
+          "clips": 92
+         },
+         "h264@fast": {
+          "j": -3.639973946507548,
+          "low": -8.041381594367609,
+          "high": 0.8982380474729946,
+          "speed": 182.7525647802623,
+          "clips": 92
+         },
+         "h264@faster": {
+          "j": 4.4711258076646745,
+          "low": -0.3990950578957474,
+          "high": 9.462916046916616,
+          "speed": 252.09714261649066,
+          "clips": 92
+         },
+         "h264@medium": {
+          "j": -10.790810829583537,
+          "low": -14.909906848029122,
+          "high": -6.606505725599329,
+          "speed": 135.74671980842717,
+          "clips": 92
+         },
+         "h264@slow": {
+          "j": -14.167814773217202,
+          "low": -18.018846794870246,
+          "high": -10.168869496527682,
+          "speed": 99.39346570248846,
+          "clips": 92
+         },
+         "h264@slower": {
+          "j": -16.007566427815302,
+          "low": -19.81461380318165,
+          "high": -12.054266141604586,
+          "speed": 54.5097793997581,
+          "clips": 92
+         },
+         "h264@veryfast": {
+          "j": 10.231534236945214,
+          "low": 5.3729709181983685,
+          "high": 15.142619990312953,
+          "speed": 285.32325773448423,
+          "clips": 92
+         },
+         "hevc@fast": {
+          "j": -27.066875514122096,
+          "low": -30.173894717199868,
+          "high": -23.81835243536237,
+          "speed": 134.3235092265262,
+          "clips": 92
+         },
+         "hevc@faster": {
+          "j": -16.464329922906504,
+          "low": -20.25240398590068,
+          "high": -12.48650373886336,
+          "speed": 196.78013865801194,
+          "clips": 92
+         },
+         "hevc@medium": {
+          "j": -30.202485763493648,
+          "low": -33.122963486391164,
+          "high": -27.191611913630776,
+          "speed": 96.36305505707598,
+          "clips": 92
+         },
+         "hevc@slow": {
+          "j": -32.770835844235755,
+          "low": -35.64730596359084,
+          "high": -29.76807941262949,
+          "speed": 70.65981297871504,
+          "clips": 92
+         },
+         "hevc@slower": {
+          "j": -34.506626161300204,
+          "low": -37.29717844335747,
+          "high": -31.68109799899993,
+          "speed": 43.51987589917193,
+          "clips": 92
+         },
+         "hevc@veryslow": {
+          "j": -39.3857820029218,
+          "low": -41.8597123803567,
+          "high": -36.865364486087834,
+          "speed": 21.639053565189396,
+          "clips": 92
+         },
+         "vp9@fast": {
+          "j": -21.05257018264517,
+          "low": -24.361114627100143,
+          "high": -17.5293419742905,
+          "speed": 131.7870581712147,
+          "clips": 92
+         },
+         "vp9@faster": {
+          "j": -16.415220243393353,
+          "low": -19.857976049672565,
+          "high": -12.785675973387315,
+          "speed": 177.22029226468868,
+          "clips": 92
+         },
+         "vp9@medium": {
+          "j": -29.06310399330038,
+          "low": -31.872631206768,
+          "high": -26.116280389327706,
+          "speed": 77.79165618403471,
+          "clips": 92
+         },
+         "vp9@slow": {
+          "j": -31.95687728035021,
+          "low": -34.68490038480756,
+          "high": -29.142088308700064,
+          "speed": 55.56479520530552,
+          "clips": 92
+         },
+         "vp9@slower": {
+          "j": -35.863116591093366,
+          "low": -38.605570358313855,
+          "high": -33.03889503421368,
+          "speed": 25.63436517672608,
+          "clips": 92
+         },
+         "vp9@veryfast": {
+          "j": -10.842877813367133,
+          "low": -15.150241927948285,
+          "high": -6.519282286614484,
+          "speed": 212.57295061982913,
+          "clips": 92
+         },
+         "vvc@fast": {
+          "j": -30.1889346028159,
+          "low": -33.14742180094446,
+          "high": -27.12325582154669,
+          "speed": 85.59829167464726,
+          "clips": 92
+         },
+         "vvc@faster": {
+          "j": -27.766965367935466,
+          "low": -30.98563262343393,
+          "high": -24.4799333422051,
+          "speed": 115.92778744151188,
+          "clips": 92
+         },
+         "vvc@medium": {
+          "j": -36.31755978407324,
+          "low": -39.04878869622223,
+          "high": -33.326711390913275,
+          "speed": 57.614499051555384,
+          "clips": 92
+         },
+         "vvc@slow": {
+          "j": -38.087111455002606,
+          "low": -40.82304631820984,
+          "high": -35.21628909101623,
+          "speed": 43.483357503074195,
+          "clips": 92
+         },
+         "vvc@slower": {
+          "j": -40.79662791335706,
+          "low": -43.0282981839722,
+          "high": -38.51507226325015,
+          "speed": 29.247276612403713,
+          "clips": 92
+         },
+         "vvc@veryslow": {
+          "j": -42.86313174298384,
+          "low": -45.08749578705819,
+          "high": -40.5598199565315,
+          "speed": 18.815034270850983,
+          "clips": 92
+         }
+        },
+        "compliance": [
+         {
+          "label": "worst buffer peak at its own rate",
+          "value": "2.938 buffers"
+         },
+         {
+          "label": "worst buffer peak at the target rate",
+          "value": "1.011 buffers"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (own rate)",
+          "value": "41.69%"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (target rate)",
+          "value": "1.09%"
+         },
+         {
+          "label": "achieved / target rate, lowest family mean",
+          "value": "0.966"
+         },
+         {
+          "label": "achieved / target rate, highest family mean",
+          "value": "0.989"
+         }
+        ]
+       }
+      },
+      {
+       "id": "2026-12-09",
+       "label": "2026-12-09",
+       "tick": "12-09",
+       "commit": "943ed9d79",
+       "codecs": [
+        "av1",
+        "av2",
+        "h264",
+        "hevc",
+        "vp9",
+        "vvc"
+       ],
+       "rungs": {
+        "av1": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "av2": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow"
+        ],
+        "h264": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "hevc": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryslow"
+        ],
+        "vp9": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "vvc": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryslow"
+        ]
+       },
+       "caption": [
+        "The PGO build of main at 943ed9d79 (not a release)."
+       ],
+       "view": {
+        "clips": 92,
+        "values": {
+         "av1@faster": {
+          "j": -24.381270818477724,
+          "low": -28.406262320393022,
+          "high": -20.102401882568007,
+          "speed": 187.54434702852868,
+          "clips": 92
+         },
+         "av1@fast": {
+          "j": -27.827405015033136,
+          "low": -30.55897673044079,
+          "high": -24.894737877329053,
+          "speed": 143.7225295420324,
+          "clips": 92
+         },
+         "av1@medium": {
+          "j": -34.6385749818667,
+          "low": -37.195803981351595,
+          "high": -32.03042309876599,
+          "speed": 90.52017884346776,
+          "clips": 92
+         },
+         "av1@slower": {
+          "j": -40.91831630355397,
+          "low": -43.41724734327081,
+          "high": -38.26196155473149,
+          "speed": 28.907315092080967,
+          "clips": 92
+         },
+         "av1@slow": {
+          "j": -38.037556241803294,
+          "low": -40.48512279036194,
+          "high": -35.44713544886187,
+          "speed": 55.89415267411981,
+          "clips": 92
+         },
+         "av1@veryfast": {
+          "j": -14.409600510703163,
+          "low": -19.414720370570137,
+          "high": -9.316608233195586,
+          "speed": 247.3631522057891,
+          "clips": 92
+         },
+         "av2@faster": {
+          "j": -26.61139646833572,
+          "low": -30.155109813197857,
+          "high": -22.92265378219903,
+          "speed": 147.3825236880999,
+          "clips": 92
+         },
+         "av2@fast": {
+          "j": -32.399397011493924,
+          "low": -35.38596800578362,
+          "high": -29.343598541199214,
+          "speed": 99.4435381386642,
+          "clips": 92
+         },
+         "av2@medium": {
+          "j": -35.77032224909505,
+          "low": -38.28695354623433,
+          "high": -33.122980527263735,
+          "speed": 78.50155889693147,
+          "clips": 92
+         },
+         "av2@slower": {
+          "j": -43.03010127175302,
+          "low": -45.45385573266918,
+          "high": -40.450773770962854,
+          "speed": 10.847887550072823,
+          "clips": 92
+         },
+         "av2@slow": {
+          "j": -38.65369047541958,
+          "low": -41.23955696417251,
+          "high": -36.064624816328305,
+          "speed": 55.37726625251509,
+          "clips": 92
+         },
+         "h264@faster": {
+          "j": -3.701859806559768,
+          "low": -8.609106121676827,
+          "high": 1.412706459526684,
+          "speed": 274.0214440668577,
+          "clips": 92
+         },
+         "h264@fast": {
+          "j": -7.403780136607918,
+          "low": -12.110050575169025,
+          "high": -2.5830747557394726,
+          "speed": 212.8378456895998,
+          "clips": 92
+         },
+         "h264@medium": {
+          "j": -14.062771430803705,
+          "low": -18.32351995706282,
+          "high": -9.481240621244426,
+          "speed": 158.69425556194545,
+          "clips": 92
+         },
+         "h264@slower": {
+          "j": -15.963211874944017,
+          "low": -20.0153131553726,
+          "high": -11.818392574726303,
+          "speed": 100.7029223724514,
+          "clips": 92
+         },
+         "h264@slow": {
+          "j": -16.45682239057598,
+          "low": -20.543586954574742,
+          "high": -12.277665006446057,
+          "speed": 124.40993569783662,
+          "clips": 92
+         },
+         "h264@veryfast": {
+          "j": -1.6712902876543634,
+          "low": -6.8137006162248355,
+          "high": 3.6714908918498814,
+          "speed": 297.9867276400724,
+          "clips": 92
+         },
+         "hevc@faster": {
+          "j": -20.51209869245925,
+          "low": -24.09346507163023,
+          "high": -16.698418731832422,
+          "speed": 215.1819628565869,
+          "clips": 92
+         },
+         "hevc@fast": {
+          "j": -29.58442431238747,
+          "low": -32.6328749319267,
+          "high": -26.455004745668308,
+          "speed": 148.91561939812425,
+          "clips": 92
+         },
+         "hevc@medium": {
+          "j": -33.40733494383489,
+          "low": -35.97821317100656,
+          "high": -30.686868172856148,
+          "speed": 98.27593298915737,
+          "clips": 92
+         },
+         "hevc@slower": {
+          "j": -38.19362576656701,
+          "low": -40.578512603305164,
+          "high": -35.695265702799205,
+          "speed": 43.11212019077253,
+          "clips": 92
+         },
+         "hevc@slow": {
+          "j": -36.255827911460436,
+          "low": -38.80654223421204,
+          "high": -33.71261748588233,
+          "speed": 72.1448972980269,
+          "clips": 92
+         },
+         "hevc@veryslow": {
+          "j": -41.12107138174689,
+          "low": -43.59324522196482,
+          "high": -38.6626276639114,
+          "speed": 24.207264247755457,
+          "clips": 92
+         },
+         "vp9@faster": {
+          "j": -18.338511988068884,
+          "low": -21.64967669913616,
+          "high": -14.980124074243337,
+          "speed": 192.97303054842132,
+          "clips": 92
+         },
+         "vp9@fast": {
+          "j": -25.077245557553347,
+          "low": -27.802949129178895,
+          "high": -22.3611825256574,
+          "speed": 127.26131504235279,
+          "clips": 92
+         },
+         "vp9@medium": {
+          "j": -29.463691656108672,
+          "low": -32.14602460164303,
+          "high": -26.73836612970493,
+          "speed": 90.14968126565326,
+          "clips": 92
+         },
+         "vp9@slower": {
+          "j": -36.4306109844822,
+          "low": -39.17957246671547,
+          "high": -33.70313628579111,
+          "speed": 28.689282460178454,
+          "clips": 92
+         },
+         "vp9@slow": {
+          "j": -32.59468780902196,
+          "low": -35.146864462479414,
+          "high": -30.014728361431736,
+          "speed": 62.999998147262474,
+          "clips": 92
+         },
+         "vp9@veryfast": {
+          "j": -13.197885236593523,
+          "low": -17.069443584640588,
+          "high": -9.151325605225312,
+          "speed": 220.8063815095985,
+          "clips": 92
+         },
+         "vvc@faster": {
+          "j": -29.744553410263148,
+          "low": -32.93557342390454,
+          "high": -26.478883328535957,
+          "speed": 111.48532917963351,
+          "clips": 92
+         },
+         "vvc@fast": {
+          "j": -31.952380917493038,
+          "low": -34.828533990655316,
+          "high": -28.806412068498776,
+          "speed": 83.10120089471204,
+          "clips": 92
+         },
+         "vvc@medium": {
+          "j": -37.78216756665515,
+          "low": -40.38476641881418,
+          "high": -35.157472350270915,
+          "speed": 57.98202599240208,
+          "clips": 92
+         },
+         "vvc@slower": {
+          "j": -42.4905847195806,
+          "low": -44.72288340933291,
+          "high": -40.18626770755252,
+          "speed": 28.58617689915508,
+          "clips": 92
+         },
+         "vvc@slow": {
+          "j": -40.78827019235587,
+          "low": -43.31702584508644,
+          "high": -38.21751354077727,
+          "speed": 39.85961658496771,
+          "clips": 92
+         },
+         "vvc@veryslow": {
+          "j": -44.328240569896664,
+          "low": -46.567461124614375,
+          "high": -42.00996392837988,
+          "speed": 18.83400349441998,
+          "clips": 92
+         }
+        },
+        "compliance": [
+         {
+          "label": "worst buffer peak at its own rate",
+          "value": "3.415 buffers"
+         },
+         {
+          "label": "worst buffer peak at the target rate",
+          "value": "1.000 buffers"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (own rate)",
+          "value": "40.11%"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (target rate)",
+          "value": "0.00%"
+         },
+         {
+          "label": "achieved / target rate, lowest family mean",
+          "value": "0.969"
+         },
+         {
+          "label": "achieved / target rate, highest family mean",
+          "value": "0.987"
+         }
+        ]
+       }
+      },
+      {
+       "id": "2026-12-10",
+       "label": "2026-12-10",
+       "tick": "12-10",
+       "commit": "de20933e6",
+       "codecs": [
+        "av1",
+        "av2",
+        "h264",
+        "hevc",
+        "vp9",
+        "vvc"
+       ],
+       "rungs": {
+        "av1": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "av2": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow"
+        ],
+        "h264": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "hevc": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryslow"
+        ],
+        "vp9": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "vvc": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryslow"
+        ]
+       },
+       "caption": [
+        "The PGO build of main at de20933e6 (not a release): the refitted structure chooser."
+       ],
+       "view": {
+        "clips": 92,
+        "values": {
+         "av1@faster": {
+          "j": -28.666656134354675,
+          "low": -31.965037619856517,
+          "high": -25.175101440719345,
+          "speed": 157.63329109073885,
+          "clips": 92
+         },
+         "av1@fast": {
+          "j": -29.476964052014708,
+          "low": -32.48668729916935,
+          "high": -26.264357702231976,
+          "speed": 136.46292522374875,
+          "clips": 92
+         },
+         "av1@medium": {
+          "j": -34.9807903010331,
+          "low": -37.57804768358221,
+          "high": -32.247294942342634,
+          "speed": 88.76852095560639,
+          "clips": 92
+         },
+         "av1@slower": {
+          "j": -40.15027127372958,
+          "low": -42.636480349358806,
+          "high": -37.583145845775725,
+          "speed": 27.252369875140754,
+          "clips": 92
+         },
+         "av1@slow": {
+          "j": -37.664867345754736,
+          "low": -40.28447612906704,
+          "high": -34.926355936014744,
+          "speed": 59.451656706931296,
+          "clips": 92
+         },
+         "av1@veryfast": {
+          "j": -19.390531100190536,
+          "low": -23.41180867114728,
+          "high": -14.97319439391413,
+          "speed": 220.04477299084039,
+          "clips": 92
+         },
+         "av2@faster": {
+          "j": -33.37690194098579,
+          "low": -36.282452568267246,
+          "high": -30.27674024477427,
+          "speed": 124.92604183897441,
+          "clips": 92
+         },
+         "av2@fast": {
+          "j": -35.727955825713764,
+          "low": -38.75357500315212,
+          "high": -32.553428074204284,
+          "speed": 94.87319684536574,
+          "clips": 92
+         },
+         "av2@medium": {
+          "j": -37.00139802334367,
+          "low": -39.67511024677101,
+          "high": -34.18239298823731,
+          "speed": 78.36301512840339,
+          "clips": 92
+         },
+         "av2@slower": {
+          "j": -43.22347620840033,
+          "low": -45.677687077563455,
+          "high": -40.62952336608878,
+          "speed": 10.437797666133552,
+          "clips": 92
+         },
+         "av2@slow": {
+          "j": -39.5144580256486,
+          "low": -42.167995119485916,
+          "high": -36.688663240215085,
+          "speed": 54.73095239771099,
+          "clips": 92
+         },
+         "h264@faster": {
+          "j": -4.797295544184601,
+          "low": -9.720741594197998,
+          "high": 0.17936950793985768,
+          "speed": 261.87940954634206,
+          "clips": 92
+         },
+         "h264@fast": {
+          "j": -7.840008933679224,
+          "low": -12.684953838177874,
+          "high": -2.9668191919883267,
+          "speed": 212.72124684181765,
+          "clips": 92
+         },
+         "h264@medium": {
+          "j": -14.361346497270535,
+          "low": -18.668475800294306,
+          "high": -9.856408819650095,
+          "speed": 155.12572511010455,
+          "clips": 92
+         },
+         "h264@slower": {
+          "j": -17.487030582044223,
+          "low": -21.53992978858991,
+          "high": -13.329884502888776,
+          "speed": 73.69183350644451,
+          "clips": 92
+         },
+         "h264@slow": {
+          "j": -17.061913633912155,
+          "low": -21.162117974327042,
+          "high": -12.916411240071412,
+          "speed": 122.14073996473734,
+          "clips": 92
+         },
+         "h264@veryfast": {
+          "j": -2.1306296030598135,
+          "low": -7.289339776251399,
+          "high": 3.3326544327305947,
+          "speed": 288.84424793142404,
+          "clips": 92
+         },
+         "hevc@faster": {
+          "j": -21.74227190828312,
+          "low": -25.66199447939329,
+          "high": -17.597955203059566,
+          "speed": 207.9094388210127,
+          "clips": 92
+         },
+         "hevc@fast": {
+          "j": -30.985195835357406,
+          "low": -34.32543161701233,
+          "high": -27.587498080238877,
+          "speed": 142.95474109399842,
+          "clips": 92
+         },
+         "hevc@medium": {
+          "j": -34.3721882719622,
+          "low": -37.21652247053143,
+          "high": -31.468740051937843,
+          "speed": 99.02861341211154,
+          "clips": 92
+         },
+         "hevc@slower": {
+          "j": -38.951977212367424,
+          "low": -41.58536478233485,
+          "high": -36.24867224464955,
+          "speed": 44.36769077160452,
+          "clips": 92
+         },
+         "hevc@slow": {
+          "j": -36.45809617179082,
+          "low": -39.177947683621504,
+          "high": -33.70272458318201,
+          "speed": 72.231115063031,
+          "clips": 92
+         },
+         "hevc@veryslow": {
+          "j": -40.671681052930694,
+          "low": -43.10345032643212,
+          "high": -38.20349993004435,
+          "speed": 23.95455890539438,
+          "clips": 92
+         },
+         "vp9@faster": {
+          "j": -19.047708534256678,
+          "low": -22.482141570148976,
+          "high": -15.450356280081348,
+          "speed": 182.75284225771028,
+          "clips": 92
+         },
+         "vp9@fast": {
+          "j": -26.14435243012043,
+          "low": -29.070613783761928,
+          "high": -23.039728008634228,
+          "speed": 130.00483113010208,
+          "clips": 92
+         },
+         "vp9@medium": {
+          "j": -30.1597000648119,
+          "low": -33.13569699775146,
+          "high": -27.09148050454938,
+          "speed": 94.48621473103223,
+          "clips": 92
+         },
+         "vp9@slower": {
+          "j": -36.19245662889614,
+          "low": -38.889275258789105,
+          "high": -33.444969257968815,
+          "speed": 29.79505910628559,
+          "clips": 92
+         },
+         "vp9@slow": {
+          "j": -32.83931750286905,
+          "low": -35.70888645012522,
+          "high": -29.974997130956126,
+          "speed": 68.50583349643829,
+          "clips": 92
+         },
+         "vp9@veryfast": {
+          "j": -15.14600360080024,
+          "low": -18.971531746054872,
+          "high": -11.084455329094212,
+          "speed": 216.21833896769408,
+          "clips": 92
+         },
+         "vvc@faster": {
+          "j": -30.033723166441007,
+          "low": -33.28273785818874,
+          "high": -26.54449891273491,
+          "speed": 111.19904284924063,
+          "clips": 92
+         },
+         "vvc@fast": {
+          "j": -32.32291725829605,
+          "low": -35.51983959178975,
+          "high": -28.94695559229729,
+          "speed": 83.02424841952268,
+          "clips": 92
+         },
+         "vvc@medium": {
+          "j": -38.432923543721984,
+          "low": -41.23380127919059,
+          "high": -35.653144419528694,
+          "speed": 57.847905143848386,
+          "clips": 92
+         },
+         "vvc@slower": {
+          "j": -43.332391545249415,
+          "low": -45.68004542925371,
+          "high": -40.818309058197855,
+          "speed": 29.4460138152678,
+          "clips": 92
+         },
+         "vvc@slow": {
+          "j": -41.494896007873706,
+          "low": -44.11960664863375,
+          "high": -38.68238136368452,
+          "speed": 39.901361481016146,
+          "clips": 92
+         },
+         "vvc@veryslow": {
+          "j": -44.37865426950769,
+          "low": -46.6928330604328,
+          "high": -41.96436178961166,
+          "speed": 19.135688097457486,
+          "clips": 92
+         }
+        },
+        "compliance": [
+         {
+          "label": "worst buffer peak at its own rate",
+          "value": "2.391 buffers"
+         },
+         {
+          "label": "worst buffer peak at the target rate",
+          "value": "1.000 buffers"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (own rate)",
+          "value": "39.24%"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (target rate)",
+          "value": "0.00%"
+         },
+         {
+          "label": "achieved / target rate, lowest family mean",
+          "value": "0.967"
+         },
+         {
+          "label": "achieved / target rate, highest family mean",
+          "value": "0.982"
+         }
+        ]
+       }
+      },
+      {
+       "id": "2026-12-11",
+       "label": "2026-12-11",
+       "tick": "12-11",
+       "commit": "a36cdea70",
+       "version": "nanocodec 0.13.0",
+       "codecs": [
+        "av1",
+        "av2",
+        "h264",
+        "hevc",
+        "vp9",
+        "vvc"
+       ],
+       "rungs": {
+        "av1": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "av2": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow"
+        ],
+        "h264": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "hevc": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryslow"
+        ],
+        "vp9": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "vvc": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryslow"
+        ]
+       },
+       "caption": [
+        "The PGO build of main at a36cdea70 (not a release): de20933e6's structure table restored and the slowest-rung second reference."
+       ],
+       "view": {
+        "clips": 92,
+        "values": {
+         "av1@faster": {
+          "j": -28.666656134354675,
+          "low": -32.071283153753996,
+          "high": -25.123648796474352,
+          "speed": 158.58247972063498,
+          "clips": 92
+         },
+         "av1@fast": {
+          "j": -29.476964052014708,
+          "low": -32.51715449531843,
+          "high": -26.324365053816027,
+          "speed": 136.5382625020811,
+          "clips": 92
+         },
+         "av1@medium": {
+          "j": -34.9807903010331,
+          "low": -37.6099775550877,
+          "high": -32.21913703178056,
+          "speed": 88.67333319896326,
+          "clips": 92
+         },
+         "av1@slower": {
+          "j": -39.431565213358425,
+          "low": -41.94766705406955,
+          "high": -36.85750520572828,
+          "speed": 30.93008025320356,
+          "clips": 92
+         },
+         "av1@slow": {
+          "j": -37.664867345754736,
+          "low": -40.24880075617319,
+          "high": -34.96476987313102,
+          "speed": 59.22759169367043,
+          "clips": 92
+         },
+         "av1@veryfast": {
+          "j": -19.390531100190536,
+          "low": -23.5702851082773,
+          "high": -14.904676528397893,
+          "speed": 220.71781787369304,
+          "clips": 92
+         },
+         "av2@faster": {
+          "j": -33.37690194098579,
+          "low": -36.262026243152704,
+          "high": -30.334060536985152,
+          "speed": 125.15350864868363,
+          "clips": 92
+         },
+         "av2@fast": {
+          "j": -35.727955825713764,
+          "low": -38.78519448591811,
+          "high": -32.5384573321293,
+          "speed": 95.2932853900807,
+          "clips": 92
+         },
+         "av2@medium": {
+          "j": -37.00139802334367,
+          "low": -39.69145979292502,
+          "high": -34.216089751503084,
+          "speed": 78.59940016618525,
+          "clips": 92
+         },
+         "av2@slower": {
+          "j": -43.16497936197769,
+          "low": -45.63915658477179,
+          "high": -40.5025237011824,
+          "speed": 10.927148069605554,
+          "clips": 92
+         },
+         "av2@slow": {
+          "j": -39.5144580256486,
+          "low": -42.218671867966684,
+          "high": -36.71155210529293,
+          "speed": 54.56249917439256,
+          "clips": 92
+         },
+         "h264@faster": {
+          "j": -4.797295544184601,
+          "low": -9.53593971439158,
+          "high": 0.22742838449753178,
+          "speed": 262.1958961166727,
+          "clips": 92
+         },
+         "h264@fast": {
+          "j": -7.840008933679224,
+          "low": -12.561893627887358,
+          "high": -2.9719798910232744,
+          "speed": 211.40817854155733,
+          "clips": 92
+         },
+         "h264@medium": {
+          "j": -14.361346497270535,
+          "low": -18.70422986005939,
+          "high": -9.92564348296215,
+          "speed": 153.93499963885242,
+          "clips": 92
+         },
+         "h264@slower": {
+          "j": -16.414853639557375,
+          "low": -20.371437554628486,
+          "high": -12.285280793490498,
+          "speed": 94.67750874435225,
+          "clips": 92
+         },
+         "h264@slow": {
+          "j": -17.061913633912155,
+          "low": -21.139570328603668,
+          "high": -12.955204681638834,
+          "speed": 121.07535389968614,
+          "clips": 92
+         },
+         "h264@veryfast": {
+          "j": -2.1306296030598135,
+          "low": -7.303825863398313,
+          "high": 3.25034838880513,
+          "speed": 286.9196880155054,
+          "clips": 92
+         },
+         "hevc@faster": {
+          "j": -21.74227190828312,
+          "low": -25.666153370979632,
+          "high": -17.682362071780442,
+          "speed": 207.09978485948164,
+          "clips": 92
+         },
+         "hevc@fast": {
+          "j": -30.985195835357406,
+          "low": -34.22471544179617,
+          "high": -27.59483636131496,
+          "speed": 142.99020454671407,
+          "clips": 92
+         },
+         "hevc@medium": {
+          "j": -34.3721882719622,
+          "low": -37.14749771350414,
+          "high": -31.49956721485575,
+          "speed": 99.0078244628115,
+          "clips": 92
+         },
+         "hevc@slower": {
+          "j": -38.951977212367424,
+          "low": -41.589326858883624,
+          "high": -36.28106723663205,
+          "speed": 44.42220783021857,
+          "clips": 92
+         },
+         "hevc@slow": {
+          "j": -36.45809617179082,
+          "low": -39.24437642736809,
+          "high": -33.61954053622296,
+          "speed": 72.23810832686326,
+          "clips": 92
+         },
+         "hevc@veryslow": {
+          "j": -40.250514997983046,
+          "low": -42.67059534232327,
+          "high": -37.7228941737594,
+          "speed": 28.39329968622869,
+          "clips": 92
+         },
+         "vp9@faster": {
+          "j": -19.047708534256678,
+          "low": -22.411167783178694,
+          "high": -15.58893257970598,
+          "speed": 183.12200463092427,
+          "clips": 92
+         },
+         "vp9@fast": {
+          "j": -26.14435243012043,
+          "low": -29.062309801033255,
+          "high": -23.097884436768197,
+          "speed": 129.7081071897932,
+          "clips": 92
+         },
+         "vp9@medium": {
+          "j": -30.1597000648119,
+          "low": -33.07173067218924,
+          "high": -27.076464239359954,
+          "speed": 94.81992028821581,
+          "clips": 92
+         },
+         "vp9@slower": {
+          "j": -35.508205564753716,
+          "low": -38.17529570887499,
+          "high": -32.80168420509851,
+          "speed": 35.36228310941135,
+          "clips": 92
+         },
+         "vp9@slow": {
+          "j": -32.83931750286905,
+          "low": -35.601948338926235,
+          "high": -29.88464878180964,
+          "speed": 68.48056006793134,
+          "clips": 92
+         },
+         "vp9@veryfast": {
+          "j": -15.14600360080024,
+          "low": -18.990696783533682,
+          "high": -11.073559322438982,
+          "speed": 217.5511923823877,
+          "clips": 92
+         },
+         "vvc@faster": {
+          "j": -30.033723166441007,
+          "low": -33.41187104550418,
+          "high": -26.55827293865244,
+          "speed": 111.11452037002894,
+          "clips": 92
+         },
+         "vvc@fast": {
+          "j": -32.32291725829605,
+          "low": -35.437613112160776,
+          "high": -29.01601285344534,
+          "speed": 83.13210422733552,
+          "clips": 92
+         },
+         "vvc@medium": {
+          "j": -38.432923543721984,
+          "low": -41.17887405335298,
+          "high": -35.64684274624947,
+          "speed": 57.809620783964476,
+          "clips": 92
+         },
+         "vvc@slower": {
+          "j": -43.332391545249415,
+          "low": -45.71383246861317,
+          "high": -40.90289604023959,
+          "speed": 29.5488390116557,
+          "clips": 92
+         },
+         "vvc@slow": {
+          "j": -41.494896007873706,
+          "low": -44.139290959330744,
+          "high": -38.67385007381445,
+          "speed": 39.98766889106112,
+          "clips": 92
+         },
+         "vvc@veryslow": {
+          "j": -44.41199981837647,
+          "low": -46.75907006316068,
+          "high": -41.966873806055695,
+          "speed": 21.914065898124345,
+          "clips": 92
+         }
+        },
+        "compliance": [
+         {
+          "label": "worst buffer peak at its own rate",
+          "value": "2.391 buffers"
+         },
+         {
+          "label": "worst buffer peak at the target rate",
+          "value": "1.000 buffers"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (own rate)",
+          "value": "39.24%"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (target rate)",
+          "value": "0.00%"
+         },
+         {
+          "label": "achieved / target rate, lowest family mean",
+          "value": "0.967"
+         },
+         {
+          "label": "achieved / target rate, highest family mean",
+          "value": "0.982"
+         }
+        ]
+       }
+      }
+     ],
+     "k600": []
+    },
+    "references": {
+     "kvazaar-superfast": {
+      "j": -9.365174608027967,
+      "low": -13.612569940429703,
+      "high": -3.842535496850255,
+      "speed": 42.40029440393553,
+      "clips": 92,
+      "label": "Kvazaar superfast",
+      "owner": "Kvazaar"
+     },
+     "kvazaar-ultrafast": {
+      "j": 12.223872035728002,
+      "low": 6.440185637461133,
+      "high": 19.42459917588289,
+      "speed": 65.41568234650751,
+      "clips": 92,
+      "label": "Kvazaar ultrafast",
+      "owner": "Kvazaar"
+     },
+     "kvazaar-veryfast": {
+      "j": -13.669692767433542,
+      "low": -17.27814459499746,
+      "high": -9.437702053128671,
+      "speed": 38.38921891867426,
+      "clips": 92,
+      "label": "Kvazaar veryfast",
+      "owner": "Kvazaar"
+     },
+     "libaom-av1-cpu10": {
+      "j": -4.808172896699008,
+      "low": -7.603640963515043,
+      "high": -1.9117369644502689,
+      "speed": 128.59052488003218,
+      "clips": 92,
+      "label": "libaom rt 10",
+      "owner": "libaom"
+     },
+     "libaom-av1-cpu8": {
+      "j": -11.091579870113106,
+      "low": -13.620235264105421,
+      "high": -8.385992372181656,
+      "speed": 89.45825416982368,
+      "clips": 92,
+      "label": "libaom rt 8",
+      "owner": "libaom"
+     },
+     "libvpx-vp9-cpu7": {
+      "j": -0.03240413159911462,
+      "low": -3.6632549316670038,
+      "high": 3.700781755285488,
+      "speed": 110.72350705676433,
+      "clips": 92,
+      "label": "libvpx VP9 rt 7",
+      "owner": "libvpx"
+     },
+     "libvpx-vp9-cpu9": {
+      "j": 10.75775200383166,
+      "low": 6.856182664202022,
+      "high": 14.866393265934446,
+      "speed": 170.09523677960718,
+      "clips": 92,
+      "label": "libvpx VP9 rt 9",
+      "owner": "libvpx"
+     },
+     "openh264-baseline": {
+      "j": 62.441100137993956,
+      "low": 53.59940531964453,
+      "high": 71.96769461143487,
+      "speed": 342.3684088124291,
+      "clips": 92,
+      "label": "openh264 baseline",
+      "owner": "openh264"
+     },
+     "openh264-baseline~cabac": {
+      "j": 38.90585248343402,
+      "low": 32.63067504759434,
+      "high": 45.5100966199937,
+      "speed": 309.68401197362306,
+      "clips": 92,
+      "label": "openh264 baseline ~cabac",
+      "owner": "openh264"
+     },
+     "svtav1-m10": {
+      "j": -6.8439409786277965,
+      "low": -9.903797364707305,
+      "high": -3.654021520363733,
+      "speed": 134.3864825131056,
+      "clips": 92,
+      "label": "SVT-AV1 M10",
+      "owner": "SVT-AV1"
+     },
+     "svtav1-m11": {
+      "j": -9.138367612943162,
+      "low": -12.521824691875153,
+      "high": -5.662672564199413,
+      "speed": 185.04498496342057,
+      "clips": 92,
+      "label": "SVT-AV1 M11",
+      "owner": "SVT-AV1"
+     },
+     "svtav1-m12": {
+      "j": 0.5782504311117281,
+      "low": -2.7640721396016303,
+      "high": 4.043518346633731,
+      "speed": 215.14157812271594,
+      "clips": 92,
+      "label": "SVT-AV1 M12",
+      "owner": "SVT-AV1"
+     },
+     "svtav1-m13": {
+      "j": 4.430546142902384,
+      "low": 0.9556760360062058,
+      "high": 8.14531643706557,
+      "speed": 232.45363107950698,
+      "clips": 92,
+      "label": "SVT-AV1 M13",
+      "owner": "SVT-AV1"
+     },
+     "svtav1-m8": {
+      "j": -15.48372405789149,
+      "low": -17.995581516130574,
+      "high": -12.818186212626385,
+      "speed": 52.86459621260628,
+      "clips": 92,
+      "label": "SVT-AV1 M8",
+      "owner": "SVT-AV1"
+     },
+     "svtav1-m9": {
+      "j": -8.99325294839116,
+      "low": -11.835976597084409,
+      "high": -6.061486929499796,
+      "speed": 108.23770680406054,
+      "clips": 92,
+      "label": "SVT-AV1 M9",
+      "owner": "SVT-AV1"
+     },
+     "x264-fast": {
+      "j": 15.549096194569115,
+      "low": 13.109589432938428,
+      "high": 18.28221423332415,
+      "speed": 70.74953616994176,
+      "clips": 92,
+      "label": "x264 fast",
+      "owner": "x264"
+     },
+     "x264-faster": {
+      "j": 20.93081109734829,
+      "low": 18.472089530693886,
+      "high": 23.603910728215613,
+      "speed": 107.23801400817048,
+      "clips": 92,
+      "label": "x264 faster",
+      "owner": "x264"
+     },
+     "x264-medium": {
+      "j": 14.160571007630644,
+      "low": 11.743335500795418,
+      "high": 16.84044905517018,
+      "speed": 59.94044664284314,
+      "clips": 92,
+      "label": "x264 medium",
+      "owner": "x264"
+     },
+     "x264-superfast": {
+      "j": 35.77563071322592,
+      "low": 33.07509490257194,
+      "high": 38.66196057561595,
+      "speed": 231.53567097696546,
+      "clips": 92,
+      "label": "x264 superfast",
+      "owner": "x264"
+     },
+     "x264-ultrafast": {
+      "j": 104.58756237633618,
+      "low": 97.79946807161949,
+      "high": 111.50695928866085,
+      "speed": 395.76414175311294,
+      "clips": 92,
+      "label": "x264 ultrafast",
+      "owner": "x264"
+     },
+     "x264-veryfast": {
+      "j": 36.69385662984112,
+      "low": 33.66613804631371,
+      "high": 39.77969350851357,
+      "speed": 157.81099582466595,
+      "clips": 92,
+      "label": "x264 veryfast",
+      "owner": "x264"
+     },
+     "x265-fast": {
+      "j": -15.675887068938616,
+      "low": -18.230913871878197,
+      "high": -12.906954812734977,
+      "speed": 21.78575658754449,
+      "clips": 92,
+      "label": "x265 fast",
+      "owner": "x265"
+     },
+     "x265-faster": {
+      "j": -14.395359149967224,
+      "low": -16.924715790633567,
+      "high": -11.642949859028834,
+      "speed": 30.678271061037886,
+      "clips": 92,
+      "label": "x265 faster",
+      "owner": "x265"
+     },
+     "x265-medium": {
+      "j": -15.42463644394115,
+      "low": -18.067398650282378,
+      "high": -12.654146168196167,
+      "speed": 25.346795669097325,
+      "clips": 92,
+      "label": "x265 medium",
+      "owner": "x265"
+     },
+     "x265-superfast": {
+      "j": -10.06084386799421,
+      "low": -12.345209879656899,
+      "high": -7.561141747240087,
+      "speed": 39.94151837611742,
+      "clips": 92,
+      "label": "x265 superfast",
+      "owner": "x265"
+     },
+     "x265-ultrafast": {
+      "j": 5.789584442330961,
+      "low": 2.063998239762538,
+      "high": 9.6552720107219,
+      "speed": 56.261498144268835,
+      "clips": 92,
+      "label": "x265 ultrafast",
+      "owner": "x265"
+     },
+     "x265-veryfast": {
+      "j": -14.259267779681922,
+      "low": -16.811897473891797,
+      "high": -11.434824136225577,
+      "speed": 30.85713539128058,
+      "clips": 92,
+      "label": "x265 veryfast",
+      "owner": "x265"
+     }
+    },
+    "front_comparison": {
+     "days": [
+      "2026-11-26",
+      "2026-12-09",
+      "2026-12-10",
+      "2026-12-11"
+     ],
+     "codecs": {
+      "av1": {
+       "speed_range": [
+        30.93008025320356,
+        212.457998254429
+       ],
+       "j": {
+        "2026-11-26": -30.08952530640451,
+        "2026-12-09": -33.68223559472888,
+        "2026-12-10": -33.82707963453209,
+        "2026-12-11": -33.788760272111894
+       }
+      },
+      "av2": {
+       "speed_range": [
+        10.927148069605554,
+        124.92604183897441
+       ],
+       "j": {
+        "2026-11-26": -36.64365508909028,
+        "2026-12-09": -38.6986936743134,
+        "2026-12-10": -39.70687364557733,
+        "2026-12-11": -39.72413247386455
+       }
+      },
+      "h264": {
+       "speed_range": [
+        124.40993569783662,
+        285.32325773448423
+       ],
+       "j": {
+        "2026-11-26": -2.5017608561195397,
+        "2026-12-09": -10.114751311558317,
+        "2026-12-10": -10.326068976763096,
+        "2026-12-11": -10.23115520581
+       }
+      },
+      "hevc": {
+       "speed_range": [
+        28.39329968622869,
+        196.78013865801194
+       ],
+       "j": {
+        "2026-11-26": -30.595717393954406,
+        "2026-12-09": -34.44119356947713,
+        "2026-12-10": -35.03273690798338,
+        "2026-12-11": -35.03375062775007
+       }
+      },
+      "vp9": {
+       "speed_range": [
+        35.36228310941135,
+        212.57295061982913
+       ],
+       "j": {
+        "2026-11-26": -25.886137800028056,
+        "2026-12-09": -28.30012767165372,
+        "2026-12-10": -28.98382306389707,
+        "2026-12-11": -28.995484948317372
+       }
+      },
+      "vvc": {
+       "speed_range": [
+        21.914065898124345,
+        111.11452037002894
+       ],
+       "j": {
+        "2026-11-26": -36.24562044113977,
+        "2026-12-09": -37.895075127614554,
+        "2026-12-10": -38.496084175961386,
+        "2026-12-11": -38.5371259252367
+       }
+      }
+     },
+     "mean": {
+      "2026-11-26": -26.99373614778943,
+      "2026-12-09": -30.522012824890997,
+      "2026-12-10": -31.062111067452392,
+      "2026-12-11": -31.05173490884843
+     }
+    }
+   },
+   "c8g": {
+    "source": "history-full-ours-c8g.json",
+    "procedure": "BP-4.0",
+    "view_clips": 137,
+    "common_clips": 127,
+    "zero_line": {
+     "psnr_yuv": "x264-medium~psnr",
+     "ms_ssim": "x264-medium~ssim",
+     "vmaf_v1": "x264-medium~psnr",
+     "j": "x264-medium~psnr"
+    },
+    "series": {
+     "k150": [
+      {
+       "id": "2026-11-26",
+       "label": "2026-11-26",
+       "tick": "11-26",
+       "commit": "23c962d8b",
+       "version": "nanocodec 0.6.0",
+       "codecs": [
+        "av1",
+        "av2",
+        "h264",
+        "hevc",
+        "vp9",
+        "vvc"
+       ],
+       "rungs": {
+        "av1": [
+         "fast",
+         "faster",
+         "medium",
+         "slow",
+         "slower",
+         "veryfast"
+        ],
+        "av2": [
+         "fast",
+         "faster",
+         "medium",
+         "slow",
+         "slower"
+        ],
+        "h264": [
+         "fast",
+         "faster",
+         "medium",
+         "slow",
+         "slower",
+         "veryfast"
+        ],
+        "hevc": [
+         "fast",
+         "faster",
+         "medium",
+         "slow",
+         "slower",
+         "veryslow"
+        ],
+        "vp9": [
+         "fast",
+         "faster",
+         "medium",
+         "slow",
+         "slower",
+         "veryfast"
+        ],
+        "vvc": [
+         "fast",
+         "faster",
+         "medium",
+         "slow",
+         "slower",
+         "veryslow"
+        ]
+       },
+       "caption": [
+        "The BP-4 benchmark build: the build the main results pages measure."
+       ],
+       "view": {
+        "clips": 91,
+        "values": {
+         "av1@fast": {
+          "j": -25.511590249659342,
+          "low": -28.359573331600714,
+          "high": -22.61209267634274,
+          "speed": 110.89003626412632,
+          "clips": 91
+         },
+         "av1@faster": {
+          "j": -24.04327456968034,
+          "low": -27.989976658504478,
+          "high": -19.88963071224472,
+          "speed": 131.142880341027,
+          "clips": 91
+         },
+         "av1@medium": {
+          "j": -30.77017269011742,
+          "low": -33.372287339720614,
+          "high": -28.0205559367701,
+          "speed": 78.86641343033787,
+          "clips": 91
+         },
+         "av1@slow": {
+          "j": -33.852417323640694,
+          "low": -36.35817686088602,
+          "high": -31.163449472720217,
+          "speed": 52.0239685436791,
+          "clips": 91
+         },
+         "av1@slower": {
+          "j": -37.369232869838456,
+          "low": -39.98303269699469,
+          "high": -34.65286795748171,
+          "speed": 24.94478998583667,
+          "clips": 91
+         },
+         "av1@veryfast": {
+          "j": -14.440947823148612,
+          "low": -19.260594818820127,
+          "high": -9.39548874443769,
+          "speed": 162.545696718616,
+          "clips": 91
+         },
+         "av2@fast": {
+          "j": -31.87794410888974,
+          "low": -35.040248343636,
+          "high": -28.528718822400783,
+          "speed": 78.53656557535426,
+          "clips": 91
+         },
+         "av2@faster": {
+          "j": -25.525306101882368,
+          "low": -29.309674513504202,
+          "high": -21.590747903363834,
+          "speed": 108.54844397018086,
+          "clips": 91
+         },
+         "av2@medium": {
+          "j": -34.61584461366168,
+          "low": -37.3284401484402,
+          "high": -31.70669949102074,
+          "speed": 60.87871205806539,
+          "clips": 91
+         },
+         "av2@slow": {
+          "j": -35.57738588030736,
+          "low": -38.28346064761324,
+          "high": -32.75266452538752,
+          "speed": 48.30922793531864,
+          "clips": 91
+         },
+         "av2@slower": {
+          "j": -41.44333479640305,
+          "low": -44.142061448822254,
+          "high": -38.654872843732235,
+          "speed": 10.16788604079149,
+          "clips": 91
+         },
+         "h264@fast": {
+          "j": -3.550043243127644,
+          "low": -7.919000894225009,
+          "high": 0.98388159232164,
+          "speed": 161.1268524580807,
+          "clips": 91
+         },
+         "h264@faster": {
+          "j": 4.5574794924581905,
+          "low": -0.41192831915143824,
+          "high": 9.71287074245749,
+          "speed": 217.1512708190679,
+          "clips": 91
+         },
+         "h264@medium": {
+          "j": -10.6984637718069,
+          "low": -14.860353042432731,
+          "high": -6.488523151941626,
+          "speed": 117.2519668243386,
+          "clips": 91
+         },
+         "h264@slow": {
+          "j": -14.086135550208894,
+          "low": -17.996872921137907,
+          "high": -10.0808358028221,
+          "speed": 85.26207515694725,
+          "clips": 91
+         },
+         "h264@slower": {
+          "j": -15.945525488041548,
+          "low": -19.9463782623242,
+          "high": -11.939596754610923,
+          "speed": 45.21279435130832,
+          "clips": 91
+         },
+         "h264@veryfast": {
+          "j": 10.362729761179924,
+          "low": 5.501741224051529,
+          "high": 15.360040421216015,
+          "speed": 258.07769090940707,
+          "clips": 91
+         },
+         "hevc@fast": {
+          "j": -26.92754759057286,
+          "low": -30.09261306042761,
+          "high": -23.62208794364939,
+          "speed": 109.27028888209024,
+          "clips": 91
+         },
+         "hevc@faster": {
+          "j": -16.296060556328815,
+          "low": -20.150478308241656,
+          "high": -12.314045376942751,
+          "speed": 157.12493229040163,
+          "clips": 91
+         },
+         "hevc@medium": {
+          "j": -30.07608532187016,
+          "low": -33.00762991372878,
+          "high": -27.05600647523748,
+          "speed": 83.11814928748716,
+          "clips": 91
+         },
+         "hevc@slow": {
+          "j": -32.62423880104153,
+          "low": -35.48768430723538,
+          "high": -29.624028842524176,
+          "speed": 61.68015661169208,
+          "clips": 91
+         },
+         "hevc@slower": {
+          "j": -34.34881080664089,
+          "low": -37.12149124207203,
+          "high": -31.384273443693765,
+          "speed": 35.30031155516467,
+          "clips": 91
+         },
+         "hevc@veryslow": {
+          "j": -39.248082278703514,
+          "low": -41.71382467614219,
+          "high": -36.657470135131845,
+          "speed": 18.633704397127488,
+          "clips": 91
+         },
+         "vp9@fast": {
+          "j": -20.913091439632158,
+          "low": -24.24877445651081,
+          "high": -17.358806023506055,
+          "speed": 101.68233418373367,
+          "clips": 91
+         },
+         "vp9@faster": {
+          "j": -16.331268501628653,
+          "low": -19.841368564052743,
+          "high": -12.695928737138537,
+          "speed": 140.07444423252556,
+          "clips": 91
+         },
+         "vp9@medium": {
+          "j": -28.977159886540704,
+          "low": -31.82872401183603,
+          "high": -26.050752060540873,
+          "speed": 61.31945334603184,
+          "clips": 91
+         },
+         "vp9@slow": {
+          "j": -31.858917825808643,
+          "low": -34.68878452647012,
+          "high": -29.02579102882038,
+          "speed": 43.59155142574916,
+          "clips": 91
+         },
+         "vp9@slower": {
+          "j": -35.767234075533835,
+          "low": -38.54446000250279,
+          "high": -32.995211398155114,
+          "speed": 20.3013278134119,
+          "clips": 91
+         },
+         "vp9@veryfast": {
+          "j": -10.701138873243263,
+          "low": -15.063640838316797,
+          "high": -6.238902370598818,
+          "speed": 165.08458074909672,
+          "clips": 91
+         },
+         "vvc@fast": {
+          "j": -30.096503926685887,
+          "low": -33.06309196943023,
+          "high": -26.99060767946146,
+          "speed": 67.86673488402755,
+          "clips": 91
+         },
+         "vvc@faster": {
+          "j": -27.67965664826878,
+          "low": -30.953883669012562,
+          "high": -24.265220542114683,
+          "speed": 94.88491408608465,
+          "clips": 91
+         },
+         "vvc@medium": {
+          "j": -36.20233926985327,
+          "low": -38.93197088802198,
+          "high": -33.175483807459514,
+          "speed": 45.21824514260088,
+          "clips": 91
+         },
+         "vvc@slow": {
+          "j": -37.972163313448796,
+          "low": -40.69422382943363,
+          "high": -35.11137283495436,
+          "speed": 34.151855555346415,
+          "clips": 91
+         },
+         "vvc@slower": {
+          "j": -40.70904671687649,
+          "low": -42.96975763407103,
+          "high": -38.36690675605405,
+          "speed": 24.49991824396294,
+          "clips": 91
+         },
+         "vvc@veryslow": {
+          "j": -42.75295197973886,
+          "low": -45.039887118689265,
+          "high": -40.41978498939937,
+          "speed": 15.51720511747901,
+          "clips": 91
+         }
+        },
+        "compliance": [
+         {
+          "label": "worst buffer peak at its own rate",
+          "value": "2.938 buffers"
+         },
+         {
+          "label": "worst buffer peak at the target rate",
+          "value": "1.011 buffers"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (own rate)",
+          "value": "41.69%"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (target rate)",
+          "value": "1.09%"
+         },
+         {
+          "label": "achieved / target rate, lowest family mean",
+          "value": "0.966"
+         },
+         {
+          "label": "achieved / target rate, highest family mean",
+          "value": "0.989"
+         }
+        ]
+       }
+      },
+      {
+       "id": "2026-12-09",
+       "label": "2026-12-09",
+       "tick": "12-09",
+       "commit": "943ed9d79",
+       "codecs": [
+        "av1",
+        "av2",
+        "h264",
+        "hevc",
+        "vp9",
+        "vvc"
+       ],
+       "rungs": {
+        "av1": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "av2": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow"
+        ],
+        "h264": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "hevc": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryslow"
+        ],
+        "vp9": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "vvc": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryslow"
+        ]
+       },
+       "caption": [
+        "The PGO build of main at 943ed9d79 (not a release)."
+       ],
+       "view": {
+        "clips": 91,
+        "values": {
+         "av1@faster": {
+          "j": -24.218404440557777,
+          "low": -28.312978275614363,
+          "high": -19.89150099553473,
+          "speed": 146.71016678276015,
+          "clips": 91
+         },
+         "av1@fast": {
+          "j": -27.72118247027996,
+          "low": -30.525892391518916,
+          "high": -24.699044217575793,
+          "speed": 113.30390732730874,
+          "clips": 91
+         },
+         "av1@medium": {
+          "j": -34.55686991467881,
+          "low": -37.094814640789544,
+          "high": -31.896151349684065,
+          "speed": 73.43550316427947,
+          "clips": 91
+         },
+         "av1@slower": {
+          "j": -40.820699763537796,
+          "low": -43.41484312702873,
+          "high": -38.17726847647497,
+          "speed": 23.650401068681187,
+          "clips": 91
+         },
+         "av1@slow": {
+          "j": -37.921719142055075,
+          "low": -40.38632955847457,
+          "high": -35.377516350862265,
+          "speed": 46.651445186387846,
+          "clips": 91
+         },
+         "av1@veryfast": {
+          "j": -14.211602727327872,
+          "low": -19.194219410634677,
+          "high": -8.926221951398333,
+          "speed": 183.59110430123425,
+          "clips": 91
+         },
+         "av2@faster": {
+          "j": -26.46973677732599,
+          "low": -30.056602909628726,
+          "high": -22.818233050947804,
+          "speed": 110.13304719703689,
+          "clips": 91
+         },
+         "av2@fast": {
+          "j": -32.290329080760635,
+          "low": -35.27762856786071,
+          "high": -29.193078805350154,
+          "speed": 77.89335961029525,
+          "clips": 91
+         },
+         "av2@medium": {
+          "j": -35.66814983215746,
+          "low": -38.16879516842964,
+          "high": -33.006977536508515,
+          "speed": 59.001012441070934,
+          "clips": 91
+         },
+         "av2@slower": {
+          "j": -42.93192962432693,
+          "low": -45.4391250801972,
+          "high": -40.31990855410855,
+          "speed": 10.062784574192893,
+          "clips": 91
+         },
+         "av2@slow": {
+          "j": -38.528456477633675,
+          "low": -41.112376927268244,
+          "high": -35.8628084894977,
+          "speed": 42.569059524170896,
+          "clips": 91
+         },
+         "h264@faster": {
+          "j": -3.673002722324052,
+          "low": -8.56954228580342,
+          "high": 1.5445009097810345,
+          "speed": 223.02239806388818,
+          "clips": 91
+         },
+         "h264@fast": {
+          "j": -7.3300694179626,
+          "low": -12.242033052383816,
+          "high": -2.387601138533483,
+          "speed": 178.7756795838128,
+          "clips": 91
+         },
+         "h264@medium": {
+          "j": -13.970270242602162,
+          "low": -18.334036721078967,
+          "high": -9.314331741033923,
+          "speed": 134.1893618381327,
+          "clips": 91
+         },
+         "h264@slower": {
+          "j": -15.855980099839162,
+          "low": -19.96546473920557,
+          "high": -11.661357315567962,
+          "speed": 83.8257557557065,
+          "clips": 91
+         },
+         "h264@slow": {
+          "j": -16.362672549712208,
+          "low": -20.465007307720523,
+          "high": -12.085002990274878,
+          "speed": 101.73920700546002,
+          "clips": 91
+         },
+         "h264@veryfast": {
+          "j": -1.5829780628558114,
+          "low": -6.873659945786876,
+          "high": 3.928732391399877,
+          "speed": 247.43230656840024,
+          "clips": 91
+         },
+         "hevc@faster": {
+          "j": -20.36470987482775,
+          "low": -24.140205362397616,
+          "high": -16.48504447730705,
+          "speed": 163.29954220081316,
+          "clips": 91
+         },
+         "hevc@fast": {
+          "j": -29.443779287378767,
+          "low": -32.57703883113192,
+          "high": -26.159521845975707,
+          "speed": 117.4861036534942,
+          "clips": 91
+         },
+         "hevc@medium": {
+          "j": -33.30695252390402,
+          "low": -35.967981501374794,
+          "high": -30.666316101818587,
+          "speed": 80.03008791340251,
+          "clips": 91
+         },
+         "hevc@slower": {
+          "j": -38.06416138278218,
+          "low": -40.487073161986295,
+          "high": -35.537932754618055,
+          "speed": 33.331124672766755,
+          "clips": 91
+         },
+         "hevc@slow": {
+          "j": -36.13760585912607,
+          "low": -38.70387388494967,
+          "high": -33.5440030256647,
+          "speed": 59.62643787484096,
+          "clips": 91
+         },
+         "hevc@veryslow": {
+          "j": -40.998702578060566,
+          "low": -43.37978126900181,
+          "high": -38.508283778910716,
+          "speed": 19.88667459574452,
+          "clips": 91
+         },
+         "vp9@faster": {
+          "j": -18.243750510530237,
+          "low": -21.5675291248223,
+          "high": -14.824953306227274,
+          "speed": 139.86164079340836,
+          "clips": 91
+         },
+         "vp9@fast": {
+          "j": -24.959005656896142,
+          "low": -27.710717871096836,
+          "high": -22.16171024439848,
+          "speed": 93.40853478773958,
+          "clips": 91
+         },
+         "vp9@medium": {
+          "j": -29.370483289907945,
+          "low": -32.12511411217969,
+          "high": -26.581842559924795,
+          "speed": 68.51185889999583,
+          "clips": 91
+         },
+         "vp9@slower": {
+          "j": -36.339350177896655,
+          "low": -39.13052182091477,
+          "high": -33.51494280988824,
+          "speed": 22.83008424126827,
+          "clips": 91
+         },
+         "vp9@slow": {
+          "j": -32.49501120833587,
+          "low": -35.01385016265854,
+          "high": -29.771115817169925,
+          "speed": 48.2283403059446,
+          "clips": 91
+         },
+         "vp9@veryfast": {
+          "j": -13.05466193843386,
+          "low": -16.957260380686094,
+          "high": -8.861224935741266,
+          "speed": 154.98023622609864,
+          "clips": 91
+         },
+         "vvc@faster": {
+          "j": -29.64102228016402,
+          "low": -32.817792228009424,
+          "high": -26.315643966939188,
+          "speed": 89.57726962919112,
+          "clips": 91
+         },
+         "vvc@fast": {
+          "j": -31.834297038132455,
+          "low": -34.816704870246994,
+          "high": -28.607421162913226,
+          "speed": 66.08026245264891,
+          "clips": 91
+         },
+         "vvc@medium": {
+          "j": -37.662574605267984,
+          "low": -40.23705386558523,
+          "high": -34.928777540343724,
+          "speed": 45.82512547772719,
+          "clips": 91
+         },
+         "vvc@slower": {
+          "j": -42.38973635276399,
+          "low": -44.68184812051792,
+          "high": -40.08999393297095,
+          "speed": 23.940417166956117,
+          "clips": 91
+         },
+         "vvc@slow": {
+          "j": -40.677532246687235,
+          "low": -43.21744524242847,
+          "high": -37.95355496389108,
+          "speed": 31.668297613586883,
+          "clips": 91
+         },
+         "vvc@veryslow": {
+          "j": -44.22970835099888,
+          "low": -46.51635495961459,
+          "high": -41.88534854128343,
+          "speed": 15.270799960848985,
+          "clips": 91
+         }
+        },
+        "compliance": [
+         {
+          "label": "worst buffer peak at its own rate",
+          "value": "3.415 buffers"
+         },
+         {
+          "label": "worst buffer peak at the target rate",
+          "value": "1.000 buffers"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (own rate)",
+          "value": "40.11%"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (target rate)",
+          "value": "0.00%"
+         },
+         {
+          "label": "achieved / target rate, lowest family mean",
+          "value": "0.969"
+         },
+         {
+          "label": "achieved / target rate, highest family mean",
+          "value": "0.987"
+         }
+        ]
+       }
+      },
+      {
+       "id": "2026-12-10",
+       "label": "2026-12-10",
+       "tick": "12-10",
+       "commit": "de20933e6",
+       "codecs": [
+        "av1",
+        "av2",
+        "h264",
+        "hevc",
+        "vp9",
+        "vvc"
+       ],
+       "rungs": {
+        "av1": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "av2": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow"
+        ],
+        "h264": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "hevc": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryslow"
+        ],
+        "vp9": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "vvc": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryslow"
+        ]
+       },
+       "caption": [
+        "The PGO build of main at de20933e6 (not a release): the refitted structure chooser."
+       ],
+       "view": {
+        "clips": 91,
+        "values": {
+         "av1@faster": {
+          "j": -28.564272302458647,
+          "low": -31.913649020773345,
+          "high": -25.013388321845397,
+          "speed": 127.63250505492286,
+          "clips": 91
+         },
+         "av1@fast": {
+          "j": -29.384026490553296,
+          "low": -32.44280030816702,
+          "high": -26.130249532322793,
+          "speed": 105.81849710674607,
+          "clips": 91
+         },
+         "av1@medium": {
+          "j": -34.94058379402952,
+          "low": -37.5395451286575,
+          "high": -32.21354043075626,
+          "speed": 71.77443305278462,
+          "clips": 91
+         },
+         "av1@slower": {
+          "j": -40.070609206826305,
+          "low": -42.62567147561392,
+          "high": -37.40694351417543,
+          "speed": 22.371434725293547,
+          "clips": 91
+         },
+         "av1@slow": {
+          "j": -37.59938684979619,
+          "low": -40.261741639842356,
+          "high": -34.81281455877754,
+          "speed": 49.84235446420436,
+          "clips": 91
+         },
+         "av1@veryfast": {
+          "j": -19.226122099253114,
+          "low": -23.411212113515145,
+          "high": -14.786194116269815,
+          "speed": 164.8066729656885,
+          "clips": 91
+         },
+         "av2@faster": {
+          "j": -33.32318527514562,
+          "low": -36.28345746535831,
+          "high": -30.200237951960986,
+          "speed": 91.91983416369058,
+          "clips": 91
+         },
+         "av2@fast": {
+          "j": -35.61810243268643,
+          "low": -38.70728028361611,
+          "high": -32.384103608540336,
+          "speed": 72.7553908881174,
+          "clips": 91
+         },
+         "av2@medium": {
+          "j": -36.92974021172248,
+          "low": -39.69409833111928,
+          "high": -34.08546513953399,
+          "speed": 58.76442735210846,
+          "clips": 91
+         },
+         "av2@slower": {
+          "j": -43.13728061524793,
+          "low": -45.596066921914684,
+          "high": -40.48754597132683,
+          "speed": 9.752024830406873,
+          "clips": 91
+         },
+         "av2@slow": {
+          "j": -39.41993916367188,
+          "low": -42.181646542531496,
+          "high": -36.55677240255451,
+          "speed": 42.04436296988292,
+          "clips": 91
+         },
+         "h264@faster": {
+          "j": -4.70883498058192,
+          "low": -9.623106216027765,
+          "high": 0.36605707429432116,
+          "speed": 214.47711933328034,
+          "clips": 91
+         },
+         "h264@fast": {
+          "j": -7.762997329445998,
+          "low": -12.591664486219498,
+          "high": -2.7916290792630685,
+          "speed": 179.5627261721225,
+          "clips": 91
+         },
+         "h264@medium": {
+          "j": -14.299764466172032,
+          "low": -18.639042566862184,
+          "high": -9.784328894094234,
+          "speed": 131.45187119107197,
+          "clips": 91
+         },
+         "h264@slower": {
+          "j": -17.372138763890906,
+          "low": -21.486390361713166,
+          "high": -13.015204837301766,
+          "speed": 58.12147190955641,
+          "clips": 91
+         },
+         "h264@slow": {
+          "j": -16.985370058081106,
+          "low": -21.11526132960838,
+          "high": -12.807498490035513,
+          "speed": 99.65573106078558,
+          "clips": 91
+         },
+         "h264@veryfast": {
+          "j": -2.0538188669982147,
+          "low": -7.352250236799163,
+          "high": 3.4679490044616457,
+          "speed": 242.02012509104063,
+          "clips": 91
+         },
+         "hevc@faster": {
+          "j": -21.59204723582717,
+          "low": -25.60709318776948,
+          "high": -17.35095242870866,
+          "speed": 160.7670151123763,
+          "clips": 91
+         },
+         "hevc@fast": {
+          "j": -30.852678396757288,
+          "low": -34.150681673924346,
+          "high": -27.3574370354682,
+          "speed": 112.21080003822266,
+          "clips": 91
+         },
+         "hevc@medium": {
+          "j": -34.31577263251677,
+          "low": -37.236832364652344,
+          "high": -31.369479230333035,
+          "speed": 80.61711135582537,
+          "clips": 91
+         },
+         "hevc@slower": {
+          "j": -38.824772859986105,
+          "low": -41.48042902128069,
+          "high": -36.09066714455672,
+          "speed": 34.280189031633206,
+          "clips": 91
+         },
+         "hevc@slow": {
+          "j": -36.351067361328994,
+          "low": -39.16317012391716,
+          "high": -33.528673496321204,
+          "speed": 59.92271436909559,
+          "clips": 91
+         },
+         "hevc@veryslow": {
+          "j": -40.55071261108126,
+          "low": -43.1067161195175,
+          "high": -37.9686590057705,
+          "speed": 19.687594453443236,
+          "clips": 91
+         },
+         "vp9@faster": {
+          "j": -18.94648256109934,
+          "low": -22.419573154818032,
+          "high": -15.317082160028672,
+          "speed": 135.67510761055607,
+          "clips": 91
+         },
+         "vp9@fast": {
+          "j": -26.050914035030832,
+          "low": -29.128355522705256,
+          "high": -22.939949610571134,
+          "speed": 95.843179323477,
+          "clips": 91
+         },
+         "vp9@medium": {
+          "j": -30.085865942042282,
+          "low": -33.01753341344519,
+          "high": -26.93966648563976,
+          "speed": 71.8559885678642,
+          "clips": 91
+         },
+         "vp9@slower": {
+          "j": -36.09404329886395,
+          "low": -38.80056912709136,
+          "high": -33.304318617305654,
+          "speed": 23.503663783308898,
+          "clips": 91
+         },
+         "vp9@slow": {
+          "j": -32.76423471914626,
+          "low": -35.664913050612014,
+          "high": -29.793784627520836,
+          "speed": 52.71117310588371,
+          "clips": 91
+         },
+         "vp9@veryfast": {
+          "j": -15.0049800150806,
+          "low": -18.87749011991667,
+          "high": -10.847849511664334,
+          "speed": 155.21699504010186,
+          "clips": 91
+         },
+         "vvc@faster": {
+          "j": -29.938757317091014,
+          "low": -33.265115131819364,
+          "high": -26.348791509595216,
+          "speed": 89.85593233811618,
+          "clips": 91
+         },
+         "vvc@fast": {
+          "j": -32.242394411298136,
+          "low": -35.45879520901833,
+          "high": -28.903769575546633,
+          "speed": 64.76986136023585,
+          "clips": 91
+         },
+         "vvc@medium": {
+          "j": -38.3375534729882,
+          "low": -41.176896912767575,
+          "high": -35.543828474153536,
+          "speed": 44.710882663894445,
+          "clips": 91
+         },
+         "vvc@slower": {
+          "j": -43.246445470955784,
+          "low": -45.66572966427039,
+          "high": -40.69717491832382,
+          "speed": 24.490716032954847,
+          "clips": 91
+         },
+         "vvc@slow": {
+          "j": -41.386705378901176,
+          "low": -44.080692317034654,
+          "high": -38.53587822660316,
+          "speed": 31.458407253592764,
+          "clips": 91
+         },
+         "vvc@veryslow": {
+          "j": -44.256750204737685,
+          "low": -46.57654282826897,
+          "high": -41.82917341376323,
+          "speed": 15.29580942388831,
+          "clips": 91
+         }
+        },
+        "compliance": [
+         {
+          "label": "worst buffer peak at its own rate",
+          "value": "2.391 buffers"
+         },
+         {
+          "label": "worst buffer peak at the target rate",
+          "value": "1.000 buffers"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (own rate)",
+          "value": "39.24%"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (target rate)",
+          "value": "0.00%"
+         },
+         {
+          "label": "achieved / target rate, lowest family mean",
+          "value": "0.967"
+         },
+         {
+          "label": "achieved / target rate, highest family mean",
+          "value": "0.982"
+         }
+        ]
+       }
+      },
+      {
+       "id": "2026-12-11",
+       "label": "2026-12-11",
+       "tick": "12-11",
+       "commit": "a36cdea70",
+       "version": "nanocodec 0.13.0",
+       "codecs": [
+        "av1",
+        "av2",
+        "h264",
+        "hevc",
+        "vp9",
+        "vvc"
+       ],
+       "rungs": {
+        "av1": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "av2": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow"
+        ],
+        "h264": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "hevc": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryslow"
+        ],
+        "vp9": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryfast"
+        ],
+        "vvc": [
+         "faster",
+         "fast",
+         "medium",
+         "slower",
+         "slow",
+         "veryslow"
+        ]
+       },
+       "caption": [
+        "The PGO build of main at a36cdea70 (not a release): de20933e6's structure table restored and the slowest-rung second reference."
+       ],
+       "view": {
+        "clips": 91,
+        "values": {
+         "av1@faster": {
+          "j": -28.564272302458647,
+          "low": -31.947829375781232,
+          "high": -25.001955070566005,
+          "speed": 128.71901383195686,
+          "clips": 91
+         },
+         "av1@fast": {
+          "j": -29.384026490553296,
+          "low": -32.44743085279107,
+          "high": -26.1626714307843,
+          "speed": 106.18575019544572,
+          "clips": 91
+         },
+         "av1@medium": {
+          "j": -34.94058379402952,
+          "low": -37.685749720643294,
+          "high": -32.162869493097766,
+          "speed": 72.15978872393657,
+          "clips": 91
+         },
+         "av1@slower": {
+          "j": -39.361293813929244,
+          "low": -41.91282811732656,
+          "high": -36.703954761427326,
+          "speed": 26.152489540221815,
+          "clips": 91
+         },
+         "av1@slow": {
+          "j": -37.59938684979619,
+          "low": -40.266087960170374,
+          "high": -34.83562970440963,
+          "speed": 49.81801361733131,
+          "clips": 91
+         },
+         "av1@veryfast": {
+          "j": -19.226122099253114,
+          "low": -23.335933700690774,
+          "high": -14.755279308866113,
+          "speed": 165.0927406677843,
+          "clips": 91
+         },
+         "av2@faster": {
+          "j": -33.32318527514562,
+          "low": -36.272124806687216,
+          "high": -30.171961010201585,
+          "speed": 91.9649459905779,
+          "clips": 91
+         },
+         "av2@fast": {
+          "j": -35.61810243268643,
+          "low": -38.75156128482368,
+          "high": -32.389869628524025,
+          "speed": 73.1115041514436,
+          "clips": 91
+         },
+         "av2@medium": {
+          "j": -36.92974021172248,
+          "low": -39.753798731519666,
+          "high": -34.12664584320898,
+          "speed": 58.91036441425115,
+          "clips": 91
+         },
+         "av2@slower": {
+          "j": -43.08879539315444,
+          "low": -45.59293710066791,
+          "high": -40.434357208452845,
+          "speed": 10.48542877650572,
+          "clips": 91
+         },
+         "av2@slow": {
+          "j": -39.41993916367188,
+          "low": -42.18831900552681,
+          "high": -36.553012577047376,
+          "speed": 42.081241106389555,
+          "clips": 91
+         },
+         "h264@faster": {
+          "j": -4.70883498058192,
+          "low": -9.554117928128298,
+          "high": 0.2865557855019655,
+          "speed": 215.42358410617985,
+          "clips": 91
+         },
+         "h264@fast": {
+          "j": -7.762997329445998,
+          "low": -12.520637491638897,
+          "high": -2.8390285298145055,
+          "speed": 179.85497684647976,
+          "clips": 91
+         },
+         "h264@medium": {
+          "j": -14.299764466172032,
+          "low": -18.647367194892283,
+          "high": -9.836569836266387,
+          "speed": 132.06577371444135,
+          "clips": 91
+         },
+         "h264@slower": {
+          "j": -16.291266314407594,
+          "low": -20.236904509511675,
+          "high": -12.09721454897221,
+          "speed": 79.91331532845447,
+          "clips": 91
+         },
+         "h264@slow": {
+          "j": -16.985370058081106,
+          "low": -20.995538680903827,
+          "high": -12.973302899316048,
+          "speed": 100.06035101357142,
+          "clips": 91
+         },
+         "h264@veryfast": {
+          "j": -2.0538188669982147,
+          "low": -7.3108509476534485,
+          "high": 3.4911082721025353,
+          "speed": 241.1927452190859,
+          "clips": 91
+         },
+         "hevc@faster": {
+          "j": -21.59204723582717,
+          "low": -25.632862552948193,
+          "high": -17.549683528911565,
+          "speed": 160.6664878509672,
+          "clips": 91
+         },
+         "hevc@fast": {
+          "j": -30.852678396757288,
+          "low": -34.105675416975515,
+          "high": -27.394846717913296,
+          "speed": 112.83040049516008,
+          "clips": 91
+         },
+         "hevc@medium": {
+          "j": -34.31577263251677,
+          "low": -37.14815480380682,
+          "high": -31.26747559124034,
+          "speed": 80.44068712749898,
+          "clips": 91
+         },
+         "hevc@slower": {
+          "j": -38.824772859986105,
+          "low": -41.46201287163838,
+          "high": -36.097281902200336,
+          "speed": 34.36796370814763,
+          "clips": 91
+         },
+         "hevc@slow": {
+          "j": -36.351067361328994,
+          "low": -39.13325213636075,
+          "high": -33.578780718192235,
+          "speed": 59.87519374460881,
+          "clips": 91
+         },
+         "hevc@veryslow": {
+          "j": -40.158146320064844,
+          "low": -42.63880717525617,
+          "high": -37.60550095139035,
+          "speed": 23.609559915353024,
+          "clips": 91
+         },
+         "vp9@faster": {
+          "j": -18.94648256109934,
+          "low": -22.359797095078275,
+          "high": -15.418422185453522,
+          "speed": 136.0649538574855,
+          "clips": 91
+         },
+         "vp9@fast": {
+          "j": -26.050914035030832,
+          "low": -29.06342227596776,
+          "high": -22.94041375458045,
+          "speed": 95.6603001072613,
+          "clips": 91
+         },
+         "vp9@medium": {
+          "j": -30.085865942042282,
+          "low": -33.05433159779061,
+          "high": -26.984773979283606,
+          "speed": 71.9079886623772,
+          "clips": 91
+         },
+         "vp9@slower": {
+          "j": -35.41972904390123,
+          "low": -38.13404516100344,
+          "high": -32.543442198793656,
+          "speed": 28.506358669551812,
+          "clips": 91
+         },
+         "vp9@slow": {
+          "j": -32.76423471914626,
+          "low": -35.58773122613505,
+          "high": -29.768133052004313,
+          "speed": 52.652163548254826,
+          "clips": 91
+         },
+         "vp9@veryfast": {
+          "j": -15.0049800150806,
+          "low": -18.90034776840644,
+          "high": -10.920524097708332,
+          "speed": 155.5693652584978,
+          "clips": 91
+         },
+         "vvc@faster": {
+          "j": -29.938757317091014,
+          "low": -33.3904481218603,
+          "high": -26.341464646448294,
+          "speed": 89.7401167296857,
+          "clips": 91
+         },
+         "vvc@fast": {
+          "j": -32.242394411298136,
+          "low": -35.45377835822213,
+          "high": -28.87314203936845,
+          "speed": 64.97958515382678,
+          "clips": 91
+         },
+         "vvc@medium": {
+          "j": -38.3375534729882,
+          "low": -41.10221242918284,
+          "high": -35.50699579603075,
+          "speed": 44.61297589094277,
+          "clips": 91
+         },
+         "vvc@slower": {
+          "j": -43.246445470955784,
+          "low": -45.71175397166991,
+          "high": -40.718098753652235,
+          "speed": 24.42457037555089,
+          "clips": 91
+         },
+         "vvc@slow": {
+          "j": -41.386705378901176,
+          "low": -44.02971534639614,
+          "high": -38.601925424105424,
+          "speed": 31.472188300922706,
+          "clips": 91
+         },
+         "vvc@veryslow": {
+          "j": -44.309574783106285,
+          "low": -46.80454610053332,
+          "high": -41.728157619096145,
+          "speed": 17.716013690901736,
+          "clips": 91
+         }
+        },
+        "compliance": [
+         {
+          "label": "worst buffer peak at its own rate",
+          "value": "2.391 buffers"
+         },
+         {
+          "label": "worst buffer peak at the target rate",
+          "value": "1.000 buffers"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (own rate)",
+          "value": "39.24%"
+         },
+         {
+          "label": "largest share of points over 1.0 buffers (target rate)",
+          "value": "0.00%"
+         },
+         {
+          "label": "achieved / target rate, lowest family mean",
+          "value": "0.967"
+         },
+         {
+          "label": "achieved / target rate, highest family mean",
+          "value": "0.982"
+         }
+        ]
+       }
+      }
+     ],
+     "k600": []
+    },
+    "references": {
+     "kvazaar-superfast": {
+      "j": -9.30105661126843,
+      "low": -13.657002168062563,
+      "high": -3.86172458855151,
+      "speed": 14.953414713987659,
+      "clips": 91,
+      "label": "Kvazaar superfast",
+      "owner": "Kvazaar"
+     },
+     "kvazaar-ultrafast": {
+      "j": 12.266207198952445,
+      "low": 6.352693363149315,
+      "high": 19.51032200800687,
+      "speed": 26.521516714830867,
+      "clips": 91,
+      "label": "Kvazaar ultrafast",
+      "owner": "Kvazaar"
+     },
+     "kvazaar-veryfast": {
+      "j": -13.586969975458576,
+      "low": -17.22692451431377,
+      "high": -9.258829462057722,
+      "speed": 13.74983896655461,
+      "clips": 91,
+      "label": "Kvazaar veryfast",
+      "owner": "Kvazaar"
+     },
+     "libaom-av1-cpu10": {
+      "j": -4.6830966746943234,
+      "low": -7.4795669525106065,
+      "high": -1.8431446605657023,
+      "speed": 95.04764540723205,
+      "clips": 91,
+      "label": "libaom rt 10",
+      "owner": "libaom"
+     },
+     "libaom-av1-cpu8": {
+      "j": -10.94113286905728,
+      "low": -13.528636400818817,
+      "high": -8.280544489184932,
+      "speed": 66.91516061066352,
+      "clips": 91,
+      "label": "libaom rt 8",
+      "owner": "libaom"
+     },
+     "libvpx-vp9-cpu7": {
+      "j": -0.0547007802251767,
+      "low": -3.7213594362996747,
+      "high": 3.6939212537837807,
+      "speed": 83.30786261061422,
+      "clips": 91,
+      "label": "libvpx VP9 rt 7",
+      "owner": "libvpx"
+     },
+     "libvpx-vp9-cpu9": {
+      "j": 10.747796686692707,
+      "low": 6.684178709950583,
+      "high": 14.856341885289206,
+      "speed": 128.76315804022826,
+      "clips": 91,
+      "label": "libvpx VP9 rt 9",
+      "owner": "libvpx"
+     },
+     "openh264-baseline": {
+      "j": 62.2194948140264,
+      "low": 53.30582148743436,
+      "high": 71.53031599957995,
+      "speed": 217.13419906639055,
+      "clips": 91,
+      "label": "openh264 baseline",
+      "owner": "openh264"
+     },
+     "openh264-baseline~cabac": {
+      "j": 38.7575236508405,
+      "low": 32.56030827963955,
+      "high": 45.38828030723692,
+      "speed": 202.58757017012536,
+      "clips": 91,
+      "label": "openh264 baseline ~cabac",
+      "owner": "openh264"
+     },
+     "svtav1-m10": {
+      "j": -6.773927882673869,
+      "low": -9.89908283070946,
+      "high": -3.512584871882428,
+      "speed": 92.42410770771627,
+      "clips": 91,
+      "label": "SVT-AV1 M10",
+      "owner": "SVT-AV1"
+     },
+     "svtav1-m11": {
+      "j": -8.974339198201406,
+      "low": -12.472250963059398,
+      "high": -5.438983270538744,
+      "speed": 121.31738973443781,
+      "clips": 91,
+      "label": "SVT-AV1 M11",
+      "owner": "SVT-AV1"
+     },
+     "svtav1-m12": {
+      "j": 0.7400518036859354,
+      "low": -2.636699680131338,
+      "high": 4.231434931011635,
+      "speed": 149.4421820375937,
+      "clips": 91,
+      "label": "SVT-AV1 M12",
+      "owner": "SVT-AV1"
+     },
+     "svtav1-m13": {
+      "j": 4.605660832162899,
+      "low": 1.0894786084371129,
+      "high": 8.337703527382528,
+      "speed": 161.7862254551911,
+      "clips": 91,
+      "label": "SVT-AV1 M13",
+      "owner": "SVT-AV1"
+     },
+     "svtav1-m8": {
+      "j": -15.34091418781903,
+      "low": -17.943506918027087,
+      "high": -12.656446785228226,
+      "speed": 38.685913929072996,
+      "clips": 91,
+      "label": "SVT-AV1 M8",
+      "owner": "SVT-AV1"
+     },
+     "svtav1-m9": {
+      "j": -8.922646768497527,
+      "low": -11.82137239929251,
+      "high": -5.814718138058895,
+      "speed": 76.11166731015581,
+      "clips": 91,
+      "label": "SVT-AV1 M9",
+      "owner": "SVT-AV1"
+     },
+     "x264-fast": {
+      "j": 15.738697117831284,
+      "low": 13.239917277030463,
+      "high": 18.506379079947184,
+      "speed": 51.26148412709544,
+      "clips": 91,
+      "label": "x264 fast",
+      "owner": "x264"
+     },
+     "x264-faster": {
+      "j": 21.186415511588287,
+      "low": 18.666060688332394,
+      "high": 24.020634713486267,
+      "speed": 79.19779873383968,
+      "clips": 91,
+      "label": "x264 faster",
+      "owner": "x264"
+     },
+     "x264-medium": {
+      "j": 14.33036389731687,
+      "low": 11.851128093666265,
+      "high": 17.072399840946908,
+      "speed": 43.11811531510545,
+      "clips": 91,
+      "label": "x264 medium",
+      "owner": "x264"
+     },
+     "x264-superfast": {
+      "j": 36.058450438879994,
+      "low": 33.35220794545173,
+      "high": 38.962918600941364,
+      "speed": 195.15056396416287,
+      "clips": 91,
+      "label": "x264 superfast",
+      "owner": "x264"
+     },
+     "x264-ultrafast": {
+      "j": 104.48484491406734,
+      "low": 97.63821302298588,
+      "high": 111.4581346073469,
+      "speed": 272.99030710793926,
+      "clips": 91,
+      "label": "x264 ultrafast",
+      "owner": "x264"
+     },
+     "x264-veryfast": {
+      "j": 36.98235138066506,
+      "low": 34.01015847278943,
+      "high": 40.08093698477176,
+      "speed": 126.66456177582337,
+      "clips": 91,
+      "label": "x264 veryfast",
+      "owner": "x264"
+     },
+     "x265-fast": {
+      "j": -15.623094772126155,
+      "low": -18.26797452121796,
+      "high": -12.836961718283362,
+      "speed": 15.430604089616262,
+      "clips": 91,
+      "label": "x265 fast",
+      "owner": "x265"
+     },
+     "x265-faster": {
+      "j": -14.33587562162085,
+      "low": -16.95943784571411,
+      "high": -11.494701074784833,
+      "speed": 23.068144494428623,
+      "clips": 91,
+      "label": "x265 faster",
+      "owner": "x265"
+     },
+     "x265-medium": {
+      "j": -15.348284036174364,
+      "low": -18.074800186296617,
+      "high": -12.440690769492557,
+      "speed": 19.252242962163663,
+      "clips": 91,
+      "label": "x265 medium",
+      "owner": "x265"
+     },
+     "x265-superfast": {
+      "j": -10.02525171188619,
+      "low": -12.349005810799213,
+      "high": -7.481311671730428,
+      "speed": 28.6371869307974,
+      "clips": 91,
+      "label": "x265 superfast",
+      "owner": "x265"
+     },
+     "x265-ultrafast": {
+      "j": 5.744593261008526,
+      "low": 1.965929453708622,
+      "high": 9.596469716415516,
+      "speed": 38.600008198803756,
+      "clips": 91,
+      "label": "x265 ultrafast",
+      "owner": "x265"
+     },
+     "x265-veryfast": {
+      "j": -14.181363780976506,
+      "low": -16.873007081218056,
+      "high": -11.260309345369352,
+      "speed": 23.297879835883222,
+      "clips": 91,
+      "label": "x265 veryfast",
+      "owner": "x265"
+     }
+    },
+    "front_comparison": {
+     "days": [
+      "2026-11-26",
+      "2026-12-09",
+      "2026-12-10",
+      "2026-12-11"
+     ],
+     "codecs": {
+      "av1": {
+       "speed_range": [
+        26.152489540221815,
+        162.545696718616
+       ],
+       "j": {
+        "2026-11-26": -30.481893235155653,
+        "2026-12-09": -33.67932462685035,
+        "2026-12-10": -33.84357911734075,
+        "2026-12-11": -33.848002250541
+       }
+      },
+      "av2": {
+       "speed_range": [
+        10.48542877650572,
+        91.91983416369058
+       ],
+       "j": {
+        "2026-11-26": -36.88662550392903,
+        "2026-12-09": -38.51805064612707,
+        "2026-12-10": -39.50848044571747,
+        "2026-12-11": -39.5598147622934
+       }
+      },
+      "h264": {
+       "speed_range": [
+        101.73920700546002,
+        241.1927452190859
+       ],
+       "j": {
+        "2026-11-26": -3.555660387072405,
+        "2026-12-09": -10.070778800492109,
+        "2026-12-10": -10.343529763031446,
+        "2026-12-11": -10.39200417288228
+       }
+      },
+      "hevc": {
+       "speed_range": [
+        23.609559915353024,
+        157.12493229040163
+       ],
+       "j": {
+        "2026-11-26": -30.6465492596144,
+        "2026-12-09": -34.119005531810885,
+        "2026-12-10": -34.73489755364864,
+        "2026-12-11": -34.76776124708109
+       }
+      },
+      "vp9": {
+       "speed_range": [
+        28.506358669551812,
+        154.98023622609864
+       ],
+       "j": {
+        "2026-11-26": -26.2268109155665,
+        "2026-12-09": -27.97718652439187,
+        "2026-12-10": -28.816080088748393,
+        "2026-12-11": -28.843713599315823
+       }
+      },
+      "vvc": {
+       "speed_range": [
+        17.716013690901736,
+        89.57726962919112
+       ],
+       "j": {
+        "2026-11-26": -36.05876488573005,
+        "2026-12-09": -37.70370165174272,
+        "2026-12-10": -38.18233871535016,
+        "2026-12-11": -38.21939194735881
+       }
+      }
+     },
+     "mean": {
+      "2026-11-26": -27.30938403117801,
+      "2026-12-09": -30.344674630235833,
+      "2026-12-10": -30.90481761397281,
+      "2026-12-11": -30.938447996578734
+     }
+    }
+   }
+  },
   "vc1k": {
    "c8i": {
     "source": "history-full-vc1k-c8i.json",
@@ -35309,7 +38738,6 @@
        "label": "2026-12-09",
        "tick": "12-09",
        "commit": "943ed9d79",
-       "version": "nanocodec 0.12.0",
        "codecs": [
         "av1",
         "av2",
@@ -35652,7 +39080,6 @@
        "label": "2026-12-10",
        "tick": "12-10",
        "commit": "de20933e6",
-       "version": "nanocodec 0.12.0",
        "codecs": [
         "av1",
         "av2",
@@ -35995,7 +39422,7 @@
        "label": "2026-12-11",
        "tick": "12-11",
        "commit": "a36cdea70",
-       "version": "nanocodec 0.12.0",
+       "version": "nanocodec 0.13.0",
        "codecs": [
         "av1",
         "av2",
@@ -37031,7 +40458,6 @@
        "label": "2026-12-09",
        "tick": "12-09",
        "commit": "943ed9d79",
-       "version": "nanocodec 0.12.0",
        "codecs": [
         "av1",
         "av2",
@@ -37374,7 +40800,6 @@
        "label": "2026-12-10",
        "tick": "12-10",
        "commit": "de20933e6",
-       "version": "nanocodec 0.12.0",
        "codecs": [
         "av1",
         "av2",
@@ -37717,7 +41142,7 @@
        "label": "2026-12-11",
        "tick": "12-11",
        "commit": "a36cdea70",
-       "version": "nanocodec 0.12.0",
+       "version": "nanocodec 0.13.0",
        "codecs": [
         "av1",
         "av2",
@@ -38755,7 +42180,6 @@
        "label": "2026-12-09",
        "tick": "12-09",
        "commit": "943ed9d79",
-       "version": "nanocodec 0.12.0",
        "codecs": [
         "av1",
         "av2",
@@ -39098,7 +42522,6 @@
        "label": "2026-12-10",
        "tick": "12-10",
        "commit": "de20933e6",
-       "version": "nanocodec 0.12.0",
        "codecs": [
         "av1",
         "av2",
@@ -39441,7 +42864,7 @@
        "label": "2026-12-11",
        "tick": "12-11",
        "commit": "a36cdea70",
-       "version": "nanocodec 0.12.0",
+       "version": "nanocodec 0.13.0",
        "codecs": [
         "av1",
         "av2",
@@ -40477,7 +43900,6 @@
        "label": "2026-12-09",
        "tick": "12-09",
        "commit": "943ed9d79",
-       "version": "nanocodec 0.12.0",
        "codecs": [
         "av1",
         "av2",
@@ -40820,7 +44242,6 @@
        "label": "2026-12-10",
        "tick": "12-10",
        "commit": "de20933e6",
-       "version": "nanocodec 0.12.0",
        "codecs": [
         "av1",
         "av2",
@@ -41163,7 +44584,7 @@
        "label": "2026-12-11",
        "tick": "12-11",
        "commit": "a36cdea70",
-       "version": "nanocodec 0.12.0",
+       "version": "nanocodec 0.13.0",
        "codecs": [
         "av1",
         "av2",
