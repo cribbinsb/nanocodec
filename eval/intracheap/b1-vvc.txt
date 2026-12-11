@@ -18,6 +18,3 @@ s2_lf_b1150: planner.key_rd_split=1 planner.key_rd_deeper=0 planner.key_rd_shall
 s2_lf_fs6: planner.key_rd_split=1 planner.key_rd_deeper=0 planner.key_rd_shallower=2 planner.key_rd_leaf_first=1 planner.intra_flat_stop=6
 ang0: vvc.angular_candidates=0
 rdc3: vvc.rd_candidates=3
-pm1100: vvc.rd_proxy_margin=1100
-pm1050: vvc.rd_proxy_margin=1050
-s2_lf_pm1100: planner.key_rd_split=1 planner.key_rd_deeper=0 planner.key_rd_shallower=2 planner.key_rd_leaf_first=1 vvc.rd_proxy_margin=1100

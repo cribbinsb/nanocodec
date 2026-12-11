@@ -6,7 +6,8 @@ use super::pixels::{
     store_view,
 };
 use super::{
-    BlockCoder, CHROMA, Coded, IS_INTER, LUMA, Output, Quantisation, RateSource, block_edges,
+    BlockCoder, CHROMA, Coded, IS_INTER, KnownResidual, LUMA, Output, Quantisation, RateSource,
+    block_edges,
 };
 use crate::block_state::BlockInfo;
 use crate::coeff::LevelStats;
@@ -69,9 +70,18 @@ impl BlockCoder {
             (source, recon),
         )?;
         self.write_intra(&coded, layout, (x, y), modes, (luma, coded_chroma))?;
+        coded.note_in(layout, &mut self.trial_summaries);
         self.leaf_choices.coded_layout(layout);
         self.leaf_choices.end_block();
         self.last_inter_skipped = false;
+        self.kept_leaf = Some((
+            (x, y),
+            nc_encoder::KeptLeaf {
+                inter: None,
+                luma_residual: !coded.plane_is_zero(0),
+                chroma_residual: !coded.plane_is_zero(1) || !coded.plane_is_zero(2),
+            },
+        ));
         self.commit_delta_q(size, false);
         if !in_recon {
             store_block(&self.quantizer.dsp, recon, (x, y), size, &coded);
@@ -80,7 +90,7 @@ impl BlockCoder {
         self.state
             .edges
             .record(block_edges((x, y), self.quantizer.qindex, layout, false));
-        self.state.record(
+        self.record_block(
             x,
             y,
             size,
@@ -283,7 +293,7 @@ impl BlockCoder {
                 let mut stats = self.quantizer.code(
                     (source, index, position),
                     (tx, tx_type),
-                    (&square_view(predicted), None),
+                    (&square_view(predicted), KnownResidual::NONE),
                     (levels, Output::Reconstruct(reconstructed)),
                     context.map(|context| RateSource {
                         writer: &mut self.writer,
@@ -298,7 +308,7 @@ impl BlockCoder {
                     stats = self.quantizer.code(
                         (source, index, position),
                         (tx, tx_type),
-                        (&square_view(predicted), None),
+                        (&square_view(predicted), KnownResidual::NONE),
                         (levels, Output::Reconstruct(reconstructed)),
                         context.map(|context| RateSource {
                             writer: &mut self.writer,

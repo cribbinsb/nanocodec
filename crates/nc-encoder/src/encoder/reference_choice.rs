@@ -80,7 +80,8 @@ impl<B: CodecBackend> Encoder<B> {
                 .select_reference(node, ReferenceChoice::Primary);
             (primary, ReferenceChoice::Primary)
         };
-        if self.backend.supports_compound_reference()
+        if B::COMPOUND.provided()
+            && self.backend.supports_compound_reference()
             && let (PredictionMode::Inter(primary_mv), PredictionMode::Inter(secondary_mv)) =
                 (primary.mode.prediction(), second.mode.prediction())
         {
@@ -166,7 +167,9 @@ impl<B: CodecBackend> Encoder<B> {
         // winner only. Effect: not yet measured (off by default).
         let (static_block, tried) = (
             analysis.1,
-            self.frame_decision_params.bi_pair >= 0.5 && self.backend.supports_primary_pair(),
+            self.frame_decision_params.bi_pair >= 0.5
+                && B::PRIMARY_PAIR.provided()
+                && self.backend.supports_primary_pair(),
         );
         let PredictionMode::Inter(first_mv) = choice.mode.prediction() else {
             return best;
@@ -188,7 +191,8 @@ impl<B: CodecBackend> Encoder<B> {
         .map(|(pair, second_mv, blurred)| {
             (pair, ReferenceChoice::PrimaryPair { second_mv }, blurred)
         });
-        let secondary = secondary.filter(|_| self.backend.supports_compound_reference());
+        let secondary = secondary
+            .filter(|_| B::COMPOUND.provided() && self.backend.supports_compound_reference());
         let merged = choose_pair_merge(
             &self.dsp,
             &mut self.backend,

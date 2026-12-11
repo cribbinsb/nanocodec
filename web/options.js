@@ -41,7 +41,14 @@ export function loadOptions() {
 // Persistence AQ: the probed setting of docs/handoff/block-aq.md (persist 2 + still 3).
 export const PERSISTENCE_AQ = ['persist.strength=2'];
 export const SECOND_REFERENCE = ['refs.second=1'];
-export const layerCount = count => (count > 1 ? [`layers.count=${count}`] : []);
+/** The layer choice that keeps the preset's own temporal structure (possibly adaptive layers). */
+export const PRESET_LAYERS = 'preset';
+/**
+ * The layer count a temporal-layer choice asks the encoder for (`BrowserEncoder`'s
+ * `temporal_layers`, the CLI's --temporal-layers N: exactly N layers on every frame, 1 flat),
+ * or null for the preset's own structure.
+ */
+export const layerRequest = choice => (choice === PRESET_LAYERS ? null : +choice);
 
 /** The CLI's `--preset` for a ladder preset, or null for Medium (the CLI's default). */
 export function cliPreset(preset) {
@@ -49,8 +56,8 @@ export function cliPreset(preset) {
 }
 
 /** The CLI's `--scalability` mode for a spatial layer count (L2T1, L3T1), or null for one layer. */
-export function cliScalability(spatialLayers) {
-  return spatialLayers > 1 ? `L${spatialLayers}T1` : null;
+export function cliScalability(spatialLayers, temporalLayers = 1) {
+  return spatialLayers > 1 ? `L${spatialLayers}T${temporalLayers}` : null;
 }
 
 /** The settings lines of an override text: comments and blank lines dropped. */
@@ -82,9 +89,11 @@ export function cliCommand(config, frames, colour = RGBA_COLOUR) {
     `--width ${config.width}`, `--height ${config.height}`, `--fps ${config.fps}`, `--frames ${frames}`,
     `--intra-period ${config.keyInterval}`, `--qp ${config.qp}`];
   if (config.rateMode === 'cbr') args.push(`--bitrate ${config.targetKbps}`, `--peak-bitrate ${config.peakKbps}`, `--buffer-ms ${config.bufferMs}`);
-  const preset = cliPreset(config.preset), scalability = cliScalability(config.spatialLayers);
+  const preset = cliPreset(config.preset), layers = config.layerRequest ?? null;
+  const scalability = cliScalability(config.spatialLayers, layers ?? 1);
   if (preset) args.push(`--preset ${preset}`);
   if (scalability) args.push(`--scalability ${scalability}`);
+  else if (layers) args.push(`--temporal-layers ${layers}`);
   for (const setting of settingLines(config.overrides)) args.push(`--param ${setting}`);
   if (config.filmGrain) args.push('--film-grain');
   if (config.stillCamera) args.push('--still-camera');

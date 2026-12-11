@@ -12,13 +12,10 @@
 # this bundle for +39 points; 2 with three square steps: +240%), split search on every
 # macroblock (+1.3% worse, +60%), four trellis states (0.0%, +15%), intra trellis and
 # ungated sub-pel refinement (0.0%, +9%).
-# The shared bundle's second reference stays off because it loses here: without these
-# two pins (refs.second 2, second_full 1) Slow measured fixed QP J +1.0% [-0.2, +1.6]
-# at +31% P instructions (2026-11-21, 24 clips; all-on bundle: -5.1% with it, -5.6%
-# without). H.264 can signal it beside the temporal layers
-# (SECOND_REFERENCE_WITH_LAYERS, since 2c97f3be2).
-refs.second = 0
-refs.second_full = 0
+# The shared bundle's second reference (slowest.toml) applies here as on every codec's
+# slowest rung since 2026-12-09 (uniform settings, owner order). Its measured cost here,
+# for the pool judgement: fixed QP J +1.0% [-0.2, +1.6] at +31% P instructions
+# (2026-11-21, 24 clips).
 # Intra: all nine Intra_4x4 modes priced by RD, all nine Intra_8x8 modes. The SATD gates
 # are back (Intra_4x4 at 9.44, Intra_8x8 at 22.58; the Default's are 24.3) and the key
 # frame runs a gated Intra_8x8 search (5 coded-cost modes, gate 11.99, no Intra_8x8
@@ -31,7 +28,6 @@ refs.second_full = 0
 # under this rung's front slope (2026-11-22 chart: slower took 1.37x slow's time).
 h264.intra_rd_candidates = 9
 h264.intra8x8_all_modes = 1
-h264.rd_refine_satd_margin = 1.22
 # Winner walk: three square steps on every winner.
 decision.winner_walk_steps = 3
 decision.winner_walk_square = 1
@@ -80,8 +76,23 @@ decision.ssim_rd_strength = 0.5
 
 # Disposable frames' cheap settings: medium's (DEFAULT_PARAMS, 2026-12-02) pinned
 # off here (Slower's local screen did not improve: score +0.23 over 16 clips).
-decision.nonbase_disposable_only = 0
-nonbase.decision.subpel_half_only = 0
-nonbase.analysis.window_half_width = 4
-nonbase.decision.intra_gate_variance = 16
 nonbase.h264.inter_zero_luma_scale = 1
+
+# The predictive analysis search in its always-walk form (nc-analysis motion/predict.rs:
+# the coarse walk on every superblock, a radius-2 descent of up to 3 rings, steps scaled by
+# the reference distance), on from slow to the slowest rung by the owner's decision
+# (2026-12-04, unscreened: "turn it on for all relevant 'slower ends' with no screen";
+# revert on the next screen or history point if it loses). Whole pool 2026-12-04 at H.264
+# slow/slower, HEVC veryslow, AV1 slow/slower: dJ -0.18 to -0.25 %, bodycam -2.5 to -3.9 %,
+# worst clips +1.0 to +4.0 %; measured here: pool_ab 171 clips x 4 rates, dJ -0.25 % [-0.58, +0.08]; instruction loop (16 clips) -0.20 %
+# (docs/handoff/fast-analysis.md "Predictive search").
+analysis.predict = 1
+analysis.predict_trigger = 0
+analysis.predict_floor_per_sample = 0
+analysis.predict_radius = 2
+analysis.predict_steps = 3
+analysis.predict_distance_scale = 1
+
+# The skip test before the plan (decision.early_skip, on at medium) is off here until this
+# rung is screened (fast loop 2026-12-04, 16 clips, instructions: dJ +0.26 %, instructions -10.58 %, score +0.13 [-0.20, +0.49], worse).
+decision.early_skip = 0

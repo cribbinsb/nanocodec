@@ -17,88 +17,100 @@
 
 grace_hours = 24
 
+# Long-term datasets live outside the data root, under /mldata/nanocodec-datasets/ (owner,
+# 2026-12-03; eval/nceval/datasets.py; docs/PROCEDURES.md "Data retention"), so this manifest
+# does not sweep or judge them. Each has a README.md. Listed here so the keep list is one
+# place:
+#   mv-oracle-2026-12-03 (1.8 GB): MV-range records, oracle, reconstructions; read by
+#     tools/dev/mv_range.py report and the analysis-design agent; regen ~1 min build box
+#     plus ~1.5 h of the PC's GPU.
+#   skip-records-h264-2026-12-03 (2.6 GB): skip-test records with the test off, plus
+#     per-encode totals; read by tools/dev/fit_gate.py model; regen ~3 min build box.
+#   forced-skip-h264-2026-12-03 (81 MB): the forced-skip experiment (H.264 veryfast);
+#     read by tools/dev/forced_skip_fit.py and nceval.refit_forced_skip; regen ~1 h build box
+#     plus ~40 min GPU scoring.
+
+# --- offline re-fit ---------------------------------------------------------------------
+
+[[keep]]
+path = "refit"
+class = "tool"
+reader = "tools/dev/refit.py report and emit (nceval.refit.RESULTS): the kept fit of each target, one JSON each"
+regen = "tools/dev/refit.py fit --all: minutes on this PC from the datasets under /mldata/nanocodec-datasets"
+
 # --- published charts' point stores and streams -----------------------------------------
 
 [[keep]]
 path = "work/realuse/f150-ip300"
 class = "durable"
-reader = "the shared 150-frame point cache (nceval.realuse.Runner.bench -> cbr.Bench.result_path): the main chart (nceval.chart; chart_refresh.py; release.py chain 'main', 11 VAL clips), the history page (tools/dev/history_chart.py runner() -> Runner.points), held-out points merged from cloud-results (aws_heldout_chart.merge_results), screens at 150 f"
+reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: the shared 150-frame point cache (nceval.realuse.Runner.bench -> cbr.Bench.result_path): the main chart (nceval.chart; chart_refresh.py; release.py chain 'main', 11 VAL clips), the history page (tools/dev/history_chart.py runner() -> Runner.points), held-out points merged from cloud-results (aws_heldout_chart.merge_results), screens at 150 f)"
 regen = "main chart: 1,554 points at 2a5aa4a8 (35 families + both x264 zero lines), ~15 CPU-s each (nceval.realuse REAL_COST_FACTOR), ~6.5 CPU-h; history page: every day's locally measured points (re-measure each day's build); held-out points: re-merge from work/heldout-chart/cloud-results. Lost 2026-11-21 15:17Z to a clean-up"
-evicted_by = ["nceval.sweep", "chart_refresh"]
 release = true
 require_globs = ["*/x264-medium/*.json", "*/x264-medium~psnr/*.json", "*/nanocodec-av1/*.json"]
 
 [[keep]]
 path = "work/heldout-chart/cloud-results"
 class = "durable"
-reader = "held-out charts' scored points: aws_heldout_chart.py CLOUD_RESULTS (seeded into the next cloud run), chart_refresh --clipset render"
+reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: held-out charts' scored points: aws_heldout_chart.py CLOUD_RESULTS (seeded into the next cloud run), chart_refresh --clipset render)"
 regen = "cloud scoring of every family of the held-out and VC-1K charts: ~1.7-5.1 c7a.metal-min a family (release.py CHART_CHAIN_MINUTES)"
-evicted_by = ["nceval.sweep", "chart_refresh"]
 release = true
 
 [[keep]]
 path = "work/heldout-chart/streams-independent_2026-11-13"
 class = "durable"
-reader = "held-out chart streams (chart_refresh CLIPSET_STREAMS, release.py HELDOUT_STREAMS)"
+reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: held-out chart streams (chart_refresh CLIPSET_STREAMS, release.py HELDOUT_STREAMS))"
 regen = "re-encode every family on rented boxes (~8 min coding + scoring, release.py CHART_CHAIN_MINUTES heldout-independent 62 min)"
-evicted_by = ["chart_refresh"]
 release = true
 marker = false  # aws_heldout_chart.py links every file of a streams dir into the upload
 
 [[keep]]
 path = "work/heldout-chart/streams-independent_fresh_2026-11-13"
 class = "durable"
-reader = "fresh held-out chart streams (chart_refresh CLIPSET_STREAMS)"
+reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: fresh held-out chart streams (chart_refresh CLIPSET_STREAMS))"
 regen = "re-encode every family on rented boxes (~9 min + scoring)"
-evicted_by = ["chart_refresh"]
 marker = false  # aws_heldout_chart.py links every file of a streams dir into the upload
 
 [[keep]]
 path = "work/heldout-chart/streams-vc1k_2026-11-18"
 class = "durable"
-reader = "VC-1K chart streams (chart_refresh CLIPSET_STREAMS, release.py HELDOUT_STREAMS)"
+reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: VC-1K chart streams (chart_refresh CLIPSET_STREAMS, release.py HELDOUT_STREAMS))"
 regen = "re-encode every family on rented boxes (~13 min coding + 5.1 metal-min a family scoring)"
-evicted_by = ["chart_refresh"]
 release = true
 marker = false  # aws_heldout_chart.py links every file of a streams dir into the upload
 
 [[keep]]
 path = "work/heldout-chart/streams-*"
 class = "cache"
-reader = "a new clip-set chart's streams (chart_refresh --clipset; e.g. streams-mainval3_2026-11-21)"
+reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: a new clip-set chart's streams (chart_refresh --clipset; e.g. streams-mainval3_2026-11-21))"
 regen = "re-encode on rented boxes"
-evicted_by = ["chart_refresh"]
 
 [[keep]]
 path = "work/svc-chart"
 class = "durable"
 reader = "SVC chart points (nceval.svc_chart; docs/results/svc-chart-plan.json)"
 regen = "the SVC chart's points (hours of CPU)"
-evicted_by = ["nceval.sweep", "nceval.svc_chart"]
+evicted_by = ["nceval.svc_chart"]
 
 [[keep]]
 path = "work/cloud-measure"
 class = "cache"
-reader = "aws_measure.py CLOUD_WORK: cloud-scored points uploaded to seed the next cloud run (capped, pruned by its tool: aws_measure.prune_cloud_points, least recently written clips first)"
+reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: aws_measure.py CLOUD_WORK: cloud-scored points uploaded to seed the next cloud run (capped, pruned by its tool: aws_measure.prune_cloud_points, least recently written clips first))"
 regen = "re-scored on the next cloud run (cents to a few dollars)"
 cap_gb = 12
-evicted_by = ["nceval.sweep", "aws_measure"]
 
 # --- the engine's own state and records -------------------------------------------------
 
 [[keep]]
 path = "screen-cache"
 class = "durable"
-reader = "nceval.stages cache_root: history.jsonl (learned proxy sigmas), screen points"
+reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: nceval.stages cache_root: history.jsonl (learned proxy sigmas), screen points)"
 regen = "the history cannot be regenerated; the points are re-measured"
-evicted_by = ["nceval.sweep"]
 
 [[keep]]
 path = "tuning"
 class = "durable"
-reader = "nceval.tune studies, nceval.levers_backfill"
+reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: nceval.tune studies, nceval.levers_backfill)"
 regen = "the studies' runs (hours each)"
-evicted_by = ["nceval.sweep"]
 
 [[keep]]
 path = "results"
@@ -128,7 +140,7 @@ require_globs = ["streams/*.hevc", "streams2/*.ivf"]
 [[keep]]
 path = "run"
 class = "durable"
-reader = "land.sh (verified-history, verified-head, land queue and locks), release.py (verified heads)"
+reader = "land.sh (verified-history, verified-head, land queue and locks), release.py (verified heads), verify_state.py (stream verdicts)"
 regen = "not regenerable: release.py picks its base from run/verified-history"
 
 [[keep]]
@@ -140,7 +152,7 @@ regen = "not regenerable"
 [[keep]]
 path = "work/cloud-results"
 class = "durable"
-reader = "nceval.cloud results of offloaded runs; nceval.levers_backfill"
+reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: nceval.cloud results of offloaded runs; nceval.levers_backfill)"
 regen = "the cloud runs"
 
 [[keep]]
@@ -197,6 +209,30 @@ class = "durable"
 reader = "pool.json and the held-out sets independent_2026-11-13 / heldout_chart (POOL_SETS)"
 regen = "eval/clipset/build_pool.py from /mldata"
 release = true
+
+[[keep]]
+path = "clips/devtwin_?"
+class = "durable"
+reader = "the representative dev sets' 'ours' part (nceval.devsets: eval/clipset/devrep_{a,b}.json)"
+regen = "eval/clipset/twins_select.py + build_pool.py from /mldata (about 10 min of the PC's CPU)"
+
+[[keep]]
+path = "clips/vc1k_devrep_?"
+class = "durable"
+reader = "the representative dev sets' VC-1K part (nceval.devsets)"
+regen = "eval/clipset/select_vc1k.py --dev --name vc1k_devrep_X --seed ... + build_pool.py"
+
+[[keep]]
+path = "clips/aomctc_devrep_?"
+class = "durable"
+reader = "the representative dev sets' AOM-CTC part (nceval.devsets)"
+regen = "eval/clipset/aomctc_devrep.py from /mldata/nanocodec-datasets/dev-clips-20261205/aomctc"
+
+[[keep]]
+path = "work/devrep"
+class = "durable"
+reader = "the dev sets' baseline arms (chunk_eval-shaped runs: scores, jobs, counts) that candidate arms are judged against"
+regen = "one box job per arm (1,440 encodes for dev-A's VC-1K part on H.264) plus GPU scoring"
 
 [[keep]]
 path = "clips/independent"
@@ -365,6 +401,55 @@ regen = "a CUDA build of ext/vmafx with the patches (~10 min)"
 release = true
 
 [[keep]]
+path = "ext/vmafx-serve7"
+class = "tool"
+reader = "nceval GPU scoring service selected by ext/vmafx-current"
+regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0012)"
+release = true
+
+[[keep]]
+path = "ext/vmafx-serve13"
+class = "tool"
+reader = "nceval GPU scoring service selected by ext/vmafx-current (serve12 + patches 0022-0023: ADM without fp64, release-fence fix)"
+regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0023)"
+release = true
+
+[[keep]]
+path = "ext/vmafx-serve12"
+class = "tool"
+reader = "nceval GPU scoring service selected by ext/vmafx-current (serve11 + patch 0021)"
+regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0021)"
+release = true
+
+[[keep]]
+path = "ext/vmafx-serve11"
+class = "tool"
+reader = "nceval GPU scoring service selected by ext/vmafx-current (serve10 + patch 0020)"
+regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0020)"
+release = true
+
+[[keep]]
+path = "ext/vmafx-serve10"
+class = "tool"
+reader = "nceval GPU scoring service selected by ext/vmafx-current (serve9 + patches 0018-0019)"
+regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0019)"
+release = true
+
+[[keep]]
+path = "ext/vmafx-serve9"
+class = "tool"
+reader = "nceval GPU scoring service selected by ext/vmafx-current (serve8 + speed patches 0014-0017)"
+regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0017)"
+release = true
+
+[[keep]]
+path = "ext/vmafx-serve8"
+class = "tool"
+reader = "the GPU decode scorer (nceval.gpudecode; docs/handoff/vmafx-gpu.md \"GPU decode\")"
+regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0013)"
+release = true
+
+[[keep]]
 path = "ext/vmafx-current"
 class = "tool"
 reader = "nceval.metrics vmafx_tool (gpuserve.CURRENT_BUILD): the VMAFx build new points score on, moved by `nceval gpu-swap`; the build it names needs a keep entry of its own"
@@ -374,7 +459,7 @@ marker = false  # a one-line file, not a directory
 [[keep]]
 path = "ext/vmafx-patches"
 class = "tool"
-reader = "nceval.metrics (patches 0001-0011 define our VMAFx)"
+reader = "nceval.metrics (patches 0001-0012 define our VMAFx)"
 regen = "not regenerable outside git history"
 
 [[keep]]
@@ -471,9 +556,62 @@ evicted_by = ["landing_conformance"]
 [[keep]]
 path = "work/chart-refresh"
 class = "tool"
-reader = "chart_refresh.py and release.py (chart logs and staging)"
+reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: chart_refresh.py and release.py (chart logs and staging))"
 regen = "made on demand"
-evicted_by = ["chart_refresh"]
+
+[[keep]]
+path = "cache/pool-ab-score-index"
+class = "cache"
+reader = "tools/dev/pool_ab.py SCORE_INDEX (localscore.copy_known): stream SHA-256 -> the pool_ab score record that holds its scores"
+regen = "rebuilt from the runs' scores.jsonl on the next refresh"
+evicted_by = ["pool_ab"]
+cap_gb = 0.5  # one row a scored stream; entries of removed runs go at each refresh
+
+[[keep]]
+path = "cache/curvecheck-score-index"
+class = "cache"
+reader = "tools/bench/curvecheck.py SCORE_INDEX (localscore.copy_known): a stream already scored by an earlier curve check is copied, not scored again"
+regen = "rebuilt from the runs' scores.jsonl under scratch/curvecheck on the next refresh"
+evicted_by = ["curvecheck"]
+cap_gb = 0.2  # one row a scored stream; entries of removed runs go at each refresh
+
+[[keep]]
+path = "bench/fast-mac-jetson-20261205"
+class = "durable"
+reader = "the owner's sanity test of main 6aafa3184 on the Mac mini M4 and the Jetson Orin Nano (its README): encode and score records, per-preset reports, the mixed fast-subset reports and the local results-site preview; scored streams pruned (fleet.prune)"
+regen = "re-run on the Mac and the Jetson: ~3 h of machine time, $0"
+evicted_by = []
+
+[[keep]]
+path = "bench/curvecheck"
+class = "durable"
+reader = "tools/bench/curvecheck.py LEDGER: every curve check run's outcome, appended (a changed seed or limit never replaces an adverse result)"
+regen = "not regenerable: the record of past verdicts"
+evicted_by = []
+
+[[keep]]
+path = "cache/report-families"
+class = "cache"
+reader = "tools/bench/report_cache.py (tools/bench/report.py): each family's clip BDs, compliance figures and bootstrap intervals under a digest of their inputs and the report's code"
+regen = "recomputed by the next report (about a minute for the history report)"
+evicted_by = ["report_cache"]
+cap_gb = 0.5  # report_cache.CAP_BYTES, least recently used out
+
+[[keep]]
+path = "cache/score-refs"
+class = "cache"
+reader = "tools/bench/refcache.py (pool_ab's scoring passes): each clip's first frames decoded once, raw, keyed by the compressed clip's SHA-256 and the bytes kept"
+regen = "zstd -dc of the dev screen's clips, about 1 s a clip"
+evicted_by = ["refcache"]
+cap_gb = 32  # refcache.CAP_BYTES, least recently used out; the whole pool at 150 frames is 29.5 GB
+
+[[keep]]
+path = "cache/preset-identity"
+class = "cache"
+reader = "tools/dev/preset_identity.py (preset_identity_cache.CACHE_DIR): stream hashes keyed by content, one JSON per binary sha256; uploaded to the build box with --data and fetched back"
+regen = "re-encode: ~200 s of build-box time per binary for a full run"
+evicted_by = ["preset_identity"]
+cap_gb = 0.1  # ~45 KB a binary; the tool keeps the newest 300 files (preset_identity_cache.prune)
 
 [[keep]]
 path = "work/cpu-ab"
@@ -486,9 +624,8 @@ cap_gb = 3  # builds (~20 MB each) and the clips of the runs in flight (owner, 2
 [[keep]]
 path = "work/cloud-measure-stage"
 class = "cache"
-reader = "aws_measure.py STAGE_ROOT (a running cloud job's upload staging, removed at its end; a refused or failed GPU-scored command's streams for its retry, PREBUILT_KEEP_HOURS)"
+reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: aws_measure.py STAGE_ROOT (a running cloud job's upload staging, removed at its end; a refused or failed GPU-scored command's streams for its retry, PREBUILT_KEEP_HOURS))"
 regen = "made per job"
-evicted_by = ["aws_measure"]
 cap_gb = 4  # a few retries' streams (~0.5 GB each); prune_prebuilt (owner, 2026-11-28: sized to need)
 
 [[keep]]
@@ -497,7 +634,6 @@ class = "cache"
 reader = "nothing since 2026-12-01 (the pre-BP-3 history page's tool, history_chart.py, is retired)"
 regen = "not needed"
 cap_gb = 2
-evicted_by = ["nceval.sweep"]
 
 [[keep]]
 path = "work/overnight"
@@ -555,16 +691,15 @@ path = "charts/builds"
 class = "cache"
 reader = "the landed-commit cache (binary_for.sh / build_cache.py), chart_refresh BUILDS_ROOT, release.py CHART_BUILDS"
 regen = "a build ~3 min on the build box; a build a chart record names must stay (build_cache keeps them)"
-evicted_by = ["build_cache", "chart_refresh"]
+evicted_by = ["build_cache"]
 release = true
 marker = true  # the landed-commit cache: history and publish need its builds
 
 [[keep]]
 path = "builds"
 class = "cache"
-reader = "nceval.levels final checks' builds by commit"
+reader = "NO READER since 2026-12-09 (its tools were removed with the reconstruction-scoring path; kept until the owner decides; was: nceval.levels final checks' builds by commit)"
 regen = "a build ~3 min"
-evicted_by = ["nceval.levels"]
 cap_gb = 3
 
 [[keep]]
@@ -631,6 +766,12 @@ regen = "tools/anchors/build_anchors.sh --opt on the build box (~40 min) plus to
 release = true
 
 [[keep]]
+path = "anchors/*-fastmj-6aafa3184"
+class = "durable"
+reader = "tools/bench/provenance.py (report.py V25): the build records (BUILD.json, SHA256SUMS, the binary) of main 6aafa3184 as timed on the Mac mini M4 (PGO, pgo_build.sh) and the Jetson Orin Nano (plain release) by bench/fast-mac-jetson-20261205"
+regen = "rebuild 6aafa3184 the same way (Mac pgo_build.sh ~20 min; aws_cpu_ab.release_build aarch64 ~5 min); a rebuild has another SHA-256, so the run's reports would no longer verify"
+
+[[keep]]
 path = "anchors/aarch64-graviton-opt-bp3"
 class = "durable"
 reader = "BP-3 Graviton history leg: the aarch64 twin of anchors/x86_64-opt-bp3 (every reference encoder with LTO + PGO trained on release/pgo-clips-2026-11-23, aomdec/vpxdec/avmdec, our aarch64 PGO build nanocodec with BUILD.json), SHA256SUMS, build-flags.json, build logs"
@@ -670,11 +811,11 @@ regen = "made on first use"
 marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
 
 [[keep]]
-path = "worktrees/chart-build*"
+path = "worktrees/land-tree-*"
 class = "tool"
-reader = "chart_refresh.py BUILD_TREE / SCORING_TREE"
+reader = "land.sh pre-land checks (each shared target slot's checkout of the candidate)"
 regen = "made on first use"
-marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
+marker = false  # a marker in a worktree is an untracked file (git clean removes it)
 
 # release.py's trees (release-v<version>, release-charts-v<version>, release-land-v<version>)
 # are kept only while their release is in progress: one entry per release, added when it
@@ -704,13 +845,6 @@ regen = "janitor.py install"
 marker = false  # a marker in a worktree is an untracked file
 
 [[keep]]
-path = "worktrees/final-check-*"
-class = "tool"
-reader = "nceval.levels final-check builds"
-regen = "made on first use"
-marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
-
-[[keep]]
 path = "targets/demo-publish"
 class = "tool"
 reader = "tools/web/publish.sh (warm WASM target: a cold build makes a republish 15 min)"
@@ -725,23 +859,9 @@ regen = "a cold build on the build box"
 marker = false  # cargo owns the directory
 
 [[keep]]
-path = "targets/chart-build*"
-class = "tool"
-reader = "chart_refresh.py BUILD_TARGET / SCORING_TARGET"
-regen = "a cold build"
-marker = false  # cargo owns the directory
-
-[[keep]]
 path = "targets/crates-publish"
 class = "tool"
 reader = "tools/release/publish_crates.sh"
-regen = "a cold build"
-marker = false  # cargo owns the directory
-
-[[keep]]
-path = "targets/final-check-*"
-class = "tool"
-reader = "nceval.levels final-check builds"
 regen = "a cold build"
 marker = false  # cargo owns the directory
 
@@ -763,8 +883,28 @@ marker = false  # cargo owns the directory
 
 [[regenerable]]
 path = "work/localscreen"
-reader = "tools/bench/localscreen.py: raw clips leased by running local screens (clips/) and per-process scratch (scratch/<pid>-*); localscreen.sweep (each screen's start, the janitor) removes what no live process holds"
+reader = "tools/bench/localscreen.py: per-process scratch (scratch/<pid>-*; localscreen.sweep removes a gone process's) beside its two clip stores, kept below"
 regen = "seconds: each clip is decompressed again from bench/devscreen/clips"
+
+# The local screens' raw-clip stores (localscreen.py module doc): a clip is held through a
+# flock on its lock file, which an age rule cannot see (a lease taken does not move an
+# mtime), so only localscreen.sweep, which takes the locks, removes anything in them.
+[[keep]]
+path = "work/localscreen/keyed-clips"
+class = "cache"
+reader = "tools/bench/localscreen.py: raw clips leased by running local screens, one stable <key>.lock each (never removed)"
+regen = "seconds: each clip is decompressed again from bench/devscreen/clips"
+evicted_by = ["localscreen"]
+
+[[keep]]
+# The store before 2026-12-09, keyed by clip name alone: the current code never touches
+# it, and no age rule may (a screen still on the old code may hold a clip there). Retire the
+# directory and this entry by hand, through retention, once no process runs the old code.
+path = "work/localscreen/clips"
+class = "cache"
+reader = "tools/bench/localscreen.py before 2026-12-09 (screens still running that code, which also evict in it)"
+regen = "seconds: each clip is decompressed again from bench/devscreen/clips"
+evicted_by = ["localscreen"]
 
 [[regenerable]]
 path = "clips/nn-excerpts"
@@ -823,7 +963,7 @@ evicted_by = []
 [[keep]]
 path = "work/aws-clip-cache"
 class = "cache"
-reader = "aws_timing.py CLIP_CACHE: timing sessions' zstd clip archives (capped, pruned by its tool: aws_timing.prune_clip_cache, least recently used first)"
+reader = "timing_box.py CLIP_CACHE: timing sessions' zstd clip archives (svc_timing.py; capped, pruned by timing_box.prune_clip_cache from the janitor, least recently used first)"
 regen = "decoded and compressed again from the clip (seconds each)"
-evicted_by = ["aws_timing"]
+evicted_by = ["timing_box"]
 cap_gb = 10

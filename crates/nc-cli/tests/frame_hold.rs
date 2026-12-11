@@ -7,7 +7,9 @@
 //! without repeats gives the whole interval to one frame, so the streams
 //! differ: there every later repeat is held and both spend the same within
 //! `CBR_RATE_SPREAD`. Every codec, with the codec defaults (H.264: adaptive
-//! layers).
+//! layers) and without refinement: both refinements code a held repeat on
+//! purpose (`hold.refine_octaves` after a much coarser frame, `hold.refine_fullness`
+//! with spare budget) and have their own checks below.
 //!
 //! Spare-budget refinement (`hold.refine_fullness`): a scene that stops
 //! moving is refined by coding repeats while the budget allows, then held;
@@ -15,7 +17,9 @@
 //!
 //! Repeat frames (`hold.code_skip`): a held frame is coded instead as a
 //! copy of the frame before it, so every input gives a unit, and each such
-//! unit reconstructs exactly the picture before it.
+//! unit reconstructs exactly the picture before it. Under `--frame-drop`
+//! and buffer pressure rate control may drop such a repeat instead: the
+//! picture shown stays.
 use nc_common::{Picture, PlaneIndex, RawFrame};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
@@ -61,6 +65,10 @@ fn frame(index: usize) -> Picture {
 /// always the first) or once at [`FRAME_US`] intervals, and how many inputs
 /// were held.
 fn encode<B: CodecBackend>(codec: Codec, cbr: bool, repeated: bool) -> (Vec<Vec<u8>>, usize) {
+    let mut params = ParamOverrides::default();
+    // The range's top: no last frame is that much coarser, so no repeat refines it.
+    params.set("hold.refine_octaves", 8.0);
+    params.set("hold.refine_fullness", 0.0);
     let quantizer = match codec {
         Codec::Av1 | Codec::Vp9 | Codec::Av2 => 140,
         Codec::Vvc => 34,
@@ -84,7 +92,7 @@ fn encode<B: CodecBackend>(codec: Codec, cbr: bool, repeated: bool) -> (Vec<Vec<
             timing: TimingSignal::Variable,
             ..StreamSignal::default()
         },
-        params: ParamOverrides::default(),
+        params,
     })
     .unwrap();
     if cbr {
@@ -185,12 +193,12 @@ fn permuted_input(index: usize, alternating: bool) -> Picture {
 /// A textured picture (it varies along both axes, as camera content does)
 /// with a band of `BAND_ROWS` rows brighter than the rest, moved
 /// `BAND_ROWS` rows down each input (wrapping): every input changes a few
-/// rows only, across every phase of the kept rows
-/// (`Analyzer::next_repeats_last`). (On a texture that is the same on every
+/// rows only, on marked and unmarked block rows alike
+/// (`nc_analysis::row_marks`). (On a texture that is the same on every
 /// row, a band moving inside one 8-line block row keeps every block's sum
-/// and spread, and the kept rows see it only when they cover that block
-/// row: AV1 Medium held 5 of 16 such inputs. Content constant down a block
-/// is the pathological case the repeat test accepts.)
+/// and spread, and the row marks see it only where that block row is a
+/// marked one. Content constant down a block is the pathological case the
+/// repeat test accepts.)
 fn banded_input(index: usize) -> Picture {
     const BAND_ROWS: usize = 4;
     const BRIGHTER: u8 = 16;
@@ -220,7 +228,7 @@ fn banded_input(index: usize) -> Picture {
 /// analysis reads the frame by fetch rather than from its own copy).
 fn held_of<B: CodecBackend>(
     codec: Codec,
-    (layers, recon_reference): (u8, bool),
+    layers: u8,
     input: impl Fn(usize) -> Picture,
     raw: bool,
 ) -> usize {
@@ -228,10 +236,6 @@ fn held_of<B: CodecBackend>(
     let mut params = ParamOverrides::default();
     params.set("layers.count", f32::from(layers));
     params.set("layers.adaptive", 0.0);
-    params.set(
-        "analysis.recon_reference",
-        if recon_reference { 1.0 } else { 0.0 },
-    );
     let mut encoder = Encoder::<B>::new(EncoderConfig {
         codec,
         width: WIDTH,
@@ -266,10 +270,9 @@ fn held_of<B: CodecBackend>(
 }
 
 /// A picture whose samples change while every block's statistics stay
-/// equal is never held, whether analysis matched the reconstruction (AV1
-/// Medium held 14 of 16 such inputs, review 2026-12-02) or a layered frame
-/// compared with a source it was not predicted from; the same picture
-/// repeated is held from its second repeat on in each case.
+/// equal is never held, flat or layered (AV1 Medium held 14 of 16 such
+/// inputs, review 2026-12-02); the same picture repeated is held from its
+/// second repeat on in each case.
 #[test]
 fn permuted_blocks_are_not_held_and_repeats_still_are() {
     // 16 identical inputs: the first is coded, the first repeat too (only a
@@ -278,7 +281,7 @@ fn permuted_blocks_are_not_held_and_repeats_still_are() {
     let alternating = |index| permuted_input(index, true);
     let repeated = |index| permuted_input(index, false);
     for raw in [false, true] {
-        for setup in [(1, true), (1, false), (2, false), (3, false)] {
+        for setup in [1, 2, 3] {
             assert_eq!(
                 held_of::<nc_av1::Av1Backend>(Codec::Av1, setup, alternating, raw),
                 0,
@@ -290,7 +293,7 @@ fn permuted_blocks_are_not_held_and_repeats_still_are() {
                 "AV1 {setup:?} raw {raw} repeats"
             );
         }
-        for setup in [(1, false), (2, false)] {
+        for setup in [1, 2] {
             assert_eq!(
                 held_of::<nc_h264::H264Backend>(Codec::H264, setup, alternating, raw),
                 0,
@@ -306,18 +309,18 @@ fn permuted_blocks_are_not_held_and_repeats_still_are() {
 }
 
 /// Inputs that change only in a band a few rows tall are never held,
-/// wherever the band lies against the kept rows the repeat test reads.
+/// wherever the band lies against the marked rows the repeat test reads.
 #[test]
 fn a_few_changed_rows_are_never_held() {
     for raw in [false, true] {
-        for setup in [(1, true), (1, false), (2, false), (3, false)] {
+        for setup in [1, 2, 3] {
             assert_eq!(
                 held_of::<nc_av1::Av1Backend>(Codec::Av1, setup, banded_input, raw),
                 0,
                 "AV1 {setup:?} raw {raw}"
             );
         }
-        for setup in [(1, false), (2, false)] {
+        for setup in [1, 2] {
             assert_eq!(
                 held_of::<nc_h264::H264Backend>(Codec::H264, setup, banded_input, raw),
                 0,
@@ -534,4 +537,193 @@ fn vp9_repeat_frames_copy_the_picture_before() {
 #[test]
 fn av2_repeat_frames_copy_the_picture_before() {
     check_repeat_frames::<nc_av2::Av2Backend>(Codec::Av2);
+}
+
+/// Inputs of the chroma-change test: the same luma throughout.
+const CHROMA_INPUTS: usize = 22;
+/// The input from which one chroma plane changes.
+const CHROMA_CHANGE_AT: usize = 7;
+/// The changed plane's value before and from [`CHROMA_CHANGE_AT`].
+const CHROMA_BEFORE: u8 = 128;
+const CHROMA_AFTER: u8 = 190;
+
+/// A still textured luma with flat chroma, `plane` at [`CHROMA_AFTER`] from
+/// input [`CHROMA_CHANGE_AT`] on.
+fn recoloured_input(index: usize, plane: PlaneIndex) -> Picture {
+    let mut picture = Picture::new(WIDTH, HEIGHT, 0).unwrap();
+    for each in PlaneIndex::ALL {
+        let mut view = picture.plane_mut(each).view_mut();
+        for y in 0..view.height() {
+            for (x, v) in view.row_mut(y).iter_mut().enumerate() {
+                *v = if each == PlaneIndex::Y {
+                    (32 + (x * 7 + y * 13) % 160) as u8
+                } else if each == plane && index >= CHROMA_CHANGE_AT {
+                    CHROMA_AFTER
+                } else {
+                    CHROMA_BEFORE
+                };
+            }
+        }
+    }
+    picture
+}
+
+/// How an input is handed to the encoder.
+#[derive(Debug, Clone, Copy)]
+enum Handover {
+    Picture,
+    Planar,
+    Nv12,
+}
+
+/// The mean of `plane`'s visible samples.
+fn plane_mean(picture: &Picture, plane: PlaneIndex) -> f64 {
+    let view = picture.plane(plane).view();
+    let sum: u64 = (0..view.height())
+        .flat_map(|y| view.row(y)[..view.width()].iter())
+        .map(|&v| u64::from(v))
+        .sum();
+    sum as f64 / (view.width() * view.height()) as f64
+}
+
+/// The display reconstruction's mean of `plane` after the last input of
+/// [`recoloured_input`], at the H.264 defaults (adaptive layers), with
+/// frame hold on or off.
+fn recoloured_mean(plane: PlaneIndex, handover: Handover, hold: bool) -> f64 {
+    let params = if hold {
+        ParamOverrides::default()
+    } else {
+        ParamOverrides::default().coding_every_frame()
+    };
+    let mut encoder = Encoder::<nc_h264::H264Backend>::new(EncoderConfig {
+        codec: Codec::H264,
+        width: WIDTH,
+        height: HEIGHT,
+        frame_rate: FrameRate { num: 30, den: 1 },
+        quantizer: 30,
+        intra_period: 1000,
+        block_log2: 4,
+        key_qp_offset: None,
+        temporal_layers: 1,
+        signal: StreamSignal {
+            timing: TimingSignal::Variable,
+            ..StreamSignal::default()
+        },
+        params,
+    })
+    .unwrap();
+    for index in 0..CHROMA_INPUTS {
+        let input = recoloured_input(index, plane);
+        let time = index as i64 * FRAME_US;
+        match handover {
+            Handover::Picture => {
+                encoder.encode_at(&input, time);
+            }
+            Handover::Planar => {
+                encoder
+                    .encode_raw_at(&RawFrame::from_picture(&input), time)
+                    .unwrap();
+            }
+            Handover::Nv12 => {
+                let (u, v) = (
+                    input.plane(PlaneIndex::U).view(),
+                    input.plane(PlaneIndex::V).view(),
+                );
+                let mut packed = Vec::new();
+                let luma = input.plane(PlaneIndex::Y).view();
+                for y in 0..luma.height() {
+                    packed.extend_from_slice(&luma.row(y)[..luma.width()]);
+                }
+                for y in 0..u.height() {
+                    for (cb, cr) in u.row(y)[..u.width()].iter().zip(&v.row(y)[..v.width()]) {
+                        packed.extend_from_slice(&[*cb, *cr]);
+                    }
+                }
+                let frame = RawFrame::packed_nv12(&packed, WIDTH, HEIGHT).unwrap();
+                encoder.encode_raw_at(&frame, time).unwrap();
+            }
+        }
+    }
+    plane_mean(encoder.reconstruction(), plane)
+}
+
+/// A frame whose luma repeats the last coded one but whose U or V changed
+/// is coded, never held (review 2026-12-04: U 128 -> 190 at input 7 stayed
+/// 128 in the display reconstruction to the end with holds on), for a
+/// picture, a planar caller frame and an NV12 one.
+#[test]
+fn a_chroma_only_change_is_never_held() {
+    let near = |mean: f64| (mean - f64::from(CHROMA_AFTER)).abs() < 8.;
+    for plane in [PlaneIndex::U, PlaneIndex::V] {
+        for handover in [Handover::Picture, Handover::Planar, Handover::Nv12] {
+            let coded = recoloured_mean(plane, handover, false);
+            assert!(near(coded), "{plane:?} {handover:?}: coded {coded:.1}");
+            let held = recoloured_mean(plane, handover, true);
+            assert!(near(held), "{plane:?} {handover:?}: with holds {held:.1}");
+        }
+    }
+}
+
+/// The tight rate of the coded-repeat drop test, bits per second: the
+/// buffer cannot carry the motion at [`DROP_MAX_QP`], so inputs are dropped.
+const DROP_TARGET_BPS: u64 = 20_000;
+/// The coarsest H.264 QP of the coded-repeat drop test.
+const DROP_MAX_QP: u32 = 30;
+/// The drop test's buffer, ms.
+const DROP_BUFFER_MS: u32 = 300;
+
+/// Every source frame given twice with `hold.code_skip` and frame drop at
+/// [`DROP_TARGET_BPS`]: the inputs that were coded repeats' places and
+/// dropped, whose drop left the reconstruction as it was.
+fn dropped_repeats_under_pressure() -> usize {
+    let mut params = ParamOverrides::default();
+    for (name, value) in [
+        ("hold.code_skip", 1.),
+        ("rate.key_aq_qp", 0.),
+        ("rate.base_mc_aq_qp", 0.),
+    ] {
+        params.set(name, value);
+    }
+    let mut encoder = Encoder::<nc_h264::H264Backend>::new(EncoderConfig {
+        codec: Codec::H264,
+        width: WIDTH,
+        height: HEIGHT,
+        frame_rate: FrameRate { num: 30, den: 1 },
+        quantizer: 30,
+        intra_period: 1000,
+        block_log2: 4,
+        key_qp_offset: None,
+        temporal_layers: 1,
+        signal: StreamSignal::default(),
+        params,
+    })
+    .unwrap();
+    let mut rate = RateControlConfig::new(DROP_TARGET_BPS);
+    (rate.frame_drop, rate.max_quantizer) = (true, Some(DROP_MAX_QP));
+    rate.buffer_ms = DROP_BUFFER_MS;
+    encoder.set_rate_control(rate).unwrap();
+    let mut dropped_repeats = 0;
+    for index in 0..FRAMES {
+        let source = frame(index);
+        for copy in 0..2 {
+            let before = encoder.reconstruction().clone();
+            let coded = encoder.encode(&source);
+            if coded.metadata.dropped && copy == 1 && index > 0 {
+                dropped_repeats += 1;
+                assert!(
+                    planes_equal(&before, encoder.reconstruction()),
+                    "dropped repeat of frame {index} moved the picture shown"
+                );
+            }
+        }
+    }
+    dropped_repeats
+}
+
+#[test]
+fn a_coded_repeat_under_pressure_drops_and_keeps_the_picture_shown() {
+    assert!(
+        dropped_repeats_under_pressure() > 0,
+        "no repeat was dropped"
+    );
 }

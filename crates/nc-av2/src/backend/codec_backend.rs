@@ -3,14 +3,13 @@
 //! the block coder and the backend's own helpers.
 
 use super::{
-    Av2Backend, DEFAULT_PARAMS, InterTxTypes, KeySignalling, MAX_DIMENSION, MAX_QINDEX,
-    MAX_SUPERBLOCKS, MIN_BLOCK_LOG2, RATE_MODEL, SMOOTH_CANDIDATE, SUPERBLOCK_LOG2, cfl_search,
-    frame_qm_levels, inter_mode_bits, layering, reference_lists, to_av2, to_engine,
+    Av2Backend, DEFAULT_PARAMS, KeySignalling, MAX_DIMENSION, MAX_QINDEX, MAX_SUPERBLOCKS,
+    MIN_BLOCK_LOG2, RATE_MODEL, SMOOTH_CANDIDATE, SUPERBLOCK_LOG2, cfl_search, frame_qm_levels,
+    inter_mode_bits, layering, reference_lists, to_av2, to_engine,
 };
 use crate::backend::ToolParams;
 use crate::block_coder::{
-    BlockCoder, CoderOptions, EstimateModels, FilterSearch, FinishedTile, InterTxSearch,
-    SplitPolicy, TrialDistortion,
+    BlockCoder, CoderOptions, EstimateModels, FilterSearch, FinishedTile, SplitPolicy,
 };
 use crate::ccso::{CcsoParams, CcsoSource};
 use crate::cdef::CdefParams;
@@ -26,14 +25,66 @@ use crate::tx_type::TxSetMode;
 use crate::{block_coder, cdef, packet};
 use nc_common::Picture;
 use nc_encoder::{
-    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
-    FrameReferences, FrameType, Mv, PredictionMode, QuantParams, ReferenceChoice, StaticSkipTest,
-    copy_zero_vector_prediction,
+    Block, BlockDecision, CdefEffort, Codec, CodecBackend, ConfigError, EncoderConfig,
+    FilterEffort, FramePlan, FrameReferences, FrameType, Mv, PredictionMode, QuantParams,
+    ReferenceChoice,
 };
 use std::rc::Rc;
 
 impl CodecBackend for Av2Backend {
+    /// Not wired yet: AV2 loads CDFs from `primary_ref_frame` as AV1 does (the same mechanism
+    /// would apply; docs/handoff/context-chain.md).
+    const CONTEXT_CHAIN: bool = false;
+    // AV2 here codes one spatial layer.
+    fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {
+        0
+    }
+
     type LeafChoices = crate::block_coder::Av2LeafChoices;
+
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: compound prediction; codec-hook-inventory-2026-12-04.md tool families",
+    );
+    const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: whether AV2 compound may pair a reference with itself is to be checked; codec-hook-inventory-2026-12-04.md tool families",
+    );
+    /// Not implemented: the lookup from the codec's own block record is on
+    /// `work/fastpath-5` (8e2afde68), off because the refined evidence costs more
+    /// than it saves at the large-block codecs' fast rungs (`frame_cost`,
+    /// 2026-12-05); the early skip test decides here.
+    const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: the coded-copy lookup (work/fastpath-5); the early skip test decides",
+    );
+    const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: rectangular partitions; codec-hook-inventory-2026-12-04.md tool families",
+    );
+
+    // Answers that are this codec's syntax facts (no trait defaults:
+    // codec-hook-inventory-2026-12-04.md).
+    /// No parameter of [`Self::FRAME_PARAM_SPECS`] is fixed for the stream: AV2 frame headers carry every per-frame choice.
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[];
+    /// AV2 vector differences code the engine's whole range.
+    const VECTOR_REACH: usize = nc_encoder::ENGINE_VECTOR_REACH;
+    /// Any offset per superblock (`delta_q`).
+    const BLOCK_QP_OFFSETS: usize = usize::MAX;
+    /// Any offset is coded as asked (`delta_q`).
+    fn block_qp_offset(&mut self, requested: i16) -> i16 {
+        requested
+    }
+    /// Intra refresh is not provided (`INTRA_REFRESH` false), so the reach is not read.
+    fn loop_filter_reach(&self) -> usize {
+        nc_encoder::DEFAULT_LOOP_FILTER_REACH
+    }
+    /// No state crosses a resolution change: the new key frame resets every reference.
+    fn continue_from(&mut self, _previous: &Self) {}
+    /// Coding a superblock reads only the neighbours intra prediction reads.
+    fn source_reach(&self) -> nc_encoder::SourceReach {
+        nc_encoder::SourceReach::DEFAULT
+    }
+    /// Intra inside an inter-frame leaf takes one direction per leaf.
+    fn intra_estimate_log2(&self) -> u8 {
+        nc_encoder::WHOLE_LEAF_INTRA_ESTIMATE_LOG2
+    }
 
     fn coded_leaf_choices(&self) -> Option<Self::LeafChoices> {
         self.coder.as_ref().map(BlockCoder::coded_leaf_choices)
@@ -46,6 +97,15 @@ impl CodecBackend for Av2Backend {
     // A long-held second reference widens the order hints to 10 bits
     // (`packet::LONG_ORDER_HINT_BITS`), so it reaches the engine's age.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
+    /// The high-quality frame's slot is one more explicitly named reference
+    /// slot beside the layer pattern's, through the same [`PhysicalSlots`]
+    /// map as in a flat stream (AV2 empties every slot but the first on a
+    /// key frame, so the engine's long-term slot needs a slot of its own).
+    /// The engine refreshes it only on base-layer and flat mini-GOP frames,
+    /// so HQ frames carry `temporal_id` 0 and a receiver that drops the
+    /// higher layers holds the same frame there; order hints reach it as in
+    /// a flat stream ([`Self::SECOND_REFERENCE_REACH`]).
+    const SECOND_REFERENCE_WITH_LAYERS: bool = true;
 
     fn filter_outcomes(&self) -> Vec<(nc_encoder::FilterTool, nc_encoder::FilterOutcome)> {
         self.cdef_outcome
@@ -74,6 +134,10 @@ impl CodecBackend for Av2Backend {
 
     /// Superblock quantizer deltas (`delta_q`, [`crate::delta_q`]): one
     /// qindex per 64x64 superblock, set by its first block.
+    // λ, the zero bounds and the plain levels follow the planned step past
+    // qindex 255 (`begin_frame`, `Quantizer::planned_levels`).
+    const SUPPORTS_LAMBDA_HEADROOM: bool = true;
+
     const SUPPORTS_BLOCK_QP: bool = true;
 
     const BLOCK_QP_LOG2: u8 = SUPERBLOCK_LOG2;
@@ -199,7 +263,6 @@ impl CodecBackend for Av2Backend {
             coded_width,
             coded_height,
             params,
-            intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
             gates: nc_encoder::GateParams::from_overrides(&config.params),
             trellis: nc_encoder::TrellisSettings::from_params(&QuantParams::from_overrides(
                 &config.params,
@@ -209,10 +272,8 @@ impl CodecBackend for Av2Backend {
             display_order: 0,
             slot_display_orders: [0; REFERENCE_SLOTS as usize],
             // The second reference's slots, for `refs.second` and for the
-            // unified plan alike; beside temporal layers the engine codes
-            // neither.
-            physical: (nc_encoder::second_reference_enabled(&config.params)
-                && config.temporal_layers == 1)
+            // unified plan alike, flat or beside temporal layers.
+            physical: nc_encoder::second_reference_enabled(&config.params)
                 .then_some(PhysicalSlots::AFTER_KEY),
             qindex: 0,
             quant_deltas: QuantDeltas::NONE,
@@ -222,6 +283,8 @@ impl CodecBackend for Av2Backend {
             rate_control: false,
             key_qindex_offset: config.key_qp_offset,
             coder: None,
+            finished_skip_share: 0.0,
+            lambda_scale: 1.,
             deblock: DeblockParams::OFF,
             filter_effort: FilterEffort::FULL,
             cdef: CdefParams::OFF,
@@ -232,9 +295,12 @@ impl CodecBackend for Av2Backend {
             psy_strength: nc_encoder::DecisionParams::from_overrides(&config.params).psy_strength,
             cdef_scratch: crate::cdef::CdefScratch::default(),
             cdef_outcome: nc_encoder::OutcomeTracker::default(),
+            cdef_memory: None,
+            pending_cdef: None,
             deblock_map: crate::deblock::EdgeMap::default(),
             chroma_error_ratio: None,
             frame_chroma_error_ratio: None,
+            picture_use: nc_encoder::PictureUse::KEPT,
             dsp: nc_dsp::Dsp::new(),
             random: None,
             psy_rd: None,
@@ -301,12 +367,12 @@ impl CodecBackend for Av2Backend {
         self.sequence.ccso = true;
     }
 
-    fn enable_block_qp(&mut self) {
-        self.block_qp = true;
+    fn set_block_qp(&mut self, enabled: bool) {
+        self.block_qp = enabled;
     }
 
     /// The tile's coded and recorded bits so far, read between superblock
-    /// rows by in-frame rate control (`rate.in_frame`).
+    /// rows by in-frame rate control (`in_frame_rate.rs`).
     fn coded_bits(&mut self) -> Option<f64> {
         self.coder.as_mut().map(BlockCoder::coded_bits)
     }
@@ -363,7 +429,7 @@ impl CodecBackend for Av2Backend {
 
     fn lambda(&self) -> f32 {
         let step = block_coder::pixel_step(self.qindex);
-        (f64::from(self.params.lambda_per_step_squared) * step * step) as f32
+        (f64::from(self.params.lambda_per_step_squared) * step * step) as f32 * self.lambda_scale
     }
 
     fn relative_quantizer(&self) -> f32 {
@@ -392,7 +458,7 @@ impl CodecBackend for Av2Backend {
     /// The first derived reference vector (`NEARMV` at index 0), else the
     /// zero (global) vector: the cheapest to signal. The winner walk keeps
     /// it, and the final decision stage sets it against the winner.
-    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+    fn skip_vector(&mut self, block: &Block, _after_run: usize) -> Option<Mv> {
         let candidates = self
             .coder()
             .candidates(block.x, block.y, block.size())
@@ -405,15 +471,44 @@ impl CodecBackend for Av2Backend {
         )
     }
 
-    /// The zero vector, not the skip vector the default would offer: AV2's
-    /// static skips are only the two below.
-    fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
-        Some(Mv::ZERO)
+    /// None under the syntax stress test, which draws its own decisions.
+    fn takes_static_skips(&self) -> bool {
+        self.random.is_none()
     }
 
-    /// A static skip codes the zero vector whatever the candidates are.
-    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
-        true
+    /// The engine's skip: the block at `mv` with no residual, its
+    /// reconstruction already written (`block_coder/armed_skip.rs`); also
+    /// a repeat frame's blocks, at the zero vector. Declined where no
+    /// syntax expresses the vector.
+    fn arm_skip(&mut self, block: &Block, mv: Mv) -> bool {
+        self.coder()
+            .arm_skip((block.x, block.y), block.size(), to_av2(mv))
+            .unwrap_or(false)
+    }
+
+    /// The prediction an armed skip at `mv` then codes, with a filter no
+    /// search chooses (`BlockCoder::predict_skip_planes`, which says where
+    /// it does not predict). Nor at a vector the predictor rejects (out of
+    /// range).
+    fn predict_at(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
+        recon: &mut Picture,
+    ) -> bool {
+        let position = (block.x, block.y);
+        self.coder()
+            .predict_skip_planes(
+                position,
+                block.size(),
+                to_av2(mv),
+                reference,
+                planes.planes(),
+                recon,
+            )
+            .unwrap_or(false)
     }
 
     /// The inter AC dead zones of the luma and chroma 8x8 transforms
@@ -431,39 +526,21 @@ impl CodecBackend for Av2Backend {
         })
     }
 
-    /// The dead zones' bounds; none under the syntax stress test, which
-    /// draws its own decisions.
-    fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        self.random
-            .is_none()
-            .then(|| self.dead_zones())
-            .flatten()
-            .map(nc_encoder::static_test::sad_limits)
-    }
-
-    /// A repeat frame's blocks (`StaticSkipTest::repeat`) and the blocks
-    /// the engine's noise skip passes (`test.within_noise`,
-    /// `decision.noise_skip`): coded at the zero vector with no residual, a
-    /// skipped block. AV2 has no still-skip test of its own.
-    fn try_static_skip(
-        &mut self,
-        block: &Block,
-        _source: &nc_common::Source<'_>,
-        reference: &Picture,
-        recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> Option<Mv> {
-        let accepted = test.repeat || test.within_noise || test.zero_residual == Some(true);
-        if !accepted || self.random.is_some() {
-            return None;
-        }
-        copy_zero_vector_prediction(&self.dsp, block, reference, recon);
-        self.coder().skip_next_inter();
-        Some(Mv::ZERO)
-    }
-
-    fn set_filter_effort(&mut self, effort: FilterEffort) {
-        self.filter_effort = effort;
+    fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
+        // Exhaustive (no `..`): a new field fails to compile until every
+        // backend takes it or states why not (codec-hook-inventory-2026-12-04.md).
+        let nc_encoder::FrameContext {
+            psy_rd,
+            filter_effort,
+            // Not taken: the first-key refinement frame's tool limits: listed gap, codec-hook-inventory-2026-12-04.md.
+            first_key_refine: _,
+            noise_sigma,
+            // Intra refresh is not provided (`INTRA_REFRESH` false): always `None`.
+            refresh: _,
+        } = context;
+        self.psy_rd = *psy_rd;
+        self.filter_effort = *filter_effort;
+        self.noise_sigma = *noise_sigma;
     }
 
     fn final_intra_screen(
@@ -505,10 +582,6 @@ impl CodecBackend for Av2Backend {
             self.coder()
                 .final_luma_cost(source, (block.x, block.y), block.size(), inter, psy)?;
         Some(distortion + self.lambda() * (bits as f32 + self.mode_bits(block, &mode)))
-    }
-
-    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
-        self.psy_rd = psy;
     }
 
     /// Random decisions and lossless coding bypass the pricing.
@@ -621,12 +694,7 @@ impl CodecBackend for Av2Backend {
 
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.params = ToolParams::from_overrides(params);
-        self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
         self.gates = nc_encoder::GateParams::from_overrides(params);
-    }
-
-    fn set_noise_sigma(&mut self, sigma: f32) {
-        self.noise_sigma = sigma;
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
@@ -637,14 +705,12 @@ impl CodecBackend for Av2Backend {
         self.key = plan.frame_type == FrameType::Key;
         self.references = plan.references;
         self.qindex = self.frame_qindex(plan);
+        self.lambda_scale = plan.lambda_scale;
         self.quant_deltas = self.frame_quant_deltas();
         self.frame_filter = self.choose_frame_filter();
-        let inter_tx = InterTxTypes::from_param(self.params.inter_tx_types);
         // Lossless intra blocks infer DCT (WHT) whatever the set.
         self.tx_set = if self.qindex == 0 {
             TxSetMode::IntraDct
-        } else if !self.key && inter_tx == InterTxTypes::Full {
-            TxSetMode::Full
         } else if self.params.intra_tx_types >= 0.5 {
             TxSetMode::IntraDctAdst
         } else {
@@ -672,15 +738,17 @@ impl CodecBackend for Av2Backend {
             intra_split,
             intra_type_retry,
             cfl: cfl_search(&self.params),
-            cfl_trial_gate: f64::from(self.params.cfl_trial_gate),
-            estimates: if self.params.estimate_adaptation >= 0.5 {
-                EstimateModels::Adapting
-            } else if self.params.coeff_rate_model >= 0.5 {
+            estimates: if self.params.coeff_rate_model >= 0.5 {
                 EstimateModels::Modelled
             } else {
                 EstimateModels::Frozen
             },
-            lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
+            // Planned past qindex 255 (`FramePlan::lambda_scale`): λ follows
+            // the planned step, and residual is thinned and proven zero
+            // against it (√ of the λ scale times the coded step), as HEVC.
+            lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared)
+                * f64::from(plan.lambda_scale),
+            headroom_step: plan.lambda_scale.sqrt(),
             rounding: self.rounding(),
             quant_deltas: self.quant_deltas,
             qm_levels,
@@ -695,7 +763,6 @@ impl CodecBackend for Av2Backend {
                 psy_strength: self.psy_strength,
             },
             intra: self.intra_search(),
-            plan_chroma: self.params.key_plan_chroma >= 0.5,
             inter_split_min_nonzero: self.params.inter_split_min_nonzero.round() as usize,
             cdef: self.cdef_mode(),
             ccso: self.sequence.ccso,
@@ -703,14 +770,9 @@ impl CodecBackend for Av2Backend {
             levels: self.level_coding(),
             tcq_prune_bits: (self.params.tcq_prune_bits > 0.0)
                 .then_some(self.params.tcq_prune_bits),
-            inter_tx: InterTxSearch {
-                candidates: inter_tx.candidates(),
-                min_nonzero: self.params.inter_tx_min_nonzero.round() as usize,
-            },
             trim: self.trim_options(),
             trellis: self.trellis.filter(|t| t.covers(self.key)).map(|mut t| {
                 t.lambda_scale = t.lambda_scale_for(self.key);
-                t.max_states = t.states_for(self.key);
                 t
             }),
             pre_tx_skip: (self.params.pre_tx_skip >= 0.5).then_some(PreTxSkip {
@@ -723,11 +785,6 @@ impl CodecBackend for Av2Backend {
             chroma_weight: self.chroma_weight(),
             zero_test_texture_scale: (self.params.zero_test_texture_scale > 0.0)
                 .then_some(self.params.zero_test_texture_scale),
-            trial_distortion: match self.params.trial_distortion.round() as u32 {
-                0 => TrialDistortion::Reconstructed,
-                1 => TrialDistortion::EstimatedBelow64,
-                _ => TrialDistortion::Estimated,
-            },
             reference_lists: self.sequence.reference_lists,
         };
         self.start_coder(&options);
@@ -774,12 +831,16 @@ impl CodecBackend for Av2Backend {
     fn undo_node_trial(&mut self, recon: &mut Picture) {
         // The coder uses the single reset between a leaf and a split to
         // exchange the before and after model buffers.
-        const { assert!(!Self::RECTANGULAR_LEAVES) };
+        const { assert!(!Self::RECTANGULAR_LEAVES.provided()) };
         self.coder().undo_node_trial(recon);
     }
 
     fn keep_node_candidate(&mut self, recon: &Picture) {
         self.coder().keep_node_candidate(recon);
+    }
+
+    fn node_trial_summary(&self) -> Option<nc_encoder::NodeTrialSummary> {
+        self.coder.as_ref().map(BlockCoder::node_trial_summary)
     }
 
     fn restore_node_candidate(&mut self, recon: &mut Picture) {
@@ -788,6 +849,21 @@ impl CodecBackend for Av2Backend {
 
     fn end_node_trial(&mut self) {
         self.coder().end_node_trial();
+    }
+
+    fn kept_leaf(&self, block: &Block) -> nc_encoder::KeptLeaf {
+        self.coder
+            .as_ref()
+            .map_or_else(nc_encoder::KeptLeaf::default, |coder| {
+                coder.kept_leaf((block.x, block.y))
+            })
+    }
+
+    /// The coded units of the last finished frame whose block skipped its
+    /// residual (AVM `skip_txfm`), counted from that frame's block record
+    /// when it finished.
+    fn coded_skip_share(&self) -> f32 {
+        self.finished_skip_share
     }
 
     fn last_cu_skipped(&self) -> bool {
@@ -821,33 +897,77 @@ impl CodecBackend for Av2Backend {
         coder.select_reference(0);
     }
 
+    fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> nc_encoder::FilterWork {
+        self.picture_use = picture;
+        nc_encoder::FilterWork::Samples
+    }
+
+    /// The whole picture after its last block (`filter_frame`): the CDEF
+    /// and CCSO searches choose on the whole deblocked picture. A row filter
+    /// is a speed item (codec-hook-inventory-2026-12-04.md).
+    fn row_filter(&self) -> Option<nc_encoder::RowFilter> {
+        None
+    }
+
     /// Deblock, then CDEF, then CCSO, the finished reconstruction (it
     /// becomes the reference); CDEF strengths are measured against `source`.
+    ///
+    /// A picture nothing reads (`PictureUse::read` false, and no chroma
+    /// control measuring its error) keeps every filter decision and syntax
+    /// element and leaves out the sample work no decision reads: the
+    /// deblocking levels come from the quantizer, so with no CDEF or CCSO
+    /// to choose on deblocked samples it is not deblocked at all; the CDEF
+    /// strengths are chosen on trial filterings of the deblocked picture,
+    /// so the filtering itself is left out unless CCSO chooses on its
+    /// output. Decoders filter from the same syntax either way, and only
+    /// the encoder's unread copy differs from their output.
+    ///
+    /// A frame that reuses its CDEF (`CdefEffort::Reuse`: disposable and
+    /// repeat frames, `filter_effort.rs`) codes the last searched frame's
+    /// choice (`cdef::CdefChoice`) and measures nothing; unread and without
+    /// CCSO it runs no filter at all.
     fn filter_frame(&mut self, source: &mut nc_common::SourceFetch<'_>, recon: &mut Picture) {
-        let delta = self.params.deblock_delta.round() as i8;
+        let ccso = self.sequence.ccso && self.qindex != 0;
+        let cdef = self.params.cdef >= 0.5;
+        let measures_ratio = self.measures_chroma_error_ratio();
+        let unread = !self.picture_use.read && !measures_ratio;
+        let reused = (cdef && !self.key && self.filter_effort.cdef == CdefEffort::Reuse)
+            .then(|| self.cdef_memory.clone())
+            .flatten();
+        let chooses_on_samples = (cdef && reused.is_none()) || ccso;
+        self.pending_cdef = None;
         self.deblock = if self.params.deblock < 0.5 || (!self.key && !self.filter_effort.deblock) {
             DeblockParams::OFF
         } else if self.params.deblock_chroma < 0.5 {
-            DeblockParams::from_qindex(self.qindex)
-                .with_delta(delta)
-                .luma_only()
+            DeblockParams::from_qindex(self.qindex).luma_only()
         } else {
-            DeblockParams::from_qindex(self.qindex).with_delta(delta)
+            DeblockParams::from_qindex(self.qindex)
         };
-        if self.deblock.is_on() {
+        if self.deblock.is_on() && (!unread || chooses_on_samples) {
             let params = self.deblock;
             let coder = self.coder.as_mut().expect("filtering runs inside a frame");
             coder.deblock(recon, params, &mut self.deblock_map);
         }
-        let ccso = self.sequence.ccso && self.qindex != 0;
         if ccso {
             self.ccso_source
                 .fill_from(&recon.plane(nc_common::PlaneIndex::Y).view());
         }
-        self.cdef = if self.params.cdef >= 0.5 {
+        self.cdef = if cdef {
+            let output = if unread && !ccso {
+                cdef::CdefOutput::ChosenOnly
+            } else {
+                cdef::CdefOutput::Filtered
+            };
             let coder = self.coder.as_mut().expect("filtering runs inside a frame");
-            let params = coder.cdef(source, recon, self.key, &mut self.cdef_scratch);
+            let params = if let Some(previous) = &reused {
+                coder.reuse_cdef(recon, previous, output, &mut self.cdef_scratch)
+            } else {
+                let params = coder.cdef(source, recon, (self.key, output), &mut self.cdef_scratch);
+                self.pending_cdef = Some(coder.cdef_choice());
+                params
+            };
             let (sets, searched, filtered) = coder.cdef_choices();
+            let searched = searched && reused.is_none();
             // A filter block with no unit to filter costs the search
             // nothing: it is not counted as searched.
             self.cdef_outcome.observe(
@@ -866,13 +986,7 @@ impl CodecBackend for Av2Backend {
         } else {
             CcsoParams::OFF
         };
-        let measures_ratio = match self.chroma_policy {
-            Some(policy) => policy.reads_error_ratio(),
-            None => {
-                self.params.chroma_weight_adapt > 0.0 || self.params.chroma_delta_gap_slope > 0.0
-            }
-        };
-        if measures_ratio && self.qindex != 0 {
+        if measures_ratio {
             self.frame_chroma_error_ratio = nc_encoder::plane_error_ratio(&self.dsp, source, recon);
         }
     }
@@ -882,8 +996,13 @@ impl CodecBackend for Av2Backend {
             bytes: tile,
             models,
             random,
+            skip_share,
         } = self.coder.take().expect("frame in progress").finish();
         self.random = random;
+        // The share alone outlives the tile: the coder counted its units as
+        // blocks were recorded, and its block record (motion and
+        // coefficient-context grids) is freed with it.
+        self.finished_skip_share = skip_share;
         // Only inter pictures pass their CDFs on. AVM would also inherit a
         // key picture's, but dav2d (237229e) derives no primary reference
         // from a list holding only key pictures and decodes such a frame
@@ -963,6 +1082,9 @@ impl CodecBackend for Av2Backend {
 
     fn commit_frame(&mut self) {
         self.cdef_outcome.commit();
+        if let Some(choice) = self.pending_cdef.take() {
+            self.cdef_memory = Some(choice);
+        }
         if self.key {
             // Written once per setting, as AV1's (decoders log metadata
             // types they do not know).

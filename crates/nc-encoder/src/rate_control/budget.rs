@@ -2,14 +2,21 @@
 //! channel drain, debt and debit, the strict, window and ledger rooms, and the
 //! recode ceiling.
 
-use super::{DEBIT_MAX_BUFFERS, MAX_BUDGET_CORRECTION, MIN_BUDGET_CORRECTION, RateController};
+use super::{DEBIT_MAX_BUFFERS, LevelEngine, MAX_BUDGET_CORRECTION, MIN_BUDGET_CORRECTION};
 
-impl RateController {
+/// Scale a scheduled picture allocation by the excess bits as a share of
+/// buffer capacity. The strict packet room is an independent hard limit.
+pub(super) fn debt_adjusted(scheduled: f64, excess: f64, capacity: f64) -> f64 {
+    scheduled * (1. - excess / capacity).clamp(MIN_BUDGET_CORRECTION, MAX_BUDGET_CORRECTION)
+}
+
+impl LevelEngine {
     /// The frame budget the stream aims at on average: the target's bits
-    /// per frame, less `rate.debit_margin` with the debit term. Budgets,
-    /// key loans and the debt all read it, so the stream converges to it.
+    /// per frame. Budgets, key loans and the debt all read it, so the stream
+    /// converges to the target; the buffer bounds keep its bursts inside the
+    /// buffer, so no margin under the target is needed (owner, 2026-12-09).
     pub(super) fn uniform_budget(&self) -> f64 {
-        self.channel_drain() * (1. - self.debit_margin)
+        self.channel_drain()
     }
 
     /// The target's bits per frame interval: what a strict-CBR channel
@@ -79,9 +86,7 @@ impl RateController {
         if !key {
             scheduled += self.loss.inter_refine_bonus();
         }
-        let excess = self.excess() + self.debit.unwrap_or(0.);
-        let correction =
-            (1. - excess / s.capacity).clamp(MIN_BUDGET_CORRECTION, MAX_BUDGET_CORRECTION);
+        let excess = self.excess() + self.debit;
         let external_cap = if key {
             self.share.room_bits
         } else {
@@ -89,12 +94,39 @@ impl RateController {
                 .room_bits
                 .max(self.uniform_budget() + self.share.reallocated_bits)
         };
-        (scheduled * correction)
+        let adjusted = debt_adjusted(scheduled, excess, s.capacity);
+        let adjusted = if key {
+            adjusted
+        } else {
+            self.headroom_bounded(scheduled, adjusted)
+        };
+        adjusted
             .min(s.peak / self.frame_fps + (s.capacity - self.occupancy))
             .min(self.strict_room(key))
             .min(external_cap)
             .min(self.loss.budget_cap(key, self.uniform_budget()))
             .max(1.)
+    }
+
+    /// An inter frame's `adjusted` budget with the undershoot credit it
+    /// draws beyond `scheduled` bounded by the strict buffer's headroom
+    /// (`rate.credit_headroom` H): the credited budget never plans the strict
+    /// bucket past H buffers after the frame's drain, and never falls below
+    /// `scheduled`, so the credit tapers to nothing as the bucket nears the
+    /// line rather than switching off at it. Credit not drawn stays banked
+    /// for a frame with room. Why: drawn whatever the bucket, the credit a
+    /// start-up undershoot banks held H.264's steady strict bucket at
+    /// 0.9-1.0 buffers (fixed L1T2, static-recovery test), leaving a
+    /// starved key's next base frame no burst room. Inert at H >= 1 and
+    /// without a strict buffer; a debt (budget under `scheduled`) is never
+    /// bounded.
+    fn headroom_bounded(&self, scheduled: f64, adjusted: f64) -> f64 {
+        if adjusted <= scheduled || self.credit_headroom >= 1. || self.recode_ceiling() <= 0. {
+            return adjusted;
+        }
+        let line = self.credit_headroom * self.settings.capacity - self.strict_occupancy
+            + self.channel_drain();
+        adjusted.min(scheduled.max(line))
     }
 
     /// Debt beyond the scheduled key loan: what the correction repays.
@@ -113,53 +145,39 @@ impl RateController {
     /// about 1 s) its excess settles at a positive mean, so the stream runs
     /// above the target line (`long_static_chirla_s024c2` AV1 400 kbps:
     /// +0.4 buffer on average over 30 s). The term integrates the excess
-    /// over the repay horizon and adds it to the correction (never below
-    /// 0: undershoot is not credit; at most [`DEBIT_MAX_BUFFERS`]), so a
-    /// lasting excess is repaid; and the debt keeps at most
-    /// `rate.debit_credit` buffers of undershoot, so cheap stretches do not
-    /// fund unbounded later bursts. With the 1% `rate.debit_margin` and a
-    /// 5 s horizon, 600-frame long-clip runs (keys every 10 s) land at a
-    /// median 0.99-1.00 of the target instead of 1.009-1.013, at AV1 J
-    /// +0.12% (static -0.05%).
+    /// over the repay horizon and adds it to the correction both ways, so a
+    /// lasting excess is repaid and a lasting undershoot is spent: the
+    /// stream aims at the target, not under it (owner, 2026-12-09: aiming
+    /// under is unjustified while the buffer is respected). The integral
+    /// holds at most [`DEBIT_MAX_BUFFERS`] of excess, and the debt and the
+    /// integral together at most `rate.debit_credit` buffers of undershoot,
+    /// so cheap stretches do not fund unbounded later bursts.
     pub(super) fn debit(&mut self) {
-        let Some(integral) = self.debit else {
-            return;
-        };
+        let integral = self.debit;
         let floor = self.settings.capacity / 2. + self.scheduled_debt()
             - self.debit_credit * self.settings.capacity;
         self.fullness = self.fullness.max(floor);
         let horizon = (self.key_repay_seconds * self.frame_fps).max(1.);
         let most = DEBIT_MAX_BUFFERS * self.settings.capacity;
-        self.debit = Some((integral + self.excess() / horizon).clamp(0., most));
-    }
-
-    /// Count `bits` of the frame interval just passed in the short window.
-    /// A key outside the window bound counts as one uniform frame: its
-    /// excess is the loan its repayment phase repays.
-    pub(super) fn record_window(&mut self, bits: f64, key: bool) {
-        let uniform = self.uniform_budget();
-        let seconds = 1. / self.frame_fps;
-        let exempt = key && !self.window_keys;
-        if let Some(window) = &mut self.window {
-            window.record(seconds, if exempt { uniform.min(bits) } else { bits });
-        }
+        // The debt and the integral together bank at most the credit limit.
+        let credit = (self.debit_credit * self.settings.capacity + self.excess()).max(0.);
+        self.debit = (integral + self.excess() / horizon).clamp(-credit, most);
     }
 
     /// Bits the next frame may take, with `rate.recode_overflow`, before the
     /// buffer drained at the target rate (what a strict-CBR receiver holds)
-    /// would pass the frame's ceiling (`recode_ceiling`) times its capacity,
-    /// and with `rate.window_seconds` before the short window would pass the
-    /// target plus its tolerance; unbounded otherwise. The frame budget
+    /// would pass the frame's ceiling (`recode_ceiling`) times its capacity;
+    /// unbounded otherwise. The frame budget
     /// stays within it too, so a planned frame never aims past the room that
     /// a re-code would enforce.
     ///
     /// An inter frame may always take the drain of its interval: one that
     /// small does not raise the bucket, so a buffer a planned key left above
-    /// the inter ceiling drains at the key's repayment pace instead of
-    /// starving the frames after it (AV2 `static_cam22` at 300 kbps, key at
-    /// 1.18 buffers, inter ceiling 1.1: worst-1% PSNR-Y BD +22%).
+    /// the ceiling drains at the key's repayment pace instead of starving the
+    /// frames after it (AV2 `static_cam22` at 300 kbps, key at 1.18 buffers
+    /// under a former 1.1 inter ceiling: worst-1% PSNR-Y BD +22%).
     pub(super) fn strict_room(&self, key: bool) -> f64 {
-        let ceiling = self.recode_ceiling(key);
+        let ceiling = self.recode_ceiling();
         let buffer = if ceiling <= 0. {
             f64::INFINITY
         } else {
@@ -175,10 +193,37 @@ impl RateController {
             }
         };
         buffer
-            .min(self.window_room(key))
             .min(self.ledger_room(key))
-            .min(self.key_reserve_room(key))
+            .min(self.reserve_room(key))
             .min(self.loss.recode_room(key, self.uniform_budget()))
+    }
+
+    /// The room an inter frame leaves the later frame that needs it: the
+    /// next base-layer frame, for a frame off the base chain, and the next
+    /// scheduled key. Unbounded for keys.
+    ///
+    /// A frame nothing on the base chain inherits (a T1 or top-layer frame
+    /// of a layered mini-GOP, `LayerPosition::refreshes_base_chain`) leaves
+    /// the next base frame all of the strict buffer's burst room: it takes at
+    /// most the interval's drain, the floor every inter frame keeps, so it
+    /// never raises the strict bucket. A burst there buys a picture the base
+    /// chain never inherits: a disposable top-layer picture, or a referenced
+    /// L1T3 middle picture, whose refinement only its T2 pictures read, never
+    /// the next T0. The room it spends is the base frame's, whose refinement
+    /// the whole chain inherits: after a starved key with the strict
+    /// bucket at 0.9 buffers (H.264 Default, fixed L1T2, static-recovery
+    /// test), the T1 frame after the key took 7.5 of the 7.6 kbit room (5.7
+    /// kbit planned against a 1.7 kbit budget), and the next T0 frame was
+    /// re-coded from QP 39 to 50 within one drain: static half 26.0 against
+    /// 43.4 dB undisturbed (36.8 dB with this bound). Without a strict
+    /// buffer (`rate.recode_overflow` 0) there is no burst room to keep.
+    fn reserve_room(&self, key: bool) -> f64 {
+        if !key && !self.current_inherited && self.recode_ceiling() > 0. {
+            // The key's reserve never bounds a frame under one drain, so
+            // this is the tighter of the two.
+            return self.channel_drain();
+        }
+        self.key_reserve_room(key)
     }
 
     /// The room an inter frame leaves the next scheduled key
@@ -217,7 +262,7 @@ impl RateController {
         }
         let peak_drain = s.peak / self.frame_fps;
         let peak = peak_drain + s.capacity - self.occupancy + peak_drain * frames;
-        let ceiling = self.recode_ceiling(true);
+        let ceiling = self.recode_ceiling();
         let strict = if ceiling > 0. {
             ceiling * s.capacity - self.strict_occupancy + self.channel_drain() * frames
         } else {
@@ -249,7 +294,7 @@ impl RateController {
         if self.ledger_transferred_bits != 0. || bonus > 0. {
             debt += self.ledger_transferred_bits - bonus;
         }
-        let ceiling = self.recode_ceiling(true);
+        let ceiling = self.recode_ceiling();
         let strict = if ceiling > 0. {
             let mut s = ceiling * self.settings.capacity - self.strict_occupancy;
             if bonus > 0. {
@@ -263,26 +308,9 @@ impl RateController {
         self.still.ledger_room(target / self.frame_fps, debt, room)
     }
 
-    /// The short window's room for the next frame (unbounded when off, and
-    /// for a key the window exempts).
-    fn window_room(&self, key: bool) -> f64 {
-        match &self.window {
-            Some(window) if !key || self.window_keys => {
-                let allowed = self.settings.config.target_bps as f64
-                    * window.seconds()
-                    * (1. + self.window_tolerance);
-                window.room(allowed, 1. / self.frame_fps)
-            }
-            _ => f64::INFINITY,
-        }
-    }
-
-    /// The re-code ceiling of a key or inter frame (0 = off). Keys are
-    /// planned loans whose size the budget already bounds; inter frames
-    /// overflow through unplanned static refinement bursts, which a backend
-    /// may hold to a tighter ceiling (`rate.recode_overflow_inter`).
-    pub(super) fn recode_ceiling(&self, key: bool) -> f64 {
-        self.recode.ceiling(key, self.settings.config.strict_buffer)
+    /// The re-code ceiling (0 = off).
+    pub(super) fn recode_ceiling(&self) -> f64 {
+        self.recode.ceiling(self.settings.config.strict_buffer)
     }
 
     /// Nominal scheduled inter-frame budget (before any layer share).
@@ -302,9 +330,6 @@ impl RateController {
         self.target_occupancy =
             (self.target_occupancy + unspent_bits).clamp(0.0, self.settings.capacity);
         self.strict_occupancy = (self.strict_occupancy + unspent_bits).max(0.0);
-        if let Some(window) = &mut self.window {
-            window.adjust_latest(unspent_bits);
-        }
     }
 
     /// A held frame's interval that sends `bits` (0: nothing).
@@ -336,8 +361,7 @@ impl RateController {
         self.occupancy =
             (self.occupancy + bits - self.settings.peak / self.frame_fps).clamp(0., capacity);
         self.target_occupancy = (self.target_occupancy + bits - drain).clamp(0., capacity);
-        self.strict_occupancy = (self.strict_occupancy + bits - drain).max(0.);
-        self.record_window(bits, false);
+        self.charge_strict(bits, drain);
         self.elapsed += 1. / self.frame_fps;
         self.stats.key_loan_bits = self.scheduled_key_debt;
         self.stats.buffer_fullness = (self.occupancy / self.settings.capacity).clamp(0., 1.);

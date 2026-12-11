@@ -4,7 +4,8 @@
     reference_ab.py --plan FULL-PLAN.json --clip NAME[@KBPS] --yuv CLIP.yuv
         --old DIR --new DIR [--frames N] [--repeats 3] [--cpu 1] --out AB.json
 
-Runs on the timing box (tools/dev/aws_reference_builds.py; standard library only).
+Runs on a timing box (standard library only; its launcher, aws_reference_builds.py, was
+removed on 2026-12-09: copy it there by hand).
 For every reference family of the chart's full timing plan (the one
 docs/results/bd-vs-speed-plan.json names; its points are keyed `clip@kbps`), the chart's
 own command lines, the old and the new build of its program code the

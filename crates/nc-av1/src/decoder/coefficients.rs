@@ -537,7 +537,7 @@ mod tests {
                 let mut encoder = CoeffCdfs::new(q);
                 let mut decoder = CoefficientCdfs::new(q);
                 let mut buffer = CoefficientBuffer::<i16>::new();
-                let syntaxes = intra_luma_types(tx, 0, false)
+                let syntaxes = intra_luma_types(tx, 0)
                     .into_iter()
                     .map(|kind| TypeSyntax::Intra { dir: 0, kind })
                     .chain([TypeSyntax::Inter]);

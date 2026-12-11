@@ -42,6 +42,8 @@ AV1/VP9 qindex 120-240. On the high ladder, QP 18-31 and qindex 31-132.
 
 ## 2. Static pass: the table
 
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
 "Scaled by" means what the threshold is measured against. Risk is the risk *before* the
 empirical pass. The result column gives the high-rate effect of removing or rescaling the
 gate: 4-9 Mbit/s BD | 300-800 kbit/s BD.

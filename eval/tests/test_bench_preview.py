@@ -10,6 +10,9 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "bench"))
 import preview as bench_site  # noqa: E402
 
+sys.path.insert(0, str(REPO / "tools" / "web"))
+import check_public_paths as public_paths  # noqa: E402
+
 SERIES = "c8i"
 BINARIES = {"nanocodec": "aa", "x264": "bb", "x265": "cc"}
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -122,6 +125,26 @@ def test_the_site_data_is_written_where_the_pages_read_it(tmp_path):
     assert bench_site.SITE_DATA == REPO / "web" / "results" / "data"
 
 
+def test_the_written_data_names_no_local_path_even_for_missing_reports(tmp_path):
+    """Partial reports (most views and one history machine missing): the emitted files carry
+    report file names only, never the directory they were looked for in."""
+    reports = tmp_path / "reports"
+    write_report(reports, "ours", FAMILIES)
+    write_report(reports, bench_site.preview_history.REPORT_NAME, HISTORY_FAMILIES)
+    data = bench_site.site_data(reports)
+    history = bench_site.preview_history.history_data(
+        reports, tmp_path / "no-days.json", tmp_path / "no-captions.json",
+        list(bench_site.AWS_MACHINES), {}, bench_site.describe, bench_site.finite,
+        bench_site.report_path)
+    assert data["missing"] and history["missing"]
+    out = tmp_path / "out"
+    bench_site.write_site(data, out, history)
+    emitted = {p.name: json.loads(p.read_text()) for p in out.glob("*.json")}
+    assert {m["path"] for m in emitted[bench_site.DATA_NAME]["missing"]} >= {"aomctc-c8i.json"}
+    assert emitted[bench_site.preview_history.DATA_NAME]["missing"] == ["history-c8g.json"]
+    assert public_paths.scan([out]) == {}
+
+
 def test_the_committed_site_data_is_the_committed_pages_data():
     """Every data file a page loads is committed beside it (the one site, web/results)."""
     pages = (REPO / "web" / "results").glob("*.js")
@@ -160,8 +183,9 @@ def test_history_frames_are_the_reports_days_per_key_interval(tmp_path):
     data = bench_site.preview_history.history_data(
         tmp_path, days, tmp_path / "no-captions.json", list(bench_site.AWS_MACHINES), {},
         bench_site.describe, bench_site.finite, bench_site.report_path)
-    assert data["missing"] == [str(bench_site.report_path(tmp_path, "history", "c8g"))]
+    assert data["missing"] == [bench_site.report_path(tmp_path, "history", "c8g").name]
     view = data["views"][SERIES]
+    assert view["source"] == f"history-{SERIES}.json"  # the file name, never a local path
     k150, k600 = view["series"]["k150"], view["series"]["k600"]
     assert [f["id"] for f in k150] == ["2026-11-09", "2026-11-10"]  # oldest first
     assert k150[0]["rungs"] == {"av1": ["fast", "slow"]} and k150[0]["commit"] == "a" * 9
@@ -172,6 +196,8 @@ def test_history_frames_are_the_reports_days_per_key_interval(tmp_path):
     # a day the days file does not list is the report's own build
     assert k600[1]["commit"] == COMMIT[:9] and k600[1]["label"] == "2026-11-26"
     assert k600[1]["caption"][0] == bench_site.preview_history.BENCHMARK_CAPTION
+    # each frame's version is its build's in the report's provenance, else not recorded
+    assert k600[1]["version"] == "nanocodec 9.9.9" and "version" not in k150[0]
     assert set(view["references"]) == {"x264-medium"}  # no +drop row, no metric-tuned twin
     assert view["references"]["x264-medium"]["clips"] == 3  # the common set
     json.dumps(data, allow_nan=False)
@@ -207,9 +233,11 @@ def test_a_dataset_shows_its_headline_report_with_the_other_view_beside_it(tmp_p
     write_report(tmp_path, "vc1k-out-of-sample", FAMILIES)
     write_report(tmp_path, "vc1k", FAMILIES | {"nanocodec-av1@fast": row(-29.0)}, common_clips=9)
     (view,) = bench_site.site_data(tmp_path)["views"]
-    assert view["dataset"] == "vc1k" and view["source"].endswith("vc1k-out-of-sample-c8i.json")
+    # the report's file name only: the published data names no local path
+    assert view["dataset"] == "vc1k" and view["source"] == "vc1k-out-of-sample-c8i.json"
     assert view["values"]["nanocodec-av1@fast"]["bd"]["j"]["mean"] == -30.0
     beside = view["beside"]
+    assert beside["source"] == "vc1k-c8i.json"
     assert beside["common_clips"] == 9 and beside["values"]["nanocodec-av1@fast"]["bd"]["j"]["mean"] == -29.0
     (tuned,) = view["in_sample"]  # the in-sample record's VC-1K set
     assert len(tuned["clips"]) == 9
@@ -240,3 +268,16 @@ def test_a_history_failing_its_tracking_check_is_shown_with_the_check(tmp_path):
         tmp_path, tmp_path / "days.json", tmp_path / "no-captions.json", [SERIES], {},
         bench_site.describe, bench_site.finite, bench_site.report_path)
     assert data["views"][SERIES]["tracking_check"]["passed"]
+
+
+def test_a_history_frame_finds_its_version_by_full_commit_and_never_by_an_ambiguous_prefix():
+    known = bench_site.preview_history.versions({"provenance": {"encoders": {
+        "nanocodec-123456789": {"commit": "123456789" + "a" * 31, "version": "nanocodec 1.0.0 x"},
+        "nanocodec-123456789b": {"commit": "123456789" + "b" * 31, "version": "nanocodec 2.0.0 y"},
+        "x264": {"commit": "123456789" + "c" * 31, "version": "nanocodec 9.0.0 z"}}}})
+    version_of = bench_site.preview_history.version_of
+    assert version_of("123456789" + "a" * 31, known) == "nanocodec 1.0.0"
+    assert version_of("123456789" + "b" * 31, known) == "nanocodec 2.0.0"
+    assert version_of("123456789", known) is None  # two builds share the prefix
+    assert version_of("123456789a", known) == "nanocodec 1.0.0"  # a unique abbreviation
+    assert version_of("123456789c", known) is None  # not one of our builds

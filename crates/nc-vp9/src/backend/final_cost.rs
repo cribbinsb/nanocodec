@@ -26,6 +26,13 @@
 //! Chroma, the trellis and the transform-size search are left out (they
 //! made H.264's full trials cost +33 to +53 % instructions): the coder
 //! still runs them on the candidate that wins.
+//!
+//! The intra screen is VP9's own, not the engine's shared loop
+//! (`nc_encoder::IntraScreen`, the family AV1 and AV2 use): it is not a
+//! minimum over a list but the coder's own choice
+//! ([`Vp9Backend::choose_intra_modes`]: squared error on the first
+//! transform block or whole-block SATD, each plus λ times the mode bits,
+//! and a chroma mode with it), predicted per transform block.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_encoder::{Block, CodecBackend, FinalCandidate, Mv as EngineMv, PredictionMode};

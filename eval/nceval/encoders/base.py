@@ -30,7 +30,13 @@ from ..config import Paths
 class CodingStructure:
     """The low-delay GOP shape shared by every encoder in a comparison."""
     intra_period_frames: int
-    temporal_layers: int = 1  # 1 = flat P; 2/3 = dyadic hierarchical P
+    #: 2/3 = dyadic hierarchical P on every frame; 1 = one layer: see `own_structure`.
+    temporal_layers: int = 1
+    #: With one layer: True lets an encoder with its own (adaptive) layering keep it, as the
+    #: benchmark codes ours (no --temporal-layers); False asks for a flat control
+    #: (`--temporal-layers 1`, coded exactly since 2026-12-05). The references code flat P
+    #: either way.
+    own_structure: bool = True
 
 
 @dataclass(frozen=True)
@@ -40,9 +46,11 @@ class EncodeJob:
     structure: CodingStructure
     frames: int
     bitstream: Path
-    recon: Path | None = None  # ask for the encoder's reconstruction, if supported
     #: Ask for the times of the coded frames (which input frames were coded), if supported.
     coded_times: Path | None = None
+    #: A CBR target instead of `quantizer` (kbit/s, or a plan's "{KBPS}" placeholder), for
+    #: the encoders that take one here (ours: nceval.fairness.own_mode).
+    kbps: int | str | None = None
 
 
 class EncoderAdapter(ABC):
@@ -59,17 +67,9 @@ class EncoderAdapter(ABC):
     def supports_temporal_layers(self, layers: int) -> bool:
         return layers == 1
 
-    def supports_recon(self) -> bool:
-        return False
-
     def own_decoder(self, paths: Paths) -> Path | None:
         """Our native decoder for this encoder's streams (sample gate), if any."""
         return None
-
-    def verify_recon(self) -> bool:
-        """Whether the conformance gate also checks the encoder's own
-        reconstruction against the decoders (always for nanocodec)."""
-        return False
 
     def check_job(self, job: EncodeJob) -> None:
         if not self.supports_temporal_layers(job.structure.temporal_layers):

@@ -510,6 +510,7 @@ mod tests {
             key,
             inter_layer: spatial > 0,
             range: None,
+            context_saved: false,
         }
     }
 

@@ -5,7 +5,6 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const WIDTH: usize = 64;
@@ -15,16 +14,7 @@ const FRAMES: usize = 4;
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "nanocodec-cli-stdio-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(crate::scratch::unique_dir("stdio"))
     }
 }
 impl Drop for Scratch {
@@ -87,4 +77,45 @@ fn dash_streams_stdin_and_stdout_in_encode_and_decode() {
     );
 
     assert!(!dir.join("-").exists(), "a file named '-' was created");
+}
+
+/// Size of the piped-input frames: large enough for the analysis pyramid,
+/// so a rate-controlled encode asks for its look-ahead frame.
+const PIPED_SIZE: (usize, usize) = (192, 128);
+const PIPED_FRAMES: usize = 5;
+
+/// A pipe is read into the reader's one frame buffer and coded from there
+/// as a mapped file's frames are: the same stream for every codec and
+/// input layout, under rate control (whose look-ahead reads the second
+/// frame ahead of the first) and at fixed QP.
+#[test]
+fn a_piped_input_codes_the_mapped_files_stream() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    let (width, height) = PIPED_SIZE;
+    let source: Vec<u8> = (0..PIPED_FRAMES * width * height * 3 / 2)
+        .map(|i| ((i * 13 + i / width * 7 + i / (width * height) * 31) % 239) as u8)
+        .collect();
+    fs::write(dir.join("piped.yuv"), &source).unwrap();
+    let (width, height) = (width.to_string(), height.to_string());
+    let frames = PIPED_FRAMES.to_string();
+    for codec in ["h264", "hevc", "vvc", "av1", "vp9", "av2"] {
+        for format in ["i420", "yv12", "nv12"] {
+            for rate in [["--bitrate", "300"], ["--qp", "30"]] {
+                let args = |input: &'static str| {
+                    let mut args = vec!["encode", "--codec", codec, "--input", input];
+                    args.extend(["--output", "-", "--input-format", format]);
+                    args.extend(["--width", &width, "--height", &height, "--fps", "30"]);
+                    args.extend(["--frames", &frames]);
+                    args.extend(rate);
+                    args
+                };
+                let (ok, mapped) = run(dir, &args("piped.yuv"), &[]);
+                assert!(ok && !mapped.is_empty(), "{codec} {format} {rate:?}");
+                let (ok, piped) = run(dir, &args("-"), &source);
+                assert!(ok, "{codec} {format} {rate:?}");
+                assert!(piped == mapped, "{codec} {format} {rate:?}: streams differ");
+            }
+        }
+    }
 }

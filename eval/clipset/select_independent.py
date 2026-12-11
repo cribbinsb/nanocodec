@@ -5,7 +5,7 @@
     python3 clipset/build_pool.py clipset/independent.json   # -> clips/independent.json
     python3 clipset/grade.py independent                     # grades A/B/C; nceval.pool rules
 
-The held-out chart check (tools/dev/aws_heldout_chart.py `select`) draws from
+The held-out chart check (its tool was removed on 2026-12-09) drew from
 the screening pool, which adoption screens and tuning studies have used since
 2026-11-11. This draws only sources that NO clip set has ever used: every
 inventory source (eval/inventory, /mldata) whose family key (nceval.pool.

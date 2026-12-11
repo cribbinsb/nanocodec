@@ -17,9 +17,8 @@ frames, long enough for at least MIN_PERIODIC_KEYS periodic keys after the first
 a 25 fps clip has the same share as a 30 fps one. The first key is still inside
 the window (1 of the 4 keys at 150, 1 of 3 at 300); it is not scored apart.
 
-Judging (`judge`): each share's per-clip J + k dCPU, with the rung's front slope k
-and that share's CPU change; the change may not lose at any share (a share
-decided WORSE is WORSE), and the verdict is on the shares' equal-weight mean.
+The long-window fast loop (tools/bench/longwindow.py) and the CPU A/B's `--key-shares`
+(tools/dev/aws_cpu_ab.py) measure at these shares.
 
 This module is the one place that defines the shares; docs/PROCEDURES.md
 "Key shares" describes the rule.
@@ -27,10 +26,8 @@ This module is the one place that defines the shares; docs/PROCEDURES.md
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
-from . import interval
 
 #: Frames per key of the shares every acceptance screen measures (owner minimum).
 REQUIRED_PERIODS = (150, 300)
@@ -78,88 +75,3 @@ def parse_periods(text: str | None) -> list[KeyShare]:
     return shares([int(v) for v in text.split(",")] if text else None)
 
 
-def parse_dcpu(text: str | None, chosen: list[KeyShare]) -> dict[int, float | None]:
-    """A CPU change per share from `--dcpu`: `150=1.2,300=0.7` (every share named),
-    or one number for every share (accepted, but `uniform_dcpu_warning` says so), or
-    None (not measured)."""
-    if text is None:
-        return {s.period: None for s in chosen}
-    text = str(text)
-    if "=" not in text:
-        value = float(text)
-        return {s.period: value for s in chosen}
-    given = {}
-    for part in text.split(","):
-        period, _, value = part.partition("=")
-        given[int(period)] = float(value)
-    missing = [s.period for s in chosen if s.period not in given]
-    if missing:
-        raise ValueError(f"--dcpu has no CPU change for share(s) "
-                         f"{', '.join(f'1/{p}' for p in missing)}: give PERIOD=PCT for each")
-    return {s.period: given[s.period] for s in chosen}
-
-
-def uniform_dcpu_warning(text: str | None) -> str | None:
-    """A loud note when one CPU number stands for every share (it was measured at one)."""
-    if text is not None and "=" not in str(text):
-        return (f"WARNING: one dCPU ({text} %) used at every key share; CPU should be "
-                f"measured at each (e.g. --dcpu 150=X,300=Y from aws_cpu_ab.py --key-shares)")
-    return None
-
-
-def short_window_dcpu(per_share: dict[int, float | None]) -> float | None:
-    """The CPU change for the one-key 150-frame levels (L1, L2, L3): the 1/150 share's,
-    which has their key fraction."""
-    return per_share.get(REQUIRED_PERIODS[0])
-
-
-def apply_dcpu(args) -> None:
-    """Read `args.dcpu` (text, parse_dcpu) at `args.key_shares` into `args.dcpu_shares`
-    and set `args.dcpu` to the short-window value (short_window_dcpu); warns when one
-    number stands for every share."""
-    text = args.dcpu
-    args.dcpu_shares = parse_dcpu(text, parse_periods(getattr(args, "key_shares", None)))
-    args.dcpu = short_window_dcpu(args.dcpu_shares)
-    warning = uniform_dcpu_warning(text)
-    if warning:
-        print(warning, flush=True)
-
-
-def combine_platforms(x86: dict[int, float | None], jetson: dict[int, float | None],
-                      combined) -> dict[int, float | None]:
-    """Per share, `combined(x86, jetson)` (checkrun.combined_dcpu)."""
-    return {p: combined(x86.get(p), jetson.get(p)) for p in x86}
-
-
-def combined_stats(per_share: dict[int, dict]) -> dict:
-    """The shares' equal-weight mean of J + k dCPU, with an interval: the mean of the
-    shares' means and half-widths combined as independent (the shares' clips differ)."""
-    stats = [s for s in per_share.values() if s.get("mean") is not None]
-    result = {"n": sum(s.get("n", 0) for s in per_share.values()),
-              "confidence": interval.CONFIDENCE, "mean": None, "lo": None, "hi": None,
-              "shares": len(per_share),
-              "priced": all(s.get("priced", True) for s in per_share.values())}
-    if len(stats) != len(per_share) or not stats:
-        return result
-    mean = sum(s["mean"] for s in stats) / len(stats)
-    below = math.sqrt(sum((s["mean"] - s["lo"]) ** 2 for s in stats)) / len(stats)
-    above = math.sqrt(sum((s["hi"] - s["mean"]) ** 2 for s in stats)) / len(stats)
-    result.update(mean=mean, lo=mean - below, hi=mean + above)
-    return result
-
-
-def judge(per_share: dict[int, dict], final: bool) -> tuple[str, dict, dict[int, str]]:
-    """(decision, combined stats, each share's decision): WORSE when any share is
-    WORSE; otherwise the decision on the equal-weight mean (combined_stats)."""
-    decisions = {p: interval.decide(s, final) for p, s in per_share.items()}
-    combined = combined_stats(per_share)
-    if interval.WORSE in decisions.values():
-        return interval.WORSE, combined, decisions
-    return interval.decide(combined, final), combined, decisions
-
-
-def describe(per_share: dict[int, dict], decisions: dict[int, str], combined: dict) -> str:
-    """One line: each share's J + k dCPU and decision, then their mean."""
-    parts = [f"1/{p}: {interval.describe(s)} {decisions[p].upper()}"
-             for p, s in sorted(per_share.items())]
-    return "; ".join(parts) + f"; mean of shares: {interval.describe(combined)}"

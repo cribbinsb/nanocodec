@@ -15,7 +15,6 @@ vvc.inter_rounding int
 vvc.rd_candidates int
 vvc.coarse_rd_candidates int
 vvc.angular_candidates int
-vvc.rd_proxy_margin
 vvc.pre_transform_zero_scale
 vvc.sao_luma_lambda_scale
 vvc.alf_lambda_scale

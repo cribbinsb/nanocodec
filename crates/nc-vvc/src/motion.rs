@@ -649,7 +649,7 @@ impl MotionGrid {
     }
 
     /// For each CTU in raster order, whether every CU coded in it is a skip
-    /// CU (merge, no residual: `vvc.sao_skip_unchanged`).
+    /// CU (merge, no residual): SAO and ALF stay off there on P pictures.
     pub(crate) fn skipped_ctus(&self) -> Vec<bool> {
         self.ctus_where(self.all_ctus(), |c| c.skip)
     }
@@ -657,12 +657,6 @@ impl MotionGrid {
     /// [`Self::skipped_ctus`] of the CTUs of CTU row `row`.
     pub(crate) fn skipped_ctus_in_row(&self, row: usize) -> Vec<bool> {
         self.ctus_where(self.ctu_row(row), |c| c.skip)
-    }
-
-    /// For each CTU in raster order, whether every CU coded in it is an inter
-    /// CU without luma residual (`vvc.alf_skip_unchanged` 2).
-    pub(crate) fn luma_predicted_ctus(&self) -> Vec<bool> {
-        self.ctus_where(self.all_ctus(), |c| c.mv.is_some() && !c.nonzero[0])
     }
 
     /// The share of each CTU's coded area that is skipped (merge, no
@@ -696,11 +690,6 @@ impl MotionGrid {
     fn ctu_layout(&self) -> (usize, usize) {
         let side = self.ctu_size() / GRID_SIZE;
         (self.cols.div_ceil(side), self.cells.len() / self.cols)
-    }
-
-    /// The number of CTUs.
-    pub(crate) fn ctu_count(&self) -> usize {
-        self.all_ctus().len()
     }
 
     /// The raster indices of every CTU.

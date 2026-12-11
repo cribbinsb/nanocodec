@@ -92,23 +92,6 @@ fn rows(dsp: &Dsp, results: &mut Vec<BenchResult>, w: usize) {
             moments[0].sum_sq
         }),
     );
-    push(
-        "moments_row4",
-        time(|| {
-            dsp.moments_8x4_row(&src, &mut moments);
-            moments[0].sum_sq
-        }),
-    );
-    for (pick, name) in [(false, "pair_mean_rows"), (true, "pair_pick_rows")] {
-        push(
-            name,
-            time(|| {
-                let mut dst = PlaneViewMut::new(&mut output, w, w / 2, 8).unwrap();
-                dsp.pairs_2x(&src, &mut dst, pick);
-                u32::from(output[0])
-            }),
-        );
-    }
 }
 fn prediction(dsp: &Dsp, results: &mut Vec<BenchResult>, w: usize) {
     let size = BlockSize::new(w, w).unwrap();

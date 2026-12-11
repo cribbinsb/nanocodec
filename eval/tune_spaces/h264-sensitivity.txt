@@ -27,5 +27,4 @@ h264.residual_rd_lambda
 h264.intra8x8_gate_satd
 quant.trellis_lambda_scale
 quant.trellis_chroma
-rate.cadence_scale
 rate.aq_strength

@@ -88,7 +88,7 @@ quality parity: only the final q240 point is in domain, and its quality is low.
 
 No speed claim is made under concurrent machine load. Artifacts are compressed
 IVF/JSON/text under `nanocodec-data/work/vp9-initial-efficiency-e561e10`;
-`tools/dev/vp9_efficiency_probe.py` reuses shared streamed metrics, gates, cache
+`tools/dev/vp9_efficiency_probe.py` (removed 2026-12-09 with the reconstruction-scoring path; rank ideas with `python3 -m nceval.quick --local --fast-loop`) reused shared streamed metrics, gates, cache
 and CPU slots. No raw video copies were created.
 
 

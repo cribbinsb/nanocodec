@@ -4,22 +4,14 @@
 
 param_group! {
     /// Frame-level loop-filter effort (`filter_effort.rs`): which inter
-    /// frames are deblocked and which search their CDEF strengths, from the
-    /// frame's own motion statistics. Every default leaves the codec's own
-    /// filter settings in charge.
+    /// frames are deblocked, and which units skip their SAO / ALF
+    /// statistics by usage. Every default leaves the codec's own filter
+    /// settings in charge.
     pub struct FilterParams ("filter") {
         deblock_skip_share: 1.0, [0.0, 1.0],
             "a non-base inter frame is not deblocked when the previous frame coded at least this share of its area without residual (SVT: 0.75; 1: never): lower skips the deblocking pass on more static frames",
-        deblock_skip_proxy: 0.0, [0.0, 8.0],
-            "an inter frame whose mean benefit proxy (best 16x16 motion-search SAD plus weighted spread, per sample, in quantizer steps) is below this is not deblocked (0: never): higher skips the deblocking pass on more well-predicted frames",
-        cdef_reuse_proxy: 0.0, [0.0, 8.0],
-            "a non-base inter frame whose mean benefit proxy is below this reuses the previous CDEF strengths without a search (0: never): higher skips the CDEF search on more well-predicted frames",
-        cdef_max_reuse: 7.0, [1.0, 64.0],
-            "most consecutive frames the CDEF reuse test lets reuse CDEF strengths before one searches again: higher searches less often on long static stretches",
         usage_quiet_share: 0.0, [0.0, 1.0],
             "filter-search effort by usage (`filter_effort.rs` `UsageGate`; HEVC SAO, VVC SAO and ALF): an inter-frame CTB coded without residual over at least this share of its area keeps the filter off without statistics (0: never): lower skips more searches",
-        usage_off_runs: 0.0, [0.0, 8.0],
-            "with `filter.usage_quiet_share`: a CTB skips only after its last this many searches ended off (0: content alone decides): higher skips fewer, safer",
         usage_refresh: 8.0, [1.0, 64.0],
             "with `filter.usage_quiet_share`: every this many frames each CTB is searched regardless (staggered across CTBs): lower recovers sooner, skips less",
         usage_base: 0.0, [0.0, 1.0],
@@ -45,10 +37,6 @@ param_group! {
             "1 adapts the integer-neighbour probe gate (`decision.codec_fullpel_probe_min_lambdas`, when above 0) per clip and frame role",
         probe_target: 0.1, [0.0, 1.0],
             "share of probes just above their gate whose vector must win the ranking for the gate to stay where it is: higher probes fewer blocks (faster)",
-        cdef: 0.0, [0.0, 1.0],
-            "1 adapts how many non-base frames reuse the CDEF choices between searches, from what each search changes (codecs that report it: AV1); base frames always search",
-        cdef_target: 0.05, [0.0, 1.0],
-            "share of filter blocks a CDEF search may flip against the reused choices while the interval between searches stays where it is: higher searches less often (faster)",
         depth: 0.0, [0.0, 1.0],
             "1 adapts the planner's depth removal (`planner.depth_removal_qp_scale`, where removal is on) per clip and frame role",
         depth_target: 0.15, [0.0, 1.0],
@@ -57,13 +45,9 @@ param_group! {
             "1 adapts the motion search's zero-vector exits (`analysis.static_sad_per_pixel`, `one_position_sad_per_pixel`, `skip_hme_sad_per_pixel`, scaled together) per clip and frame role",
         motion_target: 0.2, [0.0, 1.0],
             "share of superblocks just above the one-position exit whose search must find a 64x64 prediction clearly better than the zero vector for the exits to stay where they are: higher searches fewer superblocks (faster)",
-        refine: 0.0, [0.0, 1.0],
-            "1 adapts the gate below which the bilinear ranking does not refine its winner (`decision.winner_refine_gate_scale`; the codecs and rungs that rank on bilinear predictions) per clip and frame role",
-        // The refine and quarter targets are the values every rung that ran them was screened
-        // at (adapt.refine: H.264 veryfast, VP9 faster; adapt.quarter: AV1 veryfast, faster),
-        // so they are the engine's (docs/analysis/adaptive-thresholds-2026-12-01.md).
-        refine_target: 0.02, [0.0, 1.0],
-            "share of the cost of the winners just above that gate that their refinement must save for the gate to stay where it is: higher refines fewer winners (faster)",
+        // The quarter target is the value every rung that ran it was screened at (AV1
+        // veryfast, faster), so it is the engine's
+        // (docs/analysis/adaptive-thresholds-2026-12-01.md).
         quarter: 0.0, [0.0, 1.0],
             "1 switches the sub-sample walk's quarter stage after a half stage that did not move (`decision.subpel_walk` above 0) per clip and frame role between running it and the step the half stage's costs predict (`decision.subpel_quarter_predict`; 0: no step)",
         quarter_target: 0.02, [0.0, 1.0],
@@ -72,8 +56,6 @@ param_group! {
             "while a switched tool's cheap alternative runs, one opportunity in this many runs the tool itself as a probe: lower notices sooner that the tool pays again, saves less",
         aggression: 1.0, [0.25, 8.0],
             "multiplies every adapted tool's target (the rung's one effort knob for its adaptive tools): higher lets every tool skip more (faster), lower spends more where tools pay",
-        confidence: 0.0, [0.0, 4.0],
-            "standard errors by which a tool's evidence must clear the hysteresis band before its multiplier moves, waiting for more evidence otherwise (0: every cycle with `adapt.min_runs` runs is judged as it stands): higher moves less often on noise",
         band: 2.0, [1.1, 16.0],
             "the margin band: a block informs its tool's threshold when its gate value lies between the threshold and this multiple of it, on the side where the tool runs",
         step: 1.25, [1.0, 4.0],
@@ -89,7 +71,7 @@ param_group! {
         max_scale: 4.0, [1.0, 64.0],
             "largest multiplier on base and key frames (the least effort): higher lets a rarely winning tool skip more",
         nonbase_max_scale: 4.0, [1.0, 64.0],
-            "largest multiplier on non-base frames (for CDEF, the longest interval between searches): higher lets weak tools nearly switch off on the frames nothing long-lived depends on",
+            "largest multiplier on non-base frames: higher lets weak tools nearly switch off on the frames nothing long-lived depends on",
     }
 }
 
@@ -99,16 +81,12 @@ param_group! {
     pub struct EffortParams ("effort") {
         regular_fraction: 1.0, [0.0, 1.0],
             "share of each inter frame's superblocks, those with the highest benefit proxy (best 16x16 motion-search SAD plus weighted 8x8 SAD spread, per sample, in quantizer steps), coded with the regular settings; the rest take the light.* settings (1: every superblock regular, the overlay off): lower bounds the expensive tools to fewer superblocks",
-        regular_proxy: 0.0, [0.0, 16.0],
-            "a superblock whose benefit proxy (steps) is at least this is regular whatever its rank (0: rank only): lower keeps more hard superblocks regular in frames that are mostly hard",
         spread_weight: 1.0, [0.0, 4.0],
             "weight of the 8x8 motion-search SAD spread (standard deviation per sample) in the benefit proxy: higher keeps superblocks that mix well- and badly-predicted areas regular",
         key_regular_fraction: 1.0, [0.0, 1.0],
             "share of each key frame's superblocks, those with the most source texture (8x8 luma standard deviation per sample, in quantizer steps), coded with the regular settings; the rest take the light.* settings (1: every key superblock regular): lower spends the key frame's intra search on fewer superblocks",
         key_regular_proxy: 0.0, [0.0, 16.0],
             "a key superblock whose texture proxy (steps) is at least this is regular whatever its rank (0: rank only)",
-        key_regular_fraction_ln_interval: 0.0, [-1.0, 1.0],
-            "with `effort.key_regular_fraction` below 1, added to it per unit of ln(key period / 300 frames) (open-ended GOPs count as 10 s; within 0..1): positive codes more of a long GOP's key with the regular settings, less of a short one's (0: constant)",
         light_nonbase_only: 0.0, [0.0, 1.0],
             "1 keeps every superblock of base frames (key, cadence base) regular, as SVT runs regular PD1 on its base frames",
     }
@@ -139,8 +117,6 @@ param_group! {
             "with `quant.trellis` and `quant.trellis_key`, further multiple of trellis λ on key frames (1 = same as inter; lower keeps more key levels for subsequent frames to inherit)",
         trellis_states: 1.0, [1.0, 16.0],
             "entropy-context states kept per scan position: higher searches more level combinations",
-        trellis_key_states: 0.0, [0.0, 16.0],
-            "entropy-context states kept per scan position on key frames (0: `quant.trellis_states`): a wider search on the one frame every later frame predicts from",
         trellis_csf: 0.0, [0.0, 2.0],
             "psychovisual frequency weighting (CSF tilt) in trellis quantisation (0 = off): weights low-frequency AC distortion higher and high-frequency diagonal distortion lower, preserving structure (MS-SSIM, VMAF) at equal bitrate with zero syntax overhead",
         // Off: the cheap trellis substitute for rungs without the trellis
@@ -159,10 +135,6 @@ param_group! {
             "with `quant.rd_trim`, 1 empties a transform block whose levels' static bit estimate (end of block included) is worth more than the error they remove",
         rd_trim_key: 0.0, [0.0, 1.0],
             "with `quant.rd_trim`, 1 also trims key frames (0: P frames only)",
-        rd_trim_chroma: 0.0, [0.0, 4.0],
-            "multiple of the mode-decision λ, over chroma error's PSNR-YUV worth (4/6 of the last frame's `MSE_Y` / `MSE_C`), at which the plain quantiser's inter chroma levels must pay for themselves (`rate_trim.rs` trailing and whole-block rules; 0 off, the default): higher drops more chroma residual",
-        rd_trim_csf: 0.0, [0.0, 2.0],
-            "with `quant.rd_trim`, psychovisual CSF frequency tilt (0 = flat/off): weights low-frequency AC distortion higher and high-frequency diagonal distortion lower (MS-SSIM, VMAF)",
     }
 }
 

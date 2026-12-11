@@ -226,7 +226,7 @@ mod round_trips {
                 params.set("planner.rd_split", rd_split);
                 params.set("planner.inter_min_log2", 3.0);
                 params.set("rate.aq_strength", 3.0);
-                params.set("decision.cu_price_error_lambdas", 0.5);
+                params.set("decision.cu_price_intra_lambdas", 0.5);
                 // Flat quantisation, as when this test was written: with the
                 // default scaling lists (c2d47c6f5) the 72x40 search keeps
                 // every split, so the streams would not differ.
@@ -861,7 +861,7 @@ mod round_trips {
     }
 
     /// The recode contract with SAO's skipped-CTB class reuse
-    /// (`hevc.sao_skip_unchanged`, the Fast presets): a throw-away coding's
+    /// (all-skip CTBs keep the last classes): a throw-away coding's
     /// SAO classes never reach later frames. At QP 51 the identity trial
     /// codes at QP 0, where the half that is still up to the search picture
     /// (POC 4) is coded, not skipped; it moves after it, so the next
@@ -890,7 +890,6 @@ mod round_trips {
         };
         let coded = |identity: f32| {
             let mut settings = super::browser_tests::config(WIDTH, HEIGHT, 51, false);
-            settings.params.set("hevc.sao_skip_unchanged", 1.);
             settings.params.set("debug.recode_identity", identity);
             settings.intra_period = 300;
             let mut encoder = Encoder::<HevcBackend>::new(settings).unwrap();
@@ -987,6 +986,9 @@ mod round_trips {
                 tools: Vec::new(),
                 intra_trials: false,
                 static_trials: false,
+                cells: false,
+                plan_terms: false,
+                node_tool: None,
             })
             .unwrap();
         for frame in 0..8 {

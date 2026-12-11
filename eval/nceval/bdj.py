@@ -20,6 +20,7 @@ and summarised scores).
 
 from __future__ import annotations
 
+import bisect
 import math
 from collections.abc import Callable, Sequence
 
@@ -161,3 +162,35 @@ def bd_j(test: Curve, anchor: Curve, use_envelope: bool = True) -> float | None:
     except NoBd:
         return None
     return sum(values) / len(values)
+
+
+def point_rate_delta(anchor: list[dict], point: dict, metric: str) -> float | None:
+    """BD-rate's idea at one point: percent more rate `point` spends than the anchor's curve
+    needs for the same quality (owner, 2026-11-11). Points are {"kbps": ..., metric: raw}.
+
+    The anchor's achieved-rate curve (dominated points dropped, as in BD) is interpolated
+    linearly in log rate against quality (MS-SSIM in dB), and extended along its end segments,
+    to the rate R_a at which it reaches the point's quality; the delta is R_c / R_a - 1. A
+    rate-control miss of the point is therefore priced, not dropped. None with fewer than two
+    anchor points. Moved from nceval.jreal (removed 2026-12-09)."""
+    transform = ms_ssim_db if metric == "ms_ssim" else (lambda x: x)
+    rates, qualities = [], []
+    for p in sorted(anchor, key=lambda p: p["kbps"]):
+        quality = transform(p[metric])
+        if not qualities or quality > qualities[-1]:
+            rates.append(math.log(p["kbps"]))
+            qualities.append(quality)
+    if len(rates) < 2:
+        return None
+    target = transform(point[metric])
+    segment = min(max(bisect.bisect_left(qualities, target) - 1, 0), len(rates) - 2)
+    q0, q1 = qualities[segment], qualities[segment + 1]
+    log_rate = rates[segment] + (target - q0) * (rates[segment + 1] - rates[segment]) / (q1 - q0)
+    return 100.0 * (point["kbps"] / math.exp(log_rate) - 1.0)
+
+
+def point_quality(anchor: list[dict], point: dict) -> float | None:
+    """The single-point form of J: the mean over METRICS (equal thirds) of point_rate_delta,
+    None if any is missing."""
+    deltas = [point_rate_delta(anchor, point, metric) for metric in METRICS]
+    return None if None in deltas else sum(deltas) / len(deltas)

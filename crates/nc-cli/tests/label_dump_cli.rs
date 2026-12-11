@@ -3,8 +3,10 @@
 //! context gate (`slow`: `planner.rd_split_context`), with tool trials on.
 //! The context-gated rung once panicked in the tool trials' undo of the depth
 //! map (2026-11-22: the map was first sized inside a trial). The intra-trial
-//! labels (`--label-intra-trials`) leave it unchanged too, and
-//! `--label-tables` writes only the tables named.
+//! labels (`--label-intra-trials`), the planner's terms
+//! (`--label-plan-terms`) and the first tool's node records
+//! (`--label-tool-nodes`) leave it unchanged too, and `--label-tables`
+//! writes only the tables named.
 //!
 //! Under rate control too, on frames that are coded again: a re-code replays
 //! the decisions of the coding before it (`rate.recode_replay`), and the
@@ -14,7 +16,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const WIDTH: usize = 160;
@@ -29,7 +30,6 @@ const TOOLS: &[&str] = &[
     "rd_split:planner.rd_split=1",
     "key_rd_split:planner.key_rd_split=0",
     "final_stage:decision.final_stage=1",
-    "intra_rd_modes:decision.intra_rd_modes=4",
 ];
 /// The trellis, for the codecs that read it per superblock.
 const TRELLIS: &str = "trellis:quant.trellis=0";
@@ -38,16 +38,7 @@ const TRELLIS_CODECS: &[&str] = &["hevc", "av1"];
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "nanocodec-cli-labels-{}-{stamp}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(crate::scratch::unique_dir("labels"))
     }
 }
 impl Drop for Scratch {
@@ -139,6 +130,44 @@ fn the_dump_leaves_every_stream_unchanged() {
     }
 }
 
+#[test]
+fn plan_terms_and_tool_nodes_leave_the_stream_unchanged() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("source.yuv");
+    fs::write(&input, source()).unwrap();
+    // The first tool switches the RD partition search on: its trials code
+    // every node's leaf and split and record them.
+    let extra = ["--label-plan-terms", "--label-tool-nodes"];
+    for codec in ["hevc", "av1", "vp9"] {
+        let plain = encode(&input, codec, "medium", &scratch.0.join("plain.bin"), None);
+        let dump = scratch.0.join(format!("plan-{codec}"));
+        let dumped = encode_with(
+            &input,
+            codec,
+            "medium",
+            &scratch.0.join("dump.bin"),
+            Some(&dump),
+            &extra,
+        );
+        assert!(
+            plain == dumped,
+            "{codec}: the plan terms changed the stream"
+        );
+        let trials = npy_body(&dump.join("node/trial.npy"));
+        assert!(trials.contains(&1), "{codec}: no node of the tool's trials");
+        let costs: Vec<f32> = npy_body(&dump.join("plan/leaf_cost.npy"))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| f32::from_le_bytes(b))
+            .collect();
+        assert!(
+            costs.iter().any(|c| c.is_finite() && *c >= 0.0),
+            "{codec}: no costed plan node"
+        );
+    }
+}
+
 /// The bytes of `.npy` column `path` after its header (format 1.0: a 10-byte
 /// preamble whose last two bytes give the header length).
 fn npy_body(path: &Path) -> Vec<u8> {
@@ -185,8 +214,13 @@ fn intra_trial_labels_leave_the_stream_unchanged_and_price_the_trials() {
 
 /// Frames coded again under rate control: frames in the re-code case.
 const RECODE_FRAMES: usize = 12;
-/// A rate the re-code case overflows at its scene change (kbps).
-const RECODE_KBPS: &str = "120";
+/// A rate the re-code case overflows at its scene change (kbps): at 120 the
+/// learned size model forecast H.264's burst and coded
+/// it once.
+const RECODE_KBPS: &str = "80";
+/// The re-code case's strict buffer (ms): at 500 the learned model with its
+/// picture-size input forecast VP9's burst inside it and coded it once.
+const RECODE_BUFFER_MS: &str = "250";
 
 /// Noisy checkered frames drifting right, with a scene change half way:
 /// the frames after it overflow a tight buffer and are coded again.
@@ -235,7 +269,7 @@ fn encode_recoded(
         ])
         .args(["--fps", "30", "--frames", &RECODE_FRAMES.to_string()])
         .args(["--bitrate", RECODE_KBPS, "--peak-bitrate", RECODE_KBPS])
-        .args(["--buffer-ms", "500", "--strict-buffer"])
+        .args(["--buffer-ms", RECODE_BUFFER_MS, "--strict-buffer"])
         .args(["--rate-log", log.to_str().unwrap()]);
     if let Some(dump) = dump {
         command.args(["--label-dump", dump.to_str().unwrap()]);

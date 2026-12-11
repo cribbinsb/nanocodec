@@ -1,5 +1,6 @@
 //! The session switches that stand for heuristic parameters: intra refresh,
-//! long-term references, the fixed-QP profile and psychovisual RD. Every
+//! long-term references, the fixed-QP profile and psychovisual RD, and an
+//! explicit temporal-layer count ([`requested_temporal_layers`]). Every
 //! front end (the CLI's `--intra-refresh`, `--ltr-interval`, `--qp` without
 //! `--bitrate` and `--psy-rd`; the C API's `nc_encoder_config` fields; the
 //! web encoder's settings) maps them through this one place, so the same
@@ -15,6 +16,28 @@ const LTR_INTERVAL_PARAM: &str = "ltr.interval";
 const FIXED_QP_PROFILE_PARAM: &str = "rate.fixed_qp_profile";
 /// The psychovisual RD strength (`psy_rd.rs`).
 const PSY_RD_PARAM: &str = "psy.rd_strength";
+
+/// The temporal layer count (`LayerParams::count`).
+const LAYER_COUNT_PARAM: &str = "layers.count";
+/// The adaptive layering switch (`LayerParams::adaptive`).
+const LAYER_ADAPTIVE_PARAM: &str = "layers.adaptive";
+
+/// The parameters a caller's explicit temporal layer count stands for (the
+/// CLI's `--temporal-layers N` and `--scalability LxTN`, the C API's
+/// `temporal_layers` 1..3, the web page's layer choice): exactly `count`
+/// layers on every frame (1 flat, 2 L1T2, 3 L1T3), never the adaptive rule,
+/// which would code flat mini-GOPs a receiver did not ask for. Front ends lay
+/// them over the preset, whose own structure (possibly adaptive layers)
+/// applies only when no count is asked for, and under the caller's explicit
+/// parameters, so a caller's `layers.*` setting still wins (owner,
+/// 2026-12-05).
+#[must_use]
+pub fn requested_temporal_layers(count: u8) -> ParamOverrides {
+    let mut params = ParamOverrides::default();
+    params.set(LAYER_COUNT_PARAM, f32::from(count));
+    params.set(LAYER_ADAPTIVE_PARAM, 0.0);
+    params
+}
 
 /// A front end's session switches, applied over its preset and explicit
 /// parameter overrides by [`SessionSwitches::apply`].
@@ -74,6 +97,15 @@ mod tests {
         let mut rate_controlled = ParamOverrides::default();
         SessionSwitches::default().apply(&mut rate_controlled);
         assert!(!rate_controlled.contains(FIXED_QP_PROFILE_PARAM));
+    }
+
+    #[test]
+    fn a_layer_request_fixes_the_count() {
+        for count in 1..=crate::MAX_TEMPORAL_LAYERS {
+            let params = requested_temporal_layers(count);
+            assert_eq!(params.get(LAYER_COUNT_PARAM), Some(f32::from(count)));
+            assert_eq!(params.get(LAYER_ADAPTIVE_PARAM), Some(0.0));
+        }
     }
 
     #[test]

@@ -66,3 +66,5 @@ mod ltr_tests;
 mod pinned_ffmpeg;
 #[cfg(test)]
 mod refresh_tests;
+#[cfg(test)]
+mod shape_tests;

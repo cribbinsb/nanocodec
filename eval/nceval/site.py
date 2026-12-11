@@ -9,6 +9,7 @@ benchmark reports.
     python3 -m nceval.site --check               # exit 1 (listing the files) if a copy is out of date
     python3 -m nceval.site --changed-since REF   # copy only if an input changed since REF (land.sh)
     python3 -m nceval.site --unpublished-paths   # held-back files (publish_public.py)
+    python3 -m nceval.site --outputs             # each copy and its source, tab-separated (land.sh)
 """
 
 from __future__ import annotations
@@ -90,11 +91,19 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--unpublished-paths", action="store_true",
                         help="print the held-back files (git pathspec globs), one per line, "
                              "for the public mirror; write nothing")
+    parser.add_argument("--outputs", action="store_true",
+                        help="print each copy and its source (repository-relative, "
+                             "tab-separated), one per line: the only files land.sh commits "
+                             "for this generator; write nothing")
     parser.add_argument("--changed-since", metavar="REF",
                         help="do nothing unless an input (INPUTS) changed since REF")
     args = parser.parse_args(argv)
     if args.unpublished_paths:
         print("\n".join(unpublished_paths()))
+        return
+    if args.outputs:
+        examples = DOCS_EXAMPLES.relative_to(REPO)
+        print("\n".join(f"{examples / name}\t{source}" for name, source in DOCS_SOURCES.items()))
         return
     if args.changed_since and not inputs_changed(args.changed_since):
         return

@@ -27,6 +27,7 @@ impl<B: CodecBackend> Encoder<B> {
             key: plan.frame_type == FrameType::Key,
             temporal_layer: plan.references.position.layer,
             quantizer: plan.quantizer,
+            step: self.sample_step(plan.quantizer) as f32,
             lambda: self.backend.lambda(),
             noise_sigma: self.labels.as_ref().map_or(0.0, |l| l.noise_sigma),
             width: self.layer.coded_width as u32,
@@ -35,19 +36,10 @@ impl<B: CodecBackend> Encoder<B> {
             min_block_log2: self.backend.min_block_log2(),
             key_distance: u32::try_from(plan.index.saturating_sub(self.layer.last_key_index))
                 .unwrap_or(u32::MAX),
+            reference_distance: plan.references.reference.distance,
             rate: self
-                .layer
-                .rate_control
-                .as_ref()
-                .map_or([f32::NAN; 4], |rc| {
-                    let stats = rc.stats();
-                    [
-                        stats.buffer_fullness as f32,
-                        stats.plan.budget_bits as f32,
-                        stats.plan.level_quantizer as f32,
-                        stats.plan.cadence_offset as f32,
-                    ]
-                }),
+                .plugged_label_rate(plan.quantizer)
+                .unwrap_or([f32::NAN; 4]),
         };
         if let Some(labeller) = self.labels.as_mut() {
             labeller.begin_coding(context);
@@ -162,9 +154,17 @@ impl<B: CodecBackend> Encoder<B> {
             still: inter.and_then(|frame| frame.still),
             motion: inter.and_then(|frame| frame.motion),
         };
+        // The codec's skip vector for the whole superblock, as the skip test asks it before
+        // any plan (`static_skip.rs`): only for a superblock inside the picture (a codec's
+        // predictor grid holds no cells past its edge: HEVC panicked on an overhanging one),
+        // and not on a frame without inter inputs.
+        let skip = inter
+            .filter(|_| inside)
+            .and_then(|_| self.backend.skip_vector(sb, 0));
         let labeller = self.labels.as_mut()?;
         let tools = labeller.config.tools.len();
-        let record = crate::labels::superblock_record(&inputs, sb, inside, tools);
+        let mut record = crate::labels::superblock_record(&inputs, sb, inside, tools);
+        record.features.skip_vector = skip.map_or(crate::labels::NO_SKIP_VECTOR, |mv| [mv.x, mv.y]);
         labeller.current.superblocks.push(record);
         Some(inside && self.rd_split_applies())
     }
@@ -208,6 +208,9 @@ impl<B: CodecBackend> Encoder<B> {
             recon,
         } = pictures;
         for (slot, (engine, backend)) in tools.iter().enumerate() {
+            if let Some(labeller) = self.labels.as_mut() {
+                labeller.trial_slot = slot;
+            }
             self.backend.begin_node_trial(&sb, recon);
             let mark = self.engine_mark();
             let depths = self.depths.clone();
@@ -267,14 +270,14 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             labeller.backend_regular.clone()
         };
-        self.backend.use_light_params(false);
+        self.use_light_params(false);
         if let Some(tool) = tool {
             self.backend
                 .set_light_params(Some(&base.overlaid_with(tool)));
-            self.backend.use_light_params(true);
+            self.use_light_params(true);
         } else {
             self.backend.set_light_params(frame_light.as_ref());
-            self.backend.use_light_params(light);
+            self.use_light_params(light);
         }
     }
 
@@ -314,17 +317,25 @@ impl<B: CodecBackend> Encoder<B> {
         let skip = decision.is_some() && self.backend.last_cu_skipped();
         let copied = decision.is_some_and(|d| d.reference == ReferenceChoice::Primary)
             && self.backend.copied_reference(node);
-        let static_block = inter
-            .and_then(|frame| frame.pre)
-            .is_some_and(|pre| is_static::<B>(pre, node));
+        let pre = inter.and_then(|frame| frame.pre);
+        let static_block = pre.is_some_and(|pre| is_static::<B>(pre, node));
         let search = inter
             .and_then(|frame| frame.motion)
             .and_then(|motion| {
+                // Residual: how did the search treat this superblock?
                 motion
-                    .sb
+                    .residual()
+                    .superblocks()?
                     .try_get((node.x / SB) as isize, (node.y / SB) as isize)
             })
             .map_or(crate::labels::SEARCH_NONE, |stats| stats.search as u8);
+        let reuse_offset = self
+            .layer
+            .reuse
+            .as_ref()
+            .filter(|_| self.reuse_frame.is_some())
+            .zip(inter.and_then(|frame| frame.pre))
+            .map_or(0., |(term, pre)| term.finest_offset(node, pre.cols()));
         let Some(labeller) = self.labels.as_mut() else {
             return;
         };
@@ -359,6 +370,7 @@ impl<B: CodecBackend> Encoder<B> {
             static_block,
             search,
             copied,
+            reuse_offset: reuse_offset as f32,
             intra_trial,
             static_trial,
         });

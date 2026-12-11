@@ -78,3 +78,51 @@ def test_a_runs_clips_go_at_its_end_unless_another_run_holds_them(tmp_path, monk
         assert not mine.exists()
         assert shared.exists()  # the other run still holds it
     assert not shared.exists()
+
+
+def test_the_janitor_never_removes_a_held_local_screen_clip_or_a_lock(tmp_path, monkeypatch):
+    """2026-12-09 (review): the generic age-based sweep removed the local screens' clip stores
+    whole once a day old, held clips and the stable lock files with them (a lease taken does
+    not move an mtime). The janitor's sequence, localscreen.sweep then retention.sweep on the
+    real manifest, over day-old stores: what is held stays, the lock files stay, and the old
+    store (2026-12-09, still used by screens on the old code) is left alone, held or not."""
+    import fcntl
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "bench"))
+    import localscreen
+    home = tmp_path / "work" / "localscreen"
+    monkeypatch.setenv(retention.DATA_ROOT_ENV, str(tmp_path))
+    monkeypatch.setattr(localscreen, "CLIPS", home / "keyed-clips")
+    monkeypatch.setattr(localscreen, "SCRATCH", home / "scratch")
+    monkeypatch.setattr(localscreen, "decompress", lambda source, target: target.write_bytes(b"y"))
+    monkeypatch.setattr(localscreen.diskguard, "check_disk", lambda work: None)
+    held_new = localscreen.Leases()
+    new_raw = held_new.take("c1@4x2@150f", Path("c1.yuv.zst"))
+    localscreen.Leases().take("c2@4x2@150f", Path("c2.yuv.zst"))  # its holder "died"
+    import gc
+    gc.collect()
+    old = home / "clips"
+    old.mkdir()
+    for name in ("c3.yuv", "c3.lease", "c4.yuv", "c4.lease", "c5.yuv"):
+        (old / name).write_bytes(b"y")
+    old_lease = open(old / "c3.lease", "a")  # an old-code screen holds c3
+    fcntl.flock(old_lease, fcntl.LOCK_SH)
+    (home / "scratch").mkdir()
+
+    def age() -> None:  # everything a day old (a removal moves its directory's mtime)
+        stamp = time.time() - 25 * HOUR
+        for path in [*tmp_path.rglob("*"), tmp_path / "work", home]:
+            os.utime(path, (stamp, stamp))
+    age()
+    localscreen.sweep()
+    age()
+    retention.sweep(apply=True, root=tmp_path, say=lambda _: None)
+    assert new_raw.read_bytes() == b"y" and (old / "c3.yuv").read_bytes() == b"y"
+    assert (home / "keyed-clips" / "c1@4x2@150f.lock").exists()
+    assert (home / "keyed-clips" / "c2@4x2@150f.lock").exists()
+    assert not (home / "keyed-clips" / "c2@4x2@150f.yuv").exists()
+    assert {p.name for p in old.iterdir()} == {"c3.yuv", "c3.lease", "c4.yuv", "c4.lease",
+                                               "c5.yuv"}
+    held_new.release("c1@4x2@150f")
+    old_lease.close()
+    localscreen.sweep()
+    assert not new_raw.exists() and (old / "c4.yuv").exists()

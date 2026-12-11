@@ -1,6 +1,5 @@
-"""The rotating pool: stratified, family-disjoint draws; rotated starts; intervals; fan-out."""
+"""Intervals and the clip frame fan-out (the graded pool's draws were deleted on 2026-12-10)."""
 
-import json
 import shutil
 import subprocess
 import threading
@@ -8,80 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from nceval import clipframes, interval, pool
+from nceval import clipframes, interval
 from nceval.clipframes import ClipFrames
 from nceval.clips import Clip
-from nceval.config import Paths
-
-
-def clip(name, cls, family=None, frames=300):
-    return Clip(name, Path(f"/{name}.yuv"), 64, 32, 30, frames, 2000, cls, "train",
-                family=family or name)
-
-
-def fake_pool():
-    clips = []
-    for cls in ("crowd", "lowlight", "pan", "static", "bodycam", "videocall", "texture",
-                "drone"):
-        for i in range(20):
-            clips.append(clip(f"{cls}{i}", cls))
-    # two forms of one source: never in one draw or two levels together
-    clips.append(clip("crowd0_360p", "crowd", family="crowd0"))
-    return clips
-
-
-def test_draw_is_stratified_disjoint_and_reproducible():
-    clips = fake_pool()
-    first = pool.draw(clips, "2026-11-11", 150)
-    assert first == pool.draw(clips, "2026-11-11", 150)
-    assert first.levels != pool.draw(clips, "2026-11-12", 150).levels
-    sizes = {level: len(c) for level, c in first.levels.items()}
-    assert sizes[pool.QUICK] == 24 and sizes[pool.ADOPT] == 48
-    families = [c.family for level in first.levels.values() for c in level]
-    assert len(families) == len(set(families)) == len({c.family for c in clips})
-    for level in (pool.QUICK, pool.ADOPT):
-        assert {pool.stratum(c) for c in first.levels[level]} == set(pool.STRATA)
-
-
-def test_datasets_are_dealt_round_robin():
-    order = ["a1", "a2", "a3", "b1", "c1"]
-    dataset = {f: f[0] for f in order}
-    assert pool.spread_datasets(order, dataset) == ["a1", "b1", "c1", "a2", "a3"]
-
-
-def test_start_frame_rotates_within_the_clip():
-    long, short = clip("long", "pan", frames=600), clip("short", "pan", frames=130)
-    starts = {pool.rotated(long, f"day{d}", 150).start_frame for d in range(20)}
-    assert len(starts) > 10 and all(0 <= s <= 450 for s in starts)
-    assert pool.rotated(short, "day1", 150).start_frame == 0
-    record = pool.draw([long], "k", 150).record()
-    assert record["rotation"] == "k" and "start_frame" in record["levels"][pool.QUICK][0]
-
-
-def test_sealed_families_and_test_split_stay_out(tmp_path):
-    clips_dir = tmp_path / "clips"
-    clips_dir.mkdir()
-
-    def write(name, entries):
-        (clips_dir / f"{name}.json").write_text(json.dumps({"name": name, "clips": entries}))
-    entry = lambda name, split="train", source=None: {
-        "name": name, "yuv": f"/{name}.yuv", "width": 64, "height": 32, "fps": 30,
-        "frames": 300, "source_kbps": 2000, "content_class": "static", "split": split,
-        "grade": "A", **({"source": source} if source else {})}
-    write("main", [entry("a", source="/src/a.mp4"), entry("t", "test", "/src/t.mp4"),
-                   entry("t_sibling", source="/src/t.mp4")])
-    write("adv12", [entry("adv", "val", "/src/adv.y4m")])
-    poor = {**entry("poor", source="/src/p"), "grade": "B", "downscale": 1.0}
-    small = {**entry("small", source="/src/s"), "grade": "B", "downscale": 2.5,
-             "source_bpp": 0.4}
-    write("pool", [entry("adv_camera", source="/src/adv.y4m"), entry("new", source="/src/n"),
-                   poor, small, {**entry("bad", source="/src/b"), "grade": "C"}])
-    # the VC-1K measurement set is sealed: a dev clip of one of its sources stays out
-    call = lambda name, source: {**entry(name, source=source), "content_class": "videocall"}
-    write("vc1k_2026-11-18", [call("held", "/vc1k/m.mp4")])
-    write("vc1k_dev", [call("dev_copy", "/vc1k/m.mp4"), call("dev_call", "/vc1k/d.mp4")])
-    paths = Paths(data_root=tmp_path, anchors=tmp_path, nanocodec_bin=tmp_path)
-    assert [c.name for c in pool.load_pool(paths)] == ["a", "dev_call", "new", "small"]
 
 
 def rows(values):
@@ -217,16 +145,3 @@ def test_late_and_stalled_readers_get_the_same_frames(tmp_path, encoded_clip, mo
         assert frames.decodes_started == 4
 
 
-def test_l1_is_the_chosen_set_and_the_other_levels_avoid_its_families(tmp_path):
-    clips = [Clip(name=f"{cls}{i}", yuv=Path(f"/x/{cls}{i}.yuv"), width=640, height=360,
-                  fps=30.0, frames=600, source_kbps=4000.0, content_class=cls, split="train",
-                  family=f"{cls}{i}", grade="A", dataset=f"d{i % 3}")
-             for cls in ("crowd", "pan", "static") for i in range(6)]
-    sets = tmp_path / "l1_sets.json"
-    sets.write_text(json.dumps({"sets": [["crowd0", "pan0", "static0"]]}))
-    draw = pool.draw(clips, "day", 150, {pool.QUICK: 3, pool.ADOPT: 3, pool.FINAL: None}, sets)
-    assert [c.name for c in draw.levels[pool.QUICK]] == ["crowd0", "pan0", "static0"]
-    others = {c.family for level in (pool.ADOPT, pool.FINAL) for c in draw.levels[level]}
-    assert not others & {"crowd0", "pan0", "static0"} and len(others) == 15
-    sets.write_text(json.dumps({"sets": [["gone"]]}))  # a clip left the pool: drawn instead
-    assert pool.draw(clips, "day", 150, {pool.QUICK: 3}, sets).levels[pool.QUICK][0].name != "gone"

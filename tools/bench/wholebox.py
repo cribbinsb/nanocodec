@@ -61,7 +61,9 @@ SPILL_PRICE_FACTOR = 1.5
 #: Owner, 2026-11-26 ("of course we will pay more"): the metal timing machines are taken at a spot
 #: price up to this many USD/h in any region, still spot and under half the on-demand price
 #: (c8g.metal-24xl $3.8-4.4, c8i.metal-48xl $9-10.3); 1.5x eu-north-1 had left Graviton one region.
-BENCH_SPOT_CAP_USD = 2.0
+#: Owner, 2026-12-03: 2.50 (at 2.00 the c8i history run found no machine for seven hours while
+#: zones refused on price; the day before's box cost $2.35/h in us-east-1).
+BENCH_SPOT_CAP_USD = 2.5
 #: V6 (section 6): the check set.
 CHECK_FAMILIES = ("x264-medium", "x264-ultrafast", "nanocodec-av1@medium", "nanocodec-h264@medium")
 CHECK_CLIPS, CHECK_RUNG = 2, 500

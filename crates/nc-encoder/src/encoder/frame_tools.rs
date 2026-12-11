@@ -8,28 +8,33 @@ use super::{FrameDecision, FrameSchedule, FrameTools};
 use crate::backend::CodecBackend;
 use crate::backend::FrameType;
 use crate::effort_class::{Classifier, KeyClassifier, LightParams};
-use crate::filter_effort::{CdefEffort, FilterEffort, FrameActivity};
+use crate::filter_effort::{CdefEffort, FilterEffort, FrameActivity, UsageGate};
 use crate::frame_role::FrameRole;
 use crate::noise_skip::camera_is_still;
 use crate::params::{AnalysisParams, DecisionParams, PlannerParams};
 use crate::psy_rd::PsyRd;
-use crate::rate_control::RateController;
+use crate::reference_refinement::RefineTools;
 use crate::structure::FrameReferences;
-use crate::threshold_control::ThresholdControl;
 use nc_analysis::NoTimer;
-use nc_analysis::link::SlotMask;
+use nc_analysis::global::GlobalMotion;
 use nc_analysis::motion::SearchConfig;
 use nc_analysis::{Analyzer, FrameAnalysis, MotionAnalysis};
 
 impl<B: CodecBackend> Encoder<B> {
-    /// The frame-level pre-pass: the source analysis (motion search against
-    /// the planned references' sources) at the frame role's search settings.
-    /// It runs on every frame, so that the next frame always has its
-    /// reference's source to search against.
+    /// The tools of the picture being coded if it refines a reference
+    /// (`reference_refinement.rs`): the controller's
+    /// `CodingIntent::RefineReference`.
+    fn refinement_tools(&self) -> Option<RefineTools> {
+        self.plugged_refine_tools()
+    }
+
+    /// The frame-level pre-pass: the frame's analysis (pre-analysis and
+    /// motion search against the reconstruction in its planned reference
+    /// slot) at the frame role's search settings. It runs on every frame.
     pub(super) fn pre_pass(
         &self,
         analyzer: Option<&mut Analyzer>,
-        raw_fetch: Option<&mut nc_common::SourceFetch<'_>>,
+        source: &mut nc_common::SourceFetch<'_>,
         index: u64,
         schedule: &FrameSchedule,
     ) {
@@ -41,14 +46,7 @@ impl<B: CodecBackend> Encoder<B> {
                 schedule.scheduled == FrameType::Key,
             );
             let refs = slot_pictures(self.layer.references.as_ref());
-            match raw_fetch {
-                Some(fetch) => {
-                    a.analyze_source_against(fetch, schedule.planned.link(), &refs, &mut NoTimer);
-                }
-                None => {
-                    a.analyze_written_against(schedule.planned.link(), &refs, &mut NoTimer);
-                }
-            }
+            a.analyze_source_against(source, schedule.planned.link(), &refs, &mut NoTimer);
         }
     }
 
@@ -68,58 +66,71 @@ impl<B: CodecBackend> Encoder<B> {
             references,
             ..
         } = *decision;
-        let motion = analysis.and_then(|a| a.motion.as_ref());
+        let motion = analysis.and_then(|a| a.motion());
         // Static detection compares with the reference's source frame, so it
         // means nothing on the first frame.
-        let pre = analysis.filter(|a| a.motion.is_some()).map(|a| &a.pre);
+        let pre = analysis
+            .filter(|a| a.motion().is_some())
+            .map(FrameAnalysis::pre);
         let role = self.frame_role(index, &references, key);
         let (decision_params, planner_params) =
             self.frame_params(index, &references, (role, key), analysis);
         self.frame_decision_params = decision_params;
-        self.frame_disposable = references.refresh.is_empty();
-        self.frame_reconstruction_unread = self.unseen_frames()
-            && references.refresh.is_empty()
-            && !self.reads_frame_reconstruction(frame_type);
+        self.frame_disposable = references.is_disposable();
+        let unseen = self.unseen_frames() && references.is_disposable();
+        self.frame_reconstruction_unread = unseen && !self.reads_frame_reconstruction(frame_type);
+        self.frame_picture_use = self.picture_use(
+            self.frame_disposable,
+            self.reads_finished_picture(frame_type),
+        );
         self.frame_psy_rd = PsyRd::for_frame(&self.psy_params, key, references.position.layer);
-        self.backend.set_psy_rd(self.frame_psy_rd);
+        self.frame_context.psy_rd = self.frame_psy_rd;
         self.psy_source.clear();
         self.apply_backend_role(role, key);
         self.apply_light_role(index, &references, (role, key), analysis);
         self.note_label_overrides(role, key);
         let inter_frame = frame_type == FrameType::Inter;
         if self.repeating {
-            self.backend.set_filter_effort(FilterEffort::REPEAT);
+            self.frame_context.filter_effort = FilterEffort::REPEAT;
             // A repeat frame is not the first key's refinement frame, even
             // when it follows one.
-            self.backend.set_first_key_refine(false);
+            self.frame_context.first_key_refine = false;
         } else {
             self.apply_filter_effort((role, index), inter_frame, motion.filter(|_| inter_frame));
-            let r1_active = inter_frame
-                && self
-                    .layer
-                    .rate_control
-                    .as_ref()
-                    .is_some_and(|rc| rc.refine_tool_overrides().is_some());
-            self.backend.set_first_key_refine(r1_active);
+            let refining = inter_frame && self.refinement_tools().is_some();
+            self.frame_context.first_key_refine = refining;
         }
         if decision_params.noise_skip > 0.
             && let (Some(pre), Some(motion)) = (pre, motion)
         {
+            // Scene: is the camera still?
+            let camera = motion
+                .scene(pre)
+                .camera_motion()
+                .unwrap_or(GlobalMotion::NONE);
             let still = camera_is_still(
-                motion,
+                camera,
                 (self.layer.width, self.layer.height),
                 decision_params.noise_skip_still_translation >= 0.5,
             );
-            self.layer.noise_map.update(pre, &motion.fine, still);
+            // Residual: each block's best match against the reference, which
+            // the noise map's still test compares with the zero-vector SAD
+            // (its noise reading is the scene's change, `noise_skip.rs`).
+            if let Some(best) = motion.residual_with(pre).block_rows() {
+                self.layer.noise_map.update(pre, best, still);
+            }
         }
 
-        self.backend
-            .set_noise_sigma(analysis.map_or(0.0, |a| a.noise_sigma));
+        // Scene: the sensor noise level.
+        let noise_sigma = analysis
+            .and_then(|a| a.scene().noise_sigma())
+            .unwrap_or(0.0);
+        self.frame_context.noise_sigma = noise_sigma;
         if let Some(inheritance) = self.layer.inheritance.as_mut() {
-            inheritance.set_noise_sigma(f64::from(analysis.map_or(0.0, |a| a.noise_sigma)));
+            inheritance.set_noise_sigma(f64::from(noise_sigma));
         }
         if let Some(labeller) = self.labels.as_mut() {
-            labeller.noise_sigma = analysis.map_or(0.0, |a| a.noise_sigma);
+            labeller.noise_sigma = noise_sigma;
         }
         // The sweep assumes each frame with a window references the
         // previous one: only base-layer frames code one. Upper-layer frames
@@ -146,7 +157,8 @@ impl<B: CodecBackend> Encoder<B> {
             }
             _ => None,
         };
-        self.backend.set_refresh(self.window.as_ref());
+        self.frame_context.refresh.clone_from(&self.window);
+        self.backend.set_frame_context(&self.frame_context);
         FrameTools {
             role,
             planner_params,
@@ -162,7 +174,7 @@ impl<B: CodecBackend> Encoder<B> {
         references: &FrameReferences,
         key: bool,
     ) -> FrameRole {
-        let disposable = references.refresh == SlotMask::NONE;
+        let disposable = references.is_disposable();
         let referenced_nonbase = self.decision_params.nonbase_disposable_only >= 0.5 && !disposable;
         let high_rate_base = self.decision_params.nonbase_min_quantizer > 0.0
             && self
@@ -181,9 +193,7 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Before analysing frame `index`, the motion search settings of its
     /// role, when the effort overlay or the adaptive exits (`adapt.motion`)
-    /// are on. A scene cut found by this
-    /// analysis makes the frame a key frame after its search ran with the
-    /// non-base settings; only the cut decision sees that search.
+    /// are on.
     pub(super) fn apply_search_role(
         &self,
         analyzer: &mut Analyzer,
@@ -195,12 +205,13 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(search) = self.search_config(role) {
             analyzer.set_search_config(search);
         }
-        let at = (
-            planned.position.layer,
-            planned.reference.slot,
-            self.layer.last_quantizer,
-        );
-        self.recon.apply(analyzer, at, |q| self.sample_step(q));
+        // The predictive search prices vectors in SAD units: the square
+        // root of the frame's squared-error λ; it audits base frames.
+        analyzer.set_mv_cost_per_bit(self.backend.lambda().max(0.0).sqrt());
+        analyzer.set_audit_frame(role == FrameRole::Base && !key);
+        // No structure gate samples the noisy-still evidence (the adaptive
+        // rule and its noisy-still gate are gone, 2026-12-09).
+        analyzer.set_motion_evidence(None);
     }
 
     /// The motion search settings of frames of `role` when they differ from
@@ -211,12 +222,7 @@ impl<B: CodecBackend> Encoder<B> {
             .threshold_control
             .as_ref()
             .filter(|control| control.adapts_motion());
-        let record = self.labels.is_some();
-        if self.effort_overlay.is_none()
-            && control.is_none()
-            && self.motion_shifts.is_none()
-            && !record
-        {
+        if self.effort_overlay.is_none() && control.is_none() && self.motion_shifts.is_none() {
             return None;
         }
         let mut search = match &self.effort_overlay {
@@ -232,14 +238,6 @@ impl<B: CodecBackend> Encoder<B> {
                 role == FrameRole::NonBase,
                 self.backend.lambda(),
             );
-        }
-        if record {
-            // The label dump records the zero-gate network's inputs.
-            search.gate_net.record_inputs = true;
-            search.gate_net.frame = nc_analysis::gate_net::GateFrame {
-                lambda: self.backend.lambda(),
-                nonbase: role == FrameRole::NonBase,
-            };
         }
         Some(search)
     }
@@ -277,11 +275,8 @@ impl<B: CodecBackend> Encoder<B> {
             if key {
                 overlay.applies_to_key().then(|| {
                     KeyClassifier {
-                        pre: &analysis.pre,
-                        effort: &crate::key_interval::key_effort_params(
-                            overlay.effort,
-                            self.key_ln_interval(),
-                        ),
+                        pre: analysis.pre(),
+                        effort: &overlay.effort,
                         step,
                         width,
                         height,
@@ -289,10 +284,11 @@ impl<B: CodecBackend> Encoder<B> {
                     .light_map(sb_log2)
                 })
             } else {
-                let motion = analysis.motion.as_ref()?;
+                // Residual: each superblock's search statistics.
+                let sb = analysis.residual().superblocks()?;
                 overlay.applies_to(role).then(|| {
                     Classifier {
-                        motion,
+                        sb,
                         effort: &overlay.effort,
                         step,
                         width,
@@ -306,7 +302,6 @@ impl<B: CodecBackend> Encoder<B> {
             return;
         };
         let light = overlay.params(role);
-        let overrides = overlay.backend_overrides(role).clone();
         let (decision, planner) = self.adjusted_for_frame(
             (light.decision, light.planner),
             index,
@@ -317,61 +312,45 @@ impl<B: CodecBackend> Encoder<B> {
             params: LightParams { decision, planner },
             map,
         });
-        self.backend.set_light_params(Some(&overrides));
+        self.backend
+            .set_light_params(Some(overlay.backend_overrides(role)));
     }
 
     /// Before coding a frame of `role`, the backend's loop-filter effort
     /// (`filter_effort.rs`): decided from `motion` on inter frames, the
-    /// full filters on key frames.
+    /// full filters on key frames. A disposable frame (no slot keeps it)
+    /// searches no filter parameters, as a repeat frame: its CDEF reuses the
+    /// last search's choices ([`CdefEffort::Reuse`]) and its SAO / ALF are
+    /// off in every unit without statistics ([`UsageGate::EVERY_UNIT`]);
+    /// its deblocking (no search: levels from the quantizer) stays. Where
+    /// nothing reads its picture no filter then runs on it at all.
     pub(super) fn apply_filter_effort(
         &mut self,
         (role, index): (FrameRole, u64),
         inter: bool,
         motion: Option<&MotionAnalysis>,
     ) {
-        let mut effort = match motion {
-            Some(motion) => {
-                let proxy = Classifier {
-                    motion,
-                    effort: &self.effort_params,
-                    step: self.sample_step(self.frame_quantizer) as f32,
-                    width: self.layer.coded_width,
-                    height: self.layer.coded_height,
-                }
-                .frame_proxy();
-                let activity = FrameActivity {
-                    role,
-                    proxy: Some(proxy),
-                    previous_skip_share: self.previous_skip_share,
-                    cdef_reused: self.cdef_reused,
-                };
-                let mut effort = crate::filter_effort::decide(&self.filter_params, activity);
-                if let Some(reuse) = self
-                    .threshold_control
-                    .as_ref()
-                    .and_then(ThresholdControl::cdef_reuse_frames)
-                {
-                    // The adaptive interval (`adapt.cdef`): base frames search,
-                    // and a non-base frame reuses while the frames since the
-                    // last search are fewer than the controller allows.
-                    effort.cdef = if role == FrameRole::NonBase && self.cdef_reused < reuse {
-                        CdefEffort::Reuse
-                    } else {
-                        CdefEffort::Search
-                    };
-                }
-                effort
-            }
-            None => FilterEffort::FULL,
+        // Only frames with a motion search are judged (key frames keep the
+        // full filters).
+        // Residual: did this frame run a motion search?
+        let searched = motion.is_some_and(|m| m.residual().superblocks().is_some());
+        let mut effort = if searched {
+            let activity = FrameActivity {
+                role,
+                previous_skip_share: self.previous_skip_share,
+            };
+            crate::filter_effort::decide(&self.filter_params, activity)
+        } else {
+            FilterEffort::FULL
         };
         if inter {
             effort.usage = crate::filter_effort::usage_gate(&self.filter_params, role, index);
+            if self.frame_disposable {
+                effort.cdef = CdefEffort::Reuse;
+                effort.usage = Some(UsageGate::EVERY_UNIT);
+            }
         }
-        self.cdef_reused = match effort.cdef {
-            CdefEffort::Reuse => self.cdef_reused + 1,
-            CdefEffort::Search => 0,
-        };
-        self.backend.set_filter_effort(effort);
+        self.frame_context.filter_effort = effort;
     }
 
     /// The decision and planner parameters as adjusted for one frame.
@@ -403,17 +382,11 @@ impl<B: CodecBackend> Encoder<B> {
         references: &FrameReferences,
         (role, key, analysis): (FrameRole, bool, Option<&FrameAnalysis>),
     ) -> (DecisionParams, PlannerParams) {
-        if key {
-            (decision_params, planner_params) = crate::key_interval::key_search_params(
-                decision_params,
-                planner_params,
-                self.key_ln_interval(),
-            );
-        }
         if let Some(control) = &self.threshold_control {
             control.apply(role, &mut decision_params, &mut planner_params);
         }
-        let noise_sigma = analysis.map(|a| a.noise_sigma);
+        // Scene: the sensor noise level.
+        let noise_sigma = analysis.and_then(|a| a.scene().noise_sigma());
         decision_params = decision_params
             .with_frame_shift_features(role == FrameRole::NonBase, noise_sigma.unwrap_or(0.0));
         // A cadence base frame may get a lower decision/planner λ.
@@ -421,24 +394,18 @@ impl<B: CodecBackend> Encoder<B> {
             decision_params.lambda_scale *= decision_params.base_lambda_scale;
             planner_params.lambda_scale *= decision_params.base_lambda_scale;
         }
-        // Coding tools of the frame refining the first key (`rate.first_key_refine_frame`:
-        // frame 1, frame 2, or both in the split schedule; `rate.first_key_refine_*`).
-        if !key
-            && let Some((inter_min_3, rd_split, lam_scale)) = self
-                .layer
-                .rate_control
-                .as_ref()
-                .and_then(RateController::refine_tool_overrides)
-        {
-            if inter_min_3 {
+        // Coding tools of a frame refining a reference (`reference_refinement.rs`:
+        // the legacy first-key refinement frame, or a plugged controller's intent).
+        if !key && let Some(tools) = self.refinement_tools() {
+            if tools.inter_8x8 {
                 planner_params.inter_min_log2 = 3.0;
             }
-            if rd_split {
+            if tools.rd_split {
                 planner_params.rd_split = 1.0;
             }
-            if lam_scale > 0.0 {
-                decision_params.lambda_scale *= lam_scale as f32;
-                planner_params.lambda_scale *= lam_scale as f32;
+            if tools.lambda_scale > 0.0 {
+                decision_params.lambda_scale *= tools.lambda_scale as f32;
+                planner_params.lambda_scale *= tools.lambda_scale as f32;
             }
         }
         // A changed search can fit sensor noise rather than real motion.
@@ -446,16 +413,6 @@ impl<B: CodecBackend> Encoder<B> {
         // frame, preserving the legacy search when the configured limit wins.
         if noise_sigma.is_some_and(|sigma| sigma > decision_params.subpel_walk_max_noise_sigma) {
             decision_params.subpel_walk = 0.0;
-        }
-        // A frame motion search predicts well needs no intra (SVT skip_intra).
-        let skip_limit = decision_params.intra_frame_skip_me_dist;
-        if skip_limit > 0.0
-            && analysis
-                .and_then(|a| a.motion.as_ref())
-                .is_some_and(|m| m.mean_me_dist() <= skip_limit)
-        {
-            decision_params.intra_gate_variance = f32::INFINITY;
-            decision_params.intra_gate_lambdas = f32::INFINITY;
         }
         (decision_params, planner_params)
     }

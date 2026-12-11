@@ -24,7 +24,6 @@ pub(crate) const FLAT_SETTINGS: &[(&str, f32)] = &[
     ("layers.base_step_ratio", 1.0),
     ("layers.middle_step_ratio", 1.0),
     ("rate.aq_strength", 0.0),
-    ("persist.strength", 0.0),
     ("persist.reuse", 0.0),
     ("layers.propagation", 0.0),
     ("rate.fixed_qp_moving_key", 0.0),
@@ -81,7 +80,7 @@ mod tests {
         assert_eq!(config.key_qp_offset, Some(0));
         assert_eq!(rate.cadence_fixed_qp, 0.0);
         assert_eq!(rate.aq_strength, 0.0);
-        assert_eq!((persist.strength, persist.reuse), (0.0, 0.0));
+        assert_eq!(persist.reuse, 0.0);
         assert_eq!(
             (layers.base_step_ratio, layers.middle_step_ratio),
             (1.0, 1.0)

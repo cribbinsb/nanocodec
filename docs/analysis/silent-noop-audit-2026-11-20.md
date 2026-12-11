@@ -1,5 +1,7 @@
 # Silent no-op audit: registered parameters per codec (2026-11-20)
 
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
 The VP9 winner walk did nothing until today: VP9 returned the default `None` from
 `CodecBackend::luma_filter`, so the engine took the bilinear ranking and every
 `decision.winner_walk_*` setting was inert. The 2026-11-19 screen recorded
@@ -198,6 +200,8 @@ Default's values, not the rung's. A check of a rung's settings through it
 reads the wrong numbers.
 
 ## Category (a): the codec lacks the tool
+
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 - H.264: every `planner.*` (macroblocks are fixed 16x16; sub-partitions are
   decided in the backend) and `decision.codec_subpel_seed_lambdas_large` (no

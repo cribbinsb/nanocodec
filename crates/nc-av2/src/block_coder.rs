@@ -8,7 +8,7 @@
 //! and dropping an inter residual by rate and distortion, and writes the
 //! reconstruction into the engine's picture. [`crate::tile_decoder`] reads
 //! exactly this subset.
-use crate::block_state::{BlockState, REFERENCE_CONTEXTS};
+use crate::block_state::{BlockInfo, BlockState, REFERENCE_CONTEXTS};
 use crate::ccso::{self, CcsoParams, CcsoSource, UnitFlags};
 use crate::cdef::{self, CdefParams, StrengthIndices};
 use crate::cdf_models::TileCdfs;
@@ -26,7 +26,6 @@ use crate::pre_tx_skip::PreTxSkip;
 use crate::prediction::InterpFilter;
 use crate::transform::{PlaneQindex, QuantDeltas};
 use crate::tx_partition::Layout;
-use crate::tx_size::TxSize;
 use crate::tx_type::{TxSetMode, TxType};
 use crate::{ccso_search, coeff, transform};
 use leaf_choices::LeafChoiceSlots;
@@ -36,10 +35,11 @@ use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{DebugRng, FlatGate, IntraModeSet};
-use quantizer::{Quantizer, quantizer_settings};
+use quantizer::{KnownResidual, Quantizer, quantizer_settings};
 
 mod leaf_choices;
 pub use leaf_choices::Av2LeafChoices;
+mod armed_skip;
 mod inter_coding;
 mod inter_prediction;
 mod inter_search;
@@ -206,11 +206,11 @@ struct CachedLuma {
 /// the only one the partition planner's statistics measure.
 const PRIMARY_RANK: u8 = 0;
 
-/// How RD-trial rate estimates use the tile's adaptive models.
+/// How RD-trial rate estimates use the tile's adaptive models. (Adapting a
+/// scratch copy symbol by symbol, `av2.estimate_adaptation`, was never
+/// shipped and was removed 2026-12-03.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EstimateModels {
-    /// Adapt a scratch copy symbol by symbol, as coding would.
-    Adapting,
     /// Price with the live models as they stand (cheaper).
     Frozen,
     /// As `Frozen`, with coefficient levels priced by the fitted model
@@ -238,11 +238,13 @@ pub(crate) struct CoderOptions {
     pub intra_type_retry: bool,
     /// Chroma from luma (`av2.cfl`): `None` when the sequence disables it.
     pub cfl: Option<CflSearch>,
-    /// How many times λ x its bits chroma from luma's prediction must gain
-    /// over the flat edge DC before its trial is coded (`av2.cfl_trial_gate`).
-    pub cfl_trial_gate: f64,
-    /// Lagrange multiplier per squared quantizer pixel step for residual RD.
+    /// Lagrange multiplier per squared quantizer pixel step for residual RD
+    /// (times `FramePlan::lambda_scale` past the largest qindex).
     pub lambda_per_step_squared: f64,
+    /// The planned step over the coded one, √`FramePlan::lambda_scale`: 1
+    /// unless the frame is planned past qindex 255. The plain levels and the
+    /// zero bounds follow the planned step.
+    pub headroom_step: f32,
     /// Quantizer rounding offsets in 1/128 step ([`transform::quantize`]),
     /// by plane kind and transform size.
     pub rounding: PlaneRounding,
@@ -263,8 +265,6 @@ pub(crate) struct CoderOptions {
     pub filter_search: FilterSearch,
     /// How intra modes and layouts are searched.
     pub intra: IntraSearch,
-    /// Key-frame planning costs chroma as well as luma.
-    pub plan_chroma: bool,
     /// An inter block tries the split luma layout only when its unsplit
     /// luma coding has at least this many nonzero levels (0: always).
     pub inter_split_min_nonzero: usize,
@@ -290,8 +290,6 @@ pub(crate) struct CoderOptions {
     /// The TCQ search's path pruning margin in bits (`av2.tcq_prune_bits`),
     /// or `None` for the exact search.
     pub tcq_prune_bits: Option<f32>,
-    /// The inter luma transform-type search.
-    pub inter_tx: InterTxSearch,
     /// Trailing-level trimming ([`Trim`]), or `None` for none. Transforms
     /// the trellis quantises are not trimmed.
     pub trim: Option<TrimOptions>,
@@ -308,24 +306,8 @@ pub(crate) struct CoderOptions {
     /// P-frame texture-aware zero test of large `DCT_DCT` transforms, at
     /// this AC energy allowance, or `None` for none.
     pub zero_test_texture_scale: Option<f32>,
-    /// How inter RD trials measure each coded plane's squared error.
-    pub trial_distortion: TrialDistortion,
     /// The sequence's motion-vector reference lists.
     pub reference_lists: ListConfig,
-}
-
-/// How inter RD trials measure a coded plane's squared error
-/// (`av2.trial_distortion`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TrialDistortion {
-    /// On the plane's reconstruction.
-    Reconstructed,
-    /// From the coefficients for transforms up to 32x32; 64x64 transforms
-    /// are reconstructed.
-    EstimatedBelow64,
-    /// From the transform coefficients ([`Output::Estimate`]); only the
-    /// coding that is kept is reconstructed.
-    Estimated,
 }
 
 /// How a plane coding quantises its transforms.
@@ -364,10 +346,6 @@ enum Output<'a, 'b> {
     /// Add exact reconstruction error to a trial's distortion. With no
     /// coded residual, the prediction's error supplies the same value.
     Measure(&'a mut PlaneViewMut<'b>, &'a mut u64),
-    /// Leave the samples and add the change in squared error the levels buy
-    /// over the prediction, estimated from the coefficients (Parseval,
-    /// [`transform::coefficient_error_change`]; `av2.trial_distortion`).
-    Estimate(&'a mut f64),
 }
 
 impl Output<'_, '_> {
@@ -386,7 +364,6 @@ impl Output<'_, '_> {
                     prediction_sse.unwrap_or_else(|| dsp.variance(block, source, prediction).sse);
                 *distortion += u64::from(sse);
             }
-            Self::Estimate(_) => {}
         }
     }
 }
@@ -426,7 +403,7 @@ impl Forward {
 }
 
 /// One transform's place in a coding's forward cache: its [`Forward`]
-/// state and its coefficient storage ([`TxSize::coded_len`] values).
+/// state and its coefficient storage ([`crate::tx_size::TxSize::coded_len`] values).
 struct ForwardSlot<'a> {
     state: &'a mut Forward,
     coefficients: &'a mut [i32],
@@ -451,16 +428,6 @@ pub(crate) struct FilterSearch {
     pub psy_strength: f32,
 }
 
-/// The luma transform types an inter block's winning layout retries per
-/// transform after its `DCT_DCT` coding, where the frame's set allows them.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct InterTxSearch {
-    /// The types tried besides `DCT_DCT` (empty: no search).
-    pub candidates: &'static [TxType],
-    /// Transforms whose `DCT_DCT` coding has fewer nonzero levels keep it.
-    pub min_nonzero: usize,
-}
-
 /// The intra mode and transform-layout search of a block.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct IntraSearch {
@@ -471,16 +438,10 @@ pub(crate) struct IntraSearch {
     pub modes: LumaCandidates,
     /// Intra mode pairs, best by prediction SATD, given full transform RD.
     pub rd_candidates: usize,
-    /// The staged intra decision's first cut (`decision.intra_stage_*`):
-    /// where on, its survivors replace the first `rd_candidates`.
-    pub stage: nc_encoder::IntraCut,
     /// How the best direction's angle deltas are searched.
     pub delta_search: nc_encoder::AngleDeltaSearch,
     /// Leading entries of each chroma list ranked (13: all).
     pub chroma_candidates: usize,
-    /// Every RD candidate tries every transform layout (else candidates
-    /// after the first reuse the first one's winning layout).
-    pub layouts_per_candidate: bool,
 }
 
 /// The luma modes an intra block ranks.
@@ -520,7 +481,7 @@ struct RankedLuma {
 }
 
 /// One coding of a block: per plane, the levels of each transform
-/// (concatenated in coding order, [`TxSize::coded_len`] each), the type of
+/// (concatenated in coding order, [`crate::tx_size::TxSize::coded_len`] each), the type of
 /// each luma transform (chroma is DCT-only) and the reconstructed samples
 /// (raster at the plane block side).
 #[derive(Debug, Default)]
@@ -535,12 +496,6 @@ struct BlockCoding {
     /// left it, and the coefficients (laid out as `levels`).
     forward: [Vec<Forward>; 3],
     coefficients: [Vec<i32>; 3],
-    /// Per plane, while `pixels` does not hold the plane's reconstruction:
-    /// the change in squared error its levels buy over the prediction,
-    /// estimated from the coefficients (`av2.trial_distortion`,
-    /// [`Quantizer::estimate`]). Only kept codings are reconstructed
-    /// ([`BlockCoder::reconstruct_estimated`]).
-    estimated: [Option<f64>; 3],
     distortion: u64,
     /// The layout the buffers are sized for.
     layout: Option<Layout>,
@@ -566,7 +521,6 @@ impl BlockCoding {
             stats.fill(LevelStats::EMPTY);
         }
         self.luma_types.fill(TxType::DctDct);
-        self.estimated = [None; 3];
         self.distortion = 0;
     }
 
@@ -589,6 +543,28 @@ impl BlockCoding {
     fn tx_levels(&self, layout: Layout, plane: usize, index: usize) -> &[i32] {
         let len = layout.tx(plane).coded_len();
         &self.levels[plane][index * len..(index + 1) * len]
+    }
+
+    /// Count this coding's transform blocks in the open node trials'
+    /// summaries (`CodecBackend::node_trial_summary`): nothing is walked
+    /// outside a trial.
+    fn note_in(&self, layout: Layout, summaries: &mut nc_encoder::TrialSummaries) {
+        if !summaries.recording() {
+            return;
+        }
+        for (plane, stats) in self.stats.iter().enumerate() {
+            let luma_log2 = (plane == LUMA).then(|| layout.tx(plane).log2() as u8);
+            for (index, stats) in stats.iter().enumerate() {
+                if stats.eob() > 0 {
+                    summaries.note_block(luma_log2, || {
+                        self.tx_levels(layout, plane, index)
+                            .iter()
+                            .filter(|&&level| level != 0)
+                            .count()
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -652,17 +628,12 @@ pub(crate) struct BlockCoder {
     cfl_kept: Box<[[u8; cfl::MAX_SIDE * cfl::MAX_SIDE]; 2]>,
     /// One intra mode candidate's prediction, reused across candidates.
     mode_trial: Vec<u8>,
-    /// One inter transform-type candidate's levels, and the best type's
-    /// reconstruction ([`Self::refine_inter_types`]).
-    type_trial_levels: Vec<i32>,
-    type_best_pixels: Vec<u8>,
     /// Intra edge arrays, reused across predictions.
     edges: Av2IntraEdges,
     tx_reconstruction: Vec<u8>,
     /// The final decision stage's last intra screen: the winner's luma
     /// prediction and the block it predicts.
-    final_intra: Vec<u8>,
-    final_intra_block: Option<((usize, usize), usize)>,
+    final_intra: nc_encoder::IntraScreen,
     /// Levels of one ranked intra candidate's transform.
     rank_levels: Vec<i32>,
     ranked_luma: RankedLuma,
@@ -683,11 +654,36 @@ pub(crate) struct BlockCoder {
     deferred: Vec<DeferredSymbol>,
     /// The open RD partition trials ([`Self::begin_node_trial`]).
     node_trials: node_trial::NodeTrials,
+    /// What each open node trial coded (`CodecBackend::node_trial_summary`),
+    /// counted as blocks are recorded.
+    trial_summaries: nc_encoder::TrialSummaries,
     /// The block last coded is an inter block without residual.
     last_inter_skipped: bool,
-    /// The next inter block is coded without a residual: a repeat frame's
-    /// block ([`Self::skip_next_inter`]).
-    skip_next: bool,
+    /// What the block last coded was coded as (`CodecBackend::kept_leaf`),
+    /// by position.
+    kept_leaf: Option<((usize, usize), nc_encoder::KeptLeaf)>,
+    /// The block armed as a skip, with its vector ([`Self::arm_skip`]):
+    /// its coding writes syntax and records state only.
+    armed_skip: Option<((usize, usize), (i32, i32))>,
+    /// The tile's coded and skipped units so far, for its skip share.
+    units: UnitCount,
+}
+
+/// Coded 8x8 units of a tile and those whose block skipped its residual
+/// (`CodecBackend::coded_skip_share`), counted by the encoder as it records
+/// blocks: one add per block, no walk of the grid when the tile ends, and
+/// nothing in the decoder, which shares [`BlockState::record`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct UnitCount {
+    coded: usize,
+    skipped: usize,
+}
+
+impl UnitCount {
+    /// The skipped share of the coded units (0 with none coded).
+    fn share(self) -> f32 {
+        self.skipped as f32 / self.coded.max(1) as f32
+    }
 }
 
 /// A symbol the block coder defers until the frame's filters are chosen.
@@ -727,7 +723,6 @@ impl BlockCoder {
                 models.tcq();
             }
             match options.estimates {
-                EstimateModels::Adapting => {}
                 EstimateModels::Frozen => writer.freeze_estimates(),
                 EstimateModels::Modelled => {
                     writer.freeze_estimates();
@@ -776,12 +771,9 @@ impl BlockCoder {
             cfl_block: CflBlock::new(),
             cfl_kept: Box::new([[0; cfl::MAX_SIDE * cfl::MAX_SIDE]; 2]),
             mode_trial: vec![0; MAX_PLANE_AREA],
-            type_trial_levels: vec![0; TxSize::Tx64.coded_len()],
-            type_best_pixels: vec![0; MAX_PLANE_AREA],
             edges: Av2IntraEdges::new(),
             tx_reconstruction: vec![0; MAX_PLANE_AREA],
-            final_intra: Vec::new(),
-            final_intra_block: None,
+            final_intra: nc_encoder::IntraScreen::default(),
             rank_levels: Vec::new(),
             ranked_luma: RankedLuma::default(),
             pool: Vec::new(),
@@ -792,8 +784,11 @@ impl BlockCoder {
             ccso_params: CcsoParams::OFF,
             deferred: Vec::new(),
             node_trials: node_trial::NodeTrials::default(),
+            trial_summaries: nc_encoder::TrialSummaries::default(),
             last_inter_skipped: false,
-            skip_next: false,
+            kept_leaf: None,
+            armed_skip: None,
+            units: UnitCount::default(),
         })
     }
 
@@ -1047,12 +1042,14 @@ impl BlockCoder {
 
     /// Choose this tile's CDEF parameters (and, in search mode, each filter
     /// block's strength index) and filter the deblocked reconstruction
-    /// `recon` with them. Random-decision tiles take random choices instead.
+    /// `recon` with them, or only choose them where `output` says nothing
+    /// reads the picture. Random-decision tiles take random choices instead
+    /// (and always filter).
     pub fn cdef(
         &mut self,
         source: &mut nc_common::SourceFetch<'_>,
         recon: &mut Picture,
-        intra: bool,
+        (intra, output): (bool, cdef::CdefOutput),
         scratch: &mut cdef::CdefScratch,
     ) -> CdefParams {
         if self.lossless() {
@@ -1085,6 +1082,7 @@ impl BlockCoder {
                 recon,
                 (&self.state, &self.cdef_indices),
                 (step, intra, check_row_period),
+                output,
                 dsp,
                 scratch,
             ),
@@ -1095,13 +1093,57 @@ impl BlockCoder {
                 &mut self.cdef_indices,
                 step,
                 intra,
-                options,
+                (options, output),
                 lambda,
                 dsp,
                 scratch,
             ),
         };
         self.cdef_params
+    }
+
+    /// Code `previous`'s CDEF choice ([`cdef::CdefChoice`]) without a
+    /// search, filtering `recon` with it only where `output` says something
+    /// reads the picture. Lossless frames have no CDEF.
+    pub fn reuse_cdef(
+        &mut self,
+        recon: &mut Picture,
+        previous: &cdef::CdefChoice,
+        output: cdef::CdefOutput,
+        scratch: &mut cdef::CdefScratch,
+    ) -> CdefParams {
+        if self.lossless() {
+            return CdefParams::OFF;
+        }
+        // Several sets code per-block indices, which only a searching
+        // stream defers until the choice is made (`cdef_index`).
+        debug_assert!(
+            previous.params.sets().len() <= 1 || matches!(self.options.cdef, CdefMode::Search(_)),
+            "a reused multi-set choice needs deferred indices"
+        );
+        self.cdef_params = previous.params;
+        let sets = previous.params.sets().len();
+        self.cdef_indices.reuse(&previous.indices, sets);
+        if output == cdef::CdefOutput::Filtered {
+            let blocks = (&self.state, &self.cdef_indices);
+            let passes_over = self.cdef_params.passes_over(true);
+            cdef::filter_picture(
+                recon,
+                |x, y| cdef::skipped_or_set(blocks, passes_over, (x, y)),
+                self.cdef_params,
+                self.quantizer.dsp.at(BitDepth::EIGHT),
+                scratch.unsearched_source(),
+            );
+        }
+        self.cdef_params
+    }
+
+    /// This tile's CDEF choice, for later frames to reuse.
+    pub fn cdef_choice(&self) -> cdef::CdefChoice {
+        cdef::CdefChoice {
+            params: self.cdef_params,
+            indices: self.cdef_indices.clone(),
+        }
     }
 
     /// Each filter block's CDEF strengths after [`Self::cdef`] (`None`:
@@ -1158,6 +1200,15 @@ impl BlockCoder {
         self.ccso_params
     }
 
+    /// Record the coded block of side `size` at `(x, y)` for later blocks'
+    /// contexts, and count its units.
+    fn record_block(&mut self, x: usize, y: usize, size: usize, info: BlockInfo) {
+        let units = self.state.units_in(x, y, size);
+        self.units.coded += units;
+        self.units.skipped += if info.skip { units } else { 0 };
+        self.state.record(x, y, size, info);
+    }
+
     /// Finish the tile's entropy coding, with the CDEF strength indices
     /// and CCSO flags coded where they were deferred.
     pub fn finish(self) -> FinishedTile {
@@ -1185,10 +1236,16 @@ impl BlockCoder {
                 }
             })
             .expect("chosen filter symbols are codable");
+        debug_assert_eq!(
+            self.units.share().to_bits(),
+            self.state.skip_share().to_bits(),
+            "the running unit count"
+        );
         FinishedTile {
             bytes,
             models,
             random: self.random,
+            skip_share: self.units.share(),
         }
     }
 }
@@ -1202,6 +1259,9 @@ pub struct FinishedTile {
     pub models: Option<Box<TileCdfs>>,
     /// The random decision source, lent back for the next frame.
     pub random: Option<DebugRng>,
+    /// The share of the tile's coded units whose block skipped its residual
+    /// (`CodecBackend::coded_skip_share`).
+    pub skip_share: f32,
 }
 
 /// An inter block's signalling, fixed before residual trials.
@@ -1354,10 +1414,23 @@ fn cdef_model_step(qindex: u8) -> f32 {
     transform::quantizer_step_q3(qindex) as f32 / Q3_PER_AV1_STEP
 }
 
+/// An AV2 vector `(row, col)` in eighths as the engine's quarter samples
+/// for [`nc_encoder::KeptInter::mv`]: an odd eighth rounds away from zero,
+/// so a vector off zero is never reported as zero.
+fn kept_engine_mv((row, col): (i32, i32)) -> nc_encoder::Mv {
+    const EIGHTHS_PER_QUARTER: i32 = 2;
+    let quarter = |eighths: i32| ((eighths + eighths.signum()) / EIGHTHS_PER_QUARTER) as i16;
+    nc_encoder::Mv {
+        x: quarter(col),
+        y: quarter(row),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::block_coder::quantizer::QuantizerSettings;
+    use crate::tx_size::TxSize;
 
     fn quantizer(qm_levels: [u8; 2]) -> Quantizer {
         let rounding = PlaneRounding {
@@ -1371,6 +1444,7 @@ mod tests {
             trellis: None,
             parity_hiding: None,
             tcq: None,
+            headroom_step: 1.,
         };
         Quantizer::new(120, rounding, settings, true, None, qm_levels)
     }

@@ -26,8 +26,6 @@ const refreshPeriod = fps => fps;
 /** The timeline shows this much source time. */
 export const TIMELINE_MS = 10000;
 const CUSTOM = 'custom';
-/** Over RTP, temporal layers keep their structure on every frame (see TIPS.temporalLayers). */
-const FIXED_LAYERS = 'layers.adaptive=0';
 
 const TIPS = {
   bitstream: 'The encoder\'s packets go straight to the decoder: nothing is lost or delayed.',
@@ -43,7 +41,7 @@ const TIPS = {
   keyRequests: 'Key frame on request: when the receiver cannot decode (a loss with no long-term reference to repair from), it asks the encoder for a key frame (a PLI), repeated every round trip while the picture stays frozen. Off: the picture stays frozen until the next periodic key frame.',
   lossAwareRc: 'Loss-aware CBR (rate.loss_aware=1, CBR only; off by default): the encoder estimates packet loss from the receiver\'s feedback (and, over the lossy network, takes its loss setting as a hint, live), caps key and large inter frames so they are likely to arrive whole, shrinks key frames further after each lost key, and spends the bits a capped key saved on the frames after it (crates/nc-encoder/src/loss_rate.rs).',
   lossAwareSpatial: 'Loss-aware CBR is not combined with spatial layers: each layer\'s rate control codes without the receiver\'s feedback',
-  temporalLayers: 'Temporal layers: no frame predicts from the top layer, so a lost top-layer frame is dropped by the receiver and the picture goes on (a skip, not a freeze). Over RTP the structure is fixed (layers.adaptive=0): the presets\' adaptive layers would code flat while the content allows.',
+  temporalLayers: 'Temporal layers: no frame predicts from the top layer, so a lost top-layer frame is dropped by the receiver and the picture goes on (a skip, not a freeze). A chosen count is fixed on every frame (layers.adaptive=0); "Preset\'s own" keeps the preset\'s structure, which may code flat while the content allows.',
 };
 
 const numberField = (name, label, value, min, max, step, unit) =>
@@ -185,7 +183,7 @@ export class LinkControls {
    * The link settings a view runs with: `{ mode, network, resilience, sfu }`, and the
    * encoder parameter lines the resilience toggles stand for (`overrides`).
    */
-  settings(fps, temporalLayers) {
+  settings(fps) {
     if (this.mode === LINK_MODES.bitstream) return { link: { mode: this.mode }, overrides: [] };
     const network = this.network();
     const resilience = { ltr: this.ltr.checked, intraRefresh: this.refresh.checked, keyRequests: this.keyRequests.checked, lossAwareRc: this.lossAware.checked };
@@ -195,8 +193,7 @@ export class LinkControls {
     // later network changes reach the running encoder as live hints (pipeline.js `updateNetwork`).
     const hint = lossRateHint(link);
     const overrides = [...(resilience.ltr ? [`ltr.interval=${LTR_INTERVAL}`] : []), ...(resilience.intraRefresh ? [`refresh.period=${refreshPeriod(fps)}`] : []),
-      ...(resilience.lossAwareRc ? ['rate.loss_aware=1', ...(hint ? [`rate.loss_rate=${hint.toFixed(3)}`] : [])] : []),
-      ...(temporalLayers > 1 ? [FIXED_LAYERS] : [])];
+      ...(resilience.lossAwareRc ? ['rate.loss_aware=1', ...(hint ? [`rate.loss_rate=${hint.toFixed(3)}`] : [])] : [])];
     return { link, overrides };
   }
   /** One line for the rate status: the link and its settings. */

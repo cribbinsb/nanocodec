@@ -131,23 +131,31 @@ pub(crate) fn predict(
     let before = nc_dsp::VP9_TAPS_BEFORE as i32;
     let span = side + nc_dsp::VP9_TAPS - 1;
     let (left, top) = (ix - before, iy - before);
-    // The window inside the plane, or inside its border when the border
-    // replicates the visible edges (reference borders are extended,
-    // `ReferencePool::finish`, from the plane's edges, which are the
-    // visible ones when the coded size is the visible size): read in place.
-    // Reading the border in place cut VP9 Faster's instructions by 1.5 %
-    // and Veryfast's by 2.0 % (x86 callgrind, 2026-11-20, 720p).
+    // The window inside the plane, or inside its border on each side whose
+    // border replicates the visible edge (reference borders are extended,
+    // `ReferencePool::finish`, from the plane's edges): read in place.
+    // The top and left edges are always the visible ones; the right and
+    // bottom ones only where the coded size is the visible size (a 540-line
+    // picture codes 544: its bottom border repeats coded row 543, not
+    // visible row 539). Reading the border in place cut VP9 Faster's
+    // instructions by 1.5 % and Veryfast's by 2.0 % (x86 callgrind,
+    // 2026-11-20, 720p); per side, VP9 Fast at 540p reads its top, left and
+    // right edge blocks in place too (exact).
     let (pad_x, pad_y) = (plane.border_x() as i32, plane.border_y() as i32);
-    let (reach_x, reach_y) = if (plane.width(), plane.height()) == (width as usize, height as usize)
-    {
-        (pad_x, pad_y)
+    let reach_right = if plane.width() == width as usize {
+        pad_x
     } else {
-        (0, 0)
+        0
     };
-    if left >= -reach_x
-        && top >= -reach_y
-        && left + span as i32 <= width + reach_x
-        && top + span as i32 <= height + reach_y
+    let reach_bottom = if plane.height() == height as usize {
+        pad_y
+    } else {
+        0
+    };
+    if left >= -pad_x
+        && top >= -pad_y
+        && left + span as i32 <= width + reach_right
+        && top + span as i32 <= height + reach_bottom
     {
         let padded = plane.padded_view();
         let start = (top + pad_y) as usize * padded.stride() + (left + pad_x) as usize;

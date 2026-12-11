@@ -5,26 +5,20 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const WIDTH: usize = 64;
 const HEIGHT: usize = 48;
-const FRAMES: usize = 6;
+/// Enough pictures for the timestamps to move the quantizers: rate control's
+/// level moves a bounded step a picture, so a few cold pictures can take the
+/// same quantizers whatever their budgets (six did under the learned size
+/// model).
+const FRAMES: usize = 24;
 
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "nanocodec-cli-input-format-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(crate::scratch::unique_dir("input-format"))
     }
 }
 impl Drop for Scratch {
@@ -79,10 +73,12 @@ fn nv12_honours_timestamps_like_i420() {
     let (i420_in, nv12_in) = (scratch.0.join("in.i420"), scratch.0.join("in.nv12"));
     fs::write(&i420_in, &i420).unwrap();
     fs::write(&nv12_in, &nv12).unwrap();
-    // Irregular capture times: a rate-controlled stream depends on them.
+    // Irregular capture times (gaps of 200 and 33 ms in turn): a
+    // rate-controlled stream depends on them.
     let times = scratch.0.join("times.txt");
-    let ms = [0, 33, 100, 120, 250, 400];
-    let lines: Vec<String> = ms.iter().map(|ms| format!("{ms}.000")).collect();
+    let lines: Vec<String> = (0..FRAMES)
+        .map(|frame| format!("{}.000", (frame / 2) * 233 + (frame % 2) * 200))
+        .collect();
     fs::write(
         &times,
         format!("# timestamp format v2\n{}\n", lines.join("\n")),

@@ -25,7 +25,7 @@ def graph():
     ("README.md", "docs"),
     ("docs/results/chart.svg", "docs"),
     ("eval/nceval/tune.py", "eval"),
-    ("tools/dev/fastbd.py", "python"),
+    ("tools/dev/pool_ab.py", "python"),
     ("tools/ci/vp9_conformance.sh", "shell"),
     ("web/app.js", "web"),
     ("fuzz/fuzz_targets/h264.rs", "fuzz"),
@@ -94,6 +94,20 @@ def test_the_conformance_check_codes_only_the_changed_codecs(graph, paths, codec
     assert land_scope.conformance_codecs(paths, affected, False) == codecs
 
 
+@pytest.mark.parametrize("paths, realuse", [
+    (["crates/nc-encoder/src/lib.rs"], "all"),
+    (["crates/nc-vp9/src/lib.rs"], "vp9"),
+    (["crates/nc-cli/src/main.rs", "crates/nc-vp9/src/lib.rs"], "all"),
+    (["tools/ci/realuse_conformance.sh"], "all"),
+    (["docs/STATUS.md"], "0"),
+    (["docs/STATUS.md", "eval/nceval/tune.py"], "0"),
+])
+def test_the_realuse_script_runs_for_stream_changes_not_docs(paths, realuse):
+    out = land_scope.plan_for_paths(ROOT, paths)
+    assert [line.split(" ", 1)[1] for line in out.splitlines()
+            if line.startswith("realuse ")] == [realuse]
+
+
 def test_browser_module_and_checkasm_run_only_for_their_own_crates():
     def plan_of(path):
         out = land_scope.plan_for_paths(ROOT, [path])
@@ -103,6 +117,12 @@ def test_browser_module_and_checkasm_run_only_for_their_own_crates():
     kernels = plan_of("crates/nc-dsp/src/lib.rs")
     assert kernels["web"] == "1" and kernels["checkasm"] == "1"
     assert plan_of("crates/nc-web/src/lib.rs")["web"] == "1"
+    # The node smokes alone for a change that reaches nc-web without the full smoke.
+    assert codec["webnode"] == "1" and kernels["webnode"] == "0"
+    assert plan_of("crates/nc-encoder/src/lib.rs")["webnode"] == "1"
+    assert plan_of("crates/nc-analysis/src/lib.rs")["webnode"] == "1"
+    assert plan_of("crates/nc-capi/src/lib.rs")["webnode"] == "0"
+    assert plan_of("eval/nceval/tune.py")["webnode"] == "0"
 
 
 def test_only_a_change_to_the_page_runs_the_chromium_page_tests():

@@ -1,9 +1,11 @@
 //! Finish pre-analysis statistics across independent 8x8 blocks. Pixel moments
-//! and quadrant SADs are already measured by the shared sample kernels; this
-//! family computes rounded means, exact variance, SAD/static classification
-//! and frame totals on 8 AVX2 / 16 ICL / 4 NEON or SIMD128 blocks at a time.
-//! All arithmetic fits i32: sum <= 16320, sum^2 + 63 < 2^28, quadrant
-//! SAD <= 4080 and block SAD <= 16320, including doubled even-row estimates.
+//! and block SADs are already measured by the shared sample kernels; this
+//! family computes the exact variance and packs each block's record with its
+//! SAD, on 8 AVX2 / 16 ICL / 4 NEON or SIMD128 blocks at a time.
+//! Whether a block is static is not decided here: the scene's change sets
+//! that flag (`nc-analysis`, `scene_change.rs`).
+//! All arithmetic fits i32: sum <= 16320, sum^2 + 63 < 2^28 and block
+//! SAD <= 16320.
 
 use crate::{Isa, Moments};
 
@@ -60,6 +62,7 @@ impl AnalysisBlock {
     }
 
     /// SAD against the co-located block of the previous frame, when available.
+    #[inline]
     #[must_use]
     pub fn sad_prev(&self) -> Option<u16> {
         (self.sad_and_flags & SAD_PRESENT != 0).then_some(self.sad_and_flags & (SAD_PRESENT - 1))
@@ -69,6 +72,14 @@ impl AnalysisBlock {
     #[must_use]
     pub const fn is_static(&self) -> bool {
         self.sad_and_flags & STATIC != 0
+    }
+
+    /// This block with its static flag as `is_static` (the scene's change
+    /// decides it), everything else unchanged.
+    #[must_use]
+    pub const fn with_static(mut self, is_static: bool) -> Self {
+        self.sad_and_flags = (self.sad_and_flags & !STATIC) | if is_static { STATIC } else { 0 };
+        self
     }
 
     /// Sum of the block's squared samples. `sum_sq_dev` is
@@ -81,68 +92,16 @@ impl AnalysisBlock {
     }
 }
 
-/// Already measured changes for one luma block row. Chroma 8x8 quadrants
-/// cover pairs of luma blocks: top or bottom two quadrants, one per block.
-#[derive(Debug, Clone, Copy)]
-pub struct AnalysisChanges<'a> {
-    /// Four luma quadrant SADs per block.
-    pub luma: &'a [[u16; 4]],
-    /// U and V quadrant SADs per pair of luma blocks.
-    pub chroma: [&'a [[u16; 4]]; 2],
-    /// Select the bottom pair of chroma quadrants.
-    pub bottom: bool,
-    /// Inclusive maximum whole-block SAD.
-    pub block_limit: u32,
-    /// Inclusive maximum luma/chroma quadrant SAD.
-    pub quarter_limit: u32,
-}
+/// A block row's luma SADs against the reference, one a block.
+pub(crate) type BlockSads<'a> = &'a [u16];
 
-impl AnalysisChanges<'_> {
-    fn tail(&self, blocks: usize) -> AnalysisChanges<'_> {
-        debug_assert!(blocks.is_multiple_of(2));
-        AnalysisChanges {
-            luma: &self.luma[blocks..],
-            chroma: [&self.chroma[0][blocks / 2..], &self.chroma[1][blocks / 2..]],
-            ..*self
-        }
-    }
-}
+pub(crate) type StatsFn = unsafe fn(&[Moments], Option<BlockSads<'_>>, &mut [AnalysisBlock]);
 
-/// Totals of a block row, accumulated without another pass over its output.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AnalysisSummary {
-    /// Number of static blocks.
-    pub static_blocks: usize,
-    /// Sum of rounded per-block means (the frame's existing luma measure).
-    pub mean_sum: u64,
-}
-
-pub(crate) type StatsFn =
-    unsafe fn(&[Moments], Option<AnalysisChanges<'_>>, &mut [AnalysisBlock]) -> AnalysisSummary;
-
-pub(crate) fn scalar(
-    moments: &[Moments],
-    changes: Option<AnalysisChanges<'_>>,
-    out: &mut [AnalysisBlock],
-) -> AnalysisSummary {
-    let mut total = AnalysisSummary::default();
+pub(crate) fn scalar(moments: &[Moments], luma: Option<BlockSads<'_>>, out: &mut [AnalysisBlock]) {
     for (i, (out, &m)) in out.iter_mut().zip(moments).enumerate() {
-        let (sad_prev, is_static) = changes.map_or((None, false), |c| {
-            let quad = c.luma[i].map(u32::from);
-            let sad = quad.iter().sum::<u32>();
-            let q = 2 * usize::from(c.bottom) + i % 2;
-            let chroma = u32::from(c.chroma[0][i / 2][q].max(c.chroma[1][i / 2][q]));
-            let busiest = quad.into_iter().max().unwrap_or(0).max(chroma);
-            (
-                Some(sad as u16),
-                (sad <= c.block_limit) && (busiest <= c.quarter_limit),
-            )
-        });
-        *out = AnalysisBlock::new(m.sum as u16, m.sum_sq_dev_8x8(), sad_prev, is_static);
-        total.mean_sum += u64::from(m.mean_8x8());
-        total.static_blocks += usize::from(is_static);
+        let sad_prev = luma.map(|sads| sads[i]);
+        *out = AnalysisBlock::new(m.sum as u16, m.sum_sq_dev_8x8(), sad_prev, false);
     }
-    total
 }
 
 pub(crate) fn kernel(isa: Isa) -> StatsFn {
@@ -161,48 +120,23 @@ pub(crate) fn kernel(isa: Isa) -> StatsFn {
 
 #[cfg(test)]
 mod tests {
-    use crate::{AnalysisBlock, AnalysisChanges, Dsp, Isa, Moments};
+    use crate::{AnalysisBlock, Dsp, Isa, Moments};
 
     #[test]
     #[should_panic(expected = "one moment per output block")]
     fn output_extent_is_checked() {
         let dsp = Dsp::with_isa(Isa::Scalar).expect("scalar");
-        let _ = dsp.analysis_stats_row(&[], None, &mut [AnalysisBlock::default()]);
+        dsp.analysis_stats_row(&[], None, &mut [AnalysisBlock::default()]);
     }
 
     #[test]
     #[should_panic(expected = "luma changes cover the row")]
     fn luma_extent_is_checked() {
         let dsp = Dsp::with_isa(Isa::Scalar).expect("scalar");
-        let changes = AnalysisChanges {
-            luma: &[],
-            chroma: [&[[0; 4]], &[[0; 4]]],
-            bottom: false,
-            block_limit: 0,
-            quarter_limit: 0,
-        };
-        let _ = dsp.analysis_stats_row(
+        dsp.analysis_stats_row(
             &[Moments::default()],
-            Some(changes),
+            Some(&[]),
             &mut [AnalysisBlock::default()],
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "chroma changes cover block pairs")]
-    fn odd_chroma_extent_is_checked() {
-        let dsp = Dsp::with_isa(Isa::Scalar).expect("scalar");
-        let changes = AnalysisChanges {
-            luma: &[[0; 4]; 3],
-            chroma: [&[[0; 4]], &[[0; 4]; 2]],
-            bottom: true,
-            block_limit: 0,
-            quarter_limit: 0,
-        };
-        let _ = dsp.analysis_stats_row(
-            &[Moments::default(); 3],
-            Some(changes),
-            &mut [AnalysisBlock::default(); 3],
         );
     }
 }

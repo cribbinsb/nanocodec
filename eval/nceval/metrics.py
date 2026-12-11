@@ -17,19 +17,16 @@ so their results are never mixed):
                    METRICS_REVISION 5 (it keeps revision 4).
   legacy           the old v0.6.1/v0.6.1neg calls, never relabelled.
 
-XPSNR is opt-in for vmaf-v1 sweeps (shortlists); display and legacy runs
-keep it on by default, as before. The real-use set (cbr.Bench) adds it on
-request (`xpsnr`): final checks and results scoring record it, screens and
-tuning do not. It is reported, never part of J or any decision.
+XPSNR is opt-in for native VMAF v1 runs; display and legacy runs keep it on by default,
+as before. It is reported, never part of J or any decision.
 
 PSNR is computed from exact per-plane squared-error sums, so its definition
 is under our control: per-frame PSNR per plane, each capped at PSNR_CAP_DB
 (60 dB, libvmaf's 8-bit cap; 100 dB before 2026-11-20), averaged over frames
 (JVET convention), then combined 6:1:1. Per-frame XPSNR takes the same cap.
-The sums come from the streamed frames (`PsnrMetric`) or, on our own
-encoder's ungated points, from the encoder itself (`EncoderPsnrMetric`,
-nceval.point), which then sends its reconstruction straight to VMAF: Python
-never touches the pixels. Both give identical numbers.
+The sums come from the decoded frames (`PsnrMetric`). This library is the metric engine
+behind the one scorer, tools/bench/score.py (owner, 2026-12-09: quality is scored from a
+decode of the stream; the encoder's reconstruction is never scored).
 Native VMAF v1, MS-SSIM and XPSNR come from VMAFx on CUDA, one run per point
 on a shared scoring server, by default, or (NC_METRICS_BACKEND=libvmaf-cpu)
 from libvmaf, nceval.msssim (libvmaf's float_ms_ssim, recomputed faster) and
@@ -55,7 +52,6 @@ results database can explain *where* an encoder loses (eval/README.md
 from __future__ import annotations
 
 import contextlib
-import csv
 import functools
 import json
 import hashlib
@@ -74,7 +70,7 @@ from .clipframes import ClipFrames
 from . import gpuserve
 from .config import Paths, find_tool
 from .framepipe import (PSNR_CAP_DB, FrameSink, ProcessFailed, ProcessSet, ProcessSink, PsnrSink,
-                        psnr_from_mse, pump_frames)
+                        pump_frames)
 from .msssim import MsSsimSink
 from .slots import gpu_slots
 from .yuv import YuvFormat, frame_count
@@ -141,8 +137,8 @@ def metrics_backend() -> str:
 class MetricFailed(RuntimeError):
     """A metric could not score a point: its process failed, its GPU had no
     memory, or its server refused the run. The point has no measurement and
-    the run that wanted it fails; this is never an encoder's refusal (which
-    nceval.realuse records as a missing point), so it is not a ProcessFailed."""
+    the run that wanted it fails; this is never an encoder's refusal, so it is not a
+    ProcessFailed."""
 
 
 def vmafx_tool(paths: Paths) -> Path:
@@ -302,8 +298,7 @@ VMAF_THREADS = 2  # sweeps run ~14 points in parallel
 # VMAF_THREADS: on a streamed 720p 150-frame real-use point (2026-11-11,
 # quiet machine) VMAF v1 used 3.1 CPU-s and libvmaf's MS-SSIM (every 4th
 # frame; now nceval.msssim) 4.7 CPU-s over the 4.9 s encode, beside the
-# encoder (1-2 CPU-s) and the Python PSNR/hash reader (0.5 CPU-s; none
-# since ungated points score PSNR in the encoder, nceval.point).
+# encoder (1-2 CPU-s) and the Python PSNR/hash reader (0.5 CPU-s).
 NATIVE_VMAF_SLOT_WEIGHT = 1
 # A VMAFx run keeps no core busy (a client process that waits, and a thread
 # of a shared scoring server: driver calls and input reads); its GPU work is
@@ -400,35 +395,6 @@ class PsnrMetric:
 
     def measurement(self, processes: ProcessSet) -> Measurement:
         return psnr_measurement(self._sink.per_plane_psnr())
-
-
-class EncoderPsnrMetric(PsnrMetric):
-    """PSNR from the per-frame, per-plane squared errors our encoder logs
-    against the reference while it encodes (`--sse-log`, nc-cli sse_log.rs).
-
-    Same definition as `PsnrMetric` (an exact integer sum per plane, divided
-    by the plane size), but no frame passes through Python.
-    """
-
-    def __init__(self, spec: StreamSpec, log: Path):
-        super().__init__(spec)
-        self.log = log
-
-    def start(self, processes: ProcessSet, scratch: Path) -> list[FrameSink]:
-        return []
-
-    def encoder_arguments(self) -> list[str]:
-        return ["--sse-log", str(self.log), "--sse-reference", str(self._spec.reference_path())]
-
-    def measurement(self, processes: ProcessSet) -> Measurement:
-        fmt = self._spec.fmt
-        sizes = (fmt.luma_size, fmt.chroma_size, fmt.chroma_size)
-        with self.log.open(newline="") as log:
-            mse = [tuple(int(row[f"sse_{plane}"]) / size for plane, size in zip("yuv", sizes))
-                   for row in csv.DictReader(log)]
-        if len(mse) != self._spec.frames:
-            raise RuntimeError(f"--sse-log has {len(mse)} frames, expected {self._spec.frames}")
-        return psnr_measurement(psnr_from_mse(mse))
 
 
 def psnr_measurement(per_plane) -> Measurement:
@@ -699,34 +665,19 @@ class MsSsimMetric:
                            [{"ms_ssim": score} for score in scores])
 
 
-# The real-use metric set (nceval.realuse, J_real in docs/PROCEDURES.md):
-# PSNR, VMAF v1 and MS-SSIM, each on every frame. MS-SSIM was scored on
-# every 4th frame until 2026-11-11 (libvmaf's MS-SSIM cost ~5x a VMAF v1
-# pass); that biased J_real against anything that shifts the QP cadence
-# (docs/handoff/realuse.md "Measurement trap"). On the GPU every frame is
-# cheap, so the owner moved it to every frame (2026-11-11).
-#: Part of every real-use point's cache key (nceval.cbr). Not bumped for the
+# The headline metric set: PSNR, VMAF v1 and MS-SSIM, each on every frame. MS-SSIM was
+# scored on every 4th frame until 2026-11-11 (libvmaf's MS-SSIM cost ~5x a VMAF v1 pass); on
+# the GPU every frame is cheap.
+#: Part of every SVC chart point's cache key (nceval.svc_chart). Not bumped for the
 #: earlier scorer moves (dropping VMAF v0.6.1 NEG, libvmaf -> nceval.msssim,
 #: -> VMAFx CUDA): stored PSNR and VMAF v1 were unchanged at their stored
 #: precision (VmafxMetric rounds VMAF v1 to libvmaf's 6 decimals; 24/24
-#: parity reconstructions identical) and MS-SSIM moved by < 2.2e-6.
+#: parity reconstructions identical) and MS-SSIM moved by < 2.2e-6. A scorer build that
+#: `nceval gpu-swap` proves equal (or within its --tolerate bound) keeps it; raise it when the
+#: metrics' values move beyond that. Also the key a chip's score record is reused under by the
+#: other chip's run (tools/bench/localscore.py `reference_twin`), which a score record stamps
+#: as `metrics_revision` (a record without the field predates it: revision 1).
 REAL_METRICS_REVISION = 1
-#: The MS-SSIM protocol of a real-use result, stored IN the result (not its
-#: key) so that cached PSNR/VMAF v1 entries stay valid: a cached result with
-#: another value is re-measured when it is next used (nceval.cbr), never in
-#: bulk (owner decision, 2026-11-11). 1 (absent): every 4th frame; 2: every frame.
-REAL_MS_SSIM_REVISION = 2
-#: The XPSNR protocol of a real-use result, stored in it like MS-SSIM's: XPSNR is an
-#: addition, so a result without it (or of another revision) keeps serving J and is
-#: re-measured only by a run that asks for XPSNR (cbr.Bench.xpsnr). 1: per-frame
-#: XPSNR (ext/vmafx-patches 0011 or ffmpeg's filter), pooled by `sequence_xpsnr`.
-REAL_XPSNR_REVISION = 1
-
-
-def real_metrics(spec: StreamSpec, xpsnr: bool = False) -> list[MetricComponent]:
-    """PSNR (per plane), VMAF v1 and MS-SSIM, each on every frame; `xpsnr`
-    adds XPSNR (reported only, never part of J)."""
-    return [PsnrMetric(spec), *vmaf_v1_and_ms_ssim(spec, ms_ssim=True, xpsnr=xpsnr)]
 
 
 def default_xpsnr(profile: str) -> bool:
@@ -881,12 +832,14 @@ def combine(parts: list[Measurement]) -> Measurement:
 
 
 def score_files(reference: Path, distorted: Path, fmt: YuvFormat, fps: float, paths: Paths,
-                components) -> Measurement:
-    """Stream a distorted YUV file through `components(spec)` (equal lengths)."""
-    frames = frame_count(distorted, fmt)
-    if frames == 0 or frame_count(reference, fmt) != frames:
-        raise ValueError(f"frame counts differ or are empty: "
-                         f"{frame_count(reference, fmt)} vs {frames}")
+                components, frames: int | None = None) -> Measurement:
+    """Stream a distorted YUV file through `components(spec)`: equal lengths, or, given
+    `frames`, `distorted`'s `frames` pictures against `reference`'s first `frames`."""
+    shown, have = frame_count(distorted, fmt), frame_count(reference, fmt)
+    whole = frames is None
+    frames = shown if whole else frames
+    if frames == 0 or shown != frames or have < frames or (whole and have != shown):
+        raise ValueError(f"frame counts differ or are empty: {have} vs {shown}")
     spec = StreamSpec(reference, fmt, frames, fps, paths)
     parts = components(spec)
     with gpu_slots(gpu_slot_need(parts)), MetricSession(spec, parts) as session, \
@@ -922,14 +875,6 @@ def vmaf_v1(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths,
 def ms_ssim(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths) -> Measurement:
     return score_files(reference, distorted, fmt, 0.0, paths,
                        lambda spec: vmaf_v1_and_ms_ssim(spec, vmaf_v1=False, ms_ssim=True))
-
-
-def all_metrics(reference: Path, distorted: Path, fmt: YuvFormat, fps: float,
-                paths: Paths, profile: str = V1_PROFILE,
-                include_ms_ssim: bool = False, include_xpsnr: bool | None = None) -> Measurement:
-    return score_files(reference, distorted, fmt, fps, paths,
-                       lambda spec: profile_metrics(spec, profile, include_ms_ssim,
-                                                    include_xpsnr))
 
 
 def _display_upscale_command(source: str, fmt: YuvFormat, paths: Paths, dest: str,

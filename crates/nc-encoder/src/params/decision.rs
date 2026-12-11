@@ -32,7 +32,7 @@ param_group! {
         /// `intra_gate_variance` with this multiple of λ per sample: the
         /// gate follows the quantiser, not the content's brightness.
         /// The analysis' SADs are reused only where it measured the
-        /// block's own reference (`analysis.recon_reference`): see
+        /// block's own reference (`FrameInputs::on_reference`): see
         /// `decision::zero_pruned`.
         analysis_zero_prune: 0.0, [0.0, 16.0],
             "if > 0, the zero vector is not ranked where the analysis measured it above this multiple of the search vector's SAD against the same reconstruction: lower prunes more (faster)",
@@ -85,7 +85,7 @@ param_group! {
         skip_no_refine_shift_lambda: 0.0, [-0.5, 0.5],
             "linear shift on `skip_no_refine_lambdas` per (ln(λ) - 3.5) / 4",
         skip_no_refine_shift_noise: 0.0, [-0.5, 0.5],
-            "linear shift on `skip_no_refine_lambdas` per `noise_sigma` / 5",
+            "linear shift on `skip_no_refine_lambdas` per luma noise sigma / 5 (the luma sigma is twice `noise_sigma`)",
         /// The ranking's winner walked over its quarter-sample neighbours
         /// by exact distortion + λ · bits (`decision::walk_winner`, which
         /// explains why it pays); only winners whose residual is at least
@@ -110,8 +110,6 @@ param_group! {
             "with the final stage on, candidates whose screen cost is within this many lambda per sample of the best are priced by coded cost: higher is slower",
         final_intra_energy_ratio: 4.0, [0.0, 64.0],
             "with the final stage on, intra is screened only where the source block's AC energy is below this multiple of the winner's screen cost (0: always): higher is slower",
-        final_price_min_lambdas: 0.0, [0.0, 4.0],
-            "with the final stage on, a close candidate whose uncoded luma error is below this many lambda per sample keeps its screen cost instead of being priced: higher is faster",
         final_max_winner_lambdas: 0.0, [0.0, 64.0],
             "with the final stage on, blocks whose winner's prediction error exceeds this many lambda per sample keep the ranking's own decision (0: no limit): lower is faster",
         /// The final stage's own intra gate, λ-relative for the reason
@@ -126,12 +124,6 @@ param_group! {
         /// Whole-CU pricing after the ranking (`cu_pricing.rs`): the
         /// codec codes the leaf both ways in all planes and keeps the
         /// cheaper by coded cost.
-        cu_price_error_lambdas: 0.0, [0.0, 8.0],
-            "inter leaves whose ranking winner leaves more than this many lambda per sample of prediction error are also coded as intra, and the cheaper coded CU (all planes) is kept (0: off): lower prices more, slower",
-        cu_price_intra_ratio: 4.0, [0.0, 64.0],
-            "with the error-gated intra pricing on, only inter leaves whose estimated intra cost is below this multiple of inter's are also coded as intra (0: no limit): lower is faster",
-        cu_price_screen_ratio: 0.0, [0.0, 64.0],
-            "with the error-gated intra pricing on, intra is coded only where the codec's intra screen (uncoded luma error of its best simple prediction from the reconstruction, plus mode bits) is below this multiple of inter's cost (0: no screen): lower is faster",
         cu_price_intra_lambdas: 0.0, [0.0, 4.0],
             "intra leaves that beat inter by less than this many lambda per sample are also coded at the skip vector, and the cheaper coded CU (all planes) is kept (0: off): higher prices more, slower",
         // Engine motion defaults (2026-11-09): the measured quality point
@@ -157,7 +149,7 @@ param_group! {
         subpel_seed_shift_lambda: 0.0, [-0.5, 0.5],
             "linear shift on `codec_subpel_seed_lambdas` per (ln(λ) - 3.5) / 4",
         subpel_seed_shift_noise: 0.0, [-0.5, 0.5],
-            "linear shift on `codec_subpel_seed_lambdas` per `noise_sigma` / 5",
+            "linear shift on `codec_subpel_seed_lambdas` per luma noise sigma / 5 (the luma sigma is twice `noise_sigma`)",
         subpel_seed_shift_size: 0.0, [-0.5, 0.5],
             "linear shift on `codec_subpel_seed_lambdas` per (log2(area) - 8) / 4",
         subpel_seed_shift_zero_mv: 0.0, [-0.5, 0.5],
@@ -176,8 +168,8 @@ param_group! {
             "where the fixed-stage search skips its quarter stage after a half stage that did not move: 0 nothing, 1 probe the quarter neighbour the half-stage costs predict best and keep it if cheaper, 2 take it unmeasured where its predicted gain reaches `decision.subpel_quarter_predict_strength`",
         subpel_quarter_predict_strength: 0.05, [0.0, 1.0],
             "with `decision.subpel_quarter_predict` 2, the predicted distortion gain, as a share of the half-stage vector's, from which the predicted quarter step is taken unmeasured: lower moves more",
-        subpel_walk_max_noise_sigma: 255.0, [0.0, 255.0],
-            "retain the legacy sub-pel search above this estimated sensor-noise sigma: lower limits coordinate-walk refinement to cleaner input",
+        subpel_walk_max_noise_sigma: 127.5, [0.0, 127.5],
+            "retain the legacy sub-pel search above this estimated sensor-noise sigma (of a half-level sample: half the luma sigma): lower limits coordinate-walk refinement to cleaner input",
         subpel_walk: 0.0, [0.0, 2.0],
             "exact-filter motion search: 0 fixed crosses, 1 quarter-pel coordinate walk, 2 SVT initial-offset bias and walk",
         subpel_move_bias: 1.0, [1.0, 1.5],
@@ -192,9 +184,25 @@ param_group! {
             "every Nth frame is a 'base' frame (SVT flat-IPP pseudo-layers): `base_lambda_scale` applies there",
         base_lambda_scale: 1.0, [0.5, 1.0],
             "decision and planner λ multiple on base frames: lower spends more bits on them (finer references for the next frames)",
-        // Disposable frames (temporal layers): their errors reach no later
-        // frame, so cheap settings there cost no propagated quality.
-        nonbase_disposable_only: 0.0, [0.0, 1.0],
+        // The cheap non-base settings (`nonbase.*`, and light superblocks
+        // with `effort.light_nonbase_only`) apply only to frames no later
+        // frame reads (the top temporal layer). Skipped work: the overlays'
+        // search, sub-sample and intra-trial cuts on every other non-base
+        // frame of the cadence. Why: a referenced frame's damage propagates
+        // into every frame predicted from it; a disposable frame's does not.
+        // On every referenced cadence frame, H.264 veryfast's intra gate (variance
+        // 1024) alone coded bodycam `antare_intruder_bwc` frames 1-3 at
+        // 26.3-26.8 dB against 32.1-31.4 at the same QP (fixed QP 42; whole
+        // clip 29.28 against 31.42 dB). Measured 1 against 0 (2026-12-10,
+        // 16-clip local fast loop against the stack's own defaults; score =
+        // dJ + k dCPU, 95 % interval): H.264 veryfast -3.53 [-6.42, -1.25],
+        // VP9 veryfast -1.43 [-2.71, -0.41], AV2 faster -4.80 [-7.84,
+        // -2.80], VVC faster -7.46 [-11.06, -5.03], HEVC faster -1.56
+        // [-3.66, +0.05], AV1 veryfast -0.69 [-3.51, +1.32], H.264 medium
+        // -0.92 [-2.23, +0.24]; HEVC, AV2 and VVC medium level (+0.04 to
+        // +0.12); AV1 and VP9 medium byte-identical; instructions +2 to +13 %;
+        // no cell worse.
+        nonbase_disposable_only: 1.0, [0.0, 1.0],
             "frames the nonbase.* settings apply to: 0 every non-base frame of the cadence, 1 only frames no later frame references (the top temporal layer)",
         nonbase_min_quantizer: 0.0, [0.0, 1.0],
             "minimum relative quantizer for nonbase.* cheap settings (0 = always allow): below this (high bitrates), non-base frames use base settings",
@@ -223,41 +231,6 @@ param_group! {
             "exact-filter ranking: skip a sub-sample candidate's exact prediction when its bilinear cost exceeds this multiple of the best exact cost so far (0 = never): lower is faster",
         new_rate_scale: 1.0, [0.0, 1.0],
             "multiple of a NEW vector's mode+MV bits in the ranking (SVT `approx_inter_rate` prices NEW cheaply): lower picks NEW more",
-        // SVT M9+ `skip_intra` (enc_mode_config.c: norm_me_dist <= 5000,
-        // the mean over 64x64 blocks of the summed best 8x8 SADs, about 1.2
-        // SAD per sample). A Fast lever; default off.
-        /// Key-frame leaves by coded cost (`leaf_rd.rs`): how many of the
-        /// backend's alternatives per axis are coded and priced beside its
-        /// own choice. Measured in
-        /// docs/analysis/key-frame-rdo-2026-11-21.md.
-        intra_rd_modes: 0.0, [0.0, 16.0],
-            "key frames: each leaf is also coded with up to this many of the backend's next-ranked luma intra modes and keeps the cheapest by coded cost (rounded; 0: the backend's own choice): higher is slower on key frames only, better modes",
-        intra_rd_margin: 0.0, [0.0, 4000.0],
-            "with `decision.intra_rd_modes`, a next-ranked luma mode is coded only while the backend's own estimate of it is within this many per mille of its best estimate (0: every one; 1150: within 15 %): lower is faster on key frames, coding only modes the ranking left close",
-        /// `intra_rd_margin` as a function of the key interval
-        /// (`key_interval.rs`): 0 is the constant margin.
-        intra_rd_margin_ln_interval: 0.0, [-2.0, 2.0],
-            "with `decision.intra_rd_margin` above 0, the margin is multiplied by (key period / 300 frames) to this power (open-ended GOPs count as 10 s): positive codes more alternatives on long GOPs, fewer on short ones (0: constant)",
-        /// The leaf search's counts as a function of the key interval
-        /// (`key_interval.rs`): 0 is the constant counts.
-        intra_rd_count_ln_interval: 0.0, [-4.0, 4.0],
-            "added to each key leaf search count that is on (`decision.intra_rd_modes`, `intra_rd_transforms`, `intra_rd_chroma`; at least 1) per unit of ln(key period / 300 frames) (open-ended GOPs count as 10 s): positive codes more alternatives on long GOPs, fewer on short ones (0: constant)",
-        /// The staged intra decision's first cut (`intra_stage.rs`): off by
-        /// default, each codec's own candidate count applies.
-        intra_stage_keep: 0.0, [0.0, 16.0],
-            "key-frame intra leaves: rank every luma candidate by prediction SATD + √λ · mode bits and pass at most this many (rounded; 0: the codec's own count) to the transform-costed estimate: lower is faster, fewer modes priced",
-        intra_stage_band: 0.0, [0.0, 4000.0],
-            "with the staged intra cut, pass only candidates whose SATD estimate is within this many per mille above the best (0: no band; 200: within 20 %) to the transform-costed estimate: lower is faster",
-        inter_intra_stage_keep: 0.0, [0.0, 16.0],
-            "`decision.intra_stage_keep` for the intra blocks of inter frames (0: the codec's own count)",
-        inter_intra_stage_band: 0.0, [0.0, 4000.0],
-            "`decision.intra_stage_band` for the intra blocks of inter frames (0: no band)",
-        intra_rd_transforms: 0.0, [0.0, 8.0],
-            "key frames: each leaf is also coded with up to this many of the backend's alternative transform layouts (size, split, type) for its mode and keeps the cheapest by coded cost (rounded; 0: off): higher is slower on key frames only",
-        intra_rd_chroma: 0.0, [0.0, 8.0],
-            "key frames: each leaf is also coded with up to this many of the backend's alternative chroma intra modes and keeps the cheapest by coded cost (rounded; 0: off): higher is slower on key frames only",
-        intra_frame_skip_me_dist: 0.0, [0.0, 65_536.0],
-            "P frames whose mean per-superblock 8x8 motion-search distortion (SVT `norm_me_dist`) is at most this try no intra (0 = off): higher skips intra in more frames (faster)",
         // A Fast lever (default off): static content should cost almost
         // nothing to decide. Since 2026-11-09 it reads the stillness
         // detector (`still.*`: static for several frames, away from
@@ -278,6 +251,19 @@ param_group! {
         // its bounds (`CodecBackend::static_sad_limits`) and skip syntax.
         static_skip: 0.0, [0.0, 8.0],
             "the shared static test of a block pre-analysis marks static: 0 = off, else the multiple of the codec's zero-residual SAD bounds within which the block is coded as a zero-vector skip before any search: higher skips more (faster, coarser)",
+        // The skip test before the plan (`encoder/static_skip.rs`, "The
+        // early test"): one threshold, in dead zones.
+        early_skip: 0.0, [0.0, 4.0],
+            "the skip test at the codec's skip vector, offered to a whole superblock before its partition plan and mode decision: 0 = off, else the multiple of the frame quantizer's dead zone within which the low frequencies of the candidate's residual must lie for the block to be coded as skips: higher skips more (faster, coarser)",
+        // The refined background's fast path (`encoder/static_skip.rs`,
+        // "The refined background"): the analysis' refined test is the
+        // whole test. Off by default, on at H.264 veryfast (its preset
+        // file). c8i 2026-12-04 vs main 106ad7de7: H.264 fast -0.28 [-1.10,
+        // +0.47]; medium futile at stage 1 (dJ +0.48 %, dCPU +0.97 %, score
+        // +0.70), where `decision.early_skip` takes static blocks before the
+        // plan and the fast path only adds its evaluation.
+        refined_skip: 0.0, [0.0, 1.0],
+            "1 codes a block whose every 8x8 cell is refined at the coding's step (`nc_analysis::refined`: its zero-vector SAD against the reconstruction within what the frame's quantizer leaves) as the codec's zero-vector skip on that test alone, before any search, sample test or mode decision; a whole superblock of them is coded as skips before its plan: faster on still background",
         static_skip_chroma_scale: 1.0, [0.25, 4.0],
             "the shared static test's chroma bounds, as a multiple of its luma scale (`decision.static_skip`): higher skips more",
         static_zero_vector: 0.0, [0.0, 1.0],

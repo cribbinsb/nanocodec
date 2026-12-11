@@ -46,17 +46,17 @@ struct FrameSegments {
 /// Segment-id block quantizers of one stream.
 #[derive(Debug, Clone, Default)]
 pub(super) struct SegmentCoding {
-    /// Whether frames may code segment ids (`enable_block_qp` with
+    /// Whether frames may code segment ids (`set_block_qp` with
     /// `av1.segment_qp`).
     enabled: bool,
     frame: Option<FrameSegments>,
 }
 
 impl SegmentCoding {
-    /// Code segment ids from now on in frames whose blocks may carry
-    /// offsets.
-    pub(super) fn enable(&mut self) {
-        self.enabled = true;
+    /// Whether to code segment ids from now on in frames whose blocks may
+    /// carry offsets.
+    pub(super) fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
     }
 
     /// Whether the frame being coded codes segment ids.
@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn offsets_take_segments_and_skipped_blocks_their_prediction() {
         let mut segments = SegmentCoding::default();
-        segments.enable();
+        segments.set_enabled(true);
         segments.start_frame(100, true, (64, 64));
         assert_eq!(segments.assign(-12), -12);
         assert_eq!(segments.block_qindex(-12), Some(88));

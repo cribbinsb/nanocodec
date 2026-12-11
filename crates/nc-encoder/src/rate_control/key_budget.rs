@@ -3,82 +3,29 @@
 //! first key's planning.
 
 use super::{
-    Complexity, DB_PER_STEP_OCTAVE, HELD_KEY_MIN_PHASE_SHARE, KEY_MODEL, LayerShare,
-    MIN_BUDGET_CORRECTION, REPLAN_MIN_SECONDS, RateController, STILL_AVERAGE_SECONDS,
+    Complexity, DB_PER_STEP_OCTAVE, HELD_KEY_MIN_PHASE_SHARE, LayerShare, LevelEngine,
+    MIN_BUDGET_CORRECTION, RATE_EXPONENT,
 };
 use crate::params::RateParams;
 use crate::period_ledger::fixed_camera;
-use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, step_ratio};
+use crate::qp_cadence::step_ratio;
 
-impl RateController {
+/// The spatial activity at which the first-key prior holds: a cell's
+/// `1 + sqrt(sum of squared deviations)` of 128 (form 0's bootstrap).
+const PRIOR_ACTIVITY_UNIT: f64 = 128.;
+/// The range the prior's activity is held to (form 0's bootstrap).
+const PRIOR_ACTIVITY_RANGE: (f64, f64) = (0.25, 4.);
+/// The intra/inter complexity ratio the prior's key assumes (form 0's
+/// `RateControlConfig::initial_key_complexity`).
+const PRIOR_KEY_COMPLEXITY: f64 = 8.;
+
+impl LevelEngine {
     /// Frames over which a key's loan is repaid: the key period,
     /// capped at `rate.key_repay_seconds` so very long or infinite periods
     /// (single-key streams, intra refresh) still repay the first key.
     pub(super) fn repay_frames(&self) -> u32 {
-        let horizon = (self.phase_repay_seconds * self.frame_fps).ceil().max(1.);
+        let horizon = (self.key_repay_seconds * self.frame_fps).ceil().max(1.);
         self.period.max(1).min(horizon as u32)
-    }
-
-    /// The repay horizon of a key planned now: `rate.key_repay_seconds`,
-    /// blended linearly towards `rate.key_repay_still_seconds` as the running
-    /// share of unchanged blocks rises from `rate.key_repay_still_from` to
-    /// `rate.key_repay_still_full`. Chosen once per key, so a phase's loan
-    /// and repayment stay consistent; the first key has no history, takes
-    /// the moving-scene horizon and is re-planned once a second of history
-    /// exists (`replan_first_key`). Safe for the rate: the loan is repaid in
-    /// full either way, only more slowly, and the debit term keeps the
-    /// moving-scene horizon, so the long-run rate holds.
-    fn repay_seconds_for_key(&self) -> f64 {
-        let still = if self.key_repay_still_seconds > 0. {
-            self.key_repay_still_seconds
-        } else {
-            self.key_repay_seconds
-        };
-        let span = self.key_repay_still_full - self.key_repay_still_from;
-        let weight = if span > 0. {
-            ((self.still_share - self.key_repay_still_from) / span).clamp(0., 1.)
-        } else if self.still_share >= self.key_repay_still_full {
-            1.
-        } else {
-            0.
-        };
-        self.key_repay_seconds + weight * (still - self.key_repay_seconds)
-    }
-
-    /// Re-plan the first key's repayment once [`STILL_AVERAGE_SECONDS`] of
-    /// inter frames show how still the scene is: single-key and long-GOP
-    /// streams have no history at their first key, which is the key a still
-    /// scene keeps referencing longest. The remaining loan is spread over the
-    /// rest of the new horizon by choosing the boost whose repayment phase
-    /// repays exactly that loan in exactly those frames (with uniform budget
-    /// U and per-frame repayment r = debt / remaining frames, the phase's
-    /// inter budget U·F/(F-1+b) repays U-r when b = (U + r(F-1)) / (U - r)),
-    /// so no loan is forgiven or double-counted. A horizon the loan cannot
-    /// be spread over (the phase already over, or r >= U) is left alone.
-    pub(super) fn replan_first_key(&mut self) {
-        let horizon = self.repay_seconds_for_key();
-        if (horizon - self.phase_repay_seconds).abs() < REPLAN_MIN_SECONDS {
-            return;
-        }
-        let frames = (horizon * self.frame_fps)
-            .ceil()
-            .max(1.)
-            .min(f64::from(self.period.max(1)));
-        let remaining = frames - f64::from(self.frames_since_key);
-        let uniform = self.uniform_budget();
-        let repayment = self.scheduled_key_debt / remaining.max(1.);
-        if remaining < 1. || repayment >= uniform {
-            return;
-        }
-        self.phase_repay_seconds = horizon;
-        self.loan_boost = (uniform + repayment * (frames - 1.)) / (uniform - repayment);
-    }
-
-    /// The key interval feature of the key being planned
-    /// (`key_interval.rs`): every key restarts the schedule, so each serves
-    /// the key period.
-    fn key_ln_interval(&self) -> f64 {
-        crate::key_interval::ln_interval(u64::from(self.period), self.fps)
     }
 
     /// The buffer share the key being planned may take: the first key's
@@ -103,17 +50,13 @@ impl RateController {
     /// (`rate.loss_aware`). Keys plan within it (`key_boost`), and
     /// the key-level floor may not push a key past it (`key_step_floor`).
     pub(super) fn key_bits_cap(&self) -> f64 {
-        self.key_bits_cap_with(
-            self.key_cap_buffer(),
-            self.first_key_cap_buffer,
-            self.first_frames_cap(),
-        )
-        .min(self.loss.budget_cap(true, self.uniform_budget()))
+        self.key_bits_cap_with(self.key_cap_buffer(), self.first_frames_cap())
+            .min(self.loss.budget_cap(true, self.uniform_budget()))
     }
 
     /// The first-key cap in mean frames (`rate.key_cap_frames_first`) of
     /// the key being planned: 0 (none) after the stream's first key.
-    fn first_frames_cap(&self) -> f64 {
+    pub(super) fn first_frames_cap(&self) -> f64 {
         if self.stats.frames == 0 {
             self.key_caps.first_frames
         } else {
@@ -123,12 +66,7 @@ impl RateController {
 
     /// Most bits a key may take within `cap_buffer` (a buffer share), the
     /// lookahead's cap and `first_frames` mean frames (each 0: none).
-    pub(super) fn key_bits_cap_with(
-        &self,
-        cap_buffer: f64,
-        lookahead_cap: f64,
-        first_frames: f64,
-    ) -> f64 {
+    pub(super) fn key_bits_cap_with(&self, cap_buffer: f64, first_frames: f64) -> f64 {
         // The stream's first key is planned within the decoder buffer's
         // initial fullness (`RateControlConfig::buffer_initial_ms`), all
         // that a receiver holds before it drains anything: the loan and its
@@ -139,16 +77,11 @@ impl RateController {
             .filter(|_| self.stats.frames == 0)
             .map_or((0., 0.), |full| (1., full));
         let first_frames = (first_frames, self.uniform_budget());
-        [
-            (cap_buffer, self.settings.capacity),
-            (lookahead_cap, self.settings.capacity),
-            first_frames,
-            initial,
-        ]
-        .into_iter()
-        .filter(|&(share, _)| share > 0.)
-        .map(|(share, whole)| share * whole)
-        .fold(self.share.room_bits, f64::min)
+        [(cap_buffer, self.settings.capacity), first_frames, initial]
+            .into_iter()
+            .filter(|&(share, _)| share > 0.)
+            .map(|(share, whole)| share * whole)
+            .fold(self.share.room_bits, f64::min)
     }
 
     pub(super) fn key_boost(&self) -> f64 {
@@ -158,14 +91,11 @@ impl RateController {
     pub(super) fn key_boost_for_cap(&self, cap: f64) -> f64 {
         let phase_frames = f64::from(self.repay_frames());
         let phase = phase_frames * self.uniform_budget();
-        let boost = self.key_interval.boost(
-            if self.stats.frames == 0 {
-                self.first_key_boost
-            } else {
-                self.settings.config.keyframe_boost
-            },
-            self.key_ln_interval(),
-        );
+        let boost = if self.stats.frames == 0 {
+            self.first_key_boost
+        } else {
+            self.settings.config.keyframe_boost
+        };
         if cap >= phase {
             return boost;
         }
@@ -181,10 +111,9 @@ impl RateController {
     /// step that matches the inter frames' measured quality,
     /// `quality_matched_ratio`), the λ of the
     /// frames that will predict from the key, made finer
-    /// where later frames reuse it by the reuse term (`reuse.rs`: per block
-    /// where the codec codes block quantizers, else `reuse_offset` for the
-    /// whole frame), so a key never re-codes persistent content coarser
-    /// than the frames before it held it. The first key has no level, so
+    /// where later frames reuse it by the reuse term (`reuse.rs`, per block),
+    /// so a key never re-codes persistent content coarser than the frames
+    /// before it held it. The first key has no level, so
     /// its budget (the first-key boost) alone sizes it. Requested,
     /// periodic and resolution-change keys all take this one path.
     ///
@@ -194,14 +123,12 @@ impl RateController {
     /// moving content pays off in the frames that predict from it. This
     /// rule replaces the former `rate.key_level_offset` floor (inter level
     /// minus 6 QP times the static share) and per-codec periodic boosts.
-    pub(super) fn key_step(&self, budget_step: f64, reuse_offset: f64, hint: f64) -> f64 {
+    pub(super) fn key_step(&self, budget_step: f64) -> f64 {
         let finer = step_ratio(-self.key_still_offset());
-        let Some(level_step) = self.key_quality_step(reuse_offset) else {
-            let boosted = budget_step * finer;
-            let allowance_step = self.first_key_allowance_step(boosted) / self.block_ratio;
-            return boosted.max(allowance_step);
+        let Some(level_step) = self.key_quality_step() else {
+            return budget_step * finer;
         };
-        let allowance_step = self.key_allowance_step(hint) / self.block_ratio;
+        let allowance_step = self.key_allowance_step() / self.block_ratio;
         if self.holds_still_key() {
             // The held quality, within the buffers alone: the frames after
             // the key repay what it borrows.
@@ -210,50 +137,40 @@ impl RateController {
         (level_step.min(budget_step) * finer).max(allowance_step)
     }
 
-    /// The finest step the first key may take under `rate.first_key_model`
-    /// while staying within `first_key_room_aim * strict_room(true)` (0 when
-    /// off, unconstrained, below `first_key_trigger * strict_room` in mode 2,
-    /// or without frame-0 features).
-    fn first_key_allowance_step(&self, boosted_step: f64) -> f64 {
-        let (Some(cal), Some((features, fast_key))) = (
-            self.calibration.first_key.as_ref(),
-            self.first_key_model.features.as_ref(),
-        ) else {
-            return 0.;
-        };
-        let room = self.strict_room(true);
-        if !room.is_finite() {
-            return 0.;
+    /// The step the stream's first key is planned no finer than under
+    /// `rate.first_key_prior` (`None` otherwise, for any later key, or for a
+    /// codec with no prior): the step at which its bits-per-pixel prior
+    /// (`RateModel::first_key_bits_per_pixel` at the seed quantizer, scaled
+    /// by the picture's spatial activity, the mean over its 8x8 cells of
+    /// `1 + sqrt(sum of squared deviations)` over [`PRIOR_ACTIVITY_UNIT`])
+    /// forecasts `budget`. This is how the first key was sized before the
+    /// learned size model (main 67d702579, `feedback.rs::bootstrap_step`),
+    /// the setup R2's 12-frame cap was tuned with. Both forecasts read the
+    /// same frame-0 fact; the prior's linear map over-forecasts dark, noisy
+    /// pictures (a video call: AV1 medium darklight 2.7 frames' worth
+    /// against the learned model's 10.5-12), so taking the coarser of the
+    /// two keeps those keys small and leaves the learned forecast and the
+    /// hard bound (`first_key_bound`) holding the rest at the cap
+    /// (docs/handoff/key-frame-size.md, 2026-12-10).
+    pub(super) fn first_key_prior_step(&self, hint: &Complexity, budget: f64) -> Option<f64> {
+        let bpp = self.calibration.first_key_bits_per_pixel;
+        if !self.first_key_prior || self.stats.frames != 0 || bpp <= 0. {
+            return None;
         }
-        if self.first_key_model.mode == 2 {
-            let sample_step = boosted_step * self.block_ratio * self.calibration.sample_step_scale;
-            if features.predict_bits(cal, sample_step, *fast_key)
-                <= self.first_key_model.trigger * room
-            {
-                return 0.;
-            }
-        }
-        let aim = (self.first_key_model.room_aim * room).max(1.);
-        features.step_for_bits(
-            cal,
-            self.calibration.sample_step_scale,
-            &self.steps,
-            (self.settings.min, self.settings.max),
-            aim,
-            *fast_key,
-        )
+        let (low, high) = PRIOR_ACTIVITY_RANGE;
+        let cells = (self.pixels / 64.).max(1.);
+        let activity = (hint.spatial? / cells / PRIOR_ACTIVITY_UNIT).clamp(low, high);
+        let reference_bits = self.pixels * bpp * activity * PRIOR_KEY_COMPLEXITY;
+        Some(self.steps[self.seed as usize] * (reference_bits / budget).powf(RATE_EXPONENT.recip()))
     }
 
     /// The step at which the key being planned codes as well as the inter
     /// frames before it: the last inter level's, moved by the quality match
     /// (`None` before any inter frame).
-    fn key_quality_step(&self, reuse_offset: f64) -> Option<f64> {
+    fn key_quality_step(&self) -> Option<f64> {
         let level = self.last_inter_quantizer?;
         let level_step = self.steps[level as usize]
-            * step_ratio(
-                self.key_level_mean * self.last_level_mean_offset + reuse_offset
-                    - self.key_interval.finer(self.key_ln_interval()),
-            );
+            * step_ratio(self.key_level_mean * self.last_level_mean_offset - self.key_level_finer);
         Some(
             level_step
                 * self
@@ -262,29 +179,26 @@ impl RateController {
         )
     }
 
-    /// The finest step a key of complexity `hint` may take within
-    /// `key_allowance`, with no block offsets (0 without a key model).
-    fn key_allowance_step(&self, hint: f64) -> f64 {
-        self.model[KEY_MODEL].map_or(0., |m| {
-            (m * hint / self.key_allowance()).powf(1. / self.settings.config.rate_exponent)
-        })
+    /// The finest step the planned key may take within `key_allowance`,
+    /// with no block offsets: the learned key model's step for that many
+    /// bits, with the margin its plan is made with (`select`). Within the
+    /// key fit's step range, as the plan's own step: past it the model is
+    /// flat and the re-code bounds the key.
+    fn key_allowance_step(&self) -> f64 {
+        let margin = self.learned.key_margin().exp();
+        self.learned.key_step(self.key_allowance() / margin) / self.calibration.sample_step_scale
     }
 
-    /// Whether key `index` (complexity `hint`, buffer share `share`), coded
-    /// at one quantizer, would be bounded by what the buffers allow
+    /// Whether key `index` (buffer share `share`, planned by the learned key
+    /// model), coded at one quantizer, would be bounded by what the buffers allow
     /// (`key_allowance`) rather than planned at the quality its inter
     /// frames hold. Such a key's bits are fixed: block offsets only move
     /// them between blocks, and the frame quantizer rises to pay for finer
     /// ones (`ReuseFrame::key_offsets`).
-    pub(crate) fn key_bound_by_allowance(
-        &mut self,
-        index: u64,
-        hint: Complexity,
-        share: &LayerShare,
-    ) -> bool {
+    pub(crate) fn key_bound_by_allowance(&mut self, index: u64, share: &LayerShare) -> bool {
         self.begin_frame(index, share);
         self.begin_key(index);
-        let Some(level_step) = self.key_quality_step(hint.key_reuse_offset) else {
+        let Some(level_step) = self.key_quality_step() else {
             return false;
         };
         let quality_step = if self.holds_still_key() {
@@ -292,7 +206,7 @@ impl RateController {
         } else {
             level_step * step_ratio(-self.key_still_offset())
         };
-        self.key_allowance_step(hint.value(true)) > quality_step
+        self.key_allowance_step() > quality_step
     }
 
     /// Start planning key `index`: the first key's buffer cap ends with the
@@ -300,13 +214,8 @@ impl RateController {
     /// one key (`key_bound_by_allowance`, then `select`), it sets the same
     /// state.
     pub(super) fn begin_key(&mut self, index: u64) {
-        if self.stats.frames > 0 {
-            self.first_key_cap_buffer = 0.;
-        }
         self.last_key_index = index;
-        self.phase_repay_seconds = self.repay_seconds_for_key();
-        self.first_key_replan_at = (self.stats.frames == 0 && self.key_repay_still_seconds > 0.)
-            .then(|| (STILL_AVERAGE_SECONDS * self.frame_fps).ceil() as u32);
+        self.cadence_origin = index;
     }
 
     /// Ratio (at most 1) from `level_step` to the step at which the key
@@ -359,8 +268,7 @@ impl RateController {
 
     /// QP units finer the key being planned is coded on a fixed camera
     /// (`rate.key_still_boost` times `period_ledger::fixed_camera` of the
-    /// running unchanged-block share, or the start-up lookahead's before
-    /// any inter frame). A still scene's later frames inherit the key: at
+    /// running unchanged-block share: none before any inter frame). A still scene's later frames inherit the key: at
     /// 150 frames with one key, replaying CBR with fixed QP's key-to-level
     /// ratio (much finer) instead of CBR's own key gained AV1 static clips
     /// 65% BD-J and cost pan 4% (`docs/analysis/rc-cost-decomposition-2026-11-14.md`).
@@ -368,12 +276,7 @@ impl RateController {
         if self.key_still_boost <= 0. {
             return 0.;
         }
-        let share = if self.still_frames == 0 {
-            self.startup_still_share
-        } else {
-            self.still_share
-        };
-        self.key_still_boost * fixed_camera(share)
+        self.key_still_boost * fixed_camera(self.still_share)
     }
 
     /// The repayment-phase boost whose phase repays a key of `bits`: a held
@@ -457,7 +360,7 @@ impl RateController {
     /// buffers (`key_reserve_room` keeps a share of it free).
     pub(super) fn empty_key_allowance(&self) -> f64 {
         let s = self.settings;
-        let ceiling = self.recode_ceiling(true);
+        let ceiling = self.recode_ceiling();
         let strict = if ceiling <= 0. {
             f64::INFINITY
         } else if self.holds_still_key() {
@@ -497,11 +400,7 @@ impl RateController {
     /// `None` when no loss cap applies: what loss-aware CBR reinvests.
     pub(super) fn uncapped_key_plan(&self) -> Option<f64> {
         self.loss.key_cap_bits(self.uniform_budget())?;
-        let cap = self.key_bits_cap_with(
-            self.key_cap_buffer(),
-            self.first_key_cap_buffer,
-            self.first_frames_cap(),
-        );
+        let cap = self.key_bits_cap_with(self.key_cap_buffer(), self.first_frames_cap());
         Some(self.key_plan_for_cap(cap))
     }
 
@@ -509,24 +408,6 @@ impl RateController {
     fn key_plan_for_cap(&self, cap: f64) -> f64 {
         let boost = self.key_boost_for_cap(cap);
         (self.phase_inter_budget(boost) * boost).min(self.settings.capacity)
-    }
-
-    /// QP units the first-key cap takes from the key being planned below
-    /// a key capped at `rate.first_key_refine_cap_ref` mean frames: the
-    /// octaves between the two plans' bits, one octave of bits taken as one
-    /// octave of step. 0 when the reference is off or no larger, or when
-    /// neither cap binds.
-    pub(super) fn first_key_cut_qp(&self) -> f64 {
-        let frames = self.first_frames_cap();
-        if frames <= 0. || self.first_key_refine_cap_ref <= frames {
-            return 0.;
-        }
-        let cap_of = |frames| {
-            self.key_bits_cap_with(self.key_cap_buffer(), self.first_key_cap_buffer, frames)
-        };
-        let reference = self.key_plan_for_cap(cap_of(self.first_key_refine_cap_ref));
-        let capped = self.key_plan_for_cap(cap_of(frames));
-        QP_UNITS_PER_OCTAVE * (reference / capped).log2().max(0.)
     }
 }
 
@@ -564,7 +445,7 @@ impl KeyCaps {
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct KeySchedule {
     /// The encoder's frames to the next scheduled key for the next frame
-    /// (`RateController::set_frames_to_key`).
+    /// (`LevelEngine::set_frames_to_key`).
     pub(super) told: ToldToKey,
     /// Frames from the frame being planned to the next scheduled periodic
     /// key (1: the next frame is the key); `None` without periodic keys.
@@ -581,45 +462,4 @@ pub(super) enum ToldToKey {
     /// Frames from the next frame to the next scheduled key (`None`: none
     /// scheduled).
     Frames(Option<u64>),
-}
-
-/// Rate control's key settings that follow the key interval
-/// (`key_interval.rs`; every weight 0: the constant settings).
-#[derive(Debug, Clone, Copy)]
-pub(super) struct KeyIntervalTerms {
-    /// `rate.key_level_finer`: QP units a key's quality requirement is
-    /// finer than the inter level.
-    finer: f64,
-    /// `rate.key_level_finer_ln_interval`: its change per unit of the
-    /// key interval feature.
-    finer_per_ln: f64,
-    /// `rate.key_boost_ln_interval`: the key budget's boost is multiplied
-    /// by (key period / 300 frames) to this power.
-    boost_per_ln: f64,
-}
-
-impl KeyIntervalTerms {
-    pub(super) fn of(params: &RateParams) -> Self {
-        Self {
-            finer: f64::from(params.key_level_finer),
-            finer_per_ln: f64::from(params.key_level_finer_ln_interval),
-            boost_per_ln: f64::from(params.key_boost_ln_interval),
-        }
-    }
-
-    /// QP units a key is planned finer than its inter level at key
-    /// interval feature `ln`.
-    fn finer(self, ln: f64) -> f64 {
-        crate::key_interval::finer_qp(self.finer, self.finer_per_ln, ln)
-    }
-
-    /// Key budget boost `boost` at key interval feature `ln` (at least 1
-    /// where the term moves it).
-    fn boost(self, boost: f64, ln: f64) -> f64 {
-        if self.boost_per_ln == 0.0 {
-            boost
-        } else {
-            (boost * (self.boost_per_ln * ln).exp()).max(1.)
-        }
-    }
 }

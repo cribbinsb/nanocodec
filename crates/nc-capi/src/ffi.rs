@@ -15,7 +15,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use nc_common::outcome::{FrameOutcome, FreezeReason};
 use nc_common::{NV12_CHROMA_BYTES, PlaneIndex, PlaneView, RawFrame, chroma_len};
-use nc_encoder::{Codec, FrameRate, FrameType, MAX_PACKET_LOSS_RATE, ParamOverrides, StreamSignal};
+use nc_encoder::{
+    Codec, FrameRate, FrameType, MAX_PACKET_LOSS_RATE, MAX_TEMPORAL_LAYERS, ParamOverrides,
+    StreamSignal,
+};
 
 use crate::receiver::Receiver;
 use crate::session::{
@@ -51,6 +54,10 @@ impl From<SessionError> for NcStatus {
         }
     }
 }
+
+/// `NcEncoderConfig::temporal_layers` value for the codec's own temporal
+/// structure (no layer count asked for).
+const OWN_STRUCTURE: u32 = 0;
 
 /// `nc_codec`.
 pub const NC_CODEC_H264: u32 = 0;
@@ -95,7 +102,8 @@ pub struct NcEncoderConfig {
     pub quantizer: u32,
     /// Frames between key frames.
     pub intra_period: u32,
-    /// Temporal layers, 1–3.
+    /// Temporal layers: 0 = the codec's own structure (the default; H.264
+    /// codes gated L1T3), 1 = flat, 2 = fixed L1T2, 3 = fixed L1T3.
     pub temporal_layers: u32,
     /// Frames per intra-refresh sweep; 0 = periodic key frames.
     pub intra_refresh_period: u32,
@@ -324,7 +332,7 @@ pub unsafe extern "C" fn nc_encoder_config_default(
             fps_den: defaults.frame_rate.den,
             quantizer: default_quantizer(codec),
             intra_period: defaults.intra_period,
-            temporal_layers: u32::from(defaults.temporal_layers),
+            temporal_layers: defaults.temporal_layers.map_or(OWN_STRUCTURE, u32::from),
             intra_refresh_period: 0,
             ltr_interval: 0,
             target_kbps: 0,
@@ -925,6 +933,30 @@ pub unsafe extern "C" fn nc_encoder_set_rate(
     })
 }
 
+/// The quality-for-compute exchange rate of the encoder's per-section
+/// choices: per cent of quality one per cent of instructions is worth.
+/// Higher asks for cheaper sections (a CPU-bound caller); 0 or less returns
+/// to the preset's own (its rung's front slope). Taken from the next section
+/// on; no effect at a fixed quantizer. NaN, infinity and values over 100 are
+/// refused with an error status and change nothing.
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_set_compute_weight(
+    encoder: *mut NcEncoder,
+    weight: f64,
+) -> NcStatus {
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    with_session(unsafe { encoder.as_mut() }, |session| {
+        // 0 or less is the reset to the preset's own; anything else, NaN
+        // included, goes to the encoder's check of the live settings.
+        let weight = if weight <= 0. { None } else { Some(weight) };
+        status_of(session.set_compute_weight(weight))
+    })
+}
+
 /// The transport's packet loss rate (`0.0..=0.5`), a hint for loss-aware
 /// CBR (`rate.loss_aware=1`), taken from the next frame on; ignored when
 /// loss-aware CBR is off.
@@ -943,6 +975,28 @@ pub unsafe extern "C" fn nc_encoder_set_packet_loss_rate(
     // SAFETY: the caller guarantees `encoder` is null or valid.
     with_session(unsafe { encoder.as_mut() }, |session| {
         session.set_packet_loss_rate(loss_rate);
+        NcStatus::Ok
+    })
+}
+
+/// Restart the upper layers' entropy-context chain every `sections`
+/// four-frame sections from the key, from the next frame on (0 turns it
+/// off): a receiver reporting loss shortens it, so a lost top-layer
+/// picture spoils fewer of the ones after it. The chain restarts at once.
+/// Ignored where the stream keeps no chain (one temporal layer, spatial
+/// layers, a codec other than AV1).
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_set_context_chain_period(
+    encoder: *mut NcEncoder,
+    sections: u32,
+) -> NcStatus {
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    with_session(unsafe { encoder.as_mut() }, |session| {
+        session.set_context_chain_period(sections);
         NcStatus::Ok
     })
 }
@@ -1034,7 +1088,14 @@ fn session_config(config: &NcEncoderConfig, params: &[NcParam]) -> Option<Sessio
         },
         quantizer: config.quantizer,
         intra_period: config.intra_period,
-        temporal_layers: u8::try_from(config.temporal_layers).ok()?,
+        temporal_layers: match config.temporal_layers {
+            OWN_STRUCTURE => None,
+            count => Some(
+                u8::try_from(count)
+                    .ok()
+                    .filter(|n| (1..=MAX_TEMPORAL_LAYERS).contains(n))?,
+            ),
+        },
         intra_refresh_period: config.intra_refresh_period,
         ltr_interval: config.ltr_interval,
         target_kbps: config.target_kbps,
@@ -1123,6 +1184,9 @@ unsafe fn raw_frame<'a>(frame: &NcFrame, width: usize, height: usize) -> Option<
 }
 
 #[cfg(test)]
+mod input_poison_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1131,6 +1195,29 @@ mod tests {
     #[test]
     fn a_panic_inside_the_guard_is_an_internal_error() {
         assert_eq!(guarded(|| panic!("deliberate")), NcStatus::Internal);
+    }
+
+    /// The default config asks for no layer count (the codec's own
+    /// structure); 1..3 ask for exactly that many layers; more is invalid.
+    #[test]
+    fn temporal_layers_field_maps_to_a_request() {
+        let mut cfg = std::mem::MaybeUninit::<NcEncoderConfig>::uninit();
+        // SAFETY: `cfg` is writable memory for one config.
+        let status = unsafe { nc_encoder_config_default(cfg.as_mut_ptr(), NC_CODEC_H264, 64, 48) };
+        assert_eq!(status, NcStatus::Ok);
+        // SAFETY: `nc_encoder_config_default` returned Ok, so it wrote the config.
+        let mut cfg = unsafe { cfg.assume_init() };
+        assert_eq!(cfg.temporal_layers, OWN_STRUCTURE);
+        assert_eq!(session_config(&cfg, &[]).unwrap().temporal_layers, None);
+        for count in 1..=3u8 {
+            cfg.temporal_layers = u32::from(count);
+            assert_eq!(
+                session_config(&cfg, &[]).unwrap().temporal_layers,
+                Some(count)
+            );
+        }
+        cfg.temporal_layers = 4;
+        assert!(session_config(&cfg, &[]).is_none());
     }
 
     /// Lengths no allocation can hold are refused before any slice is built;
@@ -1185,8 +1272,7 @@ mod tests {
             let codec = codec_from(code).unwrap();
             let mut config = SessionConfig::new(codec, w, h);
             // A flat chain: frame 3 predicts from frame 2.
-            config.params.set("layers.count", 1.0);
-            config.params.set("layers.adaptive", 0.0);
+            config.temporal_layers = Some(1);
             if codec == Codec::Av1 {
                 // AV1 detects a loss in band only with frame ids.
                 config.params.set(nc_av1::FRAME_IDS_PARAM, 1.0);

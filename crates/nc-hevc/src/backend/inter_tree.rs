@@ -131,14 +131,11 @@ impl HevcBackend {
         // bounds and quantiser dropped it) is never split: four smaller
         // transforms would code what the whole one judged noise. Split
         // gate: an evenly spread residual gains little from four smaller
-        // transforms. Detail gate: a leaf already cheap per sample (below
-        // `inter_tu_split_min_cost` λ) gains little from a split. The gates
-        // are evaluated cheapest first, and the spread only for coded nodes
-        // (most are not): P instructions of the split fell from +10.2% /
-        // +7.5% to +3.9% / +2.1% (crowd09 / bodycam_bc1, QP 42, spread 2).
-        // Inside a trial the leaf's cost is needed anyway, so the detail
-        // gate goes before the spread there. Exact; per P frame HEVC Fast
-        // instructions -0.11 % / -0.25 % (callgrind, `WestWindEasy` / `Johnny`, QP 37).
+        // transforms. The spread is evaluated only for coded nodes (most
+        // are not): P instructions of the split fell from +10.2% / +7.5% to
+        // +3.9% / +2.1% (crowd09 / bodycam_bc1, QP 42, spread 2). (A detail
+        // gate on the leaf's cost per sample, `hevc.inter_tu_split_min_cost`,
+        // was never shipped and was removed 2026-12-03.)
         let splittable = flag_present && node.log2_size() > MIN_INTER_TU_LOG2 && tu.luma.coded;
         let split_sse = || {
             let (spread, total) = self.luma_residual_spread(cu, &node, source);
@@ -148,20 +145,13 @@ impl HevcBackend {
         let leaf_cost = || {
             self.inter_luma_cost(&tu, depth, source, recon) + self.rd_lambda() * flag_bits(false)
         };
-        let samples = (node.size() * node.size()) as f32;
-        let detailed =
-            |cost: f32| cost >= self.tools.inter_tu_split_min_cost * self.rd_lambda() * samples;
         let (leaf_cost, split_sse) = if costed {
             let cost = leaf_cost();
-            let sse = if splittable && detailed(cost) {
-                split_sse()
-            } else {
-                None
-            };
+            let sse = if splittable { split_sse() } else { None };
             (cost, sse)
         } else if splittable && let Some(sse) = split_sse() {
             let cost = leaf_cost();
-            (cost, detailed(cost).then_some(sse))
+            (cost, Some(sse))
         } else {
             (0.0, None)
         };

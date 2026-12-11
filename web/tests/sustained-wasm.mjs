@@ -25,8 +25,14 @@ function step(s, frame) {
     input.set([(x * 3 + shift + s.id * 41) & 255, (y * 3 + s.id * 29) & 255, (x + y + shift) & 255, 255], n);
   }
   const { packet, packed } = encodeRgba(s.encoder, s.width, 64, input);
-  assert.equal(s.encoder.key, [0, 30, 900, 1000].includes(frame), `${s.codec} key at ${frame}`);
-  s.decoder.decode(packet);
+  // The input moves every fourth frame: frame hold may repeat the picture for the
+  // others, coding nothing (BrowserEncoder.repeat), and the decoder keeps showing
+  // its last frame, as decode-worker.js does.
+  if (s.encoder.repeat) assert.equal(packet.length, 0, `${s.codec} repeat at ${frame} codes nothing`);
+  else s.decoder.decode(packet);
+  // The request at 30 restarts the 900-frame interval (the next key is due at 930, coded
+  // there even if it repeats the picture); 1000 is the recreated encoder's first frame.
+  assert.equal(s.encoder.key, [0, 30, 930, 1000].includes(frame), `${s.codec} key at ${frame}`);
   assert.equal(s.decoder.width, s.width);
   assert.equal(s.decoder.height, 64);
   assert.ok(Number.isFinite(s.decoder.psnr(packed)));

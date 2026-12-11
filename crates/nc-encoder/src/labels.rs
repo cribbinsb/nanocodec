@@ -18,11 +18,12 @@
 //! and writes them (`nc-cli` `--label-dump`).
 
 use crate::static_test::{LowFrequencies, ZeroSads};
-use nc_analysis::MotionAnalysis;
 pub use nc_analysis::cell_stats::{self, CELL_FEATURES, CellStats};
 use nc_analysis::cell_stats::{CELL, cell_stats};
+use nc_analysis::motion::HmeSeed;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
+use nc_analysis::{MotionAnalysis, Residual, ResidualSad};
 use nc_common::{Picture, PlaneIndex, Source};
 
 use crate::NodeTrialSummary;
@@ -48,8 +49,6 @@ pub const SLOT_SPLIT: u8 = 1;
 pub const SLOT_NONE: u8 = u8::MAX;
 /// Inputs of the trial value network per node (`trial_inputs.rs`).
 pub const TRIAL_INPUTS: usize = crate::trial_inputs::TRIAL_INPUT_COUNT;
-/// Inputs of the zero-gate network per superblock (`nc_analysis::gate_net`).
-pub const GATE_INPUTS: usize = nc_analysis::gate_net::GATE_INPUT_COUNT;
 /// Inputs of the stop network per node (`stop_inputs.rs`).
 pub const STOP_INPUTS: usize = crate::stop_inputs::STOP_INPUT_COUNT;
 /// [`NodeLabel::gates`]: the margin gate lets a planned leaf try the split.
@@ -80,6 +79,19 @@ pub const MODE_PRIMARY_PAIR: u8 = 5;
 pub const NO_COUNT: u16 = u16::MAX;
 /// [`NodeLabel::max_tx`] likewise.
 pub const NO_TX: u8 = u8::MAX;
+/// [`NodeLabel::trial`] of a node of the kept coding (no tool trial).
+pub const TRIAL_KEPT: u8 = u8::MAX;
+/// [`PlanLabel::flags`]: the node lies inside the picture.
+pub const PLAN_INSIDE: u8 = 1;
+/// The node may be coded as one leaf (inside, not above the size cap).
+pub const PLAN_MAY_BE_LEAF: u8 = 2;
+/// The node may be split (above the floor, or forced at the picture edge).
+pub const PLAN_CAN_SPLIT: u8 = 4;
+/// Pre-analysis finds every cell of the node static: the planner keeps it
+/// whole.
+pub const PLAN_STATIC: u8 = 8;
+/// The noise split forces the node's split.
+pub const PLAN_NOISE_SPLIT: u8 = 16;
 /// Cells per side of the superblocks' motion grids ([`SuperblockFeatures`]).
 pub const MOTION_GRID: usize = 8;
 /// Pre-analysis and motion statistics are on an 8x8 grid.
@@ -89,6 +101,10 @@ const QUARTER: isize = 4;
 
 /// What enables the dump.
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, one per optional record"
+)]
 pub struct LabelConfig {
     /// A monotonic clock in nanoseconds, supplied by the front end so the
     /// engine itself never reads time.
@@ -104,6 +120,21 @@ pub struct LabelConfig {
     /// it covers ([`LeafLabel::static_trial`]); the stream stays the
     /// preset's own.
     pub static_trials: bool,
+    /// Record every coded frame's 8x8 cells ([`FrameLabels::cells`]); the
+    /// stream stays the preset's own.
+    pub cells: bool,
+    /// Record what the partition planner sees at every square node of every
+    /// planned superblock ([`PlanLabel`]), each node costed as a leaf
+    /// whether or not the planner's early exit reached it; the stream stays
+    /// the preset's own.
+    pub plan_terms: bool,
+    /// The tool (index into `tools`) whose trial codings record their RD
+    /// partition search's nodes ([`NodeLabel::trial`]), each candidate
+    /// coded in full: with the search switched on and widened by the tool's
+    /// overrides, every node's leaf and split are coded, a ground truth for
+    /// the planner's choice, while the stream stays the preset's own (the
+    /// trial is undone).
+    pub node_tool: Option<usize>,
 }
 
 /// One tool labelled per superblock: the superblock is coded with these
@@ -150,9 +181,13 @@ pub struct FrameContext {
     pub temporal_layer: u8,
     /// The frame quantizer, in the codec's own units.
     pub quantizer: u32,
+    /// The frame quantizer's sample step (luma sample units): a codec-free
+    /// scale for the error a coding at it leaves.
+    pub step: f32,
     /// The mode-decision λ of the frame quantizer (engine cost units).
     pub lambda: f32,
-    /// Pre-analysis' noise estimate (σ, luma samples; 0 without analysis).
+    /// Pre-analysis' noise estimate (σ of a half-level sample, half the
+    /// luma sigma for sensor noise; 0 without analysis).
     pub noise_sigma: f32,
     /// Coded picture size.
     pub width: u32,
@@ -164,6 +199,9 @@ pub struct FrameContext {
     pub min_block_log2: u8,
     /// Frames since the last key frame.
     pub key_distance: u32,
+    /// Frames between this frame and the reference it predicts from (1:
+    /// the previous frame).
+    pub reference_distance: u32,
     /// Rate control at the frame's start (NaN without it): buffer fullness
     /// (share of the buffer), the frame's bit budget, the level quantizer
     /// and the cadence offset of its plan.
@@ -187,7 +225,7 @@ pub struct SuperblockFeatures {
     pub static_share: f32,
     /// Share of 8x8 cells the still map marks still, and their mean run.
     pub still: [f32; 2],
-    /// Zero-vector SAD per sample against the last source frame.
+    /// Zero-vector SAD per sample against the reference's reconstruction.
     pub zero_sad: f32,
     /// The motion search's best 8x8 SAD per sample.
     pub best_sad: f32,
@@ -195,6 +233,34 @@ pub struct SuperblockFeatures {
     pub motion: [f32; 4],
     /// The search vector of the superblock (quarter samples).
     pub search_vector: [i16; 2],
+    /// How the analysis searched the analysis superblock (64x64) holding
+    /// this one, for the study of the search's reach
+    /// (`tools/dev/mv_range.py`): its path (`nc_analysis::motion::SbSearch`
+    /// as `u8`), the quarter-level window's centre (0 zero, 1 last frame's
+    /// vector, 2 camera; -1 no quarter-level search), the quarter level's
+    /// vector, the HME vector after the half level, and the camera model's
+    /// vector at the superblock's centre (luma samples); -1 and zeros on a
+    /// frame with no motion field.
+    pub analysis_search: [i16; 8],
+    /// The codec's skip vector for the whole superblock before its plan
+    /// (`CodecBackend::skip_vector`, quarter samples; [`NO_SKIP_VECTOR`]
+    /// where the codec has none, the frame is intra or the superblock
+    /// overhangs the picture).
+    pub skip_vector: [i16; 2],
+    /// The zero-vector SAD per pixel its gates judged
+    /// (`SbStats::gated_per_sample`; NaN with no motion field).
+    pub gated_per_sample: f32,
+    /// Diagnostic (`analysis.search_compare`): the analysis superblock's
+    /// predictive and hierarchical searches side by side
+    /// (`nc_analysis::motion::SearchCompare`, pairs [predictive,
+    /// hierarchical]): the predictive stage, whether it was coded, the two
+    /// 64x64 vectors (x, y each), 64x64 SADs, 64x64 costs, 16x16 SAD sums,
+    /// 16x16 cost sums, the 16x16 blocks with the same vector / cheaper
+    /// predictive / cheaper hierarchical, full-pel positions, quarter-level
+    /// positions, the audit's verdict (-1 none, 0 the predictive search
+    /// held, 1 the hierarchical won); -1 in the first entry where it was
+    /// not compared.
+    pub search_compare: [i32; SEARCH_COMPARE_COLUMNS],
     /// Residual at the search vector: mean square per sample.
     pub residual_energy: f32,
     /// Against the frame's second reference, where it carries one (0 otherwise):
@@ -242,14 +308,6 @@ pub struct SuperblockLabel {
     pub tool_work: Vec<u64>,
     /// As `tool_cost`, in search positions (`NodeLabel::positions`).
     pub tool_positions: Vec<u32>,
-    /// The zero-gate network's inputs at the superblock, exactly as the
-    /// motion search computed them (`nc_analysis::gate_net`; `None` on key
-    /// frames and where the analysis superblock is not this one).
-    pub gate_inputs: Option<[u8; GATE_INPUTS]>,
-    /// The motion search's zero-vector SAD of the superblock, then its best
-    /// total SAD at 8x8, 16x16, 32x32 and 64x64 (`SbStats::me_dist`): what
-    /// searching gained over the zero vector, the gate network's label.
-    pub gate_sads: [u32; 5],
 }
 
 /// A superblock's grid of cell statistics.
@@ -260,6 +318,9 @@ pub type CellGrid = [[CellStats; MOTION_GRID]; MOTION_GRID];
 pub struct NodeLabel {
     /// Index of its superblock in the frame's records.
     pub superblock: u32,
+    /// The tool trial that searched it ([`LabelConfig::node_tool`], its
+    /// slot: 1 for the first tool), or [`TRIAL_KEPT`] for the kept coding.
+    pub trial: u8,
     /// Index of its parent node in the frame's records (-1: none).
     pub parent: i32,
     /// Position (luma samples) and size (log2).
@@ -380,6 +441,11 @@ pub struct LeafLabel {
     /// reference at the zero vector (`CodecBackend::copied_reference`;
     /// false for codecs that do not report it).
     pub copied: bool,
+    /// The temporal-reuse term's planned offset for it (`reuse.rs`; QP
+    /// units, the finest over its 8x8 cells; 0 where the term is off or
+    /// plans none): negative where the term refines the block in this
+    /// frame, i.e. would spend bits on it at the frame's quantizer.
+    pub reuse_offset: f32,
     /// Its decision's intra trial, priced whether or not the gate opened
     /// (`LabelConfig::intra_trials`; `None` when off, for static skips and
     /// for leaves whose decision runs no trial).
@@ -462,10 +528,99 @@ pub struct StaticTrialLabel {
     /// (`u32::MAX` otherwise): what the test reads instead of
     /// `sads.luma` with analysis on the reconstruction.
     pub analysis_sad: u32,
+    /// The vector of the codec's cheapest skip syntax for the leaf as it
+    /// was about to be decided (`CodecBackend::skip_vector`, quarter
+    /// samples; [`NO_SKIP_VECTOR`] where the codec reports none).
+    pub skip_mv: [i16; 2],
+    /// The analysis motion field's vector for the leaf (quarter samples;
+    /// zero where the field has no block of its size).
+    pub analysis_mv: [i16; 2],
+    /// The analysis motion field's luma SAD of the leaf at `analysis_mv`
+    /// (`u32::MAX` where the field has no block of its size): against the
+    /// reference's reconstruction with analysis on the reconstruction.
+    pub analysis_best_sad: u32,
+    /// The same evidence against the reference displaced by `skip_mv`,
+    /// where that vector is not zero and its prediction is a whole-sample
+    /// copy in every plane (`static_test::Displacement`) inside the
+    /// reference's padded area; for any other moving vector against the
+    /// codec's prediction at it, where the codec predicts one
+    /// (`CodecBackend::predict_at`).
+    pub at_skip: Option<SkipVectorEvidence>,
+}
+
+/// [`StaticTrialLabel::skip_mv`] of a codec that reports no skip vector.
+pub const NO_SKIP_VECTOR: [i16; 2] = [i16::MIN; 2];
+
+/// The static test's evidence for a leaf at its codec's skip vector
+/// ([`StaticTrialLabel::at_skip`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkipVectorEvidence {
+    /// Levels 1 and 2 against the displaced reference.
+    pub sads: ZeroSads,
+    /// Level 3 against the displaced reference.
+    pub low: LowFrequencies,
+    /// Squared error of the displaced copy, every plane.
+    pub copy_error: f32,
+    /// Whether the vector is not a whole-sample copy: the evidence is
+    /// against the codec's own prediction at it
+    /// (`CodecBackend::predict_at`).
+    pub predicted: bool,
 }
 
 /// [`LeafLabel::search`]: no motion analysis (key frames, first frame).
 pub const SEARCH_NONE: u8 = u8::MAX;
+
+/// What the partition planner sees at one square node of a planned
+/// superblock (`partition_plan/terms.rs`), enough to recompute its leaf and
+/// split costs under other planner parameters: the leaf cost is
+/// `min over {search, zero} of (variance + min(mean energy, λ dc_bits))`,
+/// capped at `λ distortion_cap_per_lambda area`, plus `λ leaf_bits`; the
+/// split's is `λ split_rate_factor split_bits` plus its quadrants' costs,
+/// and the leaf wins where `bias leaf <= 1000 split`, with λ the backend's
+/// λ times `planner.lambda_scale`. Rows join the node table by frame,
+/// position and size.
+#[derive(Debug, Clone, Copy)]
+pub struct PlanLabel {
+    /// Position (luma samples) and size (log2).
+    pub x: u32,
+    /// Position.
+    pub y: u32,
+    /// Size (log2).
+    pub log2: u8,
+    /// `PLAN_*` flags.
+    pub flags: u8,
+    /// Leaf area in samples (the leaf's extent inside the picture).
+    pub area: f32,
+    /// The motion search's vector (quarter samples) the leaf was measured at.
+    pub search_mv: [i16; 2],
+    /// Prediction variance and mean residual energy at the search vector
+    /// (NaN where the node may not be a leaf).
+    pub search: [f32; 2],
+    /// The same at the zero vector.
+    pub zero: [f32; 2],
+    /// The backend's λ at the node (before `planner.lambda_scale`).
+    pub lambda: f32,
+    /// Bits of coding the node as a leaf: its `PARTITION_NONE` symbol and a
+    /// leaf's mode bits (NaN where it may not be a leaf).
+    pub leaf_bits: f32,
+    /// Bits of its split symbol (before `planner.split_rate_factor`; NaN
+    /// where it may not be split).
+    pub split_bits: f32,
+    /// The parent bias (‰) the node is weighed with, after the split
+    /// selector's factor at it.
+    pub bias: f32,
+    /// The split selector's factor at the node (1 where it is off or not
+    /// measured).
+    pub selector: f32,
+    /// The superblock's planner limits and their inputs: the relative
+    /// quantizer continued past the largest, the 8x8 search-cost spread, the
+    /// largest and smallest planned leaf (log2) and the bias before any
+    /// selector factor.
+    pub superblock_terms: [f32; 5],
+    /// The leaf cost the planner computes from the terms above at the
+    /// shipped parameters (a check on any recomputation).
+    pub leaf_cost: f32,
+}
 
 /// One frame's records.
 #[derive(Debug, Clone)]
@@ -478,6 +633,38 @@ pub struct FrameLabels {
     pub nodes: Vec<NodeLabel>,
     /// Its final coded leaves, in coding order.
     pub leaves: Vec<LeafLabel>,
+    /// Its 8x8 cells' reuse and propagation state after its coding
+    /// ([`CellLabel`]); empty unless asked (`LabelConfig::cells`).
+    pub cells: Vec<CellLabel>,
+    /// The planner's view of every square node of its planned superblocks
+    /// ([`LabelConfig::plan_terms`]).
+    pub plan: Vec<PlanLabel>,
+}
+
+/// One 8x8 cell of a coded frame, as the encoder's temporal models saw it
+/// after the frame: the reuse term's state (`reuse.rs`, `ReuseRefine::cell_state`)
+/// and, on a base frame, layer propagation's forecast and its input
+/// (`block_terms/propagation.rs`, `Propagation::forecast_state`). For the
+/// offline calibration of those models against what later frames did
+/// (`tools/dev/reuse_calibration.py`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellLabel {
+    /// The cell's top-left sample.
+    pub x: u32,
+    /// Position.
+    pub y: u32,
+    /// The reuse term's state (`ReuseRefine::cell_state`; NaN with the term
+    /// off): error, age of the measurement, owed error, last coded error
+    /// and step, finest step held, flags, planned offset.
+    pub reuse: [f32; 8],
+    /// Layer propagation (NaN with it off or nothing to show): the
+    /// forecast carried share of this frame's cell, the share of the last
+    /// completed period's base cell the period's coded frames carried, and
+    /// the number of frames that period counted.
+    pub propagation: [f32; 3],
+    /// Pre-analysis: the still map's run at the cell (frames its source has
+    /// been still) and its zero-vector SAD against the reference.
+    pub still: [f32; 2],
 }
 
 impl FrameLabels {
@@ -487,6 +674,8 @@ impl FrameLabels {
             superblocks: Vec::new(),
             nodes: Vec::new(),
             leaves: Vec::new(),
+            cells: Vec::new(),
+            plan: Vec::new(),
         }
     }
 }
@@ -498,6 +687,7 @@ impl Default for FrameContext {
             key: false,
             temporal_layer: 0,
             quantizer: 0,
+            step: 0.0,
             lambda: 0.0,
             noise_sigma: 0.0,
             width: 0,
@@ -505,6 +695,7 @@ impl Default for FrameContext {
             superblock_log2: 0,
             min_block_log2: 0,
             key_distance: 0,
+            reference_distance: 0,
             rate: [f32::NAN; 4],
         }
     }
@@ -523,13 +714,15 @@ pub(crate) struct Labeller {
     /// The next frame's noise estimate (set before its coding).
     pub noise_sigma: f32,
     /// Work done so far, a deterministic cost counter: luma samples of every
-    /// leaf decided and coded (`Encoder::code_leaf`) and of every extra
-    /// coding of a leaf by the key-frame leaf search. Its weights against
+    /// leaf decided and coded (`Encoder::code_leaf`). Its weights against
     /// cycles are fitted once on a quiet machine.
     pub work: u64,
     /// While a tool trial codes a superblock: the search codes as the preset
-    /// does and records no nodes.
+    /// does and records no nodes, unless the trial is
+    /// [`LabelConfig::node_tool`]'s.
     pub in_tool_trial: bool,
+    /// The slot of the tool trial in progress (0: the preset's own trial).
+    pub trial_slot: usize,
     /// The dump's own map of final leaf sizes, on every rung.
     pub depths: DepthContext,
     /// The backend overrides of the frame's regular and light superblocks,
@@ -549,6 +742,7 @@ impl Labeller {
             noise_sigma: 0.0,
             work: 0,
             in_tool_trial: false,
+            trial_slot: 0,
             depths: DepthContext::default(),
             backend_regular: ParamOverrides::default(),
             backend_light: None,
@@ -575,6 +769,13 @@ impl Labeller {
         self.depths.commit();
     }
 
+    /// Attach the cells of the frame finished last ([`FrameLabels::cells`]).
+    pub fn record_cells(&mut self, cells: Vec<CellLabel>) {
+        if let Some(frame) = self.done.last_mut() {
+            frame.cells = cells;
+        }
+    }
+
     /// Note the leaves superblock `sb` finally coded in the dump's own depth
     /// map (`NodeLabel::final_context`).
     pub fn record_final_leaves(&mut self, sb: u32) {
@@ -597,9 +798,24 @@ impl Labeller {
     }
 
     /// Whether the search records its nodes (and codes every candidate):
-    /// not inside a tool trial.
+    /// in the kept coding, and in the trials of [`LabelConfig::node_tool`].
     pub fn records_nodes(&self) -> bool {
-        !self.in_tool_trial
+        !self.in_tool_trial || self.node_trial()
+    }
+
+    /// Whether the trial in progress is [`LabelConfig::node_tool`]'s.
+    fn node_trial(&self) -> bool {
+        self.in_tool_trial
+            && self
+                .config
+                .node_tool
+                .is_some_and(|t| t + 1 == self.trial_slot)
+    }
+
+    /// Whether the planner's view of each node is recorded: in the kept
+    /// coding only (a trial reuses the kept coding's plan).
+    pub fn records_plan(&self) -> bool {
+        self.config.plan_terms && !self.in_tool_trial
     }
 
     /// Note `samples` luma samples of coding work.
@@ -625,8 +841,14 @@ impl Labeller {
     pub fn open_node(&mut self, node: &Block, planned: u8) -> u32 {
         let index = self.current.nodes.len() as u32;
         let superblock = self.current.superblocks.len().saturating_sub(1) as u32;
+        let trial = if self.in_tool_trial {
+            u8::try_from(self.trial_slot).unwrap_or(TRIAL_KEPT - 1)
+        } else {
+            TRIAL_KEPT
+        };
         self.current.nodes.push(NodeLabel {
             superblock,
+            trial,
             parent: self.open.last().map_or(-1, |&p| p as i32),
             x: node.x as u32,
             y: node.y as u32,
@@ -709,6 +931,41 @@ pub(crate) fn shape_slot(shape: PartitionShape) -> u8 {
     SLOT_SPLIT + 1 + index as u8
 }
 
+/// Entries of [`SuperblockFeatures::search_compare`].
+pub const SEARCH_COMPARE_COLUMNS: usize = 22;
+
+/// [`SuperblockFeatures::search_compare`] of a comparison, if any.
+fn search_compare(
+    compare: Option<nc_analysis::motion::SearchCompare>,
+    audit: Option<bool>,
+) -> [i32; SEARCH_COMPARE_COLUMNS] {
+    let mut out = [0; SEARCH_COMPARE_COLUMNS];
+    out[0] = -1;
+    let Some(c) = compare else {
+        return out;
+    };
+    let pair = |p: [u32; 2]| p.map(|v| i32::try_from(v).unwrap_or(i32::MAX));
+    let [v0, v1] = c.vectors;
+    let values = [
+        [c.stage as i32, i32::from(c.predicted_coded)],
+        [i32::from(v0.x), i32::from(v0.y)],
+        [i32::from(v1.x), i32::from(v1.y)],
+        pair(c.sad_64),
+        pair(c.cost_64),
+        pair(c.sad_16),
+        pair(c.cost_16),
+        c.full_positions.map(i32::from),
+        c.coarse_positions.map(i32::from),
+    ];
+    for (slot, value) in out.as_chunks_mut::<2>().0.iter_mut().zip(values) {
+        *slot = value;
+    }
+    let blocks = c.blocks_16.map(i32::from);
+    out[18..21].copy_from_slice(&blocks);
+    out[21] = audit.map_or(-1, i32::from);
+    out
+}
+
 /// The inputs a superblock's features read.
 pub(crate) struct FeatureInputs<'a> {
     pub source: &'a Source<'a>,
@@ -719,6 +976,65 @@ pub(crate) struct FeatureInputs<'a> {
     pub pre: Option<&'a PreAnalysis>,
     pub still: Option<&'a StillMap>,
     pub motion: Option<&'a MotionAnalysis>,
+}
+
+/// [`SuperblockFeatures::analysis_search`] and `gated_per_sample` of the
+/// analysis superblock holding `sb`'s top-left sample.
+fn analysis_search(inputs: &FeatureInputs<'_>, sb: &Block, features: &mut SuperblockFeatures) {
+    features.analysis_search = [-1, -1, 0, 0, 0, 0, 0, 0];
+    features.gated_per_sample = f32::NAN;
+    features.search_compare = search_compare(None, None);
+    let Some(motion) = inputs.motion else {
+        return;
+    };
+    let (col, row) = (
+        sb.x / nc_analysis::motion::SB,
+        sb.y / nc_analysis::motion::SB,
+    );
+    // Residual: how the search treated the superblock, and its HME vectors.
+    let found = motion.residual();
+    let Some(stats) = found
+        .superblocks()
+        .and_then(|grid| grid.try_get(col as isize, row as isize))
+    else {
+        return;
+    };
+    let hme = found.hme_vector(col, row).unwrap_or_default();
+    let (seed, quarter) = stats
+        .hme_trace
+        .map_or((-1, nc_analysis::Mv::default()), |trace| {
+            let seed = match trace.seed {
+                HmeSeed::Zero => 0,
+                HmeSeed::Temporal => 1,
+                HmeSeed::Global => 2,
+                HmeSeed::Predicted => 3,
+            };
+            (seed, trace.quarter)
+        });
+    let side = nc_analysis::motion::SB;
+    let centre = (
+        (col * side + side / 2) as f32,
+        (row * side + side / 2) as f32,
+    );
+    // Scene: the camera's motion at the superblock.
+    let camera = inputs
+        .pre
+        .and_then(|pre| motion.scene(pre).camera_motion())
+        .map_or_else(nc_analysis::Mv::default, |global| {
+            global.mv_at(centre.0, centre.1)
+        });
+    features.analysis_search = [
+        stats.search as i16,
+        seed,
+        quarter.x,
+        quarter.y,
+        hme.x,
+        hme.y,
+        camera.x,
+        camera.y,
+    ];
+    features.gated_per_sample = stats.gated_per_sample.unwrap_or(f32::NAN);
+    features.search_compare = search_compare(stats.compare, stats.audit);
 }
 
 /// The record of superblock `sb` before it is coded (cost and time unset).
@@ -776,17 +1092,8 @@ pub(crate) fn superblock_record(
         }
     }
     grid_statistics(inputs, sb, &mut features);
+    analysis_search(inputs, sb, &mut features);
     let cell_stats = cell_grid(inputs, sb);
-    // The analysis superblock, where it is this superblock.
-    let gate = inputs
-        .motion
-        .filter(|_| sb.width() == nc_analysis::motion::SB)
-        .and_then(|motion| {
-            let side = nc_analysis::motion::SB;
-            motion
-                .sb
-                .try_get((sb.x / side) as isize, (sb.y / side) as isize)
-        });
     SuperblockLabel {
         cell_stats,
         x: sb.x as u32,
@@ -801,13 +1108,6 @@ pub(crate) fn superblock_record(
         tool_ns: vec![0; tools + 1],
         tool_work: vec![0; tools + 1],
         tool_positions: vec![0; tools + 1],
-        gate_inputs: gate
-            .and_then(|stats| stats.gate_inputs)
-            .map(|inputs| inputs.0),
-        gate_sads: gate.map_or([0; 5], |stats| {
-            let [d8, d16, d32, d64] = stats.me_dist;
-            [stats.zz_sad, d8, d16, d32, d64]
-        }),
     }
 }
 
@@ -945,12 +1245,15 @@ fn grid_statistics(inputs: &FeatureInputs<'_>, sb: &Block, f: &mut SuperblockFea
     for row in row0..row0 + cells {
         for col in col0..col0 + cells {
             if let Some(pre) = inputs.pre
-                && let Some(b) = pre.blocks.try_get(col as isize, row as isize)
+                && let Some(b) = pre.moments_at(col as isize, row as isize)
             {
                 total += 1;
                 variances.push(b.sum_sq_dev as f32 / samples);
-                statics += usize::from(b.is_static());
-                zero_sad += f32::from(b.sad_prev().unwrap_or(0)) / samples;
+                // Scene: is the block static (label dump)?
+                statics += usize::from(pre.scene().is_static(col, row));
+                // Residual: the block's zero-vector SAD (label dump).
+                let zero = pre.residual().zero_sad_at(col as isize, row as isize);
+                zero_sad += zero.map_or(0, ResidualSad::luma) as f32 / samples;
             }
             if let Some(still) = inputs.still
                 && let Some(&s) = still.blocks.try_get(col as isize, row as isize)
@@ -958,10 +1261,12 @@ fn grid_statistics(inputs: &FeatureInputs<'_>, sb: &Block, f: &mut SuperblockFea
                 stills += usize::from(s);
                 runs += f32::from(*still.runs.get(col, row));
             }
-            if let Some(motion) = inputs.motion
-                && let Some(m) = motion.fine.try_get(col as isize, row as isize)
+            // Residual: the block's best vector and match SAD (label dump).
+            let found = inputs.motion.zip(inputs.pre);
+            if let Some(m) =
+                found.and_then(|(m, pre)| m.residual_with(pre).block(col as isize, row as isize))
             {
-                best_sad += m.sad as f32 / samples;
+                best_sad += m.sad().luma() as f32 / samples;
                 mvx.push(f32::from(m.mv.x));
                 mvy.push(f32::from(m.mv.y));
             }
@@ -990,15 +1295,16 @@ fn grid_statistics(inputs: &FeatureInputs<'_>, sb: &Block, f: &mut SuperblockFea
         f.motion = [x[0], y[0], x[1], y[1]];
         f.best_sad = best_sad / mvx.len() as f32;
     }
-    if let Some(motion) = inputs.motion {
-        pool_motion(motion, (col0, row0, cells), f);
+    // Residual: each block's best vector and match SAD (label dump).
+    if let Some((motion, pre)) = inputs.motion.zip(inputs.pre) {
+        pool_motion(motion.residual_with(pre), (col0, row0, cells), f);
     }
 }
 
 /// The 8x8 motion field over `cells` square cells from (`col0`, `row0`),
 /// averaged down (or repeated up) to the [`MOTION_GRID`] square.
 fn pool_motion(
-    motion: &MotionAnalysis,
+    fine: Residual<'_>,
     (col0, row0, cells): (usize, usize, usize),
     f: &mut SuperblockFeatures,
 ) {
@@ -1013,8 +1319,8 @@ fn pool_motion(
             let (mut sad, mut mv, mut n) = (0f32, [0f32; 2], 0f32);
             for r in r0..r0 + per {
                 for c in c0..c0 + per {
-                    if let Some(m) = motion.fine.try_get(c as isize, r as isize) {
-                        sad += m.sad as f32 / samples;
+                    if let Some(m) = fine.block(c as isize, r as isize) {
+                        sad += m.sad().luma() as f32 / samples;
                         mv[0] += f32::from(m.mv.x);
                         mv[1] += f32::from(m.mv.y);
                         n += 1.0;
@@ -1042,12 +1348,17 @@ pub(crate) fn node_pre(
         (0f32, 0f32, 0f32, 0f32, 0f32, 0f32);
     for row in row0..row0 + cells {
         for col in col0..col0 + cells {
-            let Some(b) = pre.and_then(|p| p.blocks.try_get(col as isize, row as isize)) else {
+            let Some((pre, b)) =
+                pre.and_then(|p| Some((p, p.moments_at(col as isize, row as isize)?)))
+            else {
                 continue;
             };
             n += 1.0;
-            statics += f32::from(u8::from(b.is_static()));
-            zero += f32::from(b.sad_prev().unwrap_or(0)) / samples;
+            // Scene: is the block static (label dump)?
+            statics += f32::from(u8::from(pre.scene().is_static(col, row)));
+            // Residual: the block's zero-vector SAD (label dump).
+            let zero_sad = pre.residual().zero_sad_at(col as isize, row as isize);
+            zero += zero_sad.map_or(0, ResidualSad::luma) as f32 / samples;
             let var = b.sum_sq_dev as f32 / samples;
             var_sum += var;
             var_max = var_max.max(var);
@@ -1063,25 +1374,24 @@ pub(crate) fn node_pre(
 }
 
 /// The motion search's aggregated field at `node`'s size ([`NodeLabel::search`]).
-pub(crate) fn node_search(motion: Option<&MotionAnalysis>, node: &Block) -> [f32; 4] {
-    let Some(field) = motion.and_then(|m| {
-        m.aggregated
-            .iter()
-            .find(|f| f.size == node.width() && node.width() == node.height())
-    }) else {
+pub(crate) fn node_search(
+    analysis: Option<(&MotionAnalysis, &PreAnalysis)>,
+    node: &Block,
+) -> [f32; 4] {
+    let log2 = node.log2_size();
+    let (col, row) = ((node.x >> log2) as isize, (node.y >> log2) as isize);
+    // Residual: the search's match at the node's size (label dump).
+    let Some(b) = analysis
+        .filter(|_| node.is_square())
+        .and_then(|(motion, pre)| motion.residual_with(pre).aggregated_block(log2, col, row))
+    else {
         return [0.0; 4];
     };
-    let Some(b) = field.blocks.try_get(
-        (node.x / field.size) as isize,
-        (node.y / field.size) as isize,
-    ) else {
-        return [0.0; 4];
-    };
-    let area = (field.size * field.size) as f32;
+    let area = node.area() as f32;
     [
         f32::from(b.mv.x),
         f32::from(b.mv.y),
-        b.whole_sad as f32 / area,
-        b.split_sad as f32 / area,
+        b.whole_sad().luma() as f32 / area,
+        b.split_sad().luma() as f32 / area,
     ]
 }

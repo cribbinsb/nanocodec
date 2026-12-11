@@ -7,8 +7,9 @@
 
 use nc_encoder::labels::cell_stats;
 use nc_encoder::labels::{
-    CANDIDATE_SLOTS, CellGrid, FrameContext, GATE_INPUTS, IntraTrialLabel, LeafLabel, MOTION_GRID,
-    NodeLabel, PATCH_SIDE, STOP_INPUTS, StaticTrialLabel, SuperblockLabel, TRIAL_INPUTS,
+    CANDIDATE_SLOTS, CellGrid, CellLabel, FrameContext, IntraTrialLabel, LeafLabel, MOTION_GRID,
+    NO_SKIP_VECTOR, NodeLabel, PATCH_SIDE, PlanLabel, STOP_INPUTS, SkipVectorEvidence,
+    StaticTrialLabel, SuperblockLabel, TRIAL_INPUTS,
 };
 
 /// A row shape entry standing for the shard's tool-slot count (`labels.json`
@@ -129,7 +130,9 @@ pub const FRAME: &[Spec<FrameContext>] = &[
     col!("key", "|u1", [], |r, _| r.key),
     col!("temporal_layer", "|u1", [], |r, _| r.temporal_layer),
     col!("key_distance", "<u4", [], |r, _| r.key_distance),
+    col!("reference_distance", "<u4", [], |r, _| r.reference_distance),
     col!("quantizer", "<u4", [], |r, _| r.quantizer),
+    col!("step", "<f4", [], |r, _| r.step),
     col!("lambda", "<f4", [], |r, _| r.lambda),
     col!("noise_sigma", "<f4", [], |r, _| r.noise_sigma),
     col!("rate", "<f4", [4], |r, _| r.rate),
@@ -159,6 +162,19 @@ pub const SB: &[Spec<SuperblockLabel>] = &[
     col!("best_sad", "<f4", [], |r, _| r.features.best_sad),
     col!("motion", "<f4", [4], |r, _| r.features.motion),
     col!("search_vector", "<i2", [2], |r, _| r.features.search_vector),
+    col!("skip_vector", "<i2", [2], |r, _| r.features.skip_vector),
+    col!("analysis_search", "<i2", [8], |r, _| r
+        .features
+        .analysis_search),
+    col!("gated_per_sample", "<f4", [], |r, _| r
+        .features
+        .gated_per_sample),
+    col!(
+        "search_compare",
+        "<i4",
+        [nc_encoder::labels::SEARCH_COMPARE_COLUMNS],
+        |r, _| r.features.search_compare
+    ),
     col!("residual_energy", "<f4", [], |r, _| r
         .features
         .residual_energy),
@@ -183,11 +199,6 @@ pub const SB: &[Spec<SuperblockLabel>] = &[
         [MOTION_GRID, MOTION_GRID, MOTION_FEATURES.len()],
         |r, _| { cells(&r.cell_stats, &MOTION_FEATURES) }
     ),
-    col!("has_gate_inputs", "|u1", [], |r, _| r.gate_inputs.is_some()),
-    col!("gate_inputs", "|u1", [GATE_INPUTS], |r, _| r
-        .gate_inputs
-        .unwrap_or([0; GATE_INPUTS])),
-    col!("gate_sads", "<u4", [5], |r, _| r.gate_sads),
     col!("patch", "|u1", [PATCH_SIDE, PATCH_SIDE], |r, _| r.patch),
     col!("residual", "<i2", [PATCH_SIDE, PATCH_SIDE], |r, _| r
         .residual),
@@ -199,6 +210,7 @@ pub const SB: &[Spec<SuperblockLabel>] = &[
 
 pub const NODE: &[Spec<NodeLabel>] = &[
     col!("frame", "<u4", [], |_, p| p.frame),
+    col!("trial", "|u1", [], |r, _| r.trial),
     col!("sb", "<u4", [], |r, p| p.sb_base + r.superblock),
     col!("parent", "<i4", [], |r, p| if r.parent < 0 {
         -1
@@ -241,6 +253,25 @@ pub const NODE: &[Spec<NodeLabel>] = &[
     col!("max_tx", "|u1", [CANDIDATE_SLOTS], |r, _| r.max_tx),
 ];
 
+pub const PLAN: &[Spec<PlanLabel>] = &[
+    col!("frame", "<u4", [], |_, p| p.frame),
+    col!("x", "<u4", [], |r, _| r.x),
+    col!("y", "<u4", [], |r, _| r.y),
+    col!("log2", "|u1", [], |r, _| r.log2),
+    col!("flags", "|u1", [], |r, _| r.flags),
+    col!("area", "<f4", [], |r, _| r.area),
+    col!("search_mv", "<i2", [2], |r, _| r.search_mv),
+    col!("search", "<f4", [2], |r, _| r.search),
+    col!("zero", "<f4", [2], |r, _| r.zero),
+    col!("lambda", "<f4", [], |r, _| r.lambda),
+    col!("leaf_bits", "<f4", [], |r, _| r.leaf_bits),
+    col!("split_bits", "<f4", [], |r, _| r.split_bits),
+    col!("bias", "<f4", [], |r, _| r.bias),
+    col!("selector", "<f4", [], |r, _| r.selector),
+    col!("superblock_terms", "<f4", [5], |r, _| r.superblock_terms),
+    col!("leaf_cost", "<f4", [], |r, _| r.leaf_cost),
+];
+
 pub const LEAF: &[Spec<LeafLabel>] = &[
     col!("frame", "<u4", [], |_, p| p.frame),
     col!("sb", "<u4", [], |r, p| p.sb_base + r.superblock),
@@ -255,6 +286,7 @@ pub const LEAF: &[Spec<LeafLabel>] = &[
     col!("static_block", "|u1", [], |r, _| r.static_block),
     col!("search", "|u1", [], |r, _| r.search),
     col!("copied", "|u1", [], |r, _| r.copied),
+    col!("reuse_offset", "<f4", [], |r, _| r.reuse_offset),
     // `--label-intra-trials` (`IntraTrialLabel`): zero or NaN where absent.
     col!("has_intra_trial", "|u1", [], |r, _| r.intra_trial.is_some()),
     col!("trial_source_energy", "<f4", [], |r, _| trial(r, |t| t
@@ -326,7 +358,49 @@ pub const LEAF: &[Spec<LeafLabel>] = &[
     col!("static_analysis_sad", "<u4", [], |r, _| r
         .static_trial
         .map_or(u32::MAX, |t| t.analysis_sad)),
+    // The codec's skip vector and the evidence against the reference
+    // displaced by it (`StaticTrialLabel::at_skip`; NaN error where absent).
+    col!("static_skip_mv", "<i2", [2], |r, _| r
+        .static_trial
+        .map_or(NO_SKIP_VECTOR, |t| t.skip_mv)),
+    col!("static_analysis_mv", "<i2", [2], |r, _| r
+        .static_trial
+        .map_or([0; 2], |t| t.analysis_mv)),
+    col!("static_analysis_best_sad", "<u4", [], |r, _| r
+        .static_trial
+        .map_or(u32::MAX, |t| t.analysis_best_sad)),
+    col!("static_skip_sads", "<u4", [6], |r, _| at_skip(r).map_or(
+        [0; 6],
+        |t| [
+            t.sads.luma,
+            t.sads.luma_cell,
+            t.sads.luma_block,
+            t.sads.chroma,
+            t.sads.chroma_cell,
+            t.sads.chroma_block
+        ]
+    )),
+    col!("static_skip_low", "<u4", [6], |r, _| at_skip(r).map_or(
+        [0; 6],
+        |t| [
+            t.low.luma_dc,
+            t.low.luma_low,
+            t.low.luma_ac,
+            t.low.chroma_dc,
+            t.low.chroma_low,
+            t.low.chroma_ac
+        ]
+    )),
+    col!("static_skip_copy_error", "<f4", [], |r, _| at_skip(r)
+        .map_or(f32::NAN, |t| t.copy_error)),
+    col!("static_skip_predicted", "|u1", [], |r, _| at_skip(r)
+        .is_some_and(|t| t.predicted)),
 ];
+
+/// A leaf's static evidence at its codec's skip vector, where recorded.
+fn at_skip(leaf: &LeafLabel) -> Option<SkipVectorEvidence> {
+    leaf.static_trial.and_then(|t| t.at_skip)
+}
 
 /// A float field of a leaf's intra trial, NaN without one.
 fn trial(leaf: &LeafLabel, field: impl Fn(&IntraTrialLabel) -> f32) -> f32 {
@@ -337,3 +411,12 @@ fn trial(leaf: &LeafLabel, field: impl Fn(&IntraTrialLabel) -> f32) -> f32 {
 fn static_trial(leaf: &LeafLabel, field: impl Fn(&StaticTrialLabel) -> f32) -> f32 {
     leaf.static_trial.as_ref().map_or(f32::NAN, field)
 }
+
+pub const CELL: &[Spec<CellLabel>] = &[
+    col!("frame", "<u4", [], |_, p| p.frame),
+    col!("x", "<u4", [], |r, _| r.x),
+    col!("y", "<u4", [], |r, _| r.y),
+    col!("reuse", "<f4", [8], |r, _| r.reuse),
+    col!("propagation", "<f4", [3], |r, _| r.propagation),
+    col!("still", "<f4", [2], |r, _| r.still),
+];

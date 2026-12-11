@@ -780,8 +780,8 @@ impl Analysis<'_> {
                     return 0.;
                 }
                 let (x0, y0, w, h) = ctb;
-                let area = source.fetch(x0..x0 + w, y0..y0 + h);
-                let original = area.plane(PlaneIndex::Y).block(x0, y0, w, h);
+                let area = source.fetch_plane(PlaneIndex::Y, x0..x0 + w, y0..y0 + h);
+                let original = area.block(x0, y0, w, h);
                 let after = region_sse(self.dsp, &original, &output, ctb);
                 let before = region_sse(self.dsp, &original, &unfiltered, ctb);
                 // Detail the filter removes (AC energy lost), weighed as
@@ -902,8 +902,8 @@ impl Analysis<'_> {
         }
         let mut next = starts;
         let mut sums = [[0; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES];
-        let area = source.fetch(x0..x0 + w, y0..y0 + h);
-        let original = area.plane(PlaneIndex::Y).block(x0, y0, w, h);
+        let area = source.fetch_plane(PlaneIndex::Y, x0..x0 + w, y0..y0 + h);
+        let original = area.block(x0, y0, w, h);
         for y in (y0..y0 + h).step_by(row_step) {
             let (taps, _) = self.tap_rows(y);
             let source = original.row(y - y0);

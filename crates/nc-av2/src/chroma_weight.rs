@@ -44,18 +44,54 @@ impl ChromaWeight {
     };
 
     /// The weight in a frame quantized at `qindex` whose last measured
-    /// luma/chroma error ratio is `error_ratio`.
+    /// luma/chroma error ratio is `error_ratio`, times `scale`. Without
+    /// feedback it is the fixed weight: the squared step ratio with
+    /// `by_step`, else 1. With feedback the adaptive weight never falls
+    /// below that fixed weight ([`nc_encoder::floored_adaptive_error_weight`]).
     pub(crate) fn of(self, qindex: PlaneQindex, error_ratio: Option<f64>) -> f64 {
-        let scale = f64::from(self.scale);
-        match error_ratio.filter(|_| self.adapt_gain > 0.0) {
-            Some(ratio) => scale * nc_encoder::adaptive_error_weight(self.adapt_gain, ratio),
-            None if self.by_step => scale / chroma_step_ratio(qindex).powi(2),
-            None => scale,
-        }
+        let fixed = if self.by_step {
+            chroma_step_ratio(qindex).powi(-2)
+        } else {
+            1.0
+        };
+        let weight = match error_ratio.filter(|_| self.adapt_gain > 0.0) {
+            Some(ratio) => nc_encoder::floored_adaptive_error_weight(self.adapt_gain, ratio, fixed),
+            None => fixed,
+        };
+        f64::from(self.scale) * weight
     }
 }
 
 /// The chroma AC step over the luma AC step.
 pub(crate) fn chroma_step_ratio(qindex: PlaneQindex) -> f64 {
     pixel_step(qindex.chroma.ac) / pixel_step(qindex.luma.ac)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transform::QuantDeltas;
+
+    /// A luma/chroma error ratio far below any floor: chroma error that
+    /// the encoder left uncoded on still luma.
+    const FROZEN_CHROMA_RATIO: f64 = 0.01;
+
+    fn weight(by_step: bool) -> ChromaWeight {
+        ChromaWeight {
+            scale: 2.0,
+            by_step,
+            adapt_gain: nc_encoder::PSNR_YUV_CHROMA_GAIN,
+        }
+    }
+
+    #[test]
+    fn feedback_never_lowers_the_weight_below_the_one_without_it() {
+        let qindex = PlaneQindex::new(140, QuantDeltas::NONE);
+        for by_step in [false, true] {
+            let first_frame = weight(by_step).of(qindex, None);
+            let frozen = weight(by_step).of(qindex, Some(FROZEN_CHROMA_RATIO));
+            assert_eq!(frozen, first_frame, "by_step {by_step}");
+        }
+        assert_eq!(weight(false).of(qindex, None), 2.0);
+    }
 }

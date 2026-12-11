@@ -163,6 +163,18 @@ pub enum ConfigError {
     SpatialScalability(&'static str),
     /// A codec-specific unsupported configuration.
     Unsupported(&'static str),
+    /// A setting needs a tool family this backend does not provide
+    /// (`capability.rs`).
+    UnsupportedHook {
+        /// The codec.
+        codec: Codec,
+        /// The family, as its `CodecBackend` constant is named.
+        capability: &'static str,
+        /// The parameter that needs it.
+        setting: &'static str,
+        /// The backend's reason.
+        reason: &'static str,
+    },
 }
 
 impl fmt::Display for ConfigError {
@@ -186,6 +198,15 @@ impl fmt::Display for ConfigError {
             Self::IntraPeriod => write!(f, "intra period must be at least 1"),
             Self::TemporalLayers(n) => write!(f, "{n} temporal layers are not supported"),
             Self::Unsupported(message) => f.write_str(message),
+            Self::UnsupportedHook {
+                codec,
+                capability,
+                setting,
+                reason,
+            } => write!(
+                f,
+                "{setting} needs {capability}, which the {codec:?} backend does not provide: {reason}"
+            ),
             Self::Param(e) => write!(f, "{e}"),
             Self::IntraRefresh(why) => write!(f, "intra refresh: {why}"),
             Self::LongTermReference(why) => write!(f, "long-term reference: {why}"),

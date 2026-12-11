@@ -15,19 +15,22 @@ use crate::structure::FrameReferences;
 /// referenced one.
 const NON_REFERENCE_MEMORY: usize = 64;
 
-/// The coded frames one frame predicts from (`FrameMetadata::references`):
-/// its reference and, with a second reference, that one too.
+/// The coded frames one frame depends on (`FrameMetadata::references`):
+/// its reference, with a second reference that one too, and with an
+/// upper-layer context chain (`context_chain.rs`) the frame whose entropy
+/// context it loads, which it needs decoded although it never predicts
+/// from its picture.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ReferencedFrames([Option<u64>; 2]);
+pub struct ReferencedFrames([Option<u64>; 3]);
 
 impl ReferencedFrames {
     /// No reference: a key frame, or a frame that is not coded.
-    pub const NONE: ReferencedFrames = ReferencedFrames([None, None]);
+    pub const NONE: ReferencedFrames = ReferencedFrames([None, None, None]);
 
     /// Construct from primary and optional secondary picture indices.
     #[must_use]
     pub const fn from_pair(primary: Option<u64>, secondary: Option<u64>) -> Self {
-        Self([primary, secondary])
+        Self([primary, secondary, None])
     }
 
     /// The referenced frames' indices (`FrameMetadata::index`).
@@ -80,17 +83,22 @@ impl LossFeedback {
             ReferencedFrames::NONE
         } else {
             let slot = |link: Option<ReferenceLink>| link.and_then(|l| self.slot_frames[l.slot]);
-            ReferencedFrames([slot(Some(references.reference)), slot(references.secondary)])
+            ReferencedFrames([
+                slot(Some(references.reference)),
+                slot(references.secondary),
+                slot(references.context.load),
+            ])
         };
+        let refreshed = references.coded_refresh();
         for (slot, frame) in self.slot_frames.iter_mut().enumerate() {
-            if key || references.refresh.contains(slot) {
+            if key || refreshed.contains(slot) {
                 *frame = Some(index);
             }
         }
         if key || recovery {
             self.repaired_from = index;
         }
-        if references.refresh.is_empty() {
+        if references.is_disposable() {
             if self.non_reference.len() == NON_REFERENCE_MEMORY {
                 self.non_reference.pop_front();
             }

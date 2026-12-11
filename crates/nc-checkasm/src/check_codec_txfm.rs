@@ -354,11 +354,7 @@ fn check_hevc_forward_modes(
     rng: &mut Rng,
     report: &mut CheckReport,
 ) {
-    const STAGINGS: [HevcForwardStaging; 3] = [
-        HevcForwardStaging::Exact,
-        HevcForwardStaging::Rows,
-        HevcForwardStaging::RowsAndColumns,
-    ];
+    const STAGINGS: [HevcForwardStaging; 2] = [HevcForwardStaging::Exact, HevcForwardStaging::Rows];
     const LIMITS: [u32; 5] = [0, 7, 31, 127, 511];
     let n = transform.side();
     let forward_mode = HevcForwardMode {

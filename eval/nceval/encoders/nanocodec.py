@@ -12,6 +12,7 @@ from pathlib import Path
 
 from ..codecs import Codec
 from ..config import Paths, find_tool
+from ..fairness import conditions, own_mode
 from .base import EncodeJob, EncoderAdapter, fps_fraction
 
 #: The shipped presets, repository-relative: in the crate that embeds them.
@@ -101,12 +102,6 @@ class Nanocodec(EncoderAdapter):
         # Hierarchical-P structures (docs/handoff/hierarchical-p.md).
         return layers == 1 if self.codec == Codec.VP9 else 1 <= layers <= MAX_TEMPORAL_LAYERS
 
-    def supports_recon(self) -> bool:
-        return True
-
-    def verify_recon(self) -> bool:
-        return True
-
     def own_decoder(self, paths: Paths) -> Path:
         return find_tool("nanocodec", paths)
 
@@ -116,14 +111,16 @@ class Nanocodec(EncoderAdapter):
         clip, (num, den) = job.clip, fps_fraction(job.clip.fps)
         cmd = [str(find_tool("nanocodec", paths)), "encode", "--codec", self.codec.value,
                "--input", str(clip.yuv), "--width", str(clip.width), "--height", str(clip.height),
-               "--fps", f"{num}/{den}", "--qp", str(job.quantizer), "--frames", str(job.frames),
+               "--fps", f"{num}/{den}", "--frames", str(job.frames),
                "--intra-period", str(job.structure.intra_period_frames),
-               "--output", str(job.bitstream)]
-        # Flat streams keep their historical command line (and fingerprint).
-        if job.structure.temporal_layers > 1:
+               "--output", str(job.bitstream),
+               # the rate (or quantizer) and the benchmark's conditions for it, as the
+               # benchmark codes ours (one definition: nceval.fairness)
+               *own_mode(job.kbps, job.quantizer, conditions())]
+        # One layer with the preset's own structure keeps the historical command line (and
+        # fingerprint); a count above 1 or a requested flat control is coded exactly.
+        if job.structure.temporal_layers > 1 or not job.structure.own_structure:
             cmd += ["--temporal-layers", str(job.structure.temporal_layers)]
-        if job.recon:
-            cmd += ["--display-recon", str(job.recon)]
         if job.coded_times:
             cmd += ["--timestamps-out", str(job.coded_times)]
         for name, value in sorted(self.overrides.items()):

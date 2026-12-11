@@ -27,7 +27,7 @@
 /// starved to repay it.
 const RESERVE_PER_FRAME: f64 = 0.25;
 /// Slack on the stream time, in seconds, so that floating-point sums of frame intervals land
-/// on whole periods (as in `rate_window.rs`).
+/// on whole periods.
 const TIME_EPSILON: f64 = 1e-9;
 /// Least room the ledger leaves any inter frame, in uniform budgets: a frame
 /// that small cannot be coded coarser to any use, and refusing it would
@@ -105,6 +105,15 @@ impl PeriodLedger {
         self.key_in_period = self.key_due.is_some_and(|frames| frames < left);
     }
 
+    /// Share of a normal picture budget affordable over the remaining period.
+    /// Use the same deadline as the packet ceiling, so repayment starts
+    /// before only one frame remains to correct the debt.
+    pub fn affordable_share(&self, uniform: f64, debt: f64) -> f64 {
+        self.frames_left.map_or(1., |n| {
+            (1. - debt / (n as f64 * uniform).max(1.)).clamp(0., 1.)
+        })
+    }
+
     /// Whether a key's loan is repaid over the whole key period.
     pub fn set_loan_spans_period(&mut self, spans: bool) {
         self.loan_spans_period = spans;
@@ -127,7 +136,18 @@ impl PeriodLedger {
     /// otherwise starve it, and the frames after it inherit the starved key
     /// (AV1 chirla 93 kbps: a 26-budget frame four frames before the key
     /// left it 1.0 buffer and qindex 264).
-    pub fn room(&self, uniform: f64, debt: f64, (strict, still_share): (f64, f64)) -> f64 {
+    pub fn room(&self, uniform: f64, debt: f64, strict: (f64, f64)) -> f64 {
+        self.room_with_key_limit(uniform, debt, strict, f64::INFINITY)
+    }
+
+    /// Reserve at most the size of a key the receiver can actually admit.
+    pub(crate) fn room_with_key_limit(
+        &self,
+        uniform: f64,
+        debt: f64,
+        (strict, still_share): (f64, f64),
+        max_key_bits: f64,
+    ) -> f64 {
         let Some(frames) = self.frames_left else {
             return f64::INFINITY;
         };
@@ -170,7 +190,7 @@ impl PeriodLedger {
             // of crowd scenes, whose moving part keeps their keys small
             // (AV1 Default 600 f: crowd worst-1% +101%, pan +42%, re-codes
             // 6.0 -> 22.8 per 1000 on static and crowd).
-            let need = self.last_key_bits * STILL_KEY_GROWTH * still;
+            let need = (self.last_key_bits * STILL_KEY_GROWTH * still).min(max_key_bits);
             strict + (to_key as f64 - 1.) * uniform - need
         });
         allowance.min(before_key).max(MIN_ROOM * uniform)
@@ -245,6 +265,11 @@ mod tests {
         // 50 + 3 - 2 x 20 = 13.
         ledger.plan(0.5, 10., 30., Some(4));
         assert_eq!(ledger.room(1000., 0., (50_000., 1.)), 13_000.);
+        // An encoder capped at 25 kbit can leave the other 28 kbit to inters.
+        assert_eq!(
+            ledger.room_with_key_limit(1000., 0., (50_000., 1.), 25_000.),
+            28_000.
+        );
         // Moving content in a fixed frame (90% unchanged) keeps half that.
         assert_eq!(ledger.room(1000., 0., (50_000., 0.9)), 33_000.);
     }

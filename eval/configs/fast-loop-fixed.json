@@ -1,0 +1,22 @@
+{
+ "name": "fast-loop-fixed",
+ "_comment": "The fast loop's fixed half (nceval.devclips.loop_sample; owner, 2026-12-03: 'a set of deliberately diverse and difficult examples that are fixed (say half) + a random but diverse other half'). Active dev set (dev-A, nceval.devsets) clips only (owner, 2026-12-10: 'switch the dev clips to the right ones'): the first 8 cover the classes where the old graded pool and the benchmark disagreed (~/nanocodec-data/work/pool-representativeness-20261210.md section 4: UCF static CCTV, wm_city, wm_night fireworks, drone, orchestra, epic kitchens, vcd2 call, VC-1K dark), each a twin (a non-overlapping window of a benchmark clip's own source) or an unused clip of a rated dataset. Ordered: the first n // 2 usable entries are taken. Every entry allows at least 2 ladder rungs under the 50 % source cap, the benchmark's rule.",
+ "clips": [
+  {"name": "at_ho_ucf_crimes_normal_videos283_x264", "why": "static, UCF_Crimes 320x240 CCTV, 600 frames (long window): 'static' read -2.5..-6.9 % on the old pool's fixed cameras and +3..+10 % on the history's UCF clips"},
+  {"name": "am_ho_wm_city_2025_01_10_st_johannes_der_t_ufer_gerchs", "why": "static, wm_city street scene: twin of the history's portrait wm_city clip (304x540 there; this twin is built 960x540, and dev-A holds no portrait wm_city clip); wm_city read +3..+10 % on history"},
+  {"name": "at_ho_wm_night_shanghai_bund_fireworks_show_20250502_vi", "why": "lowlight, wm_night fireworks 640x360, 600 frames: 'lowlight' read about 0 on the old pool and +3..+5 % on history's fireworks and city nights"},
+  {"name": "at_ho_wm_drone_drone_video_of_j_neda_manor_july_2021", "why": "drone, wm_drone aerial 960x540, 600 frames: L1T2 lost +19 % on this source's twin (2026-12-05); the old pool held one drone family"},
+  {"name": "as_ho_wm_music_earth_to_space_a_national_symphony_orche", "why": "crowd, the orchestra (wm_music) 960x540: L1T2 lost +13..+19 % on history and +17 % on a twin (2026-12-05)"},
+  {"name": "at_ho_epic_kitchens_p11_107", "why": "bodycam, epic_kitchens head-mounted 960x540, 600 frames: a history family the old pool never held"},
+  {"name": "at_ho_vcd2_80e6de8318d8449c5c74f65c2fec0799", "why": "videocall, vcd2 call 960x720 (the benchmark's 15 'ours' calls; the old pool held VC-1K phones only)"},
+  {"name": "vc1k_android_indoor_slowmotion_darklight_720x1280_30_3685263465", "why": "vc1k, dark phone call, portrait 720x1280: the flat-curve case (tools/bench/hardcheck.py FLAT_CURVE_CLIP)"},
+  {"name": "ctcdev_Shaky_Walk_1920x1080_25fps", "why": "aomctc, unused CTC class E 1080p handheld walk, 130 frames coded whole (the benchmark codes its CTC clips at 130)"},
+  {"name": "am_ho_wm_texture_nohsngithiang_falls", "why": "texture, falling water 960x540, 600 frames, 3 rungs under the cap"},
+  {"name": "at_ho_wm_texture_cascade_de_syratu", "why": "texture, portrait 404x720 waterfall (an odd portrait size, as the benchmark's wm portrait clips)"},
+  {"name": "at_ho_ugc_vlog_vlog_720p_60f8_crf_10_ss_00_t_20_0", "why": "bodycam, youtube_ugc vlog 1280x720 (a history family)"},
+  {"name": "am_ho_wm_festivals_the_festival_of_ramadan_has_arrived", "why": "crowd, wm_festivals 640x360 (a history family)"},
+  {"name": "at_ho_wm_night_urban_fox_at_night", "why": "lowlight, dark city night 960x540, 600 frames, 3 rungs under the cap"},
+  {"name": "vc1ksub_807941e681ec08862115a764f1366c91", "why": "vc1k, vcd2 call standing in for the exhausted VC-1K slow/dark/outdoor stratum"},
+  {"name": "ctcdev_SparksElevator_480x270p_5994_10bit", "why": "aomctc, unused CTC class A5 480x270 at 59.94 fps, 130 frames coded whole"}
+ ]
+}

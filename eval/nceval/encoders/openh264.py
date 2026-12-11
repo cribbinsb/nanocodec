@@ -72,5 +72,3 @@ class Openh264(EncoderAdapter):
                 "--denoise", "0", "--ltr", "0", "--frame-skip", "0", "--threads", "1"]
 
 
-def openh264_anchors() -> list[Openh264]:
-    return [Openh264("openh264-baseline", BASELINE), Openh264("openh264-high", HIGH)]

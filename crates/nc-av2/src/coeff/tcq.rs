@@ -121,35 +121,6 @@ pub(crate) const fn has_remainder(coded: u32, saturation: u32) -> bool {
     coded + 1 >= saturation
 }
 
-/// The change in squared coefficient error when a TCQ transform's
-/// `coefficients` (forward transform, coded area) are coded as `levels`
-/// (end of block `eob`) instead of all zero, as
-/// [`transform::coefficient_error_change`] forms it for plain levels
-/// (with the quantizer matrix `qm`, as [`dequantize`]).
-#[must_use]
-pub(crate) fn error_change(
-    size: TxSize,
-    (levels, eob): (&[i32], usize),
-    qindex: Qindices,
-    qm: Option<&[u8]>,
-    coefficients: &[i32],
-) -> i64 {
-    let mut state = INITIAL_STATE;
-    let mut total = 0;
-    for at in levels::scan_positions(size)[..eob].iter().rev() {
-        let pos = at.pos();
-        let magnitude = levels[pos].unsigned_abs();
-        if magnitude != 0 {
-            let index = half_steps(magnitude, upper(state));
-            let value = rebuild(size, qindex.at(pos), qm, pos).magnitude(index);
-            let dequantized = i64::from(transform::clamp_coefficient(value * levels[pos].signum()));
-            total += dequantized * (dequantized - 2 * i64::from(coefficients[pos]));
-        }
-        state = next_state(state, magnitude);
-    }
-    total
-}
-
 /// Largest candidate levels per quantizer and coefficient: the two around
 /// the coefficient and zero.
 pub(super) const MAX_CANDIDATES: usize = 3;

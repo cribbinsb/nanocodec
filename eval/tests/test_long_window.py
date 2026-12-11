@@ -18,17 +18,7 @@ BASE, CAND = "nanocodec-av1@medium", "nanocodec-av1@medium~cand"
 RUNGS = (300, 500, 800, 1200)
 
 
-def test_the_long_set_is_fixed_unsealed_long_and_apart_from_the_dev_set():
-    clips = longwindow.long_clips()
-    devscreen.check_unsealed(clips)
-    classes = [c["content_class"] for c in clips]
-    assert {k: classes.count(k) for k in set(classes)} == longwindow.LONG_COUNTS
-    assert len({c["family"] for c in clips}) == len(clips)
-    assert not {c["family"] for c in clips} & {c["family"] for c in devscreen.dev_clips()}
-    assert all(c["frames_available"] >= longwindow.LONGEST for c in clips)
-
-
-def test_each_source_is_one_raw_clip_per_share_window():
+def test_each_source_is_one_raw_clip_per_share_window(monkeypatch):
     """box.py V9: a raw clip holds exactly the frames a job codes, so 600 and 900 are two."""
     assert [s.period for s in longwindow.SHARES] == list(key_shares.KEY_SHARES) == [150, 300]
     assert [s.window for s in longwindow.SHARES] == [600, 900]
@@ -36,7 +26,8 @@ def test_each_source_is_one_raw_clip_per_share_window():
     clips = longwindow.all_share_clips([source])
     assert [(c["name"], c["source"], c["frames_available"]) for c in clips] == [
         ("src-w600", "src", 600), ("src-w900", "src", 900)]
-    devscreen.check_unsealed(clips)
+    monkeypatch.setattr(devscreen.devsets, "admitted", lambda which=None: frozenset({"src"}))
+    devscreen.devclips.check_unsealed(clips)  # a window of a dev clip is that dev clip
 
 
 def test_each_arm_is_planned_once_per_share_at_its_window_and_key_period():
@@ -59,7 +50,16 @@ def test_each_arm_is_planned_once_per_share_at_its_window_and_key_period():
     assert devscreen.run_name("av1", devscreen.Arm("medium", (), (), 300), "c").endswith("-k300")
 
 
-def test_the_long_window_is_a_fast_loop_option_only():
+def test_the_long_window_is_a_fast_loop_option_only(monkeypatch):
+    source = {"name": "src", "family": "f", "content_class": "static", "width": 1280,
+              "height": 720, "frames_available": 600, "half": "fixed"}
+    asked = {}
+
+    def sample(n, seed, made, min_frames):
+        asked.update(n=n, min_frames=min_frames)
+        return [source]
+    monkeypatch.setattr(devscreen.devclips, "loop_sample", sample)
+    monkeypatch.setattr(devscreen, "prepared_frames", lambda: {})
     p = argparse.ArgumentParser()
     devscreen.add_screen_arguments(p)
     a = p.parse_args(["--codec", "av1", "--long-window"])
@@ -68,6 +68,8 @@ def test_the_long_window_is_a_fast_loop_option_only():
     a = p.parse_args(["--codec", "av1", "--long-window", "--fast-loop"])
     clips, stage = devscreen.screen_clips(a)
     assert stage is None and {c["frames_available"] for c in clips} == {600, 900}
+    assert asked == {"n": longwindow.LOOP_CLIPS, "min_frames": longwindow.LONGEST}
+    assert set(a.loop["halves"].values()) == {"fixed"} and len(a.loop["halves"]) == 2
 
 
 def window_point(family: str, clip: str, rung: int, short_q: float, long_q: float,
@@ -161,4 +163,8 @@ def test_a_long_window_arm_is_one_ledger_row_per_share():
                             "dj_low": -0.5, "dj_high": -0.1}}}
     [row] = quick.ledger_rows({"arms": [arm]}, "test")
     assert row["level"] == quick.INSTRUCTION_FAST_LOOP_LEVEL + quick.LONG_WINDOW_SUFFIX
-    assert row["draw"] == "dev-long:1/300"
+    loop = devscreen.loop_record({"seed": "2026-12-03"}, [{"name": "c-w900",
+                                                           "frames_available": 900}])
+    [row] = quick.ledger_rows({"arms": [{**arm, "loop": loop}]}, "test")
+    assert row["draw"] == loop["draw"] + ":1/300"
+    assert row["draw"].startswith("fast-loop:2026-12-03:n1:")

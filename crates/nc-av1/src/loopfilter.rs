@@ -31,6 +31,7 @@ use core::ops::Range;
 use nc_common::{BitWriter, Picture, PlaneIndex};
 use nc_dsp::{AV1_EDGE_LINES, Av1EdgeFilter, Av1FilterLength, Dsp, EdgeRun, LoopFilterLanes};
 
+use crate::cdef::FilteredPlanes;
 use crate::modeinfo::{MI_LOG2, ModeInfo, ModeInfoGrid};
 
 /// `MAX_LOOP_FILTER`: largest filter level.
@@ -150,11 +151,14 @@ pub struct FilterScratch {
 /// Filter the transform edges of the luma rows `rows` of `recon` (and the
 /// chroma rows they cover) in place, bands from the top down. `width` x
 /// `height` is the frame size: edges at or beyond it are not filtered.
+/// `planes`: luma alone for a picture whose deblocked chroma nothing reads
+/// (the encoder's unread picture, `Av1Backend::deblocked_planes`); the
+/// frame header's chroma levels are signalled either way.
 pub fn apply(
     dsp: &Dsp,
     recon: &mut Picture,
     grid: &ModeInfoGrid,
-    params: LoopFilterParams,
+    (params, planes): (LoopFilterParams, FilteredPlanes),
     (width, height): (usize, usize),
     rows: Range<usize>,
     scratch: &mut FilterScratch,
@@ -167,7 +171,8 @@ pub fn apply(
     fill_transform_starts(grid, 0, (width, height), &rows, &mut scratch.luma_starts);
     let mut chroma_ready = false;
     for plane in PlaneIndex::ALL {
-        if plane != PlaneIndex::Y && params.plane_level(plane, true) == 0 {
+        let chroma_left_out = planes == FilteredPlanes::LumaOnly;
+        if plane != PlaneIndex::Y && (chroma_left_out || params.plane_level(plane, true) == 0) {
             continue;
         }
         if plane != PlaneIndex::Y && !chroma_ready {

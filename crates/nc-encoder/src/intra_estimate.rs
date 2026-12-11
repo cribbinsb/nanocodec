@@ -217,7 +217,17 @@ pub(crate) fn estimate(
     // row's continuation its sub-blocks' edges read (up to a sub-block
     // past the block, clamped to the plane as the edges clamp).
     let n = sub_side(side, sub_log2);
-    let right = (x + side + n).min(plane.width());
+    // A block inside the input stops the continuation at the input's
+    // width rather than the coded one: past it the plane repeats its last
+    // column, which is what the edges read past the window (their clamp),
+    // and the window stays one piece of the source.
+    let (real_width, _) = plane.real_size();
+    let limit = if x + side <= real_width {
+        real_width
+    } else {
+        plane.width()
+    };
+    let right = (x + side + n).min(limit);
     let window = plane.block(x - 1, y - 1, right - (x - 1), side + 1);
     estimate_view(dsp, &window, (1, 1), side, sub_log2)
 }

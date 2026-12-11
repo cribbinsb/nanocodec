@@ -15,6 +15,7 @@
 //! pricing pays for one intra CU per priced leaf at most.
 
 use nc_common::{Picture, Source};
+use nc_encoder::snapshot_trials::SnapshotTrials;
 use nc_encoder::{Block, Mv};
 
 use super::coded_snapshot::CodedSnapshot;
@@ -56,8 +57,8 @@ impl HevcBackend {
 
     /// `CodecBackend::undo_cu_trial`: put the noted state back.
     pub(super) fn restore_cu_trial(&mut self, recon: &mut Picture) {
-        let trial = std::mem::take(&mut self.cu_trial);
-        self.restore_coded(recon, &trial.snapshot);
+        let mut trial = std::mem::take(&mut self.cu_trial);
+        self.restore_coded(recon, &mut trial.snapshot);
         self.cu_trial = trial;
     }
 

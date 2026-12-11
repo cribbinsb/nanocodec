@@ -38,6 +38,11 @@
 //!   SATD family: the same Hadamard graph and tiling per ISA, fed samples
 //!   instead of differences, with the DC from a sum of the rows.
 //!
+//! - **Hadamard peaks at half resolution (rows of 8x8 cells):** the largest
+//!   |DC| and |AC| coefficient of the 4x4 transforms of a row of cells'
+//!   2:1 downscaled differences, for the static skip's band test
+//!   ([`hadamard_peaks`]).
+//!
 //! # Kernel contract
 //!
 //! Every kernel is an `unsafe fn`. Callers (only [`crate::Dsp`]) guarantee:
@@ -56,7 +61,9 @@
 
 pub(crate) mod scalar;
 
+pub(crate) mod hadamard_peaks;
 mod hadamard_tile;
+pub use hadamard_peaks::HadamardPeaks;
 pub use hadamard_tile::{HadamardEdge, HadamardTile8x8};
 
 // Paired rows cover the measured cache-resident shapes. The
@@ -112,6 +119,38 @@ pub(crate) type SadQuadsFn =
 /// 8i..8i+8. A 4x4 SAD is at most `16 * 255 = 4080`, so they are u16.
 pub(crate) type SadQuads8x8RowFn =
     unsafe fn(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, out: &mut [[u16; 4]]);
+
+/// The SAD of each 8x8 block along a row: block i covers columns 8i..8i+8.
+/// An 8x8 SAD is at most `64 * 255 = 16320`, so they are u16.
+pub(crate) type Sad8x8RowFn =
+    unsafe fn(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, out: &mut [u16]);
+
+/// [`Sad8x8RowFn`] into `sads`, the largest of each block's four 4x4 SADs
+/// into `quad_max` (at most `16 * 255 = 4080`), and, in the
+/// [`RefSums::With`] form, each reference block's sample sum into
+/// `ref_sums` (at most `64 * 255 = 16320`); all from the same loads, every
+/// output as long as `sads` (`ref_sums` is not read in the
+/// [`RefSums::Without`] form). Plane-agnostic: block i covers columns
+/// 8i..8i+8 of the top 8 rows of any plane.
+pub(crate) type SadQuadMax8x8RowFn = unsafe fn(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    sads: &mut [u16],
+    quad_max: &mut [u16],
+    ref_sums: &mut [u16],
+);
+
+/// Whether a [`SadQuadMax8x8RowFn`] also sums each reference block: the
+/// index of its form in the kernel table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefSums {
+    /// SADs and largest 4x4 SADs only.
+    Without = 0,
+    /// Also each reference block's sample sum.
+    With = 1,
+}
 
 /// Largest SAD of a 4x4 block: 16 samples of 8 bits.
 const MAX_SAD_4X4: u32 = 16 * 255;
@@ -251,6 +290,7 @@ pub struct GridBest {
 impl GridBest {
     /// Best SAD of block `block`, in [`GRID_BLOCKS`] order.
     #[must_use]
+    #[inline]
     pub fn sad(&self, block: usize) -> u32 {
         match block.checked_sub(GRID_SMALL_BLOCKS) {
             None => u32::from(self.small[block]),
@@ -410,6 +450,9 @@ pub(crate) struct PixelFns {
     /// Indexed by width class (4, 8, 16, 32, 64).
     pub sad_x4: [SadX4Fn; 5],
     pub sad_quads_8x8_row: SadQuads8x8RowFn,
+    pub sad_8x8_row: Sad8x8RowFn,
+    /// Indexed by [`RefSums`].
+    pub sad_quad_max_8x8_row: [SadQuadMax8x8RowFn; 2],
     pub sad_scan_16x16_even_rows: SadScan16x16Fn,
     pub sad_scan_bounded: Option<SadScanBoundedFn>,
     /// Indexed by `GridRows` (every row, every other row).
@@ -423,6 +466,7 @@ pub(crate) struct PixelFns {
     pub satd_8x8_quads: Option<SatdQuadsFn>,
     pub ac_energy_8x8: AcEnergyFn,
     pub hadamard_8x8: HadamardTilesFn,
+    pub half_hadamard_row_peaks: hadamard_peaks::HalfHadamardPeaksFn,
 }
 
 /// Normalisation of a 4x4 Hadamard absolute sum (HEVC reference software).

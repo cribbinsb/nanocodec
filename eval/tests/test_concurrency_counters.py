@@ -61,12 +61,42 @@ def test_report_labels_what_is_measured():
               "round_log": [{"round": 0, "arm": "a", "encodes": 2, "peak_concurrent": 2},
                             {"round": 0, "arm": "b", "encodes": 2, "peak_concurrent": 1}],
               "identical": cc.identity(records, ["a", "b"], ["x"]),
-              "summary": cc.summarise(records, "a", ["cycles"], 10)}
+              "summary": cc.summarise(records, "a", ["cycles"], 10),
+              "stdin_arms": ["b"], "load": {"a": {"aggregate_fps": 50.0, "rss_sum_kib": 2048},
+                                            "b": {"aggregate_fps": 40.0, "rss_sum_kib": None}}}
     text = cc.format_report(result)
     assert text.startswith("measured: hardware counters")
     assert "streams: DIFFER on ['x']" in text
     assert "cycles=0.000M(-10.00%)" in text
     assert "peak concurrent encodes per round [2, 1] (requested 2): BELOW" in text
+    assert "a          aggregate_fps=50.0 rss_sum=2MiB" in text
+    assert "b          aggregate_fps=40.0 rss_sum=n/a (stdin input)" in text
+
+
+def test_load_summary_pools_every_round_per_arm():
+    log = [{"arm": "a", "frames": 120, "wall_s": 2.0, "rss_sum_kib": 100},
+           {"arm": "a", "frames": 120, "wall_s": 3.0, "rss_sum_kib": 300},
+           {"arm": "a", "frames": 120, "wall_s": 4.0, "rss_sum_kib": 200},
+           {"arm": "b", "frames": 120, "wall_s": 1.0, "rss_sum_kib": 0}]
+    out = cc.load_summary(log)
+    assert out["a"] == {"aggregate_fps": 40.0, "rss_sum_kib": 200}     # 360 frames / 9 s
+    assert out["b"] == {"aggregate_fps": 120.0, "rss_sum_kib": None}    # none given: n/a
+
+
+def test_stdin_arm_feeds_the_file_on_stdin_and_reports_peak_rss(tmp_path):
+    # The child reads the given file as its stdin; its peak RSS comes back from wait4.
+    source = tmp_path / "clip.yuv"
+    source.write_bytes(b"x" * 4096)
+    out = tmp_path / "copy"
+    run = cc.jperf.measure(["/bin/sh", "-c", f"cat > {out}"], 0, {}, stdin=source)
+    assert out.read_bytes() == source.read_bytes()
+    assert run.max_rss_kib > 0
+
+
+def test_stdin_arm_must_name_an_arm():
+    with pytest.raises(SystemExit):
+        cc.main(["--codec", "h264", "--preset", "veryfast", "--arm", "a=/bin/true",
+                 "--clips", "quick:x", "--concurrency", "1", "--stdin-arm", "b"])
 
 
 def test_events_offered_here_only(monkeypatch):
@@ -134,8 +164,9 @@ def test_round_runs_every_slot_at_once(tmp_path):
     def measure(slot, argv):
         time.sleep(0.2)
         return {"cycles": slot}
-    got, peak = cc.run_round(jobs(tmp_path, 3), measure)
+    got, peak, wall = cc.run_round(jobs(tmp_path, 3), measure)
     assert [g["slot"] for g in got] == [0, 1, 2] and peak == 3
+    assert 0.2 <= wall < 1.0                 # first start to last end, slots in parallel
     assert all("span" not in g and g["stream_sha256"] for g in got)
 
 

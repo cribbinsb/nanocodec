@@ -1,0 +1,34 @@
+{
+ "name": "devrep_b",
+ "role": "confirmation",
+ "rule": "nceval.devsets; owner 2026-12-05: twins of 'ours' (non-overlapping windows of the same sources, else similar clips; eval/clipset/twins_select.py), unused VC-1K by the benchmark's stratified draw (select_vc1k.py --dev --disjoint-from; no grade filter, as the benchmark), unused AOM-CTC sequences (eval/clipset/aomctc_devrep.py)",
+ "target": {
+  "ours": 97,
+  "vc1k": 60,
+  "aomctc": 10
+ },
+ "shortfall": {
+  "vc1k": "11 VC-1K strata have no unused clip (all dark and low-light outdoor cells, fast/dark, fast/low, fast/medium/outdoor, medium/dark/indoor, medium/medium/outdoor): vcd2 substitutes, one per rated clip of those strata alternately to A and B, marked substitute_for in their selection",
+  "ours": "clips build_pool.py dropped for a scene cut in the window are missing (see the built set)",
+  "aomctc": "the 4K class-E sequences are left out (nothing rated is above 1080p)"
+ },
+ "parts": [
+  {
+   "clipset": "devtwin_b",
+   "dataset": "ours"
+  },
+  {
+   "clipset": "vc1k_devrep_b",
+   "dataset": "vc1k"
+  },
+  {
+   "clipset": "aomctc_devrep_b",
+   "dataset": "aomctc"
+  },
+  {
+   "clipset": "vc1k_subst_b",
+   "dataset": "vc1k",
+   "note": "vcd2 calls standing in for VC-1K strata the dataset ran out of (eval/clipset/vc1k_substitutes.py)"
+  }
+ ]
+}

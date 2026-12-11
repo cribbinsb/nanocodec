@@ -1,5 +1,106 @@
 # Changelog
 
+## 0.13.0 (2026-12-11)
+
+The code of main at a36cdea70 (2026-12-11). Builds published on crates.io carry source only; no
+PGO. The command-line tool and C API attached to the GitHub release (x86_64 and aarch64) are PGO
+builds.
+
+### Results
+
+- The results site measures this code (the PGO build of a36cdea70) on VC-1K and AOM-CTC, and on
+  the "ours" held-out set, on both timing machines (c8i.metal-48xl and c8g.metal-24xl), against
+  the same reference runs and x264 medium zero line as 0.6.0's pages.
+- The history page shows the builds of 2026-12-09, -10 and -11 on the whole VC-1K and AOM-CTC
+  sets as well as the 30-clip fast subset. Their speed-quality fronts are level overall: on
+  AOM-CTC the mean front BD-J is -33.60 / -33.65 / -33.64 % (x86), and on VC-1K the 12-09 build
+  is 0.2-0.25 points ahead, so this release takes the most recent.
+
+### Encoders
+
+- **One structure chooser** for every rate-controlled stream in every codec: a learned choice
+  of the temporal structure per section (flat, L1T2, L1T3 and their cadences) replaces the
+  adaptive layer rule; one QP cadence, one key-rate set and one block-term set for every codec
+  and preset.
+- **Disposable pictures** (those no later frame reads) skip work that cannot reach the output:
+  no loop filter, SAO / ALF or CDEF search on an unread picture, no statistics fed forward.
+- **Slowest rungs:** the second reference (without its full decision and hold) for every codec.
+- **Rate control:** the first key is planned no finer than the bits-per-pixel prior and is coded
+  again past its cap x 1.3; undershoot credit only under the strict buffer's headroom line.
+- **H.264:** early skip on at veryfast, faster and fast; a macroblock coded without residual is
+  reported as skipped; long-term reference slots are checked where they are predicted from.
+- **AV2 / VP9:** chroma changes on still luma are coded (AV2); VP9 codes no segmentation on a
+  frame where no block took a non-zero offset.
+
+### Configuration
+
+- **`rate.cadence_period` and `rate.cadence_startup_period` accept only 1, 4 or 8** (0 also
+  for the start-up period, meaning none), after rounding to the nearest integer as before (3.6
+  is 4 and 8.1 is 8; 5.6, which is 6, is refused; the raw range stays 1 to 16). The QP cadence now runs on a grid of four-coded-frame
+  chunks from each key: 4 boosts the first frame of every chunk, 8 that of every other chunk.
+  Any other period, which the range allowed before (1 to 16, e.g. 2, 3, 5, 6 or 16), is
+  refused when the encoder is configured, through every path that takes named parameters
+  (CLI `--param`, Rust `ParamOverrides`, the C API's named float parameters, the web module's
+  textual overrides). Every configuration that is still accepted codes exactly as before; every
+  shipped preset and codec default is one of them.
+
+- **Behaviour change: an explicit temporal layer count is now coded exactly.** `--temporal-layers
+  N` and `--scalability LxTN` (CLI), `nc_encoder_config.temporal_layers` 1 to 3 (C API) and the
+  demo's layer choice now code exactly N layers on every frame (`layers.count=N`,
+  `layers.adaptive=0`): 1 is flat, 2 is L1T2, 3 is L1T3. Without a count (no option; C API 0;
+  the demo's new default "Preset's own") the preset's own structure applies, as before. A
+  `--param` / `--params` / `nc_param` setting of `layers.count` or `layers.adaptive` still wins
+  over the count. Before, 1 meant the same as no count (H.264 at every rung and AV1
+  faster/veryfast, AV2 fast/faster kept their adaptive three layers), 2 and 3 went through the
+  adaptive rule and often coded flat, and a preset's `layers.count` won (H.264 veryfast asked
+  for 2 coded 3). Who is affected: a CLI caller passing `--temporal-layers 1` to H.264 or to
+  those AV1/AV2 rungs now gets a flat stream (drop the option to keep the preset's structure);
+  callers passing 2 or 3 get fixed layers instead of adaptive ones; a C caller that set
+  `temporal_layers = 1` explicitly (the old default value) now gets a flat stream:
+  `nc_encoder_config_default` now fills 0 (the codec's own structure), so a caller that keeps
+  the default is unchanged. The C struct's layout is unchanged. The web module's
+  `BrowserEncoder` takes the count as a new optional last argument, `temporal_layers`
+  (absent: the preset's own structure).
+
+- **`layers.adaptive_max_noise_residual` and `layers.adaptive_noise_compensable` are
+  deprecated:** the noisy-still layer gate now reads a share of coherently moving blocks,
+  `layers.adaptive_noise_max_motion` (0 switches it off). The old names still load: a
+  residual limit of 64 or a compensable limit of 0 (v0.12.0's off settings) switch the new
+  gate off, and the former defaults (residual 1.3 or 1.8, compensable 0.03 or 0.2) have no
+  effect. Any other value is refused when the encoder is configured, since its units no
+  longer exist: set `layers.adaptive_noise_max_motion` instead.
+- **Removed: the zero-gate network and the noise-relative quality floor** (both off in every
+  preset; shipped streams are unchanged). The nine `analysis.zero_gate_net_*` parameters
+  (`weight`, `h0` to `h7`) and the three `rate.noise_floor_scale`, `rate.noise_floor_max_qp` and
+  `rate.noise_floor_max_qp_starved` are gone: setting any of them, even to 0, is now an
+  unknown parameter. There is no replacement.
+- **`scene.detect`, `scene.cut_ratio`, `scene.history_ratio` and `scene.min_key_interval` are
+  deprecated and have no effect:** the scene-cut detector is retired (it was off in every preset;
+  shipped streams are unchanged). The names still load with any value in range; a cut is coded as
+  an inter frame, and a key comes only on schedule or on request. `SceneParams` stays exported
+  with its fields, which nothing reads.
+
+### Rust API
+
+- **Removed:** `RateControlConfig::temporal_noise_stat` and `RateControlStats::residual_sigma`
+  (public in v0.12.0); code that reads or sets them no longer compiles. The temporal-noise
+  statistic they carried is no longer computed.
+
+### Diagnostics
+
+- **Rate log (`--rate-log`):** the `residual_sigma` column (column 12) is removed; every later
+  column moves left by one. Readers that select the remaining columns by header name are
+  unaffected; a reader that asks for `residual_sigma` needs updating.
+- **Label dump:** the superblock columns `sb.gate_inputs`, `sb.has_gate_inputs` and
+  `sb.gate_sads` (the zero-gate network's training data) are removed.
+
+### Known issue
+
+- **VVC with an explicit adaptive two-layer structure (L2, adaptive):** the temporal-layers
+  conformance case `L2-200x120-40-key300-adaptive` decodes 21 frames where 40 are expected
+  (`tools/ci/vvc_temporal_layers.py`). Present since 0.7.0; the shipped presets do not use it.
+  Every other conformance suite passes (docs/results/conformance-2026-12-11).
+
 ## 0.12.0 (2026-12-02)
 
 Builds published on crates.io carry source only; no PGO. The command-line tool and C API attached

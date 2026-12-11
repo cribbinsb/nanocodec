@@ -43,7 +43,7 @@ pub struct FrameReferences {
     pub position: LayerPosition,
     /// The slot inter prediction reads, and how many frames back it is.
     /// Key frames carry the reference their position would use, for
-    /// source analysis only.
+    /// the analysis only.
     pub reference: ReferenceLink,
     /// Slots this frame's reconstruction replaces (empty: non-reference).
     pub refresh: SlotMask,
@@ -51,6 +51,34 @@ pub struct FrameReferences {
     /// than `reference` (`second_reference.rs`); `None` in a
     /// single-reference stream.
     pub secondary: Option<ReferenceLink>,
+    /// Where the frame's adapted entropy context comes from and goes, when
+    /// that is not its primary reference (`context_chain.rs`): never a
+    /// picture any frame predicts from.
+    pub context: ContextLink,
+}
+
+/// A frame's entropy-context chain beside its pixel references
+/// (`context_chain.rs`): the slot whose saved coding context the frame
+/// starts from instead of its primary reference's, and the slot it saves
+/// its own in. Neither slot is predicted from, so neither changes which
+/// frames a layer drop removes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContextLink {
+    /// The slot (and the frame it holds, by distance) whose context this
+    /// frame loads; `None`: its primary reference's.
+    pub load: Option<ReferenceLink>,
+    /// The slot this frame saves its context in (with its picture, which
+    /// nothing predicts from); `None`: only its `refresh` slots.
+    pub save: Option<usize>,
+}
+
+impl ContextLink {
+    /// The context follows the pixel references: load the primary's, save
+    /// with `refresh`.
+    pub const PRIMARY: ContextLink = ContextLink {
+        load: None,
+        save: None,
+    };
 }
 
 impl FrameReferences {
@@ -61,7 +89,37 @@ impl FrameReferences {
         reference: FrameLink::PREVIOUS.reference,
         refresh: FrameLink::PREVIOUS.refresh,
         secondary: None,
+        context: ContextLink::PRIMARY,
     };
+
+    /// Whether no frame predicts from this frame's picture (the top temporal
+    /// layer): the one definition every "disposable" test reads. A context
+    /// chain's save slot ([`ContextLink::save`]) does not count: its
+    /// picture is never a prediction source.
+    #[must_use]
+    pub fn is_disposable(&self) -> bool {
+        self.refresh.is_empty()
+    }
+
+    /// The slots the coded frame replaces in the bitstream: its `refresh`
+    /// slots and the slot its context chain saves in
+    /// ([`ContextLink::save`]), whose picture nothing predicts from.
+    #[must_use]
+    pub fn coded_refresh(&self) -> SlotMask {
+        match self.context.save {
+            Some(slot) => SlotMask(self.refresh.0 | SlotMask::only(slot).0),
+            None => self.refresh,
+        }
+    }
+
+    /// The secondary reference's distance over the primary's, when the
+    /// frame has one: motion measured against the primary is scaled by it
+    /// to seed the secondary's search.
+    #[must_use]
+    pub fn secondary_ratio(&self) -> Option<f32> {
+        let primary = self.reference.distance.max(1) as f32;
+        self.secondary.map(|link| link.distance as f32 / primary)
+    }
 
     /// The analysis link of this frame.
     #[must_use]
@@ -127,126 +185,18 @@ pub fn longest_reference_distance(temporal_layers: u8) -> u64 {
     PATTERNS[usize::from(temporal_layers - 1)].len() as u64
 }
 
-/// When an adaptive structure layers a mini-GOP (`LayerParams::adaptive*`).
-///
-/// Layering pays where the longer reference distance costs little: a still
-/// camera. It loses on camera motion and on scenes whose difference is
-/// mostly compensable motion, which grows with distance (measured: static
-/// TRAIN clips gain 7-11% BD-rate with L1T3, moving ones lose 2-12%;
-/// `docs/handoff/hierarchical-p.md`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AdaptiveRule {
-    /// Largest camera motion (luma samples per frame: global translation
-    /// plus zoom at the picture edge) of a layered mini-GOP.
-    pub max_camera_motion: f32,
-    /// Largest compensable share of the frame difference
-    /// (`MotionAnalysis::compensable_share`) of a layered mini-GOP.
-    pub max_compensable: f32,
-    /// Smallest still-block fraction (`nc_analysis::still`) of a layered
-    /// mini-GOP; 0 disables the gate.
-    pub min_still: f32,
-    /// Largest share of repeated input frames (`FrameAnalysis::repeat`) of
-    /// a layered mini-GOP; 1 disables the gate. A source that duplicates
-    /// frames codes its repeats almost free in a flat chain, while a
-    /// layer pattern out of step with the repeats predicts real changes
-    /// over longer distances: on the layer-gate fitting clips the two
-    /// sources repeating every other frame lost 18% and 46% `J_real` with
-    /// L1T3, every other clip had none (`docs/handoff/hierarchical-p.md`
-    /// "Layer gate").
-    pub max_repeat_share: f32,
-    /// Largest static-block fraction (`PreAnalysis::static_fraction`,
-    /// distance-1 frames) of a layered mini-GOP; 1 disables the gate.
-    /// Mostly unchanged scenes already code cheaply flat (static skip, the
-    /// flat QP cadence's static scaling); on the layer-gate fitting clips
-    /// layering gained on handheld, pan and busy scenes and lost on the
-    /// most static ones (fixed cameras over quiet scenes, conference).
-    pub max_static: f32,
-    /// Largest camera jitter of a layered mini-GOP: the change in camera
-    /// motion (luma samples per frame) between distance-1 frames two frames
-    /// apart, so that flat and layered streams (whose distance-1 frames
-    /// are two apart) measure it alike; at or above
-    /// [`CAMERA_JITTER_OFF`] the gate is off. A shaking camera (bodycam)
-    /// defeats the longer-distance prediction of the base layer: on the
-    /// layer-gate fitting clips layered bodycam footage gained on average
-    /// but its worst 1% of windows lost 11%; up to a jitter of 2 the gain
-    /// stayed (-6.8%) and the worst windows held (+0.6%).
-    pub max_camera_jitter: f32,
-    /// Largest motion-compensated residual (`MotionSignal::residual`, SAD
-    /// per luma sample, running average) of a layered mini-GOP whose
-    /// compensable share is below [`AdaptiveRule::noise_compensable`]; at
-    /// or above [`NOISE_RESIDUAL_OFF`] the gate is off. Such a scene is
-    /// still but its frame difference is large temporal noise that no
-    /// reference predicts, so the better-funded base layer passes nothing
-    /// on to the frames above it, which only lose: `static_otw_homes390`
-    /// (residual 2.3-2.5, compensable 0.08) lost 1-10% `J_real` with L1T3
-    /// in every gated preset, while the quieter `fit_static_otw399` (1.3-1.5,
-    /// same compensable share) gained 5-15% (`docs/handoff/hierarchical-p.md`
-    /// "Layer gate re-fit").
-    pub max_noise_residual: f32,
-    /// Largest inheritance loss (`inheritance.rs`: luma dB the other frames
-    /// of a mini-GOP lose against its high-quality frame per QP unit
-    /// coarser) of a layered mini-GOP; at or above
-    /// [`INHERITANCE_LOSS_OFF`] the gate is off. A layered mini-GOP funds
-    /// its base frame much better than the frames above it, which pays
-    /// only where they inherit it: forced L1T3 against flat on the 31
-    /// long-window clips of draw 2026-11-14 (AV1 Default, 600 frames,
-    /// PSNR-YUV rate) won on 13 of 18 clips below 0.16 (mean -3.2%) and on
-    /// 3 of 13 at or above (mean +6.8%). A scene not yet measured stays
-    /// flat: a flat mini-GOP with a cadence measures it.
-    pub max_inheritance_loss: f32,
-    /// Compensable share below which the residual gate applies: moving
-    /// content (compensable share 0.35 and above on the fitting clips)
-    /// has a large residual too, and gains from layering.
-    pub noise_compensable: f32,
-    /// A flat stream switches to layering only below this fraction of both
-    /// motion limits, and above the still minimum divided by it (hysteresis): the averages of borderline scenes hover around
-    /// a single threshold and would otherwise flip structure every few
-    /// mini-GOPs (`crowd_mot17_09`, compensable share 0.51–0.80).
-    pub enter_ratio: f32,
-    /// Minimum relative quantizer (`0..=1`) for layering; 0 disables the gate.
-    /// Below this (high bitrates), distance-1 flat P frames replace layered
-    /// mini-GOPs (`layers.adaptive_min_quantizer`).
-    pub min_quantizer: f32,
-    /// Largest camera motion (luma samples per frame, running average) of
-    /// an L1T3 mini-GOP; a layered mini-GOP of a three-layer stream above it
-    /// is L1T2. At or above [`CAMERA_MOTION_OFF`] the gate is off (the full
-    /// pattern wherever layering is allowed).
-    ///
-    /// L1T3's base frame predicts from four frames back and its leaves from
-    /// up to two, against two and one in L1T2: camera motion grows with that
-    /// distance, and the extra distance pays only where the camera holds
-    /// still. CBR, H.264 Veryfast, 18 clips x 2 rates x 150 frames, forced
-    /// L1T2 against L1T3 where the gate layered (PSNR-YUV BD-rate): the
-    /// moving cameras (mean 1.1 to 3.0 samples/frame: bodycam, driving,
-    /// pans) gained 0.7 to 4.5 % with L1T2 apart from two pans (2 and 6 %
-    /// worse); the still cameras (0.04 to 0.5) lost 0.7 to 12.6 % with it,
-    /// apart from two talking heads (0.2 and 0.5 % better).
-    pub deep_max_camera_motion: f32,
-}
-
-/// The `layers.adaptive*` rule (the parameters live in `params.rs`).
+/// `layers.adaptive`: whether a multi-layer stream's mini-GOP patterns are
+/// chosen (by its rate controller) rather than fixed.
 impl LayerParams {
-    /// The adaptive structure rule, if enabled.
+    /// Whether the structure is chosen per mini-GOP.
     #[must_use]
-    pub fn adaptive_rule(&self) -> Option<AdaptiveRule> {
-        (self.adaptive >= 0.5).then_some(AdaptiveRule {
-            max_camera_motion: self.adaptive_max_camera_motion,
-            max_compensable: self.adaptive_max_compensable,
-            min_still: self.adaptive_min_still,
-            max_repeat_share: self.adaptive_max_repeat_share,
-            max_static: self.adaptive_max_static,
-            max_camera_jitter: self.adaptive_max_camera_jitter,
-            max_noise_residual: self.adaptive_max_noise_residual,
-            max_inheritance_loss: self.adaptive_max_inheritance_loss,
-            noise_compensable: self.adaptive_noise_compensable,
-            enter_ratio: self.adaptive_enter_ratio,
-            min_quantizer: self.adaptive_min_quantizer,
-            deep_max_camera_motion: self.adaptive_deep_max_camera_motion,
-        })
+    pub fn chooses(&self) -> bool {
+        self.adaptive >= 0.5
     }
 }
 
-/// One frame's motion, as the adaptive rule reads it.
+/// One frame's motion, as the structure's facts read it
+/// ([`TemporalStructure::stretch_facts`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotionSignal {
     /// Camera motion in luma samples per frame.
@@ -255,32 +205,31 @@ pub struct MotionSignal {
     /// immediate predecessor (`None` over longer distances, where it is not
     /// comparable).
     pub compensable: Option<f32>,
-    /// Fraction of the frame's blocks that are still.
-    pub still_fraction: f32,
+    /// Fraction of the frame's blocks that are still (`None` where the
+    /// frame's still map is unknown).
+    pub still_fraction: Option<f32>,
     /// Whether the input repeats the previous input frame, when detected.
     pub repeat: Option<bool>,
     /// Static-block fraction of a frame analysed against its immediate
     /// predecessor (`None` over longer distances, where fewer blocks pass
     /// as static).
     pub static_fraction: Option<f32>,
-    /// Mean best-match SAD per luma sample of a frame analysed against its
-    /// immediate predecessor (`MotionAnalysis::residual_per_sample`; `None`
-    /// over longer distances, where it is not comparable).
-    pub residual: Option<f32>,
 }
 
-/// An L1T3 camera-motion limit at or above this switches that gate off.
-pub const CAMERA_MOTION_OFF: f32 = 64.0;
-
-/// A camera-jitter limit at or above this switches the jitter gate off.
-pub const CAMERA_JITTER_OFF: f32 = 64.0;
-
-/// A noise-residual limit at or above this switches the residual gate off.
-pub const NOISE_RESIDUAL_OFF: f32 = 64.0;
-
-/// An inheritance-loss limit at or above this switches the inheritance gate
-/// off.
-pub const INHERITANCE_LOSS_OFF: f32 = 4.0;
+impl MotionSignal {
+    /// A held input coded as a repeat frame (`hold.rs` "Repeat frames"),
+    /// which is not analysed: what it is, a repeat with every block static
+    /// and no camera motion, where its analysis read the same. It keeps its
+    /// structure place, so the structure's facts see it as the still frame
+    /// it is.
+    pub const REPEAT_FRAME: Self = Self {
+        camera_motion: 0.,
+        compensable: None,
+        still_fraction: None,
+        repeat: Some(true),
+        static_fraction: Some(1.),
+    };
+}
 
 /// A running average of one signal ([`TREND_WEIGHT`]), started by its first value: each
 /// signal starts on its own, since a frame may carry only some of them.
@@ -295,9 +244,9 @@ impl Average {
         );
     }
 
-    /// The average (0 before any value).
-    fn value(self) -> f32 {
-        self.0.unwrap_or(0.0)
+    /// The average, `None` before any value.
+    fn known(self) -> Option<f32> {
+        self.0
     }
 }
 
@@ -309,13 +258,10 @@ struct MotionTrend {
     still_fraction: Average,
     repeat_share: Average,
     static_fraction: Average,
-    residual: Average,
-    /// `None` until two distance-1 frames two apart have been seen (the
-    /// jitter gate keeps the stream flat until then).
+    /// `None` until two distance-1 frames two apart have been seen.
     camera_jitter: Option<f32>,
     /// Camera motion of the last two distance-1 frames, newest first.
     adjacent_camera: [Option<f32>; 2],
-    seen: bool,
 }
 
 /// Weight of the newest frame in the motion trend. A slow average (about a
@@ -333,19 +279,23 @@ pub struct TemporalStructure {
     pattern_layers: u8,
     /// Position of the next frame in the current mini-GOP.
     position: usize,
-    /// Per-mini-GOP structure choice; `None` keeps `layers` throughout.
-    adaptive: Option<AdaptiveRule>,
+    /// Whether each mini-GOP's pattern is chosen (by the stream's rate
+    /// controller, [`Self::choose_next_pattern`]); otherwise `layers`
+    /// throughout.
+    adaptive: bool,
     /// An adaptive structure held flat from its next mini-GOP on (a feature
     /// that needs every frame to reference the previous one, intra refresh).
     hold_flat: bool,
     trend: MotionTrend,
     /// The inheritance loss last reported (`observe_inheritance`).
     inheritance_loss: Option<f32>,
-    /// Moving average of the committed frames' relative quantizer (`observe_quantizer`).
-    quantizer_trend: Option<f32>,
     /// Index of the frame each slot holds (valid once a key frame has been
     /// coded, which refreshes all of them).
     slot_frame: [u64; MAX_REFERENCE_SLOTS],
+    /// The pattern of the next mini-GOP, chosen at its first frame by the
+    /// rate controller ([`Self::choose_next_pattern`]); `None`: the
+    /// configured one ([`Self::configured_pattern`]).
+    chosen_pattern: Option<u8>,
 }
 
 impl TemporalStructure {
@@ -361,23 +311,24 @@ impl TemporalStructure {
             layers,
             pattern_layers: layers,
             position: 0,
-            adaptive: None,
+            adaptive: false,
             hold_flat: false,
             trend: MotionTrend::default(),
             inheritance_loss: None,
-            quantizer_trend: None,
             slot_frame: [0; MAX_REFERENCE_SLOTS],
+            chosen_pattern: None,
         }
     }
 
     /// A stream signalled with `layers` layers whose mini-GOPs are flat,
-    /// L1T2 or fully layered as `rule` decides from the motion trend. Switching
-    /// happens only at T0 frames, which always reference the previous T0,
-    /// so every codec's signalling stays the `layers`-layer one.
+    /// L1T2 or fully layered as its rate controller chooses
+    /// (`RateControl::plan_structure`). Switching happens only at T0 frames,
+    /// which always reference the previous T0, so every codec's signalling
+    /// stays the `layers`-layer one.
     #[must_use]
-    pub fn adaptive(layers: u8, rule: AdaptiveRule) -> Self {
+    pub fn adaptive(layers: u8) -> Self {
         Self {
-            adaptive: Some(rule),
+            adaptive: true,
             pattern_layers: 1,
             ..Self::new(layers)
         }
@@ -397,7 +348,7 @@ impl TemporalStructure {
     /// Whether mini-GOPs are chosen adaptively ([`TemporalStructure::adaptive`]).
     #[must_use]
     pub fn is_adaptive(&self) -> bool {
-        self.adaptive.is_some()
+        self.adaptive
     }
 
     /// Hold an adaptive structure flat from its next mini-GOP on, or release
@@ -407,16 +358,15 @@ impl TemporalStructure {
         self.hold_flat = hold;
     }
 
-    /// Whether the adaptive rule reads `MotionSignal::repeat` (the analysis
-    /// detects repeats only then).
+    /// Whether the analysis detects repeated inputs (`MotionSignal::repeat`):
+    /// for a chosen structure's facts (`StretchFacts::repeat_share`).
     #[must_use]
     pub fn reads_repeats(&self) -> bool {
         self.adaptive
-            .is_some_and(|rule| rule.max_repeat_share < 1.0)
     }
 
-    /// The stream's inheritance loss so far (`Inheritance::loss`), for the
-    /// inheritance gate of an adaptive structure.
+    /// The stream's inheritance loss so far (`Inheritance::loss`), a fact of
+    /// a chosen structure.
     pub fn observe_inheritance(&mut self, loss: Option<f32>) {
         self.inheritance_loss = loss;
     }
@@ -425,7 +375,9 @@ impl TemporalStructure {
     pub fn observe(&mut self, signal: MotionSignal) {
         let trend = &mut self.trend;
         trend.camera_motion.add(signal.camera_motion);
-        trend.still_fraction.add(signal.still_fraction);
+        if let Some(fraction) = signal.still_fraction {
+            trend.still_fraction.add(fraction);
+        }
         if let Some(share) = signal.compensable {
             trend.compensable.add(share);
             // Only distance-1 frames carry a compensable share.
@@ -442,83 +394,101 @@ impl TemporalStructure {
         if let Some(fraction) = signal.static_fraction {
             trend.static_fraction.add(fraction);
         }
-        if let Some(residual) = signal.residual {
-            trend.residual.add(residual);
-        }
         if let Some(repeat) = signal.repeat {
             trend.repeat_share.add(if repeat { 1.0 } else { 0.0 });
         }
-        trend.seen = true;
     }
 
-    /// Record a committed frame's relative quantizer (`0..=1`) for the
-    /// high-rate layer gate (`AdaptiveRule::min_quantizer`).
-    pub fn observe_quantizer(&mut self, relative_quantizer: f32) {
-        self.quantizer_trend = Some(self.quantizer_trend.map_or(relative_quantizer, |old| {
-            old + TREND_WEIGHT * (relative_quantizer - old)
-        }));
+    /// Whether frame `index`'s structure is decided at it: it starts a
+    /// mini-GOP (a `restart` always does).
+    #[must_use]
+    pub fn at_mini_gop_start(&self, restart: bool) -> bool {
+        restart || self.position == 0
     }
 
-    /// The pattern of the next mini-GOP.
-    fn choose_pattern(&self) -> u8 {
-        match self.adaptive {
-            None => self.layers,
-            Some(_) if self.hold_flat => 1,
-            Some(rule) => {
-                // Staying layered uses the limits; switching to it needs
-                // margin (`enter_ratio`).
-                let scale = if self.pattern_layers > 1 {
-                    1.0
-                } else {
-                    rule.enter_ratio
-                };
-                // A limit of 1 on a fraction is off (no margin either).
-                let below = |value: f32, limit: f32| limit >= 1.0 || value <= limit * scale;
-                let noisy_still = rule.max_noise_residual < NOISE_RESIDUAL_OFF
-                    && self.trend.compensable.value() < rule.noise_compensable
-                    && self.trend.residual.value() > rule.max_noise_residual * scale;
-                let layered = self.trend.seen
-                    && self.trend.camera_motion.value() <= rule.max_camera_motion * scale
-                    && self.trend.compensable.value() <= rule.max_compensable * scale
-                    && self.trend.still_fraction.value() * scale >= rule.min_still
-                    && below(self.trend.repeat_share.value(), rule.max_repeat_share)
-                    && below(self.trend.static_fraction.value(), rule.max_static)
-                    && (rule.max_camera_jitter >= CAMERA_JITTER_OFF
-                        || self
-                            .trend
-                            .camera_jitter
-                            .is_some_and(|jitter| jitter <= rule.max_camera_jitter * scale))
-                    && !noisy_still
-                    && (rule.max_inheritance_loss >= INHERITANCE_LOSS_OFF
-                        || self
-                            .inheritance_loss
-                            .is_some_and(|loss| loss <= rule.max_inheritance_loss * scale))
-                    && (rule.min_quantizer <= 0.0
-                        || self
-                            .quantizer_trend
-                            .is_none_or(|q| q * scale >= rule.min_quantizer));
-                if !layered {
-                    1
-                } else if self.layers < MAX_TEMPORAL_LAYERS || self.deep_allowed(rule) {
-                    self.layers
-                } else {
-                    2
-                }
-            }
+    /// The patterns (in layers) a mini-GOP starting now may take: the
+    /// stream's own for a fixed structure, flat while held flat, else any
+    /// up to the stream's layers (an adaptive structure keeps its
+    /// signalling whichever it codes).
+    #[must_use]
+    pub fn legal_patterns(&self) -> std::ops::RangeInclusive<u8> {
+        match (self.adaptive, self.hold_flat) {
+            (false, _) => self.layers..=self.layers,
+            (true, true) => 1..=1,
+            (true, false) => 1..=self.layers,
         }
     }
 
-    /// Whether a layered mini-GOP takes the full three-layer pattern:
-    /// staying L1T3 uses the limit, switching to it needs the entry margin
-    /// (`AdaptiveRule::enter_ratio`).
-    fn deep_allowed(&self, rule: AdaptiveRule) -> bool {
-        let scale = if self.pattern_layers < MAX_TEMPORAL_LAYERS {
-            rule.enter_ratio
+    /// Layers of the mini-GOP last committed (`next`).
+    #[must_use]
+    pub fn current_pattern(&self) -> u8 {
+        self.pattern_layers
+    }
+
+    /// Layers of the stream (its signalling and temporal ids).
+    #[must_use]
+    pub fn stream_layers(&self) -> u8 {
+        self.layers
+    }
+
+    /// The pattern the next mini-GOP takes: `pattern` layers (one of
+    /// [`Self::legal_patterns`]) for the next mini-GOP only, or the
+    /// configured one (`None`). Set before its first frame's
+    /// [`Self::peek`], so that its plan and its commit agree.
+    pub fn choose_next_pattern(&mut self, pattern: Option<u8>) {
+        debug_assert!(pattern.is_none_or(|p| self.legal_patterns().contains(&p)));
+        self.chosen_pattern = pattern;
+    }
+
+    /// The stretch so far, as plain facts for the rate controller that
+    /// chooses the structure (`RateControl::plan_structure`).
+    #[must_use]
+    pub fn stretch_facts(&self) -> crate::rate_control::api::StretchFacts {
+        let trend = &self.trend;
+        crate::rate_control::api::StretchFacts {
+            camera_motion: trend.camera_motion.known(),
+            compensable_share: trend.compensable.known(),
+            static_share: trend.static_fraction.known(),
+            still_share: trend.still_fraction.known(),
+            repeat_share: trend.repeat_share.known(),
+            camera_jitter: trend.camera_jitter,
+            inheritance_loss: self.inheritance_loss,
+        }
+    }
+
+    /// The pattern of the next mini-GOP: the one chosen for it, else the
+    /// configured one.
+    fn choose_pattern(&self) -> u8 {
+        self.chosen_pattern
+            .unwrap_or_else(|| self.configured_pattern())
+    }
+
+    /// The pattern a mini-GOP takes where nothing chooses it, a stream
+    /// without rate control: flat (with its cadence) for a chosen structure,
+    /// a fixed structure's own layers (an explicit temporal layer count).
+    /// Without a rate controller there is no budget, forecast or kept-bit
+    /// history for a choice to read, and fixed L1T3 measured worse than flat.
+    #[must_use]
+    pub fn configured_pattern(&self) -> u8 {
+        *self.legal_patterns().start()
+    }
+
+    /// The pattern a stream under rate control codes where its controller
+    /// leaves the choice to the encoder (not a decision point, or an answer
+    /// outside the options): the current pattern while it stays legal, flat
+    /// from a restart (the key's own section: a layered key section raised
+    /// the start-up quantizer, docs/handoff/layer-decision-model.md "Closed
+    /// loop"). A fixed structure's own pattern.
+    #[must_use]
+    pub fn continued_pattern(&self, restart: bool) -> u8 {
+        let legal = self.legal_patterns();
+        if !self.adaptive {
+            self.layers
+        } else if restart || !legal.contains(&self.pattern_layers) {
+            *legal.start()
         } else {
-            1.0
-        };
-        rule.deep_max_camera_motion >= CAMERA_MOTION_OFF
-            || self.trend.camera_motion.value() <= rule.deep_max_camera_motion * scale
+            self.pattern_layers
+        }
     }
 
     /// Entry `position` of the current pattern, with its top layer labelled
@@ -528,8 +498,18 @@ impl TemporalStructure {
         pattern_entry(self.pattern_layers, self.layers, position)
     }
 
+    /// The pattern the next frame codes in: at a mini-GOP start the one
+    /// chosen for it (staged by the rate controller), else the current one.
+    fn next_pattern(&self) -> u8 {
+        if self.position == 0 {
+            self.choose_pattern()
+        } else {
+            self.pattern_layers
+        }
+    }
+
     fn period(&self) -> usize {
-        PATTERNS[usize::from(self.pattern_layers - 1)].len()
+        PATTERNS[usize::from(self.next_pattern() - 1)].len()
     }
 
     /// Whether the next inter frame may be skipped without disturbing the
@@ -552,9 +532,13 @@ impl TemporalStructure {
             .count() as u32
     }
 
+    /// Whether the frame at `position` of the next frame's pattern is
+    /// droppable: the staged pattern's at a mini-GOP start, so the drop
+    /// controller and the coding agree across a switch.
     fn droppable_at(&self, position: usize) -> bool {
-        let entry = PATTERNS[usize::from(self.pattern_layers - 1)][position % self.period()];
-        self.pattern_layers == 1 || entry.layer + 1 == self.pattern_layers
+        let pattern = self.next_pattern();
+        let entry = PATTERNS[usize::from(pattern - 1)][position % self.period()];
+        pattern == 1 || entry.layer + 1 == pattern
     }
 
     /// Skip the next frame without coding it. A layered mini-GOP keeps the
@@ -616,6 +600,7 @@ impl TemporalStructure {
                 entry.refresh
             },
             secondary: None,
+            context: ContextLink::PRIMARY,
         }
     }
 
@@ -629,6 +614,7 @@ impl TemporalStructure {
         }
         if self.position == 0 {
             self.pattern_layers = self.choose_pattern();
+            self.chosen_pattern = None;
         }
         for (slot, frame) in self.slot_frame.iter_mut().enumerate() {
             if references.refresh.contains(slot) {
@@ -641,7 +627,7 @@ impl TemporalStructure {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -733,418 +719,58 @@ mod tests {
         }
     }
 
-    #[test]
-    fn adaptive_structure_switches_only_at_t0() {
-        let rule = AdaptiveRule {
-            max_camera_motion: 1.0,
-            max_compensable: 0.5,
-            min_still: 0.0,
-            max_repeat_share: 1.0,
-            max_static: 1.0,
-            max_camera_jitter: CAMERA_JITTER_OFF,
-            max_noise_residual: NOISE_RESIDUAL_OFF,
-            max_inheritance_loss: INHERITANCE_LOSS_OFF,
-            noise_compensable: 0.0,
-            enter_ratio: 0.9,
-            min_quantizer: 0.0,
-            deep_max_camera_motion: CAMERA_MOTION_OFF,
-        };
-        let still = MotionSignal {
-            camera_motion: 0.0,
-            compensable: Some(0.1),
-            still_fraction: 0.0,
-            repeat: None,
-            static_fraction: None,
-            residual: None,
-        };
-        let panning = MotionSignal {
-            camera_motion: 8.0,
-            compensable: Some(0.9),
-            still_fraction: 0.0,
-            repeat: None,
-            static_fraction: None,
-            residual: None,
-        };
-        let mut s = TemporalStructure::adaptive(3, rule);
-        let mut layers = Vec::new();
-        for i in 0..24u64 {
-            let r = s.next(i, i == 0);
-            layers.push(r.position.layer);
-            // A frame never references a later-refreshed slot's frame.
-            assert!(r.reference.distance >= 1);
-            s.observe(if i < 10 { still } else { panning });
-        }
-        // The key is flat (no trend yet); layered from the next T0 while
-        // still, flat again once the pan has moved the trend; changes
-        // happen at T0 frames only.
-        assert_eq!(layers[..9], [0, 0, 2, 1, 2, 0, 2, 1, 2]);
-        assert!(layers[20..].iter().all(|&l| l == 0));
-    }
-
-    #[test]
-    fn moving_cameras_take_l1t2_and_still_ones_l1t3() {
-        let rule = AdaptiveRule {
-            max_camera_motion: 16.0,
-            max_compensable: 1.0,
-            min_still: 0.0,
-            max_repeat_share: 1.0,
-            max_static: 1.0,
-            max_camera_jitter: CAMERA_JITTER_OFF,
-            max_noise_residual: NOISE_RESIDUAL_OFF,
-            max_inheritance_loss: INHERITANCE_LOSS_OFF,
-            noise_compensable: 0.0,
-            enter_ratio: 0.9,
-            min_quantizer: 0.0,
-            deep_max_camera_motion: 1.0,
-        };
-        let layers_with_camera = |camera_motion: f32| {
-            let mut s = TemporalStructure::adaptive(3, rule);
-            let mut layers = Vec::new();
-            for i in 0..13u64 {
+    /// Codes `frames` frames of an adaptive three-layer stream (a key at 0),
+    /// choosing `chosen(index)` at each mini-GOP start; each frame's layer.
+    fn chosen_layers(
+        frames: u64,
+        chosen: impl Fn(u64) -> u8,
+        hold: impl Fn(u64) -> bool,
+    ) -> Vec<u8> {
+        let mut s = TemporalStructure::adaptive(3);
+        (0..frames)
+            .map(|i| {
+                s.set_hold_flat(hold(i));
+                if s.at_mini_gop_start(i == 0) {
+                    let legal = s.legal_patterns();
+                    s.choose_next_pattern(Some(chosen(i).clamp(*legal.start(), *legal.end())));
+                }
                 let r = s.next(i, i == 0);
-                layers.push(r.position.layer);
-                s.observe(MotionSignal {
-                    camera_motion,
-                    compensable: Some(0.3),
-                    still_fraction: 0.0,
-                    repeat: None,
-                    static_fraction: None,
-                    residual: None,
-                });
-            }
-            layers
-        };
-        // A still camera: the full pattern; a panning one: L1T2, its leaf
-        // labelled as the stream's top layer.
-        assert_eq!(layers_with_camera(0.2)[1..9], [0, 2, 1, 2, 0, 2, 1, 2]);
-        assert_eq!(layers_with_camera(4.0)[1..9], [0, 2, 0, 2, 0, 2, 0, 2]);
+                assert!(r.reference.distance >= 1);
+                r.position.layer
+            })
+            .collect()
     }
 
     #[test]
-    fn high_rates_keep_still_scenes_flat() {
-        let rule = AdaptiveRule {
-            max_camera_motion: 1.0,
-            max_compensable: 0.5,
-            min_still: 0.0,
-            max_repeat_share: 1.0,
-            max_static: 1.0,
-            max_camera_jitter: CAMERA_JITTER_OFF,
-            max_noise_residual: NOISE_RESIDUAL_OFF,
-            max_inheritance_loss: INHERITANCE_LOSS_OFF,
-            noise_compensable: 0.0,
-            enter_ratio: 0.9,
-            min_quantizer: 0.5,
-            deep_max_camera_motion: CAMERA_MOTION_OFF,
-        };
-        let still = MotionSignal {
-            camera_motion: 0.0,
-            compensable: Some(0.1),
-            still_fraction: 0.0,
-            repeat: None,
-            static_fraction: None,
-            residual: None,
-        };
-        // A still scene layers at a coarse quantizer and stays flat at a fine one.
-        for (quantizer, layered) in [(0.8, true), (0.2, false)] {
-            let mut s = TemporalStructure::adaptive(3, rule);
-            let mut layers = Vec::new();
-            for i in 0..12u64 {
-                layers.push(s.next(i, i == 0).position.layer);
-                s.observe(still);
-                s.observe_quantizer(quantizer);
-            }
-            assert_eq!(
-                layers.iter().any(|&l| l > 0),
-                layered,
-                "quantizer {quantizer}"
-            );
-        }
+    fn a_chosen_structure_switches_only_at_t0() {
+        // L1T3 asked from frame 1 on, flat from frame 10: a layered
+        // mini-GOP finishes before the next pattern starts.
+        let layers = chosen_layers(16, |i| if (1..10).contains(&i) { 3 } else { 1 }, |_| false);
+        assert_eq!(layers[..9], [0, 0, 2, 1, 2, 0, 2, 1, 2]);
+        assert_eq!(layers[9..13], [0, 2, 1, 2]);
+        assert!(layers[13..].iter().all(|&l| l == 0));
     }
 
     #[test]
-    fn noisy_still_scenes_stay_flat() {
-        let rule = AdaptiveRule {
-            max_camera_motion: 16.0,
-            max_compensable: 1.0,
-            min_still: 0.0,
-            max_repeat_share: 1.0,
-            max_static: 1.0,
-            max_camera_jitter: CAMERA_JITTER_OFF,
-            max_noise_residual: 1.8,
-            max_inheritance_loss: INHERITANCE_LOSS_OFF,
-            noise_compensable: 0.2,
-            enter_ratio: 0.9,
-            min_quantizer: 0.0,
-            deep_max_camera_motion: CAMERA_MOTION_OFF,
-        };
-        let layered_after = |compensable: f32, residual: f32| {
-            let mut s = TemporalStructure::adaptive(3, rule);
-            let mut layers = Vec::new();
-            for i in 0..12u64 {
-                layers.push(s.next(i, i == 0).position.layer);
-                s.observe(MotionSignal {
-                    camera_motion: 0.0,
-                    compensable: Some(compensable),
-                    still_fraction: 0.0,
-                    repeat: None,
-                    static_fraction: Some(0.3),
-                    residual: Some(residual),
-                });
-            }
-            layers[8..].iter().any(|&l| l > 0)
-        };
-        // Large uncompensable residual: temporal noise, kept flat.
-        assert!(!layered_after(0.05, 2.5));
-        // A quieter still scene, and moving content with the same residual.
-        assert!(layered_after(0.05, 1.3));
-        assert!(layered_after(0.6, 2.5));
+    fn a_held_structure_turns_flat_after_its_mini_gop() {
+        // Held from the middle of the second mini-GOP (frames 5-8).
+        let layers = chosen_layers(16, |i| if i == 0 { 1 } else { 3 }, |i| i >= 6);
+        assert_eq!(layers[..9], [0, 0, 2, 1, 2, 0, 2, 1, 2]);
+        assert!(layers[9..].iter().all(|&l| l == 0));
     }
 
     #[test]
-    fn scenes_that_do_not_inherit_or_are_unmeasured_stay_flat() {
-        let rule = AdaptiveRule {
-            max_camera_motion: 1.0,
-            max_compensable: 0.5,
-            min_still: 0.0,
-            max_repeat_share: 1.0,
-            max_static: 1.0,
-            max_camera_jitter: CAMERA_JITTER_OFF,
-            max_noise_residual: NOISE_RESIDUAL_OFF,
-            max_inheritance_loss: 0.16,
-            noise_compensable: 0.0,
-            enter_ratio: 0.9,
-            min_quantizer: 0.0,
-            deep_max_camera_motion: CAMERA_MOTION_OFF,
-        };
-        let still = MotionSignal {
-            camera_motion: 0.0,
-            compensable: Some(0.0),
-            still_fraction: 1.0,
-            static_fraction: None,
-            repeat: None,
-            residual: None,
-        };
-        let mut s = TemporalStructure::adaptive(3, rule);
-        let mut index = 0;
-        let mut mini_gop = |s: &mut TemporalStructure| {
-            let layers = s.next(index, index == 0).position.layers;
-            s.observe(still);
-            index += 1;
-            for _ in 1..s.period() {
-                s.next(index, false);
-                s.observe(still);
-                index += 1;
-            }
-            layers
-        };
-        // Still, but nothing measured yet: flat.
-        assert_eq!(mini_gop(&mut s), 1);
-        assert_eq!(mini_gop(&mut s), 1);
-        // The frames inherit: layered from the next mini-GOP on.
-        s.observe_inheritance(Some(0.05));
-        assert_eq!(mini_gop(&mut s), 3);
-        // Inside the limit but not inside the entry margin: stays layered.
-        s.observe_inheritance(Some(0.15));
-        assert_eq!(mini_gop(&mut s), 3);
-        // They stop inheriting (noise): flat again, and 0.15 no longer enters.
-        s.observe_inheritance(Some(0.4));
-        assert_eq!(mini_gop(&mut s), 1);
-        s.observe_inheritance(Some(0.15));
-        assert_eq!(mini_gop(&mut s), 1);
-    }
-
-    #[test]
-    fn held_adaptive_structure_turns_flat_after_its_mini_gop() {
-        let rule = AdaptiveRule {
-            max_camera_motion: 1.0,
-            max_compensable: 0.5,
-            min_still: 0.0,
-            max_repeat_share: 1.0,
-            max_static: 1.0,
-            max_camera_jitter: CAMERA_JITTER_OFF,
-            max_noise_residual: NOISE_RESIDUAL_OFF,
-            max_inheritance_loss: INHERITANCE_LOSS_OFF,
-            noise_compensable: 0.0,
-            enter_ratio: 0.9,
-            min_quantizer: 0.0,
-            deep_max_camera_motion: CAMERA_MOTION_OFF,
-        };
-        let still = MotionSignal {
-            camera_motion: 0.0,
-            compensable: Some(0.1),
-            still_fraction: 0.0,
-            repeat: None,
-            static_fraction: None,
-            residual: None,
-        };
-        let mut s = TemporalStructure::adaptive(3, rule);
-        let mut flat = Vec::new();
-        for i in 0..16u64 {
-            // Held from the middle of the second mini-GOP (frames 5-8).
-            s.set_hold_flat(i >= 6);
-            let r = s.next(i, i == 0);
-            flat.push(r.position.layers == 1);
-            s.observe(still);
-        }
-        // The layered mini-GOP in progress finishes; flat from the next T0.
-        assert_eq!(
-            flat[..9],
-            [true, false, false, false, false, false, false, false, false]
-        );
-        assert!(flat[9..].iter().all(|&f| f));
-    }
-
-    #[test]
-    fn adaptive_hysteresis_holds_borderline_scenes() {
-        let rule = AdaptiveRule {
-            max_camera_motion: 2.0,
-            max_compensable: 0.68,
-            min_still: 0.0,
-            max_repeat_share: 1.0,
-            max_static: 1.0,
-            max_camera_jitter: CAMERA_JITTER_OFF,
-            max_noise_residual: NOISE_RESIDUAL_OFF,
-            max_inheritance_loss: INHERITANCE_LOSS_OFF,
-            noise_compensable: 0.0,
-            enter_ratio: 0.9,
-            min_quantizer: 0.0,
-            deep_max_camera_motion: CAMERA_MOTION_OFF,
-        };
-        let signal = |compensable| MotionSignal {
-            camera_motion: 0.0,
-            compensable: Some(compensable),
-            still_fraction: 0.0,
-            repeat: None,
-            static_fraction: None,
-            residual: None,
-        };
-        // Between the enter (0.612) and stay (0.68) limits: a flat stream
-        // stays flat, a layered one stays layered.
-        let mut flat = TemporalStructure::adaptive(3, rule);
-        flat.observe(signal(0.65));
-        assert_eq!(flat.choose_pattern(), 1);
-        let mut layered = TemporalStructure::adaptive(3, rule);
-        layered.observe(signal(0.3));
-        layered.next(0, true);
-        layered.next(1, false);
-        assert_eq!(layered.pattern_layers, 3);
-        for _ in 0..40 {
-            layered.observe(signal(0.65));
-        }
-        assert_eq!(layered.choose_pattern(), 3);
-    }
-
-    #[test]
-    fn adaptive_layers_only_still_scenes_when_gated() {
-        let rule = AdaptiveRule {
-            max_camera_motion: 2.0,
-            max_compensable: 0.68,
-            min_still: 0.5,
-            max_repeat_share: 1.0,
-            max_static: 1.0,
-            max_camera_jitter: CAMERA_JITTER_OFF,
-            max_noise_residual: NOISE_RESIDUAL_OFF,
-            max_inheritance_loss: INHERITANCE_LOSS_OFF,
-            noise_compensable: 0.0,
-            enter_ratio: 0.9,
-            min_quantizer: 0.0,
-            deep_max_camera_motion: CAMERA_MOTION_OFF,
-        };
-        // A fixed camera over a crowd: little compensable motion on
-        // average, but few still blocks.
-        let crowd = MotionSignal {
-            camera_motion: 0.0,
-            compensable: Some(0.3),
-            still_fraction: 0.3,
-            repeat: None,
-            static_fraction: None,
-            residual: None,
-        };
-        let mut s = TemporalStructure::adaptive(2, rule);
-        s.observe(crowd);
-        assert_eq!(s.choose_pattern(), 1);
-        s.observe(MotionSignal {
-            still_fraction: 0.9,
-            ..crowd
-        });
-        // The running average (0.36) is still below the minimum.
-        assert_eq!(s.choose_pattern(), 1);
-        for _ in 0..40 {
-            s.observe(MotionSignal {
-                still_fraction: 0.9,
-                ..crowd
-            });
-        }
-        assert_eq!(s.choose_pattern(), 2);
-    }
-
-    #[test]
-    fn adaptive_keeps_repeating_static_and_shaking_sources_flat() {
-        let rule = AdaptiveRule {
-            max_camera_motion: f32::INFINITY,
-            max_compensable: 1.0,
-            min_still: 0.0,
-            max_repeat_share: 0.25,
-            max_static: 0.7,
-            max_camera_jitter: 2.0,
-            max_noise_residual: NOISE_RESIDUAL_OFF,
-            max_inheritance_loss: INHERITANCE_LOSS_OFF,
-            noise_compensable: 0.0,
-            enter_ratio: 0.9,
-            min_quantizer: 0.0,
-            deep_max_camera_motion: CAMERA_MOTION_OFF,
-        };
-        // A handheld camera: much compensable motion, few still blocks.
-        let handheld = MotionSignal {
-            camera_motion: 10.0,
-            compensable: Some(0.85),
-            still_fraction: 0.05,
-            repeat: Some(false),
-            static_fraction: Some(0.2),
-            residual: None,
-        };
-        let mut s = TemporalStructure::adaptive(3, rule);
-        s.observe(handheld);
-        // No jitter measured yet: flat until two distance-1 frames two
-        // apart have been seen.
-        assert_eq!(s.choose_pattern(), 1);
-        s.observe(handheld);
-        s.observe(handheld);
-        assert_eq!(s.choose_pattern(), 3);
-        // Every other input repeated: the trend settles near one half.
-        for frame in 0..40 {
-            s.observe(MotionSignal {
-                repeat: Some(frame % 2 == 0),
-                ..handheld
-            });
-        }
-        assert_eq!(s.choose_pattern(), 1);
-        // A mostly static scene stays flat too.
-        let mut s = TemporalStructure::adaptive(3, rule);
-        for _ in 0..3 {
-            s.observe(MotionSignal {
-                static_fraction: Some(0.9),
-                ..handheld
-            });
-        }
-        assert_eq!(s.choose_pattern(), 1);
-        // A shaking camera stays flat: camera motion alternating 4 and 10
-        // samples per frame between distance-1 frames two apart.
-        let mut s = TemporalStructure::adaptive(3, rule);
-        for frame in 0..40 {
-            s.observe(MotionSignal {
-                camera_motion: if frame % 4 < 2 { 4.0 } else { 10.0 },
-                ..handheld
-            });
-        }
-        assert_eq!(s.choose_pattern(), 1);
-        // Undetected (None) leaves the trend as it is.
-        s.observe(MotionSignal {
-            repeat: None,
-            static_fraction: None,
-            ..handheld
-        });
-        assert_eq!(s.choose_pattern(), 1);
+    fn without_a_choice_an_adaptive_stream_codes_flat_and_a_fixed_one_its_layers() {
+        let mut adaptive = TemporalStructure::adaptive(3);
+        let mut fixed = TemporalStructure::new(3);
+        let flat: Vec<u8> = (0..8)
+            .map(|i| adaptive.next(i, i == 0).position.layer)
+            .collect();
+        let layered: Vec<u8> = (0..8)
+            .map(|i| fixed.next(i, i == 0).position.layer)
+            .collect();
+        assert!(flat.iter().all(|&l| l == 0));
+        assert_eq!(layered, [0, 2, 1, 2, 0, 2, 1, 2]);
     }
 
     #[test]
@@ -1162,22 +788,19 @@ mod tests {
         let far = MotionSignal {
             camera_motion: 0.0,
             compensable: None,
-            still_fraction: 0.5,
+            still_fraction: Some(0.5),
             repeat: None,
             static_fraction: None,
-            residual: None,
         };
         let near = MotionSignal {
             compensable: Some(0.8),
             static_fraction: Some(0.6),
-            residual: Some(2.0),
             ..far
         };
         let mut s = TemporalStructure::new(1);
         s.observe(far);
         s.observe(near);
-        assert_eq!(s.trend.compensable.value(), 0.8);
-        assert_eq!(s.trend.static_fraction.value(), 0.6);
-        assert_eq!(s.trend.residual.value(), 2.0);
+        assert_eq!(s.trend.compensable.known(), Some(0.8));
+        assert_eq!(s.trend.static_fraction.known(), Some(0.6));
     }
 }

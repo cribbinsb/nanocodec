@@ -21,8 +21,7 @@
 #    panic guard works) and copied beside it (libnanocodec.a, libnanocodec.so).
 #
 # PGO changes code layout, inlining and branch order only: streams are
-# byte-identical to the plain release build (chart_refresh checks every
-# timed stream against the scan's bytes; a release checks every shipped
+# byte-identical to the plain release build (a release checks every shipped
 # preset with preset_identity.py). Extra RUSTFLAGS and NC_BUILD_COMMIT
 # pass through (RUSTFLAGS joined to the workspace's .cargo/config.toml flags). Env:
 # PGO_TRAINING_SET and PGO_CLIP_DIR (above; tools/release/release.py), else

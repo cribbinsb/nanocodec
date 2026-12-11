@@ -27,6 +27,7 @@ import statistics
 from pathlib import Path
 
 import report
+from nceval import buildinfo  # importable once report has put eval/ on the path
 
 DEFAULT_DAYS = Path.home() / "nanocodec-data" / "bench" / "bp4-prep" / "history" / "days-bp4.json"
 #: The earlier history page's captions (per day: summary, structural landings, per-codec
@@ -148,15 +149,40 @@ def by_day(families: dict, listed: set[str]) -> dict[tuple[str, str], dict[str, 
     return days
 
 
-def frame(day: str, rows: dict[str, dict], build: dict, captions: dict, finite) -> dict:
-    """One day's frame at one key interval."""
+def versions(report: dict) -> dict[str, str]:
+    """Each of our builds' version ("nanocodec X.Y.Z") by its full commit, from the report's
+    provenance (every day's build is one of its encoders: tools/bench/history_stage.py)."""
+    found = {}
+    for name, encoder in (dig(report, "provenance", "encoders") or {}).items():
+        version = buildinfo.version_name(encoder.get("version") or "")
+        if (name == OWN_BINARY or name.startswith(OWN_PREFIX)) and version and encoder.get("commit"):
+            found[encoder["commit"]] = version
+    return found
+
+
+def version_of(commit: str, known: dict[str, str]) -> str | None:
+    """The version of the build at `commit` (full, or abbreviated where only that is
+    recorded): an exact match, else the one commit it abbreviates; None when no build or
+    more than one matches (the page then says "version not recorded")."""
+    if commit in known:
+        return known[commit]
+    matches = [version for full, version in known.items() if full.startswith(commit)]
+    return matches[0] if commit and len(matches) == 1 else None
+
+
+def frame(day: str, rows: dict[str, dict], build: dict, captions: dict, finite,
+          known: dict[str, str]) -> dict:
+    """One day's frame at one key interval; `known`: versions by full commit (a frame whose build
+    has none recorded has no version, and the page says "version not recorded")."""
     rungs: dict[str, list[str]] = {}
     for key in rows:
         codec, _, preset = key.partition("@")
         rungs.setdefault(codec, []).append(preset)
+    version = version_of(build.get("full") or build["commit"], known)
     return {
         "id": day, "label": build.get("label", day), "tick": day[5:],
-        "commit": build["commit"][:COMMIT_SHOWN], "codecs": sorted(rungs),
+        "commit": build["commit"][:COMMIT_SHOWN], **({"version": version} if version else {}),
+        "codecs": sorted(rungs),
         "rungs": rungs, "caption": list(build.get("caption") or [])
         + list((captions.get(day) or {}).get("structural") or []),
         "view": finite({"clips": max(r["clips"] for r in rows.values()),
@@ -184,13 +210,14 @@ def machine_view(report: dict, machine: str, builds: dict[str, dict], captions: 
     # The benchmark build is a day's build like the others (the newest the history coded):
     # labelled by its day, with what it is in the caption.
     benchmark = {"commit": own.get("commit") or "", "caption": [BENCHMARK_CAPTION]}
-    series = {key: [frame(day, rows, builds.get(day, benchmark), captions, finite)
+    known = versions(report)
+    series = {key: [frame(day, rows, builds.get(day, benchmark), captions, finite, known)
                     for (variant, day), rows in sorted(by_day(families, set(builds)).items(),
                                                        key=lambda item: item[0][1])
                     if variant == key]
               for key in KEYS}
     return {
-        "source": str(source), "procedure": dig(report, "provenance", "procedure", "report"),
+        "source": source.name, "procedure": dig(report, "provenance", "procedure", "report"),
         "view_clips": body["view_clips"], "common_clips": body["common_clips"],
         "zero_line": body["zero_line"], "series": series,
         "references": references(families, describe, finite),
@@ -232,7 +259,7 @@ def history_data(reports: Path, days_path: Path, captions_path: Path, machines: 
         path = report_path(reports, REPORT_NAME, machine)
         report = read_json(path)
         if report is None:
-            missing.append(str(path))
+            missing.append(path.name)  # published: the file name, never a local path
             continue
         full = read_json(report_path(reports, FULL_REPORT, machine))
         check = full and tracking_check(report["series"][machine], full["series"][machine])

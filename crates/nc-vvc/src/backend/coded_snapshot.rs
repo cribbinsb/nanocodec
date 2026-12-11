@@ -2,6 +2,8 @@
 //! it can be undone and priced: the shared core of the whole-CU trials
 //! (`cu_trial.rs`, `CodecBackend::begin_cu_trial`) and the partition
 //! search's node trials (`node_trial.rs`, `CodecBackend::begin_node_trial`).
+//! The trial stack over it is the engine's (`nc_encoder::snapshot_trials`,
+//! as HEVC's `backend/coded_snapshot.rs` over its own coded state).
 //!
 //! A snapshot notes everything coding the rectangle's CUs changes: its
 //! reconstruction in all planes, its motion-grid cells with the history
@@ -22,6 +24,7 @@
 
 use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::Block;
+use nc_encoder::snapshot_trials::{NodeTrials, SnapshotTrials};
 use nc_encoder::trial_pixels::TrialPixels;
 
 use super::VvcBackend;
@@ -34,7 +37,7 @@ use crate::syntax;
 
 /// The coded state of one rectangle (buffers reused snapshot to snapshot).
 #[derive(Debug, Default)]
-pub(super) struct CodedSnapshot {
+pub struct CodedSnapshot {
     block: Option<Block>,
     pixels: TrialPixels,
     grid: CuSnapshot,
@@ -59,19 +62,6 @@ impl CodedSnapshot {
     pub(super) fn items(&self) -> usize {
         self.items
     }
-
-    /// Move the current winner's syntax aside before undoing it.
-    pub(super) fn keep_items(&mut self, items: &mut Vec<syntax::Item>) {
-        debug_assert!(self.added_items.is_empty());
-        self.added_items.extend(items.drain(self.items..));
-    }
-
-    /// Note only `block` and the number of `items` recorded: what a
-    /// priced-only trial needs (`CodecBackend::begin_node_pricing`).
-    pub(super) fn mark(&mut self, block: &Block, items: usize) {
-        self.block = Some(*block);
-        self.items = items;
-    }
 }
 
 /// `(x, y, width, height)` of `block` in `plane` (4:2:0).
@@ -85,22 +75,26 @@ pub(super) fn plane_rect(plane: PlaneIndex, block: &Block) -> (usize, usize, usi
     )
 }
 
-impl VvcBackend {
-    /// Note the block-QP map's cells over `block` (none without block QP).
-    fn save_qp_cells(&self, block: &Block, saved: &mut Vec<u8>) {
-        match self.block_qp.as_ref() {
-            Some(block_qp) => block_qp.map.save(block, saved),
-            None => saved.clear(),
-        }
+impl SnapshotTrials for VvcBackend {
+    type Snapshot = CodedSnapshot;
+
+    fn node_trials(&mut self) -> &mut NodeTrials<CodedSnapshot> {
+        &mut self.node_trials
     }
 
-    /// Note the coded state of `block` (inside the picture) in `snapshot`.
-    pub(super) fn save_coded(
-        &mut self,
-        block: &Block,
-        recon: &Picture,
-        snapshot: &mut CodedSnapshot,
-    ) {
+    fn mark_coded(&self, block: &Block, snapshot: &mut CodedSnapshot) {
+        snapshot.block = Some(*block);
+        snapshot.items = self.items.len();
+    }
+
+    /// The kept syntax is moved, not copied: `save_coded_after` leaves it
+    /// as the live tail of the items until the kept coding is undone.
+    fn set_kept_aside(&mut self, kept: &mut CodedSnapshot) {
+        debug_assert!(kept.added_items.is_empty());
+        kept.added_items.extend(self.items.drain(kept.items..));
+    }
+
+    fn save_coded(&mut self, block: &Block, recon: &Picture, snapshot: &mut CodedSnapshot) {
         snapshot.pixels.save(
             &self.dsp,
             recon,
@@ -119,10 +113,7 @@ impl VvcBackend {
         self.cached_luma = None;
     }
 
-    /// Note the coded state of `before`'s rectangle as coded since
-    /// `before` was taken in `snapshot`, so that [`Self::restore_coded`]
-    /// can put this coding back after others were tried.
-    pub(super) fn save_coded_after(
+    fn save_coded_after(
         &self,
         before: &CodedSnapshot,
         recon: &Picture,
@@ -145,8 +136,7 @@ impl VvcBackend {
         snapshot.inter_intra = Some(self.inter_intra_search);
     }
 
-    /// Put back the coded state `snapshot` noted.
-    pub(super) fn restore_coded(&mut self, recon: &mut Picture, snapshot: &mut CodedSnapshot) {
+    fn restore_coded(&mut self, recon: &mut Picture, snapshot: &mut CodedSnapshot) {
         let block = snapshot.block();
         snapshot.pixels.restore(
             &self.dsp,
@@ -165,6 +155,16 @@ impl VvcBackend {
             self.inter_intra_search = search;
         }
         self.cached_luma = None;
+    }
+}
+
+impl VvcBackend {
+    /// Note the block-QP map's cells over `block` (none without block QP).
+    fn save_qp_cells(&self, block: &Block, saved: &mut Vec<u8>) {
+        match self.block_qp.as_ref() {
+            Some(block_qp) => block_qp.map.save(block, saved),
+            None => saved.clear(),
+        }
     }
 
     /// The price of `block` as coded by the items from index `first` on.

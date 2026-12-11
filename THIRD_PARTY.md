@@ -301,6 +301,17 @@ uses the separate strong and normal schedules of OpenH264's
 and combined beta test of `codec/common/x86/deblock.asm` as guides. The
 Rust byte-lane implementation also supports mixed boundary strengths.
 
+The engine's skip test (`crates/nc-encoder/src/encoder/static_skip.rs`,
+`static_test.rs`) follows the flow of openh264's `P_Skip` decision
+(`WelsMdInterJudgePskip`, `WelsMdPSkipEnc`, `WelsTryPYskip`, `WelsTryPUVskip`
+in `codec/encoder/core/src/svc_base_layer_md.cpp` and `svc_encode_mb.cpp`):
+the block is tested first, at the vector its skip syntax predicts, on the
+codec's real prediction at that vector, with SAD levels before a transform
+level, and an accepted block's prediction is its reconstruction. An idea
+guide only: the gates, the bounds (multiples of each codec's dead zones) and
+the transform level (a 4x4 Hadamard of the 2:1 downscaled residual, one
+kernel for six codecs) are our own.
+
 ## libavc — Apache-2.0
 
 Copyright (C) 2015 The Android Open Source Project.
@@ -919,6 +930,12 @@ The encoder and decoder algorithms remain in the nanocodec Rust crates.
 Copyright (c) 2010 The WebM Project authors. All rights reserved.
 Source: https://github.com/webmproject/libvpx, v1.16.0,
 commit `1024874c5919305883187e2953de8fcb4c3d7fa6`.
+
+The shared RTC controller (`crates/nc-encoder/src/rate_control/rtc.rs`)
+uses ideas from `vp9/encoder/vp9_ratectrl.c` (buffer-based targets and
+per-class rate correction) and `vp9/encoder/vp9_svc_layercontext.c`
+(exclusive temporal frame budgets). Its sample-step predictor and credit
+accounting are independent Rust implementations.
 
 `crates/nc-dsp/src/diff/packed_sse.rs` uses the 4×4 byte absolute
 difference and dot-product sequence from

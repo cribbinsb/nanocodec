@@ -254,14 +254,18 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
             opt(
                 "--temporal-layers",
                 "1|2|3",
-                "Hierarchical-P temporal layers; the top layer is droppable. Not with \
-                 --scalability.",
+                "Exactly this many hierarchical-P temporal layers on every frame: 1 flat, 2 \
+                 L1T2, 3 L1T3 (`layers.count=N layers.adaptive=0`); the top layer is \
+                 droppable. Without it (or --scalability) the preset's own structure applies, \
+                 which may be adaptive layering. A `--param`/`--params` setting of \
+                 `layers.count` or `layers.adaptive` wins over it. Not with --scalability.",
             ),
             opt(
                 "--scalability",
                 "LxTy[_KEY]",
                 "Scalability mode L1T1..L3T3: spatial layers (L2, L3: 2:1 steps) and temporal \
-                 layers in one stream; `_KEY` codes K-SVC.",
+                 layers in one stream; `_KEY` codes K-SVC. Its temporal count is exact, as \
+                 --temporal-layers N (L2T1: flat spatial layers).",
             ),
         ],
     },
@@ -388,12 +392,32 @@ const ENCODE_DEVELOPER_GROUPS: &[GroupDoc] = &[GroupDoc {
         opt(
             "--label-tables",
             "LIST",
-            "With --label-dump: write only these tables (comma-separated of frame, sb, node, leaf; default all). The sb table's patches are about 1 GB per 150 frames of 720p.",
+            "With --label-dump: write only these tables (comma-separated of frame, sb, node, leaf, cell, plan; default all). The sb table's patches are about 1 GB per 150 frames of 720p.",
         ),
         opt(
             "--label-static-trials",
             "",
             "With --label-dump: record the shared static test's evidence of every inter leaf it covers into the leaf table (leaf/static_*: the zero-vector SADs of the block and its worst cell, the downscaled cells' lowest Hadamard frequencies, the quantizer's dead zones, the zero-vector copy's squared error, and the squared error and bits of the leaf as coded), the stream unchanged; for fitting the test offline (tools/dev/fit_gate.py).",
+        ),
+        opt(
+            "--dump-params",
+            "",
+            "Print to stderr, once the encoder is built, every parameter at the value it runs with (\" (set)\" where it is not the registry default: a codec default, the preset or --param) and the effective temporal structure (layers signalled, adaptive, patterns offered, who chooses); the stream unchanged.",
+        ),
+        opt(
+            "--label-cells",
+            "",
+            "With --label-dump: record every coded frame's 8x8 cells into the cell table (cell/reuse: the reuse term's error, measurement age, owed error, last coded error and step, finest step held, flags and offset; cell/propagation: layer propagation's forecast reuse, the previous base frame's measured reuse and the intra cost; cell/still: the still map's run and the zero-vector SAD), the stream unchanged; for calibrating those models offline (tools/dev/reuse_calibration.py).",
+        ),
+        opt(
+            "--label-plan-terms",
+            "",
+            "With --label-dump: the plan table: at every square node of every planned superblock, the terms of the partition planner's leaf and split costs (prediction variance and mean energy at the search and zero vectors, lambda, partition and leaf bits, bias, selector factor, the superblock's limits) and its flags, each node costed whether or not the plan reached it; the stream unchanged; for re-fitting the planner offline (docs/handoff/planner-fit.md).",
+        ),
+        opt(
+            "--label-tool-nodes",
+            "",
+            "With --label-dump and --label-tool: the first tool's trials record their partition search's nodes (node/trial = 1), every candidate coded in full: with planner.rd_split and its reach in the tool, each node's leaf and split are coded, a ground truth for the planner; the stream unchanged (the trial is undone).",
         ),
         opt(
             "--qp-replay",
@@ -405,6 +429,17 @@ const ENCODE_DEVELOPER_GROUPS: &[GroupDoc] = &[GroupDoc {
             "FILE",
             "QP offsets per 8x8 luma cell imposed on key frames, by input frame (an oracle: \
                  `frame N`, then one line of offsets per cell row).",
+        ),
+        opt(
+            "--forced-skips",
+            "FILE",
+            "Code these 16x16 blocks as the codec's skip at its skip vector, by input frame \
+                 (a diagnostic oracle: `frame N`, then one line `X Y` per block).",
+        ),
+        opt(
+            "--forced-skips-log",
+            "FILE",
+            "The forced skips the encode applied, as CSV frame,x,y,mv_x,mv_y.",
         ),
         opt(
             "--partition-record",
@@ -421,6 +456,13 @@ const ENCODE_DEVELOPER_GROUPS: &[GroupDoc] = &[GroupDoc {
             "--analysis-log",
             "FILE",
             "Every frame's analysis per 8x8 luma cell (binary: variance, motion SAD and vector).",
+        ),
+        opt(
+            "--intra-refresh-change",
+            "FRAME:FRAMES",
+            "Turn intra refresh on (a sweep over FRAMES frames) or off (0) before input frame \
+                 FRAME, as a live caller's nc_encoder_set_intra_refresh would; repeatable (rate \
+                 control parity checks, tools/dev/rc_feature_identity.py).",
         ),
     ],
 }];
@@ -720,6 +762,7 @@ mod tests {
         include_str!("decode.rs"),
         include_str!("extract.rs"),
         include_str!("label_dump.rs"),
+        include_str!("mid_stream.rs"),
         include_str!("session.rs"),
         include_str!("rtp.rs"),
         include_str!("stat.rs"),

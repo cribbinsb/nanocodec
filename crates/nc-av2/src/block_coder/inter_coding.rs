@@ -1,15 +1,11 @@
-//! Coding an inter block's residual: luma and chroma planes, transform-type
-//! refinement, trellis contexts, distortion estimates, and the inter and
-//! skip-mode syntax.
+//! Coding an inter block's residual: luma and chroma planes, trellis
+//! contexts, and the inter and skip-mode syntax.
 
-use super::pixels::{
-    block_window, block_window_mut, copy_from_block, copy_into_block, plane_origin, square_view,
-    square_view_mut, sse,
-};
+use super::pixels::{PredictionError, block_window, block_window_mut, plane_origin, sse};
 use super::{
-    BlockCoder, CHROMA, Coded, ForwardSlot, IS_INTER, InterBlock, LOSSLESS_TX_SIZE,
+    BlockCoder, CHROMA, Coded, ForwardSlot, IS_INTER, InterBlock, KnownResidual, LOSSLESS_TX_SIZE,
     LOSSLESS_TX4_SYMBOL, LUMA, MotionSyntax, Output, Quantisation, RateSource, SINGLE_REF, SKIP,
-    SKIP_MODE_SKIP_CONTEXTS, Signal, TrialDistortion, lossless_size_group,
+    SKIP_MODE_SKIP_CONTEXTS, Signal, lossless_size_group,
 };
 use crate::block_state::SavedContexts;
 use crate::mv_refs::{InterMode, SKIP_MODE};
@@ -34,19 +30,22 @@ impl BlockCoder {
             layout,
             LUMA,
             (x, y),
-            (source, Quantisation::Plain, Some(luma_sse)),
+            (source, Quantisation::Plain, Some((luma_sse, None))),
+            None,
         )?;
         Ok(self.inter_plane_sse(coded, layout, LUMA, (x, y), (source, luma_sse)))
     }
 
     /// The chroma planes of the current inter prediction (with errors
     /// `plane_sse`, per plane) coded with `layout`'s chroma transforms, and
-    /// their distortion.
+    /// their distortion. `verdicts` are the coder's zero verdicts already
+    /// reached for this prediction (U, V), taken instead of testing again.
     pub(super) fn code_inter_chroma(
         &mut self,
         layout: Layout,
         (x, y): (usize, usize),
-        (source, plane_sse): (&Source<'_>, [u64; 3]),
+        (source, plane_sse): (&Source<'_>, PredictionError),
+        verdicts: [Option<bool>; 2],
     ) -> Result<Coded> {
         let mut chroma = self.take_coded(layout);
         let mut distortion = 0;
@@ -56,7 +55,8 @@ impl BlockCoder {
                 layout,
                 plane,
                 (x, y),
-                (source, Quantisation::Plain, Some(plane_sse[plane])),
+                (source, Quantisation::Plain, Some(plane_sse.of(plane))),
+                verdicts[plane - 1],
             )?;
             distortion +=
                 self.inter_plane_sse(&chroma, layout, plane, (x, y), (source, plane_sse[plane]));
@@ -66,8 +66,7 @@ impl BlockCoder {
     }
 
     /// The type of the next luma transform of an inter block: `DCT_DCT`, or
-    /// for random-decision blocks any type the frame's set allows at `tx`
-    /// (the search, [`Self::refine_inter_types`], runs afterwards).
+    /// for random-decision blocks any type the frame's set allows at `tx`.
     fn random_inter_luma_type(&mut self, tx: TxSize) -> TxType {
         let allowed = self.options.tx_set.luma_types(tx, true);
         let lossless = self.lossless();
@@ -77,171 +76,6 @@ impl BlockCoder {
             }
             _ => TxType::DctDct,
         }
-    }
-
-    /// Retry each luma transform of an inter coding with the search's
-    /// candidate types ([`InterTxSearch`]), keeping per transform the
-    /// cheapest by its coefficient bits and squared error. Transforms are
-    /// visited in coding order with the entropy contexts of the earlier
-    /// choices, then the contexts are restored. Returns whether any type
-    /// changed. Only the winning layout is searched, as for intra
-    /// ([`Self::refine_intra_type`]).
-    #[allow(
-        clippy::too_many_lines,
-        reason = "explicit shared copy context lengthens the unchanged transform traversal"
-    )]
-    pub(super) fn refine_inter_types(
-        &mut self,
-        coded: &mut Coded,
-        layout: Layout,
-        (x, y): (usize, usize),
-        source: &Source<'_>,
-    ) -> Result<bool> {
-        let tx = layout.tx(LUMA);
-        let allowed = self.options.tx_set.luma_types(tx, true);
-        let search = self.options.inter_tx;
-        if self.random.is_some()
-            || self.lossless()
-            || !search.candidates.iter().any(|t| allowed.contains(t))
-        {
-            return Ok(false);
-        }
-        // The search compares each type with the DCT coding's samples.
-        self.reconstruct_estimated(coded, layout, LUMA, (x, y))?;
-        let size = 1 << layout.block_log2;
-        let side = 1 << layout.plane_log2(LUMA);
-        let (len, width) = (tx.coded_len(), tx.width());
-        let area = width * width;
-        let saved = self.state.save_coeff_contexts(x, y, size);
-        let mut changed = false;
-        // Taken so the trials can borrow the coder; errors end the encode.
-        let mut level_buffer = std::mem::take(&mut self.type_trial_levels);
-        let trial_levels = &mut level_buffer[..len];
-        let mut pixel_buffer = std::mem::take(&mut self.type_best_pixels);
-        let best_pixels = &mut pixel_buffer[..area];
-        for (i, position) in layout.positions(LUMA, (x, y)).enumerate() {
-            let offset = (position.0 - x, position.1 - y);
-            let context = self.state.coeff_context(
-                LUMA,
-                position,
-                tx,
-                layout.plane_log2(LUMA),
-                true,
-                false,
-            )?;
-            let levels = &coded.levels[LUMA][i * len..(i + 1) * len];
-            let nonzero = levels.iter().filter(|&&l| l != 0).count();
-            if nonzero < search.min_nonzero.max(1) {
-                self.state.update_coeff_context(LUMA, position, tx, levels);
-                continue;
-            }
-            copy_from_block(
-                &self.quantizer.dsp,
-                &coded.pixels[LUMA],
-                side,
-                offset,
-                width,
-                best_pixels,
-            );
-            let dct_distortion = sse(
-                &self.quantizer.dsp,
-                source,
-                PlaneIndex::Y,
-                position,
-                width,
-                best_pixels,
-            );
-            let mut best = (
-                self.tx_rd_cost(levels, tx, context, TxType::DctDct, dct_distortion)?,
-                TxType::DctDct,
-                dct_distortion,
-            );
-            for &candidate in search.candidates.iter().filter(|t| allowed.contains(t)) {
-                let predicted = &mut self.tx_prediction[..area];
-                copy_from_block(
-                    &self.quantizer.dsp,
-                    &self.prediction[LUMA],
-                    side,
-                    offset,
-                    width,
-                    predicted,
-                );
-                let reconstructed = &mut self.tx_reconstruction[..area];
-                let trial_stats = self.quantizer.code(
-                    (source, PlaneIndex::Y, position),
-                    (tx, candidate),
-                    (&square_view(predicted), None),
-                    (
-                        trial_levels,
-                        Output::Reconstruct(&mut square_view_mut(reconstructed)),
-                    ),
-                    None,
-                    None,
-                )?;
-                if trial_stats.eob() == 0 {
-                    continue;
-                }
-                let distortion = sse(
-                    &self.quantizer.dsp,
-                    source,
-                    PlaneIndex::Y,
-                    position,
-                    width,
-                    &self.tx_reconstruction[..area],
-                );
-                let cost = self.tx_rd_cost(trial_levels, tx, context, candidate, distortion)?;
-                if cost < best.0 {
-                    best = (cost, candidate, distortion);
-                    coded.levels[LUMA][i * len..(i + 1) * len].copy_from_slice(trial_levels);
-                    coded.stats[LUMA][i] = trial_stats;
-                    best_pixels.copy_from_slice(&self.tx_reconstruction[..area]);
-                }
-            }
-            if best.1 != coded.luma_types[i] {
-                changed = true;
-                coded.luma_types[i] = best.1;
-                coded.distortion = coded.distortion - dct_distortion + best.2;
-                copy_into_block(
-                    &self.quantizer.dsp,
-                    &mut coded.pixels[LUMA],
-                    side,
-                    offset,
-                    width,
-                    best_pixels,
-                );
-            }
-            let levels = &coded.levels[LUMA][i * len..(i + 1) * len];
-            self.state.update_coeff_context(LUMA, position, tx, levels);
-        }
-        self.state.restore_coeff_contexts(&saved);
-        self.type_trial_levels = level_buffer;
-        self.type_best_pixels = pixel_buffer;
-        Ok(changed)
-    }
-
-    /// Rate-distortion cost of one luma transform's coefficients coded as
-    /// `tx_type` in `context`, with squared error `distortion`.
-    fn tx_rd_cost(
-        &mut self,
-        levels: &[i32],
-        tx: TxSize,
-        context: coeff::Context,
-        tx_type: TxType,
-        distortion: u64,
-    ) -> Result<f64> {
-        let kind = self.coding_kind(tx_type);
-        self.writer.start_estimate();
-        let written = coeff::write_typed(
-            &self.quantizer.dsp,
-            &mut self.writer,
-            levels,
-            tx,
-            context,
-            self.qindex,
-            kind,
-        );
-        let bits = self.writer.finish_estimate();
-        written.map(|_| bits * self.lambda() + distortion as f64)
     }
 
     /// A snapshot of the coefficient contexts of the block at `(x, y)` with
@@ -329,27 +163,34 @@ impl BlockCoder {
         layout: Layout,
         plane: usize,
         (x, y): (usize, usize),
-        (source, quantisation, plane_sse): (&Source<'_>, Quantisation, Option<u64>),
+        (source, quantisation, plane_error): (
+            &Source<'_>,
+            Quantisation,
+            Option<(u64, Option<i32>)>,
+        ),
+        zero_verdict: Option<bool>,
     ) -> Result<()> {
         let index = PlaneIndex::ALL[plane];
         let tx = layout.tx(plane);
         let side = 1 << layout.plane_log2(plane);
         // The prediction search already measured this residual. Its result
-        // is the transform's SSE when one transform covers the whole plane.
-        let prediction_sse = if tx.width() == side {
-            plane_sse.map(|sse| u32::try_from(sse).expect("SSE of a block at most 64x64"))
-        } else {
-            None
+        // is the transform's SSE (and sum) when one transform covers the
+        // whole plane.
+        let known_residual = match plane_error.filter(|_| tx.width() == side) {
+            Some((sse, sum)) => KnownResidual {
+                sse: Some(u32::try_from(sse).expect("SSE of a block at most 64x64")),
+                sum,
+                zero: zero_verdict,
+            },
+            None => KnownResidual::NONE,
         };
         let origin = plane_origin(plane, (x, y));
         let len = tx.coded_len();
         let set = self.options.tx_set;
-        let estimate = self.estimates_distortion(quantisation, layout.tx(plane));
         let cache_forward = self.trellises(plane, Quantisation::Final) && !self.searches_tcq(plane);
         if cache_forward && quantisation == Quantisation::Plain {
             coded.prepare_forward(plane, len);
         }
-        let mut estimated_change = 0.0;
         let saved = self.begin_trellis_contexts((x, y), layout, plane, quantisation);
         for (i, position) in layout.positions(plane, (x, y)).enumerate() {
             let tx_type = match (plane, quantisation) {
@@ -371,16 +212,11 @@ impl BlockCoder {
                 state: &mut coded.forward[plane][i],
                 coefficients: &mut coded.coefficients[plane][i * len..(i + 1) * len],
             });
-            let output = if estimate {
-                Output::Estimate(&mut estimated_change)
-            } else {
-                Output::Reconstruct(&mut reconstructed)
-            };
             let stats = self.quantizer.code(
                 (source, index, position),
                 (tx, tx_type),
-                (&prediction, prediction_sse),
-                (levels, output),
+                (&prediction, known_residual),
+                (levels, Output::Reconstruct(&mut reconstructed)),
                 context.map(|context| RateSource {
                     writer: &mut self.writer,
                     context,
@@ -399,65 +235,6 @@ impl BlockCoder {
             }
         }
         self.end_trellis_contexts(saved);
-        coded.estimated[plane] = estimate.then_some(estimated_change);
-        Ok(())
-    }
-
-    /// Whether a `quantisation` coding of inter planes with transforms `tx`
-    /// estimates its distortion instead of reconstructing
-    /// (`av2.trial_distortion`): the plain trials only, with `DCT_DCT`
-    /// transforms (random decisions pick other types) and not lossless.
-    fn estimates_distortion(&self, quantisation: Quantisation, tx: TxSize) -> bool {
-        let sizes = match self.options.trial_distortion {
-            TrialDistortion::Reconstructed => false,
-            // A 64-point transform codes only its low 32x32 frequencies and
-            // is not an orthogonal projection: on noise the estimate is up to
-            // ~10% low, which favours coding noise over skipping.
-            TrialDistortion::EstimatedBelow64 => tx != TxSize::Tx64,
-            TrialDistortion::Estimated => true,
-        };
-        sizes && quantisation == Quantisation::Plain && self.random.is_none() && !self.lossless()
-    }
-
-    /// Reconstruct `plane` of the inter coding `coded` (with `layout`, of
-    /// the block at `(x, y)`) from its levels if its trial only estimated
-    /// the distortion ([`BlockCoding::estimated`]).
-    pub(super) fn reconstruct_estimated(
-        &mut self,
-        coded: &mut Coded,
-        layout: Layout,
-        plane: usize,
-        (x, y): (usize, usize),
-    ) -> Result<()> {
-        if coded.estimated[plane].take().is_none() {
-            return Ok(());
-        }
-        let tx = layout.tx(plane);
-        let side = 1 << layout.plane_log2(plane);
-        let origin = plane_origin(plane, (x, y));
-        let len = tx.coded_len();
-        for (i, position) in layout.positions(plane, (x, y)).enumerate() {
-            let offset = (position.0 - origin.0, position.1 - origin.1);
-            let prediction = block_window(&self.prediction[plane], side, offset, tx.width());
-            let mut reconstructed =
-                block_window_mut(&mut coded.pixels[plane], side, offset, tx.width());
-            let tx_type = if plane == LUMA {
-                coded.luma_types[i]
-            } else {
-                TxType::DctDct
-            };
-            let index = PlaneIndex::ALL[plane];
-            self.quantizer.reconstruct(
-                (index, self.quantizer.dequantizer(index)),
-                (tx, tx_type),
-                (
-                    &coded.levels[plane][i * len..(i + 1) * len],
-                    coded.stats[plane][i],
-                ),
-                &prediction,
-                &mut reconstructed,
-            )?;
-        }
         Ok(())
     }
 
@@ -484,9 +261,7 @@ impl BlockCoder {
                 &coded.pixels[plane],
             )
         };
-        if let Some(change) = coded.estimated[plane] {
-            (prediction_sse as f64 + change).max(0.0).round() as u64
-        } else if coded.stats[plane].iter().all(|stats| stats.eob() == 0) {
+        if coded.stats[plane].iter().all(|stats| stats.eob() == 0) {
             debug_assert_eq!(prediction_sse, measure());
             prediction_sse
         } else {

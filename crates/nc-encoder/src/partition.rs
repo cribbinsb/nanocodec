@@ -120,6 +120,23 @@ impl Block {
     pub fn is_inside(&self, width: usize, height: usize) -> bool {
         self.x + self.width() <= width && self.y + self.height() <= height
     }
+
+    /// Luma samples of the block inside a `width` x `height` picture: its
+    /// area less any part in the padding past the right or bottom edge.
+    #[must_use]
+    pub fn visible_area(&self, width: usize, height: usize) -> usize {
+        let span = |at: usize, size: usize, edge: usize| edge.saturating_sub(at).min(size);
+        span(self.x, self.width(), width) * span(self.y, self.height(), height)
+    }
+
+    /// Whether `other` lies wholly inside this block.
+    #[must_use]
+    pub fn contains(&self, other: &Block) -> bool {
+        self.x <= other.x
+            && self.y <= other.y
+            && other.x + other.width() <= self.x + self.width()
+            && other.y + other.height() <= self.y + self.height()
+    }
 }
 
 /// Split policy for intra bring-up: split down to `target_log2`, and further
@@ -145,6 +162,15 @@ mod tests {
         let q = b.quadrants();
         assert_eq!(q[0], Block::square(64, 0, 5));
         assert_eq!(q[3], Block::square(96, 32, 5));
+    }
+
+    #[test]
+    fn a_block_over_the_edge_counts_only_its_visible_samples() {
+        // 122x90: a 16x16 block at (112, 80) keeps 10 x 10 visible samples.
+        assert_eq!(Block::square(112, 80, 4).visible_area(122, 90), 100);
+        assert_eq!(Block::square(96, 80, 4).visible_area(122, 90), 16 * 10);
+        assert_eq!(Block::square(0, 0, 4).visible_area(122, 90), 256);
+        assert_eq!(Block::square(128, 0, 3).visible_area(122, 90), 0);
     }
 
     #[test]

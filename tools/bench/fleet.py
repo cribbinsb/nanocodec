@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import fcntl
 import fnmatch
 import hashlib
 import io
@@ -56,13 +55,16 @@ from typing import Callable
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 sys.path.insert(0, str(REPO / "tools" / "dev"))
-from nceval import fairness, heartbeat, launch  # noqa: E402
+from nceval import fairness, heartbeat, launch, legacy_layers  # noqa: E402
 import localscore  # noqa: E402  (beside this file)
+from account_spend import (COMMITMENTS, CommitmentLock, committed_elsewhere,  # noqa: E402
+                           pid_alive, record_commitment, spent_usd, stop_usd)
 from aws_session import (BudgetExceeded, NoCapacity, RemoteFailure, Session,  # noqa: E402
                          SessionSpec, SharedClients, say)
 
 #: The nceval modules the box side imports (standard library, numpy, xxhash).
-BOX_MODULES = ("__init__.py", "codecs.py", "streamstrip.py", "display.py", "yuv.py")
+BOX_MODULES = ("__init__.py", "codecs.py", "streamstrip.py", "display.py", "yuv.py",
+               "rate_warnings.py", "scoringspeed.py", "perframe.py")
 BOX_SCRIPTS = ("box.py", "pinning.py", "score.py", "halfload.py", "streamcheck.py")
 TMPFS = "/mnt/nanocodec-clips"
 #: The timing CPU (section 5); vCPU 0 keeps the system and the harness.
@@ -112,95 +114,10 @@ BENCH_VCPU_CAP = 1000
 #: is still the cheapest (docs/analysis/bp3-run-lessons-2026-11-24.md; `preflight` prints both).
 AVOID_ZONES = ("eu-north-1a",)
 EXCLUDED_FAMILIES = ("c7a",)
-#: The account's stop line (owner, 2026-11-26: the AWS cap is $900, raised by $100 from $800;
-#: the tools stopped at $890; owner, 2026-11-28 ~20:50: "an additional $20 on top of the
-#: current budget" for the overnight front replay, so $910; owner, 2026-11-29 ~06:50: "you can
-#: have 20 more dollars", so $930; owner, 2026-11-29 afternoon: "have another $20, just fix this
-#: mess", so $950; owner via the coordinator, 2026-11-29 ~15:00: "about $15 more" for the
-#: worst-clip fixes and the fast front, so $965; owner via the coordinator, 2026-11-30: about
-#: $12 for the uniform first-key R2 screens, so $977; owner via the coordinator, 2026-11-30:
-#: about $29 for the perceptual-audit uniformity screens and the key-frame work's $12 within
-#: one line, so $1010; owner via the coordinator, 2026-12-01: about $10 for the VP9 fast-end and
-#: VVC slow-end fast-front regressions, so $1020; pre-tax ledger basis):
-#: no box is launched, and no preflight passes, whose worst case would take the ledger past it.
-ACCOUNT_STOP_USD = 56.54
-STOP_LINE = re.compile(r"^ACCOUNT_STOP_USD = ([0-9.]+)$", re.M)
-
-
-def account_stop_usd() -> float:
-    """The stop line as this file on disk now has it, so a long-running pool driver picks up a
-    raise when it lands (2026-11-29: a driver started at $930 refused every launch after the
-    raise to $950 until restarted). ACCOUNT_STOP_USD if the file cannot be read."""
-    try:
-        found = STOP_LINE.search(Path(__file__).read_text())
-    except OSError:
-        found = None
-    return float(found.group(1)) if found else ACCOUNT_STOP_USD
-LEDGER_READ_TRIES = 5
-#: Every running fleet's committed spend (its running boxes at their caps, which the ledger
-#: books only when each box ends), one file per fleet: a fleet counts the others' against the
-#: stop line too. Until 2026-11-30 each driver counted only its own boxes, so the two chips'
-#: pools together could commit about twice the room left under the line.
-COMMITMENTS = Path.home() / "nanocodec-data" / "run" / "fleet-commitments"
-COMMITMENTS_LOCK = "lock"
-
-
-def committed_elsewhere(own: Path) -> float:
-    """The spend the other live fleets have committed (their files under `own`'s directory;
-    a file whose process has ended is removed). The caller holds the directory's lock."""
-    total = 0.0
-    for path in sorted(own.parent.glob("*.json")):
-        if path == own:
-            continue
-        try:
-            held = json.loads(path.read_text())
-        except (OSError, json.JSONDecodeError):
-            continue
-        if pid_alive(held.get("pid", 0)):
-            total += held.get("usd", 0.0)
-        else:
-            path.unlink(missing_ok=True)
-    return total
-
-
-class CommitmentLock:
-    """The commitments directory's lock: a check against the others' commitments and the
-    write of one's own are one step, so two fleets never both take the last room."""
-
-    def __init__(self, own: Path) -> None:
-        self.path = own.parent / COMMITMENTS_LOCK
-
-    def __enter__(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.handle = open(self.path, "a")
-        fcntl.flock(self.handle, fcntl.LOCK_EX)
-
-    def __exit__(self, *_exc) -> None:
-        fcntl.flock(self.handle, fcntl.LOCK_UN)
-        self.handle.close()
-
-
-def record_commitment(own: Path, usd: float) -> None:
-    """This fleet's committed spend (`usd`), or no file once it holds none. The caller holds
-    the directory's lock."""
-    if usd <= 0:
-        own.unlink(missing_ok=True)
-        return
-    partial = own.with_suffix(".part")
-    partial.write_text(json.dumps({"pid": os.getpid(), "usd": usd}))
-    partial.rename(own)
-
-
-def account_spent() -> float:
-    """The ledger's booked total for the whole account (its "Spent so far" line)."""
-    from aws_session import LEDGER
-    for _ in range(LEDGER_READ_TRIES):  # another driver may be rewriting it this moment
-        found = re.search(r"\*\*Spent so far: \$([0-9.]+) of", LEDGER.read_text())
-        if found:
-            return float(found.group(1))
-        time.sleep(1)
-    raise SystemExit(f"refused: {LEDGER} has no 'Spent so far' line")
-
+#: The account's stop line, spend so far and the live fleets' commitments: one definition
+#: for every renting tool (tools/dev/account_spend.py, the line in account_stop.toml). No box
+#: is launched, and no preflight passes, whose worst case would take the ledger past it.
+#: Each fleet's commitment (its running boxes at their caps) is counted by the others.
 
 #: The project's disk rule (eval/nceval/diskguard.py): no download below this much free.
 MIN_FREE_BYTES = int(os.environ.get("NC_MIN_FREE_GIB", "200")) << 30
@@ -315,6 +232,12 @@ def gate_refusal(tools: str, log: Path = GATE_LOG) -> str | None:
 
 def stage(run: Path, jobs_path: Path, bin_dir: Path, cfg_dir: Path, clips: Path) -> None:
     jobs = json.loads(jobs_path.read_text())
+    misread = legacy_layers.misread_jobs(jobs)
+    if misread:  # a history day's commands copied from an older day's (2026-12-10)
+        raise SystemExit(f"refused: {len(misread)} history jobs carry the legacy "
+                         f"`--temporal-layers 1`, which their day's encoder codes flat, e.g. "
+                         f"{misread[0]}: plan the day with tools/bench/history_plan.py, or drop "
+                         f"the flag (nceval.legacy_layers)")
     out = stage_tools(run, bin_dir, cfg_dir)
     for name in sorted({j["input"] for j in jobs}):
         job = next(j for j in jobs if j["input"] == name)
@@ -728,9 +651,9 @@ class Fleet:
         with self.lock, CommitmentLock(self.commitment):
             if self.spent + (self.running + 1) * self.a.budget > self.a.fleet_budget:
                 return False
-            stop_line = account_stop_usd()
+            stop_line = stop_usd()
             others = committed_elsewhere(self.commitment)
-            if account_spent() + others + (self.running + 1) * self.a.budget > stop_line:
+            if spent_usd() + others + (self.running + 1) * self.a.budget > stop_line:
                 print(f"the account's stop line ${stop_line:.0f} would be passed (other "
                       f"fleets hold ${others:.2f} of it): no more boxes")
                 return False
@@ -1836,7 +1759,7 @@ def score(a) -> None:
     base = a.run / "series" / a.series
     with open(base / "score-passes.jsonl", "a") as f:
         f.write(json.dumps({"tag": a.tag, "commit": commit(),
-                            "backend": "libvmaf" if a.cloud else "vmafx",
+                            "backend": "libvmaf" if a.cloud else localscore.score_backend(),
                             "types": a.types if a.cloud else None,
                             "score_bin": str(a.score_bin or "anchors")}) + "\n")
     if not a.cloud:
@@ -2141,16 +2064,6 @@ def release_run(run: Path, series: str) -> None:
 def claimed_elsewhere(run: Path, series: str) -> bool:
     holder = run_claim(run, series)
     return bool(holder and holder.get("pid") != os.getpid() and pid_alive(holder.get("pid", 0)))
-
-
-def pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except (ProcessLookupError, ValueError):
-        return False
-    except PermissionError:
-        return True
-    return pid > 0
 
 
 def run_remaining(run: Path, series: str) -> tuple[dict, dict, list[str]]:
@@ -2711,7 +2624,7 @@ def preflight(a) -> None:
     envelope = estimate * (1 + ENVELOPE_MARGIN)
     print(f"cost estimate ${estimate:.2f}; envelope to approve ${envelope:.2f} "
           f"(+{ENVELOPE_MARGIN:.0%})")
-    spent, stop_line = account_spent(), account_stop_usd()
+    spent, stop_line = spent_usd(), stop_usd()
     print(f"account: ${spent:.2f} booked; with the envelope ${spent + envelope:.2f} "
           f"(stop line ${stop_line:.0f})")
     if spent + envelope > stop_line:
@@ -2949,8 +2862,7 @@ def add_run_args(rn) -> None:
     rn.add_argument("--cloud", action="store_true",
                     help="(score) on spot cloud CPU boxes (libvmaf), an explicit choice only "
                          "(BP-4.0 D16's labelled fallback). Default: this PC's GPU scoring "
-                         "service, which refuses a scorer build not verified by "
-                         "tools/bench/verify_scorer.py (D19) and never falls back to the cloud")
+                         "service, which never falls back to the cloud")
     rn.add_argument("--follow", type=float, default=0, metavar="MINUTES",
                     help="(score on the PC) repeat passes while streams arrive; stop after this "
                          "many minutes with nothing new")

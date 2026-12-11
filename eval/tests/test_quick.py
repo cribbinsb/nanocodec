@@ -17,7 +17,7 @@ import box  # noqa: E402
 import devpool  # noqa: E402
 import devscreen  # noqa: E402
 import fleet  # noqa: E402
-from nceval import checkrun, levels, quick, screen  # noqa: E402
+from nceval import checkrun, devclips, levers, quick  # noqa: E402
 
 BASE, CAND = "nanocodec-av1@faster", "nanocodec-av1@faster~cand"
 RUNGS = (300, 500, 800, 1200)
@@ -244,13 +244,27 @@ def test_each_clip_is_one_unit_of_interleaved_pairs():
     assert queue.take("box", set()) is None
 
 
-def test_the_dev_set_is_fixed_unsealed_and_in_the_fast_subsets_mix():
-    clips = devscreen.dev_clips()
-    devscreen.check_unsealed(clips)
-    classes = [c["content_class"] for c in clips]
-    assert {k: classes.count(k) for k in set(classes)} == devscreen.CLASS_COUNTS
-    assert len({c["family"] for c in clips}) == len(clips)
-    assert sum(c["frames_available"] == devscreen.LONG for c in clips) >= 4
+def test_the_fast_loops_fixed_half_is_unsealed_diverse_and_explained():
+    entries = devclips.fixed_list()
+    assert all(e["why"] for e in entries) and len({e["name"] for e in entries}) == len(entries)
+    assert len(entries) >= 2 * (devclips.LOOP_CLIPS // 2)
+
+
+def test_the_fast_loop_records_each_clips_half_and_scores_each_half():
+    loop = {"choice": "loop sample", "seed": "2026-12-03",
+            "halves": {"a": devclips.FIXED, "b": devclips.RANDOM, "c": devclips.RANDOM}}
+    chip = {"per_clip": {"a": {"dj_pct": 1.0, "dcpu_pct": 0.0},
+                         "b": {"dj_pct": -1.0, "dcpu_pct": -2.0},
+                         "c": {"dj_pct": -3.0, "dcpu_pct": 0.0}}}
+    got = devscreen.loop_result(loop, {"chips": {"pc": chip}}, 0.5)
+    assert got["halves"][devclips.FIXED]["pc"] == {"clips": 1, "score": pytest.approx(1.0)}
+    # the mean of log ratios, as the overall score (dJ -2.005 %, dCPU -1.005 %)
+    assert got["halves"][devclips.RANDOM]["pc"] == {"clips": 2,
+                                                    "score": pytest.approx(-2.508, abs=1e-3)}
+    assert got["clip_halves"] == loop["halves"] and "evidence" not in got
+    named = devscreen.loop_result({"choice": "diagnostic", "evidence": False,
+                                   "halves": {"a": "named"}}, {"chips": {}}, 0.5)
+    assert named["evidence"] is False
 
 
 def test_the_retired_packed_screen_options_are_refused():
@@ -258,20 +272,8 @@ def test_the_retired_packed_screen_options_are_refused():
         with pytest.raises(SystemExit, match="retired"):
             quick.refuse_retired(["--codec", "av1", f"{option}=x"])
     quick.refuse_retired(["--codec", "av1", "--param", "a=1"])
-    quick.refuse_retired(["--codec", "av1", "--local"])  # the free local screen (2026-12-01)
-
-
-def test_the_pool_level_acceptance_modes_refuse_with_a_pointer():
-    args = lambda **kw: type("A", (), {"cpu_plan": None, "cpu_summary": None, "cpu_charge": None,
-                                       "mode": "real", "clips": None, **kw})()
-    with pytest.raises(SystemExit, match="nceval.quick"):
-        screen.refuse_acceptance(args())
-    with pytest.raises(SystemExit, match="nceval.quick"):
-        screen.refuse_acceptance(args(clips="train", cpu_summary="s.json"))
-    screen.refuse_acceptance(args(clips="train"))  # ranking stays
-    screen.refuse_acceptance(args(mode="cqp"))
-    with pytest.raises(SystemExit, match="nceval.quick"):
-        levels.main(["final-check", "--old", "a", "--new", "b"])
+    with pytest.raises(SystemExit, match="default"):  # local is the default (2026-12-10)
+        quick.refuse_retired(["--codec", "av1", "--local"])
 
 
 def test_overlay_names_check_against_their_registered_parameter():
@@ -486,24 +488,15 @@ def test_one_arm_whose_judgement_raises_leaves_the_others_judged(monkeypatch, ca
     assert "encodes.jsonl" in results[1]["missing"]["all"]
 
 
-def test_a_run_gives_back_its_arm_for_resume(tmp_path, monkeypatch):
-    clips = [{"name": "c1", "class": "static", "w": 640, "h": 360, "fps": "30/1",
-              "frames": 600}]
-    monkeypatch.setattr(devscreen, "dev_clips", lambda: clips)
-    monkeypatch.setattr(devscreen.plan, "plan", lambda *a, **k: [{
-        "id": "nanocodec-vp9@fast|c1|cbr300", "family": "nanocodec-vp9@fast", "input": "c1",
-        "codec": "vp9", "argv": ["nanocodec", "encode", "--preset", "fast"]}])
+def test_a_run_gives_back_its_arm_for_resume(tmp_path):
     arm = devscreen.Arm("fast", ("x.y=2",), ("e.f=3",))
-    (tmp_path / "nanocodec").write_bytes(b"build")
-    jobs = devscreen.chip_jobs(devscreen.screen_jobs("vp9", "fast", list(arm.params),
-                                                     list(arm.base_params), clips),
-                               "run1", "d59c940fbd67aa", tmp_path / "nanocodec")
-    (tmp_path / "jobs.json").write_text(json.dumps(jobs))
-    assert devscreen.read_arm(tmp_path) == {
-        "codec": "vp9", "preset": "fast", "params": ["x.y=2"], "base_params": ["e.f=3"],
-        "commit": "d59c940fbd67", "base_commit": None}
-    devscreen.write_arm(tmp_path, "vp9", arm, "d59c940fbd67aa", None)
-    assert devscreen.read_arm(tmp_path)["commit"] == "d59c940fbd67aa"
+    with pytest.raises(SystemExit, match="not resumable"):
+        devscreen.read_arm(tmp_path)
+    loop = {"choice": "loop sample", "seed": "2026-12-03", "halves": {"c1": "fixed"}}
+    devscreen.write_arm(tmp_path, "vp9", arm, "d59c940fbd67aa", None, loop=loop)
+    got = devscreen.read_arm(tmp_path)
+    assert got["commit"] == "d59c940fbd67aa" and got["params"] == ["x.y=2"]
+    assert got["base_params"] == ["e.f=3"] and got["loop"] == loop
 
 
 def test_a_resumed_screen_adopts_its_request(tmp_path, monkeypatch):
@@ -691,7 +684,7 @@ def test_local_clips_are_shared_leased_and_swept(tmp_path, monkeypatch):
     first.release("c1")
     assert raw.exists()  # the second still holds it
     second.release("c1")
-    assert not raw.exists() and not (tmp_path / "clips" / "c1.lease").exists()
+    assert not raw.exists() and (tmp_path / "clips" / "c1.lock").exists()  # a stable lock
     held = localscreen.Leases()
     kept = held.take("c2", Path("c2.yuv.zst"))
     orphan = localscreen.Leases().take("c3", Path("c3.yuv.zst"))  # its holder "died"
@@ -703,6 +696,70 @@ def test_local_clips_are_shared_leased_and_swept(tmp_path, monkeypatch):
     assert kept.exists() and not orphan.exists() and not dead.exists()
     held.release("c2")
     assert not kept.exists()
+
+
+def test_one_clip_at_two_windows_is_two_shared_clips(tmp_path, monkeypatch):
+    """2026-12-09: the store was keyed by clip name, so a 150-frame and a 600-frame run of one
+    clip took each other's file and box.py refused it (V9). Each window has its own file, of
+    exactly its frames, and a name-only file left by older code is swept like any other."""
+    import subprocess
+    import localscreen
+    monkeypatch.setattr(localscreen, "CLIPS", tmp_path / "clips")
+    monkeypatch.setattr(localscreen, "SCRATCH", tmp_path / "scratch")
+    monkeypatch.setattr(localscreen.diskguard, "check_disk", lambda work: None)
+    w, h = 4, 2
+    frame = w * h * 3 // 2
+    uses = []
+    for frames in (150, 600):
+        run = tmp_path / f"run{frames}"
+        (run / "stage" / "clips").mkdir(parents=True)
+        subprocess.run(["zstd", "-q", "-o", str(run / "stage" / "clips" / "c1.yuv.zst")],
+                       input=bytes(i % 251 for i in range(frame * frames)), check=True)
+        job = {"input": "c1", "w": w, "h": h, "frames": frames}
+        use = localscreen.ClipUse(run, [job], tmp_path / f"links{frames}")
+        use.take(job)
+        uses.append((use, job, tmp_path / f"links{frames}" / "c1.yuv"))
+    (short, short_job, short_link), (long_, long_job, long_link) = uses
+    assert short_link.resolve() != long_link.resolve()
+    assert short_link.stat().st_size == frame * 150 and long_link.stat().st_size == frame * 600
+    short.done(short_job)
+    assert not short_link.exists() and long_link.stat().st_size == frame * 600
+    long_.done(long_job)
+    assert not long_link.exists()
+
+
+def test_a_clip_taken_while_it_is_being_removed_stays(tmp_path, monkeypatch):
+    """2026-12-09 (review): the remover unlinked the lock's name, a taker locked a fresh lock
+    file and found the clip, and the remover then deleted it. A taker that arrives while the
+    sweep holds the key's lock exclusively waits for it, then has a clip it can read through
+    another sweep."""
+    import threading
+    import localscreen
+    monkeypatch.setattr(localscreen, "CLIPS", tmp_path / "clips")
+    monkeypatch.setattr(localscreen, "SCRATCH", tmp_path / "scratch")
+    monkeypatch.setattr(localscreen, "decompress", lambda source, target: target.write_bytes(b"y"))
+    monkeypatch.setattr(localscreen.diskguard, "check_disk", lambda work: None)
+    localscreen.Leases().take("c1", Path("c1.yuv.zst"))  # its holder "died": unheld
+    import gc
+    gc.collect()
+    reader, got = localscreen.Leases(), {}
+    taker = threading.Thread(target=lambda: got.update(path=reader.take("c1", Path("c1.yuv.zst"))))
+    real = Path.unlink
+
+    def unlink(path, *args, **kwargs):  # just after the sweep's first removal, the taker arrives
+        real(path, *args, **kwargs)
+        if not taker.is_alive() and not got:
+            taker.start()
+            taker.join(0.3)
+            assert taker.is_alive()  # waiting for the lock, not handed the clip being removed
+    monkeypatch.setattr(Path, "unlink", unlink)
+    localscreen.sweep()
+    monkeypatch.setattr(Path, "unlink", real)
+    taker.join()
+    localscreen.sweep()  # held: kept
+    assert got["path"].read_bytes() == b"y"
+    reader.release("c1")
+    assert not got["path"].exists()
 
 
 def test_a_local_encode_timed_out_twice_counts_for_quality_only(tmp_path):
@@ -795,9 +852,9 @@ def test_the_instruction_fast_loop_is_the_default_and_never_uses_the_timing_core
     devscreen.add_screen_arguments(p)
     parse = lambda *extra: p.parse_args(["--codec", "av1", *extra])  # noqa: E731
     assert devscreen.instruction_fast_loop(parse("--fast-loop"))
-    assert devscreen.instruction_fast_loop(parse("--fast-loop", "--local"))
+    assert devscreen.instruction_fast_loop(parse("--fast-loop", "--paid"))
     assert not devscreen.instruction_fast_loop(parse("--fast-loop", "--timed-fast-loop"))
-    assert not devscreen.instruction_fast_loop(parse("--local"))  # adoption: unchanged
+    assert not devscreen.instruction_fast_loop(parse())  # adoption: unchanged
     with pytest.raises(SystemExit):
         devscreen.instruction_fast_loop(parse("--timed-fast-loop"))
     monkeypatch.setattr(localscreen, "away_from_timing", lambda: set(range(32)))
@@ -828,3 +885,104 @@ def test_the_local_screens_instruction_check_counts_with_perf_not_callgrind(tmp_
     rec = localscreen.count_instructions(job, tmp_path / "c.yuv", tmp_path / "w")
     assert rec["instructions"] == 1234 and rec["stream_sha256"]
     assert "perf" in seen[0] and not any("valgrind" in a or "callgrind" in a for a in seen[0])
+
+
+def test_each_half_is_aggregated_as_the_overall_score_is():
+    """2026-12-03 review: -20 % and +24 % in dJ, CPU unchanged: overall -0.40 %, and the half
+    report said +2.00 % for the same two clips (arithmetic mean of percentages)."""
+    import math
+    quality = {"a": math.log(0.8), "b": math.log(1.24)}
+    cpu = {"a": 0.0, "b": 0.0}
+    overall = devscreen.chip_score(quality, cpu, ["a", "b"], 0.5)
+    assert overall["score"] == pytest.approx(-0.40, abs=0.005)
+    loop = {"choice": "loop sample", "seed": "s", "halves": {"a": devclips.FIXED,
+                                                             "b": devclips.FIXED}}
+    got = devscreen.loop_result(loop, {"chips": {"pc": overall}}, 0.5)
+    assert got["halves"][devclips.FIXED]["pc"]["score"] == pytest.approx(overall["score"])
+
+
+def test_distinct_fast_loops_get_distinct_ledger_rows(tmp_path, monkeypatch):
+    """2026-12-03 review: an 8- and a 16-clip loop on one seed shared a row id, and every
+    named diagnostic run was `diagnostic`; the second was dropped silently."""
+    def arm(loop):
+        return {"codec": "av1", "preset": "medium", "params": ["a.b=1"], "base_params": [],
+                "verdict": devscreen.FAST_BETTER_INSTR, "k": 0.4, "commit": "c" * 40,
+                "cpu_measure": devscreen.CPU_INSTRUCTIONS, "loop": loop, "missing": {},
+                "chips": {"pc": {"score": -0.2, "dj_pct": -0.3, "dcpu_pct": 0.25, "clips": 8,
+                                 "dj_low": -0.5, "dj_high": -0.1}}}
+    clips = lambda n: [{"name": f"c{i}", "frames_available": 150} for i in range(n)]
+    loops = [devscreen.loop_record({"choice": "loop sample", "seed": "2026-12-03"}, clips(8)),
+             devscreen.loop_record({"choice": "loop sample", "seed": "2026-12-03"}, clips(16)),
+             devscreen.loop_record({"choice": "diagnostic", "evidence": False}, clips(2)),
+             devscreen.loop_record({"choice": "diagnostic", "evidence": False},
+                                   [{"name": "x", "frames_available": 150}])]
+    rows = [quick.ledger_rows({"arms": [arm(loop)]}, "t")[0] for loop in loops]
+    assert len({r["id"] for r in rows}) == 4
+    assert rows[0]["draw"].startswith("fast-loop:2026-12-03:n8:")
+    assert rows[2]["draw"].startswith("diagnostic:n2:")
+    path = tmp_path / "levers.jsonl"
+    assert levers.append(rows[:1], path) == 1
+    assert levers.append(rows[:1], path) == 0  # the same measurement again: kept once
+    with pytest.raises(levers.LedgerCollision, match=rows[0]["id"]):
+        levers.append([{**rows[0], "j": 1.5}, rows[1]], path)  # a different one: never silent
+    assert levers.append(rows[1:2], path) == 0  # the rows beside it were written
+
+
+def test_chips_choose_the_pools_a_screen_runs_on():
+    """--chips c8i: the x86 pool alone (owner, 2026-12-03: eight c8i.2xlarge boxes)."""
+    p = argparse.ArgumentParser()
+    devscreen.add_screen_arguments(p)
+    both = p.parse_args(["--codec", "av1", "--paid"])
+    devscreen.choose_series(both)
+    assert both.chips == ("c8i", "c8g")
+    a = p.parse_args(["--codec", "av1", "--chips", "c8i", "--pool-boxes", "8"])
+    assert a.chips == ("c8i",) and a.pool_boxes == 8
+    assert p.parse_args(["--codec", "av1", "--chips", "c8g,c8i"]).chips == ("c8i", "c8g")
+    for bad in ("pc", "c8i,zen5", ""):
+        with pytest.raises(SystemExit):
+            p.parse_args(["--codec", "av1", "--chips", bad])
+    assert devscreen.series_for(False, ("c8i",)) == {"c8i": devscreen.SERIES["c8i"]}
+    assert devscreen.series_for(False) == devscreen.SERIES
+    assert devscreen.series_for(True, ("c8i",)) == devscreen.LOCAL_SERIES
+
+
+def test_a_c8i_screen_submits_one_run_to_the_x86_pool(tmp_path, monkeypatch):
+    submitted, staged = [], []
+    monkeypatch.setattr(devscreen, "make_run", lambda name, series, jobs: tmp_path / series)
+    monkeypatch.setattr(devscreen, "write_arm", lambda *args, **kw: None)
+    monkeypatch.setattr(devscreen, "chip_jobs", lambda jobs, *rest: jobs)
+    monkeypatch.setattr(devpool, "stage", lambda series, *rest: staged.append(series))
+    monkeypatch.setattr(devpool, "submit", lambda series, *rest: submitted.append(series))
+    a = argparse.Namespace(local=False, chips=("c8i",), dry_run=False, base_builds=None,
+                           base_commit_canonical=None, codec="av1")
+    runs = devscreen.submit_arm(a, devscreen.Arm("medium", ("a.b=1",)), "c" * 40, "n", [],
+                                {"x86_64": Path("x"), "aarch64": Path("y")}, None, [])
+    assert list(runs) == ["c8i"] and submitted == staged == ["c8i"]
+
+
+def test_a_c8i_screen_is_one_costed_row_saying_why_arm_was_not_timed():
+    chip = {"clips": 64, "dj_pct": -0.5, "dj_low": -0.9, "dj_high": -0.1, "dcpu_pct": 1.0,
+            "score_low": -1, "score_high": 0}
+    result = {"arms": [{"codec": "av1", "preset": "fast", "params": ["a.b=1"],
+                        "base_params": [], "k": 0.2, "verdict": quick.IMPROVES, "commit": "c" * 40,
+                        "chips": {"c8i": chip},
+                        "draw": {"seed": "2026-12-03", "families": [], "clips": []}}]}
+    [row] = quick.ledger_rows(result, "test")
+    assert row["x86_pct"] == 1.0 and row["jetson_how"] == quick.C8I_ONLY_ARM_HOW
+    assert levers.costed(row) and row["level"] == quick.LEVEL
+
+
+def test_the_screen_is_local_unless_paid():
+    """Owner, 2026-12-01: non-SIMD changes adopt on the free local screen; until 2026-12-10 the
+    paid chips were the default and a launcher without --local paid for them."""
+    p = argparse.ArgumentParser()
+    devscreen.add_screen_arguments(p)
+    parse = lambda *extra: p.parse_args(["--codec", "av1", *extra])  # noqa: E731
+    local = parse()
+    devscreen.choose_series(local)
+    assert local.local and devscreen.series_for(local.local, local.chips) == devscreen.LOCAL_SERIES
+    paid = parse("--paid", "--chips", "c8i")
+    devscreen.choose_series(paid)
+    assert not paid.local and list(devscreen.series_for(paid.local, paid.chips)) == ["c8i"]
+    with pytest.raises(SystemExit, match="--paid"):
+        devscreen.choose_series(parse("--chips", "c8i"))

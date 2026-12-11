@@ -11,9 +11,13 @@
 //! writes one AV2 slot that no picture still held by another engine slot
 //! occupies (reusing its own slot where it can).
 //!
-//! Only streams with a second reference use it: flat streams refresh every
-//! slot implicitly, and long-term or layered streams keep naming the
-//! engine's slots directly (their byte streams predate this map).
+//! Only streams with a second reference use it, flat or beside temporal
+//! layers: flat streams without one refresh every slot implicitly, and
+//! long-term streams and layered streams without one keep naming the
+//! engine's slots directly (their byte streams predate this map). Beside
+//! layers the map stays valid for the base-layer sub-stream: an upper-layer
+//! frame writes only an AV2 slot no kept engine slot occupies, so it never
+//! replaces a picture a base-layer frame still names.
 
 use crate::frame_header::REFERENCE_SLOTS;
 

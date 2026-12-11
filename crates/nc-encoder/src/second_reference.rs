@@ -64,6 +64,17 @@ pub(crate) fn every_frame_second_reference(params: &ParamOverrides) -> bool {
     }
 }
 
+/// Whether `refs.second` asks for the second reference on every frame (1 or
+/// 2). The plan (`structure.unified`) then steps aside: the two are one
+/// setting of which frames carry it, none, the high-quality tier or every
+/// frame, so a rung that asks for every frame keeps the plan's value of the
+/// rungs below it and the ladder stays monotone. Where the stream cannot
+/// carry the every-frame reference (`refs.second` 2 beside a feature that
+/// needs the slot) the plan does not take over either.
+fn every_frame_asked(params: &ParamOverrides) -> bool {
+    RefParams::from_overrides(params).second >= 0.5
+}
+
 /// Whether `refs.second` asks for the second reference only where the
 /// stream can carry it (it then steps aside beside temporal layers as well).
 pub(crate) fn second_reference_steps_aside(params: &ParamOverrides) -> bool {
@@ -106,7 +117,7 @@ impl TierPlan {
     /// intra refresh) where an explicit `refs.second` is refused.
     pub(crate) fn new(params: &ParamOverrides) -> Option<Self> {
         let plan = StructureParams::from_overrides(params);
-        (plan.unified >= 0.5 && !slot_taken(params)).then(|| Self {
+        (plan.unified >= 0.5 && !every_frame_asked(params) && !slot_taken(params)).then(|| Self {
             min_depth: f64::from(plan.secondary_min_depth),
         })
     }
@@ -115,9 +126,11 @@ impl TierPlan {
     /// allocates an independent HQ slot (`spatial_hq_slot`).
     pub(crate) fn new_for_spatial(params: &ParamOverrides) -> Option<Self> {
         let plan = StructureParams::from_overrides(params);
-        (plan.unified >= 0.5 && !layer_slot_taken(params)).then(|| Self {
-            min_depth: f64::from(plan.secondary_min_depth),
-        })
+        (plan.unified >= 0.5 && !every_frame_asked(params) && !layer_slot_taken(params)).then(
+            || Self {
+                min_depth: f64::from(plan.secondary_min_depth),
+            },
+        )
     }
 
     /// Whether a frame of this tier carries the second reference: an HQ
@@ -198,18 +211,6 @@ struct Hold {
     released: bool,
     /// Luma squared error per sample of the held frame, when known.
     held_error: Option<f64>,
-    /// `refs.second_hold_engage`: where the hold stands since the key.
-    engage: Option<Engage>,
-}
-
-/// Whether a hold has begun since the last key (`refs.second_hold_engage`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Engage {
-    /// No HQ frame has yet been coded as well as the key (its luma error,
-    /// once coded): HQ frames replace the second reference as without a hold.
-    Waiting(Option<f64>),
-    /// One has: the held frame is held.
-    Engaged,
 }
 
 /// Coded area of the frame being coded: all of it, and the part predicted
@@ -237,7 +238,6 @@ impl SecondReference {
                 min_share: params.second_hold_min_share,
                 rearm: params.second_hold_rearm >= 0.5,
                 release_moving: params.second_hold_moving >= 0.5,
-                engage: (params.second_hold_engage >= 0.5).then_some(Engage::Waiting(None)),
                 usage: Usage::default(),
                 released: false,
                 held_error: None,
@@ -258,21 +258,31 @@ impl SecondReference {
         }
     }
 
-    /// Whether frame `index` (an HQ frame if `high_quality`) replaces the
-    /// held frame. A held reference ([`SecondReference::with_hold`]) is
-    /// replaced by the first HQ frame once it is `refs.second_hold` old, and by
-    /// any frame at the reach, the oldest a frame may still predict from, so
-    /// it never lapses.
-    fn refreshes(&self, index: u64, high_quality: bool) -> bool {
-        match self.held {
-            Some(_) if matches!(self.hold.engage, Some(Engage::Waiting(_))) => high_quality,
-            Some(held) if self.hold.frames > 0 => {
-                let age = index - held;
-                (high_quality && (age >= self.hold.frames || self.hold.released))
-                    || age >= self.reach
-            }
-            _ => high_quality,
-        }
+    /// Whether frame `index` (an HQ frame if `high_quality`, of temporal
+    /// layer `layer`) replaces the held frame: an HQ frame (a held
+    /// reference, [`SecondReference::with_hold`], once it is
+    /// `refs.second_hold` old), and in every case any base-layer frame at the
+    /// reach, the oldest a frame may still predict from, so the slot never
+    /// lapses whichever frames are HQ. Without the reach rule an unheld slot
+    /// lapsed wherever no HQ frame came: beside layers after an odd-phase
+    /// switch from flat to L1T2 every T0 is odd and every cadence base even
+    /// (VP9, review 2026-12-09: no second reference from input 69 on). Beside
+    /// temporal layers a frame above the base layer never refreshes the
+    /// slot: the base-layer frames predict from it, and a receiver that
+    /// drops the higher layers must see the same frame there (the held frame
+    /// lapses until the next base-layer frame instead).
+    fn refreshes(&self, index: u64, high_quality: bool, layer: u8) -> bool {
+        let Some(held) = self.held else {
+            return high_quality;
+        };
+        let age = index - held;
+        let at_reach = age >= self.reach && layer == 0;
+        let hq = if self.hold.frames > 0 {
+            high_quality && (age >= self.hold.frames || self.hold.released)
+        } else {
+            high_quality
+        };
+        hq || at_reach
     }
 
     /// Whether the unified plan chooses the frames (`structure.unified`),
@@ -320,7 +330,7 @@ impl SecondReference {
         high_quality: bool,
         references: FrameReferences,
     ) -> FrameReferences {
-        let refresh = if self.refreshes(index, high_quality) {
+        let refresh = if self.refreshes(index, high_quality, references.position.layer) {
             SlotMask(references.refresh.0 | SlotMask::only(self.slot).0)
         } else {
             references.refresh
@@ -355,20 +365,13 @@ impl SecondReference {
     /// Whether HQ frames' coded quality re-arms the hold
     /// (`refs.second_hold_rearm`).
     pub(crate) fn rearms(&self) -> bool {
-        self.hold.frames > 0 && (self.hold.rearm || self.hold.engage.is_some())
+        self.hold.frames > 0 && self.hold.rearm
     }
 
     /// An HQ frame was coded with luma squared error `error` per sample,
     /// with `references`: a frame it refreshed becomes the held frame's
     /// quality; one coded at least as well as the held frame releases it.
     pub(crate) fn hq_coded(&mut self, references: &FrameReferences, error: f64) {
-        if let Some(engage) = self.hold.engage.as_mut() {
-            *engage = match *engage {
-                _ if references.refresh == SlotMask::ALL => Engage::Waiting(Some(error)),
-                Engage::Waiting(Some(key)) if error <= key => Engage::Engaged,
-                state => state,
-            };
-        }
         if references.refresh.contains(self.slot) {
             self.hold.held_error = Some(error);
         } else if self.hold.rearm && self.hold.held_error.is_some_and(|held| error <= held) {
@@ -442,6 +445,7 @@ impl SecondReference {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layer::LayerPosition;
 
     fn flat(distance: u32) -> FrameReferences {
         FrameReferences {
@@ -494,6 +498,7 @@ mod tests {
     #[test]
     fn the_plan_gives_the_second_reference_to_deep_hq_frames_only() {
         let mut params = ParamOverrides::default();
+        params.set("structure.unified", 0.0);
         assert_eq!(TierPlan::new(&params), None);
         params.set("structure.unified", 1.0);
         params.set("structure.secondary_min_depth", 0.5);
@@ -525,7 +530,11 @@ mod tests {
                 .secondary
                 .is_none()
         );
-        // The plan steps aside for intra refresh.
+        // The plan steps aside for `refs.second` (every frame) and intra refresh.
+        let mut every_frame = params.clone();
+        every_frame.set("refs.second", 2.0);
+        assert_eq!(TierPlan::new(&every_frame), None);
+        assert_eq!(TierPlan::new_for_spatial(&every_frame), None);
         let mut refresh = params.clone();
         refresh.set("refresh.period", 30.0);
         assert_eq!(TierPlan::new(&refresh), None);
@@ -562,6 +571,36 @@ mod tests {
         assert!(!refs.refresh.contains(1) && refs.secondary.is_some());
         let refs = second.apply(12 + MAX_DISTANCE, false, flat(1));
         assert!(refs.refresh.contains(1) && refs.secondary.is_some());
+    }
+
+    #[test]
+    fn beside_layers_only_a_base_layer_frame_refreshes_at_the_reach() {
+        let mut second =
+            SecondReference::new(1, &RefParams::from_overrides(&ParamOverrides::default()))
+                .with_hold(100, MAX_DISTANCE);
+        let key = FrameReferences {
+            refresh: SlotMask::ALL,
+            ..flat(1)
+        };
+        second.coded(0, &second.apply(0, true, key));
+        let at_layer = |layer| FrameReferences {
+            position: LayerPosition {
+                layer,
+                layers: 3,
+                position: 1,
+                period: 4,
+            },
+            refresh: SlotMask::NONE,
+            ..flat(1)
+        };
+        // A T2 frame at the reach leaves the slot alone; past it the held
+        // frame lapses, and the next base-layer frame refreshes the slot.
+        let refs = second.apply(MAX_DISTANCE, false, at_layer(2));
+        assert!(!refs.refresh.contains(1) && refs.secondary.is_some());
+        let refs = second.apply(MAX_DISTANCE + 1, false, at_layer(2));
+        assert!(!refs.refresh.contains(1) && refs.secondary.is_none());
+        let refs = second.apply(MAX_DISTANCE + 2, false, at_layer(0));
+        assert!(refs.refresh.contains(1));
     }
 
     #[test]
@@ -616,32 +655,6 @@ mod tests {
         // A finer one releases it: the next HQ frame is held.
         second.hq_coded(&second.apply(8, true, flat(1)), 18.0);
         assert!(second.apply(12, true, flat(1)).refresh.contains(1));
-    }
-
-    #[test]
-    fn the_hold_begins_with_the_first_hq_frame_as_good_as_the_key() {
-        let mut params = ParamOverrides::default();
-        params.set("refs.second_hold_engage", 1.0);
-        let mut second = SecondReference::new(1, &RefParams::from_overrides(&params))
-            .with_hold(100, MAX_DISTANCE);
-        let key = FrameReferences {
-            refresh: SlotMask::ALL,
-            ..flat(1)
-        };
-        let refs = second.apply(0, true, key);
-        second.coded(0, &refs);
-        second.hq_coded(&refs, 20.0);
-        // A coarser HQ frame replaces the reference as without a hold.
-        let refs = second.apply(4, true, flat(1));
-        assert!(refs.refresh.contains(1));
-        second.coded(4, &refs);
-        second.hq_coded(&refs, 25.0);
-        // One as good as the key is held from then on.
-        let refs = second.apply(8, true, flat(1));
-        assert!(refs.refresh.contains(1));
-        second.coded(8, &refs);
-        second.hq_coded(&refs, 19.0);
-        assert!(!second.apply(12, true, flat(1)).refresh.contains(1));
     }
 
     #[test]

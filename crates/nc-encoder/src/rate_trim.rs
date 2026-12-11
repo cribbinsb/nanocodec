@@ -27,7 +27,6 @@
 //! Each codec supplies its scan, λ and the distortion a level's removal adds
 //! ([`trim_levels`]'s `added`), in sample-SSE units.
 
-use crate::csf::csf_weight;
 use crate::params::{ParamOverrides, QuantParams};
 
 /// Estimated bits of a trailing level of one: its sign plus its
@@ -58,9 +57,6 @@ pub struct RateTrim {
     pub block: bool,
     /// Whether key frames are trimmed too.
     pub key_frames: bool,
-    /// The CSF tilt weighing each scan position's added distortion
-    /// (`quant.rd_trim_csf`, `csf.rs`; 0: every weight 1).
-    pub csf_tilt: f32,
 }
 
 impl RateTrim {
@@ -78,24 +74,6 @@ impl RateTrim {
                 )),
             block: quant.rd_trim_block >= 0.5,
             key_frames: quant.rd_trim_key >= 0.5,
-            csf_tilt: quant.rd_trim_csf,
-        })
-    }
-
-    /// The inter chroma rate check `quant.rd_trim_chroma` switches on, if
-    /// any: the trailing and whole-block rules at that multiple of λ, on P
-    /// frames, whatever the luma quantiser does. Chroma is otherwise left
-    /// to the plain quantiser (`quant.trellis_chroma` 0), whose dead zone
-    /// alone does not weigh a level's bits.
-    #[must_use]
-    pub fn chroma_from_params(quant: &QuantParams) -> Option<Self> {
-        (quant.rd_trim_chroma > 0.0).then(|| Self {
-            lambda_scale: f64::from(quant.rd_trim_chroma),
-            trailing: true,
-            interior_bits: None,
-            block: true,
-            key_frames: false,
-            csf_tilt: 0.0,
         })
     }
 
@@ -203,12 +181,9 @@ where
     P: Copy + Into<usize>,
 {
     let lambda = lambda * trim.lambda_scale;
-    let weight = |scan_index: usize| f64::from(csf_weight(trim.csf_tilt, scan_index));
     let mut eob = eob;
     if trim.trailing {
-        eob = trim_trailing_ones(levels, scan, eob, lambda, |scan_index, pos| {
-            added(pos, 1) * weight(scan_index)
-        });
+        eob = trim_trailing_ones(levels, scan, eob, lambda, |_, pos| added(pos, 1));
     }
     if let Some((low, high)) = trim.interior_bits
         && eob > 1
@@ -221,7 +196,7 @@ where
                 continue;
             }
             let bits = low + (high - low) * (i as f64 / span);
-            if added(pos, 1) * weight(i) < lambda * bits {
+            if added(pos, 1) < lambda * bits {
                 levels[pos] = L::default();
             }
         }
@@ -241,7 +216,7 @@ where
             if magnitude > 1 {
                 bits += LEVEL_DOUBLING_BITS * f64::from(magnitude).log2();
             }
-            distortion += added(pos, magnitude) * weight(i);
+            distortion += added(pos, magnitude);
             previous = Some(i);
             if distortion >= lambda * bits {
                 // A heuristic, not a bound: a block whose leading levels
@@ -266,16 +241,6 @@ where
 mod tests {
     use super::*;
 
-    #[test]
-    fn chroma_check_is_off_by_default_and_prices_whole_blocks() {
-        let mut quant = QuantParams::default();
-        assert_eq!(RateTrim::chroma_from_params(&quant), None);
-        quant.rd_trim_chroma = 1.0;
-        let trim = RateTrim::chroma_from_params(&quant).expect("on above 0");
-        assert!(trim.block && trim.trailing && trim.interior_bits.is_none());
-        assert!(trim.covers(false) && !trim.covers(true));
-    }
-
     fn settings() -> RateTrim {
         RateTrim {
             lambda_scale: 1.0,
@@ -283,7 +248,6 @@ mod tests {
             interior_bits: None,
             block: false,
             key_frames: false,
-            csf_tilt: 0.0,
         }
     }
 
@@ -358,43 +322,5 @@ mod tests {
             4
         );
         assert_eq!(levels[3], 4);
-    }
-
-    #[test]
-    fn block_rule_weighs_distortion_by_the_csf_tilt() {
-        // One level at a high-frequency position, worth its bits unweighted;
-        // the tilt weighs its distortion down, as the other rules do.
-        let scan: Vec<usize> = (0..64).collect();
-        let mut values = [0.0; 64];
-        values[40] = 2.2;
-        let weight = f64::from(csf_weight(2.0, 40));
-        assert!(weight < 1.0);
-        let bits = EMPTY_BITS
-            + eob_offset_bits(41)
-            + LEVEL_ONE_BITS
-            + ZERO_BITS * 40.0
-            + LEVEL_DOUBLING_BITS;
-        // λ between the weighted and the unweighted distortion per bit.
-        let added = added_for(&values)(40, 2);
-        let lambda = added * (1.0 + weight) / 2.0 / bits;
-        let trim = |csf_tilt| RateTrim {
-            trailing: false,
-            block: true,
-            csf_tilt,
-            ..settings()
-        };
-        for (tilt, kept) in [(0.0, 2), (2.0, 0)] {
-            let mut levels = [0i32; 64];
-            levels[40] = 2;
-            trim_levels(
-                &trim(tilt),
-                &mut levels,
-                &scan,
-                41,
-                lambda,
-                added_for(&values),
-            );
-            assert_eq!(levels[40], kept, "tilt {tilt}");
-        }
     }
 }

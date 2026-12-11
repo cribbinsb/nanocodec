@@ -9,23 +9,12 @@
 # J -4.54 % [-5.30, -3.72], no guard.
 planner.rd_split = 1
 planner.rd_split_context = 1
-# The second reference on every frame, held: the last high-quality frame stays the
-# second reference for up to 5 s (re-armed at a new one, released while the camera
-# moves; docs/handoff/background-reference.md). With it this rung measured (151ac8ab8,
-# same method) 1.40x medium's time, J -4.70 % against medium, no guard, against 1.33x and
-# -3.99 % for the gate alone: 1.4 J better than the medium-slower chord.
-structure.unified = 0
-refs.second = 2
-refs.second_hold = 5
-refs.second_hold_rearm = 1
-refs.second_hold_moving = 1
 # Key frames: medium's key RD search (its 1.1 gate, one level each way) and periodic keys 2 QP
 # units finer. With the search pinned off this rung coded cheaper, worse keys than medium (key
 # ladder inverted). nceval.train against 038043e0f (draw 2026-11-22, idea key-search-on-rungs-
 # above-medium): L3 J -0.39% [-1.05, +0.27] (k 0.1, Zen 5 cycles +2.56 % charged), final check
 # (600 f) -0.24% [-0.41, -0.06], no guard. One-frame key BD-J -5.0 %.
 planner.key_rd_split = 1
-rate.key_level_finer = 2
 # The key-frame searches medium had (2026-11-22) stay on this rung, which
 # screened them in its own window; medium reverted them (chart-timing cost).
 planner.key_rd_margin = 1.1
@@ -33,13 +22,8 @@ planner.key_rd_margin = 1.1
 # 0.85 cap, backend DEFAULT_PARAMS):
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-0.82 / -0.25 %).
-rate.key_cap_buffer_first = 0.8
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 
-# Zero-centred MC-confidence QP concentration on cadence base frames (rate.base_mc_aq_qp 4,
-# e26b2447d), replayed 2026-11-29 on the 11-23 baseline plus startup_temporal_ref through the
-# timed front gate (docs/analysis/remediation-2026-11-28.md "VP9 replay chain"); it does not pay
-# at VP9's faster rungs, so it is pinned here, not made the codec default. k 0.091, J -0.19 %, CPU +0.51 % (c8i) / +0.23 % (c8g), score -0.15 [-0.28, -0.03] / -0.17 [-0.31, -0.06].
-rate.base_mc_aq_qp = 4
 # 8x8 inter blocks where finer motion pays (`fine_floor.rs`), HEVC's and VVC's gate with their
 # values (docs/analysis/salvage-review-2026-11-29.md, L1): per superblock the floor is 8x8 where
 # the 8x8 motion-search SAD is at least 5 % under the 16x16's, less the camera's motion, else
@@ -50,3 +34,18 @@ planner.inter_min_log2 = 3
 planner.fine_floor_bias = -0.05
 planner.fine_floor_motion_gain = 1
 planner.fine_floor_camera = -1
+
+# The predictive analysis search in its always-walk form (nc-analysis motion/predict.rs:
+# the coarse walk on every superblock, a radius-2 descent of up to 3 rings, steps scaled by
+# the reference distance), on from slow to the slowest rung by the owner's decision
+# (2026-12-04, unscreened: "turn it on for all relevant 'slower ends' with no screen";
+# revert on the next screen or history point if it loses). Whole pool 2026-12-04 at H.264
+# slow/slower, HEVC veryslow, AV1 slow/slower: dJ -0.18 to -0.25 %, bodycam -2.5 to -3.9 %,
+# worst clips +1.0 to +4.0 %; unmeasured for VP9
+# (docs/handoff/fast-analysis.md "Predictive search").
+analysis.predict = 1
+analysis.predict_trigger = 0
+analysis.predict_floor_per_sample = 0
+analysis.predict_radius = 2
+analysis.predict_steps = 3
+analysis.predict_distance_scale = 1

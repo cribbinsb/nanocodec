@@ -18,6 +18,7 @@
 
 use nc_common::{Picture, Source};
 use nc_encoder::Block;
+use nc_encoder::snapshot_trials::SnapshotTrials;
 
 use super::VvcBackend;
 use super::coded_snapshot::CodedSnapshot;

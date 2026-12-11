@@ -46,8 +46,6 @@ LAUNCH_API_FILES = {
 ON_DEMAND = {
     "tools/dev/cpu_ab_shard.py": "the zen5 target: c8a has no eu-north-1 offering and no spot "
                                  "series is kept for it (optional, never a default)",
-    "tools/dev/aws_timing.py": "the charts' timing sessions: a reclaimed spot box loses the "
-                               "timing (four c8a.large spot sessions reclaimed within 6 min)",
     "tools/dev/aws_decode_speed.py": "the c8a.large choice only (the 2026-11-23 records' box: "
                                      "c8a has no eu-north-1 spot offering); c8i / c8g are spot",
     "eval/distill/box_run.py": "the study's approved fallback after spot was reclaimed twice "
@@ -60,30 +58,18 @@ RECLAIM_TESTS = {
                                "test_a_restarted_box_runs_only_the_missing_encodes",
     "tools/dev/aws_svc_encodes.py": "eval/tests/test_aws_svc_encodes.py::"
                                     "test_a_reclaim_mid_run_reruns_only_the_streams_not_back",
-    "tools/dev/aws_measure.py": "eval/tests/test_aws_measure.py::"
-                                "test_a_retry_is_seeded_with_the_points_pulled_from_the_lost_box",
-    "tools/dev/aws_warm.py": "eval/tests/test_aws_measure.py::"
-                             "test_a_reclaimed_warm_box_s_retry_re_runs_only_the_missing_points",
     "tools/dev/cpu_ab_shard.py": "eval/tests/test_cpu_ab_retry.py::"
                                  "test_a_reclaim_mid_run_loses_only_the_job_in_flight",
     "tools/dev/nc_remote.py": "eval/tests/test_nc_remote_market.py::"
                               "test_a_job_lost_to_a_reclaim_or_refused_on_a_notice_runs_again_on_a_new_box",
-    "tools/dev/aws_heldout_chart.py": "eval/tests/test_heldout_fleet.py::"
-                                      "test_a_lost_session_is_relaunched_on_its_own_lane_and_an_unlaunched_one_waits",
     "tools/bench/fleet.py": "eval/tests/test_bench_fleet.py::"
                             "test_a_lost_box_gives_back_only_its_unsettled_jobs",
-    "eval/nceval/gpuscore.py": "eval/tests/test_gpuscore.py::"
-                               "test_a_reclaim_mid_round_loses_only_the_points_in_flight",
-    "tools/dev/aws_timing.py": "on demand only (timing): no spot reclaim",
     "tools/dev/aws_decode_speed.py": "one timing session of minutes per machine: Session.pulling "
                                      "copies each finished round off, a lost box is rerun whole; "
                                      "no simulated-reclaim test",
     "tools/dev/aws_ctc.py": "rare one-off lens run: download_new checkpoints and a rerun "
                             "resumes from them; no simulated-reclaim test yet",
-    "tools/dev/aws_reference_builds.py": "one-off reference builds (unit: a whole build, rerun "
-                                         "on failure); the builds are on demand",
     "tools/dev/decoder_yardstick.py": "one-off decoder timing comparison, rerun whole",
-    "tools/dev/vp9_efficiency_probe.py": "one-off probe, rerun whole",
     "tools/dev/verify_arm.py": "the nightly Arm verify (unit: one ~30-minute run, rerun whole "
                                "the next night; a reclaim is recorded as an error, not a pass)",
     "tools/dev/aws_bake.py": "one-off image bake (unit: one image, minutes): a reclaim leaves "

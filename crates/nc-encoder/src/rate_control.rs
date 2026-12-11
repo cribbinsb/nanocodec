@@ -1,40 +1,52 @@
 //! Low-delay frame-level rate control: actual packet feedback and a virtual VBV.
 //!
-//! The target is a long-term ceiling (`rate.debit`, the default): the debt
+//! The target is a long-term line (the debit term, `budget.rs`): the debt
 //! (bits spent over the target line) beyond a key's scheduled loan is repaid,
 //! and keys' loans are repaid within `rate.key_repay_seconds`, so the
 //! average over windows longer than that horizon lands at or under the
 //! target. Single frames and seconds may exceed it (keys, static refinement
 //! bursts) within the strict-CBR buffer's re-code ceiling
-//! (`rate.recode_overflow`); `rate.window_seconds` bounds short windows too.
+//! (`rate.recode_overflow`).
 //! The guarantee and its measurements: `docs/handoff/rate-control.md`,
 //! "Target as a long-term ceiling".
 //!
 //! No padding, lookahead or re-encoding is performed. Bounds and scene cuts can
 //! make a requested rate unattainable; counters expose that fact. With
 //! [`RateControlConfig::frame_drop`] the encoder skips inter frames that would
-//! overflow the buffer even at the maximum quantizer ([`RateController::should_drop`]).
+//! overflow the buffer even at the maximum quantizer ([`LevelEngine::should_drop`]).
 //! With `rate.loss_aware` (default off), loss-aware CBR (`loss_rate.rs`) caps
 //! frame sizes for arrival over a lossy packet link.
 use crate::loss_rate::LossRateControl;
-use crate::moving_camera::camera_motion_share;
 use crate::params::RateParams;
-use crate::period_ledger::fixed_camera;
 use crate::qp_cadence::{CadenceRole, LayerLadder, MotionHint, QpCadence};
 use crate::quality_cap::QualityFloor;
-use crate::rate_window::WindowLedger;
-use crate::refinement_gain::RefinementGain;
+use crate::reference_refinement::RefineTools;
 use crate::skip_budget::SkipBudget;
 use crate::still_rate::StillRate;
-use crate::still_refine::{KeyQuality, RefineCost};
+use crate::still_refine::KeyQuality;
 use crate::{FrameRate, StreamRate};
-use key_budget::{KeyCaps, KeyIntervalTerms, KeySchedule, ToldToKey};
+use key_budget::{KeyCaps, KeySchedule, ToldToKey};
+use size_model::LearnedSizeModel;
 use std::fmt;
+pub mod api;
+pub(crate) mod block_terms;
 mod budget;
+pub(crate) mod default_controller;
 mod feedback;
+mod fixed_share;
 mod frame_plan;
 mod key_budget;
 mod levels;
+pub(crate) mod max_step;
+pub(crate) use levels::RunningStillness;
+mod misprediction;
+mod rtc;
+pub(crate) mod size_model;
+pub mod traced;
+pub use fixed_share::FixedShare;
+pub(crate) use misprediction::MispredictionWatch;
+pub use misprediction::{MISPREDICTION_FRAMES_KEPT, MispredictionSummary, RateMisprediction};
+pub use rtc::RtcRateControl;
 
 /// Runtime target and low-delay controller tuning; quantizer bounds are actual QP/qindex.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,16 +77,6 @@ pub struct RateControlConfig {
     pub max_step: Option<u32>,
     /// Keyframe budget relative to an inter frame, amortized over the GOP.
     pub keyframe_boost: f64,
-    /// EWMA weight of normal packet-complexity feedback.
-    pub model_smoothing: f64,
-    /// Model error ratio that triggers immediate scene/spike adaptation.
-    pub scene_change_ratio: f64,
-    /// Bitrate model exponent: bits are approximately proportional to step^-exponent.
-    pub rate_exponent: f64,
-    /// Initial intra/inter complexity ratio, before both have been observed.
-    pub initial_key_complexity: f64,
-    /// Bootstrap inter-frame bits/pixel at the configured seed quantizer; codec default if None.
-    pub initial_bits_per_pixel: Option<f64>,
     /// Skip (emit nothing for) an inter frame whose predicted size at the
     /// maximum quantizer would overflow the buffer: the only way to hold an
     /// unreachable target. Off by default.
@@ -86,21 +88,32 @@ pub struct RateControlConfig {
     /// reference encoders' worst points do (docs/handoff/rate-control.md,
     /// "Buffer as a hard bound (0.6.1)").
     pub strict_buffer: bool,
-    /// Measure each frame's temporal noise (`RateControlStats::residual_sigma`, a
-    /// rate-log diagnostic that no decision reads). Off by default: its
-    /// median over the frame's 8x8 blocks cost about 1% of an H.264 speed
-    /// preset's instructions (x86 callgrind, H.264 Faster 720p).
-    pub temporal_noise_stat: bool,
+    /// The quality-for-compute exchange rate the default controller's
+    /// per-section choices weigh their predicted quality and instruction
+    /// changes with: per cent of quality one per cent of instructions is
+    /// worth (the structure choice now; the per-section tool selection
+    /// reads the same rate). Higher asks for cheaper sections. `None`: the
+    /// preset's own (`rate.compute_weight`, its rung's front slope). Taken
+    /// at the next section boundary; changeable on a live encoder.
+    pub compute_weight: Option<f64>,
 }
 /// Default [`RateControlConfig::buffer_ms`].
 pub const DEFAULT_BUFFER_MS: u32 = 1000;
+/// EWMA weight of the RTC controller's per-cycle model feedback
+/// (`rtc/cycle.rs`).
+const MODEL_SMOOTHING: f64 = 0.25;
+/// The exponent of a picture's bits in its step that a mix of block offsets
+/// is weighed at, to one effective offset (`block_terms/price.rs`), and that
+/// the RTC controller's models assume.
+pub(crate) const RATE_EXPONENT: f64 = 1.1;
+
 impl RateControlConfig {
     /// Construct a low-delay target with a 1 s buffer, the size the browser
     /// panels and every measurement use; all settings remain adjustable.
     /// The earlier 500 ms default had no recorded reason and made CLI and
     /// C API runs differ from measured ones: AV2's inter re-code ceiling
-    /// (`rate.recode_overflow_inter` 1.1) re-coded 17-26 of 150 frames on
-    /// `crowd_mot20_02` at 600 kbps with 500 ms, none with 1000 ms.
+    /// (then 1.1 buffers) re-coded 17-26 of 150 frames on `crowd_mot20_02`
+    /// at 600 kbps with 500 ms, none with 1000 ms.
     #[must_use]
     pub const fn new(target_bps: u64) -> Self {
         Self {
@@ -112,14 +125,9 @@ impl RateControlConfig {
             max_quantizer: None,
             max_step: None,
             keyframe_boost: 8.,
-            model_smoothing: 0.25,
-            scene_change_ratio: 3.,
-            rate_exponent: 1.1,
-            initial_key_complexity: 8.,
-            initial_bits_per_pixel: None,
             frame_drop: false,
             strict_buffer: false,
-            temporal_noise_stat: false,
+            compute_weight: None,
         }
     }
 
@@ -160,7 +168,7 @@ fn effective_recode_ceiling(ceiling: f64, strict: bool) -> f64 {
 }
 /// A codec's rate-model calibration, from [`crate::CodecBackend::rate_model`]:
 /// its lossy quantizer range, how far the inter quantizer may move per frame
-/// and the first-frame bits guess. These depend on how the codec's quantizer
+/// and its quantizer's sample step. These depend on how the codec's quantizer
 /// maps to a step, so they are the backend's, not the engine's.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RateModel {
@@ -172,32 +180,22 @@ pub struct RateModel {
     /// about two thirds of an octave of step (4 QP; 20 qindex of the
     /// AV1/VP9 AC table, 0.44-0.55 octave in its working range).
     pub max_step: u32,
-    /// Default [`RateControlConfig::initial_bits_per_pixel`]: the bits per
-    /// pixel at the default seed quantizer (`nanocodec --bitrate` without
-    /// `--qp`: QP 32, qindex 180) that the bootstrap of a frame without a
-    /// model assumes. Codecs whose step at the seed differs need their own
-    /// (AV2: `nc-av2` `RATE_MODEL`).
-    pub bootstrap_bits_per_pixel: f64,
-    /// The first key's own prior, in the same units (0 = `bootstrap_bits_per_pixel`): the
-    /// bits per pixel at the seed quantizer that makes the codec's first key spend its
-    /// planned budget, measured per codec (`rate.first_key_bits_per_pixel` overrides it).
+    /// The first key's bits-per-pixel prior at the seed quantizer (`nanocodec
+    /// --bitrate` without `--qp`: QP 32, qindex 180), times spatial activity:
+    /// the forecast the stream's first key was sized by before the learned
+    /// size model (form 0's bootstrap, `rate.first_key_prior`,
+    /// `LevelEngine::first_key_prior_step`). Measured per codec as 0.08
+    /// (QP) or 0.03 (qindex) times the first key's median spend of its plan
+    /// at R2's 12-frame cap (2026-11-30, 30 history clips x 4 CBR rates,
+    /// medium; docs/analysis/key-size-regression-2026-11-30.md section 6),
+    /// then times each codec's key bundle's bytes at equal quantizer
+    /// (docs/handoff/key-frame-size.md). 0: no prior (the shared defaults).
     pub first_key_bits_per_pixel: f64,
-    /// Scale of the QP cadence's offsets for this backend
-    /// (`QpCadence::scaled`): codecs whose bits and quality react more
-    /// strongly to a step change between consecutive frames need a gentler
-    /// cadence for the same frame-to-frame stability.
-    pub cadence_scale: f64,
-    /// Default `rate.first_key_lookahead`: the buffers of bits the first key
-    /// may take when the start-up lookahead sees camera motion (0 = off).
-    pub first_key_lookahead: f64,
     /// Quantiser step in sample units (the step of an orthonormal transform
     /// coefficient) per unit of `CodecBackend::rate_control_quantizer_step`:
     /// what the reuse term's distortion model (`reuse.rs`) and the quality
     /// ceiling (`quality_cap.rs`) need.
     pub sample_step_scale: f64,
-    /// Per-codec deadzone survival-curve calibration for the first key frame
-    /// (`rate.first_key_model`; `None` falls back to `bootstrap_step`).
-    pub first_key: Option<crate::first_key_model::FirstKeyCalibration>,
 }
 impl RateModel {
     /// H.264/HEVC QP scale (step doubles every 6 QP).
@@ -205,24 +203,16 @@ impl RateModel {
         min_quantizer: 0,
         max_quantizer: 51,
         max_step: 4,
-        bootstrap_bits_per_pixel: 0.08,
         first_key_bits_per_pixel: 0.,
-        cadence_scale: 1.,
-        first_key_lookahead: 0.,
         sample_step_scale: H26X_SAMPLE_STEP_AT_QP0,
-        first_key: None,
     };
     /// AV1 and VP9 qindex: both use the same 8-bit AC step table.
     pub const AC_LOOKUP_QINDEX: Self = Self {
         min_quantizer: 1,
         max_quantizer: 255,
         max_step: 20,
-        bootstrap_bits_per_pixel: 0.03,
         first_key_bits_per_pixel: 0.,
-        cadence_scale: 1.,
-        first_key_lookahead: 0.,
         sample_step_scale: 1. / AC_LOOKUP_PER_SAMPLE_STEP,
-        first_key: None,
     };
 }
 /// H.264/HEVC/VVC quantiser step at QP 0 in sample units (`Qstep(QP) =
@@ -232,70 +222,9 @@ const H26X_SAMPLE_STEP_AT_QP0: f64 = 0.625;
 /// AV1 and VP9 AC quantiser values are in eighths of a sample step (their
 /// transforms scale coefficients by 8 relative to orthonormal).
 const AC_LOOKUP_PER_SAMPLE_STEP: f64 = 8.;
-/// The start-up lookahead's first-key cap: `rate.first_key_lookahead` when
-/// set, else the backend's (`RateModel::first_key_lookahead`; 0 = off,
-/// `rate.first_key_lookahead_off` turns it off), and how it eases in with
-/// the camera motion (`rate.first_key_full_motion`,
-/// `rate.first_key_fixed_camera`).
-#[derive(Debug, Clone, Copy)]
-struct FirstKeyLookahead {
-    cap: f64,
-    full_motion: f64,
-    fixed_camera: f64,
-}
-impl FirstKeyLookahead {
-    fn of(params: &RateParams, model: &RateModel) -> Self {
-        let explicit = f64::from(params.first_key_lookahead);
-        let cap = if params.first_key_lookahead_off >= 0.5 {
-            0.
-        } else if explicit > 0. {
-            explicit
-        } else {
-            model.first_key_lookahead
-        };
-        Self {
-            cap,
-            full_motion: f64::from(params.first_key_full_motion),
-            fixed_camera: f64::from(params.first_key_fixed_camera),
-        }
-    }
-
-    /// The first key's buffer share under start-up motion `peak_displacement`
-    /// with `still_share` unchanged blocks (0 = no cap): the cap at full
-    /// motion, easing linearly up to `key_cap_buffer` (the key cap in force
-    /// without it; one buffer when that is off) as the motion falls to one
-    /// sample per frame, and lifted towards it on a fixed camera. The
-    /// defaults are the step: the whole cap from one sample per frame.
-    fn cap_buffers(&self, peak_displacement: f64, still_share: f64, key_cap_buffer: f64) -> f64 {
-        let moving = camera_motion_share(peak_displacement, self.full_motion)
-            * (1. - self.fixed_camera * fixed_camera(still_share));
-        if moving <= 0. {
-            return 0.;
-        }
-        let uncapped = if key_cap_buffer > 0. {
-            key_cap_buffer
-        } else {
-            ONE_BUFFER
-        };
-        // Weighted so full motion gives the cap exactly.
-        moving * self.cap + (1. - moving) * uncapped
-    }
-}
-/// The QP cadence rate control plans with: the configured one, scaled for
-/// the backend's `calibration`.
-fn rate_cadence(params: &RateParams, calibration: &RateModel) -> QpCadence {
-    QpCadence::from_params(params).scaled(cadence_scale(params, calibration))
-}
-
-/// The cadence scale in force: `rate.cadence_scale` when set, else the
-/// backend's (`RateModel::cadence_scale`).
-pub(crate) fn cadence_scale(params: &RateParams, model: &RateModel) -> f64 {
-    let explicit = f64::from(params.cadence_scale);
-    if explicit > 0. {
-        explicit
-    } else {
-        model.cadence_scale
-    }
+/// The QP cadence rate control plans with: the configured one.
+pub(crate) fn rate_cadence(params: &RateParams) -> QpCadence {
+    QpCadence::from_params(params)
 }
 /// Invalid rate-control settings; rejected without changing the active controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -335,23 +264,27 @@ pub struct RateControlStats {
     /// Frames coded a second time, coarser, because the first coding would
     /// have overflowed the buffer (`rate.recode_overflow`).
     pub recoded_frames: u64,
+    /// Packets kept past a strict buffer's room (`strict_buffer`): frames
+    /// that could not fit even at the maximum quantizer
+    /// (`LevelEngine::charge_strict`), reported loudly by the CLI; 0 for
+    /// spatially layered streams (not judged yet).
+    pub strict_overruns: u64,
+    /// Frames coded far outside their prediction (`rate.mispredict_factor`):
+    /// a grossly mispredicting controller, flagged loudly by the CLI.
+    pub mispredicted_frames: u64,
     /// Bits of the last periodic key's planned loan not yet repaid by the
     /// following inter frames: `actual_bps` minus this over the elapsed
     /// time is the rate the controller is converging to, so a rate check
     /// on a stream shorter than the repayment horizon can tell the planned
     /// key burst from a real overshoot.
     pub key_loan_bits: f64,
-    /// Smoothed temporal residual noise (luma samples), a diagnostic
-    /// (`quality_cap::residual_sigma`); 0 unless
-    /// [`RateControlConfig::temporal_noise_stat`] is on.
-    pub residual_sigma: f64,
     /// How the latest frame was planned, a rate-log diagnostic.
     pub plan: RatePlanTrace,
 }
 impl RateControlStats {
     /// The statistics of a controller that has coded nothing, at quantizer
     /// `quantizer` and target `target_bps`.
-    fn start(quantizer: u32, target_bps: u64) -> Self {
+    pub(crate) fn start(quantizer: u32, target_bps: u64) -> Self {
         Self {
             current_quantizer: quantizer,
             buffer_fullness: 0.,
@@ -365,8 +298,9 @@ impl RateControlStats {
             target_unreachable_frames: 0,
             dropped_frames: 0,
             recoded_frames: 0,
+            mispredicted_frames: 0,
+            strict_overruns: 0,
             key_loan_bits: 0.,
-            residual_sigma: 0.,
             plan: RatePlanTrace::default(),
         }
     }
@@ -377,11 +311,9 @@ impl RateControlStats {
 pub struct RatePlanTrace {
     /// Bits the frame was budgeted, after the debt correction.
     pub budget_bits: f64,
-    /// Bits the frame's model predicted at its quantizer.
+    /// Bits forecast for the coding kept: the model at the frame's quantizer,
+    /// or after a re-code the goal it was re-coded to.
     pub predicted_bits: f64,
-    /// The room before the frame's re-code ceiling at its plan
-    /// (`RateController::recode_quantizer`), in bits.
-    pub room_bits: f64,
     /// Inter level quantizer (before cadence offsets; the key's own on a key).
     pub level_quantizer: u32,
     /// Cadence offset applied, in QP units (negative is finer).
@@ -389,7 +321,7 @@ pub struct RatePlanTrace {
     /// Share of unchanged blocks the frame's analysis saw.
     pub static_fraction: f64,
     /// The frame's spatial complexity hint (`Complexity::spatial`: what a
-    /// key is planned from).
+    /// key is planned from); 0 on an inter frame that did not measure it.
     pub spatial_hint: f64,
     /// The frame's temporal complexity hint (`Complexity::temporal`: what
     /// an inter frame is planned from).
@@ -398,20 +330,15 @@ pub struct RatePlanTrace {
     /// motion analysis).
     pub camera_motion: f64,
     /// Compensable share of the frame difference (`MotionHint`; 0 without
-    /// motion analysis).
+    /// motion analysis or against a reference further back than the
+    /// previous picture).
     pub compensable: f64,
     /// Debt beyond the scheduled key loan after the frame, in bits.
     pub excess_bits: f64,
     /// The debit term after the frame, in bits.
     pub debit_bits: f64,
-    /// The buffer capacity in bits (what the correction divides by).
-    pub capacity_bits: f64,
-    /// Times the frame was coded: 1, plus its re-codes
-    /// (`rate.recode_overflow`, at most `rate.recode_max`).
-    pub codings: u32,
-    /// Coded bits of the first coding attempt (before any re-code; equals the
-    /// committed frame's bits when `codings == 1`).
-    pub first_coding_bits: u64,
+    /// The strict buffer's room when the frame's packet arrived, in bits.
+    pub strict_room_bits: f64,
 }
 /// A quantizer imposed on the next frame in place of the one rate control
 /// planned ([`crate::Encoder::force_next_quantizer`]): an oracle for
@@ -430,49 +357,27 @@ pub struct ForcedQuantizer {
 }
 /// How a frame has been coded so far: its re-codes, the (step, bits) of its
 /// previous coding (`recode_quantizer`), and whether its quantizer was
-/// imposed ([`RateController::force`]: never re-coded, so the oracle's
+/// imposed ([`LevelEngine::force`]: never re-coded, so the oracle's
 /// sequence is coded as given).
 #[derive(Debug, Clone, Copy, Default)]
 struct FrameCoding {
     recodes: u32,
     trial: Option<(f64, f64)>,
     first_bits: Option<u64>,
+    /// The optional ordinary-picture allocation limit, separate from the
+    /// physical buffer room. Reset when the next picture is selected.
+    picture_limit: Option<f64>,
     forced: bool,
-}
-/// The complexity hint inter levels are planned from: the
-/// running geometric mean of the inter hints with `rate.level_hint_weight`
-/// (the frame's own `hint` at weight 1). A frame's hint is its own
-/// temporal activity, so planning the level from it alone makes the
-/// level follow every frame's noise: AV1 Default on `handheld_mot17_10`
-/// (300 kbps) moved its level 5-10 qindex per frame at a steady budget.
-/// With the mean the level moves with sustained changes, and a busier
-/// single frame costs more bits at the same quantizer, as at fixed QP.
-/// (Replaying the logged quantizers with a centred one-second mean of
-/// the level instead: AV1 BD-J -1.7% on the natural VAL clips, bodycam
-/// -3.4%, pan -3.7%; `docs/analysis/rc-cost-decomposition-2026-11-14.md`.)
-#[derive(Debug, Clone, Copy)]
-struct LevelHint {
-    /// `rate.level_hint_weight`: 1 plans from each frame's own hint.
-    weight: f64,
-    /// The running geometric mean (`None` before the first inter frame and
-    /// after a resolution change).
-    mean: Option<f64>,
-}
-impl LevelHint {
-    fn new(weight: f64) -> Self {
-        Self { weight, mean: None }
-    }
-    /// The hint an inter frame of complexity `hint` is planned from.
-    fn plan(&mut self, hint: f64) -> f64 {
-        if self.weight >= 1. {
-            return hint;
-        }
-        let mean = self.mean.map_or(hint, |mean| {
-            (mean.ln() + self.weight * (hint.ln() - mean.ln())).exp()
-        });
-        self.mean = Some(mean);
-        mean
-    }
+    /// The most bits the encoder accepts for the picture
+    /// (`FrameParams::hard_room_bits`); `None`: it imposes none.
+    hard_room: Option<f64>,
+    /// The learned size model has learnt from this picture's first coding
+    /// ([`LevelEngine::observe_coding`]).
+    first_coding_observed: bool,
+    /// The last trial as the encoder coded it: its effective step (sample
+    /// levels) and its lambda over the native one's, as a step ratio
+    /// ([`LevelEngine::note_trial`]; `None`: not reported).
+    trial_coded: Option<(f64, f64)>,
 }
 #[derive(Debug, Clone, Copy)]
 struct Settings {
@@ -482,6 +387,22 @@ struct Settings {
     step: u32,
     peak: f64,
     capacity: f64,
+}
+/// The largest live exchange rate (`RateControlConfig::compute_weight`),
+/// `rate.compute_weight`'s own upper bound.
+const MAX_COMPUTE_WEIGHT: f64 = 100.;
+
+/// Check `config` for a codec calibrated by `model` as the legacy
+/// controller does (target, buffer, initial fullness, ordered quantizer
+/// bounds and step, peak, model tuning), for a controller driven through
+/// the trait, which sees only the checked values.
+/// # Errors
+/// The first setting out of range.
+pub(crate) fn validate_config(
+    config: RateControlConfig,
+    model: &RateModel,
+) -> Result<(), RateControlError> {
+    Settings::new(config, model).map(|_| ())
 }
 impl Settings {
     fn new(config: RateControlConfig, model: &RateModel) -> Result<Self, RateControlError> {
@@ -506,26 +427,21 @@ impl Settings {
         if min < lo || max > hi || min > max || step == 0 || step > hi {
             return Err(RateControlError("invalid codec quantizer bounds or step"));
         }
-        if config
-            .initial_bits_per_pixel
-            .is_some_and(|b| !b.is_finite() || b <= 0. || b > 32.)
-        {
-            return Err(RateControlError("invalid bootstrap bits/pixel"));
-        }
         let peak = config.peak_rate_bps();
         if peak < config.target_bps || peak > 100_000_000_000 {
             return Err(RateControlError("peak bitrate must cover target"));
         }
-        for (v, low, high) in [
-            (config.keyframe_boost, 1., 64.),
-            (config.model_smoothing, 0.01, 1.),
-            (config.scene_change_ratio, 1.1, 100.),
-            (config.rate_exponent, 0.25, 3.),
-            (config.initial_key_complexity, 1., 64.),
-        ] {
-            if !v.is_finite() || v < low || v > high {
-                return Err(RateControlError("invalid rate-model tuning"));
-            }
+        if !config.keyframe_boost.is_finite() || !(1. ..=64.).contains(&config.keyframe_boost) {
+            return Err(RateControlError("invalid rate-model tuning"));
+        }
+        // The live exchange rate takes `rate.compute_weight`'s own range: a
+        // NaN or infinite weight would reach the structure choice's scores,
+        // a negative one reverse its preference for cheaper sections.
+        if config
+            .compute_weight
+            .is_some_and(|weight| !(0. ..=MAX_COMPUTE_WEIGHT).contains(&weight))
+        {
+            return Err(RateControlError("compute weight outside 0..100"));
         }
         Ok(Self {
             config,
@@ -556,76 +472,42 @@ impl Settings {
 /// Same-frame preanalysis hints. No additional pixel pass is needed.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Complexity {
-    pub spatial: f64,
-    pub temporal: f64,
-    /// Share of 8x8 blocks unchanged since the previous source frame.
-    pub static_fraction: f64,
+    /// The sum over the frame's 8x8 blocks of `1 + sqrt(sum of squared
+    /// deviations)`: a key's spatial hint. `None` on an inter frame, whose
+    /// plan does not read it.
+    pub spatial: Option<f64>,
+    /// An inter frame's motion-compensated SAD total, the rate log's
+    /// temporal hint (its plan reads the learned model's facts). `None`
+    /// where the search measured none.
+    pub temporal: Option<f64>,
+    /// Share of 8x8 blocks unchanged since the previous source frame;
+    /// `None` where not measured (the running stillness is not fed).
+    pub static_fraction: Option<f64>,
     /// Planned block-level quantizer offsets of the frame, as one effective
-    /// offset in QP units (`RateController::effective_block_offset`); 0 when
+    /// offset in QP units (`LevelEngine::effective_block_offset`); 0 when
     /// every block is coded at the frame quantizer.
     pub block_qp_offset: f64,
-    /// A key frame's whole-frame reuse offset in QP units (`reuse.rs`), for
-    /// codecs that cannot give each block its own; 0 otherwise.
-    pub key_reuse_offset: f64,
-    /// The frame's temporal residual noise (`quality_cap::residual_sigma`),
-    /// or `None` without motion analysis (first frame).
-    pub residual_sigma: Option<f64>,
-    /// The frame's motion against its predecessor, for the cadence's motion
-    /// gate (`None` without it).
+    /// The frame's motion against its reference, for the cadence's motion
+    /// gate and the camera-motion readers (`None` without a motion fit).
     pub motion: Option<MotionHint>,
+    /// The input takes no flat cadence place and gets no boost: a
+    /// duplicate inside motion (`Encoder` `input_repeats`;
+    /// [`LevelEngine::pass_cadence_place`]).
+    pub repeat: bool,
 }
 impl Complexity {
-    /// The hints of a frame from its pre-analysis; `adjacent`: it is
-    /// matched against the input before it (the temporal hint then reads
-    /// the fresh source-change rows, `PreAnalysis::scene_change_sum`).
-    pub fn from_preanalysis(
-        pre: Option<&nc_analysis::preanalysis::PreAnalysis>,
-        adjacent: bool,
-    ) -> Self {
-        pre.map_or(
-            Self {
-                spatial: 1.,
-                temporal: 1.,
-                static_fraction: 0.,
-                block_qp_offset: 0.,
-                key_reuse_offset: 0.,
-                residual_sigma: None,
-                motion: None,
-            },
-            |pre| Self {
-                spatial: pre.frame_sum(|b| 1. + f64::from(b.sum_sq_dev).sqrt()),
-                temporal: pre.scene_change_sum(adjacent, |sad| 1. + f64::from(sad).sqrt()),
-                static_fraction: f64::from(pre.static_fraction),
-                block_qp_offset: 0.,
-                key_reuse_offset: 0.,
-                residual_sigma: None,
-                motion: None,
-            },
-        )
-    }
-
-    fn value(self, key: bool) -> f64 {
-        let n = if key { self.spatial } else { self.temporal };
-        if n.is_finite() { n.max(1.) } else { 1. }
-    }
+    /// The hints of a picture without analysis (smaller than the analysis
+    /// pyramid): unit hints, nothing static.
+    pub const UNANALYSED: Self = Self {
+        spatial: Some(1.),
+        temporal: Some(1.),
+        static_fraction: Some(0.),
+        block_qp_offset: 0.,
+        motion: None,
+        repeat: false,
+    };
 }
-/// Inter frames between one-quantizer climbs while refinement is
-/// exhausted: a quarter of the gain window, so the slope can respond to
-/// each climb before the next.
-const CAP_STEP_FRAMES: u32 = 8;
-/// Weight of a frame's residual noise in its running estimate (as the
-/// analyzer smooths its sensor-noise estimate): keys, which have no motion
-/// analysis of their own, keep the estimate of the frames before them.
-const RESIDUAL_SIGMA_SMOOTHING: f64 = 0.25;
-/// Peak camera displacement per frame, in luma samples, from which the
-/// start-up lookahead treats the scene as moving
-/// ([`RateController::observe_startup_scene`]). At frame 1 of the TRAIN and
-/// VAL clips, still cameras (static, crowd) read at most 0.5 samples and
-/// panning, driving or handheld cameras 1.3-12; a stopped car reads 0.
-pub(crate) const STARTUP_CAMERA_MOTION: f64 = 1.0;
-/// The first-key cap a near-still start eases up to when
-/// `rate.key_cap_buffer` is off: the whole buffer (`FirstKeyLookahead::cap_buffers`).
-const ONE_BUFFER: f64 = 1.0;
+
 /// Range of the debt correction of a frame budget (`budget`): a buffer of
 /// debt quarters it, a buffer of credit doubles it at most.
 const MIN_BUDGET_CORRECTION: f64 = 0.25;
@@ -634,23 +516,15 @@ const MIN_BUDGET_CORRECTION: f64 = 0.25;
 const HELD_KEY_MIN_PHASE_SHARE: f64 = 1.;
 const MAX_BUDGET_CORRECTION: f64 = 2.;
 /// Coded frames over which the time of held frames (`hold.rs`) is spread
-/// ([`RateController::hold_frame`]): the smoothing horizon of the held
+/// ([`LevelEngine::hold_frame`]): the smoothing horizon of the held
 /// time per coded frame. A single held frame's interval is spent over about
 /// this many frames; a steady repeat (every other frame) reaches its two
 /// intervals per coded frame within about as many.
 const HELD_TIME_FRAMES: f64 = 8.;
-/// The current coding's size bounds ([`RateController::in_frame_bounds`]).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct InFrameBounds {
-    pub predicted: f64,
-    pub room: f64,
-    pub recodable: bool,
-}
 /// Range of the slope a second re-code measures between two codings.
 const RECODE_EXPONENT_RANGE: (f64, f64) = (1., 4.);
 /// When a frame is coded again into the buffer, and how: the ceiling
-/// (`rate.recode_overflow`, as a multiple of the capacity, 0 = off; inter
-/// frames `rate.recode_overflow_inter` when set), the share of the room the
+/// (`rate.recode_overflow`, as a multiple of the capacity, 0 = off), the share of the room the
 /// re-code aims at (`rate.recode_fill`), the bits-versus-step slope the
 /// first re-code assumes (`rate.recode_first_exponent`) and the re-codes
 /// one frame may spend (`rate.recode_max`). Under the buffer bound a static
@@ -660,7 +534,6 @@ const RECODE_EXPONENT_RANGE: (f64, f64) = (1., 4.);
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RecodeRule {
     ceiling: f64,
-    ceiling_inter: f64,
     pub(crate) fill: f64,
     pub(crate) first_exponent: f64,
     pub(crate) max: u32,
@@ -669,7 +542,6 @@ impl RecodeRule {
     pub(crate) fn of(params: &RateParams) -> Self {
         Self {
             ceiling: f64::from(params.recode_overflow),
-            ceiling_inter: f64::from(params.recode_overflow_inter),
             fill: f64::from(params.recode_fill),
             first_exponent: f64::from(params.recode_first_exponent),
             // A count, rounded: the tuner searches it as a real.
@@ -677,18 +549,10 @@ impl RecodeRule {
         }
     }
 
-    /// The re-code ceiling of a key or inter frame (0 = off), one buffer
-    /// under `strict` (`effective_recode_ceiling`). Keys are planned loans
-    /// whose size the budget already bounds; inter frames overflow through
-    /// unplanned static refinement bursts, which a backend may hold to a
-    /// tighter ceiling.
-    pub(crate) fn ceiling(&self, key: bool, strict: bool) -> f64 {
-        let ceiling = if key || self.ceiling_inter <= 0. {
-            self.ceiling
-        } else {
-            self.ceiling_inter
-        };
-        effective_recode_ceiling(ceiling, strict)
+    /// The re-code ceiling (0 = off), one buffer under `strict`
+    /// (`effective_recode_ceiling`).
+    pub(crate) fn ceiling(&self, strict: bool) -> f64 {
+        effective_recode_ceiling(self.ceiling, strict)
     }
 }
 /// Largest debit term, in buffers: the bias it can cancel (frames coming in
@@ -697,12 +561,10 @@ impl RecodeRule {
 /// wound it up and static scenes then ran 6% under the target for the next
 /// 15 s (`long_static_chirla_s024c2` AV1 400 kbps, 5 s horizon).
 const DEBIT_MAX_BUFFERS: f64 = 0.25;
-/// Time constant of the running share of unchanged blocks that sets each
-/// key's repay horizon (`repay_seconds_for_key`): about a second of history,
-/// so one frame's flash or pan does not decide a 10 s phase.
+/// Time constant of the running share of unchanged blocks the still-scene
+/// key settings read: about a second of history, so one frame's flash or
+/// pan does not decide a 10 s phase.
 const STILL_AVERAGE_SECONDS: f64 = 1.0;
-/// Smallest change of the first key's horizon worth re-planning for.
-const REPLAN_MIN_SECONDS: f64 = 1e-6;
 /// PSNR change per octave of quantizer step where distortion goes with the
 /// step squared (20 log10 2): how far a key's step must move to gain the dB
 /// its inter frames stand above the last key (`quality_matched_ratio`).
@@ -714,8 +576,8 @@ const MODEL_CLASSES: usize = INTER_MODEL + CadenceRole::COUNT;
 
 /// One frame's share of a buffer it shares with other frames of the same
 /// instant (a spatial layer of a temporal unit), planned by the combined
-/// buffer model (`spatial.rs`, [`crate::spatial::CombinedCbrBuffer`]) and
-/// applied by [`RateController::select`]. [`LayerShare::WHOLE`] is a
+/// buffer model ([`default_controller::spatial::CombinedCbrBuffer`]) and
+/// applied by [`LevelEngine::select`]. [`LayerShare::WHOLE`] is a
 /// stream's whole budget: no change.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LayerShare {
@@ -730,9 +592,6 @@ pub(crate) struct LayerShare {
     pub min_inter_quantizer: Option<u32>,
     /// Quantizer range of a key picture anchored to another layer's.
     pub key_anchor: Option<KeyAnchor>,
-    /// Drop the key loan before planning (a key picture predicted from
-    /// another layer).
-    pub clear_key_loan: bool,
 }
 
 impl LayerShare {
@@ -743,7 +602,6 @@ impl LayerShare {
         room_bits: f64::INFINITY,
         min_inter_quantizer: None,
         key_anchor: None,
-        clear_key_loan: false,
     };
 }
 
@@ -765,14 +623,14 @@ pub(crate) struct KeyAnchor {
     clippy::struct_excessive_bools,
     reason = "the rate controller tracks independent coding decisions"
 )]
-pub(crate) struct RateController {
+pub(crate) struct LevelEngine {
     settings: Settings,
-    /// The codec's calibration (quantizer range, step limit, bootstrap).
+    /// The codec's calibration (quantizer range, step limit, sample step).
     calibration: RateModel,
     /// Nominal frame rate.
     fps: f64,
     /// Rate of the frame being coded: `fps`, or the inverse of its real
-    /// capture interval ([`RateController::set_frame_interval`]). Budgets
+    /// capture interval ([`LevelEngine::set_frame_interval`]). Budgets
     /// and buffer drain follow it, so variable-rate input and dropped
     /// camera frames are budgeted by time, not by frame count.
     frame_fps: f64,
@@ -791,33 +649,35 @@ pub(crate) struct RateController {
     quality_floor: QualityFloor,
     /// Whether the quality cap raised the current frame's quantizer.
     quality_capped: bool,
+    /// This controller plans one spatial layer (`mark_spatial_layer`).
+    spatial_layer: bool,
     /// The least cadence strength the structure set for the next frame
     /// (`set_cadence_depth`).
     cadence_depth: Option<f64>,
-    /// Whether finer inter frames still buy quality (`rate.min_refinement_gain`).
-    refinement: RefinementGain,
-    /// Consecutive inter frames held by `hold_exhausted_refinement`.
-    cap_frames: u32,
-    seed: u32,
-    /// Complexity hint of each model slot's last update (scene detection).
-    model_hint: [f64; MODEL_CLASSES],
-    /// `rate.scene_hint_ratio`.
-    scene_hint_ratio: f64,
-    /// Key-frame bits model, then one inter model per cadence role (or per
-    /// temporal layer role in a layered structure).
-    model: [Option<f64>; MODEL_CLASSES],
-    /// Model slots whose next observation replaces them outright: after a
-    /// resolution change bits per unit of the complexity hint differ (a
-    /// larger picture is smoother per cell), and smoothing the old value in
-    /// kept the first 10 P frames after a 360p -> 720p up-switch 3-5 QP
-    /// above their settled level.
-    relearn: [bool; MODEL_CLASSES],
+    /// The learned size model: the forecast of every picture's bits
+    /// (`size_model/learned.rs`).
+    learned: LearnedSizeModel,
+    /// Scale on the offsets between the pictures of a cadence cycle or
+    /// layered mini-GOP (`rate.cadence_depth_scale`).
+    depth_scale: f64,
+    /// Whether [`Self::depth_scale`] was chosen for the span (a forced depth
+    /// or a learned option's): then it is the cadence's whole depth, and the
+    /// measured inheritance no longer raises the strength under it
+    /// ([`Self::cadence_strength_at`]).
+    depth_chosen: bool,
+    /// The ln margin the current picture's learned plan was made with
+    /// (`LearnedSizeModel::margin`; 0 without one).
+    learned_margin: f64,
+    /// The sample step of the picture a spare-budget refinement refines
+    /// ([`Self::set_refine_cap`]): the next inter plan is at least one step
+    /// finer; `None` for any other picture.
+    refine_cap: Option<f64>,
     cadence: QpCadence,
     /// Per-layer quantizer offsets of a layered structure.
     ladder: LayerLadder,
     /// Budget of the first key relative to an inter frame
     /// (`rate.first_key_boost_scale` times the configured boost), before any
-    /// inter level exists to size it by quality ([`RateController::key_step`]).
+    /// inter level exists to size it by quality ([`LevelEngine::key_step`]).
     first_key_boost: f64,
     /// Planned boost of the key whose loan is being repaid.
     loan_boost: f64,
@@ -834,36 +694,27 @@ pub(crate) struct RateController {
     /// Effective step ratio of the frame's block-level offsets (planned at
     /// `select`, replaced by the realised one before `feedback`); 1 without.
     block_ratio: f64,
-    /// `rate.key_repay_seconds`: the moving-scene repay horizon and the
-    /// debit term's horizon.
+    /// `rate.key_repay_seconds`: each key's repay horizon and the debit
+    /// term's horizon.
     key_repay_seconds: f64,
-    /// `rate.key_repay_still_seconds` (0: the same as `key_repay_seconds`),
-    /// `rate.key_repay_still_from` and `rate.key_repay_still_full`.
-    key_repay_still_seconds: f64,
+    /// `rate.key_repay_still_from`: the running unchanged-block share from
+    /// which a scene is still (`rate.key_hold_still`).
     key_repay_still_from: f64,
-    key_repay_still_full: f64,
     /// Running share of unchanged 8x8 blocks over the inter frames: their
     /// mean until [`STILL_AVERAGE_SECONDS`] of them are in, then an average
     /// with that time constant; 0 before the first one.
     still_share: f64,
     /// Inter frames counted into `still_share` (saturating).
     still_frames: u32,
-    /// The current key's repay horizon, chosen when the key is planned
-    /// (`repay_seconds_for_key`).
-    phase_repay_seconds: f64,
-    /// The first key's re-plan, while pending: the inter frame after the
-    /// first key at which a second of stillness history exists
-    /// (`replan_first_key`).
-    first_key_replan_at: Option<u32>,
     /// `rate.key_cap_buffer`, `rate.key_cap_buffer_first` and
     /// `rate.key_cap_frames_first` (`key_bits_cap`).
     key_caps: KeyCaps,
     key_cap_buffer_still: f64,
     /// `rate.key_level_mean`: share of `level_mean_offset` a key takes.
     key_level_mean: f64,
-    /// The key settings that follow the key interval (`rate.key_level_finer`,
-    /// `rate.key_boost_ln_interval` and their terms).
-    key_interval: KeyIntervalTerms,
+    /// `rate.key_level_finer`: QP units a key's quality requirement is
+    /// finer than the inter level.
+    key_level_finer: f64,
     /// `rate.key_quality_match`: share of `quality_matched_ratio` a key takes.
     key_quality_match: f64,
     /// Step of the last key frame coded (`quality_matched_ratio`).
@@ -873,23 +724,14 @@ pub(crate) struct RateController {
     key_reserve: f64,
     /// Where the frame being planned stands against the key schedule.
     key_schedule: KeySchedule,
-    /// The start-up lookahead's first-key cap, and the buffer share it caps
-    /// the first GOP's key at once the lookahead saw camera motion (0 = no
-    /// cap; [`RateController::observe_startup_scene`]).
-    first_key_lookahead: FirstKeyLookahead,
-    first_key_cap_buffer: f64,
-    /// `rate.first_key_model` and the frame-0 features it predicts from.
-    first_key_model: FirstKeyModel,
     first_key_keep_loan: f64,
     first_key_refine_qp: f64,
     first_key_refine_frame: u64,
-    /// `rate.first_key_refine_cap_ref`: the first-key cap, in mean frames,
-    /// whose key the refinement is deepened to make up for (0: off).
-    first_key_refine_cap_ref: f64,
-    /// QP units the first-key cap took from the key below a key of
-    /// `first_key_refine_cap_ref` mean frames, added to the refinement's
-    /// depth ([`Self::first_key_cut_qp`]).
-    first_key_refine_cut_qp: f64,
+    /// First-key refinement passes taken or expired (`first_key_refine_pass`).
+    first_key_refine_settled: usize,
+    /// Whether the frame being planned refreshes the base prediction chain
+    /// ([`crate::layer::LayerPosition::refreshes_base_chain`]).
+    current_inherited: bool,
     startup_max_cam: f64,
     first_key_refine_from: f64,
     first_key_refine_full: f64,
@@ -897,25 +739,31 @@ pub(crate) struct RateController {
     first_key_refine_mv_scale: f64,
     first_key_refine_cam_shoulder: f64,
     first_key_refine_cam_scale: f64,
-    first_key_cold_learn_damp: f64,
-    first_key_refine_inter_8x8: bool,
-    first_key_refine_rd_split: bool,
-    first_key_refine_lambda_scale: f64,
-    startup_temporal_ref: f64,
-    /// `rate.first_key_bits_per_pixel` (0 = the codec's calibration).
-    first_key_bits_per_pixel: f64,
+    /// `rate.first_key_error_damp`: the share of the stream's first key's
+    /// forecast error the keys' correction leaves out (`observe_coding`).
+    first_key_error_damp: f64,
+    /// `rate.first_key_prior`: the stream's first key is planned no finer
+    /// than its bits-per-pixel prior's step (`first_key_prior_step`).
+    first_key_prior: bool,
+    /// The seed quantizer the first-key prior is calibrated at.
+    seed: u32,
+    /// The refinement frame's coding tools (`reference_refinement.rs`).
+    first_key_refine_tools: Option<RefineTools>,
     last_refine_applied: bool,
     last_refine_mean_qp: f64,
     frame_min_quantizer: u32,
     first_key_loan_credit: f64,
     key_still_boost: f64,
-    startup_still_share: f64,
     key_still_applied: f64,
     /// When and how frames are re-coded into the buffer.
     recode: RecodeRule,
     /// How the current frame has been coded so far (re-codes, forcing).
     coding: FrameCoding,
     last_key_index: u64,
+    /// The QP cadence's origin: the last key's index plus the repeat frames
+    /// since (`repeat_frame`), so that cadence places count coded pictures
+    /// as they do when held frames are dropped (`Encoder` `cadence_origin`).
+    cadence_origin: u64,
     /// Model slot of the frame awaiting feedback.
     current_slot: usize,
     fullness: f64,
@@ -932,9 +780,6 @@ pub(crate) struct RateController {
     /// clipped at the capacity, so its peak is the buffer fullness a
     /// receiver sees (`rate.recode_overflow`).
     strict_occupancy: f64,
-    last_hint: f64,
-    /// Complexity hint of the most recent inter frame (drop prediction).
-    last_inter_hint: Option<f64>,
     last_budget: f64,
     /// `rate.level_step_scale`.
     level_step_scale: f64,
@@ -942,33 +787,19 @@ pub(crate) struct RateController {
     loss: LossRateControl,
     /// `rate.still_level_damping`.
     still_level_damping: f64,
-    /// `rate.level_step_overshoot`.
-    level_step_overshoot: f64,
-    /// `rate.level_step_overshoot_max_still`.
-    level_step_overshoot_max_still: f64,
-    /// `rate.level_step_overshoot_max_compensable`.
-    level_step_overshoot_max_compensable: f64,
-    /// The current frame's compensable share (`MotionHint`; 0 without motion analysis).
-    frame_compensable: f64,
-    /// The complexity hint inter levels are planned from (`rate.level_hint_weight`).
-    level_hint: LevelHint,
     last_peak: f64,
     last_key: bool,
     last_predicted: f64,
-    /// The debit term (`rate.debit`): bits of excess (debt beyond the
-    /// scheduled key loan) not yet repaid, accumulated over the repay
-    /// horizon and never negative; `None` when off ([`Self::debit`]).
-    debit: Option<f64>,
+    /// The debit term: bits of excess (debt beyond the scheduled key loan)
+    /// not yet repaid, accumulated over the repay horizon, at most
+    /// `rate.debit_credit` buffers below zero ([`Self::debit`]).
+    debit: f64,
     /// `rate.debit_credit`: most undershoot the debt keeps, in buffers (so a reconfigured
     /// buffer scales it).
     debit_credit: f64,
-    /// `rate.debit_margin` with the debit term, else 0 (`uniform_budget`).
-    debit_margin: f64,
-    /// The short-window bound (`rate.window_seconds`; `None`: off), its
-    /// tolerance and whether keys are bounded by it.
-    window: Option<WindowLedger>,
-    window_tolerance: f64,
-    window_keys: bool,
+    /// `rate.credit_headroom`: the strict-buffer line, in buffers, past which
+    /// an inter frame draws no undershoot credit ([`Self::headroom_bounded`]).
+    credit_headroom: f64,
     /// The current frame's share of a combined buffer ([`Self::select`]):
     /// its budget scale and room apply to the frame plan only, its
     /// reallocated bits also to the frame's drain ([`Self::feedback`]).
@@ -987,43 +818,11 @@ pub(crate) struct RateController {
     unscaled_budget: f64,
     /// The refinement loan, quiet run-up and held key of still scenes.
     still: StillRate,
-    /// The held quality of a still picture and its refinement price
-    /// (`rate.refine_cost`).
-    refine: RefineCost,
     /// The last key's quality and the inter frames' since (the quiet
     /// run-up's strength).
     key_quality: KeyQuality,
-    /// Share of unchanged blocks of the frame being coded.
-    frame_still_share: f64,
 }
-/// `rate.first_key_model` (0 = off, 1 = full budget + room guard, 2 = room
-/// overflow guard only), `rate.first_key_room_aim`, and the frame-0 luma energy
-/// histograms (with the `fast_key` flag) observed before coding the first key
-/// (`None` once a key has been coded or when off).
-#[derive(Debug, Clone)]
-struct FirstKeyModel {
-    mode: u8,
-    room_aim: f64,
-    trigger: f64,
-    features: Option<(crate::first_key_model::FirstKeyFeatures, bool)>,
-}
-
-impl FirstKeyModel {
-    fn of(params: &RateParams) -> Self {
-        Self {
-            mode: params.first_key_model.round().clamp(0., 2.) as u8,
-            room_aim: f64::from(params.first_key_room_aim),
-            trigger: f64::from(params.first_key_trigger),
-            features: None,
-        }
-    }
-}
-
-impl RateController {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "initialize the rate controller from one validated configuration"
-    )]
+impl LevelEngine {
     pub fn new(
         config: RateControlConfig,
         calibration: RateModel,
@@ -1054,15 +853,14 @@ impl RateController {
             last_level_mean_offset: 0.,
             quality_floor: QualityFloor::new(params, calibration.sample_step_scale),
             quality_capped: false,
+            spatial_layer: false,
             cadence_depth: None,
-            refinement: RefinementGain::new(f64::from(params.min_refinement_gain)),
-            cap_frames: 0,
-            seed: q,
-            model: [None; MODEL_CLASSES],
-            relearn: [false; MODEL_CLASSES],
-            model_hint: [1.; MODEL_CLASSES],
-            scene_hint_ratio: f64::from(params.scene_hint_ratio),
-            cadence: rate_cadence(params, &calibration),
+            learned: LearnedSizeModel::new(pixels as f64),
+            depth_scale: f64::from(params.cadence_depth_scale),
+            depth_chosen: false,
+            learned_margin: 0.,
+            refine_cap: None,
+            cadence: rate_cadence(params),
             first_key_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
             loan_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
             frames_since_key: 0,
@@ -1071,29 +869,22 @@ impl RateController {
             held_spent: 0.,
             block_ratio: 1.,
             key_repay_seconds: f64::from(params.key_repay_seconds),
-            key_repay_still_seconds: f64::from(params.key_repay_still_seconds),
             key_repay_still_from: f64::from(params.key_repay_still_from),
-            key_repay_still_full: f64::from(params.key_repay_still_full),
             still_share: 0.,
             still_frames: 0,
-            phase_repay_seconds: f64::from(params.key_repay_seconds),
-            first_key_replan_at: None,
             key_caps: KeyCaps::of(params),
             key_cap_buffer_still: f64::from(params.key_cap_buffer_still),
             key_level_mean: f64::from(params.key_level_mean),
-            key_interval: KeyIntervalTerms::of(params),
+            key_level_finer: f64::from(params.key_level_finer),
             key_quality_match: f64::from(params.key_quality_match),
             last_key_step: None,
             key_reserve: f64::from(params.key_reserve),
             key_schedule: KeySchedule::default(),
-            first_key_lookahead: FirstKeyLookahead::of(params, &calibration),
-            first_key_cap_buffer: 0.,
-            first_key_model: FirstKeyModel::of(params),
             first_key_keep_loan: f64::from(params.first_key_keep_loan),
             first_key_refine_qp: f64::from(params.first_key_refine_qp),
             first_key_refine_frame: params.first_key_refine_frame.round().clamp(1., 4.) as u64,
-            first_key_refine_cap_ref: f64::from(params.first_key_refine_cap_ref),
-            first_key_refine_cut_qp: 0.,
+            first_key_refine_settled: 0,
+            current_inherited: true,
             startup_max_cam: 0.,
             first_key_refine_from: f64::from(params.first_key_refine_from),
             first_key_refine_full: f64::from(params.first_key_refine_full),
@@ -1101,23 +892,21 @@ impl RateController {
             first_key_refine_mv_scale: f64::from(params.first_key_refine_mv_scale),
             first_key_refine_cam_shoulder: f64::from(params.first_key_refine_cam_shoulder),
             first_key_refine_cam_scale: f64::from(params.first_key_refine_cam_scale),
-            first_key_cold_learn_damp: f64::from(params.first_key_cold_learn_damp),
-            first_key_refine_inter_8x8: params.first_key_refine_inter_8x8 >= 0.5,
-            first_key_refine_rd_split: params.first_key_refine_rd_split >= 0.5,
-            first_key_refine_lambda_scale: f64::from(params.first_key_refine_lambda_scale),
-            startup_temporal_ref: f64::from(params.startup_temporal_ref),
-            first_key_bits_per_pixel: f64::from(params.first_key_bits_per_pixel),
+            first_key_error_damp: f64::from(params.first_key_error_damp),
+            first_key_prior: params.first_key_prior > 0.,
+            seed: q,
+            first_key_refine_tools: RefineTools::of(params),
             last_refine_applied: false,
             last_refine_mean_qp: 0.,
             frame_min_quantizer: 0,
             first_key_loan_credit: 0.,
             key_still_boost: f64::from(params.key_still_boost),
-            startup_still_share: 0.,
             key_still_applied: 0.,
             recode: RecodeRule::of(params),
             coding: FrameCoding::default(),
             ladder,
             last_key_index: 0,
+            cadence_origin: 0,
             current_slot: KEY_MODEL,
             fullness: s.capacity / 2.,
             scheduled_key_debt: 0.,
@@ -1125,33 +914,16 @@ impl RateController {
             occupancy: s.initial_occupancy(),
             target_occupancy: s.initial_occupancy(),
             strict_occupancy: s.initial_occupancy(),
-            last_hint: 1.,
-            last_inter_hint: None,
             last_budget: 1.,
             level_step_scale: f64::from(params.level_step_scale),
             loss: LossRateControl::of(params),
             still_level_damping: f64::from(params.still_level_damping),
-            level_step_overshoot: f64::from(params.level_step_overshoot),
-            level_step_overshoot_max_still: f64::from(params.level_step_overshoot_max_still),
-            level_step_overshoot_max_compensable: f64::from(
-                params.level_step_overshoot_max_compensable,
-            ),
-            frame_compensable: 0.,
-            level_hint: LevelHint::new(f64::from(params.level_hint_weight)),
             last_peak: 1.,
             last_key: false,
             last_predicted: 1.,
-            debit: (params.debit >= 0.5).then_some(0.),
+            debit: 0.,
             debit_credit: f64::from(params.debit_credit),
-            debit_margin: if params.debit >= 0.5 {
-                f64::from(params.debit_margin)
-            } else {
-                0.
-            },
-            window: (params.window_seconds > 0.)
-                .then(|| WindowLedger::new(f64::from(params.window_seconds))),
-            window_tolerance: f64::from(params.window_tolerance),
-            window_keys: params.window_keys >= 0.5,
+            credit_headroom: f64::from(params.credit_headroom),
             share: LayerShare::WHOLE,
             ledger_transferred_bits: 0.,
             stats: RateControlStats::start(q, config.target_bps),
@@ -1159,9 +931,7 @@ impl RateController {
             frame_skip_scale: 1.,
             unscaled_budget: 0.,
             still: StillRate::new(params, f64::from(rate.num) / f64::from(rate.den)),
-            refine: RefineCost::new(f64::from(params.refine_cost)),
             key_quality: KeyQuality::default(),
-            frame_still_share: 0.,
         })
     }
     /// Apply a changed target, peak or buffer mid-stream (a transport's
@@ -1198,18 +968,14 @@ impl RateController {
         let scale = config.target_bps as f64 / self.settings.config.target_bps as f64;
         self.fullness = s.capacity / 2. + debt * scale;
         self.scheduled_key_debt *= scale;
-        self.debit = self.debit.map(|integral| integral * scale);
-        if self.occupancy > s.capacity {
-            self.stats.buffer_overflows += 1;
-        }
-        // A smaller modeled VBV clips excess occupancy after counting overflow;
-        // it does not claim to preserve bytes already queued by a transport.
-        self.occupancy = self.occupancy.min(s.capacity);
-        self.target_occupancy = self.target_occupancy.min(s.capacity);
-        self.strict_occupancy = self.strict_occupancy.min(s.capacity);
-        if config.rate_exponent.to_bits() != self.settings.config.rate_exponent.to_bits() {
-            self.model = [None; MODEL_CLASSES];
-        }
+        self.debit *= scale;
+        // Bits already queued do not vanish when the buffer shrinks: they drain
+        // at the new rate, so the occupancy is kept, not clipped to the new
+        // capacity. Clipped, the controller planned the frames after a rate
+        // drop as if the excess had been sent and spent it again (the
+        // rate-dip case of `tools/dev/rc_stability.py`). An occupancy still
+        // above the capacity after the next frame is counted as an overflow
+        // there (`feedback`), once.
         // Keep the first key's scale while applying a changed boost.
         let boost_change = config.keyframe_boost / self.settings.config.keyframe_boost;
         self.first_key_boost *= boost_change;
@@ -1238,14 +1004,11 @@ impl RateController {
     }
 
     /// The picture has `pixels` luma samples from the next frame on (a
-    /// resolution change). The models are bits per unit of the complexity
-    /// hint, which sums over the picture's cells, so they carry over as a
-    /// start, but each is replaced by its first observation at the new
-    /// size (`relearn`); the first-frame guess reads the size.
+    /// resolution change): the learned model restarts its corrections,
+    /// learnt at the old size (`LearnedSizeModel::resize`).
     pub fn set_picture_size(&mut self, pixels: usize) {
         self.pixels = pixels as f64;
-        self.relearn = [true; MODEL_CLASSES];
-        self.level_hint.mean = None;
+        self.learned.resize(pixels as f64);
     }
 
     /// Frames from the next frame to the next scheduled key (`None`: none
@@ -1272,6 +1035,41 @@ impl RateController {
     /// exactly that of a controller without timestamps).
     pub fn set_frame_interval(&mut self, seconds: Option<f64>) {
         self.frame_fps = seconds.map_or(self.fps, |s| 1. / s);
+    }
+
+    /// The base layer's share of the flat cadence's offsets in layered
+    /// mini-GOPs (`layers.base_cadence`) from the next picture's plan on (a
+    /// measurement's forced span changes it,
+    /// `default_controller/structure_force.rs`).
+    pub(crate) fn set_base_cadence(&mut self, share: f64) {
+        self.ladder = self.ladder.with_base_cadence(share as f32);
+    }
+
+    /// The base layer's share of the flat cadence's offsets in force.
+    pub(crate) fn base_cadence(&self) -> f64 {
+        self.ladder.base_cadence()
+    }
+
+    /// The scale on the cadence and ladder offsets from the next picture's
+    /// plan on (`rate.cadence_depth_scale`; a measurement's forced span
+    /// changes it, `default_controller/structure_force.rs`); `chosen`: a
+    /// force or a learned option chose it, so it is the whole depth
+    /// ([`Self::depth_chosen`]).
+    pub(crate) fn set_depth_scale(&mut self, scale: f64, chosen: bool) {
+        self.depth_scale = scale;
+        self.depth_chosen = chosen;
+    }
+
+    /// The QP units on the flat cadence's leaf pictures from the next
+    /// picture's plan on (`rate.cadence_leaf_penalty`; a structure option or
+    /// a measurement's forced span changes it).
+    pub(crate) fn set_leaf_penalty(&mut self, leaf: f64) {
+        self.cadence = self.cadence.with_leaf_penalty(leaf);
+    }
+
+    /// The flat cadence's leaf penalty in force.
+    pub(crate) fn leaf_penalty(&self) -> f64 {
+        self.cadence.leaf_penalty()
     }
     /// The nominal frames per second untimed frames are budgeted at.
     #[cfg(test)]

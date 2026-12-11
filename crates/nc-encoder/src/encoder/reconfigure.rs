@@ -3,16 +3,17 @@
 //! and intra refresh.
 
 use super::construct::{check_dimensions, max_quantizer};
+use super::plugged_spatial::UnitPictures;
 use super::staging::{padding_buffers, visible_luma, visible_source_luma};
 use super::{Encoder, RECON_BORDER};
 use crate::backend::CodecBackend;
 use crate::config::{ConfigError, EncoderConfig, FrameRate};
 use crate::refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshSweep};
 use crate::resolution::{CodedScale, half_size};
-use crate::source_scale::SourceScaler;
+use crate::source_scale::PictureResampler;
 use crate::structure::longest_reference_distance;
 use nc_analysis::link::MAX_REFERENCE_SLOTS;
-use nc_common::{Picture, SourceFetch};
+use nc_common::{Picture, PlaneView, SourceFetch};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Untimed frames from the next one on are one frame of `rate` apart
@@ -33,11 +34,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.timeline.set_rate(rate);
         self.nominal_rate = rate;
         self.key_clock.set_nominal(self.timeline.nominal_us());
-        if let Some(spatial) = self.spatial.as_mut() {
-            spatial.set_frame_rate(&mut self.layer, rate);
-        } else if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.set_nominal_rate(f64::from(rate.num) / f64::from(rate.den));
-        }
+        self.reconfigure_plugged_rate();
         Ok(())
     }
 
@@ -46,9 +43,8 @@ impl<B: CodecBackend> Encoder<B> {
     /// sequence header, every reference replaced. Rate control keeps its
     /// models (normalised by the content complexity, which follows the
     /// picture size) and its buffer and debt, so the first frames after the
-    /// switch are sized from what it has learned (with spatial layers, the
-    /// layers' controllers and their combined buffer restart from the
-    /// configured rate at the new layer sizes); the frame index,
+    /// switch are sized from what it has learned (the controller is told
+    /// the new sizes, and restarts what it lays out per picture size); the frame index,
     /// timestamps, the periodic key schedule and intra refresh continue. A
     /// long-term reference restarts with the key frame. Input frames from
     /// then on must have the new size.
@@ -78,18 +74,22 @@ impl<B: CodecBackend> Encoder<B> {
         next.send_encoder_info();
         next.packet_loss_rate = self.packet_loss_rate;
         next.reconstruction_read = self.reconstruction_read;
-        if let Some(rc_cfg) = self.spatial.as_ref().and_then(|s| s.rate_config) {
-            // Spatial layers: the active layer's controller is one of several,
-            // each sized for its old layer, and the combined buffer spans
-            // them all, so every layer's controller and the combined buffer
-            // start afresh at the new layer sizes.
-            next.set_rate_control(rc_cfg)
-                .expect("rate control validated earlier");
-        } else if let Some(mut controller) = self.layer.rate_control.take() {
-            controller.set_picture_size(next.layer.width * next.layer.height);
-            next.backend.set_rate_control_enabled(true);
-            next.layer.rate_control = Some(controller);
+        next.rate_trace = self.rate_trace;
+        next.rate_trace_warnings = self.rate_trace_warnings;
+        // The controller carries on, told the new sizes (its `configure`:
+        // `RateConfig::layers`' pixels), from which it restarts what is laid
+        // out per picture size (`DefaultController` restarts its layer controllers
+        // there).
+        next.plugged = self.plugged.take();
+        if let Some(plugged) = next.plugged.as_mut().filter(|_| self.spatial.is_some()) {
+            // The new structure numbers its pictures from 0 again: a report
+            // on a unit coded before names none of them.
+            plugged.unit_pictures = UnitPictures::default();
         }
+        if let Some(config) = self.spatial.as_ref().and_then(|s| s.rate_config) {
+            next.note_plugged_spatial_config(config);
+        }
+        next.reconfigure_plugged_rate();
         if refresh.is_some() {
             next.sync_key_period();
         }
@@ -97,7 +97,9 @@ impl<B: CodecBackend> Encoder<B> {
         next.timeline = self.timeline.clone();
         next.key_clock = self.key_clock.clone();
         next.layer.last_key_index = self.layer.last_key_index;
+        next.layer.cadence_origin = self.layer.cadence_origin;
         next.random = self.random.take();
+        next.set_up_plugged_block_syntax();
         next.force_keyframe = true;
         *self = next;
         Ok(())
@@ -160,10 +162,12 @@ impl<B: CodecBackend> Encoder<B> {
             .resampled(coded.0, coded.1, RECON_BORDER)
             .map_err(bad_dims)?;
         let padding = padding_buffers(&picture, coded).map_err(bad_dims)?;
-        let scaler =
-            SourceScaler::between((self.config.width, self.config.height), (width, height))
-                .map_err(bad_dims)?;
-        let input = match self.layer.input {
+        let scaler = PictureResampler::of_stream_source(
+            (self.config.width, self.config.height),
+            (width, height),
+        );
+        // The resampled frame's picture, at the new coded size.
+        let input = match scaler {
             Some(_) => Some(Picture::new(width, height, 0).map_err(bad_dims)?),
             None => None,
         };
@@ -189,9 +193,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.layer.input = input;
         (self.layer.width, self.layer.height) = (width, height);
         (self.layer.coded_width, self.layer.coded_height) = coded;
-        if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.set_picture_size(width * height);
-        }
+        self.reconfigure_plugged_rate();
         // The reuse term's per-cell history is laid out for the old size.
         if let Some(old) = self.layer.reuse.as_ref() {
             self.layer.reuse = Some(old.restarted());
@@ -202,12 +204,12 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Under `resolution.adaptive`, measure an inter frame's displayed
     /// error and the half size's floor when the policy asks for evidence
-    /// (`resolution_evidence.rs`). `stream_input` is the caller's
-    /// stream-size picture, if it passed one; `coded_source` and `recon`
+    /// (`resolution_evidence.rs`). `stream_luma` is the luma of the
+    /// caller's stream-size frame, read in place; `coded_source` and `recon`
     /// are the frame's coded-size source and reconstruction.
     pub(super) fn gather_resolution_evidence(
         &mut self,
-        stream_input: Option<&Picture>,
+        stream_luma: &PlaneView<'_>,
         coded_source: &mut SourceFetch<'_>,
         recon: &Picture,
     ) {
@@ -220,42 +222,35 @@ impl<B: CodecBackend> Encoder<B> {
             return;
         }
         let coded = (self.layer.width, self.layer.height);
-        let sample = match self.scaler.as_ref() {
+        let sample = match self.scaler {
             None => probe.full_size(
                 &self.dsp,
                 &visible_source_luma(coded_source, coded),
                 &visible_luma(recon, coded),
             ),
-            Some(scaler) => {
-                let stream = (self.config.width, self.config.height);
-                let source = stream_input.unwrap_or_else(|| scaler.input());
-                probe.half_size(
-                    &self.dsp,
-                    &visible_luma(source, stream),
-                    &visible_source_luma(coded_source, coded),
-                    &visible_luma(recon, coded),
-                )
-            }
+            Some(_) => probe.half_size(
+                &self.dsp,
+                stream_luma,
+                &visible_source_luma(coded_source, coded),
+                &visible_luma(recon, coded),
+            ),
         };
         policy.add_evidence(sample);
     }
 
     /// After an inter frame under `resolution.adaptive`: hand rate
-    /// control's planned step to the policy (`resolution.rs`) and switch
-    /// the coded size for the next frame when it says so.
+    /// control's planned step (the controller's inter level as last kept) to
+    /// the policy (`resolution.rs`) and switch the coded size for the next
+    /// frame when it says so.
     pub(super) fn adapt_coded_resolution(&mut self) {
-        let (Some(policy), Some(controller)) =
-            (self.resolution.as_mut(), self.layer.rate_control.as_ref())
-        else {
+        let level = self.plugged_inter_level();
+        let (Some(policy), Some(level)) = (self.resolution.as_mut(), level) else {
             return;
         };
         // An intra-refresh sweep is laid out for the size it started at.
         if self.refresh.is_some() {
             return;
         }
-        let Some(level) = controller.inter_level() else {
-            return;
-        };
         let largest = self.quantizer_steps[max_quantizer(self.config.codec) as usize];
         let planned = self.rate_steps[(level as usize).min(self.rate_steps.len() - 1)];
         let Some(scale) = policy.observe(planned / largest) else {
@@ -350,12 +345,12 @@ impl<B: CodecBackend> Encoder<B> {
         Ok(())
     }
 
-    /// Tell rate control the key period as it now stands.
+    /// Tell rate control the key period as it now stands: the
+    /// controller's configuration when its interval changed (at once:
+    /// turning refresh on removes the periodic key a controller could
+    /// otherwise have waited for).
     pub(super) fn sync_key_period(&mut self) {
-        let period = u32::try_from(self.key_period()).unwrap_or(u32::MAX);
-        if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.set_key_period(period);
-        }
+        self.reconfigure_plugged_key_period();
     }
 }
 
@@ -363,6 +358,7 @@ impl<B: CodecBackend> Encoder<B> {
 mod tests {
     use super::super::engine_trial;
     use super::*;
+    use crate::params::RateParams;
     use crate::rate_control::RateControlConfig;
 
     #[test]
@@ -371,13 +367,12 @@ mod tests {
         encoder
             .set_frame_rate(FrameRate { num: 15, den: 1 })
             .unwrap();
-        encoder
-            .set_rate_control(RateControlConfig::new(300_000))
-            .unwrap();
+        // The default controller's engine, as `set_rate_control` builds it.
         let controller = encoder
-            .layer
-            .rate_control
-            .as_ref()
+            .new_layer_rate_controller(
+                RateControlConfig::new(300_000),
+                &RateParams::from_overrides(&encoder.config.params),
+            )
             .expect("rate control on");
         assert_eq!(controller.nominal_fps(), 15.);
     }

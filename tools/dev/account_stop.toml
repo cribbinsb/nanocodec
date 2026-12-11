@@ -1,0 +1,24 @@
+# The AWS account's stop line: the one spend control for every tool that rents machines
+# (tools/dev/account_spend.py reads it at every launch, so a raise reaches running drivers).
+# An owner raise is one edit: the new figure, and a line below with the date and his words.
+#
+# Basis: the coordinator's session tally (the figure the owner raises against). The tools
+# compare it with the AWS ledger's booked total (~/nanocodec-data/work/aws/ledger.md,
+# "Spent so far"), which has counted less than the tally and less than the AWS bill: the
+# owner chooses the basis (2026-12-10 report: ledger, tally and December bill disagree).
+#
+# History (owner's words, as relayed):
+#   2026-12-03 evening: "you can raise by $30" (pool of eight c8i.2xlarge timing boxes) -> $86.54
+#   2026-12-04 ~17:00 UTC: "you can have $20 more" -> $106.54
+#   (raises between 12-04 and 12-08 were made on the coordinator's tally, not in this repo)
+#   2026-12-07 +$10 and 2026-12-08 +$20 (selector 5 vs default review) -> $176.54
+#   2026-12-09: "get all these fixes and clean ups DONE, work in parallel where it helps"
+#               (+$20) -> $196.54
+#   2026-12-10: "do a history point for yesterday, have $10 more to do it" (+$10) -> $206.54
+#   2026-12-10 ~21:55 UTC: "You can have another 10 dollars if needed" (+$10) -> $216.54 on the tally
+#
+# The figure below is on the LEDGER's basis, because that is what the tools compare it with:
+# on 2026-12-10 22:00 UTC the tally stood at about $203.1 (room $13.4 to the owner's $216.54)
+# while the ledger had booked $149.74, so the same room on the ledger is $163.14. Until the
+# owner picks one basis (ledger, tally or the AWS bill), a raise adds the same dollars here.
+stop_usd = 163.14

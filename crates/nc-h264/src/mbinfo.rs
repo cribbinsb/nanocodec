@@ -62,7 +62,9 @@ pub struct MbInfo {
     pub cbp_luma: u8,
     /// `CodedBlockPatternChroma` (0, 1 or 2).
     pub cbp_chroma: u8,
-    /// `coded_block_flag` of the `Intra16x16DCLevel` block.
+    /// Whether the `Intra16x16DCLevel` block has a non-zero level: its
+    /// `coded_block_flag` under CABAC; under CAVLC, where the block is
+    /// always written, its `TotalCoeff` above 0.
     pub luma_dc_coded: bool,
     /// `coded_block_flag` of each luma 4x4 block (AC for `I_16x16`), bit
     /// `by * 4 + bx`. With the 8x8 transform each 4x4 block takes the flag
@@ -106,6 +108,20 @@ impl MbInfo {
     /// True for `I_NxN` (`Intra_4x4` or `Intra_8x8` prediction).
     pub fn is_intra_nxn(&self) -> bool {
         matches!(self.kind, MbKind::Intra4x4 | MbKind::Intra8x8)
+    }
+
+    /// Whether any residual was coded: a luma or chroma coded block
+    /// pattern bit (§7.4.5), or an `I_16x16` luma DC block, which the
+    /// pattern does not cover.
+    pub fn codes_residual(&self) -> bool {
+        self.codes_luma_residual() || self.cbp_chroma != 0
+    }
+
+    /// Whether any luma residual was coded: a luma coded block pattern bit
+    /// or an `I_16x16` luma DC block (§7.3.5.3), which the pattern does not
+    /// cover.
+    pub fn codes_luma_residual(&self) -> bool {
+        self.cbp_luma != 0 || self.luma_dc_coded
     }
 
     /// True for `P_Skip`.

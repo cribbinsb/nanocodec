@@ -8,6 +8,9 @@ use nc_encoder::{CodecBackend, EncodedFrame, Encoder, FrameType, SpatialReferenc
 
 use crate::stdio;
 
+/// Bits in a byte, for the layers' rates.
+const BITS_PER_BYTE: u64 = 8;
+
 /// Collector for `--spatial-stats` per-layer byte and reference-hit summaries.
 #[derive(Default)]
 pub(crate) struct SpatialTelemetry {
@@ -83,9 +86,12 @@ impl SpatialTelemetry {
         let s1_ref = encoder.layer_reference_stats(1).unwrap_or_default();
         let s2_ref = encoder.layer_reference_stats(2).unwrap_or_default();
         let total_rc = encoder.rate_control_stats();
-        let s0_rc = encoder.layer_rate_control_stats(0);
-        let s1_rc = encoder.layer_rate_control_stats(1);
-        let s2_rc = encoder.layer_rate_control_stats(2);
+        // Each layer's rate over the stream's coded time, from its own
+        // bytes (0 at fixed QP, as for the stream).
+        let seconds = total_rc
+            .filter(|s| s.actual_bps > 0.0)
+            .map(|s| s.total_bits as f64 / s.actual_bps);
+        let layer_bps = |bytes: u64| seconds.map_or(0.0, |s| (bytes * BITS_PER_BYTE) as f64 / s);
         writeln!(
             out,
             concat!(
@@ -125,9 +131,9 @@ impl SpatialTelemetry {
             s2_ref.inter_layer_blocks,
             s2_ref.intra_blocks,
             total_rc.map_or(0.0, |s| s.actual_bps),
-            s0_rc.map_or(0.0, |s| s.actual_bps),
-            s1_rc.map_or(0.0, |s| s.actual_bps),
-            s2_rc.map_or(0.0, |s| s.actual_bps),
+            layer_bps(self.s0_obu_bytes),
+            layer_bps(self.s1_obu_bytes),
+            layer_bps(self.s2_obu_bytes),
             total_rc.map_or(0, |s| s.buffer_overflows),
             total_rc.map_or(0, |s| s.max_frame_bits),
         )

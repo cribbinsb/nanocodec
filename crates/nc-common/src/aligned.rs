@@ -37,6 +37,11 @@ impl<T: Sample> AlignedBuf<T> {
         }
     }
 
+    /// Heap bytes held: the samples and the alignment slack.
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        self.storage.len() * T::BYTES
+    }
+
     // Inlined: every plane region goes through these (out of line they
     // cost ~11 instructions a call, ~17M per 720p decode).
     #[inline]

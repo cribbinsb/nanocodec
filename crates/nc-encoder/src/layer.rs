@@ -53,9 +53,33 @@ impl LayerPosition {
             .collect()
     }
 
+    /// Layers of the frame's own mini-GOP pattern (`period` 1, 2 or 4): an
+    /// L1T2 mini-GOP of a three-layer stream has two.
+    #[must_use]
+    pub const fn pattern_layers(self) -> u8 {
+        if self.period <= 1 {
+            1
+        } else {
+            self.period.trailing_zeros() as u8 + 1
+        }
+    }
+
     /// Whether this frame belongs to a flat (single-layer) structure.
     #[must_use]
     pub const fn is_flat(self) -> bool {
         self.layers <= 1
+    }
+
+    /// Whether this frame refreshes its layer's base prediction chain, the
+    /// one every later frame of the layer descends from: any frame of a
+    /// locally flat chain (`layers`, `period` and `position` are the layer's
+    /// own temporal plan; a decimated spatial enhancement layer's flat chain
+    /// keeps them while signalling a raised temporal ID for its operating
+    /// points, `spatial.rs`), or the base (T0) frame of a layered mini-GOP.
+    /// T1 frames, top-layer frames and inter-layer scratch pictures only
+    /// serve their own mini-GOP.
+    #[must_use]
+    pub const fn refreshes_base_chain(self) -> bool {
+        self.is_flat() || self.layer == 0
     }
 }

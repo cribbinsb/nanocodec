@@ -13,6 +13,8 @@ checked against `main` at `fbbaacdf4`. Verdicts:
 
 ## 1. Correctness findings
 
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
 | # | Finding | Verdict | Evidence | Action |
 |---|---|---|---|---|
 | 1.1 | `InFrameRate::finish` keeps a discarded coding's history when the re-code is unwatched | **real** | `finish()` returned early on `coding == None` without clearing `finished`, so `commit()` installed the discarded first coding as `past[kind]` (a frame whose overflow re-code `watches()` refuses, or whose in-frame control is skipped). | `finish()` now always replaces `finished` (None for an unwatched or incomplete coding). Test `a_discarded_coding_is_not_kept_when_the_kept_one_is_unwatched`. Stream-changing (rare frames). |
@@ -60,6 +62,8 @@ checked against `main` at `fbbaacdf4`. Verdicts:
 | 3.5 | Misplaced or stale doc comments | Fixed: `native_offset`, `noise_quarters_disagree`, `set_picture_size`, `set_frame_interval`, `KeySchedule`/`KeyCaps`, `hme`/`hme_or_seed`, HME level 1, `lib.rs` (the 64x64 field); the two `impl MotionAnalysis` blocks merged. |
 
 ## Free check of the stream-changing bundle
+
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 **Landed:** the exact part as `7c7746051` (preset_identity: 387/387 streams identical). The
 stream-changing bundle (1.1, 1.2, 1.5, 1.7a/b/e, 1.8, 1.9, 1.12, 1.13) changes 157 of 387

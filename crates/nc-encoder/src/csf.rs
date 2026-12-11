@@ -1,6 +1,7 @@
 //! Contrast-sensitivity (CSF) weights by scan position: the psychovisual
-//! frequency tilt shared by the trellis (`quant.trellis_csf`, `trellis.rs`)
-//! and the rate trim (`quant.rd_trim_csf`, `rate_trim.rs`) of every codec.
+//! frequency tilt of the trellis (`quant.trellis_csf`, `trellis.rs`) of every
+//! codec. (The rate trim's tilt, `quant.rd_trim_csf`, was never shipped and
+//! was removed 2026-12-03.)
 //!
 //! The eye resolves low spatial frequencies best (the contrast sensitivity
 //! function; Mannos and Sakrison, "The effects of a visual fidelity criterion
@@ -31,9 +32,8 @@ const MIN_WEIGHT: f64 = 0.4;
 const MAX_WEIGHT: f64 = 2.0;
 
 /// The weight of scan position `scan_index` at `tilt` (1 at DC and while
-/// the tilt is 0 or less). One `exp`: the rate trim, which weighs only the
-/// few ±1 levels it considers, calls it directly; the trellis, which weighs
-/// every candidate, keeps a [`CsfWeights`] table.
+/// the tilt is 0 or less). One `exp`: the trellis, which weighs every
+/// candidate, keeps a [`CsfWeights`] table of it.
 #[must_use]
 pub fn csf_weight(tilt: f32, scan_index: usize) -> f32 {
     if tilt <= 0.0 || scan_index == 0 {

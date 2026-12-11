@@ -41,7 +41,6 @@ vp9.inter_intra_dc_only = 2
 # -> +33.0% [+35.3% -> +32.9%], 360p +24.2% -> +23.5%, 180p +2.9% -> +2.3%;
 # L3T1_KEY 720p +3.6% -> +2.0% [+3.5% -> +1.5%], 360p +2.3% -> +1.6%, 180p
 # +3.0% -> +2.4%.
-structure.inherited_depth = 1
 persist.reuse_level_price = 1
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
@@ -67,9 +66,8 @@ persist.reuse_keys = 1
 # The Default's zero-trial split selector (planner.split_selector) stays off
 # here (docs/handoff/planner-selector.md).
 planner.split_selector = 0
-# Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
+# Medium's key RD search (2026-11-21) was screened on medium only.
 planner.key_rd_split = 0
-rate.key_level_finer = 0
 
 # The zero-vector gates' superblock average (analysis.zero_gate_cell, engine
 # default 0 since the 2026-11-22 bundle): not screened on this rung.
@@ -77,14 +75,7 @@ analysis.zero_gate_cell = 64
 # Pinned before medium's fixed-QP cadence (period 8, base boost 4, no
 # start-up cadence; 2026-11-22): screened on medium, slow and slower only.
 rate.cadence_period = 4
-rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
-# rate.key_cap_buffer 1.0 for periodic keys (VP9 / AV2 default since 2026-11-22) not screened on this rung.
-rate.key_cap_buffer = 0.8
-# VP9's stillness lift of the periodic-key cap (2026-11-29) is not screened on this rung.
-rate.key_cap_buffer_still = 0
-# VP9's non-base quantizer gate (2026-11-29) is not screened on this rung.
-decision.nonbase_min_quantizer = 0
 # The per-quadrant motion search (VP9 medium to slower, 2026-12-02) stays off
 # until this preset is screened (docs/handoff/hierarchical-p.md "Quadrant search").
 analysis.quadrant_min_sad_per_pixel = 0

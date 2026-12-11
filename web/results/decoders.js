@@ -3,7 +3,7 @@
 // on the same machine; and, apart, against the browser's own (native) decoders through WebCodecs.
 // Data: data/decoders.json (tools/bench/preview_decoders.py, from the decoder-speed record).
 import { drawRatioBars } from './chart.js';
-import { CODEC_NAMES, control, el, fail, loadData, segmented, table } from './common.js';
+import { CODEC_NAMES, control, el, fail, loadData, identityOf, segmented, table, versionBanner } from './common.js';
 import { chosenMachine, machinePicker } from './bp3.js';
 
 // The stream groups the native chart can average over: the summary's ratio field and count.
@@ -43,6 +43,12 @@ function headline(data, view) {
   }).filter(Boolean);
 }
 
+/** Which build "ours" is on this machine, from its own record (never a typed version). */
+function ownBuild(view) {
+  const { version, commit } = identityOf(view.platform.nanocodec);
+  return `Ours is the ${version ? `${version} ` : ''}PGO release build${commit ? ` of ${commit}` : ''}${version ? '' : ' (version not recorded)'}`;
+}
+
 function native(data, view, root) {
   const group = GROUPS[state.group];
   const rows = ordered(data, view);
@@ -64,7 +70,7 @@ function native(data, view, root) {
     { label: 'Plain build ÷ ref, all', num: true, cell: (s) => two(s.ratio_plain) },
     { label: 'Ours, Mpx/s', num: true, cell: (s) => mpx(s.ours_mpx_s) },
     { label: 'Ref, Mpx/s', num: true, cell: (s) => mpx(s.ref_mpx_s) },
-  ], rows), el('p', { class: 'note' }, 'Mpx/s: decoded megapixels per second (luma width × height ÷ median time per frame), geometric mean over the streams; the ratios are geometric means of per-stream time ratios. Ours is the 0.7.0 PGO release build; the plain build (the same commit without PGO, as crates.io builds it) was timed in the same rounds, against the same reference runs.'));
+  ], rows), el('p', { class: 'note' }, `Mpx/s: decoded megapixels per second (luma width × height ÷ median time per frame), geometric mean over the streams; the ratios are geometric means of per-stream time ratios. ${ownBuild(view)}; the plain build (the same commit without PGO, as crates.io builds it) was timed in the same rounds, against the same reference runs.`));
   root.querySelector('.native-streams').replaceChildren(...data.codec_order.map((codec) => {
     const streams = view.native.filter((r) => r.codec === codec);
     if (!streams.length) return null;
@@ -222,6 +228,9 @@ async function main() {
   const root = document.getElementById('decoders');
   try {
     const data = await loadData('decoders');
+    // Each machine's own record of the binary it timed, not the page-wide description.
+    versionBanner('Decoder results for nanocodec', Object.entries(data.views).map(([machine, view]) => ({
+      ...identityOf(view.platform.nanocodec), date: view.platform.date, machine: data.machines[machine].label })));
     state.machine = chosenMachine(data.machines);
     root.querySelector('.controls').append(control('Streams in the native chart', segmented('Streams',
       Object.entries(GROUPS).map(([value, g]) => ({ value, label: g.label })), state.group,

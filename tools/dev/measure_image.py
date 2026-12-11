@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 
-#: Venv and pip packages apt does not package (tune's optuna, imported by nceval.screen).
+#: Venv and pip packages apt does not package (optuna, imported by the removed tune studies).
 REMOTE_HOME = "/home/ubuntu"
 REMOTE_VENV = f"{REMOTE_HOME}/venv"
 PIP_PACKAGES = ("optuna",)

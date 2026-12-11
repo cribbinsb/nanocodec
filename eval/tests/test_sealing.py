@@ -1,5 +1,5 @@
 """The release-only held-out set (nceval.sealing): refused outside a release
-measurement, and its families sealed from the screening pool."""
+measurement, and its families kept out of every dev set."""
 
 import json
 import subprocess
@@ -8,9 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from nceval import pool, sealing
+from nceval import sealing
 from nceval.clips import load_clipset
-from nceval.config import Paths
 
 SEALED = "heldout_2026-11-23"
 REPO = Path(__file__).resolve().parents[2]
@@ -42,17 +41,6 @@ def test_release_only_set_is_refused_outside_a_release_measurement(tmp_path, mon
     monkeypatch.setenv(sealing.RELEASE_ENV, "1")
     assert [c.name for c in load_clipset(path, tmp_path).clips] == ["ho_a"]
     assert sealing.remote_env() == f"{sealing.RELEASE_ENV}=1 "
-
-
-def test_release_only_families_stay_out_of_the_pool(tmp_path, monkeypatch):
-    monkeypatch.delenv(sealing.RELEASE_ENV, raising=False)
-    clips_dir = tmp_path / "clips"
-    clips_dir.mkdir()
-    write(clips_dir, SEALED, [entry("ho_a", "/src/a.mp4")])
-    write(clips_dir, "pool", [entry("copy_of_a", "/src/a.mp4"), entry("b", "/src/b.mp4")])
-    paths = Paths(data_root=tmp_path, anchors=tmp_path, nanocodec_bin=tmp_path)
-    assert SEALED in pool.SEALED_SETS
-    assert [c.name for c in pool.load_pool(paths)] == ["b"]
 
 
 def test_the_ci_check_walks_a_tree_without_git(tmp_path):

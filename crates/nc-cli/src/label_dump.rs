@@ -39,7 +39,7 @@ pub fn tools_from_args(args: &[String]) -> Result<Vec<LabelTool>, String> {
 }
 
 /// The tables of the dump (`--label-tables`).
-const TABLES: [&str; 4] = ["frame", "sb", "node", "leaf"];
+const TABLES: [&str; 6] = ["frame", "sb", "node", "leaf", "cell", "plan"];
 
 /// `--label-tables LIST`: comma-separated names of [`TABLES`].
 pub fn parse_tables(list: &str) -> Result<Vec<String>, String> {
@@ -172,6 +172,29 @@ fn write_npy(
     fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The dump's optional records, each leaving the stream the preset's own.
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, one per command-line flag"
+)]
+pub struct Extras {
+    /// `--label-intra-trials`: price every leaf's intra trial.
+    pub intra_trials: bool,
+    /// `--label-static-trials`: record every inter leaf's static-test
+    /// evidence.
+    pub static_trials: bool,
+    /// `--label-cells`: record every coded frame's 8x8 cells (the `cell`
+    /// table).
+    pub cells: bool,
+    /// `--label-plan-terms`: the plan table (the planner's view of every
+    /// square node).
+    pub plan_terms: bool,
+    /// `--label-tool-nodes`: the first `--label-tool`'s trials record their
+    /// partition search's nodes.
+    pub tool_nodes: bool,
+}
+
 /// A shard being gathered, written by [`LabelDump::finish`].
 pub struct LabelDump {
     dir: PathBuf,
@@ -183,13 +206,12 @@ pub struct LabelDump {
 
 impl LabelDump {
     /// With `--label-dump DIR`: turn the encoder's labels on (with `tools`,
-    /// timed by `clock`, with `--label-intra-trials` every leaf's intra
-    /// trial priced, and with `--label-static-trials` every inter leaf's
-    /// static-test evidence recorded) and gather a shard for `DIR`.
+    /// timed by `clock`, and the `extras` asked for) and gather a shard for
+    /// `DIR`.
     pub fn start<B: CodecBackend>(
         dir: Option<&Path>,
         tools: &[LabelTool],
-        (intra_trials, static_trials, tables): (bool, bool, Option<Vec<String>>),
+        (extras, tables): (Extras, Option<Vec<String>>),
         encoder: &mut Encoder<B>,
     ) -> Result<Option<Self>, String> {
         let Some(dir) = dir else {
@@ -198,8 +220,11 @@ impl LabelDump {
         encoder.enable_labels(LabelConfig {
             clock: clock_ns,
             tools: tools.to_vec(),
-            intra_trials,
-            static_trials,
+            intra_trials: extras.intra_trials,
+            static_trials: extras.static_trials,
+            cells: extras.cells,
+            plan_terms: extras.plan_terms,
+            node_tool: (extras.tool_nodes && !tools.is_empty()).then_some(0),
         })?;
         let names = tools.iter().map(|t| t.name.clone()).collect();
         Ok(Some(Self {
@@ -222,6 +247,7 @@ impl LabelDump {
         let tools = self.tools.len() + 1;
         let (mut contexts, mut sb, mut nodes, mut leaves) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut cells, mut plan) = (Vec::new(), Vec::new());
         for frame in &frames {
             let place = Place {
                 frame: u32::try_from(frame.context.index).unwrap_or(u32::MAX),
@@ -232,6 +258,8 @@ impl LabelDump {
             sb.extend(frame.superblocks.iter().map(|s| (s, place)));
             nodes.extend(frame.nodes.iter().map(|n| (n, place)));
             leaves.extend(frame.leaves.iter().map(|l| (l, place)));
+            cells.extend(frame.cells.iter().map(|c| (c, place)));
+            plan.extend(frame.plan.iter().map(|n| (n, place)));
         }
         let wanted = |name: &str| {
             self.tables
@@ -261,6 +289,14 @@ impl LabelDump {
         if wanted("leaf") {
             let columns = write_table(&self.dir.join("leaf"), label_columns::LEAF, &leaves, tools)?;
             tables.push(("leaf", columns));
+        }
+        if wanted("cell") && !cells.is_empty() {
+            let columns = write_table(&self.dir.join("cell"), label_columns::CELL, &cells, tools)?;
+            tables.push(("cell", columns));
+        }
+        if wanted("plan") && !plan.is_empty() {
+            let columns = write_table(&self.dir.join("plan"), label_columns::PLAN, &plan, tools)?;
+            tables.push(("plan", columns));
         }
         let tables: Vec<String> = tables
             .iter()

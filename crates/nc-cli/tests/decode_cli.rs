@@ -3,22 +3,11 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
 };
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let name = format!(
-            "nanocodec-cli-decode-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let path = std::env::temp_dir().join(name);
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(crate::scratch::unique_dir("decode"))
     }
 }
 impl Drop for Scratch {

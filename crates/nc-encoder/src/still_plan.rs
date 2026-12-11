@@ -1,14 +1,14 @@
 //! The hold of still blocks before a scheduled key (`rate.prekey_quiet`).
 //!
 //! In the last `rate.prekey_quiet` seconds before a scheduled periodic key,
-//! still blocks keep the quality they hold (`ReuseTerm::hold_still`):
+//! still blocks keep the quality they hold (`ReuseRefine::hold_still`):
 //! whatever a frame refined there the key codes again. Planned refinements
 //! (`rate.refine`) and the hold on every frame (`rate.hold_still`,
 //! `rate.hold_recover`) that once lived here failed their screens and were
 //! removed (2026-11-15, docs/handoff/tuning.md "Removed levers").
 
 use crate::params::RateParams;
-use crate::reuse::{ReuseFrame, ReuseTerm};
+use crate::rate_control::block_terms::reuse::{ReuseFrame, ReuseRefine};
 
 /// Fewest frames a cell's source must have been still to be held: a shorter
 /// run predicts too little reuse to price it finer than the frame (its
@@ -44,15 +44,15 @@ impl StillPlan {
         }
     }
 
-    /// Plan inter frame `frame` (after `ReuseTerm::plan`; `flat`: it
+    /// Plan inter frame `frame` (after `ReuseRefine::plan`; `flat`: it
     /// predicts from the frame before in a flat structure): the hold of its
     /// still blocks before a scheduled key (the key codes every block again).
     /// `strength`: how far the quiet run-up applies
-    /// (`RateController::prekey_quiet_strength`); still blocks are held from
+    /// (`LevelEngine::prekey_quiet_strength`); still blocks are held from
     /// [`HOLD_FROM_STRENGTH`].
     pub fn plan(
         &mut self,
-        term: &mut ReuseTerm,
+        term: &mut ReuseRefine,
         frame: &ReuseFrame<'_>,
         flat: bool,
         strength: f64,

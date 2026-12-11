@@ -6,8 +6,9 @@ use super::pixels::{
     store, store_block, transfer_chroma_pixels,
 };
 use super::{
-    BlockCoder, CHROMA, CachedLuma, CflSearch, Coded, EMPTY_CONTEXT, FINAL_SCREEN_MODES, LUMA,
-    LumaCandidates, MAX_PLANE_AREA, Output, PSY_SMALL_TILE, PSY_TILE, Quantisation, SplitPolicy,
+    BlockCoder, CHROMA, CachedLuma, CflSearch, Coded, EMPTY_CONTEXT, FINAL_SCREEN_MODES,
+    KnownResidual, LUMA, LumaCandidates, MAX_PLANE_AREA, Output, PSY_SMALL_TILE, PSY_TILE,
+    Quantisation, SplitPolicy,
 };
 use crate::coeff::LevelStats;
 use crate::interp_filter::FrameFilter;
@@ -20,7 +21,7 @@ use crate::{coeff, interp_filter, intra_edges, intra_modes, tx_partition};
 use nc_common::decode::Result;
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{BlockSize, Dsp};
-use nc_encoder::{PsyRd, with_neighbours};
+use nc_encoder::{Block, PsyRd, with_neighbours};
 
 impl BlockCoder {
     /// The chroma-from-luma flag's context of an intra block, where the
@@ -32,7 +33,7 @@ impl BlockCoder {
 
     /// The chroma-from-luma candidate of the chroma block at `origin`
     /// whose luma is final in `recon`: the best by prediction error plus λ
-    /// x its approximate bits, if it passes the trial gate. Leaves the
+    /// x its approximate bits, if it improves on the flat edge DC. Leaves the
     /// block in [`Self::cfl_block`] and an implicit candidate's prediction
     /// in [`Self::cfl_prediction`].
     fn cfl_candidate(
@@ -65,12 +66,11 @@ impl BlockCoder {
             }
         }
         let (cost, cfl) = best?;
-        // AV1's rule (`choose_key_cfl`): a trial is coded only where the
-        // prediction improves on the flat edge DC by more than
-        // `av2.cfl_trial_gate` x λ x its bits.
+        // A trial is coded only where the prediction improves on the flat
+        // edge DC (AV1's `choose_key_cfl` rule with no margin for the bits).
         let bits_cost = lambda * f64::from(intra_modes::cfl_bits(context, cfl));
         let gain = found.flat_error as f64 - (cost - bits_cost);
-        (gain > self.options.cfl_trial_gate * bits_cost).then_some(cfl)
+        (gain > 0.0).then_some(cfl)
     }
 
     /// Chroma from luma against the chosen chroma `chroma` of a block whose
@@ -201,7 +201,7 @@ impl BlockCoder {
                     chroma_codings.push((pair.1, coding));
                     chroma_codings.len() - 1
                 };
-            if best.is_some() && !self.options.intra.layouts_per_candidate {
+            if best.is_some() {
                 // Later candidates reuse the first one's winning layout.
                 layouts = [best.as_ref().map(|(_, _, layout, _)| *layout), None];
             }
@@ -290,8 +290,9 @@ impl BlockCoder {
             result = tx_partition::write(&mut self.writer, block_log2, false, false);
         }
         let mut distortion = 0;
-        let planes = if self.options.plan_chroma { 3 } else { 1 };
-        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate().take(planes) {
+        // Luma only: planning that also costed chroma (`av2.key_plan_chroma`)
+        // was never shipped and was removed 2026-12-03.
+        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate().take(1) {
             if result.is_err() {
                 break;
             }
@@ -301,11 +302,7 @@ impl BlockCoder {
             for position in layout.positions(plane, (x, y)) {
                 let source_plane = source.plane(index);
                 let (px, py) = position;
-                let dc = nc_dsp::intra_prediction::dc_value_of_edges(
-                    (py > 0).then(|| source_plane.block(px, py - 1, side, 1)),
-                    (px > 0).then(|| source_plane.block(px - 1, py, 1, side)),
-                    side,
-                );
+                let dc = nc_dsp::intra_prediction::source_dc_value(source_plane, px, py, side);
                 let kind = self.coding_kind(TxType::DctDct);
                 let predicted = &mut self.tx_prediction[..area];
                 predicted.fill(dc);
@@ -322,7 +319,7 @@ impl BlockCoder {
                     .code(
                         (source, index, position),
                         (tx, TxType::DctDct),
-                        (&square_view(predicted), None),
+                        (&square_view(predicted), KnownResidual::NONE),
                         (levels, Output::Measure(&mut view, &mut distortion)),
                         None,
                         None,
@@ -519,16 +516,7 @@ impl BlockCoder {
             return vec![(luma, chroma)];
         }
         let ranked = self.rank_luma((x, y), size, context, pictures);
-        let stage = self.options.intra.stage;
-        let count = if stage.is_active() {
-            let by_cost = ranked
-                .iter()
-                .map(|&(cost, mode)| (mode, cost as f32))
-                .collect();
-            stage.survivors(by_cost).len()
-        } else {
-            self.options.intra.rd_candidates.max(1)
-        };
+        let count = self.options.intra.rd_candidates.max(1);
         let lumas = ranked.iter().take(count).map(|&(_, mode)| mode);
         if intra_edges::only_synthetic_edges((x, y)) {
             // Only DC predicts mid-grey there. On flat chroma the other
@@ -583,35 +571,6 @@ impl BlockCoder {
             .collect()
     }
 
-    /// `mode`'s luma prediction of the block from `recon` as one transform
-    /// (the unsplit layout) into `tx_prediction`.
-    fn predict_intra_luma(
-        &mut self,
-        recon: &Picture,
-        (x, y): (usize, usize),
-        size: usize,
-        mode: Mode,
-    ) {
-        let tx = Layout::lossy(size.ilog2(), false).tx(LUMA);
-        let side = tx.width();
-        let target = IntraTarget {
-            plane: LUMA,
-            block: (x, y),
-            block_size: size,
-            tx: (x, y),
-            side,
-        };
-        intra_edges::predict(
-            recon.plane(PlaneIndex::Y),
-            &self.state,
-            target,
-            mode,
-            &self.quantizer.dsp,
-            &mut self.edges,
-            &mut self.tx_prediction[..side * side],
-        );
-    }
-
     /// The reconstruction's squared error and the estimated coefficient
     /// bits of coding the luma prediction in `tx_prediction` of the block
     /// (inter or intra: `is_inter`) as one DCT of the unsplit layout, under
@@ -634,7 +593,7 @@ impl BlockCoder {
         let coded = self.quantizer.code(
             (source, PlaneIndex::Y, (x, y)),
             (tx, TxType::DctDct),
-            (&square_view(predicted), None),
+            (&square_view(predicted), KnownResidual::NONE),
             (
                 &mut self.rank_levels,
                 Output::Reconstruct(&mut square_view_mut(reconstructed)),
@@ -677,7 +636,8 @@ impl BlockCoder {
     /// The final decision stage's intra screen of the block
     /// (`CodecBackend::final_intra_screen`): the luma squared error of the
     /// best of [`FINAL_SCREEN_MODES`], each predicted from `recon` as one
-    /// transform. The winner's prediction is kept for
+    /// transform (the unsplit layout), by the engine's screen
+    /// (`nc_encoder::IntraScreen`). The winner's prediction is kept for
     /// [`Self::final_luma_cost`].
     pub fn final_intra_screen(
         &mut self,
@@ -685,27 +645,25 @@ impl BlockCoder {
         (x, y): (usize, usize),
         size: usize,
     ) -> u64 {
-        let side = Layout::lossy(size.ilog2(), false).tx(LUMA).width();
-        let area = side * side;
-        let mut best = u64::MAX;
-        for mode in FINAL_SCREEN_MODES {
-            self.predict_intra_luma(recon, (x, y), size, mode);
-            let error = sse(
-                &self.quantizer.dsp,
-                source,
-                PlaneIndex::Y,
-                (x, y),
-                side,
-                &self.tx_prediction[..area],
-            );
-            if error < best {
-                best = error;
-                self.final_intra.clear();
-                self.final_intra
-                    .extend_from_slice(&self.tx_prediction[..area]);
-            }
-        }
-        self.final_intra_block = Some(((x, y), size));
+        let target = IntraTarget {
+            plane: LUMA,
+            block: (x, y),
+            block_size: size,
+            tx: (x, y),
+            side: Layout::lossy(size.ilog2(), false).tx(LUMA).width(),
+        };
+        let (dsp, state, edges) = (&self.quantizer.dsp, &self.state, &mut self.edges);
+        let (_, best) = self.final_intra.screen(
+            dsp,
+            source,
+            &screened_block((x, y), size),
+            FINAL_SCREEN_MODES.len(),
+            |mode, out| {
+                let plane = recon.plane(PlaneIndex::Y);
+                let mode = FINAL_SCREEN_MODES[mode];
+                intra_edges::predict(plane, state, target, mode, dsp, edges, out);
+            },
+        );
         best
     }
 
@@ -748,10 +706,8 @@ impl BlockCoder {
                 self.tx_prediction[..area].copy_from_slice(&self.prediction[LUMA][..area]);
             }
         } else {
-            if self.final_intra_block != Some(((x, y), size)) {
-                return None;
-            }
-            self.tx_prediction[..area].copy_from_slice(&self.final_intra[..area]);
+            let (_, screened) = self.final_intra.winner(&screened_block((x, y), size))?;
+            self.tx_prediction[..area].copy_from_slice(&screened[..area]);
         }
         let (distortion, bits, stats) =
             self.tx_prediction_cost(source, (x, y), size, inter.is_some());
@@ -901,4 +857,10 @@ impl BlockCoder {
             _ => TxType::DctDct,
         }
     }
+}
+
+/// The square block at `position` of side `size`, as the engine's intra
+/// screen (`nc_encoder::IntraScreen`) keys its winner.
+fn screened_block((x, y): (usize, usize), size: usize) -> Block {
+    Block::square(x, y, size.ilog2() as u8)
 }

@@ -126,10 +126,11 @@
 //! confirms each planned shape against the square plan: the variance model
 //! proposes, the coded cost decides.
 
-use std::cell::{Cell, LazyCell, OnceCell, RefCell};
+use std::cell::{LazyCell, OnceCell, RefCell};
 
-use nc_analysis::MotionAnalysis;
+use nc_analysis::motion::SbStats;
 use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::{MotionAnalysis, ResidualSad};
 use nc_common::{Picture, Source};
 use nc_dsp::{Dsp, Variance};
 
@@ -142,13 +143,10 @@ use crate::noise_skip::NoiseMap;
 use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
-use crate::split_override::{Opening, OwedCells, SplitOverride, Survey};
 use crate::split_selector::{SelectorTerms, SplitEvidence};
 use crate::trial_inputs::TrialInputs;
 
-/// log2 of the smallest of the motion search's aggregated fields (16x16;
-/// [`nc_analysis::motion::MotionFields::aggregated`]).
-const AGGREGATED_MIN_LOG2: u8 = 4;
+mod terms;
 /// Largest block when the 8x8 cost spread is high (32x32).
 const CAPPED_MAX_LOG2: u8 = 5;
 // The planner's tunable thresholds and multipliers are `PlannerParams`
@@ -254,9 +252,6 @@ pub(crate) struct NodeMargins {
     /// both ways (`trial_inputs.rs`), where they are recorded
     /// ([`Planner::record_inputs`]).
     inputs: Option<Box<[Option<TrialInputs>; MARGIN_NODES]>>,
-    /// The key plan's leaf distortion estimate per node (0 where not
-    /// estimated), for the fitted key-trial gate (`trial_gate.rs`).
-    estimates: [f32; MARGIN_NODES],
     /// The planner's compared leaf and split costs at each node it weighed
     /// both ways, recorded with the inputs (the label dump).
     costs: Option<Box<PlanCosts>>,
@@ -272,7 +267,6 @@ impl NodeMargins {
             sb_y: sb.y,
             margins: [1.0; MARGIN_NODES],
             inputs: record_inputs.then(|| Box::new([None; MARGIN_NODES])),
-            estimates: [0.0; MARGIN_NODES],
             costs: record_inputs.then(|| Box::new([None; MARGIN_NODES])),
         }
     }
@@ -327,18 +321,6 @@ impl NodeMargins {
     pub fn inputs(&self, node: &Block) -> Option<TrialInputs> {
         self.inputs.as_ref()?[self.index(node)?]
     }
-
-    /// Note the key plan's distortion estimate of `node` as a leaf.
-    pub fn note_estimate(&mut self, node: &Block, distortion: f32) {
-        if let Some(i) = self.index(node) {
-            self.estimates[i] = distortion;
-        }
-    }
-
-    /// The key plan's leaf distortion estimate at `node` (0 where unknown).
-    pub fn estimate(&self, node: &Block) -> f32 {
-        self.index(node).map_or(0.0, |i| self.estimates[i])
-    }
 }
 
 /// The planner's compared (leaf, split) costs per margin node.
@@ -353,6 +335,13 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     pub motion: Option<&'a MotionAnalysis>,
     /// Static map (`None` on the first inter frame).
     pub pre: Option<&'a PreAnalysis>,
+    /// Whether `motion` and `pre` measured the reconstruction the frame
+    /// predicts from (`FrameInputs::on_reference`). Elsewhere (the frame's
+    /// final primary slot is not the one its analysis searched) the
+    /// search's vectors stay hints, but its SADs describe another
+    /// prediction: the planner plans as without them
+    /// ([`Self::residual_motion`]).
+    pub on_reference: bool,
     /// The noise split (`planner.noise_split`): the noise map and the noise
     /// skip's test, `None` while either is off.
     pub noise: Option<NoiseTest<'a>>,
@@ -370,6 +359,9 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     pub lambda_headroom: f32,
     /// The frame quantizer's sample step (the zero-out and split tests).
     pub step: f32,
+    /// The squares a skip test settled before the plan
+    /// (`settled_squares.rs`): coded as their skips, never measured.
+    pub settled: &'a crate::settled_squares::SettledSquares,
     /// [`Self::leaf_bits`], computed on first use: the backend prices it
     /// from about thirty CDFs, which do not change while one superblock is
     /// planned, and every costed node needs it (re-pricing it per node was
@@ -386,13 +378,6 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     pub record_inputs: bool,
     /// The split selector's tuned correction (`split_selector::selector_terms`).
     pub selector_terms: Option<SelectorTerms>,
-    /// The split override (`planner.split_override`), `None` while off.
-    pub split_override: Option<SplitOverride>,
-    /// The cells owed a refinement, the override's second trigger (`None`:
-    /// no debts are planned).
-    pub owed: Option<OwedCells<'a>>,
-    /// The override's survey of the superblock being planned ([`Self::plan`]).
-    pub survey: Cell<Option<Survey>>,
 }
 
 /// The noise skip's test (`noise_skip.rs`) as the planner's noise split
@@ -507,11 +492,6 @@ impl<B: CodecBackend> Planner<'_, B> {
         *self.margins.borrow_mut() = (record_margins || self.record_inputs)
             .then(|| Box::new(NodeMargins::new(&sb, self.record_inputs)));
         let limits = self.limits(&sb);
-        let square = (sb.x, sb.y, sb.log2_size());
-        self.survey.set(
-            self.split_override
-                .map(|split| split.survey(self.motion, square, self.step)),
-        );
         self.plan_node(sb, limits, Known::NONE).1
     }
 
@@ -602,19 +582,16 @@ impl<B: CodecBackend> Planner<'_, B> {
     fn plan_node(&self, node: Block, limits: Limits, known: Known) -> (f32, Partition) {
         let inside = node.is_inside(self.width, self.height);
         let min_block = self.backend.min_block_log2();
-        let opening = if inside && node.log2_size() > min_block {
-            self.override_opening(&node)
-        } else {
-            Opening::Closed
-        };
         let can_split = node.log2_size() > min_block
             && (!inside
                 || node.log2_size() > limits.min_log2
-                || opening != Opening::Closed
                 || self.motion_opens_floor(&node, limits));
         let may_be_leaf = inside && node.log2_size() <= limits.max_log2;
         let lambda = self.backend.lambda() * self.params.lambda_scale;
 
+        if inside && let Some(plan) = self.settled_plan(node, limits, can_split) {
+            return plan;
+        }
         // A static node is never split: splitting only spends partition and
         // mode bits on blocks whose residual quantises to zero anyway.
         let mut children_known = [Known::NONE; 4];
@@ -627,10 +604,7 @@ impl<B: CodecBackend> Planner<'_, B> {
                 stats,
             )
         });
-        if can_split
-            && leaf.is_some()
-            && (opening == Opening::Force || self.noise_quarters_disagree(&node))
-        {
+        if can_split && leaf.is_some() && self.noise_quarters_disagree(&node) {
             return self.split(node, limits, children_known);
         }
         let is_static = leaf.is_some() && self.pre.is_some_and(|pre| is_static::<B>(pre, &node));
@@ -649,10 +623,7 @@ impl<B: CodecBackend> Planner<'_, B> {
             };
         }
         let leaf_cost = leaf.map(|(cost, _)| cost);
-        // Where the override allows the split, the selector's evidence
-        // decides it even on rungs that leave the selector off: the plain
-        // variance costs keep text blocks whole (`split_override.rs`).
-        let selects = self.params.split_selector >= 0.5 || opening == Opening::Allow;
+        let selects = self.params.split_selector >= 0.5;
         let guide = flip_guide::tree(self.params.flip_tree);
         let evidence = match &leaf {
             Some((_, stats)) if selects || self.record_inputs || guide.is_some() => {
@@ -758,34 +729,19 @@ impl<B: CodecBackend> Planner<'_, B> {
 
     /// Whether `node`'s quadrants, each at its own motion-search vector,
     /// have a summed SAD of at most `planner.inter_floor_sad_ratio` of the
-    /// block's SAD at its one vector (the aggregated field's `split_sad`
-    /// against `whole_sad`).
+    /// block's SAD at its one vector (the aggregated field's `split_sad()`
+    /// against `whole_sad()`).
     fn quadrants_predicted_apart(&self, node: &Block) -> bool {
         let ratio = self.params.inter_floor_sad_ratio;
         if ratio >= 1.0 {
             return true;
         }
         let log2 = node.log2_size();
-        let Some(field) = self.motion.and_then(|m| {
-            m.aggregated
-                .get(usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?))
-        }) else {
-            return false;
-        };
-        field
-            .blocks
-            .try_get((node.x >> log2) as isize, (node.y >> log2) as isize)
-            .is_some_and(|b| b.split_sad as f32 <= ratio * b.whole_sad as f32)
-    }
-
-    /// What the split override (`split_override.rs`) does at `node`: past
-    /// the floor, depth removal and the split decision alike.
-    fn override_opening(&self, node: &Block) -> Opening {
-        self.survey.get().map_or(Opening::Closed, |survey| {
-            let square = (node.x, node.y, node.log2_size());
-            let owed = self.owed.is_some_and(|owed| owed.any_in(square));
-            survey.opening(square, owed)
-        })
+        let (col, row) = ((node.x >> log2) as isize, (node.y >> log2) as isize);
+        // Residual: the search's match SADs at the node's size.
+        self.residual_motion()
+            .and_then(|(motion, pre)| motion.residual_with(pre).aggregated_block(log2, col, row))
+            .is_some_and(|b| b.split_sad().luma() as f32 <= ratio * b.whole_sad().luma() as f32)
     }
 
     /// The noise split: whether `node` is a still node (every cell trusted
@@ -820,6 +776,38 @@ impl<B: CodecBackend> Planner<'_, B> {
             && noise.map.trusts(node)
             && !passes(node)
             && node.quadrants().iter().any(passes)
+    }
+
+    /// The plan of `node` (inside the picture) where a skip test settled
+    /// it or a quadrant of it (`settled_squares.rs`), or `None` to plan it
+    /// as usual. A settled node is a leaf with nothing measured, as large
+    /// as the codec codes (a skip leaf costs no trial, and the largest is
+    /// the cheapest to signal); a node holding a settled quadrant is split
+    /// with no leaf trial of its own, exposing that quadrant, and the rest
+    /// is planned as usual. The shape of the static fast path's hook
+    /// (work/fastpath-codecs 1264ca8af), read from the one map every
+    /// producer fills.
+    ///
+    /// Speed heuristic. What it skips: the leaf trial (distortion, cost)
+    /// of a settled node and of a node holding one. Why it is safe: the
+    /// settled square is coded as its skip whatever the plan says; only
+    /// the plan's cost is not measured there.
+    fn settled_plan(
+        &self,
+        node: Block,
+        limits: Limits,
+        can_split: bool,
+    ) -> Option<(f32, Partition)> {
+        if self.settled.settled(&node).is_some() {
+            // Larger than the codec's largest leaf: its quadrants are settled too.
+            return Some(if node.log2_size() <= self.backend.max_leaf_log2() {
+                (0.0, Partition::Leaf(None))
+            } else {
+                self.split(node, limits, [Known::NONE; 4])
+            });
+        }
+        (can_split && self.settled.any_settled_quadrant(&node))
+            .then(|| self.split(node, limits, [Known::NONE; 4]))
     }
 
     /// (cost, plan) of `node` split into its four quarters, each planned
@@ -864,14 +852,11 @@ impl<B: CodecBackend> Planner<'_, B> {
                     + (i32::from(v.y) - i32::from(stats.search_mv.y)).unsigned_abs()
             })
             .sum();
-        let search_sads = self.motion.and_then(|motion| {
-            let field = motion
-                .aggregated
-                .get(usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?))?;
-            let block = field
-                .blocks
-                .try_get((node.x >> log2) as isize, (node.y >> log2) as isize)?;
-            Some((block.whole_sad, block.split_sad))
+        // Residual: the search's whole and split match SADs of the node.
+        let search_sads = self.residual_motion().and_then(|(motion, pre)| {
+            let (col, row) = ((node.x >> log2) as isize, (node.y >> log2) as isize);
+            let block = motion.residual_with(pre).aggregated_block(log2, col, row)?;
+            Some((block.whole_sad().luma(), block.split_sad().luma()))
         });
         SplitEvidence {
             log2,
@@ -893,7 +878,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         winner: Winner,
         best: (f32, Partition),
     ) -> (f32, Partition) {
-        if !B::RECTANGULAR_LEAVES || !self.shapes {
+        if !B::RECTANGULAR_LEAVES.provided() || !self.shapes {
             return best;
         }
         let shapes = self.backend.partition_shapes(node);
@@ -1092,7 +1077,8 @@ impl<B: CodecBackend> Planner<'_, B> {
     }
 
     /// Mode and vector bits charged to every leaf: `planner.leaf_bits` when
-    /// set, else the backend's estimate. Without them the leaf cost is
+    /// set, else the backend's estimate (`planner.leaf_bits_estimate` 1),
+    /// else none. Without them the leaf cost is
     /// distortion plus partition bits only, and codecs whose partition
     /// symbols are dear next to split neighbours (VP9, AV1) split where one
     /// block would pay: VP9 `pan_bdd_00cef86b` at 250 kbps coded 2% of its
@@ -1106,8 +1092,10 @@ impl<B: CodecBackend> Planner<'_, B> {
         *self.leaf_bits.get_or_init(|| {
             if self.params.leaf_bits > 0.0 {
                 self.params.leaf_bits
-            } else {
+            } else if self.params.leaf_bits_estimate >= 0.5 {
                 self.backend.planner_leaf_bits()
+            } else {
+                0.0
             }
         })
     }
@@ -1202,18 +1190,48 @@ impl<B: CodecBackend> Planner<'_, B> {
             .expect("a block has a tiling square")
     }
 
-    fn limits(&self, sb: &Block) -> Limits {
+    /// The planned quantizer: (SVT's 0..63 scale of the coded quantizer,
+    /// the relative quantizer continued past the largest, λ's headroom).
+    fn plan_quantizer(&self) -> (f32, f32, f32) {
         let coded_q = self.backend.relative_quantizer();
-        let qp = coded_q * SVT_QP_MAX;
         // Past the largest quantizer: the planned quantizer, continued by
         // the step octaves λ grew by (λ ∝ step²).
         let headroom = self.lambda_headroom.max(1.0);
         let q = coded_q + QUANTIZER_PER_STEP_OCTAVE * 0.5 * headroom.log2();
-        let stats = self.motion.and_then(|m| {
-            let s = sb.size();
-            m.sb.try_get((sb.x / s) as isize, (sb.y / s) as isize)
-                .copied()
-        });
+        (coded_q * SVT_QP_MAX, q, headroom)
+    }
+
+    /// The motion search and pre-analysis, where their SADs measured the
+    /// reconstruction the frame predicts from ([`Self::on_reference`]).
+    fn residual_motion(&self) -> Option<(&MotionAnalysis, &PreAnalysis)> {
+        self.motion.zip(self.pre).filter(|_| self.on_reference)
+    }
+
+    /// Superblock `sb`'s motion-search statistics, where they measured the
+    /// reconstruction the frame predicts from ([`Self::on_reference`]).
+    fn superblock_stats(&self, sb: &Block) -> Option<SbStats> {
+        let s = sb.size();
+        let (motion, _) = self.residual_motion()?;
+        // Residual: the superblock's search statistics.
+        motion
+            .residual()
+            .superblocks()?
+            .try_get((sb.x / s) as isize, (sb.y / s) as isize)
+            .copied()
+    }
+
+    /// The inputs of superblock `sb`'s limits besides the parameters: the
+    /// relative planned quantizer and the 8x8 search-cost spread.
+    fn limit_inputs(&self, sb: &Block) -> (f32, f32) {
+        let spread = self
+            .superblock_stats(sb)
+            .map_or(0.0, |s| s.cost_variance_8x8);
+        (self.plan_quantizer().1, spread)
+    }
+
+    fn limits(&self, sb: &Block) -> Limits {
+        let (qp, q, headroom) = self.plan_quantizer();
+        let stats = self.superblock_stats(sb);
         let spread = stats.map_or(0.0, |s| s.cost_variance_8x8);
 
         let max_log2 = if spread > self.params.high_8x8_cost_variance * qp_weight(qp) * headroom {
@@ -1229,7 +1247,15 @@ impl<B: CodecBackend> Planner<'_, B> {
         // luma BD at fixed QP, yet J_real TRAIN lost 0.4% at low rates.
         let removable = q >= self.params.depth_removal_min_quantizer;
         let min_log2 = match stats {
-            Some(s) if removable && remove_below_32(s.me_dist, spread, qp, self.params) => {
+            Some(s)
+                if removable
+                    && remove_below_32(
+                        s.me_dist().map(ResidualSad::luma),
+                        spread,
+                        qp,
+                        self.params,
+                    ) =>
+            {
                 CAPPED_MAX_LOG2.max(floor)
             }
             _ => floor,
@@ -1256,22 +1282,19 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// where removal was tested and did not fire: `None` elsewhere (removal
     /// off, below its quantizer, or the frame's smallest block already 32x32).
     pub fn depth_removal_margin(&self, sb: &Block) -> Option<f32> {
-        let coded_q = self.backend.relative_quantizer();
-        let qp = coded_q * SVT_QP_MAX;
-        let headroom = self.lambda_headroom.max(1.0);
-        let q = coded_q + QUANTIZER_PER_STEP_OCTAVE * 0.5 * headroom.log2();
+        let (qp, q, _) = self.plan_quantizer();
         let floor = self.params.inter_min_log2.round() as u8;
         if q < self.params.depth_removal_min_quantizer || floor >= CAPPED_MAX_LOG2 {
             return None;
         }
-        let s = sb.size();
-        let stats = self
-            .motion?
-            .sb
-            .try_get((sb.x / s) as isize, (sb.y / s) as isize)
-            .copied()?;
-        removal_margin(stats.me_dist, stats.cost_variance_8x8, qp, self.params)
-            .filter(|&margin| margin >= 1.0)
+        let stats = self.superblock_stats(sb)?;
+        removal_margin(
+            stats.me_dist().map(ResidualSad::luma),
+            stats.cost_variance_8x8,
+            qp,
+            self.params,
+        )
+        .filter(|&margin| margin >= 1.0)
     }
 }
 
@@ -1364,9 +1387,26 @@ mod tests {
         rect_coded_cost: Option<f32>,
     }
     impl CodecBackend for ShapeBackend {
+        const CONTEXT_CHAIN: bool = false;
+        // A stub: no container.
+        fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {
+            0
+        }
+
         type LeafChoices = ();
 
-        const RECTANGULAR_LEAVES: bool = true;
+        crate::test_backend::inert_hooks!(
+            families,
+            filters,
+            stream,
+            frame,
+            layout,
+            static_skips,
+            ranking,
+            final_stage
+        );
+
+        const RECTANGULAR_LEAVES: crate::Support = crate::Support::Provided;
         fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {
             Ok(Self {
                 shapes: true,
@@ -1416,6 +1456,14 @@ mod tests {
             _: Option<&Picture>,
             _: &mut Picture,
         ) {
+        }
+
+        fn coded_bits(&mut self) -> Option<f64> {
+            None
+        }
+
+        fn kept_leaf(&self, _: &Block) -> crate::backend::KeptLeaf {
+            crate::backend::KeptLeaf::default()
         }
         fn end_frame(&mut self) -> Vec<u8> {
             Vec::new()
@@ -1469,6 +1517,7 @@ mod tests {
             reference: &reference,
             motion: None,
             pre: None,
+            on_reference: false,
             noise: None,
             width: 32,
             height: 32,
@@ -1476,13 +1525,11 @@ mod tests {
             shapes: true,
             lambda_headroom: 1.0,
             step: 1.0,
+            settled: &crate::settled_squares::SettledSquares::default(),
             leaf_bits: OnceCell::new(),
             margins: RefCell::default(),
             record_inputs: false,
             selector_terms: None,
-            split_override: None,
-            owed: None,
-            survey: Cell::new(None),
         };
         run(&planner)
     }

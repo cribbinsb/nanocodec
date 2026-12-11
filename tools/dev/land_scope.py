@@ -14,14 +14,14 @@ exactly what landing would change. Each changed path falls in one class
                check_test_modules.py, browser_smoke.sh,
                tools/web/,
                tools/dev/land.sh, land_scope.py,
-               land_guard.py, cargo-capped.sh, check_docs.py
+               cargo-capped.sh, check_docs.py
     crate      crates/<name>/**                             fmt, clippy + tests of
                                                             <name> and every crate
                                                             that depends on it
     included   any file a crate embeds with include_str!/   as crate, for the
                include_bytes!; the shipped presets        embedding crates; plus
                                                             eval tests for presets/
-    presets    preset files not embedded (candidates/)        TOML parse + eval tests
+    presets    preset files not embedded                      TOML parse + eval tests
     eval       eval/**                                      eval tests
     web        web/**                                       browser module smoke tests
     fuzz       fuzz/**                                      rustfmt --check of the files
@@ -38,7 +38,9 @@ Independently of the class, the landing conformance check
 the standard decoders and ours) runs when a change can alter a stream or
 the check itself: the candidate reaches nc-cli (any encoder, codec, DSP or
 embedded-preset change), changes a CONFORMANCE_FILES file, or needs the
-full gate.
+full gate. The deployment-feature conformance script
+(tools/ci/realuse_conformance.sh: loss recovery, intra refresh, frame drop,
+resizes...) runs for the same codecs, and for all six when it changes itself.
 
 It prints that table for the candidate's files on stderr and the plan on
 stdout, one `key value...` line per key, which land.sh reads:
@@ -54,6 +56,17 @@ stdout, one `key value...` line per key, which land.sh reads:
                                      crate nc-web embeds (2026-11-15: ~14 min a
                                      verify, for codec changes the native tests and
                                      the conformance check already cover)
+    webnode 0 | 1                    run only the browser module's node smokes (the
+                                     WASM builds, the VP9/AV2/VVC/colour smokes and
+                                     the page's module unit tests: browser_smoke.sh
+                                     with NC_BROWSER_SCOPE=node) for a change that
+                                     reaches nc-web without the full smoke (`web` 0):
+                                     the encoder, analysis and codec crates. They test
+                                     the packet contract the page consumes (frame
+                                     hold's empty packet for a repeat broke the VP9
+                                     smoke unseen, b24dda11b to 593b718e8); PC
+                                     2026-12-06: 11 s warm incremental build after an
+                                     nc-encoder change, 147 s cold, 1.6 s of node
     eval_skip <file>...              eval test files to leave out: the landing,
                                      queue and scheduler tests (EVAL_SCOPED_TESTS),
                                      slow and load-sensitive, run only when their
@@ -71,6 +84,9 @@ stdout, one `key value...` line per key, which land.sh reads:
                                      presets/<codec>/*.toml changed (a change to
                                      shared code, nc-cli, a top-level preset or the
                                      check itself runs all)
+    realuse 0 | all | <codec>...     run tools/ci/realuse_conformance.sh for those
+                                     codecs: the conformance plan, or all when the
+                                     script itself changed
     docs   <file>...                 files for tools/dev/check_docs.py
     python <file>...                 files to byte-compile
     shell  <file>...                 files for bash -n
@@ -95,8 +111,7 @@ GATE_PATTERNS = (
     "tools/ci/check_encode_paths.py",
     "tools/ci/browser_smoke.sh", "tools/ci/web_tests.py",
     "tools/web/*",
-    "tools/dev/land.sh", "tools/dev/land_scope.py", "tools/dev/land_guard.py",
-    "tools/dev/cargo-capped.sh",
+    "tools/dev/land.sh", "tools/dev/land_scope.py", "tools/dev/cargo-capped.sh",
     "tools/dev/check_docs.py",
 )
 # The landing conformance check and the harness code it decodes with.
@@ -106,8 +121,13 @@ CONFORMANCE_FILES = (
     "eval/nceval/framestats.py", "eval/nceval/yuv.py", "eval/nceval/jm_split.py",
     "eval/nceval/dav2d_crop.py",
 )
+#: The deployment-feature conformance script, run beside the landing conformance check.
+REALUSE_SCRIPT = "tools/ci/realuse_conformance.sh"
 # The crate every stream is encoded by: a change it depends on can alter streams.
 ENCODER_CRATE = "nanocodec-cli"
+#: Its directory (the package name is not the directory: a CLI change beside a codec's
+#: once checked that codec alone, review 2026-12-05).
+ENCODER_DIR = "crates/nc-cli/"
 #: Codec crates, by the codec name tools/ci/landing_conformance.py --codecs takes:
 #: a change reaching only some of them needs only their streams checked.
 CODEC_CRATES = {"nanocodec-h264": "h264", "nanocodec-hevc": "hevc", "nanocodec-vvc": "vvc", "nanocodec-av1": "av1",
@@ -120,8 +140,9 @@ NON_STREAM_CRATES = {"nanocodec-web", "nanocodec-capi", "nc-checkasm", "nanocode
 #: the paths whose change runs each: at load 60 they timed out and refused
 #: unrelated landings (a VVC preset change, twice, 2026-11-15).
 EVAL_SCOPED_TESTS = {
-    "test_land.py": ("tools/dev/land.sh", "tools/dev/cargo-capped.sh"),
-    "test_land_guard.py": ("tools/dev/land_guard.py",),
+    "test_land.py": ("tools/dev/land.sh", "tools/dev/cargo-capped.sh", "tools/dev/fix_forward.py"),
+    # The real script with the pinned decoders (about 20 s).
+    "test_realuse_conformance.py": ("tools/ci/realuse_conformance.sh",),
     "test_land_scope.py": ("tools/dev/land_scope.py", "tools/dev/check_docs.py"),
     "test_streaming.py": ("eval/nceval/slots.py", "eval/nceval/framepipe.py",
                           "eval/nceval/point.py"),
@@ -143,6 +164,8 @@ def eval_skipped(changed, full):
 KERNEL_CRATES = {"nanocodec-common", "nanocodec-dsp", "nc-checkasm"}
 #: Crates whose direct change runs the browser module's builds and node tests.
 BROWSER_CRATES = {"nanocodec-web", "nanocodec-common", "nanocodec-dsp"}
+#: The browser module's crate: a change reaching it (`webnode`) runs its node smokes.
+BROWSER_MODULE = "nanocodec-web"
 #: The browser module's own crate: a change here is a change to the page's API.
 PAGE_CRATE_DIR = "crates/nc-web/"
 
@@ -275,9 +298,15 @@ def conformance_codecs(changed, affected, full):
             return ["all"]
         if named:
             codecs.update(named)
-        elif path.startswith(f"crates/{ENCODER_CRATE}/"):
+        elif path.startswith(ENCODER_DIR):
             return ["all"]
     return sorted(codecs) or ["all"]
+
+
+def realuse_codecs(changed, conformance):
+    """The realuse plan: the conformance plan `conformance`, or ["all"] when the script
+    itself changed (its own change needs no landing conformance run)."""
+    return ["all"] if REALUSE_SCRIPT in changed else conformance
 
 
 def needs_conformance(changed, affected, full):
@@ -289,7 +318,7 @@ def needs_conformance(changed, affected, full):
 def preset_codecs(path):
     """The codecs a shipped preset file codes: ["all"] for a shared bundle
     (PRESETS_DIR/<rung>.toml), its codec for PRESETS_DIR/<codec>/<stem>.toml,
-    None for any other path (candidates/ among them)."""
+    None for any other path."""
     if not path.startswith(PRESETS_DIR + "/"):
         return None
     parts = path[len(PRESETS_DIR) + 1:].split("/")
@@ -355,6 +384,7 @@ def plan_for_paths(root, changed):
     # The browser module's own crate and the kernels it runs (SIMD128).
     web = web or full or bool(crates & BROWSER_CRATES)
     checkasm = full or bool(crates & KERNEL_CRATES)
+    webnode = not web and BROWSER_MODULE in affected
 
     for kind, path in rows:
         print(f"  {kind:<9} {path}", file=sys.stderr)
@@ -363,7 +393,9 @@ def plan_for_paths(root, changed):
     # crates and names the preset's codec itself (conformance_codecs).
     conformance = conformance_codecs(changed, closure(code_crates, dependents), full)
     out = [("rust", rust), ("eval", [str(int(eval_tests))]), ("web", [str(int(web))]),
-           ("page", [str(int(page))]), ("conformance", conformance),
+           ("page", [str(int(page))]), ("webnode", [str(int(webnode))]),
+           ("conformance", conformance),
+           ("realuse", realuse_codecs(changed, conformance)),
            ("checkasm", [str(int(checkasm))]),
            ("eval_skip", eval_skipped(changed, full)),
            ("touched", sorted(crates))]

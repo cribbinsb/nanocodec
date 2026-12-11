@@ -8,7 +8,6 @@ of re-running it (owner, 2026-11-15):
     python3 -m nceval.levers table  --codec hevc [--base medium]
     python3 -m nceval.levers coverage
     python3 -m nceval.levers sync          # spool rows into the repo ledger
-    python3 -m nceval.levers backfill      # nceval.levers_backfill: old results
     python3 -m nceval.levers ideas search TEXT   # what was tried, how it ended
                                                  # (nceval.levers_ideas; `ideas add`)
 
@@ -23,12 +22,11 @@ The spool is the ledger of record: `sync` is run by hand and was not run after
 2026-11-28.md §5). Count and audit from the spool, or from both through `read_rows` on
 each, never from the repo copy alone.
 
-Writers: nceval.screen (every mode), nceval.fixedqp ab/cost, the tune
-studies (each trial, sensitivity point and finalist; nceval.tune_pool),
-nceval.levels final-check and the standards lens (`nceval.ctc compare
---ledger BASE`) append when they finish (`record_*`). CPU from a timing
-session (tools/dev/aws_timing.py's summary.json) goes in as cost rows with
-`levers cost`; the read side joins it to the same change's quality rows.
+Writers: the dev screens (nceval.quick through tools/bench/devscreen.py; `record`), the
+fast front and the standards lens (`nceval.ctc compare --ledger BASE`) append when they finish.
+The screens, tune studies, fixed-QP A/Bs and timing-session cost rows written before
+2026-12-09 stay in the ledger as they were; their tools were removed with the
+reconstruction-scoring path.
 
 Row schema (absent values are null; percentages are candidate vs base):
 
@@ -82,6 +80,8 @@ from .encoders.nanocodec import preset_values
 from .interval import ADOPT_MIN_GAIN_PCT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+#: Prints the landed-commit cache's build directory of a commit (built on the build box if missing).
+BINARY_FOR = REPO_ROOT / "tools" / "dev" / "binary_for.sh"
 LEDGER = REPO_ROOT / "eval" / "results" / "levers.jsonl"
 #: x86_how of a screen row whose CPU was not charged (kept, so the ledger shows it).
 CPU_MISSING = "missing: no CPU charge (quality only)"
@@ -100,7 +100,6 @@ COST_LEVEL = "cost"
 MEASURED = ("j", "lo", "hi", "psnr", "vmaf", "msssim", "xpsnr", "weighted", "x86_pct",
             "jetson_pct")
 MEASURE_DECIMALS = 4
-LEVEL_NAMES = {"quick": "L1", "adopt": "L2", "final": "L3"}
 #: Evidence order when one change has several rows: the first level present wins.
 EVIDENCE = ("L3", "final-check", "L2", "tune-ladder", "tune-f2", "L1", "sensitivity",
             "tune-f1", "fixedqp", "lens")
@@ -112,8 +111,6 @@ CPU_NOISE_PCT = 0.05
 VALUE_TOLERANCE = 1e-9
 #: The kind of an idea record (nceval.levers_ideas), kept in the same files.
 IDEA_KIND = "idea"
-CALLGRIND_P = "x86 callgrind instructions per P frame (tune.instruction_cost)"
-CALLGRIND_TUNE = "x86 callgrind instructions, key + P frames amortised (tune_pool.cpu_cost)"
 
 
 def spool_path() -> Path:
@@ -167,22 +164,49 @@ def read_rows(path: Path) -> list[dict]:
     return rows
 
 
+class LedgerCollision(ValueError):
+    """Rows whose id the ledger holds with a different measurement: never dropped silently."""
+
+
+#: What a row's measurement is, for telling a re-record from a collision (`append`).
+MEASUREMENT_FIELDS = (*MEASURED, "n", "verdict")
+
+
+def measurement(row: dict) -> tuple:
+    stored = compact(row)
+    return tuple(stored.get(f) for f in MEASUREMENT_FIELDS)
+
+
 def append(rows: list[dict], path: Path | None = None) -> int:
-    """Append rows whose id the file lacks (under a lock); returns how many were new."""
+    """Append rows whose id the file lacks (under a lock); returns how many were new. A row
+    whose id is there with the same measurement is a re-record (a resumed judge) and is kept
+    once; one with a different measurement is a collision: the other rows are written, then
+    LedgerCollision names it (the first row stays; 2026-12-03: two fast loops of one seed
+    shared an id and the second was dropped without a word)."""
     path = path or spool_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+") as out:
         fcntl.flock(out, fcntl.LOCK_EX)
         out.seek(0)
-        seen = {json.loads(line)["id"] for line in out if line.strip()}
-        new = []
+        seen = {}
+        for line in out:
+            if line.strip():
+                stored = json.loads(line)
+                seen[stored["id"]] = measurement(stored)
+        new, collisions = [], []
         for row in rows:
             if row["id"] not in seen:
-                seen.add(row["id"])
+                seen[row["id"]] = measurement(row)
                 new.append(row)
+            elif seen[row["id"]] != measurement(row):
+                collisions.append(row["id"])
         out.seek(0, os.SEEK_END)
         for row in new:
             out.write(json.dumps(compact(row), separators=(",", ":")) + "\n")
+    if collisions:
+        raise LedgerCollision(f"{len(collisions)} row(s) not recorded: the ledger {path} "
+                              f"holds their id with a different measurement (the first is "
+                              f"kept): {', '.join(collisions)}")
     return len(new)
 
 
@@ -279,281 +303,6 @@ def codec_defaults(binary: Path | str | None, codec: str) -> dict[str, float] | 
     return _DEFAULTS[key]
 
 
-def presets_of(binary: Path | str | None) -> Path:
-    directory = Path(binary).parent / "presets" if binary else None
-    return directory if directory and directory.is_dir() else REPO_ROOT / "crates/nc-encoder/presets"
-
-
-def name_base(codec: str, anchor: dict[str, float], presets: Path) -> tuple[str, dict]:
-    """(preset stem, the anchor's params beyond it): the shipped preset the anchor's
-    --param set contains exactly (medium: none), else ("custom", all of them)."""
-    if not anchor:
-        return MEDIUM, {}
-    from .encoders.nanocodec import preset_values, shipped_presets
-    try:
-        stems = [s for s in shipped_presets(codec, presets) if s != MEDIUM]
-        for stem in stems:
-            values = preset_values(presets, codec, stem)
-            if values and all(k in anchor and same(anchor[k], v) for k, v in values.items()):
-                return stem, diff(anchor, values)
-    except (OSError, ValueError, KeyError):
-        pass
-    return "custom", anchor
-
-
-def base_values(binary, codec: str, anchor: dict[str, float],
-                overrides: dict[str, float]) -> dict[str, float] | None:
-    """The anchor's value of each overridden parameter (its params, else the binary's
-    defaults); None if a value is unknown."""
-    if not overrides:
-        return None
-    defaults = codec_defaults(binary, codec) or {}
-    values = {}
-    for name in overrides:
-        base_name = name.removeprefix("nonbase.")
-        value = anchor.get(name, defaults.get(base_name))
-        if value is None:
-            return None
-        values[name] = value
-    return values
-
-
-def binary_commit(binary, recorded: dict | None = None) -> str | None:
-    if recorded and recorded.get("commit"):
-        return recorded["commit"]
-    if binary and Path(binary).is_file():
-        from . import buildinfo
-        try:
-            return buildinfo.info_of(Path(binary)).get("commit")
-        except (OSError, subprocess.SubprocessError):
-            return None
-    return None
-
-
-def side_change(binary: str, anchor_binary: str, commit: str | None,
-                anchor_commit: str | None) -> str | None:
-    if Path(binary).resolve() == Path(anchor_binary).resolve() or binary == anchor_binary:
-        return None
-    if commit and anchor_commit and commit != anchor_commit:
-        return f"code {anchor_commit[:9]}->{commit[:9]}"
-    return f"code {Path(anchor_binary).name}->{Path(binary).name}"
-
-
-def balanced(summary: dict, term: str) -> float | None:
-    value = summary.get(term)
-    return value.get("balanced") if isinstance(value, dict) else None
-
-
-def metrics_of(summary: dict) -> dict:
-    """Per-metric BD-rates of a real-mode stage summary (nceval.jreal.summarise)."""
-    return {"psnr": balanced(summary, "bd_psnr_yuv"), "vmaf": balanced(summary, "bd_vmaf_v1"),
-            "msssim": balanced(summary, "bd_ms_ssim"), "xpsnr": balanced(summary, "bd_xpsnr_yuv")}
-
-
-def screen_rows(result: dict, source: str, kind: str = "live", date: str | None = None) -> list[dict]:
-    """Rows of an nceval.screen result (real: levels or tracks; cqp proxy)."""
-    if result.get("status") not in (None, "done") or "codec" not in result:
-        return []
-    codec, binary = result["codec"], result.get("binary")
-    anchor_binary = result.get("anchor_binary") or binary
-    builds = result.get("build_info") or {}
-    commit = binary_commit(binary, builds.get("candidate"))
-    anchor_commit = binary_commit(anchor_binary, builds.get("anchor")) if anchor_binary != binary \
-        else commit
-    test, anchor = pairs_to_dict(result.get("params")), pairs_to_dict(result.get("anchor_params"))
-    overrides = diff(test, anchor)
-    base, extra = name_base(codec, anchor, presets_of(anchor_binary))
-    common = dict(codec=codec, base=base, base_params=extra, overrides=overrides,
-                  base_values=base_values(anchor_binary, codec, anchor, overrides),
-                  change=side_change(binary, anchor_binary, commit, anchor_commit),
-                  commit=commit, date=date, source=source, kind=kind)
-    if "levels" in result:
-        return levels_rows(result, common)
-    stages = result.get("stages") or []
-    # Screens before the `mode` field were all the fixed-QP proxy (no J_real verdict).
-    proxy = result.get("mode") == "cqp-proxy" or (
-        result.get("mode") is None and not any("verdict" in s for s in stages))
-    rate = "cqp" if proxy else "cbr"
-    return [stage_row(stage, rate, result.get("clips"), common)
-            for stage in last_stages(stages)]
-
-
-def last_stages(stages: list[dict]) -> list[dict]:
-    """The deciding (last) stage of each track: earlier proxy stages are nested in it."""
-    by_track: dict[str, dict] = {}
-    for stage in stages:
-        if "stopped_early" not in stage:
-            track = "val" if stage["stage"].startswith("val") else "main"
-            by_track[stage.get("track", track)] = stage
-    return list(by_track.values())
-
-
-def stage_row(stage: dict, rate: str, clips, common: dict) -> dict:
-    summary, verdict = stage.get("summary") or {}, stage.get("verdict") or {}
-    if rate == "cqp":
-        metric = lambda m: (summary.get(m) or {}).get("mean")
-        j = None
-        metrics = {"psnr": metric("psnr"), "vmaf": metric("vmaf_v1"), "msssim": None}
-    else:
-        j = verdict.get("quality")
-        metrics = metrics_of(summary)
-    n = next((v.get("clips", v.get("scored")) for v in summary.values()
-              if isinstance(v, dict) and ("clips" in v or "scored" in v)), None)
-    dcpu = verdict.get("dcpu_pct")
-    return make_row(**common, rate=rate, level=f"{'cqp' if rate == 'cqp' else 'screen'}:"
-                    f"{stage['stage']}", draw=clips, n=n or len(stage.get("per_clip") or {}),
-                    frames=stage.get("frames"), j=j, **metrics, guards=verdict.get("guards"),
-                    x86_pct=dcpu, x86_how="--dcpu given to the screen" if dcpu is not None
-                    else CPU_MISSING, k=verdict.get("k_cpu"), verdict=stage.get("decision"))
-
-
-def levels_rows(result: dict, common: dict) -> list[dict]:
-    """One row per pool level (L1/L2/L3): disjoint clips, each its own evidence."""
-    draw = (result.get("draw") or {}).get("rotation")
-    stages = {s["stage"]: s for s in result.get("stages") or []}
-    rows = []
-    for level, stats in (result.get("levels") or {}).items():
-        stage = stages.get(level, {})
-        verdict = stage.get("verdict") or {}
-        dcpu, k = verdict.get("dcpu_pct"), verdict.get("k_cpu")
-        shift = (k or 0.0) * (dcpu or 0.0)  # the interval includes k * dCPU; J here does not
-        unshift = lambda v: None if v is None else v - shift
-        frames = stage.get("frames") or (result.get("draw") or {}).get("frames")
-        rows.append(make_row(
-            **common, rate="cbr", level=level_name(level, frames), draw=draw,
-            n=stats.get("n"), frames=frames,
-            j=unshift(stats.get("mean")), lo=unshift(stats.get("lo")), hi=unshift(stats.get("hi")),
-            **metrics_of(stage.get("summary") or {}), guards=stats.get("guards"),
-            x86_pct=dcpu, x86_how="--dcpu given to the screen" if dcpu is not None else CPU_MISSING,
-            k=k, verdict=stats.get("decision")))
-    return rows
-
-
-def level_name(level: str, frames: int | None) -> str:
-    """L1/L2/L3, and "final-check" for L3 on the long window (a screen's `--levels final
-    --final-frames 600` is the final check's measurement; as "L3" its row had the id of
-    the same change's 150-frame L3, which was then dropped as a duplicate, 2026-11-21)."""
-    from .levels import LONG_FRAMES
-    if level == "final" and frames and frames >= LONG_FRAMES:
-        return "final-check"
-    return LEVEL_NAMES.get(level, level)
-
-
-def final_check_rows(report: dict, source: str, kind: str = "live",
-                     date: str | None = None) -> list[dict]:
-    """Two builds (or a preset change) on L3, per codec: a code/preset change row.
-
-    A preset-only comparison (one commit, a different presets/ beside each
-    binary) is told apart by the candidate's preset values: the ones that
-    differ from the anchor's are the row's overrides, and a hash of all of
-    them goes into the change label (so a removed setting also changes the
-    id). Without them every such check on one commit had the same id and
-    all but the first were dropped as duplicates (2026-11-16)."""
-    rows = []
-    change = f"build {arm_label(report, 'old')}->{arm_label(report, 'new')}"
-    for codec, result in (report.get("codecs") or {}).items():
-        overrides, tag = preset_change(report, codec)
-        common = dict(codec=codec, base=report.get("preset") or MEDIUM, overrides=overrides,
-                      change=change + tag, commit=report.get("new_commit") or None, date=date,
-                      source=source, kind=kind)
-        for row in levels_rows(result, common):
-            row["level"] = "final-check"
-            row["id"] = row_id(row)
-            rows.append(row)
-    return rows
-
-
-def arm_label(report: dict, arm: str) -> str:
-    """A final-check arm's name in the change label: its commit, or for a
-    binary arm its build stamp's commit (`-dirty` for local changes) and a
-    hash of its path. Binary arms used to be named by the first nine
-    characters of their path, so every check of two binaries under one
-    work directory had one id and all but the first were dropped as
-    duplicates (2026-11-16: the rate.key_reserve engine-default checks)."""
-    commit = report.get(f"{arm}_commit")
-    if commit:
-        return str(commit)[:9]
-    binary = str(report.get(arm) or "")
-    stamp = (report.get("build_info") or {}).get(arm) or {}
-    built = str(stamp.get("commit") or "")[:9] + ("-dirty" if stamp.get("dirty") else "")
-    digest = hashlib.sha256(binary.encode()).hexdigest()[:8]
-    return f"{built or 'binary'}@{digest}"
-
-
-def preset_change(report: dict, codec: str) -> tuple[dict[str, float], str]:
-    """The candidate preset's differing values and a change-label suffix naming
-    its preset files, for a final-check whose arms' presets/ differ; ({}, "")
-    otherwise. A presets/ dir that no longer exists is named by its path."""
-    presets, stem = report.get("presets") or {}, report.get("preset")
-    if not stem or not presets.get("new") or presets.get("new") == presets.get("old"):
-        return {}, ""
-
-    def values(directory: str | None) -> dict[str, float] | None:
-        try:
-            return preset_values(Path(directory), codec, stem) if directory else None
-        except OSError:
-            return None
-    old, new = values(presets.get("old")), values(presets.get("new"))
-    if old is None or new is None:
-        return {}, f" presets {presets['new']}"
-    if old == new:
-        return {}, ""
-    digest = hashlib.sha256(json.dumps(sorted(new.items())).encode()).hexdigest()[:8]
-    return diff(new, old), f" presets {digest}"
-
-
-def fixedqp_ab_rows(result: dict, source: str, kind: str = "live",
-                    date: str | None = None) -> list[dict]:
-    codec = result["codec"]
-    anchor = pairs_to_dict(result.get("anchor_param"))
-    base = result.get("preset") or MEDIUM
-    # a chosen clip set (`ab --clipset`) ranks ideas on that content, not the pool draw
-    clipset = result.get("clipset")
-    level, draw = (("fixedqp-clipset", Path(clipset).stem) if clipset
-                   else ("fixedqp", result.get("rotation")))
-    rows = []
-    for candidate in result.get("candidates") or []:
-        if candidate.get("refused") or "summary" not in candidate:
-            continue
-        summary = candidate["summary"]
-        overrides = diff(pairs_to_dict(candidate.get("param")), anchor)
-        rows.append(make_row(
-            codec=codec, base=base, base_params=anchor, rate="cqp", overrides=overrides,
-            change=candidate.get("label"), level=level, draw=draw,
-            n=summary.get("n"), frames=result.get("frames"), j=summary.get("j"),
-            lo=summary.get("lo"), hi=summary.get("hi"), psnr=summary.get("psnr_yuv"),
-            vmaf=summary.get("vmaf_v1"), msssim=summary.get("ms_ssim"),
-            commit=result.get("binary_commit"), date=date, source=source, kind=kind,
-            verdict=f"level {result.get('level')}"))
-    return rows
-
-
-def cost_rows(codec: str, base: str, costs: dict[str, tuple[dict, float]], how: str,
-              commit: str | None, source: str, kind: str = "live",
-              date: str | None = None, rate: str = "cqp",
-              encodes: tuple[str, str] | None = None) -> list[dict]:
-    """CPU-only rows: {label: (overrides, dCPU percent)} measured against `base`.
-    `encodes` = (level, draw) names the quality rows whose very encodes were timed (e.g.
-    ("lens", CONDITION): the lens's own command lines); without it the rows say what
-    they cost, but no quality row takes their CPU (`resolved`)."""
-    level, draw = encodes or (COST_LEVEL, None)
-    return [make_row(codec=codec, base=base, rate=rate, overrides=overrides, change=label,
-                     level=level, draw=draw, x86_pct=dcpu, x86_how=how, commit=commit,
-                     date=date, source=source, kind=kind)
-            for label, (overrides, dcpu) in costs.items() if overrides or label != "anchor"]
-
-
-def fixedqp_cost_rows(result: dict, labels: dict[str, list[str]], source: str,
-                      kind: str = "live", date: str | None = None,
-                      commit: str | None = None) -> list[dict]:
-    """nceval.fixedqp cost: {label: {p_minstr, dcpu_pct}}; `labels` maps label -> pairs."""
-    costs = {label: (pairs_to_dict(labels.get(label, [])), row["dcpu_pct"])
-             for label, row in result["costs"].items()
-             if label != "anchor" and label in labels}
-    return cost_rows(result["codec"], result.get("preset") or MEDIUM, costs, CALLGRIND_P,
-                     commit, source, kind, date)
-
-
 def lens_row(codec: str, base: str, base_params: dict[str, float], overrides: dict[str, float],
              change: str, condition: str, n: int, weighted: float | None, j: float | None,
              commit: str | None, source: str, kind: str = "live",
@@ -566,116 +315,12 @@ def lens_row(codec: str, base: str, base_params: dict[str, float], overrides: di
                     source=source, kind=kind)
 
 
-def timing_cost_rows(summary: dict, codec: str, base: str, base_point: str,
-                     points: dict[str, dict[str, float]], how: str, commit: str | None,
-                     source: str, rate: str, date: str | None = None,
-                     encodes: tuple[str, str] | None = None) -> list[dict]:
-    """Cost rows from a timing session's summary ({point: {repeat-N: {fps}}}, as
-    tools/dev/aws_timing.py writes it): each point's time against `base_point`'s, in
-    percent, with the mean fps over the repeats. `points` maps point -> its overrides."""
-    def fps(point: str) -> float:
-        repeats = [r["fps"] for name, r in summary[point].items()
-                   if name.startswith("repeat") and r.get("fps")]
-        if not repeats:
-            raise SystemExit(f"{source}: no timed repeat of {point}")
-        return sum(repeats) / len(repeats)
-    base_fps = fps(base_point)
-    costs = {point: (overrides, (base_fps / fps(point) - 1) * 100)
-             for point, overrides in points.items()}
-    return cost_rows(codec, base, costs, how, commit, source, date=date, rate=rate,
-                     encodes=encodes)
-
-
 def preset_stem(name: str | None, codec: str) -> str:
     """A study's preset name (default, av1-fast, h264-fastest, ...) as a ladder stem."""
     if not name or name in ("default", MEDIUM, "Default"):
         return MEDIUM
     stem = name.removeprefix(f"{codec}-")
     return {"fastest": "veryfast", "svc": "l2-medium", "svc-fast": "l2-fast"}.get(stem, stem)
-
-
-def trial_row(attrs: dict, number: int, params: dict, start: dict, j: float, cpu: float | None,
-              trial_attrs: dict, source: str, kind: str = "live",
-              date: str | None = None) -> dict:
-    """One tune study trial (nceval.tune_pool): a Pareto-search point vs the preset."""
-    codec = attrs["codec"]
-    overrides = diff({**attrs.get("preset_values", {}), **params},
-                     {**attrs.get("preset_values", {}), **start})
-    fidelity = trial_attrs.get("fidelity")
-    stage = trial_attrs.get("stage_1") or {}
-    stopped = fidelity == 1
-    return make_row(
-        codec=codec, base=preset_stem(attrs.get("preset"), codec), rate="cbr",
-        overrides=overrides, base_values={n: start.get(n, attrs.get("preset_values", {}).get(n))
-                                          for n in overrides} or None,
-        change=f"{Path(source).stem}#{number}", level=f"tune-{'f' + str(fidelity) if isinstance(fidelity, int) else fidelity}",
-        draw=attrs.get("rotation"), n=stage.get("n") if stopped else len(attrs.get("clips") or []),
-        frames=attrs.get("frames"), j=j, lo=stage.get("lo") if stopped else None,
-        hi=stage.get("hi") if stopped else None,
-        x86_pct=None if cpu is None else 100 * (cpu - 1), x86_how=CALLGRIND_TUNE, k=attrs.get("k"),
-        commit=attrs.get("commit"), date=date, source=source, kind=kind)
-
-
-def finalist_rows(attrs: dict, finalists: dict, trials: dict[int, dict], start: dict,
-                  source: str, kind: str = "live", date: str | None = None) -> list[dict]:
-    """A study's L3-checked finalists: L3 J with x86 and Jetson CPU."""
-    rows = []
-    for number, result in finalists.items():
-        level = result.get("l3")
-        params = trials.get(int(number))
-        if not level or params is None:
-            continue
-        row = trial_row(attrs, int(number), params, start, None, None, {}, source, kind, date)
-        k = result.get("k", attrs.get("k")) or 0.0  # the k its L3 was judged with
-        shift = k * (result.get("dcpu") or 0.0)
-        unshift = lambda v: None if v is None else v - shift
-        row.update(level="L3", n=level.get("n"), j=unshift(level.get("mean")),
-                   lo=unshift(level.get("lo")), hi=unshift(level.get("hi")),
-                   guards=level.get("guards"), x86_pct=result.get("dcpu_x86"),
-                   x86_how=X86_HOW.get(result.get("dcpu_x86_how"), CALLGRIND_TUNE),
-                   # the Arm column: the rented Graviton cores since 2026-11-21, the Jetson
-                   # before (both judged at equal weight with x86, JETSON_WEIGHT)
-                   jetson_pct=arm_pct(result), jetson_how=arm_how(result),
-                   verdict=level.get("decision"))
-        row["id"] = row_id(row)
-        rows.append(row)
-    return rows
-
-
-#: How a finalist's x86 change was measured (tune_pool.combined_dcpu's dcpu_x86_how).
-X86_HOW = {"callgrind": CALLGRIND_TUNE, "zen5": "aws_cpu_ab zen5 (c8a) cycles",
-           "graniterapids": "aws_cpu_ab graniterapids (c8i.2xlarge) cycles"}
-
-
-def arm_pct(result: dict) -> float | None:
-    return result["dcpu_arm"] if "dcpu_arm" in result else result.get("dcpu_jetson")
-
-
-def arm_how(result: dict) -> str | None:
-    if result.get("dcpu_arm") is not None:
-        return "aws_cpu_ab graviton4 (c8g.2xlarge) cycles on the L3's own encodes (decision_cpu)"
-    if result.get("dcpu_jetson") is not None:
-        return "Jetson cycles (tune_pool.jetson_ratios)"
-    return None
-
-
-def sensitivity_rows(codec: str, preset: str, results: dict, preset_of: dict[str, float],
-                     source: str, kind: str = "live", date: str | None = None,
-                     commit: str | None = None, draw: str | None = None) -> list[dict]:
-    """One-at-a-time sweep points (tune_pool.sensitivity): the cleanest gradients."""
-    rows = []
-    for key, r in results.items():
-        if key.startswith("_") or r.get("j") is None:
-            continue
-        name = r["name"]
-        rows.append(make_row(
-            codec=codec, base=preset_stem(preset, codec), rate="cbr",
-            overrides={name: r["value"]},
-            base_values={name: preset_of[name]} if name in preset_of else None,
-            level="sensitivity", draw=draw, n=r.get("n"), j=r["j"], lo=r.get("lo"),
-            hi=r.get("hi"), x86_pct=100 * (r["cpu"] - 1) if r.get("cpu") else None,
-            x86_how=CALLGRIND_TUNE, commit=commit, date=date, source=source, kind=kind))
-    return rows
 
 
 # --- reading: CPU join, staleness, replay -------------------------------------------------
@@ -730,7 +375,6 @@ def resolved(rows: list[dict]) -> list[dict]:
 
 def current_values(codec: str, base: str, binary: Path | None) -> dict[str, float] | None:
     """The current base's value of every parameter: the binary's defaults + the preset."""
-    from .encoders.nanocodec import preset_values
     defaults = codec_defaults(binary, codec) if binary else None
     if defaults is None:
         return None
@@ -804,7 +448,7 @@ def selected(args: argparse.Namespace) -> tuple[list[dict], dict | None]:
     binary = current_binary(args)
     current = current_values(args.codec, args.base, binary) if args.base != "all" else None
     if current is None and args.base != "all":
-        print(f"(no current defaults: base status unknown; pass --binary)", file=sys.stderr)
+        print("(no current defaults: base status unknown; pass --binary)", file=sys.stderr)
     return rows, current
 
 
@@ -812,8 +456,9 @@ def current_binary(args: argparse.Namespace) -> Path | None:
     if args.binary and args.binary != "none":
         if Path(args.binary).is_file():
             return Path(args.binary)
-        from . import levels
-        return levels.build(args.binary, load_paths(), "levers")[0]
+        built = subprocess.run([str(BINARY_FOR), args.binary], capture_output=True, text=True,
+                               check=True).stdout.strip().splitlines()[-1]
+        return Path(built) / "nanocodec"
     return None
 
 
@@ -911,23 +556,6 @@ def coverage(_: argparse.Namespace) -> None:
     print(f"ideas: {len(levers_ideas.load_ideas())} (python3 -m nceval.levers ideas)")
 
 
-def param_file(path: str) -> dict[str, float]:
-    """k=v lines (# comments and blanks skipped; the last value of a name wins)."""
-    lines = [line.split("#", 1)[0].strip() for line in Path(path).read_text().splitlines()]
-    return pairs_to_dict([line.replace(" ", "") for line in lines if "=" in line])
-
-
-def record_timing(args: argparse.Namespace) -> None:
-    points = {}
-    for spec in args.point:
-        name, _, path = spec.partition("=")
-        points[name] = param_file(path)
-    encodes = (args.level, args.draw) if args.draw else None
-    record(timing_cost_rows(json.loads(Path(args.summary).read_text()), args.codec, args.base,
-                            args.base_point, points, args.how, args.commit, args.summary,
-                            args.rate, encodes=encodes), "timing costs")
-
-
 def sync(_: argparse.Namespace) -> None:
     from .levers_ideas import read_ideas
     added = append(read_rows(spool_path()), LEDGER)
@@ -956,40 +584,12 @@ def main(argv: list[str] | None = None) -> None:
     replay_parser.add_argument("--only", help="verdicts to list, e.g. better,lead")
     sub.add_parser("coverage")
     sub.add_parser("sync")
-    cost = sub.add_parser("cost", help="cost rows from a timing session's summary.json "
-                          "(tools/dev/aws_timing.py)")
-    cost.add_argument("--summary", required=True)
-    cost.add_argument("--codec", required=True)
-    cost.add_argument("--base", required=True, help="preset stem of the base point")
-    cost.add_argument("--base-point", required=True, help="the summary's name of the base")
-    cost.add_argument("--point", action="append", required=True,
-                      help="POINT=PARAMFILE: a timed point and its overrides (k=v lines)")
-    cost.add_argument("--how", required=True, help="what was timed, e.g. 'c8a.large chart "
-                      "path (aws_timing), mean fps of 2 repeats'")
-    cost.add_argument("--rate", default="lens", choices=("cbr", "cqp", "lens"),
-                      help="the rows' rate mode")
-    cost.add_argument("--draw", help="the timed encodes are these quality rows' own: their "
-                      "draw or condition (e.g. a lens condition, aom-ld); without it no "
-                      "quality row takes this CPU")
-    cost.add_argument("--level", default="lens",
-                      help="with --draw: the quality rows' level (default lens)")
-    cost.add_argument("--commit", help="the timed build's commit")
     levers_ideas.register(sub)
-    backfill = sub.add_parser("backfill", help="nceval.levers_backfill: every old result")
-    backfill.add_argument("--doc-rows", help="JSONL of rows extracted from docs (kind doc)")
-    backfill.add_argument("--into", default=str(LEDGER), help="ledger to append to")
-    backfill.add_argument("--docs-only", action="store_true",
-                          help="append only --doc-rows (no rescan of the result files)")
     args = parser.parse_args(argv)
     if args.command == "ideas":
         levers_ideas.run(args)
         return
-    if args.command == "backfill":
-        from . import levers_backfill
-        levers_backfill.run(Path(args.into), args.doc_rows, args.docs_only)
-        return
-    {"replay": replay, "table": table, "coverage": coverage, "sync": sync,
-     "cost": record_timing}[args.command](args)
+    {"replay": replay, "table": table, "coverage": coverage, "sync": sync}[args.command](args)
 
 
 if __name__ == "__main__":

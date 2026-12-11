@@ -26,8 +26,9 @@ from .schema import SLOTS
 
 #: Motion bins: mean 8x8 vector length, luma samples per frame.
 MOTION_BINS = (0.0, 0.5, 2.0, 8.0, np.inf)
-#: Noise bins: pre-analysis σ, luma levels.
-NOISE_BINS = (0.0, 1.0, 2.0, 4.0, np.inf)
+#: Noise bins: pre-analysis σ of a half-level sample (half the luma σ for sensor noise;
+#: the dump holds the level's since 2026-12-03, so the bins are the luma 1, 2, 4 halved).
+NOISE_BINS = (0.0, 0.5, 1.0, 2.0, np.inf)
 #: A content area counts as covered when it holds at least this share of superblocks.
 MIN_SHARE = 0.05
 #: The product's content (live camera to cloud and browser), each with the pool's
@@ -36,7 +37,7 @@ PRODUCT_CONTENT = {
     "live moving camera": {"classes": ("pan", "bodycam", "drone")},
     "still cameras": {"classes": ("static",)},
     "low light": {"classes": ("lowlight",)},
-    "sensor noise (sigma >= 2)": {"noise_at_least": 2.0},
+    "sensor noise (luma sigma >= 2)": {"noise_at_least": 1.0},
     "crowds": {"classes": ("crowd",)},
     "talking heads": {"classes": ("videocall",)},
     "screen content": {"classes": ("screen",)},
@@ -78,7 +79,7 @@ def report(paths: list[Path], seed: str = "coverage") -> dict:
         axes["motion"].update(_bin(motion, MOTION_BINS))
         sigma = np.array([noise[f] for f in sb_frames])
         axes["noise_sigma"].update(_bin(sigma, NOISE_BINS))
-        noise_sb += int((sigma >= PRODUCT_CONTENT["sensor noise (sigma >= 2)"]["noise_at_least"]).sum())
+        noise_sb += int((sigma >= PRODUCT_CONTENT["sensor noise (luma sigma >= 2)"]["noise_at_least"]).sum())
         easy_total += int(easy_rows(shard).sum())
         node = shard["node"]
         nodes["rows"] += shard.rows("node")

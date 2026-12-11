@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the standards lens's jobs on a rented machine (standard library only).
+"""Run the standards lens's jobs on a rented machine or this one.
 
     python3 worker.py prepare            # download, check and unpack the sources
     python3 worker.py run --workers N    # every job of jobs.json not yet done
@@ -19,18 +19,25 @@ ran in an earlier launch). Per job, without any decoded file:
 - the encode's user and system CPU time (`os.wait4`, the CTC's "user time");
 - the bitstream's payload bytes (IVF file and frame headers not counted: the
   CTC's `.obu` bytes; Annex-B streams counted whole, as HM's files);
-- a standard decoder's output, hashed per frame (MD5) and streamed into
-  `vmaf --aom_ctc v6.0` plus the project's VMAF v1 model, against the source;
-- for our streams: both standard decoders' per-frame hashes must equal the
-  encoder's coded pictures (`--recon`); the metrics score the shown pictures
-  (`--display-recon`, as all our evaluation does), which for fixed QP must
-  equal the coded ones;
-- jobs staged with `xpsnr`: the same pictures also into our VMAFx build's
-  XPSNR extractor on the CPU (`vmafx/`, ext/vmafx-patches 0011; the GPU
-  scorer's exact twin), per frame and plane. Reported only, never in J.
+- every encoder's timed command is its plain encode (no reconstruction written);
+- a standard decoder's output, hashed per frame (MD5) and streamed into the shared
+  scorer (tools/bench/score.py LensScorer, staged beside this file: `vmaf --aom_ctc
+  v6.0` or the lean set, plus VMAF v1, and XPSNR when staged), against the source:
+  the same scored input for every encoder (owner, 2026-12-09: one scoring path). A
+  frame our CBR encode held (not in its `--timestamps-out` times) shows the
+  previous decoded picture, as a player shows it; a fixed-QP stream must code
+  every frame;
+- for our streams, after the timed encode and untimed: the job's `conformance`
+  re-run with `--recon` must write the same bitstream, and every standard
+  decoder's per-frame hashes must equal its coded pictures;
+- jobs staged with `xpsnr`: XPSNR per frame and plane as well (the shared scorer's lens
+  profile, our VMAFx build on the CPU). Reported only, never in J.
 
 Each job writes out/results/<id>.json (or out/results/<id>.failed) and prints
-one line, `job k/n ok|FAILED <id>`; a rerun skips finished jobs.
+one line, `job k/n ok|FAILED <id>`; a rerun skips finished jobs, and a run with a
+failed job exits 1. A run directory of the older scoring protocol is refused (SCORING).
+`prepare` needs only the standard library; `run` imports the staged scorer (numpy,
+xxhash).
 """
 
 from __future__ import annotations
@@ -57,18 +64,28 @@ STDERR_TAIL_LINES = 12
 IVF_FILE_HEADER = 32
 IVF_FRAME_HEADER = 12
 IVF_SIZE_FIELD = 4
+#: The run directory's metric tools (plan.stage): libvmaf, the VMAF v1 model and the VMAFx
+#: build that scores XPSNR. Which features they run, and how their reports are read, is the
+#: shared scorer's (tools/bench/score.py LensScorer).
+#: The scoring protocol every result records: the pictures a standard decoder shows, scored
+#: by the shared scorer, with our encodes timed plain (2026-12-09). A run directory holding
+#: results or jobs of the older protocol (our encoder's shown reconstruction) is refused.
+SCORING = "decoded-2026-12-09"
+VMAF_TOOL = "bin/vmaf"
 VMAF_V1_MODEL = "vmaf_v1.0.16_3d0h.json"
-#: Per-frame metrics kept in the results (the rest are kept as sequence means).
-PER_FRAME = ("psnr_y", "psnr_cb", "psnr_cr")
-#: The lean metric set's features: `--aom_ctc v6.0`'s own PSNR and MS-SSIM settings
-#: (libvmaf v3.2.1 tools/cli_parse.c, aom_ctc_v6_0).
-LEAN_PSNR = "psnr=reduced_hbd_peak=true:enable_apsnr=true:min_sse=0.5"
-LEAN_MS_SSIM = "float_ms_ssim=enable_db=true:clip_db=true"
-MEAN_METRICS = ("psnr_y", "psnr_cb", "psnr_cr", "float_ssim", "float_ms_ssim", "ciede2000",
-                "psnr_hvs", "cambi", "vmaf", "vmaf_neg", "vmaf_v1")
-#: The XPSNR scorer staged beside the tools (plan.stage), and its per-plane features.
 XPSNR_SCORER = "vmafx/tools/vmaf"
-XPSNR_FEATURES = ("xpsnr_y", "xpsnr_cb", "xpsnr_cr")
+
+
+def shared_scorer():
+    """tools/bench/score.py, staged in the run directory (plan.stage), this process's working
+    directory: the one module that scores pictures. Looked up there by path (a staged
+    worker.py is a link, and Python puts the link's target directory first on sys.path), and
+    only to score: `prepare` runs before its packages need to be there."""
+    run_dir = str(Path.cwd())
+    if run_dir not in sys.path:
+        sys.path.insert(0, run_dir)
+    import score  # noqa: PLC0415  (the run directory's staged copy)
+    return score
 
 
 def say(line: str) -> None:
@@ -202,62 +219,6 @@ def finish(process: subprocess.Popen, label: str) -> tuple[float, float]:
     return usage.ru_utime, usage.ru_stime
 
 
-def vmaf_process(job: dict, source: str, report: Path) -> subprocess.Popen:
-    """libvmaf scoring the pictures written to its stdin against `source`.
-
-    The job's metric set (`metrics`): "ctc" (default) is `--aom_ctc v6.0` plus
-    VMAF v1; "lean" keeps only what the Weighted figure and our J read (the
-    overall PSNR exactly as `--aom_ctc v6.0` computes it, MS-SSIM in dB, VMAF
-    v1), a quarter of the CPU: the local iteration loop (ctc/local.py)."""
-    width, height = job["width"], job["height"]
-    model = f"path={VMAF_V1_MODEL}:name=vmaf_v1"
-    if job.get("metrics", "ctc") == "lean":
-        metrics = ["--feature", LEAN_PSNR, "--feature", LEAN_MS_SSIM]
-    else:
-        metrics = ["--aom_ctc", "v6.0"]
-        model += f":cambi.enc_width={width}:cambi.enc_height={height}:cambi.enc_bitdepth=8"
-    return subprocess.Popen(["bin/vmaf", "-r", source, "-d", "/dev/stdin", "-w", str(width),
-                             "-h", str(height), "-p", "420", "-b", "8", *metrics,
-                             "--model", model, "--threads", "1", "--json", "-o", str(report),
-                             "-q"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
-
-
-def xpsnr_process(job: dict, source: str, report: Path) -> subprocess.Popen | None:
-    """Our XPSNR extractor on the pictures written to its stdin, if the job asks;
-    the frame rate picks its temporal high-pass."""
-    if not job.get("xpsnr"):
-        return None
-    fps = job["fps"][0] / job["fps"][1]
-    return subprocess.Popen([XPSNR_SCORER, "-r", source, "-d", "/dev/stdin",
-                             "-w", str(job["width"]), "-h", str(job["height"]), "-p", "420",
-                             "-b", "8", "--no_prediction", "--feature", f"xpsnr=fps={fps:g}",
-                             "--backend", "cpu", "--precision", "max", "--json",
-                             "-o", str(report), "-q"], stdin=subprocess.PIPE,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-class Tee:
-    """Writes each frame to every scorer's stdin."""
-
-    def __init__(self, *streams):
-        self.streams = [s for s in streams if s is not None]
-
-    def write(self, data: bytes) -> None:
-        for stream in self.streams:
-            stream.write(data)
-
-    def close(self) -> None:
-        for stream in self.streams:
-            stream.close()
-
-
-def xpsnr_scored(report: Path) -> dict:
-    """Per-frame XPSNR per plane (the report pools them: report.quality_of)."""
-    frames = sorted(json.loads(report.read_text())["frames"], key=lambda f: f["frameNum"])
-    return {"xpsnr_per_frame": {m: [f["metrics"][m] for f in frames] for m in XPSNR_FEATURES}}
-
-
 def payload_bytes(bitstream: Path, container: str) -> tuple[int, int]:
     """(payload bytes, frames in the container; 0 when Annex-B)."""
     data = bitstream.read_bytes()
@@ -272,6 +233,34 @@ def payload_bytes(bitstream: Path, container: str) -> tuple[int, int]:
     return total, frames
 
 
+def coded_slots(times: Path, fps: float) -> list[int]:
+    """The input frame of each coded picture, from our encoder's `--timestamps-out` file
+    (timestamp format v2: a header line, then one time in milliseconds per coded frame)."""
+    lines = times.read_text().splitlines()[1:]
+    return [round(float(line) * fps / 1000) for line in lines if line.strip()]
+
+
+class Shown:
+    """Writes each decoded picture to `out` once per input frame it is shown at: a picture
+    stays on screen until the next coded one (`slots`, the input frame of each coded picture;
+    None: every frame coded)."""
+
+    def __init__(self, out, slots: list[int] | None, frames: int):
+        if slots is not None and (not slots or slots[0] != 0 or slots != sorted(set(slots))
+                                  or slots[-1] >= frames):
+            raise RuntimeError(f"coded frames out of order or range: {slots[:8]}...")
+        self.out = out
+        self.repeats = None if slots is None else \
+            [b - a for a, b in zip(slots, [*slots[1:], frames])]
+        self.index = 0
+
+    def write(self, frame: bytes) -> None:
+        count = 1 if self.repeats is None else self.repeats[self.index]
+        self.index += 1
+        for _ in range(count):
+            self.out.write(frame)
+
+
 def decode_hashes(argv: list[str], bitstream: str, frame_bytes: int, forward=None) -> list[str]:
     process, reads = spawn_with_pipes(fill(argv, {"{BITSTREAM}": bitstream}), ["{OUT}"])
     hasher = FrameHasher(reads["{OUT}"], frame_bytes, forward)
@@ -279,74 +268,73 @@ def decode_hashes(argv: list[str], bitstream: str, frame_bytes: int, forward=Non
     return hasher.join()
 
 
-def scored(report: Path) -> dict:
-    data = json.loads(report.read_text())
-    frames = sorted(data["frames"], key=lambda f: f["frameNum"])
-    pooled = data["pooled_metrics"]
-    return {"means": {m: pooled[m]["mean"] for m in MEAN_METRICS if m in pooled},
-            "overall_psnr": data["aggregate_metrics"],
-            "per_frame": {m: [f["metrics"][m] for f in frames] for m in PER_FRAME},
-            "scored_frames": len(frames)}
+def decoder_name(argv: list[str]) -> str:
+    return Path(argv[0] if argv[0] != "python3" else argv[3]).name
+
+
+def conformance_check(job: dict, values: dict[str, str], decoded: dict[str, list[str]]) -> dict:
+    """Our encode re-run untimed with `--recon` (`job["conformance"]`): the same bitstream as
+    the timed one, and every decoder's pictures equal to its coded pictures."""
+    check = Path(f"{job['bitstream']}.check")
+    argv = fill(job["conformance"], {**values, "{TIMES}": os.devnull, "{CHECK}": str(check)})
+    process, reads = spawn_with_pipes(argv, ["{RECON}"])
+    coded = FrameHasher(reads["{RECON}"], job["frame_bytes"])
+    finish(process, "conformance encode")
+    coded_hashes = coded.join()
+    same_stream = check.read_bytes() == Path(job["bitstream"]).read_bytes()
+    check.unlink()
+    if not same_stream:
+        raise RuntimeError("the conformance re-run wrote another bitstream")
+    matches = {name: hashes == coded_hashes for name, hashes in decoded.items()}
+    if not all(matches.values()):
+        raise RuntimeError(f"decoder mismatch {matches}")
+    return {"decoders_match": matches, "coded_frames": len(coded_hashes)}
 
 
 def run_job(job: dict, kbps: float | None) -> dict:
     """One job end to end; returns its result record (raises on any failure)."""
     frame_bytes, frames = job["frame_bytes"], job["frames"]
     source = job["source"]
-    Path(job["bitstream"]).parent.mkdir(parents=True, exist_ok=True)
-    report = RESULTS / f"{job['id']}.vmaf.json"
-    report.parent.mkdir(parents=True, exist_ok=True)
-    argv = fill(job["encode"], {"{KBPS}": str(round(kbps))} if kbps else {})
-    vmaf = vmaf_process(job, source, report)
-    xpsnr_report = RESULTS / f"{job['id']}.xpsnr.json"
-    xpsnr = xpsnr_process(job, source, xpsnr_report)
-    scorers = Tee(vmaf.stdin, xpsnr and xpsnr.stdin)
-    started = time.monotonic()
-    record = {"id": job["id"], "target_kbps": round(kbps) if kbps else None}
-    if job["own"]:
-        process, reads = spawn_with_pipes(argv, ["{RECON}", "{DISPLAY}"])
-        coded = FrameHasher(reads["{RECON}"], frame_bytes)
-        shown = FrameHasher(reads["{DISPLAY}"], frame_bytes, scorers)
-        user, system = finish(process, "encoder")
-        record["wall_s"] = time.monotonic() - started
-        coded_hashes, shown_hashes = coded.join(), shown.join()
-        scorers.close()
-        decodes = {Path(d[0] if d[0] != "python3" else d[3]).name:
-                   decode_hashes(d, job["bitstream"], frame_bytes) for d in job["decoders"]}
-        record["decoders_match"] = {name: hashes == coded_hashes for name, hashes in decodes.items()}
-        record["coded_frames"] = len(coded_hashes)
-        record["shown_equals_coded"] = shown_hashes == coded_hashes
-        hashes = coded_hashes
-        if not all(record["decoders_match"].values()):
-            raise RuntimeError(f"decoder mismatch {record['decoders_match']}")
-        if job["kind"] == "qp" and not record["shown_equals_coded"]:
-            raise RuntimeError("fixed-QP stream with held or dropped frames")
-    else:
-        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.PIPE)
-        user, system = finish(process, "encoder")
-        record["wall_s"] = time.monotonic() - started
-        hashes = decode_hashes(job["decoders"][0], job["bitstream"], frame_bytes, scorers)
-        scorers.close()
-        if len(hashes) != frames:
-            raise RuntimeError(f"decoded {len(hashes)} frames of {frames}")
-    if vmaf.wait() != 0:
-        raise RuntimeError(f"vmaf exit {vmaf.returncode}")
-    if xpsnr is not None:
-        if xpsnr.wait() != 0:
-            raise RuntimeError(f"xpsnr scorer exit {xpsnr.returncode}")
-        record.update(xpsnr_scored(xpsnr_report))
-        xpsnr_report.unlink()
-    payload, container_frames = payload_bytes(Path(job["bitstream"]), job["container"])
     fps = job["fps"][0] / job["fps"][1]
+    Path(job["bitstream"]).parent.mkdir(parents=True, exist_ok=True)
+    times = RESULTS / f"{job['id']}.times"
+    times.parent.mkdir(parents=True, exist_ok=True)
+    values = {"{TIMES}": str(times), **({"{KBPS}": str(round(kbps))} if kbps else {})}
+    record = {"id": job["id"], "target_kbps": round(kbps) if kbps else None,
+              "scoring": SCORING}
+    started = time.monotonic()
+    process = subprocess.Popen(fill(job["encode"], values), stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    user, system = finish(process, "encoder")
+    record["wall_s"] = time.monotonic() - started
+    slots = None
+    if "{TIMES}" in job["encode"]:
+        slots = coded_slots(times, fps)
+        times.unlink()
+    lens = shared_scorer().LensScorer(
+        job.get("metrics", "ctc"), source, job["width"], job["height"], fps,
+        RESULTS / job["id"], VMAF_TOOL, VMAF_V1_MODEL,
+        XPSNR_SCORER if job.get("xpsnr") else None)
+    first, *others = job["decoders"]
+    hashes = decode_hashes(first, job["bitstream"], frame_bytes, Shown(lens, slots, frames))
+    lens.close()
+    expected = frames if slots is None else len(slots)
+    if len(hashes) != expected:
+        raise RuntimeError(f"decoded {len(hashes)} frames of {expected}")
+    record["held_frames"] = frames - len(hashes)
+    if job.get("conformance"):
+        decoded = {decoder_name(first): hashes,
+                   **{decoder_name(d): decode_hashes(d, job["bitstream"], frame_bytes)
+                      for d in others}}
+        record.update(conformance_check(job, values, decoded))
+    payload, container_frames = payload_bytes(Path(job["bitstream"]), job["container"])
     record.update({"user_s": user, "sys_s": system, "bytes": payload,
                    "container_frames": container_frames,
-                   "kbps": round(payload * 8 * fps / frames / 1000, 6), **scored(report)})
+                   "kbps": round(payload * 8 * fps / frames / 1000, 6), **lens.result()})
     if record["scored_frames"] != frames:
         raise RuntimeError(f"scored {record['scored_frames']} frames of {frames}")
     HASHES.joinpath(f"{job['id']}.md5").parent.mkdir(parents=True, exist_ok=True)
     HASHES.joinpath(f"{job['id']}.md5").write_text("\n".join(hashes) + "\n")
-    report.unlink()
     Path(job["bitstream"]).unlink()
     return record
 
@@ -381,7 +369,45 @@ def run_batch(jobs: list[dict], workers: int, rates: dict[str, float]) -> int:
     return failures
 
 
+class StaleResult(Exception):
+    """A lens result or run directory of the older scoring protocol (not SCORING)."""
+
+
+def result_files(directory: Path) -> list[Path]:
+    """The result records under `directory` (not the scorers' reports)."""
+    return sorted(p for p in directory.rglob("*.json")
+                  if not p.name.endswith((".vmaf.json", ".xpsnr.json")))
+
+
+def current_result(path: Path) -> dict:
+    """A result record of the current scoring protocol: the one check every reader that
+    counts a job as done or takes a number from a result uses (this worker, `ctc stage
+    --skip-done`, `ctc local`, `ctc compare`). Raises StaleResult otherwise."""
+    record = json.loads(path.read_text())
+    if record.get("scoring") != SCORING:
+        raise StaleResult(f"{path} was scored by an older protocol (not {SCORING}: our "
+                          "encoder's reconstruction): stage a fresh run directory")
+    return record
+
+
+def check_run_dir(run_dir: Path) -> None:
+    """Refuse a run directory of the older protocol: a job staged to score our
+    reconstruction (`{DISPLAY}`, no decoders) or a result without SCORING."""
+    jobs = run_dir / "jobs.json"
+    for job in json.loads(jobs.read_text()) if jobs.exists() else []:
+        if job["own"] and ("{DISPLAY}" in job["encode"] or not job["decoders"]):
+            raise StaleResult(f"{run_dir}: job {job['id']} is staged to score our "
+                              "reconstruction (the older protocol): stage a fresh run directory")
+    results = run_dir / RESULTS
+    for path in result_files(results) if results.is_dir() else []:
+        current_result(path)
+
+
 def run(args: argparse.Namespace) -> None:
+    try:
+        check_run_dir(Path.cwd())
+    except StaleResult as stale:
+        raise SystemExit(str(stale)) from None
     jobs = [j for j in json.loads(Path("jobs.json").read_text()) if not done(j)]
     fixed = [j for j in jobs if j["kind"] == "qp"]
     failures = run_batch(fixed, args.workers, {})
@@ -390,11 +416,17 @@ def run(args: argparse.Namespace) -> None:
         if job["kind"] == "cbr":
             twin = RESULTS / f"{job['rate_of']}.json"
             if twin.exists():
-                rates[job["rate_of"]] = json.loads(twin.read_text())["kbps"]
+                rates[job["rate_of"]] = current_result(twin)["kbps"]
     rates.update({j["rate_of"]: j["target_kbps"] for j in jobs if "target_kbps" in j})
     cbr = [j for j in jobs if j["kind"] == "cbr" and j["rate_of"] in rates]
     failures += run_batch(cbr, args.workers, rates)
-    say(f"finished: {len(fixed) + len(cbr)} jobs, {failures} failed")
+    for job in jobs:  # a CBR job whose fixed-QP twin neither ran nor was given a rate
+        if job["kind"] == "cbr" and job["rate_of"] not in rates:
+            failures += 1
+            say(f"FAILED {job['id']}: no rate (its fixed-QP twin {job['rate_of']} has no result)")
+    say(f"finished: {len(jobs)} jobs, {failures} failed")
+    if failures:
+        raise SystemExit(1)  # the caller (ctc local, aws_ctc) sees a failed job
 
 
 def main(argv: list[str]) -> None:

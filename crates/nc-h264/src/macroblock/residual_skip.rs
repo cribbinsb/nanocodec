@@ -19,9 +19,6 @@ pub struct ResidualSkip {
     pub luma_quadrants: u8,
     /// Every 4x4 block and the DC block of each chroma component.
     pub chroma: [bool; 2],
-    /// The 16x16 luma SAD (the sum of the sixteen 4x4 SADs tested; 0 when
-    /// nothing was measured), for the neighbour screen (`skip_pred.rs`).
-    pub luma_sad: u32,
 }
 
 impl ResidualSkip {
@@ -30,7 +27,6 @@ impl ResidualSkip {
         luma: false,
         luma_quadrants: 0,
         chroma: [false; 2],
-        luma_sad: 0,
     };
 
     /// Nothing at all needs coding.
@@ -115,6 +111,5 @@ pub fn residual_skip_views(
         luma: sad.luma_quadrants == ALL_QUADRANTS,
         luma_quadrants: sad.luma_quadrants,
         chroma: sad.chroma,
-        luma_sad: u32::from(sad.luma_sad),
     }
 }

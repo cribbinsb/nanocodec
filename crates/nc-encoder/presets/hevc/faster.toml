@@ -15,11 +15,9 @@ hevc.inter_tu_split = 0
 # +3.3 / +0.9%); pool L3 (draw 2026-11-19, n 108, ladder, k 0.6 with that
 # CPU) J -0.06% [-0.27, +0.15] BETTER, quality -0.90%, worst-1% VMAF
 # -2.2%, worst-1% Y -1.2%, no guard (bodycam -3.6%, static +0.5%).
-hevc.inter_intra_dc_only = 0
+# (hevc.inter_intra_dc_only: inherited since 2026-12-03, no pin.)
 hevc.tu16_chroma_concentration = 0.5
 hevc.sao_stats_row_step = 4
-hevc.fast_forward16 = 1
-hevc.fast_forward32 = 1
 decision.refine_cheap_vector = 0
 decision.codec_fullpel_probe = 0
 decision.subpel_move_bias = 1.1
@@ -27,13 +25,10 @@ decision.subpel_move_bias_nonzero = 1.1
 decision.subpel_fractional_bias = 1.1
 planner.depth_removal_min_quantizer = 0
 hevc.early_merge_lambdas = 0.03
-hevc.chroma_qp_offset = -3
 hevc.intra_leaf_cost = 0
 hevc.intra_nxn = 0
 hevc.intra_tu_depth = 0
-hevc.sao_skip_unchanged = 1
 quant.trellis = 0
-rate.cadence_startup_base_boost = 5
 decision.intra_directional = 0
 #
 # The Faster levers. Single-lever J_real (k 0, proxy-6 + lowlight_bdd_00c497ae,
@@ -56,7 +51,7 @@ decision.exact_rank_margin = 1.5
 planner.depth_removal_qp_scale = 4
 # Inter residuals skipped before the transform below 2x the zero bound, as
 # the Default and Fast (2026-11-19 ladder spacing, below; was 3).
-hevc.pre_transform_zero_scale = 2
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # Sub-pel refinement skipped below 0.3 lambda of seed residual (Fast 0.05;
 # +4.7 / -6.5%).
 decision.codec_subpel_seed_lambdas = 0.3
@@ -109,11 +104,8 @@ planner.depth_removal_th_16_8 = 50
 # judgement. static_recovery passes. Not taken: CU intra pricing, sub-pel
 # seed, rounding, chroma SAO (J +0.3 .. +1.2), depth removal 0 and the inter
 # TU split (+16 / +13% CPU).
-rate.prekey_quiet = 1
-rate.period_ceiling = 1
-rate.key_still_boost = 4
-structure.unified = 1
-structure.inherited_depth = 1
+# The rate set and structure (pre-key quiet, key-period ceiling, key still boost 4, unified plan,
+# inherited depth) are inherited from the engine and HEVC defaults: no pins.
 # HEVC Default's fixed-QP profile (2026-11-14) stays off here: pinned, byte-identical.
 rate.fixed_qp_profile = 0
 # The Default's sub-sample refinement gates before 2026-11-15, pinned so this
@@ -137,18 +129,10 @@ decision.cu_price_intra_lambdas = 0
 # Pinned before the engine's coarser fixed-QP key under camera motion became the default
 # (rate.fixed_qp_moving_key 6, 2026-11-19, docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
-# Zero-vector SADs from pre-analysis, as H.264 / AV1 Veryfast and AV2 Faster
-# (fast-analysis, 2026-11-21): the zz gates and the zero grid of static SBs
-# read the pre-analysis 8x8 SADs instead of re-reading both frames. Jetson
-# cycles -0.88% (pan / crowd / bodycam / static -0.04 / -0.67 / -1.24 /
-# -1.57), x86 +0.02% instructions; quick (k 0.6) L1 -0.18% [-0.49, +0.17],
-# probe +0.02%; final-check (600 f, keys every 10 s) J -0.01% [-0.21, +0.25],
-# no guard; L3 -0.48% [-0.69, -0.26] BETTER (n 108). static_recovery passes.
-analysis.zero_sads_from_pre = 1
 
-# The Default's zero-trial split selector (planner.split_selector) stays off
-# here until screened on this rung (docs/handoff/planner-selector.md).
-planner.split_selector = 0
+# The zero-trial split selector (planner.split_selector, engine default 1) runs here since
+# 2026-12-03: local screen (nceval.quick --local --unify, draw 2026-12-03, 63 clips, k 0.308)
+# dJ +0.04 %, dCPU +0.00 %, score +0.04 [-0.14, +0.22]: neutral, taken as the uniform rule.
 # The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21)
 # is not screened here.
 filter.usage_quiet_share = 0
@@ -184,15 +168,53 @@ decision.subpel_seed_shift_noise = 0
 decision.subpel_seed_shift_nonbase = 0
 decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
-# MC-confidence QP concentration (the Default's rate.base_mc_aq_qp 4, e26b2447d) is off here:
-# timed front gate (2026-11-29) score c8i +0.12 [-0.18, +0.39] on R2 and the start-up scaling (c8g not measured).
-rate.base_mc_aq_qp = 0
-# Temporal-persistence AQ on later keys (the Default's rate.key_aq_qp 4, ec23bf15f) is off
-# here: timed front gate (2026-11-29) score -0.06 [-0.25, +0.07] / +0.01 [-0.15, +0.17], short of the gate.
-rate.key_aq_qp = 0
 # The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at
 # medium and slower only; this rung keeps the plain 16x16 floor.
 planner.inter_min_log2 = 4
 planner.fine_floor_bias = 0
 planner.fine_floor_motion_gain = 0
 planner.fine_floor_camera = 0
+# The per-quadrant motion search (engine default, on from medium to the slow end,
+# 2026-12-02) stays off until this rung is screened (docs/handoff/hierarchical-p.md
+# "Quadrant search").
+analysis.quadrant_min_sad_per_pixel = 0
+
+# The trellis's cheap substitute (`quant.rd_trim` with its whole-block rule,
+# docs/handoff/cheap-rdoq.md), as VVC faster and the AV1 and VP9 fast rungs run it where the
+# trellis is off. Local screen (nceval.quick --local, draw 2026-12-02, 62 clips, k 0.308):
+# dJ -1.47 % [-1.76, -1.23], timed dCPU +1.54 %, score -1.00 [-1.36, -0.66]. The 6-pair CPU
+# check disagreed in sign (time -1.25 %, instructions +1.21 %); the verdict holds under either
+# reading (worse of the two per clip: -0.77, upper bound -0.48). HEVC fast does not take it:
+# stage 1 (16 clips, k 0.252) dJ -0.69 %, dCPU +3.97 %, score +0.34, DOES NOT IMPROVE.
+quant.rd_trim = 1
+quant.rd_trim_block = 1
+
+# The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs`): a
+# superblock whose skip candidate (merge candidate 0) leaves low frequencies within one dead
+# zone is coded as skips before any plan or ranking. Local screen 2026-12-03
+# (`nceval.quick --local`, 63 clips, k 0.308, commit 83c0592c6): dJ +0.09 %, timed dCPU
+# -2.34 %, score -0.63 [-1.00, -0.31], IMPROVES THE FRONT (mean -0.61, upper bound -0.32; CPU
+# check on 6 pairs: time -1.55 %, instructions -0.49 %, agree). Worst clips dJ / dCPU: a pan
+# +1.96 / -4.7, volleyball +1.88 / -10.2, a dark video call +1.69 / +0.1, a crowd +1.58 /
+# -3.4. HEVC's fastest rung only so far: the other rungs are not screened (the saving runs
+# from the fast end).
+decision.early_skip = 1
+
+# Light superblocks (`effort_class.rs`), one rule for every codec (uniform settings, owner
+# order 2026-12-09): on non-base frames every superblock takes the light settings below, from
+# veryfast up to fast. They were AV1 veryfast/faster, AV2 faster and HEVC fast's own
+# (each with its own values and fractions); the shared values are those most of them set.
+effort.regular_fraction = 0
+effort.light_nonbase_only = 1
+light.decision.refine_cheap_vector = 0
+light.decision.seed_refine_ratio = 0
+light.decision.codec_fullpel_probe = 0
+light.planner.depth_removal_min_quantizer = 0
+
+# Cheap non-base frames, one rule for every codec (uniform settings, owner order 2026-12-09):
+# half-sample vectors, the narrow search window and no intra trial below the variance gate,
+# from veryfast up to fast (H.264's veryfast..fast set, adopted 2026-12-02 on 62 clips; VP9
+# veryfast's window).
+nonbase.decision.subpel_half_only = 1
+nonbase.analysis.window_half_width = 1
+nonbase.decision.intra_gate_variance = 1024

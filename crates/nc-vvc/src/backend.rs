@@ -3,7 +3,7 @@ use crate::{
     chroma_qp::ChromaQpTable, contexts::Contexts, headers, inter_intra::InterIntraSearch,
     motion::MotionGrid, recon, references::References, syntax,
 };
-use alf_search::{AlfSearch, AlfSkip};
+use alf_search::AlfSearch;
 use intra_search::IspSearch;
 use nc_dsp::Dsp;
 use nc_encoder::{Block, Codec, ConfigError, EncoderConfig, Mv};
@@ -50,17 +50,11 @@ nc_encoder::param_group! {
             "vvc.angular_step for intra CUs in P frames",
         rd_candidates: 0.0, [0.0, 16.0],
             "full-RD directions per key-frame intra leaf: the cheapest this many by the SATD proxy among the core modes and the angular shortlist (0: all of them): lower is faster",
-        rd_proxy_margin: 0.0, [0.0, 2000.0],
-            "full-RD directions per key-frame intra leaf are only those whose SATD proxy is within this many ‰ of the cheapest (0: no margin, every shortlisted direction): lower is faster",
-        inter_rd_candidates: 0.0, [0.0, 16.0],
-            "vvc.rd_candidates for intra CUs in P frames",
         // Off until screened (docs/handoff/vvc.md "Intra multi-type tree").
         shape_inherited_modes: 0.0, [0.0, 4.0],
             "key pictures with vvc.intra_mtt: a shape's part searches planar, DC, its MPMs and this many best directions of the square leaf it splits, instead of the angular sweep (0: the full search): lower is faster",
-        shape_rd_candidates: 0.0, [0.0, 16.0],
-            "with vvc.shape_inherited_modes, full-RD directions per shape part: the cheapest this many by the SATD proxy (0: all of them): lower is faster",
         split_inherited_modes: 0.0, [0.0, 4.0],
-            "key pictures, under the key RD partition search: a quadrant of a square leaf searched just before searches planar, DC, its MPMs and this many best directions of that leaf, with vvc.shape_rd_candidates of them in full RD, instead of the angular sweep (0: the full search): lower is faster",
+            "key pictures, under the key RD partition search: a quadrant of a square leaf searched just before searches planar, DC, its MPMs and this many best directions of that leaf, all in full RD, instead of the angular sweep (0: the full search): lower is faster",
         intra_rounding: recon::INTRA_ROUNDING_512THS, [0.0, 256.0],
             "intra quantiser rounding offset (1/512 step, HM 171; 256 rounds to nearest): lower widens the dead zone",
         inter_rounding: recon::INTER_ROUNDING_512THS, [0.0, 256.0],
@@ -132,8 +126,6 @@ nc_encoder::param_group! {
         // -3.9 / -4.0 / -1.4%, 2 -3.4 / -3.2 / -1.3%. Default 2 (`DEFAULT_PARAMS`).
         coarse_rd_candidates: 0.0, [0.0, 10.0],
             "with vvc.coarse_inter_intra, full RD only for this many of the core modes and MPMs, the cheapest by the SATD proxy (HEVC Default codes its single cheapest; 0: all of them): lower is faster, coarser intra",
-        inter_intra_estimated_only: 0.0, [0.0, 1.0],
-            "with vvc.coarse_inter_intra, 1 codes P-frame intra CUs outside intra-dense pictures with DC (chroma derived) where DC intra beat inter outright, keeping the coarse search for those the engine's directional estimate chose: faster, coarser intra",
         inter_intra_dc_only: 0.0, [0.0, 1.0],
             "1 codes P-frame intra CUs outside intra-dense pictures with DC and the derived chroma direction, without a search (HEVC's hevc.inter_intra_dc_only; overrides vvc.coarse_inter_intra): faster, coarser intra",
         // 0.3: see `inter_intra` (worst frames 56-99% intra, crowd and
@@ -162,25 +154,8 @@ nc_encoder::param_group! {
             "added to the intra-period-derived fixed-QP key-frame QP offset (HEVC's hevc.key_qp_offset_delta): higher spends more on key frames",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
             "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset, never above the luma QP; 6 is the identity): higher spends fewer bits on chroma",
-        // As AV1's, VP9's and AV2's (`nc_encoder::coarse_chroma_extra`): the finer
-        // chroma offset fades out at fine quantisers, where it cost the
-        // direct loop at high rates. VVC folds it into the SPS table, by
-        // luma QP. Off (0): not adopted, 2026-11-28,
-        // VVC Medium +2 with -3 over 26..34: loop -1.6 % BD at 4-9 Mbit/s,
-        // but pool quick L1 J +0.77 % (docs/analysis/
-        // rate-scaling-audit-2026-11-28.md section 9).
-        chroma_qp_offset_coarse: 0.0, [-12.0, 0.0],
-            "extra chroma QP offset folded into the SPS chroma QP table, reached at vvc.chroma_qp_offset_coarse_end, ramped linearly from zero at vvc.chroma_qp_offset_coarse_start (by luma QP; 0 off): with vvc.chroma_qp_offset 2, chroma follows luma at fine QPs",
-        chroma_qp_offset_coarse_start: 26.0, [0.0, 63.0],
-            "luma QP at which vvc.chroma_qp_offset_coarse starts to apply",
-        chroma_qp_offset_coarse_end: 34.0, [1.0, 63.0],
-            "luma QP from which the whole vvc.chroma_qp_offset_coarse applies",
         trial_full_intra: 0.0, [0.0, 1.0],
             "1 gives intra CUs coded while a whole-CU pricing trial is open (decision.cu_price_*) the key pictures' direction search instead of the P-picture one (HEVC's hevc.trial_full_intra): slower trials, better intra alternatives",
-        deblock_beta_offset: 0.0, [-6.0, 6.0],
-            "pps_luma_beta_offset_div2 (HEVC's hevc.deblock_beta_offset; chroma inferred equal): higher treats more edges as blocking (more filtering)",
-        deblock_tc_offset: 0.0, [-6.0, 6.0],
-            "pps_luma_tc_offset_div2 (HEVC's hevc.deblock_tc_offset; chroma inferred equal): higher allows larger deblocking corrections",
         // Default off until screened (docs/handoff/vvc.md "Multi-type tree").
         mtt: 0.0, [0.0, 2.0],
             "inter-slice multi-type tree (sps_max_mtt_hierarchy_depth_inter_slice 1): 0 quadtree only, 1 adds binary splits of quadtree leaves, 2 binary and ternary; the engine plans the rectangular CUs (planner.rect_*): more partitioning work, finer motion boundaries",
@@ -212,8 +187,6 @@ nc_encoder::param_group! {
             "with vvc.amvr_search, the coarse vectors are searched only where the vector's quarter-sample AMVP difference (from the nearer predictor) is at least this many whole samples long (|x| + |y|): 0 searches every AMVP CU, higher skips short differences, where a coarser precision saves few bits, faster",
         pairwise_merge_sure_ratio: 0.0, [0.0, 1.0],
             "with vvc.pairwise_merge_check, an off-grid merge candidate whose SATD cost is at most this fraction of the engine vector's is taken without the luma rate-distortion check; 0 always checks: higher is faster",
-        early_merge_lambdas: 0.0, [0.0, 1.0],
-            "P-picture leaves whose first merge candidate is the planner's whole-sample vector with SSE per sample at most this many lambdas take it without the engine's ranking (HEVC Fast's hevc.early_merge_lambdas): 0 off, higher is faster",
         // Default off until screened (docs/handoff/vvc.md "vvc-mts").
         mts: 0.0, [0.0, 1.0],
             "1 enables multiple transform selection (sps_mts_enabled_flag): luma may use DST-VII and DCT-VIII as well as the DCT-II; intra sub-partitions then use them implicitly by size: sharper residuals, more transform work",
@@ -287,19 +260,9 @@ const DEFAULT_CTU_SIZE: f32 = 64.;
 /// longer part of the adoption rule.
 const CHROMA_QP_OFFSET: f32 = -3.;
 
-/// The SPS chroma QP table of `vvc.chroma_qp_offset` and its ramp.
+/// The SPS chroma QP table of `vvc.chroma_qp_offset`.
 fn chroma_qp_table(params: &VvcParams) -> ChromaQpTable {
-    let ramp = nc_encoder::ChromaRamp {
-        base: params.chroma_qp_offset,
-        extra: params.chroma_qp_offset_coarse,
-        start: params.chroma_qp_offset_coarse_start,
-        end: params.chroma_qp_offset_coarse_end,
-    };
-    if ramp.is_ramped() {
-        ChromaQpTable::hevc_ramped(ramp)
-    } else {
-        ChromaQpTable::hevc(params.chroma_qp_offset.round() as i32)
-    }
+    ChromaQpTable::hevc(params.chroma_qp_offset.round() as i32)
 }
 
 /// Conventional QP-domain Lagrangian (the HM/VTM model also used by the HEVC
@@ -310,22 +273,14 @@ const LAMBDA_AT_QP12: f32 = 0.57;
 /// doubling every 6 QP, H.266 §8.7.3) over the whole 8-bit range 0-63
 /// (§7.4.3.4: `SliceQpY` up to 63). The shared default stops at HEVC's 51,
 /// which left the lowest CBR rungs a quarter of the step short (at QP 51
-/// every pan frame, 150 kbps: 2.8x the target). The start-up lookahead's
-/// first-key cap is HEVC's 0.5 buffers.
+/// every pan frame, 150 kbps: 2.8x the target).
+/// Its first-key prior (2026-11-30, docs/analysis/key-size-regression-2026-11-30.md section 6; restored as
+/// `rate.first_key_prior`'s calibration 2026-12-10, docs/handoff/key-frame-size.md):
+/// 0.08 x the first key's median spend of its plan at R2's 12-frame cap, 0.82 (30
+/// history clips x 4 CBR rates, medium).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
-    // The first key's prior (2026-11-30): 0.08 x the first key's median spend of its plan,
-    // 0.82 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
-    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
-    first_key_bits_per_pixel: 0.066,
     max_quantizer: headers::MAX_QP,
-    first_key_lookahead: 0.5,
-    first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
-        weights: [
-            0.759_462, 0.919_782, 0.125_094, 0.499_735, 0.151_881, -0.856_442, 0.696_318, 0.45091,
-            0.169_008,
-        ],
-        fast_bias: 0.034_557,
-    }),
+    first_key_bits_per_pixel: 0.066,
     ..nc_encoder::RateModel::QP
 };
 /// Fixed-QP key-frame QP offset at the 60-frame reference period
@@ -401,7 +356,7 @@ pub struct VvcBackend {
     frame_rate: nc_encoder::FrameRate,
     key_qp_offset: i32,
     rate_control: bool,
-    /// The intra-refresh window of the current frame (`set_refresh`), if
+    /// The intra-refresh window of the current frame (`nc_encoder::FrameContext::refresh`), if
     /// any: then it uses no temporal candidates.
     refresh: Option<nc_encoder::RefreshWindow>,
     inter: bool,
@@ -417,6 +372,9 @@ pub struct VvcBackend {
     /// being coded uses (`select_reference`): 1 is the second reference.
     active_ref: u8,
     lambda: f32,
+    /// The picture's planned step over its coded one,
+    /// √`FramePlan::lambda_scale` (1 unless planned past QP 63).
+    headroom_step: f32,
     /// The frame's texture-energy term (`psy.rd_strength`), which the final
     /// stage's pricing adds to its luma distortion (`final_cost.rs`,
     /// `nc_encoder::PsyRd`); `None` while off.
@@ -476,14 +434,22 @@ pub struct VvcBackend {
     /// The engine's usage gate for this picture's SAO and ALF statistics
     /// (`filter.usage_*`, `nc_encoder::UsageGate`).
     filter_usage: Option<nc_encoder::UsageGate>,
+    /// Whether anything reads this picture once filtered
+    /// (`CodecBackend::set_picture_use`): an unread one is deblocked and its
+    /// SAO and ALF decided as usual, but ALF is not applied, nor SAO where
+    /// no ALF analysis reads its output.
+    picture_use: nc_encoder::PictureUse,
     /// The CU of a repeat frame `try_static_skip` accepted
-    /// (`StaticSkipTest::repeat`), coded next with no residual.
+    /// (`CodecBackend::arm_skip`), coded next with no residual.
     repeat_block: Option<(usize, usize)>,
+    /// What the CU last recorded was coded as (`CodecBackend::kept_leaf`),
+    /// by position.
+    kept_leaf: Option<((usize, usize), nc_encoder::KeptLeaf)>,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
-    /// Key shapes' parts (`vvc.shape_inherited_modes`, `_rd_candidates`):
-    /// directions inherited from the square leaf (0: the full search).
-    shape_modes: (usize, usize),
+    /// Key shapes' parts (`vvc.shape_inherited_modes`): directions
+    /// inherited from the square leaf (0: the full search).
+    shape_modes: usize,
     /// Key quadrants of a searched leaf (`vvc.split_inherited_modes`).
     split_modes: usize,
     /// The last searched square key leaf of each size (8 to 64) and its
@@ -512,8 +478,6 @@ pub struct VvcBackend {
     /// `vvc.amvr_search_min_mvd`: the AMVP difference length (whole
     /// samples) from which the coarse precisions are searched.
     amvr_search_min_mvd: f32,
-    /// `vvc.early_merge_lambdas` (`CodecBackend::prefer_cached_inter`).
-    early_merge_lambdas: f32,
     /// How dependent quantisation searches (`vvc.dep_quant_*`).
     dep_quant_search: crate::dep_quant::Settings,
     /// `quant.trellis`: trellis quantisation of every coded transform block.
@@ -536,7 +500,7 @@ pub struct VvcBackend {
     /// The open whole-CU coding trial's saved state (`cu_trial.rs`).
     cu_trial: cu_trial::CuTrial,
     /// The partition search's open node trials (`backend/node_trial.rs`).
-    node_trials: node_trial::NodeTrials,
+    node_trials: nc_encoder::snapshot_trials::NodeTrials<coded_snapshot::CodedSnapshot>,
 }
 impl VvcParams {
     /// log2 of `vvc.ctu_size`, which must be 32 or 64.
@@ -547,14 +511,6 @@ impl VvcParams {
             Ok(ctu_log2)
         } else {
             Err(ConfigError::Unsupported("vvc.ctu_size must be 32 or 64"))
-        }
-    }
-
-    /// The PPS deblocking offsets.
-    fn deblock_offsets(&self) -> crate::filter::Offsets {
-        crate::filter::Offsets {
-            beta_div2: self.deblock_beta_offset.round() as i8,
-            tc_div2: self.deblock_tc_offset.round() as i8,
         }
     }
 
@@ -641,44 +597,23 @@ impl VvcParams {
         }
     }
 
-    /// The direction search of key-frame intra leaves; the shared staged
-    /// cut of `overrides` (`decision.intra_stage_*`), where on, in place of
-    /// `vvc.rd_candidates` and `vvc.rd_proxy_margin`.
-    fn key_intra_search(
-        &self,
-        overrides: &nc_encoder::ParamOverrides,
-    ) -> crate::intra::DirectionSearch {
-        let stage = nc_encoder::IntraStage::from_overrides(overrides).cut(true);
-        let (rd_candidates, rd_margin) = if stage.is_active() {
-            (stage.keep(), stage.band_permille())
-        } else {
-            (self.rd_candidates.round() as usize, self.rd_proxy_margin)
-        };
+    /// The direction search of key-frame intra leaves.
+    fn key_intra_search(&self) -> crate::intra::DirectionSearch {
         crate::intra::DirectionSearch::Ranked {
             angular_candidates: self.angular_candidates.round() as usize,
             coarse_step: self.angular_step.round() as u8,
-            rd_candidates,
-            rd_margin_permille: rd_margin.round() as u32,
+            rd_candidates: self.rd_candidates.round() as usize,
         }
     }
 
     /// The direction search of P-picture intra CUs: the ranked search, and
-    /// outside intra-dense pictures the coarse one, if enabled; the shared
-    /// staged cut of `overrides` (`decision.inter_intra_stage_*`), where on, in
-    /// place of `vvc.inter_rd_candidates`.
-    fn inter_intra_search(&self, overrides: &nc_encoder::ParamOverrides) -> InterIntraSearch {
-        let stage = nc_encoder::IntraStage::from_overrides(overrides).cut(false);
-        let (rd_candidates, rd_margin) = if stage.is_active() {
-            (stage.keep(), stage.band_permille())
-        } else {
-            (self.inter_rd_candidates.round() as usize, 0.0)
-        };
+    /// outside intra-dense pictures the coarse one, if enabled.
+    fn inter_intra_search(&self) -> InterIntraSearch {
         InterIntraSearch::new(
             crate::intra::DirectionSearch::Ranked {
                 angular_candidates: self.inter_angular_candidates.round() as usize,
                 coarse_step: self.inter_angular_step.round() as u8,
-                rd_candidates,
-                rd_margin_permille: rd_margin.round() as u32,
+                rd_candidates: 0,
             },
             if self.inter_intra_dc_only >= 0.5 {
                 Some(crate::intra::DirectionSearch::DcOnly)
@@ -690,7 +625,6 @@ impl VvcParams {
                 None
             },
             self.coarse_intra_dense_share,
-            self.inter_intra_estimated_only >= 0.5,
         )
     }
 }
@@ -703,6 +637,22 @@ const VVC_LOOP_FILTER_REACH: usize = 16;
 /// ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with its measured reason. Kept in
 /// this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs` "The
+    // early test"), as H.264 medium and slow and HEVC fast and faster. c8i screen 2026-12-04
+    // (63 clips, k 0.184, base fe882a070): dJ +0.14 %, dCPU -2.20 %, score -0.27 [-0.45,
+    // -0.10], IMPROVES THE FRONT (fast loop: dJ -0.03 %, instructions -4.66 %, score -0.89).
+    // Worst clips dJ / dCPU: crowd_pp22_051 +2.08 / -7.8, otw_homes_00015 +1.96 / -9.6.
+    // Fast inherits it: c8i screen 2026-12-04 (63 clips, k 0.172): dJ +0.10 %, dCPU -1.64 %,
+    // score -0.18 [-0.35, -0.02], IMPROVES. Faster too, on the current test: c8i screen
+    // 2026-12-04 (63 clips, k 0.101): dJ -0.01 %, dCPU -1.82 %, score -0.19 [-0.34, -0.04],
+    // IMPROVES (its 2026-12-03 screen, +0.16, predates b7799fdd4 and d6fd07695). Slow, slower
+    // and veryslow pin 0: slow's fast loop is worse (+0.08), the slower two are unscreened.
+    ("decision.early_skip", 1.0),
+    // The engine's per-quadrant motion search stays off: VVC medium's fast loop
+    // (12 DEV clips, 2026-12-02) was neutral, dJ -0.17 % at +0.89 % instructions,
+    // score -0.01 [-0.33, +0.38], where every other codec gained -0.20 to -0.56
+    // (docs/handoff/hierarchical-p.md "Quadrant search").
+    ("analysis.quadrant_min_sad_per_pixel", 0.0),
     // The AMVR search, whole and four samples, where the AMVP difference is at least one
     // sample (`backend/motion_choice.rs`; docs/handoff/vvc.md "AMVR search"). Adoption
     // screens (draw 2026-12-01, both chips): faster IMPROVES (60 clips, dJ -2.14 %, dCPU
@@ -713,27 +663,15 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // verdicts).
     ("vvc.amvr_search", 2.0),
     ("vvc.amvr_search_min_mvd", 1.0),
-    // Start-up QP cadence (period 8, base frames 6 QP finer, for the
-    // first 100 frames after a key, then the engine's period 4 / -3 / +1)
-    // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
-    // qp-cascade). J_real (k 0.1, dCPU 0): proxy-6 BETTER -4.2% (static
-    // -7.2%, crowd -6.1%, pan -3.5%, bodycam +0.1%); VAL BETTER -11.3%
-    // (static_otw_homes390 -34%, crowd -15.7%; pulse +0.08 dB);
-    // conference (adv12 Johnny / FourPeople / MeridianTalk) BETTER -19.3%,
-    // worst-1% Y -6.8%, window flicker +0.09 dB, within the headroom below
-    // SVT-AV1 rtc. Long GOP (900 f, one key, CBR 300): chirla Y 37.94 ->
-    // 38.08, pan_bdd 31.09 -> 31.11.
-    ("rate.cadence_startup_period", 8.0),
-    ("rate.cadence_startup_base_boost", 6.0),
-    ("rate.cadence_motion_gate", 1.0),
     // The target as a ceiling over every key period (`rate.period_ceiling`,
     // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
     // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
     // J -0.83% [-1.46, -0.30] BETTER, no guard; static -3.3%, moving classes
     // unchanged; achieved/target max 1.020 -> 0.999; re-codes on the 22 static
     // and crowd points 4.9 -> 6.7 per 1000 frames.
-    // Inert within one key period. The other VVC presets pin it off.
-    ("rate.period_ceiling", 1.0),
+    // Inert within one key period.
+    // `rate.period_ceiling` 1, the engine default since 2026-12-02 (every codec set it):
+    // the record above is this codec's evidence for it.
     // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
     // times how still the scene is): its later frames inherit it. Pool levels,
     // draw 2026-11-14: L1 -1.67% [-2.18, -0.39]; L2 -2.78% [-3.62, -1.89];
@@ -741,8 +679,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -6.1%, crowd -0.6%, pan and lowlight unchanged; achieved/target max
     // 0.999 -> 0.999; re-codes on the 22 static and crowd points 6.7 -> 10.8
     // per 1000 frames.
-    // The other VVC presets pin it off.
-    ("rate.key_still_boost", 6.0),
+    // Every VVC rung runs it.
+    // `rate.key_still_boost` 6 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     // The QP cadence at least as strong as the frames between measurably
     // inherit the high-quality frame (`structure.inherited_depth`,
     // `nc-encoder` `inheritance.rs`), beside the static share: it adds
@@ -753,9 +692,10 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // lowlight -0.4%, crowd -0.4%, static -0.2%, bodycam +0.8%, texture
     // -4.1% on 4 clips, drone -0.9% on 3); 600-frame final (27 clips,
     // keys every 10 s) J -0.62% [-0.95, -0.30], no guard. Jetson cycles
-    // -0.0% (instructions +0.7%). static_recovery passes. The other VVC
-    // presets pin it off.
-    ("structure.inherited_depth", 1.0),
+    // -0.0% (instructions +0.7%). static_recovery passes. Every VVC
+    // rung runs it.
+    // `structure.inherited_depth` 1 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     // The unified structure's reference plan (`structure.unified`,
     // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
     // (key, cadence base) also predict from the high-quality frame before
@@ -766,17 +706,22 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -1.0%, pan -0.4%, bodycam -0.3%). Jetson cycles, with the depth on
     // in both arms: +0.6% (lowlight +0.7, crowd +1.5, bodycam -0.3),
     // instructions +0.5%. Landing conformance with it on: every stream
-    // bit-exact in VVdeC, ffmpeg and ours. The other VVC presets pin it
-    // off.
-    ("structure.unified", 1.0),
+    // bit-exact in VVdeC, ffmpeg and ours. Every VVC rung runs it
+    // (Faster, Fast and Slower also set it).
+    // VVC faster, structure.unified 0 instruction fast loop 2026-12-04 (16 clips)
+    // dJ +2.23 %, instructions -2.24 %, score +2.01 [+0.67, +3.70] WORSE; ledger
+    // idea-872492834828bb06 (AV1 fast measured the other way, +0.51 [+0.20, +0.83] with it on).
+    // `structure.unified` 1 is the engine default since 2026-12-09 (uniform settings: every
+    // codec and rung); the record above is this codec's evidence for it.
     ("planner.depth_removal_min_quantizer", 0.8),
     // The zero-trial split selector at half its fitted shift (engine
     // `split_selector.rs`, docs/handoff/planner-selector.md). nceval.train
     // against 9ac0fd130 (draw 2026-11-21, k 0.1): L3 J -0.20% [-0.38,
     // -0.03], final-check (600 f) -0.19% [-0.41, -0.00], BETTER, no guard;
-    // cycles zen5 / graviton3 / graviton4 -1.2 / -0.2 / 0.0%. Fast and
-    // Slower pin it off (fixed QP +0.1 each).
-    ("planner.split_selector", 1.0),
+    // cycles zen5 / graviton3 / graviton4 -1.2 / -0.2 / 0.0%. On from
+    // faster to slower since 2026-12-03 (screens in the preset files); veryslow pins it off.
+    // `planner.split_selector` 1 is the engine default since 2026-12-03 (uniform settings); the
+    // record above is this codec's evidence for it.
     ("planner.split_selector_scale", 0.5),
     // Re-tuned 2026-11-13 as a CPU cut at equal quality (CPU-capped study
     // vvc-default-speed-2026-11-13, trial #2): mode-decision lambda 0.8 ->
@@ -842,7 +787,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // guard tripped (+3.3%). docs/handoff/vvc.md "vvc-depquant-alf".
     ("vvc.alf", 1.0),
     ("vvc.alf_fixed_sets", 0.0),
-    ("vvc.alf_skip_unchanged", 1.0),
     // ALF statistics on every row of key and base pictures (every 4th
     // row of the others, whose filters mostly come from the bank and
     // whose density does not move the stream: 4 there J 0.0). Fixed QP
@@ -939,11 +883,10 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // trade, not a quality one: docs/handoff/vvc.md "vvc-cpu5". Long
     // GOP (one key, full gate, Y by thirds): pan_bdd -0.01 / -0.01 /
     // -0.01, chirla +0.08 / -0.09 / +0.02, antare +0.01 / +0.01 / -0.02
-    // dB: no drift. Dropped from the bundle: `vvc.alf_skip_unchanged` 2
+    // dB: no drift. Dropped from the bundle: ALF off in luma-predicted CTUs
     // with `vvc.alf_stats_row_step` 8 (quality +1.0%, J_real +0.6% on
     // static_cam22 / crowd_pp22_027). Screened before TMVP (above).
     ("vvc.sao_search_interval", 4.0),
-    ("vvc.sao_skip_unchanged", 1.0),
     // SAO statistics on every second row of key and base pictures
     // (every 4th of the others, as before everywhere). Fixed QP (draw
     // fixedqp-2026-11-21, 24 clips) J -0.3 % [-0.6, -0.0]; whole encode
@@ -1006,7 +949,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // Faster, Slow and Slower pin 0.
     ("filter.usage_quiet_share", 0.75),
     // Layer propagation on the flat stream's QP-cadence cycles
-    // (`layer_propagation.rs`, `layers.propagation_flat`): base blocks the
+    // (`block_terms/propagation.rs`, `layers.propagation_flat`): base blocks the
     // last cycle's chain reused little go up to the leaf quantizer; rate
     // control only. Codec reason for a per-codec value: the shared
     // mechanism, adopted where the pool screens pass. nceval.train (k 0.1,
@@ -1016,19 +959,10 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // (docs/handoff/temporal-lambda.md). Slow
     // inherits it (screened: L3 -0.25 %, final-check -0.39 %); Fast, Faster
     // and Slower pin it off.
-    ("layers.propagation", 1.0),
+    ("layers.propagation", 0.8),
     ("layers.propagation_flat", 1.0),
     ("layers.propagation_grid", 3.0),
     ("layers.propagation_prekey", 1.0),
-    // Periodic keys planned 3 QP units finer than the inter level, adopted
-    // with the key-frame RD partition search (3ebca4466). The search itself
-    // is off at medium (reverted 2026-11-22): on the published front's chart
-    // timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2
-    // +9.1 %, VVC +5.9 % against the same head with the search, these finer
-    // keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which
-    // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
-    // and stays (coordinator decision); a screen of it alone is queued.
-    ("rate.key_level_finer", 3.0),
     // Motion and sub-pel exits as linear threshold shifts (G2,
     // `linear_threshold.rs`): HEVC medium's values (hevc_600f_t15,
     // docs/analysis/g2-motion-thresholds-2026-11-22.md), which a VVC
@@ -1041,10 +975,13 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // 150 f J -0.34 % [-0.70, +0.02] (n 108); quality alone -0.07 /
     // -0.08 / -0.16 %; key pulse guarded <= +0.00 dB. Fast, Faster,
     // Slow, Slower and Veryslow pin 0 (not screened).
-    ("analysis.window_exit_shift_bias", -0.103_662),
-    ("analysis.window_exit_shift_lambda", -0.291_233),
-    ("analysis.window_exit_shift_noise", 0.394_298),
-    ("analysis.window_exit_shift_nonbase", 0.444_587),
+    // The window exit is a level SAD per level sample since 2026-12-03
+    // (`nc_analysis::scene_change`: the level is the unit): the four terms
+    // are the tuned ones halved, the same exit at the noise floor.
+    ("analysis.window_exit_shift_bias", -0.051_831),
+    ("analysis.window_exit_shift_lambda", -0.145_616_5),
+    ("analysis.window_exit_shift_noise", 0.197_149),
+    ("analysis.window_exit_shift_nonbase", 0.222_293_5),
     ("analysis.zero_gate_shift_bias", -0.020_961_7),
     ("analysis.zero_gate_shift_lambda", 0.233_67),
     ("analysis.zero_gate_shift_neighbour_mv", -0.061_071),
@@ -1060,19 +997,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     ("decision.subpel_seed_shift_nonbase", 0.046_694_7),
     ("decision.subpel_seed_shift_size", -0.005_502_83),
     ("decision.subpel_seed_shift_zero_mv", 0.041_685_9),
-    // MC-confidence QP concentration on cadence base frames (e26b2447d), on the
-    // above: medium dJ -0.34 %, dCPU +0.50 / +0.46 %, score -0.25 [-0.58, +0.04] /
-    // -0.26 [-0.57, +0.02]. Fast fails the gate (score -0.10 / -0.08) and pins 0,
-    // as do the unscreened Faster, Slow, Slower and Veryslow.
-    ("rate.base_mc_aq_qp", 4.0),
-    // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers in place of its
-    // 0.4, rising to 1.0 on fixed-camera scenes. Timed dev screen
-    // on the above: medium dJ +0.34 %, dCPU -0.44 / -0.44 %, score +0.26 / +0.26 (0.4:
-    // +0.53 / +0.56), kept under the owner's key-frame allowance (smaller keys, at most
-    // +0.3). Fast sets the same; Faster, Slow, Slower and Veryslow pin the old cap. The first
-    // key's setup is the engine's uniform one (docs/handoff/key-frame-size.md).
-    ("rate.key_cap_buffer", 0.7),
-    ("rate.key_cap_buffer_still", 1.0),
     // 8x8 inter CUs where finer motion pays (`fine_floor.rs`), HEVC's gate
     // (docs/analysis/salvage-review-2026-11-29.md): per superblock the floor is 8x8 where
     // the 8x8 vectors' SAD is at least 5 % under the 16x16 vectors' (motion gain 1, bias

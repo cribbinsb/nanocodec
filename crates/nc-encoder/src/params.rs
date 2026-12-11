@@ -326,6 +326,11 @@ param_group! {
             "rate control: T0 step fraction of the top layer's in two-layer mini-GOPs (L1T2, alone or inside an adaptive 3-layer stream)",
         cbr_middle_step_ratio: 0.70, [0.1, 1.0],
             "rate control: T1 step fraction of the top layer's in 3-layer structures",
+        // The upper layers' entropy-context chain (`context_chain.rs`): off
+        // until measured per preset; the encoder takes a new value at run time
+        // (`Encoder::set_context_chain_period`).
+        context_chain: 0.0, [0.0, 4096.0],
+            "upper-layer entropy-context chain, in four-frame sections: top-layer pictures pass their adapted coding context to the next one (codecs that load a reference slot's context: AV1), restarting from the base layer every this many sections from the key, so a lost top-layer picture spoils at most the rest of its period (0 = off: every top-layer picture starts from its base-layer reference's context; 4096 is in effect until the next key)",
         // The QP cadence on the base layer of fixed structures
         // (`qp_cadence::LayerLadder::base_cadence`; docs/handoff/hierarchical-p.md
         // "Layered rate control fixes"). Forced L1T2 vs flat, H.264 CBR, 6 clips x
@@ -333,88 +338,58 @@ param_group! {
         // better. Adaptive structures (`layers.adaptive`) keep it off: their gates
         // keep the still scenes where it pays flat, and the local screens were
         // neutral (H.264 medium -0.23 [ub -0.02], veryfast +0.35 [+0.06, +0.64]).
-        base_cadence: 1.0, [0.0, 1.0],
+        // Up to 2 (2026-12-09): the share is the biggest lever the
+        // structure allocation sweep found (L1T2 on AV1 medium +9.5 -> +4.7
+        // at 1); its optimum should not sit on a range limit. The offsets
+        // scale linearly with it (`levels.rs` cycle solve).
+        base_cadence: 1.0, [0.0, 2.0],
             "rate control, fixed temporal structures (`layers.adaptive` off): share of the flat QP cadence's offsets (`rate.cadence_*`, at the frame's distance from the key) the base layer (T0) takes on top of the ladder (0 = none): higher refines inherited content less often but finer, as flat streams do",
         // VAL-150 (staged, full gate) vs flat: H.264 -11.5% PSNR / -9.0%
         // VMAF, HEVC -6.9% / -10.9%, AV1 -5.3% / -2.2%
         // (docs/handoff/hierarchical-p.md); only read with --temporal-layers > 1.
         adaptive: 1.0, [0.0, 1.0],
-            "1 chooses flat or the full --temporal-layers pattern per mini-GOP from camera and scene motion (switching at T0 frames); 0 keeps the configured structure",
-        adaptive_max_camera_motion: 2.0, [0.0, 64.0],
-            "adaptive: largest camera motion (luma samples/frame) still layered: higher layers more moving-camera content",
-        adaptive_max_compensable: 0.68, [0.0, 1.0],
-            "adaptive: largest compensable share of the frame difference still layered: higher layers more scene motion",
-        adaptive_enter_ratio: 0.9, [0.5, 1.0],
-            "adaptive: switch from flat to layered only below this fraction of both limits: lower switches less often (hysteresis)",
-        // Static-content gate (static-detect agent): crowd scenes pass the
-        // motion limits part of the time and then flicker in the coarse top
-        // layer; few of their blocks are still (`still.*`).
-        adaptive_min_still: 0.0, [0.0, 1.0],
-            "adaptive: smallest still-block fraction (`still.*`, a running average) of a layered mini-GOP (0 = no gate): higher layers only more static scenes",
-        // Layer gate (layer-gate agent, 2026-11-11; fitted on 44 fresh
-        // clips in neither TRAIN nor VAL, docs/handoff/hierarchical-p.md
-        // "Layer gate").
-        adaptive_max_repeat_share: 1.0, [0.0, 1.0],
-            "adaptive: largest share of repeated input frames (running average) of a layered mini-GOP (1 = no gate, not detected): lower keeps sources with fewer repeats flat",
-        adaptive_max_static: 1.0, [0.0, 1.0],
-            "adaptive: largest static-block fraction (distance-1 frames, running average) of a layered mini-GOP (1 = no gate): lower keeps more static scenes flat",
-        adaptive_max_camera_jitter: 64.0, [0.0, 64.0],
-            "adaptive: largest camera jitter (change in camera motion between distance-1 frames two apart, luma samples/frame, running average) of a layered mini-GOP (64 = no gate): lower keeps more shaking cameras flat",
-        // Noisy-still gate (layer-gate re-fit, 2026-11-11): a still scene
-        // whose frame difference is large uncompensable temporal noise
-        // (`static_otw_homes390`) loses with layering in every gated preset.
-        adaptive_max_noise_residual: 64.0, [0.0, 64.0],
-            "adaptive: largest motion-compensated residual (distance-1 best-match SAD per luma sample, running average) of a layered mini-GOP whose compensable share is below `adaptive_noise_compensable` (64 = no gate): lower keeps more noisy still scenes flat",
-        // Inheritance gate (unified structure stage 3, 2026-11-15,
-        // `inheritance.rs`): layering pays only where the frames between
-        // inherit the base frame. Gate A, 31 long-window clips, AV1: below
-        // 0.16 forced L1T3 won on 13 of 18 clips, at or above on 3 of 13.
-        adaptive_max_inheritance_loss: 4.0, [0.0, 4.0],
-            "adaptive: largest inheritance loss (luma dB the other frames of a mini-GOP lose against its high-quality frame per QP unit coarser, running average) of a layered mini-GOP (4 = no gate): lower keeps more scenes whose frames do not inherit (noise) flat; unmeasured scenes stay flat",
-        adaptive_noise_compensable: 0.2, [0.0, 1.0],
-            "adaptive: compensable share (running average) below which `adaptive_max_noise_residual` applies: higher treats more moving content as noisy still",
+            "1: the rate controller chooses each mini-GOP's pattern up to the layer count (switching at T0 frames; flat without rate control); 0 keeps the configured structure",
         // A parameter so that presets can turn layering on; the stream
-        // setting (`EncoderConfig::temporal_layers`, `--temporal-layers`)
-        // applies only while this is not set (`Encoder::new`).
+        // setting (`EncoderConfig::temporal_layers`) applies only while this
+        // is not set (`Encoder::new`). Front ends turn an explicit layer
+        // count (`--temporal-layers`, the C API's field) into this and
+        // `layers.adaptive = 0` (`requested_temporal_layers`).
         count: 1.0, [1.0, crate::structure::MAX_TEMPORAL_LAYERS as f32],
-            "temporal layers when set (a preset or --param): 1 flat, 2 L1T2, 3 L1T3; it takes precedence over --temporal-layers",
-        // Layer propagation (`layer_propagation.rs`, 2026-11-18; screened
+            "temporal layers when set (a preset, --temporal-layers N or --param): 1 flat, 2 L1T2, 3 L1T3; a --param setting wins over --temporal-layers",
+        // Layer propagation (`block_terms/propagation.rs`, 2026-11-18; screened
         // in docs/handoff/block-aq.md "Layer propagation retry").
         propagation: 0.0, [0.0, 1.0],
-            "layered streams (and flat ones with `layers.propagation_flat`): how far towards the top layer's quantizer a T0 block goes when the last period's frames reused none of it (MB-tree propagation one period late, `layer_propagation.rs`; 0 = off): higher codes unreferenced base blocks coarser",
+            "layered streams (and flat ones with `layers.propagation_flat`): how far towards the top layer's quantizer a T0 block goes when the last period's frames carried none of it (the carried share the coded frames measured, one period late, `block_terms/propagation.rs`; 0 = off): higher codes unreferenced base blocks coarser",
         // Off: identical streams. The flat-stream form of the term
         // (temporal-lambda, 2026-11-21; docs/handoff/temporal-lambda.md).
         propagation_flat: 0.0, [0.0, 1.0],
             "layer propagation on flat streams too, under rate control (with `layers.propagation` above 0): the QP cadence's base frames take the T0 role and its base-to-leaf span the top layer's offset, over each cadence cycle; 0 = layered mini-GOPs only",
         propagation_memory: 0.5, [0.0, 0.95],
-            "layer propagation: weight of the carried history in each base block's reuse forecast, per period: higher reacts slower",
+            "layer propagation: weight of the history in each base block's forecast carried share, per period: higher reacts slower (0.5 fitted, `reuse_calibration.py forecast`)",
         propagation_grid: 1.0, [0.0, 8.0],
             "layer propagation: QP-unit grid its pooled offsets are rounded to (0 = none): coarser makes neighbouring quantizer squares share a delta, cheaper to signal",
         propagation_prekey: 0.0, [0.0, 1.0],
             "layer propagation: 1 plans no offsets in the last `rate.prekey_quiet` seconds before a scheduled periodic key, so the inter level the key is planned from is the ladder's own (with them the key was planned finer: long-window key pulse +0.40 dB on AV1 Faster); 0 keeps them to the key",
         propagation_gate: 0.0, [0.0, 8.0],
             "layer propagation: forecast error (QP units, moving average of the offsets planned against those the measured propagation implies) at which the offsets fade to 0 (0 = no gate): lower falls back to the static ladder sooner on unpredictable content",
-        // L1T3 against L1T2 (l1t2 agent, 2026-12-01;
-        // `AdaptiveRule::deep_max_camera_motion`).
-        adaptive_deep_max_camera_motion: 64.0, [0.0, 64.0],
-            "adaptive, 3-layer streams: largest camera motion (luma samples/frame, running average) of an L1T3 mini-GOP; a layered mini-GOP above it is L1T2 (64 = no gate)",
-        adaptive_min_quantizer: 0.0, [0.0, 1.0],
-            "minimum relative quantizer for adaptive temporal layering (0 = always allow): below this (high bitrates), the adaptive gate falls back to flat distance-1 P frames",
     }
 }
 
 param_group! {
-    /// Scene-cut detection (`scene.rs`): a key frame where motion
-    /// prediction stops working. Off by default.
+    /// Deprecated compatibility inputs (2026-12-04): v0.12.0's scene-cut
+    /// detector is retired (live camera content; it was off in every preset).
+    /// The names still load, with any value in range, and change nothing:
+    /// a cut is coded as an inter frame and a key comes only on schedule or
+    /// on request. Nothing reads these fields.
     pub struct SceneParams ("scene") {
         detect: 0.0, [0.0, 1.0],
-            "1 inserts a key frame at a detected scene cut; 0 codes cuts as inter frames (default streams unchanged)",
+            "deprecated (v0.12.0 scene-cut detector, retired): accepted, no effect; cuts are coded as inter frames",
         cut_ratio: 1.8, [0.2, 8.0],
-            "motion-compensated SAD over the intra-activity estimate above which a frame counts as a cut: higher fires only on cuts with nothing predictable left",
+            "deprecated (v0.12.0 scene-cut detector, retired): accepted, no effect",
         history_ratio: 3.0, [1.0, 20.0],
-            "jump in motion-compensated SAD per pixel over the recent average needed as well: higher ignores sustained hard content (noise, fast motion) more",
+            "deprecated (v0.12.0 scene-cut detector, retired): accepted, no effect",
         min_key_interval: 8.0, [1.0, 300.0],
-            "fewest frames after any key frame before a cut may insert another: higher avoids key bursts on flashes and strobes",
+            "deprecated (v0.12.0 scene-cut detector, retired): accepted, no effect",
     }
 }
 
@@ -423,17 +398,21 @@ param_group! {
     /// picture is not coded and takes no place in the stream.
     pub struct HoldParams ("hold") {
         enable: 1.0, [0.0, 1.0],
-            "1 holds the last picture instead of coding a frame that would not change it (nothing is sent; rate control, layers, key period and analysis skip it); 0 codes every input frame",
-        change: 0.5, [0.0, 4.0],
-            "largest SAD of any 8x8 luma block against the last coded frame's source, as a fraction of the current quantizer step, at which a frame is held (flat chains): at 0.5 no transform coefficient of the change reaches half a step; 0 holds exact repeats only",
-        max_mean_abs: 1.0, [0.0, 16.0],
-            "largest mean absolute change per sample of any 8x8 luma block at which a frame is held, whatever the quantizer: a coarse step must not hide real motion; 1 keeps holds to exact and near-exact (recompressed) repeats",
+            "1 holds the last picture instead of coding a frame that repeats the picture shown, exactly or within `hold.near_*` (nothing is sent; rate control, layers, key period and analysis skip it); 0 codes every input frame",
         recur_frames: 8.0, [0.0, 64.0],
             "a repeat is held only if another repeat came at most this many input frames before it (a repeat source); an isolated repeat (a duplicated first frame, one stall) is coded: it costs a near-empty frame, while holding it shifts rate control (held-out AV1 `J_real` -0.6..-6.3% when coded); 0 holds no frame",
         refine_octaves: 1.0, [0.0, 8.0],
             "octaves the last coded frame's step may exceed the current inter level's for a hold: a coarser last frame (a starved key) is coded so the encoder can refine it",
+        refine_after_cadence: 0.0, [0.0, 1.0],
+            "wait until a still run exceeds both of the last two repeat runs before spending spare bits on it",
         refine_fullness: 0.5, [0.0, 1.0],
             "rate control: a repeat that would be held is coded as a refinement frame while the receiver's buffer is below this share of its capacity, until a refinement frame takes under a tenth of an inter budget (`hold.rs` \"Spare-budget refinement\"; 0 = off): higher spends more of a still scene's unspent budget on its quality",
+        near_step_share: 0.125, [0.0, 1.0],
+            "a near-repeat is held when no 8x8 luma block's half-level mean change from the picture shown, nor its full-resolution SAD growth against the reconstruction shown per sample, exceeds this share of the current inter level's sample step (`hold.rs` \"Near repeats\"; 0 = exact repeats only): higher holds more re-encoded camera repeats, and more small real changes",
+        near_veto: 3.0, [0.0, 64.0],
+            "the most an 8x8 luma block's half-level mean may change for a near-repeat to be held, however coarse the step (`hold.rs` \"Near repeats\"): a cursor, a clock digit or a changed row moves its blocks by more",
+        near_chroma: 2.0, [0.0, 64.0],
+            "the most an 8x8 chroma cell's SAD against the reconstruction shown may grow, per sample, over the picture shown's for a near-repeat to be held (`hold.rs` \"Position-sensitive check\"): a colour step or colour moving in a cell grows it by more",
         code_skip: 0.0, [0.0, 1.0],
             "1 codes a held frame as a repeat frame instead of sending nothing: an inter frame whose every block copies its reference (each codec's skip at the zero vector, no residual, in-loop filters off), so the decoder outputs one picture per input frame and rate control charges its bits (`hold.rs` \"Repeat frames\"; benchmark parity with encoders that code every frame); 0 sends nothing",
     }
@@ -464,28 +443,34 @@ param_group! {
     /// kept. So far the plan covers the references (`second_reference.rs`,
     /// `TierPlan`).
     pub struct StructureParams ("structure") {
-        unified: 0.0, [0.0, 1.0],
-            "1 lets the structure plan each frame's references from its tier: high-quality frames (key, cadence base) also predict from the high-quality frame before them, held in the long-term slot, where the cadence makes them clearly finer (`structure.secondary_min_depth`); works beside temporal layers where the codec allows",
+        // 1 for every codec and rung since 2026-12-09 (uniform settings, owner order; was 0
+        // here with five codecs setting 1 in DEFAULT_PARAMS and their fast rungs pinning 0).
+        // Codecs that cannot carry a second reference beside temporal layers
+        // (`CodecBackend::SECOND_REFERENCE_WITH_LAYERS` false: HEVC, VVC, VP9, AV2) code
+        // without it wherever their structure is layered, until that support lands.
+        unified: 1.0, [0.0, 1.0],
+            "1 lets the structure plan each frame's references from its tier: high-quality frames (key, cadence base) also predict from the high-quality frame before them, held in the long-term slot, where the cadence makes them clearly finer (`structure.secondary_min_depth`); works beside temporal layers where the codec allows; steps aside where `refs.second` asks for every frame",
         secondary_min_depth: 0.75, [0.0, 1.0],
             "with `structure.unified`: least cadence strength (0..1, how much finer the high-quality frames are coded) at which a high-quality frame carries the second reference: higher is faster, 0 gives it to every high-quality frame",
-        inherited_depth: 0.0, [0.0, 1.0],
+        // 1 since 2026-12-03 (uniform settings), every codec and rung since 2026-12-09.
+        inherited_depth: 1.0, [0.0, 1.0],
             "rate control: 1 makes the QP cadence at least as strong as the measured inheritance loss allows (`inheritance.rs`), beside the static share: full while the frames between keep the high-quality frame's quality, less as they lose it; never at a fixed quantizer",
         depth_full_loss: 0.25, [0.0, 4.0],
             "with `structure.inherited_depth`: inheritance loss (luma dB per QP unit) up to which the cadence has full strength: higher keeps the full cadence on noisier scenes",
         depth_zero_loss: 0.75, [0.0, 4.0],
             "with `structure.inherited_depth`: inheritance loss at which the cadence strength reaches its floor (a quarter, so the loss stays measurable): lower removes the cadence from noisy scenes sooner",
-        depth_max: 1.0, [1.0, 2.0],
-            "with `structure.inherited_depth`: maximum cadence strength on fully inherited scenes (1.0 = today's cap; e.g. 1.5 allows 1.5x cadence offsets on still, low-noise, long-GOP scenes)",
+        // The deep extension, AV1 medium's values on main (1.35, noise 0.375) for every codec
+        // and rung since 2026-12-09: the uniform cadence is AV1 medium's (`rate.rs`).
+        depth_max: 1.35, [1.0, 2.0],
+            "with `structure.inherited_depth`: maximum cadence strength on fully inherited scenes (1.0 = no extension; 1.35 allows 1.35x cadence offsets on still, low-noise, long-GOP scenes)",
         depth_deep_loss: 0.10, [0.0, 0.5],
             "with `structure.depth_max > 1`: inheritance loss (luma dB per QP unit) at which the cadence strength reaches `structure.depth_max`",
         depth_deep_min_period: 150.0, [0.0, 600.0],
             "with `structure.depth_max > 1`: shortest key period (frames) at which the cadence strength may exceed 1.0",
         depth_deep_max_motion: 1.0, [0.0, 16.0],
             "with `structure.depth_max > 1`: camera displacement (luma samples per frame) at which the depth above 1.0 backs off to 0 (ramps down from half this value; 0 disables the motion gate)",
-        depth_deep_max_noise: 1.5, [0.0, 16.0],
-            "with `structure.depth_max > 1`: sensor noise sigma at which the depth above 1.0 backs off to 0 (ramps down from half this value; 0 disables the noise gate)",
-        depth_model: 0.0, [0.0, 1.0],
-            "with `structure.inherited_depth`: enable the 8-feature linear cadence-depth chooser (0 = off, uses hand thresholds; 1 = replaces `depth_deep_*` thresholds with a smooth linear model over bpp, key period, GOP position, startup, static share, camera motion, dark block share, and mean luma)",
+        depth_deep_max_noise: 0.375, [0.0, 16.0],
+            "with `structure.depth_max > 1`: sensor noise sigma (of a half-level sample: half the luma sigma) at which the depth above 1.0 backs off to 0 (ramps down from half this value; 0 disables the noise gate)",
     }
 }
 
@@ -505,8 +490,6 @@ param_group! {
             "seconds a high-quality frame stays the second reference before the next one replaces it (0: every high-quality frame replaces it): a long-lived reference keeps the background a passing object has since covered, at the cost of older detail; the reference distance limit refreshes it sooner",
         second_hold_rearm: 0.0, [0.0, 1.0],
             "with `refs.second_hold`: 1 releases the held frame when a later high-quality frame is coded at least as well (luma error), so the next one replaces it: the hold follows a still scene's refinement instead of keeping a coarser key",
-        second_hold_engage: 0.0, [0.0, 1.0],
-            "with `refs.second_hold`: 1 holds nothing after a key until a high-quality frame is coded at least as well as the key (luma error); until then every high-quality frame replaces the second reference as without a hold: a coarse rate-controlled key is never the frame held",
         second_hold_moving: 0.0, [0.0, 1.0],
             "with `refs.second_hold`: 1 releases the held frame while the camera moves (the running camera motion of `rate.fixed_qp_moving_key`'s test), so a pan refreshes the second reference with every high-quality frame",
         second_hold_min_share: 0.0, [0.0, 1.0],
@@ -616,7 +599,7 @@ param_group! {
         recode_identity: 0.0, [0.0, 1.0],
             "1 codes every frame of a backend that supports re-coding twice, first at the other end of the quantizer range, keeping the second (the recode contract's test: the stream must be byte-identical to 0)",
         stop_identity: 0.0, [0.0, 1.0],
-            "1 stops the first coding of every frame of a backend that supports re-coding halfway (as an early re-code would) and codes it again at the same plan (the stopped coding's contract test: the stream must be byte-identical to 0)",
+            "1 stops the first coding of every frame of a backend that supports re-coding halfway and codes it again at the same plan (the stopped coding's contract test: the stream must be byte-identical to 0)",
         replay_identity: 0.0, [0.0, 1.0],
             "1 codes every frame of a backend that supports re-coding twice, the second coding replaying the first's decisions at the same plan (`rate.recode_replay`'s test: the stream must be byte-identical to 0)",
     }

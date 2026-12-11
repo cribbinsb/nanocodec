@@ -1,12 +1,12 @@
-//! How an analysed frame relates to the source frames kept for reference.
+//! How an analysed frame relates to the encoder's reference slots.
 //!
-//! A flat IPP chain always searches against the previous source frame. A
+//! A flat IPP chain always searches against the previous frame. A
 //! hierarchical-P structure (`docs/ARCHITECTURE.md` §6.1) searches against
 //! whichever earlier frame the codec will predict from, possibly several
-//! frames back. The [`Analyzer`](crate::Analyzer) therefore keeps the source
-//! of each reference *slot* the encoder keeps a reconstruction for, and each
-//! frame names the slot it is searched against ([`ReferenceLink`]) and the
-//! slots it replaces.
+//! frames back. The [`Analyzer`](crate::Analyzer) therefore keeps the
+//! source's half and quarter levels of each reference *slot* the encoder
+//! keeps a reconstruction for, and each frame names the slot it is searched
+//! against ([`ReferenceLink`]) and the slots it replaces.
 //!
 //! Temporal seeds (last frame's vectors and camera motion) were measured over
 //! the last frame's own reference distance; they are rescaled linearly to
@@ -18,7 +18,7 @@ use crate::grid::Grid;
 use crate::motion::AggregatedField;
 use crate::mv::Mv;
 
-/// Most reference slots the analyzer keeps a source frame for (AV1's
+/// Most reference slots the analyzer serves (AV1's
 /// `NUM_REF_FRAMES = 8`, AV1 §7.20).
 pub const MAX_REFERENCE_SLOTS: usize = 8;
 
@@ -56,7 +56,7 @@ impl SlotMask {
 /// The reference a frame is searched against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReferenceLink {
-    /// Slot holding the reference's source frame.
+    /// Slot holding the reference.
     pub slot: usize,
     /// Frames between the reference and this frame (1 = previous frame).
     pub distance: u32,

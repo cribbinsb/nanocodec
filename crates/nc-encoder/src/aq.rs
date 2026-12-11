@@ -7,20 +7,18 @@
 //!   libvpx's variance AQ; the idea, not their code). The term is
 //!   `strength * (log2(variance) - mean log2 variance of the frame)`, finer
 //!   where flatter than average.
-//! - **Persistence** (`persist.strength`, `persistence.rs`): blocks whose
-//!   content later frames predict well get finer, unpredictable ones coarser.
 //! - **Reuse** (`persist.reuse`, `reuse.rs`): still blocks whose measured
 //!   reconstruction fell below their long-run quality are refined, at the
 //!   step their reuse warrants. Its offsets follow from λ and are not
 //!   clamped by `rate.aq_max_offset`, which bounds the two heuristic terms.
-//! - **Layer propagation** (`layers.propagation`, `layer_propagation.rs`):
+//! - **Layer propagation** (`layers.propagation`, `block_terms/propagation.rs`):
 //!   on base frames of a layered structure, blocks the last period's frames
 //!   reused little go towards the top layer's quantizer. Its offsets are
 //!   pooled, rounded to `layers.propagation_grid` and not clamped (they are
 //!   bounded by the ladder).
 //!
 //! The analysis already has every 8x8 block's sum of squared deviations
-//! and motion error, so no pixel pass is added. Cell offsets are pooled per
+//! so no pixel pass is added. Cell offsets are pooled per
 //! aligned square of the codec's quantizer granularity
 //! (`CodecBackend::BLOCK_QP_LOG2`), so every leaf inside one shares its
 //! offset and rate control budgets the offsets the codec can code, then
@@ -29,19 +27,30 @@
 //! ratio in every codec. Only backends with block-level QP syntax
 //! (`CodecBackend::SUPPORTS_BLOCK_QP`) receive non-zero offsets.
 
-use nc_analysis::MotionAnalysis;
-use nc_analysis::preanalysis::{BlockStats, PreAnalysis};
+use nc_analysis::ResidualSad;
+use nc_analysis::preanalysis::{BlockMoments, PreAnalysis};
 
-use crate::layer_propagation::{LayerFrame, LayerPropagation};
+use crate::coded_blocks::CodedBlock;
 use crate::params::{LayerParams, ParamOverrides, PersistParams, RateParams};
 use crate::partition::Block;
-use crate::persistence::PersistenceTracker;
 use crate::qp_cadence::{nearest_quantizer, step_ratio};
+use crate::rate_control::api::{BlockMap, PictureIds};
+use crate::rate_control::block_terms::concentration::Bounds;
+use crate::rate_control::block_terms::key_aq::{KeyAq, MAX_COARSER_QP, PersistenceCell};
+use crate::rate_control::block_terms::pool::{
+    add_pooled_term, add_term, pool_nonzero, pool_squares,
+};
+use crate::rate_control::block_terms::propagation::{
+    CarriedLeaf, ForecastState, Propagation, PropagationFrame,
+};
 
 /// Side of a pre-analysis cell (8x8 luma).
 const CELL_LOG2: u8 = 3;
 /// Samples per cell, the divisor of `sum_sq_dev` for the variance.
 const CELL_SAMPLES: f64 = 64.;
+/// A map's offset cells are weighed in one streamed pass over the grid when
+/// more than one cell in this many holds an offset, else cell by cell.
+const DENSE_WEIGHING: usize = 8;
 /// Variance floor, so flat blocks do not dominate the log mean.
 const MIN_VARIANCE: f64 = 1.;
 /// Largest spread of `log2(variance)` over a frame's cells: an 8-bit 8x8
@@ -53,33 +62,6 @@ const LOG2_VARIANCE_SPAN: f64 = 14.;
 const RESERVED_REUSE_OFFSETS: usize = 1;
 
 /// Per-frame block AQ state of one encoder.
-/// What one frame refining the first key does
-/// ([`BlockAq::apply_first_key_mc_refine`], planned by
-/// `RateController::first_key_mc_block_refine` from `rate.first_key_refine_*`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct FirstKeyRefine {
-    /// QP units finer than the frame's quantizer a fully weighted block is
-    /// coded at.
-    pub refine_qp: f64,
-    /// Motion-compensation goodness at which a block's weight starts (0)
-    /// and is full (1).
-    pub from: f64,
-    pub full: f64,
-    /// A block's `|mv|` (px) above which its weight decays, and the decay's
-    /// scale (0: none).
-    pub mv_shoulder: f64,
-    pub mv_scale: f64,
-    /// Camera motion (px/frame) above which every weight decays, and the
-    /// decay's scale (0: none).
-    pub cam_shoulder: f64,
-    pub cam_scale: f64,
-    /// The camera motion measured since the key.
-    pub camera_motion: f64,
-    /// `0` single-shot; `1` split, first frame (certain zero-vector blocks
-    /// only, recorded); `2` split, second frame (skips the blocks of 1).
-    pub pass: u8,
-}
-
 #[derive(Debug)]
 pub(crate) struct BlockAq {
     /// Variance term strength (`rate.aq_strength`, 0 = off).
@@ -93,23 +75,23 @@ pub(crate) struct BlockAq {
     /// codes only a few distinct offsets per frame
     /// (`CodecBackend::BLOCK_QP_OFFSETS`), else `None`.
     offset_step: Option<f64>,
-    persistence: Option<PersistenceTracker>,
-    /// The layer propagation term (`layers.propagation`), if on.
-    propagation: Option<LayerPropagation>,
+    /// The layer propagation term (`layers.propagation`), if on, and the
+    /// picture it planned last with the references it is coded with.
+    propagation: Option<Propagation>,
+    propagation_ids: Option<PictureIds>,
     /// Grid (QP units) the propagation term is rounded to, 0 for none.
     propagation_grid: f64,
     cols: usize,
     /// Offset of every cell of the current frame in QP units, pooled per
     /// quantizer square (the heuristic terms clamped).
     offset: Vec<f64>,
-    /// The reuse term's share of `offset`, before pooling (scratch).
-    reuse_offset: Vec<f64>,
-    /// The propagation term's share of `offset`, before pooling (scratch).
-    layer_offset: Vec<f64>,
+    /// A term pooled on its own before it is added to `offset` (scratch;
+    /// only used when `offset` already holds another term).
+    term: Vec<f64>,
     /// The cells of `offset` that are not zero.
     nonzero: Vec<usize>,
-    /// Cells already refined on R1 (masked out on R2 in split mode).
-    r1_refined: Vec<bool>,
+    /// The key AQ term's scratch.
+    key_aq: KeyAq,
     /// Whether any cell of the planned frame has a non-zero offset.
     active: bool,
     /// Sum of `bit_weight` over the frame.
@@ -118,6 +100,12 @@ pub(crate) struct BlockAq {
     /// block-offset weight): its residual activity, temporal where the
     /// pre-analysis has a previous frame, spatial otherwise.
     bit_weight: Vec<f32>,
+    /// Whether every cell's `bit_weight` is this frame's (the dense plan, or
+    /// [`Self::complete_weights`] for a steered frame); a sparse plan holds
+    /// only its offset squares' weights.
+    whole_weights: bool,
+    /// Whether `total_weight` is this frame's.
+    total_current: bool,
 }
 
 impl BlockAq {
@@ -127,29 +115,39 @@ impl BlockAq {
     pub fn new(overrides: &ParamOverrides, unit_log2: u8, max_offsets: usize) -> Option<Self> {
         let params = RateParams::from_overrides(overrides);
         let persist = PersistParams::from_overrides(overrides);
-        let persistence = PersistenceTracker::new(&persist);
-        let reuse = persist.reuse >= 0.5;
         let layers = LayerParams::from_overrides(overrides);
-        let propagation = LayerPropagation::new(&layers);
-        let any = params.aq_strength > 0. || persistence.is_some() || propagation.is_some();
-        (any || reuse).then(|| Self {
+        let propagation = Propagation::new(&layers);
+        Self::planned(&params, &persist, &layers).then(|| Self {
             strength: f64::from(params.aq_strength),
             max_offset: f64::from(params.aq_max_offset),
             unit_log2,
             offset_step: heuristic_offset_step(params.aq_max_offset, max_offsets),
-            persistence,
             propagation,
+            propagation_ids: None,
             propagation_grid: f64::from(layers.propagation_grid),
             cols: 0,
             offset: Vec::new(),
-            reuse_offset: Vec::new(),
-            layer_offset: Vec::new(),
+            term: Vec::new(),
             nonzero: Vec::new(),
-            r1_refined: Vec::new(),
+            key_aq: KeyAq::default(),
             active: false,
             total_weight: 0.,
             bit_weight: Vec::new(),
+            whole_weights: false,
+            total_current: false,
         })
+    }
+
+    /// Whether [`Self::new`] builds a planner for these parameters: one of
+    /// its terms is on (variance AQ, the reuse term, layer propagation).
+    pub fn planned(params: &RateParams, persist: &PersistParams, layers: &LayerParams) -> bool {
+        params.aq_strength > 0. || persist.reuse >= 0.5 || Propagation::new(layers).is_some()
+    }
+
+    /// The layer propagation term's forecast state, if it is on
+    /// (`Propagation::forecast_state`; the label dump).
+    pub fn propagation_state(&self) -> Option<ForecastState<'_>> {
+        self.propagation.as_ref().map(Propagation::forecast_state)
     }
 
     /// Whether the layer propagation term is on.
@@ -157,32 +155,80 @@ impl BlockAq {
         self.propagation.is_some()
     }
 
-    /// Fold the frame being planned into the layer propagation term, if on
-    /// (before [`Self::plan`]).
-    pub fn plan_layer(&mut self, frame: &LayerFrame<'_>) {
+    /// Fold the frame being planned, coded with the references `ids`
+    /// names, into the layer propagation term, if on (before
+    /// [`Self::plan`]).
+    pub fn plan_layer(&mut self, frame: &PropagationFrame, ids: PictureIds) {
         if let Some(propagation) = self.propagation.as_mut() {
             propagation.plan(frame);
+            self.propagation_ids = Some(ids);
         }
     }
 
-    /// Measure the frame from its analysis: `motion` is `None` on frames
-    /// without a motion search (key frames, the first frame); `reuse` is
-    /// the reuse term's offset of every cell (`reuse.rs`), if it is on.
-    pub fn plan(
-        &mut self,
-        pre: &PreAnalysis,
-        motion: Option<&MotionAnalysis>,
-        reuse: Option<&[f64]>,
-    ) {
-        self.cols = pre.blocks.cols();
+    /// Fold the coded frame `index`'s kept blocks into the layer
+    /// propagation term, if on: each block's carry as the engine recorded
+    /// it (on a re-coded frame, the share the first coding measured,
+    /// `decision_replay.rs`).
+    pub fn observe_layer(&mut self, index: u64, blocks: &[CodedBlock]) {
+        let Some(propagation) = self.propagation.as_mut() else {
+            return;
+        };
+        // A frame not planned (no analysis) is no picture of the term's.
+        let Some(ids) = self
+            .propagation_ids
+            .take()
+            .filter(|ids| ids.picture == index)
+        else {
+            return;
+        };
+        propagation.observe(ids, blocks.iter().filter_map(recorded_carry));
+    }
+
+    /// Plan exactly `map`, or none: a plugged rate controller's map
+    /// (`encoder/plugged_blocks.rs`), which owns the picture's offsets; the
+    /// variance and layer terms are not applied. Its list of non-zero cells
+    /// is the controller's, so a map is never scanned here; a map the
+    /// controller pooled on the codec's squares ([`BlockMap::squares`]) is
+    /// coded as lent, any other pooled here.
+    pub fn plan_offsets(&mut self, pre: &PreAnalysis, map: Option<BlockMap<'_>>) {
+        self.cols = pre.cols();
+        self.whole_weights = false;
+        self.total_current = false;
+        let Some(map) = map.filter(|m| m.qp_offsets.len() == pre.block_count()) else {
+            self.active = false;
+            return;
+        };
+        let offsets = map.qp_offsets;
+        match (map.cells, map.squares) {
+            (Some(cells), true) => self.plan_squares(pre, offsets, cells),
+            (None, true) => self.plan_dense_squares(pre, offsets),
+            (Some(cells), false) => self.plan_reuse_only(pre, offsets, cells.iter().copied()),
+            (None, false) => {
+                let nonzero = (0..offsets.len()).filter(|&cell| offsets[cell] != 0.);
+                self.plan_reuse_only(pre, offsets, nonzero);
+            }
+        }
+    }
+
+    /// Plan no offsets for the frame (one without an analysis).
+    pub fn clear_plan(&mut self) {
+        self.active = false;
+    }
+
+    /// Measure the frame from its pre-analysis; `reuse` is the reuse
+    /// term's offset of every cell (`reuse.rs`), if it is on.
+    pub fn plan(&mut self, pre: &PreAnalysis, reuse: Option<&[f64]>) {
+        self.cols = pre.cols();
+        self.whole_weights = false;
+        self.total_current = false;
         let reuse = reuse.filter(|r| r.iter().any(|&offset| offset != 0.));
-        let cells = pre.blocks.cells().len();
+        let cells = pre.block_count();
         let layer = self
             .propagation
             .as_ref()
-            .and_then(LayerPropagation::offsets)
+            .and_then(Propagation::offsets)
             .filter(|l| l.len() == cells && l.iter().any(|&offset| offset != 0.));
-        let heuristic = self.strength > 0. || self.persistence.is_some() || layer.is_some();
+        let heuristic = self.strength > 0. || layer.is_some();
         if !heuristic && reuse.is_none() {
             // Nothing to plan (most frames with only the reuse term on):
             // the frame codes as without block AQ.
@@ -190,22 +236,29 @@ impl BlockAq {
             return;
         }
         if !heuristic && let Some(reuse) = reuse.filter(|r| r.len() == cells) {
-            self.plan_reuse_only(pre, reuse);
+            let nonzero = (0..reuse.len()).filter(|&cell| reuse[cell] != 0.);
+            self.plan_reuse_only(pre, reuse, nonzero);
             return;
         }
-        self.bit_weight.clear();
-        // Gathered first, then the square roots on their own: that loop
-        // vectorises (in one pass it cost ~20 instructions per cell). f32
-        // is ample for a weight and halves the passes' memory.
-        self.bit_weight
-            .extend(pre.blocks.cells().iter().copied().map(cell_activity));
-        for weight in &mut self.bit_weight {
-            *weight = bits_weight(*weight);
+        // The total is summed only where rate control reads it
+        // ([`Self::complete_weights`]).
+        fill_cell_weights(&mut self.bit_weight, pre);
+        self.whole_weights = true;
+        // Only the terms present are built: an absent one adds zeros (a
+        // frame with only the layer term filled and scanned two zero maps,
+        // 2 x 253 KiB at 1080p).
+        let variance = self.strength > 0. && !self.variance_rounds_away();
+        let reuse = reuse.filter(|r| r.len() == cells);
+        if !variance && reuse.is_none() && layer.is_none() {
+            // Every offset is provably zero; the weights above stay for the
+            // passes that add offsets after this one (base-frame and
+            // periodic-key AQ, the first-key refinement).
+            self.active = false;
+            return;
         }
-        self.total_weight = self.bit_weight.iter().map(|&w| f64::from(w)).sum();
         self.offset.clear();
-        if self.strength > 0. && !self.variance_rounds_away() {
-            self.offset.extend(pre.blocks.cells().iter().map(|b| {
+        if variance {
+            self.offset.extend(pre.block_moments().map(|b| {
                 (f64::from(b.sum_sq_dev) / CELL_SAMPLES)
                     .max(MIN_VARIANCE)
                     .log2()
@@ -215,53 +268,30 @@ impl BlockAq {
             for offset in &mut self.offset {
                 *offset = self.strength * (*offset - mean);
             }
-        } else {
-            self.offset.resize(pre.blocks.cells().len(), 0.);
-        }
-        if let Some(persistence) = self.persistence.as_mut() {
-            persistence.observe(motion, pre);
-            persistence.add_offsets(self.cols, &mut self.offset);
-        }
-        self.reuse_offset.clear();
-        match reuse.filter(|r| r.len() == self.offset.len()) {
-            Some(reuse) => self.reuse_offset.extend_from_slice(reuse),
-            None => self.reuse_offset.resize(self.offset.len(), 0.),
-        }
-        // Pooling all-zero offsets (most frames with only the reuse term
-        // on) changes nothing.
-        let pool = |values: &mut Vec<f64>| {
-            if values.iter().any(|&v| v != 0.) {
-                pool_units(values, self.cols, self.unit_log2);
+            if self.unit_log2 > CELL_LOG2 {
+                pool_nonzero(&mut self.offset, self.cols, self.unit_log2);
             }
-        };
-        self.layer_offset.clear();
-        match layer {
-            Some(layer) => self.layer_offset.extend_from_slice(layer),
-            None => self.layer_offset.resize(self.offset.len(), 0.),
-        }
-        if self.unit_log2 > CELL_LOG2 {
-            pool(&mut self.offset);
-            pool(&mut self.reuse_offset);
-            pool(&mut self.layer_offset);
-        }
-        let grid = self.propagation_grid;
-        if grid > 0. {
-            for offset in &mut self.layer_offset {
-                *offset = (*offset / grid).round() * grid;
+            let max = self.max_offset;
+            for offset in &mut self.offset {
+                let clamped = offset.clamp(-max, max);
+                *offset = self
+                    .offset_step
+                    .map_or(clamped, |step| (clamped / step).round() * step);
             }
         }
-        let max = self.max_offset;
-        for ((offset, reuse), layer) in self
-            .offset
-            .iter_mut()
-            .zip(&self.reuse_offset)
-            .zip(&self.layer_offset)
-        {
-            let clamped = offset.clamp(-max, max);
-            let coded = self
-                .offset_step
-                .map_or(clamped, |step| (clamped / step).round() * step);
-            *offset = coded + reuse + layer;
+        // Summed in the order variance + reuse + layer, each pooled on its
+        // own, as rate control's offsets always were.
+        let grid = (self.cols, self.unit_log2);
+        if let Some(reuse) = reuse {
+            add_term((&mut self.offset, &mut self.term), reuse, grid, 0.);
+        }
+        if let Some(layer) = layer {
+            add_pooled_term(
+                (&mut self.offset, &mut self.term),
+                layer,
+                grid,
+                self.propagation_grid,
+            );
         }
         self.nonzero.clear();
         self.nonzero
@@ -273,301 +303,196 @@ impl BlockAq {
     /// step: with only a few distinct offsets per frame its values are
     /// rounded to `offset_step`, and when its largest possible magnitude
     /// (`strength` x [`LOG2_VARIANCE_SPAN`]; pooling only averages them) is
-    /// under half a step, every cell rounds to 0, as if it were off. Only
-    /// when no persistence offset is added before the rounding. (VP9 Fast's
+    /// under half a step, every cell rounds to 0, as if it were off. (VP9 Fast's
     /// `rate.aq_strength` is 0.0003: its per-cell `log2` cost ~1 % of the
     /// rung's instructions for offsets that were always 0.)
     fn variance_rounds_away(&self) -> bool {
-        self.persistence.is_none()
-            && self
-                .offset_step
-                .is_some_and(|step| self.strength * LOG2_VARIANCE_SPAN < step / 2.)
+        self.offset_step
+            .is_some_and(|step| self.strength * LOG2_VARIANCE_SPAN < step / 2.)
     }
 
     /// Plan a frame whose only offsets are the reuse term's `reuse`: a few
     /// refined cells, so only their quantizer squares are pooled and
     /// written (the general path pooled and scanned every cell, ~2% of
     /// Jetson H.264 Faster cycles on the frames that refine anything).
-    fn plan_reuse_only(&mut self, pre: &PreAnalysis, reuse: &[f64]) {
-        if self.bit_weight.len() != reuse.len() {
-            self.bit_weight.clear();
-            self.bit_weight.resize(reuse.len(), 0.);
+    /// `nonzero` lists `reuse`'s non-zero cells in ascending order.
+    fn plan_reuse_only(
+        &mut self,
+        pre: &PreAnalysis,
+        reuse: &[f64],
+        nonzero: impl IntoIterator<Item = usize>,
+    ) {
+        self.clear_sparse(reuse.len());
+        let side = 1usize << self.unit_log2.saturating_sub(CELL_LOG2);
+        pool_squares(
+            reuse,
+            nonzero,
+            (self.cols, side),
+            (&mut self.offset, &mut self.nonzero),
+        );
+        self.weigh_offset_cells(pre);
+    }
+
+    /// Plan `offsets` (QP units, one value per codec square) on its
+    /// ascending non-zero `cells` as they are: a controller's map pooled on
+    /// the codec's squares as this planner pools (`pool_squares` again only
+    /// re-averaged equal values, 0.13 M instructions a 720p picture under
+    /// HEVC's dense base-MC maps).
+    fn plan_squares(&mut self, pre: &PreAnalysis, offsets: &[f64], cells: &[usize]) {
+        self.clear_sparse(offsets.len());
+        for &cell in cells {
+            self.offset[cell] = offsets[cell];
         }
-        if self.offset.len() == reuse.len() {
+        self.nonzero.extend_from_slice(cells);
+        self.weigh_offset_cells(pre);
+    }
+
+    /// [`Self::plan_squares`] of a dense map, listed as it is copied: one
+    /// pass over the grid.
+    fn plan_dense_squares(&mut self, pre: &PreAnalysis, offsets: &[f64]) {
+        self.clear_sparse(offsets.len());
+        for (cell, (&offset, planned)) in offsets.iter().zip(self.offset.iter_mut()).enumerate() {
+            if offset != 0. {
+                *planned = offset;
+                self.nonzero.push(cell);
+            }
+        }
+        self.weigh_offset_cells(pre);
+    }
+
+    /// Size the planner's buffers for `cells` cells and clear the last
+    /// sparse plan's offsets (only its cells hold any).
+    fn clear_sparse(&mut self, cells: usize) {
+        if self.bit_weight.len() != cells {
+            self.bit_weight.clear();
+            self.bit_weight.resize(cells, 0.);
+        }
+        if self.offset.len() == cells {
             for &cell in &self.nonzero {
                 self.offset[cell] = 0.;
             }
         } else {
             self.offset.clear();
-            self.offset.resize(reuse.len(), 0.);
+            self.offset.resize(cells, 0.);
         }
         self.nonzero.clear();
-        let (cols, rows) = (self.cols, reuse.len() / self.cols.max(1));
-        let side = 1usize << self.unit_log2.saturating_sub(CELL_LOG2);
-        for cell in (0..reuse.len()).filter(|&cell| reuse[cell] != 0.) {
-            if self.offset[cell] != 0. {
-                // Its square is pooled already.
-                continue;
+    }
+
+    /// Weigh the offset cells, the only weights read (the leaves coded off
+    /// the frame quantizer lie inside their squares: a square is the codec's
+    /// largest block): cell by cell where they are few, streamed over the
+    /// grid where they are many (a gather per cell cost about 13
+    /// instructions where the streamed pass costs about 4). The planner's
+    /// total stays the analysis' kept sum ([`Self::complete_weights`]).
+    fn weigh_offset_cells(&mut self, pre: &PreAnalysis) {
+        if self.nonzero.len() * DENSE_WEIGHING > self.offset.len() {
+            fill_cell_weights(&mut self.bit_weight, pre);
+        } else {
+            for &cell in &self.nonzero {
+                self.bit_weight[cell] = bit_weight_of(pre, cell);
             }
-            let (row0, col0) = ((cell / cols) / side * side, (cell % cols) / side * side);
-            let (row1, col1) = ((row0 + side).min(rows), (col0 + side).min(cols));
-            let index = |row: usize, col: usize| row * cols + col;
-            let sum: f64 = (row0..row1)
-                .flat_map(|row| (col0..col1).map(move |col| (row, col)))
-                .map(|(row, col)| reuse[index(row, col)])
-                .sum();
-            let mean = sum / ((row1 - row0) * (col1 - col0)) as f64;
-            if mean == 0. {
-                // Offsets that cancel (a held and a refined cell): the square stays at the
-                // frame quantizer and carries no offset.
-                continue;
-            }
-            for row in row0..row1 {
-                self.offset[index(row, col0)..index(row, col1)].fill(mean);
-                self.nonzero.extend(index(row, col0)..index(row, col1));
-            }
-        }
-        // Only the offset squares' weights are read (the leaves coded off
-        // the frame quantizer lie inside them: a square is the codec's
-        // largest block); the frame's total comes from rate control's
-        // complexity pass ([`Self::set_total_weight`]).
-        for &cell in &self.nonzero {
-            self.bit_weight[cell] = bit_weight(pre.blocks.cells()[cell]);
         }
         self.active = !self.nonzero.is_empty();
     }
 
-    /// The frame's total expected bits weight: the sum of every cell's
-    /// [`bit_weight`], which rate control's complexity pass computes
-    /// anyway (`Complexity`: its temporal sum, or spatial without a
-    /// previous frame).
-    pub fn set_total_weight(&mut self, total: f64) {
-        self.total_weight = total;
-    }
-
-    /// Zero-centered per-block MC-residual first-key refinement offsets on
-    /// the frames refining the first key ([`FirstKeyRefine`]).
-    pub fn apply_first_key_mc_refine(
-        &mut self,
-        pre: &PreAnalysis,
-        motion: &MotionAnalysis,
-        plan: &FirstKeyRefine,
-    ) -> Option<f64> {
-        let FirstKeyRefine {
-            refine_qp,
-            from,
-            full,
-            mv_shoulder,
-            mv_scale,
-            cam_shoulder,
-            cam_scale,
-            camera_motion,
-            pass,
-        } = *plan;
-        let pre_cells = pre.blocks.cells();
-        let fine_cells = motion.fine.cells();
-        if pre_cells.len() != fine_cells.len() || pre_cells.is_empty() || refine_qp <= 0. {
-            return None;
+    /// The frame's total weight, and with `every_cell` every cell's
+    /// [`bit_weight`], this frame's, once: for a frame planned sparsely (the
+    /// reuse term alone, then any cadence-base or key term), whose planner
+    /// weighed only its offset squares. A no-op where they are current. The
+    /// total alone is one pass of the pre-analysis' block grid
+    /// (`PreAnalysis::residual_weight_sum`, about 2 instructions a cell);
+    /// every cell's weight is wanted only where in-frame steering may offset
+    /// leaves outside the squares.
+    ///
+    /// The total is the same measure as the squares' weights: rate control
+    /// reads the offset leaves' share of it (`effective_block_offset`),
+    /// which is a share only if the part never exceeds the whole. Rate
+    /// control's temporal hint, used for it before, is another measure (the
+    /// scene's change, summed over the half-resolution level's blocks): it
+    /// read 4-5x under the cells' sum on every inter frame of AV1 medium
+    /// `fit_static_otw283` at 500 kbps (frame 8: 69,924 against 282,296;
+    /// frame 13: 51,226 against 275,906), so offset leaves holding three
+    /// quarters of a frame's weight counted as three times all of it. With
+    /// the early skip on, frame 8's +3 QP squares realised +39 QP, its bits
+    /// were learnt at 88x its step, the base role's model rose 1,000x and
+    /// the level climbed at its step limit with the buffer empty (73 against
+    /// 173 kB in 60 frames); with it off the realised offsets were 5-35x
+    /// their squares' (docs/handoff/rate-control.md).
+    ///
+    /// Every cell, not only the total: in-frame steering offsets leaves
+    /// outside the planned squares, and their weights must be this frame's
+    /// too (a sparse plan left zero or an earlier frame's there).
+    pub fn complete_weights(&mut self, pre: &PreAnalysis, every_cell: bool) {
+        if every_cell && !self.whole_weights {
+            fill_cell_weights(&mut self.bit_weight, pre);
+            self.whole_weights = true;
+            self.total_current = false;
         }
-        // How well the scene predicts itself: against the reconstruction
-        // the key's lost detail, which the refinement re-sends, is taken
-        // out of the matches, and vectors it alone explains are still.
-        let fine_cells = motion.scene_blocks(pre);
-        let n = pre_cells.len();
-        if pass == 1 {
-            self.r1_refined.clear();
-            self.r1_refined.resize(n, false);
-            if camera_motion > 0.5 {
-                return None;
-            }
-        }
-        let cam_decay = if cam_scale > 0. {
-            let excess = (camera_motion - cam_shoulder).max(0.);
-            (-excess / cam_scale).exp()
-        } else {
-            1.0
-        };
-        if cam_decay * refine_qp < 0.1 {
-            return None;
-        }
-        self.cols = pre.blocks.cols();
-        if !self.active || self.offset.len() != n {
-            self.offset.clear();
-            self.offset.resize(n, 0.);
-            self.nonzero.clear();
-        }
-        let span = full - from;
-        let mut refine = vec![0.0f64; n];
-        let mut any = false;
-        for i in 0..n {
-            if pass == 2 && self.r1_refined.get(i).copied().unwrap_or(false) {
-                continue;
-            }
-            let fine = fine_cells.get(i);
-            let mv_mag = f64::from(fine.mv.x).hypot(f64::from(fine.mv.y));
-            if pass == 1 && mv_mag > 0.5 {
-                continue;
-            }
-            let sigma = (f64::from(pre_cells[i].sum_sq_dev) / CELL_SAMPLES).sqrt();
-            let mc_mae = f64::from(fine.sad) / CELL_SAMPLES;
-            let good = if sigma < 4.0 {
-                if mc_mae <= 1.0 { 1.0 } else { 0.0 }
+        if !self.total_current {
+            self.total_weight = if self.whole_weights {
+                self.bit_weight.iter().map(|&w| f64::from(w)).sum()
             } else {
-                (1.0 - mc_mae / sigma).clamp(0.0, 1.0)
+                pre.residual_weight_sum()
             };
-            if pass == 1 && good < full {
-                continue;
-            }
-            let mc_weight = if span > 0. {
-                ((good - from) / span).clamp(0.0, 1.0)
-            } else if good >= full {
-                1.0
-            } else {
-                0.0
-            };
-            let mv_decay = if mv_scale > 0. {
-                let excess = (mv_mag - mv_shoulder).max(0.);
-                (-excess / mv_scale).exp()
-            } else {
-                1.0
-            };
-            let weight = mc_weight * mv_decay * cam_decay;
-            if weight * refine_qp >= 0.1 {
-                refine[i] = -refine_qp * weight;
-                any = true;
-                if pass == 1 {
-                    self.r1_refined[i] = true;
-                }
-            }
+            self.total_current = true;
         }
-        if !any {
-            return None;
-        }
-        if self.unit_log2 > CELL_LOG2 {
-            pool_units(&mut refine, self.cols, self.unit_log2);
-        }
-        let mean_delta = refine.iter().sum::<f64>() / n as f64;
-        for (dst, &delta) in self.offset.iter_mut().zip(&refine) {
-            let centered = delta - mean_delta;
-            if centered.abs() > 1e-6 {
-                *dst += centered;
-            }
-        }
-        // Rate control reads the realised offsets against the whole frame's weight, which a
-        // frame planned without the heuristic terms did not compute (one or two frames a
-        // stream).
-        self.total_weight = pre_cells.iter().map(|&b| f64::from(bit_weight(b))).sum();
-        self.finish_offsets(pre_cells);
-        Some(-mean_delta)
-    }
-
-    /// `offset` on the codec's offset grid ([`heuristic_offset_step`]), where it has one.
-    fn coded_offset(&self, offset: f64) -> f64 {
-        self.offset_step
-            .map_or(offset, |step| (offset / step).round() * step)
     }
 
     /// The offsets of the frame are final: list the cells that carry one and give each its
-    /// expected bits weight from this frame's statistics `pre_cells` (a frame planned without
-    /// the heuristic terms holds no weights, or an earlier frame's).
-    fn finish_offsets(&mut self, pre_cells: &[BlockStats]) {
+    /// expected bits weight from this frame's statistics `pre` (a frame planned without
+    /// the heuristic terms holds no weights, or an earlier frame's). The offsets are on
+    /// `pre`'s grid: one pass over the frame's cells beside them.
+    fn finish_offsets(&mut self, pre: &PreAnalysis) {
         self.nonzero.clear();
-        self.nonzero
-            .extend((0..self.offset.len()).filter(|&cell| self.offset[cell] != 0.));
         if self.bit_weight.len() != self.offset.len() {
             self.bit_weight.clear();
             self.bit_weight.resize(self.offset.len(), 0.);
         }
-        for &cell in &self.nonzero {
-            self.bit_weight[cell] = bit_weight(pre_cells[cell]);
+        let cells = cells_to_code(pre)
+            .zip(&self.offset)
+            .zip(&mut self.bit_weight);
+        for (cell, (((moments, zero), &offset), weight)) in cells.enumerate() {
+            if offset != 0. {
+                self.nonzero.push(cell);
+                *weight = bit_weight(moments, zero);
+            }
         }
         self.active = !self.nonzero.is_empty();
     }
 
-    /// Zero-centered per-block MC-confidence QP concentration on cadence base
-    /// frames: shifts high-MC-confidence, low-MV blocks finer and unpredictable
-    /// blocks coarser at ~zero net bit change.
-    pub fn apply_base_mc_concentration(
-        &mut self,
-        pre: &PreAnalysis,
-        motion: &MotionAnalysis,
-        strength_qp: f64,
-        camera_motion: f64,
-    ) {
-        let pre_cells = pre.blocks.cells();
-        let fine_cells = motion.fine.cells();
-        if pre_cells.len() != fine_cells.len() || pre_cells.is_empty() || strength_qp <= 0. {
-            return;
+    /// The bounds of a heuristic term's centred offsets: `±max_offset`
+    /// finer, at most `coarser` coarser, on the codec's offset grid.
+    fn heuristic_bounds(&self, coarser: f64) -> Bounds {
+        Bounds {
+            finer: self.max_offset,
+            coarser,
+            step: self.offset_step,
         }
-        let cam_decay = (-(camera_motion - 1.0).max(0.) / 2.0).exp();
-        let eff_qp = strength_qp * cam_decay;
-        if eff_qp < 0.25 {
-            return;
-        }
-        // Confidence in the scene's own predictability (see
-        // `apply_first_key_mc_refine`).
-        let fine_cells = motion.scene_blocks(pre);
-        let n = pre_cells.len();
-        self.cols = pre.blocks.cols();
+    }
+
+    /// Add a term's `centred` map (0 where it offsets nothing) to the
+    /// frame's offsets, which start from zero on a frame planned without
+    /// any, and finish them.
+    fn add_centred(&mut self, pre: &PreAnalysis, centred: &[f64]) {
+        let n = centred.len();
+        self.cols = pre.cols();
         if !self.active || self.offset.len() != n {
             self.offset.clear();
             self.offset.resize(n, 0.);
             self.nonzero.clear();
         }
-        let mut w = vec![0.0_f64; n];
-        let mut sum_w = 0.0_f64;
-        let span = 0.35_f64; // 0.50 -> 0.85
-        for i in 0..n {
-            let b = &pre_cells[i];
-            let m = fine_cells.get(i);
-            let sigma = (f64::from(b.sum_sq_dev) / 64.0).sqrt();
-            let mc_mae = f64::from(m.sad) / 64.0;
-            let mv_mag = (f64::from(m.mv.x).powi(2) + f64::from(m.mv.y).powi(2)).sqrt();
-            let good = if sigma < 4.0 {
-                if mc_mae <= 1.0 { 1.0 } else { 0.0 }
-            } else {
-                (1.0 - mc_mae / sigma).clamp(0.0, 1.0)
-            };
-            let mc_w = ((good - 0.50) / span).clamp(0.0, 1.0);
-            let mv_decay = (-(mv_mag - 1.0).max(0.) / 3.0).exp();
-            let wi = mc_w * mv_decay;
-            w[i] = wi;
-            sum_w += wi;
-        }
-        let mean_w = sum_w / n as f64;
-        // Skip if frame is uniform (all still or all chaotic).
-        let mut deltas = vec![0.0_f64; n];
-        let mut any = false;
-        for i in 0..n {
-            let d = -eff_qp * (w[i] - mean_w);
-            if d.abs() >= 0.1 {
-                deltas[i] = d;
-                any = true;
+        for (offset, &add) in self.offset.iter_mut().zip(centred) {
+            if add != 0. {
+                *offset += add;
             }
         }
-        if !any {
-            return;
-        }
-        if self.unit_log2 > CELL_LOG2 {
-            pool_units(&mut deltas, self.cols, self.unit_log2);
-        }
-        let mean_d = deltas.iter().sum::<f64>() / n as f64;
-        for (i, &delta) in deltas.iter().enumerate() {
-            let centered =
-                self.coded_offset((delta - mean_d).clamp(-self.max_offset, self.max_offset));
-            if centered.abs() > 1e-6 {
-                self.offset[i] += centered;
-            }
-        }
-        self.finish_offsets(pre_cells);
+        self.finish_offsets(pre);
     }
 
-    /// Zero-centered per-block temporal-persistence QP concentration on
-    /// non-initial (periodic) key frames (`key && index > 0`): uses each 8x8
-    /// cell's frame-to-frame temporal similarity (`1 - sad_prev / (64*sigma)`)
-    /// and still run length (`still.runs`) to concentrate intra bits onto
-    /// persistent background blocks while coarsening fast-changing blocks at
-    /// ~zero net bit change.
+    /// Key AQ (`block_terms/key_aq.rs`) on a non-initial key at
+    /// `strength_qp`, with the still map `still` and the previous frame's
+    /// camera motion `last_camera_motion`: its centred map added to the
+    /// frame's offsets.
     pub fn apply_periodic_key_aq(
         &mut self,
         pre: &PreAnalysis,
@@ -575,96 +500,30 @@ impl BlockAq {
         strength_qp: f64,
         last_camera_motion: f64,
     ) {
-        let pre_cells = pre.blocks.cells();
+        let n = pre.block_count();
         let runs = still.runs.cells();
-        if pre_cells.is_empty() || pre_cells.len() != runs.len() || strength_qp <= 0. {
+        // Residual: does the frame have a reference at all?
+        if n != runs.len() || pre.residual().zero_sad(0).is_none() {
             return;
         }
-        // Require temporal sad_prev to be present (not frame 0).
-        if pre_cells[0].sad_prev().is_none() {
-            return;
+        let cell = |cell: usize| PersistenceCell {
+            variance_sum: pre.moments(cell).map_or(0, |m| m.sum_sq_dev),
+            // Residual: how well does the reference predict each block in place?
+            zero_sad: pre.residual().zero_sad(cell).map_or(0, ResidualSad::luma),
+            still_run: runs[cell],
+        };
+        let bounds = self.heuristic_bounds(self.max_offset.min(MAX_COARSER_QP));
+        let shape = (n, pre.cols(), self.unit_log2);
+        let mut term = std::mem::take(&mut self.key_aq);
+        if let Some(centred) = term.plan((strength_qp, bounds), last_camera_motion, shape, cell) {
+            self.add_centred(pre, centred);
         }
-        let cam_decay = (-(last_camera_motion - 1.0).max(0.) / 2.0).exp();
-        let eff_qp = strength_qp * cam_decay;
-        if eff_qp < 0.25 {
-            return;
-        }
-        let n = pre_cells.len();
-        self.cols = pre.blocks.cols();
-        if !self.active || self.offset.len() != n {
-            self.offset.clear();
-            self.offset.resize(n, 0.);
-            self.nonzero.clear();
-        }
-        let mut w = vec![0.0_f64; n];
-        let mut sum_w = 0.0_f64;
-        let span = 0.35_f64; // 0.50 -> 0.85
-        for i in 0..n {
-            let b = &pre_cells[i];
-            let sigma = (f64::from(b.sum_sq_dev) / 64.0).sqrt();
-            let mae = f64::from(b.sad_prev().unwrap_or(0)) / 64.0;
-            let good = if sigma < 4.0 {
-                if mae <= 1.0 { 1.0 } else { 0.0 }
-            } else {
-                (1.0 - mae / sigma).clamp(0.0, 1.0)
-            };
-            let temp_w = ((good - 0.50) / span).clamp(0.0, 1.0);
-            let run_w = (f64::from(runs[i]) / 8.0).clamp(0.0, 1.0);
-            let wi = temp_w.max(run_w);
-            w[i] = wi;
-            sum_w += wi;
-        }
-        let mean_w = sum_w / n as f64;
-        // Skip scene cuts (nearly everything changed) or uniform static scenes.
-        if !(0.05..=0.95).contains(&mean_w) {
-            return;
-        }
-        let mut deltas = vec![0.0_f64; n];
-        let mut any = false;
-        for i in 0..n {
-            let d = -eff_qp * (w[i] - mean_w);
-            if d.abs() >= 0.1 {
-                deltas[i] = d;
-                any = true;
-            }
-        }
-        if !any {
-            return;
-        }
-        if self.unit_log2 > CELL_LOG2 {
-            pool_units(&mut deltas, self.cols, self.unit_log2);
-        }
-        let mean_d = deltas.iter().sum::<f64>() / n as f64;
-        let max_pos = self.max_offset.min(2.0);
-        for (i, &delta) in deltas.iter().enumerate() {
-            let centered = self.coded_offset((delta - mean_d).clamp(-self.max_offset, max_pos));
-            if centered.abs() > 1e-6 {
-                self.offset[i] += centered;
-            }
-        }
-        self.finish_offsets(pre_cells);
+        self.key_aq = term;
     }
 
     /// Whether the planned frame has any non-zero offset.
     pub fn active(&self) -> bool {
         self.active
-    }
-
-    /// `(expected bits weight, offset in QP units)` of every cell with an
-    /// offset: the frame's planned block offsets, for rate control's
-    /// budgeting with [`Self::total_weight`]. Bits concentrate in active
-    /// cells, so an area weight would let the many cheap flat cells that AQ
-    /// refines dominate the estimate.
-    pub fn offset_cells(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
-        self.nonzero
-            .iter()
-            .map(|&cell| (f64::from(self.bit_weight[cell]), self.offset[cell]))
-    }
-
-    /// Whether the reuse term is the only term (its offsets are planned
-    /// sparsely, and the frame's total weight is set from outside).
-    pub fn reuse_only(&self) -> bool {
-        self.strength == 0. && self.persistence.is_none()
     }
 
     /// Expected bits weight of the whole frame (every cell's).
@@ -722,40 +581,65 @@ impl BlockAq {
     }
 }
 
-/// Give every cell of the `cols`-wide grid `values` the mean of its aligned
-/// `1 << unit_log2` quantizer square (the cells of it inside the picture),
-/// so each leaf and each cell of rate control's estimate carries the offset
-/// the codec can code there.
-fn pool_units(values: &mut [f64], cols: usize, unit_log2: u8) {
-    let rows = values.len() / cols;
-    let side = 1usize << (unit_log2 - CELL_LOG2);
-    for row0 in (0..rows).step_by(side) {
-        // A band of all-zero offsets pools to itself: the reuse term's few
-        // refined cells leave nearly every band so (pooling them all cost
-        // ~17 instructions per cell on every frame it refines anything).
-        let band = row0 * cols..(row0 + side).min(rows) * cols;
-        if values[band].iter().all(|&v| v == 0.) {
-            continue;
-        }
-        for col0 in (0..cols).step_by(side) {
-            let (row1, col1) = ((row0 + side).min(rows), (col0 + side).min(cols));
-            let index = |row: usize, col: usize| row * cols + col;
-            let sum: f64 = (row0..row1)
-                .flat_map(|row| (col0..col1).map(move |col| (row, col)))
-                .map(|(row, col)| values[index(row, col)])
-                .sum();
-            let mean = sum / ((row1 - row0) * (col1 - col0)) as f64;
-            for row in row0..row1 {
-                values[index(row, col0)..index(row, col1)].fill(mean);
-            }
-        }
-    }
+/// A recorded block's carry as layer propagation reads it; `None` for an
+/// intra block.
+fn recorded_carry(block: &CodedBlock) -> Option<CarriedLeaf> {
+    block.carried.map(|carry| CarriedLeaf {
+        origin: block.origin(),
+        size: block.extent(),
+        vector: carry.mv,
+        source: carry.from.into(),
+        share: carry.share,
+    })
+}
+
+/// Every cell's moments and its SAD at the zero vector (`None` without a
+/// reference), in raster order: what [`cell_activity`] and [`bit_weight`]
+/// read of a cell.
+pub(crate) fn cells_to_code(
+    pre: &PreAnalysis,
+) -> impl ExactSizeIterator<Item = (BlockMoments, Option<ResidualSad>)> + '_ {
+    // Residual: what is left to code of each block at the zero vector?
+    pre.block_moments().zip(pre.residual().zero_sads())
 }
 
 /// Expected share of the frame's bits of a cell: its residual activity,
-/// temporal where the pre-analysis has a previous frame, spatial otherwise.
-fn bit_weight(block: BlockStats) -> f32 {
-    1. + (block.sad_prev().map_or(block.sum_sq_dev, u32::from) as f32).sqrt()
+/// temporal (its zero-vector SAD `zero`) where the pre-analysis has a
+/// previous frame, spatial otherwise.
+fn bit_weight(moments: BlockMoments, zero: Option<ResidualSad>) -> f32 {
+    1. + (zero.map_or(moments.sum_sq_dev, ResidualSad::luma) as f32).sqrt()
+}
+
+/// Every cell's [`bit_weight`] from `pre` into `weights`.
+fn fill_cell_weights(weights: &mut Vec<f32>, pre: &PreAnalysis) {
+    weights.clear();
+    // Gathered first, then the square roots on their own: that loop
+    // vectorises (in one pass it cost ~20 instructions per cell). f32 is
+    // ample for a weight and halves the passes' memory.
+    weights.extend(cells_to_code(pre).map(|(moments, zero)| cell_activity(moments, zero)));
+    for weight in weights.iter_mut() {
+        *weight = bits_weight(*weight);
+    }
+}
+
+/// The frame's total expected bits weight: every cell's [`bit_weight`],
+/// summed in raster order (the tests' oracle of [`BlockAq::complete_weights`]).
+#[cfg(test)]
+fn total_bit_weight(pre: &PreAnalysis) -> f64 {
+    cells_to_code(pre)
+        .map(|(moments, zero)| f64::from(bit_weight(moments, zero)))
+        .sum()
+}
+
+/// [`bit_weight`] of cell `cell` (raster index) of `pre`.
+///
+/// # Panics
+///
+/// If `cell` is outside the grid.
+pub(crate) fn bit_weight_of(pre: &PreAnalysis, cell: usize) -> f32 {
+    let moments = pre.moments(cell).expect("an offset cell is on the grid");
+    // Residual: what is left to code of the block at the zero vector?
+    bit_weight(moments, pre.residual().zero_sad(cell))
 }
 
 /// `(width, height)` of `block` in cells (at least one each).
@@ -771,7 +655,7 @@ fn cell_extent(block: &Block) -> (usize, usize) {
 /// segments) handed them to the first values in coding order and coded the
 /// rest at the nearest: the realised offsets missed rate control's plan
 /// (VP9 variance AQ 1: key frames 17% over their budget, `J_real` +23%).
-fn heuristic_offset_step(max_offset: f32, max_offsets: usize) -> Option<f64> {
+pub(crate) fn heuristic_offset_step(max_offset: f32, max_offsets: usize) -> Option<f64> {
     if max_offsets == usize::MAX {
         return None;
     }
@@ -779,11 +663,12 @@ fn heuristic_offset_step(max_offset: f32, max_offsets: usize) -> Option<f64> {
     (per_side > 0).then(|| f64::from(max_offset) / per_side as f64)
 }
 
-/// A cell's activity: its motion error against the reference where the
-/// analysis has one, else its sum of squared deviations.
+/// A cell's activity: its motion error against the reference (its
+/// zero-vector SAD `zero`) where the analysis has one, else its sum of
+/// squared deviations.
 #[inline]
-pub(crate) fn cell_activity(b: BlockStats) -> f32 {
-    b.sad_prev().map_or(b.sum_sq_dev, u32::from) as f32
+pub(crate) fn cell_activity(moments: BlockMoments, zero: Option<ResidualSad>) -> f32 {
+    zero.map_or(moments.sum_sq_dev, ResidualSad::luma) as f32
 }
 
 /// The expected-bits weight of a cell of `activity` ([`cell_activity`]):
@@ -820,17 +705,7 @@ mod tests {
             .map(|i| BlockStats::new(0, if i % 2 == 0 { 4 * 64 } else { 256 * 64 }, None, false))
             .collect();
         aq.plan(
-            &PreAnalysis {
-                macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-                source_sads: None,
-                sampled: None,
-                corrected_sads: None,
-                blocks: Grid::from_cells(2, 2, cells),
-                static_fraction: 0.,
-                mean_luma: 0.,
-                sample: nc_analysis::RowSample::ALL,
-            },
-            None,
+            &PreAnalysis::from_blocks(Grid::from_cells(2, 2, cells), 0.),
             None,
         );
         let block = |x| Block::square(x, 0, 3);
@@ -855,17 +730,7 @@ mod tests {
             .map(|i| BlockStats::new(0, (1u32 << i) * 64, None, false))
             .collect();
         aq.plan(
-            &PreAnalysis {
-                macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-                source_sads: None,
-                sampled: None,
-                corrected_sads: None,
-                blocks: Grid::from_cells(16, 1, cells),
-                static_fraction: 0.,
-                mean_luma: 0.,
-                sample: nc_analysis::RowSample::ALL,
-            },
-            None,
+            &PreAnalysis::from_blocks(Grid::from_cells(16, 1, cells), 0.),
             None,
         );
         let step = 8. / 3.;
@@ -890,17 +755,7 @@ mod tests {
             .map(|i| BlockStats::new(0, if i % 4 == 0 { 4 * 64 } else { 256 * 64 }, None, false))
             .collect();
         aq.plan(
-            &PreAnalysis {
-                macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-                source_sads: None,
-                sampled: None,
-                corrected_sads: None,
-                blocks: Grid::from_cells(4, 2, cells),
-                static_fraction: 0.,
-                mean_luma: 0.,
-                sample: nc_analysis::RowSample::ALL,
-            },
-            None,
+            &PreAnalysis::from_blocks(Grid::from_cells(4, 2, cells), 0.),
             None,
         );
         let leaf = |x, y| aq.offset_qp(&Block::square(x, y, 3));
@@ -911,125 +766,83 @@ mod tests {
         assert!(leaf(0, 0) < leaf(16, 0));
     }
 
-    #[test]
-    fn r2_clears_stale_inactive_offsets_before_adding_deltas() {
-        let mut o = ParamOverrides::default();
-        o.set("rate.aq_strength", 0.);
-        o.set("persist.reuse", 1.);
-        let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
-        let pre = PreAnalysis {
-            macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-            source_sads: None,
-            sampled: None,
-            corrected_sads: None,
-            blocks: Grid::from_cells(
-                2,
-                1,
-                vec![
-                    BlockStats::new(0, 100 * 64, None, false),
-                    BlockStats::new(0, 100 * 64, None, false),
-                ],
-            ),
-            static_fraction: 1.,
-            mean_luma: 128.,
-            sample: nc_analysis::RowSample::ALL,
-        };
-        // Frame 1: reuse sets a non-zero offset on cell 0.
-        aq.plan(&pre, None, Some(&[-8.0, 0.0]));
-        assert!(aq.active());
-        assert!((aq.offset_qp(&Block::square(0, 0, 3)) + 8.0).abs() < 1e-6);
-        // Frame 2: no reuse offsets -> AQ becomes inactive, leaving stale array behind.
-        aq.plan(&pre, None, None);
-        assert!(!aq.active());
-        // R2 adds zero-centered deltas on frame 2; stale -8.0 must not reappear.
-        let mut analyzer = nc_analysis::Analyzer::new(16, 8, nc_dsp::Dsp::new()).unwrap();
-        let pic = nc_common::Picture::new(16, 8, 128).unwrap();
-        let _ = analyzer.analyze(&pic);
-        let f2 = analyzer.analyze(&pic);
-        let motion = f2.motion.as_ref().expect("second frame has motion");
-        let plan = FirstKeyRefine {
-            refine_qp: 6.0,
-            from: 0.5,
-            full: 0.85,
-            mv_shoulder: 1.0,
-            mv_scale: 3.0,
-            cam_shoulder: 1.0,
-            cam_scale: 2.0,
-            camera_motion: 0.0,
-            pass: 0,
-        };
-        let mean_qp = aq.apply_first_key_mc_refine(&pre, motion, &plan);
-        assert!(mean_qp.is_some());
-        // Both cells are identical -> zero-centered R2 deltas must be 0, not -8.0!
-        assert!(aq.offset_qp(&Block::square(0, 0, 3)).abs() < 1e-6);
-        assert!(aq.offset_qp(&Block::square(8, 0, 3)).abs() < 1e-6);
-    }
+    /// Reuse offsets of a 4x2 grid (two 16x16 quantizer squares): one
+    /// refined cell in the first square.
+    const ONE_REFINED_CELL: [f64; 8] = [-4., 0., 0., 0., 0., 0., 0., 0.];
 
-    /// Two frames, a static left 64x64 and a changing right one, and their analyses.
-    fn half_moving_frames() -> (nc_analysis::Analyzer, nc_analysis::FrameAnalysis) {
-        let mut analyzer = nc_analysis::Analyzer::new(128, 64, nc_dsp::Dsp::new()).unwrap();
-        let mut p0 = nc_common::Picture::new(128, 64, 128).unwrap();
-        let mut p1 = nc_common::Picture::new(128, 64, 128).unwrap();
-        for y in 0..64 {
-            for x in 0..128 {
-                let v0 = (60 + (x % 64) * 2 + y) as u8;
-                p0.plane_mut(nc_common::PlaneIndex::Y).view_mut().row_mut(y)[x] = v0;
-                p1.plane_mut(nc_common::PlaneIndex::Y).view_mut().row_mut(y)[x] = if x < 64 {
-                    v0
-                } else {
-                    ((x * 37 + y * 59) % 200 + 20) as u8
-                };
+    #[test]
+    fn a_variance_term_that_rounds_away_adds_nothing() {
+        let cells = || {
+            (0..8)
+                .map(|i| BlockStats::new(0, (i + 1) * 64, None, false))
+                .collect()
+        };
+        let pre = PreAnalysis::from_blocks(Grid::from_cells(4, 2, cells()), 1.);
+        let plan = |strength: f32, reuse: Option<&[f64]>| {
+            let mut o = ParamOverrides::default();
+            o.set("rate.aq_strength", strength);
+            o.set("persist.reuse", 1.);
+            // Seven offsets: a step of 8 / 3, far above 0.0001 x 14.
+            let mut aq = BlockAq::new(&o, 4, 7).unwrap();
+            aq.plan(&pre, reuse);
+            aq
+        };
+        // Provably zero: inactive, with the frame's weights for later passes.
+        let mut empty = plan(0.0001, None);
+        assert!(!empty.active());
+        empty.complete_weights(&pre, false);
+        assert_eq!(empty.total_weight(), total_bit_weight(&pre));
+        // With a reuse offset: the reuse term's offsets alone.
+        let (weak, reuse_only) = (
+            plan(0.0001, Some(&ONE_REFINED_CELL)),
+            plan(0., Some(&ONE_REFINED_CELL)),
+        );
+        for x in (0..32).step_by(8) {
+            for y in [0, 8] {
+                let block = Block::square(x, y, 3);
+                assert_eq!(weak.offset_qp(&block), reuse_only.offset_qp(&block));
             }
         }
-        let _ = analyzer.analyze(&p0);
-        let f1 = analyzer.analyze(&p1).clone();
-        (analyzer, f1)
+        assert_eq!(weak.offset_qp(&Block::square(0, 0, 3)), -1.);
     }
 
+    /// A sparse plan's weights outside its offset squares are this frame's
+    /// once completed: in-frame steering offsets leaves there and reads
+    /// them (`note_leaf_offset`). A busy frame, then a quiet one of the same
+    /// size, reuse offsets on the left both times; the right half's weights
+    /// must equal a dense plan's of the quiet frame, not the busy frame's
+    /// (or zero).
     #[test]
-    fn offsets_added_after_an_empty_plan_carry_this_frames_weights() {
+    fn completed_sparse_weights_are_this_frames_everywhere() {
+        const COLS: usize = 4;
+        const ROWS: usize = 2;
+        let frame = |sad: u16| {
+            PreAnalysis::from_blocks(
+                Grid::from_cells(
+                    COLS,
+                    ROWS,
+                    vec![BlockStats::new(0, 100 * 64, Some(sad), false); COLS * ROWS],
+                ),
+                0.,
+            )
+        };
+        let (busy, quiet) = (frame(8_000), frame(50));
+        let reuse: Vec<f64> = (0..COLS * ROWS)
+            .map(|cell| if cell % COLS < COLS / 2 { 3. } else { 0. })
+            .collect();
         let mut o = ParamOverrides::default();
         o.set("rate.aq_strength", 0.);
-        o.set("rate.aq_max_offset", 6.);
         o.set("persist.reuse", 1.);
         let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
-        let (_, f1) = half_moving_frames();
-        let motion = f1.motion.as_ref().unwrap();
-        // Nothing planned (no heuristic term, no reuse offset): no weights held.
-        aq.plan(&f1.pre, Some(motion), None);
-        assert!(!aq.active());
-        aq.apply_base_mc_concentration(&f1.pre, motion, 6.0, 0.0);
-        assert!(aq.active());
-        for (weight, _) in aq.offset_cells() {
-            assert!(weight >= 1., "{weight}");
+        for pre in [&busy, &quiet] {
+            aq.plan(pre, Some(&reuse));
+            assert!(aq.active());
+            aq.complete_weights(pre, true);
         }
-        // First-key refinement: its total weight is the frame's, not an earlier one's.
-        let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
-        aq.plan(&f1.pre, Some(motion), None);
-        let plan = FirstKeyRefine {
-            refine_qp: 6.0,
-            from: 0.5,
-            full: 0.85,
-            mv_shoulder: 1.0,
-            mv_scale: 3.0,
-            cam_shoulder: 1.0,
-            cam_scale: 2.0,
-            camera_motion: 0.0,
-            pass: 0,
-        };
-        assert!(
-            aq.apply_first_key_mc_refine(&f1.pre, motion, &plan)
-                .is_some()
-        );
-        let total: f64 = f1
-            .pre
-            .blocks
-            .cells()
-            .iter()
-            .map(|&b| f64::from(bit_weight(b)))
-            .sum();
-        assert_eq!(aq.total_weight(), total);
-        assert!(aq.offset_cells().all(|(weight, _)| weight >= 1.));
+        let right = Block::square(8 * (COLS - 1), 0, 3);
+        let oracle = f64::from(bit_weight_of(&quiet, COLS - 1));
+        assert_eq!(aq.block_weight(&right), oracle);
+        assert_eq!(aq.total_weight(), total_bit_weight(&quiet));
     }
 
     #[test]
@@ -1039,53 +852,12 @@ mod tests {
         o.set("persist.reuse", 1.);
         // 16x16 quantizer squares of 2x2 cells.
         let mut aq = BlockAq::new(&o, 4, usize::MAX).unwrap();
-        let pre = PreAnalysis {
-            macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-            source_sads: None,
-            sampled: None,
-            corrected_sads: None,
-            blocks: Grid::from_cells(2, 2, vec![BlockStats::new(0, 100 * 64, None, false); 4]),
-            static_fraction: 1.,
-            mean_luma: 128.,
-            sample: nc_analysis::RowSample::ALL,
-        };
-        aq.plan(&pre, None, Some(&[-4.0, 4.0, -4.0, 4.0]));
+        let pre = PreAnalysis::from_blocks(
+            Grid::from_cells(2, 2, vec![BlockStats::new(0, 100 * 64, None, false); 4]),
+            1.,
+        );
+        aq.plan(&pre, Some(&[-4.0, 4.0, -4.0, 4.0]));
         assert!(!aq.active());
-        assert_eq!(aq.offset_cells().count(), 0);
-    }
-
-    #[test]
-    fn base_mc_concentration_respects_camera_motion_and_offset_step() {
-        let mut o = ParamOverrides::default();
-        o.set("rate.aq_strength", 0.);
-        o.set("rate.aq_max_offset", 6.);
-        o.set("persist.reuse", 1.);
-        let mut aq = BlockAq::new(&o, 3, 8).unwrap(); // 8-segment grid (like VP9)
-        let mut analyzer = nc_analysis::Analyzer::new(128, 64, nc_dsp::Dsp::new()).unwrap();
-        let mut p0 = nc_common::Picture::new(128, 64, 128).unwrap();
-        let mut p1 = nc_common::Picture::new(128, 64, 128).unwrap();
-        // Left 64x64 SB: static smooth gradient (high MC confidence, sad == 0).
-        // Right 64x64 SB: scrambled texture in frame 1 (low MC confidence).
-        for y in 0..64 {
-            for x in 0..128 {
-                let v0 = (60 + (x % 64) * 2 + y) as u8;
-                p0.plane_mut(nc_common::PlaneIndex::Y).view_mut().row_mut(y)[x] = v0;
-                p1.plane_mut(nc_common::PlaneIndex::Y).view_mut().row_mut(y)[x] = if x < 64 {
-                    v0
-                } else {
-                    ((x * 37 + y * 59) % 200 + 20) as u8
-                };
-            }
-        }
-        let _ = analyzer.analyze(&p0);
-        let f1 = analyzer.analyze(&p1);
-        let motion = f1.motion.as_ref().unwrap();
-        // High camera motion shuts it off cleanly.
-        aq.apply_base_mc_concentration(&f1.pre, motion, 6.0, 10.0);
-        assert!(!aq.active());
-        // Still camera concentrates finer QP on left (high MC) vs right (low MC).
-        aq.apply_base_mc_concentration(&f1.pre, motion, 6.0, 0.0);
-        assert!(aq.offset_qp(&Block::square(0, 0, 3)) < aq.offset_qp(&Block::square(80, 0, 3)));
     }
 
     #[test]
@@ -1095,7 +867,9 @@ mod tests {
         o.set("rate.aq_max_offset", 6.);
         o.set("persist.reuse", 1.);
         let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
-        let mut analyzer = nc_analysis::Analyzer::new(128, 64, nc_dsp::Dsp::new()).unwrap();
+        let mut analyzer = nc_analysis::SourceChain::new(
+            nc_analysis::Analyzer::new(128, 64, nc_dsp::Dsp::new()).unwrap(),
+        );
         let mut p0 = nc_common::Picture::new(128, 64, 128).unwrap();
         let mut p1 = nc_common::Picture::new(128, 64, 128).unwrap();
         for y in 0..64 {
@@ -1109,13 +883,13 @@ mod tests {
                 };
             }
         }
-        let _ = analyzer.analyze(&p0);
-        let f1 = analyzer.analyze(&p1);
+        let _ = analyzer.analyze(&p0).unwrap();
+        let f1 = analyzer.analyze(&p1).unwrap();
         // High camera motion shuts it off cleanly.
-        aq.apply_periodic_key_aq(&f1.pre, &f1.still, 4.0, 10.0);
+        aq.apply_periodic_key_aq(f1.pre(), f1.scene().still().unwrap(), 4.0, 10.0);
         assert!(!aq.active());
         // Still camera sharpens persistent left half and caps right-half coarsening <= +2.0.
-        aq.apply_periodic_key_aq(&f1.pre, &f1.still, 4.0, 0.0);
+        aq.apply_periodic_key_aq(f1.pre(), f1.scene().still().unwrap(), 4.0, 0.0);
         let left = aq.offset_qp(&Block::square(0, 0, 3));
         let right = aq.offset_qp(&Block::square(80, 0, 3));
         assert!(

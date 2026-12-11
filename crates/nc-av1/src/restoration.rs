@@ -97,8 +97,6 @@ pub(crate) struct SearchSettings {
     pub luma_reach: usize,
     /// Whether chroma planes are searched.
     pub chroma: bool,
-    /// The unit size, or `None` to choose it per frame.
-    pub unit_size: Option<usize>,
     /// Statistics take every `row_step`th row.
     pub row_step: usize,
     /// Passes of ±1 refinement of each quantized tap.
@@ -736,8 +734,7 @@ fn plane_stats(
         if first >= band_rows.end {
             continue;
         }
-        let area = source.fetch_rows(band);
-        let target_plane = area.plane(index);
+        let target_plane = source.fetch_plane_rows(index, band);
         for y in (first..band_rows.end).step_by(row_step) {
             for (r, row) in window_rows.iter_mut().enumerate() {
                 let source_row = &recon.row((y + r).saturating_sub(reach).min(height - 1))[..width];
@@ -934,10 +931,8 @@ pub(crate) fn search(
     } else {
         &[PlaneIndex::Y]
     };
-    let sizes: &[usize] = match &settings.unit_size {
-        Some(size) => std::slice::from_ref(size),
-        None => &UNIT_SIZES,
-    };
+    // The unit size is chosen per frame among every size.
+    let sizes: &[usize] = &UNIT_SIZES;
     // Units are the same number of samples in every plane (`lr_uv_shift`
     // = 0), so the smallest searched size is every plane's cell.
     let cell = sizes[0];
@@ -1039,11 +1034,10 @@ mod tests {
         (source, recon)
     }
 
-    fn settings(luma_reach: usize, unit_size: Option<usize>) -> SearchSettings {
+    fn settings(luma_reach: usize) -> SearchSettings {
         SearchSettings {
             luma_reach,
             chroma: true,
-            unit_size,
             row_step: 1,
             refine_passes: 1,
             lambda: 20.0,
@@ -1060,7 +1054,7 @@ mod tests {
             let dsp = Dsp::new();
             let frame = search(
                 &dsp,
-                &settings(reach, None),
+                &settings(reach),
                 (
                     &mut SourceFetch::whole(nc_common::Source::from(&source)),
                     &recon,

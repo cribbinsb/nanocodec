@@ -1,5 +1,5 @@
-//! Pixel helpers of the block coder: block windows and views, copies in and
-//! out of blocks, chroma transfers, and the distortion sums.
+//! Pixel helpers of the block coder: block windows and views, stores into
+//! the picture, chroma transfers, and the distortion sums.
 
 use super::{CHROMA, Coded, LUMA};
 use crate::cfl;
@@ -63,25 +63,6 @@ pub(super) fn store_block(
     }
 }
 
-/// Copy a `tx`×`tx` raster into a block raster of side `side` at `offset`.
-pub(crate) fn copy_into_block(
-    dsp: &Dsp,
-    block: &mut [u8],
-    side: usize,
-    (ox, oy): (usize, usize),
-    tx: usize,
-    samples: &[u8],
-) {
-    dsp.block_copies().copy_rect(
-        samples,
-        tx,
-        &mut block[oy * side + ox..],
-        side,
-        (tx, samples.len() / tx),
-        false,
-    );
-}
-
 /// A square raster (`samples.len()` a square) as a view.
 pub(super) fn square_view(samples: &[u8]) -> PlaneView<'_> {
     let side = samples.len().isqrt();
@@ -115,20 +96,6 @@ pub(super) fn block_window_mut(
         .expect("windows lie inside the block")
 }
 
-/// Copy a `tx`×`tx` window at `offset` out of a block raster of side `side`.
-pub(super) fn copy_from_block(
-    dsp: &Dsp,
-    block: &[u8],
-    side: usize,
-    (ox, oy): (usize, usize),
-    tx: usize,
-    out: &mut [u8],
-) {
-    let h = out.len() / tx;
-    dsp.block_copies()
-        .copy_rect(&block[oy * side + ox..], side, out, tx, (tx, h), false);
-}
-
 /// Squared error of a `side`×`side` raster against `plane` of `source` at `(x, y)`.
 pub(super) fn sse(
     dsp: &Dsp,
@@ -144,7 +111,37 @@ pub(super) fn sse(
     u64::from(dsp.variance(size, &source, &samples).sse)
 }
 
-/// Squared error of the prediction alone (the skipped block), per plane.
+/// A prediction's error in each plane, as the prediction search measured
+/// it: every plane's squared error and, from the same variance pass, each
+/// chroma plane's signed residual sum. With both, the coder's texture test
+/// settles most chroma residuals without reading their samples again
+/// (`nc_encoder::residual_quantises_to_zero_known`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PredictionError {
+    /// Squared error per plane.
+    pub sse: [u64; 3],
+    /// Signed residual sum of U and V.
+    pub chroma_sum: [i32; 2],
+}
+
+impl PredictionError {
+    /// Plane `plane`'s squared error, with its sum where measured (chroma).
+    pub(super) fn of(&self, plane: usize) -> (u64, Option<i32>) {
+        let sum = (plane != LUMA).then(|| self.chroma_sum[plane - 1]);
+        (self.sse[plane], sum)
+    }
+}
+
+impl core::ops::Index<usize> for PredictionError {
+    type Output = u64;
+
+    fn index(&self, plane: usize) -> &u64 {
+        &self.sse[plane]
+    }
+}
+
+/// Error of the prediction alone (the skipped block), per plane; luma's
+/// squared error is `known_luma_sse` where the caller already has it.
 pub(super) fn prediction_distortion(
     dsp: &Dsp,
     source: &Source<'_>,
@@ -152,22 +149,23 @@ pub(super) fn prediction_distortion(
     size: usize,
     prediction: &[Vec<u8>; 3],
     known_luma_sse: Option<u64>,
-) -> [u64; 3] {
-    std::array::from_fn(|plane| {
-        if plane == LUMA
-            && let Some(sse) = known_luma_sse
-        {
-            return sse;
-        }
-        sse(
-            dsp,
-            source,
-            PlaneIndex::ALL[plane],
-            plane_origin(plane, (x, y)),
-            size >> usize::from(plane != 0),
-            &prediction[plane],
-        )
-    })
+) -> PredictionError {
+    let measure = |plane: usize| {
+        let side = size >> usize::from(plane != 0);
+        let block = BlockSize::new(side, side).expect("square block sizes are kernel sizes");
+        let (px, py) = plane_origin(plane, (x, y));
+        let source = source
+            .plane(PlaneIndex::ALL[plane])
+            .block(px, py, side, side);
+        let samples = PlaneView::new(&prediction[plane], side, side, side).expect("square raster");
+        dsp.variance(block, &source, &samples)
+    };
+    let luma = known_luma_sse.unwrap_or_else(|| u64::from(measure(LUMA).sse));
+    let [u, v] = CHROMA.map(measure);
+    PredictionError {
+        sse: [luma, u64::from(u.sse), u64::from(v.sse)],
+        chroma_sum: [u.sum, v.sum],
+    }
 }
 
 /// The squared error of the implicit chroma-from-luma prediction of
@@ -214,8 +212,8 @@ pub(super) fn transfer_chroma_pixels(coded: &mut Coded, chroma: &mut Coded) {
     }
 }
 
-/// Give the chosen layout its chroma scratch. If the trial only estimated
-/// distortion, final coding reconstructs the chroma after the skip decision.
+/// Give the chosen layout its chroma scratch: the reconstructed samples and
+/// the forward transforms a final trellis coding reuses.
 pub(super) fn transfer_chroma_reconstruction(coded: &mut Coded, chroma: &mut Coded) {
     transfer_chroma_pixels(coded, chroma);
     for plane in CHROMA {
@@ -224,6 +222,5 @@ pub(super) fn transfer_chroma_reconstruction(coded: &mut Coded, chroma: &mut Cod
             &mut coded.coefficients[plane],
             &mut chroma.coefficients[plane],
         );
-        coded.estimated[plane] = chroma.estimated[plane].take();
     }
 }

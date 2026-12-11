@@ -16,8 +16,8 @@
 
 use core::arch::aarch64::{
     int16x8_t, uint8x8_t, uint8x16_t, uint16x4_t, uint16x8_t, vabal_u8, vabdq_u8, vabsq_s16,
-    vaddlvq_u16, vaddq_s16, vaddq_u16, vaddv_u16, vaddvq_u16, vaddvq_u32, vand_u16, vbslq_u32,
-    vcle_u16, vcltq_u16, vcombine_s16, vcreate_u8, vcreate_u16, vdup_n_u16, vdupq_n_u8,
+    vaddlvq_u16, vaddq_s16, vaddq_u16, vaddv_u16, vaddvq_u16, vaddvq_u32, vaddw_u8, vand_u16,
+    vbslq_u32, vcle_u16, vcltq_u16, vcombine_s16, vcreate_u8, vcreate_u16, vdup_n_u16, vdupq_n_u8,
     vdupq_n_u16, vdupq_n_u32, vextq_u32, vget_low_s16, vget_low_u16, vgetq_lane_u32, vld1_u8,
     vld1q_u8, vld1q_u16, vld1q_u32, vmaxv_u16, vminq_u16, vmovl_high_s16, vmovl_s16, vpadalq_u8,
     vpadalq_u16, vpaddlq_u16, vpaddq_u16, vpmaxq_u16, vreinterpretq_s16_u16, vreinterpretq_u16_s16,
@@ -29,10 +29,10 @@ use super::{
     BlockPair, GRID_SMALL_BLOCKS, GridBest, GridCosts, MacroblockSad, PairwiseU16, PixelFns,
     ac_energy_8x8, normalise_satd_4x4, normalise_satd_8x8,
 };
+use core::arch::aarch64::{vabd_u8, vmaxq_u16, vmovl_u8, vpadal_u8, vpadd_u16};
 use core::arch::aarch64::{
     vaddq_u8, vbslq_u16, vqtbx1q_u8, vreinterpretq_u8_u16, vst1q_u8, vzip1q_u16, vzip2q_u16,
 };
-use core::arch::aarch64::{vaddw_u8, vmovl_u8};
 
 /// The NEON kernel table. NEON is always available on `AArch64`.
 pub(crate) fn pixel_fns() -> PixelFns {
@@ -52,6 +52,8 @@ pub(crate) fn pixel_fns() -> PixelFns {
             sad_x4_wide::<64>,
         ],
         sad_quads_8x8_row,
+        sad_8x8_row,
+        sad_quad_max_8x8_row: [sad_quad_max_8x8_row::<false>, sad_quad_max_8x8_row::<true>],
         sad_4x4_macroblock,
         macroblock_sad: Some(macroblock_sad),
         sad_scan_16x16_even_rows,
@@ -64,6 +66,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         satd_8x8_quads: None,
         ac_energy_8x8: ac_energy_8x8_tiles,
         hadamard_8x8: hadamard_8x8_tiles,
+        half_hadamard_row_peaks: super::hadamard_peaks::neon::row_peaks,
     };
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         use super::neon_dotprod as dot;
@@ -315,6 +318,147 @@ unsafe fn sad_quads_8x8_row(
         // SAFETY: the last block lies inside the row in both slices.
         out[last] =
             unsafe { sad_quads_8x8(&src[8 * last..], src_stride, &rf[8 * last..], ref_stride) };
+    }
+}
+
+/// SADs of the 8x8 blocks along a row, four blocks per pair of 16-byte
+/// loads: pair sums of each row's absolute differences put a block's row
+/// in four u16 lanes (eight rows: at most 4080 a lane); two pairwise adds
+/// leave one lane a block (at most 16320).
+#[target_feature(enable = "neon")]
+unsafe fn sad_8x8_row(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    out: &mut [u16],
+) {
+    let (groups, tail) = out.as_chunks_mut::<4>();
+    for (g, sads) in groups.iter_mut().enumerate() {
+        let column = 32 * g;
+        let mut halves = [vdupq_n_u16(0); 2];
+        for y in 0..8 {
+            for (h, half) in halves.iter_mut().enumerate() {
+                let at = column + 16 * h;
+                // SAFETY: four adjacent 8x8 blocks cover 32 bytes of every
+                // row in both slices (kernel contract).
+                let (a, b) = unsafe {
+                    (
+                        vld1q_u8(src.as_ptr().add(at + y * src_stride)),
+                        vld1q_u8(rf.as_ptr().add(at + y * ref_stride)),
+                    )
+                };
+                *half = vpadalq_u8(*half, vabdq_u8(a, b));
+            }
+        }
+        let pairs = vpaddq_u16(halves[0], halves[1]);
+        let blocks = vpaddq_u16(pairs, pairs);
+        // SAFETY: the four u16 SADs are 8 writable bytes.
+        unsafe { vst1_u16(sads.as_mut_ptr(), vget_low_u16(blocks)) };
+    }
+    for (i, sad) in tail.iter_mut().enumerate() {
+        let column = 32 * groups.len() + 8 * i;
+        let mut lanes = vdupq_n_u16(0);
+        for y in 0..8 {
+            // SAFETY: block i of the tail covers 8 bytes of every row in
+            // both slices (kernel contract).
+            let (a, b) = unsafe {
+                (
+                    vld1_u8(src.as_ptr().add(column + y * src_stride)),
+                    vld1_u8(rf.as_ptr().add(column + y * ref_stride)),
+                )
+            };
+            lanes = vabal_u8(lanes, a, b);
+        }
+        *sad = vaddvq_u16(lanes);
+    }
+}
+
+/// [`sad_8x8_row`] split at each block's 4x4 quadrants: the SADs, the
+/// largest quadrant SAD of each block, and with `SUMS` each reference
+/// block's sample sum. The row kernel's pair sums accumulate rows 0-3 and
+/// 4-7 apart (four rows: at most 2040 a lane), so one pairwise add per
+/// half gives every quadrant (at most 4080): no instruction a row more
+/// than [`sad_8x8_row`], a few at the end.
+#[target_feature(enable = "neon")]
+unsafe fn sad_quad_max_8x8_row<const SUMS: bool>(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    sads: &mut [u16],
+    quad_max: &mut [u16],
+    ref_sums: &mut [u16],
+) {
+    let (groups, tail) = sads.as_chunks_mut::<4>();
+    let (max_groups, max_tail) = quad_max.as_chunks_mut::<4>();
+    for (g, (sads, maxes)) in groups.iter_mut().zip(max_groups).enumerate() {
+        let column = 32 * g;
+        // [rows 0-3, rows 4-7] x [blocks 0-1, blocks 2-3].
+        let mut halves = [[vdupq_n_u16(0); 2]; 2];
+        let mut sum_halves = [vdupq_n_u16(0); 2];
+        for y in 0..8 {
+            for (h, sum_half) in sum_halves.iter_mut().enumerate() {
+                let at = column + 16 * h;
+                // SAFETY: four adjacent 8x8 blocks cover 32 bytes of every
+                // row in both slices (kernel contract).
+                let (a, b) = unsafe {
+                    (
+                        vld1q_u8(src.as_ptr().add(at + y * src_stride)),
+                        vld1q_u8(rf.as_ptr().add(at + y * ref_stride)),
+                    )
+                };
+                let half = &mut halves[y / 4][h];
+                *half = vpadalq_u8(*half, vabdq_u8(a, b));
+                if SUMS {
+                    *sum_half = vpadalq_u8(*sum_half, b);
+                }
+            }
+        }
+        // Per half: [block 0 left, 0 right, 1 left, 1 right, 2 left, ...].
+        let [top, bottom] = halves.map(|[low, high]| vpaddq_u16(low, high));
+        let total = vaddq_u16(top, bottom);
+        let max = vmaxq_u16(top, bottom);
+        // SAFETY: the four u16 SADs and the four u16 maxima are 8 writable
+        // bytes each.
+        unsafe {
+            vst1_u16(sads.as_mut_ptr(), vget_low_u16(vpaddq_u16(total, total)));
+            vst1_u16(maxes.as_mut_ptr(), vget_low_u16(vpmaxq_u16(max, max)));
+        }
+        if SUMS {
+            let pairs = vpaddq_u16(sum_halves[0], sum_halves[1]);
+            let out = &mut ref_sums[4 * g..4 * g + 4];
+            // SAFETY: `out` is four writable u16s.
+            unsafe { vst1_u16(out.as_mut_ptr(), vget_low_u16(vpaddq_u16(pairs, pairs))) };
+        }
+    }
+    for (i, (sad, max)) in tail.iter_mut().zip(max_tail).enumerate() {
+        let block = groups.len() * 4 + i;
+        let column = 8 * block;
+        // [rows 0-3, rows 4-7]: pair sums of the block's eight columns.
+        let mut halves = [vdup_n_u16(0); 2];
+        let mut sum_lanes = vdupq_n_u16(0);
+        for y in 0..8 {
+            // SAFETY: block i of the tail covers 8 bytes of every row in
+            // both slices (kernel contract).
+            let (a, b) = unsafe {
+                (
+                    vld1_u8(src.as_ptr().add(column + y * src_stride)),
+                    vld1_u8(rf.as_ptr().add(column + y * ref_stride)),
+                )
+            };
+            halves[y / 4] = vpadal_u8(halves[y / 4], vabd_u8(a, b));
+            if SUMS {
+                sum_lanes = vaddw_u8(sum_lanes, b);
+            }
+        }
+        // [top left, top right, bottom left, bottom right].
+        let quads = vpadd_u16(halves[0], halves[1]);
+        *sad = vaddv_u16(quads);
+        *max = vmaxv_u16(quads);
+        if SUMS {
+            ref_sums[block] = vaddvq_u16(sum_lanes);
+        }
     }
 }
 

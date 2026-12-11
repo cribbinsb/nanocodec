@@ -36,8 +36,8 @@ use crate::transform::MAX_COEFFS;
 use block_qp::BlockQp;
 use inter_coding::EarlyMergeHint;
 use nc_common::{Picture, PlaneIndex};
+use nc_encoder::IntraGate;
 use nc_encoder::chroma_policy::ChromaPolicy;
-use nc_encoder::{ChromaRamp, IntraGate};
 use quantization::{DefaultScaling, FrameQuantization};
 use references::{BSchedule, L1Amvp, PredictorCache};
 use residual::TrellisQuant;
@@ -68,7 +68,6 @@ mod inter_coding;
 mod inter_tree;
 mod intra;
 mod key_cost;
-mod leaf_alternatives;
 mod loop_filter;
 mod node_trial;
 mod quantization;
@@ -86,41 +85,15 @@ const MAX_INTER_TRANSFORM_DEPTH: u8 = 2;
 const CTU_SAMPLES: usize = 1 << (2 * LOG2_CTB);
 /// Largest leaf CU: the CTU.
 const MAX_BLOCK_LOG2: u8 = LOG2_CTB as u8;
-/// HEVC's rate model: the shared QP calibration, plus the start-up
-/// lookahead's first-key cap (`rate.first_key_lookahead`) of 0.5 buffers
-/// under camera motion, looser than H.264's 0.3. `J_real` TRAIN, 150 f, vs
-/// off: 0.5 -0.1% (pan -0.6%, worst-1% Y -0.5%, no clip worse); 0.3 -0.1%
-/// with 5 of 18 clips worse at low rate (texture +0.2%).
-///
-/// QP cadence 1.2x the engine's, re-tuned once MS-SSIM was scored on every
-/// frame instead of every 4th (which saw mostly base frames). `J_real`
-/// (k 0.1) vs 1.0: TRAIN 18 clips -1.9%, VAL 11 clips -1.1%, held-out
-/// (`broad_independent_v1`, 13 clips, every class) -0.3%, no guard; 1.4
-/// gains more on the mean but trips worst-1% VMAF (+8% proxy-6:
-/// `static_cam22` +27%), 0.5 WORSE (+6%). HEVC Fast (k 0.6): TRAIN -1.3%,
-/// VAL -1.1%; the old hevc-better preset: TRAIN -0.1%, VAL -0.6%. Both VALs sit on the
-/// worst-1% VMAF guard (+2.0 / +2.1%): the stronger cadence's coarser leaf
-/// windows (`lowlight_pp22_049`, `pan_bdd_00cef86b` +7%), with 8 of 11 clips
-/// better on the mean and no flicker or pulse change; adopted. Long GOP
-/// (900 f, one key): chirla, crowd and pan within -0.01..+0.21 dB Y per
-/// third.
+/// QP range of 8-bit HEVC.
+/// HEVC's rate model: the shared QP calibration, with HEVC's first-key prior
+/// (2026-11-30, docs/analysis/key-size-regression-2026-11-30.md section 6; restored as
+/// `rate.first_key_prior`'s calibration 2026-12-10, docs/handoff/key-frame-size.md): 0.08 x the first key's median
+/// spend of its plan at R2's 12-frame cap, 0.78 (30 history clips x 4 CBR rates, medium).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
-    // The first key's prior (2026-11-30): 0.08 x the first key's median spend of its plan,
-    // 0.78 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
-    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
     first_key_bits_per_pixel: 0.062,
-    cadence_scale: 1.2,
-    first_key_lookahead: 0.5,
-    first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
-        weights: [
-            0.640_684, 0.926_629, 0.12901, 0.476_181, 0.152_473, -0.77976, 0.420_794, 0.455_062,
-            0.398_692,
-        ],
-        fast_bias: 0.000_763,
-    }),
     ..nc_encoder::RateModel::QP
 };
-/// QP range of 8-bit HEVC.
 const QP_MIN: u32 = 0;
 const QP_MAX: u32 = 51;
 /// Lagrange multiplier at QP 12 in squared-error units per bit; it doubles
@@ -164,7 +137,6 @@ fn sao_components_of(params: &HevcParams) -> sao::Components {
         chroma: params.sao_chroma >= 0.5,
         luma_lambda_scale: f64::from(params.sao_luma_lambda_scale),
         stats_row_step: params.sao_stats_row_step.round() as usize,
-        skip_unchanged: params.sao_skip_unchanged >= 0.5,
         search: sao::TypeSearch {
             band: params.sao_band >= 0.5,
             interval: params.sao_search_interval.round().max(1.0) as u64,
@@ -189,9 +161,8 @@ fn inter_slice_of(params: &nc_encoder::ParamOverrides) -> SliceKind {
     }
 }
 
-/// The staged (AV1-butterfly) passes of the 16- and 32-point forwards:
-/// rows (`hevc.fast_forward16`, `hevc.fast_forward32`) and, on top of the
-/// 32-point rows, columns (`hevc.fast_forward32_columns`); and whether the
+/// The staged (AV1-butterfly) row passes of the 16- and 32-point forwards
+/// (`hevc.fast_forward16`, `hevc.fast_forward32`); and whether the
 /// exact column pass skips proven-zero column groups
 /// (`hevc.forward_zero_columns`, [`HevcForwardMode::zero_columns`]); and
 /// which sizes keep only their low frequencies on inter residuals
@@ -213,23 +184,19 @@ impl FastForward {
             low_frequencies: false,
         };
         Self {
-            // No 16-point column lever: see `fast_forward32_columns`.
-            mode16: mode(Self::staging_of(params.fast_forward16, 0.0)),
-            mode32: mode(Self::staging_of(
-                params.fast_forward32,
-                params.fast_forward32_columns,
-            )),
+            mode16: mode(Self::staging_of(params.fast_forward16)),
+            mode32: mode(Self::staging_of(params.fast_forward32)),
             partial16: params.partial_forward >= 1.5,
             partial32: params.partial_forward >= 0.5,
         }
     }
 
-    /// From the rows and columns levers of one size.
-    fn staging_of(rows: f32, columns: f32) -> HevcForwardStaging {
-        match (rows >= 0.5, columns >= 0.5) {
-            (false, _) => HevcForwardStaging::Exact,
-            (true, false) => HevcForwardStaging::Rows,
-            (true, true) => HevcForwardStaging::RowsAndColumns,
+    /// From the rows lever of one size.
+    fn staging_of(rows: f32) -> HevcForwardStaging {
+        if rows >= 0.5 {
+            HevcForwardStaging::Rows
+        } else {
+            HevcForwardStaging::Exact
         }
     }
 
@@ -286,7 +253,7 @@ pub struct HevcBackend {
     /// Whether the current key frame is an IDR picture.
     idr: bool,
     frame_index: u64,
-    /// Intra-refresh window of the current frame (`CodecBackend::set_refresh`).
+    /// Intra-refresh window of the current frame (`nc_encoder::FrameContext::refresh`).
     refresh: Option<RefreshWindow>,
     scans: Scans,
     /// Context states used for rate estimates during decisions (the slice's
@@ -317,6 +284,10 @@ pub struct HevcBackend {
     /// The engine's usage gate for this frame's SAO statistics
     /// (`filter.usage_*`, `nc_encoder::UsageGate`).
     sao_usage: Option<nc_encoder::UsageGate>,
+    /// Whether anything reads this picture once filtered
+    /// (`CodecBackend::set_picture_use`): an unread one is deblocked and its
+    /// SAO decided from the deblocked samples as usual, but not applied.
+    picture_use: nc_encoder::PictureUse,
     grid: Grid,
     /// Each reference slot's motion: the collocated motion for TMVP.
     motion: MotionStore,
@@ -380,9 +351,6 @@ pub struct HevcBackend {
     /// Inter prediction of the current CU, per plane (allocated once).
     inter_pred: [Vec<u8>; 3],
     cached_luma: Option<CachedLuma>,
-    /// The luma modes of the key-frame CU last asked about by
-    /// [`CodecBackend::intra_alternatives`], the mode search's choice first.
-    key_luma_ranking: Option<(Block, Vec<(u8, f32)>)>,
     early_merge_lambdas: f32,
     /// How P-frame intra CUs choose their luma mode
     /// (`hevc.coarse_inter_intra`, `hevc.inter_intra_dc_only`).
@@ -394,6 +362,9 @@ pub struct HevcBackend {
     /// The CU `try_static_skip` accepted: the next `encode_block` codes it
     /// with no residual.
     still_skipped: Option<(usize, usize)>,
+    /// What the CU last recorded was coded as (`CodecBackend::kept_leaf`),
+    /// by position.
+    kept_leaf: Option<((usize, usize), nc_encoder::KeptLeaf)>,
     /// The encoder information SEI RBSP written after every IRAP
     /// picture's parameter sets (`CodecBackend::set_encoder_info`).
     encoder_info: Option<Vec<u8>>,
@@ -434,7 +405,7 @@ pub struct HevcBackend {
     /// The engine's whole-CU pricing trial in progress (`cu_trial.rs`).
     cu_trial: cu_trial::CuTrial,
     /// The partition search's open node trials (`backend/node_trial.rs`).
-    node_trials: node_trial::NodeTrials,
+    node_trials: nc_encoder::snapshot_trials::NodeTrials<coded_snapshot::CodedSnapshot>,
     /// The luma mode search of intra CUs coded in a pricing trial
     /// (`hevc.trial_full_intra`: the full one), or `None` to keep the
     /// P-frame search.
@@ -442,9 +413,6 @@ pub struct HevcBackend {
     /// `hevc.intra_rd_candidates`: luma modes of the full intra search
     /// priced by transform cost (1: the SATD-best is taken).
     intra_rd_candidates: usize,
-    /// The staged intra decision's first cut (`decision.intra_stage_*`):
-    /// where on, it replaces `intra_rd_candidates`.
-    intra_stage: nc_encoder::IntraStage,
     /// Shared quantizer gates (`gate.partial_transform_min_quantizer`).
     gates: nc_encoder::GateParams,
 }
@@ -477,7 +445,6 @@ impl BlockSettings {
             tools: CodingTools {
                 inter_tu_split: light.inter_tu_split && regular.inter_tu_split,
                 inter_tu_split_spread: light.inter_tu_split_spread,
-                inter_tu_split_min_cost: light.inter_tu_split_min_cost,
                 intra_nxn: light.intra_nxn.open_if(regular.intra_nxn.is_open()),
                 ..*regular
             },
@@ -541,9 +508,7 @@ enum InterIntraSearch {
     Coarse,
     /// DC (the mode the engine's intra test priced), no search or trials,
     /// for CUs up to `2^max_log2`; larger CUs search as [`Self::Coarse`].
-    /// With `smooth` (`hevc.inter_intra_smooth`) the CUs up to that size
-    /// take planar or DC, the cheaper by SATD, otherwise as DC.
-    DcOnly { max_log2: u8, smooth: bool },
+    DcOnly { max_log2: u8 },
 }
 
 impl InterIntraSearch {
@@ -560,7 +525,6 @@ impl InterIntraSearch {
         if params.inter_intra_dc_only >= 0.5 {
             Self::DcOnly {
                 max_log2: params.inter_intra_dc_only_max_log2.round() as u8,
-                smooth: params.inter_intra_smooth >= 0.5,
             }
         } else if params.coarse_inter_intra >= 0.5 {
             Self::Coarse
@@ -588,7 +552,6 @@ struct CodingTools {
     /// `hevc.inter_tu_split` and its spread gate.
     inter_tu_split: bool,
     inter_tu_split_spread: f32,
-    inter_tu_split_min_cost: f32,
 }
 
 impl CodingTools {
@@ -605,7 +568,6 @@ impl CodingTools {
             intra_tu_split_min_cost: params.intra_tu_split_min_cost,
             inter_tu_split: params.inter_tu_split >= 0.5,
             inter_tu_split_spread: params.inter_tu_split_spread,
-            inter_tu_split_min_cost: params.inter_tu_split_min_cost,
         }
     }
 }
@@ -613,12 +575,6 @@ impl CodingTools {
 /// Working buffers of [`HevcBackend::code_residual`].
 #[derive(Debug)]
 struct Scratch {
-    /// The luma prediction the smooth P-frame intra choice
-    /// (`hevc.inter_intra_smooth`) built for the first transform block of
-    /// its CU, at `(x, y, n)` with `mode`: that block's coding takes it
-    /// instead of gathering the references and predicting again.
-    smooth_prediction: Option<((usize, usize, usize), u8)>,
-    smooth_samples: Box<[u8; MAX_COEFFS]>,
     residual: Box<[i16; MAX_COEFFS]>,
     levels: Box<[i16; MAX_COEFFS]>,
     coeffs: Box<[i16; MAX_COEFFS]>,
@@ -629,8 +585,6 @@ struct Scratch {
 impl Default for Scratch {
     fn default() -> Self {
         Self {
-            smooth_prediction: None,
-            smooth_samples: Box::new([0; MAX_COEFFS]),
             residual: Box::new([0; MAX_COEFFS]),
             levels: Box::new([0; MAX_COEFFS]),
             coeffs: Box::new([0; MAX_COEFFS]),
@@ -659,18 +613,6 @@ nc_encoder::param_group! {
         // per-class loss), so -6 is not the default.
         chroma_qp_offset: -3.0, [-12.0, 12.0],
             "pps_cb/cr_qp_offset: higher spends fewer bits on chroma, more on luma",
-        // As AV1's, VP9's and AV2's (`nc_encoder::coarse_chroma_extra`): the finer
-        // chroma offset fades out at fine quantisers, where it cost the
-        // direct loop at high rates. Off (0): not adopted, 2026-11-28,
-        // HEVC Medium 26..34: loop -5.4 % BD at 4-9 Mbit/s, but pool quick
-        // L1 J +1.21 %; 14..22 +0.15 % (docs/analysis/
-        // rate-scaling-audit-2026-11-28.md section 9).
-        chroma_qp_offset_coarse: 0.0, [-12.0, 0.0],
-            "extra chroma QP offset reached at hevc.chroma_qp_offset_coarse_end, ramped linearly from zero at hevc.chroma_qp_offset_coarse_start (slice_cb/cr_qp_offset; 0 off): with hevc.chroma_qp_offset 0, chroma is finer only at coarse QPs",
-        chroma_qp_offset_coarse_start: 26.0, [0.0, 51.0],
-            "picture QP at which hevc.chroma_qp_offset_coarse starts to apply",
-        chroma_qp_offset_coarse_end: 34.0, [1.0, 51.0],
-            "picture QP from which the whole hevc.chroma_qp_offset_coarse applies",
         intra_rounding: INTRA_ROUNDING_512THS as f32, [0.0, 256.0],
             "intra quantiser rounding offset (1/512 step, HM 171): lower widens the dead zone",
         inter_rounding: INTER_ROUNDING_512THS as f32, [0.0, 256.0],
@@ -704,11 +646,6 @@ nc_encoder::param_group! {
         // +0.51% / +0.75% vs 2 for -2.7% instructions (crowd09 / city): J = -1.0.
         sao_stats_row_step: 4.0, [1.0, 4.0],
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
-        // A Fast lever (default off, streams unchanged). Fast P instructions
-        // (callgrind, 13 f): lowlight_city_night QP 43 -8.4%, bodycam_bc1
-        // QP 47 -2.5%, crowd09 QP 47 -2.8%; bytes at the same QP within 0.04%.
-        sao_skip_unchanged: 0.0, [0.0, 1.0],
-            "1 switches SAO off without statistics in P-frame CTBs whose CUs are all skipped (they copy already filtered samples): faster",
         // Off: VC-1K 6 (fixed QP, 150 f) J -0.0 [-0.3, +0.3] for +2.6%
         // instructions (band statistics; KristenAndSara 720p QP 38).
         sao_band: 0.0, [0.0, 1.0],
@@ -719,10 +656,6 @@ nc_encoder::param_group! {
             "SAO types are searched on key pictures and every Nth picture (by POC), reused with re-derived offsets in between: higher is faster, coarser SAO",
         sao_luma_lambda_scale: 1.0, [0.25, 16.0],
             "λ multiple for luma SAO decisions: higher applies fewer luma offsets (less smoothing)",
-        deblock_beta_offset: 0.0, [-6.0, 6.0],
-            "pps_beta_offset_div2: higher treats more edges as blocking (more filtering)",
-        deblock_tc_offset: 0.0, [-6.0, 6.0],
-            "pps_tc_offset_div2: higher allows larger deblocking corrections",
         /// A speed lever for the Pareto search: the deblocking filter is
         /// about 6% of HEVC P-frame instructions (crowd09, QP 42). Off, P
         /// slices override the PPS (`deblocking_filter_override_flag`,
@@ -748,15 +681,6 @@ nc_encoder::param_group! {
             "encoder-only staged16-point row approximation retaining column zero bound",
         fast_forward32: 1.0, [0.0, 1.0],
             "encoder-only staged32-point row approximation retaining column zero bound",
-        // Staged 32-point columns on top of staged rows (needs the rows
-        // lever on): relative coefficient error 1.0% against 0.73% for rows
-        // alone (codec_txfm tests); the 2-D DC stays exact. Jetson
-        // (crowd 720p HEVC Fast QP 47): staged32_bounded 2.69% -> 1.72% of
-        // cycles. Staged 16-point columns saved nothing there (6.46% ->
-        // 6.56%), so they have no lever. Default off (byte-identical)
-        // until screened.
-        fast_forward32_columns: 0.0, [0.0, 1.0],
-            "encoder-only staged32-point column approximation on top of staged rows",
         // Skip the exact column pass's 8-column groups the bound proves
         // all quantise to zero, writing zero coefficients (levels unchanged;
         // sign hiding and the trellis see zeros there). Applies with staged
@@ -801,11 +725,6 @@ nc_encoder::param_group! {
         // 1 by default (SATD decides alone).
         intra_rd_candidates: 1.0, [1.0, 8.0],
             "luma modes of the full intra search (key frames) whose first transform block is transformed, plainly quantised and priced by CABAC bits plus coefficient-domain error before one is chosen; 1 takes the SATD-best: higher is slower, better intra",
-        // The engine's smooth set for P-frame intra
-        // (`IntraModeSet::Smooth`): most P-frame intra CUs repair brightness
-        // changes and occlusions, where planar does most of the work.
-        inter_intra_smooth: 0.0, [0.0, 1.0],
-            "with hevc.inter_intra_dc_only, 1 codes those P-frame intra CUs with planar or DC, the cheaper by SATD + sqrt(lambda) mode bits, otherwise as DC only (no trials, inter fallback unconditional): finer than DC alone at about its cost",
         key_intra_coarse: 0.0, [0.0, 1.0],
             "1 gives key-frame intra CUs the coarse P-frame mode search (planar, DC, pure horizontal/vertical, MPMs): faster key frames, coarser intra",
         inter_intra_dc_only: 0.0, [0.0, 1.0],
@@ -823,8 +742,6 @@ nc_encoder::param_group! {
             "inter residual L1 zero-bound multiplier before transform: 1 exact, higher skips near-zero detail for speed; intra unchanged",
         shave_gap: 8.0, [0.0, 16.0],
             "drop trailing ±1 levels that are at least this many scan positions past the previous level (SVT shave_coeff; 0 off): lower drops more",
-        key_qp_offset_delta: 0.0, [-6.0, 6.0],
-            "added to the intra-period-derived key-frame QP offset: higher spends more on key frames",
         // Intra and inter coding tools (`backend/intra.rs`,
         // `backend/inter_tree.rs`, `backend/key_cost.rs`); measurements in
         // docs/handoff/hevc.md.
@@ -853,10 +770,6 @@ nc_encoder::param_group! {
         // (crowd09 / bc1, QP 42); homes390 -0.6% / -0.1%. HEVC Fast keeps 0.
         inter_tu_split: 1.0, [0.0, 1.0],
             "1 decides every inter CU's transform tree by rate-distortion trials (down to 8x8): better residual coding, more transform work",
-        // A gate at 1 λ/sample removes most of the gain (crowd09 QP 37: P
-        // +0.018 dB vs +0.150 dB ungated) for P instructions +4.5% vs +12%.
-        inter_tu_split_min_cost: 0.0, [0.0, 64.0],
-            "an inter transform split is tried only when the unsplit block costs more than this many λ per sample: higher is faster",
         inter_tu_split_spread: 2.0, [1.0, 4.0],
             "an inter transform split is tried only when the luma residual's largest quadrant holds at least this fraction x 1/4 of its energy: higher is faster",
     }
@@ -866,75 +779,11 @@ nc_encoder::param_group! {
 /// ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with its measured reason. Kept in
 /// this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
-    // MC-confidence QP concentration on cadence base frames (e26b2447d), on
-    // R2 and the start-up scaling: medium dJ -0.30 %, dCPU +1.45 / +1.49 %,
-    // score -0.15 [-0.74, +0.49] / -0.14 [-0.74, +0.49]; slower -0.45 / -0.44.
-    // faster (+0.20 / +0.22), fast (+0.45 / +0.39) and veryslow (+0.24 /
-    // +0.21) fail and pin it off. Slow (+0.06 / +0.05, near the threshold)
-    // takes it so the ladder has one band, medium to slower (owner,
-    // 2026-11-29: monotone on/off patterns; veryslow's break holds on both
-    // chips by over 0.3 against slower).
-    ("rate.base_mc_aq_qp", 4.0),
-    // Temporal-persistence QP concentration on non-initial keys (ec23bf15f),
-    // on the state above: medium dJ -0.07 %, dCPU -0.15 / -0.26 %, score
-    // -0.09 [-0.19, -0.01] / -0.10 [-0.19, -0.03]; veryslow -0.07 [-0.15,
-    // -0.01] / -0.09 [-0.18, -0.02]. Every other rung is near 0 (faster
-    // -0.06 / +0.01, fast +0.03 / +0.02, slow -0.07 / -0.07, slower +0.01 /
-    // +0.01): one switch point (owner, 2026-11-29: monotone on/off
-    // patterns), on from medium to veryslow; faster and fast pin it off.
-    ("rate.key_aq_qp", 4.0),
-    // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers in
-    // place of its 0.4, rising to 1.0 on fixed-camera scenes; the first key
-    // at 1.0. Timed front gate on the state above: medium dJ +0.34 %,
-    // dCPU -0.60 / -0.46 %, score +0.28 [+0.07, +0.52] / +0.29 [+0.10,
-    // +0.53] (0.4: +0.61 / +0.61); fast +0.18 / +0.14; faster +0.06 /
-    // +0.14 (0.4: +0.30 / +0.34): kept under the owner's key-frame
-    // allowance (smaller keys, at most +0.3). Slow, slower and veryslow take
-    // 0.85. The first key's setup is the engine's uniform one
-    // (docs/handoff/key-frame-size.md).
-    ("rate.key_cap_buffer", 0.7),
-    ("rate.key_cap_buffer_still", 1.0),
-    // Start-up QP cadence (period 8, base frames 6 QP finer, for the
-    // first 100 frames after a key, then the engine's period 4 / -3 / +1)
-    // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
-    // qp-cascade). J_real (k 0.1, dCPU 0): proxy-6 BETTER -4.5% (static
-    // -8.1%, crowd -6.4%, pan -3.4%, bodycam +0.6%); VAL J_real -9.7%
-    // (static_otw_homes390 -29.8%, crowd -14.6%), periodic-key pulse
-    // +0.27 dB against the 0.25 guard (coordinator: negligible, adopted);
-    // conference (adv12) BETTER -20.5%, worst-1% Y -5.6%, window flicker
-    // +0.12 dB, within the headroom below SVT-AV1 rtc. Long GOP (900 f,
-    // one key, CBR 300): chirla Y 37.66 -> 37.63 at -0.4% rate, pan_bdd
-    // 30.37 -> 30.40.
-    ("rate.cadence_startup_period", 8.0),
-    ("rate.cadence_startup_base_boost", 6.0),
-    ("rate.cadence_motion_gate", 1.0),
-    // The target as a ceiling over every key period (`rate.period_ceiling`,
-    // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
-    // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
-    // on top of the quiet second before a key (`rate.prekey_quiet`): J -0.20%
-    // [-0.40, -0.00] BETTER, no guard; static -0.78%, moving classes
-    // unchanged; re-codes on the 22 static and crowd points 6.8 -> 8.0 per
-    // 1000 frames. (Before the quiet second: J -0.84%, static -3.4%,
-    // achieved/target max 1.008 -> 1.000.)
-    // Inert within one key period. The other HEVC presets pin it off.
-    ("rate.period_ceiling", 1.0),
-    // `rate.still_level_damping` (engine 0.5) off: its final-check (2026-11-19,
-    // 600 f, keys every 10 s) was J -0.36 % [-0.59, -0.14] with a pulse
-    // guard of +1.03 dB from a real loss on meva_hospital_g301 (75 kbps:
-    // key -0.93 dB, the 30 frames after it -1.42 dB, whole clip -0.19 dB).
-    ("rate.still_level_damping", 0.0),
-    // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
-    // times how still the scene is): its later frames inherit it. Pool levels,
-    // draw 2026-11-14: L1 -1.64% [-1.88, -0.28]; L2 -1.02% [-1.57, -0.52];
-    // 600-frame L3 (keys every 10 s) -0.42% [-0.90, -0.00], no guard; static
-    // -1.75%, crowd +0.07%, pan and lowlight unchanged; achieved/target max
-    // 0.993 -> 0.994; re-codes on the 22 static and crowd points 8.0 -> 10.6
-    // per 1000 frames. 6 QP (the other Defaults' value) trips the
-    // periodic-key pulse guard (+0.36 dB on draw 2026-11-14; landed on
-    // 2026-11-15 as a497b590 and reverted with the inheritance-sized key
-    // after the final-check showed HEVC keys pulsing at +1.61 dB).
-    // The other HEVC presets pin it off.
-    ("rate.key_still_boost", 4.0),
+    // Unscreened: 2026-12-04 hook `planner_leaf_bits` implemented, effect not yet measured;
+    // tracking: planner-leaf-bits-on-hevc. HEVC prices its
+    // cheapest inter leaf for the planner since 2026-12-04 (`planner_leaf_bits`, as VVC);
+    // until screened every preset plans as before, with no leaf bits.
+    ("planner.leaf_bits_estimate", 0.0),
     // The unified structure's reference plan (`structure.unified`,
     // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
     // (key, cadence base) also predict from the high-quality frame before
@@ -945,9 +794,11 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // bodycam +0.2), instructions +1.6%. 600-frame final-check (27 clips,
     // keys every 10 s): J -0.19% [-0.63, +0.25], no guard; crowd -1.2%,
     // static -0.4%, lowlight +0.5%: a small gain. Landing conformance with it on:
-    // every stream bit-exact in HM, ffmpeg and ours. The other HEVC
-    // presets pin it off.
-    ("structure.unified", 1.0),
+    // every stream bit-exact in HM, ffmpeg and ours. Every HEVC rung runs
+    // it (Faster, Fast and Slower also set it).
+    // `structure.unified` 1 is the engine default since 2026-12-09 (uniform settings: every
+    // codec and rung); the record above is this codec's evidence for it.
+
     // The QP cadence at least as strong as the frames between measurably
     // inherit the high-quality frame (`structure.inherited_depth`,
     // `nc-encoder` `inheritance.rs`), beside the static share: it adds
@@ -962,8 +813,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // (900 f): no drift, PSNR-Y per third +0.00 to +0.19 dB. A first
     // version that gave unmeasured content the full cadence tripped the
     // worst-1% guards on pans (`docs/handoff/unified-structure.md` 13.4).
-    // The other HEVC presets pin it off.
-    ("structure.inherited_depth", 1.0),
+    // Every HEVC rung runs it.
+    // `structure.inherited_depth` 1 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     ("decision.intra_gate_variance", 0.0),
     // `PART_NxN` only on 8x8 CUs whose 2Nx2N cost exceeds 2 λ per
     // sample (the shared intra gate, `nc-encoder` `intra_gate.rs`; was
@@ -1018,9 +870,10 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // `split_selector.rs`, docs/handoff/planner-selector.md): fixed QP
     // J -0.6% [-0.9, -0.4] (quick draw, n 24); pool k 0.1 (dCPU +0.35%):
     // L1 -0.24% [-0.48, -0.01], L3 -0.30% [-0.51, -0.10] BETTER,
-    // final-check (600 f) -0.61% [-0.90, -0.43] BETTER, no guard. The
-    // other HEVC presets pin it off until screened on their own.
-    ("planner.split_selector", 1.0),
+    // final-check (600 f) -0.61% [-0.90, -0.43] BETTER, no guard. Fast
+    // to slow run it; faster, slower and veryslow pin it off with their figures.
+    // `planner.split_selector` 1 is the engine default since 2026-12-03 (uniform settings); the
+    // record above is this codec's evidence for it.
     ("planner.split_selector_scale", 0.5),
     // The diffuse-chroma TU16 heuristic off: it predates the RD inter
     // transform tree (`inter_tree.rs`), which now decides 32x32 against
@@ -1076,17 +929,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // (docs/analysis/unused-tools-2026-11-21.md). Fast and Faster pin 4,
     // Slow sets 1.
     ("hevc.sao_stats_row_step", 2.0),
-    // P-frame CTUs whose CUs are all skipped (they copy filtered
-    // reference samples) keep SAO off without gathering statistics, as
-    // Fast and Faster do: the SAO decision is 6-7 % of the encode
-    // (callgrind, crowd / static 720p) and these CTUs rarely take it.
-    // Fixed QP (24 clips) J +0.0 [-0.2, +0.2]; whole encode Zen 5
-    // -2.15 %, Graviton3 -1.62 %, Graviton4 -1.80 %. nceval.train
-    // (k 0.1): L3 (n 108) -0.20 % [-0.39, -0.01] BETTER, final-check
-    // (n 34) +0.20 % [-0.07, +0.44] AMBIGUOUS, passed
-    // (docs/analysis/unused-tools-2026-11-21.md); Veryslow too (k 0:
-    // docs/handoff/filter-effort.md).
-    ("hevc.sao_skip_unchanged", 1.0),
     // Filter-search effort by usage (`nc_encoder::UsageGate`): on non-base
     // P frames, CTUs coded as skip over at least 3/4 of their area keep SAO
     // off without statistics (each CTU refreshed every 8 frames). HEVC
@@ -1097,15 +939,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -0.36 % (docs/handoff/filter-effort.md). Fast, Faster, Slow,
     // Slower and Veryslow pin 0.
     ("filter.usage_quiet_share", 0.75),
-    // Periodic keys planned 2 QP units finer than the inter level, adopted
-    // with the key-frame RD partition search (3ebca4466). The search itself
-    // is off at medium (reverted 2026-11-22): on the published front's chart
-    // timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2
-    // +9.1 %, VVC +5.9 % against the same head with the search, these finer
-    // keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which
-    // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
-    // and stays (coordinator decision); a screen of it alone is queued.
-    ("rate.key_level_finer", 2.0),
     // The key-frame RD partition search in its cheap form: only nodes whose
     // key-plan margin is under 1.85 try the alternative (margin gate,
     // depths one level either way). Found by a long-window tune study at
@@ -1133,10 +966,13 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // [-0.68, -0.13] (n 108); quality alone -0.06 / -0.05 / -0.04 %; key
     // pulse guarded <= +0.03 dB. Fast, Faster, Slow, Slower and Veryslow
     // pin 0 (not screened).
-    ("analysis.window_exit_shift_bias", -0.103_662),
-    ("analysis.window_exit_shift_lambda", -0.291_233),
-    ("analysis.window_exit_shift_noise", 0.394_298),
-    ("analysis.window_exit_shift_nonbase", 0.444_587),
+    // The window exit is a level SAD per level sample since 2026-12-03
+    // (`nc_analysis::scene_change`: the level is the unit): the four terms
+    // are the tuned ones halved, the same exit at the noise floor.
+    ("analysis.window_exit_shift_bias", -0.051_831),
+    ("analysis.window_exit_shift_lambda", -0.145_616_5),
+    ("analysis.window_exit_shift_noise", 0.197_149),
+    ("analysis.window_exit_shift_nonbase", 0.222_293_5),
     ("analysis.zero_gate_shift_bias", -0.020_961_7),
     ("analysis.zero_gate_shift_lambda", 0.233_67),
     ("analysis.zero_gate_shift_neighbour_mv", -0.061_071),
@@ -1177,11 +1013,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
 const SUPERBLOCK_PARAMS: &[&str] = &[
     "hevc.inter_tu_split",
     "hevc.inter_tu_split_spread",
-    "hevc.inter_tu_split_min_cost",
     "hevc.intra_nxn",
     "hevc.fast_forward16",
     "hevc.fast_forward32",
-    "hevc.fast_forward32_columns",
     "hevc.forward_zero_columns",
     "hevc.partial_forward",
     "hevc.column_zero_scale",
@@ -1191,7 +1025,6 @@ const SUPERBLOCK_PARAMS: &[&str] = &[
     "hevc.coarse_inter_intra",
     "hevc.inter_intra_dc_only",
     "hevc.inter_intra_dc_only_max_log2",
-    "hevc.inter_intra_smooth",
     "quant.trellis",
     "quant.trellis_lambda_scale",
 ];
@@ -1249,6 +1082,17 @@ impl HevcBackend {
         cell.depth = LOG2_CTB as u8 - block.log2_size();
         cell.cu = self.next_cu;
         self.next_cu += 1;
+        // The kept coding's facts, from the cell and units just made: list
+        // 0 alone into `ref_idx` 0 is the primary reference.
+        let kept = nc_encoder::KeptLeaf {
+            inter: (!cell.intra).then_some(nc_encoder::KeptInter {
+                primary: cell.ref_idx == 0 && cell.l1.is_none(),
+                mv: cell.mv,
+            }),
+            luma_residual: tus.iter().any(|tu| tu.luma.coded),
+            chroma_residual: tus.iter().any(|tu| tu.cb.coded || tu.cr.coded),
+        };
+        self.kept_leaf = Some(((block.x, block.y), kept));
         self.grid.fill(block.x, block.y, block.size(), cell);
         // List 1's AMVP list derives from the neighbours just changed.
         self.l1_amvp = None;
@@ -1262,12 +1106,6 @@ impl HevcBackend {
 
 fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
     let policy = ChromaPolicy::from_params(&config.params);
-    let ramp = ChromaRamp {
-        base: params.chroma_qp_offset,
-        extra: params.chroma_qp_offset_coarse,
-        start: params.chroma_qp_offset_coarse_start,
-        end: params.chroma_qp_offset_coarse_end,
-    };
     // Pictures are coded in whole minimum CUs; a conformance window
     // crops the visible size back out (§7.4.3.2.1).
     let (width, height) = coded_picture_size(config.width, config.height);
@@ -1288,19 +1126,16 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams) -> StreamInfo {
         },
         // With the engine chroma policy the PPS offset is 0 and each slice
         // carries its picture's offset; deblocking reads the PPS offset
-        // alone (§8.7.2.5.5), as the policy's map intends. The ramp keeps
-        // `hevc.chroma_qp_offset` in the PPS, its slices the ramp on top.
+        // alone (§8.7.2.5.5), as the policy's map intends.
         chroma_qp_offset: if policy.is_some() {
             0
         } else {
             params.chroma_qp_offset.round() as i32
         },
         chroma_policy: policy,
-        chroma_ramp: (policy.is_none() && ramp.is_ramped()).then_some(ramp),
-        deblock_offsets_div2: (
-            params.deblock_beta_offset.round() as i32,
-            params.deblock_tc_offset.round() as i32,
-        ),
+        // pps_beta_offset_div2 and pps_tc_offset_div2 (§7.4.3.3): the
+        // encoder codes the standard filter strength.
+        deblock_offsets_div2: (0, 0),
         // Only `hevc.deblock_inter` 0, on every frame or on non-base frames
         // alone, needs per-slice overrides (one more bit per slice), so the
         // default PPS stays as it was.
@@ -1716,6 +1551,8 @@ mod exact_prediction_cache_tests {
     /// block's `mvp_l1_flag` and MVD would be coded against a stale list.
     #[test]
     fn l1_amvp_cache_drops_on_grid_changes() {
+        use nc_encoder::snapshot_trials::SnapshotTrials;
+
         let stale = || {
             Some(L1Amvp {
                 key: (8, 0, 3, 0),
@@ -1732,7 +1569,7 @@ mod exact_prediction_cache_tests {
         assert!(backend.l1_amvp.is_none());
         backend.l1_amvp = stale();
         let mut recon = recon;
-        backend.restore_coded(&mut recon, &snapshot);
+        backend.restore_coded(&mut recon, &mut snapshot);
         assert!(backend.l1_amvp.is_none());
     }
 

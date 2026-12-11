@@ -82,7 +82,6 @@ pub fn check(isa: Isa, seed: u64, iterations: usize) -> Option<CheckReport> {
     for pattern in PATTERNS {
         for _ in 0..iterations {
             check_moments(&candidate, &reference, pattern, &mut rng, &mut report);
-            check_pairs(&candidate, &reference, pattern, &mut rng, &mut report);
             check_sse_8x8_row(&candidate, &reference, pattern, &mut rng, &mut report);
             check_downscale(&candidate, &reference, pattern, &mut rng, &mut report);
             check_deinterleave(&candidate, &reference, pattern, &mut rng, &mut report);
@@ -238,21 +237,37 @@ fn check_case(
         check_grid(candidate, reference, &src_view, &wide, rng, &mut compare);
     }
     if h == 8 {
-        // Every row length, including tails after a 2/4-block SIMD batch.
-        for count in 1..=w / 8 {
-            let mut got = vec![[0u16; 4]; count];
-            let mut want = got.clone();
-            candidate.sad_quads_8x8_row(&src_view, &ref_views[0], &mut got);
-            reference.sad_quads_8x8_row(&src_view, &ref_views[0], &mut want);
-            compare(
-                "sad_quads_8x8_row",
-                &widen(got.as_flattened()),
-                &widen(want.as_flattened()),
-            );
-        }
+        check_block_rows(candidate, reference, &src_view, &ref_views[0], &mut compare);
+    }
+    if h == 8 {
+        check_hadamard_peaks(candidate, reference, &src_view, &ref_views[0], &mut compare);
     }
     if (w, h) == (16, 16) {
         check_quads_16x16(candidate, reference, &src_view, &ref_views, &mut compare);
+    }
+}
+
+/// The half-resolution Hadamard peaks of every cell count along an
+/// eight-row block: the wide steps and the two- and one-cell tails.
+fn check_hadamard_peaks(
+    candidate: &Dsp,
+    reference: &Dsp,
+    src: &PlaneView<'_>,
+    rf: &PlaneView<'_>,
+    compare: &mut impl FnMut(&str, &[u32], &[u32]),
+) {
+    for cells in 1..=src.width() / 8 {
+        let views = [src, rf].map(|view| {
+            view.sub_view(0, 0, 8 * cells, 8)
+                .expect("the block covers the row")
+        });
+        let got = candidate.half_hadamard_row_peaks(&views[0], &views[1]);
+        let want = reference.half_hadamard_row_peaks(&views[0], &views[1]);
+        compare(
+            "half_hadamard_row_peaks",
+            &[u32::from(got.dc), u32::from(got.ac)],
+            &[u32::from(want.dc), u32::from(want.ac)],
+        );
     }
 }
 
@@ -374,49 +389,6 @@ fn check_moments(
                 candidate.isa(),
                 block.stride
             ));
-        }
-        candidate.moments_8x4_row(&view, &mut got);
-        reference.moments_8x4_row(&view, &mut want);
-        report.cases += 1;
-        if got != want {
-            report.failures.push(format!(
-                "{} moments_8x4_row x{blocks} {pattern:?} stride={}: got {got:?}, want {want:?}",
-                candidate.isa(),
-                block.stride
-            ));
-        }
-    }
-}
-
-/// Widest output row the pairs check tries: two of the widest SIMD steps
-/// and a tail.
-const MAX_PAIRS_WIDTH: usize = 75;
-
-fn check_pairs(
-    candidate: &Dsp,
-    reference: &Dsp,
-    pattern: Pattern,
-    rng: &mut Rng,
-    report: &mut CheckReport,
-) {
-    for w in [1, 15, 16, 17, 31, 32, 33, MAX_PAIRS_WIDTH] {
-        let block = TestBlock::new(2 * w, 3, 1, rng);
-        let other = TestBlock::new(2 * w, 3, 1, rng);
-        let (data, _) = fill(pattern, &block, &other, rng);
-        let view = block.view(&data, 0);
-        for pick in [false, true] {
-            let (mut got, mut want) = (vec![0u8; w * 3], vec![0u8; w * 3]);
-            let mut got_view = PlaneViewMut::new(&mut got, w, w, 3).expect("covers");
-            candidate.pairs_2x(&view, &mut got_view, pick);
-            let mut want_view = PlaneViewMut::new(&mut want, w, w, 3).expect("covers");
-            reference.pairs_2x(&view, &mut want_view, pick);
-            report.cases += 1;
-            if got != want {
-                report.failures.push(format!(
-                    "{} pairs_2x w={w} pick={pick} {pattern:?}: got {got:?}, want {want:?}",
-                    candidate.isa()
-                ));
-            }
         }
     }
 }
@@ -733,6 +705,58 @@ fn checkerboard(buf: &mut [u8], stride: usize, phase: usize) {
 }
 
 /// u16 SADs as the u32 values `compare` takes.
+/// The row kernels of 8x8 blocks, at every row length `src` holds (tails
+/// after a 2- or 4-block SIMD batch included).
+fn check_block_rows(
+    candidate: &Dsp,
+    reference: &Dsp,
+    src: &PlaneView<'_>,
+    rf: &PlaneView<'_>,
+    compare: &mut impl FnMut(&str, &[u32], &[u32]),
+) {
+    for count in 1..=src.width() / 8 {
+        let mut got = vec![[0u16; 4]; count];
+        let mut want = got.clone();
+        candidate.sad_quads_8x8_row(src, rf, &mut got);
+        reference.sad_quads_8x8_row(src, rf, &mut want);
+        compare(
+            "sad_quads_8x8_row",
+            &widen(got.as_flattened()),
+            &widen(want.as_flattened()),
+        );
+        let mut got = vec![0u16; count];
+        let mut want = got.clone();
+        candidate.sad_8x8_row(src, rf, &mut got);
+        reference.sad_8x8_row(src, rf, &mut want);
+        compare("sad_8x8_row", &widen(&got), &widen(&want));
+        for with_sums in [false, true] {
+            let mut got = [vec![0u16; count], vec![0u16; count], vec![0u16; count]];
+            let mut want = got.clone();
+            let [sads, maxima, sums] = &mut got;
+            candidate.sad_quad_max_8x8_row(src, rf, sads, maxima, with_sums.then_some(sums));
+            let [sads, maxima, sums] = &mut want;
+            reference.sad_quad_max_8x8_row(src, rf, sads, maxima, with_sums.then_some(sums));
+            compare(
+                "sad_quad_max_8x8_row",
+                &widen(&got.concat()),
+                &widen(&want.concat()),
+            );
+            // The maxima are those of the quadrant kernel's 4x4 SADs.
+            let mut quads = vec![[0u16; 4]; count];
+            reference.sad_quads_8x8_row(src, rf, &mut quads);
+            let quad_max: Vec<u16> = quads
+                .iter()
+                .map(|q| q.iter().copied().max().unwrap_or(0))
+                .collect();
+            compare(
+                "sad_quad_max_8x8_row maxima",
+                &widen(&got[1]),
+                &widen(&quad_max),
+            );
+        }
+    }
+}
+
 fn widen(sads: &[u16]) -> Vec<u32> {
     sads.iter().map(|&sad| u32::from(sad)).collect()
 }

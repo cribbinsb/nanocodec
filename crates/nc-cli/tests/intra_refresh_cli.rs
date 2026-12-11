@@ -2,12 +2,7 @@
 //! it; VP9 and AV2, whose entropy state a lost frame corrupts until the
 //! next key (`CodecBackend::INTRA_REFRESH`), refuse it instead of coding a
 //! stream that never recovers.
-use std::{
-    fs,
-    path::PathBuf,
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{fs, path::PathBuf, process::Command};
 
 const WIDTH: usize = 64;
 const HEIGHT: usize = 64;
@@ -16,16 +11,7 @@ const FRAMES: usize = 3;
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "nanocodec-cli-refresh-{}-{stamp}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(crate::scratch::unique_dir("refresh"))
     }
 }
 impl Drop for Scratch {

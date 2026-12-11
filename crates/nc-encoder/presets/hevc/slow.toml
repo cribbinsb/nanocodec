@@ -18,7 +18,9 @@ filter.usage_quiet_share = 0
 # Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs,
 # docs/handoff/temporal-lambda.md). nceval.train (k 0.1, base f953cd97d): L3 (n 108)
 # -0.67 % [-1.32, -0.09] BETTER, final-check (n 34) -1.27 % [-2.07, -0.78] BETTER; whole encode cycles Graviton3 +2.32 %, Zen 5 +2.82 % (HEVC Default).
-layers.propagation = 1
+# 0.8, the engine-wide value (2026-12-03): the measured carried share at main's offset scale
+# (docs/handoff/static-detect.md "Layer propagation from the coded frames").
+layers.propagation = 0.8
 layers.propagation_flat = 1
 layers.propagation_grid = 3
 layers.propagation_prekey = 1
@@ -27,16 +29,17 @@ layers.propagation_prekey = 1
 # 2026-11-22, k 0.1), L3 J -1.55% [-2.30, -0.81], final check (600 f) -0.41%
 # [-0.72, -0.10], no guard; Zen 5 cycles +2.18% [+1.82, +2.53].
 planner.key_rd_margin = 1.2
-planner.key_rd_deeper = 1
 planner.key_rd_shallower = 2
 
 # The zero-vector gates' superblock average (analysis.zero_gate_cell, engine
 # default 0 since the 2026-11-22 bundle): the noise-relative cells screened
-# L3 J +0.33 % [+0.02, +0.65] WORSE here (final check -0.07 %).
+# L3 J +0.33 % [+0.02, +0.65] WORSE here (final check -0.07 %). Fast loop 2026-12-02 (12 DEV
+# clips, instructions): 0 here dJ +0.17 %, instructions +1.91 %, score +0.29 [-0.11, +0.82];
+# 32 here +0.13; 64 at medium dJ +0.63 %, instructions -2.35 %, score +0.38 [+0.09, +0.68].
 analysis.zero_gate_cell = 64
 # The key-frame searches medium had (2026-11-22) stay on this rung, which
 # screened them in its own window; medium reverted them (chart-timing cost).
-planner.key_rd_split = 1
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 
 # G2 motion / sub-pel exit shifts: HEVC medium's (DEFAULT_PARAMS, 2026-11-22)
 # pinned off here, not screened on this rung.
@@ -72,9 +75,18 @@ decision.subpel_seed_shift_zero_mv = 0
 # dCPU +4.76 / +6.38 %, score -1.35 [-2.60, -0.42] / -1.25 [-2.51, -0.32].
 quant.trellis_csf = 0.5
 decision.ssim_rd_strength = 0.5
-# The stillness-adaptive periodic-key cap (e0b983f17) at 0.85 buffers, rising to the
-# Default's 1.0 on fixed-camera scenes; the first key keeps 0.8. Timed front gate
-# (2026-11-29, on the above; 0.4 scored +1.0 to +1.1): slow dJ +0.18 %, score +0.16 [+0.05,
-# +0.31] / +0.14 [+0.04, +0.30]; slower -0.16 / -0.15; veryslow -0.05 / -0.06: kept under
-# the owner's key-frame allowance (smaller keys, at most +0.3).
-rate.key_cap_buffer = 0.85
+
+# The predictive analysis search in its always-walk form (nc-analysis motion/predict.rs:
+# the coarse walk on every superblock, a radius-2 descent of up to 3 rings, steps scaled by
+# the reference distance), on from slow to the slowest rung by the owner's decision
+# (2026-12-04, unscreened: "turn it on for all relevant 'slower ends' with no screen";
+# revert on the next screen or history point if it loses). Whole pool 2026-12-04 at H.264
+# slow/slower, HEVC veryslow, AV1 slow/slower: dJ -0.18 to -0.25 %, bodycam -2.5 to -3.9 %,
+# worst clips +1.0 to +4.0 %; unmeasured at this rung (HEVC veryslow: pool_ab dJ -0.18 % [-0.47, +0.11], instructions -0.10 %)
+# (docs/handoff/fast-analysis.md "Predictive search").
+analysis.predict = 1
+analysis.predict_trigger = 0
+analysis.predict_floor_per_sample = 0
+analysis.predict_radius = 2
+analysis.predict_steps = 3
+analysis.predict_distance_scale = 1

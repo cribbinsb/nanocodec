@@ -99,14 +99,39 @@ pub fn residual_quantises_to_zero_known(
     texture_scale: f32,
     known: Option<Variance>,
 ) -> bool {
+    residual_quantises_to_zero_known_lazy(dsp, n, || (*src, *pred), limits, texture_scale, known)
+}
+
+/// [`residual_quantises_to_zero_known`] for a caller that has not built the
+/// source and prediction views: `views` builds them only where the
+/// statistics leave the verdict open (and, in debug builds, to check a
+/// settled verdict against the sample test).
+///
+/// # Panics
+///
+/// As [`residual_quantises_to_zero`].
+#[must_use]
+pub fn residual_quantises_to_zero_known_lazy<'v>(
+    dsp: &Dsp,
+    n: usize,
+    views: impl FnOnce() -> (PlaneView<'v>, PlaneView<'v>),
+    limits: ZeroLimits,
+    texture_scale: f32,
+    known: Option<Variance>,
+) -> bool {
     let settled = known.and_then(|stats| settled_by_block_stats(n, stats, limits, texture_scale));
-    let answer = settled
-        .unwrap_or_else(|| residual_quantises_to_zero(dsp, n, src, pred, limits, texture_scale));
-    debug_assert_eq!(
-        answer,
-        residual_quantises_to_zero(dsp, n, src, pred, limits, texture_scale)
-    );
-    answer
+    if let Some(answer) = settled {
+        if cfg!(debug_assertions) {
+            let (src, pred) = views();
+            debug_assert_eq!(
+                answer,
+                residual_quantises_to_zero(dsp, n, &src, &pred, limits, texture_scale)
+            );
+        }
+        return answer;
+    }
+    let (src, pred) = views();
+    residual_quantises_to_zero(dsp, n, &src, &pred, limits, texture_scale)
 }
 
 /// Whether the residual of a `width` x `height` block with statistics

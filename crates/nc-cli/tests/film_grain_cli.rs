@@ -4,7 +4,6 @@ use std::{
     fs,
     path::PathBuf,
     process::{Command, Output},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const WIDTH: usize = 64;
@@ -14,15 +13,7 @@ const FRAMES: usize = 3;
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "nanocodec-cli-grain-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
+        let path = crate::scratch::unique_dir("grain");
         let bytes: Vec<u8> = (0..FRAMES * WIDTH * HEIGHT * 3 / 2)
             .map(|i| ((i * 29 + (i / WIDTH) * 11) % 251) as u8)
             .collect();

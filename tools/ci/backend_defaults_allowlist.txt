@@ -1,0 +1,61 @@
+# CodecBackend items that keep a value default (tools/ci/check_backend_defaults.py).
+# One item per line: NAME  # VERDICT: reason. Shrink-only. Verdicts and the work each
+# row waits for: docs/analysis/codec-hook-inventory-2026-12-04.md.
+SUPERBLOCK_PARAMS  # R: VP9, VVC, AV2 to declare the parameters they read per block (light superblocks)
+SECOND_REFERENCE_WITH_LAYERS  # R: HEVC, VP9, VVC, AV2 to implement (docs/analysis/second-reference-beside-layers-2026-12-04.md); then a Support
+block_qp_grid  # K: derived from BLOCK_QP_LOG2 and BLOCK_QP_OFFSETS
+set_encoder_info  # C: VP9 has no metadata syntax; to become a Support refusing stream.encoder_info
+set_stream_rate  # C: VP9 codes no level in the stream; to become required
+supports_compound_reference  # F: false is the answer without COMPOUND; the engine reads it only where COMPOUND is provided
+supports_primary_pair  # F: false is the answer without PRIMARY_PAIR; the engine reads it only where PRIMARY_PAIR is provided
+pair_coded_cost  # R: AV1 compound is never RD-priced without it
+set_light_params  # R: with SUPERBLOCK_PARAMS
+use_light_params  # R: with SUPERBLOCK_PARAMS
+frame_size  # F: scaled-references family (AV1 superres); to become a Support
+output_picture  # F: scaled-references family; to become a Support
+supports_scaled_references  # F: scaled-references family; to become a Support (VP9, VVC, AV2 can: tool family)
+set_frame_size  # F: scaled-references family; refuses with ConfigError::Resolution already
+enable_random_decisions  # R: VVC randomises nothing in the syntax stress test (test only)
+supports_spatial_layers  # F: spatial family; to become a Support
+max_spatial_layers  # K: derived from supports_spatial_layers
+configure_spatial  # F: spatial family; refuses with ConfigError::SpatialScalability already
+prepare_spatial_layer  # F: spatial family; to become a backstop
+commit_spatial_reference  # F: spatial family; to become a backstop
+finish_spatial_tu  # F: spatial family; nothing to finish in AV1's temporal unit, to be stated there
+subpel_skip_variance  # D: R3 moves the floor into DecisionParams (uniform-work agent)
+exact_luma_filter  # K: derived from luma_filter
+CACHE_EXACT_LUMA  # R: VP9 to state (exact speed cache)
+CACHE_UNWEIGHTED_LUMA  # R: each codec to state (exact speed cache)
+REUSE_PLANNED_LUMA_STATS  # R: H.264, HEVC, VVC to implement or state (exact speed)
+reuse_planned_luma_stats  # F: with REUSE_PLANNED_LUMA_STATS
+ranking_vectors  # K: derived from skip_vector and mv_candidates (a backend may fuse them)
+prefer_cached_inter  # D: HEVC-only acceptance heuristic, to move into the engine or go
+partition_bits  # R: H.264 to price its 8x8 split
+partition_shapes  # F: empty is the answer without RECTANGULAR_LEAVES
+inter_leaf_cost  # R: AV1 rectangles are not RD-confirmed without it (planner.rect_rd)
+begin_cu_trial  # F: CU-pricing family; to become a Support refusing decision.cu_price_*
+cu_trial_cost  # F: CU-pricing family
+undo_cu_trial  # F: CU-pricing family
+end_cu_trial  # F: CU-pricing family
+cu_trial_skip_vector  # K: derived from skip_vector
+NODE_TRIALS  # F: H.264 has no node trials; to become a Support
+begin_node_trial  # F: node-trial family (panics already)
+begin_node_pricing  # K: derived from begin_node_trial
+node_trial_cost  # F: node-trial family
+undo_node_trial  # F: node-trial family
+keep_node_candidate  # F: node-trial family
+restore_node_candidate  # F: node-trial family
+end_node_trial  # F: node-trial family
+node_trial_parts  # F: node-trial family
+node_trial_summary  # F: node-trial family; every backend with NODE_TRIALS answers it (VP9, AV2 since 2026-12-04)
+last_cu_skipped  # R: H.264 (propagation reader block_walk.rs; rd_split.rs needs NODE_TRIALS)
+copied_reference  # D: scheduled for deletion after the static fast path's kept_leaf move and its screen
+static_sad_limits  # K: derived from takes_static_skips and dead_zones
+codes_skip_runs  # C: mb_skip_run is H.264-only syntax; to become a Support
+code_skip_run  # F: skip-run family (panics already)
+sub_block_motion  # C: H.264 macroblock partitions finer than the engine leaf; to become a Support
+wants_sub_block_motion  # C: with sub_block_motion
+inter_mode_pricer  # K: derived from mode_bits
+coded_leaf_choices  # Rd: None is the answer of a backend that keeps no choices (LeafChoices = ()); to become required
+replay_leaf_choices  # Rd: with coded_leaf_choices
+filter_outcomes  # C: H.264 deblocking and VP9's frame filter level have no per-unit search; to become required

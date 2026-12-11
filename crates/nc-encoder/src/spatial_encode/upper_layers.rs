@@ -2,71 +2,63 @@
 //! lower layer, state and the layer coding loop with recodes, and each layer's
 //! frame plan, reuse term and AQ.
 
-use super::{LayerFrameMetadata, UpperLayerDone, next_layer_hme_seed};
+use super::{LayerFrameMetadata, next_layer_hme_seed, operating_point_mask};
 use crate::backend::{CodecBackend, FramePlan, FrameType, SpatialLayerFrame};
 use crate::encoder::block_plan::on_reuse_chain;
 use crate::encoder::picture_coding::bit_count;
-use crate::encoder::staging::{analyzed_frame, coded_source, copy_visible};
+use crate::encoder::recon_analysis::{measured_against, slot_pictures};
+use crate::encoder::staging::{analysed_size, copy_visible};
 use crate::encoder::{CodingPictures, Encoder, FrameInputs};
-use crate::reuse::{ReuseFrame, ReuseTerm};
+use crate::rate_control::block_terms::reuse::{ReuseFrame, ReuseRefine};
 use crate::spatial::{BASE_SLOT_OFFSET, SpatialLayerPlan, layer_slot_offset, layer_temporal_slots};
 use nc_analysis::grid::Grid;
 use nc_analysis::link::FrameLink;
 use nc_analysis::mv::Mv;
-use nc_analysis::{Analyzer, NoTimer};
-use nc_common::{Picture, PlaneView, PlaneViewMut, SourceFetch};
+use nc_analysis::{Analyzer, FrameAnalysis, NoTimer};
+use nc_common::{FrameSource, Picture, RawFrame, SourceFetch};
 
 impl<B: CodecBackend> Encoder<B> {
     /// Make enhancement layer `layer_plan.spatial_id` (`1` or `2`) the active
     /// layer, inject the upscaled lower-layer proxy, run analysis, code the
-    /// picture, commit its reference, and propagate unspent inter bits upward.
+    /// picture and commit its reference.
     pub(super) fn encode_upper_layer(
         &mut self,
         key_unit: bool,
         layer_plan: &mut SpatialLayerPlan,
         next_upper: Option<&SpatialLayerPlan>,
         external_hme: Option<&Grid<Mv>>,
-        full_src: &Picture,
-        source_already_written: bool,
-        layer_interval: Option<f64>,
+        full_src: RawFrame<'_>,
         byte_offset: usize,
     ) -> (Vec<u8>, u32, LayerFrameMetadata, Option<Grid<Mv>>) {
         let sid = layer_plan.spatial_id;
-        let step = usize::from(sid - 1);
         let layer_reset = key_unit || layer_plan.enhancement_repair;
-        let has_coded_upper = next_upper.is_some();
-        let mut recon_buf = self.prepare_upper_layer_state(layer_plan, layer_interval);
-        let mut analyzer = self.analyze_upper_layer(
-            layer_plan,
-            layer_reset,
-            external_hme,
-            full_src,
-            source_already_written,
-        );
-        self.apply_planned_spatial_second(layer_reset, layer_plan, analyzer.as_mut());
-        let next_hme = next_upper.and_then(|upper| {
-            let scfg = &self.spatial.as_ref().expect("spatial mode").config;
-            next_layer_hme_seed(
-                analyzer.as_ref().and_then(Analyzer::analysis),
-                scfg.layer_sizes[usize::from(sid)],
-                layer_plan.analysis_distance(layer_reset),
-                scfg.layer_sizes[usize::from(upper.spatial_id)],
-                key_unit,
-                upper,
-            )
-        });
-
-        let (prev_ref_stats, nominal_inter_budget, incoming_reallocated) = self
-            .prepare_upper_layer_budget(
-                layer_plan,
-                layer_reset,
-                has_coded_upper,
-                analyzer.as_ref(),
-            );
-
-        let (layer_bytes, layer_quantizer) =
-            self.code_spatial_layer(key_unit, layer_plan, analyzer, &mut recon_buf);
-        let layer_bits = bit_count(&layer_bytes);
+        let mut recon_buf = self.prepare_upper_layer_state(layer_plan);
+        // The layer's picture is started once for its analysis and its coding.
+        let (next_hme, (layer_bytes, layer_quantizer)) =
+            self.with_layer_frame(full_src, |encoder, frame| {
+                let analyzer =
+                    encoder.analyze_upper_layer(frame, layer_plan, layer_reset, external_hme);
+                encoder.apply_planned_spatial_second(layer_reset, layer_plan, analyzer.as_ref());
+                let next_hme = next_upper.and_then(|upper| {
+                    let scfg = &encoder.spatial.as_ref().expect("spatial mode").config;
+                    next_layer_hme_seed(
+                        analyzer.as_ref().and_then(Analyzer::analysis),
+                        scfg.layer_sizes[usize::from(sid)],
+                        layer_plan.analysis_distance(layer_reset),
+                        scfg.layer_sizes[usize::from(upper.spatial_id)],
+                        key_unit,
+                        upper,
+                    )
+                });
+                encoder.count_upper_layer_references(layer_plan);
+                let coded = encoder.code_spatial_layer(
+                    key_unit,
+                    layer_plan,
+                    analyzer,
+                    (frame, &mut recon_buf),
+                );
+                (next_hme, coded)
+            });
         self.backend.commit_spatial_reference(
             sid,
             &recon_buf,
@@ -75,18 +67,14 @@ impl<B: CodecBackend> Encoder<B> {
             false,
         );
         self.store_visible_recon(recon_buf);
-        let ((layer_w, layer_h), op_mask) = self.finish_upper_layer_reallocation(UpperLayerDone {
-            sid,
-            step,
-            temporal_id: layer_plan.temporal_id,
-            has_coded_upper,
-            layer_reset,
-            prev_ref_stats,
-            nominal_inter_budget,
-            incoming_reallocated,
-            layer_bits,
-            layer_quantizer,
-        });
+        let ((layer_w, layer_h), op_mask) = {
+            let spatial = self.spatial.as_mut().expect("spatial mode");
+            spatial.coding_inter_layer_step = None;
+            (
+                spatial.config.layer_sizes[usize::from(sid)],
+                operating_point_mask(&spatial.config, sid, layer_plan.temporal_id),
+            )
+        };
         let meta = LayerFrameMetadata {
             spatial_id: sid,
             temporal_layer: layer_plan.temporal_id,
@@ -106,21 +94,19 @@ impl<B: CodecBackend> Encoder<B> {
         (layer_bytes, layer_quantizer, meta, next_hme)
     }
 
+    /// Analyse the active enhancement layer's picture `frame` (started for
+    /// its coding too).
     fn analyze_upper_layer(
         &mut self,
+        frame: &mut FrameSource<'_>,
         layer_plan: &SpatialLayerPlan,
         layer_reset: bool,
         external_hme: Option<&Grid<Mv>>,
-        full_src: &Picture,
-        source_already_written: bool,
     ) -> Option<Analyzer> {
         let sid = layer_plan.spatial_id;
         let run_motion = layer_plan.uses_temporal_motion(layer_reset);
         let mut analyzer = self.layer.analyzer.take();
         if let Some(a) = analyzer.as_mut() {
-            if !source_already_written {
-                a.write_next(full_src);
-            }
             let link = if layer_plan.intra_only {
                 FrameLink {
                     reference: nc_analysis::link::ReferenceLink {
@@ -149,28 +135,19 @@ impl<B: CodecBackend> Encoder<B> {
                 &layer_plan.references,
                 layer_reset,
             );
-            a.analyze_written_spatial(link, external_hme, run_motion, &mut NoTimer);
-        } else if !source_already_written && let Some(buf) = self.layer.input.as_mut() {
-            for plane in nc_common::PlaneIndex::ALL {
-                buf.plane_mut(plane)
-                    .view_mut()
-                    .copy_from(&full_src.plane(plane).view());
-            }
-        }
-        if layer_plan.layer_frame_index == 0
-            && let (Some((full_peak, still)), Some(rc)) = (
-                self.spatial.as_ref().and_then(|s| s.startup_profile),
-                self.layer.rate_control.as_mut(),
-            )
-        {
-            let full_w = self
-                .spatial
-                .as_ref()
-                .map_or(self.layer.width, |s| s.config.full_size.0)
-                .max(1);
-            let layer_peak = full_peak * (self.layer.width as f64 / full_w as f64);
-            // The still share is a fraction of blocks: the same at every layer.
-            rc.observe_startup_scene(layer_peak, f64::from(still));
+            // The structure reads the noisy-still evidence of the base
+            // layer's analysis only (`base_layer.rs`).
+            a.set_motion_evidence(None);
+            let refs = slot_pictures(self.layer.references.as_ref());
+            let mut fetch = frame.fetch(analysed_size(frame.frame()));
+            a.analyze_source_spatial(
+                &mut fetch,
+                link,
+                &refs,
+                external_hme,
+                run_motion,
+                &mut NoTimer,
+            );
         }
         analyzer
     }
@@ -178,17 +155,10 @@ impl<B: CodecBackend> Encoder<B> {
     /// Make enhancement layer `layer_plan.spatial_id` active, injecting the
     /// upscaled `(spatial_id - 1)` proxy into its reference pool only on units
     /// where `layer_plan` actually predicts from `(spatial_id - 1)`.
-    fn prepare_upper_layer_state(
-        &mut self,
-        layer_plan: &SpatialLayerPlan,
-        layer_interval: Option<f64>,
-    ) -> Picture {
+    fn prepare_upper_layer_state(&mut self, layer_plan: &SpatialLayerPlan) -> Picture {
         let sid = layer_plan.spatial_id;
         let step = usize::from(sid - 1);
         let recon_buf = self.activate_spatial_layer(sid);
-        if let Some(rc) = self.layer.rate_control.as_mut() {
-            rc.set_frame_interval(layer_interval);
-        }
         if layer_plan.predicts_from_lower {
             let spatial = self.spatial.as_mut().expect("spatial mode");
             let lower_visible = spatial.visible_recon[step]
@@ -199,81 +169,71 @@ impl<B: CodecBackend> Encoder<B> {
                 None => layer_plan.references.reference.slot,
             };
             let pool = self.layer.references.as_mut().expect("enhancement pool");
-            spatial.up_resamplers[step].scale_luma_only(
-                &self.dsp,
-                lower_visible,
-                pool.current_mut(),
-            );
+            spatial.up_resamplers[step].scale(&self.dsp, lower_visible, pool.current_mut());
             pool.store_proxy(nc_analysis::link::SlotMask::only(lower_slot));
         }
         recon_buf
     }
 
-    /// Code one picture of the active spatial layer, writing its visible
+    /// Code one picture of the active spatial layer, `frame` (its own
+    /// resampled source, or the caller's frame read in place at the top
+    /// layer, started for its analysis too), writing its visible
     /// reconstruction into `visible_out`.
     pub(super) fn code_spatial_layer(
         &mut self,
         key_unit: bool,
         layer_plan: &SpatialLayerPlan,
         mut analyzer: Option<Analyzer>,
-        visible_out: &mut Picture,
+        (frame_source, visible_out): (&mut FrameSource<'_>, &mut Picture),
     ) -> (Vec<u8>, u32) {
-        let own_input = self.layer.input.take();
         let index = layer_plan.layer_frame_index;
+        if let Some(control) = self.in_frame.as_mut() {
+            control.set_layer(layer_plan.spatial_id);
+        }
         let rc_key =
             layer_plan.frame_type == FrameType::Key || key_unit || layer_plan.enhancement_repair;
         if rc_key {
             self.layer.last_key_index = index;
+            self.layer.cadence_origin = index;
         }
         let from_lower_key = rc_key && layer_plan.predicts_from_lower;
-        let (analyzed, analysis) = analyzed_frame(analyzer.as_mut());
+        let analysis = analyzer.as_ref().and_then(Analyzer::analysis);
         // On an inter-layer key/repair TU, enhancement layers (`S1`, `S2`) predict
         // from the same instant's lower layer: no motion is searched against their
         // own previous picture (`uses_temporal_motion`), only the stillness run is
         // carried, so neither coding nor AQ sees motion.
         let motion = analysis
             .filter(|_| !from_lower_key)
-            .and_then(|a| a.motion.as_ref());
-        let pre = analysis.filter(|_| motion.is_some()).map(|a| &a.pre);
-        let still = analysis.filter(|_| motion.is_some()).map(|a| &a.still);
+            .and_then(FrameAnalysis::motion);
+        let searched = analysis.filter(|_| motion.is_some());
+        let pre = searched.map(FrameAnalysis::pre);
+        // Scene: which blocks have been still for several frames?
+        let still = searched.and_then(|a| a.scene().still());
 
-        let (reuse_frame, key_reuse_offset) =
-            self.plan_spatial_reuse_and_aq(layer_plan, (rc_key, from_lower_key), analysis, motion);
+        self.plugged_compute_spatial(layer_plan, rc_key, analysis);
+        let reuse_frame = self.plan_spatial_reuse_and_aq(layer_plan, rc_key, analysis);
 
         self.block_offsets.clear();
+        self.in_frame_offsets.clear();
         let plan = self.spatial_frame_plan(
             layer_plan.picture_index,
             index,
             layer_plan.frame_type,
-            rc_key,
-            from_lower_key,
             layer_plan.references,
-            analysis.map(|a| &a.pre),
+            analysis.map(FrameAnalysis::pre),
             motion,
-            key_reuse_offset,
         );
         self.frame_quantizer = plan.quantizer;
 
         let padding = self.layer.padding.take();
         let coded_size = (self.layer.coded_width, self.layer.coded_height);
-        let source_for_coding = coded_source(analyzed, own_input.as_ref(), coded_size);
-        let mut buffers = std::mem::take(&mut self.source_buffers);
-        let dsp = self.dsp;
-        let deinterleave =
-            move |uv: &PlaneView<'_>, u: &mut PlaneViewMut<'_>, v: &mut PlaneViewMut<'_>| {
-                dsp.deinterleave_uv(uv, u, v);
-            };
-        let mut coded_source = source_for_coding.fetch(coded_size, &mut buffers, &deinterleave);
-        let secondary_ratio = layer_plan.references.secondary.map(|link| {
-            link.distance as f32 / layer_plan.references.reference.distance.max(1) as f32
-        });
+        let mut coded_source = frame_source.fetch(coded_size);
         let inter = (layer_plan.frame_type == FrameType::Inter).then_some(FrameInputs {
             motion,
             pre,
             still,
-            secondary_ratio,
-            // Spatial layers analyse their sources (`source_analyzer`).
-            on_reference: false,
+            secondary_ratio: layer_plan.references.secondary_ratio(),
+            on_reference: measured_against(analysis, layer_plan.references.reference.slot),
         });
         let role = self.frame_role(index, &layer_plan.references, rc_key);
         let (mut decision_params, planner_params) =
@@ -288,9 +248,13 @@ impl<B: CodecBackend> Encoder<B> {
             layer_plan,
             key_unit,
             role,
-            analysis.map_or(0.0, |a| a.noise_sigma),
+            // Scene: the sensor noise level.
+            analysis
+                .and_then(|a| a.scene().noise_sigma())
+                .unwrap_or(0.0),
         );
 
+        let areas_before = self.spatial_reference_counters();
         let mut pool = self.layer.references.take().expect("layer pool present");
         let secondary_slot = layer_plan
             .references
@@ -315,13 +279,22 @@ impl<B: CodecBackend> Encoder<B> {
             final_plan.quantizer,
             analysis,
             (&mut coded_source, recon),
-            &data,
         );
-        drop(source_for_coding);
-        self.source_buffers = buffers;
-        self.layer.analyzer = analyzer;
-        self.layer.input = own_input;
+        self.plugged_kept_spatial(
+            (layer_plan, rc_key),
+            (&data, final_plan.quantizer, areas_before),
+            analysis,
+            (&mut coded_source, &*recon),
+        );
+        // As for a single layer (`Encoder::update_references`): the
+        // layer's reconstruction fills its slots, and its source's levels
+        // become theirs. A slot holding the layer below's upscaled proxy is
+        // never one of them, so nothing is analysed against a proxy.
         pool.finish(layer_plan.references.refresh, self.backend.row_filter());
+        if let Some(analyzer) = analyzer.as_mut() {
+            analyzer.reconstruction_refreshed(layer_plan.references.refresh);
+        }
+        self.layer.analyzer = analyzer;
         copy_visible(&self.dsp, pool.last(), visible_out);
         self.layer.references = Some(pool);
         self.layer.padding = padding;
@@ -339,11 +312,11 @@ impl<B: CodecBackend> Encoder<B> {
         // Spatial layers code every superblock with the frame's settings,
         // and filter every frame fully.
         self.frame_light = None;
-        self.backend
-            .set_filter_effort(crate::filter_effort::FilterEffort::FULL);
-        self.backend.set_noise_sigma(noise_sigma);
+        self.frame_context.filter_effort = crate::filter_effort::FilterEffort::FULL;
+        self.frame_context.noise_sigma = noise_sigma;
         self.window = None;
-        self.backend.set_refresh(None);
+        self.frame_context.refresh = None;
+        self.backend.set_frame_context(&self.frame_context);
         let max_bitrate_bps = self
             .spatial
             .as_ref()
@@ -392,7 +365,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.frame_quantizer = first.quantizer;
         let mut data = self.code_whole_picture(&first, pictures, inter, planner_params);
         let mut codings = 1;
-        while let Some(recode) = self.spatial_recode_plan(plan, bit_count(&data), codings) {
+        while let Some(recode) = self.recode_plan(plan, bit_count(&data), codings) {
             if let (Some(spatial), Some(stats)) = (self.spatial.as_mut(), ref_stats) {
                 spatial.step_ref_stats = stats;
             }
@@ -400,6 +373,7 @@ impl<B: CodecBackend> Encoder<B> {
             plan = recode;
             self.frame_quantizer = plan.quantizer;
             self.block_offsets.clear();
+            self.in_frame_offsets.clear();
             self.backend.prepare_spatial_layer(layer_ctx);
             let pictures = CodingPictures {
                 source: &mut *coded_source,
@@ -415,27 +389,32 @@ impl<B: CodecBackend> Encoder<B> {
     fn plan_spatial_reuse_and_aq(
         &mut self,
         layer_plan: &SpatialLayerPlan,
-        (rc_key, from_lower_key): (bool, bool),
+        rc_key: bool,
         analysis: Option<&nc_analysis::FrameAnalysis>,
-        motion: Option<&nc_analysis::MotionAnalysis>,
-    ) -> (bool, f64) {
+    ) -> bool {
+        if self.plugged.is_some() {
+            // One owner: the controller's map is the picture's only planned
+            // block offsets, as on a single layer.
+            return self.plan_plugged_blocks(analysis).reuse_frame;
+        }
         let index = layer_plan.layer_frame_index;
         let reuse_frame = on_reuse_chain(rc_key, &layer_plan.references);
         self.reuse_frame = reuse_frame.then_some(index);
-        let Some(analysis) = analysis else {
-            return (reuse_frame, 0.0);
+        // Scene: which blocks have been still for several frames?
+        let Some((analysis, still)) = analysis.and_then(|a| Some((a, a.scene().still()?))) else {
+            return reuse_frame;
         };
-        let depth = (!rc_key).then(|| self.cadence_depth(index, analysis, &layer_plan.references));
-        let share = self.layer_share(index, rc_key, from_lower_key, Some(&analysis.pre));
-        let key_bound = rc_key && self.reuse_key_bound(index, &analysis.pre, &share);
+        let depth = (!rc_key).then(|| self.cadence_depth(analysis, &layer_plan.references));
         let rframe = ReuseFrame {
-            still: &analysis.still,
-            pre: &analysis.pre,
+            still_runs: still.runs.cells(),
+            cols: still.blocks.cols(),
+            scene: analysis.pre(),
             key: rc_key,
             horizon: self.spatial_frames_to_next_key(layer_plan.spatial_id),
             sample_step: self.reuse_sample_step(),
             role_offset: self.reuse_role_offset(index, rc_key, &layer_plan.references, depth),
-            key_bound,
+            // A fixed-QP key has no allowance to be bounded by.
+            key_bound: false,
         };
         let step_dist = if layer_plan.spatial_id == 1 {
             let interval = self
@@ -461,18 +440,11 @@ impl<B: CodecBackend> Encoder<B> {
             .reuse
             .as_ref()
             .filter(|_| reuse_frame)
-            .map(ReuseTerm::offsets);
-        let mut key_reuse_offset = 0.0;
+            .map(ReuseRefine::offsets);
         if let Some(aq) = self.layer.aq.as_mut() {
-            aq.plan(&analysis.pre, motion, offsets);
-        } else if rc_key {
-            key_reuse_offset = self
-                .layer
-                .reuse
-                .as_ref()
-                .map_or(0.0, ReuseTerm::frame_offset);
+            aq.plan(analysis.pre(), offsets);
         }
-        (reuse_frame, key_reuse_offset)
+        reuse_frame
     }
 
     fn spatial_frame_plan(
@@ -480,24 +452,11 @@ impl<B: CodecBackend> Encoder<B> {
         picture_index: u64,
         layer_index: u64,
         frame_type: FrameType,
-        rc_key: bool,
-        from_lower_key: bool,
         references: crate::structure::FrameReferences,
         pre: Option<&nc_analysis::preanalysis::PreAnalysis>,
         motion: Option<&nc_analysis::MotionAnalysis>,
-        key_reuse_offset: f64,
     ) -> FramePlan {
-        let share = self.layer_share(layer_index, rc_key, from_lower_key, pre);
-        let mut plan = self.frame_plan_with_rc_key(
-            layer_index,
-            frame_type,
-            rc_key,
-            references,
-            pre,
-            motion,
-            key_reuse_offset,
-            &share,
-        );
+        let mut plan = self.frame_plan(layer_index, frame_type, references, pre, motion);
         plan.index = picture_index;
         plan
     }

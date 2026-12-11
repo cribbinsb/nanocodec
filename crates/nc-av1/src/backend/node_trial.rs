@@ -76,7 +76,7 @@ struct Snapshot {
     /// The symbols the trial logged (a snapshot taken after it only).
     symbols: SymbolTail,
     current: Option<CurrentBlock>,
-    luma_copy: Option<(usize, usize)>,
+    kept_leaf: Option<super::KeptCoding>,
     /// The block `last_block_skipped` reads.
     last_coded: Option<(usize, usize)>,
     /// Before a trial: its parent's summary so far; kept: the kept coding's.
@@ -186,7 +186,7 @@ impl Av1Backend {
         self.segments.save_rect(block, &mut snapshot.segment_ids);
         snapshot.delta_q.clone_from(&self.delta_q);
         snapshot.current = self.current;
-        snapshot.luma_copy = self.luma_copy;
+        snapshot.kept_leaf = self.kept_leaf;
         snapshot.last_coded = self.last_coded;
         snapshot.block = Some(*block);
     }
@@ -222,23 +222,20 @@ impl Av1Backend {
         self.delta_q.clone_from(&snapshot.delta_q);
         self.writer.restore_after(snapshot.mark, &snapshot.symbols);
         self.current = snapshot.current;
-        self.luma_copy = snapshot.luma_copy;
+        self.kept_leaf = snapshot.kept_leaf;
         self.last_coded = snapshot.last_coded;
         self.drop_block_caches();
     }
 
     /// Forget the block caches keyed by position: after an undo the block
     /// at a position may be coded from other neighbours. That includes the
-    /// key-frame luma ranking, which `ranked_key_luma` would otherwise reuse
-    /// for a later block at the same position coded without the leaf search,
-    /// and the key-frame transform-type ranking, costed from the neighbours'
+    /// key-frame transform-type ranking, costed from the neighbours'
     /// reconstruction. (`planned_luma` stays: it predicts from the frame's
     /// fixed reference, whatever was coded around it.)
     fn drop_block_caches(&mut self) {
         self.scratch.cached_luma = None;
         self.scratch.cached_intra = None;
         self.scratch.tree_trial = None;
-        self.scratch.key_luma_ranking = None;
         self.scratch.key_tx_ranking = None;
     }
 

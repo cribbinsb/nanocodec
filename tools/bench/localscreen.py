@@ -4,13 +4,13 @@ instruction counts (owner, 2026-12-01: "Do you really need full [timing] of BOTH
 chips] if the change is in shared encode, not some specific SIMD? The intent is not to overfit
 to our specific benchmark machines." Also: save cost).
 
-    python3 tools/bench/devscreen.py screen --local ...   (python3 -m nceval.quick --local ...)
+    python3 tools/bench/devscreen.py screen ...   (python3 -m nceval.quick ...: local by default)
     tools/dev/host-timed.sh python3 tools/bench/localscreen.py encode RUN [--cpus 14,15]
     python3 tools/bench/localscreen.py instructions RUN [--workers 4] [--clips 3]
     python3 tools/bench/localscreen.py fastloop RUN [--workers 8]   (the fast loop's default)
 
 The local screen is the paid screen's draw, plan, scoring and verdict with one series, `pc`, in
-place of the two chips (devscreen.py `--local`). Quality does not depend on the machine: our
+place of the two chips (devscreen.py's default; `--paid` for the chips). Quality does not depend on the machine: our
 streams are bit-identical across ISAs (preset_identity over AVX2, AVX-512 and NEON), so the PC
 codes the same streams the boxes would (the screens' score index then copies a stream's scores
 when any screen scored it before). What this module adds is where the encodes run and how their
@@ -29,9 +29,19 @@ CPU is measured:
   - **Clips:** raw clips on disk in one shared store, CLIPS under ~/nanocodec-data/work
     (diskguard-checked; never /tmp, a RAM tmpfs shared with the agents: 2026-12-01, staged
     clips of killed screens filled its quota and every agent's shell failed), shared by every
-    arm and process through leases (`Leases`: a shared flock per clip, as aws_cpu_ab's
-    ClipLeases; the last holder removes the clip, and a killed holder's lock goes with it, so
-    `sweep` removes what no live process holds: each screen's start and the janitor). The
+    arm and process through leases (`Leases`: a shared flock per clip on its lock file; the
+    last holder removes the clip, and a killed holder's lock goes with it, so `sweep` removes
+    what no live process holds: each screen's start and the janitor). A clip is stored under
+    `clip_key`, its name with the size and frame count that fix its bytes, so one clip staged
+    at two windows (150 and 600 frames) is two files, never one served for the other; each
+    process links its runs' names to them (`link_clip`), as box.py looks the clip up by name.
+    A key's lock file is never removed (one empty file per key ever used), so every holder
+    and remover locks the same inode, and a raw clip is removed only under that lock held
+    exclusively. (2026-12-09: the former store, work/localscreen/clips, unlinked the lock's
+    name first: a taker could lock a fresh lock file, find the clip and lose it to the
+    remover. This code never touches it; tools/dev/retention.toml says when it is retired.)
+    The store is a cache only this module evicts (tools/dev/retention.toml: the generic
+    age-based sweep cannot see a lease, and would delete held clips and the lock files). The
     calling process stages each run's clips (`ClipStager`, outside the timing slice: a zstd
     beside a timed encode would share its core) at most PREFETCH ahead; the encoder reads
     them from the page cache (V5 checks they are wholly resident).
@@ -89,7 +99,7 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "eval"))
 import box  # noqa: E402  (beside this file: the timing boxes' own encode and checks)
-from nceval import diskguard  # noqa: E402
+from nceval import diskguard, retention  # noqa: E402
 from nceval.codecs import Codec  # noqa: E402
 from nceval.streamstrip import strip  # noqa: E402
 
@@ -103,7 +113,9 @@ HOST_TIMED = REPO / "tools" / "dev" / "host-timed.sh"
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 #: The shared raw-clip store and the processes' scratch (module doc; retention: regenerable).
 HOME = DATA / "work" / "localscreen"
-CLIPS = HOME / "clips"
+CLIPS = HOME / "keyed-clips"
+#: This module's name as the manifest's `evicted_by` names it (retention.guard).
+OWNER = "localscreen"
 SCRATCH = HOME / "scratch"
 #: Clips one run stages ahead of its encoder (each up to ~0.8 GB at 720p, 600 frames).
 PREFETCH = 3
@@ -123,6 +135,8 @@ FAST_LOOP_WORKERS = 8
 RESERVED_CPUS = frozenset(TIMING_CPUS) | frozenset(HARNESS_CPUS)
 #: The instruction fast loop's record of an encode coded for quality only.
 FAST_LOOP_UNTIMED = "fast loop: not timed; CPU = instructions (perf, user space)"
+#: The record of an encode coded for quality alone (`fastloop --no-count`).
+QUALITY_ONLY = "quality only: not timed, not counted"
 #: The hardware counter the instruction fast loop reads: user-space instructions retired.
 PERF_EVENT = "instructions:u"
 NICE = 10
@@ -196,42 +210,68 @@ def decompress(source: Path, target: Path) -> None:
     part.rename(target)
 
 
-def raw_clip(clip: str) -> Path:
-    return CLIPS / f"{clip}.yuv"
+def clip_key(job: dict) -> str:
+    """The store's name for `job`'s raw clip: the clip, its size and its frame count, which fix
+    its bytes. Every stage takes a clip's first frames (fleet.py `stage`, fastfront.py
+    `cut_clip`), so no start offset enters, and the frame rate does not change the bytes.
+    Keyed by name alone, a 150-frame run and a 600-frame run of one clip took each other's
+    file and box.py refused it (V9, twice on 2026-12-09)."""
+    return f"{job['input']}@{job['w']}x{job['h']}@{job['frames']}f"
 
 
-def lock_lease(clip: str):
-    """A shared lock on the clip's lease file, the one its path still names (a holder that
-    removed it meanwhile would otherwise leave us a lock on an unlinked inode)."""
-    lease = CLIPS / f"{clip}.lease"
-    while True:
-        handle = lease.open("a")
-        fcntl.flock(handle, fcntl.LOCK_SH)
-        try:
-            current = os.stat(lease).st_ino
-        except FileNotFoundError:
-            current = None
-        if current == os.fstat(handle.fileno()).st_ino:
-            return handle
-        handle.close()
+def staged_clip(run: Path, job: dict) -> Path:
+    """`job`'s compressed clip in `run`'s stage."""
+    return run / "stage" / "clips" / f"{job['input']}.yuv.zst"
 
 
-def drop(clip: str, handle) -> bool:
-    """Close our lease; when no other process holds one, remove the lease and the clip (the
-    lease first, under the exclusive lock, so a new taker makes a fresh one)."""
+def link_clip(links: Path, job: dict, raw: Path) -> None:
+    """`job`'s clip as box.py looks it up (`links`/<input>.yuv), a link to the store's `raw`."""
+    links.mkdir(parents=True, exist_ok=True)
+    try:
+        (links / f"{job['input']}.yuv").symlink_to(raw)
+    except FileExistsError:
+        pass  # linked by another of this process's encodes
+
+
+def raw_clip(key: str) -> Path:
+    return CLIPS / f"{key}.yuv"
+
+
+def lock_lease(key: str):
+    """A shared lock on the key's lock file (never removed: module doc)."""
+    handle = (CLIPS / f"{key}.lock").open("a")
+    fcntl.flock(handle, fcntl.LOCK_SH)
+    return handle
+
+
+def remove_if_unheld(key: str, handle) -> int:
+    """With no other holder (an exclusive lock on `handle`, the key's lock file, granted at
+    once), remove the key's raw clip, a partial one and its make lock: no maker can be at work,
+    as makers hold the shared lock. Closes `handle`; returns the bytes freed."""
+    freed = 0
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         handle.close()
-        return False
-    (CLIPS / f"{clip}.lease").unlink(missing_ok=True)
-    raw_clip(clip).unlink(missing_ok=True)
+        return freed
+    raw = raw_clip(key)
+    for path in (raw, raw.with_name(raw.name + ".part"), CLIPS / f"{key}.make"):
+        freed += evict(path)
     handle.close()
-    return True
+    return freed
+
+
+def evict(path: Path) -> int:
+    """Remove `path`, a file in the store, through the retention gate; its bytes."""
+    if not path.exists() or retention.guard(path, OWNER) is not None:
+        return 0
+    size = path.stat().st_size
+    path.unlink(missing_ok=True)
+    return size
 
 
 class Leases:
-    """This process's leases on shared raw clips (module doc)."""
+    """This process's leases on shared raw clips, by `clip_key` (module doc)."""
 
     def __init__(self) -> None:
         self.held: dict[str, object] = {}
@@ -240,27 +280,27 @@ class Leases:
         return self
 
     def __exit__(self, *_exc) -> None:
-        for clip in list(self.held):
-            self.release(clip)
+        for key in list(self.held):
+            self.release(key)
 
-    def take(self, clip: str, source: Path | None = None) -> Path:
+    def take(self, key: str, source: Path | None = None) -> Path:
         """The clip's lease; with `source` the clip is made (once, whoever comes first)."""
         CLIPS.mkdir(parents=True, exist_ok=True)
-        if clip not in self.held:
-            self.held[clip] = lock_lease(clip)
-        raw = raw_clip(clip)
+        if key not in self.held:
+            self.held[key] = lock_lease(key)
+        raw = raw_clip(key)
         if source is not None and not raw.exists():
-            with open(CLIPS / f"{clip}.make", "a") as make:
+            with open(CLIPS / f"{key}.make", "a") as make:
                 fcntl.flock(make, fcntl.LOCK_EX)
                 if not raw.exists():
                     diskguard.check_disk(HOME)
                     decompress(source, raw)
         return raw
 
-    def release(self, clip: str) -> None:
-        handle = self.held.pop(clip, None)
+    def release(self, key: str) -> None:
+        handle = self.held.pop(key, None)
         if handle is not None:
-            drop(clip, handle)
+            remove_if_unheld(key, handle)
 
 
 def pid_alive(pid: int) -> bool:
@@ -274,38 +314,12 @@ def pid_alive(pid: int) -> bool:
 
 
 def sweep() -> int:
-    """Remove what no live process holds: clips without a held lease, partial clips nobody is
-    making, scratch of processes that are gone. Returns the bytes freed."""
+    """Remove what no live process holds: clips (and partial clips) whose lock no process
+    holds, scratch of processes that are gone. Returns the bytes freed."""
     freed = 0
     if CLIPS.is_dir():
-        for lease in sorted(CLIPS.glob("*.lease")):
-            clip = lease.name.removesuffix(".lease")
-            handle = lease.open("a")
-            size = raw_clip(clip).stat().st_size if raw_clip(clip).exists() else 0
-            if drop(clip, handle):
-                freed += size
-        for path in sorted(CLIPS.glob("*.yuv")):  # a clip whose lease is gone is abandoned
-            if not (CLIPS / f"{path.stem}.lease").exists():
-                freed += path.stat().st_size
-                path.unlink(missing_ok=True)
-        for part in sorted(CLIPS.glob("*.yuv.part")):
-            with open(CLIPS / f"{part.name.removesuffix('.yuv.part')}.make", "a") as make:
-                try:
-                    fcntl.flock(make, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    continue  # being made
-                freed += part.stat().st_size
-                part.unlink(missing_ok=True)
-        for make in sorted(CLIPS.glob("*.make")):  # an idle clip's make lock
-            clip = make.name.removesuffix(".make")
-            if (CLIPS / f"{clip}.lease").exists():
-                continue
-            with open(make, "a") as handle:
-                try:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    continue
-                make.unlink(missing_ok=True)
+        for lock in sorted(CLIPS.glob("*.lock")):
+            freed += remove_if_unheld(lock.name.removesuffix(".lock"), lock.open("a"))
     if SCRATCH.is_dir():
         for path in sorted(SCRATCH.iterdir()):
             pid = path.name.split("-", 1)[0]
@@ -360,20 +374,20 @@ class ClipStager:
         self.leases.__exit__()
 
     def release_done(self, units: dict[str, list[dict]]) -> None:
-        for clip in [c for c in self.leases.held if unit_recorded(self.run, units[c])]:
-            self.leases.release(clip)
+        for key in [k for k in self.leases.held if unit_recorded(self.run, units[k])]:
+            self.leases.release(key)
 
     def loop(self) -> None:
-        units = dict(pending_units(self.run))
+        units = {clip_key(jobs[0]): jobs for _, jobs in pending_units(self.run)}
         try:
-            for clip in units:
+            for key, jobs in units.items():
                 while len(self.leases.held) >= PREFETCH:
                     self.release_done(units)
                     if self.stop.wait(CLIP_POLL_S):
                         return
                 if self.stop.is_set():
                     return
-                self.leases.take(clip, self.run / "stage" / "clips" / f"{clip}.yuv.zst")
+                self.leases.take(key, staged_clip(self.run, jobs[0]))
             while self.leases.held and not self.stop.wait(CLIP_POLL_S):
                 self.release_done(units)
         except (OSError, subprocess.CalledProcessError, diskguard.DiskBudgetExceeded) as why:
@@ -413,7 +427,7 @@ class Encoder:
         self.run, self.cpus, self.scratch = run, cpus, scratch
         self.base = series_dir(run)
         (self.base / "streams").mkdir(parents=True, exist_ok=True)
-        self.box = {"clips": CLIPS, "streams": self.base / "streams",
+        self.box = {"clips": scratch / "clips", "streams": self.base / "streams",
                     "bin": bin_dir(jobs_of(run), scratch / "bin"), "cfg": scratch,
                     "series": SERIES, "tmpfs": False}
         self.leases = Leases()
@@ -429,11 +443,11 @@ class Encoder:
         with self.lock:
             return self.units.pop(0) if self.units else None
 
-    def wait_clip(self, clip: str) -> Path:
-        """The clip, leased, once the stager has made it (never decompressed here, on the
-        timing slice)."""
+    def wait_clip(self, clip: str, job: dict) -> None:
+        """The clip, leased and linked for box.py, once the stager has made it (never
+        decompressed here, on the timing slice)."""
         with self.lock:
-            path = self.leases.take(clip)
+            path = self.leases.take(clip_key(job))
         deadline = time.monotonic() + CLIP_WAIT_S
         while not path.exists():
             if staging_failed(self.run).exists():
@@ -441,7 +455,7 @@ class Encoder:
             if time.monotonic() > deadline:
                 raise box.Refusal(f"{clip}: not staged within {CLIP_WAIT_S} s")
             time.sleep(CLIP_POLL_S)
-        return path
+        link_clip(self.box["clips"], job, path)
 
     def one(self, job: dict, cpu: int, own: dict, checked: bool = True) -> dict:
         return box.encode_job(job, cpu, None, own, self.base, checked=checked)
@@ -452,7 +466,7 @@ class Encoder:
         done = timed_ids(self.run)
         while (unit := self.next_unit()) is not None:
             clip, jobs = unit
-            self.wait_clip(clip)
+            self.wait_clip(clip, jobs[0])
             again: list[tuple[dict, str]] = []
             for job in jobs:
                 if job["id"] in done:
@@ -468,7 +482,7 @@ class Encoder:
             for job in self.outliers(jobs):
                 self.retime(job, cpu, own)
             with self.lock:
-                self.leases.release(clip)
+                self.leases.release(clip_key(jobs[0]))
             print(f"{clip}: {len(jobs)} encodes on CPU {cpu}", flush=True)
 
     def outliers(self, jobs: list[dict]) -> list[dict]:
@@ -619,8 +633,9 @@ def instructions(run: Path, workers: int, clips: int) -> None:
     lock = threading.Lock()
     failures: list[BaseException] = []
     with scratch_dir("instructions") as scratch, Leases() as leases:
-        clip_paths = {c: leases.take(c, run / "stage" / "clips" / f"{c}.yuv.zst")
-                      for c in sorted({j["input"] for j in todo})}  # one shared copy each
+        first = {j["input"]: j for j in todo}
+        clip_paths = {c: leases.take(clip_key(j), staged_clip(run, j))
+                      for c, j in sorted(first.items())}  # one shared copy each
         queue = list(range(len(todo)))
 
         def worker() -> None:
@@ -671,21 +686,23 @@ class ClipUse:
     """Each clip leased on its first task and released after its last (one copy on disk per
     clip in use, shared with other processes through `Leases`)."""
 
-    def __init__(self, run: Path, jobs: list[dict]) -> None:
-        self.run, self.leases, self.lock = run, Leases(), threading.Lock()
+    def __init__(self, run: Path, jobs: list[dict], links: Path) -> None:
+        self.run, self.links, self.leases, self.lock = run, links, Leases(), threading.Lock()
         self.left: dict[str, int] = {}
         for job in jobs:
-            self.left[job["input"]] = self.left.get(job["input"], 0) + 1
+            self.left[clip_key(job)] = self.left.get(clip_key(job), 0) + 1
 
-    def take(self, clip: str) -> Path:
+    def take(self, job: dict) -> None:
+        """`job`'s clip, leased and linked under `links` for box.py."""
         with self.lock:  # one maker per clip; the others wait for it here
-            return self.leases.take(clip, self.run / "stage" / "clips" / f"{clip}.yuv.zst")
+            link_clip(self.links, job, self.leases.take(clip_key(job), staged_clip(self.run, job)))
 
-    def done(self, clip: str) -> None:
+    def done(self, job: dict) -> None:
         with self.lock:
-            self.left[clip] -= 1
-            if not self.left[clip]:
-                self.leases.release(clip)
+            key = clip_key(job)
+            self.left[key] -= 1
+            if not self.left[key]:
+                self.leases.release(key)
 
     def close(self) -> None:
         with self.lock:
@@ -723,24 +740,28 @@ def check_perf() -> None:
         read_perf(Path(out.name))
 
 
-def fast_loop(run: Path, workers: int) -> None:
+def fast_loop(run: Path, workers: int, count: bool = True) -> None:
     """The instruction fast loop's run (module doc): every job not yet coded, coded untimed
-    under `perf stat` on `fast_loop_cpus`, one encode per CPU at a time."""
+    under `perf stat` on `fast_loop_cpus`, one encode per CPU at a time. Without `count`
+    (`--no-count`: a machine where perf may not count, the build box) the encodes carry no
+    CPU figure: quality only (`tools/dev/pool_ab.py`)."""
     cpus = fast_loop_cpus(workers)
     os.sched_setaffinity(0, set(cpus))
     base = series_dir(run)
     (base / "streams").mkdir(parents=True, exist_ok=True)
     SCRATCH.mkdir(parents=True, exist_ok=True)
-    check_perf()
-    coded = {r["id"] for r in read_records(base / "encodes.jsonl") if "instructions" in r}
+    if count:
+        check_perf()
+    done_field = "instructions" if count else "stream_sha256"
+    coded = {r["id"] for r in read_records(base / "encodes.jsonl") if done_field in r}
     tasks = [j for j in jobs_of(run) if j["id"] not in coded]
     print(f"instruction fast loop: {len(tasks)} untimed encodes counted by perf on CPUs {cpus}",
           flush=True)
     lock = threading.Lock()
     failures: list[BaseException] = []
     with scratch_dir("fastloop") as scratch:
-        clips = ClipUse(run, tasks)
-        own = {"clips": CLIPS, "streams": base / "streams",
+        clips = ClipUse(run, tasks, scratch / "clips")
+        own = {"clips": scratch / "clips", "streams": base / "streams",
                "bin": bin_dir(jobs_of(run), scratch / "bin"), "cfg": scratch, "series": SERIES,
                "tmpfs": False}
 
@@ -749,19 +770,21 @@ def fast_loop(run: Path, workers: int) -> None:
                 out.write(json.dumps(rec) + "\n")
 
         def one(job: dict, cpu: int) -> None:
-            clips.take(job["input"])
+            clips.take(job)
             work = scratch / str(cpu)
             work.mkdir(parents=True, exist_ok=True)
             counted = work / "perf.csv"
             try:
                 rec = box.encode_job(job, cpu, None, {**own, "scratch": work}, base,
-                                     checked=False, wrap=perf_command(counted))
-                append({**rec, "instructions": read_perf(counted), "untimed": True,
-                        "untimed_reason": FAST_LOOP_UNTIMED})
+                                     checked=False,
+                                     wrap=perf_command(counted) if count else None)
+                counts = {"instructions": read_perf(counted)} if count else {}
+                append({**rec, **counts, "untimed": True,
+                        "untimed_reason": FAST_LOOP_UNTIMED if count else QUALITY_ONLY})
             except box.JobFailure as why:
                 append({"id": job["id"], "refused": str(why)})
             finally:
-                clips.done(job["input"])
+                clips.done(job)
 
         def worker(cpu: int) -> None:
             while True:
@@ -869,13 +892,15 @@ def main() -> None:
     f = sub.add_parser("fastloop", help="the instruction fast loop: counts and untimed encodes")
     f.add_argument("run", type=Path)
     f.add_argument("--workers", type=int, default=FAST_LOOP_WORKERS)
+    f.add_argument("--no-count", action="store_true",
+                   help="no instruction counts (quality only: a machine where perf cannot count)")
     a = ap.parse_args()
     # SIGTERM (a stopped scope or unit) exits through the `finally`s: scratch and leases go
     signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     if a.step == "encode":
         encode(a.run, tuple(int(c) for c in a.cpus.split(",")))
     elif a.step == "fastloop":
-        fast_loop(a.run, a.workers)
+        fast_loop(a.run, a.workers, count=not a.no_count)
     else:
         instructions(a.run, a.workers, a.clips)
 

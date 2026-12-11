@@ -74,15 +74,16 @@ pub use colour::{ColourDescription, ColourInfo};
 pub use error::{Error, Result};
 pub use fnv::{FNV1A_OFFSET, fnv1a, fnv1a_step};
 pub use output::{DecodedPicture, OutputPicture, ShownFrame};
-pub use picture::{ChromaFormat, ExtendedPicture, Picture, PlaneIndex};
+pub use picture::{ChromaFormat, Picture, PlaneIndex};
 pub use plane::{Plane, ROW_ALIGNMENT};
 pub use range_carry::propagate_carry;
-pub use raw_frame::{NV12_CHROMA_BYTES, RawFrame, chroma_len};
+pub use raw_frame::{NV12_CHROMA_BYTES, RawFrame, StoredChroma, chroma_len};
 pub use recycle::PictureRecycler;
 pub use rng::SplitMix64;
 pub use sample::{BitDepth, BitDepths, Sample};
 pub use shown::ShownPicture;
 pub use source::{
-    DeinterleaveFn, SOURCE_BAND, Source, SourceBuffers, SourceFetch, SourcePlane, plane_rows,
+    DeinterleaveFn, EDGE_BLOCK, FrameSource, InPlace, SOURCE_BAND, Source, SourceBuffers,
+    SourceCopies, SourceFetch, SourcePadding, SourcePart, SourceParts, SourcePlane, plane_rows,
 };
 pub use view::{PlaneView, PlaneViewMut, copy_row};

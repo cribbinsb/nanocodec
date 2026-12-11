@@ -15,7 +15,7 @@
 //! - the coded cost is `inter_cost::residual_cost` (the pricing the planner's
 //!   `inter_leaf_cost` uses: plain quantiser, coefficient bits at a copy of
 //!   the contexts) plus λ times the CU's mode bits; while the frame's
-//!   texture-energy term is on (`nc_encoder::PsyRd`, `CodecBackend::set_psy_rd`)
+//!   texture-energy term is on (`nc_encoder::PsyRd`, `FrameContext::psy_rd`)
 //!   its `view_penalty` of each unit's sample reconstruction (the
 //!   prediction where nothing is coded) joins the luma distortion.
 //!
@@ -23,6 +23,13 @@
 //! out (H.264: pricing all three planes cost 2-4 % more instructions for
 //! 0.2-0.3 points of J): the coder still runs them on the candidate that
 //! wins.
+//!
+//! The intra screen is VVC's own, not the engine's shared loop
+//! (`nc_encoder::IntraScreen`, the family AV1 and AV2 use): the four modes
+//! are predicted together from one gathering of the references, per
+//! transform unit (`intra::predictions_into`); a predictor called per mode
+//! would gather them four times. Its choice is the same rule: the least
+//! whole-CU squared error, the first of equals.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;

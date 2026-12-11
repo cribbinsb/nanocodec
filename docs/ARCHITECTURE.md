@@ -127,35 +127,53 @@ assembly and their dispatch) and the C ABI of `nc-capi`; every other crate has `
 - Bit writers/readers and `yuv::{read_frame, write_frame}` (packed I420) live
   here too.
 
-## 5. Source analysis (`nc-analysis`)
+## 5. Frame analysis (`nc-analysis`)
 
-Everything computed from the input pictures alone, once per frame, by
-`Analyzer`, before any codec decision:
+Computed once per frame by `Analyzer`, before any codec decision. There is one
+analysis path for every codec, preset and spatial layer (since 2026-12-03). Each
+frame is compared with two pictures:
+
+- the **reconstruction** in its reference slot (what the encoder predicts from):
+  pre-analysis' zero-vector SADs and the full-pel motion search;
+- the **source of its reference**, as 2x2-mean levels kept per reference slot (no
+  coding error in them): the scene's own change at the half level (static flags
+  and share, still runs, noise, rate control's temporal hint) and the level
+  searches. No source picture is kept; a resize resamples the stored level.
 
 ```
-pyramid     1/2, 1/4 luma (2x2 box means)
-pre         per 8x8: mean, variance, 8x8 + 4x4 SADs vs the previous source;
-            chroma 4x4 SADs; static flag; frame mean luma
+pyramid     1/2, 1/4 luma (2x2 means), whole frame
+pre         per 8x8: mean, variance, zero-vector SADs vs the reconstruction;
+            scene change vs the reference's source at the half level; static
+            flag; frame mean luma
 motion      per 64x64 superblock, after SVT-AV1 M12 rtc:
             zero-vector SAD gates (static bypass / one position / window at
             zero / full search); HME at 1/4 res seeded by last frame's vector
             or camera motion; a small full-pel window with the 8x8-grid
             kernel, giving the best vector of all 85 square blocks
-            8x8..64x64; per-SB me_dist and 8x8 cost variance
-global      camera motion (translation + zoom), least squares on the 16x16 field
-noise       running sensor-noise sigma from the flattest blocks' best matches
+            8x8..64x64; per-SB statistics
+global      camera motion, fitted on the quarter-level vectors
+noise       running sensor-noise sigma from still superblocks' scene change
 still       persistent stillness: static runs plus a calm neighbourhood
 link        the reference each frame searches against under hierarchical-P
 ```
 
-- A block is **static** when its 8x8 SAD is small, no 4x4 quarter changed on
-  its own (a small object moving in a still block) and neither chroma block
-  changed (colour-only changes). "Small" scales with the measured noise, so
-  sensor noise on a still scene does not read as motion. Static superblocks
-  skip the search entirely; this is the main speed lever on fixed cameras.
-- Motion search runs on **source** frames, so it is codec-independent and
-  shared. Sub-pel refinement and the final vector choice run later, per
-  codec, against that codec's own reconstruction.
+- Readers go through two typed views and nothing raw
+  (`crates/nc-analysis/src/views.rs`): `Scene` (input against the reference's
+  source: what the scene did) and `Residual` (input against the reconstruction:
+  what is left to code), with SAD types `SceneSad` and `ResidualSad` that do not
+  convert. `tools/ci/check_analysis_readers.py` checks that every reader names
+  its view; the reader table is in `docs/handoff/static-detect.md`.
+- A block is **static** unless the half level shows it changed: its level SAD
+  against the reference's source, scaled to luma, is within a limit that scales
+  with the measured noise (`scene_change.rs`), so sensor noise on a still scene
+  does not read as motion. Static superblocks skip the search entirely; this is
+  the main speed lever on fixed cameras.
+- The analysis is codec-independent and shared. Sub-pel refinement and the
+  final vector choice run later, per codec, against that codec's own
+  reconstruction.
+- Where no encoder runs (the start-up look-ahead, examples, tests),
+  `nc_analysis::SourceChain` drives the analyzer with each picture standing for
+  its own reconstruction.
 - Live camera input rarely cuts, but sudden motion (whip-pans, motion after a
   still period) fails the zero-vector gates and gets the full search;
   lighting jumps show in the frame mean luma.
@@ -295,20 +313,28 @@ shared strength logic: `cdef_model` (strengths from Q) and `cdef_search`
 
 ### 6.6 Rate control
 
-`rate_control` is low-delay, frame level: packet-size feedback into a virtual
-1 s VBV, a per-codec rate model (`CodecBackend::rate_model`), no lookahead,
-no re-encode and no padding. `quality_cap` sets the finest quantizer any
-frame may use (the target is a ceiling), informed by `refinement_gain`'s
-online measure of whether finer inter frames still buy quality;
-`startup_lookahead` sizes the first
-key frame from the first two source frames' motion. Frame dropping is opt-in
-(`RateControlConfig::frame_drop`), because analytics users need every frame.
-`inframe` (off by default) steers a frame while it is coded: after each
-superblock row it projects the frame's size from the backend's bit count
-(`CodecBackend::coded_bits`; H.264 and AV1 so far) and coarsens the
-remaining rows, within bounded steps, past a limit in frame budgets
-(`inframe.budgets`) or the re-code room (`inframe.room`). Measurements:
-`docs/analysis/within-frame-rate-control-2026-11-14.md`.
+Rate control is one interface, `RateControl` (`rate_control/api.rs`): the
+encoder tells a controller the configuration, each input's time, each
+picture's kind, references, measured complexity and room, and each coding's
+bits; the controller answers a step (and optionally a block map, a drop, a
+re-code, the temporal structure). The encoder calls no controller any other
+way. `rate.controller` picks the built-in implementation: 0 (default; 4 is
+an alias) the default controller (`rate_control/default_controller.rs`, the
+level engine `LevelEngine` in `rate_control.rs` with its budgets, key loan,
+re-code rule and block terms; one engine per spatial layer within a combined
+buffer on SVC streams), 1 the fixed-share reference, 2 a one-pass RTC
+controller; `Encoder::set_rate_controller` installs the caller's own.
+
+The encoder's duties around any controller: mapping steps onto the codec's
+quantizers and re-coding at a coarser one when asked, the strict buffer's
+hard room (`plugged_strict.rs`), in-frame steering (`in_frame_rate.rs`,
+`plugged_steering.rs`), frame hold, the statistics and misprediction watch
+(`plugged_stats.rs`), receiver reports, and the per-picture `--rate-log`
+trace (`traced.rs`). It is low delay: no lookahead reaches rate control (the
+start-up look-ahead serves only fixed QP's moving-camera key offset), no
+padding; frame dropping is opt-in (`RateControlConfig::frame_drop`).
+`quality_cap` sets the finest quantizer a frame may use (the target is a
+ceiling). Handoff: `docs/handoff/rate-control-interface.md`.
 Fixed QP remains available and is what BD-rate sweeps use.
 
 ## 7. The `CodecBackend` trait and the codecs

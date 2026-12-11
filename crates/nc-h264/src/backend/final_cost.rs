@@ -11,8 +11,16 @@
 //! of the macroblock with chroma uncoded, counted at the slice's contexts as
 //! they stand. `P_Skip` is priced as such where the skip vector codes no
 //! luma. Chroma, trellis, transform-size RD and residual pruning are left
-//! out: together with all three planes they made `h264.rd_refine`'s trials
-//! cost +33 % to +53 % instructions (docs/handoff/rd-mode-decision.md).
+//! out: together with all three planes they made the coded-cost trials of
+//! the former RD vector refinement cost +33 % to +53 % instructions
+//! (docs/handoff/rd-mode-decision.md).
+//!
+//! The intra screen is H.264's own, not the engine's shared loop
+//! (`nc_encoder::IntraScreen`, the family AV1 and AV2 use): DC is priced in
+//! closed form from the source block's sums without a prediction, and the
+//! pricing takes the mode and the reconstruction's neighbours (it predicts
+//! luma and, under `h264.final_chroma`, chroma itself), not a kept
+//! prediction.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;

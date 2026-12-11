@@ -9,7 +9,9 @@ import pytest
 from nceval.lossloop import (Feedback, SentFrame, SpatialTuInfo, enhancement_recovery_times,
                              first_quality_tick, frame_stats, recovery_times, run_loop,
                              stall_stats, transmit)
+from nceval import losssim
 from nceval.lossnet import (GilbertElliott, NoLoss, loss_model, packet_count, wire_bytes)
+from nceval.yuv import YuvFormat
 
 
 def test_packets_and_wire_bytes():
@@ -552,7 +554,6 @@ def test_ksvc_selective_forwarding_recovers_s2_and_s1_without_lower_layer_resend
 def test_vp9_real_session_three_layer_and_ksvc_loss_recovery(tmp_path):
     from nceval.config import find_tool, load_paths
     from nceval.lossloop import Session
-    from nceval.yuv import YuvFormat
 
     paths = load_paths()
     # An end-to-end check of a built encoder (NC_NANOCODEC_BIN or
@@ -629,3 +630,15 @@ def test_vp9_real_session_three_layer_and_ksvc_loss_recovery(tmp_path):
     # L3T3_KEY top view (op 0 = S2): T0 S2 loss at TU 4 (draw 5 after 2-packet key) repairs standalone.
     _, stats_l3t3k = run_case("L3T3_KEY", op=0, drop_layer=2, drop_draw=5)
     assert stats_l3t3k["s2_repairs"] >= 1
+
+
+def test_the_loss_simulations_startup_scores_are_psnr_only(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(losssim, "score_psnr", lambda *a: calls.append("psnr"))
+    monkeypatch.setattr(losssim, "score_pictures", lambda *a: calls.append("full"))
+    startup = {cfg.scores for cfg, _ in losssim.startup_jobs(["clip"])}
+    assert startup == {"psnr"}
+    for scores in ("psnr", "real"):
+        losssim.score_screen(losssim.RunConfig("h264", scores=scores), tmp_path, tmp_path,
+                             YuvFormat(64, 64), 1, 30.0, tmp_path)
+    assert calls == ["psnr", "full"]

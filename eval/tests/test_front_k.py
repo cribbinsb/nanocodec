@@ -1,5 +1,4 @@
 """The CPU charge k of a preset change: its codec's front slope (nceval.front_k)."""
-import argparse
 import json
 import math
 import sys
@@ -8,7 +7,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import checkrun, front_k, screen
+from nceval import front_k
 
 
 def day():
@@ -18,15 +17,6 @@ def day():
     return {"date": "2026-01-01", "commit": "abc", front_k.TIMING_MODE_KEY: "cbr",
             "values": {k: {"j": j, "fps_x86": fps} for k, (j, fps) in values.items()},
             "codec_fronts": {"x": ["x@slow", "x", "x@fast", "x@faster"]}}
-
-
-@pytest.fixture
-def cbr_table(tmp_path, monkeypatch):
-    """A checked-in table generated from a CBR-timed frame of codec x."""
-    path = tmp_path / "front_k.json"
-    path.write_text(json.dumps(front_k.generate_from(day(), "history.json")))
-    monkeypatch.setattr(front_k, "TABLE", path)
-    return path
 
 
 def test_a_chord_scores_zero_along_itself_in_the_rungs_own_units():
@@ -80,16 +70,6 @@ def test_a_slope_from_another_timing_mode_than_the_screens_cbr_is_refused(tmp_pa
         front_k.load(old)
     # the checked-in table (2026-11-23: the main chart, timed on its own CBR encodes) serves
     assert front_k.load()[front_k.TIMING_MODE_KEY] == "cbr"
-
-
-def test_the_screen_charges_cpu_only_with_a_rung_or_k(cbr_table):
-    args = lambda **kw: argparse.Namespace(**{"codec": "x", "preset": None, "k": None,
-                                              "cpu_summary": None, "cpu_charge": None, **kw})
-    assert screen.cpu_charge(args()) == (0.0, "no CPU measured: no CPU charge")
-    with pytest.raises(SystemExit):
-        screen.cpu_charge(args(cpu_charge="d:f150-k300=2"))
-    assert screen.cpu_charge(args(cpu_charge="d:f150-k300=2", preset="medium")) == \
-        front_k.rung_k("x", "medium")
 
 
 def test_a_chart_csv_gives_slopes_only_when_its_timing_is_cbr(tmp_path):

@@ -3,7 +3,7 @@
 // the statement under every view (procedure, machine, dataset and clip counts, zero line,
 // phase), view lookup and number formats. Every figure comes from data/bp3.json,
 // which is the benchmark reports' own numbers (tools/bench/report.py).
-import { METRIC_NAMES, METRIC_SHORT, REPO, control, el, pct, segmented } from './common.js';
+import { METRIC_NAMES, METRIC_SHORT, REPO, control, el, pct, segmented, versionBanner } from './common.js';
 
 // The report's metric keys under the site's names.
 export const NAMES = { j: METRIC_NAMES.j, psnr_yuv: METRIC_NAMES.psnr, vmaf_v1: METRIC_NAMES.vmaf, ms_ssim: METRIC_NAMES.ms_ssim };
@@ -147,7 +147,15 @@ export function banner(data, machine) {
     absent.length ? `Not measured on this machine: ${absent.join('; ')}.` : '',
     el('div', { class: 'machine-conditions' }, el('strong', {}, 'How this machine is timed: '),
       `${data.machines[machine].about}. Each machine is timed under its own conditions, so speeds compare between encoders on one machine, never across machines.`),
-    ...buildIdentity(data, views));
+    el('details', { class: 'build-details' }, el('summary', {}, 'Build details: our binaries and the reference encoders'),
+      ...buildIdentity(data, views)));
+}
+
+/** The version banner of a page showing the benchmark reports: every view's nanocodec build
+ *  (where builds differ, each names its machines and datasets) and the reports' procedure. */
+export function reportsVersion(data) {
+  versionBanner('Results for nanocodec', data.views.map((v) => ({ ...v.build.nanocodec, machine: data.machines[v.machine].label, part: viewTitle(data, v) })),
+    [`procedure ${proceduresOf(data.views)}`]);
 }
 
 /** A dataset's description, with a link to its analysis where it has one. */

@@ -8,30 +8,16 @@
 # Jetson, CBR 600 kbps rung, chart clips: see the handoff for fps and BD.
 #
 # Everything in av1-fast, listed so the streams do not move with it.
-light.decision.subpel_move_bias = 1.1
-light.decision.subpel_move_bias_nonzero = 1.1
-light.decision.subpel_fractional_bias = 1.1
-light.decision.refine_cheap_vector = 0
 av1.inter_tx_split = 0
-av1.pre_tx_luma_dominant = 1
-av1.pre_tx_skip = 1
 light.av1.pre_tx_skip_model = 0
 light.av1.pre_tx_skip_rd = 100
-av1.pre_tx_skip_score = 70
-av1.residual_rd_max_mv = 8
 av1.transform_rd_gain_scale = 1.25
 av1.transform_rd_skip = 2
 av1.transform_rd_skip_chroma = 1
-av1.transform_rd_uv_max_noise_sigma = 1
+av1.transform_rd_uv_max_noise_sigma = 0.5
 decision.subpel_walk = 2
-decision.subpel_walk_max_noise_sigma = 1
-decision.codec_fullpel_probe = 1
+decision.subpel_walk_max_noise_sigma = 0.5
 decision.codec_fullpel_probe_min_lambdas = 0.0094
-av1.cdef_per_superblock = 1
-av1.cdef_local_strong_luma = 1
-av1.cdef_local_strong_primary = 15
-av1.cdef_local_strong_variance_min = 0
-av1.cdef_local_noise_full_search_sigma = 0
 av1.cdef_local_strong_model_scale = 3
 # Deblocking on key and base frames only (off on the rest, as before on every
 # frame): the base frames the later ones predict from. Fixed QP (24 clips) J
@@ -39,9 +25,8 @@ av1.cdef_local_strong_model_scale = 3
 # -0.2%); whole encode Zen 5 +2.68%, Graviton3 +2.01%, Graviton4 +2.20%.
 # nceval.train (k 0.6): L3 (n 108) -1.19% [-1.72, -0.68] BETTER, final-check
 # (n 34) -2.00% [-3.12, -1.10] BETTER (docs/analysis/unused-tools-2026-11-21.md).
-av1.loop_filter = 1
+# (av1.loop_filter: inherited since 2026-12-03, no pin.)
 nonbase.av1.loop_filter = 0
-light.planner.depth_removal_min_quantizer = 0
 quant.trellis = 0
 av1.keyframe_directional = 0
 av1.keyframe_angle_deltas = 0
@@ -93,8 +78,6 @@ decision.codec_subpel_seed_lambdas = 0.2333
 av1.cdef_search_row_step = 8
 # The per-superblock CDEF choice searched on every 4th frame (+2.0 / -2.0%).
 av1.cdef_local_search_period = 4
-# Depth removal twice as eager (+2.4 / -1.4%).
-light.planner.depth_removal_qp_scale = 4
 #
 # Rebuild (2026-11-11, J_real vs the first av1-faster, k 0, 150 f; VAL-proxy-5
 # + lowlight_bdd_00ce95b0 / proxy-6): chroma skip 10 -> 7, seed gate 0.3 ->
@@ -109,11 +92,6 @@ light.planner.depth_removal_qp_scale = 4
 # shaking and repeated sources flat).
 layers.count = 3
 layers.adaptive = 1
-layers.adaptive_max_camera_motion = 16
-layers.adaptive_max_compensable = 1
-layers.adaptive_max_repeat_share = 0.25
-layers.adaptive_max_static = 0.68
-layers.adaptive_max_camera_jitter = 2
 # P-frame rounding offset 32/128 (Fast 48): fewer small coefficients.
 av1.inter_rounding_q7 = 32
 # The local CDEF search keeps its period on noisy sources too (Fast searches
@@ -121,18 +99,6 @@ av1.inter_rounding_q7 = 32
 # is 0 in the av1-fast block above.
 # Biased residual skip on blocks below 0.25 lambda per sample (default 0.0625).
 light.av1.skip_bias_energy = 0.25
-#
-# Not used (measured in the handoff): temporal layers (gated: no chart
-# speed, worst-1% guard; fixed L1T3: bodycam guard), frame-level CDEF
-# (+8.1% for -3.0%), the HME trio, 32x32 minimum inter blocks, integer
-# probes off, `persist.reuse` 0 (-3.0% time for 0 quality, but it is the
-# static-recovery fix: tests/static_recovery.rs).
-# Pinned before AV1 Default's seed refinement gate (2026-11-14).
-light.decision.seed_refine_ratio = 0
-# Pinned before AV1 Default's unified reference plan (2026-11-14).
-structure.unified = 0
-# Pinned before AV1 Default's inherited cadence depth (2026-11-15).
-structure.inherited_depth = 0
 # The engine's depth removal before 2026-11-15, pinned so this preset's
 # streams do not move with the engine default.
 light.planner.depth_removal_th_32_16 = 25
@@ -153,7 +119,7 @@ light.planner.depth_removal_th_16_8 = 50
 # for +18.0 % CPU (about -0.9 % at k 0.6), 331 fps. One rate guard in
 # both: one more rung of pool_meva_hospital_g301 overshoots (> 10 %); its
 # key pulse improves 0.66 dB.
-rate.prekey_quiet = 1
+# The pre-key quiet is the engine default: no pin.
 
 # The AV1 Default's 2026-11-16 bundle (79d53ba8b: no exact-rank margin, CDEF
 # searched on every row, key-frame CfL) was measured on the Default only;
@@ -178,19 +144,6 @@ av1.keyframe_cfl = 0
 decision.subpel_move_bias = 1
 decision.subpel_move_bias_nonzero = 1
 decision.subpel_fractional_bias = 1
-decision.refine_cheap_vector = 1
-av1.pre_tx_skip_model = 1
-av1.pre_tx_skip_rd = 50
-av1.partial_forward = 0
-av1.pre_tx_skip_energy = 15
-planner.depth_removal_min_quantizer = 0.8
-planner.depth_removal_qp_scale = 2
-planner.depth_removal_th_32_16 = 0
-planner.depth_removal_th_16_8 = 0
-av1.skip_bias_energy = 0.0625
-decision.seed_refine_ratio = 1.1
-effort.regular_fraction = 0
-effort.light_nonbase_only = 1
 
 # Adaptive tool thresholds (2026-11-17, docs/handoff/light-pipeline.md
 # "Adaptive tool thresholds"): the sub-pel seed gate, the exact-rank margin
@@ -228,9 +181,13 @@ analysis.zero_gate_cell = 32
 # it the key was planned from the lowered level: long-window pulse +0.40 dB). Pool 2026-11-18:
 # L3 J -1.32 % [-1.93, -0.77]; final-check J -0.88 % [-0.99, +0.21], no guard (PSNR-YUV +0.9 %,
 # VMAF v1 -0.7 %, MS-SSIM -2.6 %; pan -3.1 %, lowlight +0.7 %); fixed-QP lens neutral.
-layers.propagation = 1
+# 0.8, the engine-wide value (2026-12-03): the measured carried share at main's offset scale
+# (docs/handoff/static-detect.md "Layer propagation from the coded frames").
+layers.propagation = 0.8
 layers.propagation_grid = 3
 layers.propagation_prekey = 1
+# The layered form only: the AV1 Default's flat-cadence form is unscreened here.
+layers.propagation_flat = 0
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
@@ -243,9 +200,8 @@ rate.fixed_qp_moving_key = 0
 # on judgement. The Default's other cheap levers lose at k 0.6 here: key
 # filter intra -0.20, directional intra +0.15, chroma delta +0.59, rounding
 # +0.88 (pan class guard); inter-intra search does not change streams.
-rate.period_ceiling = 1
-rate.key_still_boost = 6
-rate.still_level_damping = 0.5
+# The rate set (key-period ceiling, key still boost 6, still-level damping 0.5) is inherited from
+# the engine and AV1 defaults: no pins.
 
 # The trellis's cheap substitute (`quant.rd_trim`, docs/handoff/cheap-rdoq.md): trailing
 # ±1 and whole-block rules on coded luma. nceval.train (e12968bfc8, base eb55cd325, draw
@@ -255,27 +211,25 @@ quant.rd_trim = 1
 quant.rd_trim_block = 1
 # Medium's key RD search (2026-11-21) and key trellis (2026-11-22) were screened on
 # medium only.
-planner.key_rd_split = 0
+# (planner.key_rd_split: inherited since 2026-12-03, no pin.)
 quant.trellis_key = 0
 
 # Pinned before medium's fixed-QP cadence (period 8, base boost 4, no
 # start-up cadence; 2026-11-22): screened on medium, slow and slower only.
 rate.cadence_period = 4
-rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
 # The stillness-adaptive periodic-key cap (e0b983f17): periodic keys at 0.4 buffers, up to 1.0 on
 # still scenes. Replayed 2026-11-29 on the 11-23 baseline under the key-frame exception (kept up
 # to +0.3): timed dev screen (c8i / c8g, k 0.4275) dJ +0.42 / +0.42 %, dCPU -0.78 / -0.85 %,
 # score +0.09 / +0.06. Since the 2026-11-29 monotone-ladder replay at 0.7 buffers, the value of
 # the rungs on both sides (veryfast +0.20 / +0.28, fast +0.07 / +0.13 under the exception).
-rate.key_cap_buffer = 0.7
-rate.key_cap_buffer_still = 1
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # Leaf frames of the cadence 2 QP units coarser (6405c86c4), replayed 2026-11-29: timed dev screen
 # (c8i / c8g, k 0.4275) dJ -0.62 %, dCPU -0.50 / -0.58 %, score -0.83 / -0.87.
-rate.cadence_leaf_penalty = 2
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # Superblock delta_q at a 4-qindex step (53620f8dd), replayed 2026-11-29: timed dev screen
 # (c8i / c8g, k 0.4275) dJ -0.35 %, dCPU +0.04 / +0.08 %, score -0.33 / -0.31.
-av1.delta_q_res = 2
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # In-frame rate steering (504d4ebfa) is the Default's on every rung since its 2026-11-29 replay
 # (veryfast -0.22 / -0.29, medium -0.20 / -0.21, slower -1.11 / -1.10). The Default's key-frame
 # intra bundle and multi-set key CDEF failed here (bundle +0.27 / +0.52; repairs: key intra modes
@@ -286,8 +240,6 @@ av1.keyframe_chroma_modes = 0
 av1.restoration = 0
 av1.restoration_luma_taps = 7
 av1.cdef_key_sets = 0
-structure.depth_max = 1
-structure.depth_deep_max_noise = 1.5
 # The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at
 # medium and slower only; this rung keeps the plain 16x16 floor.
 planner.inter_min_log2 = 4
@@ -298,13 +250,31 @@ planner.fine_floor_camera = 0
 # Switchable interpolation filters are on from medium to the slow end (AV1 DEFAULT_PARAMS,
 # screens 2026-12-01: faster DOES NOT IMPROVE, score +0.45 / +0.62); this rung codes regular only.
 av1.interp_switchable = 0
-# Non-monotone: analysis.recon_reference is on at fast and medium only (local screens,
-# draw 2026-12-02, score = dJ + k dCPU): fast IMPROVES -0.60 [-1.18, -0.08] (dJ -0.34 %,
-# dCPU -1.74 %), medium -0.71 [-1.19, -0.22] (2026-12-01). The layered rungs lose: faster
-# +1.64 [+0.29, +2.99] (dJ +2.68 %), veryfast +0.29 [-0.42, +1.07] (CPU unchanged, +0.05 %);
-# so do the slow rungs, where the CPU saving is worth less than the quality it costs:
-# slow +1.06 [+0.21, +1.92] (dJ +1.38 %), slower +1.17 [+0.20, +2.18] (dJ +1.78 %).
-analysis.recon_reference = 0
 # The per-quadrant motion search (AV1 medium to slower, 2026-12-02) stays off
 # until this preset is screened (docs/handoff/hierarchical-p.md "Quadrant search").
 analysis.quadrant_min_sad_per_pixel = 0
+
+# The pre-transform skip on every frame, as screened (the AV1 default is off since 2026-12-03).
+av1.pre_tx_skip = 1
+# (The non-base value is the same; stated so the ladder of fast's non-base pin reads on from
+# the fast end.)
+nonbase.av1.pre_tx_skip = 1
+
+# Light superblocks (`effort_class.rs`), one rule for every codec (uniform settings, owner
+# order 2026-12-09): on non-base frames every superblock takes the light settings below, from
+# veryfast up to fast. They were AV1 veryfast/faster, AV2 faster and HEVC fast's own
+# (each with its own values and fractions); the shared values are those most of them set.
+effort.regular_fraction = 0
+effort.light_nonbase_only = 1
+light.decision.refine_cheap_vector = 0
+light.decision.seed_refine_ratio = 0
+light.decision.codec_fullpel_probe = 0
+light.planner.depth_removal_min_quantizer = 0
+
+# Cheap non-base frames, one rule for every codec (uniform settings, owner order 2026-12-09):
+# half-sample vectors, the narrow search window and no intra trial below the variance gate,
+# from veryfast up to fast (H.264's veryfast..fast set, adopted 2026-12-02 on 62 clips; VP9
+# veryfast's window).
+nonbase.decision.subpel_half_only = 1
+nonbase.analysis.window_half_width = 1
+nonbase.decision.intra_gate_variance = 1024

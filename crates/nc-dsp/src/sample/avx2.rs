@@ -3,13 +3,14 @@
 //! Moments: `vpsadbw` against zero gives row sums; squares come from widening
 //! to 16 bits and `vpmaddwd` with itself. Downscale: `vpmaddubsw` with ones
 //! sums horizontal pairs, the two rows are added, rounded and packed; 32
-//! outputs per iteration, with the scalar row function for the tail.
+//! outputs per iteration, then one of 16 where the tail holds it, with the scalar
+//! row function for the rest.
 //!
 //! Kernel contract: see the `sample` module docs.
 
 use core::arch::x86_64::{
-    __m256i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_shuffle_epi32, _mm256_add_epi16,
-    _mm256_add_epi32, _mm256_add_epi64, _mm256_and_si256, _mm256_castsi256_si128,
+    __m256i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_shuffle_epi32, _mm_storeu_si128,
+    _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64, _mm256_castsi256_si128,
     _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_hadd_epi32, _mm256_loadu_si256,
     _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_packus_epi16, _mm256_permute4x64_epi64,
     _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_setr_epi64x, _mm256_setzero_si256,
@@ -20,6 +21,12 @@ use super::{Moments, SampleFns, scalar};
 
 /// Outputs produced per iteration of the downscale loop.
 const DOWNSCALE_STEP: usize = 32;
+/// Outputs of the downscale's half step, for a tail of at least that many
+/// (`box_means_16` once): the tail left to the scalar row is then under 16
+/// outputs, as in the 16-wide tiers (NEON, simd128). A 540-wide level row
+/// (1080-wide input) left 28 outputs a row to the scalar code, 0.36 M
+/// instructions of an H.264 veryfast frame (callgrind, 2026-12-03).
+const DOWNSCALE_HALF_STEP: usize = DOWNSCALE_STEP / 2;
 
 /// The AVX2 kernel table.
 ///
@@ -28,11 +35,8 @@ const DOWNSCALE_STEP: usize = 32;
 /// The CPU must support AVX2.
 pub(crate) unsafe fn sample_fns() -> SampleFns {
     SampleFns {
-        moments_8x8_row: moments_row::<8>,
-        moments_8x4_row: moments_row::<4>,
+        moments_8x8_row: moments_row,
         downscale_2x,
-        pair_mean_2x: pairs_2x::<false>,
-        pair_pick_2x: pairs_2x::<true>,
     }
 }
 
@@ -40,33 +44,24 @@ pub(crate) unsafe fn sample_fns() -> SampleFns {
 /// per row covers four 8x8 blocks.
 const MOMENTS_GROUP: usize = 4;
 
-/// Moments of each 8-wide, `ROWS`-tall block along a row, four blocks per
-/// 32-byte row load ([`moments_quad`]); the tail per block ([`moments_8x8`],
-/// or the scalar kernel for 4-row blocks).
+/// Moments of each 8x8 block along a row, four blocks per 32-byte row load
+/// ([`moments_quad`]); the tail per block ([`moments_8x8`]).
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn moments_row<const ROWS: usize>(
-    src: &[u8],
-    src_stride: usize,
-    out: &mut [Moments],
-) {
+pub(super) unsafe fn moments_row(src: &[u8], src_stride: usize, out: &mut [Moments]) {
     let groups = out.len() / MOMENTS_GROUP;
     let (quads, tail) = out.as_chunks_mut::<MOMENTS_GROUP>();
     for (g, quad) in quads.iter_mut().enumerate() {
         // SAFETY: blocks 4g..4g + 4 lie inside the row (kernel contract).
-        *quad = unsafe { moments_quad::<ROWS>(&src[32 * g..], src_stride) };
+        *quad = unsafe { moments_quad(&src[32 * g..], src_stride) };
     }
     let first = MOMENTS_GROUP * groups;
-    if ROWS != 8 {
-        scalar::moments_row::<ROWS>(&src[8 * first..], src_stride, tail);
-        return;
-    }
     for (i, m) in tail.iter_mut().enumerate() {
         // SAFETY: the block lies inside the row (kernel contract).
         *m = unsafe { moments_8x8(&src[8 * (first + i)..], src_stride) };
     }
 }
 
-/// Moments of four horizontally adjacent 8-wide, `ROWS`-tall blocks. `vpsadbw` against zero
+/// Moments of four horizontally adjacent 8x8 blocks. `vpsadbw` against zero
 /// sums each 8-byte quarter of a row (one block's row) into its own u64
 /// lane; squares of each 16-byte half, widened, `vpmaddwd` into i32 lanes
 /// whose 128-bit halves hold one block each (at most 8 rows x 2 x 255^2).
@@ -75,13 +70,10 @@ pub(super) unsafe fn moments_row<const ROWS: usize>(
 ///
 /// Kernel contract for a 32-sample-wide block.
 #[target_feature(enable = "avx2")]
-unsafe fn moments_quad<const ROWS: usize>(
-    src: &[u8],
-    src_stride: usize,
-) -> [Moments; MOMENTS_GROUP] {
+unsafe fn moments_quad(src: &[u8], src_stride: usize) -> [Moments; MOMENTS_GROUP] {
     let zero = _mm256_setzero_si256();
     let (mut sums, mut squares_01, mut squares_23) = (zero, zero, zero);
-    for y in 0..ROWS {
+    for y in 0..8 {
         // SAFETY: row y (32 bytes) is inside the four blocks.
         let v = unsafe { _mm256_loadu_si256(src.as_ptr().add(y * src_stride).cast()) };
         sums = _mm256_add_epi64(sums, _mm256_sad_epu8(v, zero));
@@ -156,6 +148,8 @@ unsafe fn downscale_2x(
     h: usize,
 ) {
     let simd_width = w - w % DOWNSCALE_STEP;
+    let half_step = w - simd_width >= DOWNSCALE_HALF_STEP;
+    let tail = simd_width + if half_step { DOWNSCALE_HALF_STEP } else { 0 };
     for y in 0..h {
         let top = &src[2 * y * src_stride..];
         let bottom = &src[(2 * y + 1) * src_stride..];
@@ -179,58 +173,21 @@ unsafe fn downscale_2x(
             // SAFETY: outputs x..x + 32 are inside the w-wide output row.
             unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(x).cast(), packed) };
         }
-        scalar::downscale_2x_row(
-            &top[2 * simd_width..],
-            &bottom[2 * simd_width..],
-            &mut out[simd_width..],
-        );
-    }
-}
-
-/// [`scalar::pairs_2x`], 32 outputs per iteration: `vpmaddubsw` with ones
-/// sums each pair (the mean) or a 0x00FF mask keeps each pair's left sample
-/// (the pick), then the 16-bit lanes pack back to bytes.
-///
-/// # Safety
-///
-/// Kernel contract (`sample` module docs).
-#[target_feature(enable = "avx2")]
-unsafe fn pairs_2x<const PICK: bool>(
-    src: &[u8],
-    src_stride: usize,
-    dst: &mut [u8],
-    dst_stride: usize,
-    w: usize,
-    h: usize,
-) {
-    let simd_width = w - w % DOWNSCALE_STEP;
-    let pair = |p: *const u8| -> __m256i {
-        // SAFETY: the caller reads 32 bytes inside the source row.
-        let v = unsafe { _mm256_loadu_si256(p.cast()) };
-        if PICK {
-            _mm256_and_si256(v, _mm256_set1_epi16(0x00FF))
-        } else {
-            let sum = _mm256_maddubs_epi16(v, _mm256_set1_epi8(1));
-            _mm256_srli_epi16::<1>(_mm256_add_epi16(sum, _mm256_set1_epi16(1)))
+        if half_step {
+            let x = simd_width;
+            // SAFETY: input bytes 2x .. 2x + 32 lie within the 2w-wide
+            // source rows, since x + 16 <= w (kernel contract).
+            let means =
+                unsafe { box_means_16(top.as_ptr().add(2 * x), bottom.as_ptr().add(2 * x)) };
+            // packus of the means with themselves: [m0-7, m0-7, m8-15,
+            // m8-15]; quadwords 0 and 2 are the 16 means in order.
+            let packed = _mm256_castsi256_si128(_mm256_permute4x64_epi64::<0b00_00_10_00>(
+                _mm256_packus_epi16(means, means),
+            ));
+            // SAFETY: outputs x..x + 16 are inside the w-wide output row.
+            unsafe { _mm_storeu_si128(out.as_mut_ptr().add(x).cast(), packed) };
         }
-    };
-    for y in 0..h {
-        let row = &src[y * src_stride..];
-        let out = &mut dst[y * dst_stride..y * dst_stride + w];
-        for x in (0..simd_width).step_by(DOWNSCALE_STEP) {
-            // Input bytes 2x .. 2x + 64 lie within the 2w-wide source row,
-            // since x + 32 <= w (kernel contract).
-            let (left, right) = (
-                pair(row[2 * x..].as_ptr()),
-                pair(row[2 * x + 32..].as_ptr()),
-            );
-            // As in `downscale_2x`: the permute undoes packus' lane order.
-            let packed =
-                _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packus_epi16(left, right));
-            // SAFETY: outputs x..x + 32 are inside the w-wide output row.
-            unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(x).cast(), packed) };
-        }
-        scalar::pairs_2x_row::<PICK>(&row[2 * simd_width..], &mut out[simd_width..]);
+        scalar::downscale_2x_row(&top[2 * tail..], &bottom[2 * tail..], &mut out[tail..]);
     }
 }
 

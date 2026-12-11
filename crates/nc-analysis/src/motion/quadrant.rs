@@ -18,19 +18,21 @@
 //! Measured (H.264 medium fast loop, 12 clips, instructions): every
 //! quadrant searched, its vector and four neighbours tried: dJ -0.74 %,
 //! +5.0 % instructions (nearly all of it this search and its extra grid
-//! positions, `frame_cost`); gated at 4 per pixel, the vector alone: dJ
-//! -0.67 %, +1.08 %. Per-16x16 searches at full resolution (gate 12) scored
-//! worse: dJ -0.62 %, +2.61 %. Local screens at gate 4 (62 clips): H.264
-//! medium dJ -0.83 %, CPU +1.60 %; slower dJ -0.49 %, +1.45 %.
+//! positions, `frame_cost`); gated at 4 per luma pixel, the vector alone:
+//! dJ -0.67 %, +1.08 %. Per-16x16 searches at full resolution (gate 12)
+//! scored worse: dJ -0.62 %, +2.61 %. Local screens at gate 4 (62 clips):
+//! H.264 medium dJ -0.83 %, CPU +1.60 %; slower dJ -0.49 %, +1.45 %. (All
+//! in the luma reading of that time; the gate is now a level SAD per level
+//! sample, 3.5 for that 4: `scene_change.rs`.)
 //!
 //! The search reuses the HME's 16x16 even-row scan kernel (a 32x32
 //! quadrant is 16x16 at the half level HME level 1 reads), so it adds no
 //! kernel.
 
 use nc_common::PlaneView;
+use nc_dsp::ScanBest;
 
 use super::{AT_32, FINE_LIMIT, SB, SbBest, SbSearchContext};
-use crate::effort::MotionEffort;
 use crate::mv::Mv;
 
 /// Quadrant edge, luma samples.
@@ -52,11 +54,13 @@ const QUADRANTS: usize = 4;
 
 impl SbSearchContext<'_, '_> {
     /// Fold into `best` the full-pel positions from each quadrant inside the
-    /// picture whose best 32x32 SAD per pixel in `best` is at least the
-    /// config's `quadrant_min_sad_per_pixel`, searched on its own around
+    /// picture whose best 32x32 match in `best`, as the scene has it (a
+    /// level SAD per level sample, `scene_match.rs`), is not under the
+    /// config's `quadrant_min_per_sample`, searched on its own around
     /// `centre`, less those the window around `centre` or `tried` already
-    /// measured. Off without `hme_level1`, which keeps the half level's
-    /// border. Returns the positions evaluated.
+    /// measured. A quadrant whose match the scene does not have (an odd
+    /// vector) is not exempted: it is searched. Off without `hme_level1`,
+    /// which keeps the half level's border.
     pub(super) fn quadrant_search(
         &self,
         src: &PlaneView<'_>,
@@ -64,12 +68,11 @@ impl SbSearchContext<'_, '_> {
         visible: &[u16; 64],
         best: &mut SbBest,
         tried: &[Mv],
-        effort: &mut MotionEffort,
-    ) -> u32 {
+    ) {
         let config = self.inputs.config;
-        let min_sad_per_pixel = config.quadrant_min_sad_per_pixel;
-        if !config.hme_level1 || !min_sad_per_pixel.is_finite() {
-            return 0;
+        let min_per_sample = config.quadrant_min_per_sample;
+        if !config.hme_level1 || !min_per_sample.is_finite() {
+            return;
         }
         let (width, height) = self.inputs.size;
         let mut more = [Mv::ZERO; QUADRANTS];
@@ -80,12 +83,13 @@ impl SbSearchContext<'_, '_> {
                 self.sb_row * SB + (q / 2) * QUADRANT,
             );
             let inside = x + QUADRANT <= width && y + QUADRANT <= height;
-            // Grid SADs are full scale (an even-row grid doubles its sums).
-            let per_pixel = best.0.sad(AT_32 + q) as f32 / (QUADRANT * QUADRANT) as f32;
-            if !inside || per_pixel < min_sad_per_pixel {
+            // The quadrant's match as the scene has it, never the grid's
+            // SAD against the reconstruction.
+            let found = best.block(AT_32 + q).mv;
+            let level = ((x / 2, y / 2), HALF_QUADRANT);
+            if !inside || self.scene_match_under(level, found, min_per_sample) {
                 continue;
             }
-            effort.quadrant.add_block((ROW_POSITIONS * ROWS) as u32);
             let mv = self
                 .quadrant_vector((x / 2, y / 2), centre)
                 .clamped(FINE_LIMIT);
@@ -98,7 +102,6 @@ impl SbSearchContext<'_, '_> {
             }
         }
         self.evaluate_positions(src, &more[..count], visible, best);
-        count as u32
     }
 
     /// The best vector (luma samples) of the quadrant whose half-resolution
@@ -126,23 +129,21 @@ impl SbSearchContext<'_, '_> {
         };
         let src = h.source(x, y, HALF_QUADRANT);
         let mut row = [0u32; ROW_POSITIONS];
-        let mut best = (u32::MAX, half_centre);
         // Bounded by the best so far: a position can only win below it
         // (ties keep the earlier raster position), so the kernel may stop a
         // row early and the result is exact.
-        for iy in 0..ROWS {
-            self.dsp
-                .sad_scan_bounded_16x16_at(&src, &reference, (px, py + iy), &mut row, best.0);
-            let row_min = row.iter().copied().min().unwrap_or(u32::MAX);
-            if row_min < best.0 {
-                let ix = row.iter().position(|&sad| sad == row_min).unwrap_or(0);
-                let mv = Mv::new(
-                    half_centre.x - RANGE_X + ix as i16,
-                    half_centre.y - RANGE_Y + iy as i16,
-                );
-                best = (row_min, mv);
-            }
-        }
-        best.1.scaled(2)
+        let (best, _) = self.dsp.sad_scan_best_16x16_at(
+            &src,
+            &reference,
+            (px, py),
+            &mut row,
+            ROWS,
+            ScanBest::NONE,
+        );
+        Mv::new(
+            half_centre.x - RANGE_X + best.column as i16,
+            half_centre.y - RANGE_Y + best.row as i16,
+        )
+        .scaled(2)
     }
 }

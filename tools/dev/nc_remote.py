@@ -12,8 +12,9 @@ fuzzing) on one shared AWS build box instead of the PC.
 `run` starts the box if it is not up, rsyncs the worktree (tracked and
 untracked sources, not target/, .git, ignored files or raw video) into
 ~/ncbox/jobs/NAME/src on the box, runs COMMAND there with bash in a job slot
-(tools/dev/nc_remote_job.py: CARGO_TARGET_DIR is the agent's own directory
-on the box, reachable as `target/`, so rebuilds are incremental), streams its
+(tools/dev/nc_remote_job.py: CARGO_TARGET_DIR is the worktree's one target
+on the box, shared by all its job names and reachable as `target/`, so rebuilds
+are incremental), streams its
 output, rsyncs each `--fetch` path back (relative to the worktree, `target/...`
 included, or `~/...` for the same path under both homes) and exits with the
 command's status. One argument is a shell command line; several are quoted
@@ -64,7 +65,9 @@ Lifecycle (see also docs/PROCEDURES.md "Remote build box"):
   `stop --force`, the budget or the hard lifetime end it, naming what is lost.
 - Budget: the day's estimate (instance hours x price + volume + IPv4,
   per UTC day) must stay under DAILY_BUDGET_USD: no start once it is passed,
-  and a running box is stopped.
+  and a running box is stopped. No box starts whose worst case (MAX_USD_PER_HOUR
+  for its hard lifetime) would take the account past its stop line
+  (account_spend.check_stop_line, the one line every renting tool checks).
 - Every resource is tagged Project=nanocodec and ExpectedEnd; every launch,
   termination, AMI bake and AMI removal goes into the AWS ledger
   (tools/dev/aws_session.py). Nothing untagged is ever touched.
@@ -77,6 +80,7 @@ import base64
 import contextlib
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -90,6 +94,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
 from nceval import heartbeat, launch  # noqa: E402
+from account_spend import StopLineReached, check_stop_line  # noqa: E402
 from aws_session import (  # noqa: E402
     GP3_USD_PER_GB_MONTH, HOURS_PER_MONTH, PROJECT_TAG, PUBLIC_IPV4_USD_PER_HOUR, OWNER_TAG,
     WORK_DIR, AMI_PARAMETER, UBUNTU_RELEASE, SessionSpec, iso, ledger_row, public_ip, say,
@@ -133,7 +138,10 @@ OVERFLOW_TYPE_VCPUS = {"c6i.24xlarge": 96, "c7i.24xlarge": 96}
 JOBS_PER_SLOT = 8
 #: Conformance suites (~6 GB), anchors and up to ~20 agents' targets.
 ROOT_GB = 200
-LIFETIME_MINUTES = 12 * 60
+#: 4 h (was 12 until 2026-12-11): the stop-line check reserves MAX_USD_PER_HOUR for the whole
+#: lifetime, and $18 of worst case refused every box once less than that was left, though a
+#: box costs about $0.35/h and ends itself when idle. A busy box is replaced before its end.
+LIFETIME_MINUTES = 4 * 60
 #: The pool this process manages: "" the build box, OVERFLOW the second box that `run`
 #: starts when every slot of the first has been busy for OVERFLOW_AFTER_SECONDS
 #: (coordinator, 2026-11-21); each has its own state, key pair and history.
@@ -143,7 +151,9 @@ POOL = os.environ.get(POOL_ENV, "")
 TYPE_VCPUS = OVERFLOW_TYPE_VCPUS if POOL == OVERFLOW else MAIN_TYPE_VCPUS
 INSTANCE_TYPES = tuple(TYPE_VCPUS)
 MIN_VCPUS = min(TYPE_VCPUS.values())
-OVERFLOW_AFTER_SECONDS = 120
+#: 30 s (was 120 until 2026-12-04: with ten agents every job queued two minutes on a
+#: full main box while the overflow box sat idle).
+OVERFLOW_AFTER_SECONDS = 30
 OVERFLOW_POLL_SECONDS = 10
 #: 30 min (time audit, 2026-11-25): at 10, 42 of 124 relaunches in 10 days came 2-30 min
 #: after an idle end, each paying ~1-3 min to start plus cold builds from the baked image;
@@ -634,15 +644,30 @@ class Aws:
                 TagSpecifications=self.tags("security-group", expected_end))["GroupId"]
             group = {"GroupId": group_id, "IpPermissions": []}
         source = f"{public_ip()}/32"
-        stale = [p for p in group["IpPermissions"]
-                 if [r["CidrIp"] for r in p.get("IpRanges", [])] != [source]]
+        # AWS lists the host's range and the box-to-box pair of one port as ONE
+        # permission (2026-12-04: every run failed with InvalidPermission.Duplicate once
+        # that merged permission was taken for the peers rule alone), so ranges and
+        # pairs are judged separately.
+        ranges = [(p, r) for p in group["IpPermissions"] for r in p.get("IpRanges", [])]
+        stale = [{key: p[key] for key in ("IpProtocol", "FromPort", "ToPort") if key in p}
+                 | {"IpRanges": [r]} for p, r in ranges if r["CidrIp"] != source]
         if stale:
             self.ec2.revoke_security_group_ingress(GroupId=group["GroupId"], IpPermissions=stale)
-        if len(stale) == len(group["IpPermissions"]):
+        if all(r["CidrIp"] != source for _, r in ranges):
             self.ec2.authorize_security_group_ingress(GroupId=group["GroupId"], IpPermissions=[{
                 "IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
                 "IpRanges": [{"CidrIp": source, "Description": "this host"}]}])
+        if not any(peers_rule(p, group["GroupId"]) for p in group["IpPermissions"]):
+            # box to box SSH (a replacement takes the old box's clip store: carry_clips)
+            self.ec2.authorize_security_group_ingress(GroupId=group["GroupId"], IpPermissions=[{
+                "IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
+                "UserIdGroupPairs": [{"GroupId": group["GroupId"],
+                                      "Description": "our boxes, to each other"}]}])
         return group["GroupId"]
+
+    def private_ip(self, instance_id: str) -> str:
+        reservations = self.ec2.describe_instances(InstanceIds=[instance_id])["Reservations"]
+        return reservations[0]["Instances"][0]["PrivateIpAddress"]
 
     def image(self) -> tuple[str, str]:
         """The newest baked AMI, else the official Ubuntu one: (image id, root device)."""
@@ -869,6 +894,8 @@ def ssh(box: Box, command: str, **kwargs) -> subprocess.CompletedProcess:
 #: build. Preserving mtimes left a file edited during a remote build older than
 #: that build's outputs, and the next run reused the stale binary (2026-11-16).
 FETCH_MODE = ("-a",)
+#: A fetch of `target` itself copies the directory its link points to.
+TARGET_MODE = ("-a", "--copy-dirlinks")
 UPLOAD_MODE = ("-rlpD", "--checksum")
 #: `--sync` paths (anchor tool directories, builds) go up as real files: a link is
 #: copied as its target (`-L`). Kept as links, the PC's absolute links (anchors/x86_64/bin
@@ -1098,6 +1125,7 @@ def start_box(aws: Aws, plan: MarketPlan, guard, on_demand_fallback: bool = True
     Writes to the PC records happen inside `guard()` (Locked, unless the caller
     already holds it). A box that launched but never became ready is ended."""
     started = time.monotonic()
+    check_stop_line(MAX_USD_PER_HOUR * LIFETIME_MINUTES / 60, "the build box")
     say(f"launching {plan.reason}")
     box = launch_anywhere(aws, plan, on_demand_fallback)
     with guard():
@@ -1209,9 +1237,10 @@ def replace(aws: Aws, old: Box, reason: str) -> None:
         try:
             new = start_box(aws, plan, Locked, on_demand_fallback=ends_soon(old, utc_now()),
                             on_launch=lambda box: replacing.name(box.instance_id))
-        except NoCapacity as missing:
+        except (NoCapacity, StopLineReached) as missing:
             say(f"{missing}: {old.instance_id} stays the current box")
             return
+        carry_clips(aws, old, new)
         with Locked():
             live_box(aws)
             save_state(new)
@@ -1221,6 +1250,60 @@ def replace(aws: Aws, old: Box, reason: str) -> None:
                     not fetch_unfetched(old) and unused(old):
                 say(f"{old.instance_id}: drained")
                 stop_box(aws, old)
+
+
+def peers_rule(permission: dict, group_id: str) -> bool:
+    """Whether a security-group permission is the box-to-box SSH rule (the group itself)."""
+    return [g.get("GroupId") for g in permission.get("UserIdGroupPairs", [])] == [group_id]
+
+
+#: The box's pool_ab clip stores (tools/dev/pool_ab.py BOX_STORE: 13 GB on 2026-12-04),
+#: carried to a replacement so its first pool A/B does not upload them again from the PC.
+CARRIED_STORES = "nanocodec-data/work/pool-ab/clips-*"
+CARRY_TIMEOUT_S = 15 * 60
+PEER_KEY = ".ssh/nanocodec-peer-key"
+
+
+def carry_clips(aws: Aws, old: Box, new: Box) -> None:
+    """Copy `old`'s clip stores to `new` over the private network (box to box, the security
+    group's peers rule) before `new` becomes current, so nothing is uploaded twice. The pool
+    key is on `old` only for the copy. Best effort: a failure is said and the stores are
+    uploaded again on demand, as on any new box."""
+    regional = aws.regional(new.region)
+    try:
+        target = regional.private_ip(new.instance_id)
+    except Exception as error:  # noqa: BLE001 (best effort: the stores are a cache)
+        say(f"clip stores not carried: no private address for {new.instance_id} ({error})")
+        return
+    script = carry_script(target)
+    started = time.monotonic()
+    try:
+        done = ssh(old, script, input=key_path(new.region).read_bytes(), capture_output=True,
+                   timeout=CARRY_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        ssh(old, f"rm -f ~/{PEER_KEY}", capture_output=True, timeout=60)
+        say(f"clip stores not carried: over {CARRY_TIMEOUT_S // 60} min")
+        return
+    tail = done.stdout.decode(errors="replace").strip().splitlines()[-1:] or [""]
+    if done.returncode == 0:
+        say(f"clip stores carried to {new.instance_id} in {time.monotonic() - started:.0f} s "
+            f"{tail[0]}")
+    else:
+        say(f"clip stores not carried (exit {done.returncode}): "
+            f"{done.stderr.decode(errors='replace').strip()[-300:]}")
+
+
+def carry_script(target: str) -> str:
+    """The shell run on the old box: the key from stdin (removed on exit), then rsync of
+    every clip store to `target`'s same path."""
+    ssh_cmd = (f"ssh -i ~/{PEER_KEY} -o BatchMode=yes -o StrictHostKeyChecking=no "
+               "-o UserKnownHostsFile=/dev/null")
+    return (f"set -e; umask 077; trap 'rm -f ~/{PEER_KEY}' EXIT; cat > ~/{PEER_KEY}; "
+            f"shopt -s nullglob; set -- ~/{CARRIED_STORES}; "
+            "[ $# -gt 0 ] || { echo '(none)'; exit 0; }; "
+            f"{ssh_cmd} {SSH_USER}@{target} 'mkdir -p ~/nanocodec-data/work/pool-ab'; "
+            f"rsync -a --stats -e {shlex.quote(ssh_cmd)} \"$@\" "
+            f"{SSH_USER}@{target}:nanocodec-data/work/pool-ab/ | grep 'Total transferred'")
 
 
 def stop_all(aws: Aws) -> None:
@@ -1373,17 +1456,17 @@ def box_links(box: Box, directory: str) -> list[str]:
 def fetch(box: Box, name: str, paths: list[str], fetch_to: Path) -> None:
     for path in paths:
         if path.startswith("~/"):
-            source, local = path[2:], Path.home() / path[2:]
+            source, local, mode = path[2:], Path.home() / path[2:], FETCH_MODE
         elif path == "target" or path.startswith("target/"):
-            source = f"ncbox/jobs/{name}/{path}"
-            local = fetch_to / path
+            # src/target links to the worktree's target (nc_remote_job.py): its directory
+            source, local, mode = f"ncbox/jobs/{name}/src/{path}", fetch_to / path, TARGET_MODE
         else:
-            source, local = f"ncbox/jobs/{name}/src/{path}", fetch_to / path
+            source, local, mode = f"ncbox/jobs/{name}/src/{path}", fetch_to / path, FETCH_MODE
         if ssh(box, f"test -e {shlex.quote(source.rstrip('/'))}", capture_output=True).returncode:
             say(f"not fetched: {path} does not exist on the box (the job did not make it)")
             continue
         local.parent.mkdir(parents=True, exist_ok=True)
-        rsync(box, FETCH_MODE, remote(box, source.rstrip("/")), f"{local.parent}/")
+        rsync(box, mode, remote(box, source.rstrip("/")), f"{local.parent}/")
         say(f"fetched {path} -> {local}")
 
 
@@ -1392,21 +1475,30 @@ def fetch(box: Box, name: str, paths: list[str], fetch_to: Path) -> None:
 JOB_TREES = WORK_DIR / "nc-remote-jobs.json"
 
 
-def note_job(name: str, worktree: Path) -> list[str]:
-    """Record `name`'s worktree; return (and forget) the recorded jobs whose worktree
-    no longer exists."""
+def note_job(name: str, worktree: Path) -> tuple[list[str], list[str]]:
+    """Record `name`'s worktree; return (and forget) the recorded jobs whose worktree no
+    longer exists, and those worktrees' targets (tree_key) that no remaining job uses.
+    (A `--tree` given by name is left alone: its users, aws_cpu_ab and land.sh's verify,
+    keep it warm on purpose and the box protects it.)"""
     JOB_TREES.parent.mkdir(parents=True, exist_ok=True)
     with open(JOB_TREES.with_suffix(".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         trees = json.loads(JOB_TREES.read_text()) if JOB_TREES.exists() else {}
         trees[name] = str(worktree)
         gone = sorted(n for n, tree in trees.items() if not Path(tree).is_dir())
-        for n in gone:
-            del trees[n]
+        targets = {tree_key(Path(trees.pop(n))) for n in gone}
+        targets -= {tree_key(Path(tree)) for tree in trees.values()}
         partial = JOB_TREES.with_suffix(".partial")
         partial.write_text(json.dumps(trees, indent=1, sort_keys=True) + "\n")
         partial.rename(JOB_TREES)
-    return gone
+    return gone, sorted(targets)
+
+
+def tree_key(worktree: Path) -> str:
+    """The box directory of `worktree`'s target (nc_remote_job.py TREES): its name and a
+    hash of its path, so every job name from one worktree shares one target."""
+    label = re.sub(r"[^A-Za-z0-9_.-]+", "-", worktree.name).strip("-")[:40] or "tree"
+    return f"{label}-{hashlib.sha256(str(worktree).encode()).hexdigest()[:8]}"
 
 
 def job_command(command: list[str]) -> str:
@@ -1423,9 +1515,12 @@ def run_once(aws: Aws, args, worktree: Path, name: str, commit: str,
 
 def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -> int:
     job = (HERE / "nc_remote_job.py").read_text()
-    gone = note_job(name, worktree)
+    tree = args.tree or tree_key(worktree)
+    gone, gone_trees = note_job(name, worktree)
     if gone:  # their directories on the box go too (targets: GBs each)
         ssh(box, shlex.join(["python3", "-c", job, "--drop", *gone]))
+    if gone_trees:
+        ssh(box, shlex.join(["python3", "-c", job, "--drop-trees", *gone_trees]))
     # A finished job of this name whose caller went away: its outputs come back before this
     # job's sync and run can overwrite them.
     fetch_unfetched(box, name)
@@ -1436,8 +1531,11 @@ def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -
          tuple(checked_clip_path(p) for p in getattr(args, "clip", [])), data)
     # NC_BUILD_DIRTY stamps a build of local changes as such (build_stamp.py);
     # always set, so an empty value marks a clean tree.
-    argv = ["python3", "-c", job, name, commit, str(args.jobs), job_command(args.command),
+    argv = ["python3", "-c", job, "--tree", tree, name, commit, str(args.jobs),
+            job_command(args.command),
             f"NC_BUILD_DIRTY={dirty}", *args.env]
+    if may_overflow(name):
+        argv[3:3] = ["--queue-limit", str(OVERFLOW_AFTER_SECONDS)]
     claim = None
     if args.fetch:
         # Where the outputs go is on record before the job starts, and the box records
@@ -1451,6 +1549,11 @@ def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -
     job_ssh = subprocess.Popen(["ssh", *ssh_options(box), f"{SSH_USER}@{box.host}",
                                 shlex.join(argv)], stdin=subprocess.PIPE)
     status = job_ssh.wait()
+    if status == STATUS_REQUEUE:
+        say(f"no free slot in {OVERFLOW_AFTER_SECONDS} s: not started on this box")
+        if claim:
+            claim.release(True)  # nothing ran, nothing to fetch
+        return status
     say(f"exit {status} after {time.monotonic() - started:.0f} s")
     if claim:
         fetch(box, name, args.fetch, args.fetch_to or worktree)
@@ -1474,9 +1577,28 @@ def overflow_paused() -> bool:
     return datetime.datetime.now(datetime.timezone.utc) < until
 
 
+#: `cargo <anything> --release`, not a `--profile` build (release_warning).
+RELEASE_BUILD = re.compile(r"\bcargo\b[^;&|]*\s--release\b")
+
+
+def release_warning(command: str) -> str | None:
+    """A one-line warning for a cargo `--release` build: fat LTO in one codegen unit,
+    10-14 min cold on the box and minutes again after any change, when the `gate`
+    profiles build the same streams incrementally (Cargo.toml)."""
+    if not RELEASE_BUILD.search(command):
+        return None
+    return ("warning: `cargo ... --release` is fat LTO in one unit (10-14 min cold here, "
+            "minutes after any edit); `--profile gate` (binaries, identical streams) and "
+            "`--profile gate-test` (tests) build incrementally in seconds. --allow-release "
+            "when the shipped build itself is the point (timing, PGO)")
+
+
 def cmd_run(args) -> int:
     if not args.command:
         raise SystemExit("nc-remote run: no command (put it after --)")
+    warning = None if args.allow_release else release_warning(job_command(args.command))
+    if warning:
+        say(warning)
     minutes = launch.expected_minutes(args.expect_minutes, job_command(args.command))
     worktree = Path(args.worktree).expanduser().resolve()
     name = args.name or worktree.name
@@ -1486,21 +1608,35 @@ def cmd_run(args) -> int:
     if dirty:
         say(f"local changes: builds are stamped {commit[:12]}-dirty.{dirty}")
     aws = Aws()
-    if not POOL and not name.startswith("verifier-") and not overflow_paused() \
-            and main_box_full(aws):
-        say(f"every slot of the build box has been busy for {OVERFLOW_AFTER_SECONDS} s: "
-            f"running on the overflow box")
-        return subprocess.call([sys.executable, __file__, *sys.argv[1:]],
-                               env={**os.environ, POOL_ENV: OVERFLOW})
+    if may_overflow(name) and main_box_full(aws):
+        return run_on_overflow()
     beat = heartbeat.Heartbeat(f"nc-remote-{name}", tracks_progress=False)
     try:
         launch.gate(f"nc-remote {name}: {job_command(args.command)[:80]}", minutes,
                     justify=args.justify, beat=beat, job_owner=name)
-        return run_retrying(aws, args, worktree, name, commit, dirty)
+        status = run_retrying(aws, args, worktree, name, commit, dirty)
     finally:
         # the command's own status is the caller's to judge; the heartbeat carries the
         # run's life and its time against the plan
         beat.finish()
+    # Queued on the build box for OVERFLOW_AFTER_SECONDS without a slot and not started
+    # there: it goes where slots are, the overflow box, synced afresh. Verify's jobs never
+    # get here (their own slots on the build box, may_overflow).
+    return run_on_overflow() if status == STATUS_REQUEUE else status
+
+
+def may_overflow(name: str) -> bool:
+    """Whether this job, on the build box, may move to the overflow box when no slot frees:
+    never from the overflow box itself, never verify's jobs (kept slots: they go first), not
+    while the overflow box is paused."""
+    return not POOL and not name.startswith("verifier-") and not overflow_paused()
+
+
+def run_on_overflow() -> int:
+    say(f"every slot of the build box has been busy for {OVERFLOW_AFTER_SECONDS} s: "
+        f"running on the overflow box")
+    return subprocess.call([sys.executable, __file__, *sys.argv[1:]],
+                           env={**os.environ, POOL_ENV: OVERFLOW})
 
 
 def run_retrying(aws: Aws, args, worktree: Path, name: str, commit: str, dirty: str) -> int:
@@ -1524,6 +1660,9 @@ def run_retrying(aws: Aws, args, worktree: Path, name: str, commit: str, dirty: 
 #: The box-side refusal of a job on a box with a spot interruption notice
 #: (nc_remote_job.STATUS_SPOT_NOTICE), and how long `run` waits for that box to go.
 STATUS_SPOT_NOTICE = 254
+#: The box-side end of a job that waited --queue-limit without a slot and never started
+#: (nc_remote_job.STATUS_REQUEUE): cmd_run places it on the overflow box.
+STATUS_REQUEUE = 253
 NOTICE_WAIT_S = 5 * 60
 LIVE_STATES = ("pending", "running")
 
@@ -1578,7 +1717,9 @@ def cmd_status(_args) -> int:
             f"hard end {box.expected_end}{ROLE_NOTES[role(box, current)]}")
         ssh(box, shlex.join(["python3", "-c", job, "--status"]))
         ssh(box, "echo \"  idle for $(( $(date +%s) - $(stat -c %Y ncbox/activity) )) s\"; "
-                 "df -h --output=avail,size / | tail -1 | sed 's/^/  disk free, size: /'")
+                 "df -h --output=avail,size / | tail -1 | sed 's/^/  disk free, size: /'; "
+                 "timeout 60 du -sh ncbox/jobs ncbox/trees 2>/dev/null "
+                 "| sed 's/^/  held: /'")
     if not POOL:
         say("overflow box:")
         subprocess.call([sys.executable, __file__, "status"], env={**os.environ, POOL_ENV: OVERFLOW})
@@ -1803,7 +1944,12 @@ def main() -> int:
                           f"{launch.OVERRUN_FACTOR:g}x it")
     launch.add_arguments(run)
     run.add_argument("--worktree", default=".", help="the agent's worktree (default: cwd)")
-    run.add_argument("--name", help="job directory on the box (default: the worktree's name)")
+    run.add_argument("--name", help="the job's name on the box: its slot record, log and source "
+                                    "copy (default: the worktree's name); every name from one "
+                                    "worktree shares the worktree's target")
+    run.add_argument("--tree", help="the box target to share (default: one per worktree); for "
+                                    "tools that build from throwaway worktrees into one warm "
+                                    "target (aws_cpu_ab, land.sh's verify parts)")
     run.add_argument("--sync", action="append", default=[], help="extra path under ~ to mirror")
     run.add_argument("--data", action="append", default=[],
                      help="a file or directory to upload as it is, whatever its size "
@@ -1816,6 +1962,9 @@ def main() -> int:
     run.add_argument("--fetch-to", type=Path, help="local root for --fetch (default: worktree)")
     run.add_argument("--env", action="append", default=[], help="KEY=VALUE for the command")
     run.add_argument("--jobs", type=int, default=JOBS_PER_SLOT, help="CARGO_BUILD_JOBS")
+    run.add_argument("--allow-release", action="store_true",
+                     help="no warning for a `cargo ... --release` build (the shipped build is "
+                          "the point: timing, PGO)")
     run.add_argument("--require-data", action="store_true",
                      help=f"stop with status {box_data.INCOMPLETE_EXIT} unless the box holds "
                           "the anchors and corpora (restored from the PC when missing)")

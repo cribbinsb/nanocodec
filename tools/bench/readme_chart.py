@@ -30,7 +30,7 @@ import textwrap
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nceval.chart import ChartPoint, RateCounts, SpeedPlatform, pareto, svg_chart  # noqa: E402
+from nceval.chart_svg import ChartPoint, RateCounts, SpeedPlatform, pareto, svg_chart  # noqa: E402
 from preview import describe  # noqa: E402  (the results site's family labels)
 
 #: The timing machines as the reports name them: the chart title's machine and its axis.

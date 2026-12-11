@@ -59,6 +59,7 @@ has the same keys, for distillation.
 | key | u1 | 1: key frame |
 | temporal_layer | u1 | temporal layer |
 | quantizer | u4 | the frame's planned quantizer (codec units: HEVC QP, AV1 qindex); a fixed-QP key is coded finer by the codec's key offset (HEVC at a 10 s period: 15 QP), which this column does not show |
+| step | f4 | the frame quantizer's sample step (luma sample units; the engine's `sample_step`): a codec-free scale of the error a coding at it leaves (added 2026-12-03, format unchanged: an extra column) |
 | lambda | f4 | the backend's mode-decision λ at the quantizer it codes (`CodecBackend::lambda`): the scale of the frame's J; use it, not `quantizer`, for the rate-distortion trade-off |
 | noise_sigma | f4 | pre-analysis noise σ (luma samples) |
 | width, height | u4 | coded size |
@@ -108,6 +109,12 @@ key frames under `planner.key_rd_split`, inter frames under
 `planner.rd_split`. At medium, HEVC and AV1 search only their key frames;
 their slow rungs also search inter frames. A forced edge split has no row,
 and its children are roots (parent -1).
+
+With `--label-tool-nodes` the first `--label-tool`'s trial codings record
+their nodes too (column `trial` = 1; the kept coding's nodes read 255): with
+`planner.rd_split=1` and a wide reach in that tool, every node's leaf and
+split are coded in full in the trial, a ground truth for the planner, while
+the stream stays the preset's own (the trial is undone).
 
 | column | dtype, shape | meaning |
 |---|---|---|
@@ -173,7 +180,9 @@ leaf, slot 0.
 
 The candidates are the preset's candidates plus those its gates leave out:
 the same depth window with no margin, context, residual or motion gate, and
-every legal shape where a leaf is tried. Static nodes keep the plan.
+every legal shape where a leaf is tried. A static node (pre-analysis) keeps
+the plan in the coding, but since 2026-12-03 its alternatives are coded and
+recorded too (never chosen): the planner's static rule needs their cost.
 
 #### leaf/ (v5)
 
@@ -193,6 +202,7 @@ engine's state, so only the kept leaves remain).
 | static_block | u1 | pre-analysis marks every 8x8 cell of it static: it was offered to the static skip (0 on key frames) (v8) |
 | search | u1 | the analysis motion search's path for the 64x64 superblock holding its top-left sample: 0 static bypass, 1 one position, 2 window at zero, 3 hierarchical, 255 none (key frames) (v8) |
 | copied | u1 | its coding left the luma an exact zero-vector copy of the primary reference, no luma residual (`CodecBackend::copied_reference`: H.264 and AV1 report it, others 0) (v8) |
+| reuse_offset | f4 | the temporal-reuse term's planned offset for the leaf (`persist.reuse`, `reuse.rs`): QP units, the finest over its 8x8 cells, 0 where the term is off or plans none; negative where it refines the block in this frame (would spend bits on it at the frame's quantizer) |
 | has_static_trial | u1 | with `--label-static-trials`: the leaf is on an inter frame and the shared static test covers it (whole 16x16 units inside the pictures); the `static_*` columns below are 0 or NaN without it |
 | static_sads | u4 [6] | zero-vector SADs against the reference the leaf predicts from: luma of the block, of its worst 8x8 cell, of its worst 4x4 block; chroma (both planes) of the block, of its worst 8x8 cell, of its worst 4x4 block (`nc_encoder::static_test::ZeroSads`) |
 | static_limits | u4 [3] | the codec's bounds for the test: luma 4x4 SAD, chroma 4x4 SAD, chroma 8x8 SAD (`CodecBackend::static_sad_limits`, before the preset's scale `decision.static_skip`; 0 where the codec reports none) |
@@ -202,6 +212,37 @@ engine's state, so only the kept leaves remain).
 | static_copy_error | f4 | squared error of the zero-vector copy, every plane |
 | static_coded_error, static_coded_bits | f4 | squared error (every plane, before the loop filters) and bits (`CodecBackend::coded_bits`) of the leaf as coded; NaN for a static skip (mode 4), and bits NaN where the codec reports none |
 | static_analysis_sad | u4 | pre-analysis' zero-vector luma SAD of the block (`PreAnalysis::reference_sad`, summed) where it measured the reference the leaf predicts from; 0xFFFFFFFF elsewhere |
+| static_skip_mv | i2 [2] | the vector of the codec's cheapest skip syntax for the leaf as it was about to be decided (`CodecBackend::skip_vector`: HEVC / VVC merge candidate 0, AV1 / VP9 / AV2 the nearest vector, H.264 `P_Skip`'s), quarter samples; -32768 where the codec reports none |
+| static_analysis_mv | i2 [2] | the analysis motion field's vector for a square leaf of 8 to 64 samples, quarter samples (whole-sample vectors); 0 otherwise |
+| static_analysis_best_sad | u4 | the analysis motion field's luma SAD of that leaf at `static_analysis_mv` (against the reference's reconstruction with `analysis.recon_reference`); 0xFFFFFFFF where the field has no block of its size |
+| static_skip_sads, static_skip_low | u4 [6] | `static_sads` and `static_low` against the reference displaced by `static_skip_mv`, where that vector is not zero: against the reference displaced by it where it is a multiple of two luma samples in both directions (a copy in every plane) inside the reference's padded area, else against the codec's prediction at it (`static_skip_predicted`); 0 where neither was recorded |
+| static_skip_copy_error | f4 | squared error of that displaced copy, every plane; NaN where the evidence at the skip vector was not recorded |
+| static_skip_predicted | u1 | the evidence at the skip vector is against the codec's own inter prediction at it (`CodecBackend::predict_at`: a fractional or odd vector), not a whole-sample copy of the reference; 0 where no evidence was recorded (a codec without the hook) |
+
+### plan/ (`--label-plan-terms`)
+
+One row per square node of every planned inter superblock (kept coding only),
+parents before children, each node costed whether or not the plan's early
+exit reached it (`crates/nc-encoder/src/partition_plan/terms.rs`); it joins
+`node/` by frame, x, y and log2. From these the planner's costs are
+recomputed under other parameters (λ' = `lambda` x `planner.lambda_scale`):
+leaf = min over the search and zero vector of (variance + min(mean energy,
+λ' `dc_bits`)), capped at λ' `distortion_cap_per_lambda` `area`, plus λ'
+`leaf_bits`; split = λ' `split_rate_factor` `split_bits` + the quadrants'
+costs; the leaf wins where `bias` x leaf <= 1000 x split.
+
+| column | dtype, shape | meaning |
+|---|---|---|
+| frame, x, y, log2 | u4, u4, u4, u1 | the node |
+| flags | u1 | 1 inside the picture, 2 may be a leaf, 4 may be split, 8 static (kept whole), 16 the noise split forces the split |
+| area | f4 | leaf area inside the picture, samples |
+| search_mv | i2 [2] | the vector the leaf was measured at, quarter samples |
+| search, zero | f4 [2] | prediction variance and mean residual energy at the search and the zero vector (NaN where it may not be a leaf) |
+| lambda | f4 | the backend's λ at the node (before `planner.lambda_scale`) |
+| leaf_bits, split_bits | f4 | bits of the leaf's partition symbol and mode; of the split symbol (before `split_rate_factor`); NaN where the node may not be a leaf or may not be split |
+| bias, selector | f4 | the parent bias (‰) after the split selector's factor at the node; that factor (1: off) |
+| superblock_terms | f4 [5] | the superblock's relative quantizer (continued past the largest), 8x8 search-cost spread, largest and smallest planned leaf (log2), bias before any selector factor |
+| leaf_cost | f4 | the leaf cost the planner computes at the shipped parameters (a check on a recomputation) |
 
 ### Medium's inter search
 

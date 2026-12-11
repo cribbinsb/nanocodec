@@ -14,6 +14,8 @@
 //! the motion search's zero-vector gates and window exit (`motion.rs`). It
 //! lives in nc-analysis, the lowest engine crate, so both crates share it.
 
+use crate::noise::LUMA_SIGMA_PER_LEVEL_SIGMA;
+
 /// `bias + weights · features`, the shift added to a fixed threshold.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinearThreshold<const N: usize> {
@@ -60,10 +62,13 @@ pub fn log_lambda_feature(lambda: f32) -> f32 {
     (lambda.max(LAMBDA_FLOOR).ln() - LOG_LAMBDA_CENTRE) * LOG_LAMBDA_SCALE
 }
 
-/// The source's luma noise sigma (`noise.rs`) as a feature.
+/// The source's noise sigma (`noise.rs`: a level-sample sigma) as a
+/// feature. The shifts' weights were tuned on the luma sigma, so the
+/// feature is the luma sigma's: the level's doubled, here and nowhere
+/// else.
 #[must_use]
 pub fn noise_feature(noise_sigma: f32) -> f32 {
-    noise_sigma * NOISE_SCALE
+    noise_sigma * LUMA_SIGMA_PER_LEVEL_SIGMA * NOISE_SCALE
 }
 
 /// A block's area (luma samples) as a feature: log2 area, centred and scaled.

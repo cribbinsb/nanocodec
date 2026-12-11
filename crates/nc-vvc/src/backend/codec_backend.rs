@@ -9,7 +9,7 @@ use super::unit_coding::Rounding;
 use super::{
     ALF_APS_ID, DEFAULT_PARAMS, ItemPricing, KEY_QP_OFFSET_AT_REFERENCE, LAMBDA_AT_QP12,
     LEAF_SIZES, RATE_MODEL, VVC_LOOP_FILTER_REACH, VvcBackend, block_qp, check_config,
-    chroma_qp_table, cu_trial, final_cost, forward_mode, in_loop, node_trial,
+    chroma_qp_table, cu_trial, final_cost, forward_mode, in_loop,
 };
 use crate::cabac::CabacWriter;
 use crate::chroma_qp::ChromaQpTable;
@@ -20,14 +20,66 @@ use crate::references::References;
 use crate::{VvcParams, headers, syntax, transform_tree};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, Filter};
+use nc_encoder::snapshot_trials::{NodeTrials, SnapshotTrials};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
-    PartitionShape, PredictionMode, ReferenceChoice, ShapeSet, StaticSkipTest,
-    copy_zero_vector_prediction,
+    PartitionShape, PredictionMode, ReferenceChoice, ShapeSet,
 };
 
 impl CodecBackend for VvcBackend {
+    /// No entropy-context chain: CABAC restarts in every slice (§9.3.2.2), so there is no context
+    /// to carry between pictures.
+    const CONTEXT_CHAIN: bool = false;
+    // VVC here codes one spatial layer.
+    fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {
+        0
+    }
+
     type LeafChoices = ();
+
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: bi-prediction from two reference pictures (H.266 §7.4.11.7 inter_pred_idc); codec-hook-inventory-2026-12-04.md tool families",
+    );
+    const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: generalised-B bi-prediction from one picture (H.266 §7.4.11.7); codec-hook-inventory-2026-12-04.md tool families",
+    );
+    /// Not implemented: the lookup from the codec's own block record is on
+    /// `work/fastpath-5` (8e2afde68), off because the refined evidence costs more
+    /// than it saves at the large-block codecs' fast rungs (`frame_cost`,
+    /// 2026-12-05); the early skip test decides here.
+    const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: the coded-copy lookup (work/fastpath-5); the early skip test decides",
+    );
+    const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Provided;
+
+    // Answers that are this codec's syntax facts (no trait defaults:
+    // codec-hook-inventory-2026-12-04.md).
+    /// No parameter of [`Self::FRAME_PARAM_SPECS`] is fixed for the stream: its per-frame parameters are picture and slice header syntax (H.266 §7.3.9).
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[];
+    /// VVC vector differences code the engine's whole range (H.266 §7.4.11.8).
+    const VECTOR_REACH: usize = nc_encoder::ENGINE_VECTOR_REACH;
+    /// Any offset per quantization group (`cu_qp_delta_abs`, H.266 §7.4.11.14).
+    const BLOCK_QP_OFFSETS: usize = usize::MAX;
+    /// No state crosses a resolution change: the new IDR restarts picture order (H.266 §8.3.1).
+    fn continue_from(&mut self, _previous: &Self) {}
+    /// Every leaf size up to the CTU has a transform tree.
+    fn max_leaf_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// Intra inside an inter-frame leaf takes one direction per leaf.
+    fn intra_estimate_log2(&self) -> u8 {
+        nc_encoder::WHOLE_LEAF_INTRA_ESTIMATE_LOG2
+    }
+    /// The merge syntax takes every engine skip.
+    fn takes_static_skips(&self) -> bool {
+        true
+    }
+    /// The QP scale: the step doubles every 6 QP (H.266 §8.7.3).
+    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
+        nc_encoder::qp_quantizer_step(quantizer)
+    }
+    /// Not implemented: refinement seeds from the merge list past the ranked candidates (codec-hook-inventory-2026-12-04.md).
+    fn mv_seeds(&mut self, _block: &nc_encoder::Block, _out: &mut Vec<nc_encoder::Mv>) {}
 
     // A long-held second reference widens the POC LSBs to 16 bits
     // (`headers::LONG_POC_BITS`), so it reaches the engine's reference age.
@@ -50,7 +102,6 @@ impl CodecBackend for VvcBackend {
     const INTRA_REFRESH: bool = true;
 
     // Multi-type tree leaves (`vvc.mtt`) are rectangular.
-    const RECTANGULAR_LEAVES: bool = true;
 
     const NODE_TRIALS: bool = true;
 
@@ -91,6 +142,11 @@ impl CodecBackend for VvcBackend {
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
         &[AlfSearchParams::SPECS, SaoSearchParams::SPECS];
 
+    // λ, the inter zero bound and the plain quantiser's levels follow the
+    // planned step past QP 63 (`begin_frame`, `recon::Quant::planned_min_level`);
+    // the trellis and dependent quantisation price at the scaled λ.
+    const SUPPORTS_LAMBDA_HEADROOM: bool = true;
+
     const SUPPORTS_BLOCK_QP: bool = true;
 
     // One `cu_qp_delta` per CTB quantization group; a 32x32 CTU repeats its
@@ -101,10 +157,8 @@ impl CodecBackend for VvcBackend {
     /// subset's own parameter sets, while a layered SPS goes to its general
     /// path, which has no `cu_qp_delta` yet (`decoder_blocks::validate_tools`).
     /// Layered streams keep one QP per picture until it does.
-    fn enable_block_qp(&mut self) {
-        if self.temporal_layers == 1 {
-            self.block_qp = Some(block_qp::BlockQp::new());
-        }
+    fn set_block_qp(&mut self, enabled: bool) {
+        self.block_qp = (enabled && self.temporal_layers == 1).then(block_qp::BlockQp::new);
     }
 
     /// An estimate: the slice is entropy coded only at `end_frame`, so the
@@ -189,15 +243,14 @@ impl CodecBackend for VvcBackend {
             sao_search: SaoSearch::new(&SaoSearchParams::from_overrides(&config.params)),
             sao_outcome: nc_encoder::OutcomeTracker::default(),
             filter_usage: None,
+            picture_use: nc_encoder::PictureUse::KEPT,
             repeat_block: None,
-            key_intra_search: params.key_intra_search(&config.params),
-            shape_modes: (
-                params.shape_inherited_modes.round() as usize,
-                params.shape_rd_candidates.round() as usize,
-            ),
+            kept_leaf: None,
+            key_intra_search: params.key_intra_search(),
+            shape_modes: params.shape_inherited_modes.round() as usize,
             leaf_modes: [None; LEAF_SIZES],
             split_modes: params.split_inherited_modes.round() as usize,
-            inter_intra_search: params.inter_intra_search(&config.params),
+            inter_intra_search: params.inter_intra_search(),
             trellis,
             // Used only where dependent quantisation and the trellis are off
             // (`reconstruct_unit`).
@@ -219,7 +272,6 @@ impl CodecBackend for VvcBackend {
             pairwise_merge_sure_ratio: params.pairwise_merge_sure_ratio,
             amvr_precisions: crate::motion::Amvr::searched(params.amvr_search.round() as u8),
             amvr_search_min_mvd: params.amvr_search_min_mvd,
-            early_merge_lambdas: params.early_merge_lambdas,
             quant_scratch: Box::default(),
             planning_scratch: std::cell::RefCell::default(),
             final_screen: final_cost::ScreenedIntra::default(),
@@ -250,6 +302,7 @@ impl CodecBackend for VvcBackend {
             references: References::new(config.temporal_layers, long_term_slot, &tools),
             active_ref: PRIMARY_REF_IDX,
             lambda: 1.,
+            headroom_step: 1.,
             psy_rd: None,
             dsp: Dsp::new(),
             motion: MotionGrid::new(
@@ -260,9 +313,11 @@ impl CodecBackend for VvcBackend {
             )
             .with_slots(nc_encoder::reference_slots(config.temporal_layers)),
             block_qp: None,
-            deblock_offsets: params.deblock_offsets(),
+            // pps_luma_beta_offset_div2 and pps_luma_tc_offset_div2
+            // (§7.4.3.5): the encoder codes the standard filter strength.
+            deblock_offsets: crate::filter::Offsets::default(),
             cu_trial: cu_trial::CuTrial::new(params.trial_full_intra >= 0.5),
-            node_trials: node_trial::NodeTrials::default(),
+            node_trials: NodeTrials::default(),
         })
     }
 
@@ -271,7 +326,7 @@ impl CodecBackend for VvcBackend {
     }
 
     /// The key-frame planner's neighbourhood of a transform unit reaches
-    /// twice its side right and below (`intra::ChainArea::of_source`): one
+    /// twice its side right and below (`intra::EdgeReferences::of_source`): one
     /// largest unit past the CTU.
     fn source_reach(&self) -> nc_encoder::SourceReach {
         nc_encoder::SourceReach {
@@ -453,10 +508,6 @@ impl CodecBackend for VvcBackend {
             .flatten()
     }
 
-    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
-        self.psy_rd = psy;
-    }
-
     /// The pricing predicts from the primary reference only.
     fn prices_final_candidates(&self) -> bool {
         self.active_ref == PRIMARY_REF_IDX
@@ -506,14 +557,53 @@ impl CodecBackend for VvcBackend {
         self.last_leaf_skipped()
     }
 
-    /// The zero vector, not the first merge vector the default would
-    /// offer: VVC's static skips are only the two below.
-    fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
-        Some(Mv::ZERO)
+    /// The area of the picture's CUs that code no coefficient in any
+    /// component (a skip CU, or `cu_coded_flag` 0, or every `tu_*_coded_flag`
+    /// 0: H.266 §7.3.11.5, §7.3.11.10), from the picture's coded items (a
+    /// node trial's undone CUs are gone from them). A coded CU's first
+    /// non-zero level ends its scan, so the scan is short.
+    fn coded_skip_share(&self) -> f32 {
+        let (mut skipped, mut coded) = (0usize, 0usize);
+        for item in &self.items {
+            if let syntax::Item::Leaf { coding, .. } = item {
+                let area = coding.cu.area();
+                coded += area;
+                let residual = !coding.skip
+                    && coding
+                        .levels
+                        .iter()
+                        .any(|plane| plane.iter().any(|&l| l != 0));
+                if !residual {
+                    skipped += area;
+                }
+            }
+        }
+        skipped as f32 / coded.max(1) as f32
     }
 
-    /// A static skip codes the zero vector whatever the candidates are.
-    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
+    fn kept_leaf(&self, block: &Block) -> nc_encoder::KeptLeaf {
+        self.kept_leaf
+            .filter(|&(at, _)| at == (block.x, block.y))
+            .map_or_else(nc_encoder::KeptLeaf::default, |(_, kept)| kept)
+    }
+
+    /// A static skip is a CU at the zero vector with no residual, a skip CU
+    /// where a merge candidate is zero (H.266 §7.3.11.5), whatever the
+    /// candidates are; so are a repeat frame's CUs.
+    fn arm_skip(&mut self, block: &Block, _mv: Mv) -> bool {
+        self.repeat_block = Some((block.x, block.y));
+        true
+    }
+
+    fn predict_at(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
+        recon: &mut Picture,
+    ) -> bool {
+        self.predict_skip_planes(block, mv, reference, planes, recon);
         true
     }
 
@@ -521,66 +611,12 @@ impl CodecBackend for VvcBackend {
         Some(self.quantizers().inter_dead_zones())
     }
 
-    fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        self.dead_zones().map(nc_encoder::static_test::sad_limits)
-    }
-
-    /// A CU the engine's shared static test accepts (`test.zero_residual`,
-    /// `decision.static_skip`), a repeat frame's CUs
-    /// (`StaticSkipTest::repeat`) and the CUs the engine's noise skip passes
-    /// (`test.within_noise`, `decision.noise_skip`): coded at the zero
-    /// vector with no residual, a skip CU where a merge candidate is zero
-    /// (H.266 §7.3.11.5).
-    fn try_static_skip(
-        &mut self,
-        block: &Block,
-        _source: &nc_common::Source<'_>,
-        reference: &Picture,
-        recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> Option<Mv> {
-        if !(test.repeat || test.within_noise || test.zero_residual == Some(true)) {
-            return None;
-        }
-        copy_zero_vector_prediction(&self.dsp, block, reference, recon);
-        self.repeat_block = Some((block.x, block.y));
-        Some(Mv::ZERO)
-    }
-
-    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+    fn skip_vector(&mut self, block: &Block, _after_run: usize) -> Option<Mv> {
         let ref_idx = self.active_ref;
         self.cache_predictors(block)
             .merge
             .first_into(ref_idx)
             .and_then(Mv16::quarter)
-    }
-
-    /// Speed heuristic (`vvc.early_merge_lambdas`, HEVC Fast's early merge):
-    /// a leaf whose first merge candidate is the planner's whole-sample
-    /// vector and already predicts it within the threshold (SSE per sample
-    /// in λ) is coded with it, skipping the engine's candidate measurements,
-    /// sub-sample refinements and exact predictions. Such a block's residual
-    /// is about to quantise away, and merge index 0 is its cheapest vector
-    /// signalling, so another candidate rarely pays. VVC Default, Jetson
-    /// cycles (chart clips, 150 f, CBR 600) / L1 J (2026-11-14 draw): 0.03
-    /// -0.9% / +0.27% [-0.07, +0.67]; 0.1 failed L1 (J +2.7%, crowd and
-    /// low-light quality guards).
-    fn prefer_cached_inter(
-        &mut self,
-        block: &Block,
-        mv: Mv,
-        stats: nc_dsp::Variance,
-        lambda: f32,
-    ) -> bool {
-        self.early_merge_lambdas > 0.0
-            && self.inter
-            && mv.is_full_pel()
-            && (stats.sse as f32) <= self.early_merge_lambdas * lambda * block.area() as f32
-            && self
-                .cache_predictors(block)
-                .merge
-                .first_into(PRIMARY_REF_IDX)
-                == Some(Mv16::from_quarter(mv))
     }
 
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
@@ -653,12 +689,23 @@ impl CodecBackend for VvcBackend {
             .configure(&SaoSearchParams::from_overrides(params));
     }
 
-    fn set_refresh(&mut self, window: Option<&nc_encoder::RefreshWindow>) {
-        self.refresh = window.cloned();
-    }
-
-    fn set_filter_effort(&mut self, effort: nc_encoder::FilterEffort) {
-        self.filter_usage = effort.usage;
+    fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
+        // Exhaustive (no `..`): a new field fails to compile until every
+        // backend takes it or states why not (codec-hook-inventory-2026-12-04.md).
+        let nc_encoder::FrameContext {
+            psy_rd,
+            // Only the SAO/ALF usage gate is taken; deblocking stays on every
+            // frame (`ph_deblocking_filter_disabled_flag` could switch it): listed gap, codec-hook-inventory-2026-12-04.md.
+            filter_effort,
+            // Not taken: the first-key refinement frame's tool limits: listed gap, codec-hook-inventory-2026-12-04.md.
+            first_key_refine: _,
+            // Not taken: no VVC decision reads a noise estimate: listed gap, codec-hook-inventory-2026-12-04.md.
+            noise_sigma: _,
+            refresh,
+        } = context;
+        self.psy_rd = *psy_rd;
+        self.refresh.clone_from(refresh);
+        self.filter_usage = filter_effort.usage;
     }
 
     /// A `user_data_unregistered` SEI (ITU-T H.274, payloadType 5) after
@@ -692,7 +739,11 @@ impl CodecBackend for VvcBackend {
         self.inter = plan.frame_type == FrameType::Inter;
         self.inter_intra_search.begin_picture();
         self.poc = if self.inter { self.next_poc } else { 0 };
+        // Planned past QP 63 (`FramePlan::lambda_scale`): λ follows the
+        // planned step, and residual is thinned and proven zero against it
+        // (√ of the λ scale times the coded step), as HEVC does.
         self.lambda = LAMBDA_AT_QP12 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
+        self.headroom_step = plan.lambda_scale.sqrt();
         self.contexts =
             Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
         let decision =
@@ -893,6 +944,14 @@ impl CodecBackend for VvcBackend {
         self.repeat_block = None;
         // The next CU's decision starts from the previous picture.
         self.active_ref = PRIMARY_REF_IDX;
+    }
+
+    /// Deblocking and the SAO and ALF decisions run on every picture; an unread
+    /// picture leaves out the ALF application and, without ALF, the SAO one
+    /// (`in_loop.rs`).
+    fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> nc_encoder::FilterWork {
+        self.picture_use = picture;
+        nc_encoder::FilterWork::Samples
     }
 
     fn row_filter(&self) -> Option<nc_encoder::RowFilter> {

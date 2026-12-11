@@ -35,6 +35,89 @@ odd one-codec / one-preset exceptions for a decision. Worktree clean-up of the s
 
 Total: 18 files, +48 / -307 lines (net -259); 7 parameters.
 
+## Deleted, round 2
+
+Same method and checks: each commit built and checked alone on the build box against its base
+c81ed0551 (`preset_identity.py --strip-metadata`, 387/387 streams identical each), the rebased
+stack's top again 387/387 against 156581408; clippy `-D warnings` (x86 and the aarch64 DSP
+crates) and the touched crates' unit tests. Ledger: one `adopted` idea per commit (`exact`,
+reason "streams identical"), naming every parameter removed.
+
+| Parameter(s) | Code removed | Ledger (rejected) | Commit |
+|---|---|---|---|
+| `vvc.chroma_qp_offset_coarse` (+ `_start`, `_end`) | chroma QP offset ramp (`ChromaQpTable::hevc_ramped`) | `h-264-hevc-vvc-chroma-qp-offset-quanti...` | a6570f99f |
+| `vvc.rd_proxy_margin`, `vvc.inter_rd_candidates` | key-search RD proxy margin, P-intra ranked RD count (0 unless the shared intra-stage cut is on) | `vvc-key-rd-proxy-margin-...`, `vvc-rd-candidates-key-4-p-3-bundle` | a6570f99f |
+| `vvc.shape_rd_candidates` | RD proxy cut of inherited shape modes | `vvenc-fast-rules-for-vvc-key-shape-tri...` | a6570f99f |
+| `vvc.inter_intra_estimated_only` | DC-only P intra where the estimate did not choose intra, its test | `vvc-p-frame-intra-cuts` | a6570f99f |
+| `vvc.early_merge_lambdas` | VVC's `prefer_cached_inter` override (HEVC's shipped lever stays) | `vvc-early-merge-lambdas` | a6570f99f |
+| `h264.chroma_qp_offset_coarse`, `hevc.chroma_qp_offset_coarse` (+ `_start`, `_end` each) | both ramps, then `nc_encoder::ChromaRamp` (no user left) | `h-264-hevc-vvc-chroma-qp-offset-quanti...` | e2100c9d4 |
+| `hevc.key_qp_offset_delta` | the always-0 delta on HEVC's key QP offset (VVC's adopted twin stays) | `key-qp-offset-tweaks-hevc-...` | e2100c9d4 |
+| `h264.trellis_i4x4` | Intra_4x4 trellis (`Intra4x4Rdo::quantize`, its buffers, the deferred 4x4 re-code) | `h-264-intra-trellis-i4x4-and-i16x16` | e2100c9d4 |
+| `hevc.fast_forward32_columns` | `HevcForwardStaging::RowsAndColumns`: staged 32-point column kernel (scalar, NEON; AVX2, AVX-512 and simd128 ran the shared driver), checkasm entries | `hevc-fast-forward32-columns` | 2622d497f |
+| `vp9.skip_filter_off` | filter-off skip segment (`SKIP_SEGMENT`, `MAX_FILTER_DELTA`) | `vp9-skip-filter-off-segment` | 2d281f89c |
+| `vp9.chroma_weight_adapt` | VP9's own adaptive chroma weight | `vp9-chroma-tuning-on-top-of-gap-offset` | 2d281f89c |
+| `av2.cfl_trial_gate` | CfL trial's gain-over-bits gate | `av2-chroma-from-luma-encoder-search-sh...` | 6ef8b06c6 |
+| `av2.dc_delta_q` | P-frame DC quantizer delta (decoder parsing stays) | `av2-dc-quantizer-delta-on-every-frame` | 6ef8b06c6 |
+| `av2.inter_tx_types`, `av2.inter_tx_min_nonzero` | inter transform-type search (`InterTxSearch`, `refine_inter_types`, `tx_rd_cost`) | `av2-inter-transform-types-search` and 3 more | 6ef8b06c6 |
+| `av2.trial_distortion` | estimated trial distortion (`TrialDistortion`, transform-domain estimates, `tcq::error_change`) | `av2-trial-distortion-1`, `-from-transform-co...` | 6ef8b06c6 |
+| `rate.level_step_overshoot` (+ `_max_still`, `_max_compensable`) | CBR fade lift of the step limit, its guards, the compensable state | `worst-clip-fade-level-step-lift` | a59958302 |
+| `rate.fixed_qp_moving_cadence` | scene-scaled fixed-QP cadence under camera motion | `fixed-qp-cadence-scaled-by-the-still-s...` | a59958302 |
+| `structure.depth_model` | 8-feature Ridge cadence-depth chooser, its features, `PreAnalysis.mean_luma` | `learned-per-window-structure-chooser-o...` | a59958302 |
+| `quant.trellis_key_states` | key-frame trellis beam width (`key_max_states`, `states_for`) | `key-only-trellis-states`, `key-trellis-states-on-hevc-vp9-h-264` | a59958302 |
+| `effort.regular_proxy` | absolute proxy threshold for regular inter superblocks (`effort.key_regular_proxy` stays) | `av1-light-pipeline-joint-tune-on-fast-...` | a59958302 |
+| `adapt.cdef` (+ `_target`) | adaptive CDEF interval (`Tool::Cdef`, `Actuator::Interval`, `CodecBackend::filter_search_evidence`, AV1's flip evidence) | `av1-adaptive-cdef-search-interval` | a59958302 |
+| `av1.restoration_unit_size` | fixed restoration unit size (the search tries every size, as at 0) | `cheaper-fast-rung-key-bundle-restorati...` | a59958302 |
+
+Total: 111 files, +611 / -2648 lines (net -2037); 34 registered parameters (24 named
+plus 10 companions that only qualified them). Not deleted: `av2.cfl`, the only source of the
+CfL streams `cfl_streams_decode_on_the_subset_path` decodes. `av1.still_skip` /
+`hevc.still_skip` were already gone. The superblock re-open path left from the wind-back
+went separately (fbb2e18d0, exact).
+
+## Deleted, round 3 (full review)
+
+From `docs/analysis/full-review-2026-12-02.md` (1.1, 1.2, 1.4, 1.5, 1.13, 1.14, 2.20). Each
+switch was checked off (0) in every codec's `DEFAULT_PARAMS`, every preset file (l2/l3,
+`slowest.toml`), the candidates and the still-camera set; its ledger ideas are rejected,
+unclear, or adopted earlier and since measured off (reset 11-28, replays failed). Each
+commit is exact: `preset_identity` 387/387, clippy `-D warnings` and the touched crates'
+unit tests on the build box.
+
+| Module / parameters | What went | Lines (+/-) | Commit |
+|---|---|---|---|
+| `split_override.rs`: `planner.split_override` (+ 5 companions) | the survey/owed plumbing of the planner, H.264's `split_forced` and the `split` flag of `sub_block_motion` and the decision replay | +26 / -539 | 0b6deec80 |
+| `trial_gate.rs`: `planner.key_rd_gate`, `_ln_interval` | the fitted gate, the key plan's per-node leaf estimates | +8 / -462 | a451b2eca |
+| `leaf_rd.rs`: `decision.intra_rd_*` (6), `planner.key_rd_leaf_pass` | `IntraChoice`, the two alternatives hooks, the leaf pass, HEVC `leaf_alternatives.rs`, AV1's key luma ranking | +78 / -811 | 5250d68c9 |
+| `shape_gradient.rs`: `planner.key_rd_shape_gradient` | the key-shape direction gate | +9 / -125 | 616a930b4 |
+| `h264.rd_refine` (+ 3) | H.264 RD vector refinement, its coded motion cost, `choose_partition`'s split alternative (the shared walk `rd_refine.rs` stays: the winner walk uses it) | +36 / -363 | f04589bb6 |
+| `persistence.rs`: `persist.strength`, `persist.memory` | the AQ persistence term (the reuse term stays) | +23 / -172 | dd84b1829 |
+| `rate.refine_cost` | `RefineCost` (still_refine.rs keeps `KeyQuality`) | +4 / -165 | 5015b64a4 |
+| `refinement_gain.rs`: `rate.min_refinement_gain` | the refinement-gain hold; `luma_mse` (shared with the inheritance measure) moved to `block_error.rs` | +51 / -246 | 704ea5492 |
+| `rate.recode_overflow_inter` | the inter-only re-code ceiling | +22 / -66 | 5dc0245ac |
+| `rate.recode_early` (+ 2) | early re-code: `EarlyRecode`, `Verdict`, `StopRule::InFrame` (`debug.stop_identity` keeps the stopped-coding test) | +50 / -167 | c408dd2c5 |
+| `decision.intra_frame_skip_me_dist` | the frame-level intra skip | +0 / -16 | 244ea6831 |
+| `decision.cu_price_error_lambdas`, `_intra_ratio`, `_screen_ratio` | the error-gated and screened halves of CU pricing (`cu_price_intra_lambdas` stays) | +22 / -133 | cd5077ee2 |
+| `adapt.refine` (+ target), `adapt.confidence` | `Tool::Refine`, `record_saving_above`, the sequential rule | +14 / -181 | ede059cd0 |
+| `hevc.sao_skip_unchanged`, `vvc.sao_skip_unchanged`, `vvc.alf_skip_unchanged` | switches only: on in every cell, now unconditional (VVC's unused mode 2 went) | +28 / -100 | 41d9a526a |
+| `intra_stage.rs`: `decision.intra_stage_*`, `inter_intra_stage_*` | `IntraStage`, `IntraCut`, each codec's cut branch, VVC's always-0 proxy margin | +39 / -381 | e6b047b39 |
+| `presets/candidates/` | moved to `eval/preset_candidates/` (the crate ships only ladders) | +8 / -10 | fbbec2f1b |
+
+Total: 16 commits, +418 / -3937 lines (net -3519); 42 registered parameters.
+
+Not deleted, with the reason:
+- `scene.detect` (`scene.rs`): an adopted bug-fix idea (11-22) and a user-facing option (the C
+  API's example, AV2 tests).
+- `noise_skip.rs` (`decision.noise_skip`): the still-camera set turns it on.
+- `hold.code_skip`: adopted as an option (repeat frames, 11-23), conformance-tested on.
+- `moving_camera.rs`: `rate.fixed_qp_moving_key` is live (6 at medium and slower); round 2
+  took the cadence half.
+- `first_key_model.rs` (`rate.first_key_model`): kept as a switch by owner decision
+  (`docs/handoff/key-frame-size.md`, "pending the recalibration result").
+- Keep list (owner): `flip_guide.rs`, `flip_trees.rs`, `stop_value*.rs`, `stop_inputs.rs`,
+  `gate_net*.rs`, `psy.rs`, `psy_rd.rs`, `skip_budget`, `planner.noise_split`, VVC/AV1/AV2
+  codec tools, `decision.bi_pair` (`decision/compound.rs`, the four pair hooks in
+  `backend.rs`, HEVC's `codec_backend.rs` and `hevc.b_slice_*`).
+
 ## Qualified but not deleted (for a decision)
 
 All rows rejected in the ledger, off everywhere; kept for the reason given.
@@ -47,10 +130,8 @@ All rows rejected in the ledger, off everywhere; kept for the reason given.
 | `planner.key_shape_ratio`, `vvc.cclm`, `vvc.mts` | exercised by `landing_conformance.py` / VVC conformance tests: the only streams carrying that syntax |
 | `av1.cdef_uv_search_primary` | AV1 decoder tests use it to code chroma CDEF strengths |
 | `h264.cavlc` | the CAVLC entropy mode (Constrained Baseline interoperability), a capability rather than a heuristic; `stress_matrix.py` codes it |
-| `hevc.fast_forward32_columns` | removing it properly removes the `RowsAndColumns` staged 32-point column kernel in four SIMD tiers and checkasm: a DSP change, queued |
 | `rate.min_refinement_gain` | the measure behind the owner's CBR quality ceiling; its `luma_mse` path is shared with code adopted today |
-| `rate.level_step_overshoot`, `rate.fixed_qp_moving_cadence`, `structure.depth_model`, `quant.trellis_key_states`, `effort.regular_proxy`, `adapt.cdef` | next batch (engine; not reached today) |
-| `av1.still_skip`, `hevc.still_skip` (shared `still_skip.rs`), `av1.restoration_unit_size`, `hevc.chroma_qp_offset_coarse`, `h264.chroma_qp_offset_coarse`, `vvc.chroma_qp_offset_coarse`, `hevc.key_qp_offset_delta` (VVC's twin is adopted), `h264.trellis_i4x4`, `vp9.skip_filter_off`, `vp9.chroma_weight_adapt`, `av2.cfl`, `av2.cfl_trial_gate`, `av2.dc_delta_q`, `av2.inter_tx_types`, `av2.trial_distortion`, `vvc.rd_proxy_margin`, `vvc.inter_rd_candidates`, `vvc.shape_rd_candidates`, `vvc.inter_intra_estimated_only`, `vvc.early_merge_lambdas` | next batch (codec crates; not reached today) |
+| `av2.cfl` | AV2 decoder test `cfl_streams_decode_on_the_subset_path`: the only CfL streams |
 
 The other 174 off-by-default parameters have a held, partial, unclear, remediate or
 adopted idea, or no ledger row at all; under the rule they stay until an idea is decided.

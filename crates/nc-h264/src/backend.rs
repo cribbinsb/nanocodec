@@ -18,21 +18,16 @@ use crate::intra8x8::Intra8x8Result;
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mbqp::QpTracker;
 use crate::mc::McKernels;
-use crate::partition::Motion;
 use crate::references::ReferenceTracker;
-use crate::skip_pred::NeighbourSads;
 use crate::syntax::{CodedMb, write_macroblock};
 use core::cell::Cell;
 use nc_common::{BitWriter, Picture, Source};
 use nc_dsp::Dsp;
-use nc_encoder::chroma_policy::ChromaPolicy;
 use residual::H264Trellis;
 use stress::RandomSyntax;
 
 use nc_common::nal::{SEI_RECOVERY_POINT, sei_payload_bytes, sei_rbsp, write_nal_unit};
-use nc_encoder::{
-    Block, BlockDecision, ChromaRamp, FrameType, Mv, ParamOverrides, PredictionMode, RefreshWindow,
-};
+use nc_encoder::{Block, BlockDecision, FrameType, Mv, PredictionMode, RefreshWindow};
 
 use crate::macroblock::{
     Elimination, IntraModes, MbQuantizers, Prediction, Residual, ResidualSkip,
@@ -106,40 +101,13 @@ nc_encoder::param_group! {
         /// motion-compensated SATDs per quadrant.
         split_refine_steps: 2.0, [0.0, 2.0],
             "split search refinement steps per quadrant (rounded): 2 half+quarter sample, 1 quarter only, 0 none; lower is faster",
-        /// Off by default since candidate C (with `analysis.window_half_width`
-        /// 3 and `analysis.mixed_motion` 0, see `DEFAULT_PARAMS`): crowd P
-        /// frames 43.89M -> 42.71M instructions; capped TRAIN BD +0.67% PSNR /
-        /// +0.49% VMAF-NEG, VAL +0.36% / +0.28%.
-        split_refine_mv16: 0.0, [0.0, 1.0],
-            "1 also refines quadrants whose best vector is the (already refined) 16x16 one; 0 skips them: faster",
         /// A speed lever (H.264 Veryfast): 0 codes every inter macroblock as
         /// `P_L0_16x16` (or `P_Skip`), with no split search and no 8x8
         /// motion vectors gathered for it.
         partition_search: 1.0, [0.0, 1.0],
             "1 searches 16x8/8x16/8x8 partitions above the split gate; 0 codes every inter macroblock as 16x16: faster",
-        /// A speed lever (H.264 Veryfast): intra macroblocks of P slices
-        /// predict `Intra_16x16` and chroma from DC only (`Intra_4x4` keeps
-        /// its own gate), sparing three luma and six chroma SATDs per trial.
-        inter_intra_dc_only: 0.0, [0.0, 1.0],
-            "1 tries only the DC Intra_16x16 and chroma modes for intra macroblocks in P slices: faster, coarser intra in P frames",
         subpel_skip_variance: 24.0, [0.0, 64.0],
             "no sub-pel refinement below this residual variance/sample: higher is faster",
-        /// A fixed variance gate skips refinement on the same blocks at every
-        /// QP, but at fine quantisers (small λ) the residual a sub-sample
-        /// vector removes is worth far more bits: on grainy high-rate crowd
-        /// content (crowd_pp22_027, QP 25) the fixed gate costs ~16% rate at
-        /// equal PSNR. Positive values cap the gate at this multiple of λ
-        /// per sample, so refinement widens at high rates only. It acts only
-        /// where the bilinear ranking refines its winner (Faster, Veryfast;
-        /// the exact ranking of Fast and up has no such gate). 0.4 binds below
-        /// about QP 30 (λ < 60), under most of the benchmark ladder; rate-scaling
-        /// audit 2026-11-28 (5 clips, 150 f, CBR): Faster -11.5 % / Veryfast
-        /// -8.8 % BD at 4-9 Mbit/s 720p, -0.4 / 0.0 % at 300-800 kbit/s (lowlight
-        /// up to -25 %). 0.2 gained more at high rate (Faster -14.4 %) but cost
-        /// a drone clip +4.5 % in the pool's quick level (0.4: +1.7 %, L1 +0.19 %).
-        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
-        subpel_skip_lambda: 0.0, [0.0, 1.0],
-            "if > 0, the sub-pel skip gate is at most this many lambda of residual variance/sample: lower refines more at fine QPs",
         /// Ranks candidate vectors with the exact H.264 6-tap prediction
         /// (the engine's SVT light-PD1 flow, as HEVC and AV1 do) instead of
         /// libaom's bilinear sub-pixel variance, which mis-ranks fractional
@@ -160,18 +128,6 @@ nc_encoder::param_group! {
         // instructions +1.15% (crowd09 QP36): J = -1.68.
         chroma_qp_offset: -3.0, [-12.0, 12.0],
             "PPS chroma_qp_index_offset (both components): negative spends more bits on chroma",
-        // As AV1's, VP9's and AV2's (`nc_encoder::coarse_chroma_extra`): the finer
-        // chroma offset fades out at fine quantisers, where it cost the
-        // direct loop at high rates. Off (0): not adopted, 2026-11-28,
-        // H.264 Medium 26..34: loop -6.7 % BD at 4-9 Mbit/s, but pool quick
-        // L1 J +1.02 %; 14..22 +0.17 % (docs/analysis/
-        // rate-scaling-audit-2026-11-28.md section 9).
-        chroma_qp_offset_coarse: 0.0, [-12.0, 0.0],
-            "extra chroma_qp_index_offset reached at h264.chroma_qp_offset_coarse_end, ramped linearly from zero at h264.chroma_qp_offset_coarse_start (one PPS per offset; 0 off): with h264.chroma_qp_offset 0, chroma is finer only at coarse QPs",
-        chroma_qp_offset_coarse_start: 26.0, [0.0, 51.0],
-            "picture QP at which h264.chroma_qp_offset_coarse starts to apply",
-        chroma_qp_offset_coarse_end: 34.0, [1.0, 51.0],
-            "picture QP from which the whole h264.chroma_qp_offset_coarse applies",
         inter_zero_chroma_scale: 1.0, [1.0, 4.0],
             "inter chroma SAD zero-bound multiplier: higher skips more chroma residual work",
         inter_rounding_divisor: 5.602_792_3, [2.0, 16.0],
@@ -182,27 +138,11 @@ nc_encoder::param_group! {
             "drop all inter luma below this macroblock cost: higher drops more",
         eliminate_chroma_ac: 3.915_538, [0.0, 10.0],
             "drop inter chroma AC costing less: higher drops more",
-        /// Static macroblocks (pre-analysis, noise-aware) are offered
-        /// The neighbour screen of the zero-residual luma test (`skip_pred.rs`)
-        /// on the static skip and the 16x16 inter test: a macroblock's luma
-        /// passes or fails as a whole beside its neighbours' SADs.
-        skip_pred_sad: 0.0, [0.0, 8.0],
-            "above 0 passes or fails a macroblock's luma residual as a whole when its 16x16 SAD is well below or above its left/top/top-right neighbours' (the 4x4 zero test decides the rest): higher decides more blocks that way (0: off)",
         /// Rate-distortion pruning of inter luma residuals (`residual_rd`):
         /// sparse luma quadrants are kept only when the squared error they
         /// remove exceeds this multiple of λ times their CABAC bits.
         residual_rd_lambda: 0.0, [0.0, 4.0],
             "sparse inter luma quadrants kept only if their squared-error gain exceeds this many lambda per CABAC bit (0: off): higher drops more",
-        /// With `quant.trellis` on, also trellis-quantise `I_16x16`
-        /// macroblocks (luma AC; with `quant.trellis_chroma` > 0 their
-        /// chroma AC), in key frames only when `quant.trellis_key` is 1.
-        trellis_i16x16: 0.0, [0.0, 1.0],
-            "1 also trellis-quantises I_16x16 macroblocks' luma AC (and chroma AC with quant.trellis_chroma): slower, fewer bits per intra macroblock",
-        /// As `trellis_i16x16` for `I_NxN` macroblocks: each 4x4 block is
-        /// trellised before it is reconstructed, so later blocks predict
-        /// from the trellised reconstruction.
-        trellis_i4x4: 0.0, [0.0, 1.0],
-            "1 also trellis-quantises Intra_4x4 luma blocks (and the macroblock's chroma AC with quant.trellis_chroma): slower, fewer bits per intra macroblock",
         /// Coded inter luma uses the 8x8 transform (`inter_residual_kind`);
         /// this also codes it with 4x4 transforms and keeps the one with the
         /// lower squared error plus λ times its CABAC bits.
@@ -256,8 +196,8 @@ nc_encoder::param_group! {
         /// all three kinds +1.9 %); at 0.4-0.7 of it Intra_8x8 gains -2.1 %.
         trellis_intra_lambda_ratio: 1.0, [0.1, 2.0],
             "the intra macroblocks' trellis lambda as a multiple of the inter trellis lambda: lower keeps more intra levels",
-        /// Where the `I_NxN` trellis runs (`trellis_i8x8`, `trellis_i4x4`): 0 in every
-        /// `Intra_8x8` / `Intra_4x4` trial, so the macroblock type is decided on trellised
+        /// Where the `Intra_8x8` trellis runs (`trellis_i8x8`): 0 in every
+        /// `Intra_8x8` trial, so the macroblock type is decided on trellised
         /// levels; 1 only once the type is decided, by coding the winning `I_NxN` type again
         /// with it (x264's `trellis 1`). The trials quantise plainly, so their later blocks
         /// predict from a slightly different reconstruction and a few decisions change; the
@@ -287,14 +227,6 @@ nc_encoder::param_group! {
             "slice_alpha_c0_offset_div2 (§7.4.3): higher treats more edges as blocking and allows larger corrections (more filtering)",
         deblock_beta_offset: 0.0, [-6.0, 6.0],
             "slice_beta_offset_div2 (§7.4.3): higher filters edges with more texture across them (more filtering)",
-        /// Where `deblock_beta_offset` applies: only on slices coded at
-        /// this QP or coarser (0: every slice). A positive beta offset
-        /// clears specks a skip carries on flat background, which show at
-        /// coarse QP; at finer QP it filters real texture (31 clips, CBR
-        /// ladder: beta +2 gained at the lowest rung, lost above it;
-        /// docs/analysis/trailing-dots-2026-11-30.md).
-        deblock_beta_offset_qp_from: 0.0, [0.0, 51.0],
-            "with deblock_beta_offset, the slice QP from which it applies (0: every slice): higher limits the offset to coarser, low-rate slices",
         /// A speed lever (H.264 Veryfast): CAVLC slice data
         /// (`entropy_coding_mode_flag` 0, `cavlc.rs`) instead of CABAC. Mode
         /// decision and the rate-distortion tools keep pricing with the
@@ -316,38 +248,12 @@ nc_encoder::param_group! {
         // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
         scaling_list: 0.0, [0.0, 1.0],
             "1 codes 8x8 scaling lists (flat DC and low frequencies, coarser high ones, 16..64 intra / 16..54 inter) and quantises with them; 0 flat",
-        /// x264's `subme` 8/9: inter macroblocks decided by their coded cost
-        /// (squared error of all three planes after quantisation plus λ
-        /// times the macroblock's CABAC bits) instead of SATD + λ·vector
-        /// bits. 1 walks each partition's final vector to its best
-        /// quarter-sample neighbour (`nc_encoder::rd_refine_vector`); 2 first
-        /// picks between 16x16 and the best split shape the SATD search
-        /// ranked (no further gain: J -2.9% vs -3.0%). Fixed QP, quick pool
-        /// level (n=23) vs the Default, with x86 P-frame instructions:
-        /// square, 2 steps, no SATD gate J -3.0% at +287%; the defaults
-        /// below (square, 2 steps, gate 1.0) -2.5% [-3.6, -2.0] at +96%;
-        /// gate 17/16 -2.8% at +172%; cross, 1 step, gate 1.0 -1.5% at +51%.
-        /// Off: k* about 0.03 at best, below medium's k. A slow-rung
-        /// candidate (docs/handoff/h264.md, "RD refinement").
         /// The engine's final decision stage (`final_cost.rs`) prices its
         /// candidates' chroma too: chroma predicted (inter) or DC
         /// (`Intra_16x16`), transformed, reconstructed into scratch, its
         /// error and bits added.
         final_chroma: 0.0, [0.0, 1.0],
             "1 prices chroma (error and bits) in the final decision stage's coded costs, 0 luma only: 1 is slower",
-        rd_refine: 0.0, [0.0, 2.0],
-            "rate-distortion inter refinement (rounded): 0 off, 1 quarter-sample RD on the final vectors, 2 also 16x16 vs best split by RD; higher is slower, better compression",
-        rd_refine_steps: 2.0, [1.0, 3.0],
-            "with rd_refine, quarter-sample moves per vector at most (rounded): higher is slower",
-        rd_refine_square: 1.0, [0.0, 1.0],
-            "with rd_refine, 1 tries all eight quarter-sample neighbours per move, 0 the four in its row and column: 0 is faster",
-        /// x264's `refine_qpel_rd` gate (`SATD_THRESH`, 17/16 there): a
-        /// neighbour is coded and priced only when its luma SATD is within
-        /// this multiple of the best vector's so far; the SATD needs only
-        /// the luma prediction, which the coded cost computes first anyway.
-        /// 1.0 keeps most of 17/16's gain at about half its work (above).
-        rd_refine_satd_margin: 1.0, [0.0, 4.0],
-            "with rd_refine, a neighbour is priced only if its luma SATD is at most this multiple of the best so far (0: always): lower is faster",
     }
 }
 
@@ -362,27 +268,14 @@ const NAL_TYPE_NON_IDR_SLICE: u8 = 1;
 /// Position of `nal_ref_idc` in the NAL unit header byte.
 const NAL_REF_IDC_SHIFT: u8 = 5;
 
-/// H.264's rate model: the shared QP calibration, plus the start-up
-/// lookahead's first-key cap (`rate.first_key_lookahead`) of 0.3 buffers
-/// under camera motion. `J_real` TRAIN, 150 f, vs off: -0.7% (pan -2.2%,
-/// bodycam -1.1%, lowlight -0.8%, worst-1% Y -2.1%; crowd and static
-/// byte-identical, no guard tripped).
+/// H.264's rate model: the shared QP calibration, with H.264's first-key prior
+/// (2026-11-30, docs/analysis/key-size-regression-2026-11-30.md section 6; restored as
+/// `rate.first_key_prior`'s calibration 2026-12-10, docs/handoff/key-frame-size.md): 0.08 x the first key's median
+/// spend of its plan at R2's 12-frame cap, 0.90 (30 history clips x 4 CBR rates, medium):
+/// 0.072; times 0.922 (2026-12-01), the key's bits at equal quality under the key settings
+/// of `DEFAULT_PARAMS` (docs/analysis/cheaper-keys-2026-12-01.md §4.5).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
-    // The first key's prior (2026-11-30): 0.08 x the first key's median spend of its plan,
-    // 0.90 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
-    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6): 0.072.
-    // 2026-12-01: times 0.922, the key's bits at equal quality under the key settings of
-    // `DEFAULT_PARAMS` (docs/analysis/cheaper-keys-2026-12-01.md §4.5), so the cheaper key
-    // still spends its plan: first key share 0.43 -> 0.43 on the same clips.
     first_key_bits_per_pixel: 0.0664,
-    first_key_lookahead: 0.3,
-    first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
-        weights: [
-            0.61971, 0.954_124, 0.065_407, 0.513_316, 0.131_066, -0.611_369, -0.043_712, 0.265_619,
-            0.853_049,
-        ],
-        fast_bias: -0.000_356,
-    }),
     ..nc_encoder::RateModel::QP
 };
 
@@ -428,9 +321,8 @@ pub struct H264Backend {
     /// Quantisers of every QP used so far at `chroma_offset` (the tuning
     /// never changes).
     quantizer_cache: Vec<Option<MbQuantizers>>,
-    /// The engine chroma policy's offsets (`chroma.policy` 1) or the
-    /// chroma offset ramp's, one PPS each; `None` keeps the single PPS of
-    /// `h264.chroma_qp_offset`.
+    /// The engine chroma policy's offsets (`chroma.policy` 1), one PPS
+    /// each; `None` keeps the single PPS of `h264.chroma_qp_offset`.
     chroma_offsets: Option<ChromaOffsets>,
     /// The current picture's `chroma_qp_index_offset`.
     chroma_offset: i8,
@@ -472,9 +364,6 @@ pub struct H264Backend {
     /// The motion search's 8x8 vectors of the macroblock about to be coded
     /// (`sub_block_motion`).
     sub_vectors: Option<[Mv; 4]>,
-    /// The engine's split override opens the macroblock about to be coded
-    /// (`sub_block_motion`).
-    split_forced: bool,
     /// Predicted vectors of the macroblock being decided; cleared when a
     /// macroblock is coded (its neighbours' state changes).
     predicted: Cell<Option<PredictionCache>>,
@@ -484,18 +373,18 @@ pub struct H264Backend {
     /// The 4x4-transform alternative of a coded inter macroblock
     /// (`h264.transform_size_rd`), allocated on first use.
     alt_residual: Option<Box<Residual>>,
-    /// The macroblock accepted by `try_static_skip` and its skip
-    /// prediction, consumed by its `encode_block`.
+    /// The macroblock armed as a `P_Skip` (`CodecBackend::arm_skip`),
+    /// consumed by its `encode_block`.
     static_skip: Option<(usize, usize)>,
+    /// The macroblock `encode_block` coded last, whose record answers
+    /// `CodecBackend::last_cu_skipped`.
+    last_coded: Option<(usize, usize)>,
+    /// The prediction of a skip candidate (`CodecBackend::predict_at`).
     static_pred: Box<Prediction>,
-    /// The frame's 16x16 luma SADs for `h264.skip_pred_sad`.
-    neighbour_sads: NeighbourSads,
     /// The prediction buffer of the macroblock being coded, reused: every
     /// mode writes all of it, and a fresh zeroed one per macroblock was a
     /// 384-byte memset (crowd QP 36: 1.2M of 689M instructions).
     mb_pred: Option<Box<Prediction>>,
-    /// Trial predictions of `h264.rd_refine`, reused across macroblocks.
-    rd_pred: Option<Box<Prediction>>,
     /// The final decision stage's trial prediction, reused
     /// (`final_cost.rs`).
     final_pred: Option<Box<Prediction>>,
@@ -514,7 +403,7 @@ pub struct H264Backend {
     /// The settings of the frame's light macroblocks (`effort_class.rs`),
     /// swapped with `tuning` while a light macroblock is coded.
     light: Option<LightTuning>,
-    /// Intra-refresh window of the current frame (`CodecBackend::set_refresh`).
+    /// Intra-refresh window of the current frame (`nc_encoder::FrameContext::refresh`).
     refresh: Option<RefreshWindow>,
     /// The slice's `cabac_init_idc` and deblocking (0, default but in stress tests).
     cabac_init_idc: u8,
@@ -606,9 +495,8 @@ impl H264Backend {
     }
 
     /// How macroblock `block` is predicted (into `pred`) for the engine's
-    /// `decision`, which residual parts may be skipped, and for inter the
-    /// partitioning that competed with the chosen one ([`Self::choose_inter`]);
-    /// pictures and `sub_vectors` as in [`Self::code_macroblock`].
+    /// `decision` and which residual parts may be skipped
+    /// ([`Self::choose_inter`]); pictures and `sub_vectors` as in [`Self::code_macroblock`].
     fn choose_macroblock(
         &mut self,
         block: &Block,
@@ -616,7 +504,7 @@ impl H264Backend {
         (source, reference, recon): (&Source<'_>, Option<&Picture>, &mut Picture),
         sub_vectors: Option<[Mv; 4]>,
         pred: &mut Prediction,
-    ) -> (MbChoice, ResidualSkip, Option<Motion>) {
+    ) -> (MbChoice, ResidualSkip) {
         if self.random.is_some() {
             let (choice, zero) = self.random_choice(
                 block,
@@ -627,7 +515,7 @@ impl H264Backend {
                 sub_vectors,
                 pred,
             );
-            return (choice, zero, None);
+            return (choice, zero);
         }
         let plan = match decision.mode {
             PredictionMode::IntraDc => {
@@ -637,7 +525,7 @@ impl H264Backend {
             PredictionMode::Inter(mv) => MbPlan::Inter(mv),
         };
         match plan {
-            MbPlan::Intra(choice) => (choice, ResidualSkip::NONE, None),
+            MbPlan::Intra(choice) => (choice, ResidualSkip::NONE),
             MbPlan::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
                 let predicted = self.predicted_vectors(block); // still cached
@@ -837,17 +725,10 @@ macroblock_settings!(
     split_gate_lambda,
     split_uniform_qpel,
     split_refine_steps,
-    split_refine_mv16,
     intra4x4_gate_satd,
     intra8x8_gate_satd,
-    inter_intra_dc_only,
     subpel_skip_variance,
-    subpel_skip_lambda,
     residual_rd_lambda,
-    rd_refine,
-    rd_refine_steps,
-    rd_refine_square,
-    rd_refine_satd_margin,
     inter_zero_luma_scale,
     inter_zero_chroma_scale,
     inter_rounding_divisor,
@@ -871,37 +752,13 @@ impl H264Params {
         self.chroma_qp_offset.round() as i8
     }
 
-    /// The chroma offset with its quantiser ramp (`h264.chroma_qp_offset_coarse*`).
-    fn chroma_ramp(&self) -> ChromaRamp {
-        ChromaRamp {
-            base: self.chroma_qp_offset,
-            extra: self.chroma_qp_offset_coarse,
-            start: self.chroma_qp_offset_coarse_start,
-            end: self.chroma_qp_offset_coarse_end,
-        }
-    }
-
-    /// The QP-dependent offsets, one PPS each: the engine chroma policy's
-    /// or the ramp's; `None` keeps the single PPS of `h264.chroma_qp_offset`.
-    fn chroma_offsets(&self, params: &ParamOverrides) -> Option<ChromaOffsets> {
-        let ramp = self.chroma_ramp();
-        ChromaPolicy::from_params(params)
-            .map(ChromaOffsets::policy)
-            .or_else(|| ramp.is_ramped().then(|| ChromaOffsets::ramp(ramp)))
-    }
-
     /// The slice deblocking control of a `frame_type` frame.
-    fn deblock_control(&self, frame_type: FrameType, qp: u8) -> DeblockControl {
-        let beta_applies = f32::from(qp) >= self.deblock_beta_offset_qp_from.round();
+    fn deblock_control(&self, frame_type: FrameType) -> DeblockControl {
         match frame_type {
             FrameType::Inter if self.deblock_inter < 0.5 => DeblockControl::OFF,
             _ => DeblockControl {
                 alpha_offset_div2: self.deblock_alpha_offset.round() as i8,
-                beta_offset_div2: if beta_applies {
-                    self.deblock_beta_offset.round() as i8
-                } else {
-                    0
-                },
+                beta_offset_div2: self.deblock_beta_offset.round() as i8,
                 ..DeblockControl::DEFAULT
             },
         }
@@ -914,16 +771,17 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // The shared static test at H.264's own bounds (its static skip since the
     // first presets; the other codecs' bounds are not yet fitted and screened).
     ("decision.static_skip", 1.0),
-    // Stillness-adaptive periodic-key cap at 0.85 buffers, lifted to 1.0 on fixed-camera
-    // scenes (the shared mechanism, e0b983f17; VP9 holds 0.85 too): a key-size repair under
-    // the owner's key-frame allowance (a change that only makes keys smaller may score up to
-    // +0.3; docs/analysis/remediation-2026-11-28.md "High priority: key-frame size repairs").
-    // Timed screens on eed4ca3f7, score c8i / c8g: veryfast +0.21 / +0.12, fast +0.09 /
-    // +0.11, medium +0.08 / +0.08, slower +0.27 / +0.27. 0.7 holds at fast and medium
-    // (+0.15 / +0.12, +0.17 / +0.19) but not at the ends (veryfast +0.24 / +0.39, slower
-    // +0.36 / +0.36); 0.4 failed at every rung (medium +0.55 / +0.57).
-    ("rate.key_cap_buffer", 0.85),
-    ("rate.key_cap_buffer_still", 1.0),
+    // The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs` "The
+    // early test"), as HEVC fast and faster: a macroblock whose skip candidate leaves low
+    // frequencies within one dead zone is coded as `P_Skip` before any search. c8i screen
+    // 2026-12-04 (63 clips, k 0.218, base 91960d8a7): dJ +0.08 %, dCPU -3.90 %, score -0.77
+    // [-1.30, -0.32], IMPROVES THE FRONT. Worst clips dJ / dCPU: portrait crowd +3.58 / -6.6,
+    // volleyball +3.32 / -9.3; static CCTV saves 20-28 % (meva school, hospital, chad).
+    // Slow inherits it: c8i screen 2026-12-04 (63 clips, k 0.093): dJ +0.20 %, dCPU -6.02 %,
+    // score -0.36 [-0.69, -0.08], IMPROVES (worst: volleyball +3.65 / -14.4, portrait crowd
+    // +3.56 / -8.6). Veryfast, faster and fast take it with medium's rate and zero-bound
+    // values (their presets); slower pins 0 (its fast loop: score +0.13).
+    ("decision.early_skip", 1.0),
     // The flat-default scaling lists (replayed 2026-11-29 through the timed front gate on the
     // 11-23 baseline d59c940fb, docs/analysis/remediation-2026-11-28.md "H.264 replay chain"),
     // score c8i / c8g at medium -1.51 / -1.83; slower and veryfast pin them off. The first
@@ -939,31 +797,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -0.11 / -0.83 %, slow -1.13 / -0.62 %, slower -1.11 / -0.91 %.
     // Veryfast was not screened and pins 0.
     ("decision.rank_dc_weight", 1.0),
-    // Start-up QP cadence (period 8, base frames 4 QP finer, for the
-    // first 100 frames after a key, then the engine's period 4 / -3 / +1)
-    // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
-    // qp-cascade). J_real (k 0.1, dCPU 0): boost 6 TRAIN WORSE (worst-1%
-    // Y +2.4%, lowlight +15.8%); boost 4 TRAIN (18 clips) BETTER -1.8%
-    // (lowlight -5.4%, static -2.6%), pulse -0.06 dB; VAL BETTER -5.0%
-    // (static -22.5%, crowd -4.5%, bodycam +2.2%), pulse +0.05 dB. Long
-    // GOP (900 f, one key, CBR 300): chirla Y 38.14 -> 38.18, pan_bdd
-    // 27.04 -> 27.06.
-    ("rate.cadence_startup_period", 8.0),
-    ("rate.cadence_startup_base_boost", 4.0),
-    ("rate.cadence_motion_gate", 1.0),
-    // QP cadence 1.4x the engine's (base -4.2 QP, leaves +1.4, start-up
-    // base -5.6), re-tuned once MS-SSIM was scored on every frame
-    // instead of every 4th (mostly base frames). J_real (k 0.1) vs 1:
-    // TRAIN -0.5%, VAL -0.8%, held-out `broad_independent_v1` (13
-    // clips, every class) -1.0%. The held-out guard misses are tenths
-    // (worst-1% Y +2.19, VMAF +2.06, flicker +0.06 dB): per-frame
-    // checks show a start-up transient on a 60 fps pan (uvg_campus at
-    // 1200 kbps: 6 frames ~1 dB lower after a +2 dB base frame, mean
-    // +0.16 dB) and noise-level worst windows on a 10 fps bodycam
-    // (within 0.26 dB). 900-frame single-key runs within 0.00..+0.14
-    // dB Y per third. H.264 Fast and H.264 Faster keep 1 (held-out
-    // worst-1% VMAF +6.6%; VAL worst-1% +4%).
-    ("rate.cadence_scale", 1.4),
     ("decision.skip_no_refine_lambdas", 0.209_950_97),
     ("decision.subpel_move_bias", 1.201_243_3),
     ("decision.subpel_move_bias_nonzero", 1.066_726),
@@ -993,15 +826,15 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     ("h264.intra4x4_all_modes", 1.0),
     ("analysis.window_half_width", 4.0),
     ("analysis.mixed_motion", 1.0),
-    // Each 32x32 quadrant left with SAD >= 4 per pixel after the full-pel
-    // window searches its own vector at half resolution (nc_analysis
-    // `motion/quadrant.rs`: one centre per SB missed movers over part of it,
-    // mostly vertical; docs/handoff/hierarchical-p.md "Quadrant search").
-    // Local screens (draw 2026-12-02, 62 clips): medium dJ -0.83 % dCPU
-    // +1.60 % score -0.48 [-0.72, -0.24], slower dJ -0.49 % dCPU +1.45 %
-    // score -0.47 [-0.67, -0.26], both IMPROVE. Fast, Faster and Veryfast
-    // pin it off (Veryfast's screen was stopped unfinished).
-    ("analysis.quadrant_min_sad_per_pixel", 4.0),
+    // The predictive analysis search (nc-analysis motion/predict.rs): free
+    // candidates, a short descent, and the coarse walk only where the result
+    // is unexpectedly bad. c8i screen 2026-12-03 (63 clips, draw
+    // 2026-12-03): score -0.23 [-0.43, -0.02], dJ -0.00 %, CPU -1.04 %;
+    // whole pool (pool_ab, 171 clips) dJ -0.14 % [-0.48, +0.21], bodycam
+    // -2.62 %; instructions -2.23 % (fast loop). slow and slower pin its
+    // always-walk form, the faster rungs pin 0 until screened
+    // (docs/handoff/fast-analysis.md "Predictive search").
+    ("analysis.predict", 1.0),
     // Motion search without its zero-vector shortcuts (no static
     // superblocks, no zero-only window, HME always run) and DC intra
     // tried from residual variance 16 (was 25): what they skip is whole
@@ -1051,7 +884,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // Split search without the uniform-vector exit: whole-sample
     // quadrant vectors that agree with the 16x16 one still hide the
     // sub-sample motion differences fine texture has. Fixed QP (with
-    // split_refine_mv16, draw fixedqp-2026-11-14) -0.7% J. Adoption
+    // split_refine_mv16, since removed; draw fixedqp-2026-11-14) -0.7% J. Adoption
     // screen (k 0.1, dCPU +2.4% Jetson cycles, day's pool draw): L1 J
     // +0.08% [-0.24, +0.43] n 24, L2 -0.29% [-0.46, -0.13] n 48,
     // L3 (600 f, single-point) J -1.29% [-2.04, -0.51] n 27, BETTER, no
@@ -1104,8 +937,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // the running averages show repeated inputs (share > 0.25), a mostly
     // static scene (static fraction > 0.68), a shaking camera (jitter
     // > 2) or motion past the search reach (16 px/frame); the engine's
-    // CBR layer step ratios. An explicit `--temporal-layers` replaces
-    // these; `--param layers.count=1` keeps a stream flat.
+    // CBR layer step ratios. An explicit `--temporal-layers N` replaces
+    // these (N fixed layers; 1 keeps a stream flat).
     // J_real vs flat (k 0.1, PSNR-YUV / VMAF v1 / MS-SSIM thirds, full
     // gate): TRAIN 18 clips -8.6% (-6.7 / -6.7 / -10.9), VAL 11 clips
     // -5.7% (-2.3 / -3.1 / -10.9), no guard; 900-frame single-key runs
@@ -1116,14 +949,23 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // difference is large uncompensable noise stays flat
     // (static_otw_homes390 -5.6% J_real; TRAIN identical, VAL -0.3%,
     // docs/handoff/hierarchical-p.md "Layer gate re-fit").
+    // H.264 medium, structure.unified 1 fast loop 2026-12-02 (12 DEV clips,
+    // instructions) dJ +0.21 %, instructions +1.29 %, score +0.49 [+0.25, +0.74]; ledger
+    // idea-872492834828bb06. The plan runs here beside the gated layers
+    // (`SECOND_REFERENCE_WITH_LAYERS`, 2c97f3be2); beside adaptive layers it was also
+    // rejected on 2026-11-18 (L3 -0.04 % [-0.34, +0.32], Jetson +2.0 %).
+    // H.264 takes the engine's `structure.unified` 1 since 2026-12-09 (uniform settings,
+    // owner order): the record above is the measured cost it accepts, for the pool judgement.
+
+    // Measured: layers lose where other codecs take them and win here: H.264 gate on HEVC
+    // faster dJ +2.11 % score +1.37 [+0.18, +2.83], VVC faster +3.89 % / +3.76 [+1.71, +5.92],
+    // VP9 veryfast +6.92 % / +5.53 [+1.56, +9.73] (fast loop 2026-12-02, idea-1864b183adda6305);
+    // HEVC medium +3.35 % / +3.09 [+0.71, +6.05], AV1 medium +4.50 % / +4.12 [+1.13, +7.26]
+    // (idea-6e6126db2e542ed6); here flat loses (62 clips, 2026-11-29, idea-2eb6d961eb08e0c1:
+    // flat PSNR-YUV BD +0.44 %). A defect suspect (owner's L1T2 benchmark, about -12 %), not a
+    // codec reason.
     ("layers.count", 3.0),
     ("layers.adaptive", 1.0),
-    ("layers.adaptive_max_camera_motion", 16.0),
-    ("layers.adaptive_max_compensable", 1.0),
-    ("layers.adaptive_max_repeat_share", 0.25),
-    ("layers.adaptive_max_static", 0.68),
-    ("layers.adaptive_max_camera_jitter", 2.0),
-    ("layers.adaptive_max_noise_residual", 1.8),
     // Disposable frames (the top layer) run two of Fast's cheap settings
     // (2026-12-02): half-sample vectors and a wider luma zero bound. Adopted
     // with all four of the Fast rungs' cuts on shipped adaptive layering
@@ -1144,8 +986,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // changed nothing (identical streams) and the zero bound lost (+1.05). Slow and Slower did not improve
     // with the cuts (16 clips: Slow score +0.11, Slower +0.23): they pin the
     // base values.
-    ("decision.nonbase_disposable_only", 1.0),
-    ("nonbase.decision.subpel_half_only", 1.0),
     ("nonbase.h264.inter_zero_luma_scale", 3.0),
     // The target as a ceiling over every key period (`rate.period_ceiling`,
     // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still
@@ -1155,18 +995,18 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -0.75%, the moving classes unchanged; periodic-key pulse -0.36 dB;
     // achieved/target max 0.997 -> 0.999, worst 1 s window max 2.52 ->
     // 2.32 x target; re-codes on the 22 static and crowd points 6.6 ->
-    // 7.3 per 1000 frames. Inert within one key period. The other H.264
-    // presets pin it off.
-    ("rate.period_ceiling", 1.0),
+    // 7.3 per 1000 frames. Inert within one key period.
+    // `rate.period_ceiling` 1, the engine default since 2026-12-02 (every codec set it):
+    // the record above is this codec's evidence for it.
     // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
     // times how still the scene is): its later frames inherit it. Pool levels,
     // draw 2026-11-14: L1 -0.70% [-1.01, +0.01]; L2 -1.95% [-2.64, -1.26];
     // 600-frame L3 (keys every 10 s) -1.58% [-2.19, -1.05], no guard; static
     // -5.8%, crowd -0.5%, pan and lowlight unchanged; achieved/target max
     // 0.993 -> 0.997; re-codes on the 22 static and crowd points 8.0 -> 9.7
-    // per 1000 frames.
-    // The other H.264 presets pin it off.
-    ("rate.key_still_boost", 6.0),
+    // per 1000 frames. Every H.264 rung runs it.
+    // `rate.key_still_boost` 6 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     // No key-frame Intra_8x8 RD search or trellis at medium (adopted
     // 1c9442eaf, reverted 2026-11-22): on the chart timing (150 f, one
     // key) it cost Zen 5 cycles +2.5 % against the same head with it off,
@@ -1180,10 +1020,13 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -0.75 % [-0.92, -0.56] (n 108); final check 1/150 J -1.13 %
     // [-1.31, -0.94] (n 36), 1/300 J -1.04 % [-1.33, -0.75] (n 28); no
     // guard. The other H.264 rungs pin 0 (not screened).
-    ("analysis.window_exit_shift_bias", 0.349_365),
-    ("analysis.window_exit_shift_lambda", -0.079_989_9),
-    ("analysis.window_exit_shift_noise", -0.154_972),
-    ("analysis.window_exit_shift_nonbase", 0.542_458),
+    // The window exit is a level SAD per level sample since 2026-12-03
+    // (`nc_analysis::scene_change`: the level is the unit): the four terms
+    // are the tuned ones halved, the same exit at the noise floor.
+    ("analysis.window_exit_shift_bias", 0.174_682_5),
+    ("analysis.window_exit_shift_lambda", -0.039_994_95),
+    ("analysis.window_exit_shift_noise", -0.077_486),
+    ("analysis.window_exit_shift_nonbase", 0.271_229),
     ("analysis.zero_gate_shift_bias", 0.124_463),
     ("analysis.zero_gate_shift_lambda", 0.087_152_5),
     ("analysis.zero_gate_shift_neighbour_mv", -0.221_902),
@@ -1206,7 +1049,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // (0.46 of the stream's 0.651), `Intra_8x8` blocks trellised at 0.4 of the inter λ
     // (at ratio 1 MS-SSIM loses 3 %, which is why earlier tests found no gain), and the
     // key's deblocking two steps weaker. Key alone, 30 clips: -7.8 % bits at equal J.
-    // With the first-key estimate lowered to match (`RATE_MODEL`), so the key keeps its
+    // With the first-key estimate lowered to match (`RATE_MODEL`'s first-key prior,
+    // read only under `rate.first_key_prior` since the learned size model, 2026-12-09), so the key keeps its
     // share of the buffer and the saving is quality: nceval.quick, draw 2026-12-01,
     // medium 60 clips IMPROVES THE FRONT, mean -0.31 (upper -0.10), dJ -0.54 %, dCPU
     // +1.11 % (c8i) / +0.95 % (c8g); slower stage 1 (16 clips) -0.20 (upper +0.05), dJ
@@ -1273,12 +1117,6 @@ fn cond_term_flag(m: Option<&MbInfo>, current_intra: bool, flag: impl Fn(&MbInfo
         None => current_intra,
         Some(m) => !m.is_skip() && flag(m),
     }
-}
-
-/// The 8x8 quadrants (raster) of partition `part` of `partition`.
-fn partition_quadrants(partition: MbPartition, part: usize) -> impl Iterator<Item = usize> + Clone {
-    let (x8, y8, w8, h8) = partition.rect(part);
-    (y8..y8 + h8).flat_map(move |qy| (x8..x8 + w8).map(move |qx| qy * 2 + qx))
 }
 
 impl H264Params {
@@ -1355,43 +1193,14 @@ mod weight_tests {
     }
 
     #[test]
-    fn the_beta_offset_applies_from_its_qp() {
-        let mut params = ParamOverrides::default();
-        params.set("h264.deblock_beta_offset", 2.0);
-        params.set("h264.deblock_beta_offset_qp_from", 36.0);
-        let tuning = H264Params::from_overrides(&params);
-        assert_eq!(
-            tuning
-                .deblock_control(FrameType::Inter, 35)
-                .beta_offset_div2,
-            0
-        );
-        assert_eq!(
-            tuning
-                .deblock_control(FrameType::Inter, 36)
-                .beta_offset_div2,
-            2
-        );
-        assert_eq!(
-            tuning.deblock_control(FrameType::Key, 40).beta_offset_div2,
-            2
-        );
-        params.set("h264.deblock_beta_offset_qp_from", 0.0);
-        let everywhere = H264Params::from_overrides(&params);
-        assert_eq!(
-            everywhere
-                .deblock_control(FrameType::Inter, 20)
-                .beta_offset_div2,
-            2
-        );
-    }
-
-    #[test]
     fn frame_cache_retains_old_bits_across_key_inter_transitions_and_clipping() {
         for qp in 0..=QP_MAX as u8 {
             for offset in [0.0, 6.0, 12.0] {
                 let mut params = ParamOverrides::default();
                 params.set("h264.keyframe_qp_offset", offset);
+                // The frames below are planned flat (no engine plans their
+                // references), so the unified plan's second reference is off.
+                params.set("structure.unified", 0.0);
                 let config = EncoderConfig {
                     codec: Codec::H264,
                     width: 16,

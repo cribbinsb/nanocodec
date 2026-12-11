@@ -23,7 +23,7 @@
 use nc_common::{Picture, SourceFetch};
 use nc_encoder::RowFilter;
 
-use super::{AlfSkip, VvcBackend};
+use super::VvcBackend;
 use crate::contexts::Contexts;
 use crate::sao::{SaoModels, SaoRows};
 
@@ -69,7 +69,9 @@ impl VvcBackend {
         let top = row * ctu;
         let lines = top..(top + ctu).min(recon.height());
         let last = row + 1 == recon.height().div_ceil(ctu);
-        self.deblock_rows(recon, lines);
+        if !self.filtered_picture_unread() {
+            self.deblock_rows(recon, lines);
+        }
         if row >= 1 {
             self.decide_sao_row(source, recon, row - 1);
         }
@@ -84,6 +86,24 @@ impl VvcBackend {
             }
             self.filter_alf(source, recon);
         }
+    }
+
+    /// Whether this picture's SAO and ALF search no unit (the usage gate
+    /// skips every unit: a disposable frame, `Encoder::apply_filter_effort`):
+    /// both are off everywhere and read no samples.
+    fn filters_unsearched(&self) -> bool {
+        self.inter
+            && self
+                .filter_usage
+                .is_some_and(|gate| gate.skips_every_unit())
+    }
+
+    /// Whether nothing reads this picture's filtered samples: nothing reads
+    /// the picture and no SAO or ALF decision measures it
+    /// ([`Self::filters_unsearched`]). Its deblocking is signalled as before
+    /// and a decoder applies it; only the encoder's unread copy differs.
+    fn filtered_picture_unread(&self) -> bool {
+        !self.picture_use.read && self.filters_unsearched()
     }
 
     /// Deblock the CTU rows on luma `lines`.
@@ -126,8 +146,7 @@ impl VvcBackend {
     /// counts are final.
     fn decide_sao_row(&mut self, source: &mut SourceFetch<'_>, recon: &Picture, row: usize) {
         let skipped = nc_encoder::merge_skips(
-            (self.sao_search.skip_unchanged && self.inter)
-                .then(|| self.motion.skipped_ctus_in_row(row)),
+            self.inter.then(|| self.motion.skipped_ctus_in_row(row)),
             self.sao_usage_skips(row),
         );
         let candidates = if self.in_loop.searched {
@@ -148,11 +167,11 @@ impl VvcBackend {
     fn sao_usage_skips(&self, row: usize) -> Option<Vec<bool>> {
         let gate = self.filter_usage.filter(|_| self.inter)?;
         let shares = self.motion.skip_shares_in_row(row);
-        let (units, start) = (self.motion.ctu_count(), row * shares.len());
+        let start = row * shares.len();
         let skips = shares
             .iter()
             .enumerate()
-            .map(|(i, &share)| self.sao_outcome.usage_skip(&gate, units, start + i, share));
+            .map(|(i, &share)| gate.skips(start + i, share));
         Some(skips.collect())
     }
 
@@ -193,23 +212,27 @@ impl VvcBackend {
     /// Decide and apply the luma ALF of the whole deblocked, offset picture.
     fn filter_alf(&mut self, source: &mut SourceFetch<'_>, recon: &mut Picture) {
         self.alf = crate::alf::Decision::default();
+        // A picture that searches no unit has its ALF off without analysis,
+        // and leaves the held bank (`alf_search.rs`) to the pictures that
+        // derive or reuse one.
         if !self.tools.alf {
+            return;
+        }
+        if self.filters_unsearched() {
+            self.alf_search.pass_over();
             return;
         }
         let ctu = self.geometry.ctu_size();
         // All-skip P-frame CTBs copy samples their reference already
-        // filtered (`vvc.alf_skip_unchanged`).
-        let own = match self.alf_search.skip_unchanged {
-            _ if !self.inter => None,
-            AlfSkip::None => None,
-            AlfSkip::Skipped => Some(self.motion.skipped_ctus()),
-            AlfSkip::LumaPredicted => Some(self.motion.luma_predicted_ctus()),
-        };
+        // filtered: ALF stays off there without classification or
+        // statistics (part of the VVC Fast bundle, `DEFAULT_PARAMS`; on at
+        // every rung).
+        let own = self.inter.then(|| self.motion.skipped_ctus());
         let skip_shares = self.motion.skip_shares_ctus();
         let usage = self
             .filter_usage
             .filter(|_| self.inter)
-            .map(|gate| self.alf_search.usage_skips(&gate, &skip_shares));
+            .map(|gate| gate.skipped_units(&skip_shares));
         let skipped = nc_encoder::merge_skips(own, usage);
         self.alf = self.alf_search.filter(
             &self.dsp,
@@ -220,11 +243,17 @@ impl VvcBackend {
             &skip_shares,
             self.lambda,
             &self.contexts,
+            self.picture_use.read,
         );
     }
 
-    /// Apply the decided SAO of CTU row `row`.
+    /// Apply the decided SAO of CTU row `row`, unless nothing reads the
+    /// picture and no ALF analysis reads the offset samples: the SAO
+    /// decisions read only deblocked samples (the module doc).
     fn apply_sao_row(&mut self, recon: &mut Picture, row: usize) {
+        if !self.picture_use.read && (!self.tools.alf || self.filters_unsearched()) {
+            return;
+        }
         let ctu = self.geometry.ctu_size();
         let cols = recon.width().div_ceil(ctu);
         let decided = match &self.in_loop.decision {

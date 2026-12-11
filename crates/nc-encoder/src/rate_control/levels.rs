@@ -3,30 +3,54 @@
 //! distortion signals that move them.
 
 use super::key_budget::ToldToKey;
-use super::{
-    CAP_STEP_FRAMES, Complexity, INTER_MODEL, KEY_MODEL, LayerShare, RateController,
-    STILL_AVERAGE_SECONDS,
-};
+use super::{Complexity, INTER_MODEL, KEY_MODEL, LayerShare, LevelEngine, STILL_AVERAGE_SECONDS};
 use crate::layer::LayerPosition;
-use crate::qp_cadence::{CadenceRole, QP_UNITS_PER_OCTAVE, step_ratio};
+use crate::qp_cadence::{CadenceRole, step_ratio};
 use crate::still_refine::KEY_RUN_UP_FRAMES;
 
-impl RateController {
-    /// Count an inter frame's share of unchanged blocks into `still_share`,
-    /// and re-plan the first key once a second of it is in.
+/// Running static share below which a duplicate counts as inside motion
+/// (`LevelEngine::in_motion`): a source duplicating frames of a moving
+/// scene (vlog 720p: 0.34 mean, its duplicates 1.0) against still CCTV
+/// (shooting053 0.97, UCF 877 0.98), where a repeat's boost still pays.
+const NEAR_REPEAT_STILL_SHARE: f64 = 0.5;
+
+/// The weight of the `frames`th inter frame's static share in the running
+/// share at `fps`: a plain mean at first, then an average over about
+/// `STILL_AVERAGE_SECONDS`.
+fn still_weight(frames: u32, fps: f64) -> f64 {
+    (1. / f64::from(frames))
+        .max(1. / (STILL_AVERAGE_SECONDS * fps))
+        .min(1.)
+}
+
+/// The running static share and its motion test, for an encoder whose rate
+/// control is plugged (`encoder/plugged_rate.rs`): the duplicate-in-motion
+/// test reads it as the legacy path reads [`LevelEngine::in_motion`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RunningStillness {
+    share: f64,
+    frames: u32,
+}
+
+impl RunningStillness {
+    /// Count an inter frame's share of unchanged blocks at `fps`.
+    pub(crate) fn observe(&mut self, static_fraction: f64, fps: f64) {
+        self.frames = self.frames.saturating_add(1);
+        self.share += (static_fraction - self.share) * still_weight(self.frames, fps);
+    }
+
+    /// Whether the recent frames move ([`LevelEngine::in_motion`]).
+    pub(crate) fn in_motion(&self) -> bool {
+        self.share < NEAR_REPEAT_STILL_SHARE
+    }
+}
+
+impl LevelEngine {
+    /// Count an inter frame's share of unchanged blocks into `still_share`.
     pub(super) fn track_stillness(&mut self, static_fraction: f64) {
         self.still_frames = self.still_frames.saturating_add(1);
-        let weight = (1. / f64::from(self.still_frames))
-            .max(1. / (STILL_AVERAGE_SECONDS * self.frame_fps))
-            .min(1.);
+        let weight = still_weight(self.still_frames, self.frame_fps);
         self.still_share += (static_fraction - self.still_share) * weight;
-        if self
-            .first_key_replan_at
-            .is_some_and(|at| self.frames_since_key >= at)
-        {
-            self.first_key_replan_at = None;
-            self.replan_first_key();
-        }
     }
 
     /// Model slot of a frame: one for keys; one per temporal-layer role in
@@ -40,63 +64,142 @@ impl RateController {
         } else if self.cadence.is_flat() {
             INTER_MODEL
         } else {
-            INTER_MODEL + self.cadence.role(index - self.last_key_index).index()
+            INTER_MODEL
+                + self
+                    .cadence
+                    .role(self.cadence_distance(layer, index))
+                    .index()
         }
     }
 
-    /// Inter level step that spends `budget` per frame on average over one
-    /// cadence cycle (or mini-GOP of a layered structure):
-    /// `Σ_roles m_r·h / (s·ratio_r)^e = n·budget`, solved for `s`.
-    /// A role not yet observed borrows the mean of the observed roles.
-    /// `distance`: frames since the last key (which cadence cycle applies).
-    pub(super) fn inter_level_step(
+    /// The inter level step that spends `budget` per frame on average over the cycle
+    /// [`Self::cycle_slots`] gives: a local solve for the table step whose
+    /// cycle total of learned forecasts fits, by bisection over the whole
+    /// planning table (past the fitted step range the forecasts fall at the
+    /// edge's slope), then verified forward: the network need not fall with
+    /// the step everywhere, so where the bisection's step does not fit, the
+    /// next coarser one that does, or the table's coarsest; then the
+    /// quantizer one finer where its total is nearer the goal. It is local:
+    /// in a response that does not fall monotonically, a finer step that
+    /// also fits may lie on an island the bisection passed (review
+    /// 2026-12-09). Each role's forecast is
+    /// taken with its uncertainty's margin (`LearnedSizeModel::margin`). Scaled by the
+    /// picture's `block_ratio`, as the closed form's level step is an
+    /// effective step.
+    ///
+    /// Each role is forecast against its own reference in the cycle at the
+    /// candidate level ([`cycle_references`]), not against the planned
+    /// picture's reference: with the planned picture's, a cycle planned
+    /// from the picture after the boosted one read every role as
+    /// referencing a fine step, and one planned from the boosted picture
+    /// every role as referencing a coarse one, so the level swung with the
+    /// picture being planned (AV1 medium `pool_in_to_tree_pristine` 730k:
+    /// up to 20 levels finer through the cycle, the boosted picture back
+    /// at the top), the ordinary pictures came out 22 % finer than the
+    /// source-change model's against the boosted one's step, and the encode
+    /// took 15 % more instructions.
+    pub(super) fn learned_level_step(
         &self,
-        hint: f64,
         budget: f64,
         strength: f64,
         layer: LayerPosition,
         distance: u64,
-    ) -> Option<f64> {
-        let roles = self.cycle_roles(strength, layer, distance)?;
-        let exponent = self.settings.config.rate_exponent;
-        let frames = roles.len() as f64;
-        let weighted: f64 = roles
+        block_ratio: f64,
+    ) -> f64 {
+        let model = &self.learned;
+        let slots = self.cycle_slots(strength, layer, distance);
+        let references = cycle_references(&self.cycle_layers(layer, distance, slots.len()));
+        let goal = slots.len() as f64 * budget.max(1.);
+        let margins: Vec<f64> = slots
             .iter()
-            .map(|&(model, ratio)| model * ratio.powf(-exponent))
-            .sum();
-        let budget = budget.max(1.);
-        Some((weighted * hint / (frames * budget)).powf(1. / exponent))
+            .map(|&(slot, _)| model.margin(slot - INTER_MODEL).exp())
+            .collect();
+        let total = |q: u32| -> f64 {
+            let step = self.sample_step(q);
+            slots
+                .iter()
+                .zip(&references)
+                .zip(&margins)
+                .map(|((&(slot, ratio), &reference), margin)| {
+                    let reference = step * slots[reference].1;
+                    margin * model.bits_referenced(slot - INTER_MODEL, step * ratio, reference)
+                })
+                .sum()
+        };
+        let fits = |q: u32| total(q) <= goal;
+        let (mut finest, mut coarsest) = (self.settings.min, self.settings.max);
+        while finest < coarsest {
+            let middle = finest + (coarsest - finest) / 2;
+            if fits(middle) {
+                coarsest = middle;
+            } else {
+                finest = middle + 1;
+            }
+        }
+        let q = (finest..=self.settings.max)
+            .find(|&q| fits(q))
+            .unwrap_or(self.settings.max);
+        // The finest quantizer that fits sits under the goal by up to one
+        // table step's bits (H.264/HEVC/VVC: 12 % of the step a quantizer);
+        // the one finer than it, past the goal, is taken where it is nearer
+        // the goal in ratio, so the plan lands on its budget on average
+        // rather than under it. Always taking the coarser one left the
+        // learned plan's pictures at 0.927 (H.264) and 0.945 (VVC) of their
+        // targets, the streams at 0.974 and 0.975 of the rate (medium, 16
+        // draw clips x the 500/800 rungs); nearest: 1.018 and 1.053, 0.987
+        // and 0.988.
+        let nearer = q
+            .checked_sub(1)
+            .filter(|&finer| finer >= self.settings.min)
+            .filter(|&finer| total(finer) * total(q) < goal * goal);
+        let q = nearer.unwrap_or(q);
+        self.steps[q as usize] * block_ratio
     }
 
-    /// The per-role bits models and step ratios of the cadence cycle (or
-    /// layered mini-GOP) holding the frame `distance` frames after the key;
-    /// a role not yet observed borrows the mean of the observed roles.
-    fn cycle_roles(
+    /// Quantizer `q`'s step in sample levels (what the learned size model
+    /// and `Attempt::step` read).
+    pub(super) fn sample_step(&self, q: u32) -> f64 {
+        self.steps[q as usize] * self.calibration.sample_step_scale
+    }
+
+    /// The temporal layer of each of the `count` pictures
+    /// [`Self::cycle_slots`] lists, in its order.
+    fn cycle_layers(&self, layer: LayerPosition, distance: u64, count: usize) -> Vec<u8> {
+        if layer.is_flat() {
+            return vec![0; count];
+        }
+        let positions = layer.cycle();
+        let period = positions.len() as u64;
+        // `cycle_slots` lists the mini-GOP from position 0, or a cadence
+        // cycle from its first frame at the mini-GOP position it falls on.
+        let first = if self.ladder.base_cadence() == 0. || self.cadence.is_flat() {
+            0
+        } else {
+            let first_frame = *self.cadence.cycle(distance).start();
+            (u64::from(layer.position) + first_frame % period + period - distance % period) % period
+        };
+        (0..count as u64)
+            .map(|n| positions[((first + n) % period) as usize].layer)
+            .collect()
+    }
+
+    /// The model slots and step ratios of the cadence cycle (or layered
+    /// mini-GOP) holding the frame `distance` frames after the key.
+    pub(super) fn cycle_slots(
         &self,
         strength: f64,
         layer: LayerPosition,
         distance: u64,
-    ) -> Option<Vec<(f64, f64)>> {
+    ) -> Vec<(usize, f64)> {
         if layer.is_flat() && self.cadence.is_flat() {
-            return self.model[INTER_MODEL].map(|m| vec![(m, 1.)]);
+            return vec![(INTER_MODEL, 1.)];
         }
-        let observed: Vec<f64> = self.model[INTER_MODEL..]
-            .iter()
-            .flatten()
-            .copied()
-            .collect();
-        if observed.is_empty() {
-            return None;
-        }
-        let fallback = observed.iter().sum::<f64>() / observed.len() as f64;
-        let role = |role: CadenceRole, offset: f64| {
-            let model = self.model[INTER_MODEL + role.index()].unwrap_or(fallback);
-            (model, step_ratio(offset))
-        };
-        Some(if layer.is_flat() {
+        let role =
+            |role: CadenceRole, offset: f64| (INTER_MODEL + role.index(), step_ratio(offset));
+        if layer.is_flat() {
             self.cadence
                 .cycle(distance)
-                .map(|d| role(self.cadence.role(d), self.cadence.offset(d, strength)))
+                .map(|d| role(self.cadence.role(d), self.cadence_role_offset(d, strength)))
                 .collect()
         } else {
             let positions = layer.cycle();
@@ -106,7 +209,7 @@ impl RateController {
                     .map(|position| {
                         role(
                             CadenceRole::of_layer(position),
-                            self.ladder.offset(position),
+                            self.ladder_offset(position),
                         )
                     })
                     .collect()
@@ -125,42 +228,18 @@ impl RateController {
                     .map(|d| {
                         let position = at(d);
                         let cadence = if position.layer == 0 {
-                            base * self.cadence.offset(d, strength)
+                            base * self.cadence_role_offset(d, strength)
                         } else {
                             0.
                         };
                         role(
                             CadenceRole::of_layer(position),
-                            self.ladder.offset(position) + cadence,
+                            self.ladder_offset(position) + cadence,
                         )
                     })
                     .collect()
             }
-        })
-    }
-
-    /// While finer inter frames no longer buy quality
-    /// (`RefinementGain::exhausted`), keep the inter level from getting
-    /// finer than the previous one and coarsen it by one quantizer every
-    /// `CAP_STEP_FRAMES` frames; the hold ends as soon as the measured gain
-    /// returns. Returns the level and whether the hold raised it.
-    pub(super) fn hold_exhausted_refinement(&mut self, key: bool, level: u32) -> (u32, bool) {
-        if key {
-            self.refinement.reset();
-            self.cap_frames = 0;
-            return (level, false);
         }
-        let Some(previous) = self
-            .last_inter_quantizer
-            .filter(|_| self.refinement.exhausted())
-        else {
-            self.cap_frames = 0;
-            return (level, false);
-        };
-        self.cap_frames += 1;
-        let climb = u32::from(self.cap_frames.is_multiple_of(CAP_STEP_FRAMES));
-        let held = (previous + climb).min(self.settings.max);
-        (level.max(held), held > level)
     }
 
     /// The inter level quantizer of the latest inter frame (`None` before
@@ -169,17 +248,38 @@ impl RateController {
         self.last_inter_quantizer
     }
 
-    /// Whether the encoder should measure each frame's temporal noise
-    /// ([`Complexity::residual_sigma`]).
-    pub fn wants_temporal_noise(&self) -> bool {
-        self.settings.config.temporal_noise_stat || self.quality_floor.wants_noise()
-    }
-
     /// The QP cadence's strength on the frame `hint` describes: the
     /// cadence's own, or the structure's depth where that is stronger.
     pub(super) fn cadence_strength(&self, hint: &Complexity) -> f64 {
-        let own = self.cadence.strength(hint.static_fraction, hint.motion);
-        self.cadence_depth.map_or(own, |depth| own.max(depth))
+        // A repeated input refines nothing its successors inherit that its
+        // predecessor did not (`cadence_origin`).
+        if hint.repeat {
+            return 0.;
+        }
+        self.cadence_strength_at(hint, self.cadence_depth)
+    }
+
+    /// The QP cadence's strength on the frame `hint` describes with the
+    /// structure's depth `depth` (the encoder's `cadence_depth`), whatever
+    /// depth the controller holds.
+    ///
+    /// One owner of the base-to-leaf contrast: the measured inheritance is
+    /// the depth where nothing chooses one; where a force or a learned
+    /// option chose the depth (`depth_chosen`), that depth is the depth and
+    /// the inheritance does not raise the strength under it. Compounded,
+    /// a chosen depth 1.5 or 2 came on top of an inherited strength of up
+    /// to `structure.depth_max` (1.35 on AV1 medium): AV1 medium CBR, 18
+    /// clips, each forced depth against its own flat, depth 1.5 +2.63 and 2
+    /// +11.87 with the inheritance on, -0.56 and +3.14 with it off
+    /// (structure-model depth check, 2026-12-09).
+    pub(super) fn cadence_strength_at(&self, hint: &Complexity, depth: Option<f64>) -> f64 {
+        // An unmeasured share reads as no static blocks, as on a frame
+        // without a reference (step 7 of the source-history removal).
+        let static_fraction = hint.static_fraction.unwrap_or(0.);
+        let own = self.cadence.strength(static_fraction, hint.motion);
+        depth
+            .filter(|_| !self.depth_chosen)
+            .map_or(own, |depth| own.max(depth))
     }
 
     /// The least QP cadence strength (0..1) on the frames that follow,
@@ -191,8 +291,8 @@ impl RateController {
     }
 
     /// Whether the encoder should report the luma distortion of the frame
-    /// just coded (`observe_distortion`): every frame for the refinement
-    /// gain and the quiet run-up; else, for `rate.key_quality_match`, keys
+    /// just coded (`observe_distortion`): every frame for the quiet
+    /// run-up; else, for `rate.key_quality_match`, keys
     /// and the [`KEY_RUN_UP_FRAMES`] before a scheduled key, all its match
     /// reads. Without that the presets that turn the quiet run-up off
     /// planned their keys at the last inter level alone, which on a still
@@ -208,7 +308,7 @@ impl RateController {
                     .key_schedule
                     .frames_to_key
                     .is_some_and(|frames| frames <= KEY_RUN_UP_FRAMES));
-        (self.refinement.enabled() && !self.last_key) || self.still.quiets() || run_up
+        self.still.quiets() || run_up
     }
 
     /// The share (0..=1) of the frame just coded that the noise skip took,
@@ -221,36 +321,16 @@ impl RateController {
         }
     }
 
-    /// The luma mean squared error of the frame just coded, for the
-    /// refinement-gain measure of the quality cap.
+    /// The luma mean squared error of the frame just coded, for the key's
+    /// quality match.
     pub fn observe_distortion(&mut self, mse: f64) {
         self.key_quality.observe(self.last_key, mse);
-        if !self.last_key && self.refinement.enabled() {
-            let qp_units = QP_UNITS_PER_OCTAVE * self.steps[self.current as usize].log2();
-            self.refinement.observe(qp_units, mse);
-        }
-    }
-
-    /// Finest quantizer a still picture's refinement may take on an inter
-    /// frame with `still_share` unchanged blocks (any on a key): the step
-    /// whose predicted refinement fits the strict room (`rate.refine_cost`,
-    /// `still_refine.rs`); the finest quantizer when off.
-    pub(super) fn still_refine_floor(&self, key: bool, still_share: f64) -> u32 {
-        let exponent = self.settings.config.rate_exponent;
-        match self
-            .refine
-            .finest_step(self.strict_room(false), still_share, exponent)
-            .filter(|_| !key)
-        {
-            Some(step) => self.quantizer_for(step),
-            None => self.settings.min,
-        }
     }
 
     /// Finest quantizer the quality cap allows the next frame
     /// (`quality_cap.rs`).
     pub(super) fn quality_floor(&self) -> u32 {
-        self.quantizer_for(self.quality_floor.step(self.bits_per_pixel()))
+        self.quantizer_for(self.quality_floor.step())
     }
 
     /// The QP offset of the next frame from the inter level: its layer's
@@ -265,9 +345,9 @@ impl RateController {
         if key || (layer.is_flat() && self.cadence.is_flat()) {
             0.
         } else if !layer.is_flat() {
-            self.ladder.offset(layer) + self.base_cadence_offset(layer, index, strength)
+            self.ladder_offset(layer) + self.base_cadence_offset(layer, index, strength)
         } else {
-            self.cadence_offset(index, strength)
+            self.cadence_offset(layer, index, strength)
         }
     }
 
@@ -279,7 +359,7 @@ impl RateController {
         if layer.layer != 0 || self.ladder.base_cadence() == 0. {
             return 0.;
         }
-        self.ladder.base_cadence() * self.cadence_offset(index, strength)
+        self.ladder.base_cadence() * self.cadence_offset(layer, index, strength)
     }
 
     /// QP offset from the inter level to the mean step of the mini-GOP
@@ -298,13 +378,13 @@ impl RateController {
             return 0.;
         }
         let cycle = layer.cycle();
-        let sum: f64 = cycle.iter().map(|&p| self.ladder.offset(p)).sum();
+        let sum: f64 = cycle.iter().map(|&p| self.ladder_offset(p)).sum();
         sum / cycle.len() as f64
     }
 
     /// The QP offset inter frame `index` at `layer` gets from the inter
     /// level by its role at cadence `strength` (`frame_offset`), for
-    /// planning that precedes [`Self::select`].
+    /// planning that precedes [`Self::select_within`].
     pub fn role_offset(&self, layer: LayerPosition, index: u64, strength: f64) -> f64 {
         self.frame_offset(false, layer, index, strength)
     }
@@ -313,16 +393,102 @@ impl RateController {
     /// holding flat inter frame `index` at `strength` ([`QpCadence::span`],
     /// at this controller's scaled cadence).
     pub fn cadence_span(&self, index: u64, strength: f64) -> f64 {
-        self.cadence.span(index - self.last_key_index, strength)
+        self.cadence
+            .span(self.cadence_distance(LayerPosition::FLAT, index), strength)
     }
 
-    /// The cadence offset of flat inter frame `index` at `strength`, quieted
-    /// before a key.
-    pub(super) fn cadence_offset(&self, index: u64, strength: f64) -> f64 {
+    /// On a layered stream whose base layer takes a share of the QP cadence
+    /// (`layers.base_cadence`): whether inter picture `index` at `position`
+    /// is a cadence base, the base-layer picture on the cadence's base place
+    /// that the cadence boosts. `None` where the base layer takes no cadence,
+    /// no cadence period is in force at the picture (a start-up cadence that
+    /// has ended into none) or the stream is flat: its base-layer pictures
+    /// are all coded alike.
+    pub fn layered_cadence_base(&self, position: LayerPosition, index: u64) -> Option<bool> {
+        if position.is_flat() || self.ladder.base_cadence() == 0. || self.cadence.is_flat() {
+            return None;
+        }
+        let distance = self.cadence_distance(position, index);
+        self.cadence.place(distance)?;
+        Some(position.layer == 0 && self.cadence.role(distance) == CadenceRole::Base)
+    }
+
+    /// QP units from layered cadence base `index` at `position`
+    /// ([`Self::layered_cadence_base`]) to the top layer of its period at
+    /// cadence `strength`: the ladder's top-layer offset and the base
+    /// layer's share of the cadence boost, unscaled as
+    /// [`Self::cadence_span`] is for a flat cycle.
+    pub fn layered_cadence_span(&self, position: LayerPosition, index: u64, strength: f64) -> f64 {
+        let distance = self.cadence_distance(position, index);
+        let (base, _) = self.cadence.flat_offsets(distance, strength);
+        self.ladder.top_offset(position) - self.ladder.base_cadence() * base
+    }
+
+    /// Frame `index`'s place in the QP cadence at structure position
+    /// `layer`. A flat stream counts coded pictures since the last key, a
+    /// repeat frame taking none (`cadence_origin`). A temporal ladder keeps
+    /// its pattern's phase from the key: a repeat frame takes its place in
+    /// the reference pattern (a disposable T2 does), so counting past it
+    /// would put every later T0 on a leaf place and give it the leaf
+    /// penalty instead of the base boost (review 2026-12-05, round 6: one T2
+    /// repeat at frame 5 of L1T3, period 4, left every later T0 one QP
+    /// coarser than the level instead of four finer).
+    pub(super) fn cadence_distance(&self, layer: LayerPosition, index: u64) -> u64 {
+        let origin = if layer.is_flat() {
+            self.cadence_origin
+        } else {
+            self.last_key_index
+        };
+        index.saturating_sub(origin)
+    }
+
+    /// Whether the recent frames move: the running static-block share
+    /// (`track_stillness`, over `STILL_AVERAGE_SECONDS`) below
+    /// [`NEAR_REPEAT_STILL_SHARE`]. A duplicate inside motion takes no
+    /// cadence place (`Encoder` `input_repeats`).
+    #[must_use]
+    pub fn in_motion(&self) -> bool {
+        self.still_share < NEAR_REPEAT_STILL_SHARE
+    }
+
+    /// Whether flat inter frame `index` falls on a base place of the QP
+    /// cadence (the place a duplicate inside motion passes on).
+    #[must_use]
+    pub fn is_cadence_base(&self, index: u64) -> bool {
+        !self.cadence.is_flat()
+            && self
+                .cadence
+                .role(self.cadence_distance(LayerPosition::FLAT, index))
+                == CadenceRole::Base
+    }
+
+    /// The frame just planned takes no flat cadence place (a repeat frame,
+    /// or a duplicate inside motion: `Complexity::repeat`), so the next
+    /// frame takes the place it fell on.
+    pub fn pass_cadence_place(&mut self) {
+        self.cadence_origin += 1;
+    }
+
+    /// The cadence offset of inter frame `index` at structure position
+    /// `layer` and `strength`, quieted before a key.
+    pub(super) fn cadence_offset(&self, layer: LayerPosition, index: u64, strength: f64) -> f64 {
         self.quieted(
             index,
-            self.cadence.offset(index - self.last_key_index, strength),
+            self.cadence_role_offset(self.cadence_distance(layer, index), strength),
         )
+    }
+
+    /// The QP cadence's offset `distance` frames after the key at
+    /// `strength`, scaled by `rate.cadence_depth_scale`: what both the
+    /// cycle solve and the picture plan read.
+    fn cadence_role_offset(&self, distance: u64, strength: f64) -> f64 {
+        self.depth_scale * self.cadence.offset(distance, strength)
+    }
+
+    /// The layer ladder's offset of `position` from its base layer, scaled
+    /// by `rate.cadence_depth_scale` as [`Self::cadence_role_offset`] is.
+    fn ladder_offset(&self, position: LayerPosition) -> f64 {
+        self.depth_scale * self.ladder.offset(position)
     }
 
     /// `offset` with no base boost in the last `rate.prekey_quiet` before a
@@ -354,19 +520,6 @@ impl RateController {
         self.key_quality.quiet_strength()
     }
 
-    /// The floor of a frame at `offset` QP from the inter level: the quality
-    /// floor `floor`, or with `rate.quality_floor_cadence` the floor moved by
-    /// a finer frame's offset, so the cadence's base frames keep their boost
-    /// while the floor bounds the level.
-    pub(super) fn frame_floor(&self, floor: u32, offset: f64) -> u32 {
-        let step = self.quality_floor.step(self.bits_per_pixel());
-        if self.quality_floor.keeps_cadence() && offset < 0. && step > 0. {
-            self.quantizer_for(step * step_ratio(offset))
-        } else {
-            floor
-        }
-    }
-
     /// Largest change of the inter level from one frame to the next: the
     /// codec's step limit times `rate.level_step_scale`. The level re-solves
     /// every frame from noisy complexity hints, and on steady content that
@@ -390,33 +543,6 @@ impl RateController {
     pub(super) fn level_step(&self) -> u32 {
         let damped = 1. - self.still_level_damping * self.still_share;
         ((f64::from(self.settings.step) * self.level_step_scale * damped).round() as u32).max(1)
-    }
-
-    /// The upward part of the inter-level limit from `previous` towards
-    /// `goal`: `step`, or the whole way when the model prices the frame at
-    /// the limited level past `rate.level_step_overshoot` times its budget
-    /// and the frame is mostly changing and not motion the search predicts
-    /// (`rate.level_step_overshoot_max_still`, `_max_compensable`).
-    /// The limit exists against flicker from noisy complexity hints; a frame
-    /// predicted at several times its budget is a fade or an uncoded cut,
-    /// not noise, and holding its level fills the buffer for the frames
-    /// after it.
-    pub(super) fn upward_level_step(&self, previous: u32, goal: u32, step: u32) -> u32 {
-        let limited = previous.saturating_add(step).min(self.settings.max);
-        if self.level_step_overshoot <= 0.
-            || goal <= limited
-            || self.frame_still_share >= self.level_step_overshoot_max_still
-            || self.frame_compensable >= self.level_step_overshoot_max_compensable
-        {
-            return step;
-        }
-        let overshoot = (self.steps[goal as usize] / self.steps[limited as usize])
-            .powf(self.settings.config.rate_exponent);
-        if overshoot > self.level_step_overshoot {
-            goal - previous
-        } else {
-            step
-        }
     }
 
     /// `level`, raised to `floor`, within the bounds `share` sets the frame
@@ -449,4 +575,25 @@ impl RateController {
         }
         (level, capped)
     }
+}
+
+/// The reference of each picture of a cycle whose pictures sit on temporal
+/// `layers` (in coding order), as an index into it: the nearest earlier
+/// picture of a lower layer, or of the base layer for a base picture,
+/// counting back round the cycle (the cycle repeats: its first pictures
+/// reference the last cycle's). A flat cycle's picture references the one
+/// before it.
+pub(super) fn cycle_references(layers: &[u8]) -> Vec<usize> {
+    let count = layers.len();
+    (0..count)
+        .map(|picture| {
+            (1..=count)
+                .map(|back| (picture + count - back) % count)
+                .find(|&earlier| {
+                    layers[earlier] < layers[picture]
+                        || (layers[picture] == 0 && layers[earlier] == 0)
+                })
+                .unwrap_or(picture)
+        })
+        .collect()
 }

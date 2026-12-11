@@ -156,3 +156,14 @@ def _parse_clip(entry: dict, data_root: Path) -> Clip:
     if clip.width % 2 or clip.height % 2:
         raise ValueError(f"clip {clip.name}: 4:2:0 needs even dimensions")
     return clip
+
+
+def main_clips(paths) -> dict[str, Clip]:
+    """The development clip set (`clips/main.json` under the data root), by name; `paths` a
+    nceval.config.Paths."""
+    return {c.name: c for c in load_clipset(paths.clips / "main.json", paths.data_root).clips}
+
+
+def natural_val(paths) -> list[Clip]:
+    """main.json's VAL clips that are natural (no clean reference): the SVC chart's clips."""
+    return [c for c in main_clips(paths).values() if c.split == "val" and c.clean_reference is None]

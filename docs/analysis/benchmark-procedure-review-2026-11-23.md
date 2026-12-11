@@ -30,6 +30,8 @@ Each is cheap to fix before the first run. None is fixable after it without re-r
 
 ### B1. Our encoder skips frames by default; the references are forbidden to
 
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
 - **Severity:** BLOCKER. *Verified.*
 - **Text:** BP §6 lines 263-266: "No encoder may drop frames. openh264 runs with `--frame-skip 0`;
   ours never drops in these modes". V9 (line 340) requires the decoded frame count to equal the

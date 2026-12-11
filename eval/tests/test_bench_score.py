@@ -8,6 +8,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "bench"))
 import score  # noqa: E402
 from nceval.codecs import Codec  # noqa: E402
+from nceval.yuv import YuvFormat  # noqa: E402
 
 
 def ivf(frames, rate=30, scale=1):
@@ -30,14 +31,60 @@ def test_dropped_frames_show_the_previous_picture(tmp_path):
     assert raw.read_bytes() == b"A" * 6 + b"B" * 6 + b"B" * 6 + b"C" * 6 + b"C" * 6
 
 
-def test_every_stream_is_scored_by_the_standard_decoder_first():
-    assert score.CROSS_DECODERS[Codec.AV2][0] == ["{BIN}/avmdec"]
-    assert all(d[0] in (["ffmpeg"], ["{BIN}/avmdec"]) for d in score.CROSS_DECODERS.values())
+def test_no_scoring_decoder_is_ffmpeg():
+    """Owner, 2026-12-10: never ffmpeg for a scoring decode (tools/ci/check_scoring_decoders.py
+    checks the rest of the tree)."""
+    tables = [*score.STANDARD_DECODERS.values(), *score.SIZED_DECODERS.values(),
+              score.OURS_DECODER]
+    assert not any("ffmpeg" in arg or "ffprobe" in arg for argv in tables for arg in argv)
+    assert set(score.STANDARD_DECODERS) == set(Codec)
 
 
-def test_ffmpeg_gives_one_frame_per_coded_frame(tmp_path):
-    argv = score.decode_argv(["ffmpeg"], tmp_path / "s.ivf", tmp_path / "d.yuv")
-    assert argv[argv.index("-fps_mode") + 1] == "passthrough"
+def test_the_decoder_argv_fills_its_placeholders(tmp_path):
+    argv = score.decode_argv(score.OURS_DECODER, tmp_path / "s.ivf", tmp_path / "d.yuv",
+                             Codec.AV1, Path("/b/nanocodec"))
+    assert argv == ["/b/nanocodec", "decode", "--codec", "av1", "--input",
+                    str(tmp_path / "s.ivf"), "--output", str(tmp_path / "d.yuv")]
+
+
+def test_ours_decodes_unless_forced_or_named(tmp_path):
+    verified = tmp_path / "verified"
+    verified.write_text("")
+    frozen = tmp_path / "frozen"
+    frozen.write_text("")
+    choose = lambda env, v=verified: score.scoring_decoder(  # noqa: E731
+        env, lambda: v, frozen, tmp_path / "none")[0]
+    assert choose({}) == verified
+    assert choose({}, None) == frozen  # no verified build cached
+    assert choose({score.OURS_DECODER_ENV: "/x/nanocodec"}) == Path("/x/nanocodec")
+    assert choose({score.STANDARD_DECODER_ENV: "1"}) is None
+
+
+def _fake_decoder(tmp_path, name, pictures, frame, code=0):
+    """A decoder that writes `pictures` black pictures to its --output / -o, or exits `code`."""
+    tool = tmp_path / name
+    tool.write_text(f"""#!/bin/sh
+[ {code} = 0 ] || exit {code}
+while [ $# -gt 0 ]; do case "$1" in --output|-o) out="$2";; esac; shift; done
+head -c {pictures * frame} /dev/zero > "$out"
+""")
+    tool.chmod(0o755)
+    return tool
+
+
+def test_a_stream_ours_refuses_goes_to_the_standard_decoder(tmp_path, monkeypatch):
+    shown = YuvFormat(16, 16)
+    frame = shown.luma_size * 3 // 2
+    ours = _fake_decoder(tmp_path, "ours", 3, frame, code=1)
+    _fake_decoder(tmp_path, "vpxdec", 3, frame)
+    monkeypatch.setattr(score, "BIN", tmp_path)
+    raw = tmp_path / "dec.yuv"
+    sizes, fields = score.decode(tmp_path / "s.ivf", Codec.VP9, shown, raw, 3, tmp_path, ours)
+    assert sizes == [] and fields["decoder"] == "standard" and "ours_refused" in fields
+    assert raw.stat().st_size == 3 * frame
+    sizes, fields = score.decode(tmp_path / "s.ivf", Codec.VP9, shown, raw, 3, tmp_path,
+                                 _fake_decoder(tmp_path, "ours2", 3, frame))
+    assert fields == {"decoder": "ours"}
 
 
 def test_scoring_workers_are_capped_by_memory():
@@ -67,3 +114,12 @@ def test_a_dropped_slot_counts_zero_bytes_over_the_whole_duration():
     assert score.bytes_per_slot([40, 10, 20], [0, 1, 3], 5) == [40, 10, 0, 20, 0]
     with pytest.raises(score.StreamRefusal):
         score.bytes_per_slot([40, 10], [0, 1, 3], 5)
+
+
+def test_the_pc_scores_directly_unless_opted_out(monkeypatch):
+    """2026-12-03: only the dev screens set NC_SCORE_DIRECT=1, so pool_ab, the history and a
+    standalone `fleet.py score` pumped every frame through Python; direct is now the default."""
+    monkeypatch.delenv(score.DIRECT_ENV, raising=False)
+    assert score.direct_metrics()
+    monkeypatch.setenv(score.DIRECT_ENV, "0")
+    assert not score.direct_metrics()

@@ -7,6 +7,9 @@ use nc_encoder::{
     BlockDecision, Codec, CodecBackend, Encoder, EncoderConfig, FramePlan, FrameRate, FrameType,
     ParamOverrides, PredictionMode,
 };
+
+mod lent_errors;
+
 fn config(width: usize, height: usize, quantizer: u32, block_log2: u8) -> EncoderConfig {
     EncoderConfig {
         codec: Codec::Av1,
@@ -69,6 +72,9 @@ fn colour_signalling_reaches_the_decoder() {
 fn overlay_packets(settings: &[(&str, f32)], frames: usize) -> Vec<Vec<u8>> {
     let mut cfg = config(256, 128, 160, 4);
     cfg.intra_period = 300;
+    // A flat stream's non-base frames are all referenced: the overlay runs
+    // on them only with the engine's disposable-only rule off.
+    cfg.params.set("decision.nonbase_disposable_only", 0.0);
     for &(name, value) in settings {
         cfg.params.set(name, value);
     }
@@ -120,6 +126,9 @@ fn disposable_only_overlay_leaves_referenced_frames_unchanged() {
         // The chroma policy's error gap reads the previous frame's plane
         // errors, a disposable frame's included: off, so only the overlay differs.
         cfg.params.set("chroma.gap_slope", 0.0);
+        // Layer propagation reads every coded frame's reuse, the disposable
+        // frames' included: off for the same reason.
+        cfg.params.set("layers.propagation", 0.0);
         for &(name, value) in settings {
             cfg.params.set(name, value);
         }
@@ -950,7 +959,7 @@ fn superblock_quantizer_deltas_roundtrip_at(delta_q_res: u8) {
     cfg.params.set("av1.cdef_per_superblock", 0.0);
     cfg.params.set("av1.delta_q_res", f32::from(delta_q_res));
     let mut encoder = Av1Backend::new(&cfg).unwrap();
-    encoder.enable_block_qp();
+    encoder.set_block_qp(true);
     let mut decoder = Decoder::new();
     let mut previous: Option<Picture> = None;
     let offsets: [[i16; 2]; 4] = [[-40, 2], [0, -1], [100, -200], [-3, 3]];
@@ -1339,4 +1348,69 @@ fn quantizer_matrix_round_trips_exact_with_and_without_trellis() {
             }
         }
     }
+}
+
+/// One plane of `a` equals `b`'s.
+fn plane_equal(a: &Picture, b: &Picture, plane: PlaneIndex) -> bool {
+    let (a, b) = (a.plane(plane).view(), b.plane(plane).view());
+    (0..a.height()).all(|y| a.row(y) == b.row(y))
+}
+
+/// A smooth ramp moving by three samples a frame: coarse steps leave block
+/// edges the deblocking filters (a busy pattern's edges exceed its limits).
+fn ramp(width: usize, height: usize, frame: usize) -> Picture {
+    let mut picture = Picture::new(width, height, 0).unwrap();
+    for plane in PlaneIndex::ALL {
+        let mut view = picture.plane_mut(plane).view_mut();
+        for row in 0..view.height() {
+            for (col, sample) in view.row_mut(row).iter_mut().enumerate() {
+                *sample = (32 + (col + 3 * frame) + row + plane as usize * 40).min(255) as u8;
+            }
+        }
+    }
+    picture
+}
+
+/// A caller that does not read the reconstruction gets the same stream as
+/// one that does (`Encoder::set_reconstruction_read`). Every picture it
+/// reads, and every referenced picture, is the decoder's output. A
+/// disposable picture reuses the last CDEF search (`CdefEffort::Reuse`), so
+/// where nothing reads it (no chroma feedback measures a disposable
+/// picture, `PictureUse::feeds_later_frames`) the encoder runs none of its filters
+/// (`FilterWork::SignalledOnly`): its copy is the unfiltered picture.
+#[test]
+fn unread_disposable_pictures_run_no_filters() {
+    let coded = |read: bool| {
+        let mut settings = config(128, 64, 230, 4);
+        settings.intra_period = 300;
+        settings.temporal_layers = 2;
+        settings.params.set("layers.adaptive", 0.0);
+        let mut encoder = Encoder::<Av1Backend>::new(settings).unwrap();
+        encoder.set_reconstruction_read(read);
+        let mut decoder = Decoder::new();
+        (0..12)
+            .map(|frame| {
+                let packet = encoder.encode(&ramp(128, 64, frame));
+                let decoded = decoder.decode(&packet.data).unwrap();
+                let recon = encoder.reconstruction().clone();
+                (packet, recon, decoded)
+            })
+            .collect::<Vec<_>>()
+    };
+    let read = coded(true);
+    let unread = coded(false);
+    let mut left_unfiltered = 0;
+    for ((a, a_recon, a_decoded), (b, b_recon, b_decoded)) in read.iter().zip(&unread) {
+        assert_eq!(a.data, b.data, "frame {}", a.metadata.index);
+        assert_picture(a_decoded, a_recon);
+        if b.metadata.temporal_layer == 0 {
+            assert_picture(b_decoded, b_recon);
+        } else {
+            left_unfiltered += usize::from(!plane_equal(b_recon, b_decoded, PlaneIndex::Y));
+        }
+    }
+    assert!(
+        left_unfiltered > 0,
+        "every unread disposable picture was filtered"
+    );
 }

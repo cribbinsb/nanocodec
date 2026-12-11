@@ -1,8 +1,11 @@
 """The monotone-ladder rule's two tools: the screen-side choice (nceval.preset_monotone) and
 the landing check over the shipped presets (tools/ci/check_preset_monotone.py)."""
 
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from nceval import preset_monotone as pm
 
@@ -48,3 +51,56 @@ def test_pins_see_a_justification_in_their_comment_block():
 def test_the_shipped_presets_parse():
     patterns = check.patterns(check.Tree(None))
     assert patterns and all(len(p) > 1 for p, _ in patterns.values())
+
+
+def test_the_work_tree_is_listed_without_git(tmp_path):
+    """The build box's job tree has no .git: its files come from a walk, `*` crossing `/`
+    as in a git pathspec, sorted, build output and hidden directories left out."""
+    for path in ("crates/b/src/z.rs", "crates/a/lib.rs", "crates/a/target/gen.rs",
+                 "crates/.hidden/x.rs", "crates/a/notes.md", "eval/other.rs"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("")
+    assert check.work_tree_files("crates/*.rs", tmp_path) == ["crates/a/lib.rs",
+                                                                  "crates/b/src/z.rs"]
+    assert check.work_tree_files("crates/a/*.md", tmp_path) == ["crates/a/notes.md"]
+    assert check.work_tree_files("missing/*.rs", tmp_path) == []
+
+
+def test_a_checkout_lists_what_git_tracks(tmp_path):
+    """In a checkout the listing is git's: an ignored stale copy of a declaration (a backup
+    file) is not listed, so it cannot change the checks' answer; without .git the same tree
+    is walked."""
+    import subprocess
+    (tmp_path / "crates/a/src").mkdir(parents=True)
+    (tmp_path / "crates/a/src/lib.rs").write_text("decl!(x, 1);\n")
+    (tmp_path / "crates/a/src/zz_backup.rs").write_text("decl!(x, 0);\n")
+    (tmp_path / ".gitignore").write_text("zz_backup.rs\n")
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t",
+                        *args], check=True, capture_output=True)
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    assert check.work_tree_listing("crates/*.rs", tmp_path) == ["crates/a/src/lib.rs"]
+    # A linked worktree's .git is a file: still a checkout.
+    git("worktree", "add", "-q", str(tmp_path / "linked"))
+    linked = tmp_path / "linked"
+    assert (linked / ".git").is_file()
+    (linked / "crates/a/src/zz_backup.rs").write_text("decl!(x, 0);\n")
+    assert check.work_tree_listing("crates/*.rs", linked) == ["crates/a/src/lib.rs"]
+
+
+def test_a_git_error_in_a_checkout_fails(tmp_path):
+    (tmp_path / ".git").write_text("gitdir: /nonexistent\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        check.work_tree_listing("crates/*.rs", tmp_path)
+
+
+def test_the_checkers_list_this_checkout_through_git():
+    import subprocess as sp
+    if not (check.REPO / ".git").exists():
+        pytest.skip("no git checkout here")
+    tracked = sp.run(["git", "-C", str(check.REPO), "ls-files", "crates/*.rs"],
+                     capture_output=True, text=True, check=True).stdout.split()
+    assert check.Tree(None).files("crates/*.rs") == sorted(tracked)

@@ -57,8 +57,11 @@ got=$(rustc +nightly -vV | sed -n 's/^commit-hash: //p')
 # tests), in a venv that nc_remote_job.py puts first on every job's PATH.
 python3 -m venv "$HOME/ncbox/venv"
 "$HOME/ncbox/venv/bin/pip" install -q --upgrade pip
-"$HOME/ncbox/venv/bin/pip" install -q numpy scipy opencv-python-headless xxhash av \
-  matplotlib scikit-learn optuna pytest pytest-xdist playwright==@PLAYWRIGHT_VERSION@
+# the packages: the one list the user-data (nc_remote_box.sh) writes at every launch
+[ -f "$HOME/ncbox/requirements.txt" ] ||
+  { echo "FAILED: no ~/ncbox/requirements.txt (the user-data has not run)" >&2; exit 1; }
+"$HOME/ncbox/venv/bin/pip" install -q -r "$HOME/ncbox/requirements.txt" \
+  playwright==@PLAYWRIGHT_VERSION@
 # The page tests' Chromium (tools/ci/browser_smoke.sh). Playwright 1.60 does not know
 # Ubuntu 26.04: it installs and runs its Ubuntu 24.04 build (the job environment sets
 # the same override, tools/dev/nc_remote_job.py), with the libraries it lacks here.

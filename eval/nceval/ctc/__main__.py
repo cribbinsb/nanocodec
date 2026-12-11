@@ -17,7 +17,6 @@ from the anchors prefix and our build (`nceval.config.load_paths`).
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -27,6 +26,7 @@ from . import plan as planner
 from .local import main_local
 from .report import report
 from .tables import page_tables
+from .worker import StaleResult, current_result, result_files
 
 WORKER = Path(__file__).with_name("worker.py")
 DAV2D_CROP = Path(__file__).parents[1] / "dav2d_crop.py"
@@ -45,8 +45,9 @@ def tool_paths(references: Path) -> dict[str, Path]:
 
 
 def finished_ids(results: list[Path]) -> set[str]:
-    """Job ids with a result already home (a rerun stages only the rest)."""
-    return {str(p.relative_to(d).with_suffix("")) for d in results for p in d.rglob("*.json")}
+    """Job ids with a result already home (a rerun stages only the rest); every one must be
+    of the current scoring protocol (worker.current_result)."""
+    return {current_result(p)["id"] for d in results for p in result_files(d)}
 
 
 def with_twin_rate(job: dict, results: list[Path]) -> dict:
@@ -56,7 +57,7 @@ def with_twin_rate(job: dict, results: list[Path]) -> dict:
     for directory in results:
         twin = directory / f"{job['rate_of']}.json"
         if twin.exists():
-            return {**job, "target_kbps": json.loads(twin.read_text())["kbps"]}
+            return {**job, "target_kbps": current_result(twin)["kbps"]}
     return job
 
 
@@ -66,8 +67,11 @@ def stage(args: argparse.Namespace) -> None:
                         split(args.sequences), split(args.encoders), args.points)
     if args.skip_done:
         results = [Path(d) for d in args.skip_done.split(",")]
-        done = finished_ids(results)
-        jobs = [with_twin_rate(j, results) for j in jobs if j["id"] not in done]
+        try:
+            done = finished_ids(results)
+            jobs = [with_twin_rate(j, results) for j in jobs if j["id"] not in done]
+        except StaleResult as stale:
+            raise SystemExit(f"--skip-done: {stale}") from None
     if args.shard:
         index, count = (int(x) for x in args.shard.split("/"))
         jobs = planner.shard(jobs, index, count)
@@ -79,7 +83,11 @@ def stage(args: argparse.Namespace) -> None:
 
 
 def report_command(args: argparse.Namespace) -> None:
-    summary = report([Path(d) for d in args.results.split(",")], Path(args.out))
+    try:
+        summary = report([Path(d) for d in args.results.split(",")], Path(args.out),
+                         archived=args.archived)
+    except StaleResult as stale:
+        raise SystemExit(f"{stale}; or rebuild a historical table with --archived") from None
     (Path(args.out) / "tables.md").write_text(page_tables(summary))
     print(f"{len(summary['points'])} points, {len(summary['rows'])} BD rows -> {args.out}")
 
@@ -101,6 +109,9 @@ def main(argv: list[str]) -> None:
     r = sub.add_parser("report")
     r.add_argument("--results", required=True)
     r.add_argument("--out", required=True)
+    r.add_argument("--archived", action="store_true",
+                   help="rebuild a historical table from results of the older scoring protocol "
+                        "(before 2026-12-09: our encoder's reconstruction)")
     r.set_defaults(handler=report_command)
     main_local(sub)
     args = parser.parse_args(argv)

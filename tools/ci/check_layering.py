@@ -54,6 +54,11 @@ def main() -> int:
             target = dep["name"]
             if target not in workspace:
                 continue  # external crate
+            if target == name and dep["kind"] == "dev":
+                # A crate's dev-dependency on itself only switches one of its
+                # own features on for its tests and examples (nc-analysis:
+                # `source-chain`); it is not a dependency between crates.
+                continue
             if LAYERS.get(target, 99) >= LAYERS[name]:
                 errors.append(f"{name} (layer {LAYERS[name]}) must not depend on "
                               f"{target} (layer {LAYERS.get(target, '?')})")

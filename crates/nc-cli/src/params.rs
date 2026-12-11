@@ -15,7 +15,7 @@ use std::path::Path;
 use nc_av1::Av1Backend;
 use nc_encoder::{
     Codec, CodecBackend, InterLayerMode, ParamOverrides, ScalabilityMode, Speed, engine_specs,
-    preset_params, speeds,
+    preset_params, requested_temporal_layers, speeds,
 };
 use nc_h264::H264Backend;
 use nc_hevc::HevcBackend;
@@ -26,20 +26,27 @@ const INTER_LAYER_PARAM: &str = "spatial.inter_layer";
 /// Build the overrides of a `codec` encode from `args`: `--preset NAME`
 /// (`medium` when absent; with `--scalability`, the rung's file for that many
 /// spatial layers), then `named` (the named settings such as
-/// `--still-camera`, `nc_encoder::still_camera_params`), `--params FILE`,
-/// optional `--scalability`, and any number of `--param name=value`, later
-/// settings winning.
+/// `--still-camera`, `nc_encoder::still_camera_params`), then the explicit
+/// temporal layer count `temporal_layers` (`--temporal-layers` or
+/// `--scalability`'s T, `nc_encoder::requested_temporal_layers`; `None`
+/// keeps the preset's own structure), `--params FILE`, `--scalability`'s
+/// spatial settings, and any number of `--param name=value`, later settings
+/// winning.
 pub fn overrides_from_args_with_scalability(
     args: &[String],
     codec: Codec,
     named: &ParamOverrides,
     scalability: Option<ScalabilityMode>,
+    temporal_layers: Option<u8>,
 ) -> Result<ParamOverrides, String> {
     let preset = flag_value(args, "--preset").unwrap_or_else(|| Speed::Medium.name().to_owned());
     let spatial_layers = scalability.map_or(1, ScalabilityMode::spatial_layers);
     let mut overrides =
         preset_params(codec, spatial_layers, &preset).map_err(|e| format!("--preset: {e}"))?;
     overrides = overrides.overlaid_with(named);
+    if let Some(count) = temporal_layers {
+        overrides = overrides.overlaid_with(&requested_temporal_layers(count));
+    }
     if let Some(path) = flag_value(args, "--params") {
         let text = crate::stdio::read_text(Path::new(&path))?;
         apply_file_text(&mut overrides, &text, &path)?;
@@ -60,12 +67,6 @@ pub fn overrides_from_args_with_scalability(
         } else if overrides.contains("spatial.layers") {
             overrides.set("spatial.layers", 1.0);
         }
-        if overrides.contains("layers.count") {
-            overrides.set("layers.count", f32::from(mode.temporal_layers()));
-        }
-        if mode.temporal_layers() == 1 && overrides.contains("layers.adaptive") {
-            overrides.set("layers.adaptive", 0.0);
-        }
     }
     for (i, arg) in args.iter().enumerate() {
         if arg == "--param" {
@@ -78,7 +79,7 @@ pub fn overrides_from_args_with_scalability(
 
 #[cfg(test)]
 pub fn overrides_from_args(args: &[String], codec: Codec) -> Result<ParamOverrides, String> {
-    overrides_from_args_with_scalability(args, codec, &ParamOverrides::default(), None)
+    overrides_from_args_with_scalability(args, codec, &ParamOverrides::default(), None, None)
 }
 
 /// `nanocodec params [--codec C]`: every parameter with its default, range
@@ -197,10 +198,16 @@ mod tests {
         let o2 =
             overrides_from_args(&args(&["--param", "planner.lambda_scale=4"]), Codec::Av1).unwrap();
         assert_ne!(o, o2);
-        assert!(
-            overrides_from_args(&args(&["--preset", "medium"]), Codec::Av1)
-                .unwrap()
-                .is_empty()
+        // Medium is the codec's Default: its preset sets only the rung's front
+        // slope and the learned structure choice's codec and speed inputs.
+        let medium = overrides_from_args(&args(&["--preset", "medium"]), Codec::Av1).unwrap();
+        assert_eq!(
+            medium.names().collect::<Vec<_>>(),
+            [
+                "rate.compute_weight",
+                "rate.preset_codec",
+                "rate.preset_speed"
+            ]
         );
         // The codec-prefixed names before the ladder (2026-11-15) are gone.
         for old in ["default", "av1-fast", "nope"] {
@@ -215,6 +222,7 @@ mod tests {
                 Codec::Vp9,
                 &ParamOverrides::default(),
                 ScalabilityMode::parse(mode),
+                ScalabilityMode::parse(mode).map(ScalabilityMode::temporal_layers),
             )
             .unwrap()
         };
@@ -225,16 +233,45 @@ mod tests {
         );
         assert_eq!(
             layered("L1T1", "fast"),
-            overrides_from_args(&args(&["--preset", "fast"]), Codec::Vp9).unwrap()
+            overrides_from_args(&args(&["--preset", "fast"]), Codec::Vp9)
+                .unwrap()
+                .overlaid_with(&requested_temporal_layers(1))
         );
     }
     #[test]
+    fn a_layer_request_wins_over_the_preset_and_yields_to_params() {
+        let with = |extra: &[&str], count| {
+            let mut list = vec!["--preset", "veryfast"];
+            list.extend_from_slice(extra);
+            overrides_from_args_with_scalability(
+                &args(&list),
+                Codec::H264,
+                &ParamOverrides::default(),
+                None,
+                count,
+            )
+            .unwrap()
+        };
+        let preset = with(&[], None);
+        assert_eq!(preset.get("layers.count"), Some(3.0));
+        assert_eq!(preset.get("layers.adaptive"), Some(1.0));
+        for count in 1..=3 {
+            let requested = with(&[], Some(count));
+            assert_eq!(requested.get("layers.count"), Some(f32::from(count)));
+            assert_eq!(requested.get("layers.adaptive"), Some(0.0));
+        }
+        let pinned = with(&["--param", "layers.adaptive=1"], Some(2));
+        assert_eq!(pinned.get("layers.count"), Some(2.0));
+        assert_eq!(pinned.get("layers.adaptive"), Some(1.0));
+    }
+    #[test]
     fn named_settings_lie_over_the_preset_and_under_params() {
-        let named = nc_encoder::still_camera_params(nc_encoder::Codec::Av1);
+        let named = nc_encoder::still_camera_params();
         let o = overrides_from_args_with_scalability(
             &args(&["--preset", "fast", "--param", "decision.noise_skip=2"]),
             Codec::Av1,
             &named,
+            None,
             None,
         )
         .unwrap();
@@ -255,7 +292,6 @@ mod tests {
         )
         .unwrap();
         expected.set("decision.codec_subpel_seed_lambdas", 0.1);
-        expected.set("decision.codec_fullpel_probe", 1.0);
         expected.set("decision.codec_fullpel_probe_min_lambdas", 0.0094);
         expected.set("av1.inter_tx_split", 0.0);
         // Fast keeps the plain quantiser when the Default adopted the trellis.
@@ -269,8 +305,6 @@ mod tests {
         // directional estimate and its intra search.
         expected.set("decision.intra_directional", 0.0);
         expected.set("av1.inter_intra_search", 0.0);
-        // Fast's P-frame deadzone (L3 2026-11-11: J -2.2 %, faster).
-        expected.set("av1.inter_rounding_q7", 41.0);
         // Fast's key frames rank DC, smooth, Paeth, V and H by SATD and a
         // modelled RD instead of the full search (DC-only from 2026-11-13,
         // the cheap ranking by owner decision 2026-11-19).
@@ -280,20 +314,9 @@ mod tests {
         expected.set("av1.keyframe_intra_rd_candidates", 1.0);
         expected.set("av1.keyframe_flat_gate", 150.0);
         expected.set("av1.keyframe_flat_gate_size_scale", 3.0);
-        // Fast takes the Default's rate set (key-period ceiling, key still
-        // boost 6, still-level damping) since the ladder spacing (2026-11-20).
-        expected.set("rate.period_ceiling", 1.0);
-        expected.set("rate.key_still_boost", 6.0);
-        expected.set("rate.still_level_damping", 0.5);
-        // Fast keeps a single reference when the Default adopted the unified
-        // structure's reference plan (2026-11-14).
-        expected.set("structure.unified", 0.0);
         // Fast keeps its fixed-QP key when the Default adopted the coarser
         // key under camera motion (2026-11-19).
         expected.set("rate.fixed_qp_moving_key", 0.0);
-        // Fast keeps the static-scaled cadence when the Default adopted the
-        // inherited cadence depth (2026-11-15).
-        expected.set("structure.inherited_depth", 0.0);
         // Fast takes the Default's depth (no removal) and the full forward
         // transform since the fixed-QP re-point (2026-11-16): no
         // planner.depth_removal_* or av1.partial_forward override.
@@ -302,6 +325,16 @@ mod tests {
         // and RD, and deblocking (light pipeline, 2026-11-16): no overrides.
         expected.remove("av1.pre_tx_skip_energy");
         expected.remove("av1.pre_tx_skip_rd");
+        // The historical file's settings that are the AV1 defaults today are not pinned
+        // (2026-12-03: a preset pins only what differs from what it inherits).
+        for inherited in [
+            "av1.pre_tx_luma_dominant",
+            "av1.pre_tx_skip",
+            "av1.pre_tx_skip_score",
+            "av1.residual_rd_max_mv",
+        ] {
+            expected.remove(inherited);
+        }
         // Fast keeps the rank margin, CDEF search rows and key-frame CfL it
         // was screened with when the Default adopted Slow's (2026-11-16).
         expected.set("decision.exact_rank_margin", 1.1);
@@ -311,23 +344,18 @@ mod tests {
         // docs/handoff/cheap-rdoq.md).
         expected.set("quant.rd_trim", 1.0);
         expected.set("quant.rd_trim_block", 1.0);
-        // Fast keeps keys without the RD search when the Default adopted it
+        // Fast keeps keys without the trellis when the Default adopted it
         // (2026-11-22); it takes the Default's finer periodic keys since keys are
         // capped at 1.0 buffers (fast-end, 2026-11-22).
-        expected.set("planner.key_rd_split", 0.0);
         expected.set("quant.trellis_key", 0.0);
         // Fast takes faster's worst-cell zero gate (2026-11-29 replay).
         expected.set("analysis.zero_gate_cell", 32.0);
-        // Fast keeps the old fixed-QP cadence when medium, slow and slower
-        // adopted period 8 at base boost 4 (2026-11-22; not screened).
+        // Fast keeps the old fixed-QP cadence period when medium, slow and
+        // slower adopted period 8 (2026-11-22; not screened).
         expected.set("rate.cadence_period", 4.0);
-        expected.set("rate.cadence_base_boost", 3.0);
         expected.set("rate.cadence_startup_period", 8.0);
-        // Fast takes the Default's 2026-11-29 replays but key CDEF at 2 sets and
-        // no cadence depth above 1 (inert here).
+        // Fast takes the Default's 2026-11-29 replays but key CDEF at 2 sets.
         expected.set("av1.cdef_key_sets", 2.0);
-        expected.set("structure.depth_max", 1.0);
-        expected.set("structure.depth_deep_max_noise", 1.5);
         // Fast keeps the plain 16x16 inter floor when the Default adopted the
         // 8x8 floor with its motion-gain gate (2026-11-30).
         expected.set("planner.inter_min_log2", 4.0);
@@ -340,6 +368,28 @@ mod tests {
         // Fast keeps the single-centre motion search when the Default adopted
         // the per-quadrant search (2026-12-02).
         expected.set("analysis.quadrant_min_sad_per_pixel", 0.0);
+        // Fast runs the pre-transform skip on non-base frames only (2026-12-03).
+        expected.set("nonbase.av1.pre_tx_skip", 1.0);
+        // Fast's own front slope for the learned structure choice
+        // (presets/front_slopes.txt: the corrected 2026-12-09 history point).
+        expected.set("rate.compute_weight", 0.1917);
+        // The learned structure choice's codec and speed inputs: AV1 (2), fast (2).
+        expected.set("rate.preset_codec", 2.0);
+        expected.set("rate.preset_speed", 2.0);
+        // The shared fast-end overlays, veryfast to fast in every codec (2026-12-09).
+        for (name, value) in [
+            ("effort.regular_fraction", 0.0),
+            ("effort.light_nonbase_only", 1.0),
+            ("light.decision.refine_cheap_vector", 0.0),
+            ("light.decision.seed_refine_ratio", 0.0),
+            ("light.decision.codec_fullpel_probe", 0.0),
+            ("light.planner.depth_removal_min_quantizer", 0.0),
+            ("nonbase.decision.subpel_half_only", 1.0),
+            ("nonbase.analysis.window_half_width", 1.0),
+            ("nonbase.decision.intra_gate_variance", 1024.0),
+        ] {
+            expected.set(name, value);
+        }
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected

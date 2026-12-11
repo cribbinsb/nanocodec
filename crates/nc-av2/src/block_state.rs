@@ -273,6 +273,19 @@ impl BlockState {
             .is_some_and(|info| info.skip)
     }
 
+    /// The share of the coded 8x8 units whose block coded no residual in
+    /// any plane (an inter block with `skip_txfm`; intra blocks never skip),
+    /// counted afresh: the encoder's debug check of its running count
+    /// ([`crate::block_coder::UnitCount`]).
+    pub fn skip_share(&self) -> f32 {
+        let (mut skipped, mut coded) = (0usize, 0usize);
+        for info in self.info.iter().flatten() {
+            coded += 1;
+            skipped += usize::from(info.skip);
+        }
+        skipped as f32 / coded.max(1) as f32
+    }
+
     /// Whether the blocks above and left of luma `(x, y)` both skipped
     /// their transforms; `None` unless both are coded (the pre-transform
     /// skip's neighbour signal, SVT `lpd1_should_perform_tx`).
@@ -317,6 +330,14 @@ impl BlockState {
                 self.info[row / INFO_UNIT * stride + col / INFO_UNIT] = Some(info);
             }
         }
+    }
+
+    /// The 8x8 units inside the tile that [`Self::record`] of the block of
+    /// side `size` at `(x, y)` writes.
+    pub fn units_in(&self, x: usize, y: usize, size: usize) -> usize {
+        let rows = (y..(y + size).min(self.height)).step_by(INFO_UNIT).len();
+        let cols = (x..(x + size).min(self.width)).step_by(INFO_UNIT).len();
+        rows * cols
     }
 
     /// Coefficient context of the `tx` transform of `plane` at plane position

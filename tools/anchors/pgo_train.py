@@ -94,9 +94,6 @@ def jobs_for(tool: str, clips: list[Path], frames: int, work: Path, bin_dir: Pat
 #: The family whose record command ours trains with; each shipped preset's own arguments
 #: are appended (the record's {PRESET_ARGS} is empty at medium).
 OURS_TRAINING_FAMILY = "nanocodec-{codec}@medium"
-#: The SVC presets' (av1/vp9 l2-*, l3-*) structure option, which the CLI refuses beside the
-#: record's flat --temporal-layers.
-SCALABILITY, TEMPORAL_LAYERS = "--scalability", "--temporal-layers"
 #: Our CLI's stream extension per codec (the decoder reads the container from it).
 OURS_EXT = {"h264": "264", "hevc": "hevc", "vvc": "vvc"}
 
@@ -135,9 +132,6 @@ def ours_jobs(presets: list[list[str]], clips: list[TrainingClip], work: Path,
                 "BIN": str(bin_dir), "INPUT": str(clip.path), "OUTPUT": str(stream),
                 "W": clip.width, "H": clip.height, "FPS_NUM": FPS, "FPS_DEN": 1,
                 "N": clip.frames, "KEYINT": KEYINT, "KBPS": clip.kbps})
-            if SCALABILITY in preset_args:  # a scalable preset sets its own layers
-                at = encode.index(TEMPORAL_LAYERS)
-                del encode[at:at + 2]
             encode += preset_args
             decode = [str(bin_dir / "nanocodec"), "decode", "--codec", codec, "--input",
                       str(stream), "--frame-md5", "/dev/null"]

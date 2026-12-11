@@ -131,15 +131,22 @@ quick_steps() {
         python3 tools/ci/check_outlined_simd.py "$target_dir"/gate/nc-checkasm
     fi
 
-    step "crate layering, integration-test modules, file sizes, encode paths, AWS launchers, decoder register"
+    step "crate layering, integration-test modules, file sizes, encode paths, analysis readers, AWS launchers, rate flags, decoder register, uniform settings, backend defaults"
     python3 tools/ci/check_layering.py
     python3 tools/ci/check_test_modules.py
     python3 tools/ci/check_file_size.py
     python3 tools/ci/check_encode_paths.py
+    python3 tools/ci/check_analysis_readers.py
     python3 tools/ci/check_names.py
+    python3 tools/ci/check_scoring_decoders.py
     python3 tools/ci/check_sealed_sets.py
     python3 tools/ci/check_aws_launchers.py
+    python3 tools/ci/check_rate_flags.py
     python3 tools/ci/decoder_gaps.py
+    python3 tools/ci/check_uniform_settings.py
+    # The current sources only: the build box's tree (land.sh's verifier) has no git
+    # history; shrink-only runs before landing and in the verifier's local Python group.
+    python3 tools/ci/check_backend_defaults.py --current-source
 
     # Runs in --quick too (land.sh), so browser API changes cannot land unchecked.
     # land.sh sets NC_BROWSER_TESTS=0 unless web/, nc-web or the kernels changed.

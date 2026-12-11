@@ -49,6 +49,7 @@ import datetime
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -57,6 +58,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
 from nceval import heartbeat  # noqa: E402
+sys.path.insert(0, str(REPO / "tools" / "dev"))
+import verify_state  # noqa: E402
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 RUN = DATA / "run"
 LOGS = RUN / "land-logs"
@@ -75,6 +78,13 @@ NIGHTLY_UNIT = "nanocodec-verify-nightly"
 #: synced (4 GB once, then only changes): the box's copy was empty on 2026-11-27, which
 #: the WASM suite caught.
 IDENTITY_CLIPS = ("crowd_mot17_09", "static_otw_homes390", "pan_bdd_00c12bd0")
+#: The x86 checks that read source clips by name from the box's clips/main/ (the syntax
+#: stress in check.sh --full-only: its sizes' sources, syntax_stress.py SIZES), read from
+#: the tree being verified, so their clips are staged beside the identity clips. The list
+#: was once written out here and missed crowd_mot20_06, so check-full failed with
+#: FileNotFoundError every night (2026-12-08).
+CLIP_READERS = ("tools/ci/syntax_stress.py",)
+CLIP_NAME = re.compile(r"clips/main/([\w.-]+)\.yuv")
 X86_SYNC = ("work/av2-foreign", "fuzz/round3-2026-11-23", "fuzz/regressions",
             "conformance/h264/streams", "conformance/h264/supplementary", "conformance/h264/jm")
 #: land.sh --verify's line when a part is already running elsewhere (its heads are
@@ -168,8 +178,11 @@ def hourly() -> int:
             if f"a {part} {ALREADY_RUNNING}" in text:
                 complete = False
                 continue
-            verified = (RUN / state).read_text().strip() if (RUN / state).is_file() else ""
-            result = "pass" if verified == head else "fail"
+            if part == "streams":  # its latest verdict: a mismatch after a pass takes it back
+                passed = verify_state.stream_verified(head, RUN)
+            else:
+                passed = (RUN / state).is_file() and (RUN / state).read_text().strip() == head
+            result = "pass" if passed else "fail"
             record(status, f"hourly/{part}", result, head, LOGS / part_log, fix_forward=False)
         if complete:
             status["parts"]["hourly"] = {"commit": head, "exit": code}
@@ -219,8 +232,17 @@ NIGHTLY_EXPECT_MINUTES = 110
 NIGHTLY_JUSTIFY = "the nightly full check set, once a day by design (no smaller check covers it)"
 
 
+def x86_clips(tree: Path) -> list[str]:
+    """The clips the x86 checks of `tree` read: the identity clips and every
+    clips/main/ source a CLIP_READERS script names."""
+    names = set(IDENTITY_CLIPS)
+    for reader in CLIP_READERS:
+        names.update(CLIP_NAME.findall((tree / reader).read_text()))
+    return sorted(names)
+
+
 def run_x86(tree: Path, out: Path) -> int:
-    clips = [x for c in IDENTITY_CLIPS
+    clips = [x for c in x86_clips(tree)
              for x in ("--clip", str(DATA / f"clips/main/{c}.yuv"))]
     syncs = [x for s in X86_SYNC for x in ("--sync", str(DATA / s))]
     with out.with_name(f"{out.name}-run.log").open("w") as log:

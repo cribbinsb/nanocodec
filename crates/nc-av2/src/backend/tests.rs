@@ -28,22 +28,23 @@ fn bytes(picture: &Picture) -> Vec<u8> {
     bytes
 }
 #[test]
-fn shared_engine_keyframes_and_written_input() {
-    let mut encoder = Encoder::<Av2Backend>::new(config()).unwrap();
+fn shared_engine_keyframes() {
+    let config = config();
+    let mut picture = Picture::new(config.width, config.height, 0).unwrap();
+    let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
     let mut decoder = crate::Decoder::default();
     for frame in 0..4 {
-        let picture = encoder.source_mut();
         for plane in PlaneIndex::ALL {
             let mut view = picture.plane_mut(plane).view_mut();
             for y in 0..view.height() {
                 view.row_mut(y).fill(60 + frame * 4);
             }
         }
-        let source = bytes(encoder.source_mut());
+        let source = bytes(&picture);
         if frame == 2 {
             encoder.request_keyframe();
         }
-        let encoded = encoder.encode_written();
+        let encoded = encoder.encode(&picture);
         assert_eq!(
             encoded.metadata.frame_type == FrameType::Key,
             frame == 0 || frame == 2
@@ -160,7 +161,8 @@ fn order_hint_wrap_and_forced_key_keep_reference_chain() {
 
 #[test]
 fn shared_rate_feedback_reconfigures_and_fixed_quantizer_returns() {
-    let mut encoder = Encoder::<Av2Backend>::new(config()).unwrap();
+    let config = config();
+    let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
     let source = Picture::new(16, 16, 0).unwrap();
     let mut rc = RateControlConfig::new(80_000);
     rc.min_quantizer = Some(40);
@@ -209,7 +211,7 @@ fn entropy_and_transform_parameters_work_through_shared_engine() {
 }
 
 #[test]
-fn shared_scene_controls_insert_keys_without_changing_disabled_packets() {
+fn retired_scene_detect_loads_and_changes_nothing() {
     let mut baseline = Encoder::<Av2Backend>::new(config()).unwrap();
     let mut default_packets = Vec::new();
     for enabled in [false, true] {
@@ -225,34 +227,36 @@ fn shared_scene_controls_insert_keys_without_changing_disabled_packets() {
             plain.params.set("rate.cadence_fixed_qp", 0.0);
             baseline = Encoder::<Av2Backend>::new(plain).unwrap();
         }
+        let mut source = Picture::new(config.width, config.height, 0).unwrap();
         let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
         let mut decoder = crate::Decoder::default();
         for frame in 0..12 {
             for plane in PlaneIndex::ALL {
-                let mut view = encoder.source_mut().plane_mut(plane).view_mut();
+                let mut view = source.plane_mut(plane).view_mut();
                 for y in 0..view.height() {
                     view.row_mut(y).fill(if frame < 8 { 40 } else { 210 });
                 }
             }
-            let source = encoder.source_mut().clone();
             if frame == 11 {
                 encoder.request_keyframe();
                 baseline.request_keyframe();
             }
-            let encoded = encoder.encode_written();
+            let encoded = encoder.encode(&source);
+            // An abrupt change (frame 8) is coded as an inter frame; only
+            // the first frame and the requested key are keys.
             assert_eq!(
                 encoded.metadata.frame_type == FrameType::Key,
-                frame == 0 || frame == 11 || (enabled && frame == 8)
+                frame == 0 || frame == 11
             );
             assert_eq!(
                 bytes(decoder.decode_ref(&encoded.data).unwrap()),
                 bytes(&source)
             );
-            if !enabled {
+            if enabled {
+                assert_eq!(encoded.data, default_packets[frame]);
+            } else {
                 assert_eq!(encoded.data, baseline.encode(&source).data);
                 default_packets.push(encoded.data);
-            } else if frame < 8 {
-                assert_eq!(encoded.data, default_packets[frame]);
             }
         }
     }
@@ -262,12 +266,11 @@ fn shared_scene_controls_insert_keys_without_changing_disabled_packets() {
 }
 
 #[test]
-fn scene_analysis_preserves_references_across_drops_and_forced_keys() {
+fn references_survive_drops_and_forced_keys() {
     let mut config = config();
     config.width = 64;
     config.height = 64;
-    config.params.set("scene.detect", 1.0);
-    config.params.set("scene.min_key_interval", 300.0);
+    let mut source = Picture::new(config.width, config.height, 0).unwrap();
     let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
     let mut decoder = crate::Decoder::default();
     let mut rc = RateControlConfig::new(1_000);
@@ -280,7 +283,7 @@ fn scene_analysis_preserves_references_across_drops_and_forced_keys() {
     let mut previous = Vec::new();
     for frame in 0..10 {
         for plane in PlaneIndex::ALL {
-            let mut view = encoder.source_mut().plane_mut(plane).view_mut();
+            let mut view = source.plane_mut(plane).view_mut();
             for y in 0..view.height() {
                 for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
                     *pixel = (x * 17 + y * 31 + (x * y + 1) * (frame + 1) * 53) as u8;
@@ -290,7 +293,7 @@ fn scene_analysis_preserves_references_across_drops_and_forced_keys() {
         if frame == 6 {
             encoder.request_keyframe();
         }
-        let encoded = encoder.encode_written();
+        let encoded = encoder.encode(&source);
         if frame == 6 {
             assert!(!encoded.metadata.dropped);
             assert_eq!(encoded.metadata.frame_type, FrameType::Key);
@@ -342,12 +345,11 @@ fn deblocked_reconstruction_is_the_decoded_picture_and_the_reference() {
 }
 
 /// Quantizer matrices weight TCQ's half steps as the decoder does: each
-/// frame (key and inter, every TCQ mode, with the trials' estimated
-/// distortion too) decodes to the encoder's reconstruction, and the
-/// matrices change the stream.
+/// frame (key and inter, every TCQ mode) decodes to the encoder's
+/// reconstruction, and the matrices change the stream.
 #[test]
 fn tcq_with_quantizer_matrices_reconstructs_exactly() {
-    let packets = |qm: f32, tcq: f32, trial_distortion: f32| {
+    let packets = |qm: f32, tcq: f32| {
         let mut config = config();
         (config.width, config.height, config.quantizer) = (96, 64, 140);
         for name in [
@@ -359,7 +361,6 @@ fn tcq_with_quantizer_matrices_reconstructs_exactly() {
             config.params.set(name, qm);
         }
         config.params.set("av2.tcq", tcq);
-        config.params.set("av2.trial_distortion", trial_distortion);
         let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
         let mut decoder = crate::Decoder::default();
         (0..4)
@@ -369,19 +370,14 @@ fn tcq_with_quantizer_matrices_reconstructs_exactly() {
                 assert_eq!(
                     bytes(decoded),
                     bytes(encoder.reconstruction()),
-                    "qm {qm}, tcq {tcq}, trial distortion {trial_distortion}, frame {frame}"
+                    "qm {qm}, tcq {tcq}, frame {frame}"
                 );
                 packet.data
             })
             .collect::<Vec<_>>()
     };
     for tcq in [1.0, 2.0] {
-        for trial_distortion in [0.0, 2.0] {
-            assert_ne!(
-                packets(4.0, tcq, trial_distortion),
-                packets(15.0, tcq, trial_distortion)
-            );
-        }
+        assert_ne!(packets(4.0, tcq), packets(15.0, tcq));
     }
 }
 
@@ -564,6 +560,63 @@ fn coded_sequence(
         recons.push(bytes(encoder.reconstruction()));
     }
     (packets, recons, encoder.rate_control_stats())
+}
+
+/// A smooth picture drifting one luma sample (half a chroma sample) a
+/// frame: its blocks' skip candidate is then no whole-sample copy.
+fn drifting(width: usize, height: usize, frame: usize) -> Picture {
+    let mut picture = Picture::new(width, height, 0).unwrap();
+    for plane in PlaneIndex::ALL {
+        let scale = 1 + usize::from(plane != PlaneIndex::Y);
+        let mut view = picture.plane_mut(plane).view_mut();
+        for y in 0..view.height() {
+            for (x, sample) in view.row_mut(y).iter_mut().enumerate() {
+                let (u, v) = ((x * scale + frame) as f32, (y * scale) as f32);
+                let wave = 60. * (u * 0.13).sin() + 40. * (v * 0.11 + u * 0.05).cos();
+                *sample = (128. + wave + 8. * plane as usize as f32) as u8;
+            }
+        }
+    }
+    picture
+}
+
+/// The engine's skip test (`decision.early_skip`) on a drifting picture,
+/// predicts (`CodecBackend::predict_at`), and on a held one, whose blocks
+/// are copies; with a frame filter, switchable filters and skip mode: the
+/// stream decodes to the reconstruction.
+#[test]
+fn armed_skips_decode_to_the_reconstruction() {
+    let cases: [&[(&str, f32)]; 3] = [
+        &[],
+        &[("av2.interp_switchable", 2.0)],
+        &[("av2.skip_mode", 1.0), ("av2.skip_mode_candidates", 6.0)],
+    ];
+    for (case, drift) in cases.into_iter().flat_map(|case| [(case, 1), (case, 0)]) {
+        let coded = || {
+            let mut config = config();
+            (config.width, config.height, config.quantizer) = (192, 128, 160);
+            config.params.set("decision.early_skip", 1.0);
+            for &(name, value) in case {
+                config.params.set(name, value);
+            }
+            let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+            let (mut packets, mut recons) = (Vec::new(), Vec::new());
+            for frame in 0..10 {
+                packets.push(encoder.encode(&drifting(192, 128, frame * drift)).data);
+                recons.push(bytes(encoder.reconstruction()));
+            }
+            (packets, recons)
+        };
+        let (packets, recons) = coded();
+        let mut decoder = crate::Decoder::default();
+        for (packet, recon) in packets.iter().zip(&recons) {
+            assert_eq!(
+                &bytes(decoder.decode_ref(packet).unwrap()),
+                recon,
+                "{case:?} drift {drift}"
+            );
+        }
+    }
 }
 
 /// The recode contract (`CodecBackend::RECODE`): coding every frame

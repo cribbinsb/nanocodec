@@ -59,9 +59,11 @@ import threading
 import time
 from pathlib import Path
 
-from .clips import Clip
+from .clips import RAW_SUFFIX, Clip
 from .slots import low_priority
 
+#: A raw clip stored zstd-compressed (`<name>.yuv.zst`): decompressed, never decoded.
+ZSTD_SUFFIX = ".zst"
 #: Back-off while a FIFO's reader has not opened it yet.
 OPEN_POLL_SECONDS = 0.01
 #: How long close() waits for a writer thread (a reader that died unblocks it).
@@ -127,6 +129,12 @@ class ClipFrames:
         """ffmpeg decodes run so far (shared and per-reader)."""
         with self._lock:
             return len(self._processes)
+
+    def failure(self) -> str | None:
+        """The first error serving the frames has hit so far (None while healthy), for a
+        consumer that watches its feeder while it runs rather than only at close()."""
+        errors = list(self._errors)
+        return f"{self.clip.name}: serving its frames failed: {errors[0]!r}" if errors else None
 
     def reader(self) -> Path:
         """A path that yields the frames once (a fresh FIFO per call)."""
@@ -450,6 +458,10 @@ def frames_command(clip: Clip, frames: int) -> list[str]:
                          f"{clip.start_frame}")
     if not clip.encoded:
         return ["head", "-c", str(frames * clip.frame_bytes), str(clip.yuv)]
+    if clip.yuv.suffixes[-2:] == [RAW_SUFFIX, ZSTD_SUFFIX]:
+        # raw I420 stored compressed (the AOM-CTC dev clips): its first bytes, decompressed
+        return ["sh", "-c", 'zstd -dc -- "$0" | head -c "$1"', str(clip.yuv),
+                str(frames * clip.frame_bytes)]
     return decode_command(clip, frames)
 
 

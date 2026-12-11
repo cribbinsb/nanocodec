@@ -19,7 +19,7 @@ use super::stress::RandomSyntax;
 use super::{
     AC_Q_PER_SAMPLE_STEP, AV1_LOOP_FILTER_REACH, Alternate, Av1Backend, BlockSettings,
     DEFAULT_PARAMS, FRAME_IDS_PARAM, FULL_SPECTRUM_LOG2, MAX_NEAR_INDEX, MIN_BLOCK_LOG2,
-    MIN_RECT_NODE_LOG2, MV_EIGHTHS_LOG2, QINDEX_MAX, QuantizerMode, RATE_MODEL, SEGMENT_QP_LOG2,
+    MIN_RECT_NODE_LOG2, MV_EIGHTHS_LOG2, QINDEX_MAX, QuantizerMode, SEGMENT_QP_LOG2,
     SEGMENT_QP_PARAM, SUPERBLOCK_LOG2, SUPERBLOCK_PARAMS, Scratch, TxMode,
     check_quantizer_and_block, coded_picture_size, configured_frame_ids, configured_superres,
     final_cost, local_warp, node_trial, to_av1_mv, to_engine_mv, valid_av1_mv,
@@ -45,24 +45,60 @@ use crate::restoration::FrameRestoration;
 use crate::segment_id::MAX_SEGMENTS;
 use crate::superres::{Superres, downscaled_width};
 use crate::tables::{AC_QLOOKUP, DC_PRED, Partition, UV_DC_PRED, coeff_cdf_q_ctx};
-use crate::transform::TxSize;
 use crate::tx_partition::TxfmContexts;
-use crate::tx_type::intra_luma_type_count;
 use crate::{loopfilter, mvcoding};
 use nc_common::{BitWriter, Picture, PlaneIndex};
 use nc_dsp::{Av1TxType, CdefSource, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{
-    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
-    FrameReferences, GateParams, IntraChoice, IntraStage, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
-    PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter, SearchEvidence,
-    ShapeSet, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest, TrellisSettings,
-    copy_zero_vector_prediction,
+    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FilterWork,
+    FramePlan, FrameReferences, GateParams, MAX_REFERENCE_SLOTS, Mv, PartitionShape,
+    PredictionMode, QuantParams, ReferenceChoice, RowFilter, ShapeSet, SlotMask, SpatialConfig,
+    SpatialLayerFrame, TrellisSettings,
 };
 use std::rc::Rc;
 
 impl CodecBackend for Av1Backend {
+    // AV1's temporal unit is its pictures' OBUs, nothing added.
+    fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {
+        0
+    }
+
     type LeafChoices = Av1LeafChoices;
+
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Provided;
+    const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "compound prediction pairs two distinct references (AV1 §5.11.25 read_ref_frames)",
+    );
+    /// Not implemented: the lookup from the codec's own block record is on
+    /// `work/fastpath-5` (8e2afde68), off because the refined evidence costs more
+    /// than it saves at the large-block codecs' fast rungs (`frame_cost`,
+    /// 2026-12-05); the early skip test decides here.
+    const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: the coded-copy lookup (work/fastpath-5); the early skip test decides",
+    );
+    const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Provided;
+
+    // Answers that are this codec's syntax facts (no trait defaults:
+    // codec-hook-inventory-2026-12-04.md).
+    /// Any offset per superblock (`delta_q_abs`, AV1 §5.11.37); segment QP is `block_qp_grid`'s.
+    const BLOCK_QP_OFFSETS: usize = usize::MAX;
+    /// No state crosses a resolution change: the new key frame resets every reference (AV1 §7.20).
+    fn continue_from(&mut self, _previous: &Self) {}
+    /// Coding a superblock reads only the neighbours intra prediction reads.
+    fn source_reach(&self) -> nc_encoder::SourceReach {
+        nc_encoder::SourceReach::DEFAULT
+    }
+    /// Every leaf size up to the superblock has a transform.
+    fn max_leaf_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// Intra inside an inter-frame leaf takes one direction per leaf.
+    fn intra_estimate_log2(&self) -> u8 {
+        nc_encoder::WHOLE_LEAF_INTRA_ESTIMATE_LOG2
+    }
+    /// Not implemented: refinement seeds from the DRL past NEAREST/NEAR (codec-hook-inventory-2026-12-04.md).
+    fn mv_seeds(&mut self, _block: &nc_encoder::Block, _out: &mut Vec<nc_encoder::Mv>) {}
 
     fn coded_leaf_choices(&self) -> Option<Av1LeafChoices> {
         Some(self.leaf_choices.coded())
@@ -133,8 +169,6 @@ impl CodecBackend for Av1Backend {
     const INTRA_REFRESH: bool = true;
 
     const NODE_TRIALS: bool = true;
-
-    const RECTANGULAR_LEAVES: bool = true;
 
     /// Key frames' `PARTITION_HORZ` / `VERT` (`av1.key_rect_partitions`),
     /// on nodes of 16x16 to 64x64 inside the picture: their halves are at
@@ -230,6 +264,12 @@ impl CodecBackend for Av1Backend {
     /// frame references a higher layer.
     const SECOND_REFERENCE_WITH_LAYERS: bool = true;
 
+    /// Inter frames load the CDFs of the slot `primary_ref_frame` names
+    /// (§5.9.2, `load_cdfs`) and every refreshed slot saves the frame's
+    /// (§7.20): the chain's slot is one more `ref_frame_idx` entry
+    /// (`obu.rs` `CONTEXT_REF`) and `refresh_frame_flags` bit.
+    const CONTEXT_CHAIN: bool = true;
+
     // Slots are named by index, without order hints (`enable_order_hint`
     // 0, obu.rs); frame ids, when coded, are sized to cover this reach
     // (`configured_frame_ids`).
@@ -260,7 +300,7 @@ impl CodecBackend for Av1Backend {
         ("structure.secondary_min_depth", 0.0),
         ("refs.second_full", 1.0),
         ("rate.cadence_period", 8.0),
-        ("rate.cadence_base_boost", 4.0),
+        ("rate.cadence_base_boost", 5.6),
         ("rate.cadence_startup_period", 0.0),
     ];
 
@@ -315,7 +355,8 @@ impl CodecBackend for Av1Backend {
                 index_bits: 1,
             },
             cdef_pass: None,
-            cdef_search_evidence: None,
+            picture_use: nc_encoder::PictureUse::KEPT,
+            filter_work: FilterWork::Samples,
             cdef_outcome: nc_encoder::OutcomeTracker::default(),
             noise_sigma: 0.0,
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
@@ -328,7 +369,7 @@ impl CodecBackend for Av1Backend {
             leaf_choices: LeafChoiceSlots::default(),
             encoder_info: None,
             max_bitrate_bps: None,
-            luma_copy: None,
+            kept_leaf: None,
             refresh: None,
             shave_min_zero_run: params.shave_min_zero_run.round() as usize,
             chroma_skip_sad_num: params.chroma_skip_sad_num.round() as u32,
@@ -342,14 +383,10 @@ impl CodecBackend for Av1Backend {
             final_scratch: final_cost::FinalScratch::default(),
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
-            chroma_trim: nc_encoder::RateTrim::chroma_from_params(&QuantParams::from_overrides(
-                &config.params,
-            )),
             alternate: None,
             filter_effort: FilterEffort::FULL,
             first_key_refine: false,
             gates: GateParams::from_overrides(&config.params),
-            intra_stage: IntraStage::from_overrides(&config.params),
             grain: GrainState::new(GrainParams::from_overrides(&config.params)),
             active_ref: ReferenceChoice::Primary,
             spatial: None,
@@ -563,12 +600,9 @@ impl CodecBackend for Av1Backend {
 
     /// Every reference names a slot (`ref_frame_idx`) and every frame its
     /// `refresh_frame_flags`, so the long-term slot needs nothing new.
-    fn enable_block_qp(&mut self) {
-        if self.segment_qp {
-            self.segments.enable();
-        } else {
-            self.delta_q.enable();
-        }
+    fn set_block_qp(&mut self, enabled: bool) {
+        self.segments.set_enabled(enabled && self.segment_qp);
+        self.delta_q.set_enabled(enabled && !self.segment_qp);
     }
 
     fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
@@ -689,9 +723,36 @@ impl CodecBackend for Av1Backend {
         Some(cost + self.lambda() * mode_bits)
     }
 
-    fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
-        // Also the vector of the engine's noise skip.
-        Some(Mv::ZERO)
+    /// None against a held reference, which predicts scaled, not from the
+    /// picture the engine tests and copies.
+    fn takes_static_skips(&self) -> bool {
+        self.held_reference().is_none()
+    }
+
+    /// A static skip is a block at the zero vector with no residual,
+    /// whatever the candidates are; also the engine's noise skip.
+    fn arm_skip(&mut self, block: &Block, _mv: Mv) -> bool {
+        self.still_skipped = Some((block.x, block.y));
+        true
+    }
+
+    /// With the regular filter, which an armed skip then codes
+    /// (`choose_interp_filter`). Not under the syntax stress test, which
+    /// draws its own filters, nor against a held reference, which predicts
+    /// scaled.
+    fn predict_at(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
+        recon: &mut Picture,
+    ) -> bool {
+        if self.random.is_some() || self.held_reference().is_some() {
+            return false;
+        }
+        self.predict_skip_planes(block, mv, reference, planes, recon);
+        true
     }
 
     fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
@@ -740,7 +801,7 @@ impl CodecBackend for Av1Backend {
 
     /// `NEARESTMV` (`final_cost.rs`): the winner walk keeps it, and the
     /// final decision stage sets it against the ranking's winner.
-    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+    fn skip_vector(&mut self, block: &Block, _after_run: usize) -> Option<Mv> {
         Some(self.nearest_vector(block))
     }
 
@@ -766,63 +827,29 @@ impl CodecBackend for Av1Backend {
             .flatten()
     }
 
-    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
-        self.psy_rd = psy;
-    }
-
     /// Random decisions bypass the pricing; a held reference predicts
     /// scaled, not from the picture the stage is given.
     fn prices_final_candidates(&self) -> bool {
         self.random.is_none() && self.held_reference().is_none()
     }
 
-    fn copied_reference(&self, block: &Block) -> bool {
-        // A held reference's prediction is not a copy of the engine's.
-        self.luma_copy == Some((block.x, block.y)) && self.held_reference().is_none()
+    fn kept_leaf(&self, block: &Block) -> nc_encoder::KeptLeaf {
+        self.kept_leaf
+            .filter(|kept| kept.at == (block.x, block.y))
+            .map_or_else(nc_encoder::KeptLeaf::default, |kept| kept.leaf)
     }
 
-    /// A static skip codes the zero vector whatever the candidates are.
-    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
-        true
+    /// A zero-vector luma copy that coded no luma transform tree
+    /// ([`super::KeptCoding::luma_tree`]: reuse's meaning, kept explicitly).
+    fn copied_reference(&self, block: &Block) -> bool {
+        self.kept_leaf
+            .filter(|kept| kept.at == (block.x, block.y))
+            .is_some_and(|kept| kept.leaf.zero_copy() && !kept.luma_tree)
     }
 
     /// The AC dead zones at the planned step (`Quantizers::zero_limits`).
     fn dead_zones(&self) -> Option<[f32; 2]> {
         Some([PlaneIndex::Y, PlaneIndex::U].map(|plane| self.zero_limits(plane).ac))
-    }
-
-    /// The dead zones' bounds. None against a held reference, which
-    /// predicts scaled, not from the picture the engine tests.
-    fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        self.held_reference()
-            .is_none()
-            .then(|| self.dead_zones())
-            .flatten()
-            .map(nc_encoder::static_test::sad_limits)
-    }
-
-    /// A block the engine's shared static test accepts
-    /// (`test.zero_residual`, `decision.static_skip`) is coded as the zero
-    /// vector with no residual; so is one the engine's noise skip passes
-    /// (`test.within_noise`).
-    fn try_static_skip(
-        &mut self,
-        block: &Block,
-        _source: &nc_common::Source<'_>,
-        reference: &Picture,
-        recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> Option<Mv> {
-        // A held reference predicts scaled, not the engine's proxy.
-        if self.held_reference().is_some() {
-            return None;
-        }
-        let accepted = test.within_noise || test.repeat || test.zero_residual == Some(true);
-        if accepted {
-            copy_zero_vector_prediction(&self.dsp, block, reference, recon);
-            self.still_skipped = Some((block.x, block.y));
-        }
-        accepted.then_some(Mv::ZERO)
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
@@ -911,17 +938,25 @@ impl CodecBackend for Av1Backend {
             + compound_inter_mode_bits(&self.cdfs, &stack, mvs)
     }
 
-    fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
-        self.refresh = window.cloned();
-    }
-
-    fn set_noise_sigma(&mut self, sigma: f32) {
-        self.noise_sigma = sigma;
+    fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
+        // Exhaustive (no `..`): a new field fails to compile until every
+        // backend takes it or states why not (codec-hook-inventory-2026-12-04.md).
+        let nc_encoder::FrameContext {
+            psy_rd,
+            filter_effort,
+            first_key_refine,
+            noise_sigma,
+            refresh,
+        } = context;
+        self.psy_rd = *psy_rd;
+        self.filter_effort = *filter_effort;
+        self.first_key_refine = *first_key_refine;
+        self.noise_sigma = *noise_sigma;
+        self.refresh.clone_from(refresh);
     }
 
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.gates = GateParams::from_overrides(params);
-        self.intra_stage = IntraStage::from_overrides(params);
         let params = Av1Params::from_overrides(params);
         // Everything `begin_frame` does not re-derive from `self.params`.
         self.shave_min_zero_run = params.shave_min_zero_run.round() as usize;
@@ -951,14 +986,6 @@ impl CodecBackend for Av1Backend {
         });
     }
 
-    fn set_filter_effort(&mut self, effort: FilterEffort) {
-        self.filter_effort = effort;
-    }
-
-    fn set_first_key_refine(&mut self, active: bool) {
-        self.first_key_refine = active;
-    }
-
     /// A metadata OBU of a private type after the first key frame's
     /// sequence header (`obu::encoder_info_metadata`).
     fn set_encoder_info(&mut self, payload: Option<Vec<u8>>) {
@@ -971,12 +998,10 @@ impl CodecBackend for Av1Backend {
         self.max_bitrate_bps = rate.map(|rate| rate.peak_bps);
     }
 
-    fn coded_skip_share(&self) -> Option<f32> {
-        Some(self.grids.mode_info.skip_share())
-    }
-
-    fn filter_search_evidence(&self) -> Option<SearchEvidence> {
-        self.cdef_search_evidence
+    /// The cells of the mode-info grid coded with `skip` (AV1 §5.11.11:
+    /// no residual in any plane).
+    fn coded_skip_share(&self) -> f32 {
+        self.grids.mode_info.skip_share()
     }
 
     fn use_light_params(&mut self, light: bool) {
@@ -993,7 +1018,7 @@ impl CodecBackend for Av1Backend {
     }
 
     fn rate_model(&self) -> nc_encoder::RateModel {
-        RATE_MODEL
+        super::RATE_MODEL
     }
 
     fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
@@ -1016,11 +1041,8 @@ impl CodecBackend for Av1Backend {
         self.scratch.cached_luma = None;
         self.scratch.planned_luma = None;
         self.scratch.key_tx_ranking = None;
-        // Per-block state keyed by position: nothing of the last frame's
-        // blocks may match this frame's.
-        self.scratch.key_luma_ranking = None;
         self.still_skipped = None;
-        self.luma_copy = None;
+        self.kept_leaf = None;
         self.last_coded = None;
         // Key frames start from the default CDFs; inter frames from those
         // `LAST_FRAME` saved (`load_cdfs`, AV1 §5.9.2). No block information
@@ -1072,14 +1094,20 @@ impl CodecBackend for Av1Backend {
                 );
             }
             FrameKind::Inter => {
-                let saved = self.slot_cdfs[plan.references.reference.slot]
+                // `load_cdfs(ref_frame_idx[primary_ref_frame])` (§5.9.2): the
+                // context chain's slot, else the primary reference's.
+                let slot = plan
+                    .references
+                    .context
+                    .load
+                    .map_or(plan.references.reference.slot, |link| link.slot);
+                let saved = self.slot_cdfs[slot]
                     .as_deref()
                     .expect("inter frames follow a key frame");
                 self.cdfs.as_mut().clone_from(saved);
             }
         }
         self.cdef_frame = self.cdef_frame_choice(plan.index, previous_was_key);
-        self.cdef_search_evidence = None;
         self.grids.cdef_slots.fill(None);
         self.restoration.frame = self.restoration_frame(plan);
         self.restoration.spans.clear();
@@ -1132,40 +1160,6 @@ impl CodecBackend for Av1Backend {
         );
     }
 
-    fn intra_alternatives(
-        &mut self,
-        block: &Block,
-        decision: &BlockDecision,
-        source: &nc_common::Source<'_>,
-        recon: &mut Picture,
-    ) -> IntraChoice {
-        self.scratch.key_luma_ranking = None;
-        if self.kind != FrameKind::Key || self.random.is_some() {
-            return IntraChoice::default();
-        }
-        let tx =
-            TxSize::new(block.log2_width, block.log2_height).expect("supported transform size");
-        let block_q_idx = self.block_qindex(decision.qp_offset);
-        self.use_block_qindex(block_q_idx);
-        let ranking = if tx.is_square() {
-            self.rank_key_luma(block, source, recon)
-        } else {
-            self.rank_rect_key_luma(block, source, recon)
-        };
-        let alternatives = ranking.len().saturating_sub(1).min(usize::from(u8::MAX)) as u8;
-        self.scratch.key_luma_ranking = Some((*block, ranking));
-        IntraChoice {
-            luma: alternatives,
-            transform: (intra_luma_type_count(tx) - 1) as u8,
-            ..IntraChoice::default()
-        }
-    }
-
-    fn intra_alternative_estimate(&self, rank: u8) -> Option<f32> {
-        let (_, ranking) = self.scratch.key_luma_ranking.as_ref()?;
-        Some(ranking.get(usize::from(rank))?.0)
-    }
-
     fn encode_block(
         &mut self,
         block: &Block,
@@ -1200,13 +1194,7 @@ impl CodecBackend for Av1Backend {
         }
         let coded = match inter {
             None => {
-                self.scratch.luma_tx_type = self.key_luma_tx_type(
-                    block,
-                    intra_mode,
-                    decision.intra.transform,
-                    source,
-                    recon,
-                );
+                self.scratch.luma_tx_type = self.key_luma_tx_type(block, intra_mode, source, recon);
                 CodedPrediction::Intra(intra_mode)
             }
             Some(_) if let Some(warped) = &warped => CodedPrediction::Warped(warped),
@@ -1260,6 +1248,14 @@ impl CodecBackend for Av1Backend {
         })
     }
 
+    /// Always called to filter: whether an unread picture's filters need
+    /// samples is known only once its CDEF choice is made
+    /// (`Av1Backend::frame_filter_work`).
+    fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> FilterWork {
+        self.picture_use = picture;
+        FilterWork::Samples
+    }
+
     fn filter_superblock_row(
         &mut self,
         source: &mut nc_common::SourceFetch<'_>,
@@ -1268,21 +1264,33 @@ impl CodecBackend for Av1Backend {
     ) {
         let band = row << SUPERBLOCK_LOG2..((row + 1) << SUPERBLOCK_LOG2).min(recon.height());
         let last = band.end == recon.height();
+        if row == 0 {
+            // Before the row is deblocked: in-row CDEF chooses from the
+            // source and earlier frames, never from this picture's samples
+            // (`band_cdef`), and its choice says whether an unseen picture
+            // needs any filtering.
+            self.cdef_pass = None;
+            if self.cdef_in_rows() {
+                let planes = self.cdef_planes();
+                self.cdef_pass = self.band_cdef(source, recon, planes);
+            }
+            self.filter_work = self.frame_filter_work();
+        }
+        if self.filter_work == FilterWork::SignalledOnly {
+            if last {
+                self.finish_filters(source, recon);
+            }
+            return;
+        }
         loopfilter::apply(
             &self.dsp,
             recon,
             &self.grids.mode_info,
-            self.loop_filter,
+            (self.loop_filter, self.deblocked_planes()),
             (self.grids.width, self.grids.height),
             band,
             &mut self.filter_scratch,
         );
-        if row == 0 {
-            self.cdef_pass = None;
-            if self.cdef_in_rows() {
-                self.cdef_pass = self.band_cdef(source, recon);
-            }
-        }
         if let Some(pass) = self.cdef_pass.as_mut() {
             let map = &self.grids.cdef_map;
             // The row above, and the last row itself once nothing follows.
@@ -1343,7 +1351,10 @@ impl CodecBackend for Av1Backend {
             references: SlotUse {
                 reference: refs.reference.slot as u8,
                 secondary: refs.secondary.map(|s| s.slot as u8),
-                refresh: refs.refresh.0,
+                // The context chain's save slot is refreshed too: §7.20
+                // stores the CDFs with the frame (`coded_refresh`).
+                refresh: refs.coded_refresh().0,
+                context: refs.context.load.map(|link| link.slot as u8),
             },
             film_grain: self.grain.as_ref().map(GrainState::syntax),
             superres_denom: self.superres.as_ref().map(Superres::denom),
@@ -1353,6 +1364,7 @@ impl CodecBackend for Av1Backend {
                     self.kind,
                     refs.reference.slot,
                     refs.secondary.map(|s| s.slot),
+                    refs.context.load.map(|link| link.slot),
                 )
             }),
         }
@@ -1426,10 +1438,11 @@ impl CodecBackend for Av1Backend {
         // saves none: the copy of the 35 KiB set was made and dropped (0.18 %
         // of AV1 veryfast's P-frame instructions with its three layers, x86
         // callgrind 2026-11-25; streams identical).
-        if refresh_all || !self.references.refresh.is_empty() {
+        let refreshed = self.references.coded_refresh();
+        if refresh_all || !refreshed.is_empty() {
             let saved = Rc::new(self.cdfs.saved());
             for (slot, cdfs) in self.slot_cdfs.iter_mut().enumerate() {
-                if refresh_all || self.references.refresh.contains(slot) {
+                if refresh_all || refreshed.contains(slot) {
                     *cdfs = Some(Rc::clone(&saved));
                 }
             }
@@ -1451,17 +1464,14 @@ impl CodecBackend for Av1Backend {
             return;
         }
         if let Some(grain) = &mut self.grain {
-            let (key, refresh) = (self.kind == FrameKind::Key, self.references.refresh);
+            let (key, refresh) = (self.kind == FrameKind::Key, refreshed);
             grain.commit(|slot| key || refresh.contains(slot));
         }
         let upscaled = self.superres.as_mut().map(Superres::commit);
-        self.store.commit(
-            self.kind == FrameKind::Key,
-            self.references.refresh,
-            upscaled.as_ref(),
-        );
+        self.store
+            .commit(self.kind == FrameKind::Key, refreshed, upscaled.as_ref());
         if let Some(ids) = &mut self.frame_ids {
-            ids.commit(self.kind == FrameKind::Key, self.references.refresh);
+            ids.commit(self.kind == FrameKind::Key, refreshed);
         }
         self.grids.committed_kind = self.kind;
     }

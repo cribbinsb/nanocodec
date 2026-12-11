@@ -117,6 +117,12 @@ impl Av1Backend {
         f64::from(self.params.keyframe_step_permille) / KEY_STEP_SCALE_DENOMINATOR
     }
 
+    /// The trellis inputs of the transform block covering `block` in
+    /// `plane`, or `None` while `quant.trellis` is off. `fills_block` is
+    /// false for the leaves of a luma transform tree: their `all_zero`
+    /// context then reads the neighbour contexts as they stand, before the
+    /// earlier leaves of the same tree have written theirs (an
+    /// approximation of the coded-block flag's price only).
     pub(super) fn trellis_block(
         &self,
         block: &Block,
@@ -150,7 +156,7 @@ impl Av1Backend {
             lambda: self.lambda()
                 * settings.lambda_scale_for(self.kind == FrameKind::Key)
                 * plane_scale,
-            max_states: settings.states_for(self.kind == FrameKind::Key),
+            max_states: settings.max_states,
             csf_tilt: settings.csf_tilt,
             plane: plane_type,
             syntax: match prediction {
@@ -274,18 +280,14 @@ impl Av1Backend {
         let ctx = TxbContext::derive(PlaneType::Luma, true, above_ctx, left_ctx);
         let levels = &self.scratch.levels[0][..tx.coded_area()];
         let coefficient_bits = distortion.coefficient_bits.unwrap_or_else(|| {
-            if self.params.coeff_rate_linear >= 0.5 {
-                self.cdfs.coeff.eob_linear_bits(tx, ctx, luma.eob)
-            } else {
-                self.cdfs.coeff.cost(
-                    tx,
-                    PlaneType::Luma,
-                    TypeSyntax::Inter,
-                    ctx,
-                    levels,
-                    luma.eob,
-                ) - self.cdfs.coeff.uncoded_bits(tx, ctx)
-            }
+            self.cdfs.coeff.cost(
+                tx,
+                PlaneType::Luma,
+                TypeSyntax::Inter,
+                ctx,
+                levels,
+                luma.eob,
+            ) - self.cdfs.coeff.uncoded_bits(tx, ctx)
         });
         let lambda = self.lambda();
         let area = (block.size() * block.size()) as f32;

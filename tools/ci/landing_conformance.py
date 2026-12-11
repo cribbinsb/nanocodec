@@ -36,6 +36,16 @@ both standard decoders and our own (nceval.conformance.gate_stream):
              frames (keys under a starved budget) over a source that
              freezes for FREEZE_FRAMES frames (frame holds)
     layers   three temporal layers in CBR, keys interrupting the mini-GOPs
+    layerssecond  `layers` with fixed L1T3 and the second reference on every frame
+             (`refs.second` 1), medium, in the codecs that keep it beside temporal
+             layers (`CodecBackend::SECOND_REFERENCE_WITH_LAYERS`): T1 and T2 frames
+             predict from the base layer's high-quality frame (the `layers` case
+             already carries the unified plan where a preset has it on)
+    contextchain2, contextchain3  fixed L1T2 / L1T3 with the upper layers'
+             entropy-context chain restarting every section (`layers.context_chain`
+             1), medium, in the codecs that carry it (AV1): each top-layer picture
+             loads the CDFs the previous one saved in a spare slot; every operating
+             point (the base layer alone included) decodes as before
     refresh  intra refresh instead of periodic keys, in CBR (not VP9/AV2)
     large    `main` on a few 720-line frames (largest blocks, long vectors)
     farqp    fixed quantizer, one key, on a generated fixed-camera picture over
@@ -237,6 +247,12 @@ OFF_TOOL_ARMS = {
 NO_INTRA_REFRESH = (Codec.VP9, Codec.AV2)
 # Codecs with adaptive resolution (scaled references; docs/handoff/adaptive-resolution.md).
 ADAPTIVE_RESOLUTION_CODECS = (Codec.AV1,)
+# Codecs that keep the second reference beside temporal layers
+# (`CodecBackend::SECOND_REFERENCE_WITH_LAYERS`); the others refuse `refs.second`
+# 1 there. docs/analysis/second-reference-beside-layers-2026-12-04.md.
+SECOND_REFERENCE_WITH_LAYERS_CODECS = (Codec.H264, Codec.HEVC, Codec.AV1, Codec.VP9, Codec.AV2)
+# Codecs carrying the upper layers' entropy-context chain (`CodecBackend::CONTEXT_CHAIN`).
+CONTEXT_CHAIN_CODECS = (Codec.AV1,)
 # Switch case: the starved rate, and the frame from which a rate rise lets the
 # high-quality frame after the switch (the cadence's base frame SWITCH_RISE_FRAME
 # + 7 at the start-up period of 8) code detail.
@@ -322,6 +338,14 @@ class Case:
                      "--scalability", "L1T2", "--param", "layers.adaptive=0"],
             "l1t3": ["--bitrate", kbps(MID_BPP), "--intra-period", str(LAYER_KEY_PERIOD),
                      "--scalability", "L1T3", "--param", "layers.adaptive=0"],
+            "layerssecond": ["--bitrate", kbps(MID_BPP), "--intra-period", str(LAYER_KEY_PERIOD),
+                             "--temporal-layers", "3", "--param", "layers.adaptive=0",
+                             "--param", "refs.second=1"],
+            **{f"contextchain{layers}": ["--bitrate", kbps(MID_BPP), "--intra-period",
+                                         str(LAYER_KEY_PERIOD), "--temporal-layers", str(layers),
+                                         "--param", "layers.adaptive=0",
+                                         "--param", "layers.context_chain=1"]
+               for layers in (2, 3)},
             "refresh": ["--bitrate", kbps(MID_BPP), "--intra-refresh", str(REFRESH_PERIOD)],
             "timed": ["--bitrate", kbps(MID_BPP), "--intra-period", str(TIMED_KEY_PERIOD),
                       "--temporal-layers", "3"],
@@ -382,6 +406,10 @@ def cases(codecs: list[Codec]) -> list[Case]:
             for kind in kinds
             if not (kind == "refresh" and codec in NO_INTRA_REFRESH)]
     base += [Case(codec, MEDIUM, "timed") for codec in codecs]
+    base += [Case(codec, MEDIUM, "layerssecond") for codec in codecs
+             if codec in SECOND_REFERENCE_WITH_LAYERS_CODECS]
+    base += [Case(codec, MEDIUM, f"contextchain{layers}") for codec in codecs
+             if codec in CONTEXT_CHAIN_CODECS for layers in (2, 3)]
     base += [Case(codec, MEDIUM, kind) for kind, (codec, _) in OFF_TOOL_ARMS.items()
              if codec in codecs]
     base += [Case(codec, preset, "switch") for codec in codecs

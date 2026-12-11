@@ -9,6 +9,8 @@ the decision rule can be chosen (docs/PROCEDURES.md "CPU A/B on rented cores").
 
 ## Method
 
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
 - **Calibration set.** 62 rung A/Bs recorded on the Jetson on 2026-11-21 (jperf, min of 3
   rounds, cycles and instructions per clip), six changes:
   - `exact`: the exact analysis commits, 87fe15c9 to da273f66 (14 rungs).

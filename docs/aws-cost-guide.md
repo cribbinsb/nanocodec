@@ -17,6 +17,12 @@ The tool is read-only. It prints today's spot price for each candidate in eu-nor
 in the spill regions, the free spot quota, and the estimate for N boxes for H hours. It
 then names the pick.
 
+**2026-12-09:** `tools/dev/aws_measure.py`, `aws_warm.py`, `aws_timing.py`,
+`aws_heldout_chart.py`, `heldout_fleet.py` and the GPU encode rounds of `nceval.gpuscore` were
+removed with the reconstruction-scoring path. Dev measurement is `nceval.quick` (devscreen's
+pools and the local screen) and the benchmark's `tools/bench/fleet.py`; rows and measurements
+below that name the removed tools are kept as the record of what was measured.
+
 ## Rules (every agent, every tool)
 
 1. **The cheapest machine that works (owner, 2026-11-24).** Never x86 where AWS Arm is
@@ -61,13 +67,9 @@ then names the pick.
 
 | Path | Default | x86 required? Why |
 |---|---|---|
-| aws_measure screen / quick / levels (final-check), aws_warm | **Arm** (`--arch auto`, 7c2cf813a); x86 when a build is dirty or no c8g box launches | - |
-| aws_measure fixedqp gap | x86 | **Required:** reference encoders' quality builds are x86 (`nceval.config.QUALITY_MACHINE`, BP) |
-| aws_measure tune | x86 (per study) | **Required per study:** its callgrind CPU objective counts the x86 kernels and a study is pinned to its family. A new study may start on Arm |
-| aws_measure rc_oracle, arm_oracle | x86 | Not required: they code our encoder only. Move them after an Arm parity run |
 | tools/bench/fleet.py score | **Arm** (c8g.8xlarge; x86 fallback after 10 min without capacity: 10e0c027b) | - |
-| tools/bench/fleet.py packed encodes, aws_heldout_chart, heldout_fleet | x86 | **Required:** the benchmark's and charts' reference encoders run their x86 quality builds (BP) |
-| aws_cpu_ab, benchmark timing, aws_timing, fixedqp_timing | both families | **By definition:** the CPU is what is measured |
+| tools/bench/fleet.py packed encodes | x86 | **Required:** the benchmark's reference encoders run their x86 quality builds (BP) |
+| aws_cpu_ab, benchmark timing | both families | **By definition:** the CPU is what is measured |
 | nc_remote build box | x86 (c6i / c7i .24xlarge) | **Partly.** Proposal under "Build box" |
 | aws_ctc | x86 | Not required: the HM / VVenC encoders have no aarch64 build yet (rare use) |
 | eval/distill/box_run | x86 (r7i / m7i / c6a; c7a dropped) | Not required: torch-CPU, lightgbm and sklearn run on arm64 (r8g / m7g, cheaper), not yet tried |
@@ -443,7 +445,8 @@ before every batch.
   NEUTRAL on both.
 - **NVDEC for the source decode was tried and not used:** identical frames on 11 pool clips
   (H.264), but no less CPU (0.5-1.2 against 0.2-1.2 CPU-s a 150-frame window): the cost is
-  moving raw frames, not decoding. A clip window's points in flight share one decode instead.
+  moving raw frames, not decoding. (That was the copy-back form. Decoding stored streams to
+  device memory inside the scorer does pay: docs/handoff/vmafx-gpu.md "GPU decode".) A clip window's points in flight share one decode instead.
 - **Equality, the same 164 points on both paths:** streams, VMAF v1 and PSNR identical; MS-SSIM
   within 3.4e-6. Quick L1 J -3.408837 (GPU) against -3.408841 (CPU), 3.8e-6 pp; probe mean
   3.2e-5 pp (the 900-frame share 6.2e-5, one clip 3.1e-4); decision CONTINUE on both. The

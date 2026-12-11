@@ -7,29 +7,41 @@ use super::picture_coding::bit_count;
 use super::staging::Padding;
 use super::staging::{visible_luma, visible_source_luma};
 use super::{EncodedFrame, FrameDecision, FrameMetadata, FrameStart, FrameTools};
+use crate::aq::BlockAq;
 use crate::backend::CodecBackend;
 use crate::backend::{FramePlan, FrameType};
+use crate::decision::PRE_ANALYSIS_BLOCK_LOG2;
 use crate::filter_outcome::OutcomeRole;
 use crate::frame_role::FrameRole;
 use crate::inheritance::Tier;
+use crate::labels::CellLabel;
 use crate::layer::LayerPosition;
 use crate::partition::Block;
 use crate::partition_plan::{Partition, Planner};
 use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
+use crate::rate_control::RateMisprediction;
 
+use crate::block_error::luma_mse;
+use crate::rate_control::block_terms::reuse::{CodedFrame, SceneChange};
 use crate::references::ReferencePool;
-use crate::refinement_gain::luma_mse;
-use crate::reuse::CodedFrame;
+use crate::reuse::PictureErrors;
 use crate::second_reference::SecondReference;
 use crate::structure::FrameReferences;
 use crate::threshold_control::{FrameEvidence, Tool};
 use crate::timeline::FrameTime;
 use nc_analysis::FrameAnalysis;
 use nc_analysis::MotionAnalysis;
+use nc_analysis::link::SlotMask;
 use nc_analysis::motion::SbSearch;
-use nc_common::{Picture, SourceFetch};
+use nc_common::{Picture, PlaneIndex, PlaneView, SourceFetch};
 
 impl<B: CodecBackend> Encoder<B> {
+    /// The frame just coded's gross rate misprediction, if rate control
+    /// flagged one ([`FrameMetadata::rate_misprediction`]).
+    pub(super) fn last_misprediction(&self) -> Option<RateMisprediction> {
+        self.plugged_last_misprediction()
+    }
+
     /// Frame-end measurements of the coded frame: the unit committed, what
     /// its decisions and quality tell the adaptive tools (a repeat frame
     /// keeps the last coded frame's), rate control and receiver feedback, and
@@ -39,7 +51,7 @@ impl<B: CodecBackend> Encoder<B> {
         (start, decision, tools, reuse_frame): (&FrameStart, &FrameDecision, &FrameTools, bool),
         (plan, data): (&FramePlan, &[u8]),
         analysis: Option<&FrameAnalysis>,
-        (stream_input, coded_source, recon): (Option<&Picture>, &mut SourceFetch<'_>, &Picture),
+        (stream_luma, coded_source, recon): (&PlaneView<'_>, &mut SourceFetch<'_>, &Picture),
     ) {
         let index = start.index;
         let FrameDecision {
@@ -48,7 +60,7 @@ impl<B: CodecBackend> Encoder<B> {
             references,
             ..
         } = *decision;
-        let motion = analysis.and_then(|a| a.motion.as_ref());
+        let motion = analysis.and_then(|a| a.motion());
         self.backend.commit_frame();
         if let Some(control) = self.in_frame.as_mut() {
             control.commit();
@@ -73,10 +85,76 @@ impl<B: CodecBackend> Encoder<B> {
             plan.quantizer,
             analysis,
             (&mut *coded_source, recon),
-            data,
+        );
+        // A key replaces every slot (`structure.rs`).
+        let refresh = if key {
+            SlotMask::ALL
+        } else {
+            references.refresh
+        };
+        let base_inter = !key && references.position.layer == 0;
+        self.note_plugged_coded_references(index, key, &references);
+        // The kept errors are lent only where the reconstruction is the
+        // finished picture: an unread disposable picture may be left
+        // unfiltered (`PictureUse::read`), and its scratch copy is not what a
+        // decoder outputs (pre-review of the 2026-12-09 stack, finding 4).
+        let finished = self.frame_picture_use.read;
+        self.plugged_kept(
+            (bit_count(data), plan.quantizer),
+            (refresh, base_inter),
+            analysis,
+            finished.then_some((&mut *coded_source, recon)),
         );
         if frame_type == FrameType::Inter && !self.repeating {
-            self.gather_resolution_evidence(stream_input, coded_source, recon);
+            self.gather_resolution_evidence(stream_luma, coded_source, recon);
+        }
+        self.record_label_cells(analysis);
+    }
+
+    /// The label dump's cells of the frame just finished (`labels::CellLabel`,
+    /// with `LabelConfig::cells`): the reuse term's and layer propagation's
+    /// state after the frame, and the still map's run.
+    fn record_label_cells(&mut self, analysis: Option<&FrameAnalysis>) {
+        if !self.labels.as_ref().is_some_and(|l| l.config.cells) {
+            return;
+        }
+        let Some(analysis) = analysis else {
+            return;
+        };
+        let pre = analysis.pre();
+        let (cols, rows) = (pre.cols(), pre.rows());
+        // Scene: how long each cell's source has been still.
+        let still = analysis.scene().still();
+        // Residual: each cell's zero-vector SAD against the reference.
+        let zeros = analysis.residual();
+        let reuse = self.layer.reuse.as_ref();
+        let propagation = self.layer.aq.as_ref().and_then(BlockAq::propagation_state);
+        let nan = f32::NAN;
+        let at = |values: Option<&[f32]>, cell: usize| {
+            values.and_then(|v| v.get(cell)).copied().unwrap_or(nan)
+        };
+        let cells = (0..cols * rows)
+            .map(|cell| {
+                let (col, row) = (cell % cols, cell / cols);
+                let (forecast, measured, frames) = propagation.unwrap_or((None, None, 0));
+                CellLabel {
+                    x: (col << PRE_ANALYSIS_BLOCK_LOG2) as u32,
+                    y: (row << PRE_ANALYSIS_BLOCK_LOG2) as u32,
+                    reuse: reuse.and_then(|r| r.cell_state(cell)).unwrap_or([nan; 8]),
+                    propagation: [
+                        at(forecast, cell),
+                        at(measured, cell),
+                        propagation.map_or(nan, |_| frames as f32),
+                    ],
+                    still: [
+                        still.map_or(nan, |s| f32::from(*s.static_runs.get(col, row))),
+                        zeros.zero_sad(cell).map_or(nan, |sad| sad.luma() as f32),
+                    ],
+                }
+            })
+            .collect();
+        if let Some(labeller) = self.labels.as_mut() {
+            labeller.record_cells(cells);
         }
     }
 
@@ -90,9 +168,14 @@ impl<B: CodecBackend> Encoder<B> {
         decision: &FrameDecision,
     ) {
         pool.finish(decision.references.refresh, self.backend.row_filter());
-        self.reference_errors
-            .refreshed(self.layer.analyzer.as_mut(), decision.references.refresh);
-        self.recon.refreshed(decision.references.refresh);
+        let refresh = decision.references.refresh;
+        if let Some(analyzer) = self.layer.analyzer.as_mut() {
+            if self.repeating {
+                analyzer.repeat_refreshed(refresh, decision.references.reference.slot);
+            } else {
+                analyzer.reconstruction_refreshed(refresh);
+            }
+        }
         if let Some(p) = padding.as_mut() {
             p.reconstructed();
         }
@@ -123,11 +206,9 @@ impl<B: CodecBackend> Encoder<B> {
             second.finish_usage();
         }
         self.previous_skip_share = crate::filter_effort::reads_skip_share(&self.filter_params)
-            .then(|| self.backend.coded_skip_share())
-            .flatten();
+            .then(|| self.backend.coded_skip_share());
         let relative_quantizer = self.backend.relative_quantizer();
         self.last_relative_quantizer = Some(relative_quantizer);
-        self.structure.observe_quantizer(relative_quantizer);
         if !key
             && let Some(motion) = motion
             && self.decision_scratch.evidence.gathers(Tool::Motion)
@@ -135,11 +216,7 @@ impl<B: CodecBackend> Encoder<B> {
             record_motion_evidence(motion, &mut self.decision_scratch.evidence);
         }
         if let (Some(control), false) = (self.threshold_control.as_mut(), key) {
-            control.observe(
-                role,
-                &self.decision_scratch.evidence,
-                self.backend.filter_search_evidence(),
-            );
+            control.observe(role, &self.decision_scratch.evidence);
         }
     }
 
@@ -152,15 +229,15 @@ impl<B: CodecBackend> Encoder<B> {
         quantizer: u32,
         analysis: Option<&nc_analysis::FrameAnalysis>,
         (coded_source, recon): (&mut SourceFetch<'_>, &Picture),
-        data: &[u8],
     ) {
         // Frames coded coarser by design (upper layers, cadence) do not
         // set the quality a hold compares with.
         let high_quality = self.is_high_quality(index, position);
+        // A base-layer frame the controller codes like the ones around it.
+        let base_layer = self.plugged_unboosted_base_layer();
         if (key || high_quality) && !self.repeating {
             self.layer.last_quantizer = quantizer;
         }
-        self.recon.coded(key, position.layer, quantizer);
         // Measured during coding where the row filter settled its lines
         // (`row_filter.rs`), else here.
         let measured = self.coded_luma_mse.take();
@@ -170,12 +247,15 @@ impl<B: CodecBackend> Encoder<B> {
                 luma_mse(&self.dsp, coded_source, recon, width, height)
             })
         });
+        self.note_plugged_luma_mse(mse.or(measured));
         let realised_offset = self.realised_block_offset();
         let repeating = self.repeating;
         let inheriting = self.layer.inheritance.as_mut().filter(|_| !repeating);
         if let (Some(inheritance), Some(mse)) = (inheriting, mse) {
             let tier = if key {
                 Tier::Key
+            } else if base_layer {
+                Tier::BaseLayer
             } else if high_quality {
                 Tier::HighQuality
             } else {
@@ -198,29 +278,32 @@ impl<B: CodecBackend> Encoder<B> {
                 sample_step: self.quantizer_steps
                     [(quantizer as usize).min(self.quantizer_steps.len() - 1)]
                     * self.backend.rate_model().sample_step_scale,
-                pre: analysis.map(|a| &a.pre),
-                still: analysis.map(|a| &a.still),
+                scene: analysis.map(|a| a.pre() as &dyn SceneChange),
+                // Scene: which blocks have been still for several frames?
+                runs: analysis
+                    .and_then(|a| a.scene().still())
+                    .map(|still| (still.static_runs.cells(), still.runs.cells())),
             };
             let size = (self.layer.width, self.layer.height);
-            term.observe(&self.dsp, (coded_source, recon), size, coded);
+            let blocks = self.layer.coded_blocks.iter().map(crate::reuse::record);
+            let mut errors = PictureErrors {
+                dsp: &self.dsp,
+                source: coded_source,
+                recon: recon.plane(PlaneIndex::Y).view(),
+            };
+            term.observe(&mut errors, size, coded, blocks);
         }
-        if let (Some(controller), true) = (self.layer.rate_control.as_mut(), self.repeating) {
-            controller.repeat_frame(bit_count(data));
-        } else if let Some(controller) = self.layer.rate_control.as_mut() {
-            if let Some(realised) = realised_offset {
-                controller.set_realised_block_offset(realised);
-            }
-            if let Some(hold) = self.hold.as_mut() {
-                let budget = controller.inter_frame_budget().max(1.);
-                hold.coded(bit_count(data) as f64 / budget, controller.inter_level());
-            }
-            controller.feedback(bit_count(data));
-            let area = (self.layer.width * self.layer.height).max(1);
-            controller.observe_noise_skip(self.layer.noise_skipped_area as f64 / area as f64);
-            if let Some(mse) = mse.filter(|_| controller.wants_distortion()) {
-                controller.observe_distortion(mse);
-            }
+        if let Some(aq) = self.layer.aq.as_mut() {
+            aq.observe_layer(index, &self.layer.coded_blocks);
         }
+        // A repeat frame on a base place, or a duplicate inside motion, takes
+        // no QP cadence place: the next frame takes the place it fell on.
+        if self.passes_cadence_place {
+            self.layer.cadence_origin += 1;
+        }
+        let area = (self.layer.width * self.layer.height).max(1);
+        let noise_skipped = self.layer.noise_skipped_area as f64 / area as f64;
+        self.note_plugged_noise_skip((!self.repeating).then_some(noise_skipped));
         self.layer.noise_skipped_area = 0;
     }
 
@@ -238,7 +321,7 @@ impl<B: CodecBackend> Encoder<B> {
             .second
             .as_ref()
             .is_some_and(SecondReference::rearms)
-            || !(key || self.is_high_quality(index, references.position))
+            || !(key || self.holds_second_reference(index, references.position))
         {
             return;
         }
@@ -254,12 +337,12 @@ impl<B: CodecBackend> Encoder<B> {
     }
 }
 
-/// The coded frame's unit and metadata.
+/// The coded frame's unit and metadata (`repeat`: it is a repeat frame).
 pub(super) fn coded_frame(
     data: Vec<u8>,
     plan: &FramePlan,
-    decision: &FrameDecision,
-    time: FrameTime,
+    (decision, repeat): (&FrameDecision, bool),
+    (time, rate_misprediction): (FrameTime, Option<RateMisprediction>),
 ) -> EncodedFrame {
     EncodedFrame {
         data,
@@ -270,8 +353,11 @@ pub(super) fn coded_frame(
             timestamp_us: time.timestamp_us,
             dropped: false,
             held: false,
+            repeat,
             quantizer: plan.quantizer,
             references: decision.referenced,
+            context_saved: decision.references.context.save.is_some(),
+            rate_misprediction,
         },
         layers: Vec::new(),
     }
@@ -279,24 +365,33 @@ pub(super) fn coded_frame(
 
 /// The motion search's band evidence (`threshold_control.rs`, `adapt.motion`):
 /// each superblock that searched past its one-position exit is a run when the
-/// zero-vector SAD per sample the gates judged was just above that exit, and a
-/// win when its best 64x64 prediction saves at least [`MOTION_WIN_SHARE`] of
-/// the zero vector's SAD, which the exit would have kept. The exit is the one
+/// zero-vector level SAD per level sample the gates judged was just above that
+/// exit, and a win when its best 64x64 prediction saves at least
+/// [`MOTION_WIN_SHARE`] of the zero vector's SAD against the reconstruction,
+/// which the exit would have kept. The exit is the one
 /// the superblock was judged against ([`SbStats::one_position_gate`]): with
 /// the zero-gate shifts (H.264, HEVC, VVC) it differs per superblock from the
 /// configured one.
 ///
 /// [`SbStats::one_position_gate`]: nc_analysis::motion::SbStats::one_position_gate
 pub(super) fn record_motion_evidence(motion: &MotionAnalysis, evidence: &mut FrameEvidence) {
-    for stats in motion.sb.cells() {
+    // Residual: each superblock's search path and gate evidence.
+    let Some(sb) = motion.residual().superblocks() else {
+        return;
+    };
+    for stats in sb.cells() {
         if matches!(stats.search, SbSearch::Static | SbSearch::OnePosition) {
             continue;
         }
-        let zero = stats.zz_sad as f32;
-        let best = stats.me_dist[ME_DIST_64X64] as f32;
+        // An SB whose scene change is unknown judged no gate.
+        let Some(gated) = stats.gated_per_sample else {
+            continue;
+        };
+        let zero = stats.zz_sad().luma() as f32;
+        let best = stats.me_dist()[ME_DIST_64X64].luma() as f32;
         evidence.record_above(
             Tool::Motion,
-            stats.gated_per_pixel,
+            gated,
             stats.one_position_gate,
             best < zero * (1.0 - MOTION_WIN_SHARE),
         );

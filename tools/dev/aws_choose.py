@@ -30,7 +30,7 @@ from aws_session import (GP3_USD_PER_GB_MONTH, HOURS_PER_MONTH,  # noqa: E402
 
 HOME_REGION = "eu-north-1"
 #: A spill region is worth naming only within this factor of the home price per vCPU
-#: (aws_warm drains boxes above 1.5x for the same reason).
+#: (warm pools drained boxes above 1.5x for the same reason).
 SPILL_PRICE_FACTOR = 1.5
 DEFAULT_ROOT_GB = 16
 
@@ -50,7 +50,7 @@ WORKLOADS = {
     "packed": Workload(("c7i.24xlarge", "c6i.24xlarge"),
                        "untimed packed encodes and CPU metric scoring (x86 tools)"),
     "packed-arm": Workload(("c8g.8xlarge", "c8g.16xlarge"),
-                           "packed encodes and scoring on Graviton4 (aws_measure --arch aarch64)"),
+                           "packed encodes and scoring on Graviton4 (fleet.py score, devpool)"),
     "build": Workload(("c7i.24xlarge", "c6i.24xlarge"),
                       "the build box (nc-remote): x86, many concurrent jobs"),
     "build-arm": Workload(("c8g.8xlarge",),

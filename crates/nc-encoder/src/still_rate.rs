@@ -1,4 +1,4 @@
-//! Rate control's part of still-scene coding (`RateController::still`):
+//! Rate control's part of still-scene coding (`LevelEngine::still`):
 //! the quiet run-up to a scheduled key, the held key of a still scene and
 //! the key-period ceiling. The refinement loan that once lived here
 //! (`rate.refine`) failed its screens and was removed (2026-11-15,

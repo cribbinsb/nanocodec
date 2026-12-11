@@ -90,15 +90,6 @@ def test_split_rate_keeps_the_total():
         assert abs(base - total * svcbase.BASE_RATE_SHARE) <= 0.5
 
 
-
-
-def test_is_spatial_reads_the_layers_param():
-    assert svcbase.is_spatial(["--param", "spatial.layers=2"])
-    assert svcbase.is_spatial(["--param", "spatial.layers=2.0", "--param", "quant.trellis=0"])
-    assert not svcbase.is_spatial(["--param", "spatial.layers=1"])
-    assert not svcbase.is_spatial(["--param", "quant.trellis=0"])
-
-
 def test_base_size_rounds_up_to_even_as_the_encoder():
     from nceval.clips import Clip
     clip = lambda w, h: Clip(name="c", yuv=Path("c.yuv"), width=w, height=h, fps=30.0,  # noqa: E731

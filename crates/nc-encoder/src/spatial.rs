@@ -1,7 +1,8 @@
-//! Spatial scalability (`spatial.*`): scheduling, reference-slot allocation,
-//! operating-point descriptors and CBR rate splitting for two- and three-layer
-//! spatial SVC streams (`spatial_id = 0..layers`, `AV1 §5.3.3`, `§5.5.1`,
-//! `§6.4.1`, `§7.11.3.3`, `§7.18`, `§7.20`).
+//! Spatial scalability (`spatial.*`): scheduling, reference-slot allocation
+//! and operating-point descriptors for two- and three-layer spatial SVC
+//! streams (`spatial_id = 0..layers`, `AV1 §5.3.3`, `§5.5.1`, `§6.4.1`,
+//! `§7.11.3.3`, `§7.18`, `§7.20`). Their rate split across layers is legacy
+//! rate control's (`rate_control/default_controller/spatial.rs`).
 //!
 //! # Reference-Slot Map (AV1's 8 slots, AV1 §7.20)
 //!
@@ -86,37 +87,51 @@ use crate::feedback::ReferencedFrames;
 use crate::layer::LayerPosition;
 use crate::params::{LtrParams, RefreshParams, ResolutionParams, SpatialParams};
 use crate::second_reference::second_reference_enabled;
-use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, TemporalStructure};
+use crate::structure::{ContextLink, FrameReferences, MAX_TEMPORAL_LAYERS, TemporalStructure};
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
-use rate_split::{
-    MAX_BASE_RATE_SHARE, MAX_LOWER_RATE_SHARE_SUM, MAX_S0_RATE_SHARE, MAX_S1_RATE_SHARE,
-    MIN_BASE_RATE_SHARE, MIN_S0_RATE_SHARE, MIN_S1_RATE_SHARE,
-};
 use slots::{first_slot, shift_mask, shift_references};
 use std::collections::VecDeque;
 
+mod layer_frame;
 mod operating_points;
-mod rate_split;
 mod slots;
-mod unit_drop;
+pub use layer_frame::SpatialLayerFrame;
 pub use operating_points::{
     OperatingPointSpec, ScalabilityMode, base_layer_size, build_operating_points,
     build_three_layer_operating_points, decimated_enhancement_temporal_id, three_layer_sizes,
 };
-pub(crate) use rate_split::ShareRequest;
-pub use rate_split::{CombinedCbrBuffer, LayerRateBudget, split_rate_control};
 pub use slots::{
     BASE_SLOT_OFFSET, BASE_TEMPORAL_SLOTS, ENHANCEMENT_TEMPORAL_SLOTS, INTER_LAYER_SCRATCH_MASK,
     INTER_LAYER_SCRATCH_SLOT, SPATIAL_POOL_SLOTS, TOP_ENHANCEMENT_TEMPORAL_SLOTS,
     inter_layer_scratch_slot, layer_slot_offset, layer_temporal_slots, spatial_hq_slot,
     spatial_pool_slots,
 };
-pub use unit_drop::{EnhancementClock, LayerDropFacts, SpatialUnitDrop, decide_unit_drop_layers};
 
 /// Maximum spatial layers supported by the shared engine (`S0`, `S1`, `S2`).
 pub const MAX_SPATIAL_LAYERS: usize = 3;
 /// Temporal DPB slots reserved per spatial layer (`T0` and `T1`).
 pub const SLOTS_PER_SPATIAL_LAYER: usize = 2;
+
+/// Minimum allowed `spatial.base_rate_share`.
+const MIN_BASE_RATE_SHARE: f64 = 0.1;
+
+/// Maximum allowed `spatial.base_rate_share`.
+const MAX_BASE_RATE_SHARE: f64 = 0.8;
+
+/// Minimum allowed `spatial.s0_rate_share` in 3-layer mode.
+const MIN_S0_RATE_SHARE: f64 = 0.05;
+
+/// Maximum allowed `spatial.s0_rate_share` in 3-layer mode.
+const MAX_S0_RATE_SHARE: f64 = 0.60;
+
+/// Minimum allowed `spatial.s1_rate_share` in 3-layer mode.
+const MIN_S1_RATE_SHARE: f64 = 0.10;
+
+/// Maximum allowed `spatial.s1_rate_share` in 3-layer mode.
+const MAX_S1_RATE_SHARE: f64 = 0.70;
+
+/// Maximum combined `s0_rate_share + s1_rate_share` so `S2` retains at least `10%`.
+const MAX_LOWER_RATE_SHARE_SUM: f64 = 0.90;
 
 /// Inter-layer prediction mode (`spatial.inter_layer`, `AV1 §7.11.3.3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -438,7 +453,7 @@ pub struct SpatialLayerPlan {
 }
 
 impl SpatialLayerPlan {
-    /// Whether source analysis measures motion against this layer's own
+    /// Whether the analysis measures motion against this layer's own
     /// previous picture (`reset`: a key unit, or this layer's repair unit).
     /// An intra-only picture, or a reset picture coded from the layer below,
     /// would discard that motion, so it is not searched.
@@ -447,7 +462,7 @@ impl SpatialLayerPlan {
         !(self.intra_only || (reset && self.predicts_from_lower))
     }
 
-    /// Distance (in this layer's pictures) of the reference source analysis
+    /// Distance (in this layer's pictures) of the reference the analysis
     /// measures motion against: a reset picture analyses against its own
     /// previous picture (stillness runs carry across starved keys).
     #[must_use]
@@ -523,7 +538,7 @@ impl SpatialStructure {
         temporal_layers: u8,
         enhancement_interval: u32,
         inter_layer: InterLayerMode,
-        adaptive_rule: Option<crate::structure::AdaptiveRule>,
+        adaptive: bool,
     ) -> Self {
         let num_layers = num_layers.clamp(2, MAX_SPATIAL_LAYERS as u8);
         let interval = if num_layers == 2 {
@@ -532,9 +547,12 @@ impl SpatialStructure {
             1
         };
         let enh_temporal_layers = if interval == 1 { temporal_layers } else { 1 };
-        let make_ts = |tl: u8| match adaptive_rule {
-            Some(rule) if interval == 1 => TemporalStructure::adaptive(tl, rule),
-            _ => TemporalStructure::new(tl),
+        let make_ts = |tl: u8| {
+            if adaptive && interval == 1 && tl > 1 {
+                TemporalStructure::adaptive(tl)
+            } else {
+                TemporalStructure::new(tl)
+            }
         };
         Self {
             num_layers,
@@ -582,7 +600,58 @@ impl SpatialStructure {
         self.last_key_tu
     }
 
-    /// Whether adaptive temporal gating reads repeat detection on the base analyzer.
+    /// The base layer's temporal structure: the one a spatial stream's rate
+    /// controller chooses for (`plugged_structure.rs`).
+    #[must_use]
+    pub fn base(&self) -> &TemporalStructure {
+        &self.temporal[0]
+    }
+
+    /// Whether the next unit restarts the layered schedule to repair an
+    /// enhancement layer (`next_temporal_unit_layers`).
+    #[must_use]
+    pub fn restarts_for_repair(&self) -> bool {
+        self.temporal_layers > 1 && self.repair_layers.iter().any(|&r| r)
+    }
+
+    /// Forget a pattern staged for a unit that is not coded (held or dropped
+    /// whole): the next unit is offered again.
+    pub fn clear_chosen_pattern(&mut self) {
+        for structure in &mut self.temporal {
+            structure.choose_next_pattern(None);
+        }
+    }
+
+    /// Every spatial layer's next mini-GOP takes `pattern` layers (within
+    /// each layer's own legal patterns): the layers follow the base layer's
+    /// choice.
+    pub fn choose_next_pattern(&mut self, pattern: u8) {
+        let patterns = self.layer_patterns(pattern);
+        let layers = usize::from(self.num_layers);
+        for (structure, &layer) in self.temporal[..layers].iter_mut().zip(&patterns) {
+            structure.choose_next_pattern(Some(layer));
+        }
+    }
+
+    /// Each spatial layer's temporal layers when the base layer's choice is
+    /// `pattern` layers ([`Self::choose_next_pattern`]: within each layer's
+    /// own legal patterns); the stream's configured count past the last
+    /// layer.
+    #[must_use]
+    pub fn layer_patterns(&self, pattern: u8) -> [u8; MAX_SPATIAL_LAYERS] {
+        let mut patterns = [self.temporal_layers; MAX_SPATIAL_LAYERS];
+        for (slot, structure) in patterns
+            .iter_mut()
+            .zip(&self.temporal[..usize::from(self.num_layers)])
+        {
+            let legal = structure.legal_patterns();
+            *slot = pattern.clamp(*legal.start(), *legal.end());
+        }
+        patterns
+    }
+
+    /// Whether a chosen structure's facts read repeat detection on the base
+    /// analyzer.
     #[must_use]
     pub fn reads_repeats(&self) -> bool {
         self.temporal[0].reads_repeats()
@@ -1012,6 +1081,7 @@ impl SpatialStructure {
                 },
                 refresh: shifted_refresh,
                 secondary: None,
+                context: ContextLink::PRIMARY,
             };
             let dep = ReferencedFrames::from_pair(self.slot_picture[lower_slot], None);
             (FrameType::Inter, false, refs, dep)
@@ -1024,6 +1094,7 @@ impl SpatialStructure {
                 },
                 refresh: shifted_refresh,
                 secondary: None,
+                context: ContextLink::PRIMARY,
             };
             (FrameType::Key, true, refs, ReferencedFrames::NONE)
         } else {
@@ -1041,6 +1112,7 @@ impl SpatialStructure {
                 },
                 refresh: shifted_refresh,
                 secondary,
+                context: ContextLink::PRIMARY,
             };
             let dep = ReferencedFrames::from_pair(
                 self.slot_picture[primary_slot],
@@ -1117,11 +1189,6 @@ fn push_bounded(queue: &mut VecDeque<u64>, value: u64) {
     }
     queue.push_back(value);
 }
-
-// Start-up settings of the enhancement controller ([`split_rate_control`]),
-// tuned by Gemini so `TU 0` and `TU 1` bootstrap at a balanced step ratio
-// (an unscaled start left `TU 0` `S1` above qindex 240); not measured one by
-// one.
 
 #[cfg(test)]
 mod tests;

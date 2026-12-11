@@ -3,22 +3,32 @@
 tools/dev/nc_remote.py sends this file's text over SSH (`python3 -c`), so the
 box always runs the PC's version:
 
-    python3 -c <this file> [--outputs RUN_ID PATHS_JSON] NAME COMMIT JOBS COMMAND [KEY=VALUE ...]
+    python3 -c <this file> [--outputs RUN_ID PATHS_JSON] [--queue-limit S] [--tree KEY] NAME COMMIT JOBS COMMAND [KEY=VALUE ...]
+
+(--queue-limit: give up with STATUS_REQUEUE, not started, after S s without a slot.)
 
 (nc-remote passes NC_BUILD_DIRTY=<hash of the local changes, or empty> as the
 first KEY=VALUE: with NC_BUILD_COMMIT it stamps the build, tools/dev/build_stamp.py.)
     python3 -c <this file> --status      (the slots and the queue)
     python3 -c <this file> --drop NAME... (remove jobs whose worktree is gone)
+    python3 -c <this file> --drop-trees KEY... (remove targets whose worktree is gone)
     python3 -c <this file> --unfetched   (the finished jobs' outputs not yet fetched, JSON lines)
     python3 -c <this file> --fetched NAME RUN_ID (the PC has them: drop the marker)
 
 It waits for a free slot (one flock'd file per slot under ~/ncbox/slots; the
 idle watchdog of nc_remote_box.sh counts a held slot as busy), then runs
-COMMAND with bash in ~/ncbox/jobs/NAME/src, the agent's synced worktree,
-where `target` is a link to the agent's own CARGO_TARGET_DIR kept on the box
-(~/ncbox/jobs/NAME/target), so rebuilds are incremental. Its output streams
-straight back over SSH and this process exits with its status. When the SSH
-link closes (the caller was interrupted), stdin reaches EOF and the job's
+COMMAND with bash in ~/ncbox/jobs/NAME/src, the job name's synced copy of the
+worktree, where `target` is a link to the worktree's CARGO_TARGET_DIR kept on
+the box (~/ncbox/trees/KEY/target; KEY names the worktree, `--tree`). Every job
+name of one worktree (`x`, `x-gate`, `x-test`) shares that one incremental
+target (before 2026-12-03 each name had its own: four cold builds), and cargo's
+build-directory lock serialises two builds in it (the second waits, "Blocking
+waiting for file lock on build directory", it does not fail). Each name keeps
+its own source copy, so parallel jobs' syncs never collide (frame_cost runs
+from one worktree in parallel); stamp_sources gives every copy of one content the
+same mtime, so cargo's mtime freshness is right across the copies. Its output
+streams straight back over SSH and this process exits with its status. When the
+SSH link closes (the caller was interrupted), stdin reaches EOF and the job's
 whole process group is killed, so nothing runs on unattended.
 
 Outputs never stay behind (2026-11-24: 19 finished PGO builds, ~$2.7, were lost when an
@@ -31,8 +41,24 @@ eviction keeps that job's directory. At the end, files the job left in the box's
 outside the job tree and the declared outputs are reported (undeclared_writes): they
 would be lost with the box.
 
-Disk: a starting job evicts the least recently used other job directories while
-fewer than MIN_FREE_BYTES are free (never a running or waiting job's, nor PROTECTED).
+Disk (janitor, at every job start): per-name targets of the old layout are removed
+once no job of their name runs; while fewer than PRUNE_FREE_BYTES are free, job copies
+and worktree targets unused for PRUNE_IDLE_HOURS go, least recently used first; while
+fewer than MIN_FREE_BYTES are free, any idle one goes (never a running or waiting job's,
+one holding unfetched outputs, nor PROTECTED; 2026-12-03: 96 job directories held 111 GB
+and a whole-pool run died with DiskBudgetExceeded).
+
+Dependency cache warming (fetch_preflight, before a job takes its slot): offline builds
+(`cargo build --frozen`, tools/web/build.sh) need every crate of Cargo.lock in the box's
+cargo cache, and a new box (replaced every ~12 h, or after a reclaim) starts with whatever
+its image held (2026-12-05: 2 crates; the first verify after landing failed on `bumpalo`
+under --frozen). So `cargo fetch --locked` runs once per cargo home and Cargo.lock content,
+fetching for every target (wasm32 included), and a stamp named by the lock's sha256 under
+the cargo home (FETCH_STAMPS) skips it after. It warms the cache; it is not a lock check:
+the stamp says only that a fetch of those lock bytes once succeeded, not that today's
+manifests agree with them (the builds' own --locked/--frozen check that). A failed fetch
+does not start the job and is reported as ENVIRONMENT INCOMPLETE (INCOMPLETE), so land.sh's
+verify records the part as not verified, never as a failed check.
 
 A job records itself in ~/ncbox/jobs/NAME/waiting.json while it waits for a
 slot and in running.json while it runs; `--status` reads them. A record lives only
@@ -49,6 +75,7 @@ copies new lines to the PC and `nc-remote occupancy` summarises them, to size th
 
 import calendar
 import fcntl
+import hashlib
 import select
 import json
 import os
@@ -71,13 +98,29 @@ LOW_DISK_BYTES = 20 << 30
 MIN_FREE_BYTES = 40 << 30
 #: Kept by eviction: the verifier's targets and aws_cpu_ab's warm build directories.
 PROTECTED = ("verifier", "cpuab-")
+#: Below this much free disk a starting job removes job copies and worktree targets not
+#: used for PRUNE_IDLE_HOURS (least recently used first): kept warm while there is room.
+PRUNE_FREE_BYTES = 80 << 30
+PRUNE_IDLE_HOURS = 6
 LAST_USED = "last-used"
+#: One directory per worktree (nc-remote --tree): its target and its source stamps.
+TREES = "trees"
+#: A tree's record of each source file's content hash and the mtime every copy gets.
+STAMPS = "stamps.json"
+#: A tree's live jobs and the content of their sources (stamp_sources).
+CLAIMS = "claims.json"
+#: Never stamped or hashed: the target link and the jobs' own outputs.
+UNSTAMPED = ("target", "remote-out")
 OCCUPANCY_LOG = BOX / "occupancy.jsonl"
 #: Exit status when the caller went away and the job was killed.
 STATUS_ABANDONED = 255
 #: Exit status of a job refused because the box has a spot interruption notice: nc-remote
 #: waits for the box to go and runs the command on its replacement (nc_remote.cmd_run).
 STATUS_SPOT_NOTICE = 254
+#: Exit status of a job that waited --queue-limit seconds for a slot and did not start:
+#: nc-remote then runs it on the overflow box (nc_remote.cmd_run). 2026-12-04: a job that
+#: had queued here never moved, while the overflow box stood with 12 free slots.
+STATUS_REQUEUE = 253
 #: Per finished job with declared outputs: jobs/NAME/UNFETCHED/RUN_ID.json until fetched.
 UNFETCHED = "unfetched"
 #: Home entries that are the box's own caches and tools, never a job's output.
@@ -91,6 +134,29 @@ UNDECLARED_SHOWN = 8
 #: The spot interruption notice (IMDSv2), posted about two minutes before a reclaim.
 IMDS = "http://169.254.169.254/latest"
 NOTICE_POLL_SECONDS = 10
+
+
+#: Under the cargo home: one empty file per Cargo.lock sha256 whose crates are all fetched.
+FETCH_STAMPS = "nanocodec-fetched"
+#: The report of a box that lacks what the checks need: land.sh's verify
+#: (environment_incomplete) finds it in a part's log and records the part as not verified
+#: rather than failed; the status alone cannot say this (any job may exit with it). The
+#: same words as nc_remote_data.py's report (this file imports nothing of ours).
+INCOMPLETE = "ENVIRONMENT INCOMPLETE on the build box"
+#: Exit status of a job not started because its locked dependencies could not be fetched
+#: (EX_TEMPFAIL, as nc_remote_data.INCOMPLETE_EXIT: the check did not run).
+STATUS_FETCH_FAILED = 75
+#: cargo fetch's stdout goes to the job's stderr: the job's stdout stays the command's own.
+STDERR_FD = 2
+
+
+#: How a job's COMMAND runs: with pipefail, a pipeline's status is its failing stage's, not
+#: its last stage's (2026-12-04: `cargo test ... | grep FAILED` printed 2 failed VVC tests,
+#: then "exit 0").
+JOB_SHELL = ("bash", "-o", "pipefail", "-c")
+
+def say(message: str) -> None:
+    print(f"[nc-remote] {message}", file=sys.stderr, flush=True)
 
 
 def touch_activity() -> None:
@@ -185,10 +251,13 @@ def print_free() -> None:
     print(free, int(waited))
 
 
-def take_slot(waiting: Path, name: str):
-    """Block until a slot file is locked; returns its open file (the lock)."""
+def take_slot(waiting: Path, name: str, limit_s: float | None = None):
+    """Block until a slot file is locked (the job's `waiting` record already written);
+    returns its open file (the lock) and its name, or None after `limit_s` seconds
+    without one (the job has not started; its caller places it again)."""
     slots = job_slots(name)
     announced = False
+    started = time.monotonic()
     while True:
         for path in slots:
             handle = open(path, "w")
@@ -199,9 +268,13 @@ def take_slot(waiting: Path, name: str):
             except BlockingIOError:
                 handle.close()
         if not announced:
-            waiting.write_text(json.dumps({"since": now(), "pid": os.getpid()}))
             print(f"[nc-remote] all {len(slots)} slots busy, waiting", file=sys.stderr, flush=True)
             announced = True
+        if limit_s is not None and time.monotonic() - started >= limit_s:
+            print(f"[nc-remote] no slot in {limit_s:.0f} s: not started here",
+                  file=sys.stderr, flush=True)
+            waiting.unlink(missing_ok=True)
+            return None
         touch_activity()
         if caller_gone(SLOT_POLL_SECONDS):
             waiting.unlink(missing_ok=True)
@@ -220,6 +293,46 @@ def job_env(target: Path, commit: str, jobs: str, extra: list[str]) -> dict[str,
         key, _, value = item.partition("=")
         env[key] = value
     return env
+
+
+def cargo_home(env: dict[str, str], src: Path) -> Path:
+    """The cargo home cargo uses when run in `src`: a relative CARGO_HOME is relative to
+    src, cargo's working directory, not to this process's."""
+    return src / env["CARGO_HOME"] if env.get("CARGO_HOME") else Path.home() / ".cargo"
+
+
+def fetch_locked(src: Path, env: dict[str, str], run=subprocess.run) -> str | None:
+    """Warm the cargo cache with every crate of src/Cargo.lock (see the module doc): None
+    when they are there (or the tree has no Cargo.lock), else why they are not. A stamp hit
+    proves an earlier fetch of these lock bytes, not that the manifests agree with them."""
+    lock = src / "Cargo.lock"
+    if not lock.is_file():
+        return None
+    stamp = cargo_home(env, src) / FETCH_STAMPS / hashlib.sha256(lock.read_bytes()).hexdigest()
+    if stamp.exists():
+        return None
+    say(f"fetching the locked dependencies (Cargo.lock {stamp.name[:12]}, new to this box)")
+    result = run(["cargo", "fetch", "--locked"], cwd=src, env=env, stdin=subprocess.DEVNULL,
+                 stdout=STDERR_FD)
+    if result.returncode != 0:
+        return (f"`cargo fetch --locked` failed (exit {result.returncode}; its output is "
+                "above): the box could not download Cargo.lock's crates (network or "
+                "registry, or a Cargo.lock that needs updating), so offline (--frozen) "
+                "builds would fail")
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    return None
+
+
+def fetch_preflight(src: Path, env: dict[str, str], run=subprocess.run) -> int | None:
+    """fetch_locked for a job about to start: None to go on, else the job's exit status,
+    after an ENVIRONMENT INCOMPLETE report naming the cause."""
+    failed = fetch_locked(src, env, run)
+    if failed is None:
+        return None
+    print(f"[nc-remote] {INCOMPLETE}: its cargo cache lacks the locked dependencies: "
+          f"{failed}; the job did not start", file=sys.stderr, flush=True)
+    return STATUS_FETCH_FAILED
 
 
 def spot_notice() -> str | None:
@@ -335,39 +448,176 @@ def warn_undeclared(groups: dict[str, int]) -> None:
           file=sys.stderr, end="", flush=True)
 
 
+def stamp_sources(src: Path, tree: Path) -> tuple[int, bool]:
+    """Give each file of this job's copy the mtime its content first had in this tree,
+    so all the copies of one worktree agree with the shared target: cargo judges
+    freshness by mtime, and a copy whose file still holds content the target has since
+    been rebuilt away from (another name built an edit, then the edit was undone) would
+    otherwise look older than the build and stay stale. A content new to the tree gets
+    now. Files whose mtime is already their recorded stamp are not read again.
+
+    Stamps order builds correctly only one after another: two live jobs of one tree
+    holding different sources (an edit between two queued jobs) could build in either
+    order behind cargo's lock, and the second would find the first's newer artefacts
+    fresh. So each live job claims the tree with its copy's content (CLAIMS); a job whose
+    content differs from a live claim is told to build in a target of its own (returns
+    shared=False). Returns (files newly stamped, shared)."""
+    with open(tree / f"{STAMPS}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            table = json.loads((tree / STAMPS).read_text())
+        except (OSError, ValueError):
+            table = {}
+        fresh = read_stamps(src, table)
+        content = hashlib.blake2b(json.dumps(sorted((k, v[0]) for k, v in fresh.items()))
+                                  .encode(), digest_size=16).hexdigest()
+        claims = live_claims(tree)
+        if any(claim != content for claim in claims.values()):
+            return 0, False
+        now, changed = time.time_ns(), 0
+        for relative, known in fresh.items():
+            if known[1] is None:
+                known[1], changed = now, changed + 1
+            os.utime(src / relative, ns=(known[1], known[1]))
+        # files gone from this copy are forgotten: one that comes back is new again
+        write_json(tree / STAMPS, fresh)
+        claims[process_token(os.getpid())] = content
+        write_json(tree / CLAIMS, claims)
+    return changed, True
+
+
+def read_stamps(src: Path, table: dict) -> dict[str, list]:
+    """This copy's files: [digest, stamp or None when the content is new, size]."""
+    fresh = {}
+    for directory, subdirs, files in os.walk(src):
+        if Path(directory) == src:
+            subdirs[:] = [d for d in subdirs if d not in UNSTAMPED]
+        for file in files:
+            path = Path(directory) / file
+            if path.is_symlink() or not path.is_file():
+                continue
+            relative = str(path.relative_to(src))
+            known = table.get(relative)
+            info = path.stat()
+            if known and known[1] == info.st_mtime_ns and known[2] == info.st_size:
+                fresh[relative] = list(known)
+                continue
+            digest = file_digest(path)
+            fresh[relative] = list(known) if known and known[0] == digest \
+                else [digest, None, info.st_size]
+            fresh[relative][2] = info.st_size
+    return fresh
+
+
+def process_token(pid: int) -> str:
+    """`pid:start` (start in clock ticks since boot), so a reused pid is not the same job."""
+    try:
+        start = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return ""
+    return f"{pid}:{start}"
+
+
+def live_claims(tree: Path) -> dict[str, str]:
+    """The tree's claims whose job still runs (on this boot)."""
+    try:
+        claims = json.loads((tree / CLAIMS).read_text())
+    except (OSError, ValueError):
+        return {}
+    return {token: content for token, content in claims.items()
+            if token and process_token(int(token.split(":")[0])) == token}
+
+
+def write_json(path: Path, value) -> None:
+    partial = path.with_suffix(".partial")
+    partial.write_text(json.dumps(value))
+    partial.rename(path)
+
+
+def file_digest(path: Path) -> str:
+    digest = hashlib.blake2b(digest_size=16)
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def link_target(src: Path, target: Path) -> None:
+    """Make src/target the link to `target` (replaced in one rename: a job of the old
+    layout linked its own)."""
+    link = src / "target"
+    if link.is_symlink() and Path(os.readlink(link)) == target:
+        return
+    if link.exists() and not link.is_symlink():
+        shutil.rmtree(link)
+    partial = src / "target.partial"
+    partial.unlink(missing_ok=True)
+    partial.symlink_to(target)
+    partial.rename(link)
+
+
+def last_used(directory: Path) -> float:
+    marker = directory / LAST_USED
+    return (marker if marker.exists() else directory).stat().st_mtime
+
+
+def in_use() -> tuple[set[str], set[str]]:
+    """The job names and tree keys a live job (running or waiting) uses, and the jobs
+    holding unfetched outputs."""
+    names, trees = set(), set()
+    for kind in ("running.json", "waiting.json"):
+        for path, record in live_records(kind):
+            names.add(path.parent.name)
+            trees.add(record.get("tree") or path.parent.name)
+    names |= {marker["name"] for _, marker in unfetched_markers()}
+    return names, trees
+
+
 def evictable(keep: set[str]) -> list[Path]:
-    """Job directories that may go, least recently used first: not running or waiting,
-    holding no unfetched outputs, not PROTECTED, not in `keep`."""
-    live = {path.parent.name for kind in ("running.json", "waiting.json")
-            for path, _ in live_records(kind)}
-    live |= {marker["name"] for _, marker in unfetched_markers()}
-    jobs = [d for d in (BOX / "jobs").iterdir() if d.is_dir() and d.name not in live
-            and d.name not in keep and not d.name.startswith(PROTECTED)]
-    used = lambda d: (d / LAST_USED).stat().st_mtime if (d / LAST_USED).exists() \
-        else d.stat().st_mtime
-    return sorted(jobs, key=used)
+    """Job directories and worktree trees that may go, least recently used first: not
+    used by a running or waiting job, holding no unfetched outputs, not PROTECTED, not
+    named in `keep`."""
+    names, trees = in_use()
+    jobs = [d for d in (BOX / "jobs").iterdir() if d.is_dir() and d.name not in names]
+    root = BOX / TREES
+    jobs += [d for d in root.iterdir() if d.is_dir() and d.name not in trees] \
+        if root.is_dir() else []
+    return sorted((d for d in jobs if d.name not in keep and not d.name.startswith(PROTECTED)),
+                  key=last_used)
 
 
 def remove_job(directory: Path, why: str) -> None:
     before = shutil.disk_usage(BOX).free
     shutil.rmtree(directory, ignore_errors=True)
     freed = (shutil.disk_usage(BOX).free - before) >> 30
-    print(f"[nc-remote] removed job directory {directory.name} ({why}): {freed} GiB",
-          file=sys.stderr, flush=True)
+    kind = {TREES: "worktree target", "jobs": "job directory"}.get(directory.parent.name,
+                                                                  "directory")
+    say(f"removed {kind} {directory.relative_to(BOX)} ({why}): {freed} GiB")
 
 
-def make_room(current: str) -> None:
-    """Evict least recently used job directories until MIN_FREE_BYTES are free."""
-    for directory in evictable({current}):
-        if shutil.disk_usage(BOX).free >= MIN_FREE_BYTES:
+def janitor(keep: set[str]) -> None:
+    """Free the box's disk before a job (module doc, "Disk"); `keep` is the starting
+    job's name and tree."""
+    names, _ = in_use()
+    for old in (BOX / "jobs").glob("*/target"):
+        if not old.is_symlink() and old.is_dir() and old.parent.name not in names:
+            remove_job(old, "the per-name target of the layout before 2026-12-03")
+    idle_before = time.time() - PRUNE_IDLE_HOURS * 3600
+    for directory in evictable(keep):
+        free = shutil.disk_usage(BOX).free
+        if free >= PRUNE_FREE_BYTES:
             return
-        remove_job(directory, f"under {MIN_FREE_BYTES >> 30} GiB free, least recently used")
+        if last_used(directory) < idle_before:
+            remove_job(directory, f"under {PRUNE_FREE_BYTES >> 30} GiB free, unused "
+                                  f"{PRUNE_IDLE_HOURS} h")
+        elif free < MIN_FREE_BYTES:
+            remove_job(directory, f"under {MIN_FREE_BYTES >> 30} GiB free, least recently used")
 
 
-def drop(names: list[str]) -> None:
-    """Remove the named jobs' directories (their worktrees are gone on the PC), unless
-    running, waiting or PROTECTED."""
-    allowed = {d.name: d for d in evictable(set())}
+def drop(names: list[str], root: str = "jobs") -> None:
+    """Remove the named jobs' directories (or, with root TREES, worktree trees) whose
+    worktrees are gone on the PC, unless in use or PROTECTED."""
+    allowed = {d.name: d for d in evictable(set()) if d.parent.name == root}
     for name in names:
         if name in allowed:
             remove_job(allowed[name], "its worktree is gone")
@@ -383,6 +633,9 @@ def main() -> int:
     if sys.argv[1:2] == ["--drop"]:
         drop(sys.argv[2:])
         return 0
+    if sys.argv[1:2] == ["--drop-trees"]:
+        drop(sys.argv[2:], TREES)
+        return 0
     if sys.argv[1:] == ["--unfetched"]:
         print_unfetched()
         return 0
@@ -392,20 +645,48 @@ def main() -> int:
     args, run_id, outputs = sys.argv[1:], "", []
     if args[:1] == ["--outputs"]:
         run_id, outputs, args = args[1], json.loads(args[2]), args[3:]
+    queue_limit = None
+    if args[:1] == ["--queue-limit"]:
+        queue_limit, args = float(args[1]), args[2:]
+    tree_key = None
+    if args[:1] == ["--tree"]:
+        tree_key, args = args[1], args[2:]
     name, commit, jobs, command, *extra = args
-    job_dir = BOX / "jobs" / name
-    src, target = job_dir / "src", job_dir / "target"
+    tree_key = tree_key or name
+    job_dir, tree = BOX / "jobs" / name, BOX / TREES / tree_key
+    src, target = job_dir / "src", tree / "target"
     target.mkdir(parents=True, exist_ok=True)
-    (job_dir / LAST_USED).touch()
-    make_room(name)
-    if not (src / "target").is_symlink():
-        (src / "target").symlink_to(target)
+    for directory in (job_dir, tree):
+        (directory / LAST_USED).touch()
+    # on record from the start, so no other job's janitor takes its directories
+    waiting = job_dir / "waiting.json"
+    waiting.write_text(json.dumps({"since": now(), "pid": os.getpid(), "tree": tree_key}))
+    janitor({name, tree_key})
+    restamped, shared = stamp_sources(src, tree)
+    if shared:
+        say(f"target {tree_key} (shared by this worktree's jobs); {restamped} source files "
+            "new to it")
+    else:
+        target = job_dir / "target"
+        target.mkdir(exist_ok=True)
+        say(f"target of its own ({target}): a live job of this worktree holds other sources "
+            "(an edit between queued jobs), so the shared target is not safe now")
+    link_target(src, target)
     requested = time.time()
     if spot_notice():
         print("[nc-remote] this box has a spot interruption notice: not starting the job",
               file=sys.stderr, flush=True)
+        waiting.unlink(missing_ok=True)
         return STATUS_SPOT_NOTICE
-    slot, slot_name = take_slot(job_dir / "waiting.json", name)
+    env = job_env(target, commit, jobs, extra)
+    failed = fetch_preflight(src, env)
+    if failed is not None:
+        waiting.unlink(missing_ok=True)
+        return failed
+    taken = take_slot(waiting, name, queue_limit)
+    if taken is None:
+        return STATUS_REQUEUE
+    slot, slot_name = taken
     started = time.time()
     busy = sum(slot_held(path) for path in job_slots(name))  # ours included (another lock)
     touch_activity()
@@ -413,10 +694,11 @@ def main() -> int:
     if free < LOW_DISK_BYTES:
         print(f"[nc-remote] warning: {free >> 30} GiB free on the box", file=sys.stderr)
     running = job_dir / "running.json"
-    process = subprocess.Popen(["bash", "-c", command], cwd=src, stdin=subprocess.DEVNULL,
-                               env=job_env(target, commit, jobs, extra), start_new_session=True)
+    process = subprocess.Popen([*JOB_SHELL, command], cwd=src,
+                               stdin=subprocess.DEVNULL,
+                               env=env, start_new_session=True)
     running.write_text(json.dumps({"slot": slot_name, "pid": process.pid, "command": command,
-                                   "started": now()}))
+                                   "started": now(), "tree": tree_key}))
     abandoned = threading.Event()
     threading.Thread(target=kill_on_hangup, args=(process, abandoned), daemon=True).start()
     threading.Thread(target=warn_on_notice, args=(process,), daemon=True).start()

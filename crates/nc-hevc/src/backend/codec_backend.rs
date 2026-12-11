@@ -10,8 +10,8 @@ use super::residual::TrellisQuant;
 use super::{
     Alternate, BlockSettings, CTU_SAMPLES, CachedLuma, CodingTools, DEFAULT_PARAMS, FastForward,
     HevcBackend, InterIntraSearch, ItemPricing, KEY_QP_OFFSET_AT_REFERENCE, MAX_BLOCK_LOG2, QP_MAX,
-    QP_MIN, RATE_MODEL, SUPERBLOCK_PARAMS, coded_picture_size, cost, cu_trial, final_cost,
-    inter_slice_of, node_trial, sao_components_of, stream_info,
+    QP_MIN, SUPERBLOCK_PARAMS, coded_picture_size, cost, cu_trial, final_cost, inter_slice_of,
+    sao_components_of, stream_info,
 };
 use crate::backend::HevcParams;
 use crate::collocated::MotionStore;
@@ -28,21 +28,91 @@ use crate::scan::Scans;
 use crate::syntax::{Item, TransformSyntax, split_ctx_inc, split_flag_present, write_slice_data};
 use nc_common::{BitWriter, Picture, nal};
 use nc_dsp::Dsp;
+use nc_encoder::snapshot_trials::{NodeTrials, SnapshotTrials};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
-    FrameType, IntraChoice, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, ReferenceChoice,
-    RefreshWindow, StaticSkipTest, copy_zero_vector_prediction, long_term_slot, luma_level,
-    reference_slots,
+    FrameType, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, ReferenceChoice,
+    long_term_slot, luma_level, reference_slots,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
 
 impl CodecBackend for HevcBackend {
+    /// No entropy-context chain: CABAC restarts in every slice segment (§9.3.2.2), so there is no
+    /// context to carry between pictures.
+    const CONTEXT_CHAIN: bool = false;
+    // HEVC here codes one spatial layer.
+    fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {
+        0
+    }
+
     type LeafChoices = ();
+
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Provided;
+    const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Provided;
+    /// Not implemented: the lookup from the codec's own block record is on
+    /// `work/fastpath-5` (8e2afde68), off because the refined evidence costs more
+    /// than it saves at the large-block codecs' fast rungs (`frame_cost`,
+    /// 2026-12-05); the early skip test decides here.
+    const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: the coded-copy lookup (work/fastpath-5); the early skip test decides",
+    );
+    const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: 2NxN, Nx2N and AMP prediction units (HEVC §7.4.9.5 part_mode); codec-hook-inventory-2026-12-04.md tool families",
+    );
+
+    // Answers that are this codec's syntax facts (no trait defaults:
+    // codec-hook-inventory-2026-12-04.md).
+    /// HEVC vector differences code the engine's whole range (§7.4.9.9).
+    const VECTOR_REACH: usize = nc_encoder::ENGINE_VECTOR_REACH;
+    /// Any offset per quantization group (`cu_qp_delta_abs`, HEVC §7.4.9.14).
+    const BLOCK_QP_OFFSETS: usize = usize::MAX;
+    /// Any offset is coded as asked (`cu_qp_delta_abs`, HEVC §7.4.9.14).
+    fn block_qp_offset(&mut self, requested: i16) -> i16 {
+        requested
+    }
+    /// Deblocking modifies at most 3 samples across an edge and SAO reads one more (HEVC §8.7).
+    fn loop_filter_reach(&self) -> usize {
+        nc_encoder::DEFAULT_LOOP_FILTER_REACH
+    }
+    /// No state crosses a resolution change: the new IDR restarts picture order (HEVC §8.3.1).
+    fn continue_from(&mut self, _previous: &Self) {}
+    /// Coding a CTU reads only the neighbours intra prediction reads.
+    fn source_reach(&self) -> nc_encoder::SourceReach {
+        nc_encoder::SourceReach::DEFAULT
+    }
+    /// Every leaf size up to the CTU has a transform tree.
+    fn max_leaf_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// A 64x64 leaf splits into 32x32 transform units, which code every frequency (HEVC §7.4.9.8).
+    fn full_spectrum_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// Intra inside an inter-frame leaf takes one direction per leaf (`PART_NxN` only at the smallest CU).
+    fn intra_estimate_log2(&self) -> u8 {
+        nc_encoder::WHOLE_LEAF_INTRA_ESTIMATE_LOG2
+    }
+    /// The QP scale: the step doubles every 6 QP (HEVC §8.6.2).
+    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
+        nc_encoder::qp_quantizer_step(quantizer)
+    }
+    /// Not implemented: refinement seeds from the merge list past the ranked candidates (codec-hook-inventory-2026-12-04.md).
+    fn mv_seeds(&mut self, _block: &nc_encoder::Block, _out: &mut Vec<nc_encoder::Mv>) {}
 
     // A long-held second reference widens the POC LSBs to 16 bits
     // (`headers::LONG_POC_LSB_BITS`), so it reaches the engine's reference age.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
+    /// The high-quality picture is the same short-term entry of the slices'
+    /// explicit reference picture sets as in a flat stream (`long_term_set`,
+    /// §7.4.8): used (`ref_idx_l0` 1) by the pictures that predict from it,
+    /// kept (a foll entry) by the others, layered or not. The engine
+    /// refreshes its slot only on base-layer and flat mini-GOP pictures, so
+    /// it has `TemporalId` 0: every sub-layer may reference it (§8.3.2), and
+    /// with `sps_temporal_id_nesting_flag` 1 no picture with a lower
+    /// `TemporalId` can lie between it and a picture using it (§7.4.3.2.1).
+    /// The layered pictures stay `TRAIL_N`/`TRAIL_R` (no TSA/STSA to keep valid).
+    const SECOND_REFERENCE_WITH_LAYERS: bool = true;
 
     fn filter_outcomes(&self) -> Vec<(nc_encoder::FilterTool, nc_encoder::FilterOutcome)> {
         self.sao_outcome
@@ -75,12 +145,6 @@ impl CodecBackend for HevcBackend {
         "hevc.scaling_list",
         "hevc.tu16_chroma_concentration",
         "hevc.chroma_qp_offset",
-        "hevc.chroma_qp_offset_coarse",
-        "hevc.chroma_qp_offset_coarse_start",
-        "hevc.chroma_qp_offset_coarse_end",
-        "hevc.deblock_beta_offset",
-        "hevc.deblock_tc_offset",
-        "hevc.key_qp_offset_delta",
         "hevc.key_intra_coarse",
         "hevc.intra_rd_candidates",
         "hevc.intra_leaf_cost",
@@ -89,7 +153,6 @@ impl CodecBackend for HevcBackend {
         "hevc.intra_tu_split_spread",
         "hevc.intra_tu_split_min_cost",
         "hevc.inter_tu_split",
-        "hevc.inter_tu_split_min_cost",
         "hevc.inter_tu_split_spread",
         "hevc.trial_full_intra",
     ];
@@ -210,6 +273,7 @@ impl CodecBackend for HevcBackend {
             sao_rows: None,
             sao_filter: sao::RowApply::default(),
             sao_usage: None,
+            picture_use: nc_encoder::PictureUse::KEPT,
             grid: Grid::new(width, height),
             motion: MotionStore::new(
                 width,
@@ -235,7 +299,6 @@ impl CodecBackend for HevcBackend {
             rate_control_enabled: false,
             key_qp_offset: config.key_qp_offset.unwrap_or_else(|| {
                 nc_encoder::fixed_qp_key_offset(config.intra_period, KEY_QP_OFFSET_AT_REFERENCE)
-                    + params.key_qp_offset_delta.round() as i32
             }),
             rounding,
             frame_quantization,
@@ -255,12 +318,12 @@ impl CodecBackend for HevcBackend {
                 vec![0; CTU_SAMPLES / 4],
             ],
             cached_luma: None,
-            key_luma_ranking: None,
             early_merge_lambdas: params.early_merge_lambdas,
             inter_intra: InterIntraSearch::new(&params),
             key_intra: InterIntraSearch::key(&params),
             early_merge: None,
             still_skipped: None,
+            kept_leaf: None,
             encoder_info: None,
             scratch: RefCell::default(),
             level_store: RefCell::default(),
@@ -280,10 +343,9 @@ impl CodecBackend for HevcBackend {
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
             alternate: None,
             cu_trial: cu_trial::CuTrial::default(),
-            node_trials: node_trial::NodeTrials::default(),
+            node_trials: NodeTrials::default(),
             trial_intra_search: (params.trial_full_intra >= 0.5).then_some(InterIntraSearch::Full),
             intra_rd_candidates: params.intra_rd_candidates.round().max(1.0) as usize,
-            intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
             gates: nc_encoder::GateParams::from_overrides(&config.params),
         })
     }
@@ -297,7 +359,7 @@ impl CodecBackend for HevcBackend {
     }
 
     fn rate_model(&self) -> nc_encoder::RateModel {
-        RATE_MODEL
+        super::RATE_MODEL
     }
 
     fn supports_inter(&self) -> bool {
@@ -318,9 +380,9 @@ impl CodecBackend for HevcBackend {
 
     /// `cu_qp_delta_enabled_flag` from the next PPS (every key frame
     /// repeats it; this is called before the first).
-    fn enable_block_qp(&mut self) {
-        self.info.block_qp = true;
-        self.block_qp = Some(BlockQp::new());
+    fn set_block_qp(&mut self, enabled: bool) {
+        self.info.block_qp = enabled;
+        self.block_qp = enabled.then(BlockQp::new);
     }
 
     /// An estimate: the slice is entropy coded only at `end_frame`, so the
@@ -482,7 +544,6 @@ impl CodecBackend for HevcBackend {
     }
 
     fn set_frame_params(&mut self, overrides: &nc_encoder::ParamOverrides) {
-        self.intra_stage = nc_encoder::IntraStage::from_overrides(overrides);
         self.gates = nc_encoder::GateParams::from_overrides(overrides);
         let params = HevcParams::from_overrides(overrides);
         // The frame's quantisation is derived from these in `begin_frame`.
@@ -575,6 +636,27 @@ impl CodecBackend for HevcBackend {
         self.qp as f32 / QP_MAX as f32
     }
 
+    /// The cheapest inter leaf at the slice's probabilities, for the shared
+    /// planner, as VVC prices it: a skipped CU (`cu_skip_flag` at its
+    /// cheapest context) on merge candidate 0 (`merge_idx` bin 0, when the
+    /// slice has more than one candidate; HEVC §7.3.8.5, §9.3.4.2). A fold
+    /// over the three `cu_skip_flag` contexts, once per superblock that asks
+    /// (not once per frame: the planner's cache is per superblock).
+    fn planner_leaf_bits(&self) -> f32 {
+        let skip = self
+            .contexts
+            .cu_skip_flag
+            .iter()
+            .map(|&c| c.bits(true))
+            .fold(f32::INFINITY, f32::min);
+        let merge_idx = if self.info.merge_candidates > 1 {
+            self.contexts.merge_idx.bits(false)
+        } else {
+            0.0
+        };
+        skip + merge_idx
+    }
+
     fn partition_bits(&self, node: &Block, split: bool) -> f32 {
         if split_flag_present(&self.grid, node) {
             self.contexts.split_cu_flag[split_ctx_inc(&self.grid, node)].bits(split)
@@ -654,6 +736,29 @@ impl CodecBackend for HevcBackend {
         self.close_node_trial();
     }
 
+    /// The area of the picture's CUs whose transform units code no
+    /// coefficients in any component (`cu_skip_flag`, or `rqt_root_cbf`
+    /// 0, or every `cbf_*` 0: HEVC §7.3.8.5, §7.3.8.8), from the picture's
+    /// coded items (a node trial's undone CUs are gone from them).
+    fn coded_skip_share(&self) -> f32 {
+        let (mut skipped, mut coded) = (0usize, 0usize);
+        for item in &self.items {
+            if let Item::Cu(cu) = item {
+                let area = cu.block.area();
+                coded += area;
+                if !cu
+                    .tus
+                    .units(&self.tu_store)
+                    .iter()
+                    .any(crate::syntax::TransformUnit::coded)
+                {
+                    skipped += area;
+                }
+            }
+        }
+        skipped as f32 / coded.max(1) as f32
+    }
+
     fn last_cu_skipped(&self) -> bool {
         self.last_cu_was_skip()
     }
@@ -679,10 +784,6 @@ impl CodecBackend for HevcBackend {
             .flatten()
     }
 
-    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
-        self.psy_rd = psy;
-    }
-
     /// Random decisions bypass the pricing.
     fn prices_final_candidates(&self) -> bool {
         self.random.is_none()
@@ -690,7 +791,7 @@ impl CodecBackend for HevcBackend {
 
     /// Merge candidate 0 (`final_cost.rs`): the winner walk keeps it, and
     /// the final decision stage sets it against the ranking's winner.
-    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+    fn skip_vector(&mut self, block: &Block, _after_run: usize) -> Option<Mv> {
         self.merge_skip_vector(block)
     }
 
@@ -698,13 +799,34 @@ impl CodecBackend for HevcBackend {
         self.first_merge_vector(block)
     }
 
-    fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
-        // Also the vector of the engine's noise skip.
-        Some(Mv::ZERO)
+    fn predict_at(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
+        recon: &mut Picture,
+    ) -> bool {
+        self.predict_skip_planes(block, mv, reference, planes, recon);
+        true
     }
 
-    /// A static skip codes the zero vector whatever the candidates are.
-    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
+    /// None under the syntax stress test, which draws its own decisions.
+    fn takes_static_skips(&self) -> bool {
+        self.random.is_none()
+    }
+
+    fn kept_leaf(&self, block: &Block) -> nc_encoder::KeptLeaf {
+        self.kept_leaf
+            .filter(|&(at, _)| at == (block.x, block.y))
+            .map_or_else(nc_encoder::KeptLeaf::default, |(_, kept)| kept)
+    }
+
+    /// A static skip is a merge CU at the zero vector with no residual
+    /// (HEVC §7.3.8.5), whatever the merge candidates are; also the engine's
+    /// noise skip.
+    fn arm_skip(&mut self, block: &Block, _mv: Mv) -> bool {
+        self.still_skipped = Some((block.x, block.y));
         true
     }
 
@@ -715,39 +837,6 @@ impl CodecBackend for HevcBackend {
                 .each_ref()
                 .map(|plane| plane.inter_zero_limit),
         )
-    }
-
-    /// The dead zones' bounds; none under the syntax stress test, which
-    /// draws its own decisions.
-    fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        self.random
-            .is_none()
-            .then(|| self.dead_zones())
-            .flatten()
-            .map(nc_encoder::static_test::sad_limits)
-    }
-
-    /// A CU the engine's shared static test accepts (`test.zero_residual`,
-    /// `decision.static_skip`) is coded as the zero vector with no
-    /// residual; so is one the engine's noise skip passes
-    /// (`test.within_noise`).
-    fn try_static_skip(
-        &mut self,
-        block: &Block,
-        _source: &nc_common::Source<'_>,
-        reference: &Picture,
-        recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> Option<Mv> {
-        if self.random.is_some() {
-            return None;
-        }
-        let accepted = test.within_noise || test.repeat || test.zero_residual == Some(true);
-        if accepted {
-            copy_zero_vector_prediction(&self.dsp, block, reference, recon);
-            self.still_skipped = Some((block.x, block.y));
-        }
-        accepted.then_some(Mv::ZERO)
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
@@ -810,12 +899,23 @@ impl CodecBackend for HevcBackend {
         self.rate_control_enabled = enabled;
     }
 
-    fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
-        self.refresh = window.cloned();
-    }
-
-    fn set_filter_effort(&mut self, effort: nc_encoder::FilterEffort) {
-        self.sao_usage = effort.usage;
+    fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
+        // Exhaustive (no `..`): a new field fails to compile until every
+        // backend takes it or states why not (codec-hook-inventory-2026-12-04.md).
+        let nc_encoder::FrameContext {
+            psy_rd,
+            // Only the SAO usage gate is taken; deblocking stays on every
+            // frame (`slice_deblocking_filter_disabled_flag` could switch it): listed gap, codec-hook-inventory-2026-12-04.md.
+            filter_effort,
+            // Not taken: the first-key refinement frame's tool limits: listed gap, codec-hook-inventory-2026-12-04.md.
+            first_key_refine: _,
+            // Not taken: no HEVC decision reads a noise estimate: listed gap, codec-hook-inventory-2026-12-04.md.
+            noise_sigma: _,
+            refresh,
+        } = context;
+        self.psy_rd = *psy_rd;
+        self.refresh.clone_from(refresh);
+        self.sao_usage = filter_effort.usage;
     }
 
     /// A `user_data_unregistered` SEI (§D.2.7) after the IRAP pictures'
@@ -895,7 +995,6 @@ impl CodecBackend for HevcBackend {
         self.early_merge = None;
         // Per-CU hand-offs of the last picture, never meant to outlive it.
         self.still_skipped = None;
-        self.key_luma_ranking = None;
         if let Some(random) = self.random.as_mut() {
             self.deblocking = random.slice_deblocking();
         } else if !self.deblock_inter {
@@ -925,20 +1024,6 @@ impl CodecBackend for HevcBackend {
         self.items.push(Item::Split { node: *node, split });
     }
 
-    fn intra_alternatives(
-        &mut self,
-        block: &Block,
-        _decision: &BlockDecision,
-        source: &nc_common::Source<'_>,
-        recon: &mut Picture,
-    ) -> IntraChoice {
-        self.key_intra_alternatives(block, source, recon)
-    }
-
-    fn intra_alternative_estimate(&self, rank: u8) -> Option<f32> {
-        self.key_alternative_estimate(rank)
-    }
-
     fn encode_block(
         &mut self,
         block: &Block,
@@ -959,10 +1044,7 @@ impl CodecBackend for HevcBackend {
                     Ok((mv, reference)) => {
                         self.encode_inter_cu(block, mv, source, reference, recon);
                     }
-                    Err(searched) => {
-                        let choice = self.leaf_alternative(block, decision.intra, searched);
-                        self.encode_intra_cu(block, source, recon, choice);
-                    }
+                    Err(searched) => self.encode_intra_cu(block, source, recon, searched),
                 }
             }
             PredictionMode::Inter(mv) => {
@@ -976,6 +1058,20 @@ impl CodecBackend for HevcBackend {
         self.early_merge = None;
         // The next CU's decision starts on the structure's reference.
         self.active_ref = 0;
+    }
+
+    /// An unread picture without SAO needs no filtered samples: deblocking
+    /// is signalled in the slice header alone. With SAO, deblocking and the
+    /// SAO decision run as usual (SAO is decided from deblocked samples) and
+    /// only the SAO application is left out (`apply_sao_row`).
+    fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> nc_encoder::FilterWork {
+        self.picture_use = picture;
+        let sao = self.sao_components.luma || self.sao_components.chroma;
+        if picture.read || sao || self.random.is_some() {
+            nc_encoder::FilterWork::Samples
+        } else {
+            nc_encoder::FilterWork::SignalledOnly
+        }
     }
 
     fn row_filter(&self) -> Option<nc_encoder::RowFilter> {

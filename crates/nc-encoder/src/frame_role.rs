@@ -61,6 +61,20 @@ const CADENCE_PARAMS: &[&str] = &[
     "decision.nonbase_disposable_only",
 ];
 
+/// Parameters the static evidence's producer, the analyzer, takes once at
+/// construction (`encoder/construct.rs`): its refined fractions, and the
+/// fast path's switch, which decides whether it measures the signed changes
+/// the drift bound reads. A per-role value would be judged on evidence
+/// measured for the ordinary settings (correctness review, 2026-12-04,
+/// finding 2: a role's tighter drift bound was never enforced), so the
+/// fast path's settings are the same on every frame.
+const STREAM_EVIDENCE_PARAMS: &[&str] = &[
+    "decision.refined_skip",
+    "analysis.refined_step",
+    "analysis.refined_luma",
+    "analysis.refined_drift",
+];
+
 /// A frame's place in the effort cadence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameRole {
@@ -130,6 +144,7 @@ impl EffortOverlay {
                 .iter()
                 .any(|group| group.iter().any(|spec| spec.name == name))
                 && !CADENCE_PARAMS.contains(&name)
+                && !STREAM_EVIDENCE_PARAMS.contains(&name)
                 && !backend_fixed.contains(&name)
         };
         let engine_and_backend: Vec<&[ParamSpec]> = FRAME_PARAM_SPECS
@@ -202,6 +217,23 @@ mod tests {
             o.set(name, value);
         }
         o
+    }
+
+    #[test]
+    fn the_fast_paths_settings_are_the_same_on_every_frame() {
+        for name in STREAM_EVIDENCE_PARAMS {
+            for (ordinary, nonbase) in [(0.5, 1.0), (1.0, 0.0)] {
+                let o = overrides(&[
+                    (name, ordinary),
+                    (&format!("{NONBASE_PREFIX}{name}"), nonbase),
+                ]);
+                let result = EffortOverlay::from_overrides(&o, &[], &[]);
+                assert!(
+                    matches!(result, Err(ParamError::NotPerFrame(_))),
+                    "{name} {ordinary} -> {nonbase}"
+                );
+            }
+        }
     }
 
     #[test]

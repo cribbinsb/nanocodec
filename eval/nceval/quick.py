@@ -3,8 +3,10 @@
     python3 -m nceval.quick --codec av1 --preset faster --param a.b=1 [--param ...] \\
         [--arm RUNG:a.b=1,c.d=2 ...] [--plan ARMS.json] [--both-param e.f=3 ...] \\
         [--commit HEAD] [--base-commit SHA] [--k K] [--key-size | --unify] [--draw SEED] \\
-        [--disjoint-from RESULT.json] [--fast-loop [--timed-fast-loop] [--long-window]] [--json OUT]
-        [--pool-boxes MAX] [--dry-run] [--local [--timing-cpus 14,15]] [--instruction-workers N]
+        [--disjoint-from RESULT.json] [--fast-loop [--loop-clips N | --clips A,B] [--timed-fast-loop]
+        [--long-window]] [--json OUT]
+        [--timing-cpus 14,15] [--instruction-workers N] [--dry-run]
+        [--paid [--pool-boxes MAX] [--chips c8i[,c8g]] [--idle-minutes M]]
     python3 -m nceval.quick --codec av1 --resume RUN [RUN ...] [--json OUT]
 
 The one adoption path for a stream-changing change (owner, 2026-11-28: a dev screen IS a
@@ -18,7 +20,8 @@ benchmark run; 2026-11-29: "improve the methodology so it's reliable"). It runs
     benchmark family on the day's draw of the dev pool (one clip per source family, the
     pool's class mix, never a sealed or held-out clip), the full CBR ladder under the
     benchmark's conditions, base and candidate interleaved per clip on one core of the warm
-    pools' c8i.2xlarge and c8g.2xlarge spot boxes, scored on this PC's GPU;
+    pools' c8i.2xlarge and c8g.2xlarge spot boxes, scored on this PC's GPU (or its CPUs with
+    NC_SCORE_BACKEND=libvmaf: tools/bench/localscore.py, the same numbers);
   - per clip, score = dJ + k dCPU from those same encodes (k the rung's front slope),
     averaged over the chips;
   - the sequential rule (`nceval.adoption`): 16 clips, stopped as DOES NOT IMPROVE unless
@@ -30,25 +33,39 @@ benchmark run; 2026-11-29: "improve the methodology so it's reliable"). It runs
     look whatever the mean says.
   - `--disjoint-from RESULT` draws only families that result did not code: the fresh
     confirmation of a bundle, or of a day's net progress, against the winner's curse.
-  - `--fast-loop` is the fixed 12-clip DEV set, one stage, ranked FAST LOOP BETTER / WORSE:
-    for ranking ideas only, never an adoption. Its CPU is instructions by default (owner,
+  - `--fast-loop` codes `--loop-clips` clips (default 16), half the fixed hard list
+    (eval/configs/fast-loop-fixed.json, each clip with why it is there) and half the day's
+    stratified draw of the rest of the active dev set (dev-A) (nceval.devclips; owner, 2026-12-03:
+    "a set of deliberately diverse and difficult examples that are fixed (say half) + a random
+    but diverse other half"), one stage, ranked FAST LOOP BETTER / WORSE with each half's score
+    beside it: for ranking ideas only, never an adoption. `--clips A,B` codes named clips
+    instead, for diagnosis only: "DIAGNOSTIC: hand-picked clips, not evidence", and the result
+    carries `evidence: false`. Its CPU is instructions by default (owner,
     2026-12-02: fast loops queued 30+ min on the two timing cores): every job coded untimed
     under `perf stat -e instructions:u`, `--instruction-workers` (default 8) at once on this
     PC's general cores, never a timing core and never under the timing lock; it
     is free and labelled "CPU = instructions". `--timed-fast-loop` times it instead (with
-    `--local` on the timing cores, else on the paid chips).
+    on the timing cores, or with `--paid` on the paid chips).
   - `--fast-loop --long-window` (tools/bench/longwindow.py) ranks key and rate-control ideas on
-    long windows: the fixed long set, each arm at both key shares (1/150 on 600 frames, 1/300
+    long windows: the same two halves among clips of 900+ frames (12 by default), each arm at
+    both key shares (1/150 on 600 frames, 1/300
     on 900), judged on that window, with a key report (first and periodic keys' bytes and
     quality from the same points' every-frame scores). The one way to measure long windows: a
     private window scorer is forbidden (owner, 2026-12-02). Ranking only.
-  - `--local` (owner, 2026-12-01: shared, non-SIMD changes need not be timed on both benchmark
-    chips) runs the same draw, plan, scoring and rule with one series, `pc`: every encode timed
+  - The screen is local by default (owner, 2026-12-01: shared, non-SIMD changes need not be
+    timed on both benchmark chips; the default since 2026-12-10): the same draw, plan, scoring and rule with one series, `pc`: every encode timed
     on this PC's reserved timing cores, scored on its GPU, and a matched subset's perf
     instruction counts checking the times (`tools/bench/localscreen.py`); a gap between the two
-    gives "NO VERDICT (paid screen required)". It costs nothing. SIMD kernels, ISA dispatch,
-    memory-bound changes and milestone confirmations stay on the paid chips
-    (docs/PROCEDURES.md "Local screen").
+    gives "NO VERDICT (paid screen required)". It costs nothing. `--paid` times on the chips'
+    pools instead: SIMD kernels, ISA dispatch, memory-bound changes, a "paid screen required"
+    verdict and milestone confirmations (docs/PROCEDURES.md "Local screen").
+  - `--paid --chips c8i --pool-boxes 8` (owner, 2026-12-03: "ok lets go for 8 small machines")
+    times
+    the screen on the x86 pool alone, at most eight c8i.2xlarge spot boxes: every clip of the
+    draw, each clip's base and candidate pairs on one box (box bias cancels), units longest
+    first across the boxes (fleet.WorkQueue), quality from those same encodes' streams. The
+    adoption rule's "each chip's mean" is then that one chip's; the row's Arm field says it was
+    not measured. `--idle-minutes 20` keeps the pool warm between a session's screens.
 
 `--resume` takes up screens already submitted whose calling process is gone (a crash, a timeout,
 a closed session): it waits for their pool requests to be routed into the named runs (names or
@@ -57,7 +74,7 @@ them as the screen would (`devscreen.py judge`; an adoption screen goes on to it
 
 Each arm is one lever-ledger row (quality and both chips' CPU; level "devscreen" for an
 adoption screen, "devscreen-fastloop" for a ranking; "devscreen-local" and
-"devscreen-local-fastloop" with the PC's CPU for --local; "devscreen-local-fastloop-instr" for
+"devscreen-local-fastloop" with the PC's CPU for the local screen; "devscreen-local-fastloop-instr" for
 the instruction fast loop, its CPU field the instruction change). The packed, untimed screen this replaced
 and its opt-in CPU step (--cpu-plan, --cpu-summary) are retired: their options are refused
 with this pointer.
@@ -84,6 +101,9 @@ INSTRUCTION_FAST_LOOP_LEVEL = "devscreen-local-fastloop-instr"
 #: A long-window fast loop's rows (one per key share; tools/bench/longwindow.py): its level is
 #: the fast loop's with this suffix, its draw the long set and the share.
 LONG_WINDOW_SUFFIX = "-long"
+#: An adoption screen stopped by its hard check before the draw (tools/bench/hardcheck.py):
+#: its row is the hard clips', at the screen's level with this suffix, draw `hard:<seed>`.
+HARD_SUFFIX = "-hard"
 INSTRUCTION_CPU_HOW = ("fast loop, CPU = instructions, not time: perf instructions:u of every "
                        "encode over the ladder on the PC (ranking only, never an adoption)")
 #: The screen's verdicts (nceval.adoption's).
@@ -99,7 +119,10 @@ CPU_FIELDS = {"c8i": ("x86_pct", "x86_how"), "c8g": ("jetson_pct", "jetson_how")
 #: A local row's Arm field: why it has no Arm figure.
 LOCAL_ARM_HOW = ("not measured: local screen (owner, 2026-12-01: a shared, non-SIMD change is "
                  "timed on one representative machine; streams are identical across ISAs)")
-#: Options of the retired packed screen, refused with what replaced them.
+#: A c8i-only screen's (`--chips c8i`) Arm field: why it has no Arm figure.
+C8I_ONLY_ARM_HOW = ("not measured: x86 pool screen (--chips c8i; owner, 2026-12-03: eight "
+                    "c8i.2xlarge timing boxes; streams are identical across ISAs)")
+#: Retired options (most of them the packed screen's), refused with what replaced them.
 RETIRED = {"--cpu-plan": "CPU now comes from the screen's own timed encodes",
            "--cpu-summary": "CPU now comes from the screen's own timed encodes",
            "--cpu-charge": "CPU now comes from the screen's own timed encodes",
@@ -107,7 +130,8 @@ RETIRED = {"--cpu-plan": "CPU now comes from the screen's own timed encodes",
            "--key-shares": "the DEV set codes the benchmark's windows (150, and 600 with a key "
                            "every 150)",
            "--rotation": "the draw rotates daily (--draw SEED)",
-           "--workers": "the boxes time one encode at a time (--local: --instruction-workers)",
+           "--workers": "the boxes time one encode at a time (local: --instruction-workers)",
+           "--local": "the local screen is the default (2026-12-10); --paid times on the chips",
            "--over-budget": "the screen's size is the adoption rule's (nceval.adoption)"}
 
 
@@ -123,8 +147,8 @@ def refuse_retired(argv: list[str]) -> None:
     for arg in argv:
         name = arg.split("=", 1)[0]
         if name in RETIRED:
-            raise SystemExit(f"refused: {name} belongs to the retired packed screen: "
-                             f"{RETIRED[name]} (python3 -m nceval.quick --help)")
+            raise SystemExit(f"refused: {name} is retired: {RETIRED[name]} "
+                             "(python3 -m nceval.quick --help)")
 
 
 def code_change(arm: dict) -> str | None:
@@ -139,6 +163,10 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
     rows = []
     for arm in result["arms"]:
         chips = arm.get("chips", {})
+        hard = arm.get("hard_check") or {}
+        stopped_early = bool(hard.get("stop"))
+        if stopped_early:  # the hard check stopped it: the row is the figures that decided
+            chips = hard["chips"]
         if not chips:
             continue  # no verdict: nothing measured to record (its reasons are in the JSON)
         quality = next(iter(chips.values()))
@@ -153,15 +181,20 @@ def ledger_rows(result: dict, source: str) -> list[dict]:
             check = arm.get("local_cpu") or {}
             cpu["x86_how"] += f"; instruction check: {check.get('reason', 'none')}"
             cpu["jetson_how"] = LOCAL_ARM_HOW
+        elif "c8g" not in chips:
+            cpu["jetson_how"] = C8I_ONLY_ARM_HOW
         levels = (LOCAL_LEVEL, LOCAL_FAST_LOOP_LEVEL) if local else (LEVEL, FAST_LOOP_LEVEL)
         if arm.get("cpu_measure") == "instructions":  # devscreen.CPU_INSTRUCTIONS
             cpu["x86_how"] = INSTRUCTION_CPU_HOW
             levels = (None, INSTRUCTION_FAST_LOOP_LEVEL)
         level = levels[0] if draw else levels[1]
-        draw_name = f"adoption:{draw['seed']}" if draw else "dev-screen"
+        loop = arm.get("loop") or {}
+        draw_name = f"adoption:{draw['seed']}" if draw else loop.get("draw", "dev-screen")
+        if stopped_early:
+            level, draw_name = level + HARD_SUFFIX, f"hard:{draw['seed']}"
         if arm.get("key_period"):  # tools/bench/longwindow.py
             level += LONG_WINDOW_SUFFIX
-            draw_name = f"dev-long:1/{arm['key_period']}"
+            draw_name += f":1/{arm['key_period']}"
         rows.append(levers.make_row(
             codec=arm["codec"], base=arm["preset"],
             base_params=levers.pairs_to_dict(arm["base_params"]),

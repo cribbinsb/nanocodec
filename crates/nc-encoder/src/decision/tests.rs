@@ -325,7 +325,25 @@ struct RankingCacheBackend {
     saved: Option<(Mv, Vec<u8>, Variance)>,
 }
 impl CodecBackend for RankingCacheBackend {
+    const CONTEXT_CHAIN: bool = false;
+    // A stub: no container.
+    fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {
+        0
+    }
+
     type LeafChoices = ();
+
+    crate::test_backend::inert_hooks!(
+        families,
+        square,
+        filters,
+        stream,
+        frame,
+        layout,
+        static_skips,
+        lambda,
+        final_stage
+    );
 
     const CACHE_EXACT_LUMA: bool = true;
     fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {
@@ -364,6 +382,14 @@ impl CodecBackend for RankingCacheBackend {
         _: Option<&Picture>,
         _: &mut Picture,
     ) {
+    }
+
+    fn coded_bits(&mut self) -> Option<f64> {
+        None
+    }
+
+    fn kept_leaf(&self, _: &Block) -> crate::backend::KeptLeaf {
+        crate::backend::KeptLeaf::default()
     }
     fn end_frame(&mut self) -> Vec<u8> {
         Vec::new()
