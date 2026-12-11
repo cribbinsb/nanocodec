@@ -38,17 +38,9 @@ av1.pre_tx_skip_energy = 15.18
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
-# The engine's still-level damping arrived with the AV1 Default (2026-11-19,
-# docs/handoff/rate-control.md): not screened for this preset.
-rate.still_level_damping = 0
 # The key-period ledger's saving for the next period's key was dropped from the
 # engine (2026-11-20, docs/handoff/rate-control.md): not screened for this preset.
 rate.period_key_saving = 1
-# The reuse term's key offsets unless the buffer bounds the key became the
-# engine default (2026-11-21, docs/handoff/rate-control.md "Reuse offsets on
-# keys"): not screened for SVC; AV1 L3 Medium's starved-key recovery
-# (static_recovery) fell 0.2 dB outside its bound with it.
-persist.reuse_keys = 1
 
 # The Default's zero-trial split selector (planner.split_selector) stays off
 # here until screened on this rung (docs/handoff/planner-selector.md).
@@ -67,11 +59,7 @@ analysis.zero_gate_cell = 64
 # Pinned before medium's fixed-QP cadence (period 8, base boost 4, no
 # start-up cadence; 2026-11-22): screened on medium, slow and slower only.
 rate.cadence_period = 4
-rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
-# rate.key_cap_buffer 1.0 (engine default since 2026-11-22) not screened on this rung.
-# Medium's stillness-adaptive key cap (2026-11-29 replay; the layered Medium files follow Medium).
-rate.key_cap_buffer = 0.7
 # quant.trellis_lambda_scale 0.8 (AV1 default since 2026-11-23, medium) not yet screened on this rung.
 quant.trellis_lambda_scale = 0.6
 # The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at
@@ -87,3 +75,11 @@ av1.interp_switchable = 0
 # The per-quadrant motion search (AV1 medium to slower, 2026-12-02) stays off
 # until this preset is screened (docs/handoff/hierarchical-p.md "Quadrant search").
 analysis.quadrant_min_sad_per_pixel = 0
+
+# The pre-transform skip on every frame: pinned when the AV1 default went off (2026-12-03),
+# so the layered streams do not move; not screened here.
+av1.pre_tx_skip = 1
+
+# Layer propagation (the AV1 Default's flat-stream form, layer_propagation.rs) stays off here:
+# unscreened at this rung (docs/handoff/static-detect.md "Layer propagation from the coded frames").
+layers.propagation = 0

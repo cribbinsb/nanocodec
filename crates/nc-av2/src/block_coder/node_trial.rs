@@ -37,7 +37,7 @@
 //! weighted as the block decisions weigh it ([`super::CoderOptions::chroma_weight`]),
 //! plus the frame's λ times the bits.
 
-use super::{BlockCoder, DeferredSymbol};
+use super::{BlockCoder, DeferredSymbol, UnitCount};
 use crate::block_state::SavedSquare;
 use crate::cdf_models::TileCdfs;
 use crate::delta_q::SuperblockQindex;
@@ -55,6 +55,9 @@ struct Snapshot {
     node: Option<Node>,
     pixels: TrialPixels,
     square: SavedSquare,
+    /// The tile's unit count at the trial's start: a trial records blocks
+    /// inside its square only, so putting the square back puts it back.
+    units: UnitCount,
     partitions: SavedPartitions,
     superblock_qindex: SuperblockQindex,
     block_qindex: u8,
@@ -144,6 +147,7 @@ impl BlockCoder {
         snapshot.superblock_qindex = self.superblock_qindex;
         snapshot.block_qindex = self.block_qindex;
         snapshot.cdef_index = self.cdef_indices.get(x, y);
+        snapshot.units = self.units;
         snapshot.node = Some(node);
     }
 
@@ -154,6 +158,7 @@ impl BlockCoder {
             .pixels
             .restore(&self.quantizer.dsp, recon, (x, y, size, size));
         self.state.restore_square((x, y), size, &snapshot.square);
+        self.units = snapshot.units;
         self.partitions
             .restore_square((x, y), size, &snapshot.partitions);
         self.superblock_qindex = snapshot.superblock_qindex;
@@ -169,7 +174,7 @@ impl BlockCoder {
     /// at a position may be coded from other neighbours.
     fn drop_block_caches(&mut self) {
         self.cached_luma = None;
-        self.final_intra_block = None;
+        self.final_intra.forget();
         self.ranked_luma.winner = None;
     }
 
@@ -187,6 +192,7 @@ impl BlockCoder {
         before.mark = start_mark(&mut self.writer);
         before.symbols = SymbolRun::default();
         self.node_trials = trials;
+        self.trial_summaries.open();
         self.drop_block_caches();
     }
 
@@ -198,6 +204,7 @@ impl BlockCoder {
         let before = &mut self.node_trials.push().before;
         before.node = Some(node);
         before.mark = mark;
+        self.trial_summaries.open();
     }
 
     /// `CodecBackend::node_trial_cost`: the price of the innermost trial's
@@ -256,6 +263,7 @@ impl BlockCoder {
         std::mem::swap(self.writer.models_box(), &mut trial.other_cdfs);
         self.restore_node(recon, &trial.before);
         self.node_trials = trials;
+        self.trial_summaries.undo();
     }
 
     /// `CodecBackend::keep_node_candidate`: note the innermost trial's
@@ -271,6 +279,7 @@ impl BlockCoder {
         kept.mark = before.mark;
         self.writer.save_after(before.mark, &mut kept.symbols);
         self.node_trials = trials;
+        self.trial_summaries.keep();
     }
 
     /// `CodecBackend::restore_node_candidate`: put the innermost trial's
@@ -281,6 +290,7 @@ impl BlockCoder {
         std::mem::swap(self.writer.models_box(), &mut trial.other_cdfs);
         self.restore_node(recon, &trial.kept);
         self.node_trials = trials;
+        self.trial_summaries.restore();
     }
 
     /// `CodecBackend::end_node_trial`: close the innermost trial.
@@ -290,11 +300,25 @@ impl BlockCoder {
             .open
             .checked_sub(1)
             .expect("a node trial is open");
+        self.trial_summaries.close();
+    }
+
+    /// `CodecBackend::node_trial_summary`.
+    pub fn node_trial_summary(&self) -> nc_encoder::NodeTrialSummary {
+        self.trial_summaries.current()
     }
 
     /// `CodecBackend::last_cu_skipped`: the block last coded is an inter
     /// block without residual (`skip_txfm`, AVM `read_skip_txfm`).
     pub fn last_block_skipped(&self) -> bool {
         self.last_inter_skipped
+    }
+
+    /// `CodecBackend::kept_leaf`: what the block at `position` was coded as
+    /// when it was the block last coded; the default otherwise.
+    pub fn kept_leaf(&self, position: (usize, usize)) -> nc_encoder::KeptLeaf {
+        self.kept_leaf
+            .filter(|&(at, _)| at == position)
+            .map_or_else(nc_encoder::KeptLeaf::default, |(_, kept)| kept)
     }
 }

@@ -780,6 +780,7 @@ pub(crate) unsafe fn dequantize<V: I32Lanes>(
 
 #[cfg(test)]
 mod tests {
+    use nc_common::detmath::DetMath;
     /// Largest residual magnitude of 8-bit samples (the forward contract).
     const MAX_RESIDUAL: f64 = 255.0;
     /// Headroom below `i16::MAX` that every worst-case coefficient keeps,
@@ -792,7 +793,7 @@ mod tests {
     fn worst_case(n: usize, r: usize, c: usize) -> Vec<i16> {
         let sign = |i: usize, k: usize| {
             let angle = (2 * i + 1) as f64 * k as f64 * core::f64::consts::PI / (2 * n) as f64;
-            angle.cos().signum()
+            angle.det_cos().signum()
         };
         (0..n * n)
             .map(|i| (MAX_RESIDUAL * sign(i / n, r) * sign(i % n, c)) as i16)

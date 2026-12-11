@@ -1,12 +1,7 @@
 //! `--sse-log`: every row is the exact per-plane squared error of the
 //! picture `--display-recon` gets against `--sse-reference`, the sums the
 //! evaluation harness turns into PSNR (`eval/nceval/metrics.py`).
-use std::{
-    fs,
-    path::PathBuf,
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{fs, path::PathBuf, process::Command};
 
 const WIDTH: usize = 96;
 const HEIGHT: usize = 64;
@@ -15,16 +10,7 @@ const FRAMES: usize = 6;
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "nanocodec-cli-sse-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(crate::scratch::unique_dir("sse"))
     }
 }
 impl Drop for Scratch {

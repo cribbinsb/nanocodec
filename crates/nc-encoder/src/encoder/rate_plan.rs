@@ -7,31 +7,31 @@ use super::Encoder;
 use super::FrameDecision;
 use super::construct::{max_quantizer, min_quantizer};
 use super::frame_schedule::cadence_motion_hint;
-use super::recon_analysis::temporal_noise;
 use crate::aq::BlockAq;
 use crate::backend::{CodecBackend, FramePlan, FrameType};
 use crate::in_frame_rate::{superblock_weights, watch_grid};
-use crate::params::RateParams;
 use crate::qp_cadence::{nearest_quantizer, step_ratio};
-use crate::rate_control::{Complexity, LayerShare};
+use crate::rate_control::api::RealisedLeaf;
+use crate::rate_control::block_terms::price::effective_block_offset;
 use crate::structure::FrameReferences;
 use nc_analysis::FrameAnalysis;
 use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_common::PlaneView;
+
+/// Static-block share from which a coded input counts as a duplicate of its
+/// reference: almost no block changed (vlog 720p's duplicates read 1.0
+/// inside a scene averaging 0.34; frame hold's luma screen refuses some of
+/// them, and passes real gradual changes, whose static share stays low).
+const DUPLICATE_STATIC_SHARE: f64 = 0.95;
 
 impl<B: CodecBackend> Encoder<B> {
     /// The decided frame's quantizer and rate plan (a repeat frame's own
-    /// plan), with the first key's picture shown to rate control and the
-    /// in-frame rate control's weights set. `luma` is the input's visible
-    /// luma, as the caller holds it (planar in every input layout).
+    /// plan), with the in-frame rate control's weights set.
     pub(super) fn plan_rate(
         &mut self,
         index: u64,
         decision: &FrameDecision,
         analysis: Option<&FrameAnalysis>,
-        luma: PlaneView<'_>,
-        key_reuse_offset: f64,
     ) -> FramePlan {
         let FrameDecision {
             frame_type,
@@ -39,18 +39,47 @@ impl<B: CodecBackend> Encoder<B> {
             references,
             ..
         } = *decision;
-        let motion = analysis.and_then(|a| a.motion.as_ref());
+        let motion = analysis.and_then(|a| a.motion());
+        // A duplicate inside motion (a source duplicating frames of a moving
+        // scene, vlog 720p) refines nothing its successors inherit: in a still
+        // scene its boost still refines what they inherit (shooting053), so
+        // the recent stillness separates the two. It passes on a base place
+        // only (elsewhere there is no boost to move), and a place passed on
+        // once is taken by the next frame whatever it is: a real change that
+        // passes the luma screen frame after frame (a gradual brightness
+        // change) otherwise deferred every boost (review 2026-12-05, round
+        // 9: 74 frames without one). Never on a key: the key restarts the
+        // cadence itself.
+        let deferred_last = std::mem::take(&mut self.deferred_last);
+        self.input_repeats = !self.repeating
+            && !key
+            && !deferred_last
+            // Scene: did almost no block change against the reference?
+            && analysis
+                .and_then(|a| a.pre().scene().static_share())
+                .is_some_and(|share| f64::from(share) >= DUPLICATE_STATIC_SHARE)
+            && references.position.is_flat()
+            // The encoder's own running stillness and cadence places, which
+            // `passes_cadence_place` shifts.
+            && self.plugged_in_motion()
+            && !self.layer.cadence.is_flat()
+            && self.is_high_quality(index, references.position);
+        self.deferred_last = self.input_repeats || (self.repeating && deferred_last);
+        // A repeat frame passes its place on only where it falls on a base place
+        // (a boost there would buy nothing); elsewhere it takes its place, so
+        // the base places stay where the cadence put them (ho_vcd2_fac675, AV1
+        // Faster, 177 kbit/s: one repeat on a leaf place shifted every later
+        // base by a frame, off the frames the source refreshes, PSNR-YUV -0.41
+        // dB at equal bytes).
+        let at_base =
+            references.position.is_flat() && self.is_high_quality(index, references.position);
+        self.passes_cadence_place = self.input_repeats || (self.repeating && at_base);
+        // After the test: the controller counts a frame when it plans it.
+        if !key && !self.repeating {
+            self.plugged_observe_stillness(analysis);
+        }
         self.block_offsets.clear();
         self.in_frame_offsets.clear();
-        if key
-            && !self.repeating
-            && let Some(controller) = self.layer.rate_control.as_mut()
-            && controller.wants_first_key_picture()
-        {
-            let q = crate::params::QuantParams::from_overrides(&self.config.params);
-            let key_trellis_off = q.trellis < 0.5 || q.trellis_key < 0.5;
-            controller.observe_first_key_picture(luma, key_trellis_off);
-        }
         let plan = if self.repeating {
             self.repeat_plan(index, references)
         } else {
@@ -58,18 +87,17 @@ impl<B: CodecBackend> Encoder<B> {
                 index,
                 frame_type,
                 references,
-                analysis.map(|a| &a.pre),
+                analysis.map(FrameAnalysis::pre),
                 motion,
-                key_reuse_offset,
             )
         };
         self.frame_quantizer = plan.quantizer;
-        self.set_in_frame_weights(analysis.map(|a| &a.pre), key, plan.quantizer);
+        self.set_in_frame_weights(analysis.map(FrameAnalysis::pre), key, plan.quantizer);
         plan
     }
 
-    /// `motion`: the frame's analysis, whose temporal noise only rate
-    /// control reads (measured here, so fixed QP skips it).
+    /// The plan of frame `index`: the controller's quantizer, or the fixed
+    /// quantizer with its key, ladder and cadence offsets.
     pub(super) fn frame_plan(
         &mut self,
         index: u64,
@@ -77,108 +105,15 @@ impl<B: CodecBackend> Encoder<B> {
         references: FrameReferences,
         pre: Option<&PreAnalysis>,
         motion: Option<&MotionAnalysis>,
-        key_reuse_offset: f64,
     ) -> FramePlan {
-        self.frame_plan_with_rc_key(
-            index,
-            frame_type,
-            frame_type == FrameType::Key,
-            references,
-            pre,
-            motion,
-            key_reuse_offset,
-            &LayerShare::WHOLE,
-        )
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "build the frame plan in coding order"
-    )]
-    pub(super) fn frame_plan_with_rc_key(
-        &mut self,
-        index: u64,
-        frame_type: FrameType,
-        rc_key: bool,
-        references: FrameReferences,
-        pre: Option<&PreAnalysis>,
-        motion: Option<&MotionAnalysis>,
-        key_reuse_offset: f64,
-        share: &LayerShare,
-    ) -> FramePlan {
-        let cadence_motion = motion
-            .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
-        if index == 0 {
-            self.layer.last_camera_motion = 0.;
-        } else if let Some(m) = cadence_motion {
-            self.layer.last_camera_motion = m.camera_motion;
-        }
-        let depth = self.inherited_depth(index, cadence_motion);
-        let cadence_base = self.is_cadence_base(index, references.position);
-        let quantizer = if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.set_cadence_depth(depth);
-            // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
-            let adjacent = references.reference.distance == 1;
-            let mut hint = Complexity::from_preanalysis(pre, adjacent);
-            if controller.wants_temporal_noise() {
-                hint.residual_sigma = temporal_noise(motion, pre);
-            }
-            hint.motion = cadence_motion;
-            hint.key_reuse_offset = key_reuse_offset;
-            if !rc_key
-                && index > 2
-                && self.forced_quantizer.is_none()
-                && self.layer.base_mc_aq_qp > 0.
-                && cadence_base
-                && let (Some(pre), Some(motion), Some(aq)) = (pre, motion, self.layer.aq.as_mut())
-            {
-                aq.apply_base_mc_concentration(
-                    pre,
-                    motion,
-                    self.layer.base_mc_aq_qp,
-                    hint.motion.map_or(0.0, |m| m.camera_motion),
-                );
-            }
-            if let Some(aq) = self.layer.aq.as_mut().filter(|aq| aq.active()) {
-                if aq.reuse_only() {
-                    // The cells' bit weights summed (`BlockAq::set_total_weight`).
-                    let previous = pre.is_some_and(|p| {
-                        p.blocks
-                            .cells()
-                            .first()
-                            .is_some_and(|b| b.sad_prev().is_some())
-                    });
-                    aq.set_total_weight(if previous {
-                        hint.temporal
-                    } else {
-                        hint.spatial
-                    });
-                }
-                // A frame holding its still blocks is planned as without
-                // their offsets: the held blocks are copies.
-                if !self.still.without_offsets {
-                    hint.block_qp_offset =
-                        controller.effective_block_offset(aq.total_weight(), aq.offset_cells());
-                }
-            }
-            let mut quantizer = controller.select(rc_key, index, hint, references.position, share);
+        // Scene: how does the picture move (the QP cadence's motion gate)?
+        let cadence_motion = motion.zip(pre).and_then(|(motion, pre)| {
+            let scene = motion.scene(pre);
+            cadence_motion_hint(scene, references.reference.distance, self.layer.width)
+        });
+        let quantizer = if let Some(quantizer) = self.plugged_quantizer() {
             let forced = self.forced_quantizer.take();
-            if let Some(forced) = forced {
-                quantizer = controller.force(forced);
-            }
-            if !rc_key
-                && forced.is_none()
-                && let Some(mut plan) = controller.first_key_mc_block_refine(quantizer)
-                && let (Some(pre), Some(motion), Some(aq)) = (pre, motion, self.layer.aq.as_mut())
-                && let Some(mean_qp) = {
-                    let frame_camera = hint.motion.map_or(0.0, |m| m.camera_motion);
-                    plan.camera_motion = plan.camera_motion.max(frame_camera);
-                    aq.apply_first_key_mc_refine(pre, motion, &plan)
-                }
-            {
-                quantizer = controller.apply_first_key_mc_frame_shift(mean_qp);
-            }
-            quantizer
+            self.plugged_force(forced).unwrap_or(quantizer)
         } else if self.config.quantizer < self.quantizer_bounds().0 {
             // A quantizer below the lossy range (qindex 0: lossless in VP9
             // and AV2) is never offset.
@@ -200,15 +135,17 @@ impl<B: CodecBackend> Encoder<B> {
                 * step_ratio(self.layer.ladder.offset(references.position));
             nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
         } else if self.cadence_fixed_qp && !self.layer.cadence.is_flat() {
-            let strength = self.own_cadence_strength(
-                pre.map_or(0., |p| f64::from(p.static_fraction)),
+            let strength = self.layer.cadence.strength(
+                // Scene: how much of the picture is static?
+                pre.and_then(|p| p.scene().static_share())
+                    .map_or(0., f64::from),
                 cadence_motion,
             );
             let step = self.quantizer_steps[self.config.quantizer as usize]
                 * step_ratio(
                     self.layer
                         .cadence
-                        .offset(index - self.layer.last_key_index, strength),
+                        .offset(index.saturating_sub(self.layer.cadence_origin), strength),
                 );
             nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
         } else {
@@ -232,13 +169,20 @@ impl<B: CodecBackend> Encoder<B> {
     /// (`FramePlan::block_qp`), and only then, as AV1 pays a `delta_q`
     /// symbol per superblock for it.
     pub(super) fn in_frame_at_risk(&self, key: bool, quantizer: u32) -> bool {
-        let (Some(control), Some(controller)) =
-            (self.in_frame.as_ref(), self.layer.rate_control.as_ref())
+        // At the codec's largest quantizer no offset can make the frame
+        // smaller, and the syntax costs bits on every frame: VP9's
+        // segmentation map, 48 bits a picture, overran a strict buffer
+        // through a 1 s rate dip coded wholly at qindex 255 (`rc_stability`
+        // `videos283` VP9 medium L1T2 124k-dip15for1s: 15,680 bits in the
+        // 1 s window, 14,984 without the syntax, against 15,000).
+        if quantizer >= max_quantizer(self.config.codec) {
+            return false;
+        }
+        let step = self.quantizer_steps[quantizer as usize];
+        let (Some(control), Some(bounds)) = (self.in_frame.as_ref(), self.in_frame_bounds(step))
         else {
             return false;
         };
-        let bounds = controller.in_frame_bounds();
-        let step = self.quantizer_steps[quantizer as usize];
         let sb_log2 = self.backend.superblock_log2();
         let (columns, rows) = watch_grid(self.layer.coded_width, self.layer.coded_height, sb_log2);
         control.steers_watched(key, (bounds.predicted, bounds.room), step, columns * rows)
@@ -283,17 +227,19 @@ impl<B: CodecBackend> Encoder<B> {
     /// skips the per-block offset work (`pan_jaad_0117` H.264: 4% of the
     /// instructions).
     pub(super) fn active_aq(&self) -> Option<&BlockAq> {
-        self.layer.aq.as_ref().filter(|aq| aq.active())
+        self.layer
+            .aq
+            .as_ref()
+            .filter(|aq| aq.active() && !self.coding_flat())
     }
 
     /// The run-up to a scheduled key (`rate.prekey_quiet`) in frames, when
-    /// the layer propagation term reads it (0 otherwise: the parameters
-    /// are not looked up on every frame).
+    /// the layer propagation term reads it (0 otherwise).
     pub(super) fn prekey_window(&self) -> f64 {
         if !self.layer.aq.as_ref().is_some_and(BlockAq::propagates) {
             return 0.;
         }
-        f64::from(RateParams::from_overrides(&self.config.params).prekey_quiet) * self.nominal_fps()
+        self.layer.prekey_quiet * self.nominal_fps()
     }
 
     /// Under `debug.recode_identity`, the plan of a throw-away first coding
@@ -316,15 +262,14 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// The plan to code the current frame at once more, after `codings`
     /// codings, if any: the real `plan` after an `identity_trial`, or a
-    /// coarser one when rate control finds that its `bits` (`projected` for
-    /// a stopped coding) would overflow the buffer
-    /// (`RateController::recode_quantizer` bounds how often).
+    /// coarser one when the controller finds that its `bits` (projected, for
+    /// a stopped coding) would overflow the buffer (its `Retry`).
     /// Only backends that honour the recode contract are re-coded, and
     /// never under random decisions (whose generator has moved on).
     pub(super) fn recode_plan(
         &mut self,
         plan: FramePlan,
-        (bits, projected): (u64, bool),
+        bits: u64,
         codings: u32,
     ) -> Option<FramePlan> {
         if !B::RECODE || self.random.is_some() {
@@ -333,44 +278,51 @@ impl<B: CodecBackend> Encoder<B> {
         if (self.recode_identity || self.replay_identity) && codings == 1 {
             return Some(plan);
         }
-        let controller = self.layer.rate_control.as_mut()?;
-        let planned = if projected {
-            controller.recode_quantizer_projected(bits)
-        } else {
-            controller.recode_quantizer(bits)
-        }?;
-        let (quantizer, lambda_scale) = self.coded_quantizer(planned);
+        let quantizer = self.plugged_retry(bits, codings)?;
+        self.note_plugged_recode(self.quantizer_steps[self.frame_quantizer as usize], bits);
+        let (quantizer, lambda_scale) = self.coded_quantizer(quantizer);
         Some(FramePlan {
             quantizer,
             lambda_scale,
+            block_qp: self.retry_block_qp(plan.block_qp, quantizer),
             ..plan
         })
     }
 
-    /// `references` of frame `index` (a key frame if `key`, at the cadence
-    /// strength `depth` if known) with the second reference, when it is on
-    /// (`second_reference.rs`).
+    /// Whether the re-code at native `quantizer` of a coding planned with
+    /// block-QP syntax `planned` codes that syntax: where its blocks may still
+    /// take offsets. The map's offsets keep it (`active_aq`, off on the flat
+    /// strict re-code, whose leaves all take the frame's step); steering's
+    /// alone keep it only below the codec's largest quantizer and never on
+    /// the flat re-code, as `in_frame_at_risk` decides for a first coding
+    /// (AV1 codes `delta_q_present` from it and spends bits on zero deltas).
+    fn retry_block_qp(&self, planned: bool, quantizer: u32) -> bool {
+        let steerable =
+            planned && !self.coding_flat() && quantizer < max_quantizer(self.config.codec);
+        self.active_aq().is_some() || steerable
+    }
+
     /// The block-quantizer offset the frame realised, in QP units, under rate
-    /// control: block AQ's offsets weighted as the rate model reads them, or the
+    /// control: block AQ's offsets weighted at the default exponent
+    /// (`rate_control::RATE_EXPONENT`; the controller's size model is its own), or the
     /// in-frame steering's by area (`None` without rate control or offsets).
+    /// The encoder's own reader of it (the reference inheritance,
+    /// `inheritance.rs`) measures the quantizer the blocks were coded at
+    /// (before, it read the frame's quantizer alone there, and the inherited
+    /// depth followed the offsets: 36 AV1/AV2/VVC streams, 13 differed from
+    /// the first base picture with a realised map on; with it, 36 identical).
     pub(super) fn realised_block_offset(&self) -> Option<f64> {
-        let controller = self.layer.rate_control.as_ref()?;
-        if self.repeating {
+        if self.plugged.is_none() || self.repeating {
             return None;
         }
-        if let Some(aq) = self
-            .layer
-            .aq
-            .as_ref()
-            .filter(|aq| aq.active() && !self.still.without_offsets)
-        {
-            let offsets = self.block_offsets.iter().copied();
-            Some(controller.effective_block_offset(aq.total_weight(), offsets))
+        if let Some(aq) = self.active_aq() {
+            let offsets = self.block_offsets.iter().map(realised_qp_offset);
+            Some(effective_block_offset(aq.total_weight(), offsets))
         } else if !self.in_frame_offsets.is_empty() {
             // Steered without block AQ: the offsets are weighted by area.
             let area = (self.layer.coded_width * self.layer.coded_height) as f64;
             let offsets = self.in_frame_offsets.iter().copied();
-            Some(controller.effective_block_offset(area, offsets))
+            Some(effective_block_offset(area, offsets))
         } else {
             None
         }
@@ -387,22 +339,61 @@ impl<B: CodecBackend> Encoder<B> {
         key: bool,
         quantizer: u32,
     ) {
-        let (Some(control), Some(controller)) =
-            (self.in_frame.as_ref(), self.layer.rate_control.as_ref())
+        let step = self.quantizer_steps[quantizer as usize];
+        let (Some(control), Some(bounds)) = (self.in_frame.as_ref(), self.in_frame_bounds(step))
         else {
             return;
         };
-        let bounds = controller.in_frame_bounds();
-        let step = self.quantizer_steps[quantizer as usize];
         let watched = control.watches(key, (bounds.predicted, bounds.room), step);
+        // Under a plugged controller the planner weighs steered leaves for
+        // it even without its map (`plugged_steering.rs`).
+        let plugged = self.plugged.is_some();
         let sb_log2 = self.backend.superblock_log2();
         let grid = watch_grid(self.layer.coded_width, self.layer.coded_height, sb_log2);
         if let Some(control) = self.in_frame.as_mut() {
             if watched {
                 control.set_frame_weights(superblock_weights(pre, grid, sb_log2, key));
+                // Steering may offset leaves outside block AQ's planned
+                // squares, and their realised offsets read those cells'
+                // weights (`note_leaf_offset`): only a watched frame steers.
+                if let (Some(aq), Some(pre)) = (
+                    self.layer.aq.as_mut().filter(|aq| aq.active() || plugged),
+                    pre,
+                ) {
+                    aq.complete_weights(pre, true);
+                }
             } else {
                 control.clear_frame_weights();
             }
         }
+        self.note_plugged_steering_weights(watched && pre.is_some());
+    }
+}
+
+/// A realised leaf as the legacy model reads it: `(weight, offset in QP
+/// units)`, the offset converted once as the block walk recorded it (by
+/// the expression it has always used, so the model's arithmetic is
+/// unchanged).
+pub(super) fn realised_qp_offset(leaf: &RealisedLeaf) -> (f64, f64) {
+    (leaf.weight, leaf.qp_offset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::engine_trial::tests::encoder;
+
+    /// A re-code planned with block-QP syntax for steering alone (no map
+    /// offsets) keeps it below the codec's largest quantizer and codes none
+    /// at it, where no offset can make the picture smaller (the first
+    /// coding's rule, `in_frame_at_risk`); one planned without it gains
+    /// none.
+    #[test]
+    fn a_steering_only_retry_at_the_largest_quantizer_codes_no_block_qp_syntax() {
+        let encoder = encoder();
+        let (_, largest) = encoder.quantizer_bounds();
+        assert!(encoder.active_aq().is_none(), "no map offsets");
+        assert!(encoder.retry_block_qp(true, largest - 1));
+        assert!(!encoder.retry_block_qp(true, largest));
+        assert!(!encoder.retry_block_qp(false, largest - 1));
     }
 }

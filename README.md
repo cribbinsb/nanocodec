@@ -17,19 +17,19 @@ one person's direction.
 all single-thread, low-delay CBR, timed on Arm (AWS Graviton 4); x86 and the other datasets are on the
 [results pages](https://cribbinsb.github.io/nanocodec/results/), with
 [how we measured](https://cribbinsb.github.io/nanocodec/results/method.html) and the
-[known limitations](https://cribbinsb.github.io/nanocodec/results/#limitations). Ours: development build
-23c962d8b.*
+[known limitations](https://cribbinsb.github.io/nanocodec/results/#limitations). Ours: 0.13.0
+(a36cdea70).*
 
 ## Why it's interesting
 
 <!-- readme_chart.py headline -->
 - **About a third fewer bits than x264 in live, low-delay encoding.** In single-thread, low-delay CBR (1 s
   buffer, 300–1200 kbps at 720p30, scaled per clip) on our 128 held-out camera clips (audited once, never
-  tuned on), our VVC, AV2, AV1 and HEVC `medium` presets need 30–36 % fewer bits than x264 `medium` (tuned for
-  PSNR) for the same quality (BD-rate on PSNR-YUV, VMAF and MS-SSIM), at 1.0–1.9× its speed on Graviton 4.
+  tuned on), our VVC, AV2, AV1 and HEVC `medium` presets need 34–38 % fewer bits than x264 `medium` (tuned for
+  PSNR) for the same quality (BD-rate on PSNR-YUV, VMAF and MS-SSIM), at 1.0–1.8× its speed on Graviton 4.
   Against each format's own encoders in the same setting: x265 `medium` needs 15 % fewer bits than x264, at
-  0.23× our HEVC's speed; SVT-AV1 M10 7 % fewer bits than x264, at 1.17× our AV1's speed; libvpx VP9 rt 7
-  about the same bits as x264, at 1.36× our VP9's speed (our VP9: 29 % fewer bits than x264). ([All
+  0.24× our HEVC's speed; SVT-AV1 M10 7 % fewer bits than x264, at 1.28× our AV1's speed; libvpx VP9 rt 7
+  about the same bits as x264, at 1.16× our VP9's speed (our VP9: 30 % fewer bits than x264). ([All
   results](https://cribbinsb.github.io/nanocodec/results/))
 <!-- /readme_chart.py -->
 - **One engine, six formats.** Rate control, motion search and the mode-decision framework are shared; each
@@ -74,11 +74,10 @@ all single-thread, low-delay CBR, timed on Arm (AWS Graviton 4); x86 and the oth
   API; every other crate has `#![forbid(unsafe_code)]`.
 
 <!-- readme_chart.py behind -->
-**Where we're behind:** our H.264 is close to x264 rather than ahead of it: 11 % fewer bits than x264 on the
-held-out clips, 7 % more bits than x264 on the 94 VC-1K phone-call clips (our other formats save 25–35 % there
-too; x265 `medium` edges our HEVC `medium` there, -27.3 % against -26.6 %). The fastest settings of SVT-AV1,
-libvpx and openh264 run faster than any of our `medium` presets. These are our own measurements, not an
-independent benchmark.
+**Where we're behind:** our H.264 is close to x264 rather than ahead of it: 14 % fewer bits than x264 on the
+held-out clips, 5 % more bits than x264 on the 94 VC-1K phone-call clips (our other formats save 25–36 % there
+too). The fastest settings of SVT-AV1 and openh264 run faster than any of our `medium` presets. These are our
+own measurements, not an independent benchmark.
 <!-- /readme_chart.py -->
 
 ## Quick start

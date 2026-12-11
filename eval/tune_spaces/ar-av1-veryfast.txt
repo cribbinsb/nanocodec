@@ -10,8 +10,6 @@ adapt.subpel 0 1 int
 adapt.rank 0 1 int
 adapt.motion 0 1 int
 adapt.motion_target 0.1 0.4
-adapt.cdef 0 1 int
-adapt.cdef_target 0.02 0.15 log
 adapt.depth 0 1 int
 adapt.depth_target 0.08 0.3
 decision.codec_subpel_seed_lambdas 0.05 0.25 log

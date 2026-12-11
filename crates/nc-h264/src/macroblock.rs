@@ -24,14 +24,13 @@ use crate::predict::{
 };
 mod residual_skip;
 mod trellis;
-pub use residual_skip::{
-    ResidualSkip, inter_residual_skip, inter_residual_skip_views, residual_skip_views,
-    residual_skip_within,
-};
+pub use residual_skip::{ResidualSkip, inter_residual_skip, inter_residual_skip_views};
+#[cfg(test)]
+pub(crate) use trellis::scale_4x4;
+pub(crate) use trellis::scale_8x8;
 pub use trellis::{
     ChromaTrellis, LumaTrellis, TrellisSettings, rate_trim_luma, trellis_chroma_ac, trellis_luma,
 };
-pub(crate) use trellis::{scale_4x4, scale_8x8};
 
 /// Luma macroblock size and its 4:2:0 chroma block size.
 const MB: usize = 16;
@@ -74,8 +73,7 @@ pub struct IntraModes {
 /// reconstruction of the current picture into `pred`: the `Intra_16x16`
 /// mode and the chroma mode with the lowest SATD against the source, among
 /// those whose neighbours exist (§8.3.3, §8.3.4). Ties keep the earlier
-/// mode, DC first. With `dc_only` only the DC modes are tried (no chroma
-/// SATD at all).
+/// mode, DC first.
 ///
 /// The vertical, horizontal and DC SATDs come from one Hadamard transform of
 /// each source 8x8 tile (`Dsp::hadamard_8x8_tiles`): their predictions'
@@ -90,7 +88,6 @@ pub fn predict_intra(
     recon: &Picture,
     (x, y): (usize, usize),
     pred: &mut Prediction,
-    dc_only: bool,
 ) -> IntraModes {
     let avail = Availability::at(x, y);
     let luma_edges = Edges::gather(&recon.plane(PlaneIndex::Y).view(), x, y);
@@ -100,9 +97,6 @@ pub fn predict_intra(
     let mut plane = None;
     let mut best_luma: Option<(Intra16x16Mode, u32)> = None;
     for mode in Intra16x16Mode::usable(avail) {
-        if dc_only && mode != Intra16x16Mode::Dc {
-            continue;
-        }
         let satd = luma_satd_of(dsp, (&src_y, &tiles), &luma_edges, mode, &mut plane);
         if best_luma.is_none_or(|(_, best)| satd < best) {
             best_luma = Some((mode, satd));
@@ -117,14 +111,6 @@ pub fn predict_intra(
     let (cx, cy) = (x / 2, y / 2);
     let planes = [PlaneIndex::U, PlaneIndex::V];
     let chroma_edges = planes.map(|p| Edges::gather(&recon.plane(p).view(), cx, cy));
-    if dc_only {
-        pred.chroma = chroma_edges.map(|edges| chroma_8x8(&edges, ChromaMode::Dc));
-        return IntraModes {
-            luma: luma_mode,
-            chroma: ChromaMode::Dc,
-            luma_satd,
-        };
-    }
     let src_chroma = planes.map(|p| source.plane(p).block(cx, cy, MB_CHROMA, MB_CHROMA));
     let chroma_tiles = src_chroma.map(|src| {
         let mut tile = [HadamardTile8x8::default()];
@@ -476,11 +462,6 @@ pub struct MbQuantizers {
 }
 
 impl MbQuantizers {
-    /// The luma 4x4 inter zero-residual SAD bound (see [`inter_residual_skip`]).
-    pub fn inter_zero_luma_limit(&self) -> u32 {
-        self.inter_zero_limits[0]
-    }
-
     /// The inter dead zones `[luma, chroma]` in orthonormal coefficient
     /// units (`CodecBackend::dead_zones`): the largest 4x4 block sum that
     /// quantises to zero, over the block's side.
@@ -1068,7 +1049,17 @@ pub fn copy_prediction_views(
 
 /// Copy the prediction into `recon` unchanged (`P_Skip`).
 pub fn write_prediction(recon: &mut Picture, pred: &Prediction, x: usize, y: usize) {
+    write_luma_prediction(recon, pred, x, y);
+    write_chroma_prediction(recon, pred, x, y);
+}
+
+/// The luma half of [`write_prediction`].
+pub fn write_luma_prediction(recon: &mut Picture, pred: &Prediction, x: usize, y: usize) {
     copy_prediction::<MB>(recon.plane_mut(PlaneIndex::Y), (x, y), &pred.luma);
+}
+
+/// The chroma half of [`write_prediction`].
+pub fn write_chroma_prediction(recon: &mut Picture, pred: &Prediction, x: usize, y: usize) {
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
         copy_prediction::<MB_CHROMA>(recon.plane_mut(plane), (x / 2, y / 2), &pred.chroma[c]);
     }

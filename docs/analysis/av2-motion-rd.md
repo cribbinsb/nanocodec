@@ -164,7 +164,7 @@ very little. No speed claim is made because the machine was busy. Motion remains
 opt-in pending CPU evidence and valid in-domain quality evaluation. Forced-skip RDO is a
 next hypothesis for static noisy residuals, separate from this candidate change.
 
-Reproduction: `tools/dev/av2_efficiency_probe.py --cli PATH --output DIRECTORY`;
+Reproduction: `tools/dev/av2_efficiency_probe.py --cli PATH --output DIRECTORY` (removed 2026-12-09 with the reconstruction-scoring path; rank ideas with `python3 -m nceval.quick --local --fast-loop`);
 optional repeated `--param NAME=VALUE` applies only to the RD variant. It reuses
 the VP9 probe command/container helpers and evaluator streamed point/metric/gate
 framework, and resumes completed points only when binary/source metadata and

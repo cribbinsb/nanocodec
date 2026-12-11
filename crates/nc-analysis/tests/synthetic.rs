@@ -1,8 +1,13 @@
 //! End-to-end checks of the analysis pipeline on synthetic sequences whose
 //! true motion is known exactly.
 
-use nc_analysis::motion::{GateCell, SearchConfig};
-use nc_analysis::{Analyzer, FrameAnalysis, Mv};
+#![allow(
+    clippy::disallowed_methods,
+    reason = "synthetic test inputs and checks: never an encoder decision"
+)]
+use nc_analysis::SceneSad;
+use nc_analysis::motion::{EvidenceLattice, GateCell, MotionBlock, SearchConfig};
+use nc_analysis::{Analyzer, FrameAnalysis, Grid, Mv, SourceChain, StillEvidence};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
@@ -50,10 +55,24 @@ fn smooth(x: f64, y: f64) -> f64 {
         + 15.0 * (0.019 * x + 0.029 * y + 0.5).sin()
 }
 
+/// A chain of pictures with no encoder: each stands for its own
+/// reconstruction (`SourceChain`), over `slots` reference slots.
+fn chain(slots: usize) -> SourceChain {
+    SourceChain::new(Analyzer::with_reference_slots(WIDTH, HEIGHT, Dsp::new(), slots).unwrap())
+}
+
 fn analyze_pair(first: &Picture, second: &Picture) -> FrameAnalysis {
-    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
-    analyzer.analyze(first);
-    analyzer.analyze(second).clone()
+    let mut analyzer = chain(1);
+    analyzer.analyze(first).unwrap();
+    analyzer.analyze(second).unwrap().clone()
+}
+
+/// `analysis`' 8x8 field: each block's best vector and match SAD.
+fn fine(analysis: &FrameAnalysis) -> Grid<MotionBlock> {
+    let residual = analysis.residual();
+    let (cols, rows) = residual.field_size().expect("searched");
+    let blocks = residual.block_rows().expect("searched").flatten();
+    Grid::from_cells(cols, rows, blocks.collect())
 }
 
 /// Fraction of interior 8x8 blocks with exactly `expected` as vector and a
@@ -62,7 +81,7 @@ fn analyze_pair(first: &Picture, second: &Picture) -> FrameAnalysis {
 /// per superblock (SVT-AV1 style), so where part of a superblock's match
 /// leaves the picture, its other blocks are not guaranteed the exact vector.
 fn exact_fraction(analysis: &FrameAnalysis, expected: Mv) -> f64 {
-    let fine = &analysis.motion.as_ref().unwrap().fine;
+    let fine = fine(analysis);
     let matched_inside = |x: i64, y: i64, w: i64, h: i64| {
         let (rx, ry) = (x + i64::from(expected.x), y + i64::from(expected.y));
         rx >= 0 && ry >= 0 && rx + w <= WIDTH as i64 && ry + h <= HEIGHT as i64
@@ -77,7 +96,7 @@ fn exact_fraction(analysis: &FrameAnalysis, expected: Mv) -> f64 {
         }
         interior += 1;
         let b = fine.get(col, row);
-        if b.mv == expected && b.sad == 0 {
+        if b.mv == expected && b.sad().luma() == 0 {
             exact += 1;
         }
     }
@@ -101,35 +120,32 @@ fn finds_exact_integer_translations() {
 }
 
 #[test]
-fn lighter_search_still_finds_small_translations_with_fewer_positions() {
+fn lighter_search_still_finds_small_translations() {
     let first = picture(detailed);
     let second = picture(|x, y| detailed(x + 5.0, y - 3.0));
-    let full = analyze_pair(&first, &second);
-    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    let mut analyzer = chain(1);
     // A narrower window still bridges the half-resolution refinement's
     // last sample; without level 1 a quarter-resolution vector (steps of
     // four) would need the full window.
-    analyzer.set_search_config(SearchConfig {
+    analyzer.analyzer_mut().set_search_config(SearchConfig {
         window_half_width: 2,
         window_half_height: 1,
         mixed_motion: false,
         ..SearchConfig::default()
     });
-    analyzer.analyze(&first);
-    let light = analyzer.analyze(&second).clone();
+    analyzer.analyze(&first).unwrap();
+    let light = analyzer.analyze(&second).unwrap().clone();
     let fraction = exact_fraction(&light, Mv::new(5, -3));
     assert!(fraction > 0.99, "light search: only {fraction:.3} exact");
-    let positions = |a: &FrameAnalysis| a.motion.as_ref().unwrap().effort.full_pel.positions;
-    assert!(positions(&light) < positions(&full));
 }
 
 /// Analyse `frames` in order and return the last frame's analysis.
 fn analyze_sequence(frames: &[Picture]) -> FrameAnalysis {
-    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    let mut analyzer = chain(1);
     for frame in &frames[..frames.len() - 1] {
-        analyzer.analyze(frame);
+        analyzer.analyze(frame).unwrap();
     }
-    analyzer.analyze(&frames[frames.len() - 1]).clone()
+    analyzer.analyze(&frames[frames.len() - 1]).unwrap().clone()
 }
 
 #[test]
@@ -168,21 +184,20 @@ fn accelerating_motion_is_tracked_beyond_the_window() {
 #[test]
 fn static_sequence_is_static_with_zero_motion() {
     let frame = picture(smooth);
-    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    let mut analyzer = chain(1);
     for i in 0..3 {
-        let a = analyzer.analyze(&frame);
+        let a = analyzer.analyze(&frame).unwrap();
         if i == 0 {
-            assert!(a.motion.is_none());
+            assert!(a.motion().is_none());
             continue;
         }
-        assert!((a.pre.static_fraction - 1.0).abs() < f32::EPSILON);
-        let motion = a.motion.as_ref().unwrap();
+        assert!((a.scene().static_share().unwrap() - 1.0).abs() < f32::EPSILON);
+        assert!(a.motion().is_some());
         assert!(
-            motion
-                .fine
+            fine(a)
                 .cells()
                 .iter()
-                .all(|b| b.mv == Mv::ZERO && b.sad == 0)
+                .all(|b| b.mv == Mv::ZERO && b.sad().luma() == 0)
         );
     }
 }
@@ -192,11 +207,13 @@ fn global_motion_recovers_a_pan() {
     let (tx, ty) = (-20.0, 8.0);
     let first = picture(smooth);
     let second = picture(|x, y| smooth(x + tx, y + ty));
-    let global = analyze_pair(&first, &second).motion.unwrap().global;
+    let global = analyze_pair(&first, &second)
+        .scene()
+        .camera_motion()
+        .unwrap();
     assert!((f64::from(global.tx) - tx).abs() < 1.0, "{global:?}");
     assert!((f64::from(global.ty) - ty).abs() < 1.0, "{global:?}");
     assert!(global.zoom.abs() < 0.005, "{global:?}");
-    assert!(global.inlier_fraction > 0.5, "{global:?}");
 }
 
 #[test]
@@ -205,11 +222,13 @@ fn global_motion_recovers_pan_and_zoom() {
     let (cx, cy) = (WIDTH as f64 / 2.0, HEIGHT as f64 / 2.0);
     let first = picture(smooth);
     let second = picture(|x, y| smooth(x + tx + zoom * (x - cx), y + ty + zoom * (y - cy)));
-    let global = analyze_pair(&first, &second).motion.unwrap().global;
+    let global = analyze_pair(&first, &second)
+        .scene()
+        .camera_motion()
+        .unwrap();
     assert!((f64::from(global.tx) - tx).abs() < 1.0, "{global:?}");
     assert!((f64::from(global.ty) - ty).abs() < 1.0, "{global:?}");
     assert!((f64::from(global.zoom) - zoom).abs() < 0.005, "{global:?}");
-    assert!(global.inlier_fraction > 0.5, "{global:?}");
 }
 
 #[test]
@@ -232,11 +251,11 @@ fn layered_links_search_against_the_named_slot() {
         link(1, 1, SlotMask::NONE),
         link(0, 4, SlotMask::only(0)),
     ];
-    let mut analyzer = Analyzer::with_reference_slots(WIDTH, HEIGHT, Dsp::new(), 2).unwrap();
+    let mut analyzer = chain(2);
     for (i, (frame, link)) in frames.iter().zip(structure).enumerate() {
-        let analysis = analyzer.analyze_linked(frame, link);
+        let analysis = analyzer.analyze_linked(frame, link).unwrap();
         if i == 0 {
-            assert!(analysis.motion.is_none());
+            assert!(analysis.motion().is_none());
             continue;
         }
         let d = link.reference.distance as i16;
@@ -246,54 +265,10 @@ fn layered_links_search_against_the_named_slot() {
 }
 
 #[test]
-fn seeded_disposable_frames_track_a_pan_and_can_become_references() {
-    // L1T2 with `hme_from_seed`: the disposable T1 frames centre their
-    // window on the T0 frame's HME vectors, halved, and build no pyramid.
-    // Frame 3 is then refreshed as a reference (a scene cut coded as a key),
-    // and frame 4 turns sharply: only an HME search against frame 3's own
-    // levels finds that.
-    use nc_analysis::{FrameLink, ReferenceLink, SlotMask};
-    let positions = [(0, 0), (12, 4), (24, 8), (36, 12), (-4, 24)];
-    let frames: Vec<Picture> = positions
-        .iter()
-        .map(|&(px, py)| picture(|x, y| detailed(x + f64::from(px), y + f64::from(py))))
-        .collect();
-    let link = |distance, refresh| FrameLink {
-        reference: ReferenceLink { slot: 0, distance },
-        refresh,
-    };
-    let structure = [
-        link(1, SlotMask::ALL),
-        link(1, SlotMask::NONE),
-        link(2, SlotMask::ALL),
-        link(1, SlotMask::NONE),
-        link(1, SlotMask::ALL),
-    ];
-    let references = [0, 0, 0, 2, 3];
-    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
-    for (i, (frame, link)) in frames.iter().zip(structure).enumerate() {
-        analyzer.set_search_config(SearchConfig {
-            hme_from_seed: link.refresh == SlotMask::NONE,
-            ..SearchConfig::default()
-        });
-        let analysis = analyzer.analyze_linked(frame, link);
-        if i > 0 {
-            let (r, c) = (positions[references[i]], positions[i]);
-            let expected = Mv::new((c.0 - r.0) as i16, (c.1 - r.1) as i16);
-            let fraction = exact_fraction(analysis, expected);
-            assert!(fraction > 0.99, "frame {i}: only {fraction:.3} exact");
-        }
-        if i == 3 {
-            analyzer.refresh_current(SlotMask::ALL);
-        }
-    }
-}
-
-#[test]
 fn a_small_mover_on_a_still_background_is_searched() {
     // A faint 16x16 patch moves 3 samples right over a still textured picture:
-    // its superblock's average zero-vector SAD per sample stays under the
-    // gates (1.0-2.0), its worst cell does not, so with the cell gates the
+    // its superblock's average zero-vector level SAD per level sample stays
+    // under the gates (0.5-1.5), its worst cell does not, so with the cell gates the
     // patch's blocks are searched and found (motion.rs, step 1).
     const SIZE: f64 = 16.0;
     let mover = |left: f64| {
@@ -310,17 +285,17 @@ fn a_small_mover_on_a_still_background_is_searched() {
     // The 8x8 blocks wholly inside the patch at its new place (x 200..216, y 200..216).
     let patch = [(25, 25), (26, 25), (25, 26), (26, 26)];
     for cell in [GateCell::Block8, GateCell::Block16, GateCell::Noise] {
-        let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+        let mut analyzer = chain(1);
         let mut search = SearchConfig::default();
         search.gates.cell = cell;
-        analyzer.set_search_config(search);
-        analyzer.analyze(&first);
-        let analysis = analyzer.analyze(&second).clone();
-        let fine = &analysis.motion.as_ref().unwrap().fine;
+        analyzer.analyzer_mut().set_search_config(search);
+        analyzer.analyze(&first).unwrap();
+        let analysis = analyzer.analyze(&second).unwrap().clone();
+        let fine = fine(&analysis);
         for (col, row) in patch {
             let block = fine.get(col, row);
             assert_eq!(
-                (block.mv, block.sad),
+                (block.mv, block.sad().luma()),
                 (Mv::new(-3, 0), 0),
                 "{cell:?} block ({col}, {row})"
             );
@@ -328,7 +303,7 @@ fn a_small_mover_on_a_still_background_is_searched() {
     }
     // The superblock average (the default) misses it: the zero vector, unsearched.
     let analysis = analyze_pair(&first, &second);
-    let fine = &analysis.motion.as_ref().unwrap().fine;
+    let fine = fine(&analysis);
     assert!(
         patch
             .iter()
@@ -340,102 +315,45 @@ fn a_small_mover_on_a_still_background_is_searched() {
 fn each_superblock_reports_the_shifted_exit_it_was_judged_against() {
     let first = picture(detailed);
     let second = picture(|x, y| detailed(x + 2.0, y));
-    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    let mut analyzer = chain(1);
     let mut search = SearchConfig::default();
-    let configured = search.gates.one_position_per_pixel;
+    let configured = search.gates.one_position_per_sample;
     // A bias of +0.5 scales every zero-vector gate by 1.5 (no features).
     search.zero_gate_shift = nc_analysis::linear_threshold::LinearThreshold::new(0.5, [0.0; 2]);
-    analyzer.set_search_config(search);
-    analyzer.analyze(&first);
-    let analysis = analyzer.analyze(&second).clone();
-    let motion = analysis.motion.as_ref().unwrap();
-    for stats in motion.sb.cells() {
+    analyzer.analyzer_mut().set_search_config(search);
+    analyzer.analyze(&first).unwrap();
+    let analysis = analyzer.analyze(&second).unwrap().clone();
+    let motion = analysis.motion().unwrap();
+    for stats in motion.residual().superblocks().unwrap().cells() {
         assert!((stats.one_position_gate - 1.5 * configured).abs() < 1e-6);
     }
 }
 
 #[test]
-fn an_hme_seed_past_the_search_reach_is_held_within_it() {
-    // A seed rescaled past the HME's reach (a larger layer, a longer distance) centres the
-    // window at the reach, not past the full-pel limit where every position clamps to one.
-    use nc_analysis::{FrameLink, Grid, NoTimer};
+fn a_16x16_cell_across_the_bottom_edge_is_judged_on_its_blocks_inside() {
+    // 360 rows: the last SB row holds 5 block rows, so its third row of
+    // 16x16 cells has one block row inside. Only that row (y 352..360)
+    // brightens by 6: its cells change 6 per level sample, and the cell
+    // gate must read 6 there, not 3 (on f4eff38a2 it divided the block
+    // row's change by all four blocks of the cell).
+    const CHANGE: f64 = 6.0;
     let first = picture(detailed);
-    let second = picture(|x, y| detailed(x + 12.0, y + 4.0));
-    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
-    analyzer.analyze(&first);
-    analyzer.write_next(&second);
-    let seeds = Grid::filled(WIDTH.div_ceil(64), HEIGHT.div_ceil(64), Mv::new(400, -400));
-    let analysis =
-        analyzer.analyze_written_spatial(FrameLink::PREVIOUS, Some(&seeds), true, &mut NoTimer);
-    let motion = analysis.motion.as_ref().expect("an inter frame");
-    for centre in motion.hme.cells() {
-        assert!(centre.x.abs() <= 128 && centre.y.abs() <= 128, "{centre:?}");
-    }
-}
-
-#[test]
-fn zero_sads_from_pre_analysis_are_per_visible_pixel_at_the_edge() {
-    // 360 rows: the bottom superblock row shows 40 of its 64. Pre-analysis sums only those
-    // rows' SADs; per pixel they must match the measured SAD's average, not 40/64 of it.
-    use nc_analysis::motion::{GateCell, ZeroSads, ZeroVectorGates};
-    let first = picture(detailed);
-    let second = picture(|x, y| detailed(x + 3.0, y + 2.0));
-    let gated = |zero_sads| {
-        let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
-        analyzer.set_search_config(SearchConfig {
-            zero_sads,
-            gates: ZeroVectorGates {
-                cell: GateCell::Superblock,
-                ..ZeroVectorGates::default()
-            },
-            ..SearchConfig::default()
-        });
-        analyzer.analyze(&first);
-        let analysis = analyzer.analyze(&second);
-        let sb = &analysis.motion.as_ref().expect("an inter frame").sb;
-        let bottom = sb.rows() - 1;
-        (0..sb.cols())
-            .map(|col| sb.get(col, bottom).gated_per_pixel)
-            .sum::<f32>()
-    };
-    let ratio = gated(ZeroSads::PreAnalysis) / gated(ZeroSads::Measured);
-    assert!((0.8..1.25).contains(&ratio), "{ratio}");
-}
-
-/// Matched against a reconstruction that equals the previous source (a
-/// lossless coding, here coded at a padded size), the analysis is the one
-/// against the source frame: the same changes, stillness and vectors.
-#[test]
-fn a_lossless_reconstruction_matches_like_the_source() {
-    use nc_analysis::{ReferenceSource, SlotMask};
-    let shift = |dx: f64| picture(move |x, y| detailed(x - dx, y));
-    let frames = [shift(0.0), shift(3.0), shift(6.0)];
-    let mut source = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
-    let mut recon = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
-    recon
-        .set_reference_source(ReferenceSource::Reconstruction)
-        .unwrap();
-    let mut reference: Option<Picture> = None;
-    for frame in &frames {
-        let expected = source.analyze(frame).clone();
-        let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
-        refs[0] = reference.as_ref();
-        recon.write_next(frame);
-        let got = recon
-            .analyze_written_against(
-                nc_analysis::FrameLink::PREVIOUS,
-                &refs,
-                &mut nc_analysis::NoTimer,
-            )
-            .clone();
-        assert_eq!(got.pre.blocks, expected.pre.blocks);
-        assert_eq!(got.still, expected.still);
-        assert_eq!(got.motion, expected.motion);
-        assert_eq!(got.reconstruction_slot, reference.as_ref().map(|_| 0));
-        recon.reconstruction_refreshed(SlotMask::ALL);
-        // The encoder's reconstruction: coded 16 samples larger.
-        let coded = as_reconstruction(frame, 16);
-        reference = Some(coded);
+    let second = picture(|x, y| detailed(x, y) + if y >= 352.0 { CHANGE } else { 0.0 });
+    let mut analyzer = chain(1);
+    let mut search = SearchConfig::default();
+    search.gates.cell = GateCell::Block16;
+    // Every SB is judged by its cells (an SB's average past this is not).
+    search.gates.skip_hme_per_sample = 7.5;
+    analyzer.analyzer_mut().set_search_config(search);
+    analyzer.analyze(&first).unwrap();
+    let analysis = analyzer.analyze(&second).unwrap().clone();
+    let superblocks = analysis.motion().unwrap().residual().superblocks().unwrap();
+    for col in 0..WIDTH / 64 {
+        let gated = superblocks
+            .get(col, HEIGHT / 64)
+            .gated_per_sample
+            .expect("the scene's change is measured");
+        assert!((gated - CHANGE as f32).abs() < 0.01, "SB {col}: {gated}");
     }
 }
 
@@ -443,13 +361,10 @@ fn a_lossless_reconstruction_matches_like_the_source() {
 /// still find a free pyramid.
 #[test]
 fn reconstruction_slots_follow_key_and_inter_refreshes() {
-    use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
+    use nc_analysis::{FrameLink, NoTimer, SlotMask};
     let frame = picture(detailed);
     let reconstruction = as_reconstruction(&frame, 0);
     let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
-    analyzer
-        .set_reference_source(ReferenceSource::Reconstruction)
-        .unwrap();
     let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
     refs[0] = Some(&reconstruction);
     for refresh in [
@@ -458,71 +373,97 @@ fn reconstruction_slots_follow_key_and_inter_refreshes() {
         SlotMask::only(0),
         SlotMask::ALL,
     ] {
-        analyzer.write_next(&frame);
-        analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
+        nc_analysis::analyze_picture(
+            &mut analyzer,
+            &frame,
+            FrameLink::PREVIOUS,
+            &refs,
+            &mut NoTimer,
+        );
         analyzer.reconstruction_refreshed(refresh);
     }
 }
 
-/// Against the reconstruction, a still source reads no change from its
-/// first measured frame on, though the reference (a poor key) differs: the
-/// rows not yet measured are unknown rather than the coding error, and a
-/// held input or a second pre-analysis of one input keeps its rows fresh.
+/// A still source reads no change from its first frame with a reference
+/// on, though that reference's reconstruction (a poor key, coded at a
+/// padded size) differs: every block's scene change is 0 and every block
+/// static, also for an input held after its pre-analysis and for one
+/// pre-analysed twice.
 #[test]
-fn source_change_against_the_reconstruction_is_the_sources_own() {
-    use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
+fn the_scene_change_is_the_sources_own_whatever_the_reconstruction() {
+    use nc_analysis::{FrameLink, NoTimer, SlotMask};
     let frame = picture(detailed);
-    let poor_key = as_reconstruction(&picture(|x, y| detailed(x - 3.0, y)), 0);
+    let poor_key = as_reconstruction(&picture(|x, y| detailed(x - 3.0, y)), 16);
     let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
-    analyzer
-        .set_reference_source(ReferenceSource::Reconstruction)
-        .unwrap();
     let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
-    analyzer.write_next(&frame);
-    analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
+    nc_analysis::analyze_picture(
+        &mut analyzer,
+        &frame,
+        FrameLink::PREVIOUS,
+        &refs,
+        &mut NoTimer,
+    );
     analyzer.reconstruction_refreshed(SlotMask::ALL);
     refs[0] = Some(&poor_key);
-    let fresh = |pre: &nc_analysis::preanalysis::PreAnalysis| {
-        let sampled = pre.sampled.as_ref().expect("rows measured");
-        assert!(sampled.sads.iter().all(|&sad| sad == 0));
-        sampled.phase
+    let still = |pre: &nc_analysis::preanalysis::PreAnalysis| {
+        let cells = pre.block_count();
+        assert!((0..cells).all(|cell| pre.scene().change(cell).map(SceneSad::level) == Some(0)));
+        assert!(pre.scene().all_static(0, 0, pre.cols(), pre.rows()));
+        // The coding side's static decision reads the reconstruction: the
+        // poor key is not refined.
+        let limit = pre.residual().refined_limit_at(0.0);
+        let refined = pre.residual().refined_cells(limit.without_drift());
+        let (cols, rows) = refined.size();
+        assert!(!(0..rows).all(|r| refined.row(r).all(0..cols)));
+        assert_eq!(pre.scene().static_share(), Some(1.0));
+        // The reconstruction itself is far from the input.
+        assert!(
+            pre.residual()
+                .zero_sads()
+                .any(|sad| sad.is_some_and(|sad| sad.luma() > 0))
+        );
     };
-    for frame_number in 1..=6 {
-        analyzer.write_next(&frame);
+    for _ in 1..=6 {
         // An input held after its pre-analysis, then pre-analysed again.
-        analyzer.pre_analyze_next_against(FrameLink::PREVIOUS, &refs);
-        let held_phase = fresh(analyzer.next_pre().unwrap());
-        analyzer.pre_analyze_next_against(FrameLink::PREVIOUS, &refs);
-        assert_eq!(fresh(analyzer.next_pre().unwrap()), held_phase);
-        analyzer.write_next(&frame);
-        let pre = analyzer
-            .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
-            .pre
-            .clone();
-        fresh(&pre);
-        let blocks = pre.blocks.cells().len();
-        let known = (0..blocks).filter(|&c| pre.source_change(c).is_some());
-        assert!(known.clone().all(|c| pre.source_change(c) == Some(0)));
-        // Two inputs a frame: every row is measured from the second frame.
-        if frame_number == 1 {
-            assert!(known.count() < blocks);
-            assert!(pre.blocks.cells().iter().any(|b| b.sad_prev() > Some(0)));
-        } else if frame_number >= 2 {
-            assert_eq!(known.count(), blocks);
-        }
+        nc_analysis::pre_analyze_picture(
+            &mut analyzer,
+            &frame,
+            FrameLink::PREVIOUS,
+            &refs,
+            &mut nc_analysis::NoTimer,
+        );
+        still(analyzer.next_pre().unwrap());
+        nc_analysis::pre_analyze_picture(
+            &mut analyzer,
+            &frame,
+            FrameLink::PREVIOUS,
+            &refs,
+            &mut nc_analysis::NoTimer,
+        );
+        still(analyzer.next_pre().unwrap());
+        let analysis = nc_analysis::analyze_picture(
+            &mut analyzer,
+            &frame,
+            FrameLink::PREVIOUS,
+            &refs,
+            &mut NoTimer,
+        );
+        still(analysis.pre());
         analyzer.reconstruction_refreshed(SlotMask::NONE);
     }
 }
 
-/// A panning camera's noise reads the same against the reconstruction as
-/// against the source: on flat blocks the source's change at the zero
-/// vector holds the pan (here 1.8 per sample over a ramp), which the best
-/// match takes out, so the estimate must not follow the zero vector alone.
+/// A panning camera's motion never reads as noise: on flat blocks the
+/// source's change at the zero vector holds the pan (here 1.8 per luma
+/// sample over a ramp), and the estimate measures only where the search
+/// accepted the zero vector. Every superblock of this pan is searched, so
+/// no frame measures: the first frame's spatial guess (about the level's
+/// noise sigma) decays instead of standing (`noise::update`), and the
+/// estimate never rises to the pan's change.
 #[test]
-fn a_pans_noise_estimate_against_the_reconstruction_is_the_sources() {
-    use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
+fn a_pans_motion_is_not_read_as_noise() {
     // A ramp (flat blocks, never saturated) moving 12 samples a frame
-    // under noise of +-2.
+    // under noise of +-2 (sigma 1.4 on the luma, 0.7 at the level).
     let frames: Vec<Picture> = (0..10)
         .map(|i| {
             let shift = f64::from(12 * i);
@@ -532,108 +473,324 @@ fn a_pans_noise_estimate_against_the_reconstruction_is_the_sources() {
             })
         })
         .collect();
-    let on_source = analyze_sequence(&frames).noise_sigma;
-
-    let reconstructions: Vec<Picture> = frames.iter().map(|f| as_reconstruction(f, 0)).collect();
-    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
-    analyzer
-        .set_reference_source(ReferenceSource::Reconstruction)
+    let first = analyze_sequence(&frames[..1])
+        .scene()
+        .noise_sigma()
         .unwrap();
-    let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
-    let mut on_reconstruction = 0.0;
-    for (frame, reconstruction) in frames.iter().zip(&reconstructions) {
-        analyzer.write_next(frame);
-        on_reconstruction = analyzer
-            .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
-            .noise_sigma;
-        analyzer.reconstruction_refreshed(SlotMask::ALL);
-        refs[0] = Some(reconstruction);
-    }
-    assert!(on_source > 0.5 && on_source < 2.5, "source {on_source}");
-    assert!(
-        (on_reconstruction - on_source).abs() < 0.25 * on_source,
-        "reconstruction {on_reconstruction}, source {on_source}"
-    );
+    assert!(first > 0.35 && first < 1.25, "{first}");
+    let sigma = analyze_sequence(&frames).scene().noise_sigma().unwrap();
+    assert!(sigma < first, "{sigma} after a first guess of {first}");
 }
 
-/// With its reference's measured coding error, a still source's
-/// zero-vector change against a poor reconstruction reads 0 on every block,
-/// while the SAD against the reference itself is that error; the grid
-/// follows the reconstruction into its slot, and a refresh without one
-/// leaves the SADs as measured.
+/// A noisy still's noise estimate is the LEVEL's sigma: the scene is
+/// measured at the half level, whose samples (the mean of four luma
+/// samples with independent noise) carry half the luma noise's sigma, and
+/// nothing converts the estimate to luma units.
 #[test]
-fn the_measured_reference_error_is_taken_out_of_a_still_blocks_change() {
-    use nc_analysis::reference_error::ReferenceError;
-    use nc_analysis::{FrameLink, NoTimer, ReferenceSource, SlotMask};
-    let frame = picture(detailed);
-    let poor = as_reconstruction(&picture(|x, y| detailed(x - 3.0, y)), 0);
-    let dsp = Dsp::new();
-    let (cols, rows) = (WIDTH.div_ceil(8), HEIGHT.div_ceil(8));
-    let mut error = ReferenceError::new(WIDTH, HEIGHT);
-    for row in 0..HEIGHT / 8 {
-        error.measure(
-            &dsp,
-            nc_analysis::preanalysis::StatRows::All,
-            (&block_row(&frame, row), &block_row(&poor, row)),
-            row,
-        );
-    }
-    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
-    analyzer
-        .set_reference_source(ReferenceSource::Reconstruction)
-        .unwrap();
-    let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
-    analyzer.write_next(&frame);
-    let first = analyzer.analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer);
-    assert_eq!(first.pre.corrected_sad(0), None);
-    assert!(analyzer.reference_error(0).is_none());
-    // A grid of another picture size is handed back, not kept.
-    let other = ReferenceError::new(WIDTH + 8, HEIGHT);
-    assert!(
-        analyzer
-            .reconstruction_refreshed_with(SlotMask::NONE, Some(other))
-            .is_some()
-    );
-    assert!(
-        analyzer
-            .reconstruction_refreshed_with(SlotMask::ALL, Some(error.clone()))
-            .is_none()
-    );
-    assert_eq!(analyzer.reference_error(0), Some(&error));
-    refs[0] = Some(&poor);
-    analyzer.write_next(&frame);
-    let pre = analyzer
-        .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
-        .pre
-        .clone();
-    let whole = |cell: usize| cell % cols < WIDTH / 8 && cell / cols < HEIGHT / 8;
-    assert!((0..cols * rows).any(|cell| pre.reference_sad(cell) > Some(0)));
-    for cell in (0..cols * rows).filter(|&cell| whole(cell)) {
-        assert_eq!(
-            pre.reference_sad(cell).map(u32::from),
-            Some(error.block(cell))
-        );
-        assert_eq!(pre.corrected_sad(cell), Some(0));
-    }
-    // The slot's next reconstruction comes without a grid: the replaced one
-    // is handed back and the change reads as measured.
-    assert_eq!(
-        analyzer.reconstruction_refreshed_with(SlotMask::ALL, None),
-        Some(error)
-    );
-    analyzer.write_next(&frame);
-    let pre = &analyzer
-        .analyze_written_against(FrameLink::PREVIOUS, &refs, &mut NoTimer)
-        .pre;
-    assert!((0..cols * rows).all(|cell| pre.corrected_sad(cell) == pre.reference_sad(cell)));
+fn a_noisy_stills_noise_estimate_is_the_level_sigma() {
+    // A flat picture under white noise uniform on -3..=3: sigma 2 on the
+    // luma, so 1 at the level (a little more with the level's rounding).
+    const LUMA_SIGMA: f32 = 2.0;
+    let frames: Vec<Picture> = (0..10)
+        .map(|i| {
+            picture(|x, y| {
+                let grain = noise(x + 17.0 * f64::from(i), y + 31.0 * f64::from(i)) % 7.0 - 3.0;
+                100.0 + grain
+            })
+        })
+        .collect();
+    let sigma = analyze_sequence(&frames).scene().noise_sigma().unwrap();
+    let ratio = sigma / (LUMA_SIGMA / 2.0);
+    assert!((0.85..1.25).contains(&ratio), "{sigma}");
 }
 
-/// The 8 luma lines of block row `row` of `picture`, over its whole blocks.
-fn block_row(picture: &Picture, row: usize) -> nc_common::PlaneView<'_> {
-    picture
-        .plane(nc_common::PlaneIndex::Y)
-        .region(0, (row * 8) as isize, WIDTH / 8 * 8, 8)
-        .unwrap()
+/// Rate control's temporal hint (`PreAnalysis::scene_change_sum`) on a
+/// layered stream reads the change against each frame's own reference,
+/// two and four inputs back on the base frames: the same sum over the
+/// plain level SADs between the two SOURCES' half levels, not one input's
+/// change, and not the reconstruction's error.
+#[test]
+fn the_temporal_hint_of_a_layered_stream_is_against_each_frames_reference() {
+    use nc_analysis::NoTimer;
+    let grain = |i: u32, x: f64, y: f64| noise(x + 17.0 * f64::from(i), y + 31.0 * f64::from(i));
+    let scene = |i: u32, x: f64, y: f64| {
+        smooth(x + 3.0 * f64::from(i), y - 2.0 * f64::from(i)) + grain(i, x, y) % 5.0 - 2.0
+    };
+    let sources: Vec<Picture> = (0..9).map(|i| picture(|x, y| scene(i, x, y))).collect();
+    let coded: Vec<Picture> = (0..9)
+        .map(|i| {
+            let poor = picture(|x, y| scene(i, x, y) + grain(i + 100, x, y) % 13.0 - 6.0);
+            as_reconstruction(&poor, 0)
+        })
+        .collect();
+    let per_sad = |sad: f64| 1.0 + sad.sqrt();
+    // The hint summed over the level SADs between two sources: each 8x8
+    // block's 4x4 of half-level samples (the rounded mean of a 2x2 box).
+    let between = |a: &Picture, b: &Picture| -> f64 {
+        let (a, b) = (a.plane(PlaneIndex::Y).view(), b.plane(PlaneIndex::Y).view());
+        let level = |p: &nc_common::PlaneView<'_>, x: usize, y: usize| {
+            let (upper, lower) = (&p.row(2 * y)[2 * x..2 * x + 2], &p.row(2 * y + 1)[2 * x..]);
+            let sum: u32 = [upper[0], upper[1], lower[0], lower[1]]
+                .iter()
+                .map(|&sample| u32::from(sample))
+                .sum();
+            (sum + 2) / 4
+        };
+        let block = |col: usize, row: usize| -> f64 {
+            let samples = (0..16).map(|i| (4 * col + i % 4, 4 * row + i / 4));
+            let sad: u32 = samples
+                .map(|(x, y)| level(&a, x, y).abs_diff(level(&b, x, y)))
+                .sum();
+            per_sad(f64::from(sad))
+        };
+        (0..HEIGHT / 8)
+            .flat_map(|row| (0..WIDTH / 8).map(move |col| (col, row)))
+            .map(|(col, row)| block(col, row))
+            .sum()
+    };
+    let layered = &tagged_structures()[1].1;
+    let mut analyzer = Analyzer::with_reference_slots(WIDTH, HEIGHT, Dsp::new(), 2).unwrap();
+    let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+    let mut far = 0;
+    for (i, &(link, reference, _)) in layered.iter().enumerate() {
+        let adjacent = link.reference.distance == 1;
+        let analysis =
+            nc_analysis::analyze_picture(&mut analyzer, &sources[i], link, &refs, &mut NoTimer);
+        let got = analysis
+            .pre()
+            .scene()
+            .temporal_change(|sad| per_sad(sad.level() as f64))
+            .unwrap_or(0.0);
+        analyzer.reconstruction_refreshed(link.refresh);
+        for (slot, held) in refs.iter_mut().enumerate().take(2) {
+            if link.refresh.contains(slot) {
+                *held = Some(&coded[i]);
+            }
+        }
+        if i >= 2 {
+            let expected = between(&sources[i], &sources[reference]);
+            assert!(
+                (got - expected).abs() <= 1e-9 * expected,
+                "frame {i} (distance {}): {got:.0} against the sources' {expected:.0}",
+                link.reference.distance
+            );
+            far += usize::from(!adjacent);
+        }
+    }
+    assert!(far >= 3, "base frames checked: {far}");
+}
+
+/// A flat picture of luma `value`.
+fn flat(value: u8) -> Picture {
+    picture(|_, _| f64::from(value))
+}
+
+/// One frame of a tagged structure: its link, the input its reference
+/// slot holds, and whether it is coded into every slot after all, whatever
+/// its link planned (a scene cut coded as a key).
+type TaggedFrame = (nc_analysis::FrameLink, usize, bool);
+
+/// The temporal structures of
+/// [`scene_readers_measure_against_the_source_in_the_reference_slot`], nine
+/// frames each.
+fn tagged_structures() -> Vec<(&'static str, Vec<TaggedFrame>)> {
+    use nc_analysis::{FrameLink, ReferenceLink, SlotMask};
+    let link = |slot, distance, refresh| FrameLink {
+        reference: ReferenceLink { slot, distance },
+        refresh,
+    };
+    let (none, both) = (SlotMask::NONE, SlotMask::ALL);
+    // (link, the input its reference slot holds, coded as a key after all).
+    let flat_chain: Vec<_> = (0..9)
+        .map(|i: usize| (FrameLink::PREVIOUS, i.saturating_sub(1), false))
+        .collect();
+    // L1T3 over two slots, twice, then a base frame two inputs on.
+    let layered = vec![
+        (link(0, 1, both), 0, false),
+        (link(0, 1, none), 0, false),
+        (link(0, 2, SlotMask::only(1)), 0, false),
+        (link(1, 1, none), 2, false),
+        (link(0, 4, SlotMask::only(0)), 0, false),
+        (link(0, 1, none), 4, false),
+        (link(0, 2, SlotMask::only(1)), 4, false),
+        (link(1, 1, none), 6, false),
+        (link(0, 4, SlotMask::only(0)), 4, false),
+    ];
+    // A chain switching to layers and back, with a second slot read late.
+    let switching = vec![
+        (FrameLink::PREVIOUS, 0, false),
+        (FrameLink::PREVIOUS, 0, false),
+        (link(0, 1, SlotMask::only(1)), 1, false),
+        (link(0, 2, none), 1, false),
+        (link(1, 2, SlotMask::only(0)), 2, false),
+        (FrameLink::PREVIOUS, 4, false),
+        (link(1, 4, none), 2, false),
+        (FrameLink::PREVIOUS, 5, false),
+        (FrameLink::PREVIOUS, 7, false),
+    ];
+    // A chain where input 4 is analysed as a disposable frame and is then
+    // coded into the slot after all (a scene cut coded as a key): it
+    // measures its own scene change and input 5 measures against it.
+    let rekeyed: Vec<_> = (0..9)
+        .map(|i: usize| match i {
+            4 => (link(0, 1, none), 3, true),
+            _ => (FrameLink::PREVIOUS, i.saturating_sub(1), false),
+        })
+        .collect();
+    vec![
+        ("flat", flat_chain),
+        ("layered", layered),
+        ("switching", switching),
+        ("rekeyed", rekeyed),
+    ]
+}
+
+/// The scene readers of every temporal structure measure against the
+/// SOURCE of the frame their reference slot was coded from, never against
+/// a reconstruction or another frame's source. Each input is a flat picture
+/// with its own level (a tag) and each reconstruction is 100 brighter than
+/// its source, so each block's change names the two pictures it was
+/// measured between: `|tag - reference tag|` a level sample; two inputs
+/// share a tag, and only they are still. A frame planned as disposable and
+/// then coded as a key is no exception, nor is the frame predicted from it.
+#[test]
+fn scene_readers_measure_against_the_source_in_the_reference_slot() {
+    use nc_analysis::scene_change::static_level_limit;
+    use nc_analysis::{NoTimer, SlotMask};
+    const TAGS: [u8; 9] = [20, 23, 28, 28, 50, 70, 29, 60, 95];
+    let sources: Vec<Picture> = TAGS.iter().map(|&tag| flat(tag)).collect();
+    let coded: Vec<Picture> = TAGS
+        .iter()
+        .map(|&tag| as_reconstruction(&flat(tag + 100), 0))
+        .collect();
+    for (name, structure) in tagged_structures() {
+        let mut analyzer = Analyzer::with_reference_slots(WIDTH, HEIGHT, Dsp::new(), 2).unwrap();
+        let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+        let (mut sigma, mut stills) = (0.0, 0);
+        for (i, &(link, reference, keyed_after_all)) in structure.iter().enumerate() {
+            let analysis =
+                nc_analysis::analyze_picture(&mut analyzer, &sources[i], link, &refs, &mut NoTimer);
+            let pre = analysis.pre();
+            if i >= 1 {
+                // The plain level SAD: 16 level samples a block.
+                let apart = u32::from(TAGS[i].abs_diff(TAGS[reference]));
+                let expected = 16 * apart;
+                let cells = pre.block_count();
+                assert!(
+                    (0..cells).all(|cell| pre.scene().change(cell).map(SceneSad::level)
+                        == Some(u64::from(expected))),
+                    "{name} frame {i}: not against input {reference} ({expected}): {:?}",
+                    pre.scene().change(0).map(SceneSad::level)
+                );
+                // Still exactly when that change is within the limit of the
+                // source's noise (the tags' jumps read as noise here),
+                // whatever the reconstruction between the two looks like:
+                // against it every block would differ by 100 a sample.
+                let still = expected <= static_level_limit(sigma);
+                let scene = pre.scene();
+                let flagged = (0..pre.rows())
+                    .flat_map(|row| (0..pre.cols()).map(move |col| (col, row)))
+                    .filter(|&(col, row)| scene.is_static(col, row))
+                    .count();
+                assert_eq!(
+                    flagged,
+                    if still { cells } else { 0 },
+                    "{name} frame {i}: static flags not the source's ({expected} at noise {sigma})"
+                );
+                assert_eq!(pre.scene().static_share(), Some(f32::from(u8::from(still))));
+                stills += usize::from(still);
+            }
+            sigma = analysis.scene().noise_sigma().unwrap();
+            let refresh = if keyed_after_all {
+                SlotMask::ALL
+            } else {
+                link.refresh
+            };
+            analyzer.reconstruction_refreshed(refresh);
+            for (slot, held) in refs.iter_mut().enumerate().take(2) {
+                if refresh.contains(slot) {
+                    *held = Some(&coded[i]);
+                }
+            }
+        }
+        assert!(stills > 0, "{name}: no still frame checked");
+    }
+}
+
+/// The scene's blocks (`MotionAnalysis::scene_blocks`) are the source's
+/// own, read from the superblocks' search: a still textured scene whose
+/// reference is a poor reconstruction (here displaced, so the field holds
+/// a vector or a residual on every block) reads still with no change; a
+/// panning scene against an exact key reads moved blocks, each by its
+/// superblock's vector and with less change than at the zero vector.
+#[test]
+fn scene_blocks_are_the_sources_own_whatever_the_reconstruction() {
+    use nc_analysis::{FrameLink, NoTimer, SlotMask};
+    let still = picture(detailed);
+    let pan = picture(|x, y| detailed(x - 3.0, y));
+    let poor_key = as_reconstruction(&pan, 0);
+    let exact_key = as_reconstruction(&still, 0);
+    let analysed = |second: &Picture, key: &Picture| {
+        let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+        let mut refs = nc_analysis::NO_REFERENCE_PICTURES;
+        nc_analysis::analyze_picture(
+            &mut analyzer,
+            &still,
+            FrameLink::PREVIOUS,
+            &refs,
+            &mut NoTimer,
+        );
+        analyzer.reconstruction_refreshed(SlotMask::ALL);
+        refs[0] = Some(key);
+        nc_analysis::analyze_picture(
+            &mut analyzer,
+            second,
+            FrameLink::PREVIOUS,
+            &refs,
+            &mut NoTimer,
+        )
+        .clone()
+    };
+
+    // Still, against a key that lost its place: the field holds the key's
+    // error, as a vector or as residual.
+    let analysis = analysed(&still, &poor_key);
+    let found = fine(&analysis);
+    let cells = found.cells().len();
+    let wrong = |b: &&MotionBlock| b.mv != Mv::ZERO || b.sad().luma() > 0;
+    assert!(found.cells().iter().filter(wrong).count() * 2 > cells);
+    let scene = analysis.scene().blocks().unwrap();
+    assert_eq!(scene.len(), cells);
+    assert!(
+        scene
+            .iter()
+            .all(|b| b.mv == Mv::ZERO && b.sad().level() == 0)
+    );
+
+    // A pan of 3 against an exact key: most blocks move, by a vector
+    // within a sample of the pan, each with less change than its zero term.
+    let analysis = analysed(&pan, &exact_key);
+    let scene = analysis.scene().blocks().unwrap();
+    let zero = analysis.scene();
+    let moved = scene
+        .iter()
+        .enumerate()
+        .filter(|(cell, b)| {
+            (b.mv.x + 3).abs() <= 1
+                && b.mv.y.abs() <= 1
+                && zero
+                    .change(*cell)
+                    .is_some_and(|z| b.sad().level() < z.level())
+        })
+        .count();
+    let mut vectors = std::collections::BTreeMap::<(i16, i16), usize>::new();
+    for b in scene.iter() {
+        *vectors.entry((b.mv.x, b.mv.y)).or_default() += 1;
+    }
+    assert!(
+        moved * 2 > cells,
+        "{moved} of {cells} moved with the pan: {vectors:?}"
+    );
 }
 
 /// `frame` as the encoder keeps a reconstruction: coded `pad` samples
@@ -653,4 +810,166 @@ fn as_reconstruction(frame: &Picture, pad: usize) -> Picture {
     }
     coded.extend_borders();
     coded
+}
+
+/// `frames` analysed in a chain whose search counts its still evidence
+/// (`SearchConfig::motion_evidence`), as the encoder asks for it on
+/// adjacent frames of an adaptive structure with the noisy-still gate,
+/// with the search settings `search`.
+fn still_evidence_with(frames: &[Picture], search: SearchConfig) -> StillEvidence {
+    still_evidence_and_field(frames, search, 0).0
+}
+
+/// [`still_evidence_with`] on the lattice of observation `sample`, with the
+/// last frame's 8x8 field.
+fn still_evidence_and_field(
+    frames: &[Picture],
+    search: SearchConfig,
+    sample: u32,
+) -> (StillEvidence, Grid<MotionBlock>) {
+    let mut analyzer = chain(1);
+    analyzer.analyzer_mut().set_search_config(search);
+    for frame in &frames[..frames.len() - 1] {
+        analyzer.analyze(frame).unwrap();
+    }
+    analyzer
+        .analyzer_mut()
+        .set_motion_evidence(Some(EvidenceLattice::new(sample)));
+    let analysis = analyzer.analyze(&frames[frames.len() - 1]).unwrap();
+    let evidence = analysis.scene().still_evidence().expect("evidence counted");
+    (evidence, fine(analysis))
+}
+
+fn still_evidence_of(frames: &[Picture]) -> StillEvidence {
+    still_evidence_with(frames, SearchConfig::default())
+}
+
+/// A camera panning 2 samples a frame over texture: the search follows it
+/// and the blocks move coherently, so the noisy-still gate (motion under
+/// 0.01 of the blocks) cannot hold the stream flat.
+#[test]
+fn a_two_sample_pan_over_texture_moves_coherently() {
+    let frames: Vec<Picture> = (0..4)
+        .map(|i| picture(|x, y| detailed(x + f64::from(2 * i), y)))
+        .collect();
+    let evidence = still_evidence_of(&frames);
+    assert!(evidence.moving > 0.3, "{evidence:?}");
+}
+
+/// A slow pan (1 sample a frame) over a smooth gradient with textured
+/// landmarks: the gradient alone matches about as well at every vector and
+/// abstains, the landmarks move coherently, so the gate does not read the
+/// scene as still.
+#[test]
+fn a_slow_pan_over_a_gradient_is_not_a_still_scene() {
+    let landmark = |x: f64, y: f64| {
+        let (cx, cy) = ((x / 96.0).floor(), (y / 96.0).floor());
+        let inside = (x - 96.0 * cx - 48.0).abs() < 20.0 && (y - 96.0 * cy - 48.0).abs() < 20.0;
+        if inside {
+            0.5 * (noise(x, y) - 128.0)
+        } else {
+            0.0
+        }
+    };
+    let frames: Vec<Picture> = (0..4)
+        .map(|i| {
+            picture(|x, y| {
+                let (x, y) = (x + f64::from(i), y);
+                20.0 + 0.3 * x + 0.05 * y + landmark(x, y)
+            })
+        })
+        .collect();
+    let evidence = still_evidence_of(&frames);
+    assert!(evidence.moving >= 0.01, "{evidence:?}");
+}
+
+/// A uniformly smooth gradient under the same pan has no textured block:
+/// every block abstains and the evidence is unavailable, never "still".
+#[test]
+fn a_featureless_pan_abstains() {
+    let frames: Vec<Picture> = (0..4)
+        .map(|i| picture(|x, y| 20.0 + 0.3 * (x + f64::from(i)) + 0.05 * y))
+        .collect();
+    let evidence = still_evidence_of(&frames);
+    assert!(evidence.supported_motion().is_none(), "{evidence:?}");
+    assert!(evidence.moving < 0.01, "{evidence:?}");
+}
+
+/// How a noisy still's grain changes from frame to frame.
+#[derive(Debug, Clone, Copy)]
+enum Grain {
+    /// An independent realisation every frame (sensor noise): frame `i`
+    /// hashes coordinates no other frame uses.
+    Independent,
+    /// One realisation translated by (17, 31) a frame: a moving random
+    /// texture over the still scene, whose grain the previous frame holds
+    /// exactly at that displacement (external review 2026-12-04, finding 1).
+    Translated,
+}
+
+/// Grain of amplitude `amplitude` (`grain`) on the still scene `base`.
+fn noisy_still_frames(base: fn(f64, f64) -> f64, amplitude: f64, grain: Grain) -> Vec<Picture> {
+    (0..4)
+        .map(|i| {
+            let i = f64::from(i);
+            picture(|x, y| {
+                let (gx, gy) = match grain {
+                    // Columns 10000 apart: wider than any picture here.
+                    Grain::Independent => (x + 10_000.0 * i, y),
+                    Grain::Translated => (x + 17.0 * i, y + 31.0 * i),
+                };
+                let uniform = noise(gx, gy) / 255.0;
+                base(x, y) + amplitude * (2.0 * uniform - 1.0)
+            })
+        })
+        .collect()
+}
+
+/// Strong grain (±30) on a detailed still scene changes every block by
+/// more than the zero-vector gates let through, so the search runs; its
+/// noise matches are isolated and never corroborated, the zero vector wins
+/// or stays competitive, and the frame is a measured still scene (broad
+/// support, no motion) on every lattice phase: the observation that holds
+/// the noisy-still veto. Independent grain (sensor noise) and one grain
+/// translated frame to frame (a moving random texture) read alike.
+///
+/// Not asserted, a known limit (2026-12-04): on the smoother `smooth()`
+/// scene the same ±30-45 grain, independent or translated, reads a moving
+/// share of 0.02-0.045 at support 0.15-0.25, above the gate's 0.01: the
+/// noise winners there sit within one sample of zero in every direction, so
+/// neighbours agree within `COHERENT_TOLERANCE` by chance
+/// (`docs/handoff/noisy-still-evidence.md`).
+#[test]
+fn a_searched_noisy_still_is_measured_still() {
+    for grain in [Grain::Independent, Grain::Translated] {
+        for sample in 0..4 {
+            let frames = noisy_still_frames(detailed, 30.0, grain);
+            let (evidence, _) = still_evidence_and_field(&frames, SearchConfig::default(), sample);
+            assert!(evidence.support > 0.5, "{grain:?} {sample}: {evidence:?}");
+            assert!(
+                evidence
+                    .supported_motion()
+                    .is_some_and(|motion| motion < 0.01),
+                "{grain:?} {sample}: {evidence:?}"
+            );
+        }
+    }
+}
+
+/// Light grain (±6) on a still scene stays under the zero-vector gates:
+/// every superblock is bypassed, nothing is searched, so the frame holds no
+/// stationary support and no motion. Its observation is unavailable
+/// (`nc_encoder` `StillObservation::Unavailable`), and the noisy-still gate
+/// then does not veto: the bypass gates already took the frame as still and
+/// the other structure gates decide. A real noisy still is searched, not
+/// bypassed: `static_otw_homes390` (H.264 veryfast, medium and slower, 400
+/// and 800 kbps) is a measured still and the noisy-still veto alone keeps it
+/// flat (every other gate off: flat; that gate off: 221 of 300 frames
+/// layered; `docs/handoff/noisy-still-evidence.md`).
+#[test]
+fn a_bypassed_noisy_still_is_unavailable_never_motion() {
+    let evidence = still_evidence_of(&noisy_still_frames(smooth, 6.0, Grain::Independent));
+    assert!(evidence.moving < 0.01, "{evidence:?}");
+    assert!(evidence.support < 0.1, "{evidence:?}");
+    assert!(evidence.supported_motion().is_none(), "{evidence:?}");
 }

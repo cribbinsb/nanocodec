@@ -19,7 +19,7 @@ use std::cell::Cell;
 /// residuals minus the squared residual sum over the area.
 pub(crate) fn n_variance<B: CodecBackend>(stats: Variance, block: &Block) -> u64 {
     let log2_width = u32::from(block.log2_width);
-    let log2_height = if B::RECTANGULAR_LEAVES {
+    let log2_height = if B::RECTANGULAR_LEAVES.provided() {
         u32::from(block.log2_height)
     } else {
         log2_width
@@ -32,7 +32,7 @@ pub(crate) fn n_variance<B: CodecBackend>(stats: Variance, block: &Block) -> u64
 /// the compiler sees one value (the square path's cost).
 #[inline]
 pub(crate) fn leaf_extent<B: CodecBackend>(block: &Block) -> (usize, usize) {
-    if B::RECTANGULAR_LEAVES {
+    if B::RECTANGULAR_LEAVES.provided() {
         (block.width(), block.height())
     } else {
         let side = block.width();
@@ -44,14 +44,14 @@ pub(crate) fn leaf_extent<B: CodecBackend>(block: &Block) -> (usize, usize) {
 /// backends, without comparing the sides ([`leaf_extent`]).
 #[inline]
 pub(crate) fn is_square_leaf<B: CodecBackend>(block: &Block) -> bool {
-    !B::RECTANGULAR_LEAVES || block.is_square()
+    !B::RECTANGULAR_LEAVES.provided() || block.is_square()
 }
 
 /// log2 of the shorter side of leaf `block` of backend `B`
 /// ([`leaf_extent`]).
 #[inline]
 pub(crate) fn leaf_log2_min_side<B: CodecBackend>(block: &Block) -> u8 {
-    if B::RECTANGULAR_LEAVES {
+    if B::RECTANGULAR_LEAVES.provided() {
         block.log2_min_side()
     } else {
         block.log2_width
@@ -553,6 +553,7 @@ impl<'a> Measurer<'a> {
     /// window starts inside the plane: allowed, and not a whole-sample
     /// vector it measures on even rows only. (The window may still end
     /// outside the plane.)
+    #[inline]
     fn bilinear_window(&self, mv: Mv) -> Option<(usize, usize, usize, usize)> {
         let (x, y, fx, fy) = self.window_of(mv);
         let even_rows_copy = fx == 0 && fy == 0 && self.even_rows.is_some();
@@ -565,6 +566,7 @@ impl<'a> Measurer<'a> {
 
     /// Top-left of `mv`'s (w + 1) x (h + 1) bilinear window in the padded
     /// reference and its eighth-sample phases.
+    #[inline]
     fn window_of(&self, mv: Mv) -> (isize, isize, usize, usize) {
         let (dx, dy) = mv.full_pel();
         // Bilinear kernel offsets are in 1/8 samples.

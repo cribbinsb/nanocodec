@@ -1,6 +1,6 @@
 //! AV2's own leaf choices, kept for a re-code that replays the engine's
 //! decisions (`CodecBackend::LeafChoices`; `nc_encoder`'s
-//! `decision_replay.rs`, `rate.recode_replay`): the searches a block's
+//! `decision_replay.rs`): the searches a block's
 //! coding runs that the quantizer does not settle, the switchable
 //! interpolation filter (`choose_filter`), the luma transform layout (the
 //! inter and intra split trials) and an intra block's luma and chroma modes.

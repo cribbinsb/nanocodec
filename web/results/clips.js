@@ -3,7 +3,7 @@
 // timing machine's report, the families whose curves on a clip were malformed, which is what
 // takes a clip out of the common set. Data: data/clips.json (tools/bench/preview_pages.py).
 import { control, el, fail, loadData, segmented, table } from './common.js';
-import { aboutDataset, banner, chosenMachine, datasetChoices, machineFor, machinePicker } from './bp3.js';
+import { aboutDataset, banner, chosenMachine, datasetChoices, machineFor, machinePicker, reportsVersion } from './bp3.js';
 
 const DATASET_PARAM = 'set';
 const state = { dataset: new URLSearchParams(location.search).get(DATASET_PARAM) };
@@ -52,6 +52,8 @@ async function main() {
   const root = document.getElementById('clips');
   try {
     const [data, bp3] = await Promise.all([loadData('clips'), loadData('bp3')]);
+    // The clips are the benchmark reports' (bp3.json), so the banner names their builds.
+    reportsVersion(bp3);
     if (!(state.dataset in data.datasets)) [state.dataset] = Object.keys(data.datasets);
     // The machine selector lists the chosen dataset's machines (bp3.json's reports).
     let machine = machineFor(bp3, state.dataset, chosenMachine(bp3.machines, bp3.views)) || chosenMachine(bp3.machines);

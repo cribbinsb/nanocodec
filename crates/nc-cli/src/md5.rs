@@ -3,6 +3,10 @@
 //! and `nanocodec decode --frame-md5` prints the same lines to compare.
 //! Integrity checking only; not for security.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "MD5's sine table for checksums: never an encoder decision"
+)]
 /// Per-round left rotations.
 const SHIFTS: [u32; 64] = [
     7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9,

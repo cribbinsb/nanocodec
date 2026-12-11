@@ -197,8 +197,12 @@ fn class_sums(
         if x >= right {
             continue;
         }
-        let area = source.fetch(x << shift..right << shift, y << shift..bottom << shift);
-        let unit_source = area.plane(plane).block(x, y, right - x, bottom - y);
+        let area = source.fetch_plane(
+            plane,
+            x << shift..right << shift,
+            y << shift..bottom << shift,
+        );
+        let unit_source = area.block(x, y, right - x, bottom - y);
         let mut unit_sums = [[0_u64; 16]; CANDIDATES.len()];
         let luma_len = (right - x) << shift;
         let lx = luma_x as isize;

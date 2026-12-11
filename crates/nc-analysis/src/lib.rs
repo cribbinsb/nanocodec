@@ -1,6 +1,7 @@
-//! Source-frame analysis for the shared encoder engine (`docs/ARCHITECTURE.md`
-//! §5 "Source analysis"): everything computed from the input pictures alone,
-//! before any codec-specific decision.
+//! Frame analysis for the shared encoder engine (`docs/ARCHITECTURE.md`
+//! §5 "Source analysis"): everything measured on an input picture before
+//! any codec-specific decision, against the encoder's reconstruction of its
+//! reference and the 2x2-mean half level of that reference's source.
 //!
 //! - [`pyramid`]: half/quarter-resolution luma for hierarchical search.
 //! - [`preanalysis`]: per-8x8 statistics, static detection.
@@ -13,21 +14,22 @@
 //!   of the texture coding removed.
 //! - [`still`]: persistent stillness (static runs plus a calm
 //!   neighbourhood) for the static-content levers.
-//! - [`row_sample`]: the superblock rows frame-level scalars read.
-//! - [`link`]: which earlier source frame a frame is searched against.
+//! - [`scene_change`]: the scene's own change, source against source at
+//!   the half level (static flags, static share, the temporal hint).
+//! - [`link`]: which reference slot a frame is searched against.
 //! - [`Analyzer`]: runs all of the above frame by frame.
+//! - `source_chain` (feature `source-chain`, off in every encoder build):
+//!   drives an analyzer where no encoder does (tools, tests).
 //!
-//! All vectors here are whole-sample and measured against the source of the
-//! frame's reference (the previous frame in a flat chain). Codecs refine
-//! against their own reconstructions.
+//! All vectors here are whole-sample and measured against the encoder's
+//! reconstruction in the frame's reference slot (one path, every codec and
+//! preset). Codecs refine them.
 
 #![forbid(unsafe_code)]
 
 mod analyzer;
 pub mod cell_stats;
-pub mod effort;
-pub mod gate_net;
-mod gate_net_weights;
+pub mod chroma_cells;
 pub mod global;
 pub mod grain;
 pub mod grid;
@@ -38,18 +40,27 @@ mod motion_analysis;
 pub mod mv;
 pub mod net_inputs;
 pub mod noise;
+pub mod picture_input;
 pub mod preanalysis;
 pub mod pyramid;
-pub mod reference_error;
-pub mod row_sample;
-mod source_change;
+pub mod refined;
+pub mod residual_cells;
+pub mod row_marks;
+pub mod scene_change;
+#[cfg(feature = "source-chain")]
+pub mod source_chain;
 pub mod still;
+mod views;
 
 pub use analyzer::{
     Analyzer, FrameAnalysis, MotionAnalysis, NO_REFERENCE_PICTURES, NoTimer, ReferencePictures,
-    ReferenceSource, SceneBlocks, Stage, StageTimer,
+    SceneBlocks, Stage, StageTimer, StartupProfile,
 };
 pub use grid::Grid;
 pub use link::{FrameLink, ReferenceLink, SlotMask};
+pub use motion_analysis::{SceneBlock, StillEvidence};
 pub use mv::Mv;
-pub use row_sample::RowSample;
+pub use picture_input::{analyze_picture, pre_analyze_picture, with_picture_input};
+#[cfg(feature = "source-chain")]
+pub use source_chain::SourceChain;
+pub use views::{RefinedCells, RefinedRow, Residual, ResidualSad, Scene, SceneSad};

@@ -1,4 +1,8 @@
 //! Independent decoder checks of the VVC subset. No YUV files.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "synthetic test inputs and checks: never an encoder decision"
+)]
 use nc_common::{Picture, PlaneIndex, yuv};
 use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides, StreamSignal};
 use nc_vvc::VvcBackend;
@@ -150,18 +154,21 @@ fn check_external(
 #[test]
 #[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
 fn explicit_motion_and_mixed_intra_match_standard_decoders() {
-    use nc_encoder::{
-        Block, BlockDecision, CodecBackend, FramePlan, FrameReferences, FrameType, Mv,
-        PredictionMode,
-    };
     let vvdec = std::env::var("NC_VVDEC").unwrap();
+    // Intra CUs among inter ones in one picture, and non-zero vectors that
+    // are none of the codec's candidates, chosen by the engine's seeded
+    // stress decisions (`debug.random_decisions`): both are checked to have
+    // been offered to the backend (which may still choose other motion or
+    // signal a merge candidate).
     for qp in [0, 22, 37, 63] {
-        // Drives 32x32 CTUs directly.
-        let mut backend = VvcBackend::new(&config_ctu(128, 96, qp, 32)).unwrap();
-        let mut reference = Picture::new(128, 96, 0).unwrap();
+        let mut c = config_ctu(128, 96, qp, 32);
+        c.params.set("debug.random_decisions", 5.0);
+        let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
         let mut decoder = nc_vvc::Decoder::new();
         let mut stream = Vec::new();
         let mut expected = Vec::new();
+        let mut mixed_pictures = 0;
+        let mut before = encoder.random_paths().unwrap();
         for frame in 0..12 {
             let mut source = Picture::new(128, 96, 0).unwrap();
             for plane in PlaneIndex::ALL {
@@ -173,61 +180,28 @@ fn explicit_motion_and_mixed_intra_match_standard_decoders() {
                     }
                 }
             }
-            backend.begin_frame(&FramePlan {
-                index: frame as u64,
-                frame_type: if frame == 0 {
-                    FrameType::Key
-                } else {
-                    FrameType::Inter
-                },
-                quantizer: qp,
-                references: FrameReferences::FLAT,
-                lambda_scale: 1.,
-                block_qp: false,
-            });
-            let mut recon = Picture::new(128, 96, 0).unwrap();
-            for y in (0..96).step_by(32) {
-                for x in (0..128).step_by(32) {
-                    backend.begin_superblock(x, y);
-                    let block = Block::square(x, y, 5);
-                    let i = x / 32 + y / 32 * 4 + frame;
-                    let mode = if frame == 0 || i % 7 == 0 {
-                        PredictionMode::IntraDc
-                    } else if i % 3 == 0 {
-                        PredictionMode::Inter(backend.skip_vector(&block).unwrap())
-                    } else {
-                        PredictionMode::Inter(Mv {
-                            x: ((i * 17) % 67) as i16 - 33,
-                            y: ((i * 23) % 51) as i16 - 25,
-                        })
-                    };
-                    backend.write_partition(&block, false);
-                    backend.encode_block(
-                        &block,
-                        &BlockDecision::new(mode),
-                        &nc_common::Source::from(&source),
-                        Some(&reference),
-                        &mut recon,
-                    );
-                }
-            }
-            backend.filter_frame(
-                &mut nc_common::SourceFetch::whole(nc_common::Source::from(&source)),
-                &mut recon,
-            );
-            let packet = backend.end_frame();
-            backend.commit_frame();
+            let packet = encoder.encode(&source).data;
+            let paths = encoder.random_paths().unwrap();
+            let intra = paths.intra - before.intra;
+            mixed_pictures += usize::from(intra > 0 && intra < paths.leaves - before.leaves);
+            before = paths;
             let own = decoder.decode(&packet).unwrap();
             let mut own_bytes = Vec::new();
             let mut recon_bytes = Vec::new();
             yuv::write_frame(&mut own_bytes, &own).unwrap();
-            yuv::write_frame(&mut recon_bytes, &recon).unwrap();
-            assert_eq!(own_bytes, recon_bytes);
+            yuv::write_frame(&mut recon_bytes, encoder.reconstruction()).unwrap();
+            assert!(own_bytes == recon_bytes, "own mismatch qp{qp} frame{frame}");
             expected.extend(recon_bytes);
             stream.extend(packet);
-            recon.extend_borders();
-            reference = recon;
         }
+        assert!(
+            mixed_pictures > 0,
+            "qp{qp}: no picture mixes intra and inter"
+        );
+        assert!(
+            before.free_vectors > 0,
+            "qp{qp}: no vector outside the candidates offered"
+        );
         check_external(&vvdec, &stream, &expected, 128, 96, qp);
     }
 }
@@ -830,16 +804,13 @@ fn intra_refresh_switches_temporal_candidates_off() {
     c.intra_period = 1000;
     c.params.set("vvc.temporal_mvp", 1.);
     c.params.set("vvc.merge_candidates", 4.);
+    // Set at creation: a sweep needs the SPS's GDR pictures (`intra_refresh_can_start`).
+    c.params.set("refresh.period", 4.);
     let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
     let mut decoder = nc_vvc::Decoder::new();
     let mut stream = Vec::new();
     let mut expected = Vec::new();
     for frame in 0..10 {
-        if frame == 4 {
-            encoder
-                .set_intra_refresh(Some(nc_encoder::IntraRefresh { period: 4 }))
-                .unwrap();
-        }
         let source = turning_texture(width, height, frame);
         let packet = encoder.encode(&source).data;
         let own = decoder.decode(&packet).unwrap();

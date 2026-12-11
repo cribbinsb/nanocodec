@@ -23,12 +23,13 @@ planner.depth_removal_min_quantizer = 0
 vp9.intra_mode_estimate = 0
 vp9.inter_tx_split_spread = 1.531264569929075
 vp9.inter_rounding_divisor = 4.501006167285609
-rate.aq_strength = 0.000301923024994135
+rate.aq_strength = 0
 vp9.tx_search_min_levels = 5
 vp9.lambda_per_step_squared = 0.09828267012310973
 planner.lambda_scale = 1.972212232891943
 planner.depth_removal_qp_scale = 1.089173167562608
-rate.cadence_scale = 1.3021137320565115
+# The QP cadence at 1.3021137320565115x the engine's offsets (`rate.cadence_scale` until 2026-12-09):
+# the base boost, start-up boost and leaf penalty carry it.
 planner.depth_removal_th_32_16 = 44.603320351213426
 vp9.keyframe_step_permille = 277.3997809563062
 vp9.chroma_delta_q = -6
@@ -44,20 +45,9 @@ spatial.base_box_downscale = 1
 # Pinned before VP9 Default's CPU cut (2026-11-14, study vp9-default-speed trial #23).
 vp9.filter_level_scale = 1
 vp9.inter_intra_dc_only = 0
-# Pinned before VP9 Default's key-period ceiling (2026-11-14).
-rate.period_ceiling = 0
-# Pinned before VP9 Default's key still boost (2026-11-14).
-rate.key_still_boost = 0
-# Pinned before VP9 Default's unified reference plan (2026-11-15).
-structure.unified = 0
-# Pinned before VP9 Default's inherited cadence depth (2026-11-15).
-structure.inherited_depth = 0
-persist.reuse_level_price = 0
 # The engine's depth removal before 2026-11-15, pinned so this preset's
 # streams do not move with the engine default.
 planner.depth_removal_th_16_8 = 50
-# Pinned before the engine-default quiet second before keys (2026-11-16).
-rate.prekey_quiet = 0
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
@@ -70,18 +60,12 @@ vp9.exact_ranking = 0
 # became live when VP9 gained its skip vector (NEARESTMV, 2026-11-20);
 # pinned off, as before, until screened on this rung.
 decision.skip_no_refine_lambdas = 0
-# The reuse term's key offsets unless the buffer bounds the key became the
-# engine default (2026-11-21, docs/handoff/rate-control.md "Reuse offsets on
-# keys"): not screened for SVC; AV1 L3 Medium's starved-key recovery
-# (static_recovery) fell 0.2 dB outside its bound with it.
-persist.reuse_keys = 1
 
 # The Default's zero-trial split selector (planner.split_selector) stays off
 # here (docs/handoff/planner-selector.md).
 planner.split_selector = 0
-# Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
+# Medium's key RD search (2026-11-21) was screened on medium only.
 planner.key_rd_split = 0
-rate.key_level_finer = 0
 
 # The zero-vector gates' superblock average (analysis.zero_gate_cell, engine
 # default 0 since the 2026-11-22 bundle): not screened on this rung.
@@ -89,14 +73,26 @@ analysis.zero_gate_cell = 64
 # Pinned before medium's fixed-QP cadence (period 8, base boost 4, no
 # start-up cadence; 2026-11-22): screened on medium, slow and slower only.
 rate.cadence_period = 4
-rate.cadence_base_boost = 3
 rate.cadence_startup_period = 8
-# rate.key_cap_buffer 1.0 for periodic keys (VP9 / AV2 default since 2026-11-22) not screened on this rung.
-rate.key_cap_buffer = 0.8
-# VP9's stillness lift of the periodic-key cap (2026-11-29) is not screened on this rung.
-rate.key_cap_buffer_still = 0
-# VP9's non-base quantizer gate (2026-11-29) is not screened on this rung.
-decision.nonbase_min_quantizer = 0
 # The per-quadrant motion search (VP9 medium to slower, 2026-12-02) stays off
 # until this preset is screened (docs/handoff/hierarchical-p.md "Quadrant search").
 analysis.quadrant_min_sad_per_pixel = 0
+
+# Light superblocks (`effort_class.rs`), one rule for every codec (uniform settings, owner
+# order 2026-12-09): on non-base frames every superblock takes the light settings below, from
+# veryfast up to fast. They were AV1 veryfast/faster, AV2 faster and HEVC fast's own
+# (each with its own values and fractions); the shared values are those most of them set.
+effort.regular_fraction = 0
+effort.light_nonbase_only = 1
+light.decision.refine_cheap_vector = 0
+light.decision.seed_refine_ratio = 0
+light.decision.codec_fullpel_probe = 0
+light.planner.depth_removal_min_quantizer = 0
+
+# Cheap non-base frames, one rule for every codec (uniform settings, owner order 2026-12-09):
+# half-sample vectors, the narrow search window and no intra trial below the variance gate,
+# from veryfast up to fast (H.264's veryfast..fast set, adopted 2026-12-02 on 62 clips; VP9
+# veryfast's window).
+nonbase.decision.subpel_half_only = 1
+nonbase.analysis.window_half_width = 1
+nonbase.decision.intra_gate_variance = 1024

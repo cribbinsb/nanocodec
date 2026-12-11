@@ -13,8 +13,10 @@
 //! same parameter means the same step ratio in every codec.
 //!
 //! Positions count from the most recent key frame: position 0 is the key
-//! itself, positions that are multiples of the period are base frames, odd
-//! positions are leaf frames and the rest are middle frames.
+//! itself. Base frames are the first frames of the chunks the period boosts
+//! (`chunk.rs`: period 4, every chunk; period 8, the even chunks; the only
+//! periods the grid allows), odd positions are leaf frames and the rest are
+//! middle frames.
 //!
 //! The offsets apply in proportion to a strength (0..1): by default the
 //! frame's still-block share (`rate.cadence_static_scaling`). With
@@ -35,9 +37,11 @@
 //! ~70% of every 8-frame budget and the other frames ran ~3 QP coarser,
 //! -0.13 dB Y vs period 4; with 5 s keys period 8 won +0.28 dB).
 
+use crate::chunk::{ChunkPosition, HqChunks, cadence_period_on_grid};
 use crate::layer::LayerPosition;
-use crate::params::{LayerParams, RateParams};
+use crate::params::{LayerParams, ParamOverrides, RateParams};
 use crate::structure::MAX_TEMPORAL_LAYERS;
+use nc_common::detmath::DetMath;
 
 /// QP units per octave of quantizer step (H.264 §8.5.12.1: step doubles every 6 QP).
 pub(crate) const QP_UNITS_PER_OCTAVE: f64 = 6.;
@@ -47,14 +51,27 @@ pub(crate) const QP_UNITS_PER_OCTAVE: f64 = 6.;
 /// a scene near a limit does not flip between full and no cadence.
 const MOTION_FULL_FRACTION: f64 = 0.75;
 
-/// The motion of one inter frame against its immediate predecessor, as
-/// the motion gate reads it (`structure::MotionSignal`).
+/// The motion of one inter frame against its reference, as the motion
+/// gate reads it (`structure::MotionSignal`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct MotionHint {
-    /// Camera motion in luma samples per frame.
+    /// Camera motion in luma samples per frame: the global motion fit over
+    /// the reference distance, at any distance. Over more than one picture
+    /// the fit sees the net displacement, so jitter that reverses within
+    /// the interval cancels.
     pub camera_motion: f64,
-    /// Compensable share of the frame difference.
-    pub compensable: f64,
+    /// Compensable share of the frame difference; `None` unless the
+    /// reference is the immediately preceding picture (the share is not
+    /// comparable over longer distances).
+    pub compensable: Option<f64>,
+}
+
+/// The motion gate's limits: the camera motion and the compensable share at
+/// which the low-motion bonus is gone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MotionLimits {
+    camera_motion: f64,
+    compensable: f64,
 }
 
 /// Pseudo-layer role of an inter frame within the cadence.
@@ -97,12 +114,15 @@ impl CadenceRole {
 /// The configured cadence: period and per-role QP offsets.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct QpCadence {
-    period: u64,
-    /// Period of the first `startup_frames` frames after a key (0 = none).
-    startup_period: u64,
+    /// The chunks whose first frame is a base frame (`None`: no cadence).
+    steady: Option<HqChunks>,
+    /// The same for the first `startup_frames` frames after a key (`None`:
+    /// no start-up cadence).
+    startup: Option<HqChunks>,
     /// QP units subtracted on the start-up base frames.
     startup_base_boost: f64,
-    /// The last start-up frame: a base frame of the start-up cadence.
+    /// The last start-up frame: a chunk's first frame, a base frame of the
+    /// start-up cadence.
     startup_end: u64,
     /// QP units subtracted on base frames.
     base_boost: f64,
@@ -111,21 +131,33 @@ pub(crate) struct QpCadence {
     /// 0: full offsets on every frame; 1: offsets scaled by the static share.
     static_scaling: f64,
     /// Motion limits of the motion gate, or `None` when it is off.
-    motion_limits: Option<MotionHint>,
+    motion_limits: Option<MotionLimits>,
 }
 
 impl QpCadence {
+    /// The cadence `params` configure.
+    ///
+    /// # Panics
+    ///
+    /// If a cadence period is off the chunk grid: configured values are
+    /// refused at the configuration boundary (`cadence_grid_refusal`), so
+    /// only a backend default could be.
     pub fn from_params(params: &RateParams) -> Self {
-        let startup_period = params.cadence_startup_period.round() as u64;
+        let on_grid = |period: f32| {
+            let period = period.round() as u64;
+            assert!(
+                cadence_period_on_grid(period),
+                "cadence period {period} is off the chunk grid"
+            );
+            HqChunks::of_period(period)
+        };
+        let startup = on_grid(params.cadence_startup_period);
         let startup_frames = params.cadence_startup_frames.round() as u64;
         Self {
-            period: (params.cadence_period.round() as u64).max(1),
-            startup_period,
-            startup_end: if startup_period > 1 {
-                startup_frames.div_ceil(startup_period) * startup_period
-            } else {
-                0
-            },
+            steady: on_grid(params.cadence_period),
+            startup,
+            // A whole start-up cycle: a whole number of chunks.
+            startup_end: startup.map_or(0, |hq| startup_frames.div_ceil(hq.period()) * hq.period()),
             base_boost: f64::from(params.cadence_base_boost),
             startup_base_boost: if params.cadence_startup_base_boost > 0. {
                 f64::from(params.cadence_startup_base_boost)
@@ -134,49 +166,63 @@ impl QpCadence {
             },
             leaf_penalty: f64::from(params.cadence_leaf_penalty),
             static_scaling: f64::from(params.cadence_static_scaling),
-            motion_limits: (params.cadence_motion_gate >= 0.5).then(|| MotionHint {
+            motion_limits: (params.cadence_motion_gate >= 0.5).then(|| MotionLimits {
                 camera_motion: f64::from(params.cadence_max_camera_motion),
                 compensable: f64::from(params.cadence_max_compensable),
             }),
         }
     }
 
-    /// The cadence with every offset multiplied by `scale` (a backend's
-    /// `RateModel::cadence_scale`).
-    pub fn scaled(self, scale: f64) -> Self {
+    /// The QP units added on leaf frames.
+    pub(crate) fn leaf_penalty(&self) -> f64 {
+        self.leaf_penalty
+    }
+
+    /// This cadence with `leaf_penalty` QP units on its leaf frames (a
+    /// structure option's allocation, `default_controller/structure_chooser.rs`).
+    pub(crate) fn with_leaf_penalty(self, leaf_penalty: f64) -> Self {
         Self {
-            base_boost: self.base_boost * scale,
-            startup_base_boost: self.startup_base_boost * scale,
-            leaf_penalty: self.leaf_penalty * scale,
+            leaf_penalty,
             ..self
         }
     }
 
     /// Whether every inter frame gets the same quantizer (the cadence is off).
     pub fn is_flat(&self) -> bool {
-        (self.period <= 1 && self.startup_end == 0)
+        (self.steady.is_none() && self.startup_end == 0)
             || (self.base_boost == 0. && self.startup_base_boost == 0. && self.leaf_penalty == 0.)
     }
 
-    /// Whether `distance` frames from the last key falls inside the start-up cadence stretch.
-    pub(crate) fn in_startup(&self, distance: u64) -> bool {
-        self.startup_end > 0 && distance <= self.startup_end
-    }
-
-    /// The period in force at `distance` frames after the last key, and
-    /// the distance its cycles count from.
-    fn period_at(&self, distance: u64) -> (u64, u64) {
+    /// The boosted chunks in force at `distance` frames after the last key,
+    /// and the distance its cycles count from: 0, or the start-up end, a
+    /// whole number of chunks from the key.
+    fn period_at(&self, distance: u64) -> (Option<HqChunks>, u64) {
         if distance <= self.startup_end {
-            (self.startup_period, 0)
+            (self.startup, 0)
         } else {
-            (self.period, self.startup_end)
+            (self.steady, self.startup_end)
         }
     }
 
+    /// The place of the inter frame `distance` frames after the last key
+    /// in its cadence period, and the period: its base frame is at place 0
+    /// ([`Self::role`]); `None` without a cadence.
+    pub fn place(&self, distance: u64) -> Option<(u64, u64)> {
+        let (boosted, origin) = self.period_at(distance);
+        boosted.map(|hq| ((distance - origin) % hq.period(), hq.period()))
+    }
+
     /// Role of the inter frame `distance` frames after the last key (`distance >= 1`).
+    ///
+    /// The chunk parity counts from the cadence's origin: the key, or after
+    /// a start-up, its end. Every shipped start-up ends on an even chunk
+    /// (period 8), so the parity is the key's; a period-4 start-up of an odd
+    /// number of chunks starts the steady period-8 cadence on an odd chunk
+    /// from the key, as the cadence did before chunks.
     pub fn role(&self, distance: u64) -> CadenceRole {
-        let (period, origin) = self.period_at(distance);
-        if period > 1 && (distance - origin).is_multiple_of(period) {
+        let (boosted, origin) = self.period_at(distance);
+        let chunk = ChunkPosition::at(distance - origin);
+        if chunk.is_start() && boosted.is_some_and(|hq| hq.full(chunk.parity())) {
             CadenceRole::Base
         } else if distance % 2 == 1 {
             CadenceRole::Leaf
@@ -188,27 +234,14 @@ impl QpCadence {
     /// Offset strength (0..1) for a frame with this share of static blocks
     /// and, with the motion gate, this motion. A finer base frame pays off
     /// only where later frames inherit it; under camera motion every frame
-    /// re-codes the picture.
+    /// re-codes the picture. The low-motion bonus needs both the camera
+    /// motion and the compensable share: without the share (a reference
+    /// further back than the previous picture) only the still share counts.
     pub fn strength(&self, static_fraction: f64, motion: Option<MotionHint>) -> f64 {
-        self.strength_scaled(self.static_scaling, static_fraction, motion)
-    }
-
-    /// [`QpCadence::strength`] scaled by the still-block share whatever
-    /// `rate.cadence_static_scaling` says: the strength of a scene whose
-    /// frames are not known to inherit (`moving_camera.rs`).
-    pub fn scene_strength(&self, static_fraction: f64, motion: Option<MotionHint>) -> f64 {
-        self.strength_scaled(1., static_fraction, motion)
-    }
-
-    fn strength_scaled(
-        &self,
-        static_scaling: f64,
-        static_fraction: f64,
-        motion: Option<MotionHint>,
-    ) -> f64 {
-        let still = static_strength(static_scaling, static_fraction);
-        match (self.motion_limits, motion) {
-            (Some(limits), Some(motion)) => still.max(low_motion_strength(motion, limits)),
+        let still = static_strength(self.static_scaling, static_fraction);
+        let measured = motion.and_then(|m| Some((m.camera_motion, m.compensable?)));
+        match (self.motion_limits, measured) {
+            (Some(limits), Some(measured)) => still.max(low_motion_strength(measured, limits)),
             _ => still,
         }
     }
@@ -230,13 +263,21 @@ impl QpCadence {
     /// QP units from the base (finest) to the leaf (coarsest) frames of the
     /// cycle holding the inter frame `distance` frames after the last key,
     /// at `strength`: the room the layer propagation term moves a flat
-    /// stream's base blocks within (`layer_propagation.rs`), as the ladder's
+    /// stream's base blocks within (`block_terms/propagation.rs`), as the ladder's
     /// top-layer offset is on a layered one.
     pub fn span(&self, distance: u64, strength: f64) -> f64 {
         if self.is_flat() {
             return 0.;
         }
         strength * (self.base_boost_at(distance) + self.leaf_penalty)
+    }
+
+    /// Both roles at the current cadence depth for a controller pricing a full cycle.
+    pub(crate) fn flat_offsets(&self, distance: u64, strength: f64) -> (f64, f64) {
+        (
+            -self.base_boost_at(distance) * strength,
+            self.leaf_penalty * strength,
+        )
     }
 
     /// The base boost in force `distance` frames after the last key.
@@ -251,11 +292,29 @@ impl QpCadence {
     /// The distances from the last key of the cadence cycle holding the
     /// frame `distance` frames after it (`distance >= 1`), in coding order.
     pub fn cycle(&self, distance: u64) -> std::ops::RangeInclusive<u64> {
-        let (period, origin) = self.period_at(distance);
-        let period = period.max(1);
+        let (boosted, origin) = self.period_at(distance);
+        let period = boosted.map_or(1, HqChunks::period);
         let start = origin + (distance - origin - 1) / period * period;
         start + 1..=start + period
     }
+}
+
+/// The cadence periods, which must lie on the chunk grid (`chunk.rs`).
+const GRID_PERIOD_PARAMS: [&str; 2] = ["rate.cadence_period", "rate.cadence_startup_period"];
+
+/// Why `overrides` is refused, if it sets a cadence period off the chunk
+/// grid (the configuration boundary reports it, `ConfigError::Unsupported`).
+pub(crate) fn cadence_grid_refusal(overrides: &ParamOverrides) -> Option<&'static str> {
+    GRID_PERIOD_PARAMS
+        .iter()
+        .any(|name| {
+            overrides
+                .get(name)
+                .is_some_and(|period| !cadence_period_on_grid(period.round() as u64))
+        })
+        .then_some(
+            "rate.cadence_period and rate.cadence_startup_period must lie on the four-frame chunk grid: 1 (none), 4 (every chunk) or 8 (every even chunk); 0 also leaves the start-up period off",
+        )
 }
 
 /// Per-layer quantizer offsets of a hierarchical-P structure, in QP units,
@@ -291,7 +350,7 @@ impl LayerLadder {
     /// two-layer ones, in a structure of up to `layers` layers.
     pub fn new((base, middle): (f32, f32), base_two: f32, layers: u8) -> Self {
         let offset = |ratio: f32, base: f32| {
-            QP_UNITS_PER_OCTAVE * (f64::from(ratio) / f64::from(base)).log2()
+            QP_UNITS_PER_OCTAVE * (f64::from(ratio) / f64::from(base)).det_log2()
         };
         if layers <= 1 {
             return Self {
@@ -369,9 +428,10 @@ impl LayerParams {
     }
 }
 
-/// Strength (0..1) the motion gate gives a frame: 1 below
+/// Strength (0..1) the motion gate gives a frame of camera motion and
+/// compensable share `(camera_motion, compensable)`: 1 below
 /// `MOTION_FULL_FRACTION` of both limits, 0 at either limit.
-fn low_motion_strength(motion: MotionHint, limits: MotionHint) -> f64 {
+fn low_motion_strength((camera_motion, compensable): (f64, f64), limits: MotionLimits) -> f64 {
     let load = |value: f64, limit: f64| {
         if limit > 0. {
             value / limit
@@ -379,8 +439,8 @@ fn low_motion_strength(motion: MotionHint, limits: MotionHint) -> f64 {
             f64::INFINITY
         }
     };
-    let worst = load(motion.camera_motion, limits.camera_motion)
-        .max(load(motion.compensable, limits.compensable));
+    let worst =
+        load(camera_motion, limits.camera_motion).max(load(compensable, limits.compensable));
     ((1. - worst) / (1. - MOTION_FULL_FRACTION)).clamp(0., 1.)
 }
 
@@ -392,7 +452,7 @@ pub(crate) fn static_strength(scaling: f64, static_fraction: f64) -> f64 {
 
 /// Quantizer-step multiplier for an offset in QP units.
 pub(crate) fn step_ratio(offset: f64) -> f64 {
-    (offset / QP_UNITS_PER_OCTAVE).exp2()
+    (offset / QP_UNITS_PER_OCTAVE).det_exp2()
 }
 
 /// The quantizer in `bounds` whose step is nearest (in log step) to `step`,
@@ -427,7 +487,7 @@ fn nearest_by_scan(
     candidates: impl IntoIterator<Item = u32>,
     step: f64,
 ) -> Option<u32> {
-    let distance = |q: u32| (steps[q as usize] / step).ln().abs();
+    let distance = |q: u32| (steps[q as usize] / step).det_ln().abs();
     candidates
         .into_iter()
         .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
@@ -437,6 +497,7 @@ fn nearest_by_scan(
 mod tests {
     use super::*;
     use crate::params::ParamOverrides;
+    use nc_common::detmath::DetMath;
 
     fn cadence(period: f32, boost: f32, penalty: f32) -> QpCadence {
         let mut o = ParamOverrides::default();
@@ -444,14 +505,18 @@ mod tests {
         o.set("rate.cadence_base_boost", boost);
         o.set("rate.cadence_leaf_penalty", penalty);
         o.set("rate.cadence_static_scaling", 0.);
+        o.set("rate.cadence_startup_period", 0.);
         QpCadence::from_params(&RateParams::from_overrides(&o))
     }
 
     #[test]
-    fn default_is_the_static_scaled_four_frame_cadence() {
-        let c = QpCadence::from_params(&RateParams::default());
+    fn default_after_start_up_is_the_static_scaled_four_frame_cadence() {
+        let mut o = ParamOverrides::default();
+        o.set("rate.cadence_startup_period", 0.);
+        let c = QpCadence::from_params(&RateParams::from_overrides(&o));
         assert_eq!(c.cycle(1).count(), 4);
-        assert_eq!(c.offset(4, c.strength(1., None)), -3.);
+        // The engine's base boost, 4.2 QP units (`rate.cadence_base_boost`).
+        assert!((c.offset(4, c.strength(1., None)) + 4.2).abs() < 1e-6);
         assert_eq!(c.offset(4, c.strength(0., None)), 0.);
         let flat = cadence(1., 3., 1.);
         assert!(flat.is_flat());
@@ -503,10 +568,95 @@ mod tests {
         );
         assert_eq!(c.cycle(16), 9..=16);
         assert_eq!(c.offset(16, 1.), -6.);
-        assert_eq!(c.offset(20, 1.), -3.);
+        assert!((c.offset(20, 1.) + 4.2).abs() < 1e-6);
         let plain = cadence(4., 3., 1.);
         assert_eq!(plain.role(8), Base);
         assert_eq!(plain.role(6), Middle);
+    }
+
+    #[test]
+    fn a_period_of_eight_boosts_even_chunks_on_the_grid() {
+        use CadenceRole::{Base, Middle};
+        let c = cadence(8., 3., 1.);
+        let starts: Vec<_> = (1..=4).map(|chunk| c.role(chunk * 4)).collect();
+        assert_eq!(starts, [Middle, Base, Middle, Base]);
+        // A start-up of one chunk: the steady cadence counts its parity
+        // from the start-up end.
+        let mut o = ParamOverrides::default();
+        o.set("rate.cadence_period", 8.);
+        o.set("rate.cadence_startup_period", 4.);
+        o.set("rate.cadence_startup_frames", 4.);
+        let c = QpCadence::from_params(&RateParams::from_overrides(&o));
+        assert_eq!(
+            [c.role(4), c.role(8), c.role(12), c.role(16)],
+            [Base, Middle, Base, Middle]
+        );
+    }
+
+    /// The role the cadence gave before the chunk grid (01b408e05), from its
+    /// periods: the grid must reproduce it for every setting it accepts.
+    fn role_before_chunks(period: u64, startup: u64, startup_frames: u64, d: u64) -> CadenceRole {
+        let startup_end = if startup > 1 {
+            startup_frames.div_ceil(startup) * startup
+        } else {
+            0
+        };
+        let (period, origin) = if d <= startup_end {
+            (startup, 0)
+        } else {
+            (period.max(1), startup_end)
+        };
+        if period > 1 && (d - origin).is_multiple_of(period) {
+            CadenceRole::Base
+        } else if d % 2 == 1 {
+            CadenceRole::Leaf
+        } else {
+            CadenceRole::Middle
+        }
+    }
+
+    #[test]
+    fn every_accepted_setting_keeps_its_roles() {
+        for period in [1u8, 4, 8] {
+            for startup in [0u8, 1, 4, 8] {
+                for startup_frames in 0u8..=32 {
+                    let mut overrides = ParamOverrides::default();
+                    overrides.set("rate.cadence_period", f32::from(period));
+                    overrides.set("rate.cadence_startup_period", f32::from(startup));
+                    overrides.set("rate.cadence_startup_frames", f32::from(startup_frames));
+                    let cadence = QpCadence::from_params(&RateParams::from_overrides(&overrides));
+                    let before = |d| {
+                        role_before_chunks(period.into(), startup.into(), startup_frames.into(), d)
+                    };
+                    for distance in 1..=64 {
+                        assert_eq!(
+                            cadence.role(distance),
+                            before(distance),
+                            "period {period} start-up {startup} for {startup_frames}, frame {distance}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cadence_periods_off_the_grid_are_refused() {
+        let with = |name: &str, value: f32| {
+            let mut o = ParamOverrides::default();
+            o.set(name, value);
+            cadence_grid_refusal(&o)
+        };
+        for name in GRID_PERIOD_PARAMS {
+            assert!(
+                with(name, 1.).is_none() && with(name, 4.).is_none() && with(name, 8.).is_none()
+            );
+            assert!(with(name, 2.).is_some() && with(name, 6.).is_some());
+        }
+        assert!(with("rate.cadence_startup_period", 0.).is_none());
+        // Rounded first, as the cadence reads it.
+        assert!(with("rate.cadence_period", 7.6).is_none());
+        assert!(with("rate.cadence_period", 2.4).is_some());
     }
 
     #[test]
@@ -519,7 +669,7 @@ mod tests {
         let motion = |camera_motion, compensable| {
             Some(MotionHint {
                 camera_motion,
-                compensable,
+                compensable: Some(compensable),
             })
         };
         // A talking head: few still blocks, little motion.
@@ -530,7 +680,14 @@ mod tests {
         assert!((c.strength(0.3, motion(3., 0.1)) - 0.3).abs() < 1e-12);
         assert!((c.strength(0.3, motion(0.1, 0.9)) - 0.3).abs() < 1e-12);
         assert!((c.strength(0.3, None) - 0.3).abs() < 1e-12);
-        let off = QpCadence::from_params(&RateParams::default());
+        // Camera motion alone (a reference two pictures back): no bonus.
+        let camera_only = MotionHint {
+            camera_motion: 0.2,
+            compensable: None,
+        };
+        assert!((c.strength(0.3, Some(camera_only)) - 0.3).abs() < 1e-12);
+        o.set("rate.cadence_motion_gate", 0.);
+        let off = QpCadence::from_params(&RateParams::from_overrides(&o));
         assert!((off.strength(0.1, motion(0.2, 0.3)) - 0.1).abs() < 1e-12);
     }
 
@@ -553,8 +710,8 @@ mod tests {
             period: 4,
         };
         assert_eq!(three.offset(at(0)), 0.);
-        assert!((three.offset(at(1)) - 6. * (0.7f64 / 0.4).log2()).abs() < 1e-6);
-        assert!((three.offset(at(2)) - 6. * (1f64 / 0.4).log2()).abs() < 1e-6);
+        assert!((three.offset(at(1)) - 6. * (0.7f64 / 0.4).det_log2()).abs() < 1e-6);
+        assert!((three.offset(at(2)) - 6. * (1f64 / 0.4).det_log2()).abs() < 1e-6);
         assert_eq!(CadenceRole::of_layer(at(1)), CadenceRole::Middle);
         assert_eq!(CadenceRole::of_layer(at(2)), CadenceRole::Leaf);
         // A two-layer mini-GOP, alone or inside a three-layer stream (its
@@ -593,7 +750,7 @@ mod tests {
     fn nearest_quantizer_matches_the_full_scan() {
         // Codec-like tables, one with runs of equal steps, against targets
         // between, on and beyond the steps, and degenerate ones.
-        let smooth: Vec<f64> = (0..256).map(|q| 4. + f64::from(q).powf(1.3)).collect();
+        let smooth: Vec<f64> = (0..256).map(|q| 4. + f64::from(q).det_powf(1.3)).collect();
         let runs: Vec<f64> = (0..64).map(|q| f64::from(q / 3 + 1)).collect();
         for steps in [&smooth, &runs] {
             let last = steps.len() as u32 - 1;

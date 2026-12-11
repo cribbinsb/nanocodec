@@ -3,7 +3,7 @@
 //! slot-mask shifts.
 
 use super::{InterLayerMode, SLOTS_PER_SPATIAL_LAYER};
-use crate::structure::FrameReferences;
+use crate::structure::{ContextLink, FrameReferences};
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 
 /// First temporal slot offset (`2 * spatial_id`) for `spatial_id` (`0..=2`).
@@ -122,6 +122,7 @@ pub(super) fn shift_references(refs: FrameReferences, offset: usize) -> FrameRef
             slot: s.slot + offset,
             distance: s.distance,
         }),
+        context: ContextLink::PRIMARY,
     }
 }
 

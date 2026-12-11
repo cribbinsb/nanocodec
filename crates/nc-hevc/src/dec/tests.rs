@@ -226,7 +226,7 @@ mod round_trips {
                 params.set("planner.rd_split", rd_split);
                 params.set("planner.inter_min_log2", 3.0);
                 params.set("rate.aq_strength", 3.0);
-                params.set("decision.cu_price_error_lambdas", 0.5);
+                params.set("decision.cu_price_intra_lambdas", 0.5);
                 // Flat quantisation, as when this test was written: with the
                 // default scaling lists (c2d47c6f5) the 72x40 search keeps
                 // every split, so the streams would not differ.
@@ -364,8 +364,24 @@ mod round_trips {
         }
     }
 
-    /// Cheap settings on the frames nothing references (`nonbase.hevc.*`
-    /// with `decision.nonbase_disposable_only`): deblocking and SAO off,
+    /// The zero bounds shape the frame's quantisation tables, built once per
+    /// frame: a light value of either was accepted and never applied until
+    /// 2026-12-11, and is refused now; a per-frame value is accepted.
+    #[test]
+    fn zero_bounds_take_frame_values_only() {
+        for name in ["hevc.column_zero_scale", "hevc.pre_transform_zero_scale"] {
+            let with = |prefix: &str| {
+                let mut params = ParamOverrides::default();
+                params.set(&format!("{prefix}{name}"), 3.0);
+                nc_encoder::validate_params::<HevcBackend>(Codec::Hevc, &params)
+            };
+            assert!(with("light.").is_err(), "light.{name}");
+            assert!(with("nonbase.").is_ok(), "nonbase.{name}");
+        }
+    }
+
+    /// Cheap settings on the frames nothing references (`nonbase.hevc.*`,
+    /// `frame_role.rs`): deblocking and SAO off,
     /// a coarser pre-transform zero bound. Only the top-layer pictures change
     /// (the others only gain the slice header's deblocking override flag),
     /// and every frame decodes to the reconstruction.
@@ -404,23 +420,34 @@ mod round_trips {
                     (
                         packet.metadata.temporal_layer,
                         encoder.reconstruction().clone(),
+                        packet.data,
                     )
                 })
                 .collect::<Vec<_>>()
         };
         let plain = layered(&[]);
         let cheap = layered(&[
-            ("decision.nonbase_disposable_only", 1.0),
             ("nonbase.hevc.deblock_inter", 0.0),
             ("nonbase.hevc.sao_luma", 0.0),
             ("nonbase.hevc.sao_chroma", 0.0),
             ("nonbase.hevc.pre_transform_zero_scale", 4.0),
         ]);
-        for ((layer, a), (_, b)) in plain.iter().zip(&cheap) {
+        for ((layer, a, _), (_, b, _)) in plain.iter().zip(&cheap) {
             let same = PlaneIndex::ALL
                 .iter()
                 .all(|&p| a.plane(p).view().rows().eq(b.plane(p).view().rows()));
             assert_eq!(same, *layer == 0);
+        }
+        // The merge candidate count is slice-header syntax (§7.4.7.1): a
+        // non-base value changes the top-layer slices only. It was read once
+        // per stream before, so `nonbase.hevc.merge_candidates` changed
+        // nothing (HEVC Fast carried one).
+        let merge = layered(&[
+            ("hevc.merge_candidates", 4.0),
+            ("nonbase.hevc.merge_candidates", 1.0),
+        ]);
+        for ((layer, _, a), (_, _, b)) in plain.iter().zip(&merge) {
+            assert_eq!(a == b, *layer == 0, "layer {layer}");
         }
     }
 
@@ -429,6 +456,7 @@ mod round_trips {
         for name in [
             "nonbase.hevc.chroma_qp_offset",
             "nonbase.hevc.max_transform_log2",
+            "key.hevc.scaling_list",
         ] {
             let mut params = ParamOverrides::default();
             params.set(name, 4.0);
@@ -861,7 +889,7 @@ mod round_trips {
     }
 
     /// The recode contract with SAO's skipped-CTB class reuse
-    /// (`hevc.sao_skip_unchanged`, the Fast presets): a throw-away coding's
+    /// (all-skip CTBs keep the last classes): a throw-away coding's
     /// SAO classes never reach later frames. At QP 51 the identity trial
     /// codes at QP 0, where the half that is still up to the search picture
     /// (POC 4) is coded, not skipped; it moves after it, so the next
@@ -890,7 +918,6 @@ mod round_trips {
         };
         let coded = |identity: f32| {
             let mut settings = super::browser_tests::config(WIDTH, HEIGHT, 51, false);
-            settings.params.set("hevc.sao_skip_unchanged", 1.);
             settings.params.set("debug.recode_identity", identity);
             settings.intra_period = 300;
             let mut encoder = Encoder::<HevcBackend>::new(settings).unwrap();
@@ -987,6 +1014,9 @@ mod round_trips {
                 tools: Vec::new(),
                 intra_trials: false,
                 static_trials: false,
+                cells: false,
+                plan_terms: false,
+                node_tool: None,
             })
             .unwrap();
         for frame in 0..8 {

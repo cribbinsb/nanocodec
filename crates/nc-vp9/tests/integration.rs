@@ -5,4 +5,7 @@
 //! `tools/ci/check_test_modules.py` fails if a `tests/*.rs` file is not a
 //! module here, since Cargo would otherwise skip it silently.
 mod malformed;
+mod plugged_rate;
 mod roundtrip;
+mod second_reference_layers;
+mod unread_disposable;

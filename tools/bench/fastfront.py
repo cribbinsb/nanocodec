@@ -66,7 +66,7 @@ import devpool  # noqa: E402
 import devscreen  # noqa: E402
 import fleet  # noqa: E402
 import report  # noqa: E402
-from nceval import bdj, checkrun, front_k, heartbeat, launch, levers  # noqa: E402
+from nceval import bdj, checkrun, front_k, heartbeat, launch, legacy_layers, levers  # noqa: E402
 
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 BENCH = DATA / "bench"
@@ -436,11 +436,16 @@ def template_jobs(series: str, subset: dict, codecs: list[str] | None) -> list[d
         if single and job["input"] not in longs:
             continue
         encode = f"{SINGLE_KEY if single else 'key'}{job['frames']}"
+        recorded = job["argv"]  # the archived command, before any window or layer change
         expected = stored.get((family, job["input"]), {}).get((encode, job["rung"]))
         seconds = expected[0] if expected and expected[0] else 10.0
         if job["frames"] > int(SHORT) and job["input"] not in longs:
             job, seconds = short_window(job), seconds * int(SHORT) / job["frames"]
+        # The day's command as a newer build must run it to code what the day coded
+        # (nceval.legacy_layers); the stored argv is kept beside it when they differ.
+        argv, translated = legacy_layers.current_argv(job["argv"], job["history_commit"])
         jobs.append({**{k: v for k, v in job.items() if not k.startswith("history_")},
+                     "argv": argv, **({"argv_recorded": recorded} if translated else {}),
                      "base_family": family, "single_key": single, "expected_s": seconds})
     return jobs
 

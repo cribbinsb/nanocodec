@@ -33,6 +33,7 @@ import struct
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 # perf_event_open syscall numbers.
 SYSCALLS = {"aarch64": 241, "x86_64": 298}
@@ -64,11 +65,13 @@ libc = ctypes.CDLL(None, use_errno=True)
 @dataclass
 class Run:
     """One counted run: each event's user-space count (None where the kernel refused
-    to open it, e.g. a VM without that PMU event), the child's CPU time and wall time."""
+    to open it, e.g. a VM without that PMU event), the child's CPU time and wall time,
+    and its peak resident set (ru_maxrss: KiB on Linux)."""
     counts: dict[str, int | None]  # None: not offered here, or multiplexed
     user_s: float
     system_s: float
     wall_s: float
+    max_rss_kib: int = 0
 
 
 def event_attr(kind: int, config: int) -> ctypes.Array:
@@ -79,9 +82,11 @@ def event_attr(kind: int, config: int) -> ctypes.Array:
     return ctypes.create_string_buffer(head + bytes(ATTR_SIZE - len(head)), ATTR_SIZE)
 
 
-def measure(argv: list[str], core: int, events: dict[str, tuple[int, int]]) -> Run:
+def measure(argv: list[str], core: int, events: dict[str, tuple[int, int]],
+            stdin: Path | None = None) -> Run:
     """One run of `argv` pinned to `core`, its output discarded, with `events`
-    ({name: (type, config)}) counted where the kernel offers them."""
+    ({name: (type, config)}) counted where the kernel offers them; `stdin`, when given,
+    is the file the child reads as its standard input."""
     syscall = SYSCALLS[platform.machine()]
     ready_r, ready_w = os.pipe()
     pid = os.fork()
@@ -92,6 +97,8 @@ def measure(argv: list[str], core: int, events: dict[str, tuple[int, int]]) -> R
             os.close(ready_w)
             os.read(ready_r, 1)
             os.sched_setaffinity(0, {core})
+            if stdin is not None:
+                os.dup2(os.open(stdin, os.O_RDONLY), 0)
             null = os.open(os.devnull, os.O_WRONLY)
             os.dup2(null, 1)
             os.dup2(null, 2)
@@ -114,7 +121,7 @@ def measure(argv: list[str], core: int, events: dict[str, tuple[int, int]]) -> R
     for fd in fds.values():
         if fd is not None:
             os.close(fd)
-    return Run(counts, usage.ru_utime, usage.ru_stime, wall)
+    return Run(counts, usage.ru_utime, usage.ru_stime, wall, usage.ru_maxrss)
 
 
 def read_count(fd: int) -> int | None:

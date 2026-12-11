@@ -7,19 +7,15 @@
 # Jetson 1.80x / 1.60x HEVC Fast (Default 2.47x / 2.14x), x86 2.05x / 1.91x;
 # with the refinement off and SAO class reuse (below) 1.71x / 1.51x and
 # 1.87x / 1.68x.
-# Evidence: docs/handoff/vvc.md "vvc-fast", logs in
-# ~/nanocodec-data/work/vvc-fast/logs (lev-*.log: each lever alone vs Default,
-# proxy-4 clips, 60 f).
+# Evidence: docs/handoff/vvc.md "vvc-fast" and its lever logs (each lever
+# alone vs Default, proxy-4 clips, 60 f).
 #
 # P-frame intra CUs DC-only outside intra-dense pictures (HEVC Fast's
 # hevc.inter_intra_dc_only; intra-dense pictures keep the ranked search):
 # Jetson -13% / -17% user time vs Default (crowd_mot17_09 / bodycam_bc1).
 vvc.inter_intra_dc_only = 1
-# SAO off without statistics in all-skip P CTUs (HEVC Fast's).
-vvc.sao_skip_unchanged = 1
 # HEVC Default's staged 16/32 forward; SAD zero bound 3 (third round below).
-vvc.fast_forward = 1
-vvc.pre_transform_zero_scale = 2
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # Key frames: full RD for the 2 cheapest directions by the proxy (third
 # round below); chroma derived from luma (no chroma direction RD).
 vvc.rd_candidates = 2
@@ -52,7 +48,7 @@ vvc.isp = 0
 vvc.alf = 0
 # Temporal MVP and six merge candidates are a Default quality arm (+6.9%
 # weighted CPU); not screened for Fast.
-vvc.temporal_mvp = 1
+# (vvc.temporal_mvp: inherited since 2026-12-03, no pin.)
 vvc.merge_candidates = 2
 # Third round (vvc-cpu5, after VVC Default took the SAO, intra, zero-bound
 # and seed levers above): the SAD zero bound 2 -> 3, key RD directions
@@ -82,7 +78,7 @@ decision.intra_directional = 0
 # / -7.9% crowd / bodycam, CBR 300) TRAIN BETTER, -2.4% (full -0.4%, low
 # -0.8%), but VAL proxy-5 (full gate) WORSE, +1.7%: bodycam_airport +18.3% /
 # +19.3% (class guard). The Default loses the same clip (+15.3% / +13.8%).
-vvc.tx64 = 1
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # Pinned at the values before VVC Default's joint re-tune (2026-11-13,
 # study vvc-default-eq2-2026-11-11 trial #3), so Fast stays byte-identical;
 # Fast has its own study.
@@ -90,7 +86,6 @@ vvc.sao_luma_lambda_scale = 1.4
 # Pinned at the values before VVC Default's 2026-11-13 CPU cut (study
 # vvc-default-speed-2026-11-13 trial #2), so Fast stays byte-identical.
 decision.lambda_scale = 0.8
-vvc.inter_rounding = 95
 # Default's per-unit keep/drop check (2026-11-14, fixed-qp program) stays off
 # here: pinned, byte-identical.
 vvc.unit_zero_rd = 0
@@ -132,12 +127,8 @@ rate.fixed_qp_moving_key = 0
 # Not taken (J > 0 with key cost): ISP, key RD directions 4,
 # key angular sweep, key chroma search (keys +15..+45% instructions), unit
 # zero RD, SAO interval 4, ALF, merge 6, cheap-vector refinement, trellis.
-rate.period_ceiling = 1
-rate.key_still_boost = 6
-rate.prekey_quiet = 1
-rate.still_level_damping = 0.5
-structure.unified = 1
-structure.inherited_depth = 1
+# The rate set and structure (key-period ceiling, key still boost 6, pre-key quiet, still-level
+# damping 0.5, unified plan, inherited depth) are inherited from the engine and VVC defaults: no pins.
 # Not screened with the Default's final decision stage (2026-11-21).
 decision.final_stage = 0
 
@@ -172,9 +163,9 @@ decision.max_cheap_vectors = 2
 # as faster (between faster 1.5625 and medium, off).
 vvc.zero_residual_texture = 1.5625
 
-# The Default's zero-trial split selector (planner.split_selector) stays off
-# here until screened on this rung (docs/handoff/planner-selector.md).
-planner.split_selector = 0
+# The zero-trial split selector (planner.split_selector, engine default 1) runs here since
+# 2026-12-03: local screen (nceval.quick --local --unify, draw 2026-12-03, 63 clips, k 0.101)
+# dJ +0.01 %, dCPU -0.16 %, score -0.00 [-0.23, +0.24]: neutral, taken as the uniform rule.
 # The Default's SAO statistics density on key and base pictures (2026-11-21) is not
 # screened here: every picture keeps every 4th row.
 vvc.sao_stats_row_step = 4
@@ -196,9 +187,6 @@ quant.rd_trim_interior_hf_bits = 8
 # Layer propagation (the codec Default's flat-stream form, docs/handoff/temporal-lambda.md)
 # stays off here: its k 0.6 charge on +3.3-4.0 % CPU (Graviton3 / Zen 5) outweighs the quick gain (L1 -0.51 %, probe -0.58 %).
 layers.propagation = 0
-# Medium's key RD search and finer periodic keys (2026-11-21) were screened on medium only.
-planner.key_rd_split = 0
-rate.key_level_finer = 0
 
 # G2 motion / sub-pel exit shifts: VVC medium's (DEFAULT_PARAMS, 2026-11-23)
 # pinned off here, not screened on this rung.
@@ -225,8 +213,9 @@ decision.subpel_seed_shift_zero_mv = 0
 # The VVC Default's cold-start temporal scaling (rate.startup_temporal_ref 0.18) passes the
 # timed dev screen here (2026-11-29 replay chain, docs/analysis/remediation-2026-11-28.md):
 # dJ -0.22 %, dCPU -0.93 / -0.74 %, score -0.31 / -0.29. Its base-frame MC AQ
-# (rate.base_mc_aq_qp 4) passes too, on the above: dJ -0.22 %, dCPU +1.02 / +1.01 %,
-# score -0.12 / -0.12.
+# (rate.base_mc_aq_qp 4) passed too (dJ -0.22 %, dCPU +1.02 / +1.01 %, score -0.12 / -0.12),
+# but 06166021d's one block-term set left it off everywhere, and the term was deleted on
+# 2026-12-11 (no preset used it).
 
 # The stillness-adaptive key cap at VVC's DEFAULT_PARAMS value (0.7, still 1.0) passes here
 # under the key-frame allowance (2026-11-29 replay chain, timed dev screen, c8i / c8g):
@@ -237,3 +226,22 @@ planner.inter_min_log2 = 4
 planner.fine_floor_bias = 0
 planner.fine_floor_motion_gain = 0
 planner.fine_floor_camera = 0
+
+# Light superblocks (`effort_class.rs`), one rule for every codec (uniform settings, owner
+# order 2026-12-09): on non-base frames every superblock takes the light settings below, from
+# veryfast up to fast. They were AV1 veryfast/faster, AV2 faster and HEVC fast's own
+# (each with its own values and fractions); the shared values are those most of them set.
+effort.regular_fraction = 0
+effort.light_nonbase_only = 1
+light.decision.refine_cheap_vector = 0
+light.decision.seed_refine_ratio = 0
+light.decision.codec_fullpel_probe = 0
+light.planner.depth_removal_min_quantizer = 0
+
+# Cheap non-base frames, one rule for every codec (uniform settings, owner order 2026-12-09):
+# half-sample vectors, the narrow search window and no intra trial below the variance gate,
+# from veryfast up to fast (H.264's veryfast..fast set, adopted 2026-12-02 on 62 clips; VP9
+# veryfast's window).
+nonbase.decision.subpel_half_only = 1
+nonbase.analysis.window_half_width = 1
+nonbase.decision.intra_gate_variance = 1024

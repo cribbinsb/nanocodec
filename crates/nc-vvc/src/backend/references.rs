@@ -24,8 +24,9 @@ pub(super) fn sequence_tools(params: &VvcParams, config: &EncoderConfig) -> (boo
     let tools = headers::Tools {
         long_term_refs: long_term,
         // GDR pictures start the sweeps of an encoder created with intra
-        // refresh; one switched on later codes trailing pictures until the
-        // next key's SPS (`VvcBackend::picture_kind`).
+        // refresh; the engine refuses a sweep switched on later
+        // (`intra_refresh_can_start`), which would code trailing pictures
+        // without a recovery point (the SPS is built once).
         gdr: nc_encoder::RefreshParams::from_overrides(&config.params).period > 0.0,
         ..params
             .tools()
@@ -67,6 +68,33 @@ impl VvcBackend {
             }
         }
         inter::predict_cu_into(&self.dsp, reference, plane, block, motion, prediction);
+    }
+
+    /// The translational prediction of `planes` of CU `block` at `mv`
+    /// (H.266 §8.5.6.3), written into `recon`: what a CU coded at `mv`
+    /// with no residual reconstructs (`CodecBackend::predict_at`).
+    pub(super) fn predict_skip_planes(
+        &self,
+        block: &Block,
+        mv: nc_encoder::Mv,
+        reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
+        recon: &mut Picture,
+    ) {
+        let motion = Motion::Vector(Mv16::from_quarter(mv));
+        for &plane in planes.planes() {
+            let shift = usize::from(plane != PlaneIndex::Y);
+            let mut out = recon
+                .plane_mut(plane)
+                .region_mut(
+                    (block.x >> shift) as isize,
+                    (block.y >> shift) as isize,
+                    block.width() >> shift,
+                    block.height() >> shift,
+                )
+                .expect("the CU is inside the reconstruction");
+            inter::predict_cu_view(&self.dsp, reference, plane, block, &motion, &mut out);
+        }
     }
 
     /// `block`'s predictors into the active reference: the cached ones when

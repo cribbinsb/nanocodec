@@ -9,11 +9,8 @@
     python3 tools/bench/devscreen.py screen --codec av1 --arm medium: --arm fast: \\
         --base-commit PARENT --commit SHA      # a code change: the build before against after
     python3 tools/bench/devscreen.py judge RUN [RUN ...]   # take up screens already submitted
-    python3 tools/bench/devscreen.py select        # (re)write the fast loop's DEV clip set
-    python3 tools/bench/devscreen.py clips         # its raw clips, DEV_CLIPS (once)
     python3 tools/bench/devscreen.py screen --codec av1 --preset medium --param rate.x=1 \
-        --fast-loop --long-window        # key / rate ideas on long windows at both key shares
-    python3 tools/bench/devscreen.py select-long   # (re)write the long set (longwindow.py)
+        --fast-loop [--loop-clips N] [--long-window]   # rank ideas (long: at both key shares)
 
 `nceval.quick` runs `screen`; it is the one adoption path (owner, 2026-11-28: a dev screen IS
 a benchmark run; 2026-11-29: "improve the methodology so it's reliable"). Nothing here times,
@@ -23,11 +20,14 @@ decodes or scores on its own: it is the benchmark's tools in a small configurati
     `--param` is one screen, all submitted at once and judged as each comes back; each runs on
     top of `--both-param` (alias `--base-param`: on both sides, both builds with
     `--base-commit`; a base not yet accepted is a speculative chain's next step).
-  - **Clips (`draw`):** a draw of the dev pool, one clip per source family, classes in the
-    pool's mix, never a sealed or held-out clip, every ladder rung within the 50 % cap; a clip
-    of 600 frames or more is coded at the long window. The draw rotates daily (`--draw`, the
-    UTC date by default); `--disjoint-from` leaves out every family an earlier result used (a
-    fresh confirmation against the winner's curse). Its raw clips are made on first use.
+  - **Clips (`draw`, nceval.devclips):** a draw of the active dev set (dev-A, nceval.devsets),
+    one clip per source family, groups in the benchmark's clip mix, only dev-set clips, at
+    least two ladder rungs within the 50 % cap (the benchmark's rule); a clip of 600 frames or
+    more is coded at the long window, one shorter than 150 frames whole (AOM-CTC's 130). The
+    draw rotates daily (`--draw`, the UTC date by default); `--disjoint-from` draws the
+    confirmation set (dev-B, never tuned on) and leaves out every family an earlier result
+    used (a fresh confirmation against the winner's curse). Its raw clips are made on first
+    use.
   - **Plan** (`tools/bench/plan.py`): the rung's benchmark family on those clips, the full
     CBR ladder (`nceval.rate_ladder`) under the benchmark's conditions (`nceval.fairness`), the
     150-frame window on every clip and the 600-frame window with a key every 150 on the long
@@ -61,21 +61,25 @@ decodes or scores on its own: it is the benchmark's tools in a small configurati
     below adoption.KEY_SIZE_ALLOWANCE; `--unify`, a unification move: below
     adoption.UNIFY_ALLOWANCE). A clip worse by more than adoption.WORST_CLIP_DJ_PCT
     in dJ is flagged by name for a look; it never decides.
-  - **Fast loop (`--fast-loop`):** the fixed 12-clip DEV set (`eval/clipset/dev-screen.json`,
-    or NC_DEV_SET), one stage, ranked by the score on each chip: FAST LOOP BETTER or WORSE,
-    for ranking ideas only, never an adoption (12 clips accept half of all null changes). By
+  - **Fast loop (`--fast-loop`):** `--loop-clips` clips (default nceval.devclips.LOOP_CLIPS,
+    16), half the fixed hard list (eval/configs/fast-loop-fixed.json) and half the day's
+    stratified draw of the rest of the active dev set (dev-A) (nceval.devclips.loop_sample; owner,
+    2026-12-03), one stage, ranked by the score on each chip, with each half's score beside it:
+    FAST LOOP BETTER or WORSE, for ranking ideas only, never an adoption. `--clips A,B` codes
+    named clips instead, for diagnosis only (DIAGNOSTIC, `evidence: false`). By
     default its CPU is instructions, not time (owner, 2026-12-02): every job coded untimed
     under the CPU's instruction counter (`perf stat`), on this PC's general cores, never the
     timing cores (localscreen.py `fastloop`), ranked FAST_BETTER_INSTR / FAST_WORSE_INSTR.
-    `--timed-fast-loop` times it instead (with `--local` on the timing cores, else the chips).
-  - **Long windows (`--fast-loop --long-window`, longwindow.py):** the fast loop on the fixed
-    long set, each arm once per key share (1/150 on 600 frames, 1/300 on 900), judged on that
+    `--timed-fast-loop` times it instead (on the timing cores, or with `--paid` on the chips).
+  - **Long windows (`--fast-loop --long-window`, longwindow.py):** the fast loop on clips with
+    the longest share's frames (the same two halves), each arm once per key share (1/150 on 600 frames, 1/300 on 900), judged on that
     window alone, with a key report (first and periodic keys' bytes and quality) from the same
     points' stored scores: the one way to rank key and rate-control ideas on long windows.
-  - **Local mode (`--local`, localscreen.py; owner, 2026-12-01):** the same draw, plan,
+  - **Local mode (the default, localscreen.py; owner, 2026-12-01):** the same draw, plan,
     scoring and decision with one series, `pc`, in place of the chips: every encode timed on
     this PC's reserved timing cores, a matched subset's perf instruction counts checking
-    the times (a gap gives localscreen.PAID_REQUIRED), no boxes and no spend.
+    the times (a gap gives localscreen.PAID_REQUIRED), no boxes and no spend. `--paid` times
+    on the chips' pools instead (SIMD kernels, ISA dispatch, PAID_REQUIRED, milestones).
 """
 
 from __future__ import annotations
@@ -88,7 +92,6 @@ import hashlib
 import json
 import math
 import os
-import random
 import subprocess
 import sys
 import threading
@@ -107,17 +110,15 @@ import aws_cpu_ab  # noqa: E402
 import build_cache  # noqa: E402
 import devpool  # noqa: E402  (beside this file)
 import fleet  # noqa: E402
+import hardcheck  # noqa: E402
 import localscreen  # noqa: E402
 import longwindow  # noqa: E402
 import plan  # noqa: E402
 import report  # noqa: E402
-from nceval import (adoption, bdj, checkrun, front_k, heartbeat, launch, levers,  # noqa: E402
-                    preset_monotone, rate_ladder)
+from nceval import (adoption, bdj, checkrun, devclips, devsets, front_k, heartbeat, launch,  # noqa: E402
+                    levers, preset_monotone)
 
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
-#: The fast loop's DEV clip set (checked in): fixed, from the dev pool (nceval.pool), never a
-#: sealed or held-out clip (owner, 2026-11-28). Adoption draws its clips instead (`draw`).
-DEV_SET = Path(os.environ.get("NC_DEV_SET", REPO / "eval" / "clipset" / "dev-screen.json"))
 #: The screens' durable home: the raw clips (every set's and draw's, by name, with their
 #: frame counts in CLIP_FRAMES), the runs, the score index.
 HOME = DATA / "bench" / "devscreen"
@@ -126,17 +127,10 @@ CLIP_FRAMES = DEV_CLIPS / "frames.json"
 RUNS = HOME / "runs"
 SCORE_INDEX = HOME / "score-index"
 CLIP_CACHE = HOME / "clipcache"
-#: The set's class mix: the benchmark's fast subset's (bodycam 5, static 5, videocall 5,
-#: drone 4, crowd 4, texture 4, lowlight 3 of 30) scaled to 12 clips.
-CLASS_COUNTS = {"bodycam": 2, "static": 2, "videocall": 2, "drone": 2, "crowd": 2,
-                "texture": 1, "lowlight": 1}
-#: The classes whose first clip is coded at the long window (the history codes 12 of its 30
-#: clips at 600 frames; VC-1K and texture sources are shorter than 600 frames).
-LONG_CLASSES = ("bodycam", "static", "crowd", "drone", "lowlight")
 SHORT, LONG, KEYINT = plan.SHORT_FRAMES, plan.LONG_FRAMES, plan.KEY_INTERVAL
 #: The chips (the benchmark's two timing series), each with its build and box.
 SERIES = {"c8i": ("x86_64", "c8i.2xlarge"), "c8g": ("aarch64", "c8g.2xlarge")}
-#: The local mode's one series (`--local`, localscreen.py): this PC, x86 build.
+#: The local mode's one series (the default, localscreen.py): this PC, x86 build.
 LOCAL = localscreen.SERIES
 LOCAL_SERIES = {LOCAL: ("x86_64", "this PC")}
 #: The timing references' other encoder (fleet.REFERENCE_FAMILIES): the benchmark's x264.
@@ -192,281 +186,18 @@ BOOTSTRAP_RESAMPLES, INTERVAL, BOOTSTRAP_SEED = (report.BOOTSTRAP_RESAMPLES, rep
                                                  report.BOOTSTRAP_SEED)
 
 
-# --- the DEV clip set ---------------------------------------------------------------------
-
-def select_set(pool_clips: list) -> list[dict]:
-    """The DEV set from the dev pool: per class (CLASS_COUNTS) grade A first, then the most
-    frames, then the name, one clip per source family and never a family another class took,
-among the clips the whole ladder fits (`whole_ladder`).
-    A LONG_CLASSES class's first clip is the best one with the long window's frames, coded at
-    that window."""
-    chosen, families = [], set()
-    for content_class, count in CLASS_COUNTS.items():
-        members = sorted((c for c in pool_clips if c.content_class == content_class
-                          and whole_ladder(c)),
-                         key=lambda c: (c.grade != "A", -c.frames, c.name))
-        long_clip = next((c for c in members if c.frames >= LONG), None)
-        if content_class in LONG_CLASSES and long_clip is not None:  # the long clip first
-            members = [long_clip, *(c for c in members if c is not long_clip)]
-        taken = 0
-        for clip in members:
-            if taken == count or clip.family in families:
-                continue
-            long_window = taken == 0 and content_class in LONG_CLASSES and clip.frames >= LONG
-            chosen.append({"name": clip.name, "width": clip.width, "height": clip.height,
-                           "fps": clip.fps, "source_kbps": round(clip.source_kbps, 1),
-                           "content_class": content_class,
-                           "frames_available": LONG if long_window else SHORT,
-                           "family": clip.family, "grade": clip.grade})
-            families.add(clip.family)
-            taken += 1
-        if taken < count:
-            raise SystemExit(f"the dev pool has {taken} usable {content_class} clips, not {count}")
-    return chosen
-
-
-def whole_ladder(clip) -> bool:
-    """Whether every rung of the ladder is within the clip's 50 % source cap (a clip with
-    fewer rungs gives a short curve, and its BD-J a thin overlap)."""
-    return all(rate_ladder.allowed(plan.scaled_kbps(rung, {"width": clip.width,
-                                                           "height": clip.height,
-                                                           "fps": clip.fps}),
-                                   clip.source_kbps) for rung in plan.LADDER_720P30)
-
-
-def check_unsealed(clips: list[dict]) -> None:
-    """Refuse a DEV clip that is, or shares a source with, a sealed or held-out clip."""
-    sealed: set[str] = set()
-    for path in [REPO / "eval" / "clipset" / "fast-subset.json",
-                 REPO / "eval" / "clipset" / "history-set.json",
-                 *(REPO / "eval" / "clipset").glob("heldout*.json")]:
-        sealed |= strings(json.loads(path.read_text()))
-    bad = [c["name"] for c in clips
-           if {c["name"], c.get("source", c["name"]), c["family"]} & sealed]
-    if bad:
-        raise SystemExit(f"refused: DEV clips that are sealed or held out: {bad}")
-
-
-def strings(value) -> set[str]:
-    if isinstance(value, str):
-        return {value}
-    if isinstance(value, dict):
-        return set().union(*map(strings, value.values())) if value else set()
-    if isinstance(value, list):
-        return set().union(*map(strings, value)) if value else set()
-    return set()
-
-
-def pool_clips() -> list:
-    from nceval import pool
-    from nceval.config import load_paths
-    return pool.load_pool(load_paths())
-
-
-def write_set() -> None:
-    clips = select_set(pool_clips())
-    check_unsealed(clips)
-    DEV_SET.write_text(json.dumps({
-        "name": "dev-screen",
-        "_comment": "The dev screens' fixed clip set (tools/bench/devscreen.py select): from "
-                    "the dev pool, the fast subset's class mix, never a sealed or held-out clip.",
-        "clips": clips}, indent=1) + "\n")
-    print(f"{len(clips)} clips -> {DEV_SET}")
-
-
-#: The wide sets (`select-wide`): the dev pool's class mix over 64 clips in two stages, 16 then
-#: 48, disjoint from the 12-clip DEV set's clips and families (the replay was accepted on those).
-#: Texture has 2 in the second stage, crowd one more: the pool's other texture clips decode short.
-WIDE_SETS = {"dev-wide-a": {"crowd": 3, "static": 3, "pan": 2, "videocall": 3, "lowlight": 2,
-                            "bodycam": 1, "texture": 1, "drone": 1},
-             "dev-wide-b": {"crowd": 10, "static": 9, "pan": 9, "videocall": 7, "lowlight": 6,
-                            "bodycam": 4, "texture": 2, "drone": 1}}
-#: The share of a class's wide clips coded at the long window, where the clip is long enough
-#: (about 26 of 64 in the reliability doc; the pool has fewer long clips in some classes).
-WIDE_LONG_SHARE = 0.4
-#: Pool clips a wide set leaves out, with the reason.
-WIDE_EXCLUDED = {"pool_barscene": "decodes to 144 frames, not the 150 the pool lists",
-                 "pool_barscene_pristine": "decodes to 144 frames, not the 150 the pool lists",
-                 "external_antare_box_bwc_720p": "decodes to 100 frames, not the 150 the pool lists",
-                 "texture_aerial3200_720p": "decodes to 130 frames, not the 150 the pool lists",
-                 "texture_stockholm_360p": "decodes to 130 frames, not the 150 the pool lists",
-                 "texture_tunnelflag_720p": "decodes to 130 frames, not the 150 the pool lists"}
-
-
-def select_wide(pool: list) -> dict[str, list[dict]]:
-    """{set name: clips}: per class, grade A first, then the most frames, then the name; one
-    clip per source family over both sets, none of the DEV set's clips or families; each
-    stage's first WIDE_LONG_SHARE of a class's clips with the long window's frames coded at it."""
-    dev = json.loads((REPO / "eval" / "clipset" / "dev-screen.json").read_text())["clips"]
-    families = {c["family"] for c in dev}
-    names = {c["name"] for c in dev}
-    out: dict[str, list[dict]] = {}
-    for set_name, counts in WIDE_SETS.items():
-        chosen = []
-        for content_class, count in counts.items():
-            members = sorted((c for c in pool if c.content_class == content_class
-                              and whole_ladder(c) and c.name not in names
-                              and c.name not in WIDE_EXCLUDED),
-                             key=lambda c: (c.grade != "A", -c.frames, c.name))
-            longs = round(WIDE_LONG_SHARE * count)
-            taken = 0
-            for clip in members:
-                if taken == count:
-                    break
-                if clip.family in families:
-                    continue
-                long_window = taken < longs and clip.frames >= LONG
-                chosen.append({"name": clip.name, "width": clip.width, "height": clip.height,
-                               "fps": clip.fps, "source_kbps": round(clip.source_kbps, 1),
-                               "content_class": content_class,
-                               "frames_available": LONG if long_window else SHORT,
-                               "family": clip.family, "grade": clip.grade})
-                families.add(clip.family)
-                taken += 1
-            if taken < count:
-                raise SystemExit(f"{set_name}: the dev pool has {taken} usable {content_class} "
-                                 f"clips, not {count}")
-        check_unsealed(chosen)
-        out[set_name] = chosen
-    return out
-
-
-def write_wide_sets() -> None:
-    for set_name, clips in select_wide(pool_clips()).items():
-        path = REPO / "eval" / "clipset" / f"{set_name}.json"
-        path.write_text(json.dumps({
-            "name": set_name,
-            "_comment": "A wide dev-screen stage (tools/bench/devscreen.py select-wide; "
-                        "NC_DEV_SET): the dev pool's class mix, disjoint from dev-screen.json, "
-                        "never a sealed or held-out clip.",
-            "clips": clips}, indent=1) + "\n")
-        print(f"{len(clips)} clips ({sum(c['frames_available'] == LONG for c in clips)} long) "
-              f"-> {path}")
-
-
-def select_long(pool: list) -> list[dict]:
-    """The long set (longwindow.py): per class (longwindow.LONG_COUNTS) grade A first, then
-    the most frames, then the name; one clip per source family, none of the DEV set's (the
-    two fast loops rank on different clips; the wide sets leave too few long clips); each with
-    longwindow.LONGEST frames or more and the whole ladder."""
-    taken_families = {c["family"] for c in dev_clips()}
-    chosen = []
-    for content_class, count in longwindow.LONG_COUNTS.items():
-        members = sorted((c for c in pool if c.content_class == content_class
-                          and c.frames >= longwindow.LONGEST and whole_ladder(c)
-                          and c.name not in WIDE_EXCLUDED),
-                         key=lambda c: (c.grade != "A", -c.frames, c.name))
-        taken = 0
-        for clip in members:
-            if taken == count:
-                break
-            if clip.family in taken_families:
-                continue
-            chosen.append(clip_entry(clip, longwindow.LONGEST))
-            taken_families.add(clip.family)
-            taken += 1
-        if taken < count:
-            raise SystemExit(f"the dev pool has {taken} usable long {content_class} clips, "
-                             f"not {count}")
-    check_unsealed(chosen)
-    return chosen
-
-
-def write_long_set() -> None:
-    clips = select_long(pool_clips())
-    longwindow.LONG_SET.write_text(json.dumps({
-        "name": "dev-long",
-        "_comment": "The long-window fast loop's fixed set (tools/bench/devscreen.py "
-                    "select-long, longwindow.py): from the dev pool, one clip per family, none "
-                    "of the DEV set's families, never a sealed or held-out clip.",
-        "clips": clips}, indent=1) + "\n")
-    print(f"{len(clips)} clips -> {longwindow.LONG_SET}")
-
-
-def dev_clips() -> list[dict]:
-    return json.loads(DEV_SET.read_text())["clips"]
-
-
 # --- the adoption draw ---------------------------------------------------------------------
-
-def clip_entry(clip, frames: int) -> dict:
-    """A pool clip as a screen's clip entry (the sets' fields), coded at `frames`."""
-    return {"name": clip.name, "width": clip.width, "height": clip.height, "fps": clip.fps,
-            "source_kbps": round(clip.source_kbps, 1), "content_class": clip.content_class,
-            "frames_available": frames, "family": clip.family, "grade": clip.grade}
-
-
-def class_quotas(available: dict[str, int], weights: dict[str, int], total: int) -> dict[str, int]:
-    """Clips per class: `total` shared in proportion to `weights` by largest remainder; a
-    class that would pass what it has `available` keeps all it has and the rest is shared
-    again among the others."""
-    if total > sum(available.values()):
-        raise SystemExit(f"the dev pool has {sum(available.values())} usable families, "
-                         f"not {total}")
-    capped: dict[str, int] = {}
-    while True:
-        open_classes = [c for c in available if c not in capped]
-        left = total - sum(capped.values())
-        weight = sum(weights[c] for c in open_classes) or 1
-        exact = {c: left * weights[c] / weight for c in open_classes}
-        quotas = {c: int(exact[c]) for c in open_classes}
-        by_remainder = sorted(open_classes, key=lambda c: (int(exact[c]) - exact[c], c))
-        for c in by_remainder[:left - sum(quotas.values())]:
-            quotas[c] += 1
-        over = {c for c in open_classes if quotas[c] > available[c]}
-        if not over:
-            return {**capped, **quotas}
-        capped.update({c: available[c] for c in over})
-
 
 def draw(pool: list, seed: str, exclude_families: set[str] = frozenset(),
          stages: tuple[int, ...] = adoption.STAGES) -> list[list[dict]]:
-    """The adoption screen's clips, one list per stage: one clip per source family (none of
-    `exclude_families`), drawn by `seed`, classes in the pool's clip mix (each stage too), every
-    ladder rung within the 50 % cap (`whole_ladder`), never sealed or held out; a clip of LONG
-    frames or more is coded at the long window, unless its raw clip was made shorter before."""
-    rng = random.Random(f"nanocodec-adoption-draw:{seed}")
-    usable = [c for c in sorted(pool, key=lambda c: c.name) if whole_ladder(c)
-              and c.name not in WIDE_EXCLUDED]
-    weights: dict[str, int] = {}
-    families: dict[str, dict[str, list]] = {}
-    for clip in usable:
-        weights[clip.content_class] = weights.get(clip.content_class, 0) + 1
-        if clip.family not in exclude_families:
-            families.setdefault(clip.content_class, {}).setdefault(clip.family, []).append(clip)
-    available = {c: len(f) for c, f in families.items()}
-    quotas = class_quotas(available, weights, sum(stages))
-    picked: dict[str, list] = {}
-    for content_class, by_family in sorted(families.items()):
-        names = sorted(by_family)
-        rng.shuffle(names)
-        # a family's longest clip (the long window, where keys and rate control show)
-        picked[content_class] = [max(by_family[f], key=lambda c: (c.frames, rng.random()))
-                                 for f in names[:quotas[content_class]]]
-    made = prepared_frames()
-    out, taken = [], {c: 0 for c in picked}
-    for size in stages:
-        stage_quotas = class_quotas({c: len(v) - taken[c] for c, v in picked.items()},
-                                    {c: len(v) for c, v in picked.items()}, size)
-        stage = []
-        for content_class, n in stage_quotas.items():
-            for clip in picked[content_class][taken[content_class]:taken[content_class] + n]:
-                # a clip shorter than the short window is left out of its stage, after the
-                # draw so the other clips stay those drawn (2026-11-29: pool_tango_pristine
-                # lists 147 frames; the boxes refuse a clip short of the window, V9)
-                if clip.frames < SHORT:
-                    continue
-                frames = LONG if clip.frames >= LONG else SHORT
-                stage.append(clip_entry(clip, made.get(clip.name, frames)))
-            taken[content_class] += n
-        check_unsealed(stage)
-        out.append(stage)
-    return out
+    """The adoption screen's clips, one list per stage (nceval.devclips.draw), each clip at the
+    frames its raw clip was made with."""
+    return devclips.draw(pool, seed, exclude_families, stages, prepared_frames())
 
 
-def default_seed() -> str:
-    """The day's draw (UTC): every screen of a day codes the same clips; tomorrow's differ."""
-    return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+def pool_clips(which: str = devsets.ACTIVE) -> list:
+    """A dev set's clips (the active one unless `which` names the confirmation set)."""
+    return devclips.load_dev_set(which)
 
 
 def families_of(result_path: Path) -> set[str]:
@@ -481,30 +212,25 @@ def families_of(result_path: Path) -> set[str]:
 # --- raw clips -----------------------------------------------------------------------------
 
 def prepared_frames() -> dict[str, int]:
-    """{clip: frames} of the raw clips made (CLIP_FRAMES; a clip made before it existed takes
-    its frames from the checked-in sets that made it)."""
-    known: dict[str, int] = {}
-    for path in sorted((REPO / "eval" / "clipset").glob("dev-*.json")):
-        for entry in json.loads(path.read_text())["clips"]:
-            known.setdefault(entry["name"], entry["frames_available"])
-    if CLIP_FRAMES.exists():
-        known.update(json.loads(CLIP_FRAMES.read_text()))
+    """{clip: frames} of the raw clips made (CLIP_FRAMES)."""
+    known: dict[str, int] = json.loads(CLIP_FRAMES.read_text()) if CLIP_FRAMES.exists() else {}
     return {name: frames for name, frames in known.items()
             if (DEV_CLIPS / f"{name}.yuv.zst").exists()}
 
 
-def make_clips(entries: list[dict] | None = None) -> None:
-    """Each clip's coded frames (default: the DEV set's) as raw I420, zstd-compressed, from
+def make_clips(entries: list[dict]) -> None:
+    """Each clip's coded frames as raw I420, zstd-compressed, from
     the pool's own decode (nceval.clipframes, the pinned ffmpeg), once; kept (retention:
     devscreen) and listed with its frames in CLIP_FRAMES. A clip is one file whatever screen
     codes it, so a name keeps the frames it was first made with (`draw` reads them)."""
     from nceval.clipframes import decoder_environment, frames_command
-    pooled = {c.name: c for c in pool_clips()}
+    pooled = {c.name: c for which in (devsets.ACTIVE, devsets.CONFIRMATION)
+              for c in pool_clips(which)}
     DEV_CLIPS.mkdir(parents=True, exist_ok=True)
     with open(DEV_CLIPS / ".lock", "a") as lock:  # screens started together make them once
         fcntl.flock(lock, fcntl.LOCK_EX)
         made = prepared_frames()
-        for entry in entries if entries is not None else dev_clips():
+        for entry in entries:
             make_clip(entry, pooled, made, decoder_environment, frames_command)
 
 
@@ -646,9 +372,21 @@ def arms_of(a) -> list[Arm]:
     return arms
 
 
-def series_for(local: bool) -> dict[str, tuple[str, str]]:
-    """The screen's series: the two chips' pools, or with `--local` this PC alone."""
-    return LOCAL_SERIES if local else SERIES
+def series_for(local: bool, chips: tuple[str, ...] = tuple(SERIES)
+               ) -> dict[str, tuple[str, str]]:
+    """The screen's series: this PC alone (local), or with `--paid` the chips' pools
+    (`--chips`, both by default)."""
+    return LOCAL_SERIES if local else {chip: SERIES[chip] for chip in chips}
+
+
+def parse_chips(text: str) -> tuple[str, ...]:
+    """`--chips`: a comma-separated subset of SERIES, in SERIES' order."""
+    named = {c.strip() for c in text.split(",") if c.strip()}
+    unknown = named - set(SERIES)
+    if unknown or not named:
+        raise argparse.ArgumentTypeError(f"--chips takes some of {', '.join(SERIES)}, "
+                                         f"not {text!r}")
+    return tuple(c for c in SERIES if c in named)
 
 
 def primary(runs: dict[str, Path]) -> Path:
@@ -670,20 +408,34 @@ def binaries(commit: str, series: dict[str, tuple[str, str]] = SERIES) -> dict[s
     """{machine: the commit's release build} for `series`' machines
     (tools/dev/aws_cpu_ab.release_build: built once per commit and architecture on the build
     box, then kept in its BUILD_CACHE)."""
-    machines = sorted({machine for machine, _ in series.values()})
-    with_threads: dict[str, Path] = {}
+    return side_binaries(commit, None, series)[0]
 
-    def build(machine: str) -> None:
-        with_threads[machine] = aws_cpu_ab.release_build(commit, machine)
-    threads = [threading.Thread(target=build, args=(m,)) for m in machines]
+
+def side_binaries(commit: str, base_commit: str | None,
+                  series: dict[str, tuple[str, str]] = SERIES
+                  ) -> tuple[dict[str, Path], dict[str, Path] | None]:
+    """The candidate's and (with `base_commit`) the base's {machine: release build}, every
+    missing one built at the same time, each in its own warm target directory on the build
+    box (aws_cpu_ab.build_dir). 2026-12-04: the base was built before the candidate, so a
+    screen of two new commits waited ~12-14 min before its first encode instead of ~7."""
+    machines = sorted({machine for machine, _ in series.values()})
+    commits = [commit] + ([base_commit] if base_commit and base_commit != commit else [])
+    found: dict[tuple[str, str], Path] = {}
+
+    def build(key: tuple[str, str]) -> None:
+        found[key] = aws_cpu_ab.release_build(*key)
+    threads = [threading.Thread(target=build, args=((c, m),)) for c in commits for m in machines]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    missing = [m for m in machines if m not in with_threads]
+    missing = [f"{c[:12]} {m}" for c in commits for m in machines if (c, m) not in found]
     if missing:
-        raise SystemExit(f"no release build of {commit[:12]} for {missing}")
-    return with_threads
+        raise SystemExit(f"no release build of {', '.join(missing)}")
+    sides = [{m: found[(c, m)] for m in machines} for c in commits]
+    if not base_commit:
+        return sides[0], None
+    return sides[0], sides[-1]
 
 
 def chip_jobs(jobs: list[dict], name: str, commit: str, binary: Path,
@@ -722,19 +474,24 @@ ARM_FILE = "arm.json"
 
 #: The suffix of an adoption screen's stage-2 runs (stage 1's name plus this).
 STAGE2_SUFFIX = "-s2"
+#: The suffix of an adoption screen's hard-check runs, and their stage (hardcheck.py).
+HARD_SUFFIX, HARD_STAGE = "-hard", "hard"
 #: `--stage1-only`'s verdict for a check whose stage-1 mean is within the allowance.
 STAGE1_PASS = "STAGE 1 PASS"
 
 
 def write_arm(run: Path, codec: str, arm: Arm, commit: str, base_commit: str | None,
-              stage: dict | None = None, cpu: str | None = None) -> None:
+              stage: dict | None = None, cpu: str | None = None,
+              loop: dict | None = None) -> None:
     """The run's arm; for an adoption screen also its `stage`: {"stage": 1 or 2, "seed",
     "key_size", "unify", "families" (the whole draw's), "next" (stage 1: stage 2's clips)};
-    for the instruction fast loop `cpu` CPU_INSTRUCTIONS."""
+    for the instruction fast loop `cpu` CPU_INSTRUCTIONS; for a fast loop its `loop`
+    (`loop_clips`: how its clips were chosen and each clip's half)."""
     (run / ARM_FILE).write_text(json.dumps({
         "codec": codec, "preset": arm.preset, "params": list(arm.params),
         "base_params": list(arm.base_params), "commit": commit, "base_commit": base_commit,
         **({"sequential": stage} if stage else {}), **({"cpu": cpu} if cpu else {}),
+        **({"loop": loop} if loop else {}),
         **({"key_period": arm.key_period} if arm.key_period else {})},
         indent=1) + "\n")
 
@@ -768,25 +525,10 @@ def tool_commit(job: dict) -> str:
 
 
 def read_arm(run: Path) -> dict:
-    """A run's arm: its `arm.json`, or for a run written before it existed, recovered from its
-    jobs: the candidate's argv is the base's plus the arm's parameters, and the base's is the
-    rung's plain benchmark argv plus the base parameters."""
-    if (run / ARM_FILE).exists():
-        return json.loads((run / ARM_FILE).read_text())
-    jobs = {j["id"]: j for j in json.loads((run / "jobs.json").read_text())}
-    base = next(j for j in jobs.values() if not j["family"].endswith(CAND_SUFFIX))
-    cand = jobs[base["id"].replace(base["family"], base["family"] + CAND_SUFFIX, 1)]
-    codec, preset = base["codec"], base["family"].split("@", 1)[1]
-    plain = {j["id"]: j for j in screen_jobs(codec, preset, [], [], dev_clips())}
-    plain_argv = plain[base["id"].split("/", 1)[1]]["argv"]
-    base_tail, cand_tail = base["argv"][len(plain_argv):], cand["argv"][len(base["argv"]):]
-    if base["argv"][1:len(plain_argv)] != plain_argv[1:] or cand["argv"][1:len(base["argv"])] \
-            != base["argv"][1:]:
-        raise SystemExit(f"{run}: its jobs do not follow the screen's argv layout")
-    commit, base_commit = tool_commit(cand), tool_commit(base)
-    return {"codec": codec, "preset": preset, "params": cand_tail[1::2],
-            "base_params": base_tail[1::2], "commit": commit,
-            "base_commit": base_commit if base_commit != commit else None}
+    """A run's arm (`write_arm`); a run written before arm.json existed cannot be taken up."""
+    if not (run / ARM_FILE).exists():
+        raise SystemExit(f"{run}: no {ARM_FILE} (written before 2026-11-29): not resumable")
+    return json.loads((run / ARM_FILE).read_text())
 
 
 def resume(a) -> dict:
@@ -804,7 +546,9 @@ def resume(a) -> dict:
     by_commit: dict[tuple, list] = {}
     for name in names:
         a.local = (RUNS / f"{name}-{LOCAL}").exists()
-        runs = {s: RUNS / f"{name}-{s}" for s in series_for(a.local)}
+        # the chips the screen was submitted on (`--chips`): those whose runs exist
+        a.chips = tuple(s for s in SERIES if (RUNS / f"{name}-{s}").exists()) or tuple(SERIES)
+        runs = {s: RUNS / f"{name}-{s}" for s in series_for(a.local, a.chips)}
         arm = read_arm(primary(runs))
         for series, run in runs.items():  # a pool that restarts codes them again
             if not a.local:
@@ -814,14 +558,14 @@ def resume(a) -> dict:
             (Arm(arm["preset"], tuple(arm["params"]), tuple(arm["base_params"]),
                  arm.get("key_period")), runs))
     pool = pool_settings(a)
-    series = series_for(a.local)
+    series = series_for(a.local, a.chips)
     results = []
     for (commit, base_commit), submitted in by_commit.items():
         commit = build_cache.canonical(commit)
         a.base_commit_canonical = build_cache.canonical(base_commit) if base_commit else None
-        a.base_builds = binaries(a.base_commit_canonical, series) if base_commit else None
+        builds, a.base_builds = side_binaries(commit, a.base_commit_canonical, series)
         print(f"resuming {len(submitted)} arm(s) of {commit[:12]}", flush=True)
-        results += judge_all(a, submitted, commit, binaries(commit, series), pool)
+        results += judge_all(a, submitted, commit, builds, pool)
     return {"status": "done", "stage": "devscreen", "codec": a.codec, "arms": results,
             "ladders": ladder_choices(results), **long_window_summary(results)}
 
@@ -1121,6 +865,14 @@ def pct(log_ratio: float) -> float:
     return 100 * math.expm1(log_ratio)
 
 
+def aggregate(j: np.ndarray, t: np.ndarray, k: float) -> tuple[float, float, float]:
+    """(dJ %, dCPU %, score) of clips' log ratios: each mean of logs, then as a percentage.
+    The one aggregation of a set of clips (a chip's, and a fast loop's halves: 2026-12-03, a
+    half's arithmetic mean of percentages read +2.00 where the overall said -0.40)."""
+    d_j, d_cpu = pct(float(np.mean(j))), pct(float(np.mean(t)))
+    return d_j, d_cpu, d_j + k * d_cpu
+
+
 def chip_score(quality: dict, cpu: dict, clips: list[str], k: float) -> dict:
     """One chip's figures over `clips` (each with both halves): dJ, dCPU, the score and a
     bootstrap interval of the score over clips."""
@@ -1132,8 +884,8 @@ def chip_score(quality: dict, cpu: dict, clips: list[str], k: float) -> dict:
     bounds = [(1 - INTERVAL) / 2, (1 + INTERVAL) / 2]
     lo, hi = np.quantile(combined[resample].mean(axis=1), bounds)
     j_lo, j_hi = np.quantile((100 * j)[resample].mean(axis=1), bounds)
-    d_j, d_cpu = pct(float(j.mean())), pct(float(t.mean()))
-    return {"clips": len(clips), "dj_pct": d_j, "dcpu_pct": d_cpu, "score": d_j + k * d_cpu,
+    d_j, d_cpu, score = aggregate(j, t, k)
+    return {"clips": len(clips), "dj_pct": d_j, "dcpu_pct": d_cpu, "score": score,
             "score_low": float(lo), "score_high": float(hi),
             "dj_low": float(j_lo), "dj_high": float(j_hi),
             "per_clip": {c: {"dj_pct": pct(quality[c]), "dcpu_pct": pct(cpu[c])} for c in clips}}
@@ -1282,6 +1034,8 @@ def describe(result: dict) -> str:
         for flag in sequential["flags"]:
             lines.append(f"  LOOK: {flag['clip']} ({flag['class']}) dJ {flag['dj_pct']:+.1f} % "
                          f"(worse than +{adoption.WORST_CLIP_DJ_PCT:g} % on one clip)")
+    if result.get("hard_check"):
+        lines += hardcheck.describe(result["hard_check"])
     for look in result.get("look", []):
         lines.append(f"  LOOK: {look['reason']} (dropped from the view: NO VERDICT)")
     if result.get("local_cpu"):
@@ -1291,6 +1045,12 @@ def describe(result: dict) -> str:
         lines.append(f"  {series}: dJ {chip['dj_pct']:+.2f}%  {cpu} {chip['dcpu_pct']:+.2f}%  "
                      f"score {chip['score']:+.2f} [{chip['score_low']:+.2f}, "
                      f"{chip['score_high']:+.2f}] over {chip['clips']} clips")
+    if result.get("evidence") is False:
+        lines.append(f"  {devclips.DIAGNOSTIC_BANNER}")
+    for half, chips in result.get("halves", {}).items():
+        lines.append(f"  {half} half: " + "; ".join(
+            f"{series} score {c['score']:+.2f} over {c['clips']} clips"
+            for series, c in chips.items()))
     for series, lacking in result["missing"].items():
         for clip, why in lacking.items():
             lines.append(f"  {series} {clip}: missing ({why})")
@@ -1413,6 +1173,9 @@ def judge(a, arm: Arm, commit: str, runs: dict[str, Path], builds: dict[str, Pat
     result = verdict(points, base, base + CAND_SUFFIX, k, run_clips(primary(runs)), tuple(runs),
                      instructions, arm.window)
     result["retried"] = retried
+    loop = read_arm(primary(runs)).get("loop")
+    if loop:
+        result.update(loop_result(loop, result, k))
     if arm.key_period:  # longwindow.py: the share's key figures, from the same points
         series = "c8i" if "c8i" in runs else LOCAL  # the primary run's (`primary`)
         result["key_period"] = arm.key_period
@@ -1421,6 +1184,26 @@ def judge(a, arm: Arm, commit: str, runs: dict[str, Path], builds: dict[str, Pat
     if LOCAL in runs and not instructions:  # the instruction fast loop has no times to check
         local_check(result, [runs[LOCAL]], points)
     return arm_result(a, arm, commit, runs, result, k, k_source, failures, started)
+
+
+def loop_result(loop: dict, result: dict, k: float) -> dict:
+    """A fast loop's clip record for its result: how its clips were chosen, `evidence: false`
+    for named clips, each clip's half and, per chip, each half's mean score (a change that
+    wins on one half only shows)."""
+    halves = loop["halves"]
+    by_half: dict[str, dict[str, dict]] = {}
+    for series, chip in result.get("chips", {}).items():
+        for half in sorted(set(halves.values())):
+            # per_clip holds percentages: back to the log ratios `aggregate` averages
+            mine = [c for name, c in chip["per_clip"].items() if halves.get(name) == half]
+            if mine:
+                j = np.log1p(np.array([c["dj_pct"] for c in mine]) / 100)
+                t = np.log1p(np.array([c["dcpu_pct"] for c in mine]) / 100)
+                by_half.setdefault(half, {})[series] = {"clips": len(mine),
+                                                        "score": aggregate(j, t, k)[2]}
+    return {"loop": {key: value for key, value in loop.items() if key != "halves"},
+            "clip_halves": halves, "halves": by_half,
+            **({"evidence": False} if loop.get("evidence") is False else {})}
 
 
 def stage2_runs(a, arm: Arm, commit: str, runs: dict[str, Path], stage: dict,
@@ -1437,7 +1220,8 @@ def stage2_runs(a, arm: Arm, commit: str, runs: dict[str, Path], stage: dict,
         return existing
     clips = stage["next"]
     make_clips(clips)
-    jobs = screen_jobs(a.codec, arm.preset, list(arm.params), list(arm.base_params), clips)
+    jobs = drop_hard(screen_jobs(a.codec, arm.preset, list(arm.params), list(arm.base_params),
+                                 clips), stage)
     print(f"dev screen {name}: stage 2, {len(jobs)} encodes per chip over {len(clips)} clips",
           flush=True)
     return submit_arm(a, arm, commit, name, jobs, builds, {**stage, "stage": 2, "next": []},
@@ -1446,19 +1230,35 @@ def stage2_runs(a, arm: Arm, commit: str, runs: dict[str, Path], stage: dict,
 
 def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
                      builds: dict[str, Path], pool: dict) -> dict:
-    """An adoption screen's arm (`nceval.adoption`): stage 1, its futility check, then stage 2
-    and the decision over every clip of both."""
+    """An adoption screen's arm (`nceval.adoption`): its hard check (hardcheck.py: judged
+    first, apart, never counted), stage 1, its futility check, then stage 2 and the decision
+    over every clip of both. A hard clip the draw holds is coded once, in the hard run, and
+    counts in its stage as the draw clip it is."""
     started = time.monotonic()
     stage = stage_of(runs)
     allowance = adoption.allowance_for(stage)
     k, k_source = front_k.resolve(a.codec, arm.preset, a.k)
     base = f"nanocodec-{a.codec}@{arm.preset}"
+    hard, hard_points = judge_hard(a, arm, runs, stage, builds, pool, k)
+    stages = {"1": {s: str(r) for s, r in runs.items()}}
+    draw_record = {"seed": stage["seed"], "families": stage["families"]}
+    if hard and hard["stop"] and LOCAL in runs:  # nothing of the draw coded yet: stop here
+        judged = {"verdict": hardcheck.HARD_STOP, "chips": {}, "missing": {}, "k": k,
+                  "decision": None, "retried": False, "stages": {}, "hard_check": hard,
+                  "draw": {**draw_record, "clips": []}}
+        return arm_result(a, arm, commit, runs, judged, k, k_source, {}, started)
     points, failures, retried = gather(a, arm, runs, builds, pool, k)
-    planned, classes = run_clips(primary(runs)), run_classes(primary(runs))
+    in_stage1, in_stage2 = hard_in_stages(stage)
+    points = with_shared(points, hard_points, in_stage1)
+    planned = run_clips(primary(runs)) + in_stage1
+    classes = {**run_classes(primary(runs)), **hard_classes(stage, in_stage1)}
     series = tuple(runs)
     judged = verdict(points, base, base + CAND_SUFFIX, k, planned, series)
-    stages = {"1": {s: str(r) for s, r in runs.items()}}
     decision = None
+    if hard and hard["stop"]:  # the paid chips coded stage 1 beside it: shown, nothing more
+        judged.update(verdict=hardcheck.HARD_STOP, retried=retried, stages=stages,
+                      hard_check=hard, draw={**draw_record, "clips": sorted(planned)})
+        return arm_result(a, arm, commit, runs, judged, k, k_source, failures, started)
     if not judged["missing"]:
         decision = adoption.decide(judged["chips"], k, final=False, allowance=allowance,
                                    classes=classes)
@@ -1466,8 +1266,8 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
     if decision is not None and decision.continues and getattr(a, "stage1_only", False):
         judged["verdict"] = STAGE1_PASS
         judged.update({"decision": decision.as_dict(), "retried": retried, "stages": stages,
-                       "draw": {"seed": stage["seed"], "families": stage["families"],
-                                "clips": sorted(planned)}})
+                       "draw": {**draw_record, "clips": sorted(planned)},
+                       **({"hard_check": hard} if hard else {})})
         if LOCAL in runs:
             local_check(judged, [runs[LOCAL]], points)
         return arm_result(a, arm, commit, runs, judged, k, k_source, failures, started)
@@ -1477,8 +1277,9 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
         more, more_failures, more_retried = gather(a, arm, later, builds, pool, k)
         failures.update({f"stage 2 {s}": why for s, why in more_failures.items()})
         retried |= more_retried
-        planned += run_clips(primary(later))
-        classes.update(run_classes(primary(later)))
+        planned += run_clips(primary(later)) + in_stage2
+        classes.update({**run_classes(primary(later)), **hard_classes(stage, in_stage2)})
+        more = with_shared(more, hard_points, in_stage2)
         points = {s: {**points.get(s, {}), **more.get(s, {})} for s in series}
         judged = verdict(points, base, base + CAND_SUFFIX, k, sorted(planned), series)
         decision = None if judged["missing"] else adoption.decide(
@@ -1486,11 +1287,73 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
     judged["verdict"] = decision.verdict if decision is not None else NO_VERDICT
     judged.update({"decision": decision.as_dict() if decision is not None else None,
                    "retried": retried, "stages": stages,
-                   "draw": {"seed": stage["seed"], "families": stage["families"],
-                            "clips": sorted(planned)}})
+                   "draw": {**draw_record, "clips": sorted(planned)},
+                   **({"hard_check": hard} if hard else {})})
     if LOCAL in runs:
         local_check(judged, [Path(r[LOCAL]) for r in stages.values()], points)
     return arm_result(a, arm, commit, runs, judged, k, k_source, failures, started)
+
+
+def hard_in_stages(stage: dict) -> tuple[list[str], list[str]]:
+    """The hard clips the draw holds, by stage: coded in the hard run, left out of the
+    stage's own jobs (`drop_hard`), counted in that stage."""
+    shared = stage.get("hard_in_draw") or []
+    later = {c["name"] for c in stage.get("next", [])}
+    return [n for n in shared if n not in later], [n for n in shared if n in later]
+
+
+def drop_hard(jobs: list[dict], stage: dict | None) -> list[dict]:
+    """A stage's jobs without the hard clips the hard run codes for it."""
+    shared = set((stage or {}).get("hard_in_draw") or [])
+    return [j for j in jobs if j["input"] not in shared]
+
+
+def hard_classes(stage: dict, names: list[str]) -> dict[str, str]:
+    return {c["name"]: c["content_class"] for c in stage.get("hard", []) if c["name"] in names}
+
+
+def with_shared(points: dict[str, dict], hard_points: dict[str, dict],
+                names: list[str]) -> dict[str, dict]:
+    """A stage's points with the hard run's points of `names` (the same jobs: one encode)."""
+    if not names:
+        return points
+    return {s: {**p, **{i: q for i, q in hard_points.get(s, {}).items() if q["input"] in names}}
+            for s, p in points.items()}
+
+
+def judge_hard(a, arm: Arm, runs: dict[str, Path], stage: dict, builds: dict[str, Path],
+               pool: dict, k: float) -> tuple[dict | None, dict[str, dict]]:
+    """Stage 1's hard check (hardcheck.py), judged before stage 1 on its own runs, and its
+    points (the draw's shared clips take theirs); (None, {}) when the screen has none
+    (`--no-hard-check`, or a screen from before it)."""
+    if stage.get("stage") != 1 or not stage.get("hard"):
+        return None, {}
+    first = primary(runs)
+    name = first.name.removesuffix("-" + first.name.rsplit("-", 1)[1]) + HARD_SUFFIX
+    hard_runs = {s: RUNS / f"{name}-{s}" for s in runs}
+    for series, run in hard_runs.items():
+        if series != LOCAL:
+            devpool.adopt(series, run)
+    points, _, _ = gather(a, arm, hard_runs, builds, pool, k)
+    base = f"nanocodec-{a.codec}@{arm.preset}"
+    judged = verdict(points, base, base + CAND_SUFFIX, k, run_clips(primary(hard_runs)),
+                     tuple(hard_runs))
+    summary = hardcheck.summarise(judged, k, flat_metrics(points, base))
+    summary.update(runs={s: str(r) for s, r in hard_runs.items()},
+                   in_draw=stage.get("hard_in_draw") or [])
+    for line in hardcheck.describe(summary):
+        print(f"{arm.preset} {' '.join(arm.params)}:{line}", flush=True)
+    return summary, points
+
+
+def flat_metrics(points: dict[str, dict], base: str) -> dict[str, float] | None:
+    """The flat-curve clip's per-metric BD-rates from the first series that coded it."""
+    for series_points in points.values():
+        found = hardcheck.metric_bds(series_points, base, base + CAND_SUFFIX,
+                                     hardcheck.FLAT_CURVE_CLIP)
+        if found:
+            return found
+    return None
 
 
 def local_check(judged: dict, runs: list[Path], points: dict[str, dict]) -> None:
@@ -1549,42 +1412,92 @@ def submit_arm(a, arm: Arm, commit: str, name: str, jobs: list[dict], builds: di
     """One arm's runs on both chips, written and (unless --dry-run) submitted to the pools,
     their clips added to the pools' stage."""
     runs = {}
-    for series, (machine, _) in series_for(a.local).items():
+    for series, (machine, _) in series_for(a.local, a.chips).items():
         base = (a.base_commit_canonical, a.base_builds[machine]) if a.base_builds else None
         chip = chip_jobs(jobs, name, commit, builds[machine], base)
         runs[series] = make_run(name, series, chip)
         write_arm(runs[series], a.codec, arm, commit, a.base_commit_canonical, stage,
-                  CPU_INSTRUCTIONS if getattr(a, "instruction_fast_loop", False) else None)
+                  CPU_INSTRUCTIONS if getattr(a, "instruction_fast_loop", False) else None,
+                  getattr(a, "loop", None))
         if not a.dry_run and series != LOCAL:  # the local run is coded by `measure_local`
             devpool.stage(series, builds[machine], X264[machine], clip_files)
             devpool.submit(series, runs[series], chip)
     return runs
 
 
+def loop_clips(a) -> tuple[list[dict], dict]:
+    """The fast loop's clips and its record (`write_arm`'s `loop`): `--loop-clips` of the fixed
+    hard list and the day's draw (nceval.devclips.loop_sample; with `--long-window` from the
+    clips with the longest share's frames, each source once per share), or `--clips` named
+    for diagnosis. Each clip's half is recorded so a result is read per half."""
+    seed = a.draw or devclips.default_seed()
+    min_frames = longwindow.LONGEST if a.long_window else devclips.MIN_FRAMES
+    if a.clips:
+        sources = devclips.named(a.clips.split(","), prepared_frames())
+        print(f"{devclips.DIAGNOSTIC_BANNER}: {len(sources)} clips "
+              f"({devclips.class_mix(sources)})", flush=True)
+        record = {"choice": "diagnostic", "evidence": False}
+    else:
+        n = a.loop_clips or (longwindow.LOOP_CLIPS if a.long_window else devclips.LOOP_CLIPS)
+        sources = devclips.loop_sample(n, seed, made=prepared_frames(),
+                                       min_frames=min_frames)
+        print(f"fast loop: ranks ideas only, never adopts; draw {seed!r}, half the fixed hard "
+              f"list ({devclips.FIXED_LIST.name}) and half the day's stratified draw", flush=True)
+        for line in devclips.describe_sample(sources):
+            print(line, flush=True)
+        record = {"choice": "loop sample", "seed": seed}
+    halves = {c["name"]: c.get("half", "named") for c in sources}
+    if a.long_window:
+        clips = longwindow.all_share_clips(sources)
+        halves = {c["name"]: halves[c["source"]] for c in clips}
+    else:
+        clips = sources
+    return clips, {**loop_record(record, clips), "halves": halves}
+
+
+def loop_record(record: dict, clips: list[dict]) -> dict:
+    """`record` with its ledger draw: the seed (or `diagnostic`), the clip count and a hash
+    of the clips and windows coded, so distinct fast loops never share a ledger row
+    (2026-12-03: an 8- and a 16-clip loop of one seed did, and the second was dropped)."""
+    coded = sorted((c["name"], c["frames_available"]) for c in clips)
+    digest = hashlib.sha256(json.dumps(coded).encode()).hexdigest()[:8]
+    head = f"fast-loop:{record['seed']}" if record.get("seed") else "diagnostic"
+    return {**record, "draw": f"{head}:n{len(clips)}:{digest}"}
+
+
 def screen_clips(a) -> tuple[list[dict], dict | None]:
     """The call's first clips and, for an adoption screen, the stage record its arms share
-    (`write_arm`): the draw's stage 1 and the rest for stage 2; the fast loop's DEV set."""
+    (`write_arm`): the draw's stage 1 and the rest for stage 2; a fast loop's `loop_clips`."""
     if a.fast_loop:
-        return (longwindow.all_share_clips() if a.long_window else dev_clips()), None
-    if a.long_window:
-        raise SystemExit("--long-window is a fast loop's option (ranking only): give --fast-loop")
-    if os.environ.get("NC_DEV_SET"):
-        raise SystemExit("NC_DEV_SET names a fixed set: that is the fast loop (--fast-loop, "
-                         "ranking only); adoption codes the day's draw of the dev pool")
+        clips, a.loop = loop_clips(a)
+        return clips, None
+    if a.long_window or a.clips:
+        raise SystemExit("--long-window and --clips are a fast loop's options (ranking only): "
+                         "give --fast-loop")
     exclude = set().union(*(families_of(p) for p in a.disjoint_from)) if a.disjoint_from \
         else set()
-    seed = a.draw or default_seed()
-    first, rest = draw(pool_clips(), seed, exclude)
+    seed = a.draw or devclips.default_seed()
+    # the fresh confirmation draws the confirmation set (never tuned on)
+    pool = pool_clips(devsets.CONFIRMATION if a.disjoint_from else devsets.ACTIVE)
+    first, rest = draw(pool, seed, exclude)
     print(f"draw {seed!r}: {len(first)} + {len(rest)} clips, one per family"
           + (f", none of {len(exclude)} families coded before" if exclude else ""), flush=True)
-    return first, {"stage": 1, "seed": seed, "key_size": a.key_size, "unify": a.unify,
-                   "families": sorted(c["family"] for c in first + rest), "next": rest}
+    stage = {"stage": 1, "seed": seed, "key_size": a.key_size, "unify": a.unify,
+             "families": sorted(c["family"] for c in first + rest), "next": rest}
+    if not a.no_hard_check:  # after the draw, which it never changes (hardcheck.py)
+        hard, in_draw = hardcheck.plan(pool_clips(), prepared_frames(), first + rest)
+        stage.update(hard=hard, hard_in_draw=in_draw)
+        print(f"hard check: {len(hard)} fixed hard clips judged first, never counted in the "
+              f"verdict" + (f"; {len(in_draw)} of them also in the draw: coded once, counted "
+                            "there as draw clips" if in_draw else ""), flush=True)
+    return first, stage
 
 
 def screen(a) -> dict:
     """Every arm planned, submitted to both chips' pools at once, then each judged as its own
     runs come back ({"arms": [result, ...]})."""
     started = time.monotonic()
+    choose_series(a)
     # the commit whose sources the build is (a Python-only commit shares its parent's build)
     commit = build_cache.canonical(a.commit)
     a.base_commit_canonical = build_cache.canonical(a.base_commit) if a.base_commit else None
@@ -1607,7 +1520,7 @@ def screen(a) -> dict:
     encodes = sum(len(j) for j in planned.values())
     long_cost = LONG_WINDOW_COST if a.long_window else 1.0
     sizing = f"at most {a.pool_boxes}" if a.pool_boxes else "auto-sized"
-    series = series_for(a.local)
+    series = series_for(a.local, a.chips)
     if a.instruction_fast_loop:
         launch.gate(f"local fast loop {a.codec} (CPU = instructions, ranking only): "
                     f"{len(arms)} arm(s), {encodes} untimed encodes of {len(clips)} clips, "
@@ -1633,10 +1546,9 @@ def screen(a) -> dict:
                     f"the warm pools ({sizing} boxes)", EXPECTED_MINUTES * long_cost,
                     EXPECTED_USD * long_cost,
                     a.justify)
-    make_clips(clips)
-    builds = binaries(commit, series)
-    a.base_builds = (binaries(a.base_commit_canonical, series) if a.base_commit_canonical
-                     else None)
+    hard = (stage or {}).get("hard") or []
+    make_clips(clips + hard)
+    builds, a.base_builds = side_binaries(commit, a.base_commit_canonical, series)
     # before any box (2026-11-28: an unknown parameter was refused only on the box)
     for arm in arms:
         for side in (builds, a.base_builds or builds):
@@ -1644,10 +1556,18 @@ def screen(a) -> dict:
                                  levers.pairs_to_dict([*arm.base_params, *arm.params]))
     RUNS.mkdir(parents=True, exist_ok=True)
     pool = pool_settings(a)
-    clip_files = sorted(DEV_CLIPS / f"{c['name']}.yuv.zst" for c in clips)
+    clip_files = sorted(DEV_CLIPS / f"{c['name']}.yuv.zst" for c in clips + hard)
     submitted = []
     for arm, jobs in planned.items():
         name = run_name(a.codec, arm, commit, a.base_commit_canonical)
+        if hard:  # submitted first, so the pools code it first (hardcheck.py)
+            hard_jobs = screen_jobs(a.codec, arm.preset, list(arm.params), list(arm.base_params),
+                                    hard)
+            submit_arm(a, arm, commit, name + HARD_SUFFIX, hard_jobs, builds,
+                       {**stage, "stage": HARD_STAGE, "next": []}, clip_files)
+            print(f"dev screen {name}{HARD_SUFFIX}: hard check, {len(hard_jobs)} encodes per "
+                  f"chip over {len(hard)} clips", flush=True)
+        jobs = drop_hard(jobs, stage)
         submitted.append((arm, submit_arm(a, arm, commit, name, jobs, builds, stage,
                                           clip_files)))
         print(f"dev screen {name}: {len(jobs)} encodes per chip over {len(clips)} clips",
@@ -1658,7 +1578,7 @@ def screen(a) -> dict:
              "sides": arm.sides(commit, a.base_commit_canonical), "runs": {
                 s: str(r) for s, r in runs.items()}} for arm, runs in submitted]}
     if not a.local:
-        for chip in SERIES:
+        for chip in series:
             devpool.ensure(chip, **pool)
     results = judge_all(a, submitted, commit, builds, pool)
     wall = round(time.monotonic() - started)
@@ -1675,6 +1595,18 @@ def long_window_summary(results: list[dict]) -> dict:
     for row in rows:
         print(longwindow.describe_summary(row), flush=True)
     return {"long_window": rows} if rows else {}
+
+
+def choose_series(a) -> None:
+    """The free local screen unless `--paid` (owner, 2026-12-01: a shared engine,
+    codec-algorithm or preset change adopts on the local screen; the paid chips are for SIMD
+    kernels and ISA dispatch, a local "paid screen required" verdict, and milestones). Until
+    2026-12-10 the paid chips were the default and `--local` the opt-in, so a launcher that
+    forgot the flag paid for the chips."""
+    if a.chips is not None and not a.paid:
+        raise SystemExit("--chips chooses the paid chips' pools: give --paid too")
+    a.local = not a.paid
+    a.chips = a.chips or tuple(SERIES)
 
 
 def instruction_fast_loop(a) -> bool:
@@ -1735,6 +1667,10 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--key-size", action="store_true",
                    help="a change that makes key frames smaller: accepted up to a score of "
                         f"+{adoption.KEY_SIZE_ALLOWANCE} (owner, 2026-11-29)")
+    p.add_argument("--no-hard-check", action="store_true",
+                   help="leave out the adoption screen's hard check (hardcheck.py: the fixed "
+                        "hard clips judged before stage 1, never counted in the verdict); for "
+                        "exact or identity-only checks")
     p.add_argument("--stage1-only", action="store_true",
                    help="an adoption screen's stage 1 alone (an end-rung check of a change already "
                         "adopted at medium): its clips' mean against the allowance, STAGE 1 PASS or "
@@ -1749,16 +1685,24 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
                    help="leave out every family this earlier screen coded: a fresh "
                         "confirmation (a bundle, a day's net progress); repeatable")
     p.add_argument("--fast-loop", action="store_true",
-                   help="the fixed 12-clip DEV set, one stage: a ranking, never an adoption; "
-                        "its CPU is perf instruction counts on this PC's general cores (no timed "
-                        "encode, no timing-core lock) unless --timed-fast-loop")
+                   help="--loop-clips clips, half the fixed hard list and half the day's "
+                        "stratified draw (nceval.devclips), one stage: a ranking, never an "
+                        "adoption; its CPU is perf instruction counts on this PC's general cores "
+                        "(no timed encode, no timing-core lock) unless --timed-fast-loop")
+    p.add_argument("--loop-clips", type=int, metavar="N",
+                   help="--fast-loop's clips: N // 2 of the fixed list, the rest drawn "
+                        f"(default {devclips.LOOP_CLIPS}, the adoption screen's first stage; "
+                        f"--long-window {longwindow.LOOP_CLIPS})")
+    p.add_argument("--clips", metavar="A,B,...",
+                   help="--fast-loop on these named dev-pool clips instead: DIAGNOSTIC, not "
+                        "evidence (the result carries evidence: false)")
     p.add_argument("--long-window", action="store_true",
                    help="--fast-loop on the long set, each arm at both key shares (1/150 on "
                         "600 frames, 1/300 on 900), judged on that window, with a key report "
                         "(longwindow.py): key and rate-control ideas; ranking only")
     p.add_argument("--timed-fast-loop", action="store_true",
-                   help="--fast-loop with timed encodes: on the PC's timing cores with --local, "
-                        "else on the paid chips")
+                   help="--fast-loop with timed encodes: on the PC's timing cores, or with "
+                        "--paid on the chips")
     p.add_argument("--json", type=Path, help="write the result here")
     p.add_argument("--record", action="store_true",
                    help="write each arm's lever-ledger row as it is judged (nceval.quick)")
@@ -1769,18 +1713,24 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
                         "devpool.MAX_BOXES; the pool sizes itself below it)")
     p.add_argument("--idle-minutes", type=float, default=devpool.IDLE_MINUTES,
                    help="a pool this call starts stops after this long with no work")
+    p.add_argument("--paid", action="store_true",
+                   help="time on the paid chips' pools instead of this PC (owner, 2026-12-01: "
+                        "SIMD kernels, ISA dispatch, a local 'paid screen required' verdict, "
+                        "milestones); without it the screen is the free local one")
+    p.add_argument("--chips", type=parse_chips, default=None, metavar="c8i[,c8g]",
+                   help="with --paid: the chips whose pools time the screen (default both); "
+                        "`--chips c8i "
+                        "--pool-boxes 8`: the x86 pool alone, each clip's pairs on one box, "
+                        "the adoption rule on that chip's mean (owner, 2026-12-03)")
     add_local_arguments(p)
     launch.add_arguments(p)
 
 
 def add_local_arguments(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--local", action="store_true",
-                   help="code and time on this PC instead of the paid chips (localscreen.py; "
-                        "owner, 2026-12-01: shared, non-SIMD changes)")
     p.add_argument("--timing-cpus", default=",".join(map(str, localscreen.TIMING_CPUS)),
-                   help="--local: the timing CPUs, one encode at a time on each")
+                   help="the local screen's timing CPUs, one encode at a time on each")
     p.add_argument("--instruction-workers", type=int, default=None,
-                   help="--local's matched subset: counted encodes at once (default "
+                   help="the local screen's matched subset: counted encodes at once (default "
                         f"{localscreen.INSTRUCTION_WORKERS}); the instruction fast loop: "
                         f"encodes at once (default {localscreen.FAST_LOOP_WORKERS}, never on "
                         "a timing core)")
@@ -1802,25 +1752,12 @@ def main(argv: list[str] | None = None) -> None:
                          help="write each arm's lever-ledger row as it is judged")
     judge_p.add_argument("--pool-boxes", type=int, default=None)
     judge_p.add_argument("--idle-minutes", type=float, default=devpool.IDLE_MINUTES)
-    add_local_arguments(judge_p)  # --local itself is read from the runs
-    sub.add_parser("select")
-    sub.add_parser("select-wide")
-    sub.add_parser("select-long")
-    sub.add_parser("clips")
+    add_local_arguments(judge_p)  # local or paid is read from the runs
     a = ap.parse_args(argv)
-    if a.step == "select":
-        write_set()
-    elif a.step == "select-wide":
-        write_wide_sets()
-    elif a.step == "select-long":
-        write_long_set()
-    elif a.step == "clips":
-        make_clips()
-    else:
-        with heartbeat.current():
-            result = resume(a) if a.step == "judge" else screen(a)
-        if a.json:
-            a.json.write_text(json.dumps(result, indent=1) + "\n")
+    with heartbeat.current():
+        result = resume(a) if a.step == "judge" else screen(a)
+    if a.json:
+        a.json.write_text(json.dumps(result, indent=1) + "\n")
 
 
 if __name__ == "__main__":

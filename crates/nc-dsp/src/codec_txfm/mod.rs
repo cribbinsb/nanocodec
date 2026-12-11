@@ -1037,19 +1037,17 @@ pub(crate) type HevcForwardFn = unsafe fn(residual: &[i16], stride: usize, out: 
 pub(crate) type HevcForwardBoundedFn =
     unsafe fn(&[i16], usize, u32, &mut [i16], HevcForwardMode) -> bool;
 
-/// Which passes of an encoder-side HEVC 16/32-point forward DCT run AV1's
-/// staged butterflies instead of HEVC's exact matrix (`generic::
+/// Whether the row pass of an encoder-side HEVC 16/32-point forward DCT
+/// runs AV1's staged butterflies instead of HEVC's exact matrix (`generic::
 /// staged_hevc_pass`). The coefficients only steer the encoder (the decoder
 /// inverts what was coded, exactly), so approximation costs coding
-/// efficiency, never conformance. Both approximations keep the exact DC.
+/// efficiency, never conformance. The approximation keeps the exact DC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HevcForwardStaging {
     /// HEVC's exact matrix in both passes.
     Exact,
     /// Staged rows, exact columns.
     Rows,
-    /// Staged rows and columns.
-    RowsAndColumns,
 }
 /// An encoder-side HEVC forward DCT: its [`HevcForwardStaging`], and
 /// whether the exact column pass writes zeros for every group of columns

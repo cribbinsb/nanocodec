@@ -491,7 +491,7 @@ export class Panel {
     }
     const [width, height] = this.resolution.value.split('x').map(Number), fps = +this.fps.value;
     if (this.showsOriginal) return { source: SOURCES.original, width, height, fps, step: tickStep(fps) };
-    const advanced = this.advanced.settings(), linked = this.link.settings(fps, this.advanced.temporalLayerCount());
+    const advanced = this.advanced.settings(), linked = this.link.settings(fps);
     // The link's resilience settings first: the Advanced editor's lines win.
     const overrides = [...linked.overrides, advanced.overrides].filter(Boolean).join('\n');
     return { source: SOURCES.live, codec: this.codec.value, width, height, fps, step: tickStep(fps), qp: +this.qp.value,

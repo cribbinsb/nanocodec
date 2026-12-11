@@ -30,29 +30,13 @@ nc_encoder::param_group! {
             "with vvc.alf_aps and vvc.alf_exact_decision (no fixed sets), P pictures re-signal the luma filter bank derived up to N pictures earlier instead of gathering statistics and deriving their own (VVenC's temporal APS reuse; key pictures, and the picture after one that switched the reused bank off, derive; nonbase.vvc.alf_bank_interval above the base value derives on base pictures only): higher is faster, filters fit the picture less",
         alf_reuse_on_only: 0.0, [0.0, 1.0],
             "with vvc.alf_bank_interval above 1, 1 lets a picture that reuses a bank consider only the CTBs the previous picture filtered (the rest stay off without classification or filtering until the next derivation): faster, filters fewer CTBs",
-        alf_skip_unchanged: 0.0, [0.0, 2.0],
-            "with vvc.alf, 1 leaves ALF off without classification or statistics in P-frame CTUs whose CUs are all skipped (they copy already filtered samples), 2 also in those whose CUs are all inter without luma residual: faster encode and decode",
     }
-}
-
-/// The P-frame CTBs whose luma ALF stays off without classification or
-/// statistics (`vvc.alf_skip_unchanged`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AlfSkip {
-    None,
-    /// CTBs whose CUs are all skipped: they copy samples their reference
-    /// already filtered.
-    Skipped,
-    /// CTBs whose CUs are all inter without luma residual.
-    LumaPredicted,
 }
 
 /// How ALF parameters are searched, the bank kept for reuse and the
 /// decision's buffers.
 #[derive(Debug)]
 pub(super) struct AlfSearch {
-    /// `vvc.alf_skip_unchanged`: which P-frame CTBs keep ALF off.
-    pub(super) skip_unchanged: AlfSkip,
     /// `vvc.alf_stats_row_step`, `vvc.alf_aps` and the decision's options.
     pub(super) options: DecideOptions,
     /// `vvc.alf_lambda_scale`.
@@ -69,6 +53,9 @@ pub(super) struct AlfSearch {
     /// What `held` becomes when the current picture is committed (recodes
     /// and dropped pictures leave it alone).
     pending: Option<HeldBank>,
+    /// The current picture decided no ALF (`pass_over`): committing it
+    /// leaves `held` as it is.
+    passed_over: bool,
     /// The decision's outcome per CTB against the last picture's
     /// (`nc_encoder::FilterOutcome`); a signalled filter is the same one only
     /// while its bank is reused.
@@ -94,7 +81,6 @@ struct HeldBank {
 impl AlfSearch {
     pub(super) fn new(params: &AlfSearchParams) -> Self {
         let mut search = Self {
-            skip_unchanged: AlfSkip::None,
             options: DecideOptions {
                 row_step: 1,
                 signalled: false,
@@ -107,6 +93,7 @@ impl AlfSearch {
             reuse_on_only: false,
             held: None,
             pending: None,
+            passed_over: false,
             outcome: nc_encoder::OutcomeTracker::default(),
             banks: 0,
             scratch: Box::default(),
@@ -120,11 +107,6 @@ impl AlfSearch {
     /// Take the settings of `params` for the next picture; the held bank
     /// stays.
     pub(super) fn configure(&mut self, params: &AlfSearchParams) {
-        self.skip_unchanged = match params.alf_skip_unchanged.round() as u8 {
-            0 => AlfSkip::None,
-            1 => AlfSkip::Skipped,
-            _ => AlfSkip::LumaPredicted,
-        };
         self.options = DecideOptions {
             row_step: params.alf_stats_row_step.round() as usize,
             signalled: params.alf_aps >= 0.5,
@@ -140,27 +122,29 @@ impl AlfSearch {
     /// A new picture: forget what an earlier attempt would have committed.
     pub(super) fn begin_picture(&mut self) {
         self.pending = None;
+        self.passed_over = false;
         self.outcome.begin_picture();
     }
 
-    /// The picture is final: its bank becomes the held one.
+    /// The current picture searches no ALF (a disposable picture,
+    /// `VvcBackend::filters_unsearched`): it neither derives nor serves a
+    /// bank, so the next picture sees the held bank as this one did.
+    pub(super) fn pass_over(&mut self) {
+        self.passed_over = true;
+    }
+
+    /// The picture is final: its bank becomes the held one (unless it
+    /// passed over the ALF).
     pub(super) fn commit(&mut self) {
+        if self.passed_over {
+            self.outcome.commit();
+            return;
+        }
         self.held = self.pending.take();
         self.outcome.commit();
         if self.held.as_ref().is_some_and(|held| held.served == 1) {
             self.banks += 1;
         }
-    }
-
-    /// The CTBs the usage `gate` skips this picture (`skip_shares`: each
-    /// CTB's skipped share of its area).
-    pub(super) fn usage_skips(
-        &self,
-        gate: &nc_encoder::UsageGate,
-        skip_shares: &[f32],
-    ) -> Vec<bool> {
-        self.outcome
-            .usage_skips(gate, skip_shares.len(), |ctb| skip_shares[ctb])
     }
 
     /// This picture's outcome, when its ALF was decided.
@@ -171,9 +155,10 @@ impl AlfSearch {
     /// Decide and apply the luma ALF of the deblocked, SAO-filtered
     /// `recon` against `source` (`ctu`-sample CTUs, decision λ `lambda`).
     /// `skipped` names the CTBs that stay off without analysis
-    /// (`vvc.alf_skip_unchanged`, P pictures only); `skip_shares` is each
+    /// (all-skip CTBs, P pictures only); `skip_shares` is each
     /// CTB's skipped share of its area (the outcome counter's content
-    /// signal).
+    /// signal). `apply`: whether anything reads the filtered picture; the
+    /// decision and its bookkeeping are the same either way.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn filter(
         &mut self,
@@ -185,6 +170,7 @@ impl AlfSearch {
         skip_shares: &[f32],
         lambda: f32,
         contexts: &Contexts,
+        apply: bool,
     ) -> Decision {
         // A P picture may reuse the held bank (`vvc.alf_bank_interval`),
         // then (`vvc.alf_reuse_on_only`) only in the CTBs the previous
@@ -214,7 +200,9 @@ impl AlfSearch {
             reuse.map(|held| &held.bank),
             &mut self.scratch,
         );
-        analysis.apply_decided(recon, &decision, self.options, &self.scratch);
+        if apply {
+            analysis.apply_decided(recon, &decision, self.options, &self.scratch);
+        }
         (self.samples, self.classes) = analysis.into_scratch();
         // A reused bank keeps the held one's number; a new one takes the next.
         let bank = self.banks + usize::from(reuse.is_none());

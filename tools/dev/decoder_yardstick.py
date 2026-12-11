@@ -35,7 +35,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import Session, SessionSpec, say  # noqa: E402
+from nceval.fairness import conditions, own_mode  # noqa: E402
 
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 DEFAULT_CLIP = DATA / "release/pgo-clips/old_town_cross_420_720p50.yuv"
@@ -153,7 +155,8 @@ def build_stream_set(
                     "--fps", str(DEFAULT_CLIP_FPS),
                     "--frames", str(frames),
                     "--preset", preset,
-                    "--qp", str(qp),
+                    # the benchmark's Fixed QP conditions (every frame coded)
+                    *own_mode(None, qp, conditions()),
                     "--input", str(clip),
                     "--output", str(dst),
                 ],

@@ -47,7 +47,8 @@
 //!   (`decoder/dpb.rs`) and refuses the pictures predicting from it;
 //!   every other reference picture uses the sliding window, which never
 //!   removes the long-term picture and, with one more frame than the
-//!   structure's slots, only removes pictures no slot holds. The tracker
+//!   structure's slots, only removes pictures no slot predicts from again
+//!   (a slot the structure stopped refreshing may hold one). The tracker
 //!   models that DPB: the initial list (§8.2.4.2.1) puts short-term
 //!   pictures first, so a picture predicting from the long-term one moves
 //!   it to index 0 with `modification_of_pic_nums_idc` 2
@@ -243,6 +244,10 @@ impl ReferenceTracker {
         let target = self.slot_frame_num[refs.reference.slot];
         let mut second_modification = None;
         let (list_modification, marking) = if let Some(dpb) = self.long_term.as_mut() {
+            debug_assert!(
+                dpb.holds(refs.reference.slot, target),
+                "a picture predicts from a slot whose picture the sliding window removed"
+            );
             let mut modification = dpb.list_modification(refs.reference.slot, target, frame_num);
             if let Some(secondary) = refs.secondary {
                 debug_assert!(dpb.slot_long_term[secondary.slot] && dpb.slot == secondary.slot);
@@ -287,6 +292,12 @@ impl ReferenceTracker {
 }
 
 impl LongTermDpb {
+    /// Whether the DPB still holds the picture in `slot` (`frame_num`
+    /// `held` if short-term).
+    fn holds(&self, slot: usize, held: u32) -> bool {
+        self.slot_long_term[slot] || self.short_terms.contains(&held)
+    }
+
     /// The modification moving the picture in `slot` (`frame_num`
     /// `target` if short-term) to index 0 of the initial list: short-term
     /// pictures by descending `PicNum`, then the long-term one
@@ -342,13 +353,13 @@ impl LongTermDpb {
                 idx: self.idx,
             };
         }
-        // One long-term picture is always present.
+        // One long-term picture is always present. The window may remove a
+        // picture a slot still holds when the structure stopped refreshing
+        // that slot (an adaptive three-layer cadence turned flat leaves its
+        // T1 slot's picture behind): nothing predicts from it again before
+        // the slot is refreshed, which `ReferenceTracker::next` checks.
         if self.short_terms.len() + 1 >= self.max_frames {
-            let oldest = self.short_terms.remove(0);
-            debug_assert!(
-                !kept(oldest, &self.slot_long_term),
-                "the sliding window would drop a picture a slot keeps"
-            );
+            self.short_terms.remove(0);
         }
         self.short_terms.push(frame_num);
         for (slot, long_term) in self.slot_long_term.iter_mut().enumerate() {
@@ -417,6 +428,7 @@ mod tests {
                 reference: ReferenceLink { slot, distance: 1 },
                 refresh,
                 secondary: None,
+                context: nc_encoder::ContextLink::PRIMARY,
             },
             lambda_scale: 1.0,
             block_qp: false,
@@ -525,5 +537,32 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// `rc_feature_identity.py` `ltr_key` (crowd, 600 kbps, `--ltr-interval
+    /// 10`): an adaptive three-layer cadence turns flat, so slot 1 keeps a
+    /// T1 picture no picture predicts from again. The sliding window
+    /// removes it (`frame_num` 7 at `frame_num` 10); the stream is unchanged
+    /// and conforming as long as nothing predicts from slot 1 before it is
+    /// refreshed.
+    #[test]
+    fn a_slot_left_behind_by_a_flat_cadence_leaves_the_window() {
+        let mut t = ReferenceTracker::new(Some(2), 2);
+        t.next(&plan(0, true, 0, 0, SlotMask::ALL));
+        for _ in 0..4 {
+            t.next(&plan(0, false, 2, 0, SlotMask::NONE));
+            t.next(&plan(0, false, 1, 0, SlotMask::only(1)));
+            t.next(&plan(0, false, 2, 1, SlotMask::NONE));
+            t.next(&plan(0, false, 0, 0, SlotMask::only(0)));
+        }
+        for _ in 0..4 {
+            let flat = t.next(&plan(0, false, 0, 0, SlotMask::only(0)));
+            assert_eq!(flat.marking, Marking::ShortTerm);
+        }
+        let dpb = t.long_term.as_ref().expect("long-term DPB");
+        assert!(!dpb.holds(1, t.slot_frame_num[1]));
+        // Three layers again: T1 refreshes slot 1 before T2 predicts from it.
+        t.next(&plan(0, false, 1, 0, SlotMask::only(1)));
+        t.next(&plan(0, false, 2, 1, SlotMask::NONE));
     }
 }

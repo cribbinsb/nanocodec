@@ -157,13 +157,16 @@ pub fn split_superframe(packet: &[u8]) -> Option<Vec<&[u8]>> {
 pub fn escape_single_frame(frame: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(frame.len() + 1);
     out.extend_from_slice(frame);
-    if frame
-        .last()
-        .is_some_and(|&b| (b & SUPERFRAME_MARKER_MASK) == SUPERFRAME_MARKER)
-    {
+    if frame.last().copied().is_some_and(looks_like_marker) {
         out.push(0x00);
     }
     out
+}
+
+/// Whether a frame's last byte could be read as a superframe marker, so a
+/// lone frame ending in it is escaped ([`escape_single_frame`]).
+const fn looks_like_marker(last: u8) -> bool {
+    (last & SUPERFRAME_MARKER_MASK) == SUPERFRAME_MARKER
 }
 
 /// Pack `1..=8` coded VP9 frames into a single temporal unit (`VP9 Annex B §B.2`).
@@ -207,11 +210,7 @@ fn write_superframe_index(out: &mut Vec<u8>, lengths: &[usize]) {
         (2..=MAX_SUPERFRAME_FRAMES).contains(&lengths.len()),
         "VP9 superframes hold 2 to {MAX_SUPERFRAME_FRAMES} frames"
     );
-    let largest = lengths.iter().copied().max().unwrap_or(0);
-    let largest = u32::try_from(largest).expect("VP9 superframe frame exceeds 4 GiB");
-    let size_bytes = (u32::BITS - largest.leading_zeros())
-        .div_ceil(u8::BITS)
-        .max(1) as usize;
+    let size_bytes = index_size_bytes(lengths);
     let marker = SUPERFRAME_MARKER
         | (((size_bytes - 1) as u8) << SIZE_BYTES_SHIFT)
         | ((lengths.len() - 1) as u8);
@@ -221,6 +220,29 @@ fn write_superframe_index(out: &mut Vec<u8>, lengths: &[usize]) {
         out.extend_from_slice(&(len as u32).to_le_bytes()[..size_bytes]);
     }
     out.push(marker);
+}
+
+/// Bytes per frame size in the superframe index of frames of `lengths`
+/// bytes: the fewest that hold the largest (1 to 4, Annex B §B.2).
+fn index_size_bytes(lengths: &[usize]) -> usize {
+    let largest = lengths.iter().copied().max().unwrap_or(0);
+    let largest = u32::try_from(largest).expect("VP9 superframe frame exceeds 4 GiB");
+    (u32::BITS - largest.leading_zeros())
+        .div_ceil(u8::BITS)
+        .max(1) as usize
+}
+
+/// Bytes [`pack_spatial_tu`] adds to a unit of frames of `layer_lengths`
+/// bytes whose last frame ends in `last_byte`: the escape byte of a lone
+/// frame that could be read as a marker (`None`, an ending not yet known,
+/// counts it), or the superframe index (two markers and each size).
+#[must_use]
+pub fn spatial_tu_overhead_bytes(layer_lengths: &[usize], last_byte: Option<u8>) -> usize {
+    match layer_lengths.len() {
+        0 => 0,
+        1 => usize::from(last_byte.is_none_or(looks_like_marker)),
+        frames => 2 + frames * index_size_bytes(layer_lengths),
+    }
 }
 
 /// Inspect a VP9 Profile 0 frame's uncompressed header (`VP9 §6.2`).
@@ -704,6 +726,46 @@ mod tests {
         // Dummy tile payload ending with 0xc9 to exercise 0xc0 marker collision escaping.
         frame.extend_from_slice(&[0x12, 0x34, 0xc9]);
         frame
+    }
+
+    /// The bytes the packer adds to a unit of `frames`.
+    fn packed_overhead(frames: &[Vec<u8>]) -> usize {
+        let mut data: Vec<u8> = frames.concat();
+        let lengths: Vec<usize> = frames.iter().map(Vec::len).collect();
+        let payload = data.len();
+        pack_spatial_tu(&mut data, &lengths);
+        data.len() - payload
+    }
+
+    #[test]
+    fn the_unit_overhead_is_the_packers_exact_byte_count() {
+        let ending = |last: u8, len: usize| {
+            let mut frame = vec![0x11; len];
+            *frame.last_mut().unwrap() = last;
+            frame
+        };
+        // A lone frame: the escape byte only after an ending that looks
+        // like a marker.
+        for last in [0x00, 0xc5, 0xdf, 0xe0, 0x3f] {
+            let frames = [ending(last, 40)];
+            let overhead = spatial_tu_overhead_bytes(&[40], Some(last));
+            assert_eq!(overhead, packed_overhead(&frames), "{last:#x}");
+        }
+        assert_eq!(spatial_tu_overhead_bytes(&[40], None), 1);
+        // Several frames: the index widens at each byte boundary of the
+        // largest frame, whatever the endings.
+        for (lengths, expected) in [
+            ([10, 255], 2 + 2),
+            ([10, 256], 2 + 2 * 2),
+            ([65_535, 3], 2 + 2 * 2),
+            ([65_536, 3], 2 + 2 * 3),
+        ] {
+            let frames: Vec<Vec<u8>> = lengths.iter().map(|&len| ending(0xc0, len)).collect();
+            let overhead = spatial_tu_overhead_bytes(&lengths, Some(0xc0));
+            assert_eq!(overhead, expected, "{lengths:?}");
+            assert_eq!(overhead, packed_overhead(&frames), "{lengths:?}");
+        }
+        assert_eq!(spatial_tu_overhead_bytes(&[], None), 0);
     }
 
     #[test]

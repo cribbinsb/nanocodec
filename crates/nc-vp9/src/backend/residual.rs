@@ -87,7 +87,7 @@ pub(super) struct Vp9Trellis {
 
 impl Vp9Trellis {
     /// Trellis-quantise the levels of `tx_block` (transform type `ty` of
-    /// an inter or intra block, in a key frame or not) from its
+    /// an inter or intra block) from its
     /// `coefficients`, starting from the plain quantiser's `levels` (some
     /// nonzero) and priced with the frame's probabilities and the
     /// neighbours' nonzero contexts as they stand. Returns the new end of
@@ -95,13 +95,7 @@ impl Vp9Trellis {
     fn quantize(
         &mut self,
         dsp: &nc_dsp::Dsp,
-        (fc, contexts, tx_block, inter, key): (
-            &FrameContext,
-            &EntropyContexts,
-            &TxBlock,
-            bool,
-            bool,
-        ),
+        (fc, contexts, tx_block, inter): (&FrameContext, &EntropyContexts, &TxBlock, bool),
         ty: transform::TxType,
         (lambda, coefficients, steps): (f32, &[i16], transform::Steps),
         levels: (&mut [i32], Option<usize>),
@@ -120,11 +114,7 @@ impl Vp9Trellis {
             &mut rates,
             coefficients,
             steps,
-            (
-                lambda,
-                self.settings.states_for(key),
-                self.settings.csf_tilt,
-            ),
+            (lambda, self.settings.max_states, self.settings.csf_tilt),
             levels,
         )
     }
@@ -232,18 +222,11 @@ impl Vp9Backend {
     }
 
     /// The frame's `delta_q_uv` without the engine policy:
-    /// `vp9.chroma_delta_q`, plus the coarse-quantizer extra ramped in by
-    /// `qindex`, moved by the previous frame's luma/chroma error gap
-    /// (AV2's controls; `nc_encoder::chroma_offset`).
-    pub(super) fn own_chroma_delta(&self, qindex: u8) -> i8 {
+    /// `vp9.chroma_delta_q`, moved by the previous frame's luma/chroma
+    /// error gap (AV2's control; `nc_encoder::chroma_offset`).
+    pub(super) fn own_chroma_delta(&self) -> i8 {
         let p = &self.params;
         let delta = p.chroma_delta_q
-            + nc_encoder::coarse_chroma_extra(
-                f32::from(qindex),
-                p.chroma_delta_q_coarse,
-                p.chroma_delta_q_coarse_start,
-                p.chroma_delta_q_coarse_end,
-            )
             + nc_encoder::error_gap_offset(
                 self.grids.chroma_error_ratio,
                 p.chroma_delta_gap_slope,
@@ -252,26 +235,15 @@ impl Vp9Backend {
         (delta.round() as i32).clamp(-CHROMA_DELTA_LIMIT, CHROMA_DELTA_LIMIT) as i8
     }
 
-    /// Chroma's squared-error weight in the residual drop without the
-    /// engine policy: under `vp9.chroma_weight_adapt`, the previous
-    /// frame's `MSE_Y / MSE_C` times the gain (PSNR-YUV's marginal value of
-    /// chroma error is about 4/6 of that ratio), else `vp9.chroma_sse_weight`.
-    fn own_chroma_weight(&self) -> f32 {
-        let gain = self.params.chroma_weight_adapt;
-        match self.grids.chroma_error_ratio.filter(|_| gain > 0.0) {
-            Some(ratio) => nc_encoder::adaptive_error_weight(gain, ratio) as f32,
-            None => self.params.chroma_sse_weight,
-        }
-    }
-
-    /// Whether a chroma control reads the luma/chroma error ratio.
+    /// Whether this frame's luma/chroma error ratio is measured: a chroma
+    /// control reads it and the engine counts the frame among those that
+    /// feed later frames (`PictureUse::feeds_later_frames`).
     pub(super) fn measures_chroma_error_ratio(&self) -> bool {
-        match self.chroma_policy {
-            Some(policy) => policy.reads_error_ratio(),
-            None => {
-                self.params.chroma_delta_gap_slope > 0.0 || self.params.chroma_weight_adapt > 0.0
+        self.picture_use.feeds_later_frames
+            && match self.chroma_policy {
+                Some(policy) => policy.reads_error_ratio(),
+                None => self.params.chroma_delta_gap_slope > 0.0,
             }
-        }
     }
 
     /// SSE of the block's reconstruction and of its saved prediction
@@ -311,8 +283,8 @@ impl Vp9Backend {
     }
 
     /// The squared-error weight of `plane` in the backend's rate-distortion
-    /// decisions: 1 for luma; for chroma `vp9.chroma_sse_weight` (or its
-    /// adaptive form), or the chroma policy's squared step ratio.
+    /// decisions: 1 for luma; for chroma `vp9.chroma_sse_weight`, or the
+    /// chroma policy's squared step ratio.
     pub(super) fn distortion_weight(&self, plane: PlaneIndex) -> f32 {
         match (plane, self.chroma_policy) {
             (PlaneIndex::Y, _) => 1.0,
@@ -327,7 +299,7 @@ impl Vp9Backend {
                     self.grids.chroma_error_ratio,
                 ) as f32
             }
-            (_, None) => self.own_chroma_weight(),
+            (_, None) => self.params.chroma_sse_weight,
         }
     }
 
@@ -710,7 +682,6 @@ impl Vp9Backend {
                             &self.grids.contexts,
                             &tx_block,
                             intra.is_none(),
-                            self.header.key,
                         );
                         trellis.quantize(
                             &self.dsp,
@@ -777,6 +748,13 @@ impl Vp9Backend {
                 &transform::ZERO_LEVELS[..coded.tx.area()]
             };
             let eob = usize::from(coded.eob);
+            // An EOB-0 block has no level to count (a summary skips it).
+            if coded.eob_nonzero {
+                let luma_log2 = (coded.plane == PlaneIndex::Y).then(|| coded.tx.log2());
+                self.trial_summaries.note_block(luma_log2, || {
+                    levels.iter().filter(|&&level| level != 0).count()
+                });
+            }
             let mut coder = coeff::Coder::new(model, &self.context, &mut self.counts);
             coeff::write(&mut self.writer, (levels, eob), model, &mut coder, ctx);
             self.grids
@@ -888,21 +866,34 @@ pub(super) fn copy_block_in(
 ) {
     let mut offset = 0;
     for plane in PlaneIndex::ALL.into_iter().filter(|&p| planes.includes(p)) {
-        let ss = usize::from(plane != PlaneIndex::Y);
-        let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
-        let mut view = picture.plane_mut(plane).view_mut();
-        let mut dst = view
-            .sub_view_mut(x, y, n, n)
-            .expect("block inside the picture");
-        let ds = dst.stride();
-        dsp.block_copies().copy_rect(
-            &packed[offset..offset + n * n],
-            n,
-            dst.data_mut(),
-            ds,
-            (n, n),
-            false,
-        );
-        offset += n * n;
+        let area = plane_area(block, plane);
+        copy_plane_in(dsp, block, plane, &packed[offset..offset + area], picture);
+        offset += area;
     }
+}
+
+/// Samples of `plane` of `block` (4:2:0).
+pub(super) fn plane_area(block: &Block, plane: PlaneIndex) -> usize {
+    let n = block.size() >> usize::from(plane != PlaneIndex::Y);
+    n * n
+}
+
+/// Write the `samples` of `plane` of `block`, tightly packed, into
+/// `picture`.
+pub(super) fn copy_plane_in(
+    dsp: &nc_dsp::Dsp,
+    block: &Block,
+    plane: PlaneIndex,
+    samples: &[u8],
+    picture: &mut Picture,
+) {
+    let ss = usize::from(plane != PlaneIndex::Y);
+    let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
+    let mut view = picture.plane_mut(plane).view_mut();
+    let mut dst = view
+        .sub_view_mut(x, y, n, n)
+        .expect("block inside the picture");
+    let ds = dst.stride();
+    dsp.block_copies()
+        .copy_rect(&samples[..n * n], n, dst.data_mut(), ds, (n, n), false);
 }

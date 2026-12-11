@@ -16,6 +16,10 @@
 //! carries the 1-D gain of the others (`sqrt(n / 2)`), so every type's
 //! coefficients land in the range real streams use.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "kernel test inputs: never an encoder decision"
+)]
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use crate::{CheckReport, rng::Rng};

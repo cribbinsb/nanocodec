@@ -213,3 +213,16 @@ def test_a_run_that_has_gone_no_longer_holds_its_box(world):
     with nc_remote.ensure_box(world):
         assert nc_remote.box_in_use(box)
     assert not nc_remote.box_in_use(box)
+
+
+def test_the_clip_stores_go_to_the_successor_before_it_becomes_current(world, monkeypatch):
+    current_box(world)
+    held = nc_remote.ensure_box(world)
+    world.jobs[OLD] = 1
+    carried = []
+    monkeypatch.setattr(nc_remote, "carry_clips", lambda aws, old, new: carried.append(
+        (old.instance_id, new.instance_id, nc_remote.load_state().instance_id)))
+    reap()
+    new = nc_remote.load_state().instance_id
+    assert carried == [(OLD, new, OLD)]  # from the old box, while it was still current
+    held.__exit__(None, None, None)

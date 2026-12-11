@@ -8,6 +8,7 @@
 //! trim very fine refinement, at starved rates every bit counts for what
 //! changes.
 
+use nc_common::detmath::DetMath;
 /// Bits per pixel of the starved point: 300 kbps at 854x480, 15 fps is
 /// 0.049; 150 kbps at 720p30 is 0.005.
 pub(crate) const STARVED_BPP: f64 = 0.02;
@@ -17,8 +18,8 @@ pub(crate) const GENEROUS_BPP: f64 = 0.15;
 /// `starved` at or below [`STARVED_BPP`], `generous` at or above
 /// [`GENEROUS_BPP`], log-linear between.
 pub(crate) fn interpolate(bpp: f64, starved: f64, generous: f64) -> f64 {
-    let t = ((bpp.max(f64::MIN_POSITIVE) / STARVED_BPP).log2()
-        / (GENEROUS_BPP / STARVED_BPP).log2())
+    let t = ((bpp.max(f64::MIN_POSITIVE) / STARVED_BPP).det_log2()
+        / (GENEROUS_BPP / STARVED_BPP).det_log2())
     .clamp(0., 1.);
     starved * (1. - t) + generous * t
 }

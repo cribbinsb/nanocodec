@@ -118,6 +118,19 @@ pub fn dc_value_of_edges(
     ) as u8
 }
 
+/// [`dc_value_of_edges`] of the `size`-square block at `(x, y)` of a source
+/// plane: the row above where `y > 0`, the column to the left where `x > 0`.
+/// The DC prediction from source neighbours that key-frame planners price
+/// before any reconstruction exists (AV2, HEVC, VP9).
+#[must_use]
+pub fn source_dc_value(plane: &nc_common::SourcePlane<'_>, x: usize, y: usize, size: usize) -> u8 {
+    dc_value_of_edges(
+        (y > 0).then(|| plane.block(x, y - 1, size, 1)),
+        (x > 0).then(|| plane.block(x - 1, y, 1, size)),
+        size,
+    )
+}
+
 /// Average the available edge samples with the square-block rounding.
 #[inline]
 fn rounded_dc(

@@ -30,6 +30,7 @@
 //! solves Yule-Walker equations built from the noise's autocorrelation (one
 //! dot product per offset, no per-sample matrix update).
 
+use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex, PlaneView, SourceFetch};
 
 /// Largest AR lag (AV1 `ar_coeff_lag` is 0 to 3).
@@ -299,10 +300,12 @@ fn with_window<R>(
     let (left, top) = (x0.saturating_sub(1), y0.saturating_sub(1));
     let (right, bottom) = ((x0 + side + 1).min(width), (y0 + side + 1).min(height));
     let shift = u32::from(index.is_subsampled());
-    let area = source.fetch(left << shift..right << shift, top << shift..bottom << shift);
-    let window = area
-        .plane(index)
-        .block(left, top, right - left, bottom - top);
+    let area = source.fetch_plane(
+        index,
+        left << shift..right << shift,
+        top << shift..bottom << shift,
+    );
+    let window = area.block(left, top, right - left, bottom - top);
     f(&window, (x0 - left, y0 - top))
 }
 
@@ -425,7 +428,7 @@ fn kurtosis(values: impl ExactSizeIterator<Item = f64> + Clone) -> f64 {
     let mean = values.clone().sum::<f64>() / count;
     let (mut second, mut fourth) = (0.0, 0.0);
     for v in values {
-        let d2 = (v - mean).powi(2);
+        let d2 = (v - mean).det_powi(2);
         second += d2;
         fourth += d2 * d2;
     }
@@ -452,7 +455,7 @@ fn rms(values: impl ExactSizeIterator<Item = f64> + Clone) -> f64 {
 fn variance(values: impl ExactSizeIterator<Item = f64> + Clone) -> f64 {
     let count = values.len().max(1) as f64;
     let mean = values.clone().sum::<f64>() / count;
-    values.map(|v| (v - mean).powi(2)).sum::<f64>() / count
+    values.map(|v| (v - mean).det_powi(2)).sum::<f64>() / count
 }
 
 /// The variance of the `side` x `side` block `values` (row-major) about its

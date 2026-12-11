@@ -1,34 +1,30 @@
-//! Scheduling spatial temporal units: when keys are due, held and dropped
-//! units, and the unit-drop plan.
+//! Scheduling spatial temporal units: when keys are due, and held and
+//! dropped units.
 
 use crate::backend::{CodecBackend, FrameType};
+use crate::encoder::recon_analysis::slot_pictures;
+use crate::encoder::staging::with_analysis_fetch;
 use crate::encoder::{EncodedFrame, Encoder, FrameMetadata};
 use crate::feedback::ReferencedFrames;
-use crate::hold::LastCoded;
-use crate::rate_control::RateController;
-use crate::spatial::{
-    EnhancementClock, LayerDropFacts, MAX_SPATIAL_LAYERS, SpatialUnitDrop, decide_unit_drop_layers,
-};
+use crate::hold;
 use crate::timeline::FrameTime;
-use nc_common::Picture;
+use nc_analysis::NoTimer;
+use nc_common::RawFrame;
 
 impl<B: CodecBackend> Encoder<B> {
-    /// Whether temporal unit `tu_index` is a key unit: scheduled, requested,
-    /// or every unit of an intra-only backend. A requested key restarts the
-    /// schedule (`key_clock.rs`).
-    pub(super) fn spatial_key_due(&mut self, tu_index: u64) -> bool {
-        let periodic = self.periodic_key(tu_index);
-        let key = self.force_keyframe || !self.backend.supports_inter() || periodic;
-        if key && !periodic {
-            self.key_clock.restart(tu_index, None);
-        }
-        key
+    /// Whether the staged temporal unit (dated `frame_time`) is a key unit:
+    /// scheduled, requested, or every unit of an intra-only backend. A key
+    /// unit is never held or dropped; the schedule records it when coded
+    /// ([`Encoder::key_schedule_coded`]).
+    pub(super) fn spatial_key_due(&self) -> bool {
+        self.force_keyframe || !self.backend.supports_inter() || self.periodic_key()
     }
 
-    pub(super) fn spatial_frames_to_next_key(&self, spatial_id: u8) -> Option<u64> {
+    pub(in crate::encoder) fn spatial_frames_to_next_key(&self, spatial_id: u8) -> Option<u64> {
         let spatial = self.spatial.as_ref()?;
-        let tu = spatial.structure.next_tu_index().saturating_sub(1);
-        let rem_tus = self.frames_to_next_key(tu)?;
+        // Read once the unit is recorded (`key_schedule_coded`): no key
+        // restarts the schedule after that.
+        let rem_tus = self.key_horizon(false)?;
         if spatial_id == 1 && spatial.config.layers == 2 {
             let interval = u64::from(spatial.config.enhancement_interval.max(1));
             Some(rem_tus.div_ceil(interval).max(1))
@@ -41,8 +37,7 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         tu_index: u64,
         scheduled_key: bool,
-        full_src: &Picture,
-        top_written: &mut bool,
+        full_src: RawFrame<'_>,
     ) -> bool {
         let enh_repair = self
             .spatial
@@ -69,97 +64,57 @@ impl<B: CodecBackend> Encoder<B> {
                 spatial.structure.peek_base(false).link()
             }
         };
+        let inter_level = self
+            .plugged_inter_level_of(layer_id)
+            .unwrap_or(self.config.quantizer);
         let steps = {
             let layer = self
                 .spatial
                 .as_ref()
                 .expect("spatial mode")
                 .layer(&self.layer, layer_id);
-            let inter_level = layer
-                .rate_control
-                .as_ref()
-                .and_then(RateController::inter_level)
-                .unwrap_or(self.config.quantizer);
             (
                 self.sample_step(inter_level),
                 self.sample_step(layer.last_quantizer),
             )
         };
         // The stream's buffer as a receiver of every layer sees it.
-        let fullness = self
-            .spatial
-            .as_ref()
-            .and_then(|s| s.combined_rate_control_stats(&self.layer))
-            .map(|stats| stats.buffer_fullness);
+        let fullness = self.plugged_fullness_of(layer_id);
         let (Some(hold), Some(spatial)) = (self.hold.as_mut(), self.spatial.as_mut()) else {
             return false;
         };
-        let Some(analyzer) = spatial
-            .layer_mut(&mut self.layer, layer_id)
-            .analyzer
-            .as_mut()
-        else {
+        let layer = spatial.layer_mut(&mut self.layer, layer_id);
+        let Some(analyzer) = layer.analyzer.as_mut() else {
             return false;
         };
         if analyzer.analysis().is_none() {
             return false;
         }
-        if top_due {
-            analyzer.write_next(full_src);
-            *top_written = true;
-        }
-        analyzer.pre_analyze_next(link);
-        let referenced = analyzer.references_last(link);
-        let analyzer = &*analyzer;
-        let repeat = match (analyzer.next_pre(), analyzer.analysis()) {
-            (Some(next), Some(last)) => hold.repeats(
-                next,
-                LastCoded {
-                    pre: &last.pre,
-                    referenced,
-                    same_source: &|| analyzer.next_repeats_last(),
-                },
-                steps,
-            ),
+        // The top layer reads the caller's frame in place.
+        let frame = layer
+            .input
+            .as_ref()
+            .map_or(full_src, RawFrame::from_picture);
+        let refs = slot_pictures(layer.references.as_ref());
+        with_analysis_fetch(&self.dsp, &mut self.source_buffers, frame, |fetch| {
+            analyzer.pre_analyze_source_against(fetch, link, &refs, &mut NoTimer);
+        });
+        // Only exact repeats: the unit shown is measured against no
+        // reconstruction here (`hold.rs` "Near repeats").
+        let mut probe = hold.luma_probe(steps, false);
+        let luma = match (analyzer.next_pre(), analyzer.analysis()) {
+            (Some(next), Some(last)) => probe.rows(next, Some(last.pre()), 0..next.rows()),
             _ => false,
         };
         // A held repeat may be coded as a refinement (`hold.rs`,
         // "Spare-budget refinement"), as for a single layer.
-        hold.holds(repeat) && !hold.refine_instead(fullness)
+        hold::decide((hold, &self.dsp), frame, (probe, luma), None, fullness)
+            == crate::rate_control::api::HoldVerdict::Held
     }
 
-    pub(super) fn hold_spatial_tu(
-        &mut self,
-        tu_index: u64,
-        timestamp_us: Option<i64>,
-    ) -> EncodedFrame {
-        let time = self.timeline.next(timestamp_us);
-        let spatial = self.spatial.as_mut().expect("spatial mode");
-        let num_layers = spatial.config.layers;
-        let enhancement_interval = spatial.config.enhancement_interval;
-        if let Some(rc) = spatial.layer_mut(&mut self.layer, 0).rate_control.as_mut() {
-            rc.set_frame_interval(time.interval);
-            rc.hold_frame();
-        }
-        if enhancement_interval == 1 {
-            for sid in 1..num_layers {
-                if let Some(rc) = spatial
-                    .layer_mut(&mut self.layer, sid)
-                    .rate_control
-                    .as_mut()
-                {
-                    rc.set_frame_interval(time.interval);
-                    rc.hold_frame();
-                }
-            }
-        } else {
-            spatial
-                .s1_clock
-                .advance(time.interval, spatial.nominal_tu_dt);
-        }
-        if let Some(cbr) = spatial.combined_cbr.as_mut() {
-            cbr.observe_tu(0, time.interval, false);
-        }
+    /// Hold temporal unit `tu_index`, an input dated `time`.
+    pub(super) fn hold_spatial_tu(&mut self, tu_index: u64, time: FrameTime) -> EncodedFrame {
+        self.drain_plugged_queue();
         EncodedFrame {
             data: Vec::new(),
             metadata: FrameMetadata {
@@ -169,115 +124,21 @@ impl<B: CodecBackend> Encoder<B> {
                 timestamp_us: time.timestamp_us,
                 dropped: false,
                 held: true,
+                repeat: false,
                 quantizer: 0,
                 references: ReferencedFrames::NONE,
+                rate_misprediction: None,
+                context_saved: false,
             },
             layers: Vec::new(),
         }
     }
 
-    /// Advance `S1`'s clock by this unit and decide what rate control drops
-    /// from the top down (`S2 -> S1 -> Unit`, [`decide_unit_drop_layers`]).
-    pub(super) fn plan_unit_drop(
-        &mut self,
-        tu_index: u64,
-        scheduled_key: bool,
-        interval: Option<f64>,
-    ) -> (bool, SpatialUnitDrop) {
-        let spatial = self.spatial.as_mut().expect("spatial mode");
-        let num_layers = usize::from(spatial.config.layers);
-        if tu_index > 0 {
-            spatial.s1_clock.advance(interval, spatial.nominal_tu_dt);
-        }
-        let s1_due = spatial.structure.layer_due(1, scheduled_key);
-        let s1_interval = (tu_index > 0)
-            .then(|| {
-                spatial
-                    .s1_clock
-                    .interval(spatial.config.enhancement_interval)
-            })
-            .flatten();
-        if let Some(rc) = spatial.layer_mut(&mut self.layer, 0).rate_control.as_mut() {
-            rc.set_frame_interval(interval);
-        }
-        if let (true, Some(rc)) = (
-            s1_due,
-            spatial.layer_mut(&mut self.layer, 1).rate_control.as_mut(),
-        ) {
-            rc.set_frame_interval(s1_interval);
-        }
-        for sid in 2..spatial.config.layers {
-            if let Some(rc) = spatial
-                .layer_mut(&mut self.layer, sid)
-                .rate_control
-                .as_mut()
-            {
-                rc.set_frame_interval(interval);
-            }
-        }
-
-        let mut due = [false; MAX_SPATIAL_LAYERS];
-        let mut drop_facts = [LayerDropFacts {
-            droppable: false,
-            controller_drop: false,
-            floor_bits: None,
-        }; MAX_SPATIAL_LAYERS];
-        for s in 0..num_layers {
-            let sid = s as u8;
-            due[s] = spatial.structure.layer_due(sid, scheduled_key);
-            let droppable = spatial.structure.layer_is_droppable(sid, false);
-            let protected = spatial.structure.layer_protected_after_next(sid);
-            let rc = spatial.layer(&self.layer, sid).rate_control.as_ref();
-            drop_facts[s] = LayerDropFacts {
-                droppable,
-                controller_drop: rc.is_some_and(|rc| rc.should_drop(protected)),
-                floor_bits: rc.and_then(RateController::smallest_inter_bits),
-            };
-        }
-        let frame_drop = spatial
-            .layer(&self.layer, 0)
-            .rate_control
-            .as_ref()
-            .is_some_and(RateController::frame_drop_enabled);
-        let cbr = spatial.combined_cbr.as_ref();
-        let drop = decide_unit_drop_layers(
-            frame_drop,
-            scheduled_key,
-            &due[..num_layers],
-            &drop_facts[..num_layers],
-            |bits| cbr.is_some_and(|c| c.would_overflow(bits, interval)),
-        );
-        (s1_due, drop)
-    }
-
     /// Skip a whole temporal unit (all upper layers absent or dropped first).
-    pub(super) fn drop_spatial_tu(
-        &mut self,
-        tu_index: u64,
-        time: FrameTime,
-        s1_due: bool,
-    ) -> EncodedFrame {
+    pub(super) fn drop_spatial_tu(&mut self, tu_index: u64, time: FrameTime) -> EncodedFrame {
+        self.note_plugged_drop();
         let spatial = self.spatial.as_mut().expect("spatial mode");
-        let num_layers = spatial.config.layers;
-        if s1_due && spatial.config.enhancement_interval == 1 {
-            for sid in 1..num_layers {
-                if let Some(rc) = spatial
-                    .layer_mut(&mut self.layer, sid)
-                    .rate_control
-                    .as_mut()
-                {
-                    rc.set_frame_interval(time.interval);
-                    rc.drop_frame();
-                }
-            }
-            spatial.s1_clock = EnhancementClock::default();
-        }
-        if let Some(rc) = spatial.layer_mut(&mut self.layer, 0).rate_control.as_mut() {
-            rc.drop_frame();
-        }
-        if let Some(cbr) = spatial.combined_cbr.as_mut() {
-            cbr.observe_tu(0, time.interval, false);
-        }
+        spatial.structure.clear_chosen_pattern();
         let layer = spatial.structure.drop_temporal_unit();
         self.next_index = spatial.structure.next_tu_index();
         EncodedFrame {
@@ -289,8 +150,11 @@ impl<B: CodecBackend> Encoder<B> {
                 timestamp_us: time.timestamp_us,
                 dropped: true,
                 held: false,
+                repeat: false,
                 quantizer: 0,
                 references: ReferencedFrames::NONE,
+                rate_misprediction: None,
+                context_saved: false,
             },
             layers: Vec::new(),
         }

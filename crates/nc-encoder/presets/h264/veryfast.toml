@@ -20,14 +20,10 @@ analysis.hme_range_x = 8
 # Level-1 HME back on (2026-11-21, nceval.train k 0.6, base 9771674cf): L3 J -1.35 %
 # [-2.51, +0.24] n=108, final-check -2.88 % [-3.66, -2.33] n=34, no guard; cycles with
 # window 3 (rejected: marginal L3 +0.46 %) +0.7..+1.4 % (Graviton 3/4, Zen 5).
-analysis.hme_level1 = 1
-# HME skip bound 4 (was 8) and a one-row vertical window (was 0): nceval.train
-# 2026-11-22 (k 0.6, base 292f0b725) both L3 J -3.45 % [-4.00, -2.91] n=108,
-# final-check -3.59 % [-4.09, -3.10] n=39, no guard; marginal window -2.07 / -2.29,
-# skip bound -0.95 / -0.94; cycles both +2.3 / +2.3 / +1.3 % (Graviton 3 / 4, Zen 5).
-analysis.skip_hme_sad_per_pixel = 4
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
+# A one-row vertical window (was 0): nceval.train 2026-11-22 (k 0.6, base 292f0b725),
+# marginal window -2.07 / -2.29 (with the HME skip bound then at 4, since unified below).
 analysis.window_half_width = 2
-analysis.window_half_height = 1
 decision.static_zero_vector = 1
 h264.exact_ranking = 0
 # The bilinear ranking's two best sub-pel finalists re-ranked on the exact 6-tap filter
@@ -43,31 +39,8 @@ decision.exact_finalists = 2
 # -0.1/-0.2% x86 instructions (Veryfast/Faster), not screened
 # (docs/handoff/fast-decision.md).
 decision.codec_subpel_seed_lambdas = 0
-layers.count = 3
+layers.count = 3  # Measured: H.264 flat vs gated, see nc-h264 DEFAULT_PARAMS layers.count (idea-2eb6d961eb08e0c1)
 layers.adaptive = 1
-layers.adaptive_max_camera_motion = 16
-layers.adaptive_max_compensable = 1
-layers.adaptive_max_repeat_share = 0.25
-layers.adaptive_max_static = 0.68
-layers.adaptive_max_camera_jitter = 2
-decision.nonbase_disposable_only = 1
-# Disposable frames keep deblocking (2026-12-02): signalled, so decoders filter, but the encoder
-# runs none of it where nobody reads its reconstruction (the benchmark's timed path,
-# CodecBackend::signals_unseen_filters), so encode work is unchanged (instructions +0.00 %).
-# nceval.quick --local, draw 2026-12-02: veryfast IMPROVES -0.21 [-0.37, -0.07], dJ -0.20 %;
-# faster dJ -0.18 %, stage 1 +0.14 on +1.1 % time with identical instructions (timing noise);
-# fast IMPROVES -0.19 [-0.30, -0.08], dJ -0.19 %. Medium and slower already deblock them.
-nonbase.decision.subpel_half_only = 1
-nonbase.analysis.window_half_width = 1
-nonbase.decision.intra_gate_variance = 1024
-nonbase.h264.inter_zero_luma_scale = 3
-# Disposable frames run their own HME (was 1: the parent's vectors rescaled, which missed
-# motion changes and cost 0.04-0.13 dB on layered streams). nceval.quick --local 2026-12-01
-# (k 0.349, 60 clips): veryfast IMPROVES THE FRONT, dJ -0.78 %, dCPU +1.18 %, score -0.36
-# [upper -0.03]; faster (k 0.285) IMPROVES, dJ -1.33 %, dCPU +1.19 %, score -0.99 [upper -0.41].
-# Fast already pins 0, so the ladder is uniform (off everywhere).
-nonbase.analysis.hme_from_seed = 0
-rate.cadence_scale = 1
 # The Fastest levers; Jetson time each on top of the others (jfps, chart
 # timing clips, 600 kbps rung), J_real alone vs h264-faster (k 0, proxy-4,
 # 60 f: ranking only).
@@ -79,20 +52,8 @@ h264.partition_search = 0
 # L3 (draw 2026-11-19, 108 clips, k 0.6 with that CPU) J -1.31%
 # [-1.88, -0.76] BETTER, quality -2.27%, every class better (bodycam -4.0%,
 # videocall -3.3%, static -1.0%), no guard.
-h264.inter_intra_dc_only = 0
-# Reuse term off: time -2.5%, J -0.2% (static_recovery still passes).
-persist.reuse = 0
-# Inter zero-residual bound 1.25x, as fast and faster (was 2x; 3x before 2026-11-21):
-# 2026-12-01 nceval.quick (draw 2026-12-01, base aa1b33be3, k 0.349) IMPROVES THE FRONT,
-# 60 clips, score mean -0.95, upper bound -0.30; dJ -2.80 %, CPU +3.91 % c8i / +6.30 % c8g
-# (score -1.44 / -0.60). 1.0 (the uniform value) did not pass: upper bound +0.32, CPU
-# +5.78 % c8i / +9.09 % c8g.
-h264.inter_zero_luma_scale = 1.25
-# Zero-vector SADs from pre-analysis (lean-preanalysis, 2026-11-11):
-# Jetson -1.5% cycles, x86 +0.1% instructions; pool levels J_real -0.36%
-# [-0.61, -0.09] (L2+L3, quality +0.2%), no guards; 900-frame single-key
-# static run within 0.1 dB per third.
-analysis.zero_sads_from_pre = 1
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
+
 # H.264 Faster's jointly tuned decision values (2026-11-12), screened for this
 # preset on 2026-11-14 (equal-CPU study h264-fastest-eq-2026-11-14, trial #4):
 # mode-decision lambda 0.775, intra gate 25.2 (was 50.4), the refinement skip
@@ -103,13 +64,17 @@ decision.skip_no_refine_lambdas = 0.105
 # The one-position SAD exit at faster's 1.3333334 (was 0.667, below faster's: a checkerboard
 # along the ladder). nceval.quick --unify, draw 2026-11-30, 62 clips, c8i / c8g: mean +0.07
 # (upper +0.18 under the +0.3 allowance), dJ +0.13 %, dCPU -0.20 / -0.15 %, no worst-clip flag.
-analysis.one_position_sad_per_pixel = 1.3333334
+analysis.one_position_sad_per_pixel = 0.8333334
 decision.static_skip_chroma_scale = 1.56
 # Intra modes by coded cost (Default since 2026-11-13, study
 # h264-default-arms-2026-11-13) stay off here: pinned, byte-identical.
 h264.intra_rd = 0
 # Default dropped its motion-search shortcuts (2026-11-14, fixed-qp program); this preset keeps them.
-analysis.static_sad_per_pixel = 1
+analysis.static_sad_per_pixel = 0.5
+# The HME skip gate at the engine's 1.5, as faster and fast and every other codec's fast rungs
+# (was 3.5; gate-candidates 2026-12-03, nceval.quick --unify, draw 2026-12-03, c8i, 63 clips:
+# mean -0.52, upper +0.01; dJ -0.71 %, dCPU +0.44 %; whole pool 171 clips dJ -0.61 %).
+analysis.skip_hme_sad_per_pixel = 1.5
 # H.264 Default's fixed-QP profile (2026-11-15) stays off here: pinned, byte-identical.
 rate.fixed_qp_profile = 0
 # The Default's split search without the uniform-vector exit (2026-11-15),
@@ -175,13 +140,11 @@ decision.subpel_seed_shift_zero_mv = 0
 # The engine's uniform first key (docs/handoff/key-frame-size.md) does not pay at veryfast: its
 # stage-1 end-rung check (2026-11-30, 15 clips, c8i / c8g, the landed build against the one
 # before) scored +0.83 / +0.82 (dJ +0.66 %, dCPU +0.46 / +0.43 %), over the +0.3 key-size
-# allowance. This rung keeps its earlier first key: no frame cap and no refinement, the codec's
-# earlier prior.
+# allowance. This rung keeps its earlier first key: no frame cap and no refinement.
 rate.key_cap_frames_first = 0
 rate.first_key_keep_loan = 0
-rate.first_key_cold_learn_damp = 0
+rate.first_key_error_damp = 0
 rate.first_key_refine_qp = 0
-rate.first_key_bits_per_pixel = 0.0738
 
 # The I_NxN gates are the shared λ-scaled gate every rung takes (DEFAULT_PARAMS
 # decision.intra_split_lambdas 0.651; the fixed SATD gate pins it made inert went with it), with
@@ -205,19 +168,57 @@ rate.first_key_bits_per_pixel = 0.0738
 # rung's -0.77 / -0.76 on both chips. The rungs differ in their intra RD: faster and fast code
 # with h264.intra_rd 1 (medium 2, this rung 0), and there the same switches bought no J in the
 # stream; why the level-1 RD alone loses the gain was not measured.
-key.h264.intra_rd_candidates = 1
-key.h264.intra4x4_all_modes = 1
-key.h264.intra8x8_all_modes = 1
+# (key.h264.intra_rd_candidates, key.h264.intra4x4_all_modes, key.h264.intra8x8_all_modes:
+# inherited since 2026-12-03, no pin.)
 decision.intra_split_key_scale = 0.7
-key.h264.deblock_alpha_offset = -2
-key.h264.deblock_beta_offset = -2
-# Frame-level scalars from every 4th superblock row (analysis.frame_sample_rows; the up-front
-# pass of a row-pipelined analysis). Local screen 2026-12-01 (draw 2026-12-01, 60 clips, PC):
-# IMPROVES, dJ -0.27 %, dCPU -1.49 %, score -0.79 [-1.49, -0.11]; instructions -2.46 % on the
-# callgrind subset. Screened at this rung only (the fast end of a CPU-saving lever); the other
-# rungs keep the whole frame until screened.
-analysis.frame_sample_rows = 4
 # The per-quadrant motion search (H.264 Default and slower rungs, 2026-12-02)
 # stays off until this rung is screened (docs/handoff/hierarchical-p.md
 # "Quadrant search").
 analysis.quadrant_min_sad_per_pixel = 0
+
+# analysis.predict (on from medium to the slowest rung) is pinned off here until this rung
+# is screened: at veryfast its full-pel windows are too small for it to save instructions
+# (frame_cost 2026-12-03, docs/handoff/fast-analysis.md "Predictive search").
+analysis.predict = 0
+
+# The skip test before the plan (decision.early_skip, the codec default) is on from veryfast
+# to slow, with medium's rate.cadence_scale (1.4), the first-key prior of the retired source-change size model (0) and
+# h264.inter_zero_luma_scale (1.0) inherited (uniform settings): with fast's earlier values
+# (1.0, 0.072, 1.25) early accepts on a near-static clip left the reconstruction stale and
+# the controller re-spent the saved bits on one cadence-boost frame (pool_meva_hospital_g301
+# dJ +5.78 %; each value alone at medium's removes part, all three remove it: -0.84 %).
+# Fast loops 2026-12-04 (16 clips, instructions, early_skip and the three values against
+# the earlier rung): veryfast -3.36 [-7.16, -0.32], faster -2.59 [-5.50, -0.29], fast -2.56
+# [-4.74, -0.81]. c8i screen 2026-12-04 (63 clips, main 4e98c8b89, early skip and the three
+# values against this rung as shipped): IMPROVES THE FRONT, dJ -1.72 %, dCPU -2.62 %, score -2.63 [-4.10, -1.31] (adoption
+# mean -2.48, upper bound -1.34; hard check -2.82).
+# Attribution (fast loops): the three values alone bring the quality (dJ -0.2 to -1.7 %, CPU
+# +0.6 to +0.9 %), early skip alone the CPU (instructions -5 to -7 %); neither passes alone.
+# Known cost: the dark slow-motion call (vc1k ..._darklight_720x1280_30_3684123115, a
+# flat-curve clip) loses +3.7 to +5.1 % J from rate.cadence_scale 1.4, the reason for the old
+# pin ("lost here on worst-1% windows"): accepted for the 63-clip gain and the uniform value.
+
+# The refined static fast path (decision.refined_skip) is off here, as at every rung and codec
+# (owner, 2026-12-05): it was switched on at this one rung alone, which the owner rejected: a shared
+# mechanism lands for every codec and preset or on a real monotone segment, never at one point.
+# Measured here while it was on: timed local screen dJ -0.24 %, dCPU -0.73 %, score -0.49
+# [-0.95, -0.03]; history curve check -0.73 [-1.22, -0.31] (docs/handoff/static-fast-path.md).
+
+# Light superblocks (`effort_class.rs`), one rule for every codec (uniform settings, owner
+# order 2026-12-09): on non-base frames every superblock takes the light settings below, from
+# veryfast up to fast. They were AV1 veryfast/faster, AV2 faster and HEVC fast's own
+# (each with its own values and fractions); the shared values are those most of them set.
+effort.regular_fraction = 0
+effort.light_nonbase_only = 1
+light.decision.refine_cheap_vector = 0
+light.decision.seed_refine_ratio = 0
+light.decision.codec_fullpel_probe = 0
+light.planner.depth_removal_min_quantizer = 0
+
+# Cheap non-base frames, one rule for every codec (uniform settings, owner order 2026-12-09):
+# half-sample vectors, the narrow search window and no intra trial below the variance gate,
+# from veryfast up to fast (H.264's veryfast..fast set, adopted 2026-12-02 on 62 clips; VP9
+# veryfast's window).
+nonbase.decision.subpel_half_only = 1
+nonbase.analysis.window_half_width = 1
+nonbase.decision.intra_gate_variance = 1024

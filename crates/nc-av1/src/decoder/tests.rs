@@ -7,6 +7,10 @@ use nc_encoder::{
     BlockDecision, Codec, CodecBackend, Encoder, EncoderConfig, FramePlan, FrameRate, FrameType,
     ParamOverrides, PredictionMode,
 };
+
+mod lent_errors;
+mod refresh_loss;
+
 fn config(width: usize, height: usize, quantizer: u32, block_log2: u8) -> EncoderConfig {
     EncoderConfig {
         codec: Codec::Av1,
@@ -72,6 +76,32 @@ fn overlay_packets(settings: &[(&str, f32)], frames: usize) -> Vec<Vec<u8>> {
     for &(name, value) in settings {
         cfg.params.set(name, value);
     }
+    packets(cfg, frames)
+        .into_iter()
+        .map(|packet| packet.data)
+        .collect()
+}
+/// Packets of `frames` frames of a fixed two-layer (L1T2) stream coded with
+/// `settings`, each checked against our decoder: its T1 frames are the
+/// disposable, non-base ones (`frame_role.rs`).
+fn layered_packets(settings: &[(&str, f32)], frames: usize) -> Vec<nc_encoder::EncodedFrame> {
+    let mut cfg = config(256, 128, 160, 4);
+    cfg.intra_period = 300;
+    cfg.temporal_layers = 2;
+    cfg.params.set("layers.adaptive", 0.0);
+    // The chroma policy's error gap reads the previous frame's plane
+    // errors, a disposable frame's included: off, so only the overlay differs.
+    cfg.params.set("chroma.gap_slope", 0.0);
+    // Layer propagation reads every coded frame's reuse, the disposable
+    // frames' included: off for the same reason.
+    cfg.params.set("layers.propagation", 0.0);
+    for &(name, value) in settings {
+        cfg.params.set(name, value);
+    }
+    packets(cfg, frames)
+}
+/// `frames` frames coded with `cfg`, each checked against our decoder.
+fn packets(cfg: EncoderConfig, frames: usize) -> Vec<nc_encoder::EncodedFrame> {
     let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
     let mut decoder = Decoder::new();
     (0..frames)
@@ -81,67 +111,33 @@ fn overlay_packets(settings: &[(&str, f32)], frames: usize) -> Vec<Vec<u8>> {
                 &decoder.decode(&packet.data).unwrap(),
                 encoder.reconstruction(),
             );
-            packet.data
+            packet
         })
         .collect()
 }
 #[test]
-fn nonbase_overlay_changes_only_nonbase_frames() {
+fn nonbase_overlay_changes_only_disposable_frames() {
     const FRAMES: usize = 6;
-    let plain = overlay_packets(&[], FRAMES);
+    let data = |settings: &[(&str, f32)]| -> Vec<Vec<u8>> {
+        layered_packets(settings, FRAMES)
+            .into_iter()
+            .map(|packet| packet.data)
+            .collect()
+    };
+    let plain = layered_packets(&[], FRAMES);
     // Non-base values equal to the ordinary ones change nothing.
-    let same = overlay_packets(
-        &[
-            ("nonbase.av1.loop_filter", 1.0),
-            ("nonbase.decision.max_cheap_vectors", 16.0),
-        ],
-        FRAMES,
-    );
-    assert_eq!(plain, same);
-    let cheap = overlay_packets(
+    let same = data(&[
+        ("nonbase.av1.loop_filter", 1.0),
+        ("nonbase.decision.max_cheap_vectors", 16.0),
+    ]);
+    assert!(plain.iter().map(|p| &p.data).eq(same.iter()));
+    let cheap = layered_packets(
         &[
             ("nonbase.av1.loop_filter", 0.0),
             ("nonbase.decision.max_cheap_vectors", 1.0),
         ],
         FRAMES,
     );
-    // Frame 0 is key and base; frame 1 is the first non-base frame.
-    assert_eq!(plain[0], cheap[0]);
-    assert_ne!(plain[1], cheap[1]);
-}
-#[test]
-fn disposable_only_overlay_leaves_referenced_frames_unchanged() {
-    const FRAMES: usize = 6;
-    let layered = |settings: &[(&str, f32)]| {
-        let mut cfg = config(256, 128, 160, 4);
-        cfg.intra_period = 300;
-        cfg.temporal_layers = 2;
-        cfg.params.set("layers.adaptive", 0.0);
-        // The chroma policy's error gap reads the previous frame's plane
-        // errors, a disposable frame's included: off, so only the overlay differs.
-        cfg.params.set("chroma.gap_slope", 0.0);
-        for &(name, value) in settings {
-            cfg.params.set(name, value);
-        }
-        let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
-        let mut decoder = Decoder::new();
-        (0..FRAMES)
-            .map(|frame| {
-                let packet = encoder.encode(&source(256, 128, frame));
-                assert_picture(
-                    &decoder.decode(&packet.data).unwrap(),
-                    encoder.reconstruction(),
-                );
-                packet
-            })
-            .collect::<Vec<_>>()
-    };
-    let plain = layered(&[]);
-    let cheap = layered(&[
-        ("decision.nonbase_disposable_only", 1.0),
-        ("nonbase.av1.loop_filter", 0.0),
-        ("nonbase.decision.max_cheap_vectors", 1.0),
-    ]);
     // T0 frames reference only T0 frames, and only the disposable T1
     // frames run the cheap settings.
     for (a, b) in plain.iter().zip(&cheap) {
@@ -151,13 +147,71 @@ fn disposable_only_overlay_leaves_referenced_frames_unchanged() {
 #[test]
 fn frames_without_cdf_adaptation_decode() {
     const FRAMES: usize = 6;
-    let adapted = overlay_packets(&[], FRAMES);
-    // Every frame, key frames included, and non-base frames only.
-    let frozen = overlay_packets(&[("av1.cdf_update", 0.0)], FRAMES);
-    let nonbase = overlay_packets(&[("nonbase.av1.cdf_update", 0.0)], FRAMES);
+    let data = |settings: &[(&str, f32)]| -> Vec<Vec<u8>> {
+        layered_packets(settings, FRAMES)
+            .into_iter()
+            .map(|packet| packet.data)
+            .collect()
+    };
+    let adapted = data(&[]);
+    // Every frame, key frames included, and non-base (T1) frames only.
+    let frozen = data(&[("av1.cdf_update", 0.0)]);
+    let nonbase = data(&[("nonbase.av1.cdf_update", 0.0)]);
     assert_ne!(adapted[0], frozen[0]);
     assert_eq!(adapted[0], nonbase[0]);
     assert_ne!(adapted[1], nonbase[1]);
+}
+/// A sequence-header tool takes no key or non-base value: with the frame
+/// parameters a denylist, `key.av1.keyframe_filter_intra` 1 over 0 (or a
+/// non-base 0 over 1) wrote a sequence header that disagreed with the
+/// intra blocks of other frames (aomdec and dav1d: corrupt frame).
+#[test]
+fn sequence_tools_take_no_frame_values() {
+    for settings in [
+        [
+            ("av1.keyframe_filter_intra", 0.0),
+            ("key.av1.keyframe_filter_intra", 1.0),
+        ],
+        [
+            ("av1.keyframe_filter_intra", 1.0),
+            ("nonbase.av1.keyframe_filter_intra", 0.0),
+        ],
+        [("av1.delta_q_res", 2.0), ("nonbase.av1.delta_q_res", 0.0)],
+    ] {
+        let mut cfg = config(64, 64, 160, 4);
+        for (name, value) in settings {
+            cfg.params.set(name, value);
+        }
+        assert!(
+            matches!(
+                Encoder::<Av1Backend>::new(cfg),
+                Err(nc_encoder::ConfigError::Param(
+                    nc_encoder::ParamError::NotPerFrame(_)
+                ))
+            ),
+            "{settings:?}"
+        );
+    }
+}
+/// A tool a sequence-header flag gates takes effect on the non-base (T1)
+/// frames whose value switches it on over a stream value that has it off:
+/// the flag follows every frame's value. Before, the non-base value was
+/// silently ignored (the streams were identical).
+#[test]
+fn gated_tools_switch_on_per_frame() {
+    const FRAMES: usize = 6;
+    let data = |settings: &[(&str, f32)]| -> Vec<Vec<u8>> {
+        layered_packets(settings, FRAMES)
+            .into_iter()
+            .map(|packet| packet.data)
+            .collect()
+    };
+    for name in ["av1.restoration", "av1.local_warp"] {
+        let off = data(&[(name, 0.0)]);
+        let nonbase = format!("nonbase.{name}");
+        let on = data(&[(name, 0.0), (&nonbase, 1.0)]);
+        assert_ne!(off, on, "{name}");
+    }
 }
 #[test]
 fn nonbase_base_period_is_rejected() {
@@ -950,7 +1004,7 @@ fn superblock_quantizer_deltas_roundtrip_at(delta_q_res: u8) {
     cfg.params.set("av1.cdef_per_superblock", 0.0);
     cfg.params.set("av1.delta_q_res", f32::from(delta_q_res));
     let mut encoder = Av1Backend::new(&cfg).unwrap();
-    encoder.enable_block_qp();
+    encoder.set_block_qp(true);
     let mut decoder = Decoder::new();
     let mut previous: Option<Picture> = None;
     let offsets: [[i16; 2]; 4] = [[-40, 2], [0, -1], [100, -200], [-3, 3]];
@@ -1339,4 +1393,69 @@ fn quantizer_matrix_round_trips_exact_with_and_without_trellis() {
             }
         }
     }
+}
+
+/// One plane of `a` equals `b`'s.
+fn plane_equal(a: &Picture, b: &Picture, plane: PlaneIndex) -> bool {
+    let (a, b) = (a.plane(plane).view(), b.plane(plane).view());
+    (0..a.height()).all(|y| a.row(y) == b.row(y))
+}
+
+/// A smooth ramp moving by three samples a frame: coarse steps leave block
+/// edges the deblocking filters (a busy pattern's edges exceed its limits).
+fn ramp(width: usize, height: usize, frame: usize) -> Picture {
+    let mut picture = Picture::new(width, height, 0).unwrap();
+    for plane in PlaneIndex::ALL {
+        let mut view = picture.plane_mut(plane).view_mut();
+        for row in 0..view.height() {
+            for (col, sample) in view.row_mut(row).iter_mut().enumerate() {
+                *sample = (32 + (col + 3 * frame) + row + plane as usize * 40).min(255) as u8;
+            }
+        }
+    }
+    picture
+}
+
+/// A caller that does not read the reconstruction gets the same stream as
+/// one that does (`Encoder::set_reconstruction_read`). Every picture it
+/// reads, and every referenced picture, is the decoder's output. A
+/// disposable picture reuses the last CDEF search (`CdefEffort::Reuse`), so
+/// where nothing reads it (no chroma feedback measures a disposable
+/// picture, `PictureUse::feeds_later_frames`) the encoder runs none of its filters
+/// (`FilterWork::SignalledOnly`): its copy is the unfiltered picture.
+#[test]
+fn unread_disposable_pictures_run_no_filters() {
+    let coded = |read: bool| {
+        let mut settings = config(128, 64, 230, 4);
+        settings.intra_period = 300;
+        settings.temporal_layers = 2;
+        settings.params.set("layers.adaptive", 0.0);
+        let mut encoder = Encoder::<Av1Backend>::new(settings).unwrap();
+        encoder.set_reconstruction_read(read);
+        let mut decoder = Decoder::new();
+        (0..12)
+            .map(|frame| {
+                let packet = encoder.encode(&ramp(128, 64, frame));
+                let decoded = decoder.decode(&packet.data).unwrap();
+                let recon = encoder.reconstruction().clone();
+                (packet, recon, decoded)
+            })
+            .collect::<Vec<_>>()
+    };
+    let read = coded(true);
+    let unread = coded(false);
+    let mut left_unfiltered = 0;
+    for ((a, a_recon, a_decoded), (b, b_recon, b_decoded)) in read.iter().zip(&unread) {
+        assert_eq!(a.data, b.data, "frame {}", a.metadata.index);
+        assert_picture(a_decoded, a_recon);
+        if b.metadata.temporal_layer == 0 {
+            assert_picture(b_decoded, b_recon);
+        } else {
+            left_unfiltered += usize::from(!plane_equal(b_recon, b_decoded, PlaneIndex::Y));
+        }
+    }
+    assert!(
+        left_unfiltered > 0,
+        "every unread disposable picture was filtered"
+    );
 }

@@ -16,6 +16,7 @@
 //! predict only the few likeliest directions.
 
 use nc_common::PlaneView;
+use nc_common::detmath::DetMath;
 use nc_dsp::intra_prediction::IntraMode;
 
 /// The intra modes a block's search costs.
@@ -244,7 +245,7 @@ impl FlatGate {
         prediction_settles(
             sse,
             pixels,
-            self.sse_per_pixel * self.size_scale.powi(doublings),
+            self.sse_per_pixel * self.size_scale.det_powi(doublings),
         )
     }
 }
@@ -305,7 +306,7 @@ impl LevelRateModel {
         let [sum, nonzero, eob, coded] = self.weights[index];
         let estimate = sum * stats.level_sum as f32
             + nonzero * stats.nonzero as f32
-            + eob * ((stats.eob + 1) as f32).log2()
+            + eob * ((stats.eob + 1) as f32).det_log2()
             + coded;
         estimate.max(1.0)
     }

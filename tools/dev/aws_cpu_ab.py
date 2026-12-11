@@ -10,6 +10,7 @@
     python3 tools/dev/aws_cpu_ab.py --plan PAIRS.json ...     # several pairs in one run
     python3 tools/dev/aws_cpu_ab.py summarize --runs DIR [--json OUT]
     python3 tools/dev/aws_cpu_ab.py prebuild COMMIT    # its aarch64 gate build, ahead
+    python3 tools/dev/aws_cpu_ab.py prebuild --screen COMMIT  # its x86_64 release (screen) build
 
 The CPU targets are the benchmark's timing machines (BP-3.10, docs/benchmark-procedure.md
 section 2; tools/dev/cpu_ab_shard.py TARGETS): c8i.2xlarge (Granite Rapids) and c8g.2xlarge
@@ -45,12 +46,16 @@ retries stay on spot unless `--retry-on-demand`), a budget cap and a hard lifeti
 ledger written. Clips are cut to `--frames`, zstd-compressed (cached in CLIP_CACHE),
 uploaded and deleted with the box.
 
+Conditions. Every encode runs the benchmark's conditions for its rate mode
+(nceval.fairness.own_mode: strict 1 s buffer, peak at the target, held frames coded as
+skips, first-key lookahead off), as the screens and the benchmark code ours. Before
+2026-12-10 it coded `--bitrate` alone (a configuration the benchmark never runs).
+
 Key shares. `--key-shares` measures every pair at each key share of the acceptance
 screens (eval/nceval/key_shares.py: a key every 150 frames on 600, every 300 on 900,
 from frame 0), in the rate mode given (CBR by default, as the screens' quality), on
 KEY_SHARE_CLIPS (the long clips with 900 frames); each pair becomes `<pair>@k<period>`
-and the summary prints, per rung and target, the `--dcpu 150=X,300=Y` that
-nceval.quick, nceval.train and nceval.screen take.
+and the summary prints, per rung and target, the `--dcpu 150=X,300=Y` of each key share.
 """
 
 from __future__ import annotations
@@ -77,9 +82,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import say  # noqa: E402
 from cpu_ab_shard import (DONE_FILE, BOX_BUDGET_USD, DEFAULT_TARGETS, MAX_RUN_VCPUS, TARGET_VCPUS, TARGETS,  # noqa: E402
                           box_command, prepare_command)
-from nceval import decision_cpu, heartbeat, key_shares, retention  # noqa: E402
-from nceval.clipframes import ClipFrames  # noqa: E402
-from nceval.clips import Clip  # noqa: E402
+from nceval import fairness, heartbeat, key_shares, retention  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
@@ -174,13 +177,21 @@ class Pair:
     rungs: tuple[str, ...]  # codec:preset
     clips: tuple[str, ...]
     frames: int
-    rate: tuple[str, ...]  # ("--bitrate", "600") or ("--qp", "32")
+    #: Our rate (or quantizer) and the benchmark's conditions (nceval.fairness.own_mode).
+    rate: tuple[str, ...]
     #: A key every this many frames (a key share); None: the encoder's default.
     intra_period: int | None = None
 
 
+def rate_flags(kbps: int | None, qp: int | None) -> tuple[str, ...]:
+    """Our rate (or quantizer) with the benchmark's conditions, as the screens and the
+    benchmark code ours (CLAUDE.md "Dev conditions match the benchmark's"): the CPU of a
+    configuration the benchmark runs, strict re-codes, held frames and all."""
+    return tuple(fairness.own_mode(kbps, qp, fairness.conditions()))
+
+
 def pairs_from_args(args) -> list[Pair]:
-    rate = ("--qp", str(args.qp)) if args.qp is not None else ("--bitrate", str(args.bitrate))
+    rate = rate_flags(None, args.qp) if args.qp is not None else rate_flags(args.bitrate, None)
     if args.plan:
         pairs = [pair_from_json(entry, args, rate) for entry in json.loads(args.plan.read_text())]
     elif not (args.base and args.cand and args.rungs):
@@ -204,9 +215,9 @@ def pair_from_json(entry: dict, args, rate: tuple[str, ...]) -> Pair:
     "job_args" (Side)}, "cand": {...}, "rungs",
     optional "clips", "frames", "bitrate" / "qp"} (missing fields: the command line's)."""
     if "qp" in entry:
-        rate = ("--qp", str(entry["qp"]))
+        rate = rate_flags(None, int(entry["qp"]))
     elif "bitrate" in entry:
-        rate = ("--bitrate", str(entry["bitrate"]))
+        rate = rate_flags(int(entry["bitrate"]), None)
     side = lambda s: Side(s["build"], tuple(s.get("params", ())), s.get("inputs"),
                           tuple(s.get("job_args", ())))
     return Pair(entry["name"], side(entry["base"]), side(entry["cand"]),
@@ -264,53 +275,6 @@ def jobs_for(pairs: list[Pair], clips: dict[str, dict]) -> list[dict]:
                 jobs.append({"id": f"{pair.name}|{rung}|{name}", "variants": variants,
                              **({"inputs": inputs} if inputs else {})})
     return jobs
-
-
-def decision_jobs(plan: dict) -> list[dict]:
-    """The box jobs of a --decision-plan (nceval.decision_cpu): each decision's own
-    commands, the binary, clip and stream filled in, each side's arguments appended; the
-    pair is `<decision>@<group>` (decision_cpu.GROUP_MARK), one per protocol group."""
-    jobs = []
-    for decision in plan["decisions"]:
-        rung = f"{decision['codec']}:{decision['rung']}"
-        for record in decision["jobs"]:
-            job = decision_cpu.CpuJob.from_record(record)
-            pair = f"{decision['name']}{decision_cpu.GROUP_MARK}{job.group}"
-            clip = f"clips/{decision_clip_file(job)}"
-            variants = {}
-            for side in ("base", "cand"):
-                this = decision[side]
-                fill = {decision_cpu.BIN: f"bin/{build_key(this['build'])}/nanocodec",
-                        decision_cpu.INPUT: clip, decision_cpu.OUTPUT: "/dev/null"}
-                variants[side] = [*(fill.get(a, a) for a in job.argv), *this["extra"]]
-            jobs.append({"id": f"{pair}|{rung}|{job.clip}-{job.kbps}k", "variants": variants})
-    return jobs
-
-
-def decision_clip_file(job: "decision_cpu.CpuJob") -> str:
-    return f"{job.clip}-s{job.start_frame}-{job.frames}f.yuv"
-
-
-def decision_clips(plan: dict, leases: ClipLeases | None = None) -> dict[str, Path]:
-    """{clip file: its compressed frames} for every job of a --decision-plan."""
-    files = {}
-    for decision in plan["decisions"]:
-        for record in decision["jobs"]:
-            job = decision_cpu.CpuJob.from_record(record)
-            source = decision["clips"][job.clip]
-            files[decision_clip_file(job)] = cached_frames(
-                Clip(**{**source, "yuv": Path(source["yuv"])}, start_frame=job.start_frame),
-                job.frames, decision_clip_file(job), leases)
-    return files
-
-
-def decisions_record(plan: dict) -> dict:
-    """The summary's record of what each decision measured (decision_cpu.charge reads it)."""
-    return {d["name"]: {"digest": d["digest"], "rotation": d["rotation"], "codec": d["codec"],
-                        "rung": d["rung"], "base": d["base"], "cand": d["cand"],
-                        "groups": sorted({decision_cpu.CpuJob.from_record(j).group
-                                          for j in d["jobs"]})}
-            for d in plan["decisions"]}
 
 
 def input_of(job: dict) -> str:
@@ -484,7 +448,8 @@ def built(home: Path, commit: str) -> bool:
 
 @contextmanager
 def build_dir(machine: str):
-    """One of the BUILD_DIRS build-box job names (each its own target directory there)
+    """One of the BUILD_DIRS build-box job names (each its own target directory there,
+    `--tree`)
     for `machine`, held while its build runs; waits, saying so, when all are busy."""
     locks = [(BUILD_CACHE / f"{machine}-dir{k}.lock").open("a+") for k in range(BUILD_DIRS)]
     try:
@@ -537,7 +502,8 @@ def build_on_box(commit: str, machine: str, name: str, binary: Path,
         what = f"building {commit[:12]} for {machine} ({profile}) on the build box ({name})"
         say(what)
         heartbeat.current().waiting(what, BUILD_EXPECTED_S)
-        run_watched([str(NC_REMOTE), "run", "--name", name,
+        # --tree: each build is a fresh worktree; the warm target is the name's
+        run_watched([str(NC_REMOTE), "run", "--name", name, "--tree", name,
                      "--expect-minutes", str(BUILD_EXPECTED_S / 60), "--fetch", path,
                      "--fetch-to", str(fetched), "--", build_command(machine, profile)],
                     what, BUILD_TIMEOUT_S, cwd=tree)
@@ -675,23 +641,6 @@ def cached_clip(clip: dict, frames: int, leases: ClipLeases | None = None) -> Pa
         raise SystemExit(f"{source} has fewer than {frames} frames")
     with source.open("rb") as raw:
         return compressed(raw.read(frames * frame_bytes), out)
-
-
-def cached_frames(clip: Clip, frames: int, file: str, leases: ClipLeases | None = None) -> Path:
-    """`frames` frames of a decision's clip from its start frame, as its quality encodes
-    read them (nceval.clipframes: raw or decoded), zstd-compressed, made once (leased)."""
-    out = CLIP_CACHE / f"{file}.zst"
-    if leases is not None:
-        leases.take(out)
-    if out.is_file():
-        out.touch()
-        return out
-    with ClipFrames(clip, frames, CLIP_CACHE / "decode") as served:
-        with Path(served.reader()).open("rb") as frames_in:
-            data = frames_in.read(frames * clip.frame_bytes)
-    if len(data) != frames * clip.frame_bytes:
-        raise SystemExit(f"{clip.name}: fewer than {frames} frames from {clip.start_frame}")
-    return compressed(data, out)
 
 
 def compressed(data: bytes, out: Path) -> Path:
@@ -978,20 +927,14 @@ def main_ab(args) -> None:
         args.clips = ",".join(KEY_SHARE_CLIPS)
         args.clipset = args.clipset or KEY_SHARE_CLIPSET
     with ClipLeases() as leases:  # this run's cut clips go at its end
-        if args.decision_plan:
-            plan = json.loads(args.decision_plan.read_text())
-            jobs, clip_files = decision_jobs(plan), decision_clips(plan, leases)
-            builds = sorted({d[s]["build"] for d in plan["decisions"] for s in ("base", "cand")})
-            described = {"decision_plan": str(args.decision_plan), **plan}
-        else:
-            args.clips = args.clips or ",".join(DEFAULT_CLIPS)
-            pairs = pairs_from_args(args)
-            clips = load_clips({c for p in pairs for c in p.clips}, args.clipset)
-            jobs = jobs_for(pairs, clips)
-            clip_files = {clip_file(n, p.frames): cached_clip(clips[n], p.frames, leases)
-                          for p in pairs for n in p.clips}
-            builds = sorted({side.build for p in pairs for side in (p.base, p.cand)})
-            described = {"pairs": [dataclasses.asdict(p) for p in pairs]}
+        args.clips = args.clips or ",".join(DEFAULT_CLIPS)
+        pairs = pairs_from_args(args)
+        clips = load_clips({c for p in pairs for c in p.clips}, args.clipset)
+        jobs = jobs_for(pairs, clips)
+        clip_files = {clip_file(n, p.frames): cached_clip(clips[n], p.frames, leases)
+                      for p in pairs for n in p.clips}
+        builds = sorted({side.build for p in pairs for side in (p.base, p.cand)})
+        described = {"pairs": [dataclasses.asdict(p) for p in pairs]}
         spot_vcpus = TARGET_VCPUS * args.boxes * sum(not TARGETS[t].on_demand for t in targets)
         if spot_vcpus > MAX_RUN_VCPUS and not args.on_demand:
             raise SystemExit(f"{spot_vcpus} spot vCPUs asked for, over the run cap {MAX_RUN_VCPUS} "
@@ -1025,8 +968,6 @@ def main_ab(args) -> None:
             shutil.rmtree(run_dir / "stage", ignore_errors=True)
         summary = summarize(run_dir)
         summary["failed_shards"] = failed
-        if args.decision_plan:
-            summary["decisions"] = decisions_record(plan)
         (args.json or run_dir / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
         print_summary(summary)
         if failed:
@@ -1043,9 +984,23 @@ def prebuild(commit: str) -> Path:
     return release_build(resolve_commit(commit), "aarch64", STREAMS_PROFILE)
 
 
+def prebuild_screen(commit: str) -> Path:
+    """`commit`'s x86_64 release build, the one a timed screen (nceval.quick, devscreen:
+    c8i, and the local screen) times, made ahead of need under the name the screen will
+    ask for (its canonical commit, build_cache.canonical). land.sh starts it after a
+    landing that changes the build, so the next screen's base is ready; an agent starts it
+    for a candidate the moment the commit exists (`tools/dev/binary_for.sh --screen`).
+    2026-12-04: every screen of a new commit waited 5-7 min for this build first."""
+    import build_cache  # beside this file; only this entry point needs it
+    return release_build(build_cache.canonical(commit), "x86_64")
+
+
 def main(argv: list[str]) -> None:
     if argv[:1] == ["prebuild"] and len(argv) == 2:
         say(f"aarch64 gate build ready: {prebuild(argv[1])}")
+        return
+    if argv[:2] == ["prebuild", "--screen"] and len(argv) == 3:
+        say(f"x86_64 release (screen) build ready: {prebuild_screen(argv[2])}")
         return
     if argv[:1] == ["summarize"]:
         p = argparse.ArgumentParser()
@@ -1064,10 +1019,6 @@ def main(argv: list[str]) -> None:
     p.add_argument("--cand-param", action="append", default=[], metavar="K=V")
     p.add_argument("--rungs", help="comma-separated codec:preset")
     p.add_argument("--plan", type=Path, help="JSON list of pairs (see pair_from_json)")
-    p.add_argument("--decision-plan", type=Path,
-                   help="a decision's own CPU plan (nceval.decision_cpu; nceval.screen / quick "
-                        "--cpu-plan, nceval.train run): its encodes, both sides; the summary "
-                        "is what that decision's --cpu-summary takes")
     p.add_argument("--clips", help=f"names in --clipset (default {','.join(DEFAULT_CLIPS)}; "
                    f"with --key-shares {','.join(KEY_SHARE_CLIPS)} in {KEY_SHARE_CLIPSET})")
     p.add_argument("--clipset", type=Path,

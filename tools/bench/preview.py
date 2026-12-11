@@ -170,13 +170,11 @@ TUNED_ON = REPO / "eval" / "clipset" / "tuned_on.json"
 #: Per view, what the reports cannot show about how it was timed (benchmark integrity audit
 #: 2026-11-27, finding 6): the c8i "ours" families were timed on two machines.
 TIMING_NOTES = {
-    "ours-c8i": "Our families were timed on one c8i machine (box0-154435-0) and the references "
-                "on another (box0-175911-0). The two machines' start check sets used different "
-                "clips, so their agreement was not measured (the check, V6, compares machines "
-                "only on shared check clips). Where two c8i or c8g machines could be compared, "
-                "they agreed within 0.1-1.2 % (c8g \"ours\" 0.1-0.5 % per check job; c8i "
-                "VC-1K 0.2-1.2 %, ours' machine the slower). Procedure D13 assumes machines of "
-                "one type agree.",
+    "ours-c8i": "Our families were timed on two c8i machines of the 2026-12-11 history run (both "
+                "eu-west-2, each family wholly on one of them), the references on the BP-4 run's "
+                "machine. Speeds are each machine's own CPU time; procedure D13 assumes machines "
+                "of one type agree (where two c8i or c8g machines could be compared they agreed "
+                "within 0.1-1.2 %).",
 }
 #: The report's headline set of a family averaged over the common set; a +drop row's headline
 #: is its own clips (section 9).
@@ -291,7 +289,8 @@ def build_identity(encoders: dict, used: set[str]) -> dict:
     ours = encoders.get(OWN_BINARY)
     own = ours and {
         "commit": ours["commit"][:COMMIT_SHOWN], "date": commit_date(ours["commit"]),
-        "version": ours["version"].removesuffix(ours["commit"]).strip(),
+        "version": preview_history.shown_version(
+            ours["commit"], ours["version"].removesuffix(ours["commit"]).strip(), ours["build"]),
         "build": ours["build"], "sha256": ours["sha256"]}
     references = []
     for name, programs in REFERENCE_BUILDS:
@@ -326,7 +325,7 @@ def beside(dataset: Dataset, machine: str, reports: Path) -> dict | None:
         return None
     report = json.loads(path.read_text())
     body = report["series"][machine]
-    return {"label": dataset.beside_label, "source": str(path),
+    return {"label": dataset.beside_label, "source": path.name,
             "view_clips": body["view_clips"], "common_clips": body["common_clips"],
             "excluded_clips": report.get("excluded_clips", {}),
             "values": {f: finite({"bd": family_values(row, {})["bd"],
@@ -361,7 +360,7 @@ def view(dataset: Dataset, machine: str, path: Path, reports: Path | None = None
         "build": build_identity(checked, set(manifests[0]["binaries"])),
         "envelope": report["envelope"], "speed_provisional": report["speed_provisional"],
         "refused_windows": report["refused_boxes"],
-        "same_streams": twins, "source": str(path),
+        "same_streams": twins, "source": path.name,
         "distinct_clips": max((row["clips"] for f, row in families.items()
                                if row["headline_set"] == COMMON_HEADLINE), default=0),
         "untimed_points": report.get("untimed_points", []),
@@ -417,7 +416,7 @@ def site_data(reports: Path) -> dict:
                 views.append(view(dataset, machine, path, reports, record))
             else:
                 missing.append({"id": f"{dataset.key}-{machine}", "dataset": dataset.key,
-                                "machine": machine, "path": str(path)})
+                                "machine": machine, "path": path.name})
     families = sorted({f for v in views for f in v["values"]})
     return {
         "current_procedure": procedure_version(),
@@ -478,15 +477,16 @@ def main(argv: list[str] | None = None) -> None:
             print(f"  shown with a warning: V17 fails ({len(w['outside'])} of {w['families']} "
                   f"families more than {w['limit']} point off the median offset "
                   f"{w['median_offset']:+.2f}; same front: {w['front_same']})")
-    for path in history["missing"]:
-        print(f"history: no report found ({path})")
+    # The data names a missing report by file name only; the console gives where it was looked for.
+    for name in history["missing"]:
+        print(f"history: no report found ({a.reports / name})")
     for v in data["views"]:
         print(f"{v['id']}: {len(v['values'])} families, common set {v['common_clips']} of "
               f"{v['view_clips']} clips ({v['source']})")
         own = v["build"]["nanocodec"]
         print(f"  nanocodec build: {own['commit'] + ', ' + str(own['date']) if own else 'NOT RECORDED'}")
     for m in data["missing"]:
-        print(f"{m['id']}: no report found ({m['path']})")
+        print(f"{m['id']}: no report found ({a.reports / m['path']})")
     print(f"wrote {written.parent}")
 
 

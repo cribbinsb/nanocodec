@@ -33,7 +33,7 @@ def test_jobs_come_from_the_record_and_respect_the_source_cap():
     ladder = [j for j in jobs if not j["anchor_extra"]]
     assert {j["kbps"] for j in ladder} == {106, 177, 283}  # 424 kbps is over half the 700 kbps source
     assert all(j["argv"][0].startswith("{BIN}/") for j in jobs)
-    assert {j["decoder"] for j in jobs} == {"ffmpeg"}  # the standard decoder, ours included
+    assert "ffmpeg" not in {j["decoder"] for j in jobs}  # never ffmpeg (owner, 2026-12-10)
 
 
 def test_a_clip_without_a_source_rate_is_refused():
@@ -87,23 +87,6 @@ def test_the_anchor_codes_points_past_each_end():
     assert not any(j["anchor_extra"] for j in jobs if j["family"] == "svtav1-m12")
     qp = plan.plan([roomy], ["x264-medium"], "qp", [], 150, 300)
     assert sorted(j["qp"] for j in qp if j["anchor_extra"]) == [17, 51]
-
-
-def test_the_dev_screens_code_the_benchmarks_rungs():
-    """nceval's screens (cbr.clip_targets on realuse.LADDER_KBPS) and the benchmark's planner
-    take their rungs and scaling from one definition (nceval.rate_ladder)."""
-    from nceval.cbr import clip_targets
-    from nceval.clips import Clip
-    from nceval.realuse import LADDER_KBPS
-    assert tuple(LADDER_KBPS) == tuple(plan.LADDER_720P30)
-    for w, h, fps, source in ((1920, 1080, 29.97, 6000), (640, 360, 25.0, 900),
-                              (1280, 720, 60.0, 1500)):
-        clip = Clip(name="c", yuv=Path("c.yuv"), width=w, height=h, fps=fps, frames=150,
-                    source_kbps=source, content_class="static", split="train")
-        entry = {"width": w, "height": h, "fps": fps, "source_kbps": source}
-        jobs = plan.plan([{**entry, "name": "c"}], ["x264-medium"], "cbr",
-                         list(plan.LADDER_720P30), 150, 300)
-        assert clip_targets(clip, LADDER_KBPS) == [j["kbps"] for j in jobs if not j["anchor_extra"]]
 
 
 def test_each_clip_is_coded_once_at_its_longest_window():

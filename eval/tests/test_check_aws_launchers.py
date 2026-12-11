@@ -35,7 +35,7 @@ def test_a_launcher_without_a_reclaim_test_fails():
     found = problems("tools/dev/new_tool.py", "spec = SessionSpec(region='eu-north-1')\n")
     assert found == ["tools/dev/new_tool.py: launches instances (SessionSpec) but has no "
                      "entry in RECLAIM_TESTS"]
-    assert not problems("tools/dev/aws_measure.py", "spec = SessionSpec()\n")
+    assert not problems("tools/dev/svc_timing.py", "spec = SessionSpec()\n")
 
 
 def test_every_registered_reclaim_test_exists():

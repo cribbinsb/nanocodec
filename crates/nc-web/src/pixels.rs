@@ -3,6 +3,10 @@
 //! packed I420 layout handed to a WebGL display (which applies the same
 //! matrix in its shader, `web/renderer.js`) and between workers.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a displayed quality figure: never an encoder decision"
+)]
 use nc_common::{BitDepths, Picture, PlaneIndex, ShownPicture};
 use nc_dsp::{DisplayMatrix, Dsp};
 

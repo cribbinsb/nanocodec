@@ -14,7 +14,7 @@
 //! When the parameter is 0 (the default) nothing here is constructed and the
 //! normal decision paths run unchanged, byte for byte.
 
-use crate::backend::PredictionMode;
+use crate::backend::{PredictionMode, ReferenceChoice};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::shape::{PartitionShape, ShapeSet};
 
@@ -57,10 +57,34 @@ const BACKEND_SEED_SALT: u64 = 0x5EED_BAC4_E2D0_0000;
 /// [`CodecBackend::enable_random_decisions`]: crate::CodecBackend::enable_random_decisions
 pub type DebugRng = nc_common::SplitMix64;
 
+/// How often each optional path was handed to the backend in a stress
+/// encode ([`crate::Encoder::random_paths`]): a test that a path's syntax
+/// is exercised checks its count, not only that the encode finished.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RandomPaths {
+    /// Inter-frame leaves chosen at random.
+    pub leaves: u64,
+    /// Of them, coded intra.
+    pub intra: u64,
+    /// Of the inter leaves, those offered a non-zero vector that is none of
+    /// the codec's candidates (`CodecBackend::mv_candidates`). The backend
+    /// may still code other motion or a merge candidate equal to it.
+    pub free_vectors: u64,
+    /// Coded from the second reference alone.
+    pub secondary: u64,
+    /// Coded compound (`ReferenceChoice::Compound`).
+    pub compound: u64,
+    /// Coded as a two-hypothesis pair (`ReferenceChoice::PrimaryPair`).
+    pub primary_pair: u64,
+    /// Leaves coded in a rectangular shape.
+    pub shapes: u64,
+}
+
 /// The engine's random partition, mode, vector and block-QP choices.
 #[derive(Debug, Clone)]
 pub(crate) struct RandomDecisions {
     rng: DebugRng,
+    paths: RandomPaths,
 }
 
 impl RandomDecisions {
@@ -70,6 +94,7 @@ impl RandomDecisions {
         let seed = seed as u64;
         (seed != 0).then_some(Self {
             rng: DebugRng::new(seed),
+            paths: RandomPaths::default(),
         })
     }
 
@@ -116,7 +141,26 @@ impl RandomDecisions {
         if count == 0 || self.chance(SHAPE_CHANCE) {
             return None;
         }
+        self.paths.shapes += 1;
         shapes.iter().nth(self.rng.below(count) as usize)
+    }
+
+    /// Count the leaf finally handed to the backend as `mode` from `reference`.
+    pub(crate) fn record_leaf(&mut self, mode: PredictionMode, reference: ReferenceChoice) {
+        let paths = &mut self.paths;
+        paths.leaves += 1;
+        paths.intra += u64::from(!matches!(mode, PredictionMode::Inter(_)));
+        match reference {
+            ReferenceChoice::Secondary => paths.secondary += 1,
+            ReferenceChoice::Compound { .. } => paths.compound += 1,
+            ReferenceChoice::PrimaryPair { .. } => paths.primary_pair += 1,
+            ReferenceChoice::Primary => {}
+        }
+    }
+
+    /// The paths counted so far.
+    pub(crate) fn paths(&self) -> RandomPaths {
+        self.paths
     }
 
     /// The mode of an inter-frame leaf: intra, one of the codec's cheap
@@ -141,6 +185,8 @@ impl RandomDecisions {
             self.vector()
         };
         if allows(mv) {
+            // A random draw that lands on a listed vector is not counted.
+            self.paths.free_vectors += u64::from(mv != Mv::ZERO && !candidates.contains(&mv));
             PredictionMode::Inter(mv)
         } else {
             PredictionMode::IntraDc
@@ -204,6 +250,30 @@ impl RandomDecisions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_random_vector_that_is_a_candidate_is_not_free() {
+        // Candidate contents do not steer the draws (only their count), so a
+        // trial with a placeholder shows which vector a free draw yields;
+        // listing that vector makes the same draw collide with it.
+        const PLACEHOLDER: Mv = Mv { x: 1, y: 1 };
+        let (mut random, drawn) = (1..1000u32)
+            .find_map(|seed| {
+                let random = RandomDecisions::from_seed(seed as f32).unwrap();
+                let mut trial = random.clone();
+                let mode = trial.inter_mode(&[Mv::ZERO, PLACEHOLDER], (64, 64), |_| true);
+                match mode {
+                    PredictionMode::Inter(mv) if trial.paths.free_vectors == 1 => {
+                        Some((random, mv))
+                    }
+                    _ => None,
+                }
+            })
+            .expect("a seed whose first leaf draws a free vector");
+        let mode = random.inter_mode(&[Mv::ZERO, drawn], (64, 64), |mv| mv == drawn);
+        assert_eq!(mode, PredictionMode::Inter(drawn));
+        assert_eq!(random.paths.free_vectors, 0);
+    }
 
     #[test]
     fn zero_seed_is_off() {

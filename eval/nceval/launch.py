@@ -164,12 +164,6 @@ def add_arguments(parser) -> None:
                              f"is needed (recorded; also {JUSTIFY_ENV})")
 
 
-def adopt(justify: str | None) -> None:
-    """Pass a command line's --justify to the jobs this process starts."""
-    if justify:
-        os.environ[JUSTIFY_ENV] = justify
-
-
 def gate(label: str, minutes: float, usd: float | None = None, justify: str | None = None,
          beat: heartbeat.Heartbeat | None = None, job_owner: str | None = None,
          attest: str | None = None) -> None:

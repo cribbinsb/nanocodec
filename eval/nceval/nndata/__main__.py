@@ -22,7 +22,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from ..config import load_paths
-from ..pool import load_pool
+from ..devclips import load_dev_set
 from dataclasses import replace
 
 from . import coverage, generate, quality, shard, version
@@ -40,7 +40,7 @@ def one_per_family(clips):
 
 def cmd_plan(args) -> int:
     paths = load_paths()
-    clips = one_per_family(load_pool(paths))
+    clips = one_per_family(load_dev_set())
     clips = clips[::max(1, args.every)]
     if args.limit:
         clips = clips[:args.limit]

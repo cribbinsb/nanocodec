@@ -6,7 +6,6 @@ decision.final_stage 0 1 int
 decision.subpel_walk 0 1 int
 decision.winner_walk_steps 0 2 int
 decision.subpel_quarter_needs_half_move 0 1 int
-decision.nonbase_disposable_only 0 1 int
 h264.intra_rd 1 2 int
 h264.split_gate_lambda 0 0.8
 h264.split_uniform_qpel 0 6 int

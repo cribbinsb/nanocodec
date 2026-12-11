@@ -1,0 +1,560 @@
+h264  --colour bt709 --range full          pc,bt709,bt709,bt709                     PASS
+h264  --colour bt601                       tv,smpte170m,smpte170m,smpte170m         PASS
+h264  --colour bt601-625 --range limited   tv,bt470bg,smpte170m,bt470bg             PASS
+h264  --range full                         pc,unknown,unknown,unknown               PASS
+h264  --timing constant                                                             PASS
+h264  --timing variable                                                             PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 2339 bits, first coding 12384 bits (x5.29), kept 4088 bits, buffer 0.26 -> 0.20
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 12384 b vs forecast 2339 b = 4.95x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x5.29 coded_frames=[2]
+h264  --timestamps ts.txt --bitrate 300                                             PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 2339 bits, first coding 12384 bits (x5.29), kept 4088 bits, buffer 0.26 -> 0.20
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 12384 b vs forecast 2339 b = 4.95x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x5.29 coded_frames=[2]
+h264  --timestamps ts-rate.txt --bitrate 300                                        PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 2339 bits, first coding 12384 bits (x5.29), kept 4088 bits, buffer 0.26 -> 0.20
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 12384 b vs forecast 2339 b = 4.95x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x5.29 coded_frames=[2]
+h264  --bitrate 300 --rate-change 8:150 --rate-change 16:600:1200:250               PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 61173 bits, first coding 10968 bits (x0.18), kept 10968 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 8 S0T0: first coding 10968 b vs forecast 61173 b = 0.18x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x5.58 coded_frames=[8]
+h264  --bitrate 300 --temporal-layers 3 --rate-change 5:900                         PASS
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 11616 b vs forecast 1904 b = 4.65x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+h264  --bitrate 300 --resize 10:128x72 --resize 18:202x98                           PASS
+h264  --resize 10:128x72 --resize 18:202x98                                         PASS
+h264  --bitrate 300 --temporal-layers 3 --resize 10:128x72 --resize 18:202x98       PASS
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 11616 b vs forecast 1904 b = 4.65x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+h264  --bitrate 300 --ltr-interval 4 --resize 10:128x72 --resize 18:202x98          PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 0 role key: predicted 2185 bits, first coding 7872 bits (x3.60), kept 4280 bits, buffer 0.00 -> 0.47
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 244 bits, first coding 992 bits (x4.07), kept 872 bits, buffer 0.44 -> 0.48
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 992 b vs forecast 244 b = 4.07x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x4.07 coded_frames=[0,2]
+h264  --bitrate 8 --frame-drop                                          13 dropped PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 0 role key: predicted 2185 bits, first coding 7952 bits (x3.64), kept 4360 bits, buffer 0.00 -> 0.51
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 244 bits, first coding 992 bits (x4.07), kept 872 bits, buffer 0.52 -> 0.59
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 992 b vs forecast 244 b = 4.07x
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 10288 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 10112 b over capacity 8000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=2 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x4.07 coded_frames=[0,2]
+h264  --bitrate 8 --peak-bitrate 8 --frame-drop                         13 dropped PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 0 role key: predicted 2185 bits, first coding 7952 bits (x3.64), kept 4360 bits, buffer 0.00 -> 0.51
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 10376 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 10379 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 10805 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 11240 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 11539 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 22: queue 12029 b over capacity 8000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=0 buffer_overrun=6 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.64 coded_frames=[0]
+h264  --bitrate 8 --peak-bitrate 8 --frame-drop --temporal-layers 2      9 dropped PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 0 role key: predicted 2185 bits, first coding 7952 bits (x3.64), kept 4360 bits, buffer 0.00 -> 0.51
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 4154 bits, first coding 1272 bits (x0.31), kept 1272 bits, buffer 0.77 -> 0.86
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 10272 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 10435 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 10957 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 11376 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 12059 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 22: queue 12477 b over capacity 8000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=0 buffer_overrun=6 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x3.64 coded_frames=[0,6]
+h264  --bitrate 8 --peak-bitrate 8 --frame-drop --temporal-layers 3     10 dropped PASS
+h264  --intra-refresh 4                                                             PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 8912 bits, first coding 32992 bits (x3.70), kept 32992 bits, buffer 0.36 -> 0.40
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.70 coded_frames=[2]
+h264  --intra-refresh 3 --bitrate 300                                               PASS
+h264  --intra-refresh 7                                                             PASS
+h264  --intra-refresh 8 --temporal-layers 3                                         PASS
+h264  --intra-refresh 6 --temporal-layers 2 --bitrate 300                           PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 68013 bits, first coding 17080 bits (x0.25), kept 17080 bits, buffer 0.25 -> 0.24
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.98 coded_frames=[4]
+h264  --intra-refresh 6 --scalability L1T3 --bitrate 300                            PASS
+h264  --intra-refresh 6 --ltr-interval 4 --simulate-loss 9 --bitrate 300            PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 2339 bits, first coding 12384 bits (x5.29), kept 4088 bits, buffer 0.26 -> 0.20
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 12384 b vs forecast 2339 b = 4.95x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x5.29 coded_frames=[2]
+h264  --temporal-layers 1 --simulate-loss 9 --bitrate 300               Key   PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 2339 bits, first coding 12384 bits (x5.29), kept 4088 bits, buffer 0.26 -> 0.20
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 12384 b vs forecast 2339 b = 4.95x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x5.29 coded_frames=[2]
+h264  --simulate-loss 9 --bitrate 300                                   Key   PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 2339 bits, first coding 12384 bits (x5.29), kept 4088 bits, buffer 0.26 -> 0.20
+nanocodec: RATE CONTROL FORECAST MISS input 2 S0T0: first coding 12384 b vs forecast 2339 b = 4.95x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x5.29 coded_frames=[2]
+h264  --ltr-interval 4 --simulate-loss 9 --bitrate 300                  Inter PASS
+h264  --temporal-layers 2 --ltr-interval 4 --simulate-loss 10 --bitrate 300 Inter PASS
+h264  --temporal-layers 3 --ltr-interval 4 --simulate-loss 10 --bitrate 300 Inter PASS
+h264  --temporal-layers 2 --simulate-loss 9 --bitrate 300               Inter PASS
+h264  --param refs.second=1                                                         PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T0: predicted 6550 bits, first coding 19680 bits (x3.00), kept 19680 bits, buffer 0.16 -> 0.16
+nanocodec: RATE CONTROL MISPREDICTION frame 14 role T0: predicted 177125 bits, first coding 6776 bits (x0.04), kept 6776 bits, buffer 0.05 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 14 S0T0: first coding 6776 b vs forecast 177125 b = 0.04x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x26.14 coded_frames=[1,14]
+h264  --param refs.second=1 --bitrate 300                                           PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T0: predicted 6550 bits, first coding 19680 bits (x3.00), kept 19680 bits, buffer 0.16 -> 0.16
+nanocodec: RATE CONTROL MISPREDICTION frame 14 role T0: predicted 175197 bits, first coding 7400 bits (x0.04), kept 7400 bits, buffer 0.03 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 14 S0T0: first coding 7400 b vs forecast 175197 b = 0.04x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x23.68 coded_frames=[1,14]
+h264  --param refs.second=1 --param refs.second_full=1 --bitrate 300                PASS
+h264  --param refs.second=1 --keyframe 14 --bitrate 400                             PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 14 role T0: predicted 291147 bits, first coding 8432 bits (x0.03), kept 8432 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 14 S0T0: first coding 8432 b vs forecast 291147 b = 0.03x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x34.53 coded_frames=[14]
+h264  --bitrate 400                                                     keys 0        PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 16 role T0: predicted 254642 bits, first coding 9648 bits (x0.04), kept 9648 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 16 S0T0: first coding 9648 b vs forecast 254642 b = 0.04x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x26.39 coded_frames=[16]
+h264  --bitrate 400 --temporal-layers 3                                 keys 0        PASS
+h264  --keyframe 14 --bitrate 400                                       keys 0 14     PASS
+h264  --keyframe 14 --bitrate 400 --temporal-layers 3                   keys 0 14     PASS
+hevc  --colour bt709 --range full          pc,bt709,bt709,bt709                     PASS
+hevc  --colour bt601                       tv,smpte170m,smpte170m,smpte170m         PASS
+hevc  --colour bt601-625 --range limited   tv,bt470bg,smpte170m,bt470bg             PASS
+hevc  --range full                         pc,unknown,unknown,unknown               PASS
+hevc  --timing constant                                                             PASS
+hevc  --timing variable                                                             PASS
+hevc  --timestamps ts.txt --bitrate 300                                             PASS
+hevc  --timestamps ts-rate.txt --bitrate 300                                        PASS
+hevc  --bitrate 300 --rate-change 8:150 --rate-change 16:600:1200:250               PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 16 role T0: predicted 82945 bits, first coding 17544 bits (x0.21), kept 17544 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 16 S0T0: first coding 17544 b vs forecast 82945 b = 0.21x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x4.73 coded_frames=[16]
+hevc  --bitrate 300 --temporal-layers 3 --rate-change 5:900                         PASS
+hevc  --bitrate 300 --resize 10:128x72 --resize 18:202x98                           PASS
+hevc  --resize 10:128x72 --resize 18:202x98                                         PASS
+hevc  --bitrate 300 --temporal-layers 3 --resize 10:128x72 --resize 18:202x98       PASS
+hevc  --bitrate 300 --ltr-interval 4 --resize 10:128x72 --resize 18:202x98          PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 0 role key: predicted 1976 bits, first coding 6656 bits (x3.37), kept 5136 bits, buffer 0.00 -> 0.58
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.37 coded_frames=[0]
+hevc  --bitrate 8 --frame-drop                                           8 dropped PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 0 role key: predicted 1976 bits, first coding 6736 bits (x3.41), kept 5216 bits, buffer 0.00 -> 0.62
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 9808 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 9691 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 9829 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 19: queue 9973 b over capacity 8000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=0 buffer_overrun=4 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.41 coded_frames=[0]
+hevc  --bitrate 8 --peak-bitrate 8 --frame-drop                          8 dropped PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 0 role key: predicted 1976 bits, first coding 6792 bits (x3.44), kept 5272 bits, buffer 0.00 -> 0.63
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 10080 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 9939 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 10045 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 10352 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 10323 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 22: queue 10581 b over capacity 8000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=0 buffer_overrun=6 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.44 coded_frames=[0]
+hevc  --bitrate 8 --peak-bitrate 8 --frame-drop --temporal-layers 2      6 dropped PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 0 role key: predicted 1976 bits, first coding 6832 bits (x3.46), kept 5312 bits, buffer 0.00 -> 0.63
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 1739 bits, first coding 560 bits (x0.32), kept 560 bits, buffer 0.69 -> 0.73
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 1827 bits, first coding 416 bits (x0.23), kept 416 bits, buffer 0.72 -> 0.74
+nanocodec: RATE CONTROL FORECAST MISS input 8 S0T0: first coding 416 b vs forecast 1827 b = 0.23x
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 10232 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 10091 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 10293 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 10304 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 10307 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 22: queue 10309 b over capacity 8000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=6 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=3 worst=x4.39 coded_frames=[0,4,7]
+hevc  --bitrate 8 --peak-bitrate 8 --frame-drop --temporal-layers 3      7 dropped PASS
+hevc  --intra-refresh 4                                                             PASS
+hevc  --intra-refresh 3 --bitrate 300                                               PASS
+hevc  --intra-refresh 7                                                             PASS
+hevc  --intra-refresh 8 --temporal-layers 3                                         PASS
+hevc  --intra-refresh 6 --temporal-layers 2 --bitrate 300                           PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 109135 bits, first coding 20600 bits (x0.19), kept 20600 bits, buffer 0.20 -> 0.21
+nanocodec: RATE CONTROL FORECAST MISS input 4 S0T0: first coding 20600 b vs forecast 109135 b = 0.19x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x5.30 coded_frames=[4]
+hevc  --intra-refresh 6 --scalability L1T3 --bitrate 300                            PASS
+hevc  --intra-refresh 6 --ltr-interval 4 --simulate-loss 9 --bitrate 300            PASS
+hevc  --temporal-layers 1 --simulate-loss 9 --bitrate 300               Key   PASS
+hevc  --simulate-loss 9 --bitrate 300                                   Key   PASS
+hevc  --ltr-interval 4 --simulate-loss 9 --bitrate 300                  Inter PASS
+hevc  --temporal-layers 2 --ltr-interval 4 --simulate-loss 10 --bitrate 300 Inter PASS
+hevc  --temporal-layers 3 --ltr-interval 4 --simulate-loss 10 --bitrate 300 Inter PASS
+hevc  --temporal-layers 2 --simulate-loss 9 --bitrate 300               Inter PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T0: predicted 8743 bits, first coding 26784 bits (x3.06), kept 26784 bits, buffer 0.12 -> 0.12
+nanocodec: RATE CONTROL MISPREDICTION frame 14 role T0: predicted 238272 bits, first coding 6280 bits (x0.03), kept 6280 bits, buffer 0.07 -> 0.02
+nanocodec: RATE CONTROL FORECAST MISS input 14 S0T0: first coding 6280 b vs forecast 238272 b = 0.03x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x37.94 coded_frames=[1,14]
+hevc  --bitrate 400                                                     keys 0        PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 158356 bits, first coding 44584 bits (x0.28), kept 44584 bits, buffer 0.00 -> 0.04
+nanocodec: RATE CONTROL MISPREDICTION frame 16 role T0: predicted 340169 bits, first coding 8152 bits (x0.02), kept 8152 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 16 S0T0: first coding 8152 b vs forecast 340169 b = 0.02x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x41.73 coded_frames=[4,16]
+hevc  --bitrate 400 --temporal-layers 3                                 keys 0        PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T0: predicted 8743 bits, first coding 26784 bits (x3.06), kept 26784 bits, buffer 0.12 -> 0.12
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.06 coded_frames=[1]
+hevc  --keyframe 14 --bitrate 400                                       keys 0 14     PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 158356 bits, first coding 44584 bits (x0.28), kept 44584 bits, buffer 0.00 -> 0.04
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.55 coded_frames=[4]
+hevc  --keyframe 14 --bitrate 400 --temporal-layers 3                   keys 0 14     PASS
+vvc   --colour bt709 --range full          pc,bt709,bt709,bt709                     PASS
+vvc   --colour bt601                       tv,smpte170m,smpte170m,smpte170m         PASS
+vvc   --colour bt601-625 --range limited   tv,bt470bg,smpte170m,bt470bg             PASS
+vvc   --range full                         pc,unknown,unknown,unknown               PASS
+vvc   --timing constant                                                             PASS
+vvc   --timing variable                                                             PASS
+vvc   --timestamps ts.txt --bitrate 300                                             PASS
+vvc   --timestamps ts-rate.txt --bitrate 300                                        PASS
+vvc   --bitrate 300 --rate-change 8:150 --rate-change 16:600:1200:250               PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 16 role T0: predicted 107614 bits, first coding 27904 bits (x0.26), kept 27904 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.86 coded_frames=[16]
+vvc   --bitrate 300 --temporal-layers 3 --rate-change 5:900                         PASS
+vvc   --bitrate 300 --resize 10:128x72 --resize 18:202x98                           PASS
+vvc   --resize 10:128x72 --resize 18:202x98                                         PASS
+vvc   --bitrate 300 --temporal-layers 3 --resize 10:128x72 --resize 18:202x98       PASS
+vvc   --bitrate 300 --ltr-interval 4 --resize 10:128x72 --resize 18:202x98          PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 415 bits, first coding 128 bits (x0.31), kept 128 bits, buffer 0.36 -> 0.32
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.24 coded_frames=[8]
+vvc   --bitrate 4 --frame-drop                                           1 dropped PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 415 bits, first coding 128 bits (x0.31), kept 128 bits, buffer 0.64 -> 0.64
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 5328 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 5181 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 15: queue 5168 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 5163 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 17: queue 5157 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 5152 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 19: queue 5147 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 5141 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 21: queue 5192 b over capacity 4000 b
+nanocodec: RATE CONTROL MISPREDICTION frame 23 role T0: predicted 441 bits, first coding 120 bits (x0.27), kept 120 bits, buffer 0.97 -> 0.93
+nanocodec: RATE CONTROL BUFFER OVERRUN input 23: queue 5045 b over capacity 4000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=0 buffer_overrun=10 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x3.68 coded_frames=[8,21]
+vvc   --bitrate 4 --peak-bitrate 4 --frame-drop                          2 dropped PASS
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 5544 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 5397 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 15: queue 5384 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 5371 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 17: queue 5357 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 5344 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 19: queue 5331 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 5317 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 21: queue 5360 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 22: queue 5403 b over capacity 4000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=0 buffer_overrun=10 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+vvc   --bitrate 4 --peak-bitrate 4 --frame-drop --temporal-layers 2      2 dropped PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 499 bits, first coding 120 bits (x0.24), kept 120 bits, buffer 0.71 -> 0.70
+nanocodec: RATE CONTROL FORECAST MISS input 4 S0T0: first coding 120 b vs forecast 499 b = 0.24x
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 950 bits, first coding 120 bits (x0.13), kept 120 bits, buffer 0.69 -> 0.69
+nanocodec: RATE CONTROL FORECAST MISS input 8 S0T0: first coding 120 b vs forecast 950 b = 0.13x
+nanocodec: RATE CONTROL MISPREDICTION frame 10 role T1: predicted 433 bits, first coding 120 bits (x0.28), kept 120 bits, buffer 0.69 -> 0.68
+nanocodec: RATE CONTROL MISPREDICTION frame 11 role T2: predicted 383 bits, first coding 120 bits (x0.31), kept 120 bits, buffer 0.68 -> 0.68
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 5544 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 5397 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 15: queue 5384 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 5371 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 17: queue 5357 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 5344 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 19: queue 5331 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 5317 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 22: queue 5227 b over capacity 4000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=2 buffer_overrun=9 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=4 worst=x7.92 coded_frames=[4,8,10,11]
+vvc   --bitrate 4 --peak-bitrate 4 --frame-drop --temporal-layers 3      3 dropped PASS
+vvc   --intra-refresh 4                                                             PASS
+vvc   --intra-refresh 3 --bitrate 300                                               PASS
+vvc   --intra-refresh 7                                                             PASS
+vvc   --intra-refresh 8 --temporal-layers 3                                         PASS
+vvc   --intra-refresh 6 --temporal-layers 2 --bitrate 300                           PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 153168 bits, first coding 21504 bits (x0.14), kept 21504 bits, buffer 0.21 -> 0.21
+nanocodec: RATE CONTROL FORECAST MISS input 4 S0T0: first coding 21504 b vs forecast 153168 b = 0.14x
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 54262 bits, first coding 17120 bits (x0.32), kept 17120 bits, buffer 0.08 -> 0.07
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x7.12 coded_frames=[4,8]
+vvc   --intra-refresh 6 --scalability L1T3 --bitrate 300                            PASS
+vvc   --intra-refresh 6 --ltr-interval 4 --simulate-loss 9 --bitrate 300            PASS
+vvc   --temporal-layers 1 --simulate-loss 9 --bitrate 300               Key   PASS
+vvc   --simulate-loss 9 --bitrate 300                                   Key   PASS
+vvc   --ltr-interval 4 --simulate-loss 9 --bitrate 300                  Inter PASS
+vvc   --temporal-layers 2 --ltr-interval 4 --simulate-loss 10 --bitrate 300 Inter PASS
+vvc   --temporal-layers 3 --ltr-interval 4 --simulate-loss 10 --bitrate 300 Inter PASS
+vvc   --temporal-layers 2 --simulate-loss 9 --bitrate 300               Inter PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T0: predicted 8045 bits, first coding 28072 bits (x3.49), kept 28072 bits, buffer 0.13 -> 0.13
+nanocodec: RATE CONTROL MISPREDICTION frame 14 role T0: predicted 222987 bits, first coding 5024 bits (x0.02), kept 5024 bits, buffer 0.07 -> 0.02
+nanocodec: RATE CONTROL FORECAST MISS input 14 S0T0: first coding 5024 b vs forecast 222987 b = 0.02x
+nanocodec: RATE CONTROL MISPREDICTION frame 16 role T0: predicted 19758 bits, first coding 5976 bits (x0.30), kept 5976 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=3 worst=x44.38 coded_frames=[1,14,16]
+vvc   --bitrate 400                                                     keys 0        PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 183694 bits, first coding 47208 bits (x0.26), kept 47208 bits, buffer 0.00 -> 0.05
+nanocodec: RATE CONTROL MISPREDICTION frame 16 role T0: predicted 357006 bits, first coding 4536 bits (x0.01), kept 4536 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 16 S0T0: first coding 4536 b vs forecast 357006 b = 0.01x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x78.70 coded_frames=[4,16]
+vvc   --bitrate 400 --temporal-layers 3                                 keys 0        PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T0: predicted 8045 bits, first coding 28072 bits (x3.49), kept 28072 bits, buffer 0.13 -> 0.13
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.49 coded_frames=[1]
+vvc   --keyframe 14 --bitrate 400                                       keys 0 14     PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 183694 bits, first coding 47208 bits (x0.26), kept 47208 bits, buffer 0.00 -> 0.05
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.89 coded_frames=[4]
+vvc   --keyframe 14 --bitrate 400 --temporal-layers 3                   keys 0 14     PASS
+av1   --colour bt709 --range full          pc,bt709,bt709,bt709                     PASS
+av1   --colour bt601                       tv,smpte170m,smpte170m,smpte170m         PASS
+av1   --colour bt601-625 --range limited   tv,bt470bg,smpte170m,bt470bg             PASS
+av1   --range full                         pc,unknown,unknown,unknown               PASS
+av1   --timing constant                                                             PASS
+av1   --timing variable                                                             PASS
+av1   --timestamps ts.txt --bitrate 300                                             PASS
+av1   --timestamps ts-rate.txt --bitrate 300                                        PASS
+av1   --bitrate 300 --rate-change 8:150 --rate-change 16:600:1200:250               PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 16 role T0: predicted 104430 bits, first coding 24296 bits (x0.23), kept 24296 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 16 S0T0: first coding 24296 b vs forecast 104430 b = 0.23x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x4.30 coded_frames=[16]
+av1   --bitrate 300 --temporal-layers 3 --rate-change 5:900                         PASS
+av1   --bitrate 300 --resize 10:128x72 --resize 18:202x98                           PASS
+av1   --resize 10:128x72 --resize 18:202x98                                         PASS
+av1   --bitrate 300 --temporal-layers 3 --resize 10:128x72 --resize 18:202x98       PASS
+av1   --bitrate 300 --ltr-interval 4 --resize 10:128x72 --resize 18:202x98          PASS
+av1   --bitrate 8 --frame-drop                                           2 dropped PASS
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 8192 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 15: queue 8040 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 8077 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 17: queue 8131 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 8168 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 8059 b over capacity 8000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=0 buffer_overrun=6 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+av1   --bitrate 8 --peak-bitrate 8 --frame-drop                          4 dropped PASS
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 8320 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 8059 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 15: queue 8240 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 8517 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 8560 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 8355 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 22: queue 8197 b over capacity 8000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=0 buffer_overrun=7 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+av1   --bitrate 8 --peak-bitrate 8 --frame-drop --temporal-layers 2      5 dropped PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T2: predicted 69 bits, first coding 336 bits (x4.87), kept 336 bits, buffer 0.58 -> 0.59
+nanocodec: RATE CONTROL FORECAST MISS input 1 S0T2: first coding 336 b vs forecast 69 b = 4.85x
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 1572 bits, first coding 400 bits (x0.25), kept 400 bits, buffer 0.60 -> 0.62
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 1929 bits, first coding 640 bits (x0.33), kept 640 bits, buffer 0.66 -> 0.71
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 8512 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 8243 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 15: queue 8352 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 8581 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 8304 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 19: queue 8285 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 8331 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 22: queue 8053 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 23: queue 8051 b over capacity 8000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=9 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=3 worst=x4.85 coded_frames=[1,4,8]
+av1   --bitrate 8 --peak-bitrate 8 --frame-drop --temporal-layers 3      3 dropped PASS
+av1   --intra-refresh 4                                                             PASS
+av1   --intra-refresh 3 --bitrate 300                                               PASS
+av1   --intra-refresh 7                                                             PASS
+av1   --intra-refresh 8 --temporal-layers 3                                         PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 16 role T0: predicted 24545 bits, first coding 7472 bits (x0.30), kept 7472 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.28 coded_frames=[16]
+av1   --intra-refresh 6 --temporal-layers 2 --bitrate 300                           PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 95568 bits, first coding 23848 bits (x0.25), kept 23848 bits, buffer 0.29 -> 0.30
+nanocodec: RATE CONTROL FORECAST MISS input 4 S0T0: first coding 23848 b vs forecast 95568 b = 0.25x
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 50465 bits, first coding 16600 bits (x0.33), kept 16600 bits, buffer 0.15 -> 0.14
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x4.01 coded_frames=[4,8]
+av1   --intra-refresh 6 --scalability L1T3 --bitrate 300                            PASS
+av1   --intra-refresh 6 --ltr-interval 4 --simulate-loss 9 --bitrate 300            PASS
+av1   --temporal-layers 1 --simulate-loss 9 --bitrate 300               Key   PASS
+av1   --simulate-loss 9 --bitrate 300                                   Key   PASS
+av1   --ltr-interval 4 --simulate-loss 9 --bitrate 300                  Inter PASS
+av1   --temporal-layers 2 --ltr-interval 4 --simulate-loss 10 --bitrate 300 Inter PASS
+av1   --temporal-layers 3 --ltr-interval 4 --simulate-loss 10 --bitrate 300 Inter PASS
+av1   --temporal-layers 2 --simulate-loss 9 --bitrate 300               Inter PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T0: predicted 8700 bits, first coding 27152 bits (x3.12), kept 27152 bits, buffer 0.14 -> 0.14
+nanocodec: RATE CONTROL MISPREDICTION frame 14 role T0: predicted 257533 bits, first coding 13232 bits (x0.05), kept 13232 bits, buffer 0.02 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 14 S0T0: first coding 13232 b vs forecast 257533 b = 0.05x
+nanocodec: RATE CONTROL MISPREDICTION frame 16 role T0: predicted 16963 bits, first coding 3496 bits (x0.21), kept 3496 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 16 S0T0: first coding 3496 b vs forecast 16963 b = 0.21x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=2 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=3 worst=x19.46 coded_frames=[1,14,16]
+av1   --bitrate 400                                                     keys 0        PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 16 role T0: predicted 356446 bits, first coding 13560 bits (x0.04), kept 13560 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 16 S0T0: first coding 13560 b vs forecast 356446 b = 0.04x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x26.29 coded_frames=[16]
+av1   --bitrate 400 --temporal-layers 3                                 keys 0        PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T0: predicted 8700 bits, first coding 27152 bits (x3.12), kept 27152 bits, buffer 0.14 -> 0.14
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.12 coded_frames=[1]
+av1   --keyframe 14 --bitrate 400                                       keys 0 14     PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 22 role T0: predicted 32089 bits, first coding 9288 bits (x0.29), kept 9288 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.45 coded_frames=[22]
+av1   --keyframe 14 --bitrate 400 --temporal-layers 3                   keys 0 14     PASS
+vp9   --timing constant                                                             PASS
+vp9   --timestamps ts.txt --bitrate 300                                             PASS
+vp9   --timestamps ts-rate.txt --bitrate 300                                        PASS
+vp9   --bitrate 300 --rate-change 8:150 --rate-change 16:600:1200:250               PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 16 role T0: predicted 97757 bits, first coding 21904 bits (x0.22), kept 21904 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 16 S0T0: first coding 21904 b vs forecast 97757 b = 0.22x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x4.46 coded_frames=[16]
+vp9   --bitrate 300 --temporal-layers 3 --rate-change 5:900                         PASS
+vp9   --bitrate 300 --resize 10:128x72 --resize 18:202x98                           PASS
+vp9   --resize 10:128x72 --resize 18:202x98                                         PASS
+vp9   --bitrate 300 --temporal-layers 3 --resize 10:128x72 --resize 18:202x98       PASS
+vp9   --bitrate 300 --ltr-interval 4 --resize 10:128x72 --resize 18:202x98          PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 595 bits, first coding 192 bits (x0.32), kept 192 bits, buffer 0.22 -> 0.18
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.10 coded_frames=[8]
+vp9   --bitrate 8 --frame-drop                                           1 dropped PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 595 bits, first coding 192 bits (x0.32), kept 192 bits, buffer 0.49 -> 0.48
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 8384 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 8139 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 15: queue 8088 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 8157 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 17: queue 8051 b over capacity 8000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=0 buffer_overrun=5 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.10 coded_frames=[8]
+vp9   --bitrate 8 --peak-bitrate 8 --frame-drop                          1 dropped PASS
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 8832 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 8587 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 15: queue 8568 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 8541 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 17: queue 8499 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 8480 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 19: queue 8437 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 8395 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 21: queue 8368 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 22: queue 8349 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 23: queue 8307 b over capacity 8000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=0 buffer_overrun=11 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+vp9   --bitrate 8 --peak-bitrate 8 --frame-drop --temporal-layers 2      1 dropped PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 1402 bits, first coding 416 bits (x0.30), kept 416 bits, buffer 0.54 -> 0.56
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 1568 bits, first coding 312 bits (x0.20), kept 312 bits, buffer 0.60 -> 0.61
+nanocodec: RATE CONTROL FORECAST MISS input 8 S0T0: first coding 312 b vs forecast 1568 b = 0.20x
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 8744 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 8499 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 15: queue 8480 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 8693 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 8408 b over capacity 8000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 8123 b over capacity 8000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=6 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=2 worst=x5.03 coded_frames=[4,8]
+vp9   --bitrate 8 --peak-bitrate 8 --frame-drop --temporal-layers 3      4 dropped PASS
+vp9   --temporal-layers 1 --simulate-loss 9 --bitrate 300               Key   PASS
+vp9   --simulate-loss 9 --bitrate 300                                   Key   PASS
+vp9   --ltr-interval 4 --simulate-loss 9 --bitrate 300                  Inter PASS
+vp9   --temporal-layers 2 --ltr-interval 4 --simulate-loss 10 --bitrate 300 Inter PASS
+vp9   --temporal-layers 3 --ltr-interval 4 --simulate-loss 10 --bitrate 300 Inter PASS
+vp9   --temporal-layers 2 --simulate-loss 9 --bitrate 300               Inter PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 14 role T0: predicted 271633 bits, first coding 10552 bits (x0.04), kept 10552 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 14 S0T0: first coding 10552 b vs forecast 271633 b = 0.04x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x25.74 coded_frames=[14]
+vp9   --bitrate 400                                                     keys 0        PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 16 role T0: predicted 343688 bits, first coding 11368 bits (x0.03), kept 11368 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 16 S0T0: first coding 11368 b vs forecast 343688 b = 0.03x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x30.23 coded_frames=[16]
+vp9   --bitrate 400 --temporal-layers 3                                 keys 0        PASS
+vp9   --keyframe 14 --bitrate 400                                       keys 0 14     PASS
+vp9   --keyframe 14 --bitrate 400 --temporal-layers 3                   keys 0 14     PASS
+av2   --timing constant                                                             PASS
+av2   --timestamps ts.txt --bitrate 300                                             PASS
+av2   --timestamps ts-rate.txt --bitrate 300                                        PASS
+av2   --bitrate 300 --rate-change 8:150 --rate-change 16:600:1200:250               PASS
+av2   --bitrate 300 --temporal-layers 3 --rate-change 5:900                         PASS
+av2   --bitrate 300 --resize 10:128x72 --resize 18:202x98                           PASS
+av2   --resize 10:128x72 --resize 18:202x98                                         PASS
+av2   --bitrate 300 --temporal-layers 3 --resize 10:128x72 --resize 18:202x98       PASS
+av2   --bitrate 300 --ltr-interval 4 --resize 10:128x72 --resize 18:202x98          PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T0: predicted 24 bits, first coding 224 bits (x9.33), kept 224 bits, buffer 0.61 -> 0.60
+nanocodec: RATE CONTROL FORECAST MISS input 1 S0T0: first coding 224 b vs forecast 24 b = 6.72x
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 583 bits, first coding 168 bits (x0.29), kept 168 bits, buffer 0.46 -> 0.43
+nanocodec: RATE CONTROL MISPREDICTION frame 11 role T0: predicted 508 bits, first coding 160 bits (x0.31), kept 160 bits, buffer 0.38 -> 0.35
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=3 worst=x9.41 coded_frames=[1,8,11]
+av2   --bitrate 4 --frame-drop                                           4 dropped PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T0: predicted 24 bits, first coding 224 bits (x9.33), kept 224 bits, buffer 0.68 -> 0.71
+nanocodec: RATE CONTROL FORECAST MISS input 1 S0T0: first coding 224 b vs forecast 24 b = 6.72x
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 605 bits, first coding 168 bits (x0.28), kept 168 bits, buffer 0.77 -> 0.78
+nanocodec: RATE CONTROL MISPREDICTION frame 11 role T0: predicted 528 bits, first coding 160 bits (x0.30), kept 160 bits, buffer 0.79 -> 0.80
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 4416 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 4107 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 17: queue 4165 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 4208 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 19: queue 4251 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 4285 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 21: queue 4320 b over capacity 4000 b
+nanocodec: RATE CONTROL MISPREDICTION frame 23 role T0: predicted 513 bits, first coding 168 bits (x0.33), kept 168 bits, buffer 0.98 -> 0.95
+nanocodec: RATE CONTROL BUFFER OVERRUN input 23: queue 4221 b over capacity 4000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=8 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=4 worst=x9.52 coded_frames=[1,8,11,19]
+av2   --bitrate 4 --peak-bitrate 4 --frame-drop                          4 dropped PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T1: predicted 22 bits, first coding 248 bits (x11.27), kept 248 bits, buffer 0.68 -> 0.71
+nanocodec: RATE CONTROL FORECAST MISS input 1 S0T1: first coding 248 b vs forecast 22 b = 7.44x
+nanocodec: RATE CONTROL MISPREDICTION frame 2 role T0: predicted 726 bits, first coding 224 bits (x0.31), kept 224 bits, buffer 0.71 -> 0.74
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 767 bits, first coding 192 bits (x0.25), kept 192 bits, buffer 0.74 -> 0.72
+nanocodec: RATE CONTROL MISPREDICTION frame 7 role T1: predicted 595 bits, first coding 176 bits (x0.30), kept 176 bits, buffer 0.74 -> 0.75
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 4352 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 4309 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 4235 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 4144 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 4053 b over capacity 4000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=5 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=4 worst=x11.06 coded_frames=[1,2,3,6]
+av2   --bitrate 4 --peak-bitrate 4 --frame-drop --temporal-layers 2      9 dropped PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T2: predicted 19 bits, first coding 248 bits (x13.05), kept 248 bits, buffer 0.68 -> 0.71
+nanocodec: RATE CONTROL FORECAST MISS input 1 S0T2: first coding 248 b vs forecast 19 b = 7.44x
+nanocodec: RATE CONTROL MISPREDICTION frame 4 role T0: predicted 1413 bits, first coding 224 bits (x0.16), kept 224 bits, buffer 0.75 -> 0.77
+nanocodec: RATE CONTROL FORECAST MISS input 4 S0T0: first coding 224 b vs forecast 1413 b = 0.16x
+nanocodec: RATE CONTROL MISPREDICTION frame 8 role T0: predicted 2057 bits, first coding 192 bits (x0.09), kept 192 bits, buffer 0.77 -> 0.78
+nanocodec: RATE CONTROL FORECAST MISS input 8 S0T0: first coding 192 b vs forecast 2057 b = 0.09x
+nanocodec: RATE CONTROL MISPREDICTION frame 10 role T1: predicted 778 bits, first coding 176 bits (x0.23), kept 176 bits, buffer 0.78 -> 0.76
+nanocodec: RATE CONTROL FORECAST MISS input 10 S0T1: first coding 176 b vs forecast 778 b = 0.23x
+nanocodec: RATE CONTROL BUFFER OVERRUN input 12: queue 4432 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 14: queue 4389 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 16: queue 4347 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 18: queue 4272 b over capacity 4000 b
+nanocodec: RATE CONTROL BUFFER OVERRUN input 20: queue 4197 b over capacity 4000 b
+nanocodec: RATE CONTROL MISPREDICTION frame 22 role T1: predicted 738 bits, first coding 176 bits (x0.24), kept 176 bits, buffer 0.94 -> 0.92
+nanocodec: RATE CONTROL FORECAST MISS input 22 S0T1: first coding 176 b vs forecast 738 b = 0.24x
+nanocodec: RATE CONTROL BUFFER OVERRUN input 22: queue 4107 b over capacity 4000 b
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=5 buffer_overrun=6 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=5 worst=x13.02 coded_frames=[1,4,7,8,14]
+av2   --bitrate 4 --peak-bitrate 4 --frame-drop --temporal-layers 3      9 dropped PASS
+av2   --temporal-layers 1 --simulate-loss 9 --bitrate 300               Key   PASS
+av2   --simulate-loss 9 --bitrate 300                                   Key   PASS
+av2   --ltr-interval 4 --simulate-loss 9 --bitrate 300                  Inter PASS
+av2   --temporal-layers 2 --ltr-interval 4 --simulate-loss 10 --bitrate 300 Inter PASS
+av2   --temporal-layers 3 --ltr-interval 4 --simulate-loss 10 --bitrate 300 Inter PASS
+av2   --temporal-layers 2 --simulate-loss 9 --bitrate 300               Inter PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T0: predicted 8458 bits, first coding 28472 bits (x3.37), kept 28472 bits, buffer 0.13 -> 0.13
+nanocodec: RATE CONTROL MISPREDICTION frame 14 role T0: predicted 179310 bits, first coding 10032 bits (x0.06), kept 10032 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 14 S0T0: first coding 10032 b vs forecast 179310 b = 0.06x
+nanocodec: RATE CONTROL MISPREDICTION frame 16 role T0: predicted 20964 bits, first coding 2416 bits (x0.12), kept 2416 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 16 S0T0: first coding 2416 b vs forecast 20964 b = 0.16x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=2 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=3 worst=x17.87 coded_frames=[1,14,16]
+av2   --bitrate 400                                                     keys 0        PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 16 role T0: predicted 370073 bits, first coding 11376 bits (x0.03), kept 11376 bits, buffer 0.00 -> 0.00
+nanocodec: RATE CONTROL FORECAST MISS input 16 S0T0: first coding 11376 b vs forecast 370073 b = 0.03x
+nanocodec: RATE CONTROL TRACE SUMMARY: forecast_miss=1 buffer_overrun=0 oversized_picture=0 rate_off_target=0 retries=0 no_forecast_pictures=0
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x32.53 coded_frames=[16]
+av2   --bitrate 400 --temporal-layers 3                                 keys 0        PASS
+nanocodec: RATE CONTROL MISPREDICTION frame 1 role T0: predicted 8458 bits, first coding 28472 bits (x3.37), kept 28472 bits, buffer 0.13 -> 0.13
+nanocodec: RATE CONTROL MISPREDICTION SUMMARY: count=1 worst=x3.37 coded_frames=[1]
+av2   --keyframe 14 --bitrate 400                                       keys 0 14     PASS
+av2   --keyframe 14 --bitrate 400 --temporal-layers 3                   keys 0 14     PASS
+realuse conformance: mismatches=0 expectations=0
+realuse conformance: all streams bit-exact with the standard decoders and our own

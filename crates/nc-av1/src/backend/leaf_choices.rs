@@ -1,6 +1,6 @@
 //! AV1's own leaf choices, kept for a re-code that replays the engine's
 //! decisions (`CodecBackend::LeafChoices`; `nc_encoder`'s
-//! `decision_replay.rs`, `rate.recode_replay`): an inter-frame intra leaf's
+//! `decision_replay.rs`): an inter-frame intra leaf's
 //! coding (`inter_frame_intra`: its luma mode, or the engine's vector after
 //! all). The engine records choices on inter frames only; `CfL` is searched
 //! on key frames only, so it is not kept.

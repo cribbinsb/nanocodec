@@ -56,7 +56,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from aws_session import Session, SessionSpec, say  # noqa: E402
-from aws_timing import isa_command, pinning_command  # noqa: E402
+from timing_box import isa_command, pinning_command  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path.home() / "nanocodec-data"
@@ -78,7 +78,7 @@ class Target:
 
 #: The boxes: the benchmark's two timing families (docs/aws-cost-guide.md row 1: quiet,
 #: 0.3-0.4 % per-encode sd, spot), and the earlier records' c8a.large (on demand: four c8a
-#: spot sessions were reclaimed within 6 min, aws_timing.py).
+#: spot sessions were reclaimed within 6 min, the old charts' timing tool).
 MACHINES = {
     "c8i.2xlarge": Target("eu-north-1", "amd64", False, DATA / "anchors/x86_64/bin", "linux-x64"),
     "c8g.2xlarge": Target("eu-north-1", "arm64", False, DATA / "anchors/aarch64/bin", "linux-arm64"),

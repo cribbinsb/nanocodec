@@ -43,8 +43,8 @@ def test_the_stop_lines_room_is_split_by_demand_too():
 
 
 def test_the_affordable_boxes_count_every_fleets_commitment(tmp_path, monkeypatch):
-    monkeypatch.setattr(fleet, "account_stop_usd", lambda: 965.0)
-    monkeypatch.setattr(fleet, "account_spent", lambda: 959.2)
+    monkeypatch.setattr(fleet, "stop_usd", lambda: 965.0)
+    monkeypatch.setattr(fleet, "spent_usd", lambda: 959.2)
     pool = FakePool()
     pool.commitment = tmp_path / "c8i.json"
     budget = devpool.BOX_BUDGET_USD
@@ -162,3 +162,22 @@ def test_slots_over_the_target_are_not_wanted():
     assert fleet.Fleet.wanted(pool, 2) and not fleet.Fleet.wanted(pool, 3)
     assert fleet.slot_index("box12-064829-3") == 12
 
+
+
+def test_a_starting_driver_brings_the_stage_tools_to_its_checkout(tmp_path, monkeypatch):
+    """2026-12-04: the c8i pool's boxes ran box.py as staged on 2026-11-28 (a stage is made once
+    per pool directory), so no box-side fix reached them."""
+    stage = tmp_path / "stage"
+    (stage / "nceval").mkdir(parents=True)
+    for name in fleet.BOX_SCRIPTS:
+        (stage / name).write_bytes((fleet.REPO / "tools" / "bench" / name).read_bytes())
+    for name in fleet.BOX_MODULES:
+        source = fleet.REPO / "eval" / "nceval" / name
+        (stage / "nceval" / name).write_bytes(source.read_bytes() if name != "__init__.py" else b"")
+    (stage / "box.py").write_text("# staged long ago\n")
+    (tmp_path / "manifest.json").write_text(json.dumps({"procedure_commit": "old"}))
+    monkeypatch.setattr(fleet, "commit", lambda: "new")
+    assert devpool.refresh_tools(tmp_path) == ["box.py"]
+    assert (stage / "box.py").read_bytes() == (fleet.REPO / "tools" / "bench" / "box.py").read_bytes()
+    assert json.loads((tmp_path / "manifest.json").read_text())["procedure_commit"] == "new"
+    assert devpool.refresh_tools(tmp_path) == []

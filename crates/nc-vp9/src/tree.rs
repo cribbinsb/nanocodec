@@ -157,6 +157,7 @@ pub(crate) fn cost(tree: &Tree, probs: &[u8], value: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_common::detmath::DetMath;
 
     #[test]
     fn every_symbol_round_trips_and_costs_sum_to_one() {
@@ -172,7 +173,7 @@ mod tests {
                 assert_eq!(read(&mut reader, tree, &probs), value);
             }
             let total: f32 = (0..symbols)
-                .map(|v| 2f32.powf(-cost(tree, &probs, v)))
+                .map(|v| 2f32.det_powf(-cost(tree, &probs, v)))
                 .sum();
             assert!((total - 1.0).abs() < 1e-4, "{total}");
         }

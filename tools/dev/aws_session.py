@@ -1,14 +1,15 @@
 """One short-lived AWS spot instance for a measurement session, cleaned up on every exit.
 
-The launcher behind tools/dev/aws_timing.py (paired x86/arm timing on bare
-metal) and tools/dev/aws_heldout_chart.py (held-out chart encodes). The AWS
+The launcher behind the rented-box tools (aws_cpu_ab's shards, the standards lens's
+aws_ctc, svc_timing, verify_arm, release.py and others). The AWS
 account is shared with other projects, so this module only ever creates,
 touches and deletes resources it made itself, each tagged Project=nanocodec,
 and never lists anything else.
 
 A session (`with Session(spec) as s:`):
   1. checks the budget: max spot price x the hard lifetime must fit
-     `spec.budget_usd`, else nothing is created;
+     `spec.budget_usd`, and booked spend plus that worst case must stay under the
+     account's stop line (account_spend.check_stop_line), else nothing is created;
   2. creates a key pair (private key under WORK_DIR, mode 600) and a security
      group that admits SSH from this machine's public IP only;
   3. appends a "started" row to the ledger, then launches one ONE-TIME spot
@@ -61,8 +62,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
-WORK_DIR = Path.home() / "nanocodec-data/work/aws"
-LEDGER = WORK_DIR / "ledger.md"
+from account_spend import LEDGER, check_stop_line, stop_usd  # noqa: E402  (beside this file)
+
+WORK_DIR = LEDGER.parent
 PROJECT_TAG = "nanocodec"
 OWNER_TAG = "coordinator"
 #: Official Canonical AMIs, by architecture (SSM public parameters).
@@ -318,6 +320,7 @@ class Session:
             if _main_thread() else {}
         try:
             candidates = self.candidates() if self.spec.on_demand else self.claim_room()
+            check_stop_line(max(c.cap for c in candidates), f"session {self.spec.purpose}")
             self.create_access()
             names = " or ".join(c.instance_type for c in candidates)
             ledger_row(self.row_resources(), "started", iso(utc_now()), "—",
@@ -1173,7 +1176,7 @@ PULL_ATTEMPTS = 2
 #: The files a checkpoint may bring: another job's in-progress temporaries on a shared box
 #: are dot files, renamed into place when complete, so they are left out (2026-11-21: one
 #: job's checkpoint failed on another's `.cbr150-....json.qlpmzmbo.times.txt`).
-#: A writer's `*.partial` temporaries (renamed into place when whole, nceval.cbr) are left out
+#: A writer's `*.partial` temporaries (renamed into place when whole) are left out
 #: too: copying one mid-write brought truncated streams to the PC.
 CHECKPOINT_FILES = "find . -type f ! -name '.*' ! -name '*.partial'"
 #: The member that ends every batch (batch_send_command): each sent file's size and SHA-256,
@@ -1521,7 +1524,7 @@ def _ledger_row_locked(resources: str, event: str, start: str, end: str, cost: s
         raise RuntimeError(f"{LEDGER} has no 'Spent so far' line")
     total = float(marker.group(1)) + (spent or 0.0)
     body = text[:marker.start()].rstrip("\n")
-    LEDGER.write_text(f"{body}\n{row}\n\n**Spent so far: ${total:.2f} of ${marker.group(2)}.**\n")
+    LEDGER.write_text(f"{body}\n{row}\n\n**Spent so far: ${total:.2f} of ${stop_usd():.2f}.**\n")
 
 
 # --- the ledger by purpose (`python3 tools/dev/aws_session.py ledger`) ---------------------

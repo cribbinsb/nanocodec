@@ -36,21 +36,19 @@ use crate::tx_type::IntraLumaTypes;
 use delta_q::DeltaQ;
 use leaf_choices::LeafChoiceSlots;
 use loop_filters::{CdefFrameChoice, CdefPass, RestorationState};
-use luma_tx::LumaLeaf;
 use nc_common::PlaneIndex;
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_dsp::{Av1TxType, CdefSource, Dsp};
 use prediction::CachedLuma;
 use references::{BackendSpatial, LayerGrids};
-use residual::PlaneResidual;
 use segments::SegmentCoding;
 use std::rc::Rc;
 use stress::RandomSyntax;
 
 use nc_encoder::{
     Block, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FrameReferences, GateParams,
-    IntraStage, LevelRateModel, MAX_REFERENCE_SLOTS, Mv, ReferenceChoice, RefreshWindow,
-    SearchEvidence, TrellisSettings, WorkGate, ZeroLimits,
+    LevelRateModel, MAX_REFERENCE_SLOTS, Mv, ReferenceChoice, RefreshWindow, TrellisSettings,
+    WorkGate, ZeroLimits,
 };
 
 mod block_coding;
@@ -121,39 +119,16 @@ const MAX_BLOCK_LOG2: u8 = 6;
 /// (`CodecBackend::full_spectrum_log2`).
 const FULL_SPECTRUM_LOG2: u8 = 5;
 /// Range of `base_q_idx`; 0 would make frames lossless (a different tool set).
-const QINDEX_MIN: u32 = 1;
-const QINDEX_MAX: u32 = 255;
-/// AV1's rate model: the shared qindex calibration, plus the start-up
-/// lookahead's first-key cap (`rate.first_key_lookahead`) of 0.3 buffers
-/// under camera motion. `J_real` TRAIN, 150 f, vs off: -0.5% (pan -1.9%,
-/// bodycam -0.9%, lowlight -0.8%, texture +0.5%, worst-1% Y -1.2%; crowd
-/// and static byte-identical, no guard tripped).
-///
-/// QP cadence 1.4x the engine's, re-tuned once MS-SSIM was scored on every
-/// frame instead of every 4th (mostly base frames). `J_real` (k 0.1) vs 1:
-/// TRAIN -1.5%, VAL -0.8%; 1.8 WORSE (worst-1% +6..+9%), 0.5 WORSE (+3%).
-/// AV1 Fast TRAIN -1.4% / VAL -0.4%, AV1 Faster -0.2% / -0.7% (k 0.6).
-/// Pool L3 (79 clips, native 10-30 fps): J -0.81% [-1.24, -0.39]. The 10 fps
-/// clips are neutral (+0.3%), so the held-out 10 fps bodycam loss (+7.6%) is
-/// that clip's alone; a cadence shortened to keep its duration at low frame
-/// rates did worse there (H.264 10 fps +0.5%). The periodic-key pulse rises
-/// +0.29 dB (guard 0.25; a 15 fps lowlight clip +0.8 dB).
+/// AV1's rate model: the shared qindex calibration, with AV1's first-key prior
+/// (2026-11-30, docs/analysis/key-size-regression-2026-11-30.md section 6; restored as
+/// `rate.first_key_prior`'s calibration 2026-12-10, docs/handoff/key-frame-size.md): 0.03 x the first key's median
+/// spend of its plan at R2's 12-frame cap, 0.93 (30 history clips x 4 CBR rates, medium).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
-    // The first key's prior (2026-11-30): 0.03 x the first key's median spend of its plan,
-    // 0.93 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium), so it spends
-    // about all of it (docs/analysis/key-size-regression-2026-11-30.md section 6).
     first_key_bits_per_pixel: 0.028,
-    cadence_scale: 1.4,
-    first_key_lookahead: 0.3,
-    first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
-        weights: [
-            0.635_606, 0.940_353, 0.14836, 0.841_426, 0.142_821, -1.421_371, 0.475_305, 0.402_741,
-            0.694_098,
-        ],
-        fast_bias: 0.135_586,
-    }),
     ..nc_encoder::RateModel::AC_LOOKUP_QINDEX
 };
+const QINDEX_MIN: u32 = 1;
+const QINDEX_MAX: u32 = 255;
 /// Engine vectors are in quarter samples, AV1's in eighths.
 const AV1_MV_PER_ENGINE_MV: i32 = 2;
 /// log2 of the eighths in a whole sample of an AV1 vector.
@@ -320,12 +295,19 @@ pub struct Av1Backend {
     /// (`loop_filters.rs`), from the first superblock row's filtering to
     /// the last.
     cdef_pass: Option<CdefPass>,
-    /// What this frame's per-superblock CDEF search changed against the
-    /// choices it could have reused (`filter_search_evidence`).
-    cdef_search_evidence: Option<SearchEvidence>,
+    /// Who reads this frame's finished picture
+    /// (`CodecBackend::set_picture_use`): filters whose choices need no
+    /// filtered samples leave an unseen picture unfiltered
+    /// (`loop_filters.rs`).
+    picture_use: nc_encoder::PictureUse,
+    /// What this frame's filters do to the picture, decided when its first
+    /// superblock row is filtered.
+    filter_work: nc_encoder::FilterWork,
     /// The per-superblock CDEF choice's outcome per filter block against
     /// the last picture's (`nc_encoder::FilterOutcome`).
     cdef_outcome: nc_encoder::OutcomeTracker<bool>,
+    /// The analyzer's latest sensor-noise estimate (a half-level sample's
+    /// sigma, `nc_analysis::noise`).
     noise_sigma: f32,
     /// The engine chroma policy (`chroma.policy`, 2 by default): the chroma
     /// step ratio and its error-gap shift; `None` codes chroma at luma's qindex.
@@ -349,10 +331,9 @@ pub struct Av1Backend {
     /// The peak rate under rate control, for the sequence header's level
     /// (`CodecBackend::set_stream_rate`).
     max_bitrate_bps: Option<u64>,
-    /// The block [`CodecBackend::encode_block`] last coded as a copy of the
-    /// reference's luma (zero motion, no luma residual), by position.
-    luma_copy: Option<(usize, usize)>,
-    /// This frame's intra-refresh window (`CodecBackend::set_refresh`):
+    /// What [`CodecBackend::encode_block`] last coded, by position.
+    kept_leaf: Option<KeptCoding>,
+    /// This frame's intra-refresh window (`nc_encoder::FrameContext::refresh`):
     /// the inter-frame intra search keeps DC on its dirty edge.
     refresh: Option<RefreshWindow>,
     params: Av1Params,
@@ -381,9 +362,6 @@ pub struct Av1Backend {
     /// `quant.rd_trim`: rate-aware trimming of coded luma blocks' plain
     /// levels while the trellis is off.
     rd_trim: Option<nc_encoder::RateTrim>,
-    /// `quant.rd_trim_chroma`: the rate check on inter chroma's plain
-    /// levels, which no trellis prices while `quant.trellis_chroma` is 0.
-    chroma_trim: Option<nc_encoder::RateTrim>,
     /// While the frame has light superblocks (`set_light_params`), the
     /// per-block settings not in use.
     alternate: Option<Alternate>,
@@ -394,8 +372,6 @@ pub struct Av1Backend {
     /// The engine's quantizer gates on the partial forward transform and
     /// the transform-split trial (`gate.*`).
     gates: GateParams,
-    /// The staged intra decision's first cut (`decision.intra_stage_*`).
-    intra_stage: IntraStage,
     /// Film grain signalling (`grain.enable`); `None` when off.
     grain: Option<GrainState>,
     /// Reference currently selected by the engine (`Primary` = `LAST_FRAME`,
@@ -462,8 +438,8 @@ nc_encoder::param_group! {
             "on key frames with per-superblock CDEF, search up to this many strength sets over the shared luma x chroma grid (AV2's multi-set search; 0 or 1: the luma off/model choice): more key-frame filter trials for strengths fitted per 64x64 block",
         cdef_local_search_period: 1.0, [1.0, 16.0],
             "local CDEF search period: higher reuses the previous block choices between searched frames to save work",
-        cdef_local_noise_full_search_sigma: 0.0, [0.0, 32.0],
-            "noise sigma at which local CDEF searches every frame despite its period; 0 disables adaptation",
+        cdef_local_noise_full_search_sigma: 0.0, [0.0, 16.0],
+            "noise sigma (of a half-level sample: half the luma sigma) at which local CDEF searches every frame despite its period; 0 disables adaptation",
         cdef_local_strong_luma: 1.0, [0.0, 1.0],
             "local CDEF high-variance low-noise P-frame search: 1 tests off/the configured primary at its cadence, retaining QP-model UV",
         cdef_local_strong_primary: 15.0, [0.0, 15.0],
@@ -488,10 +464,6 @@ nc_encoder::param_group! {
         /// high quality; 0 keeps the QP model.
         cdef_uv_search_primary: 0.0, [0.0, 15.0],
             "on searched per-superblock CDEF frames, choose chroma among off, the QP model and this primary by sampled U+V error: 0 keeps the QP model; rounded",
-        /// 0 by default: the former 350 gate excluded clean, low-variance
-        /// content (bodycam_airport), exactly where the drift is worst.
-        cdef_local_strong_variance_min: 0.0, [0.0, 16384.0],
-            "minimum sampled source picture variance for strong local CDEF: higher restricts the strong candidate to more textured frames",
         keyframe_cfl: 0.0, [0.0, 1.0],
             "key-frame chroma from reconstructed luma: 1 searches signed slopes on blocks up to 32; extra key-frame work for chroma quality",
         /// Off by default: docs/analysis/av1-key-intra-2026-11-28.md.
@@ -517,12 +489,6 @@ nc_encoder::param_group! {
             "key-frame filter intra: 1 enables the tool in the sequence header and adds its five modes as SATD-ranked candidates on blocks up to 32x32 (AV1 §7.11.2.3)",
         keyframe_directions: 8.0, [1.0, 8.0],
             "key-frame directions predicted for the SATD ranking: the likeliest this many by gradient orientation (8: all allowed); rounded, lower is faster",
-        /// Off by default. libaom's `use_intra_default_tx_only` measured +3.0 %
-        /// J against its full type search and DCT-only +2.3 % (one frame,
-        /// all-intra cpu 3; docs/analysis/key-frame-rdo-2026-11-21.md
-        /// section 2): this is the zero-search end of the type axis.
-        keyframe_mode_tx_type: 0.0, [0.0, 1.0],
-            "key-frame intra luma transform type: 0 DCT_DCT, 1 the type the luma mode implies (AV1 Mode_To_Txfm) on transforms up to 16x16; the leaf search's transform axis (decision.intra_rd_transforms) tries the others",
         /// Off by default: measured in docs/analysis/key-frame-rdo-2026-11-21.md
         /// section 10.
         /// Off by default: built 2026-11-22, docs/analysis/key-frame-rdo-2026-11-21.md
@@ -530,7 +496,7 @@ nc_encoder::param_group! {
         key_rect_partitions: 0.0, [0.0, 1.0],
             "key frames: 1 lets the RD partition search (planner.key_rd_shapes) code 16x16 to 64x64 nodes as two horizontal or vertical halves (AV1 PARTITION_HORZ / VERT)",
         keyframe_tx_type_search: 0.0, [0.0, 1.0],
-            "key-frame intra luma transform type by estimated cost: 1 ranks the types up to 16x16 by a transform-domain RD estimate (forward, quantise, coefficient bits, remaining error) and codes the cheapest; the leaf search's transform axis then tries the next-ranked",
+            "key-frame intra luma transform type by estimated cost: 1 ranks the types up to 16x16 by a transform-domain RD estimate (forward, quantise, coefficient bits, remaining error) and codes the cheapest",
         keyframe_intra_rd_candidates: 3.0, [1.0, 16.0],
             "SATD-ranked extra key-frame intra candidates (directions, deltas, filter intra) that are also transform-costed; rounded, higher searches more",
         /// Off by default. The cheap key search of the speed rungs (instead of
@@ -591,8 +557,8 @@ nc_encoder::param_group! {
             "reject near-MV luma before inverse using transform gain: 0 off, 1 current CDF rate, 2 SVT EOB proxy",
         transform_rd_skip_chroma: 0.0, [0.0, 1.0],
             "on transform-domain luma rejection, retain UV prediction and bypass UV residual work; ordinary zero luma is unaffected",
-        transform_rd_uv_max_noise_sigma: 255.0, [0.0, 255.0],
-            "allow transform-RD UV bypass only at or below this analyzed noise sigma; 255 keeps the unrestricted policy",
+        transform_rd_uv_max_noise_sigma: 127.5, [0.0, 127.5],
+            "allow transform-RD UV bypass only at or below this analyzed noise sigma (of a half-level sample: half the luma sigma); 127.5 keeps the unrestricted policy",
         transform_rd_gain_scale: 1.0, [0.25, 2.0],
             "estimated spatial distortion gain multiplier before inverse: higher retains more luma residuals",
         transform_rd_rate_scale: 1.0, [0.0, 4.0],
@@ -603,7 +569,12 @@ nc_encoder::param_group! {
         /// bodycam_antare +2.10%/+0.34% (SVT's energy 30 / RD 100 lost
         /// +10.3% PSNR there: low-energy texture on clean video); host P-frame
         /// instructions crowd/bodycam −4.1%/−6.9% (J = dBD + 0.6 dCPU ≈ −2.5).
-        pre_tx_skip: 1.0, [0.0, 1.0],
+        /// Off by default since 2026-12-03, AV2's rule (off from medium, non-base
+        /// frames only at fast): local screens (`nceval.quick --local`, 63 clips)
+        /// medium off dJ -1.37 %, dCPU +5.79 %, score -0.56 [-1.01, -0.22]; fast
+        /// non-base only dJ -0.60 %, dCPU +1.20 %, score -0.41 [-0.59, -0.23].
+        /// Veryfast and faster pin 1 (fast loop -0.32 / +0.11, not screened).
+        pre_tx_skip: 0.0, [0.0, 1.0],
             "enable SVT light-PD1 luma pre-transform skip using prediction SSE and current syntax costs",
         pre_tx_skip_energy: 15.0, [0.0, 100.0],
             "pre-transform energy threshold: 100*SSE < energy*area*qindex; higher skips more",
@@ -678,8 +649,6 @@ nc_encoder::param_group! {
             "code a 64x64 inter block as four 32x32 transforms where rate control plans at least this multiple of the λ at qindex 255 (0 = never): a 64x64 transform cannot quantise coarser; lower splits earlier past the ceiling, fewer stale skipped patches at starved rates",
         inter_tx_split_energy: 0.25, [0.0, 4.0],
             "skip the transform-split trial where the prediction error per sample is below this × λ: higher is faster, splitting fewer weak residuals",
-        inter_tx_split_concentration: 0.0, [0.0, 4.0],
-            "try the transform split only where the largest quarter's prediction error exceeds this multiple of the quarters' mean (0 tries every block): higher is faster",
         // Default 1 (was 0, rejected on VMAF v1 alone): J_real staged TRAIN
         // (18 clips, real-use CBR, PSNR-YUV / VMAF NEG / MS-SSIM BD) -6.8% /
         // -1.2% / -6.9%, quality -5.1%, 0/18 clips worse, no guard; VMAF v1
@@ -693,33 +662,11 @@ nc_encoder::param_group! {
             "deblocking loop filter: 1 filters block edges at libaom's pick-from-Q level before CDEF (AV1 §7.14)",
         loop_filter_level_scale: 1.0, [0.0, 2.0],
             "multiplier on the pick-from-Q deblocking level: lower smooths block edges less (keeps more texture)",
-        loop_filter_sharpness: 0.0, [0.0, 7.0],
-            "deblocking sharpness (rounded): higher lowers the inner-edge limit, filtering textured edges less",
         near_count: 3.0, [0.0, 3.0],
             "NEARMV list positions offered to mode decision (SVT near_count; AV1 allows 3): higher tries more vectors",
         /// SVT M11+ sets `disable_cdf_update` on 7 of 8 real-time frames
         /// (`enc_mode_config.c`, `rtc` CDF control); a Fast preset applies it
         /// to non-base frames with `nonbase.av1.cdf_update = 0`.
-        /// SVT M11+ prices coefficients in mode decision with a linear
-        /// end-of-block model (`coeff_rate_est_lvl` 0); here it replaces the
-        /// live-CDF walk of the residual-drop check
-        /// (`drop_unprofitable_luma_residual`), the one P-frame decision
-        /// that walks the coefficient CDFs in the Fast preset.
-        coeff_rate_linear: 0.0, [0.0, 1.0],
-            "1 prices the P-frame residual-drop check's coefficients with SVT's linear end-of-block estimate instead of the live CDFs: faster, coarser rate",
-        /// SVT M11+ real time prices coefficients with the linear model on
-        /// every frame, intra frames included (`rate_est_level` 0,
-        /// `enc_mode_config.c`); its `coeff_rate_est_lvl` 2 does so only
-        /// below an end-of-block threshold, walking the coefficients of
-        /// denser blocks. Here the key frame's intra mode and partition RD
-        /// (`residual_rd_cost`), most of a key frame's planning
-        /// instructions, prices a transform block linearly when its end of
-        /// block is under this share of its coefficients. The linear model
-        /// ignores level magnitudes; pricing every key block with it
-        /// (share 1) lost 0.23 dB on a static clip's key at equal bytes and
-        /// failed the periodic key pulse in CBR (zen5 goal record).
-        key_linear_rate_eob_share: 0.0, [0.0, 1.0],
-            "key-frame intra and partition trials price a transform block's coefficients with SVT's linear end-of-block estimate when its end of block is below this share of its coefficients, walking the live CDFs above it (0: never, 1: every block short of a full one): higher makes key frames faster, with coarser rates on dense blocks",
         cdf_update: 1.0, [0.0, 1.0],
             "1 adapts every CDF per coded symbol within the frame; 0 codes the frame with disable_cdf_update (AV1 §5.9.2): symbols are priced and coded with the CDFs the frame loaded, which it passes on unchanged (faster encode and decode, less adapted probabilities)",
         /// Frame ids (`obu.rs`): off by default, so streams without loss
@@ -756,8 +703,6 @@ nc_encoder::param_group! {
             "Wiener taps of luma restoration filters (3, 5 or 7; chroma at most 5): fewer taps cut the search's statistics roughly quadratically and fit less",
         restoration_chroma: 1.0, [0.0, 1.0],
             "1 also restores the chroma planes (SVT-AV1's fast levels restore luma only)",
-        restoration_unit_size: 0.0, [0.0, 256.0],
-            "restoration unit size: 64, 128 or 256 luma samples; anything else chooses among them per frame by RD cost",
         restoration_row_step: 2.0, [1.0, 8.0],
             "restoration statistics take every Nth row: higher searches faster on a sparser sample",
         restoration_refine: 1.0, [0.0, 4.0],
@@ -774,8 +719,11 @@ nc_encoder::param_group! {
     }
 }
 
-/// The configured quantizer (qindex) and superblock size are AV1's.
-fn check_quantizer_and_block(config: &EncoderConfig) -> Result<(), ConfigError> {
+/// The configured codec, quantizer (qindex) and superblock size are AV1's.
+fn check_stream(config: &EncoderConfig) -> Result<(), ConfigError> {
+    if config.codec != nc_encoder::Codec::Av1 {
+        return Err(ConfigError::Unsupported("AV1 backend requires AV1 codec"));
+    }
     if !(QINDEX_MIN..=QINDEX_MAX).contains(&config.quantizer) {
         return Err(ConfigError::Quantizer {
             value: config.quantizer,
@@ -787,6 +735,18 @@ fn check_quantizer_and_block(config: &EncoderConfig) -> Result<(), ConfigError> 
         return Err(ConfigError::BlockSize(config.block_log2));
     }
     Ok(())
+}
+
+/// A coded frame of `width` x `height` (after superres) fits the one tile
+/// we code (as VP9 and AV2 check their limits).
+fn check_one_tile(width: usize, height: usize) -> Result<(), ConfigError> {
+    if crate::obu::fits_one_tile(width, height) {
+        Ok(())
+    } else {
+        Err(ConfigError::Unsupported(
+            "AV1 frames larger than one tile (4096 samples wide, 4096x2304 in area)",
+        ))
+    }
 }
 
 /// The superres `av1.superres_denom` asks for (`superres.rs`, rounded to
@@ -821,9 +781,6 @@ fn configured_superres(
 /// receiver that sends loss feedback but has no RTP dependency descriptor).
 pub const FRAME_IDS_PARAM: &str = "av1.frame_ids";
 
-/// `av1.segment_qp`: block quantizers as segment ids (fixed for a stream:
-/// the engine's block-QP grid follows it).
-const SEGMENT_QP_PARAM: &str = "av1.segment_qp";
 /// log2 of the 8x8 square one segment id quantizes in the engine's plan.
 const SEGMENT_QP_LOG2: u8 = 3;
 
@@ -843,6 +800,96 @@ fn configured_frame_ids(params: &Av1Params, config: &EncoderConfig) -> Option<Fr
     })
 }
 
+/// The `av1.*` parameters re-read per frame (`set_frame_params`): block
+/// decisions and frame-header choices. Restoration and local warp, which a
+/// sequence-header flag gates, are listed because that flag is set from
+/// every frame's value (`nc_encoder::on_in_any_frame`). Not listed, fixed
+/// for the stream: sequence-header syntax (`frame_ids`, `superres_denom`,
+/// `keyframe_filter_intra`: `enable_filter_intra`, AV1 §5.5.1), the
+/// `delta_q_res` and segment-quantizer choice built once (the engine's
+/// block-QP grid follows `segment_qp`).
+pub(crate) const FRAME_PARAMS: &[&str] = &[
+    "av1.lambda_per_step_squared",
+    "av1.partial_forward",
+    "av1.partial_forward16_min_q",
+    "av1.keyframe_step_permille",
+    "av1.keyframe_rounding_q7",
+    "av1.inter_rounding_q7",
+    "av1.inter_chroma_rounding_q7",
+    "av1.cdef_search_row_step",
+    "av1.cdef_per_superblock",
+    "av1.cdef_key_sets",
+    "av1.cdef_local_search_period",
+    "av1.cdef_local_noise_full_search_sigma",
+    "av1.cdef_local_strong_luma",
+    "av1.cdef_local_strong_primary",
+    "av1.cdef_local_strong_model_scale",
+    "av1.cdef_local_strong_secondary",
+    "av1.cdef_uv_search_primary",
+    "av1.keyframe_cfl",
+    "av1.keyframe_chroma_modes",
+    "av1.keyframe_intra_modes",
+    "av1.keyframe_directional",
+    "av1.keyframe_angle_deltas",
+    "av1.keyframe_directions",
+    "av1.key_rect_partitions",
+    "av1.keyframe_tx_type_search",
+    "av1.keyframe_intra_rd_candidates",
+    "av1.keyframe_satd_modes",
+    "av1.keyframe_rank_max_log2",
+    "av1.keyframe_flat_gate",
+    "av1.keyframe_flat_gate_size_scale",
+    "av1.keyframe_model_candidates",
+    "av1.intra_rate_scale",
+    "av1.inter_intra_search",
+    "av1.inter_intra_rd_candidates",
+    "av1.local_warp",
+    "av1.local_warp_gate",
+    "av1.local_warp_min_log2",
+    "av1.local_warp_min_shift",
+    "av1.local_warp_saving",
+    "av1.local_warp_rd",
+    "av1.transform_rd_skip",
+    "av1.transform_rd_skip_chroma",
+    "av1.transform_rd_uv_max_noise_sigma",
+    "av1.transform_rd_gain_scale",
+    "av1.transform_rd_rate_scale",
+    "av1.pre_tx_skip",
+    "av1.pre_tx_skip_energy",
+    "av1.pre_tx_skip_score",
+    "av1.pre_tx_skip_rd",
+    "av1.pre_tx_skip_model",
+    "av1.pre_tx_texture_scale",
+    "av1.pre_tx_luma_dominant",
+    "av1.shave_min_zero_run",
+    "av1.chroma_skip_sad_num",
+    "av1.chroma_skip_zero_scale",
+    "av1.chroma_skip_min_error",
+    "av1.residual_rd_max_mv",
+    "av1.skip_bias_pct",
+    "av1.skip_bias_energy",
+    "av1.qm_min",
+    "av1.qm_max",
+    "av1.qm_chroma_min",
+    "av1.qm_chroma_max",
+    "av1.inter_tx_split",
+    "av1.ceiling_tx_split",
+    "av1.inter_tx_split_energy",
+    "av1.loop_filter",
+    "av1.loop_filter_level_scale",
+    "av1.near_count",
+    "av1.cdf_update",
+    "av1.restoration",
+    "av1.restoration_luma_taps",
+    "av1.restoration_chroma",
+    "av1.restoration_row_step",
+    "av1.restoration_refine",
+    "av1.restoration_lambda_scale",
+    "av1.restoration_top_layer",
+    "av1.compound",
+    "av1.interp_switchable",
+];
+
 /// Read per block (or re-derived on each switch, `use_light_params`);
 /// not the frame header's (`TxMode` from `inter_tx_split` is clamped),
 /// the rounding, chroma offsets or filters.
@@ -851,7 +898,6 @@ const SUPERBLOCK_PARAMS: &[&str] = &[
     "av1.partial_forward16_min_q",
     "av1.inter_tx_split",
     "av1.inter_tx_split_energy",
-    "av1.inter_tx_split_concentration",
     "av1.transform_rd_skip",
     "av1.transform_rd_skip_chroma",
     "av1.transform_rd_gain_scale",
@@ -859,7 +905,6 @@ const SUPERBLOCK_PARAMS: &[&str] = &[
     "av1.transform_rd_uv_max_noise_sigma",
     "av1.residual_rd_max_mv",
     "av1.near_count",
-    "av1.coeff_rate_linear",
     "av1.skip_bias_pct",
     "av1.skip_bias_energy",
     "av1.pre_tx_skip",
@@ -896,9 +941,27 @@ const SUPERBLOCK_PARAMS: &[&str] = &[
     "av1.keyframe_rank_max_log2",
 ];
 
+/// What `encode_block` last coded: its position and the engine's facts
+/// (`CodecBackend::kept_leaf`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeptCoding {
+    pub(crate) at: (usize, usize),
+    pub(crate) leaf: nc_encoder::KeptLeaf,
+}
+
 /// AV1's values for shared engine parameters ([`CodecBackend::DEFAULT_PARAMS`]), each with
 /// its measured reason. Kept in this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // Layer propagation on the flat stream's QP-cadence cycles (`block_terms/propagation.rs`, the
+    // engine's measured carried share; the same bundle as slow and slower). Adoption screen
+    // at medium, c8i, 63 clips (2026-12-04, on db4e7fe14): IMPROVES THE FRONT, dJ -0.87 %,
+    // dCPU +2.00 %, score -0.59 [-1.13, -0.10]; at fast IMPROVES, dJ -0.73 %, dCPU +2.16 %,
+    // score -0.40 [-0.75, -0.08]. Veryfast pins it off; faster keeps its layered form (flat
+    // pinned off there); the spatial presets pin it off (unscreened).
+    ("layers.propagation", 0.8),
+    ("layers.propagation_flat", 1.0),
+    ("layers.propagation_grid", 3.0),
+    ("layers.propagation_prekey", 1.0),
     // The engine chroma policy (`nc_encoder::chroma_policy`, 2: chroma's step
     // 2^`chroma.octaves` times luma's at every rate, moved by the previous
     // frame's luma/chroma error gap) in place of AV1's own -32 qindex offset,
@@ -958,30 +1021,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // pooled +0.03%, no guard; x86 instructions -2.9%, Jetson cycles
     // -2.4%. The other AV1 presets pin 0 (both seeds refined).
     ("decision.seed_refine_ratio", 1.1),
-    // The target as a ceiling over every key period (`rate.period_ceiling`,
-    // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still
-    // scenes). 600-frame long-window L3 (keys every 10 s, 31 points,
-    // draw 2026-11-14): J -1.27% [-2.23, -0.49] BETTER, no guard; static
-    // -5.0%, crowd -0.1%, pan and lowlight 0.0%; periodic-key pulse
-    // -0.10 dB; achieved/target max 1.033 -> 1.000 (static median 0.993
-    // -> 0.977); re-codes on the 22 static and crowd points 6.1 -> 11.0
-    // per 1000 frames. Inert within one key period (150-frame levels and
-    // single-key streams unchanged). The other AV1 presets pin it off.
-    ("rate.period_ceiling", 1.0),
-    // Proactive in-frame rate steering under strict CBR (504d4ebfa, Brief 21), replayed
-    // 2026-11-29 on the 11-23 baseline: timed dev screen (12 clips, CBR ladder, c8i / c8g,
-    // k 0.1412) dJ +0.06 / +0.06 %, dCPU -1.80 / -1.86 %, score -0.20 / -0.21. The other
-    // single-layer rungs and the layered Fast files pin rate.in_frame 0 until screened; the
-    // layered Medium files follow Medium.
-    ("rate.in_frame", 1.0),
-    ("rate.in_frame_proactive", 1.0),
-    // The stillness-adaptive periodic-key cap (e0b983f17) at 0.7 buffers, replayed 2026-11-29
-    // on the 11-23 baseline (timed dev screen, 12 clips, c8i / c8g) under the
-    // key-frame exception (kept up to +0.3): alone score +0.07 / +0.06 (at 0.4 buffers
-    // +0.33 / +0.32). The first key's setup is the engine's uniform one
-    // (docs/handoff/key-frame-size.md).
-    ("rate.key_cap_buffer", 0.7),
-    ("rate.key_cap_buffer_still", 1.0),
     // Replayed 2026-11-29 on the 11-23 baseline under the monotone-ladder rule (each change
     // screened at both ends of its range and at medium, timed dev screen, c8i / c8g, score
     // dJ + k dCPU; docs/analysis/remediation-2026-11-28.md, AV1 replay chain).
@@ -994,16 +1033,11 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     ("av1.restoration", 2.0),
     ("av1.restoration_luma_taps", 5.0),
     ("av1.cdef_key_sets", 4.0),
-    // Cadence leaf penalty 2 (6405c86c4): faster -0.83 / -0.87, medium -0.58 / -0.62, slower
-    // -0.51 / -0.51; veryfast +0.49 / +0.50 pins 1. delta_q_res 2 (53620f8dd): faster
-    // -0.33 / -0.31, fast -0.34 / -0.32, slower -0.26 / -0.25, medium +0.02 / +0.02 (taken
-    // for a monotone ladder); veryfast +0.70 / +0.68 pins 0. Cadence depth above 1
-    // (60610ba58): medium -1.41 / -1.42, slow -1.67, slower -1.51; inert at fast and faster
-    // (dJ 0), veryfast pins it. Medium's three together: -1.54 / -1.57.
-    ("rate.cadence_leaf_penalty", 2.0),
+    // delta_q_res 2 (53620f8dd): faster -0.33 / -0.31, fast -0.34 / -0.32, slower -0.26 /
+    // -0.25, medium +0.02 / +0.02 (taken for a monotone ladder); veryfast +0.70 / +0.68 pins 0.
+    // (The cadence leaf penalty 2 (6405c86c4) and depth above 1 (60610ba58) screened beside
+    // it became the uniform engine cadence on 2026-12-09, pending the whole-pool judgement.)
     ("av1.delta_q_res", 2.0),
-    ("structure.depth_max", 1.35),
-    ("structure.depth_deep_max_noise", 0.75),
     // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
     // times how still the scene is): its later frames inherit it. Pool
     // levels, draw 2026-11-14: L1 -0.57% [-1.24, -0.03]; L2 -1.87%
@@ -1014,7 +1048,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // points 11.0 -> 15.8 per 1000 frames (still scenes only). 10 QP:
     // -2.63% but the periodic-key pulse guard trips (+0.52 dB). The other
     // AV1 presets pin it off.
-    ("rate.key_still_boost", 6.0),
+    // `rate.key_still_boost` 6 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     // The unified structure's reference plan (`structure.unified`,
     // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
     // (key, cadence base) also predict from the high-quality frame before
@@ -1028,9 +1063,12 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // (owner, 2026-11-14); the full decision on those frames gave -0.61%
     // at +4.0% cycles. Final-check on f151cc10 (with the key still boost
     // above; 600-frame L3, ladder, 31 clips): J -0.58% [-0.82, -0.37]
-    // BETTER, no guard. docs/handoff/unified-structure.md section 11. The
-    // other AV1 presets pin it off.
-    ("structure.unified", 1.0),
+    // BETTER, no guard. docs/handoff/unified-structure.md section 11.
+    // Veryfast, Faster, Fast, Slow and the fast SVC files pin it off;
+    // Slower and the medium SVC files inherit it.
+    // `structure.unified` 1 is the engine default since 2026-12-09 (uniform settings: every
+    // codec and rung); the record above is this codec's evidence for it.
+
     // The QP cadence at least as strong as the frames between measurably
     // inherit the high-quality frame (`structure.inherited_depth`,
     // `nc-encoder` `inheritance.rs`), beside the static share: it adds
@@ -1044,19 +1082,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -1.5%, static -1.1%, crowd -0.3%; worst clip +1.0%). Jetson cycles
     // +0.1% (instructions +1.0%). static_recovery passes. The other AV1
     // presets pin it off.
-    ("structure.inherited_depth", 1.0),
-    // Start-up QP cadence (period 8, base frames 4 QP finer, for the
-    // first 100 frames after a key, then the engine's period 4 / -3 / +1)
-    // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
-    // qp-cascade). J_real (k 0.1, dCPU 0): boost 6 proxy-4 WORSE (crowd
-    // worst-1% +8..+15%); boost 4 TRAIN (18 clips) BETTER -2.6% (static
-    // -5.8%, lowlight -6.1%, crowd -3.1%), worst-1% Y -0.4%, pulse -0.12
-    // dB; VAL BETTER -6.5% (static_otw_homes390 -25%, crowd -6.9%,
-    // bodycam +1.2%), pulse -0.08 dB. Long GOP (900 f, one key, CBR
-    // 300): chirla Y 37.46 -> 37.58, pan_bdd 30.96 -> 30.98.
-    ("rate.cadence_startup_period", 8.0),
-    ("rate.cadence_startup_base_boost", 4.0),
-    ("rate.cadence_motion_gate", 1.0),
+    // `structure.inherited_depth` 1 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     ("decision.intra_test_dc", 0.0),
     ("planner.depth_removal_min_quantizer", 0.8),
     // The zero-trial split selector at half its fitted shift (engine
@@ -1070,7 +1097,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -1.6 / -0.8 / -0.2%, Fast -2.1 / -0.2 / +0.1%, Faster -0.5 / +0.4 /
     // +0.6%, Veryfast -0.5 / -0.1 / +0.3%. Slower and the layered presets
     // pin it off.
-    ("planner.split_selector", 1.0),
+    // `planner.split_selector` 1 is the engine default since 2026-12-03 (uniform settings); the
+    // record above is this codec's evidence for it.
     ("planner.split_selector_scale", 0.5),
     // Trellis quantisation on key frames: nceval.train against 3ebca4466
     // (the 0.6.1 hard buffer with the key search; draw 2026-11-22, k
@@ -1125,26 +1153,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // [-0.49, -0.11] BETTER, no guards.
     ("av1.cdef_search_row_step", 1.0),
     ("av1.keyframe_cfl", 1.0),
-    // Analysis on the reconstruction (`nc_encoder::recon_analysis`): pre-analysis
-    // and motion search against the encoder's reconstructed reference, a
-    // quarter of the previous input's luma rows kept, with the engine's
-    // static floor (0.15 of the layer's step) and reference coding error
-    // (0.10 of the referenced frame's step; retuned from 0.15 on the fast
-    // loop, 12 DEV clips, against main 8e57aacf9: medium score -1.42 at
-    // 0.10, -0.24 at 0.15, -0.21 at 0.05). Local adoption screen (nceval.quick --local, draw 2026-12-01, 60
-    // clips, PC timed + callgrind check): dJ -0.20 %, dCPU -3.61 %, score
-    // -0.71 [-1.19, -0.22] at k 0.141: IMPROVES THE FRONT. Fast too (2026-12-02:
-    // -0.60 [-1.18, -0.08]); the layered and slow rungs lose and pin it off
-    // (presets/av1/*.toml, with the scores).
-    ("analysis.recon_reference", 1.0),
-    // Each 32x32 quadrant left with SAD >= 4 per pixel after the full-pel
-    // window searches its own vector at half resolution (nc_analysis
-    // `motion/quadrant.rs`; docs/handoff/hierarchical-p.md "Quadrant
-    // search"). Local screens (draw 2026-12-02, 62 clips, recon reference):
-    // medium dJ -0.62 % dCPU +1.14 % score -0.46 [-0.66, -0.27], slower dJ
-    // -0.44 % +0.47 % -0.41 [-0.56, -0.27], both IMPROVE. Fast, faster,
-    // veryfast and the SVC presets pin it off until screened.
-    ("analysis.quadrant_min_sad_per_pixel", 4.0),
 ];
 
 /// Buffers reused by every block (no per-block allocation).
@@ -1179,12 +1187,9 @@ struct Scratch {
     /// says they were kept (for the trellis).
     intra_originals: Vec<i16>,
     cached_intra: Option<CachedIntraLevels>,
-    /// The key-frame luma candidates of the block last asked about by
-    /// [`CodecBackend::intra_alternatives`], cheapest estimate first.
-    key_luma_ranking: Option<(Block, Vec<(f32, LumaIntra)>)>,
     /// The key-frame luma transform types of a block and luma mode by
-    /// estimated cost ([`Av1Backend::rank_key_tx_types`]), kept while the
-    /// leaf search codes that block and mode again.
+    /// estimated cost ([`Av1Backend::rank_key_tx_types`]), kept while that
+    /// block and mode are coded again.
     key_tx_ranking: Option<(Block, LumaIntra, IntraLumaTypes)>,
     /// The transform type of the intra luma block being coded
     /// (`tx_type.rs`); `DCT_DCT` outside [`Av1Backend::code_block`].
@@ -1265,7 +1270,6 @@ impl Scratch {
             intra_levels: vec![0; MAX_CODED_AREA],
             intra_originals: vec![0; MAX_CODED_AREA],
             cached_intra: None,
-            key_luma_ranking: None,
             key_tx_ranking: None,
             luma_tx_type: Av1TxType::DctDct,
             uv_mode: LumaIntra::DC,
@@ -1346,6 +1350,19 @@ impl Av1Backend {
     fn adapts_cdfs(&self) -> bool {
         self.params.cdf_update >= 0.5
     }
+
+    /// Whether this inter frame loads nothing from an earlier frame
+    /// (`PRIMARY_REF_NONE`, default CDFs): the frames of an intra-refresh
+    /// sweep. A receiver that lost a frame holds other CDFs in its slots
+    /// than the encoder, and every later frame that loaded them would
+    /// desynchronize its entropy decoding until the next key; with each
+    /// sweep frame starting from the defaults the sweep restores the
+    /// picture (measured on the 2026-12-11 audit's drop test: aomdec and
+    /// ours stopped at the frame after the drop). Costs the sweep frames
+    /// their adapted CDFs.
+    fn past_independent(&self) -> bool {
+        self.kind == FrameKind::Inter && self.refresh.is_some()
+    }
 }
 
 /// Smallest node (log2 side) that may split into halves on key frames.
@@ -1353,18 +1370,6 @@ const MIN_RECT_NODE_LOG2: u8 = 4;
 
 /// Largest side (log2) of a block that may use chroma from luma.
 const CFL_MAX_LOG2: u8 = 5;
-
-/// The position of `block` if it copies the reference's luma: inter (at
-/// `mv`) with zero motion and no luma residual (`luma`, transform `leaves`).
-fn luma_copy_at(
-    block: &Block,
-    mv: Option<Av1Mv>,
-    luma: &PlaneResidual,
-    leaves: &[LumaLeaf],
-) -> Option<(usize, usize)> {
-    let copy = mv == Some(Av1Mv::default()) && luma.eob == 0 && leaves.is_empty();
-    copy.then_some((block.x, block.y))
-}
 
 fn to_av1_mv(mv: Mv) -> Av1Mv {
     valid_av1_mv(mv).expect("mode decision chooses only vectors within AV1's range")
@@ -1399,6 +1404,7 @@ const AV1_STEP_SCALE: f64 = 8.0;
 mod parameter_tests {
     use super::*;
     use nc_common::Picture;
+    use nc_common::detmath::DetMath;
     use nc_encoder::{FramePlan, FrameType, ParamOverrides};
 
     use crate::backend::loop_filters::strong_luma_primary;
@@ -1454,7 +1460,7 @@ mod parameter_tests {
 
     #[test]
     fn pre_transform_controls_are_optional_and_range_checked() {
-        assert_eq!(Av1Params::default().pre_tx_skip, 1.0);
+        assert_eq!(Av1Params::default().pre_tx_skip, 0.0);
         for (name, low, high) in [
             ("av1.pre_tx_skip", 0.0, 1.0),
             ("av1.pre_tx_skip_energy", 0.0, 100.0),
@@ -1500,11 +1506,45 @@ mod parameter_tests {
                 QuantSteps::for_qindex((backend.frame_q_idx as i32 + delta).clamp(0, 255) as u32)
             );
             // Header emission must retain the value used for this frame's pixels.
-            backend.set_noise_sigma(100.0);
+            backend.noise_sigma = 100.0;
             assert_eq!(backend.chroma_delta_q(), delta);
             let _ = backend.end_frame();
             backend.commit_frame();
         }
+    }
+
+    /// A coded frame past one tile's limits (AV1 §A.3: 4096 wide, 4096x2304
+    /// in area) is refused at configuration, as VP9 and AV2 refuse theirs; it
+    /// coded a whole frame and then panicked in the tile header. Superres
+    /// frames are judged on their coded (downscaled) width.
+    #[test]
+    fn frames_past_one_tile_are_refused() {
+        let config = |width, height| EncoderConfig {
+            codec: nc_encoder::Codec::Av1,
+            width,
+            height,
+            frame_rate: nc_encoder::FrameRate { num: 30, den: 1 },
+            quantizer: 100,
+            intra_period: 300,
+            block_log2: 6,
+            key_qp_offset: None,
+            temporal_layers: 1,
+            signal: nc_encoder::StreamSignal::default(),
+            params: ParamOverrides::default(),
+        };
+        assert!(Av1Backend::new(&config(4160, 64)).is_err());
+        assert!(Av1Backend::new(&config(64, 64)).is_ok());
+        // Superres codes the narrower grid in the tile: 5120 at 16/8 is 2560.
+        let mut superres = config(5120, 64);
+        superres.params.set("av1.superres_denom", 16.0);
+        assert!(Av1Backend::new(&superres).is_ok());
+        superres.width = 8320;
+        assert!(Av1Backend::new(&superres).is_err());
+        assert!(crate::obu::fits_one_tile(4096, 2304));
+        assert!(crate::obu::fits_one_tile(2304, 4096));
+        assert!(!crate::obu::fits_one_tile(4097, 64));
+        assert!(!crate::obu::fits_one_tile(4096, 2368));
+        assert!(!crate::obu::fits_one_tile(5120, 2880));
     }
 
     fn prediction_backend() -> Av1Backend {
@@ -1559,7 +1599,7 @@ mod parameter_tests {
                         core::f32::consts::PI * (2 * (x % LEAF) + 1) as f32 / (2 * LEAF) as f32;
                     let wave: f32 = WAVES
                         .iter()
-                        .map(|&(k, amplitude)| amplitude * (k * phase).cos())
+                        .map(|&(k, amplitude)| amplitude * (k * phase).det_cos())
                         .sum();
                     *sample = (FLAT + if waves { wave } else { 0.0 }).round() as u8;
                 }

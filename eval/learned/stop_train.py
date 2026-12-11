@@ -3,7 +3,7 @@
 Where it fits: the post-trial stop (crates/nc-encoder/src/rd_split.rs `FirstTrialStop`)
 skips a planned node's other candidates where its score is above 0; the stop network
 (stop_value.rs) adds `weight * (offset - value) + sum_j readout_j * h_j` to that score. The
-output terms are tuned on real encodes (nceval.tune); this script supplies the rest: the
+output terms were tuned on real encodes (nceval.tune, removed 2026-12-09); this script supplies the rest: the
 hidden layers and the value output, fitted to what the alternatives' coding gained and cost
 at each stop point (stop_export.py's table, the encoder's own input bytes).
 

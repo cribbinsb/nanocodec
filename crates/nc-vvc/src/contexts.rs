@@ -270,12 +270,16 @@ impl Contexts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_common::detmath::DetMath;
 
     #[test]
     fn bit_table_is_the_logarithm() {
         for (i, &bits) in BITS.iter().enumerate() {
             let p = (i as f32 + 0.5) / PROBABILITY_STATES as f32;
-            assert!((bits + p.log2()).abs() <= f32::EPSILON * bits, "state {i}");
+            assert!(
+                (bits + p.det_log2()).abs() <= f32::EPSILON * bits,
+                "state {i}"
+            );
         }
     }
 }

@@ -4,15 +4,14 @@
 
 use super::super::engine_trial::EngineMark;
 use super::super::{Encoder, FrameInputs};
-use super::RdSplit;
 use super::candidates::{Candidate, Candidates, MAX_CANDIDATES, Planned, ShapeReach};
+use super::{RdSplit, StaticNodes};
 use crate::backend::CodecBackend;
 use crate::labels;
 use crate::partition::Block;
 use crate::partition_plan::Partition;
 use crate::shape::MAX_SHAPE_PARTS;
 use crate::stop_inputs::{StopEvidence, StopInputs};
-use nc_common::Source;
 
 /// The search's state outside the node trial (`Encoder::dump_side_state`).
 pub(super) struct DumpSide {
@@ -45,13 +44,14 @@ fn label_slot(candidate: Candidate) -> u8 {
 /// while the dump is off.
 impl<B: CodecBackend> Encoder<B> {
     /// The candidates of `node` the preset's gates leave out of `preset`:
-    /// those of the same depth window with no margin, fitted, context, residual or
-    /// motion gate, and every shape where a leaf is tried.
+    /// those of the same depth window with no margin, context, residual or
+    /// motion gate, every shape where a leaf is tried, and a static node's
+    /// alternatives (the planner's static rule needs their cost too).
     pub(super) fn ungated_extras(
         &self,
         node: &Block,
         planned: Planned<'_>,
-        inputs: (Option<&FrameInputs<'_>>, &Source<'_>),
+        frame: Option<&FrameInputs<'_>>,
         rd: RdSplit,
         preset: &Candidates,
     ) -> Candidates {
@@ -60,17 +60,16 @@ impl<B: CodecBackend> Encoder<B> {
             merge_margin: 0.0,
             context: None,
             deepen_residual: 0.0,
-            shape_gradient: 0.0,
             shape_min_cost: 0.0,
-            gate: 0,
             shapes: ShapeReach::Leaves,
+            static_nodes: StaticNodes::Search,
             ..rd
         };
         let mut extras = Candidates {
             list: [Candidate::Leaf; MAX_CANDIDATES],
             len: 0,
         };
-        for &candidate in self.candidates(node, planned, inputs, ungated).as_slice() {
+        for &candidate in self.candidates(node, planned, frame, ungated).as_slice() {
             if !preset.as_slice().contains(&candidate) {
                 extras.push(candidate);
             }
@@ -132,7 +131,7 @@ impl<B: CodecBackend> Encoder<B> {
             Planned::Plan(_) => self.plan_margins.as_ref().and_then(|m| m.costs(node)),
             Planned::Below(_) => None,
         };
-        let search = labels::node_search(frame.and_then(|f| f.motion), node);
+        let search = labels::node_search(frame.and_then(|f| f.motion.zip(f.pre)), node);
         let pre = labels::node_pre(frame.and_then(|f| f.pre), frame.and_then(|f| f.still), node);
         let inputs = match planned {
             Planned::Plan(_) => self

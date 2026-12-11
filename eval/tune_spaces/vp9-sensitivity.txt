@@ -12,13 +12,11 @@ planner.depth_removal_th_32_16
 planner.depth_removal_th_16_8
 analysis.skip_hme_sad_per_pixel
 analysis.one_position_sad_per_pixel
-rate.cadence_scale
 rate.aq_strength
 vp9.lambda_per_step_squared
 vp9.keyframe_step_permille
 vp9.chroma_delta_q int
 vp9.filter_level_scale
-vp9.filter_sharpness int
 vp9.inter_rounding_divisor
 vp9.chroma_rounding int
 vp9.inter_tx_split_spread

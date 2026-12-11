@@ -14,7 +14,12 @@
 //! Frames default to one strength set (`cdef_bits = 0`); the optional
 //! two-set path selects luma off/model per 64x64 filter block, and key
 //! frames may search up to eight sets ([`search_sets`], AV2's multi-set
-//! pattern: `nc_encoder::select_joint_strength_sets`).
+//! pattern: `nc_encoder::select_joint_strength_sets`). Their chroma, and
+//! [`choose_chroma`]'s, is scored one source band at a time, every plane
+//! and candidate of a band before the next, so NV12 chroma is split once
+//! per band rather than once per candidate; AV2's search (`nc-av2`
+//! `cdef.rs` `unit_errors`) follows the same pattern in its own copy, its
+//! units, strengths and filter driver being AV2's.
 //! 8x8 blocks whose four 4x4 units are all `skip` are left unfiltered, as
 //! decoders do; the non-skipped ones are listed once per call, so a 64x64
 //! filter block with none (libaom `cdef_count == 0`) costs nothing.
@@ -26,9 +31,12 @@
 //! distortion on every 4th row, and reused on the other frames; damping
 //! `3 + (base_q_idx >> 6)`.
 
-use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut, SourceFetch, plane_rows};
-use nc_dsp::{CDEF_PADDING, CdefBlock, CdefSets, CdefSource, Dsp, Moments};
-use nc_encoder::SearchEvidence;
+use std::ops::Range;
+
+use nc_common::{
+    BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut, SourceFetch, SourcePlane, plane_rows,
+};
+use nc_dsp::{CDEF_PADDING, CdefBlock, CdefSets, CdefSource, Dsp};
 
 use crate::cdef_map::{self, CdefMap, CdefScratch};
 
@@ -228,32 +236,41 @@ pub fn choose_chroma(
         with_directions,
     );
     // Off leaves the reconstruction as it is; each candidate filters a copy
-    // of it in one buffer per plane, from one filter input per plane.
+    // of a band of it in one buffer per plane. Every plane and candidate of
+    // a source band is scored before the next band: NV12 chroma is split
+    // into the fetch's one band buffer (U and V together), which a
+    // plane-then-candidate pass over the whole plane split again per
+    // candidate and per plane. The integer sums do not depend on the order.
     let mut errors = vec![0u64; candidates.len()];
     let mut off_error = 0;
     let mut filtered = Vec::new();
-    for plane in [PlaneIndex::U, PlaneIndex::V] {
-        let unfiltered = recon.plane(plane).view();
-        let (width, height) = (unfiltered.width(), unfiltered.height());
-        off_error += sampled_sse(dsp, &unfiltered, (&mut *source, plane), row_step);
-        storage.fill_from(&unfiltered);
-        for (error, &strength) in errors.iter_mut().zip(candidates) {
-            filtered.clear();
-            for row in unfiltered.rows() {
-                filtered.extend_from_slice(row);
+    let step = row_step.max(1);
+    for (band, band_units) in units_by_band(source, &units.list) {
+        for plane in [PlaneIndex::U, PlaneIndex::V] {
+            let unfiltered = recon.plane(plane).view();
+            let rows = plane_rows(plane, &band, unfiltered.height());
+            let sampled = rows.start.next_multiple_of(step)..rows.end;
+            if sampled.is_empty() {
+                continue;
             }
-            if strength != (0, 0) {
-                let trial = CdefParams {
-                    uv_pri: strength.0,
-                    uv_sec: strength.1,
-                    ..params
+            let original = source.fetch_plane_rows(plane, band.clone());
+            off_error += band_sse(dsp, &unfiltered, &original, &sampled, step);
+            fill_band(storage, &unfiltered, &rows);
+            for (error, &strength) in errors.iter_mut().zip(candidates) {
+                let view = if strength == (0, 0) {
+                    unfiltered
+                } else {
+                    let trial = CdefParams {
+                        uv_pri: strength.0,
+                        uv_sec: strength.1,
+                        ..params
+                    };
+                    let mut out = band_copy(&mut filtered, &unfiltered, &rows);
+                    filter_plane(dsp, storage, &mut out, band_units, trial, plane);
+                    plane_like(&filtered, &unfiltered)
                 };
-                let mut out = PlaneViewMut::new(&mut filtered, width, width, height)
-                    .expect("a buffer of the plane's size");
-                filter_plane(dsp, storage, &mut out, &units.list, trial, plane);
+                *error += band_sse(dsp, &view, &original, &sampled, step);
             }
-            let view = PlaneView::new(&filtered, width, width, height).expect("same buffer");
-            *error += sampled_sse(dsp, &view, (&mut *source, plane), row_step);
         }
     }
     let mut best = ((0, 0), off_error);
@@ -263,6 +280,22 @@ pub fn choose_chroma(
         }
     }
     best.0
+}
+
+/// The source bands ([`SourceFetch::bands`]) with the units of `units`
+/// (raster order) whose top row lies in each.
+fn units_by_band<'u>(
+    source: &SourceFetch<'_>,
+    mut units: &'u [Unit],
+) -> Vec<(Range<usize>, &'u [Unit])> {
+    source
+        .bands()
+        .map(|band| {
+            let (inside, rest) = units.split_at(units.partition_point(|unit| unit.y < band.end));
+            units = rest;
+            (band, inside)
+        })
+        .collect()
 }
 
 /// Squared error of `plane` (all of a plane of the reconstruction, or a
@@ -279,19 +312,68 @@ fn sampled_sse(
     let mut sse = 0;
     for band in source.bands() {
         let rows = plane_rows(index, &band, plane.height());
-        let first = rows.start.next_multiple_of(step);
-        if first >= rows.end {
-            continue;
+        let sampled = rows.start.next_multiple_of(step)..rows.end;
+        if !sampled.is_empty() {
+            let original = source.fetch_plane_rows(index, band);
+            sse += band_sse(dsp, plane, &original, &sampled, step);
         }
-        let (width, height) = (plane.width(), rows.end - first);
-        let area = source.fetch_rows(band);
-        let reference = area.plane(index).block(0, first, width, height);
-        let ours = plane
-            .sub_view(0, first, width, height)
-            .expect("the band lies inside the plane");
-        sse += rows_sse(dsp, &ours, &reference, step);
     }
     sse
+}
+
+/// Squared error of `plane` (a plane of the reconstruction, or a filtered
+/// copy) against `original` (the source of the same band) on every
+/// `step`-th row of `sampled` (plane rows, its start on the step).
+fn band_sse(
+    dsp: &Dsp,
+    plane: &PlaneView<'_>,
+    original: &SourcePlane<'_>,
+    sampled: &Range<usize>,
+    step: usize,
+) -> u64 {
+    let mut sse = 0;
+    // A band's rows lie in the input or in its edge blocks, so its parts
+    // are side by side, each with every sampled row.
+    for part in original.parts(0..plane.width(), sampled.clone()) {
+        let ours = plane
+            .sub_view(part.x, sampled.start, part.view.width(), sampled.len())
+            .expect("the band lies inside the plane");
+        sse += rows_sse(dsp, &ours, &part.view, step);
+    }
+    sse
+}
+
+/// Hold `unfiltered`'s plane `rows` in `storage` with the rows above and
+/// below that their filter reads, as the filter's input.
+fn fill_band(storage: &mut CdefSource, unfiltered: &PlaneView<'_>, rows: &Range<usize>) {
+    storage.start(unfiltered.width(), unfiltered.height());
+    storage.drop_rows_before(rows.start.saturating_sub(CDEF_PADDING));
+    storage.fill_rows_to(unfiltered, rows.end + CDEF_PADDING);
+}
+
+/// `buffer` as a plane of `unfiltered`'s size holding its `rows` (the
+/// others are not read), for a trial filtering of those rows.
+fn band_copy<'b>(
+    buffer: &'b mut Vec<u8>,
+    unfiltered: &PlaneView<'_>,
+    rows: &Range<usize>,
+) -> PlaneViewMut<'b> {
+    let (width, height) = (unfiltered.width(), unfiltered.height());
+    // Only grows: every sample a trial reads is copied first.
+    if buffer.len() < width * height {
+        buffer.resize(width * height, 0);
+    }
+    for y in rows.clone() {
+        buffer[y * width..(y + 1) * width].copy_from_slice(unfiltered.row(y));
+    }
+    PlaneViewMut::new(&mut buffer[..width * height], width, width, height)
+        .expect("a plane-sized buffer")
+}
+
+/// The first plane-sized part of `buffer`, as a plane of `like`'s size.
+fn plane_like<'b>(buffer: &'b [u8], like: &PlaneView<'_>) -> PlaneView<'b> {
+    let (width, height) = (like.width(), like.height());
+    PlaneView::new(&buffer[..width * height], width, width, height).expect("a plane-sized buffer")
 }
 
 /// Squared error of `plane` against `reference` on every `step`-th row
@@ -311,43 +393,19 @@ fn rows_sse(dsp: &Dsp, plane: &PlaneView<'_>, reference: &PlaneView<'_>, step: u
 }
 
 /// The per-filter-block luma choice of [`choose_superblocks`]: whether
-/// each 64x64 filter block keeps the model's luma filter, and by how much
-/// (sampled squared error, unfiltered minus filtered: positive keeps it).
+/// each 64x64 filter block keeps the model's luma filter (its sampled
+/// squared error, unfiltered minus filtered, is positive).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LumaChoices {
     /// Whether each filter block keeps the luma filter.
     pub selected: Vec<bool>,
-    /// Each filter block's sampled error saving from the filter.
-    pub gains: Vec<i64>,
 }
 
 impl LumaChoices {
-    fn from_gains(gains: Vec<i64>) -> Self {
+    fn from_gains(gains: &[i64]) -> Self {
         Self {
             selected: gains.iter().map(|&gain| gain > 0).collect(),
-            gains,
         }
-    }
-
-    /// What this search changed against the `cached` selection a frame
-    /// could have reused instead: the error the flipped blocks' choices
-    /// save, against the error every block's choice saves (`None` with
-    /// nothing comparable to reuse). Weighting by error, not counting
-    /// blocks, lets the many blocks where on and off are nearly equal
-    /// flip without counting as change.
-    #[must_use]
-    pub fn evidence_against(&self, cached: &[bool]) -> Option<SearchEvidence> {
-        (!cached.is_empty() && cached.len() == self.selected.len()).then(|| {
-            let mut evidence = SearchEvidence::default();
-            for ((&gain, &now), &before) in self.gains.iter().zip(&self.selected).zip(cached) {
-                let stake = gain.unsigned_abs();
-                evidence.total += stake;
-                if now != before {
-                    evidence.changed += stake;
-                }
-            }
-            evidence
-        })
     }
 }
 
@@ -363,6 +421,18 @@ pub enum LumaChoice {
     /// by the squared error against the source sampled on every
     /// `row_step`th row (the registered stride, default 4).
     Search { row_step: usize },
+}
+
+/// The planes a [`BandCdef`] filters. The frame's strengths
+/// ([`BandCdef::params`]) are signalled in full either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilteredPlanes {
+    /// Luma and chroma: the picture becomes what a decoder outputs.
+    All,
+    /// Luma only, for a picture nothing reads once its luma choice is
+    /// searched (the search measures filtered luma; the chroma strengths
+    /// are the model's, measured nowhere).
+    LumaOnly,
 }
 
 /// What a [`BandCdef`] chose once its last band is filtered.
@@ -405,11 +475,14 @@ impl BandCdef {
     pub fn new(
         recon: &Picture,
         map: &mut CdefMap,
-        params: CdefParams,
+        (params, planes): (CdefParams, FilteredPlanes),
         luma: LumaChoice,
         scratch: &mut CdefScratch<u8>,
     ) -> Self {
-        let model = band_strengths(params);
+        let mut model = band_strengths(params);
+        if planes == FilteredPlanes::LumaOnly {
+            (model.chroma_primary, model.chroma_secondary) = (0, 0);
+        }
         let off = nc_dsp::CdefStrengths {
             luma_primary: 0,
             luma_secondary: 0,
@@ -441,6 +514,12 @@ impl BandCdef {
             gains,
             blocks: Vec::new(),
         }
+    }
+
+    /// Whether the luma choice is searched: [`Self::filter_band`] then
+    /// measures the samples it filters.
+    pub fn searches(&self) -> bool {
+        matches!(self.luma, LumaChoice::Search { .. })
     }
 
     /// The frame's strengths (luma: the model a filter block may turn off).
@@ -501,7 +580,7 @@ impl BandCdef {
         match self.luma {
             LumaChoice::Fixed => BandLuma::Fixed,
             LumaChoice::Selected(selected) => BandLuma::Selected(selected),
-            LumaChoice::Search { .. } => BandLuma::Searched(LumaChoices::from_gains(self.gains)),
+            LumaChoice::Search { .. } => BandLuma::Searched(LumaChoices::from_gains(&self.gains)),
         }
     }
 }
@@ -518,7 +597,13 @@ pub fn choose_superblocks(
     row_step: usize,
     scratch: &mut CdefScratch<u8>,
 ) -> LumaChoices {
-    let mut cdef = BandCdef::new(recon, map, params, LumaChoice::Search { row_step }, scratch);
+    let mut cdef = BandCdef::new(
+        recon,
+        map,
+        (params, FilteredPlanes::All),
+        LumaChoice::Search { row_step },
+        scratch,
+    );
     for band in 0..map.bands() {
         cdef.filter_band(dsp, (&mut *source, recon), map, band, scratch);
     }
@@ -638,27 +723,14 @@ pub fn search_sets(
     let row = |unit: &Unit| rows[block_of(unit)];
     let mut filtered = Vec::new();
     let mut measure = |planes: &[PlaneIndex], candidates: &[(u8, u8)], storage: &mut CdefSource| {
-        let mut errors = vec![0; coded.len() * candidates.len()];
-        for &plane in planes {
-            let measured = PlaneErrors {
-                unfiltered: &recon.plane(plane).view(),
-                plane,
-            };
-            storage.fill_from(measured.unfiltered);
-            for (index, &strength) in candidates.iter().enumerate() {
-                let params = if plane == PlaneIndex::Y {
-                    set(strength, (0, 0))
-                } else {
-                    set((0, 0), strength)
-                };
-                let buffers = (&*storage, &mut filtered);
-                let units = (&mut *source, &sampled[..]);
-                measured.add(dsp, buffers, units, params, |unit, error| {
-                    errors[row(unit) * candidates.len() + index] += error;
-                });
-            }
-        }
-        errors
+        set_errors(
+            dsp,
+            (&mut *source, &*recon),
+            &sampled,
+            (planes, candidates, &set),
+            (coded.len(), &row),
+            (storage, &mut filtered),
+        )
     };
     let luma_errors = measure(&[PlaneIndex::Y], &luma, storage);
     let chroma_errors = measure(&[PlaneIndex::U, PlaneIndex::V], &chroma, storage);
@@ -696,16 +768,72 @@ pub fn search_sets(
     Some(SetChoice { sets, indices })
 }
 
+/// [`search_sets`]' error table of `units` on `planes`: per error-table row
+/// (`row(unit)` of `rows`) the squared error of each of `candidates` (made
+/// a set by `set`, luma then chroma strength).
+///
+/// Luma, read in place in every layout, is scored over the whole plane
+/// (the longest filter batches); chroma a source band at a time, every
+/// plane and candidate of a band before the next, as [`choose_chroma`]:
+/// the fetch then splits each NV12 chroma row once.
+fn set_errors(
+    dsp: &Dsp,
+    (source, recon): (&mut SourceFetch<'_>, &Picture),
+    units: &[Unit],
+    (planes, candidates, set): (
+        &[PlaneIndex],
+        &[(u8, u8)],
+        &impl Fn((u8, u8), (u8, u8)) -> CdefParams,
+    ),
+    (rows, row): (usize, &impl Fn(&Unit) -> usize),
+    (storage, filtered): (&mut CdefSource, &mut Vec<u8>),
+) -> Vec<u64> {
+    let mut errors = vec![0; rows * candidates.len()];
+    let groups = if planes == [PlaneIndex::Y] {
+        vec![(0..recon.plane(PlaneIndex::Y).height(), units)]
+    } else {
+        units_by_band(source, units)
+    };
+    for (band, band_units) in groups {
+        if band_units.is_empty() {
+            continue;
+        }
+        for &plane in planes {
+            let unfiltered = recon.plane(plane).view();
+            let measured = PlaneErrors {
+                unfiltered: &unfiltered,
+                plane,
+                rows: plane_rows(plane, &band, unfiltered.height()),
+            };
+            fill_band(storage, &unfiltered, &measured.rows);
+            for (index, &strength) in candidates.iter().enumerate() {
+                let params = if plane == PlaneIndex::Y {
+                    set(strength, (0, 0))
+                } else {
+                    set((0, 0), strength)
+                };
+                let buffers = (&*storage, &mut *filtered);
+                let units = (&mut *source, band_units);
+                measured.add(dsp, buffers, units, params, |unit, error| {
+                    errors[row(unit) * candidates.len() + index] += error;
+                });
+            }
+        }
+    }
+    errors
+}
+
 /// One plane's measurement for [`search_sets`]: its unfiltered
-/// reconstruction.
+/// reconstruction and the plane rows measured (those of the units given).
 struct PlaneErrors<'a> {
     unfiltered: &'a PlaneView<'a>,
     plane: PlaneIndex,
+    rows: Range<usize>,
 }
 
 impl PlaneErrors<'_> {
     /// Filter `units` of the plane with `params` from `storage` (its
-    /// unfiltered samples) into `buffer` (one for every candidate) and
+    /// unfiltered samples of the rows) into `buffer` (one for every candidate) and
     /// report each unit's squared error against the source, fetched a row
     /// of units at a time. Strengths of zero filter nothing: the unfiltered
     /// plane is measured as it is.
@@ -726,22 +854,16 @@ impl PlaneErrors<'_> {
         let filtered = if strength == (0, 0) {
             *self.unfiltered
         } else {
-            buffer.clear();
-            for row in self.unfiltered.rows() {
-                buffer.extend_from_slice(row);
-            }
-            let mut out =
-                PlaneViewMut::new(buffer, width, width, height).expect("a plane-sized buffer");
+            let mut out = band_copy(buffer, self.unfiltered, &self.rows);
             filter_plane(dsp, storage, &mut out, units, params, self.plane);
-            PlaneView::new(buffer, width, width, height).expect("the same buffer")
+            plane_like(buffer, self.unfiltered)
         };
         let shift = usize::from(self.plane != PlaneIndex::Y);
         let side = FILTER_UNIT_SIZE >> shift;
         let inside = "CDEF units start inside the plane";
         for row_units in units.chunk_by(|a, b| a.y == b.y) {
             let top = row_units[0].y;
-            let area = source.fetch_rows(top..top + FILTER_UNIT_SIZE);
-            let original = area.plane(self.plane);
+            let original = source.fetch_plane_rows(self.plane, top..top + FILTER_UNIT_SIZE);
             for unit in row_units {
                 let (x, y) = (unit.x >> shift, unit.y >> shift);
                 // A unit at the right or bottom edge may be cut by the frame.
@@ -783,21 +905,21 @@ fn add_luma_gains(
     for row_blocks in blocks.chunk_by(|a, b| a.y == b.y) {
         let y0 = row_blocks[0].y;
         let y_end = (y0 + FILTER_UNIT_SIZE).min(height);
-        let area = source.fetch_rows(y0..y_end);
-        let original = area.plane(PlaneIndex::Y);
-        let source_row = |y: usize| original.block(0, y, width, 1).row(0);
+        let original = source.fetch_plane_rows(PlaneIndex::Y, y0..y_end);
+        // A unit's row of the source: the unit lies in the input or in an
+        // edge block, a whole row of the plane need not be one piece.
+        let source_row =
+            |x: usize, right: usize, y: usize| original.block(x, y, right - x, 1).row(0);
         if row_step == 4 && y0 + 4 < y_end {
-            let s0 = source_row(y0);
             let u0 = unfiltered.row(y0 - first_row);
             let f0 = filtered.row(y0);
-            let s4 = source_row(y0 + 4);
             let u4 = unfiltered.row(y0 + 4 - first_row);
             let f4 = filtered.row(y0 + 4);
             for block in row_blocks {
                 let x = block.x;
                 let right = (x + FILTER_UNIT_SIZE).min(width);
-                let gain = row_gain(&s0[x..right], &u0[x..right], &f0[x..right])
-                    + row_gain(&s4[x..right], &u4[x..right], &f4[x..right]);
+                let gain = row_gain(source_row(x, right, y0), &u0[x..right], &f0[x..right])
+                    + row_gain(source_row(x, right, y0 + 4), &u4[x..right], &f4[x..right]);
                 gains[x / FILTER_BLOCK_SIZE] += i64::from(gain);
             }
             continue;
@@ -805,14 +927,13 @@ fn add_luma_gains(
         let phase = (y0 % FILTER_BLOCK_SIZE) % row_step;
         let mut y = y0 + (row_step - phase) % row_step;
         while y < y_end {
-            let src_row = source_row(y);
             let unf_row = unfiltered.row(y - first_row);
             let flt_row = filtered.row(y);
             for block in row_blocks {
                 let x = block.x;
                 let right = (x + FILTER_UNIT_SIZE).min(width);
                 gains[x / FILTER_BLOCK_SIZE] += i64::from(row_gain(
-                    &src_row[x..right],
+                    source_row(x, right, y),
                     &unf_row[x..right],
                     &flt_row[x..right],
                 ));
@@ -1096,133 +1217,6 @@ fn plane_blocks(
     (filter, blocks)
 }
 
-/// Superblock side of the picture-variance estimate.
-const VARIANCE_BLOCK: usize = 64;
-/// Side of the quadrants whose means the estimate averages.
-const VARIANCE_QUADRANT: usize = 32;
-/// Side of the blocks `Dsp::moments_8x8_row` sums.
-const MOMENTS_BLOCK: usize = 8;
-
-/// Sum and sum of squares of one quadrant's sampled (even-row) samples. A
-/// quadrant's 16 x 32 samples sum to at most 2^17 and their squares to at
-/// most 2^25, so 32 bits are exact.
-#[derive(Debug, Clone, Copy, Default)]
-struct QuadrantSums {
-    sum: u32,
-    square_sum: u32,
-}
-
-/// Exact RTC `BLOCK_MEAN_PREC_SUB` picture variance, in 8-bit sample squared units.
-/// Preserve all three levels of fixed-point truncation and edge replication.
-///
-/// Only even rows are sampled. Superblocks inside the picture sum them with
-/// `Dsp::moments_8x8_row` over a view of the even rows; superblocks that
-/// cross the right or bottom edge replicate edge samples and use
-/// [`edge_quadrant_sums`].
-pub fn picture_variance(dsp: &Dsp, source: &mut SourceFetch<'_>) -> u32 {
-    const _: () = assert!(nc_common::SOURCE_BAND == VARIANCE_BLOCK);
-    let width = source.coded_size().0;
-    let inner_columns = width / VARIANCE_BLOCK * VARIANCE_BLOCK;
-    let mut moments = vec![Moments::default(); inner_columns / MOMENTS_BLOCK];
-    let mut row_sums = vec![[QuadrantSums::default(); 4]; inner_columns / VARIANCE_BLOCK];
-    let mut total = 0_u64;
-    let mut count = 0;
-    // One band (superblock row) at a time, in the band's coordinates: a
-    // superblock past the bottom edge is in the last band, whose last row
-    // is the picture's.
-    for band in source.bands() {
-        let area = source.fetch_rows(band.clone());
-        let luma = area
-            .plane(PlaneIndex::Y)
-            .block(0, band.start, width, band.len());
-        let even_rows = PlaneView::new(
-            luma.data(),
-            2 * luma.stride(),
-            width,
-            band.len().div_ceil(2),
-        )
-        .expect("even rows of a valid view");
-        let inner_row = band.len() == VARIANCE_BLOCK;
-        if inner_row {
-            inner_row_sums(dsp, &even_rows, 0, &mut moments, &mut row_sums);
-        }
-        for left in (0..width).step_by(VARIANCE_BLOCK) {
-            let quadrants = if inner_row && left + VARIANCE_BLOCK <= width {
-                row_sums[left / VARIANCE_BLOCK]
-            } else {
-                std::array::from_fn(|q| edge_quadrant_sums(&luma, left, 0, q))
-            };
-            let mut mean = 0_u64;
-            let mut square_sum = 0_u64;
-            for quadrant in quadrants {
-                square_sum += u64::from(quadrant.square_sum);
-                // 8x8 Q8 means are sum<<3; 16x16 averaging is exact.
-                // The 32x32 truncation leaves floor(quadrant_sum/2).
-                mean += u64::from(quadrant.sum >> 1);
-            }
-            mean >>= 2;
-            // All three Q16 square-mean averages are exact: sum<<11 /64.
-            total += ((square_sum << 5) - mean * mean) >> 16;
-            count += 1;
-        }
-    }
-    (total / count) as u32
-}
-
-/// Quadrant sums of every inner superblock in the superblock row at `top`:
-/// four rows of 8x8 moments over the even rows (16 picture rows each pair).
-fn inner_row_sums(
-    dsp: &Dsp,
-    even_rows: &PlaneView<'_>,
-    top: usize,
-    moments: &mut [Moments],
-    row_sums: &mut [[QuadrantSums; 4]],
-) {
-    const BLOCKS_PER_QUADRANT: usize = VARIANCE_QUADRANT / MOMENTS_BLOCK;
-    row_sums.fill([QuadrantSums::default(); 4]);
-    let block_rows = VARIANCE_BLOCK / 2 / MOMENTS_BLOCK;
-    for block_row in 0..block_rows {
-        let rows = even_rows
-            .sub_view(
-                0,
-                top / 2 + block_row * MOMENTS_BLOCK,
-                moments.len() * MOMENTS_BLOCK,
-                MOMENTS_BLOCK,
-            )
-            .expect("inner superblock rows lie inside the picture");
-        dsp.moments_8x8_row(&rows, moments);
-        let lower = block_row / (block_rows / 2);
-        for (i, m) in moments.iter().enumerate() {
-            let column = i % (2 * BLOCKS_PER_QUADRANT) / BLOCKS_PER_QUADRANT;
-            let sums = &mut row_sums[i / (2 * BLOCKS_PER_QUADRANT)][2 * lower + column];
-            sums.sum += m.sum;
-            sums.square_sum += m.sum_sq;
-        }
-    }
-}
-
-/// Quadrant `quadrant` (raster order) of the superblock at `left`, `top`,
-/// replicating the last column and row past the picture's edge.
-fn edge_quadrant_sums(
-    luma: &PlaneView<'_>,
-    left: usize,
-    top: usize,
-    quadrant: usize,
-) -> QuadrantSums {
-    let qx = left + (quadrant % 2) * VARIANCE_QUADRANT;
-    let qy = top + (quadrant / 2) * VARIANCE_QUADRANT;
-    let mut sums = QuadrantSums::default();
-    for dy in (0..VARIANCE_QUADRANT).step_by(2) {
-        let row = luma.row((qy + dy).min(luma.height() - 1));
-        for dx in 0..VARIANCE_QUADRANT {
-            let value = u32::from(row[(qx + dx).min(luma.width() - 1)]);
-            sums.sum += value;
-            sums.square_sum += value * value;
-        }
-    }
-    sums
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1409,99 +1403,6 @@ mod tests {
             apply_selected_fresh(&mut expected, &grid, params, &selected);
             same_pixels(&actual, &expected);
         }
-    }
-
-    fn hierarchical_variance_oracle(luma: &PlaneView<'_>) -> u32 {
-        let mut total = 0_u64;
-        let mut count = 0;
-        for top in (0..luma.height()).step_by(64) {
-            for left in (0..luma.width()).step_by(64) {
-                let mut means = [0_u64; 64];
-                let mut squares = [0_u64; 64];
-                for by in 0..8 {
-                    for bx in 0..8 {
-                        let index = by * 8 + bx;
-                        for dy in (0..8).step_by(2) {
-                            let row = luma.row((top + by * 8 + dy).min(luma.height() - 1));
-                            for dx in 0..8 {
-                                let value =
-                                    u64::from(row[(left + bx * 8 + dx).min(luma.width() - 1)]);
-                                means[index] += value;
-                                squares[index] += value * value;
-                            }
-                        }
-                        means[index] <<= 3;
-                        squares[index] <<= 11;
-                    }
-                }
-                for side in [8, 4, 2] {
-                    for y in 0..side / 2 {
-                        for x in 0..side / 2 {
-                            let indices = [
-                                y * 2 * side + x * 2,
-                                y * 2 * side + x * 2 + 1,
-                                (y * 2 + 1) * side + x * 2,
-                                (y * 2 + 1) * side + x * 2 + 1,
-                            ];
-                            means[y * side / 2 + x] =
-                                indices.iter().map(|&i| means[i]).sum::<u64>() >> 2;
-                            squares[y * side / 2 + x] =
-                                indices.iter().map(|&i| squares[i]).sum::<u64>() >> 2;
-                        }
-                    }
-                }
-                total += (squares[0] - means[0] * means[0]) >> 16;
-                count += 1;
-            }
-        }
-        (total / count) as u32
-    }
-
-    /// [`picture_variance`] of a picture whose luma is `luma`.
-    fn variance_of(luma: &PlaneView<'_>) -> u32 {
-        let mut picture = Picture::new(luma.width(), luma.height(), 0).unwrap();
-        picture.plane_mut(PlaneIndex::Y).view_mut().copy_from(luma);
-        let source = nc_common::Source::from(&picture);
-        picture_variance(&Dsp::new(), &mut SourceFetch::whole(source))
-    }
-
-    #[test]
-    fn quadrant_variance_equals_fixed_point_hierarchy() {
-        for (width, height) in [(8, 8), (64, 64), (72, 72), (200, 120), (128, 192)] {
-            for seed in 0..8_u32 {
-                let mut state = seed + 1;
-                let pixels: Vec<u8> = (0..width * height)
-                    .map(|_| {
-                        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                        ((state >> 24) % (32 + seed * 31).min(256)) as u8
-                    })
-                    .collect();
-                let view = PlaneView::new(&pixels, width, width, height).unwrap();
-                assert_eq!(
-                    variance_of(&view),
-                    hierarchical_variance_oracle(&view),
-                    "{width}x{height}, seed{seed}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn reference_variance_scale_and_classification_boundary() {
-        for (amplitude, expected) in [(37, 342), (38, 361)] {
-            let pixels: Vec<u8> = (0..4096)
-                .map(|i| if i % 2 == 0 { 0 } else { amplitude })
-                .collect();
-            let view = PlaneView::new(&pixels, 64, 64, 64).unwrap();
-            assert_eq!(variance_of(&view), expected);
-        }
-        let edge: Vec<u8> = (0..72 * 72)
-            .map(|i| if i % 72 % 2 == 0 { 0 } else { 40 })
-            .collect();
-        assert_eq!(
-            variance_of(&PlaneView::new(&edge, 72, 72, 72).unwrap()),
-            246
-        );
     }
 
     #[test]

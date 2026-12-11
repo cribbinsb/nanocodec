@@ -13,6 +13,7 @@
 //! that last refreshed it. The encoder tracks every slot's parameters for
 //! that, so temporal layers and long-term references stay correct.
 
+use nc_common::detmath::DetMath;
 use nc_common::{BitWriter, Picture, SourceFetch};
 use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints, av1_grain_template_rms};
 use nc_encoder::grain::{BIN_WIDTH, INTENSITY_BINS, MeasureSettings, NoiseModel, NoiseStats};
@@ -254,17 +255,18 @@ impl GrainState {
     }
 
     /// Plan the grain of the frame just reconstructed (`recon`, final
-    /// after loop filters) from `source`: a key frame, or an inter frame
-    /// predicting from `reference_slot`. Derived from committed state only,
-    /// so a recode plans the same way.
+    /// after loop filters) from `source`: a key frame (`key`), or an inter
+    /// frame whose parameters may reuse those of `reference_slot` (`None`:
+    /// sent in full, as on intra-refresh sweep frames, where a receiver that
+    /// lost a frame holds another model in that slot). Derived from
+    /// committed state only, so a recode plans the same way.
     pub fn plan(
         &mut self,
         source: &mut SourceFetch<'_>,
         recon: &Picture,
-        size: (usize, usize),
+        (size, key): ((usize, usize), bool),
         reference_slot: Option<u8>,
     ) {
-        let key = reference_slot.is_none();
         let measure = key || self.frames.is_multiple_of(self.period);
         let (stats, current) = if measure {
             let settings = MeasureSettings {
@@ -435,7 +437,7 @@ fn synthesis_params(model: &NoiseModel, params: &GrainParams) -> Option<Av1FilmG
         .chain(model.chroma_ar.iter().flatten())
         .fold(1e-4f64, |m, &c| m.max(c.abs()));
     let ar_shift =
-        (7 - (largest.log2().floor() as i32 + 1)).clamp(AR_SHIFT_RANGE.0, AR_SHIFT_RANGE.1);
+        (7 - (largest.det_log2().floor() as i32 + 1)).clamp(AR_SHIFT_RANGE.0, AR_SHIFT_RANGE.1);
 
     let mut p = Av1FilmGrainParams {
         grain_seed: 0,

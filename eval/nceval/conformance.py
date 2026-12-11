@@ -462,18 +462,6 @@ def own_decode_command(binary: Path, bitstream: Path, out_yuv: Path, codec: Code
             "--input", str(bitstream), "--output", str(out_yuv), *grain_free]
 
 
-def decode_to_file(decoder: _Decoder, bitstream: Path, out_yuv: Path, codec: Codec,
-                   fmt: YuvFormat, paths: Paths) -> str:
-    """Decode with one standard decoder into a YUV file; return an error or "".
-
-    Only for tools that score retained streams from files (nceval.tune_rescore).
-    """
-    with out_yuv.open("wb") as output:
-        errors = _run_decoders(bitstream, codec, fmt, paths,
-                               [(decoder.name, decoder, [FileSink(output)])], 1)
-    return errors.get(decoder.name, "")
-
-
 def check_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: int,
                  out_dir: Path, paths: Paths, recon_yuv: Path | None = None) -> GateResult:
     """File-based gate for callers that still need a decoded YUV (nceval.cbr).

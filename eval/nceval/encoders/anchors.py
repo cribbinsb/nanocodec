@@ -52,9 +52,6 @@ class X264(EncoderAdapter):
         self.variant = variant
         self.name = f"x264-{preset}" + (f"-{variant}" if variant else "")
 
-    def supports_recon(self) -> bool:
-        return True
-
     def command(self, job: EncodeJob, paths: Paths) -> list[str]:
         clip, num_den = job.clip, fps_fraction(job.clip.fps)
         cmd = [str(find_tool("x264", paths)),
@@ -67,8 +64,6 @@ class X264(EncoderAdapter):
                "--fps", f"{num_den[0]}/{num_den[1]}",
                "--frames", str(job.frames),
                "--output", str(job.bitstream), str(clip.yuv)]
-        if job.recon:
-            cmd[1:1] = ["--dump-yuv", str(job.recon)]
         return cmd
 
 
@@ -83,9 +78,6 @@ class X265(EncoderAdapter):
         self.variant = variant
         self.name = f"x265-{preset}" + (f"-{variant}" if variant else "")
 
-    def supports_recon(self) -> bool:
-        return True
-
     def command(self, job: EncodeJob, paths: Paths) -> list[str]:
         clip, num_den = job.clip, fps_fraction(job.clip.fps)
         cmd = [str(find_tool("x265", paths)),
@@ -99,8 +91,6 @@ class X265(EncoderAdapter):
                "--input-depth", "8", "--fps", f"{num_den[0]}/{num_den[1]}",
                "--frames", str(job.frames),
                "--input", str(clip.yuv), "--output", str(job.bitstream)]
-        if job.recon:
-            cmd += ["--recon", str(job.recon)]
         return cmd
 
 
@@ -116,9 +106,6 @@ class Kvazaar(EncoderAdapter):
 
     def supports_temporal_layers(self, layers: int) -> bool:
         return layers in (1, 2, 3)
-
-    def supports_recon(self) -> bool:
-        return True
 
     def check_job(self, job: EncodeJob) -> None:
         super().check_job(job)
@@ -146,8 +133,6 @@ class Kvazaar(EncoderAdapter):
                "--input-res", f"{clip.width}x{clip.height}",
                "--input-fps", f"{clip.fps:g}", "--frames", str(job.frames),
                "-i", str(clip.yuv), "-o", str(job.bitstream)]
-        if job.recon:
-            cmd += ["--debug", str(job.recon)]
         return cmd
 
 

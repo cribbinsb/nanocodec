@@ -52,7 +52,7 @@ REPO = Path(__file__).resolve().parents[2]
 TABLE = REPO / "eval" / "configs" / "front_k.json"
 #: The last frame record of the pre-BP-3 history page.
 HISTORY = REPO / "docs" / "results" / "history-2026-11-23" / "history.json"
-#: The k each rung used before front slopes (checkrun.PRESET_K then; reported only).
+#: The k each rung used before front slopes (reported only).
 FIXED_K_BEFORE = {MEDIUM: 0.1, "slow": 0.1, "slower": 0.0, "veryslow": 0.0}
 FIXED_K_SPEED_RUNGS = 0.6
 #: A history frame's timing rate mode and the frame its fps

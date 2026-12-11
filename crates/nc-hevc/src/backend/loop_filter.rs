@@ -78,7 +78,9 @@ impl HevcBackend {
         recon: &mut Picture,
         row: usize,
     ) {
-        self.deblock_row(recon, row);
+        if !self.filtered_picture_unread() {
+            self.deblock_row(recon, row);
+        }
         let last = row + 1 == recon.height().div_ceil(1 << LOG2_CTB);
         if self.random.is_some() {
             if last {
@@ -110,6 +112,19 @@ impl HevcBackend {
         }
     }
 
+    /// Whether nothing reads this picture's deblocked samples: nothing reads
+    /// the picture, and its SAO decides every CTB off without statistics
+    /// (the usage gate skips every unit: a disposable frame,
+    /// `Encoder::apply_filter_effort`). The slice header's deblocking is
+    /// signalled as before; a decoder deblocks from it, and only the
+    /// encoder's unread copy stays unfiltered.
+    fn filtered_picture_unread(&self) -> bool {
+        !self.picture_use.read
+            && self.random.is_none()
+            && self.slice.is_inter()
+            && self.sao_usage.is_some_and(|gate| gate.skips_every_unit())
+    }
+
     fn deblock_row(&self, recon: &mut Picture, row: usize) {
         if let Some((beta_offset_div2, tc_offset_div2)) =
             self.deblocking.offsets_div2(self.info.deblock_offsets_div2)
@@ -138,20 +153,26 @@ impl HevcBackend {
             || u64::from(self.poc).is_multiple_of(self.sao_components.search.interval)
             || self.sao_classes.is_empty();
         let predicted = self.slice.is_inter();
-        let own = self.sao_components.skip_unchanged && predicted;
-        let usage = self.sao_usage.is_some() && predicted;
         let ctbs = recon.width().div_ceil(1 << LOG2_CTB) * recon.height().div_ceil(1 << LOG2_CTB);
         SaoRows {
             decision: RowDecision::new(settings, recon, models),
             search,
-            skipped: (own || usage).then(|| Vec::with_capacity(ctbs)),
+            skipped: predicted.then(|| Vec::with_capacity(ctbs)),
             skip_shares: Vec::with_capacity(ctbs),
         }
     }
 
-    /// Decide CTB row `row`'s SAO: its CTBs whose CUs are all skipped
-    /// (`hevc.sao_skip_unchanged`) or that the usage gate skips are off
-    /// without statistics.
+    /// Decide CTB row `row`'s SAO: on P pictures its CTBs whose CUs are all
+    /// skipped, or that the usage gate skips, are off without statistics.
+    ///
+    /// The all-skip CTBs copy already filtered reference samples and rarely
+    /// take SAO, whose decision is 6-7 % of the encode (callgrind, crowd /
+    /// static 720p). Measured when it became the Default's (2026-11-21):
+    /// fixed QP (24 clips) J +0.0 [-0.2, +0.2]; whole encode Zen 5 -2.15 %,
+    /// Graviton3 -1.62 %, Graviton4 -1.80 %; nceval.train (k 0.1) L3 (n 108)
+    /// -0.20 % [-0.39, -0.01] BETTER (docs/analysis/unused-tools-2026-11-21.md).
+    /// On at every rung since; the switch (`hevc.sao_skip_unchanged`) went
+    /// with the full review (2026-12-02).
     fn decide_sao_row(&mut self, source: &mut SourceFetch<'_>, recon: &Picture, row: usize) {
         let predicted = self.slice.is_inter();
         let counts: Vec<(usize, usize)> = self.grid.ctb_row_skip_counts(row).collect();
@@ -161,14 +182,12 @@ impl HevcBackend {
             .collect();
         let rows = self.sao_rows.as_mut().expect("SAO rows begun at row 0");
         let cols = shares.len();
-        let units = cols * recon.height().div_ceil(1 << LOG2_CTB);
         let usage = self.sao_usage.filter(|_| predicted).map(|gate| {
-            let outcome = &self.sao_outcome;
             (shares.iter().enumerate())
-                .map(|(col, &share)| outcome.usage_skip(&gate, units, row * cols + col, share))
+                .map(|(col, &share)| gate.skips(row * cols + col, share))
                 .collect()
         });
-        let own = (self.sao_components.skip_unchanged && predicted).then(|| {
+        let own = predicted.then(|| {
             (counts.iter())
                 .map(|&(skipped, cells)| skipped == cells)
                 .collect()
@@ -188,7 +207,14 @@ impl HevcBackend {
         rows.skip_shares.extend(shares);
     }
 
+    /// Apply the decided SAO of CTB row `row`, unless nothing reads the
+    /// picture: the decisions read only deblocked, pre-SAO samples (the
+    /// module doc), so leaving the offsets out of an unread picture changes
+    /// no syntax; a decoder still applies them.
     fn apply_sao_row(&mut self, recon: &mut Picture, row: usize) {
+        if !self.picture_use.read {
+            return;
+        }
         let rows = self.sao_rows.as_ref().expect("SAO rows begun at row 0");
         (self.sao_filter).apply(&self.dsp, recon, rows.decision.decided(), row);
     }

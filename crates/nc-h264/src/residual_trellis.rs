@@ -437,6 +437,7 @@ mod tests {
     use crate::cabac::{BinCosts, CabacEncoder, SliceKind};
     use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8};
     use nc_common::BitWriter;
+    use nc_common::detmath::DetMath;
     use nc_dsp::Dsp;
 
     /// The lone-level fast path decides as the full search on every block
@@ -505,7 +506,7 @@ mod tests {
                     };
                     let lambda = [0.3_f32, 1.0, 4.0][next() as usize % 3]
                         * 0.85
-                        * 2f32.powf((f32::from(qp) - 12.0) / 3.0);
+                        * 2f32.det_powf((f32::from(qp) - 12.0) / 3.0);
                     let max_states = [1_usize, 4][next() as usize % 2];
                     let rounding = Rounding::of(scale);
                     if search

@@ -76,7 +76,7 @@ fn exact(a: &Picture, b: &Picture) -> bool {
 /// Code `source` with intra refresh over `period` frames at `quantizer`,
 /// corrupting the decoder's references after frame [`CORRUPT_AFTER`].
 fn check_recovery(name: &str, source: fn(usize) -> Picture, period: u32, quantizer: u32) {
-    let config = EncoderConfig {
+    let mut config = EncoderConfig {
         codec: Codec::Vvc,
         width: WIDTH,
         height: HEIGHT,
@@ -89,10 +89,10 @@ fn check_recovery(name: &str, source: fn(usize) -> Picture, period: u32, quantiz
         signal: StreamSignal::default(),
         params: default_params(),
     };
+    // Set at creation: the SPS then enables the GDR pictures that start the
+    // sweeps (a sweep started later is refused, `intra_refresh_can_start`).
+    config.params.set("refresh.period", period as f32);
     let mut encoder = Encoder::<VvcBackend>::new(config).unwrap();
-    encoder
-        .set_intra_refresh(Some(IntraRefresh { period }))
-        .unwrap();
     let mut decoder = Decoder::new();
     let mut mismatched = false;
     for index in 0..FRAMES {
@@ -129,4 +129,38 @@ fn intra_refresh_recovers_across_long_filters() {
     for quantizer in [27, 42] {
         check_recovery("smooth", smooth, 4, quantizer);
     }
+}
+
+/// A sweep started on a stream created without intra refresh is refused:
+/// its SPS (built once) does not enable GDR pictures, so the sweeps would be
+/// plain trailing pictures without a recovery point. Accepted where the
+/// stream was created with it, after it was switched off.
+#[test]
+fn a_sweep_needs_a_stream_created_with_intra_refresh() {
+    let config = |period: f32| {
+        let mut params = default_params();
+        params.set("refresh.period", period);
+        EncoderConfig {
+            codec: Codec::Vvc,
+            width: WIDTH,
+            height: HEIGHT,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 32,
+            intra_period: 60,
+            block_log2: 6,
+            key_qp_offset: None,
+            temporal_layers: 1,
+            signal: StreamSignal::default(),
+            params,
+        }
+    };
+    let refresh = Some(IntraRefresh { period: 8 });
+    let mut plain = Encoder::<VvcBackend>::new(config(0.0)).unwrap();
+    plain.encode(&smooth(0));
+    assert!(plain.set_intra_refresh(refresh).is_err());
+    let mut created = Encoder::<VvcBackend>::new(config(8.0)).unwrap();
+    created.encode(&smooth(0));
+    created.set_intra_refresh(None).unwrap();
+    created.encode(&smooth(1));
+    created.set_intra_refresh(refresh).unwrap();
 }

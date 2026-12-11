@@ -1,5 +1,7 @@
 # Analysis results and their readers, 2026-12-02
 
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
 Owner: "we should tidy this stuff up. If stuff isn't read we shouldn't generate it. We should
 consider what is actually needed and useful, and make this more uniform across codecs, not a
 random mess." Later: "the more stuff that can be in the common code the better."
@@ -20,6 +22,8 @@ comments; where none gives a cost, it is "not known". Paths are relative to `cra
 - The shared static test is `nc-encoder/src/static_test.rs`.
 
 ## 1. Producers
+
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 The analysis runs every frame whenever the encoder has a `source_analyzer` (`None` only when
 the picture is too small for the pyramid, `encoder/construct.rs:713`). The entry point is
@@ -84,6 +88,8 @@ A "reader" is code outside `nc-analysis`. "Always" means no parameter turns it o
 
 ### Other `PreAnalysis` results
 
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
 | Result | Reader | Decision | Switch |
 |---|---|---|---|
 | `mean_luma` | `block_plan.rs:274` | depth model | `structure.depth_model` only |
@@ -94,6 +100,8 @@ A "reader" is code outside `nc-analysis`. "Always" means no parameter turns it o
 | `next_repeats_last` | `held_frames.rs:87`, `spatial_encode/unit_schedule.rs:120` | frame hold | `hold.enable` |
 
 ### `MotionAnalysis`
+
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 | Result | Reader | Decision | Switch |
 |---|---|---|---|
@@ -136,6 +144,8 @@ A "reader" is code outside `nc-analysis`. "Always" means no parameter turns it o
 
 ## 3. The matrix
 
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
 Rungs: VF veryfast, Fr faster, F fast, M medium, S slow, Sr slower, VS veryslow. H.264, AV1
 and VP9 run VF to Sr; HEVC and VVC run Fr to VS; AV2 runs Fr to Sr. **Bold** marks a cell
 that differs from the majority of codecs at the same rung. "m" = a measured figure is written
@@ -145,7 +155,7 @@ beside the setting; "u" = unscreened or no figure.
 `planner.split_override`, `planner.fine_floor_static` (and the other non-camera fine-floor
 terms), `structure.depth_model`, `decision.analysis_zero_prune`, `analysis.zero_gate_net_*`,
 `scene.detect`, `layers.adaptive_min_still`, `persist.strength`, `hold.code_skip`,
-`rate.noise_floor_scale`, `analysis.hme_from_seed`.
+`rate.noise_floor_scale` (`analysis.hme_from_seed`, off everywhere too, was deleted 2026-12-03).
 
 **On at the same value everywhere:** `still.min_run` 8, `still.guard` 1, `hold.enable` 1,
 `layers.adaptive` 1, `rate.cadence_period` 4, `rate.cadence_static_scaling` 1,
@@ -181,6 +191,8 @@ AV2 and VVC; `layers.propagation` at AV2 (backend.rs:1144).
 ## 4. Findings
 
 ### (a) Generated but never read, or read only in tests and label dumps
+
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 1. **The reference-error grid** **[changing]** and `PreAnalysis::corrected_sads`: +0.73 %
    (AV1 fast) and +0.54 % (AV1 medium) of instructions. The only live reader is the rate
@@ -237,6 +249,8 @@ For the owner to decide. The proposals follow the monotone-ladder rule.
     delete six table rows (exact).
 
 ## 5. Proposal: the analysis the engine needs
+
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
 
 | Question | Keep | Readers | Drop or move |
 |---|---|---|---|

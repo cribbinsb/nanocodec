@@ -119,6 +119,10 @@ pub struct LayerFrame {
     pub key: bool,
     /// Predicts from the next lower spatial layer of the same unit.
     pub inter_layer: bool,
+    /// Later pictures of its layer load the entropy context it saved (the
+    /// encoder's upper-layer context chain): not discardable, although no
+    /// picture predicts from it.
+    pub context_saved: bool,
     /// Byte range of this picture in the unit, for formats that send layer
     /// frames separately (VP9); `None` for the whole unit.
     pub range: Option<std::ops::Range<usize>>,
@@ -159,8 +163,9 @@ fn frame_dtis(structure: &LayerStructure, unit: &[LayerFrame], frame: &LayerFram
                 Dti::NotPresent
             } else if frame.key {
                 Dti::Switch
-            } else if top_temporal && frame.spatial_id == s {
-                // Our encoder never references top-temporal-layer frames.
+            } else if top_temporal && frame.spatial_id == s && !frame.context_saved {
+                // Our encoder never predicts from top-temporal-layer frames;
+                // only a context chain's later frames depend on one.
                 Dti::Discardable
             } else {
                 Dti::Required
@@ -191,6 +196,7 @@ fn template_structure(structure: &LayerStructure, offset: u8) -> TemplateStructu
                 key: false,
                 inter_layer: s > 0 && structure.inter_layer == InterLayer::Full,
                 range: None,
+                context_saved: false,
             };
             let unit: Vec<LayerFrame> = (s..spatial as u8)
                 .map(|layer| LayerFrame {
@@ -384,6 +390,7 @@ mod tests {
             key,
             inter_layer: inter,
             range: None,
+            context_saved: false,
         }
     }
 
@@ -405,6 +412,35 @@ mod tests {
             .resolve(&structure)
             .unwrap();
         assert_eq!((resolved.fdiffs, resolved.chain_fdiffs), (vec![1], vec![1]));
+    }
+
+    #[test]
+    fn a_top_layer_frame_that_saves_a_chained_context_is_required() {
+        // The encoder's upper-layer context chain: the next top-layer frame
+        // loads the context frame 1 saved, so it lists both frames and
+        // frame 1 is required for the full decode target.
+        let layers = LayerStructure::single(640, 360, 2);
+        let mut w = DescriptorWriter::new();
+        w.describe_unit(&layers, &[frame(0, 0, 0, &[], true, false)])
+            .unwrap();
+        let saving = LayerFrame {
+            context_saved: true,
+            ..frame(0, 1, 1, &[0], false, false)
+        };
+        let t1 = w.describe_unit(&layers, &[saving]).unwrap();
+        let s = w.structure().unwrap().clone();
+        assert_eq!(
+            t1[0].rest.resolve(&s).unwrap().dtis,
+            vec![Dti::NotPresent, Dti::Required]
+        );
+        w.describe_unit(&layers, &[frame(0, 0, 2, &[0], false, false)])
+            .unwrap();
+        let chained = w
+            .describe_unit(&layers, &[frame(0, 1, 3, &[2, 1], false, false)])
+            .unwrap();
+        let d = chained[0].rest.resolve(&s).unwrap();
+        assert_eq!(d.fdiffs, vec![1, 2]);
+        assert_eq!(d.dtis, vec![Dti::NotPresent, Dti::Discardable]);
     }
 
     #[test]

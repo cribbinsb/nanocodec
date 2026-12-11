@@ -75,28 +75,20 @@ pub(crate) fn bench(dsp: &Dsp, isa: Isa, source: &[u8], out: &mut Vec<BenchResul
                 coefficients[1] as u32
             }),
         );
-        for (name, staging) in [
-            ("hevc_forward_staged_rows", HevcForwardStaging::Rows),
-            (
-                "hevc_forward_staged_both",
-                HevcForwardStaging::RowsAndColumns,
-            ),
-        ] {
-            push(
-                name,
-                size,
-                time(|| {
-                    u32::from(dsp.hevc_forward_staged_unless_zero(
-                        hevc,
-                        &residual,
-                        side,
-                        0,
-                        HevcForwardMode::staged(staging),
-                        &mut coefficients,
-                    ))
-                }),
-            );
-        }
+        push(
+            "hevc_forward_staged_rows",
+            size,
+            time(|| {
+                u32::from(dsp.hevc_forward_staged_unless_zero(
+                    hevc,
+                    &residual,
+                    side,
+                    0,
+                    HevcForwardMode::staged(HevcForwardStaging::Rows),
+                    &mut coefficients,
+                ))
+            }),
+        );
     }
     crate::bench_av1_intra::bench_av1_intra(dsp, source, &mut push);
     crate::bench_filters::bench_vvc_alf(dsp, &mut push);

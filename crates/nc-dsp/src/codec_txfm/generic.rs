@@ -302,13 +302,12 @@ fn column_limit(second: Pass, limit: u32) -> u64 {
 
 /// Whether every coefficient of the exact column pass over the row-pass
 /// output `m` provably has magnitude <= `limit` (the column dot products'
-/// bound, directly or around each column's mean). Staged columns take the
-/// same decision: they approximate those coefficients. Only the first
+/// bound, directly or around each column's mean). Only the first
 /// `columns` columns are bounded (the others are not coded,
 /// [`HevcForwardMode::low_frequencies`]). `sums` receives each bounded
 /// column's absolute sum (the direct bound's input).
 #[inline(always)]
-pub(crate) fn proven_zero<V: I32Lanes, const N: usize>(
+fn proven_zero<V: I32Lanes, const N: usize>(
     m: &[i32],
     second: Pass,
     limit: u32,
@@ -406,7 +405,7 @@ where
             R::apply(&x, &mut y);
             first.apply(&mut y);
         } else {
-            staged_hevc_pass(&x, &mut y, first, ROW_INPUT_SHIFT);
+            staged_hevc_pass(&x, &mut y, first);
         }
         // Row r0 + i's outputs become row r0 + i of `m`.
         store_pass::<V>(&y, r0, N, &mut m);
@@ -429,14 +428,8 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line<V>, O: Element, const N: usize>(
     zero_limit: Option<u32>,
     mode: HevcForwardMode,
 ) -> bool {
-    let staged = mode.staging == HevcForwardStaging::RowsAndColumns;
     // The columns (horizontal frequencies) and rows (vertical) computed.
     let kept = if mode.low_frequencies { N / 2 } else { N };
-    let input_scale = if staged {
-        column_input_scale(&m[..N * N])
-    } else {
-        0
-    };
     let lanes = V::LANES;
     let mut x = [V::splat(0); N];
     let mut y = [V::splat(0); N];
@@ -452,7 +445,7 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line<V>, O: Element, const N: usize>(
     // zero_columns`): on lowlight 360p HEVC Fast 16x16 blocks past the
     // block bound, the upper eight columns in 57-85% (QP 36-42).
     let skip_limit = match zero_limit {
-        Some(limit) if mode.zero_columns && !staged => column_limit(second, limit),
+        Some(limit) if mode.zero_columns => column_limit(second, limit),
         _ => 0,
     };
     let mut zero_group = [false; N];
@@ -470,7 +463,7 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line<V>, O: Element, const N: usize>(
     // store per group).
     if 2 * lanes <= ZERO_COLUMN_GROUP && 2 * lanes <= N {
         let zero = |c0: usize| c0 >= kept || zero_group[c0 / ZERO_COLUMN_GROUP];
-        paired_columns::<V, C, O, N>(m, second, mode, kept, input_scale, zero, out);
+        paired_columns::<V, C, O, N>(m, second, mode, kept, zero, out);
         return true;
     }
     for c0 in (0..N).step_by(lanes) {
@@ -492,7 +485,7 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line<V>, O: Element, const N: usize>(
             }
             continue;
         }
-        column_group::<V, C, N>(m, c0, second, mode, kept, input_scale, &mut x, &mut y);
+        column_group::<V, C, N>(m, c0, second, mode, kept, &mut x, &mut y);
         // Wide vectors may cover both a skipped and a live group. Compute
         // the live half with the same graph, then mask only the original
         // eight-column groups. Narrow ISAs compile away this extra work.
@@ -544,7 +537,6 @@ fn paired_columns<V: I32Lanes, C: Line<V>, O: Element, const N: usize>(
     second: Pass,
     mode: HevcForwardMode,
     kept: usize,
-    input_scale: i32,
     zero: impl Fn(usize) -> bool,
     out: &mut [O],
 ) {
@@ -559,20 +551,11 @@ fn paired_columns<V: I32Lanes, C: Line<V>, O: Element, const N: usize>(
             }
             continue;
         }
-        column_group::<V, C, N>(m, c0, second, mode, kept, input_scale, &mut x, &mut low);
+        column_group::<V, C, N>(m, c0, second, mode, kept, &mut x, &mut low);
         if zero(c0 + lanes) {
             high = [V::splat(0); N];
         } else {
-            column_group::<V, C, N>(
-                m,
-                c0 + lanes,
-                second,
-                mode,
-                kept,
-                input_scale,
-                &mut x,
-                &mut high,
-            );
+            column_group::<V, C, N>(m, c0 + lanes, second, mode, kept, &mut x, &mut high);
         }
         for v in 0..kept {
             O::store_pair(low[v], high[v], &mut out[v * N + c0..]);
@@ -586,7 +569,6 @@ fn paired_columns<V: I32Lanes, C: Line<V>, O: Element, const N: usize>(
 /// The column pass of [`columns_bounded`] over the `V::LANES` columns from
 /// `c0` of `m`: the outputs of every row into `y` (those from `kept` on
 /// undefined in low-frequency mode).
-#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn column_group<V: I32Lanes, C: Line<V>, const N: usize>(
     m: &[i32],
@@ -594,16 +576,13 @@ fn column_group<V: I32Lanes, C: Line<V>, const N: usize>(
     second: Pass,
     mode: HevcForwardMode,
     kept: usize,
-    input_scale: i32,
     x: &mut [V; N],
     y: &mut [V; N],
 ) {
     for (r, lane) in x.iter_mut().enumerate() {
         *lane = V::load(&m[r * N + c0..]);
     }
-    if mode.staging == HevcForwardStaging::RowsAndColumns {
-        staged_hevc_pass(x, y, second, input_scale);
-    } else if mode.low_frequencies {
+    if mode.low_frequencies {
         // Only the kept (low) vertical frequencies are stored: computing
         // just those halves the odd outputs' products.
         C::apply_low(x, y);
@@ -618,69 +597,19 @@ fn column_group<V: I32Lanes, C: Line<V>, const N: usize>(
 /// which reduces the staged graph's intermediate rounding noise.
 pub(crate) const ROW_INPUT_SHIFT: i32 = 2;
 
-/// Largest magnitude a staged pass's scaled input may have: the staged
-/// rows' own input range (`4 · 255`), which keeps every butterfly stage of
-/// a 32-point graph within 16 bits (`32 · 1020` plus rounding), so NEON can
-/// run the graph on eight 16-bit lanes with the same results.
-const STAGED_INPUT_LIMIT: i32 = 1020;
-/// Largest input up-scale of a staged column pass (the rows' `2^2`).
-const COLUMN_MAX_UPSCALE: i32 = 2;
-
-/// The input scale `2^t` of a staged column pass over the row-pass output
-/// `m` (clamped to [`STAGED_COLUMN_LIMIT`]): the largest `t <= 2` with
-/// `max |m| · 2^t <= 1020`, one per block, so small residuals keep their
-/// precision and large ones fit the graph.
-pub(crate) fn column_input_scale(m: &[i32]) -> i32 {
-    let peak = m
-        .iter()
-        .map(|v| v.unsigned_abs().min(STAGED_COLUMN_LIMIT as u32))
-        .max()
-        .unwrap_or(0) as i32;
-    let scaled = |t: i32| {
-        if t >= 0 {
-            peak << t
-        } else {
-            (peak + (1 << (-t - 1))) >> -t
-        }
-    };
-    let mut t = COLUMN_MAX_UPSCALE;
-    while scaled(t) > STAGED_INPUT_LIMIT {
-        t -= 1;
-    }
-    t
-}
-
-/// Largest row-pass output a staged column pass takes: the exact rows'
-/// bound (L1 norm of an HEVC basis row times 255, shifted: 32640); staged
-/// rows approximate it within 0.011% and are clamped to it.
-pub(crate) const STAGED_COLUMN_LIMIT: i32 = 32640;
-
 /// Approximate one HEVC forward pass with AV1's staged butterflies: AV1's
 /// staged basis has a common HEVC factor 64·√2, approximated by 181/2
-/// within 0.011%. Inputs are scaled by `2^input_shift` first (a negative
-/// shift clamps to [`STAGED_COLUMN_LIMIT`] and rounds); the DC output stays
-/// exact, which keeps the complete DC
-/// row or column of the 2-D result exact.
+/// within 0.011%. Inputs are scaled by `2^ROW_INPUT_SHIFT` first; the DC
+/// output stays exact, which keeps the complete DC row or column of the 2-D
+/// result exact.
 #[inline(always)]
-fn staged_hevc_pass<V: I32Lanes, const N: usize>(
-    x: &[V; N],
-    y: &mut [V; N],
-    pass: Pass,
-    input_shift: i32,
-) {
+fn staged_hevc_pass<V: I32Lanes, const N: usize>(x: &[V; N], y: &mut [V; N], pass: Pass) {
     use crate::txfm::{cospi, dct};
     let mut dc = V::splat(0);
     let mut scaled = [V::splat(0); N];
     for (source, target) in x.iter().zip(&mut scaled) {
         dc = dc.add(*source);
-        *target = if input_shift >= 0 {
-            source.shl(input_shift as u32)
-        } else {
-            source
-                .max(V::splat(-STAGED_COLUMN_LIMIT))
-                .min(V::splat(STAGED_COLUMN_LIMIT))
-                .round_shift(input_shift.unsigned_abs())
-        };
+        *target = source.shl(ROW_INPUT_SHIFT as u32);
     }
     match N {
         16 => dct::fdct16::<V>(
@@ -697,7 +626,7 @@ fn staged_hevc_pass<V: I32Lanes, const N: usize>(
         ),
         _ => unreachable!("staged HEVC passes require 16 or 32 points"),
     }
-    let output_shift = (pass.shift as i32 + 1 + input_shift) as u32;
+    let output_shift = pass.shift + 1 + ROW_INPUT_SHIFT as u32;
     for value in y.iter_mut() {
         *value = value.mul_scalar(181).round_shift(output_shift);
     }

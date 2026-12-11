@@ -2,7 +2,7 @@
 // (procedure commits, phase, series, clip counts, zero lines, envelope drops, refused timing
 // windows, patches, exceptions, binaries). Data: data/bp3.json (tools/bench/preview.py).
 import { el, fail, loadData, table } from './common.js';
-import { SHORT, allChoices, banner, chosenMachine, machinePicker, statement, viewTitle, viewsOn, zeroName } from './bp3.js';
+import { SHORT, allChoices, banner, chosenMachine, machinePicker, reportsVersion, statement, viewTitle, viewsOn, zeroName } from './bp3.js';
 
 const SHA_SHOWN = 16;
 
@@ -46,6 +46,7 @@ async function main() {
   const root = document.getElementById('method');
   try {
     const data = await loadData('bp3');
+    reportsVersion(data);
     const show = (machine) => {
       banner(data, machine);
       const views = viewsOn(data, machine);

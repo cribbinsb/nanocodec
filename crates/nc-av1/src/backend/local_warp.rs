@@ -78,22 +78,12 @@ pub(super) enum MotionModeSyntax {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct WarpSignalling {
     /// The sequence header sets `enable_warped_motion` (`av1.local_warp`
-    /// of the stream's settings).
+    /// on some frame of the stream, `nc_encoder::on_in_any_frame`).
     pub sequence: bool,
     /// The frame being coded sets `is_motion_mode_switchable` and
     /// `allow_warped_motion`: its single-reference blocks code
     /// `motion_mode`.
     pub frame: bool,
-}
-
-impl WarpSignalling {
-    /// A stream with settings `params`, before its first frame.
-    pub(super) fn for_stream(params: &super::Av1Params) -> Self {
-        Self {
-            sequence: params.local_warp >= 0.5,
-            frame: false,
-        }
-    }
 }
 
 impl Av1Backend {
@@ -110,8 +100,14 @@ impl Av1Backend {
             FrameType::Key => FrameKind::Key,
             FrameType::Inter => FrameKind::Inter,
         };
-        self.local_warp.frame =
-            self.local_warp.sequence && self.kind == FrameKind::Inter && self.local_warp_enabled();
+        // Not under intra refresh: a warped prediction samples beyond the
+        // translational footprint the engine checks against the refresh
+        // window (`nc_encoder::RefreshWindow::allows_area`), so it could
+        // read the dirty region.
+        self.local_warp.frame = self.local_warp.sequence
+            && self.kind == FrameKind::Inter
+            && self.refresh.is_none()
+            && self.local_warp_enabled();
     }
 
     /// The `motion_mode` syntax of the single-reference block being coded

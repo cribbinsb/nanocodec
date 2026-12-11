@@ -309,18 +309,22 @@ pub(crate) const RANGE_TAB_LPS: [[u8; 4]; 64] = [
 mod tests {
     use super::*;
     use nc_common::cabac::CabacReader;
+    use nc_common::detmath::DetMath;
 
     #[test]
     fn bit_table_is_the_model() {
         const P_LPS_0: f32 = 0.5;
         const P_LPS_62: f32 = 0.01875;
+        // The table was printed from glibc's `powf` and `log2`; `DetMath`
+        // rounds differently in the last bits: at most 12 binary32 ulps apart
+        // (state 39, MPS).
+        const MAX_ULPS: u32 = 12;
         for (state, &[lps, mps]) in BITS.iter().enumerate() {
-            let p_lps = P_LPS_0 * (P_LPS_62 / P_LPS_0).powf(state as f32 / 63.0);
+            let p_lps = P_LPS_0 * (P_LPS_62 / P_LPS_0).det_powf(state as f32 / 63.0);
             for (bits, p) in [(lps, p_lps), (mps, 1.0 - p_lps)] {
-                assert!(
-                    (bits + p.log2()).abs() <= f32::EPSILON * bits,
-                    "state {state}"
-                );
+                let model = -p.det_log2();
+                let ulps = bits.to_bits().abs_diff(model.to_bits());
+                assert!(ulps <= MAX_ULPS, "state {state}: {ulps} ulps");
             }
         }
     }

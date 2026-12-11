@@ -7,9 +7,16 @@ directory: tools in `bin/`, JVET configuration files in `cfg/`, sources in
 the rest of the harness uses (`nceval.encoders`) and the conformance gate's
 decoder table (`nceval.conformance.DECODERS`), so no flag is restated here.
 
-Placeholders the worker fills: `{RECON}` / `{DISPLAY}` (our coded and shown
-pictures, into pipes), `{BITSTREAM}` / `{OUT}` (a decoder's input and output
-pipe), `{KBPS}` (a CBR job's target).
+Every encoder's timed command is its plain encode (owner, 2026-12-09: one scoring path): the
+worker scores the pictures a standard decoder shows (never ffmpeg's: `lens_decoders`), for our
+encoders as for the references.
+Our jobs also carry `conformance`, the same encode re-run untimed with `--recon`, whose coded
+pictures every decoder must reproduce.
+
+Placeholders the worker fills: `{BITSTREAM}` / `{OUT}` (a decoder's input and output pipe),
+`{KBPS}` (a CBR job's target), `{TIMES}` (our CBR encode's coded-frame times, the delivery
+metadata that places a held frame), `{RECON}` / `{CHECK}` (the conformance re-run's coded
+pictures, into a pipe, and its bitstream).
 """
 
 from __future__ import annotations
@@ -33,8 +40,6 @@ SOURCE_DIR = Path("/mnt/ctc")
 #: Bitstreams live outside out/ (what checkpoints copy home): the worker deletes
 #: each one when its job ends, which would race with a checkpoint's file list.
 STREAMS = Path("streams")
-#: The CBR extra's buffer, the project's evaluation setting (eval/nceval/cbr.py BUFFER_MS).
-CBR_BUFFER_MS = 1000
 DAV2D_CROP_SCRIPT = "dav2d_crop.py"
 JVET_CONFIG_FILES = (HM_CONFIG, VTM_CONFIG, HM_B_CONFIG, VTM_B_CONFIG, VVENC_CONFIG)
 #: Relative CPU per pixel-frame of a job (encode + scoring), a fast encoder = 1:
@@ -76,20 +81,40 @@ def decoder_argv(decoder, codec: Codec, sequence: Sequence, paths: Paths) -> lis
     return remote_tool(decoder.command("{BITSTREAM}", "{OUT}", codec, paths))
 
 
+#: The conformance table's ffmpeg build: never the lens's scored decoder.
+FFMPEG_TOOL = "ffmpeg-decode"
+
+
+def lens_decoders(codec: Codec, own: bool) -> list:
+    """The job's decoders; the worker scores the first. It is the codec's standard decoder
+    that is not ffmpeg (owner, 2026-12-10: never ffmpeg for a scoring decode); 2442905b2's
+    choice, a standard decoder's pictures scored for every encoder, is kept. Our jobs add the
+    conformance table's other decoders, whose pictures must equal the coded ones."""
+    table = DECODERS[codec]
+    scored = next(d for d in table if d.tool != FFMPEG_TOOL)
+    return [scored, *(d for d in table if d is not scored)] if own else [scored]
+
+
 def encode_argv(condition: Condition, sequence: Sequence, encoder: CtcEncoder, quantizer: int,
-                bitstream: Path, paths: Paths, source_dir: Path) -> list[str]:
+                bitstream: Path, paths: Paths, source_dir: Path,
+                cbr: bool = False) -> list[str]:
+    """The timed encode: the adapter's plain command, no reconstruction for any encoder.
+    With `cbr` (our CBR extra), CBR at `{KBPS}` under the benchmark's conditions (the
+    adapter's nceval.fairness.own_mode) and the coded frames' times to `{TIMES}`: a frame
+    the rate control held is shown as the previous picture, as a player shows it."""
     job = EncodeJob(clip=clip_for(sequence, condition.frames, source_dir), quantizer=quantizer,
                     structure=CodingStructure(intra_period_frames=condition.frames),
                     frames=condition.frames, bitstream=bitstream,
-                    recon=Path("{DISPLAY}") if encoder.own else None)
-    argv = remote_tool(encoder.adapter.command(job, paths))
-    return argv + ["--recon", "{RECON}"] if encoder.own else argv
+                    coded_times=Path("{TIMES}") if cbr else None,
+                    kbps="{KBPS}" if cbr else None)
+    return remote_tool(encoder.adapter.command(job, paths))
 
 
-def to_cbr(argv: list[str]) -> list[str]:
-    """Our fixed-QP command turned into the CBR extra's (`--bitrate`, 1 s buffer)."""
-    at = argv.index("--qp")
-    return [*argv[:at], "--bitrate", "{KBPS}", "--buffer-ms", str(CBR_BUFFER_MS), *argv[at + 2:]]
+def conformance_argv(encode: list[str]) -> list[str]:
+    """Our timed encode re-run untimed for conformance: the bitstream to `{CHECK}` (it must
+    equal the timed one) and the coded pictures to `{RECON}`."""
+    at = encode.index("--output")
+    return [*encode[:at + 1], "{CHECK}", *encode[at + 2:], "--recon", "{RECON}"]
 
 
 def jobs_for(condition: Condition, paths: Paths, source_dir: Path) -> list[dict]:
@@ -98,7 +123,7 @@ def jobs_for(condition: Condition, paths: Paths, source_dir: Path) -> list[dict]
         for encoder in condition.encoders:
             if not condition.runs(encoder, sequence):
                 continue
-            decoders = DECODERS[encoder.codec] if encoder.own else DECODERS[encoder.codec][:1]
+            decoders = lens_decoders(encoder.codec, encoder.own)
             common = {"condition": condition.name, "sequence": sequence.name,
                       "encoder": encoder.name, "own": encoder.own,
                       "source": str(source_dir / f"{sequence.name}.yuv"),
@@ -116,17 +141,23 @@ def jobs_for(condition: Condition, paths: Paths, source_dir: Path) -> list[dict]
                 bitstream = STREAMS / f"{key}{encoder.codec.bitstream_suffix}"
                 argv = encode_argv(condition, sequence, encoder, quantizer, bitstream, paths,
                                    source_dir)
-                jobs.append({**common, "id": key, "kind": "qp", "point": quantizer,
-                             "bitstream": str(bitstream), "encode": argv})
+                jobs.append(with_conformance(
+                    {**common, "id": key, "kind": "qp", "point": quantizer,
+                     "bitstream": str(bitstream), "encode": argv}))
                 if condition.cbr_extra and encoder.own:
                     cbr_key = job_id(condition, sequence, encoder, f"cbr{quantizer}")
                     cbr_stream = STREAMS / f"{cbr_key}{encoder.codec.bitstream_suffix}"
-                    jobs.append({**common, "id": cbr_key, "kind": "cbr", "point": quantizer,
-                                 "rate_of": key, "bitstream": str(cbr_stream),
-                                 "encode": to_cbr(encode_argv(condition, sequence, encoder,
-                                                              quantizer, cbr_stream, paths,
-                                                              source_dir))})
+                    cbr = encode_argv(condition, sequence, encoder, quantizer, cbr_stream,
+                                      paths, source_dir, cbr=True)
+                    jobs.append(with_conformance(
+                        {**common, "id": cbr_key, "kind": "cbr", "point": quantizer,
+                         "rate_of": key, "bitstream": str(cbr_stream), "encode": cbr}))
     return jobs
+
+
+def with_conformance(job: dict) -> dict:
+    """`job`, for our encoders with its untimed conformance re-run."""
+    return {**job, "conformance": conformance_argv(job["encode"])} if job["own"] else job
 
 
 def plan(condition_names: list[str], paths: Paths, source_dir: Path = SOURCE_DIR,
@@ -224,6 +255,24 @@ def anchor_tools(paths: Paths) -> dict[str, Path]:
     return tools
 
 
+#: The repository, whose shared scorer a run directory carries.
+REPO = Path(__file__).resolve().parents[3]
+#: The shared scorer (tools/bench/score.py) and what it imports, staged so the worker scores
+#: through it: its scripts beside the worker, its nceval modules under nceval/ (the same set
+#: the benchmark's boxes get, tools/bench/fleet.py BOX_MODULES; numpy and xxhash on the box).
+SCORER_SCRIPTS = ("score.py", "streamcheck.py")
+SCORER_MODULES = ("__init__.py", "codecs.py", "display.py", "yuv.py", "scoringspeed.py",
+                  "perframe.py")
+
+
+def stage_scorer(run_dir: Path) -> None:
+    for name in SCORER_SCRIPTS:
+        (run_dir / name).symlink_to(REPO / "tools" / "bench" / name)
+    (run_dir / "nceval").mkdir()
+    for name in SCORER_MODULES:
+        (run_dir / "nceval" / name).symlink_to(REPO / "eval" / "nceval" / name)
+
+
 def stage(run_dir: Path, jobs: list[dict], tool_paths: dict[str, Path],
           files: list[Path], xpsnr_tool: Path | None = None) -> None:
     """Write a run directory: jobs.json, sources.json, bin/ (symlinks), cfg/ and
@@ -241,5 +290,6 @@ def stage(run_dir: Path, jobs: list[dict], tool_paths: dict[str, Path],
             (run_dir / "cfg" / config.name).symlink_to(tool_paths[config.name].resolve())
     for extra in files:
         (run_dir / extra.name).symlink_to(extra.resolve())
+    stage_scorer(run_dir)
     (run_dir / "jobs.json").write_text(json.dumps(jobs, indent=1) + "\n")
     (run_dir / "sources.json").write_text(json.dumps(source_manifest(jobs), indent=1) + "\n")

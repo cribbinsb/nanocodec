@@ -5,22 +5,21 @@ carries a half-size base layer (operating point 1) under the full-size one
 (operating point 0); a three-layer AV1 stream (`spatial.layers = 3`,
 presets/av1/l3-*.toml) a quarter-size S0 (operating point 2) and a
 half-size S1 (operating point 1) under it. Measuring it the way a receiver sees it takes two
-things the single-layer path has no use for, shared here by the SVC chart
-(nceval.svc_chart) and by every CBR point of a spatial setting (nceval.cbr:
-screens, tune, levels):
+things the single-layer path has no use for, used by the SVC chart (nceval.svc_chart):
 
   - per temporal unit, the bytes of each layer: AV1 OBUs carry their
     spatial_id (AV1 section 5.3.3); VP9 has no layer ids, but a unit coding
     both layers is a superframe [S0, S1] whose index lists the frames
     (VP9 Annex B.3);
   - the base layer scored at its own size against the source downscaled to
-    it (ffmpeg Lanczos, served through FIFOs: no YUV is written): decoded at
-    operating point 1 (AV1: dav1d; VP9: vpxdec on `nanocodec extract
-    --base-only`'s stream) and required to equal the encoder's own base
-    reconstruction (`--layer-md5`).
+    it (ffmpeg Lanczos): decoded at operating point 1 (AV1: dav1d; VP9: vpxdec
+    on `nanocodec extract --base-only`'s stream) and required to equal the
+    encoder's own base reconstruction (`--layer-md5`).
 
-The full-size output (operating point 0) is scored like any point, from the
-encoder's reconstruction, at the total stream rate.
+Every layer is scored from a decode of the stream by the one shared scorer,
+`tools/bench/score.py` (`picture_metrics`, its GPU backend; owner, 2026-12-09:
+one scoring path). The decoded pictures and a downscaled reference live in a
+scratch directory only while one layer is scored.
 """
 
 from __future__ import annotations
@@ -41,12 +40,14 @@ from .codecs import Codec
 from .config import Paths, find_anchor_tool, find_tool
 from .conformance import av1_stream_operating_points
 from .encoders.base import fps_fraction
-from .metrics import MetricSession, StreamSpec, gpu_slot_need, real_metrics
-from .point import encode_streamed
-from .slots import cpu_slots, gpu_slots
-from .sweep import IVF_FILE_HEADER_BYTES, IVF_FRAME_HEADER_BYTES
+from .metrics import Measurement
+from .scorer import bench_module, memory_path, score_pictures
+from .slots import cpu_slots
 from .yuv import YuvFormat
 
+#: IVF's file header and per-frame header (12 bytes: size, timestamp), in bytes.
+IVF_FILE_HEADER_BYTES = 32
+IVF_FRAME_HEADER_BYTES = 12
 #: Base layer size: half the stream in each dimension (our `spatial.base_scale`
 #: default and the reference SVC encoders' default for two layers).
 BASE_SCALE_DEN = 2
@@ -60,9 +61,6 @@ BASE_RATE_SHARE = 0.35
 #: (docs/handoff/spatial-svc.md section 12), for the references and simulcast
 #: as BASE_RATE_SHARE is for two layers.
 THREE_LAYER_RATE_SHARES = (0.08, 0.26)
-#: The parameter that makes a setting two-layer, and its two-layer value.
-SPATIAL_LAYERS_PARAM = "spatial.layers"
-TWO_LAYERS = 2
 #: The codecs with spatial SVC.
 SVC_CODECS = (Codec.AV1, Codec.VP9)
 #: AV1 OBU header fields and frame-header flags (AV1 sections 5.3, 5.9.2).
@@ -86,14 +84,6 @@ VP9_SHOW_FRAME_BIT = 0x02
 VP9_ERROR_RESILIENT_BIT = 0x01
 #: A show_existing_frame (Profile 0): one byte.
 VP9_SHOW_EXISTING_BYTES = 1
-
-
-def is_spatial(extra: list[str] | tuple[str, ...]) -> bool:
-    """Whether a command's `--param` settings code two spatial layers."""
-    for name, value in (arg.partition("=")[::2] for arg in extra if "=" in arg):
-        if name == SPATIAL_LAYERS_PARAM and float(value) == TWO_LAYERS:
-            return True
-    return False
 
 
 def layer_size(clip: Clip, steps: int) -> tuple[int, int]:
@@ -176,6 +166,12 @@ class ScaledFrames:
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL))
         return fifo
+
+    def write(self, path: Path) -> Path:
+        """The downscaled frames as a file at `path` (a scorer's reference)."""
+        with open(self.reader(), "rb") as frames, open(path, "wb") as out:
+            shutil.copyfileobj(frames, out)
+        return path
 
 
 # --- temporal units and layer bytes -----------------------------------------------------
@@ -462,41 +458,6 @@ def per_input(sizes: list[int], coded: list[bool]) -> list[int]:
 
 # --- decoding and scoring a layer -----------------------------------------------------------
 
-class HeldRepeatSink:
-    """Feeds `sinks` one picture per input frame from a decoder's coded frames: an
-    input frame our encoder held (not coded) repeats the last picture, as a
-    player shows it."""
-
-    def __init__(self, sinks: list, coded: list[bool]):
-        self._sinks, self._coded = sinks, coded
-        self._at = 0
-        self._last: bytes | None = None
-
-    def _forward(self, frame: bytes) -> None:
-        for sink in self._sinks:
-            sink.consume(frame)
-        self._at += 1
-
-    def _fill_held(self) -> None:
-        while self._at < len(self._coded) and not self._coded[self._at]:
-            if self._last is None:
-                raise RuntimeError("the first frame was not coded")
-            self._forward(self._last)
-
-    def consume(self, frame: bytes) -> None:
-        self._fill_held()
-        self._forward(frame)
-        # The frame is only lent (framepipe.pump_frames): a copy is kept only when the
-        # next input frame was held and repeats it.
-        held_next = self._at < len(self._coded) and not self._coded[self._at]
-        self._last = bytes(frame) if held_next else None
-
-    def finish(self) -> None:
-        self._fill_held()
-        for sink in self._sinks:
-            sink.finish()
-
-
 class Md5Sink:
     """MD5 per frame (the encoder's `--layer-md5` digest)."""
 
@@ -510,23 +471,75 @@ class Md5Sink:
         pass
 
 
+def shown_pictures(pictures: list[bytes], coded: list[bool]) -> list[bytes]:
+    """One picture per input frame: an input frame our encoder held (not coded) shows the
+    last decoded picture, as a player shows it."""
+    if len(pictures) != sum(coded):
+        raise RuntimeError(f"decoded {len(pictures)} pictures, expected {sum(coded)}")
+    if coded and not coded[0]:
+        raise RuntimeError("the first frame was not coded")
+    decoded, shown = iter(pictures), []
+    for is_coded in coded:
+        shown.append(next(decoded) if is_coded else shown[-1])
+    return shown
+
+
 def decode_scored(decode: Callable[[str], list[str]], reference: Path | ScaledFrames,
                   fmt: YuvFormat, frames: int, fps: float, coded: list[bool],
-                  paths: Paths) -> tuple[object, list[str]]:
-    """Run `decode` (its command, given the path to write I420 to) into the J_real
-    metrics against `reference`; (the measurement, each decoded picture's MD5).
+                  paths: Paths, scratch: Path) -> tuple[Measurement, list[str]]:
+    """Run `decode` (its command, given the path to write I420 to), then score its pictures
+    against `reference` with the shared scorer (nceval.scorer.score_pictures: PSNR per plane,
+    VMAF v1 and MS-SSIM per frame); (the measurement, each decoded picture's MD5).
     `coded`: the input frames coded (a held frame shows the last picture)."""
-    md5s = Md5Sink()
-    spec = StreamSpec(reference, fmt, frames, fps, paths)
-    components = real_metrics(spec)
-    with gpu_slots(gpu_slot_need(components)), \
-            cpu_slots(1 + sum(m.cpu_threads for m in components)), \
-            MetricSession(spec, components) as session:
-        decoded = encode_streamed(decode, fmt, [md5s, HeldRepeatSink(session.sinks, coded)])
-        if decoded != sum(coded):
-            raise RuntimeError(f"decoded {decoded} frames of {fmt.width}x{fmt.height}, "
-                               f"expected {sum(coded)}")
-        return session.result(frames), md5s.digests
+    # the pictures and a downscaled reference stay in memory (scorer.memory_path), never on disk
+    work = Path(tempfile.mkdtemp(prefix="nanocodec-layer-", dir=scratch))
+    raw_fd, raw = memory_path("nanocodec-layer")
+    ref_fd, ref = memory_path("nanocodec-layer-reference")
+    try:
+        with cpu_slots(1):
+            decoded = subprocess.run(decode(str(raw)), stdin=subprocess.DEVNULL,
+                                     capture_output=True)
+        if decoded.returncode:
+            raise RuntimeError(f"decode failed ({decoded.returncode}): "
+                               f"{decoded.stderr[-300:].decode(errors='replace')}")
+        size = fmt.luma_size * 3 // 2
+        data = raw.read_bytes()
+        pictures = [data[i:i + size] for i in range(0, len(data), size)]
+        md5s = [hashlib.md5(picture).hexdigest() for picture in pictures]
+        shown = b"".join(shown_pictures(pictures, coded))
+        del data, pictures
+        os.ftruncate(raw_fd, 0)
+        os.pwrite(raw_fd, shown, 0)
+        del shown
+        source = reference.write(ref) if isinstance(reference, ScaledFrames) else reference
+        return score_pictures(source, raw, fmt, frames, fps, work), md5s
+    finally:
+        os.close(raw_fd)
+        os.close(ref_fd)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def h264_scoring_decoder(paths: Paths) -> Path:
+    """The H.264 decoder of a scored single-layer stream: the scorer's own choice
+    (tools/bench/score.py `scoring_decoder`: ours, never ffmpeg; owner, 2026-12-10), else JM."""
+    ours, _ = bench_module("score").scoring_decoder()
+    return ours if ours is not None else find_anchor_tool("ldecod", paths)
+
+
+def stream_decode_command(stream: Path, codec: Codec, paths: Paths) -> Callable[[str], list[str]]:
+    """The decoder's command for a single-layer stream (H.264: `h264_scoring_decoder`; AV1:
+    dav1d; VP9: vpxdec)."""
+    if codec is Codec.AV1:
+        dav1d = find_anchor_tool("dav1d", paths)
+        return lambda out: [str(dav1d), "-q", "--threads", "1", "--filmgrain", "0",
+                            "--muxer", "yuv", "-i", str(stream), "-o", out]
+    if codec is Codec.VP9:
+        return base_decode_command(stream, codec, paths)
+    decoder = h264_scoring_decoder(paths)
+    if decoder.name == "ldecod":
+        return lambda out: [str(decoder), "-i", str(stream), "-o", out]
+    return lambda out: [str(decoder), "decode", "--codec", "h264", "--input", str(stream),
+                        "--output", out]
 
 
 def layer_md5s(layer_md5: Path, spatial_id: int) -> list[str]:
@@ -588,7 +601,7 @@ def own_base_layer(stream: Path, codec: Codec, binary: Path, layer_md5: Path, cl
         with ScaledFrames(clip, frames, scratch, paths, source, size) as scaled:
             measured, md5s = decode_scored(
                 base_decode_command(base_stream, codec, paths, spatial_id), scaled,
-                YuvFormat(*size), frames, clip.fps, coded, paths)
+                YuvFormat(*size), frames, clip.fps, coded, paths, scratch)
     finally:
         if base_stream != stream:
             base_stream.unlink(missing_ok=True)

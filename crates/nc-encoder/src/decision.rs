@@ -24,13 +24,13 @@ use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::partition_plan::LeafStats;
 use crate::refresh::RefreshWindow;
+use crate::static_evidence::StaticEvidence;
 use crate::threshold_control::{FrameEvidence, Tool};
 use finalists::{MAX_EXACT_FINALISTS, refine_subpel_finalists, rerank_exact_finalists};
 use intra_choice::{
     InterChoice, Psy, dc_error, final_intra_gate, intra_or_inter, ranking_distortion,
 };
 use measurer::FORBIDDEN_STATS;
-use nc_analysis::Grid;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_common::{Picture, Source};
@@ -118,13 +118,112 @@ impl QuarterStage {
 
 /// Size of the pre-analysis statistics grid (8x8 luma blocks).
 pub(crate) const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
-/// Whether every 8x8 block covered by `block` is static in pre-analysis
-/// (unchanged since the previous *source* frame, noise-aware; see
-/// `nc_analysis::preanalysis`). Blocks reaching outside the analysed picture
-/// are never static.
+/// Whether `block` is static for coding: no cell of it changed beyond the
+/// noise since the reference's source (the scene's flag). The planner's
+/// static node, the static skip's offer (the early test's free gate) and
+/// the RD split read it. Blocks reaching outside the analysed picture are
+/// never static.
+///
+/// Not the refined rule ([`refined_static`]): that decides only the
+/// refined fast path's own accept (`static_skip.rs` `refined_skip`). Read
+/// by every reader in its place (2026-12-04), it took main's free early
+/// offer from blocks the scene calls static but the coding's step does not
+/// call refined, which then went through the full decision: about 0.5 M
+/// instructions a T2 frame of extra coding work on a moving 1080p clip
+/// (`frame_cost`, H.264 veryfast, `crowd_mot17_09`). Owner, 2026-12-04: "no
+/// rules are absolute, the ultimate goal is to improve the speed/quality
+/// frontier".
 #[inline]
 pub(crate) fn is_static<B: CodecBackend>(pre: &PreAnalysis, block: &Block) -> bool {
-    covers_all::<B, _>(&pre.blocks, block, nc_dsp::AnalysisBlock::is_static)
+    let ((col, row), (columns, rows)) = analysis_cells::<B>(block);
+    // Scene: did every cell of the block stay static against its
+    // reference's source?
+    pre.scene().all_static(col, row, columns, rows)
+}
+
+/// Whether `block` is refined background, the refined fast path's accept
+/// (docs/handoff/static-detect.md "The static decision"): every 8x8 cell
+/// of it refined, its reference already as good as this frame's quantizer
+/// would make it (and on dark cells within a fraction of their mean luma,
+/// its signed change within a fraction of its limit; `nc_analysis::
+/// refined`; owner, 2026-12-03: static only on "fully refined" background,
+/// "at the current QP"), the analysis' best vector zero on every 16x16
+/// square it covers, and its left and top neighbours still
+/// ([`neighbours_copied`]; `left_pending`: the blocks left of it are
+/// zero-vector skips not written yet, a skip run's members). False where
+/// the coding does not read the refined rule.
+///
+/// Whole-pool H.264 records (162 clips, rungs 300 and 800, medium,
+/// referenced frames; truth: main's full path coded a zero-vector
+/// zero-residual copy; `~/nanocodec-data/scratch/static-rule/pool-grid.txt`):
+/// with the codec's skip vector zero, at 0.3 x step this rule calls 30.8 %
+/// of the area static at precision 98.2 %, recall 49.7 %, J lost to its
+/// mistakes 0.041 % (0.040 / 0.042 % on the two family halves). Without the
+/// neighbours: 34.7 % at 0.197 %. With analysis-zero neighbours in their
+/// place: 26.2 % at 0.088 %. The per-cell tests are read from flags
+/// [`StaticEvidence`] computes once per coding.
+#[inline]
+pub(crate) fn refined_static<B: CodecBackend>(
+    evidence: &StaticEvidence,
+    backend: &B,
+    block: &Block,
+    left_pending: bool,
+) -> bool {
+    if !evidence.refined() {
+        return false;
+    }
+    let (first, extent) = analysis_cells::<B>(block);
+    evidence.all_static(first, extent) && neighbours_copied(backend, block, left_pending)
+}
+
+/// Whether the blocks of the codec's smallest size along `block`'s left
+/// and top edges are coded as zero-vector copies of the primary reference
+/// with no luma residual ([`CodecBackend::coded_zero_copy`]); those left of
+/// it count as copies where `left_pending` (a skip run's members, written
+/// after it); a picture edge does not count against it. In coding order
+/// both edges are coded before the block (raster macroblocks, Z-order
+/// quadtrees), so the codec's own record answers: the engine keeps no
+/// second map of coded blocks (a per-unit map with a halo, writes per coded
+/// block and a trial journal cost a 720p crowd clip about 0.2 M
+/// instructions a frame, `frame_cost`, H.264 veryfast, 816c85750).
+fn neighbours_copied<B: CodecBackend>(backend: &B, block: &Block, left_pending: bool) -> bool {
+    let unit_log2 = backend.min_block_log2();
+    let unit = 1usize << unit_log2;
+    let copied = |x: usize, y: usize| backend.coded_zero_copy(&Block::square(x, y, unit_log2));
+    let left = left_pending
+        || block.x == 0
+        || (block.y..block.y + block.height())
+            .step_by(unit)
+            .all(|y| copied(block.x - unit, y));
+    left && (block.y == 0
+        || (block.x..block.x + block.width())
+            .step_by(unit)
+            .all(|x| copied(x, block.y - unit)))
+}
+
+/// Whether every 4x4 luma SAD of `block`, a refined candidate
+/// ([`refined_static`]), is within the 4x4 luma bound `bound`, where the
+/// evidence settles it with no sample read ([`StaticEvidence::luma_verdict`]).
+#[inline]
+pub(crate) fn luma_verdict<B: CodecBackend>(
+    evidence: &StaticEvidence,
+    block: &Block,
+    bound: u32,
+) -> Option<bool> {
+    let (first, extent) = analysis_cells::<B>(block);
+    evidence.luma_verdict(first, extent, bound)
+}
+
+/// The largest 4x4 SADs (U, V) of the chroma cells of `block`, a refined
+/// candidate of one unit, where the evidence measured them
+/// ([`StaticEvidence::chroma_maxima`]).
+#[inline]
+pub(crate) fn chroma_maxima<B: CodecBackend>(
+    evidence: &StaticEvidence,
+    block: &Block,
+) -> Option<[u16; 2]> {
+    let (first, extent) = analysis_cells::<B>(block);
+    evidence.chroma_maxima(first, extent)
 }
 
 /// Whether every 8x8 block covered by `block` is still (static for several
@@ -132,30 +231,31 @@ pub(crate) fn is_static<B: CodecBackend>(pre: &PreAnalysis, block: &Block) -> bo
 /// reaching outside the analysed picture are never still.
 #[inline]
 pub(crate) fn is_still<B: CodecBackend>(still: &StillMap, block: &Block) -> bool {
-    covers_all::<B, _>(&still.blocks, block, |&b| b)
-}
-
-/// Whether `test` holds for every cell of the 8x8 analysis `grid` that
-/// `block` covers (false if `block` reaches outside the grid).
-#[inline]
-fn covers_all<B: CodecBackend, T>(
-    grid: &Grid<T>,
-    block: &Block,
-    test: impl Fn(&T) -> bool,
-) -> bool {
-    let (width, height) = leaf_extent::<B>(block);
-    let columns = (width >> PRE_ANALYSIS_BLOCK_LOG2).max(1);
-    let rows = (height >> PRE_ANALYSIS_BLOCK_LOG2).max(1);
-    let (col0, row0) = (
-        block.x >> PRE_ANALYSIS_BLOCK_LOG2,
-        block.y >> PRE_ANALYSIS_BLOCK_LOG2,
-    );
+    let ((col, row), (columns, rows)) = analysis_cells::<B>(block);
     // Whole rows of the grid at a time (a per-cell `try_get` cost ~47
     // instructions); a row clipped by the grid edge fails.
     (0..rows).all(|r| {
-        let run = grid.row_run(col0, row0 + r, columns);
-        run.len() == columns && run.iter().all(&test)
+        let run = still.blocks.row_run(col, row + r, columns);
+        run.len() == columns && run.iter().all(|&still| still)
     })
+}
+
+/// The cells of the 8x8 analysis grid that `block` covers: its first
+/// cell's (column, row) and its extent in (columns, rows), at least one
+/// each.
+#[inline]
+pub(crate) fn analysis_cells<B: CodecBackend>(block: &Block) -> ((usize, usize), (usize, usize)) {
+    let (width, height) = leaf_extent::<B>(block);
+    (
+        (
+            block.x >> PRE_ANALYSIS_BLOCK_LOG2,
+            block.y >> PRE_ANALYSIS_BLOCK_LOG2,
+        ),
+        (
+            (width >> PRE_ANALYSIS_BLOCK_LOG2).max(1),
+            (height >> PRE_ANALYSIS_BLOCK_LOG2).max(1),
+        ),
+    )
 }
 
 /// The mode decision found for one block on an inter frame: the
@@ -229,27 +329,15 @@ impl DecidedMode {
 /// leaf, in the ranking's units (not yet per sample or λ).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PricingHint {
-    /// The inter winner's mean-removed prediction error (`n_variance`)
-    /// where inter won the intra test; NaN otherwise.
-    pub winner_error: f32,
     /// How far intra's cost was below inter's where intra won; NaN
     /// otherwise.
     pub intra_margin: f32,
-    /// Where inter won: intra's estimated cost (DC, or the directional
-    /// estimate where it ran) over inter's; NaN otherwise.
-    pub intra_ratio: f32,
-    /// Where inter won: its cost with the residual's mean error
-    /// (distortion + λ · bits, as the intra test compares); NaN otherwise.
-    pub inter_cost: f32,
 }
 
 impl PricingHint {
     /// Nothing to gate on: no pricing.
     pub(crate) const NONE: Self = Self {
-        winner_error: f32::NAN,
         intra_margin: f32::NAN,
-        intra_ratio: f32::NAN,
-        inter_cost: f32::NAN,
     };
 }
 
@@ -789,9 +877,6 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                 exact_k,
                 refine_cost,
             );
-            if GATHER && evidence.gathers(Tool::Refine) {
-                evidence.record_saving_above(Tool::Refine, best.1, skip_below, (best.0, refined.0));
-            }
             if searched {
                 let (reranked, stats) = rerank_exact_finalists::<B>(
                     backend,
@@ -809,7 +894,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                 refined
             }
         } else {
-            let refined = refine_subpel(
+            refine_subpel(
                 best,
                 skip_below,
                 (
@@ -819,13 +904,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                 ),
                 (QuarterStage::of(params), quarter_predict(params)),
                 refine_cost,
-            );
-            // What refining a winner just above the gate saved
-            // (`threshold_control.rs`, `adapt.refine`).
-            if GATHER && evidence.gathers(Tool::Refine) {
-                evidence.record_saving_above(Tool::Refine, best.1, skip_below, (best.0, refined.0));
-            }
-            refined
+            )
         };
 
     // Only the DC-aware intra decision needs the winner's residual mean:

@@ -16,7 +16,6 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     thread,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const CODECS: [&str; 6] = ["h264", "hevc", "vvc", "av1", "vp9", "av2"];
@@ -45,7 +44,14 @@ enum Base {
     /// `--frame-drop` acts.
     Starved,
     /// `--bitrate` with a short buffer the frames fill, where the buffer
-    /// bounds (`--strict-buffer`, `--peak-bitrate`) act.
+    /// bounds (`--strict-buffer`, `--peak-bitrate`) act. 20 ms (2,000 bits):
+    /// without the option a kept picture goes past the strict room on five
+    /// codecs (H.264 2,344, HEVC 2,168, AV1 3,224, VP9 2,984, VVC 2,064 bits)
+    /// and the strict room changes every codec's stream, AV2's through its
+    /// re-code room. At 50 ms the uniform cadence (2026-12-09) left H.264 no
+    /// picture past either room, and the option changed nothing; before
+    /// that, 100 ms and 60 ms had left HEVC (queue 8,032 of 10,000) and VVC
+    /// (5,640 of 6,000) nothing to act on.
     Tight,
     /// `--bitrate` with a drop in the target mid-clip, so the quantiser
     /// moves (where `--max-qp-step` acts). The still-picture damping of the
@@ -324,23 +330,28 @@ const CASES: &[Case] = &[
         expect: Expect::Oracle,
     },
     effect(&["--qp-replay", "{dir}/{codec}.qp_replay"], Base::Bitrate),
+    // One quantizer per input cannot name each spatial layer's.
+    refused(
+        &[
+            "--qp-replay",
+            "{dir}/{codec}.qp_replay",
+            "--scalability",
+            "L2T1",
+        ],
+        Base::Bitrate,
+    ),
     effect(&["--key-offsets", "{dir}/key_offsets.txt"], Base::Qp),
     effect(&["--simulate-loss", "4"], Base::Qp),
+    // A spatial layer the stream does not code (it has one): refused, not
+    // the whole frame dropped (layer 1) or a shift overflow (layer 9).
+    refused(&["--simulate-loss", "4:1"], Base::Qp),
+    refused(&["--simulate-loss", "4:9"], Base::Qp),
 ];
 
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "nanocodec-cli-options-{}-{stamp}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(crate::scratch::unique_dir("options"))
     }
 }
 impl Drop for Scratch {
@@ -427,12 +438,19 @@ fn write_inputs(dir: &Path) {
 /// Quantisers in `codec`'s own scale: (mid, high, low, beyond its range).
 fn quantizers(codec: &str) -> (u32, u32, u32, u32) {
     match codec {
-        "av1" | "av2" => (150, 230, 60, 256),
+        // The low quantizer is the Bitrate case's `--max-qp`: under the
+        // learned size model the 150 kbps base codes
+        // finer than before, AV1 at qindex 21-57, H.264 at QP 10-18 and
+        // HEVC at 13-20, so the old ceilings (60, 20, 20) left them
+        // unchanged; these bind (AV2 66-86, VP9 18-44, VVC 15-22).
+        "av1" => (150, 230, 40, 256),
+        "av2" => (150, 230, 60, 256),
         // Since VP9 took the uniform first key (63684dafb), a ceiling of 60 leaves its
         // 150 kbps base on this clip unchanged; 30 binds.
         "vp9" => (150, 230, 30, 256),
         "vvc" => (32, 50, 20, 64),
-        _ => (32, 45, 20, 52),
+        "hevc" => (32, 45, 16, 52),
+        _ => (32, 45, 14, 52),
     }
 }
 
@@ -488,7 +506,7 @@ fn encode(
         Base::QpTwoLayers => command.args(["--qp", &qp.to_string(), "--temporal-layers", "2"]),
         Base::Bitrate => command.args(["--bitrate", "150"]),
         Base::Starved => command.args(["--bitrate", "1", "--buffer-ms", "100"]),
-        Base::Tight => command.args(["--bitrate", "100", "--buffer-ms", "100"]),
+        Base::Tight => command.args(["--bitrate", "100", "--buffer-ms", "20"]),
         Base::Changing => command.args([
             "--bitrate",
             "150",

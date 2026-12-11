@@ -97,6 +97,13 @@ impl<T: Sample> Plane<T> {
         })
     }
 
+    /// Heap bytes this plane holds: its samples, borders and alignment
+    /// slack (what an account of an owner's memory adds up).
+    #[must_use]
+    pub fn allocated_bytes(&self) -> usize {
+        self.buf.allocated_bytes()
+    }
+
     /// Visible samples per row.
     #[must_use]
     pub fn width(&self) -> usize {
@@ -125,22 +132,6 @@ impl<T: Sample> Plane<T> {
     #[must_use]
     pub fn border_y(&self) -> usize {
         self.pad_y.min(self.rows - self.pad_y - self.height)
-    }
-
-    /// Whether the requested visible size lies inside the current samples
-    /// and their right and bottom borders.
-    pub(crate) fn can_extend_to(&self, width: usize, height: usize) -> bool {
-        width >= self.width
-            && height >= self.height
-            && width <= self.stride - self.pad_x
-            && height <= self.rows - self.pad_y
-    }
-
-    /// Change the visible size without changing the origin or storage.
-    pub(crate) fn set_size_in_storage(&mut self, width: usize, height: usize) {
-        debug_assert!(width <= self.stride - self.pad_x && height <= self.rows - self.pad_y);
-        self.width = width;
-        self.height = height;
     }
 
     /// The visible area.

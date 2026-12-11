@@ -9,10 +9,11 @@ use super::references::{BackendSpatial, BlockRefs, HeldReference, LayerGrids, Re
 use super::residual::Vp9Trellis;
 use super::residual_skip::{QUAD_SADS, ResidualDrop, TrialPlanes};
 use super::{
-    AC_Q_PER_SAMPLE_STEP, BLOCK_QP_LOG2, ContextUse, DEFAULT_PARAMS, KEY_STEP_SCALE_DENOMINATOR,
-    LeafPrediction, MAX_BLOCK_AREA, MAX_BLOCK_SAMPLES, MAX_TX_AREA, MAX_TX_BLOCKS, QINDEX_MAX,
-    QuantizerMode, RATE_MODEL, Scratch, THREE_LAYER_S0_MIN_SEGMENT_OFFSET, VISIBLE_MULTIPLE,
-    Vp9Backend, Vp9LeafChoices, coded_size, final_cost, node_trial, scaled_qindex,
+    AC_Q_PER_SAMPLE_STEP, ArmedSkip, BLOCK_QP_LOG2, ContextUse, DEFAULT_PARAMS,
+    KEY_STEP_SCALE_DENOMINATOR, LeafPrediction, MAX_BLOCK_AREA, MAX_BLOCK_SAMPLES, MAX_TX_AREA,
+    MAX_TX_BLOCKS, MV_PER_ENGINE_MV, QINDEX_MAX, QuantizerMode, Scratch,
+    THREE_LAYER_S0_MIN_SEGMENT_OFFSET, VISIBLE_MULTIPLE, Vp9Backend, Vp9LeafChoices, coded_size,
+    final_cost, node_trial, scaled_qindex,
 };
 use crate::backend::Vp9Params;
 use crate::bool_coder::BitSink;
@@ -26,7 +27,7 @@ use crate::tables::AC_QUANT;
 use crate::transform::{Rounding, TxSize};
 use crate::types::{
     InterMode, IntraMode, MI_LOG2, MI_PER_SUPERBLOCK, MI_SIZE, MIN_BLOCK_LOG2, ModeInfo,
-    SUPERBLOCK_LOG2, max_tx_size, size_group, uv_tx_size,
+    ModeInfoGrid, SUPERBLOCK_LOG2, max_tx_size, size_group, uv_tx_size,
 };
 use crate::{
     coeff, contexts, inter_pred, loopfilter, recon, recorder, segmentation, tables, transform, tree,
@@ -36,15 +37,72 @@ use nc_encoder::Mv as EngineMv;
 use nc_encoder::segment_quantizers::SegmentQuantizers;
 use nc_encoder::spatial::layer_slot_offset;
 use nc_encoder::{
-    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FramePlan,
-    FrameType, MAX_REFERENCE_SLOTS, MAX_SPATIAL_LAYERS, PredictionMode, QuantParams,
-    ReferenceChoice, RowFilter, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest,
-    copy_zero_vector_prediction,
+    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FilterEffort,
+    FilterWork, FramePlan, FrameType, MAX_REFERENCE_SLOTS, MAX_SPATIAL_LAYERS, PredictionMode,
+    QuantParams, ReferenceChoice, RowFilter, SlotMask, SpatialConfig, SpatialLayerFrame,
 };
 use std::rc::Rc;
 
 impl CodecBackend for Vp9Backend {
+    const CONTEXT_CHAIN: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "no entropy-context chain: a base-layer frame after a dropped one must be error resilient, which resets every context (VP9 error_resilient_mode, setup_past_independence), so a chain cannot survive a lost upper-layer frame",
+    );
     type LeafChoices = Vp9LeafChoices;
+
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: compound prediction (VP9 §6.4.17 reference_select); codec-hook-inventory-2026-12-04.md tool families",
+    );
+    const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "compound prediction pairs the fixed reference with a variable one, never itself (VP9 §6.4.17)",
+    );
+    /// Not implemented: the lookup from the codec's own block record is on
+    /// `work/fastpath-5` (8e2afde68), off because the refined evidence costs more
+    /// than it saves at the large-block codecs' fast rungs (`frame_cost`,
+    /// 2026-12-05); the early skip test decides here.
+    const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: the coded-copy lookup (work/fastpath-5); the early skip test decides",
+    );
+    const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: PARTITION_HORZ and PARTITION_VERT leaves (VP9 §6.4.3); codec-hook-inventory-2026-12-04.md tool families",
+    );
+
+    // Answers that are this codec's syntax facts (no trait defaults:
+    // codec-hook-inventory-2026-12-04.md).
+    /// The high-quality frame's slot is one more `ref_frame_idx` target
+    /// (`GOLDEN_FRAME`) and `refresh_frame_flags` bit beside the layer
+    /// pattern's slots (§6.2). VP9 carries no layer id: a frame's layer is
+    /// what its refresh mask says (`extract.rs` `access_unit_layer`), and
+    /// the engine refreshes the slot only on base-layer and flat mini-GOP
+    /// frames, so a receiver that drops the higher layers holds the same
+    /// frame there and no frame references a higher layer.
+    const SECOND_REFERENCE_WITH_LAYERS: bool = true;
+    /// VP9 slots name a reference of any age (§6.2 `ref_frame_idx`); the
+    /// engine's refresh age is kept.
+    const SECOND_REFERENCE_REACH: u64 = nc_encoder::POC_SECOND_REFERENCE_REACH;
+    /// Intra refresh is not provided (`INTRA_REFRESH` false), so the reach is not read.
+    fn loop_filter_reach(&self) -> usize {
+        nc_encoder::DEFAULT_LOOP_FILTER_REACH
+    }
+    /// No state crosses a resolution change: the new key frame resets every slot (VP9 §8.4.2).
+    fn continue_from(&mut self, _previous: &Self) {}
+    /// Coding a superblock reads only the neighbours intra prediction reads.
+    fn source_reach(&self) -> nc_encoder::SourceReach {
+        nc_encoder::SourceReach::DEFAULT
+    }
+    /// Every leaf size up to the superblock has a transform.
+    fn max_leaf_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// A 64x64 leaf codes 32x32 transforms, which code every frequency (VP9 §6.4.21).
+    fn full_spectrum_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// Intra inside an inter-frame leaf takes one direction per leaf.
+    fn intra_estimate_log2(&self) -> u8 {
+        nc_encoder::WHOLE_LEAF_INTRA_ESTIMATE_LOG2
+    }
+    /// Two predicted vectors (NEARESTMV, NEARMV; VP9 §6.4.19): no further seeds.
+    fn mv_seeds(&mut self, _block: &nc_encoder::Block, _out: &mut Vec<nc_encoder::Mv>) {}
 
     fn coded_leaf_choices(&self) -> Option<Vp9LeafChoices> {
         self.coded_choices
@@ -75,18 +133,57 @@ impl CodecBackend for Vp9Backend {
     // 12-15 dB for the rest of the stream).
     const INTRA_REFRESH: bool = false;
 
+    /// Not read: no intra refresh (`INTRA_REFRESH` false).
+    fn intra_refresh_can_start(&self) -> bool {
+        true
+    }
+
     // Scaling λ alone reaches low targets here: crowd_mot20_06 CBR 150 kbps,
     // 150 f, headroom 2 octaves: 309 -> 159 kbps.
     const SUPPORTS_LAMBDA_HEADROOM: bool = true;
 
-    const NODE_TRIALS: bool = true;
+    const NODE_TRIALS: nc_encoder::Support = nc_encoder::Support::Provided;
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Vp9Params::SPECS];
 
     /// Every `vp9.*` parameter is read per frame (`set_frame_params`): each
-    /// is a block decision or a choice the frame header carries, so a
+    /// is a block decision or a choice the frame header carries (§6.2), so a
     /// non-base frame (`nonbase.vp9.*`, `frame_role.rs`) may take its own.
-    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Vp9Params::SPECS];
+    const FRAME_PARAMS: &'static [&'static str] = &[
+        "vp9.lambda_per_step_squared",
+        "vp9.keyframe_step_permille",
+        "vp9.chroma_delta_q",
+        "vp9.chroma_delta_gap_slope",
+        "vp9.chroma_delta_gap_pivot",
+        "vp9.filter_level_scale",
+        "vp9.interp_filter",
+        "vp9.exact_ranking",
+        "vp9.intra_mode_estimate",
+        "vp9.intra_mode_search",
+        "vp9.intra_rd_candidates",
+        "vp9.intra_rd_trellis",
+        "vp9.inter_rounding_divisor",
+        "vp9.chroma_rounding",
+        "vp9.coef_updates",
+        "vp9.intra_tx_depth",
+        "vp9.inter_tx_depth",
+        "vp9.inter_tx_split_spread",
+        "vp9.shave_gap",
+        "vp9.partial_forward",
+        "vp9.pre_transform_zero_scale",
+        "vp9.inter_max_tx_log2",
+        "vp9.pre_tx_skip_energy",
+        "vp9.inter_intra_dc_only",
+        "vp9.inter_intra_tx_depth",
+        "vp9.nonrd_skip_scale",
+        "vp9.nonrd_block_test",
+        "vp9.residual_bits_per_level",
+        "vp9.filter_search_rt",
+        "vp9.tx_search_min_levels",
+        "vp9.leaf_cost_transform_domain",
+        "vp9.residual_rd",
+        "vp9.chroma_sse_weight",
+    ];
 
     const SUPPORTS_BLOCK_QP: bool = true;
 
@@ -117,7 +214,7 @@ impl CodecBackend for Vp9Backend {
         ("structure.secondary_min_depth", 0.0),
         ("refs.second_full", 1.0),
         ("rate.cadence_period", 8.0),
-        ("rate.cadence_base_boost", 4.0),
+        ("rate.cadence_base_boost", 4.8),
         ("rate.cadence_startup_period", 0.0),
     ];
 
@@ -161,7 +258,6 @@ impl CodecBackend for Vp9Backend {
             spatial: None,
             active_ref: ReferenceChoice::Primary,
             params: Vp9Params::from_overrides(&config.params),
-            intra_stage: nc_encoder::IntraStage::from_overrides(&config.params),
             gates: nc_encoder::GateParams::from_overrides(&config.params),
             block_qp_enabled: false,
             block_qp: None,
@@ -190,6 +286,7 @@ impl CodecBackend for Vp9Backend {
             },
             colour,
             lossless: qindex == 0,
+            picture_use: nc_encoder::PictureUse::KEPT,
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
             context: FrameContext::default(),
             mode_costs: ModeCosts::new(&FrameContext::default()),
@@ -227,8 +324,11 @@ impl CodecBackend for Vp9Backend {
             inter: inter_pred::InterScratch::new(),
             dsp: nc_dsp::Dsp::new(),
             node_trials: node_trial::NodeTrials::default(),
+            trial_summaries: nc_encoder::TrialSummaries::default(),
             last_block_skipped: false,
-            repeat_block: None,
+            kept_leaf: None,
+            armed_skip: None,
+            skip_prediction: None,
             filter_effort: FilterEffort::FULL,
         })
     }
@@ -243,6 +343,13 @@ impl CodecBackend for Vp9Backend {
 
     /// Temporal layers and LTR recovery reference frames other than the
     /// previous one; those frames are error resilient (`begin_frame`).
+    /// An estimate: the tile is entropy coded only at `end_frame`, once the
+    /// forward probability updates are known, so the recorded bits are priced
+    /// at the probabilities they were coded with (`TileRecorder::coded_bits`).
+    fn coded_bits(&mut self) -> Option<f64> {
+        Some(self.writer.coded_bits())
+    }
+
     fn supports_temporal_layers(&self) -> bool {
         true
     }
@@ -349,6 +456,10 @@ impl CodecBackend for Vp9Backend {
 
     fn finish_spatial_tu(&mut self, data: &mut Vec<u8>, layer_lengths: &[usize]) {
         crate::superframe::pack_spatial_tu(data, layer_lengths);
+    }
+
+    fn spatial_unit_overhead_bytes(&self, layer_lengths: &[usize], last_byte: Option<u8>) -> usize {
+        crate::superframe::spatial_tu_overhead_bytes(layer_lengths, last_byte)
     }
 
     fn supports_long_term_reference(&self) -> bool {
@@ -462,12 +573,11 @@ impl CodecBackend for Vp9Backend {
 
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.params = Vp9Params::from_overrides(params);
-        self.intra_stage = nc_encoder::IntraStage::from_overrides(params);
         self.gates = nc_encoder::GateParams::from_overrides(params);
     }
 
     fn rate_model(&self) -> nc_encoder::RateModel {
-        RATE_MODEL
+        super::RATE_MODEL
     }
 
     fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
@@ -476,11 +586,11 @@ impl CodecBackend for Vp9Backend {
 
     /// Frames whose blocks may carry offsets then code segment ids,
     /// segment 0 at the frame quantizer (`nc_encoder::segment_quantizers`). Other frames
-    /// leave segmentation to `vp9.skip_filter_off`: segment ids on every
+    /// code no segmentation: segment ids on every
     /// block of a frame that refines a few cost a 4-clip TRAIN proxy +2.9%
     /// `J_real` (`static_cam22` key 48.7 KB against 46.0 KB).
-    fn enable_block_qp(&mut self) {
-        self.block_qp_enabled = true;
+    fn set_block_qp(&mut self, enabled: bool) {
+        self.block_qp_enabled = enabled;
     }
 
     fn block_qp_offset(&mut self, requested: i16) -> i16 {
@@ -568,7 +678,7 @@ impl CodecBackend for Vp9Backend {
             };
             let ss = usize::from(plane != PlaneIndex::Y);
             let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
-            let dc = recon::source_dc(source.plane(plane), x, y, n);
+            let dc = nc_dsp::intra_prediction::source_dc_value(source.plane(plane), x, y, n);
             let model = Model {
                 tx: plane_tx,
                 ty: transform::TxType::DctDct,
@@ -647,19 +757,46 @@ impl CodecBackend for Vp9Backend {
 
     /// `NEARESTMV` (`final_cost.rs`): the winner walk keeps it, and the
     /// final decision stage sets it against the ranking's winner.
-    fn skip_vector(&mut self, block: &Block) -> Option<EngineMv> {
+    fn skip_vector(&mut self, block: &Block, _after_run: usize) -> Option<EngineMv> {
         Some(self.nearest_vector(block))
     }
 
-    /// The zero vector (`ZEROMV`), not the skip vector the default would
-    /// offer: VP9's static skips are only the two below.
-    fn static_skip_vector(&mut self, _block: &Block) -> Option<EngineMv> {
-        Some(EngineMv::ZERO)
+    fn kept_leaf(&self, block: &Block) -> nc_encoder::KeptLeaf {
+        self.kept_leaf
+            .filter(|&(at, _)| at == (block.x, block.y))
+            .map_or_else(nc_encoder::KeptLeaf::default, |(_, kept)| kept)
     }
 
-    /// A static skip codes `ZEROMV` whatever the candidates are.
-    fn zero_skip_vector(&mut self, _block: &Block, _after_run: usize) -> bool {
+    /// None under the syntax stress test, which draws its own decisions.
+    fn takes_static_skips(&self) -> bool {
+        self.random.is_none()
+    }
+
+    /// The engine's skip: the block at `mv` with no residual, a skip block
+    /// (VP9 §6.4.6), whatever the candidates are; so are a repeat frame's
+    /// blocks, at the zero vector. A block whose candidate this backend
+    /// just predicted into the reconstruction, luma and chroma
+    /// (`predict_at`), keeps that prediction (`ArmedSkip::predicted`).
+    fn arm_skip(&mut self, block: &Block, mv: EngineMv) -> bool {
+        let origin = (block.x, block.y);
+        let predicted =
+            self.skip_prediction.take() == Some((origin, mv, nc_encoder::SkipPlanes::Chroma));
+        self.armed_skip = Some(ArmedSkip { origin, predicted });
         true
+    }
+
+    /// The prediction an armed skip at `mv` then codes, with the frame's
+    /// filter or the regular one (`predict_skip_planes`, which says where
+    /// it does not predict).
+    fn predict_at(
+        &mut self,
+        block: &Block,
+        mv: EngineMv,
+        reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
+        recon: &mut Picture,
+    ) -> bool {
+        self.predict_skip_planes(block, mv, reference, planes, recon)
     }
 
     /// The inter dead zones of the luma and chroma 8x8 transforms
@@ -676,40 +813,21 @@ impl CodecBackend for Vp9Backend {
         (!self.lossless).then(|| [zone(PlaneIndex::Y), zone(PlaneIndex::U)])
     }
 
-    /// The dead zones' bounds; none under the syntax stress test, which
-    /// draws its own decisions.
-    fn static_sad_limits(&self) -> Option<[u32; 3]> {
-        self.random
-            .is_none()
-            .then(|| self.dead_zones())
-            .flatten()
-            .map(nc_encoder::static_test::sad_limits)
-    }
-
-    /// A block the engine's shared static test accepts
-    /// (`test.zero_residual`, `decision.static_skip`), a repeat frame's
-    /// blocks (`StaticSkipTest::repeat`) and the blocks the engine's noise
-    /// skip passes (`test.within_noise`, `decision.noise_skip`): coded at
-    /// the zero vector with no residual, a skip block (VP9 §6.4.6).
-    fn try_static_skip(
-        &mut self,
-        block: &Block,
-        _source: &Source<'_>,
-        reference: &Picture,
-        recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> Option<EngineMv> {
-        let accepted = test.repeat || test.within_noise || test.zero_residual == Some(true);
-        if !accepted || self.random.is_some() {
-            return None;
-        }
-        copy_zero_vector_prediction(&self.dsp, block, reference, recon);
-        self.repeat_block = Some((block.x, block.y));
-        Some(EngineMv::ZERO)
-    }
-
-    fn set_filter_effort(&mut self, effort: FilterEffort) {
-        self.filter_effort = effort;
+    fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
+        // Exhaustive (no `..`): a new field fails to compile until every
+        // backend takes it or states why not (codec-hook-inventory-2026-12-04.md).
+        let nc_encoder::FrameContext {
+            psy_rd,
+            filter_effort,
+            // Not taken: the first-key refinement frame's tool limits: listed gap, codec-hook-inventory-2026-12-04.md.
+            first_key_refine: _,
+            // Not taken: no VP9 decision reads a noise estimate: listed gap, codec-hook-inventory-2026-12-04.md.
+            noise_sigma: _,
+            // Intra refresh is not provided (`INTRA_REFRESH` false): always `None`.
+            refresh: _,
+        } = context;
+        self.psy_rd = *psy_rd;
+        self.filter_effort = *filter_effort;
     }
 
     fn final_intra_screen(
@@ -732,10 +850,6 @@ impl CodecBackend for Vp9Backend {
         self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
-    }
-
-    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
-        self.psy_rd = psy;
     }
 
     /// Random decisions bypass the pricing.
@@ -834,10 +948,23 @@ impl CodecBackend for Vp9Backend {
                 index: 0,
                 refresh: false,
             },
+            // A frame that does not predict from the frame coded before it
+            // is error resilient: that frame may be one a receiver dropped
+            // (a higher temporal layer's, or a lost one), and without the
+            // flag this frame would read its vectors (`use_prev_frame_mvs`
+            // is derived, not signalled, VP9 §7.2) and the contexts it
+            // adapted. A frame at distance 1 needs no flag, layered or not:
+            // whoever decodes it decoded its reference, the frame before
+            // it, and the contexts it loads were last reset by an error
+            // resilient frame or written by frames between that one and
+            // this, each the reference of the next. A frame nothing
+            // references is always followed by an error resilient frame
+            // (the next one predicts from an older frame), which resets
+            // whatever it adapted. So a layered stream pays the reset on
+            // its base frames only, and the layers above stay droppable
+            // (landing conformance decodes every operating point).
             None => ContextUse {
-                error_resilient: !key
-                    && (plan.references.position.layers > 1
-                        || plan.references.reference.distance != 1),
+                error_resilient: !key && plan.references.reference.distance != 1,
                 index: 0,
                 refresh: true,
             },
@@ -884,7 +1011,8 @@ impl CodecBackend for Vp9Backend {
         // Per-block state of the last frame: a repeat decision belongs to
         // one block of the frame that made it.
         self.final_scratch.begin_frame();
-        self.repeat_block = None;
+        self.armed_skip = None;
+        self.skip_prediction = None;
         self.ranked_luma = None;
         self.planned_luma = None;
         self.scratch.prediction_luma = None;
@@ -978,6 +1106,7 @@ impl CodecBackend for Vp9Backend {
         let tx = self.largest_tx(block, decision);
         let replayed = self.replay_choices.take();
         let (forced_inter, forced_modes) = LeafPrediction::forced(replayed);
+        let armed = self.take_armed_skip(block);
         let inter = match decision.mode {
             PredictionMode::IntraDc => None,
             PredictionMode::Inter(mv) => {
@@ -985,7 +1114,7 @@ impl CodecBackend for Vp9Backend {
                 Some(self.predict_inter_block(
                     block,
                     &position,
-                    (mv, forced_inter),
+                    (mv, forced_inter, armed),
                     source,
                     engine_ref,
                     recon,
@@ -995,8 +1124,7 @@ impl CodecBackend for Vp9Backend {
         let intra_modes = inter
             .is_none()
             .then(|| forced_modes.unwrap_or_else(|| self.intra_modes(block, tx, source, recon)));
-        let repeat = self.repeat_block.take() == Some((block.x, block.y));
-        let drop_residual = repeat
+        let drop_residual = armed.is_some()
             || self
                 .random
                 .as_mut()
@@ -1032,12 +1160,8 @@ impl CodecBackend for Vp9Backend {
             self.drop_unprofitable_residual(block, source, recon, known_bits);
         }
         let skip = self.scratch.coded.iter().all(|c| !c.eob_nonzero);
-        let (segment_id, segment_predicted) = self.segment_of(
-            row,
-            col,
-            block.log2_size(),
-            block_segment.unwrap_or(u8::from(inter.is_some() && skip)),
-        );
+        let (segment_id, segment_predicted) =
+            self.segment_of(row, col, block.log2_size(), block_segment.unwrap_or(0));
         let info = ModeInfo {
             size_log2: block.log2_size(),
             inter: inter.map(|(mode, mv, _, _)| (mode, mv)),
@@ -1056,6 +1180,8 @@ impl CodecBackend for Vp9Backend {
             segment_predicted,
             filter: inter.map_or(nc_dsp::Vp9Filter::Regular, |(_, _, _, filter)| filter),
         };
+        let kept = self.kept_facts(inter.map(|(_, mv, _, _)| mv), secondary_ref);
+        self.kept_leaf = Some(((block.x, block.y), kept));
         let coded_inter = inter.map(|(_, mv, _, filter)| (mv, filter));
         self.coded_choices = Some(Vp9LeafChoices::coded(tx, coded_inter, intra_modes));
         self.write_mode_info(row, col, &info, inter.map(|(_, _, refs, _)| refs));
@@ -1080,10 +1206,16 @@ impl CodecBackend for Vp9Backend {
 
     fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
         self.open_node_trial(node, recon);
+        self.trial_summaries.open();
     }
 
     fn begin_node_pricing(&mut self, node: &Block, _recon: &Picture) {
         self.open_node_pricing(node);
+        self.trial_summaries.open();
+    }
+
+    fn node_trial_summary(&self) -> Option<nc_encoder::NodeTrialSummary> {
+        Some(self.trial_summaries.current())
     }
 
     fn node_trial_cost(&mut self, source: &Source<'_>, recon: &Picture) -> f32 {
@@ -1101,20 +1233,34 @@ impl CodecBackend for Vp9Backend {
     fn undo_node_trial(&mut self, recon: &mut Picture) {
         // The leaf and quad require just one undo, which keeps the first
         // candidate's entropy state in the buffer that held the starting state.
-        const { assert!(!Self::RECTANGULAR_LEAVES) };
+        const { assert!(!Self::RECTANGULAR_LEAVES.provided()) };
         self.undo_node(recon);
+        self.trial_summaries.undo();
     }
 
     fn keep_node_candidate(&mut self, recon: &Picture) {
         self.keep_node(recon);
+        self.trial_summaries.keep();
     }
 
     fn restore_node_candidate(&mut self, recon: &mut Picture) {
         self.restore_kept_node(recon);
+        self.trial_summaries.restore();
     }
 
     fn end_node_trial(&mut self) {
         self.close_node_trial();
+        self.trial_summaries.close();
+    }
+
+    /// The units of the frame just committed coded with the effective
+    /// skip (VP9 §6.4.6), from its mode-info grid: `commit_frame` has moved
+    /// that grid to `previous` (it is the next frame's co-located one).
+    fn coded_skip_share(&self) -> f32 {
+        self.grids
+            .previous
+            .as_ref()
+            .map_or(0.0, ModeInfoGrid::skip_share)
     }
 
     fn last_cu_skipped(&self) -> bool {
@@ -1128,6 +1274,21 @@ impl CodecBackend for Vp9Backend {
             lag: 1,
             reach_above: loopfilter::REACH_ABOVE,
         })
+    }
+
+    /// The frame header carries the loop filter's level and sharpness
+    /// (VP9 §6.2.8), chosen from the quantizer before any block is coded,
+    /// and the per-block filter masks follow from the coded block and
+    /// transform sizes: a decoder filters from those alone. So a picture
+    /// nothing reads, whose error no chroma control measures, is left
+    /// unfiltered here with an unchanged stream.
+    fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> FilterWork {
+        self.picture_use = picture;
+        if picture.read || (self.measures_chroma_error_ratio() && !self.lossless) {
+            FilterWork::Samples
+        } else {
+            FilterWork::SignalledOnly
+        }
     }
 
     fn filter_superblock_row(
@@ -1258,5 +1419,37 @@ impl Vp9Backend {
             sums.add_rows(&self.dsp, source, recon, band(row));
             self.grids.frame_chroma_error_ratio = sums.ratio();
         }
+    }
+}
+
+impl Vp9Backend {
+    /// The kept coding's facts (`CodecBackend::kept_leaf`), from the coded
+    /// vector `mv` (after the 1/8 refinement; `None`: intra) and transform
+    /// blocks: the primary reference is `LAST_FRAME` (not `secondary`) at
+    /// this layer's own size (not a held lower layer).
+    fn kept_facts(&self, mv: Option<crate::types::Mv>, secondary: bool) -> nc_encoder::KeptLeaf {
+        let primary = !secondary && self.active_reference().0.is_none();
+        let coded = |luma: bool| {
+            (self.scratch.coded.iter()).any(|c| c.eob_nonzero && (c.plane == PlaneIndex::Y) == luma)
+        };
+        nc_encoder::KeptLeaf {
+            inter: mv.map(|mv| nc_encoder::KeptInter {
+                primary,
+                mv: kept_engine_mv(mv),
+            }),
+            luma_residual: coded(true),
+            chroma_residual: coded(false),
+        }
+    }
+}
+
+/// A coded VP9 vector in engine quarter samples for
+/// [`nc_encoder::KeptInter::mv`]: an odd (1/8) component rounds away from
+/// zero, so a refined vector one eighth off zero is never reported as zero.
+fn kept_engine_mv(mv: crate::types::Mv) -> EngineMv {
+    let quarter = |eighths: i32| ((eighths + eighths.signum()) / MV_PER_ENGINE_MV) as i16;
+    EngineMv {
+        x: quarter(mv.col),
+        y: quarter(mv.row),
     }
 }

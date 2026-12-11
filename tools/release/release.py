@@ -176,12 +176,17 @@ JETSON_BUILD = "~/nanocodec-data/jetson-build.sh"
 #: for the PGO training): `pip3 install --target ~/nanocodec-data/tools/pylib tomli`, once.
 JETSON_PYTHONPATH = "~/nanocodec-data/tools/pylib"
 JETSON_TIMED = "~/nanocodec-data/jetson-timed.sh"
+#: The board's Python for the release tools: its system python3 is 3.10, and
+#: preset_identity.py's cache reads TOML (tomllib, 3.11+); 0.13.0's check failed on it.
+JETSON_PYTHON = "~/.local/bin/python3.12"
 #: The sources an aarch64 build and its checks need (the presets live in crates/).
 JETSON_SOURCES = ("crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo",
                   "docs/benchmark-fairness.toml", "eval/nceval",
                   str(TRAINING_SET.relative_to(REPO)),
-                  "tools/anchors/pgo_train.py", "tools/dev/pgo_build.sh",
-                  "tools/dev/preset_identity.py", "tools/dev/jperf.py")
+                  # the whole tools/dev: preset_identity.py imports its neighbours (land_scope,
+                  # preset_identity_cache, build_cache), and 0.13.0's board check failed on
+                  # each in turn when they were listed one by one
+                  "tools/anchors/pgo_train.py", "tools/dev")
 #: JETSON_SOURCES taken from this checkout, not the release commit: the release tools and
 #: the evaluation library they import (both tooling; no binary is built from them).
 LAUNCH_TREE_SOURCES = ("tools/", "eval/")
@@ -189,8 +194,8 @@ LAUNCH_TREE_SOURCES = ("tools/", "eval/")
 CYCLES_ROUNDS = 3
 CYCLES_CLIP = "crowd_mot17_09"
 CYCLES_ARGS = ("encode --codec av1 --preset fast --input {} --width 1280 --height 720 "
-               "--fps 30 --frames 60 --bitrate 600 --buffer-ms 1000 --intra-period 300 "
-               "--output /dev/null")
+               "--fps 30 --frames 60 --intra-period 300 --output /dev/null")
+CYCLES_KBPS = 600
 #: The aarch64 build on a rented Graviton box (--aarch64-on aws, when the Jetson is busy:
 #: on 2026-11-27 it was timing BP-4): tools/dev/aws_choose.py build-arm's pick (cold
 #: release build 243 s, docs/aws-cost-guide.md section 5), spot; the budget covers the
@@ -264,6 +269,14 @@ def jetson_host() -> str:
     return require("NC_JETSON")
 
 
+def cycles_rate() -> str:
+    """The cycle check's rate under the benchmark's conditions (nceval.fairness.own_mode):
+    PGO is judged on the code paths the benchmark runs (strict re-codes, held frames)."""
+    sys.path.insert(0, str(REPO / "eval"))
+    from nceval import fairness
+    return " ".join(fairness.own_mode(CYCLES_KBPS, None, fairness.conditions()))
+
+
 def jetson(command: str, log: Path | None = None) -> str:
     return run(["ssh", "-o", "BatchMode=yes", jetson_host(), command], log=log,
                capture=log is None)
@@ -292,12 +305,15 @@ def sha256(path: Path) -> str:
 
 def verified_commits() -> dict[str, set[str]]:
     """Every commit each part of `land.sh --verify` passed (full hashes): the durable
-    history, the current head files and the verify logs still kept (LOG_DAYS)."""
+    history, the current head files and the verify logs still kept (LOG_DAYS). A streams
+    pass counts only while it is the commit's latest streams verdict
+    (verify_state.stream_verified): a later mismatch on the same commit takes it back."""
     found: dict[str, set[str]] = {"streams": set(), "tests": set()}
     if VERIFY_HISTORY.is_file():
         for line in VERIFY_HISTORY.read_text().splitlines():
             part, commit, *_ = line.split()
-            found[part].add(commit)
+            if part in found:  # not `streams-failed`: verify_state reads the verdicts
+                found[part].add(commit)
     for part, path in VERIFY_HEADS.items():
         if path.is_file():
             found[part].add(path.read_text().strip())
@@ -306,8 +322,12 @@ def verified_commits() -> dict[str, set[str]]:
             match = VERIFIED_LINE.match(line.strip())
             if match:
                 found[match[1]].add(match[2])
-    return {part: {full_commit(c) for c in commits if full_commit(c)}
+    full = {part: {full_commit(c) for c in commits if full_commit(c)}
             for part, commits in found.items()}
+    verify_state = load_module("verify_state", REPO / "tools" / "dev" / "verify_state.py")
+    full["streams"] = {c for c in full["streams"]
+                       if verify_state.stream_verified(c, RUN, full["streams"])}
+    return full
 
 
 def full_commit(commit: str) -> str | None:
@@ -695,7 +715,7 @@ class Release:
         log = self.log("identity-aarch64")
         # --local: the board runs its own identity (preset_identity goes to the build box by
         # default since 2026-11-21, which the board has no client for)
-        jetson(f"cd ~/{remote}/src && {JETSON_BUILD} nice -n 19 python3 tools/dev/preset_identity.py "
+        jetson(f"cd ~/{remote}/src && {JETSON_BUILD} nice -n 19 {JETSON_PYTHON} tools/dev/preset_identity.py "
                f"~/{remote}/plain/nanocodec ~/{remote}/pgo/nanocodec "
                f"--clip-dir {JETSON_IDENTITY_CLIPS} --jobs {JETSON_JOBS} --local", log=log)
         identity = log.read_text().strip().splitlines()[-1]
@@ -846,7 +866,7 @@ class Release:
         log = self.log("cycles-aarch64")
         jetson(f"cd ~/{remote} && {JETSON_TIMED} python3 src/tools/dev/jperf.py "
                f"--rounds {CYCLES_ROUNDS} --input {JETSON_IDENTITY_CLIPS}/{CYCLES_CLIP}.yuv "
-               f"nanocodec-plain nanocodec-pgo -- {CYCLES_ARGS}", log=log)
+               f"nanocodec-plain nanocodec-pgo -- {CYCLES_ARGS} {cycles_rate()}", log=log)
         return " | ".join(line.strip() for line in log.read_text().splitlines()
                           if "nanocodec-" in line and "instr" in line)
 

@@ -13,6 +13,7 @@
 use super::{BinRun, BinSink, Context, MbPart};
 use crate::tables::CONTEXT_COUNT;
 use crate::tables::RANGE_TAB_LPS;
+use nc_common::detmath::DetMath;
 
 /// Number of probability states (`pStateIdx` 0..=63, §9.3.1.1).
 const PROBABILITY_STATES: usize = 64;
@@ -40,7 +41,7 @@ impl BinCosts {
                 let total: f64 = lps_ranges
                     .iter()
                     .zip(RANGE_QUARTER_MIDPOINTS)
-                    .map(|(&lps, range)| -probability(f64::from(lps) / range).log2())
+                    .map(|(&lps, range)| -probability(f64::from(lps) / range).det_log2())
                     .sum();
                 (total / RANGE_QUARTER_MIDPOINTS.len() as f64 * COST_UNITS_PER_BIT).round() as u16
             };

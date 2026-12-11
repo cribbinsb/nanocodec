@@ -20,6 +20,34 @@ for slot in $(seq 0 $(( $(nproc) / @JOBS_PER_SLOT@ - 1 ))); do
 done
 # The idle clock starts at boot.
 install -o ubuntu -g ubuntu -m 644 /dev/null "$BOX/activity"
+# A user manager for ubuntu from boot, whether or not anyone is logged in: the jobs' memory
+# caps are `systemd-run --user --scope` units (land.sh --verify, cargo-capped.sh), which
+# failed with "Failed to connect to user scope bus" on a box without it (2026-12-03).
+loginctl enable-linger ubuntu
+# The jobs' Python packages: the ONE list, installed into the job venv at every launch, the
+# baked AMI's included (2026-12-03: a replacement box from the AMI lacked orjson, which
+# tools/bench/report.py imports). A fresh image has no venv yet: nc_remote_provision.sh makes
+# it and installs this same file. Playwright is pinned there.
+cat > "$BOX/requirements.txt" <<'NCBOX_REQUIREMENTS_EOF'
+numpy
+scipy
+opencv-python-headless
+xxhash
+av
+matplotlib
+scikit-learn
+optuna
+pytest
+pytest-xdist
+orjson
+pillow
+lightgbm
+NCBOX_REQUIREMENTS_EOF
+chown ubuntu:ubuntu "$BOX/requirements.txt"
+if [ -x "$BOX/venv/bin/pip" ]; then
+  sudo -u ubuntu "$BOX/venv/bin/pip" install -q -r "$BOX/requirements.txt" ||
+    echo "ncbox: pip install of $BOX/requirements.txt failed" >&2
+fi
 
 # The idle check itself: nc_remote_idle.sh, substituted here.
 cat > /usr/local/sbin/ncbox-idle <<'NCBOX_IDLE_EOF'

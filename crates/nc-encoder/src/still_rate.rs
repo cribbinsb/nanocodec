@@ -1,6 +1,5 @@
-//! Rate control's part of still-scene coding (`RateController::still`):
-//! the quiet run-up to a scheduled key, the held key of a still scene and
-//! the key-period ceiling. The refinement loan that once lived here
+//! Rate control's part of still-scene coding (`LevelEngine::still`):
+//! the quiet run-up to a scheduled key and the key-period ceiling. The refinement loan that once lived here
 //! (`rate.refine`) failed its screens and was removed (2026-11-15,
 //! docs/handoff/tuning.md "Removed levers").
 
@@ -8,15 +7,13 @@ use crate::params::RateParams;
 use crate::period_ledger::PeriodLedger;
 
 /// Rate control's part of still-scene coding: the quiet run-up to a key
-/// (`rate.prekey_quiet`), the held key (`rate.key_hold_still`) and the key-period ceiling that repays
+/// (`rate.prekey_quiet`) and the key-period ceiling that repays
 /// the bursts of still scenes (`rate.period_ceiling`, which bounds every
 /// inter frame in debt, still or not).
 #[derive(Debug, Clone)]
 pub(crate) struct StillRate {
     /// `rate.prekey_quiet` in frames (0: off).
     prekey_quiet_frames: f64,
-    /// `rate.key_hold_still` (buffers; 0: off).
-    pub key_hold_buffers: f64,
     /// The key-period ceiling (`rate.period_ceiling`; `None`: off).
     ledger: Option<PeriodLedger>,
 }
@@ -25,7 +22,6 @@ impl StillRate {
     pub fn new(params: &RateParams, fps: f64) -> Self {
         Self {
             prekey_quiet_frames: f64::from(params.prekey_quiet) * fps,
-            key_hold_buffers: f64::from(params.key_hold_still),
             ledger: (params.period_ceiling >= 0.5)
                 .then(|| PeriodLedger::new(params.period_key_saving >= 0.5)),
         }

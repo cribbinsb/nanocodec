@@ -74,6 +74,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import build_pool
+
 DATA_ROOT = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 SOURCE_DIR = Path("/mldata/downloaded_datasets/other/vc1k")
 EVEN_FPS_LIST = "all_even_fps.txt"
@@ -152,20 +154,18 @@ def interleaved(entries: list[dict], seed: str = SEED) -> list[dict]:
 
 
 def probe(file: str) -> dict:
-    """The displayed size (rotation applied), frame rate and video bit rate."""
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                          "stream=width,height,r_frame_rate,bit_rate:stream_side_data=rotation",
-                          "-of", "json", str(SOURCE_DIR / file)],
-                         capture_output=True, text=True, check=True).stdout
-    stream = json.loads(out)["streams"][0]
-    rotation = next((int(d["rotation"]) for d in stream.get("side_data_list", [])
-                     if "rotation" in d), 0)
-    width, height = stream["width"], stream["height"]
-    if rotation % 180:
-        width, height = height, width
-    num, den = (int(x) for x in stream["r_frame_rate"].split("/"))
-    return {"width": width, "height": height, "fps": num / den,
-            "source_kbps": round(int(stream["bit_rate"]) / 1000, 1)}
+    """The displayed size (rotation applied), the real frame rate (build_pool.probe: frames over
+    duration, never r_frame_rate, which reads 120/1 on these variable-rate phone files) and the
+    video bit rate (the container's where the stream has none)."""
+    path = str(SOURCE_DIR / file)
+    shown = build_pool.probe(path)
+    out = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=bit_rate:format=bit_rate", "-of", "json", path],
+        capture_output=True, text=True, check=True).stdout)
+    rate = out["streams"][0].get("bit_rate") or out["format"]["bit_rate"]
+    return {"width": shown["width"], "height": shown["height"], "fps": shown["fps"],
+            "source_kbps": round(int(rate) / 1000, 1)}
 
 
 def main() -> int:
@@ -176,6 +176,12 @@ def main() -> int:
     parser.add_argument("--dev", action="store_true",
                         help="the development set for the pool, disjoint from the measurement set")
     parser.add_argument("--exclude", type=Path, help="JSON {clip name: reason} to skip")
+    parser.add_argument("--name", help=f"the selection's name (default {NAME}, --dev {DEV_NAME})")
+    parser.add_argument("--seed", help=f"the draw's seed (default {SEED}, --dev {DEV_SEED})")
+    parser.add_argument("--disjoint-from", type=Path, action="append", default=[],
+                        help="--dev: also skip every clip of this selection (repeatable): "
+                             "further dev sets, each disjoint from the others "
+                             "(owner, 2026-12-05: the unused VC-1K clips are dev material)")
     parser.add_argument("--inventory", type=Path,
                         help="the source-rate stub build_pool.py --inventory reads "
                              "(default inventory/vc1k.json, --dev inventory/vc1k_dev.json)")
@@ -186,10 +192,14 @@ def main() -> int:
     if args.qp_clipset:
         return write_qp_clipset(args.qp_clipset)
     name, seed = (DEV_NAME, DEV_SEED) if args.dev else (NAME, SEED)
+    name, seed = args.name or name, args.seed or seed
     count = args.count or (DEV_COUNT if args.dev else DEFAULT_COUNT)
     inventory = args.inventory or DATA_ROOT / "inventory" / f"{'vc1k_dev' if args.dev else 'vc1k'}.json"
     excluded = json.loads(args.exclude.read_text()) if args.exclude else {}
     held_out = measurement_names() if args.dev else set()
+    for other in args.disjoint_from:
+        selection = json.loads(other.read_text())
+        held_out |= {c["name"] for c in selection["clips"]} | set(selection.get("excluded", {}))
     files = [f.strip() for f in (SOURCE_DIR / EVEN_FPS_LIST).read_text().splitlines() if f.strip()]
     entries = [{"file": f, "name": clip_name(f), **labels(f)} for f in files]
     candidates = [e for e in entries if e["name"] not in excluded and e["name"] not in held_out]

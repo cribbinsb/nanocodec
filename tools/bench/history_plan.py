@@ -35,6 +35,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
+from nceval import legacy_layers  # noqa: E402
 from nceval.encoders.nanocodec import preset_cli_args, preset_path  # noqa: E402
 
 #: Today's single-layer rung names, as the record's families use them.
@@ -117,6 +118,26 @@ def day_presets(archive: Path, workdir: Path) -> Path:
 STRICT_SUFFIX = "~strict"
 
 
+#: A template's `structure` field: "flat" is a deliberate flat control, whose
+#: `--temporal-layers 1` is kept; absent (every benchmark template) the template codes the
+#: encoder's own structure (benchmark procedure rule 4).
+FLAT_STRUCTURE = "flat"
+
+
+def own_structure(argv: list[str], template: dict, commit: str) -> tuple[list[str], list[str]]:
+    """A benchmark template's command for a day whose encoder is `commit`: templates from
+    before 2026-12-05 spell the encoder's own structure `--temporal-layers 1`, which an encoder
+    that codes explicit counts exactly (nceval.legacy_layers) reads as flat, so it goes for
+    those days; earlier days keep their commands (and settled plans their text)."""
+    if (template.get("structure") == FLAT_STRUCTURE
+            or legacy_layers.legacy_flag_at(argv) is None
+            or not legacy_layers.codes_exact_counts(commit)):
+        return argv, []
+    return legacy_layers.without_legacy_flag(argv), [
+        "--temporal-layers 1 dropped: the template's own structure, which the day's encoder "
+        "reads without the option (exact layer counts, 2026-12-05)"]
+
+
 def plan_day(day: dict, templates: list[dict], zero: list[dict], src: Path,
              bound: str, both: bool = False) -> tuple[list[dict], dict]:
     jobs, rungs, notes = [], {}, {}
@@ -132,13 +153,14 @@ def plan_day(day: dict, templates: list[dict], zero: list[dict], src: Path,
                         continue
                     if t["mode"] == "cbr" and day["day"] < CBR_FROM:
                         continue
-                    base = t["argv"]
+                    base, structure_note = own_structure(t["argv"], t, day["full"])
                     if "--preset" in base:  # today's medium names no preset; be safe
                         base = drop_flag(base, "--preset", True)
                     bounds = [bound] + (["record"] if both and t["mode"] == "cbr"
                                         and bound != "record" else [])
                     for b in bounds:
                         argv, why = adapt(base + args, day["day"], t["mode"], b)
+                        why = structure_note + why
                         family = f"nanocodec-{codec}@{rung}" + (
                             STRICT_SUFFIX if b == "record" and both else "")
                         point = t["id"].split("|", 1)[1]

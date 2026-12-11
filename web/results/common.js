@@ -15,6 +15,12 @@ export async function loadData(name) {
 const MINUS = '−';
 
 /** A BD-rate in percent with its sign ("−44.7%", "+4.7%", "0"). */
+/** The row of `rows` with the lowest finite `value(row)`, or undefined when none has one (a
+ *  "no figure" row's null must not sort as 0 and win). */
+export function lowestFinite(rows, value) {
+  return rows.filter((r) => Number.isFinite(value(r))).sort((a, b) => value(a) - value(b))[0];
+}
+
 export function pct(value, digits = 1) {
   if (value === null || value === undefined) return '–';
   if (value === 0) return '0';
@@ -85,6 +91,67 @@ export function sources(paths) {
   return el('p', { class: 'sources' }, 'Data: ', paths.flatMap((p, i) => [
     i ? ', ' : '', el('a', { href: REPO + p }, el('code', {}, p.replace(/^docs\/results\//, ''))),
   ]));
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** A recorded date ("2026-11-26", "2026-11-26 14:08 UTC") as "26 Nov 2026"; other text as it is. */
+export function dayName(text) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(text || '');
+  return match ? `${Number(match[3])} ${MONTHS[Number(match[2]) - 1]} ${match[1]}` : text;
+}
+
+/** {version, commit} of a binary's identity line ("nanocodec 0.7.0 ce89975ea4706..."): the
+ *  release only where the line names one, the commit as the pages show it (9 characters). */
+export function identityOf(line) {
+  const [name, release, commit] = (line || '').split(/\s+/);
+  const named = name === 'nanocodec';
+  return { version: named && /^\d+\.\d+/.test(release || '') ? release : null,
+    commit: named && /^[0-9a-f]{7,}$/.test(commit || '') ? commit.slice(0, 9) : null };
+}
+
+/**
+ * The distinct nanocodec builds behind a page. `builds`: one entry per thing the page shows
+ * ({version, commit, date, machine, part}; `part` a dataset or series of that machine, any field
+ * may be missing). Entries with the same version, commit and date are one build; each build
+ * lists where it was used: a machine alone when it covers all of that machine's parts, else
+ * "machine: part, part". "nanocodec 0.6.0" is shown as "0.6.0"; a missing field stays null.
+ */
+export function distinctBuilds(builds) {
+  const partsOf = (machine) => new Set(builds.filter((b) => b.machine === machine).map((b) => b.part));
+  const groups = new Map();
+  for (const b of builds) {
+    const build = { version: b.version ? b.version.replace(/^nanocodec\s+/, '') : null, commit: b.commit || null, date: b.date || null };
+    const key = JSON.stringify(build);
+    if (!groups.has(key)) groups.set(key, { ...build, where: new Map() });
+    if (b.machine) {
+      const { where } = groups.get(key);
+      where.set(b.machine, new Set([...(where.get(b.machine) || []), b.part]));
+    }
+  }
+  if (!groups.size) return [{ version: null, commit: null, date: null, scopes: [] }];
+  return [...groups.values()].map(({ where, ...build }) => ({ ...build,
+    scopes: [...where].map(([machine, parts]) => (parts.size === partsOf(machine).size ? machine
+      : `${machine}: ${[...parts].join(', ')}`)) }));
+}
+
+/**
+ * The version banner under every results page's title (.version-banner): `lead` ("Results for
+ * nanocodec"), each distinct build the page's data records (its version, the line's largest
+ * text; where it was used, whenever there is more than one build; its commit and date), then
+ * `facts` (" · procedure BP-4.0"). A build whose data records no version says "version not
+ * recorded": the banner never supplies a version of its own. Each build is a `.build` span.
+ */
+export function versionBanner(lead, builds, facts = []) {
+  const groups = distinctBuilds(builds);
+  document.querySelector('.version-banner').replaceChildren(lead, ...groups.flatMap((g, i) => [
+    i ? '; ' : ' ',
+    el('span', { class: 'build' },
+      g.version ? el('strong', { class: 'version-number' }, g.version) : el('strong', { class: 'not-recorded' }, 'version not recorded'),
+      groups.length > 1 && g.scopes.length ? ` (${g.scopes.join('; ')})` : '',
+      g.commit ? ` · commit ${g.commit}` : '',
+      g.date ? ` · ${dayName(g.date)}` : ''),
+  ]), ...facts.map((f) => ` · ${f}`));
 }
 
 /** Report a page that could not load its data, instead of failing silently. */

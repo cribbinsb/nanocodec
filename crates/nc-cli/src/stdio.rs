@@ -47,6 +47,11 @@ pub(crate) fn open_raw(path: &Path) -> Result<Input, String> {
     open_buffered(path, RAW_INPUT_BUFFER_BYTES)
 }
 
+/// The opened raw picture input `file`, read row by row.
+pub(crate) fn raw_file(file: File) -> Input {
+    BufReader::with_capacity(RAW_INPUT_BUFFER_BYTES, Box::new(file))
+}
+
 fn open_buffered(path: &Path, capacity: usize) -> Result<Input, String> {
     let reader: Box<dyn Read> = if is_stdio(path) {
         Box::new(std::io::stdin().lock())

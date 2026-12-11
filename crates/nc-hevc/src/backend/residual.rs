@@ -13,6 +13,7 @@ use crate::residual_trellis::{BlockQuantizer, RateModel, TrellisQuantizer};
 use crate::scan::{Scan, ScanKind, coded_sub_blocks_counted};
 use crate::syntax::{MAX_TUS, PlaneResidual};
 use crate::transform::inverse_dc;
+use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, Dsp, HevcForwardStaging, HevcScaling, HevcTransform, Residual16};
 use nc_encoder::{Block, CodecBackend, CodedGroups, QuantParams, TrellisSettings};
@@ -287,7 +288,7 @@ impl HevcBackend {
         };
         let qp = self.frame_quantization.planes[0].qp;
         let (qbits, scale) = quant::step_terms(qp, scan.log2);
-        let step_sse = 2f64.powf(f64::from(qp - QSTEP_UNIT_QP) / 3.0);
+        let step_sse = 2f64.det_powf(f64::from(qp - QSTEP_UNIT_QP) / 3.0);
         // 2^-qbits: exact, so multiplying equals dividing by 2^qbits.
         let unit = 1.0 / (1_i64 << qbits) as f64;
         let eob = nc_encoder::trim_levels(
@@ -367,7 +368,7 @@ impl HevcBackend {
                 .map(|plane| plane.qp);
             base_scale
                 * settings.chroma_scale?
-                * 2f32.powf((chroma - luma) as f32 / QP_PER_LAMBDA_DOUBLING)
+                * 2f32.det_powf((chroma - luma) as f32 / QP_PER_LAMBDA_DOUBLING)
         } else {
             base_scale * settings.chroma_scale?
         };
@@ -396,7 +397,7 @@ impl HevcBackend {
         let qp = self.frame_quantization.planes[usize::from(!luma)].qp;
         let (qbits, scale) = quant::step_terms(qp, log2);
         let quantizer = BlockQuantizer {
-            step_sse: 2f32.powf((qp - QSTEP_UNIT_QP) as f32 / 3.0),
+            step_sse: 2f32.det_powf((qp - QSTEP_UNIT_QP) as f32 / 3.0),
             scale,
             qbits,
             scaling,
@@ -410,7 +411,7 @@ impl HevcBackend {
             quantizer,
             (
                 lambda,
-                trellis.settings.states_for(self.slice == SliceKind::Intra),
+                trellis.settings.max_states,
                 trellis.settings.csf_tilt,
             ),
             levels,

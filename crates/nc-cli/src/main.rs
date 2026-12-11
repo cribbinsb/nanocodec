@@ -36,6 +36,7 @@ mod colour;
 mod decode;
 mod display;
 mod extract;
+mod forced_skips;
 mod frame_boundary;
 mod framing;
 mod help;
@@ -44,12 +45,15 @@ mod key_oracle;
 mod label_columns;
 mod label_dump;
 mod md5;
+mod mid_stream;
 mod mux;
 #[cfg(test)]
 mod outcome_tests;
 mod params;
 mod qp_replay;
 mod rate_control;
+mod rate_trace_log;
+mod rate_warning;
 mod rtp;
 mod session;
 mod spatial_stats;
@@ -75,7 +79,7 @@ use nc_common::{Picture, yuv};
 use crate::input::{FrameReader, InputFormat};
 use nc_encoder::{
     Codec, CodecBackend, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType,
-    MICROS_PER_SECOND, ParamOverrides, RateControlConfig, RateControlStats, ScalabilityMode,
+    MAX_TEMPORAL_LAYERS, MICROS_PER_SECOND, ParamOverrides, RateControlConfig, ScalabilityMode,
     SessionSwitches, StreamSignal, TimingSignal,
 };
 use nc_h264::H264Backend;
@@ -102,6 +106,7 @@ const ENCODE_INPUT_FLAGS: &[&str] = &[
     "--qp-replay",
     "--key-offsets",
     "--partition-replay",
+    "--forced-skips",
 ];
 /// `encode`/`session` path options written, any one of which may be stdout (`-`).
 const ENCODE_OUTPUT_FLAGS: &[&str] = &[
@@ -115,6 +120,7 @@ const ENCODE_OUTPUT_FLAGS: &[&str] = &[
     "--rate-log",
     "--analysis-log",
     "--partition-record",
+    "--forced-skips-log",
     "--timestamps-out",
     "--display",
     "--rtp",
@@ -140,11 +146,10 @@ struct EncodeArgs {
     label_dump: Option<PathBuf>,
     /// `--label-tool NAME:PARAM=VALUE[,...]`: the tools labelled per superblock.
     label_tools: Vec<nc_encoder::labels::LabelTool>,
-    /// `--label-intra-trials`: price every leaf's intra trial in the dump.
-    label_intra_trials: bool,
-    /// `--label-static-trials`: record every inter leaf's static-test
-    /// evidence in the dump.
-    label_static_trials: bool,
+    /// The dump's optional records.
+    label_extras: label_dump::Extras,
+    /// `--dump-params`: print the resolved settings at construction.
+    dump_params: bool,
     /// `--label-tables`: the dump's tables to write (`None`: all).
     label_tables: Option<Vec<String>>,
     /// `--sse-log` and its `--sse-reference`: the shown pictures' errors.
@@ -168,6 +173,9 @@ struct EncodeArgs {
     /// Mid-stream resolution changes (`--resize FRAME:WxH`), in frame
     /// order: the input's frames have the new size from FRAME on.
     resizes: Vec<(u32, usize, usize)>,
+    /// Mid-stream intra refresh changes (`--intra-refresh-change
+    /// FRAME:FRAMES`, 0 turning it off), in frame order.
+    refresh_changes: Vec<(u32, u32)>,
     /// Input frames coded as key frames on request (`--keyframe FRAME`), in
     /// order: as a live caller's "request a key frame" before that frame.
     keyframes: Vec<u32>,
@@ -182,6 +190,11 @@ struct EncodeArgs {
     analysis_log: Option<PathBuf>,
     /// `--partition-record` / `--partition-replay`: the transplant oracle.
     transplant: Transplant,
+    /// `--forced-skips`: blocks coded as the codec's skip, by input frame
+    /// (`forced_skips.rs`, a diagnostic).
+    forced_skips: Option<nc_encoder::ForcedSkipMap>,
+    /// `--forced-skips-log`: where the applied forced skips go.
+    forced_skips_log: Option<PathBuf>,
     /// Input frame times (`--timestamps`), microseconds.
     timestamps: Option<Vec<i64>>,
     timestamps_out: Option<PathBuf>,
@@ -372,6 +385,13 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
     if qp_replay.is_some() && rate_control.is_none() {
         return Err("--qp-replay needs --bitrate".into());
     }
+    // One quantizer per input cannot name each spatial layer's
+    // (`Encoder::force_next_quantizer`).
+    if qp_replay.is_some() && parse_scalability(args)?.is_some_and(|m| m.spatial_layers() > 1) {
+        return Err(
+            "--qp-replay codes single-layer streams only (not with spatial --scalability)".into(),
+        );
+    }
     let block_log2 = parse_block_log2(get("--block").as_deref(), codec)?;
     let frame_rate = parse_fps(&required(get("--fps"), "--fps")?)?;
     Ok(EncodeArgs {
@@ -387,8 +407,14 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         filter_stats: get("--filter-stats").map(PathBuf::from),
         label_dump: get("--label-dump").map(PathBuf::from),
         label_tools: label_dump::tools_from_args(args)?,
-        label_intra_trials: args.iter().any(|a| a == "--label-intra-trials"),
-        label_static_trials: args.iter().any(|a| a == "--label-static-trials"),
+        dump_params: args.iter().any(|a| a == "--dump-params"),
+        label_extras: label_dump::Extras {
+            intra_trials: args.iter().any(|a| a == "--label-intra-trials"),
+            static_trials: args.iter().any(|a| a == "--label-static-trials"),
+            cells: args.iter().any(|a| a == "--label-cells"),
+            plan_terms: args.iter().any(|a| a == "--label-plan-terms"),
+            tool_nodes: args.iter().any(|a| a == "--label-tool-nodes"),
+        },
         label_tables: get("--label-tables")
             .map(|list| label_dump::parse_tables(&list))
             .transpose()?,
@@ -422,7 +448,9 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             get("--key-qp-offset").as_deref(),
             rate_control.is_some(),
         )?,
-        temporal_layers: parse_temporal_layers(args)?,
+        // Not asked for: the engine's flat setting, under the preset's own
+        // structure (`layers.count` from the preset or the codec wins).
+        temporal_layers: requested_temporal_layers(args)?.unwrap_or(1),
         signal: StreamSignal {
             colour: colour::parse(get)?,
             timing: parse_timing(get("--timing").as_deref(), timestamps.is_some(), codec)?,
@@ -430,13 +458,18 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         params: encode_params(args, codec, rate_control.is_none())?,
         rate_control,
         rate_changes,
-        resizes: parse_resizes(args)?,
-        keyframes: parse_keyframes(args)?,
+        resizes: mid_stream::parse_resizes(args)?,
+        refresh_changes: mid_stream::parse_refresh_changes(args)?,
+        keyframes: mid_stream::parse_keyframes(args)?,
         rate_log: get("--rate-log").map(PathBuf::from),
         qp_replay,
         key_offsets,
         analysis_log: get("--analysis-log").map(PathBuf::from),
         transplant: parse_transplant(get("--partition-record"), get("--partition-replay"))?,
+        forced_skips: get("--forced-skips")
+            .map(|path| forced_skips::parse(&read_text(&path)?))
+            .transpose()?,
+        forced_skips_log: get("--forced-skips-log").map(PathBuf::from),
         timestamps,
         timestamps_out: get("--timestamps-out").map(PathBuf::from),
         rtp: rtp::RtpOptions::parse(args, codec)?,
@@ -507,19 +540,24 @@ fn parse_scalability(args: &[String]) -> Result<Option<ScalabilityMode>, String>
     })
 }
 
-/// Temporal layer count from `--scalability` or `--temporal-layers` (default 1).
-fn parse_temporal_layers(args: &[String]) -> Result<u8, String> {
+/// The temporal layer count the caller asked for, from `--scalability` or
+/// `--temporal-layers`; `None` when neither names one, so the preset's own
+/// structure applies (`params::overrides_from_args_with_scalability`).
+fn requested_temporal_layers(args: &[String]) -> Result<Option<u8>, String> {
     if let Some(mode) = parse_scalability(args)? {
-        return Ok(mode.temporal_layers());
+        return Ok(Some(mode.temporal_layers()));
     }
     if !args.iter().any(|a| a == "--temporal-layers") {
-        return Ok(1);
+        return Ok(None);
     }
     let value = params::flag_value(args, "--temporal-layers")
         .ok_or_else(|| "missing --temporal-layers".to_string())?;
-    value
-        .parse::<u8>()
-        .map_err(|_| format!("bad value for --temporal-layers: {value}"))
+    match value.parse::<u8>() {
+        Ok(count) if (1..=MAX_TEMPORAL_LAYERS).contains(&count) => Ok(Some(count)),
+        _ => Err(format!(
+            "bad value for --temporal-layers: {value} (expected 1..={MAX_TEMPORAL_LAYERS})"
+        )),
+    }
 }
 
 /// The heuristic parameters (`--preset`, `--still-camera`, `--params`,
@@ -533,7 +571,7 @@ fn encode_params(args: &[String], codec: Codec, fixed_qp: bool) -> Result<ParamO
     };
     // `--still-camera` lays its parameters over the preset (`still_camera.rs`).
     let named = if args.iter().any(|a| a == "--still-camera") {
-        nc_encoder::still_camera_params(codec)
+        nc_encoder::still_camera_params()
     } else {
         ParamOverrides::default()
     };
@@ -542,6 +580,7 @@ fn encode_params(args: &[String], codec: Codec, fixed_qp: bool) -> Result<ParamO
         codec,
         &named,
         parse_scalability(args)?,
+        requested_temporal_layers(args)?,
     )?;
     // `--intra-refresh N`, `--ltr-interval N`, `--qp` without `--bitrate`
     // and `--psy-rd STRENGTH` stand for parameters, mapped as every front
@@ -568,42 +607,6 @@ fn encode_params(args: &[String], codec: Codec, fixed_qp: bool) -> Result<ParamO
             .map_err(|e| format!("--film-grain: {e}"))?;
     }
     Ok(params)
-}
-
-/// Every `--resize FRAME:WxH`, in frame order.
-fn parse_resizes(args: &[String]) -> Result<Vec<(u32, usize, usize)>, String> {
-    let mut resizes = args
-        .windows(2)
-        .filter(|pair| pair[0] == "--resize")
-        .map(|pair| {
-            let spec = pair[1].as_str();
-            let bad = || format!("bad --resize {spec} (FRAME:WxH)");
-            let (frame, size) = spec.split_once(':').ok_or_else(bad)?;
-            let (width, height) = size.split_once('x').ok_or_else(bad)?;
-            Ok((
-                frame.parse().map_err(|_| bad())?,
-                width.parse().map_err(|_| bad())?,
-                height.parse().map_err(|_| bad())?,
-            ))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    resizes.sort_unstable();
-    Ok(resizes)
-}
-
-/// Every `--keyframe FRAME`, in frame order.
-fn parse_keyframes(args: &[String]) -> Result<Vec<u32>, String> {
-    let mut frames = args
-        .windows(2)
-        .filter(|pair| pair[0] == "--keyframe")
-        .map(|pair| {
-            pair[1]
-                .parse()
-                .map_err(|_| format!("bad --keyframe {} (FRAME)", pair[1]))
-        })
-        .collect::<Result<Vec<u32>, String>>()?;
-    frames.sort_unstable();
-    Ok(frames)
 }
 
 /// `--timing`; without it, timestamped input is signalled as variable-rate.
@@ -797,60 +800,6 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
     }
 }
 
-/// One `--rate-log` row: the frame's type (or `Dropped`), quantizers, size,
-/// the controller's buffer and rate statistics, the coded picture size
-/// (smaller than the stream while adaptive resolution codes at half size),
-/// the controller's plan of the frame (`RatePlanTrace`), and the wall time
-/// of reading and encoding it (microseconds; a re-coded frame's includes
-/// every coding), and last its temporal layer (0 for a base-layer frame).
-fn write_rate_row(
-    log: &mut impl Write,
-    index: u32,
-    frame: &EncodedFrame,
-    stats: &RateControlStats,
-    (width, height): (usize, usize),
-    encode_us: u128,
-) -> std::io::Result<()> {
-    let kind = if frame.metadata.dropped {
-        "Dropped".to_string()
-    } else if frame.metadata.held {
-        "Held".to_string()
-    } else {
-        format!("{:?}", frame.metadata.frame_type)
-    };
-    writeln!(
-        log,
-        "{index},{kind},{},{},{},{:.6},{},{},{},{},{:.0},{:.3},{},{width},{height},{:.0},{:.0},{},{:.3},{:.4},{:.0},{:.0},{:.0},{},{encode_us},{:.1},{:.1},{:.3},{:.4},{},{:.0},{}",
-        frame.metadata.quantizer,
-        stats.current_quantizer,
-        frame.data.len(),
-        stats.buffer_fullness,
-        stats.actual_bps,
-        stats.total_bits,
-        stats.buffer_overflows,
-        stats.target_bps,
-        stats.key_loan_bits,
-        stats.residual_sigma,
-        stats.recoded_frames,
-        stats.plan.budget_bits,
-        stats.plan.predicted_bits,
-        stats.plan.level_quantizer,
-        stats.plan.cadence_offset,
-        stats.plan.static_fraction,
-        stats.plan.excess_bits,
-        stats.plan.debit_bits,
-        stats.plan.capacity_bits,
-        stats.plan.codings,
-        stats.plan.spatial_hint,
-        stats.plan.temporal_hint,
-        stats.plan.camera_motion,
-        stats.plan.compensable,
-        stats.plan.first_coding_bits,
-        stats.plan.room_bits,
-        frame.metadata.temporal_layer
-    )
-}
-
 /// Where coded frames go: a container or a raw elementary stream.
 trait FrameSink {
     /// Append a frame presented at `pts` time-base ticks (a key frame when
@@ -890,47 +839,6 @@ impl<W: Write> FrameSink for AnnexB<W> {
 
     fn finish(mut self, _end_pts: u64) -> Result<(), String> {
         self.0.flush().map_err(|e| e.to_string())
-    }
-}
-
-/// The mid-stream changes (`--rate-change`, `--resize`, `--keyframe`) still to apply.
-struct PendingChanges<'a> {
-    rate: std::iter::Peekable<std::slice::Iter<'a, rate_control::RateChange>>,
-    resize: std::iter::Peekable<std::slice::Iter<'a, (u32, usize, usize)>>,
-    keyframes: std::iter::Peekable<std::slice::Iter<'a, u32>>,
-}
-
-impl<'a> PendingChanges<'a> {
-    fn new(args: &'a EncodeArgs) -> Self {
-        Self {
-            rate: args.rate_changes.iter().peekable(),
-            resize: args.resizes.iter().peekable(),
-            keyframes: args.keyframes.iter().peekable(),
-        }
-    }
-
-    /// Apply the changes due before input frame `index`.
-    fn apply<B: CodecBackend>(
-        &mut self,
-        index: u32,
-        encoder: &mut Encoder<B>,
-    ) -> Result<(), String> {
-        while let Some(change) = self.rate.next_if(|change| change.frame <= index) {
-            encoder
-                .set_rate_control(change.config)
-                .map_err(|error| error.to_string())?;
-        }
-        while let Some(&(_, width, height)) = self.resize.next_if(|resize| resize.0 <= index) {
-            encoder
-                .set_resolution(width, height)
-                .map_err(|error| error.to_string())?;
-        }
-        // A request, as BrowserEncoder::request_keyframe: rate-control history is kept.
-        if self.keyframes.next_if(|&&frame| frame <= index).is_some() {
-            while self.keyframes.next_if(|&&frame| frame <= index).is_some() {}
-            encoder.request_keyframe();
-        }
-        Ok(())
     }
 }
 
@@ -1085,7 +993,13 @@ fn start_encoder<B: CodecBackend>(
     config: EncoderConfig,
 ) -> Result<(Encoder<B>, Option<LabelDump>), String> {
     let mut encoder = Encoder::<B>::new(config).map_err(|e| e.to_string())?;
+    check_simulated_loss(args.simulate_loss, &encoder)?;
     encoder.set_reconstruction_read(ReconOutputs::requested(args));
+    // The rate log prints rate control's plan of each frame, its spatial hint
+    // included (`Encoder::set_rate_trace`); the trace's warnings are printed
+    // whether or not it is written.
+    encoder.set_rate_trace(args.rate_log.is_some());
+    encoder.set_rate_trace_warnings(true);
     if args.block_requested && !encoder.codes_fixed_block_size() {
         return Err(
             "--block does nothing here: this codec and preset plan every block size \
@@ -1099,20 +1013,22 @@ fn start_encoder<B: CodecBackend>(
             .set_rate_control(rate_control)
             .map_err(|error| error.to_string())?;
     }
+    if args.dump_params {
+        eprint!("{}", encoder.settings_report());
+    }
     if args.transplant.record.is_some() {
         encoder.record_partitions();
     }
     if let Some(log) = &args.transplant.replay {
         encoder.replay_partitions(log.clone());
     }
+    if let Some(blocks) = &args.forced_skips {
+        encoder.set_forced_skips(blocks.clone());
+    }
     let labels = LabelDump::start(
         args.label_dump.as_deref(),
         &args.label_tools,
-        (
-            args.label_intra_trials,
-            args.label_static_trials,
-            args.label_tables.clone(),
-        ),
+        (args.label_extras, args.label_tables.clone()),
         &mut encoder,
     )?;
     Ok((encoder, labels))
@@ -1132,6 +1048,20 @@ fn write_partition_log<B: CodecBackend>(
     Ok(())
 }
 
+/// `--forced-skips-log`: the forced skips the encode applied (`forced_skips.rs`).
+fn write_forced_skips_log<B: CodecBackend>(
+    args: &EncodeArgs,
+    encoder: &mut Encoder<B>,
+) -> Result<(), String> {
+    if let Some(path) = &args.forced_skips_log {
+        let mut out = stdio::create(path)?;
+        forced_skips::write_log(&mut out, &encoder.take_applied_forced_skips())
+            .and_then(|()| out.flush())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
 fn last_layer_reconstruction<'a, B: CodecBackend>(
     frame: &EncodedFrame,
     encoder: &'a Encoder<B>,
@@ -1142,17 +1072,85 @@ fn last_layer_reconstruction<'a, B: CodecBackend>(
         .and_then(|layer| encoder.layer_reconstruction(layer.spatial_id))
 }
 
+/// The coded size of the frame's top layer (smaller than the stream while
+/// adaptive resolution codes at half size).
+fn coded_size<B: CodecBackend>(frame: &EncodedFrame, encoder: &Encoder<B>) -> (usize, usize) {
+    last_layer_reconstruction(frame, encoder).map_or_else(
+        || encoder.reconstruction_size(),
+        |picture| (picture.width(), picture.height()),
+    )
+}
+
+/// The frame's rate-control report: a loud warning when the controller
+/// mispredicted it or overran a strict buffer (`rate_warning.rs`), and its
+/// trace's `--rate-log` rows and warnings (`rate_trace_log.rs`).
+fn report_rate<B: CodecBackend>(
+    (warnings, traced, rate_log): (
+        &mut rate_warning::RateWarnings,
+        Option<&mut rate_trace_log::TracedRateLog>,
+        Option<&mut impl Write>,
+    ),
+    (index, frame, coded): (u32, &EncodedFrame, bool),
+    encoder: &mut Encoder<B>,
+    encode_us: u128,
+) -> Result<(), String> {
+    // Read every frame: without the controller's key loan, which only the
+    // log prints (`rate_trace_log.rs`).
+    let rate_stats = encoder.rate_buffer_stats();
+    warnings.frame((index, coded), frame, rate_stats.as_ref());
+    if let Some(trace) = traced {
+        if rate_log.is_some() {
+            let size = coded_size(frame, encoder);
+            let facts = rate_trace_log::InputFacts::of(encoder, u64::from(index), size, encode_us);
+            trace.note_input(facts);
+        }
+        return trace.drain(encoder, rate_log);
+    }
+    Ok(())
+}
+
+/// The `--rate-log` (which `--bitrate` comes with), and the controller's
+/// trace log, which writes its header and then takes its rows
+/// (`rate_trace_log.rs`).
+fn start_rate_log<B: CodecBackend>(
+    args: &EncodeArgs,
+    encoder: &Encoder<B>,
+) -> Result<(Option<stdio::Output>, Option<rate_trace_log::TracedRateLog>), String> {
+    let mut rate_log = args.rate_log.as_deref().map(stdio::create).transpose()?;
+    let traced = (encoder.rate_trace_active())
+        .then(|| rate_trace_log::TracedRateLog::start(rate_log.as_mut()))
+        .transpose()?;
+    Ok((rate_log, traced))
+}
+
 /// Encode every input frame with backend `B` into `sink`.
+/// Hand `encoder` the oracles set for input `index`: the replayed
+/// quantizer (`--qp-replay`) and the key offset map (`--key-offsets`).
+fn set_input_oracles<B: CodecBackend>(
+    args: &EncodeArgs,
+    index: u32,
+    encoder: &mut Encoder<B>,
+) -> Result<(), String> {
+    if let Some(replay) = &args.qp_replay {
+        encoder
+            .force_next_quantizer(replay.get(index as usize).copied().flatten())
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(maps) = &args.key_offsets {
+        encoder
+            .set_next_key_offsets(maps.get(&index).cloned())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn run<B: CodecBackend, S: FrameSink>(
     args: &EncodeArgs,
     config: EncoderConfig,
     mut sink: S,
 ) -> Result<(), String> {
     let (mut encoder, labels) = start_encoder::<B>(args, config)?;
-    let mut rate_log = args.rate_log.as_deref().map(stdio::create).transpose()?;
-    if let Some(log) = &mut rate_log {
-        writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps,key_loan_bits,residual_sigma,recoded_frames,width,height,budget_bits,predicted_bits,level_q,cadence_offset,static_fraction,excess_bits,debit_bits,capacity_bits,codings,encode_us,spatial_hint,temporal_hint,camera_motion,compensable,first_coding_bits,room_bits,temporal_layer").map_err(|error|error.to_string())?;
-    }
+    let (mut rate_log, mut traced) = start_rate_log(args, &encoder)?;
     let mut analysis_log = args
         .analysis_log
         .as_deref()
@@ -1171,16 +1169,12 @@ fn run<B: CodecBackend, S: FrameSink>(
     let mut rtp_out = args.rtp.as_ref().map(rtp::RtpOutput::create).transpose()?;
     let mut telemetry = SpatialTelemetry::default();
     input.look_ahead_second(&mut encoder)?;
-    let mut pending = PendingChanges::new(args);
+    let mut pending = mid_stream::PendingChanges::new(args);
     let mut end_pts = 0;
+    let mut warnings = rate_warning::RateWarnings::new();
     for index in 0..args.frames {
         pending.apply(index, &mut encoder)?;
-        if let Some(replay) = &args.qp_replay {
-            encoder.force_next_quantizer(replay.get(index as usize).copied().flatten());
-        }
-        if let Some(maps) = &args.key_offsets {
-            encoder.set_next_key_offsets(maps.get(&index).cloned());
-        }
+        set_input_oracles(args, index, &mut encoder)?;
         let timestamp = frame_timestamp(args.timestamps.as_deref(), index)?;
         let started = Instant::now();
         let Some(mut frame) = input.encode_next(&mut encoder, timestamp)? else {
@@ -1205,17 +1199,12 @@ fn run<B: CodecBackend, S: FrameSink>(
             out.write(frame.metadata.timestamp_us)
                 .map_err(|e| e.to_string())?;
         }
-        if let Some(log) = &mut rate_log {
-            let stats = encoder
-                .rate_control_stats()
-                .ok_or("rate statistics unavailable")?;
-            let size = last_layer_reconstruction(&frame, &encoder).map_or_else(
-                || encoder.reconstruction_size(),
-                |picture| (picture.width(), picture.height()),
-            );
-            write_rate_row(log, index, &frame, &stats, size, encode_us)
-                .map_err(|error| error.to_string())?;
-        }
+        report_rate(
+            (&mut warnings, traced.as_mut(), rate_log.as_mut()),
+            (index, &frame, coded),
+            &mut encoder,
+            encode_us,
+        )?;
         // The cell analysis is built only for the log: reading it out costs
         // about 1 % of a veryfast encode.
         if let Some(log) = &mut analysis_log
@@ -1229,6 +1218,9 @@ fn run<B: CodecBackend, S: FrameSink>(
     if let Some(log) = &mut analysis_log {
         log.flush().map_err(|error| error.to_string())?;
     }
+    if let Some(trace) = traced {
+        trace.finish(&mut encoder, rate_log.as_mut())?;
+    }
     if let Some(log) = &mut rate_log {
         log.flush().map_err(|error| error.to_string())?;
     }
@@ -1239,13 +1231,18 @@ fn run<B: CodecBackend, S: FrameSink>(
         write_filter_stats(path, encoder.filter_outcome_stats())?;
     }
     write_partition_log(args, &mut encoder)?;
+    write_forced_skips_log(args, &mut encoder)?;
     labels.map_or(Ok(()), |dump| dump.finish(&mut encoder, args.codec))?;
     recon_out.finish()?;
     rtp_out.map_or(Ok(()), rtp::RtpOutput::finish)?;
     if let Some(out) = timestamps_out {
         out.finish().map_err(|e| e.to_string())?;
     }
-    sink.finish(end_pts)
+    sink.finish(end_pts)?;
+    rate_warning::RateWarnings::finish(
+        encoder.rate_misprediction_summary().as_ref(),
+        encoder.rate_control_stats().as_ref(),
+    )
 }
 
 /// Whether `frame` is a key frame (containers index them for seeking).
@@ -1300,6 +1297,22 @@ fn write_filter_stats(path: &Path, stats: &nc_encoder::FilterOutcomeStats) -> Re
     writeln!(out, "[{}]", rows.join(","))
         .and_then(|()| out.flush())
         .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// `--simulate-loss FRAME:LAYER` names a spatial layer the encoder codes
+/// (its resolved configuration: presets and fixed-QP settings applied).
+fn check_simulated_loss<B: CodecBackend>(
+    loss: Option<SimulatedLoss>,
+    encoder: &Encoder<B>,
+) -> Result<(), String> {
+    let layers = encoder.spatial_config().map_or(1, |spatial| spatial.layers);
+    match loss.and_then(|loss| loss.spatial_id) {
+        Some(layer) if layer >= layers => Err(format!(
+            "--simulate-loss names spatial layer {layer}; the stream codes {layers} spatial \
+             layer(s), numbered from 0"
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn apply_simulated_loss<B: CodecBackend>(

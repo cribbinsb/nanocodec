@@ -38,6 +38,7 @@
 //! full) on one half of a 56-clip pool sample split by clip family, HEVC,
 //! AV1 and VVC weighted equally; reported on the other half.
 
+use nc_common::detmath::DetMath;
 use nc_dsp::Variance;
 
 use crate::params::PlannerParams;
@@ -128,7 +129,7 @@ impl SplitEvidence {
             None => self.shift(),
             Some(terms) => self.shift() + terms.at(&self.features()),
         };
-        (scale * h).exp()
+        (scale * h).det_exp()
     }
 
     /// The fitted terms' features (0 where the fit leaves a term out), then
@@ -148,23 +149,23 @@ impl SplitEvidence {
                 .iter()
                 .fold((f32::MAX, 0.0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
             (
-                ((sum / area + VARIANCE_FLOOR) / (node_var / area + VARIANCE_FLOOR)).ln(),
-                ((high + IMBALANCE_FLOOR) / (low + IMBALANCE_FLOOR)).ln(),
+                ((sum / area + VARIANCE_FLOOR) / (node_var / area + VARIANCE_FLOOR)).det_ln(),
+                ((high + IMBALANCE_FLOOR) / (low + IMBALANCE_FLOOR)).det_ln(),
             )
         });
         let search = self.search_sads.map_or(0.0, |(whole, split)| {
-            ((split as f32 + SAD_FLOOR) / (whole as f32 + SAD_FLOOR)).ln()
+            ((split as f32 + SAD_FLOOR) / (whole as f32 + SAD_FLOOR)).det_ln()
         });
         [
-            per_lambda(node_var).ln_1p(),
-            per_lambda(mean).ln_1p(),
+            per_lambda(node_var).det_ln_1p(),
+            per_lambda(mean).det_ln_1p(),
             gain,
             imbalance,
-            (self.vector_distance as f32).ln_1p(),
+            (self.vector_distance as f32).det_ln_1p(),
             search,
             f32::from(u8::from(self.log2 >= LOG2_64)),
             f32::from(u8::from(self.log2 == LOG2_32)),
-            self.lambda.max(f32::MIN_POSITIVE).ln(),
+            self.lambda.max(f32::MIN_POSITIVE).det_ln(),
         ]
     }
 
@@ -176,9 +177,9 @@ impl SplitEvidence {
         let node_var = self.leaf.n_variance_pow2(log2_area) as f32;
         let mean = (self.leaf.sse as f32 - node_var).max(0.0);
         let mut h = fit::INTERCEPT
-            + fit::RESIDUAL * per_lambda(node_var).ln_1p()
-            + fit::MEAN * per_lambda(mean).ln_1p()
-            + fit::VECTOR_DISTANCE * (self.vector_distance as f32).ln_1p();
+            + fit::RESIDUAL * per_lambda(node_var).det_ln_1p()
+            + fit::MEAN * per_lambda(mean).det_ln_1p()
+            + fit::VECTOR_DISTANCE * (self.vector_distance as f32).det_ln_1p();
         if let Some(quadrants) = self.quadrants {
             let log2_quarter = log2_area - 2;
             let quarter = (1_u32 << log2_quarter) as f32;
@@ -188,13 +189,13 @@ impl SplitEvidence {
                 .iter()
                 .fold((f32::MAX, 0.0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
             h += fit::QUADRANT_GAIN
-                * ((sum / area + VARIANCE_FLOOR) / (node_var / area + VARIANCE_FLOOR)).ln()
+                * ((sum / area + VARIANCE_FLOOR) / (node_var / area + VARIANCE_FLOOR)).det_ln()
                 + fit::QUADRANT_IMBALANCE
-                    * ((high + IMBALANCE_FLOOR) / (low + IMBALANCE_FLOOR)).ln();
+                    * ((high + IMBALANCE_FLOOR) / (low + IMBALANCE_FLOOR)).det_ln();
         }
         if let Some((whole, split)) = self.search_sads {
             h += fit::SEARCH_SPLIT_GAIN
-                * ((split as f32 + SAD_FLOOR) / (whole as f32 + SAD_FLOOR)).ln();
+                * ((split as f32 + SAD_FLOOR) / (whole as f32 + SAD_FLOOR)).det_ln();
         }
         if self.log2 >= LOG2_64 {
             h += fit::NODE_64;

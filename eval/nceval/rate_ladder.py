@@ -56,3 +56,10 @@ def scaled_kbps(rung: float, width: int, height: int, fps: str | float) -> int:
 def allowed(kbps: float, source_kbps: float) -> bool:
     """Whether a target is within the clip's cap (SOURCE_RATE_SHARE of its source bitrate)."""
     return kbps <= SOURCE_RATE_SHARE * source_kbps
+
+
+def clip_targets(clip, rungs: tuple[int, ...]) -> list[int]:
+    """`rungs` (720p30 kbps) scaled to `clip` (a nceval.clips.Clip) like the benchmark's
+    ladder, keeping those within its cap (`Clip.allows_kbps`)."""
+    scaled = (scaled_kbps(r, clip.width, clip.height, clip.fps) for r in rungs)
+    return [k for k in scaled if clip.allows_kbps(k)]

@@ -1033,7 +1033,6 @@ fn disposable_overlay_changes_only_disposable_frames_and_decodes() {
     };
     let plain = layered(&[]);
     let cheap = layered(&[
-        ("decision.nonbase_disposable_only", 1.0),
         ("nonbase.h264.deblock_inter", 0.0),
         ("nonbase.h264.inter_zero_luma_scale", 3.0),
         ("nonbase.decision.subpel_half_only", 1.0),
@@ -1170,17 +1169,22 @@ fn stream_fixed_parameters_are_not_per_frame() {
 }
 #[test]
 fn startup_lookahead_switch_turns_the_lookahead_off() {
-    // H.264 asks for the second frame under rate control (its backend's
-    // first-key cap); `rate.startup_lookahead` 0 asks for none, so the CLI
-    // and capture loops code the first frame at once.
-    let wants = |params: ParamOverrides| {
+    // A fixed-QP H.264 stream asks for the second frame (its moving-camera
+    // key offset, `rate.fixed_qp_moving_key`); `rate.startup_lookahead` 0
+    // asks for none, so the CLI and capture loops code the first frame at
+    // once. Rate control reads no look-ahead, so a rate-controlled stream
+    // never asks.
+    let wants = |params: ParamOverrides, rate_controlled: bool| {
         let mut enc = Encoder::<crate::H264Backend>::new(config(64, 64, 30, params)).unwrap();
-        enc.set_rate_control(nc_encoder::RateControlConfig::new(200_000))
-            .unwrap();
+        if rate_controlled {
+            enc.set_rate_control(nc_encoder::RateControlConfig::new(200_000))
+                .unwrap();
+        }
         enc.wants_look_ahead()
     };
-    assert!(wants(ParamOverrides::default()));
+    assert!(wants(ParamOverrides::default(), false));
+    assert!(!wants(ParamOverrides::default(), true));
     let mut off = ParamOverrides::default();
     off.set("rate.startup_lookahead", 0.);
-    assert!(!wants(off));
+    assert!(!wants(off, false));
 }

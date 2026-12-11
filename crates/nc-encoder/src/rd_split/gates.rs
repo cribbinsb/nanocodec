@@ -1,11 +1,12 @@
-//! The search's learned and fitted gates: the context gate and shift, the
-//! first-trial stop and the node features they read.
+//! The search's learned and fitted gates: the context gate and the
+//! first-trial stop.
 
 use crate::depth_context::NodeContext;
 use crate::params::PlannerParams;
 use crate::stop_inputs::{StopEvidence, StopInputs};
 use crate::stop_value::StopNetwork;
 use nc_analysis::linear_threshold::LinearThreshold;
+use nc_common::detmath::DetMath;
 use nc_dsp::Dsp;
 
 /// The context gate (module docs; `planner.rd_split_deepen_context` and
@@ -18,71 +19,18 @@ pub(super) struct ContextGate {
     /// A planned split tries the leaf where the relative levels sum to at
     /// least this.
     pub(super) merge: i8,
-    /// The thresholds' shifts by the node's features (`None`: fixed).
-    pub(super) shift: Option<ContextShift>,
 }
 
-/// The context gate's thresholds as linear functions of the node's features
-/// (`planner.rd_split_{deepen,merge}_shift_*`, `linear_threshold.rs`). What
-/// it changes: which planned nodes try their alternative, by the node's
-/// size, the planner's confidence and its residual besides the depth
-/// context. Why safe: all terms 0 is the fixed gate exactly (no shift is
-/// built and no feature computed); a tuned shift is adopted only on the
-/// held-out screens.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct ContextShift {
-    deepen: Option<LinearThreshold<DEEPEN_FEATURES>>,
-    merge: Option<LinearThreshold<MERGE_FEATURES>>,
-}
-
-/// Deepen features: neighbours, co-located, size, margin, residual.
-const DEEPEN_FEATURES: usize = 5;
-
-/// Merge features: neighbours, co-located, size, margin.
-const MERGE_FEATURES: usize = 4;
-
-/// The node size (log2) the size feature is measured from.
-pub(super) const SHIFT_SIZE_ORIGIN: i8 = 4;
+/// The node size (log2) the post-trial stop's size feature is measured from.
+const SHIFT_SIZE_ORIGIN: i8 = 4;
 
 /// ln(planner margin) is clamped to at most this.
-pub(super) const SHIFT_MARGIN_MAX: f32 = 2.0;
+const SHIFT_MARGIN_MAX: f32 = 2.0;
 
-/// log2(residual per sample / λ) is clamped to +- this.
-pub(super) const SHIFT_RESIDUAL_LEVELS: f32 = 4.0;
-
-impl ContextShift {
-    pub(super) fn of(params: &PlannerParams) -> Option<Self> {
-        let deepen = LinearThreshold::new(
-            params.rd_split_deepen_shift_bias,
-            [
-                params.rd_split_deepen_shift_neighbours,
-                params.rd_split_deepen_shift_co_located,
-                params.rd_split_deepen_shift_size,
-                params.rd_split_deepen_shift_margin,
-                params.rd_split_deepen_shift_residual,
-            ],
-        );
-        let merge = LinearThreshold::new(
-            params.rd_split_merge_shift_bias,
-            [
-                params.rd_split_merge_shift_neighbours,
-                params.rd_split_merge_shift_co_located,
-                params.rd_split_merge_shift_size,
-                params.rd_split_merge_shift_margin,
-            ],
-        );
-        (deepen.is_some() || merge.is_some()).then_some(Self { deepen, merge })
-    }
-}
-
-/// Whether the context gate's shifts or the post-trial stop read the
-/// planner's margins, which it then records (`encoder.rs`).
-pub(in crate::encoder) fn context_reads_margins(params: &PlannerParams) -> bool {
-    (params.rd_split_context >= 0.5
-        && (params.rd_split_deepen_shift_margin != 0.0
-            || params.rd_split_merge_shift_margin != 0.0))
-        || params.rd_split_stop_margin != 0.0
-        || stop_reads_inputs(params)
+/// Whether the post-trial stop reads the planner's margins, which it then
+/// records (`encoder.rs`).
+pub(in crate::encoder) fn stop_reads_margins(params: &PlannerParams) -> bool {
+    params.rd_split_stop_margin != 0.0 || stop_reads_inputs(params)
 }
 
 /// Whether the stop network runs, which reads the planner's trial bytes at
@@ -152,8 +100,8 @@ impl FirstTrialStop {
 /// sample / λ) (0 without parts), skip, ln(1 + levels per 8x8), planned
 /// split, size, ln margin, and the clamped context levels.
 fn stop_features(e: &StopEvidence) -> [f32; STOP_FEATURES] {
-    let per_lambda = |v: f32| (v / e.area / e.lambda.max(f32::MIN_POSITIVE)).ln_1p();
-    let per_unit = |v: f32| (v * STOP_UNIT_AREA / e.area).ln_1p();
+    let per_lambda = |v: f32| (v / e.area / e.lambda.max(f32::MIN_POSITIVE)).det_ln_1p();
+    let per_unit = |v: f32| (v * STOP_UNIT_AREA / e.area).det_ln_1p();
     let (bits, distortion) = e
         .parts
         .map_or((0.0, 0.0), |p| (per_unit(p.bits), per_lambda(p.distortion)));
@@ -167,22 +115,10 @@ fn stop_features(e: &StopEvidence) -> [f32; STOP_FEATURES] {
         per_unit(f32::from(nonzero_levels)),
         f32::from(u8::from(e.planned_split)),
         f32::from(e.log2 as i8 - SHIFT_SIZE_ORIGIN),
-        e.margin.max(1.0).ln().min(SHIFT_MARGIN_MAX),
+        e.margin.max(1.0).det_ln().min(SHIFT_MARGIN_MAX),
         neighbours,
         co_located,
     ]
-}
-
-/// What a shifted context gate reads at a node besides its depth context.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct NodeFeatures {
-    /// The node's log2 size minus [`SHIFT_SIZE_ORIGIN`].
-    pub(super) size: f32,
-    /// ln of the planner's margin, in `[0, SHIFT_MARGIN_MAX]` (0 unknown).
-    pub(super) margin: f32,
-    /// log2 of the planned leaf's residual variance per sample over λ,
-    /// within +-[`SHIFT_RESIDUAL_LEVELS`] (0 where not a planned leaf).
-    pub(super) residual: f32,
 }
 
 /// Relative levels beyond this count as this (the gate's thresholds were
@@ -190,42 +126,15 @@ pub(super) struct NodeFeatures {
 const CONTEXT_LEVELS: i8 = 2;
 
 impl ContextGate {
-    /// Whether a planned leaf in `context` tries the split; `features` are
-    /// read only by a shifted threshold.
-    pub(super) fn deepens(
-        self,
-        context: NodeContext,
-        features: impl FnOnce() -> NodeFeatures,
-    ) -> bool {
-        let level = context.neighbours.min(context.co_located);
-        match self.shift.and_then(|shift| shift.deepen) {
-            None => level <= self.deepen,
-            Some(shift) => {
-                let f = features();
-                let [neighbours, co_located] = clamped(context);
-                let threshold = f32::from(self.deepen)
-                    + shift.at(&[neighbours, co_located, f.size, f.margin, f.residual]);
-                f32::from(level) <= threshold
-            }
-        }
+    /// Whether a planned leaf in `context` tries the split.
+    pub(super) fn deepens(self, context: NodeContext) -> bool {
+        context.neighbours.min(context.co_located) <= self.deepen
     }
 
     /// Whether a planned split in `context` tries the leaf.
-    pub(super) fn merges(
-        self,
-        context: NodeContext,
-        features: impl FnOnce() -> NodeFeatures,
-    ) -> bool {
+    pub(super) fn merges(self, context: NodeContext) -> bool {
         let [neighbours, co_located] = clamped(context);
-        match self.shift.and_then(|shift| shift.merge) {
-            None => neighbours + co_located >= f32::from(self.merge),
-            Some(shift) => {
-                let f = features();
-                let threshold =
-                    f32::from(self.merge) + shift.at(&[neighbours, co_located, f.size, f.margin]);
-                neighbours + co_located >= threshold
-            }
-        }
+        neighbours + co_located >= f32::from(self.merge)
     }
 }
 

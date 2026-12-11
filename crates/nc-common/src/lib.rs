@@ -30,6 +30,9 @@
 //! - [`cabac_encoder`]: the CABAC arithmetic encoding engine of the HEVC
 //!   and H.266 encoders.
 //! - [`cell_grid`]: block fills of the codecs' mode-information grids.
+//! - [`detmath`]: deterministic transcendentals (exp, log, pow, hypot,
+//!   ...), the same bits on every machine, for anything that reaches a
+//!   stream decision.
 //! - [`fnv1a`]: the FNV-1a fingerprint tests compare samples by.
 //! - [`propagate_carry`]: the carry step of the 64-bit-window range
 //!   encoders (AV1, AV2, VP9).
@@ -49,6 +52,7 @@ pub mod cabac_encoder;
 pub mod cell_grid;
 pub mod colour;
 pub mod decode;
+pub mod detmath;
 pub mod eob;
 mod error;
 mod fnv;
@@ -74,15 +78,16 @@ pub use colour::{ColourDescription, ColourInfo};
 pub use error::{Error, Result};
 pub use fnv::{FNV1A_OFFSET, fnv1a, fnv1a_step};
 pub use output::{DecodedPicture, OutputPicture, ShownFrame};
-pub use picture::{ChromaFormat, ExtendedPicture, Picture, PlaneIndex};
+pub use picture::{ChromaFormat, Picture, PlaneIndex};
 pub use plane::{Plane, ROW_ALIGNMENT};
 pub use range_carry::propagate_carry;
-pub use raw_frame::{NV12_CHROMA_BYTES, RawFrame, chroma_len};
+pub use raw_frame::{NV12_CHROMA_BYTES, RawFrame, StoredChroma, chroma_len};
 pub use recycle::PictureRecycler;
 pub use rng::SplitMix64;
 pub use sample::{BitDepth, BitDepths, Sample};
 pub use shown::ShownPicture;
 pub use source::{
-    DeinterleaveFn, SOURCE_BAND, Source, SourceBuffers, SourceFetch, SourcePlane, plane_rows,
+    DeinterleaveFn, EDGE_BLOCK, FrameSource, InPlace, SOURCE_BAND, Source, SourceBuffers,
+    SourceCopies, SourceFetch, SourcePadding, SourcePart, SourceParts, SourcePlane, plane_rows,
 };
 pub use view::{PlaneView, PlaneViewMut, copy_row};

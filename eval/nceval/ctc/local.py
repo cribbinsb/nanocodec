@@ -14,13 +14,14 @@ points.csv), so only the variant under test is coded. It stages a run
 directory exactly as `stage` does (the same jobs, command lines and worker)
 with three differences:
 
-- our streams are not decoded: evaluation scores the encoder's shown
-  pictures, and conformance is the landing check (docs/PROCEDURES.md §2);
+- our streams are decoded by one standard decoder only, which the scores read
+  as every encoder's are; the untimed conformance re-run is left out (conformance
+  is the landing check, docs/PROCEDURES.md §2);
 - `--param` pairs are appended to our command, and the variant is recorded
   under `<encoder>+<label>`, so variants and the stored Default sit side by
   side in one comparison;
 - x264 can also run in the chart's modes (`--x264`): its own CBR (ABR with a
-  VBV of the shared 1 s buffer, `nceval.cbr`) at the rates its fixed-QP
+  VBV of the shared 1 s buffer, `nceval.fairness`) at the rates its fixed-QP
   points reached, and `--tune psnr`. That is how the gap between this lens
   and our chart is decomposed (docs/analysis/standards-lens-improvement-2026-11-14.md).
 
@@ -59,12 +60,13 @@ from pathlib import Path
 from statistics import mean
 
 from ..config import load_paths
-from ..cbr import BUFFER_MS
+from ..fairness import BUFFER_MS
 from . import plan as planner
 from .conditions import CONDITIONS
 from .report import (BD_WEIGHTS, J_METRICS, REPORTED_METRICS, Curves, Point, bd, bd_j,
                      load_points)
 from ..metrics import vmafx_tool
+from .worker import StaleResult, check_run_dir
 
 DEFAULT_POINTS = Path(__file__).parents[3] / "docs/results/standards-ctc-2026-11-14/points.csv"
 WORKER = Path(__file__).with_name("worker.py")
@@ -102,11 +104,14 @@ def renamed(job: dict, encoder: str) -> dict:
 
 
 def own_variant(job: dict, params: list[str], label: str) -> dict:
-    """Our job with `params` added, not decoded, under the variant's name."""
+    """Our job with `params` added, scored from its first decoder only, without the
+    conformance re-run, under the variant's name."""
     encode = list(job["encode"])
     for pair in params:
         encode += ["--param", pair]
-    return renamed({**job, "encode": encode, "decoders": []}, variant_name(job["encoder"], label))
+    plain = {k: v for k, v in job.items() if k != "conformance"}
+    return renamed({**plain, "encode": encode, "decoders": job["decoders"][:1]},
+                   variant_name(job["encoder"], label))
 
 
 def with_metrics(jobs: list[dict], metrics: str) -> list[dict]:
@@ -196,11 +201,17 @@ def local(args: argparse.Namespace) -> None:
         raise SystemExit(f"--skip: no such job: {', '.join(sorted(unknown))}")
     jobs = [job for job in jobs if job["id"] not in skipped]
     tools = tool_paths(Path(args.references) if args.references else None)
-    if not run_dir.exists():
+    if run_dir.exists():  # a resumed run: refused here if of the older protocol
+        try:
+            check_run_dir(run_dir)
+        except StaleResult as stale:
+            raise SystemExit(str(stale)) from None
+    else:
         planner.stage(run_dir, jobs, tools, [WORKER, load_paths().anchors / VMAF_V1_MODEL],
                       xpsnr_tool())
     print(f"{len(jobs)} jobs in {run_dir}", flush=True)
-    subprocess.run([sys.executable, "-I", WORKER.name, "run", "--workers", str(args.workers)],
+    # this checkout's worker, never the run directory's own copy (it may predate this one)
+    subprocess.run([sys.executable, "-I", str(WORKER), "run", "--workers", str(args.workers)],
                    cwd=run_dir, check=True)
     if args.encoder.startswith("nanocodec-"):
         write_variant(run_dir / "out" / "results", args, tools["nanocodec"])
@@ -339,16 +350,21 @@ def curve_key(spec: str, kind: str) -> tuple[str, str]:
 def compare(args: argparse.Namespace) -> None:
     measured = load_points([Path(d) for d in args.results.split(",")])
     tests = sorted({(p.condition, p.encoder, p.kind) for p in measured})
-    # A curve measured here replaces the stored one of the same name (a local
-    # re-run of the Default on a newer build is the variants' baseline).
-    replaced = {(p.condition, p.sequence, p.encoder, p.kind) for p in measured}
-    stored = [p for path in args.points.split(",") for p in stored_points(Path(path))]
-    curves = Curves(measured + [p for p in stored if (p.condition, p.sequence, p.encoder, p.kind)
-                                not in replaced])
+    # A curve measured here replaces every stored point of that curve, on every sequence:
+    # its sequences come only from current result records (a stored row for a sequence not
+    # measured here would otherwise enter its mean). Stored curves not measured here stay
+    # available as references (the anchor, a paired base) and as --stored-tests.
+    stored = [p for path in args.points.split(",") for p in stored_points(Path(path))
+              if (p.condition, p.encoder, p.kind) not in set(tests)]
+    curves = Curves(measured + stored)
     if args.stored_tests:  # stored curves reported beside the measured ones
         conditions = sorted({t[0] for t in tests})
-        tests += [(c, *curve_key(spec, "qp")) for c in conditions
-                  for spec in args.stored_tests.split(",")]
+        named = [(c, *curve_key(spec, "qp")) for c in conditions
+                 for spec in args.stored_tests.split(",")]
+        if clash := [f"{e} {k}" for c, e, k in named if (c, e, k) in tests]:
+            raise SystemExit(f"--stored-tests: {', '.join(clash)} is measured here; its stored "
+                             "curve is not used (name another curve)")
+        tests += named
     header = " | ".join(FIGURES)
     rows = []
     known = {(c, e, k) for c, _, e, k in curves.groups}

@@ -13,7 +13,8 @@
 //! - the intra screen is the squared error of the intra prediction the
 //!   coder would make (DC where `av1.inter_intra_search` is 0, else the best
 //!   of the search's smooth and axis-aligned modes) from the
-//!   reconstruction, plus its inter-frame mode bits;
+//!   reconstruction, plus its inter-frame mode bits; the loop, the measure
+//!   and the kept prediction are the engine's (`nc_encoder::IntraScreen`);
 //! - the coded cost is [`Av1Backend::residual_rd_cost`] of the luma residual
 //!   at the block's transform size (plain quantiser, coefficient bits at the
 //!   current CDFs, distortion estimated on the coefficients) plus λ times
@@ -28,10 +29,13 @@
 //! bought 0.2-0.3 points of J for 2-4 % instructions there): the coder
 //! still runs them on the candidate that wins.
 
+use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_dsp::{Av1TxType, BlockSize};
-use nc_encoder::{Block, CodecBackend, FinalCandidate, Mv, PredictionMode, PsyRd, ac_magnitude};
+use nc_encoder::{
+    Block, CodecBackend, FinalCandidate, IntraScreen, Mv, PredictionMode, PsyRd, ac_magnitude,
+};
 
 use super::mode_syntax::skip_context;
 use super::p_intra::InterIntraSearch;
@@ -63,21 +67,14 @@ const DC_INDEX: usize = 0;
 /// `forward_dct_is_eight_times_orthonormal_after_dq_denominator`).
 const FORWARD_GAIN_LOG2: i32 = 3;
 
-/// The intra prediction the last screen chose, kept for its pricing.
-#[derive(Debug, Clone)]
-pub(super) struct ScreenedIntra {
-    block: Block,
-    luma: LumaIntra,
-    /// Its luma prediction, row-major.
-    prediction: Vec<u8>,
-}
-
 /// Scratch of the stage's pricing (allocated once).
 #[derive(Debug, Default)]
 pub(super) struct FinalScratch {
-    /// One candidate's luma prediction, row-major.
+    /// One inter candidate's luma prediction, row-major.
     prediction: Vec<u8>,
-    screened: Option<ScreenedIntra>,
+    /// The last intra screen: the winner's index in [`SCREENED_MODES`] and
+    /// its prediction, kept for the pricing.
+    screened: IntraScreen,
 }
 
 impl Av1Backend {
@@ -91,7 +88,9 @@ impl Av1Backend {
         }
     }
 
-    /// See `nc_encoder::CodecBackend::final_intra_screen`.
+    /// See `nc_encoder::CodecBackend::final_intra_screen`: the engine's
+    /// screen (`nc_encoder::IntraScreen`) over the modes the coder would
+    /// search, DC alone where it searches none.
     pub(super) fn screen_intra(
         &mut self,
         source: &Source<'_>,
@@ -104,30 +103,17 @@ impl Av1Backend {
                 .refresh
                 .as_ref()
                 .is_some_and(|w| w.reads_dirty_above_right(block));
-        let modes: &[IntraMode] = if searched {
-            &SCREENED_MODES
-        } else {
-            &SCREENED_MODES[..1]
-        };
+        let modes = if searched { SCREENED_MODES.len() } else { 1 };
         let n = block.size();
-        let mut screened = self.final_scratch.screened.take().unwrap_or(ScreenedIntra {
-            block: *block,
-            luma: LumaIntra::DC,
-            prediction: Vec::new(),
-        });
-        let mut trial = std::mem::take(&mut self.final_scratch.prediction);
-        trial.resize(n * n, 0);
-        screened.prediction.resize(n * n, 0);
-        let mut best = u64::MAX;
+        let plane = recon.plane(PlaneIndex::Y);
         // All non-DC screened modes (Vertical, Horizontal, Smooth, Paeth) share
         // the same unextended `IntraEdges`, so gather them once per block.
-        let edges = (modes.len() > 1)
-            .then(|| IntraEdges::new(recon.plane(PlaneIndex::Y), block.x, block.y, n));
-        for &mode in modes {
-            let luma = LumaIntra::plain(mode);
+        let edges = (modes > 1).then(|| IntraEdges::new(plane, block.x, block.y, n));
+        let mut screened = std::mem::take(&mut self.final_scratch.screened);
+        let (mode, sse) = screened.screen(&self.dsp, source, block, modes, |mode, out| {
+            let luma = LumaIntra::plain(SCREENED_MODES[mode]);
             if luma == LumaIntra::DC {
-                let plane = recon.plane(PlaneIndex::Y);
-                trial.fill(dc_value(
+                out.fill(dc_value(
                     plane,
                     block.x,
                     block.y,
@@ -136,26 +122,17 @@ impl Av1Backend {
                     block.x > 0,
                 ));
             } else {
-                let mut dst =
-                    PlaneViewMut::new(&mut trial, n, n, n).expect("buffer covers the block");
+                let mut dst = PlaneViewMut::new(out, n, n, n).expect("buffer covers the block");
                 luma.predict(
                     &self.dsp,
                     edges.as_ref().expect("edges gathered for non-DC modes"),
                     &mut dst,
                 );
             }
-            let sse = self.luma_sse(source, block, &trial);
-            if sse < best {
-                best = sse;
-                screened.luma = luma;
-                std::mem::swap(&mut screened.prediction, &mut trial);
-            }
-        }
-        screened.block = *block;
-        let bits = self.inter_frame_intra_bits(block, screened.luma);
-        self.final_scratch.prediction = trial;
-        self.final_scratch.screened = Some(screened);
-        (best as f32, bits)
+        });
+        self.final_scratch.screened = screened;
+        let bits = self.inter_frame_intra_bits(block, LumaIntra::plain(SCREENED_MODES[mode]));
+        (sse as f32, bits)
     }
 
     /// See `nc_encoder::CodecBackend::final_coded_cost`. `None` for intra
@@ -180,20 +157,11 @@ impl Av1Backend {
                 Some(self.price_luma(source, block, &prediction, (true, DC_PRED), mode_bits))
             }
             FinalCandidate::Intra => {
-                let screened = self
-                    .final_scratch
-                    .screened
-                    .take()
-                    .filter(|s| s.block == *block);
-                let cost = screened.as_ref().map(|s| {
-                    let bits = self.inter_frame_intra_bits(block, s.luma);
-                    self.price_luma(
-                        source,
-                        block,
-                        &s.prediction,
-                        (false, s.luma.intra_dir()),
-                        bits,
-                    )
+                let screened = std::mem::take(&mut self.final_scratch.screened);
+                let cost = screened.winner(block).map(|(mode, intra)| {
+                    let luma = LumaIntra::plain(SCREENED_MODES[mode]);
+                    let bits = self.inter_frame_intra_bits(block, luma);
+                    self.price_luma(source, block, intra, (false, luma.intra_dir()), bits)
                 });
                 self.final_scratch.screened = screened;
                 cost
@@ -276,18 +244,8 @@ impl Av1Backend {
             );
             ac_magnitude(dequant, DC_INDEX)
         };
-        let amplitude = 2_f32.powi(tx.dequant_shift() as i32 - FORWARD_GAIN_LOG2);
+        let amplitude = 2_f32.det_powi(tx.dequant_shift() as i32 - FORWARD_GAIN_LOG2);
         psy.coefficient_penalty(source_ac, recon_ac, amplitude)
-    }
-
-    /// Squared luma error of `prediction` (row-major) against `block` of
-    /// `source`.
-    fn luma_sse(&self, source: &Source<'_>, block: &Block, prediction: &[u8]) -> u64 {
-        let n = block.size();
-        let size = BlockSize::new(n, n).expect("AV1 blocks are kernel sizes");
-        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
-        let pred = PlaneView::new(prediction, n, n, n).expect("prediction covers the block");
-        u64::from(self.dsp.variance(size, &src, &pred).sse)
     }
 
     /// `block`'s luma prediction from `reference` at `mv` into `out`

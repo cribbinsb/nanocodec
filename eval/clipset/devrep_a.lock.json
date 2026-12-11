@@ -1,0 +1,1771 @@
+{
+ "set": "devrep_a",
+ "clips": {
+  "am_ho_ucf_crimes_normal_videos_063_x264": {
+   "sha256": "b884fa5003a6ab22973770babd98ee83e44021a68e35313af8f2f977cba28cdd",
+   "cut": "9beac9dc6fc483caf82d967d989b338fc0c7bf3345b7166419c2bced41a04be4",
+   "source_id": "837085f309c00241b8cd7aa7dbffc73f83fb52a263758f3013600e8becc5ec7d",
+   "certified": [
+    6.45,
+    11.933333
+   ],
+   "check": "3fcc02074eb4735596a213190482357dcb0f2221a41a1a17ae668fafc6b69571"
+  },
+  "am_ho_vcd2_38ab396237c2e3d0014917609733b2a3": {
+   "sha256": "8c84622cee9279928ff8bc6c2cfbce7f9647934e12c24735517f8110021b8be6",
+   "cut": "ed44e38305fa864961eb3ac0cbe25f842b4780eab85560bf3d0efbece42fd63f",
+   "source_id": "702c89338c3c12922ce07797af23c6b8d995f9b1ba22310f917413f5c4015174",
+   "certified": [
+    1.5,
+    11.4
+   ],
+   "check": "47d13cf3bb94fcac5a6b810e82fb000dbb62441b01d2bcdda0fde6a9268cf785"
+  },
+  "am_ho_vcd2_4833396856d9e8505e39dc9b4d60d570": {
+   "sha256": "59cd870462e5bbfb5c6f3e5b5b487c2d55d4863d033b9220bec357455e02231e",
+   "cut": "f1e79701f672cd735a49a19137c9ad81e91a342098dd4fdd95a3bc526f027054",
+   "source_id": "d1ad4e811ad32e834f4f301200f6bcfb9bed87f6f55dedb34321eb28b6ea52a9",
+   "certified": [
+    1.5,
+    7.367
+   ],
+   "check": "3a72181188bc4421fb2a7b2b702a1a15ac877748297149b4971f3eea7396f94c"
+  },
+  "am_ho_vcd2_491c7510d5bb7f9ada8e5b45e3a294de": {
+   "sha256": "7bf3a13f8fc382b9e9d76fb65d2b23781fecf5f0fd1dd3cbe7042c2c89cc248a",
+   "cut": "2436a90b01fe90f33bcbeaf6b8795f6774b7b924265a38a09b1f36cf3292b42e",
+   "source_id": "90914decfd5183efe9c86914c9be281f366910f0e7580afc4681bfba0a9fdc73",
+   "certified": [
+    1.5,
+    9.467
+   ],
+   "check": "e5bcee91297f1d6a1c3d8baa5d24e2fda06e3109272d8a622034a6e01d81afb2"
+  },
+  "am_ho_vcd2_9ec5e33af533a8bf00ee5af7059c5098": {
+   "sha256": "a1a9c4dd4affacbd76b1da761e1a331e51417056651a47c975858a0bcb976729",
+   "cut": "234ccd3804734726f25107dc9c3d00701f6ebf2bd32a05e479ef8778dc4c695a",
+   "source_id": "93b773aa1326edf6f4a58ebc1c291f402f83155a5ca05fb2a504b9ea9ec03907",
+   "certified": [
+    1.5,
+    10.834000000000001
+   ],
+   "check": "5540e1c21c530b6bc17fd3e4f2b38d65b27d0c7b0d06cb4f2bfbb5777b53bde7"
+  },
+  "am_ho_vcd2_f62c21e3002cc30d30f8a69c7bd0c82f": {
+   "sha256": "8100be2a9718b5ae94e870c54170d12947276b07e5173df5e57defe2167e079b",
+   "cut": "d1d719674c9a19e67c47281b8c2a4f07b428e28c24d450922edea66410c1b750",
+   "source_id": "273c335858f16122b9b1dda5ce4d74d26a07f453b1c1d9935c80328273e5eb44",
+   "certified": [
+    1.5,
+    8.567
+   ],
+   "check": "d59f9a95fcf0919c2eb2174542f1a2a6ceafb6ae5725633a60bcfd60608ae479"
+  },
+  "am_ho_wm_city_2025_01_10_st_johannes_der_t_ufer_gerchs": {
+   "sha256": "ac4e9b059b50fbbe82c3bdf85bb3738e5aca7c1294c0d31a910cef8675db155c",
+   "cut": "45c42cfab09e749ae414714d33a4470d6779132be77a9dc31d69c907a91291ce",
+   "source_id": "ef2380a9c40e141dfae93504c3563ee3bbb57f0716360b47516e3421f8705539",
+   "certified": [
+    4.65,
+    10.146
+   ],
+   "check": "103586116a6c4ffee7b78414202e278d4888aea0442193449c31fc6328453e51"
+  },
+  "am_ho_wm_city_mbta_route_sl1_bus_switching_power_at_si": {
+   "sha256": "1058c7015158bfdc5ec0572337a4899b0830ed4da1551838b4e4322dd520c613",
+   "cut": "e1c10a50df56fabd39babdb68b3479b674cb0f813a4387368797793b4ae7fcae",
+   "source_id": "a27fd796185b86841e32be26bb26ea71da4d3cb69ad60a3ce5941d8bbdd2a7b8",
+   "certified": [
+    13.18,
+    18.69
+   ],
+   "check": "679cdc0695e36079d54fc59c23e244d293cf977de40d3aacf5c4752e6a69700c"
+  },
+  "am_ho_wm_city_moscow_pervyi_krasnokursantskiy_proezd_2": {
+   "sha256": "ccdcfb7cb9b8f6516e725210c448988bc721343e9fa639418036bd4c3bac881e",
+   "cut": "d1de25bbe109b32ef3d681ed06bdb6b4e12c1fa47d5a7bc4a37fe02e89dbcb95",
+   "source_id": "4047eaebeb451262ff11cba995d2043e15273d149a009bd3e9668e261e702e18",
+   "certified": [
+    2.26,
+    8.766
+   ],
+   "check": "b06005be7c67bd034ace9b0d706e0e3e32af228842aeef15fa3217c73e93be36"
+  },
+  "am_ho_wm_festivals_the_festival_of_ramadan_has_arrived": {
+   "sha256": "1385f8110a931c92b80315326e45892d92df819c1784936b98de8f496e0ffe96",
+   "cut": "b7d70eb3603e6ba4e3bf55a22a143b949376a2696436a1cc912e2d6ad349f76f",
+   "source_id": "282567d0a3b7fd5f6116c2390f26ff8eed9f183e7af636caeedaadbfac809bab",
+   "certified": [
+    6.5,
+    12.015
+   ],
+   "check": "99a501a2944d506035d225dbdab3aa4b7585dc4519d27612bef15a44f03917b2"
+  },
+  "am_ho_wm_music_batman_cultural_dance_2": {
+   "sha256": "688c872857fa7ed781c4dda9d3bb3932272cc81b805465290bc123bb4c777048",
+   "cut": "fe13d85e0378f6287b5b172ff920b2c5ee4c045a44ab8bc23335763b42330950",
+   "source_id": "cdca8c8b3662a18d8754c61891c529007e3b95437f51962dba174987270196d9",
+   "certified": [
+    1.37,
+    6.874
+   ],
+   "check": "c58c86fa4be85ce82fc25b13bf5892c895e690cb828878a67ff2ba401bf469bb"
+  },
+  "am_ho_wm_night_fourth_of_july_murica_at_night": {
+   "sha256": "15ea426ef274dfafbafeaaa0dc60261c824a8028dfc44acbbe2b182e89970e80",
+   "cut": "8465311d7f7753e1c9778e5ef62418b70470eb19a17fb2d2bb854a0d510f4d37",
+   "source_id": "46a8b45174fa30412a88398cd86736545057cf19ad82b7c0bb88f2c44252c2fd",
+   "certified": [
+    3.11,
+    23.656967
+   ],
+   "check": "8e601c34964e2c956cf586d52f8238412d8bbc026e11b340fa518d3b8b7b7b3c"
+  },
+  "am_ho_wm_night_intercitynotte_1963_on_the_train_ferry_f": {
+   "sha256": "5d765b4e69ed5f117e050363c6cd233060389bd0e78397934ecb31ba1a86e914",
+   "cut": "8fb048d270cf268ddcf1283eb2a2ee08b71552b3de169f96d47af886dc0ce6ca",
+   "source_id": "0bb806cf691e8f8ffdff54823f71ce6c279f8055f0718be6878f78a14802a70b",
+   "certified": [
+    3.33,
+    8.84
+   ],
+   "check": "41b59b1416085e67474ff33aa9c12cf7119b24d1edb774655bbbd4e947b719a0"
+  },
+  "am_ho_wm_night_yellow_crowned_night_heron_nyctanassa_vi": {
+   "sha256": "931054897ce7d80395aac50ef9a736b8390610d81821bf47e217e9ab9bb93908",
+   "cut": "ac2383567bca60223e418f634811d2989431f84361c9fd15a96ddef12ba8bfc1",
+   "source_id": "46995a42cb851f1ef7adc58e0d45eff9846e7e35784aff9ccbf7ec77cbd969b7",
+   "certified": [
+    7.01,
+    13.527
+   ],
+   "check": "b4e49471114001b3832bda623e3be334ac11073381bbcb79ea25c59a7adfbab3"
+  },
+  "am_ho_wm_texture_20180407_132600_ess_na_crub_waterfall": {
+   "sha256": "6150d5b1f6cf0aedc353f36ea45334180471bc513f5b27f1e00158eca5700b96",
+   "cut": "d8cfa98fdedbded74dc606cfcf42c9c1bb13937ffdaf73486e53013bb86e351c",
+   "source_id": "e549f34163d2394eb75d3a77141fb563b32f0c2f3c6200c42f4cb78ff3f16403",
+   "certified": [
+    3.65,
+    9.181
+   ],
+   "check": "941d462a646fb824e53f29291723b188edb74561b54c5615d2075b831c87bcea"
+  },
+  "am_ho_wm_texture_chorla_ghat_sep_2020": {
+   "sha256": "3fbe79227491382afd902821bf3056fe0ea44f9f3736aed0043e0d2b628ebe12",
+   "cut": "9bb9739a3b481ae4ad0da1db97ccd1cc3d90b26db85ad4001a326b027de095c7",
+   "source_id": "8d322f6fabd3381708c28043b9a77dcd8701f0ae146fe7156d60f50050c1b3dd",
+   "certified": [
+    1.73,
+    7.414
+   ],
+   "check": "6a60197039c98a12eaca1633c305527456c28f90c4b606aa49926676b2c3bb61"
+  },
+  "am_ho_wm_texture_naturschutzgebiet_spittergrund_lub_2025_": {
+   "sha256": "accc087d62e174fd08bc8c61e0d328c1abc1a52d79bfc4c1bc6eb0ae829d3270",
+   "cut": "1cb834893bbb5fe577e2969d2111242bc5cadd75309e6bbbd20bf18e7236ee74",
+   "source_id": "24613813d4825f2222ab8d108a02f3590d52105a3e21a451a76aeed8a7dda936",
+   "certified": [
+    1.13,
+    7.642
+   ],
+   "check": "8f1cc224ab53e9ff5e1a3d40f0f4654875e498b8820fe84c6ebff670d524bc1c"
+  },
+  "am_ho_wm_texture_nohsngithiang_falls": {
+   "sha256": "3aae50ee03dbf3248ed1312197d6f6795c9b972ea0e776b40951888c56e0239b",
+   "cut": "a1a52645990d747a8a829525b2932049dd4e794d2b61d627fdabdf657beda81d",
+   "source_id": "ca9681333447bbbafc425ea68fd86f7abc426db9f83d1a44d63016a1bd60e5ab",
+   "certified": [
+    3.41,
+    28.9
+   ],
+   "check": "ed6b75677e42c08187c3573cb1bd9fbd796e094d68224ad3acea8e4e0a2a449b"
+  },
+  "am_ho_wm_texture_rain_in_houston_texas_during_hurricane_h": {
+   "sha256": "17c414c90ef370dcd277ff56bfa6c1ece27a51b99c4e961790575ad0079dcc1d",
+   "cut": "3d7a490779195a5d78f426a51be3bd91cb607e4a5d0ae14448748a0dd7d3bd24",
+   "source_id": "9a98040b4b150eb86231460745a00eefd4354ae03168b078602a6ddc5b1441ad",
+   "certified": [
+    1.42,
+    6.947
+   ],
+   "check": "3008d6d5910629cdf2176245a0344e88752b5c19fd52ba1a25f5ac8fe787ffb2"
+  },
+  "am_ho_wm_texture_yellowstone_lower_falls_20190716_085646_": {
+   "sha256": "38414da0ac1add2e941da2e9d67afa6b1a8f880ed5997a5042d403014529b2ce",
+   "cut": "5b36020560b69b8558499264c088651c1db4c3bfa5d6d69df9dcb9f893eee3ce",
+   "source_id": "6a81a084b0904204075ce24b21d60dbba9b2c7c9d162a83612d182fbb02644e9",
+   "certified": [
+    2.34,
+    22.847
+   ],
+   "check": "eea0817a527a7b7539f50d1f8e50745976f4d0f9ddfb0125b595b68966e5a001"
+  },
+  "am_hob_vcd2_983b4a77468a28343780ef95ebf54a28": {
+   "sha256": "317f84c0dc3a45e3030dcd5a006ead16749ed3b1ad165ce150acc2e788a3d6c4",
+   "cut": "8c295615c9edc7b1c5fd933daefc21068c1f51743b2eb3d91b6044d024411c60",
+   "source_id": "c19476e01f4a694e905191421a6434079bfdd4ec6899bab6dca1d75617ef9eef",
+   "certified": [
+    1.5,
+    6.967
+   ],
+   "check": "d9c41ed121c898d6a3a3e6c49eabce475bfcd8192fc516637a644db5c56fd5c0"
+  },
+  "am_hob_wm_city_fox_theatre_interior_2024_st_louis_mo": {
+   "sha256": "e67f33f69bec226e7985068bd92c1e62539f7cbc94f81e01630dbd10e0f4b819",
+   "cut": "a852811968db36cdd097713170c8f195a8a391e34a158687e21f869fa5a851ca",
+   "source_id": "d723c61fff36509446d631803bd6163a0255d2801622cefb37136e288e6f5653",
+   "certified": [
+    9.88,
+    15.414
+   ],
+   "check": "38f3c461a492b3445a80019c6b50bf75d5e56e7ef6ebe23f26fbf095c13e539b"
+  },
+  "am_hob_wm_texture_amtrak_cascades_airo_venture_trainset_pu": {
+   "sha256": "e4e69dacf1483cc97c55708dd202ddf92564f39b9d97bd1f18aefc9d57362277",
+   "cut": "552f26e277f96ecbe9d6e02c049fb3d45209a097162058d21b20ad8e72f4abbe",
+   "source_id": "8976de002a9e36a845873f038896070180a7f2357eb778f3262973e486bb1e03",
+   "certified": [
+    1.26,
+    6.779999999999999
+   ],
+   "check": "6727ffeb5fa2af56f3f87f131f24b3579ffbf1de97439d3409e52c59623a898d"
+  },
+  "as_ho_ucf_crimes_shooting053_x264": {
+   "sha256": "fc8c4e19f4029936fb6c47aa7029f0d88f109b912d7708b172cf2b0f247b9540",
+   "cut": "4c6b2fad651e5a861e52bce931691f4dd5e002524cbb4f15dcc2706a4c4ee36b",
+   "source_id": "542de8f089f0c65d0862ee2670b482edbf64f8254dbd13917d0f1e6537dba456",
+   "certified": [
+    23.58,
+    29.066667
+   ],
+   "check": "1822b500a49269cfdf77e5a6f0dde062ab7a2cdb8575d275119f7cbb983145cb"
+  },
+  "as_ho_wm_drone_deutsche_welle_daily_drone_elstertalbr_c": {
+   "sha256": "fc60ad3f30946ceff0af20622c9a7836ba388ef3aed70ef40034e2fe29c90281",
+   "cut": "673c407bddc2949ecd239284a1e63015b6d631df61d8f0a5496ca787dbc5e99f",
+   "source_id": "a8fb48505d491b53c522073cded8cb8e82bff2c6eff50650d00c7082aceb2eb5",
+   "certified": [
+    5.7,
+    12.2
+   ],
+   "check": "ffad56e29ff4282a5a4ce51c614c2a8a12108c137a94717b9c550f6df6965b6a"
+  },
+  "as_ho_wm_drone_deutsche_welle_daily_drone_rapsfeld": {
+   "sha256": "7839437251fc37539479184bf5fafcb5bfff7ef2f41ad2ace89c111331ddaa0f",
+   "cut": "572cd29c5dc2ff078bbf8f6f5f38418083b58d657ee0744b325c435c056d5e9c",
+   "source_id": "c411ef4bd9acb1a6d42dce70ea46d56b2d4ca002c38b65b9b282353e54743332",
+   "certified": [
+    4.04,
+    10.56
+   ],
+   "check": "8b3779362202ee1e8eb8ffae87fb74854b4f01c908d55b9cb3745fcdd7d10c81"
+  },
+  "as_ho_wm_drone_drone_video_of_annelinn_2021": {
+   "sha256": "0be3eb2e235ced112e64b532933fe4a66abfb1061f169fd160f7ee3c4e2d9951",
+   "cut": "f60f0ea3dba0482baf748e0c61ccf8df06fe232525766f9481a750e3ae1cf99d",
+   "source_id": "c718f336e5d4005590831a6ee8e4822354c69a80cd1894b73e66bae048bedf2f",
+   "certified": [
+    27.15,
+    32.666
+   ],
+   "check": "3276afee89f76ac547cc924bc044a4548af2e896e13e283688f846fe04732e9a"
+  },
+  "as_ho_wm_drone_flying_a_drone_in_new_mexico": {
+   "sha256": "169bc7aae78734307630e7a5e15275e64c97334f12b578a51a7a38166a00430e",
+   "cut": "879c51079ee42089dd82eff6ef3afdf84aa9e82379a9bca2e2a5e2fba5767a7b",
+   "source_id": "96cb7b2b143de350ead9014a53619f8381063f9b3eb53b985293525b0468d77e",
+   "certified": [
+    7.37,
+    14.142
+   ],
+   "check": "109cdd80ecda56f868eb7ea6120b7e9ff6e27d436b29e5e4c0e6e5567e5fc874"
+  },
+  "as_ho_wm_drone_point_of_the_mountain_drone_flight": {
+   "sha256": "ad38f80739fe6d412dc257d98dcf304879bf19709fe00c95d913f049c72c2137",
+   "cut": "e0c434685c768b528a44530826846a4a8a210b7b3879f9c4580b075df6fbcfa0",
+   "source_id": "7d75ba4ae1b12b7f03847f391a4b4cbcbf07336a801236ec67620d8d4a8ca54d",
+   "certified": [
+    6.42,
+    11.912
+   ],
+   "check": "b95a827fd211e47aca61c829aa733427e457e601d0190913676ea7b6830e84f6"
+  },
+  "as_ho_wm_music_earth_to_space_a_national_symphony_orche": {
+   "sha256": "304144896c42fcc549b86d8303f45ede126c65b4e2e561ba90272e52c5b5cc3e",
+   "cut": "c549b557e5e8ea56cf540d5ba2710af85e72e16ebf1ac66e330af242ea8b81be",
+   "source_id": "270f4cb524fce39de76effc6fef5c12951b19f771d370c1ec0556f73a43bc41d",
+   "certified": [
+    4.0,
+    9.499
+   ],
+   "check": "b7591d4ea339154388e0abdcc93cfaa44d35e7d621413c9a8e06ad57a428cdc5"
+  },
+  "as_ho_wm_night_mccs_okinawa_hosts_2025_mma_fight_night_": {
+   "sha256": "ace2a57438e6163e6293b3165c78c81546f4233a15de1e5f9d3506ad816f372e",
+   "cut": "88a54e4d4cf5c69ab3902fc1d537699501d3e98fa5fd038bdad25dee1b0fae64",
+   "source_id": "831b14576b067bb8d361682149abb4ff4c5f777153f07c386c22a53db119df38",
+   "certified": [
+    6.0,
+    11.519
+   ],
+   "check": "39bc728d95d688f82ac62b4061e0e859109905fa044b6431ad3f40c9e27689a8"
+  },
+  "as_ho_wm_night_microsorum_scolopendria_at_night": {
+   "sha256": "82c1f1b5a30b519451daace4140d457f1518af069cc856669b7755a0e0294794",
+   "cut": "a6e2e1a5f66d0dd9f23122d4df12e59bcbffd4cdc80eb6a029bcdf1b5c9bb09f",
+   "source_id": "6726bd228d2023717711038095cc531ad33875fc2e82c7080d40a15fd909e697",
+   "certified": [
+    51.36,
+    58.114
+   ],
+   "check": "ac3c69714f260f1dcf69f746c08e3b687891814ea188471fa437bff4d9995677"
+  },
+  "as_ho_wm_texture_amtrak_cascades_airo_venture_trainset_pu": {
+   "sha256": "6bb8ec75ca8278743a5b2c4ada0e3064c6f94720f144799a4cfe93c6598fa568",
+   "cut": "bafed3a0182381d0720caf6e39f9d7f9f7809a4e33da164d558790b486ee7eb8",
+   "source_id": "ba77efd47c5e3e404d68e6cddfcc3e9d0cdadfa5d3b488d095e69d3e1f766bda",
+   "certified": [
+    24.33,
+    29.837
+   ],
+   "check": "0426fcfa636d42a13f2da8f06432473801008740a733ebb53efcca30982a8a5c"
+  },
+  "at_ho_caltech_set08_v005": {
+   "sha256": "910fe9941bae31e081886edb045a7f7d780169afc2617df66af3169a9bd4f7c2",
+   "cut": "be387bf3b4a5b25836c4ec59231ad3f9c693179108208fc6fe33dec8eedf861c",
+   "source_id": "2d05f8ac24c1c708495a475c86a733c06b6f1a09744077cc0a2ab99ed6613652",
+   "certified": [
+    48.87,
+    73.4
+   ],
+   "check": "f176974cb5256937c861ea2614be27a10f1929f220473ed13dbbcbe92435da02"
+  },
+  "at_ho_epic_kitchens_p03_111": {
+   "sha256": "c7e7bff3ff313b19ce739d0d47fec2494415e8f08a3355d6ef71df13f1d04d11",
+   "cut": "3f0f538c1855912d8581194327f02272931ebc7158d88400f7dc6ae0c1fcae66",
+   "source_id": "1836eb7adf06b29672b7e547a9830bc3ba114e9a39fb258afda7481fcbb678fe",
+   "certified": [
+    49.43,
+    73.96
+   ],
+   "check": "ae4f19ed59380305b1cf25f5c5330b17af93f00d835675f40799eeb1bd28c0e4"
+  },
+  "at_ho_epic_kitchens_p07_116": {
+   "sha256": "360bb9dc0dfb2d7ae83a628b4572ff83748c617a9329b7a33d21a50525655e34",
+   "cut": "2f310de57905e574a58863bfbc1b94b6b35759bcb7fba548b44ce07933aa913b",
+   "source_id": "7d2afea4b4125a865803927e8288af342c3b3ad0d08d087ed353ca1361dea703",
+   "certified": [
+    62.17,
+    86.7
+   ],
+   "check": "019545142d2fc53e288d1876a50734c25d5694f730b43f8a20540c651c943aee"
+  },
+  "at_ho_epic_kitchens_p09_105": {
+   "sha256": "be529b07a12c3d7a79cfeb512184862b95dac01b3b24762a1a3247efec402148",
+   "cut": "e15aa1a667e0d6878db3a801591b54090188b89733b045f594e23f23e2b4c14f",
+   "source_id": "4502bf3ba893c47b37582c6ff420357d38985789d03d507ede0dc8e9c32d6707",
+   "certified": [
+    73.88,
+    98.4
+   ],
+   "check": "4d337e2aa70acbdc94a9a42fc7d379e51d44ce8f9cb978f0450cfb7f76bb3774"
+  },
+  "at_ho_epic_kitchens_p11_107": {
+   "sha256": "50b7d7e48ad4730bba350b9bf0353ee3d97dc0f98e5190f5f5c3bba030fe7683",
+   "cut": "b7f3087d08edb96b1ac1a5da515809a283a6bff40030b0ad2c735b7488585cc2",
+   "source_id": "0534e58dc62a7536c7327222466bbb4ec84ecbdc02dd7c6d9e23fc8c53a143d3",
+   "certified": [
+    12.57,
+    37.1
+   ],
+   "check": "38b6dea15e0ca124d26f0db60d39cb92072ff724d8781b960da7ab7d25c9cc26"
+  },
+  "at_ho_epic_kitchens_p12_105": {
+   "sha256": "dbd8df2ad7df00d151434a04821c18807fa9f180f357a7c9d4b9bb5e882c5917",
+   "cut": "3c3583623e8cd383b9972dad04723e6aecb05d2c54bbba20dd14452ea46326ea",
+   "source_id": "0b1a21f76f7cd7fa99b3efc3fe160f4be36addf695393a5bac6bd4b1a9a83d49",
+   "certified": [
+    217.96,
+    242.48
+   ],
+   "check": "069e9fa586549e4186b10a5aac58ad7b83c42625db125e8a4344af53c1c219da"
+  },
+  "at_ho_epic_kitchens_p28_110": {
+   "sha256": "91227f914fb940cffad85021527d19fe9435ef6f0f929538d81bccda574822fa",
+   "cut": "dd709da54f7ef47d18622f5a02ffe719da948c070e79ba4232770a7a7cb80536",
+   "source_id": "d80126bbe6f1568358028e3258eeaf2684173c805a8815e3c16d3f3e5920ccef",
+   "certified": [
+    13.57,
+    38.1
+   ],
+   "check": "7a4a5a8eb9c3603ac8a904dcf3a22017b0e5cc4659b38b2665437be45d349cc3"
+  },
+  "at_ho_epic_kitchens_p30_112": {
+   "sha256": "82290fd8cb704b322a4f3754f3d054851eed3ec7d2702242e785aff27030ce04",
+   "cut": "9d14bf1ca0306a1dee4ba09414064f76c2b7d18104a07a564f69ae0140ec589b",
+   "source_id": "b688e6eb702194e317f8bae16fc75f2b850aba0948b20b19e66c23768d307b21",
+   "certified": [
+    56.09,
+    80.62
+   ],
+   "check": "ad6df1e28db5a3402982c3237c713617ef7d0303c1f79fd53a49635723065636"
+  },
+  "at_ho_epic_kitchens_p33_108": {
+   "sha256": "add303bc00e795bead74e139f5015ac29ca23122429b95c530fe5724f103578c",
+   "cut": "1a3d83f55d7e9801b3297e11c26726551d583c036edc55a2faa0bef48e2e560a",
+   "source_id": "09fcd1f47c9751a6d82c280620c7838fd0d364334e11a79f37faf82ca4896466",
+   "certified": [
+    23.53,
+    48.06
+   ],
+   "check": "a8ad23f2e6e201e7d499a6aff7902c6502576ea6e24886718ef183d09f445d08"
+  },
+  "at_ho_epic_kitchens_p34_105": {
+   "sha256": "2d9cb0eea48fb8947bd637bf1d61d90dd02952cc5d4fe01f195891bb50e9850e",
+   "cut": "9bc6a6a0e588cc9f07106708665eaf9ce78d9bf68919b2aa184daccdfed4b036",
+   "source_id": "807ee8c634cd6a8cfe211b0def6e18dd7189a5133767584da768e965d7c2c752",
+   "certified": [
+    70.54,
+    95.06
+   ],
+   "check": "62292f3c0dc05a2cb619fa9422294c7f3d20497370e329a8985380937b1f56d4"
+  },
+  "at_ho_epic_kitchens_p35_101": {
+   "sha256": "4a232d2c6b1240d70253a2481ba4e3468a3e47f8f4cbb1fb48bbdfce6005e35b",
+   "cut": "03cf5379fe233d6f04831ea6958804024db3a5bbced1ab37dfdc1449f053be0f",
+   "source_id": "b21120cbf3b3a919b302bf1afef64edfb1d43bf2fa8fbfc6760e5ce296832051",
+   "certified": [
+    269.33,
+    293.86
+   ],
+   "check": "08f29eec008639afc5f8cd3aaa235a26ee3a6333478e9da5f553883803df57f9"
+  },
+  "at_ho_ucf_crimes_normal_videos283_x264": {
+   "sha256": "34e30841b48187cf1daa62e07f11ceda9882f382fe0b63f1d678f6e76a358947",
+   "cut": "a4a30561043693f4e8d2769123f1718045b674aa42dc9d58fb94c70eb362b9e2",
+   "source_id": "47495e22fb47c8e9322f2238773e207f58db9e4bfaa03acfde24fcb4f9ed8ff9",
+   "certified": [
+    150.99,
+    171.5
+   ],
+   "check": "4ca798ebbbabacf9ad908c9bcf94c0e89e7716cb11ae9975acb03e64fb0c32c5"
+  },
+  "at_ho_ucf_crimes_normal_videos683_x264": {
+   "sha256": "35de90dab2d29fdf0480a1568073a9eea27e6365f21c80c67f88e036d326dc9a",
+   "cut": "5ec29e751b7cc4d5c9e41a620a4d17ba355c8b2590379aba8bd0d104e14d833e",
+   "source_id": "71128c78d0c8c9690095e5d78a34089e913d8407f90da6187fe79b09adc6e9ff",
+   "certified": [
+    392.1,
+    412.6
+   ],
+   "check": "7164266637c5795e074da4a5b28b6997b69018f7638512dbc350d09c3f8f962e"
+  },
+  "at_ho_ucf_crimes_normal_videos_210_x264": {
+   "sha256": "7d1e94d396391563d989c3cc9a9579489c0d8501ad3dcc146b236c4cfc1830e7",
+   "cut": "8780a8fece6f36dfa6db1e59832fe15b95fbda84ce176025a2967f09bfa8b021",
+   "source_id": "6861f2ef614093ee446ce15e0ba0348a4539e2d4898629601efb17b3a66c9cdc",
+   "certified": [
+    91.03,
+    111.533333
+   ],
+   "check": "663c4523a2e542a61ba6660de6da1c0bcc95c1b45f7b6b57d6c01991f8f19167"
+  },
+  "at_ho_ucf_crimes_normal_videos_877_x264": {
+   "sha256": "ca987537951dcd588b2fa27538a56f36baac68107bde0bd3432973f2d954e5d9",
+   "cut": "ee6df16a0d2ed0d752bf2b1a6a3e935ed24c5a4a28a8c2ff5bfd4ac4b6b4d43c",
+   "source_id": "aa34311b89d3998c90a4d3428d29e87499f9534ff2110b2bdd44e95d1606fa3c",
+   "certified": [
+    168.42,
+    188.933333
+   ],
+   "check": "a16594d552204cebb5107c4c15df8afafc137e685714093f6473dad2354761a6"
+  },
+  "at_ho_ugc_vlog_vlog_1080p_21f5_crf_10_ss_00_t_20_0": {
+   "sha256": "1fd2e4a2f18377e98fa7029f4622bec23a63df7fbfeb6c4679ac13ce7d791c91",
+   "cut": "6252169804dbd0dda8c0b82192f43f50dac0d3dc3f22a3aa931baf7f57f3c157",
+   "source_id": "e6eb893dd5edc1bdc9df8e974d38949b4743bbb4f851dad8fae34b1d660fb337",
+   "certified": [
+    14.5,
+    20.000001
+   ],
+   "check": "b717a2190a2c6522124c82bd27f5d84d277759bf010f8cb13b562bddb9703f3e"
+  },
+  "at_ho_ugc_vlog_vlog_720p_372d_crf_10_ss_00_t_20_0": {
+   "sha256": "f665f981e1376266a4cfd6c3c8b328bd1a95b4cd1161983704cd7c6fce9b222f",
+   "cut": "c2322ebc585a505a8b018b3f9b588364720cbbb577ac0628333ff930858054e0",
+   "source_id": "1eb1a14926bc73394bfaa4a964023637eba36d1220dd2a745140ea4c36fe78f2",
+   "certified": [
+    14.5,
+    20.000001
+   ],
+   "check": "42f957e8f119be2443008c7f1a0fb0b6c49eca42e777aa7c6d81fd5aa45b8310"
+  },
+  "at_ho_ugc_vlog_vlog_720p_60f8_crf_10_ss_00_t_20_0": {
+   "sha256": "291981a68283399547ebb4f1f2db760b9104932437378e5d2b01b2b8943a651b",
+   "cut": "a8b161a44c2ee509763eac6016271f5da6544d6ed6a1be869eca48896f1f5b6c",
+   "source_id": "ef46b48e818ff8487775a5a03423830bed13afde12b0ac476be418d24c9b7337",
+   "certified": [
+    14.0,
+    19.5
+   ],
+   "check": "c24b296465c75c87279bdc587276a9372938c4b6f41a1c6547459481831bfef0"
+  },
+  "at_ho_vcd2_454a4368ed9678b8c3300e26aa0d02d7": {
+   "sha256": "70ddad866cd60563365bfd514c39744a4be72f44f9a190aa3c30b63977d2a3ef",
+   "cut": "dec70461a83ea1a50bfe5508073a186448dbeac983c9cd7a30c526251fe21813",
+   "source_id": "cf52492a8b0475f5af0e160bd16feb20b47d05e42c69e24801094955d9222dce",
+   "certified": [
+    9.5,
+    15.0
+   ],
+   "check": "2dd35c395de57e1c935c8a6d21553db17858f7b5e0d280959d9044271c04ef99"
+  },
+  "at_ho_vcd2_5d6e321656bd27c0a9c882d046933cbc": {
+   "sha256": "a8078416d1c2951207c37de62cdb88e204edd23d357a342b307a6e6aa50ab97b",
+   "cut": "c1d4b4b3c4e8c03b6f03c6cd542b2a4f49d520e17d271189c8e7e36daf327599",
+   "source_id": "71759e244a950ef6190354b8a207960dd2f39c10d99428802300637b175dc9de",
+   "certified": [
+    9.5,
+    15.0
+   ],
+   "check": "3db3588863c5f70dbb8e4632fd810c5ec8cf4b45b0afa7f6f757d5de4fdb4ff1"
+  },
+  "at_ho_vcd2_677fd570ad379e5423024ba65ec60558": {
+   "sha256": "3807756e315b6ed2c6d6635930e3bde214f3e57d8cb2b22980b6f63fc47e9997",
+   "cut": "c7f5f09e29d7d398c29c7fd808c75f52b176571c7ca59df94d209b5c7a2b9d8a",
+   "source_id": "8cdda5b9c6a2f63cf44e0e4da65b04547a2d670ee100ae85e43d652f08ac63e2",
+   "certified": [
+    9.5,
+    15.0
+   ],
+   "check": "8f5581ed379504256936c33b54db747712c0e5eceb010b2067d1d5e6b6582697"
+  },
+  "at_ho_vcd2_6b83399c8bd909c7e2336c3097a39402": {
+   "sha256": "cf1c8831871fcc562ac7a977a7558f3880629f975b342eab9ca2ce3d7b694b5a",
+   "cut": "b020c075fcbcbeb7bfe574e838935f170206baff4c8e42ffd391161a05a0e44d",
+   "source_id": "e292f2e31d13b331fc066f498e2a8e98c78d8fd1e99ce97b9cdc000c5f9129bd",
+   "certified": [
+    9.5,
+    15.0
+   ],
+   "check": "66080fef8f278ee9b483538fd07719971c2bde3a01e8734d2f272a13c730b8ee"
+  },
+  "at_ho_vcd2_80e6de8318d8449c5c74f65c2fec0799": {
+   "sha256": "ed09c058e801ec2697bc1957f452a839bd7685d13611a0278ced032d634037c0",
+   "cut": "4a7a5f4940cae38b92c60177e6baad1952e1939f059f5841f4839020a8f7c3e0",
+   "source_id": "cc569c16cb0d1d08c3aeb101eee5d0712e28bfb598a157e091370fcdd505177e",
+   "certified": [
+    9.5,
+    15.0
+   ],
+   "check": "c454c4a791ac73a18f93cefadbe8214c7e275e61b2d673771082d24d4fa330d4"
+  },
+  "at_ho_vcd2_a52793153eff90e37b3a5ce0b67cc7ae": {
+   "sha256": "705f34e5a4e2025bfd93a5dc0e2ad05e3683f5fb2e654dbe0f592f27cb2a8a29",
+   "cut": "f5050cd8dc7b497d938e5c418ed1b8cbdbec3c4ebc5394439bfd58b4046caae7",
+   "source_id": "120e1c92e55a58f6606b2a7b3059f0852856c04c51a4d0fb2b00884bc57d92f3",
+   "certified": [
+    9.5,
+    14.967
+   ],
+   "check": "6435ae9e06186f302ce99ab1e9f37eb4aa2c87e8ebf4c46da79a065aad57ee05"
+  },
+  "at_ho_vcd2_fac675bc4591ea68efda419845af84de": {
+   "sha256": "1e802584b29357f6dc24e27c491f9b82161a34ce890e89e035084c98468e52f7",
+   "cut": "043b80e78a8f53b2ab27f3f4289c54b032bf51ec12d1dd1a67f6397d5f1d3860",
+   "source_id": "d5389959c101b679f9621005db23fc096c8374f1ea55a527a54256375103c4d2",
+   "certified": [
+    9.5,
+    14.968000000000002
+   ],
+   "check": "93d534fe341a2c1fa622e4b25180ccc83185d4b9425d9b9f7f79e77b40d0939b"
+  },
+  "at_ho_wm_city_lexington_av_63_st_escalator_video_vc": {
+   "sha256": "a3579fcbc316459ef3977f1407450552bf3e61c31858bfabd49829c9b10ea9f8",
+   "cut": "3ea4c8cde6816a1f05a44a1a11203b354a55ce5d5260ec2019b5cfa7514f21f4",
+   "source_id": "3c6402989978222f52dee26f423e71731f57f557e84131e4e8415d7a7170b7da",
+   "certified": [
+    11.75,
+    17.283933
+   ],
+   "check": "43a9401a9a3a09ddfb02156769da077395561c09a82d0221284bdd5ba01fac44"
+  },
+  "at_ho_wm_city_saint_petersburg_peterhofskoe_shosse_201": {
+   "sha256": "917327e464d771a70aa1a42b081c15826829ced08c42d69ece92cc68d9549131",
+   "cut": "e1413f2f80ec09021bf1a2ddb74a44ea3bffd82f75f993acd9bbba09a60ff562",
+   "source_id": "24b944dc62ae2f88d4211eeace2c74aa9cfcbd255a1e0dd6b4c25da1abe2c36b",
+   "certified": [
+    11.75,
+    17.258000000000003
+   ],
+   "check": "bd697e55197a04c55e236716f6d6cd06fb7154897db9fee2f012082e19a6741a"
+  },
+  "at_ho_wm_city_st_lukes_church_west_norwood_london_febr": {
+   "sha256": "a6070343ff9c4753d5045b7564c79a86f4e3e59d3e0577c6fc20269d89793e64",
+   "cut": "95af19ab48938c162c789457ea8959cb510a64627cfb4830899808dbcb95ac8c",
+   "source_id": "90573c007b9d003b6955677cf1b98aa5ba00d2faa6c862ce4ead1b2f399fa64b",
+   "certified": [
+    16.21,
+    21.727
+   ],
+   "check": "67531b34dbdd1684be232d40e5d277bb17d1b1fc515b46934941911d42ad5de9"
+  },
+  "at_ho_wm_drone_3_29_2025_drone_dji_20250329114938_0002_": {
+   "sha256": "c375e2d6e671d71555c523e090be986bb818f513e7fa5c8e16c4d8d6ef173565",
+   "cut": "e7dc4568a1fcfcc697a4c457f2f3d2a90290008137bd5d4d99507171049aa59f",
+   "source_id": "42ed7f2eb8be0eca45050291215b6bbdb7736d79e8ea29e650c591255c0b06ea",
+   "certified": [
+    1.81,
+    7.314
+   ],
+   "check": "22dea4cccceaec6b141860b526e4ee0bb606b08bb9c45fdd3642f990786ab93b"
+  },
+  "at_ho_wm_drone_3_29_2025_drone_dji_20250329115205_0003_": {
+   "sha256": "ee945b1e96ec81ad54cc6d275c00728e06b44fef33be8c6caf982d5278329ad3",
+   "cut": "5c76209e06518d853a380fab6a44616ac5d70a7ca973a3e9a8090f9c98a40dbb",
+   "source_id": "1fce8dc723638fdcb5cd84825f6dc124ed5bfb29f43ae6155aec3adbb1aebae0",
+   "certified": [
+    12.78,
+    18.292
+   ],
+   "check": "0658ad28d6fc331e0ef7796834d90f538471c902da6d3572ff8ceafc1fed7b0b"
+  },
+  "at_ho_wm_drone_bhimganj_high_school_drone_shot": {
+   "sha256": "1ae8d1e830e7da66478971cebf2d08dcc72dc63af3eb4c1370790722c81d5ed6",
+   "cut": "42b346cce0a1cd1ebe03b3c86567bc342cc41ec1aac6053d4b2ee1606fa56af8",
+   "source_id": "70e66834c58ecacff373af2914ee77610d865e6267ef38824cb04d67b79efd98",
+   "certified": [
+    1.86,
+    7.367
+   ],
+   "check": "16725d7bfe1db14525d5b4548dbc08de085973af9ec18f879da44f2bdb3fb6f0"
+  },
+  "at_ho_wm_drone_deutsche_welle_daily_drone_getreideernte": {
+   "sha256": "d3fbc211cbc9b7bbb75ffc88534f728042967473fd06ab8afd1cfd83d57bbe61",
+   "cut": "b50f13a24f126716510f63448d963cfb25755a3249ec746b321b78e7f649cf10",
+   "source_id": "224758b6aef9f42930c751a6a2ce2a277c31fc173ffcb04dce1ca86f22373b10",
+   "certified": [
+    6.76,
+    13.28
+   ],
+   "check": "ccd0162035b13371dd03cb951e17f0ee57727588241c3ad40dcc78c3229a08cf"
+  },
+  "at_ho_wm_drone_drone_video_of_albu_and_its_manor_july_2": {
+   "sha256": "090eedcebabc5eceb58d5ce89e1d7b42ce5d71686cee3517a14aca67d842a9f2",
+   "cut": "a302b3d1f5dac56760fe0c654a786e003cf8ca1c472cf7c90ce866281205ce58",
+   "source_id": "f25783c29ae2df541e2c7e32f45f49f898c56d78cb978c7e4aeafb8b211b3426",
+   "certified": [
+    61.74,
+    82.249
+   ],
+   "check": "9697e8906362dfccba1b1f57ac9a457c4c6dd54bccd10cc8c910c1828edb6a47"
+  },
+  "at_ho_wm_drone_drone_video_of_j_neda_manor_july_2021": {
+   "sha256": "3d29530e98956a9560e1515a0f8b81929de2451d3c02b4de6195bf2ce97aa71c",
+   "cut": "9665f0dcdcf24d203b77ef4661102bdbe9f53c70e6be8abc5d30de02554c4198",
+   "source_id": "9202ef26dd77cb5da493ca06e3e0d30124128206ac608799d4f4338e292794ac",
+   "certified": [
+    9.43,
+    29.963
+   ],
+   "check": "cb9cb9704821edae02f960b890a2a5ccd18a7524906db8b9ed03bdff393cfbfe"
+  },
+  "at_ho_wm_drone_drone_video_of_j_rva_jaani_july_2021": {
+   "sha256": "7fc93dbfc0482dd32359f1f57891748f2bf001f9b7422f0bdca6565792d24e01",
+   "cut": "16990b958b91cfb799e35b7eb320c88a4d425e33384f92415b93e869678ab972",
+   "source_id": "d480220423d17b781b7c151d50ab72dca50488cb3fcd18491aa99bc64064dd7c",
+   "certified": [
+    4.11,
+    9.61
+   ],
+   "check": "76004317b4677567a64c173984b2f510f467c965e17f37c429fa7681052db01a"
+  },
+  "at_ho_wm_drone_drone_video_of_valgehobusem_e_its_tower_": {
+   "sha256": "eff7b9eb861cb29a1b8185de8c161cde07e2307678125f182e7169a303a2d609",
+   "cut": "e4013e30d8e744112a37d1998d579314875fb88b9d79a99aa739dda291c69d19",
+   "source_id": "f94d9af75ae163e6f38928d1f66d802139e9ae1559fd97825c38426234a15a09",
+   "certified": [
+    54.54,
+    75.075
+   ],
+   "check": "37152d368756876c08e0cfdd3b8198929e4dc8c3963fb4e02aa8c7413b00f596"
+  },
+  "at_ho_wm_festivals_63_xalqaro_gullar_festivali_avtokarvoni": {
+   "sha256": "b43e884c11c85c06846adec18d58e3bea6ff3099cf1530cd93be25f16424da57",
+   "cut": "6fb35c8f0ecdf7781103567257aa7dd1011985e5c850766cf829c54a6c14b8d9",
+   "source_id": "1f4213c6f6d9320a43003352190bab6374b41890c706862f9e07e1db938f1684",
+   "certified": [
+    2.61,
+    8.148
+   ],
+   "check": "f1919d331136fd90f2eee8a7788cdf7c417ca1938b6d6a6262e2ec65802eb791"
+  },
+  "at_ho_wm_music_free_open_air_concert_pan_pot": {
+   "sha256": "6b25b3ec3d64422963b5adfd29415f9f21d8aaf923b574ef920603a7b0a1a3f1",
+   "cut": "13fdf3e8611459f2865d2a4dddb5493e8cb71395624f57db7e427e5844c6dd7b",
+   "source_id": "ff1c48ee911ceeb9a4bc77c50aa9bb5739731da858a8cc740cd6f24817f93047",
+   "certified": [
+    10.06,
+    15.556
+   ],
+   "check": "1fd5848c7d1f70bfbe55999f8874168d0a2a206dfa455d72b7306f897cd67ea3"
+  },
+  "at_ho_wm_music_lightning_safety_awareness_week_detectin_18f92a": {
+   "sha256": "358365ad2a2efdfb02e9f235c66a7db25fee584b5ca955cb16a85f34127e282c",
+   "cut": "a7483a6a8eb21908cb48d1e02e5b341605603ce88533486c955fc6d267015215",
+   "source_id": "da05c5e160e1359969bb1e47611359f714f4932efb89861731fe12f58fff1ffc",
+   "certified": [
+    42.95,
+    63.504
+   ],
+   "check": "281238e9fd1ad43eb663c3e94a8204108a5ce0c936585198e5382d05ef524be8"
+  },
+  "at_ho_wm_music_lightning_safety_awareness_week_detectin_367db3": {
+   "sha256": "762999abaaddd880884ae5e0b47e61fc3efc8fd1b25c22269e0e5069fb5bf61c",
+   "cut": "2fedfbf471c18b45851fc833a28d70b46d2dad15306b6dfd01d3b5bab8a3608f",
+   "source_id": "b1e99d8e7686153da0a4d3c18afcb1acd489019b70de4757528bf2d4f5143996",
+   "certified": [
+    73.95,
+    94.469
+   ],
+   "check": "4e778ae3b9dbefc3e49522c1b8c6bcc9ab0b8d7cfd1b0094e01f3d943d327058"
+  },
+  "at_ho_wm_music_square_dancing_at_the_gjoa_haven_communi": {
+   "sha256": "27788e8645b93b9e9342d98ca29e387b1ae6582792a7f29a807d965432bb65d3",
+   "cut": "3e9bf6d4aa9b0f6d638e0ae5082439ae66a187a906f8f8d7d09699dac12038d3",
+   "source_id": "52acbfce7d20a818241bcc9b37fd7c7833f9e78b05ebdaf6eaf4744b8825d8a4",
+   "certified": [
+    18.0,
+    24.534000000000002
+   ],
+   "check": "2b00ec123713f0b84459a0288ba9b3a35a6d9af705664a338f140ffcd2398f44"
+  },
+  "at_ho_wm_night_20251106_213507_shengli_night_market_wal": {
+   "sha256": "eceb7edcffcb1426a95f2a6472c5188bef484ba54a906e86151e63490cfeede8",
+   "cut": "679212e4b8bc3e0d91205562eeaa4a545fc7fff2f041875a760d47149ca0ac65",
+   "source_id": "06c36662a78f0e36f0b8e912d2fbbc0fba359c1bac0533872d31c181732800fe",
+   "certified": [
+    9.13,
+    29.64
+   ],
+   "check": "d238a34080a7f986cbae305c6bed1810a015b572f0885955bdb16f1e4f6de1e2"
+  },
+  "at_ho_wm_night_late_night_celebration": {
+   "sha256": "d2dfc573c4962543c9c31eda2db66aa418b7dcb2ac23e95dca63a1b7c3d549e3",
+   "cut": "7edea7480b70d32a4d555758beccae37a07f4303934e94c3a13dc46ddb50313d",
+   "source_id": "a30904e468b9f100557be47ac56223507f9087139fedace6a9a99ed56eee3ce4",
+   "certified": [
+    7.15,
+    31.687
+   ],
+   "check": "2c687a766518e08abfa07c98f73a30df7e69f68521a2935acd40867ecd236741"
+  },
+  "at_ho_wm_night_night_of_the_living_dead_ten_minutes_to_": {
+   "sha256": "372f9e0d0b8772f0ce6cc7863a02ed82dbd0f8e91c1bb877ed68e9e115b95190",
+   "cut": "c00a3975765d4b0fd565aee0a1583b6312e42fe28d5b212056442676298422ee",
+   "source_id": "fe800a9ebe4d7cbb92dbb0c2f1caa7470125f08bcfb3d56981b309d84d678d63",
+   "certified": [
+    3.12,
+    9.812999999999999
+   ],
+   "check": "0f70edb46250fcda934bda049021a25fc5edd550561f8e3fe6bfe020a06cd0d3"
+  },
+  "at_ho_wm_night_shanghai_bund_fireworks_show_20250502_vi": {
+   "sha256": "e3f6336c37eb76c32614a73cb10a939814a7cb63e8ae380cf7ad4922d951aff0",
+   "cut": "2ca8ed7b75a70134e371fc6ed745e629b4614544aca4e52c267b9eacc920bd31",
+   "source_id": "568ca784188c0d072a7b4a6e9fdef024a05707bf00b5e47178343dcb91adf547",
+   "certified": [
+    53.43,
+    73.94000000000001
+   ],
+   "check": "db4b1668ec8b9aa74d8eafd19ef953534354f5b59be7585ff177d98dc0a3fd4f"
+  },
+  "at_ho_wm_night_urban_fox_at_night": {
+   "sha256": "0eb0f2a5ddbcf1ad695569a5078ed720aa8be5ff3f19bd2512d1f7081917d530",
+   "cut": "99536e1df25631a76163abf704872194760b9a0a6bf627d113f06a2b13161acb",
+   "source_id": "0ae4fb019036d6c435b6b2b802dd64c765c447c2ad88597cfb3cabfb23cec714",
+   "certified": [
+    8.03,
+    28.562
+   ],
+   "check": "60aa647ac29e94de3a2cfece92accfc7346884d8671aae7d23717753718fa180"
+  },
+  "at_ho_wm_texture_cascade_de_syratu": {
+   "sha256": "a9d8b3c0c6b5190f75da15cef12828e9c485e5a5d8a07d7a6b44c8d78e640d07",
+   "cut": "29c474f04ab12d37c366c92468658d3e4017c59d42644beb7421d3d239fcd3e2",
+   "source_id": "04306f7e684006eb6d20d044f164030310f5c78abda5c64b49b5028f03ee7fa6",
+   "certified": [
+    10.65,
+    16.14
+   ],
+   "check": "0d2ba09007a779f454e9b32786f9c60a515635ac1a48a23048d757e78f8e4cca"
+  },
+  "at_ho_wm_texture_cascade_du_saint_vincent": {
+   "sha256": "b6fa5892a157219b5799764a33e3ef01bd27a60bd57b9f8adf8f7033767697db",
+   "cut": "8dedb60bdf114f469457b7ee323c8f421634bb1cac1ceec60e0e0306a76114d0",
+   "source_id": "ad2f363448306fc25f542756d2e65f21a2c47b6eb4a01a871b9a2897a98f7b7f",
+   "certified": [
+    35.1,
+    41.614
+   ],
+   "check": "f8cc9fdaa7fb5d6f39aaeb8df478e64ed88b04b3046b2428c0c490fce45019af"
+  },
+  "at_ho_wm_texture_hustadvika_trollkyrkja_lub_2025_07_27_mo": {
+   "sha256": "b3d9c442e9bcebef7ef283ee4a89bfb0bf9d495b36ba74321692a037b5381a81",
+   "cut": "0060c2bae8b8d907a790859607b3d5385aeb6cfeb6c9fb2485d2cd4bbf9c84a6",
+   "source_id": "5b7860b85c0fd61988f87a62ea459dbf2b41eb4b1dc9992076f40c80bdc255df",
+   "certified": [
+    10.75,
+    17.283
+   ],
+   "check": "b63193ae3595c927e048c641c7218c1b200576e3a2d88eba72ef41ceb15fe292"
+  },
+  "at_ho_wm_texture_mravaltskaro_rainbow_hills": {
+   "sha256": "ea3ed544702b81cb729da65288be39117c9a54d4967cc028d12f397f170c2ab7",
+   "cut": "7956e9b03eac9533290e4a6d837d8737f1da6fc9fffbd12363a8b422351c31e6",
+   "source_id": "5ee6eec8adeb5dfbe6c81c742f620a5e30c3e3e919d52c3520159dcadf3b1cac",
+   "certified": [
+    15.09,
+    20.574
+   ],
+   "check": "33b446d2cadc5ca8a84265a9f9a82a5907bbef61981f9a4e037b8a2fd7e0259b"
+  },
+  "at_ho_wm_texture_rain_falling_on_road_gnangarra": {
+   "sha256": "ff4828bd69a7a1fef1b4fd53eff1f3f456a095d20e8fc2c51d35e1a888ce40d7",
+   "cut": "fc1fe9c2ee8f6c0468f98dd984d0c77d6e39fe6f0d49878a4dba317f956d047d",
+   "source_id": "6db495f8f958f1dba7f6db03c86d265461e7130ac0182f812af0e19d9a5405bb",
+   "certified": [
+    9.55,
+    15.062
+   ],
+   "check": "df37cd6f01edfcc1ae5f6667167aff313ee631c8c93378c59e12e2d52771db2b"
+  },
+  "at_hob_epic_kitchens_p26_113": {
+   "sha256": "d30525ec2778a71e89393cc91e44434990f8eed6d15cdbac77f213ad73eddefd",
+   "cut": "7113857af8af1034d4483202b89069201bb0300c734cade3d9dfab281f347302",
+   "source_id": "e9b37289d7e6b563f1738b4abaa566edfedaada7f7e3e703e002547dd1d0755c",
+   "certified": [
+    6.89,
+    13.42
+   ],
+   "check": "936c7d8ec83aa14dc270dd236145fc0cf86d60c6db5315453330f306eef1c85b"
+  },
+  "at_hob_ucf_crimes_normal_videos_927_x264": {
+   "sha256": "0ffdd33e42b25446b962477478b96bdd75c3e5cb68597dfa5e8b4ab8e6246502",
+   "cut": "83f4f56016117cba0386e8c5c9fdff6f6832b157f066d8a3cff25c38f24b1a1a",
+   "source_id": "e1f2b15e1dc26ba9be50d13cc04c8a45cd66c8a61c0172913839d46420d6cdc3",
+   "certified": [
+    5.45,
+    25.933333
+   ],
+   "check": "5239e0e7091432696c32ce5a1645580173c50e4eedea0089131322f9083661c6"
+  },
+  "at_hob_ugc_vlog_vlog_1080p_2394_crf_10_ss_00_t_20_0": {
+   "sha256": "1a179d14831339d7875f029d447643d64fadc57cd6002d4e84b7742e7a76bbc5",
+   "cut": "77e2c6bd0465303e4208d57561381d4f0cd9a5d61e33dc677ccc61872fc76c8e",
+   "source_id": "599961341045d1756f10636bac7c6c320748582766c316857bbde2b913f47445",
+   "certified": [
+    14.5,
+    20.000001
+   ],
+   "check": "28adca7cc3092e341991e419126a2480be67697f8c85e56bb5a3acfea1bdd5a3"
+  },
+  "at_hob_vcd2_7b688897b5bb4eeb7f64b96c72bf5733": {
+   "sha256": "d3003310bbae90c014355bd59bf8d08771ea76a99bb25b0825cdd8560eec10cc",
+   "cut": "d9c1c951e2ef11ef9c8631927b2960d0294041ff2d1125c71f36bbe19b0e48b1",
+   "source_id": "ff010d2b0db3d7eb9cafe63d21b95a537014fc5cd81df717e9fd6fb80c9b98d6",
+   "certified": [
+    1.5,
+    7.0
+   ],
+   "check": "cb79c2f37d4b88d62e05340737bff27512e64bdfdef7a9850ac0360ca19e64e6"
+  },
+  "at_hob_vcd2_fb8462836f87987983f542020df7158c": {
+   "sha256": "0c7c7b1d749a7d561a89e25878656e40775f5551dac0c6a74d65c7322a62fb4a",
+   "cut": "a769ddfde79312548437d413439fec37f643ed23c9948b491e438dec4ab79b03",
+   "source_id": "894c04b0229c79544df1f875342e02a321e312c86958514ca4974f9186fd2163",
+   "certified": [
+    9.5,
+    15.0
+   ],
+   "check": "024aaed5b6d55421f9bc90546889bd55f2ff60c25f7cf85bd6b467b37c3f6b06"
+  },
+  "at_hob_wm_festivals_canada_day_music_festival_2021_vanier_pa": {
+   "sha256": "dbc907c6c8e5a7ed7a992fa9d06e97ee7691f1969a9bd7a8da677fcffd41b03a",
+   "cut": "8cbab778a2796cb2f481d01d3850d39c2f3b81db15dba65e8a3bffc4168aec1e",
+   "source_id": "540b7cee9f44b9a994e3ae48be1c91dc22295e93edf62e5a0e182fe94a8bbac4",
+   "certified": [
+    2.19,
+    7.688
+   ],
+   "check": "4da01157527494a8bd9c22c24c7c436f582eeef11176a80ed341f643107f8569"
+  },
+  "at_hob_wm_festivals_mariachi_azteca_de_praga_festival_ambasa": {
+   "sha256": "ee0e79310fb12ea7ebea1f0677768fe6278a5e3501ac1dafb521db848914fe8a",
+   "cut": "1013a32fe297af7596ebca5e81eb20976903a14589a1ff4dc361827b1bfb0552",
+   "source_id": "25bf4cd6478a651468a9569c5b59815689e3ef622d5784bf55e0c69ce621e8d2",
+   "certified": [
+    3.74,
+    9.25
+   ],
+   "check": "1beae9cd458c796bdbf740b66421409a91b0606fd26a4457437dcc39d8241783"
+  },
+  "at_hob_wm_music_1st_armored_division_band_plays_concert_": {
+   "sha256": "d479dfa0c88d76cdf83665c2332ec5d857324c5e30f5d4e6ccd42cd1e933d90d",
+   "cut": "f664d5ea527fe8ee016b04fc4fbac3b5ebe26036da71774bef77c9b1ce879de2",
+   "source_id": "3d3b2acf22acacbadbef70339b0495346f82ef16fbeb47aa7566678a60a5fa15",
+   "certified": [
+    2.17,
+    8.933
+   ],
+   "check": "1c50c1f56db5bacc84b95e85a5d575fecadeed15dea5d804bc9a4ec572438815"
+  },
+  "at_hob_wm_music_ululation": {
+   "sha256": "043e6fabb5a31f4ad0131eced7e2a0694078129c1a533108b1c3bd87e963c340",
+   "cut": "f181b7a9d22f60ef3239e2ad386d5cd1a6838ccef3b92235a34bf5a70d353659",
+   "source_id": "9d07a5ce4f223c4222476da6547a36f2f13d4f29bbd58b58f12f89ea9171255b",
+   "certified": [
+    2.01,
+    7.507
+   ],
+   "check": "9b267d3b81d65a3e56dd67f0e9ef69f1b6d975e40147fd760e2956e7aea63ab4"
+  },
+  "at_hob_wm_texture_minnehaha_falls_minneapolis": {
+   "sha256": "5d111965c7173a5787a818fa40656e6598cffcb0ed0642f889ff2cf302cab481",
+   "cut": "ed55127d6d269a21be35fa404f0ae15066c39c963283073549b080405037b37a",
+   "source_id": "ce2290e4bcf4afc112ee11db3fd95a8603204584b2b1e06e896203f03eaef4db",
+   "certified": [
+    1.96,
+    7.475
+   ],
+   "check": "114e7a81fd25c62cf5d833f6a502f4690a4179319542d11911b2d6f96299a513"
+  },
+  "ctcdev_Artistic_Concert_1920x1080_25fps": {
+   "sha256": "5c0de5b18ba71d6406391778f338785e893b6e8c5f47c16a6b36821db56862e0",
+   "cut": "a35e55d94b0aa69f4d0d9f32a7b39cf9bbceb7a6df17812236141fa29a76f8f3",
+   "source_id": "e67d56b31c36bee841a8f4b8a7fa1f1de9c3d9dcff46769855ef02aaa994ffca",
+   "check": "92b381c9ca74829ee9a7ec0927a63588c6d5103019e776e8e3e555dc795cea69"
+  },
+  "ctcdev_BoxingPractice_1280x720_5994fps_10bit_420": {
+   "sha256": "62901f2ae0fe5b5b3d03e0d235d6c06f3f37b084c86ce1af2fcfee28ab910885",
+   "cut": "00059bc666e40fb35ebfc226f87c81bc9e3e731a396c27d132dca4f836539485",
+   "source_id": "9627f85d3bb3f008f40da5c16cdcc3fce781ff05ddfdb98f4e0c69d6b68b1acd",
+   "check": "5b39e904a38d197f2250514690603a7868cdda035cdcb3413bda4d632d021ab7"
+  },
+  "ctcdev_Crosswalk_1280x720_5994fps_10bit_420": {
+   "sha256": "62a4645d1e917139f30fc4b86f0f6c05a53e55235250d5bcbd33a5b456ae2fad",
+   "cut": "892ad8140401f819fbf8a0d01d860dd2e9d0e929a78b197f5b62d708fbd679c4",
+   "source_id": "a85ea6eb65e470e229f8580d163f51f43f2c64f106aa643b7a3c078f05f5cef3",
+   "check": "8d4b99b660d898be8441090617ad9e3b651d00a3254e35eb551f5c34a8eaa899"
+  },
+  "ctcdev_MixedCoding_NewsIntroAnchor_1280x720_2997fps": {
+   "sha256": "f56852bec26ba966a6417c2f75f878fe7d45eb36757f681429c7ea3ac0bcc2ee",
+   "cut": "31a872683e5858dff6db04867b323d2f309f0ea3b193bb3d64363d91f4610d7d",
+   "source_id": "6aa42400633348ae9357ba3164d49cea3fbe0403b18c5d97017a3e67a1925f95",
+   "check": "643b08f9c697a33be8db89ea8f48719fccb0b777208ef1b9b9e6f892cc416b97"
+  },
+  "ctcdev_Neon1224_1280x720_2997fps": {
+   "sha256": "080e5f91f2e456672790eaf1c311e2cb4ed9da1026e31cf7280556d8043da4c4",
+   "cut": "6d49b887b6b77ce7c289f160639d292b01e5ce9dc7e0a71b6eb9a4870a996836",
+   "source_id": "b05e0d0803448426bce7f8395e5741a3f93f9f589260c46a42ddd2370591a35f",
+   "check": "3a2086177d5a8ad828afed6e3eeb3f6f2e2122c48a3cd075e2dbb47a8bb63943"
+  },
+  "ctcdev_Noise_Ocean_1920x1080_60fps": {
+   "sha256": "ac2800b0872b1fbce71a8ecd228a842a9b1ce970c8e2566123c22f5680265d23",
+   "cut": "5555cc7169ba9d685a6a9e12d15437d884d90a614e9125f914ba5c59b769237e",
+   "source_id": "abf08c95e31ad2f8ef88c7515a63ab9923dd90d3c68909ed5e7ed8c86c4afe7f",
+   "check": "39f53a53b230c59099cccdc19854cc0ea07a1dd37b4ac58b23c47b63ecd457f0"
+  },
+  "ctcdev_Noise_Soccer_1920x1080_50fps": {
+   "sha256": "7315ea82979ea4ffa5de3034ce6209891132d15310c934ac87a3403b8f6ee0a5",
+   "cut": "1a1ca2641e022234435f37b7d4d966d1216a6b43de709877c43909e81e8318eb",
+   "source_id": "98300eade0547a9b8575d9fe117e2c2088ae4add2f584ac1f4a9bc460baf1197",
+   "check": "b97a7166eb6add97cbe7b49079d9521b3a24ab8c658494636c259284d47dab05"
+  },
+  "ctcdev_PierSeaSide_1280x720_2997fps_10bit_420_v2": {
+   "sha256": "84c7f3cd66284a032ea4173600c18be93cb65d849612baa5589993a1ae27d08a",
+   "cut": "d28e436dc3d651b602c4503a55be0b25ad3f4acc9df77405e4a6205d78dd1a7d",
+   "source_id": "8f5c66992412b770def84c918c7b5744d8305270cd7693ef947e21db78fa8817",
+   "check": "8bb1675302bc4cde6e541b2e5347196d981335175396128bdbdef39cdb164a30"
+  },
+  "ctcdev_RollerCoaster_1280x720p_5994_10bit_420": {
+   "sha256": "7b26572cb55df6201a67fa76e4065d19e9b07ae94102b718b0fd471dd5209348",
+   "cut": "f928102fe1d0a8515b54c29c8f1cf377ba13c8e46717dc0b197622381d59ba37",
+   "source_id": "ecb4f013cf1f651a113057c146c8288aa2f0c7b887fd86598603b0a5ca8f6508",
+   "check": "3851094cdf8deab6399c41c20748c1f9fd3252c158bcf4d69250039d437f394e"
+  },
+  "ctcdev_Shaky_Walk_1920x1080_25fps": {
+   "sha256": "2e5e11ec6545b4a4476d35e5c647cad4e6726b9fb94abb1dd347006de6c03d2c",
+   "cut": "46f5dd97e75eeaf20e4c82f785500aef36b7eff793db9a084b28fba15a237105",
+   "source_id": "90d803f87ae496bc4a958e1f156ce5fc55a969921bf1c333f991d5c6c7259580",
+   "check": "bb926a0176ae8fed08e8078f2127c864262c98bd5aae2d94092c58a415cd2874"
+  },
+  "ctcdev_SparksElevator_480x270p_5994_10bit": {
+   "sha256": "04b16f04d864cb307ba77f666f9dd54cb0972c30f25b41b45322603fd49da700",
+   "cut": "256e7431d3904456f00f1a83bc40671c4f189721beec6b7067077066d080b89a",
+   "source_id": "cd1f0fc0a61c67cbcf02fdb33887e9a8a92474d6030560fad415e84df5f05b39",
+   "check": "9ab2181da36ea300386ac2cd5b45cca8279d09ce9b02c015aa10ac3cd68077ed"
+  },
+  "vc1k_android_indoor_fastmotion_goodlight_720x1280_30_3683766437": {
+   "sha256": "94d0faedf57ea5784049019b244b9266217b9375964c638b309dd29d632c9a68",
+   "cut": "bfc4cb33955bafd7704299239401a4290c5feac04c9698e76636eda3d10a4b4a",
+   "source_id": "de37f9d06c09d0e116e4ebad6389d6c73484e9e73698fdbbdf84abc57e942f05",
+   "certified": [
+    2.0,
+    16.798876999999997
+   ],
+   "check": "b60e30f869c660b098b3344117f05d29f3ade5c95867f2a74592ac19d3611e03"
+  },
+  "vc1k_android_indoor_fastmotion_goodlight_720x1280_30_3683979564": {
+   "sha256": "95e7a05682f2dde87808b58c4830045f53c6bfe3c7451dcac97abf22b252cb83",
+   "cut": "21fbcb0a6f55ecfc9cc358b944ef8237ed10ef8319c8c084c8829f5f86668ed8",
+   "source_id": "1930648b3c797a5ac61c4b8aa6e5c760b278ffa3ea41204af77a864322a4b62b",
+   "certified": [
+    2.0,
+    17.493066000000002
+   ],
+   "check": "7aa100caa47d8f318304aa3e83bf26e01795af0406d3e54348bf5be4ba3ab9c5"
+  },
+  "vc1k_android_indoor_fastmotion_goodlight_720x1280_30_3685120538": {
+   "sha256": "1b37ed5edd76fcfb386a16da79314337a233ab4c2934025b7ee10c1d46190022",
+   "cut": "603d0f64176e720e7593e69c92d823e1fb1fd8325371f2f0f4bbbf3c4608fa04",
+   "source_id": "29b5de7fbbb25648f6be563ba676785ce48532ac94fb481227e1a644acd68491",
+   "certified": [
+    2.0,
+    18.459311000000003
+   ],
+   "check": "f14f29c3fe9438815b1d44943a8a41b7a8ec6c915efea56f6f0ead5c74650708"
+  },
+  "vc1k_android_indoor_fastmotion_mediumlight_720x1280_30_3685067955": {
+   "sha256": "4809dd468c69aa73d64e8441b5fdd33499dea70473000480df9f90986abd03fe",
+   "cut": "3548b123914457cf8158202007af6c7dbfcffb0366bc9eb7431ae77614839dc7",
+   "source_id": "f9bb2b38ffe2afffe943379e1658212262b4d634c328b7ef5a1dc491615445f5",
+   "certified": [
+    2.0,
+    16.197777
+   ],
+   "check": "a93bb51427f9637452d744eec1be42e99f9e1da000e5676c439cbf05adfaedd1"
+  },
+  "vc1k_android_indoor_fastmotion_mediumlight_720x1280_30_3685120487": {
+   "sha256": "3b3fbe1b5b64bbc7321a42e4e404eeb54082c6c3fe888b7bc19d2dcdd217a8c5",
+   "cut": "72bc830608fd6f57a38e4f9b1ff4fe7949ce86f023a89464a4df9ca5ac2d7b66",
+   "source_id": "8ce2c550c1db984af55ae828f31daf381df853bfbecf2c285323a997f29f7864",
+   "certified": [
+    2.0,
+    17.305034
+   ],
+   "check": "b268cf11797e3bde918a6ff3c009980897a256a92dd62376e437199dc86af1cd"
+  },
+  "vc1k_android_indoor_fastmotion_mediumlight_720x1280_30_3685145437": {
+   "sha256": "ce3037a47b4953c1b8277dd56f399fa5bb2a881a3ae0b6124940c39b0c24b53d",
+   "cut": "587bbc22ae51b84d385868d0dc582af2bcfc46ba5bf1d538fdbf69eb2527e22c",
+   "source_id": "a034663b1e24cac93e0a66bf958f658323d548a67bd2532b00fdcb5df1e7c4f5",
+   "certified": [
+    2.0,
+    19.239766
+   ],
+   "check": "fcfe21332a6f41fcf16b4556333193aa9cde89b956c69cb489891e5fd323f2d8"
+  },
+  "vc1k_android_indoor_mediummotion_goodlight_1280x720_30_3687971797": {
+   "sha256": "c7197b31c3971d489311cfd69923a57a53d778f882270f7f8271f8e8b2ee4356",
+   "cut": "4fd3c2a3634e64236e4bcf7b9e922a5149e356d3b131254601650c49e49123f7",
+   "source_id": "f19d3be1f8a0a33b428d57d8bcaf0f44fc40382949523f7a308fd1c4c4b6ff9e",
+   "certified": [
+    2.0,
+    19.585022000000002
+   ],
+   "check": "422e421be1ef34538ebe8be66efa60fddd42668124030d368a591aa0de28881b"
+  },
+  "vc1k_android_indoor_mediummotion_goodlight_720x1280_24_3687663257": {
+   "sha256": "2063d2d035bb2740b4baab01f5f829566e2381704791e076cad31d9242bddf39",
+   "cut": "6651a269ef5d8310cce8e105e7d5f368f80c14f3d18524b5dc6af8f821433f0a",
+   "source_id": "78294a3d862d50845c166a24287936fd685582a905cac6dab419e700566a4fe8",
+   "certified": [
+    2.0,
+    20.091177999999996
+   ],
+   "check": "670f5ce5beaba7eed6cab0758ae9d6b9f0028bd01f1d3a5e9e706eb12d4645b1"
+  },
+  "vc1k_android_indoor_mediummotion_goodlight_720x1280_30_3687156555": {
+   "sha256": "e47284680d72f017e8ece4fc2a4155546b037ab8b611e4f1fc720c567ce3cb6d",
+   "cut": "b87b201f70857c098e9d87c76fbb931f79317ec5f0b74f207a9d266b514abb2c",
+   "source_id": "69ce1deea0ba405f9bc3d4f15f1f769ffb9cbf9e1caa0af48d634d8c057d68a7",
+   "certified": [
+    2.0,
+    19.455367000000003
+   ],
+   "check": "6fdb65159fe96fa9f33375358156e269550848676ffbb7c95411dcf930603761"
+  },
+  "vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3685145444": {
+   "sha256": "f0d7ddb3ac19e6c4185ebb67c2025e1b0f81e9ff27dbae17c2a1f21cf80adfe7",
+   "cut": "54c948f6764ab1df5aeb2606ffb5c9ae45a91c2d34e2780669c0afb4e025505e",
+   "source_id": "a4d7ca72e6a73834d37208f82ccfda50c9f93550e1d78bbce05cbdf49f086987",
+   "certified": [
+    2.0,
+    15.494734
+   ],
+   "check": "676b61fe51698b765e914acdfe52ae4d192ae5c7dbea3539b2b4ecd777ecd62d"
+  },
+  "vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3687403063": {
+   "sha256": "824078e51a7e96390570a3ea0656bdb53960c3316540427f0a6a98ba51f63e48",
+   "cut": "1e9f6f520717e09a8529afbaed6ab5e98a96071529f2a275496595326d790726",
+   "source_id": "9a3dcd6c9cfa85b24a3ce30874d9292bc6cbe06a828bd80b735a16cb1bfa78bc",
+   "certified": [
+    2.0,
+    18.101899
+   ],
+   "check": "40fd2303fe6673c75cf76fac8bb4f4c653a4d7e05163e2e9febca7ddf130da5c"
+  },
+  "vc1k_android_indoor_mediummotion_mediumlight_1280x720_25_3687971794": {
+   "sha256": "a4d980812c395b7943e8a445226bb246359fd1177bc57e9928133960301bbd41",
+   "cut": "c7453774984727f0dded20ecf1586237f5e354dd23cbf538ce46924d538a2679",
+   "source_id": "4ab933975708d0445f8d722771157318c88177003e6a37fdc18cab9a6a3c1684",
+   "certified": [
+    2.0,
+    18.657589
+   ],
+   "check": "f28417094914f4fff59cd3c4ceea7158247ebd92bd1c63fabda203d70d972900"
+  },
+  "vc1k_android_indoor_mediummotion_mediumlight_720x1280_30_3684826403": {
+   "sha256": "69779c0174220b6a20dfb5d39cedab604aedbfa5e3ac1330a3fa5a8bd537e729",
+   "cut": "c3d653d4b2bc604ae9802b77ebf47c0384e499e7d37ec36e1300abcf98720177",
+   "source_id": "97fe33556174693b6f7795a711bb146ce7dfc014cf42cd1f0ce70d7a68d96c6e",
+   "certified": [
+    2.0,
+    19.984988000000005
+   ],
+   "check": "3525259d2e51d054210061ba712595eb8c3b1e8b1049b13deedc9747f6d30314"
+  },
+  "vc1k_android_indoor_mediummotion_mediumlight_720x1280_30_3688602072": {
+   "sha256": "10cf40e2670f68b6670bf84c38d9c7eb003a7645023faa5f23d93f9d0f54a052",
+   "cut": "4fdb367cf0411f8ffc23c792293a65027f42e04d894d5346df2a58facbe3423a",
+   "source_id": "21cd8d5684ff0279e2680be4fdfb64881a65726adf2644552d1494591932492e",
+   "certified": [
+    2.0,
+    16.48189
+   ],
+   "check": "88fd7274cf7c2d5b949977176beae6208bb04f1ca8e4b22e602ab3bfe10bf5ee"
+  },
+  "vc1k_android_indoor_slowmotion_darklight_1280x720_30_3689905292": {
+   "sha256": "38e13a375ec95c0469136c305411cfae694d8026d900e5a026087e0ee133bd60",
+   "cut": "0a779ec51e9de7e72d2372c00447c02c8d9c6b905277bb1302d5e13f89e24fd6",
+   "source_id": "f917d3a0b34b932bf3476f0c413a5e62e45a9c5a4893c68352e4e2bbb8d3bfa3",
+   "certified": [
+    2.0,
+    16.647444999999998
+   ],
+   "check": "22c4e924775bca20dfda2ae933c757ec1a0092cd9e5dded6881bdc5dd6c831b8"
+  },
+  "vc1k_android_indoor_slowmotion_darklight_720x1280_30_3685263465": {
+   "sha256": "b6918259910b917e187ab3698f9e8c152071e835ef9f68135cfe638fe5d42cb8",
+   "cut": "095b5c3ea4793eb73dbefdeeac9f437e002d3fc0a55bf18a184dfb92501aceb6",
+   "source_id": "b6baed14fa2f193d415946f4d8df101867a5466a78a6e337ee02b17e20d58476",
+   "certified": [
+    2.0,
+    20.235444000000005
+   ],
+   "check": "51a9226227e91ab60df7679bf85be88ab27c7e11eece178e813b244b801d6766"
+  },
+  "vc1k_android_indoor_slowmotion_goodlight_1280x720_30_3687403051": {
+   "sha256": "9710b6c3f954fda48130fdc0a2693998502f2602e7e3e39f3dfd5e8a42d56b35",
+   "cut": "c6634bfa231cb36d61512c1e434e26dac6678e0784ac67cf1a9a9006db581f7f",
+   "source_id": "b76c94e55761a016f82fa384c640368353915c2628c3c35ad5bdc471ba9c9e09",
+   "certified": [
+    2.0,
+    20.700856
+   ],
+   "check": "1ab808b4548b2afe89c76d262f33f5dbf3fad5aca85cf9c5089299d0972443ee"
+  },
+  "vc1k_android_indoor_slowmotion_goodlight_720x1280_30_3684123117": {
+   "sha256": "b221bf048716bf17b78e617611be3c26ce9fe9fa8aff4baf22acad16eaeca7f9",
+   "cut": "bf58c375c19686ff32f72421f19825628bf60e6f746eb9af9d0935e9ff3e22e2",
+   "source_id": "1cd7748a1266831da4f89e072a637a82f4e9a17479a93e04d5e0e0c88806be05",
+   "certified": [
+    2.0,
+    18.674455
+   ],
+   "check": "e4e339a1f632c38ad305d0c292995249c72c685d42873c55236d609030664886"
+  },
+  "vc1k_android_indoor_slowmotion_goodlight_720x1280_30_3686879603": {
+   "sha256": "f9816c1b78d332fdf75658402cd457d6962f06bd614e3a49c29f67fcb097867d",
+   "cut": "bc39f95588fd61a6834d209b22247a64111aed31da27983c72f502777f5b9280",
+   "source_id": "aab4457222bc47099fe021fcbd0634120eb35c6a9db2755aa66c1a85df24a751",
+   "certified": [
+    2.0,
+    16.300031999999998
+   ],
+   "check": "ced2902ddf3ea90be7265a3cf26545dddc584cdf248daaa1cbb2e571e6fb7ac8"
+  },
+  "vc1k_android_indoor_slowmotion_lowlight_720x1280_30_3683766450": {
+   "sha256": "a2e627c3705025bac3448f10e04cb9d1b37de2c162a6c8680719766e1391c53f",
+   "cut": "791a64d5fe6e3fa8a7fc5775876617523c799cd30dca9ad3b9f2afaf2f994250",
+   "source_id": "422c122a0b5ed30608a92aa711a1670cef13281b5c3ffab26b83293699620467",
+   "certified": [
+    2.0,
+    17.663844
+   ],
+   "check": "30ade4cbcd7e4cac4192af7d7b92c3fb113a75ef8f9a9966694c25cecfbe3a8d"
+  },
+  "vc1k_android_indoor_slowmotion_lowlight_720x1280_30_3685067945": {
+   "sha256": "da288b65c4c4ac8df3fa37240bc932a75464ed4b4abd5ac5d393c25ffa06d659",
+   "cut": "b643fd25e7f9c7727f12aefe11b907a25f4c7d31efbe5565ad19445142c89acb",
+   "source_id": "ce0b3608229b389c4b369cb35e2a1b7b71ad6959959c9431c808a1b26d4d188c",
+   "certified": [
+    2.0,
+    18.39551
+   ],
+   "check": "4671ddcb0e0467c1d578bc7152cd29c0880b041c409952b6ef9f64a13945b206"
+  },
+  "vc1k_android_indoor_slowmotion_lowlight_720x1280_30_3685145382": {
+   "sha256": "570beae7d2da6bf1d7b109e534c42b6ad257e2092996c12eb572115d570c7f5b",
+   "cut": "1591640aa4f2a045f488399b711bda97dc2be6863a5e5a2ad37a8107efd76146",
+   "source_id": "4d8f0bae8495e6d59862afd895cce1c78f7ec79af60c5d6e25b642f695716731",
+   "certified": [
+    2.0,
+    19.335512
+   ],
+   "check": "ac37667594ef6221d859f445c93407795735a473b2d01bf50c4c35c02047a345"
+  },
+  "vc1k_android_indoor_slowmotion_lowlight_720x1280_30_3685591375": {
+   "sha256": "3ea20a9aa8becba11c86b80d97da7a70fb694e455a418beb6958912ab8876e17",
+   "cut": "cbbb879116ed71abb0eeb856533495ebec4aaf2529dc3eb956b8c02f7a5918ac",
+   "source_id": "72356ced9901cab2bcd3ff9a026b25567604f381127880aeb963866c108fe1de",
+   "certified": [
+    2.0,
+    18.641833000000002
+   ],
+   "check": "58aed3214307f92fc6db0675197e003f082c3b904e24f3bd46ad4cf1fdabda5f"
+  },
+  "vc1k_android_indoor_slowmotion_lowlight_720x1280_30_3686879619": {
+   "sha256": "8f054b294234cfcf39ae2ba784c898e5d5ea308c4c67628d656f58deffa2c15e",
+   "cut": "931b6211f9d6a92e32d6aef42721bd4d3663c5f2ab3b0e242c8d8df5fc3b44e0",
+   "source_id": "29e5dc277de2b0c8717afcb2e9b077a83a39983f4d1a22df4e2ea650f76df928",
+   "certified": [
+    2.0,
+    17.719778
+   ],
+   "check": "c36318f77dbe7a2856e25d83ac77ff44d177803989e1072b40e3a69a6f6fad55"
+  },
+  "vc1k_android_indoor_slowmotion_mediumlight_1280x720_30_3688719062": {
+   "sha256": "c94e8538a4c149da0c60bf28e78e7df52d5a87fc8ab8f4ac5f188c8f145376f3",
+   "cut": "a1caf42bb41125b08b306bd0b1690d3f1aff627ed01b8ef0f5741ee156e82836",
+   "source_id": "73ec184e4449368e0764eaa9ace94239d3ee8d0d5986d0f0e338874ccb596547",
+   "certified": [
+    2.0,
+    17.127023
+   ],
+   "check": "7184db626a9482083be0182262554a4d4ff33f2e6d70d9a3de3bce37766425e8"
+  },
+  "vc1k_android_indoor_slowmotion_mediumlight_720x1280_30_3685120507": {
+   "sha256": "5518a11f379a1984728b970359f05792b8a64500d7c985df84a33db731c85c5e",
+   "cut": "7a6071a4f8e705cb6d3fecdc0b85183c98cf7547c539b44099af6ac5f6c0f61a",
+   "source_id": "2526e8befa8c7b6852c38ffa6a5b061b6c6b3b959907037a12a0d067e4a4abd2",
+   "certified": [
+    2.0,
+    19.694243999999998
+   ],
+   "check": "a5812c1e3fb5de2397ecc2df1b4b9b852a1398742e306a2ec03b67d3aaaa7a6f"
+  },
+  "vc1k_android_indoor_slowmotion_mediumlight_720x1280_30_3685145412": {
+   "sha256": "ff27320aaefcabbba3a3a4e983b50ded9bd081fb8fdb877ea77bdbac329591d3",
+   "cut": "55b65a06b3ac41b03e60955c52121820dd46e4fe31ebe933c3e9e396e75a1c48",
+   "source_id": "1d5cb2d29676334c89838e48ea335aa8447a07eafa3f985aeca41e1400be6199",
+   "certified": [
+    2.0,
+    16.929899999999996
+   ],
+   "check": "332d67d692aac13486e2275e42027522f138463e1582048c62520f8b637e97ce"
+  },
+  "vc1k_android_outdoor_fastmotion_goodlight_1280x720_30_3689555593": {
+   "sha256": "f17c6f63c337f1eb54d9bc3971691455c58f4629571be4f98a8a803d31545b58",
+   "cut": "2d5d4fbb5c9a357121b2e8ab99568c76eeaebc9e051ae2102d6e4fdc1b11bda0",
+   "source_id": "7db46cea366bc3b58ead1f33985b49b8451bb730014e717154f3edce50c7b399",
+   "certified": [
+    2.0,
+    19.299733000000003
+   ],
+   "check": "450fd995a28cf767b6e343f8bf73186ddbce07ee05c8901fcefd8fec27d964b1"
+  },
+  "vc1k_android_outdoor_fastmotion_goodlight_720x1280_30_3688089384": {
+   "sha256": "320641116abab4aae2270add2bd4151a698ac03083fad0e6be5d0178ddbf97dd",
+   "cut": "3e4cdfab4e1bc55765a19d47ef0acd99c2e2ebb7a29c783fe57a58aba998923f",
+   "source_id": "9472d46cf2dfaa2c8552c8883e8d2c8bde2d5e74072d8aa41264fd7d49b2b496",
+   "certified": [
+    2.0,
+    18.078856000000002
+   ],
+   "check": "93e969c6d54c6eacd3c930a8685fb6311b4129204a2577db460b3a3a7c2efff2"
+  },
+  "vc1k_android_outdoor_fastmotion_goodlight_720x1280_30_3688382636": {
+   "sha256": "9a495af26038922e7cfaced03cef72492037732f8f630893b0685144a8c98c3e",
+   "cut": "cacbfcfe2c3ab26a59a352e99e2528cc3c356893c7ec8aaa9374c1dcc5fbf6b9",
+   "source_id": "1bed2666a0ecf8b5979a92529ba5692e8bc6a32d9a55ce6f2427afe98361aa40",
+   "certified": [
+    2.0,
+    16.814678
+   ],
+   "check": "e5a6325e22fb7ef236c93f98ba17f114b006ca630025bf698b9fb3b0c0a3b4cc"
+  },
+  "vc1k_android_outdoor_mediummotion_goodlight_1280x720_30_3687971800": {
+   "sha256": "e9dedab2742da9d8877b934412c741a7d7bc4898f297910fca1eba0409e9b705",
+   "cut": "6bbb37c5bfb2024391753e3a058b0d9ff529696766d2ec2bf5da2098db4fe8dc",
+   "source_id": "45a1ca33b8fbb245f773b5073be183395ba899e97950a348ef1540d4c818d46f",
+   "certified": [
+    2.0,
+    20.517622
+   ],
+   "check": "9a5e4088cca3d07812f669af16761b220b8e2a541b4d35df20c9d48f3c950330"
+  },
+  "vc1k_android_outdoor_mediummotion_goodlight_720x1280_30_3685120591": {
+   "sha256": "7b0505c888d2ae45217cc82eecb1a3c581b58645b1d1c778bd05d84cadbd4733",
+   "cut": "7eff3704e858d08bff439502cefd7b97c93a70933f31ec99b1fae5b6c1169bdf",
+   "source_id": "c122aa5043fecdfdee6e4fbd871dfddecb33c3942c61bacf59ccd35666329e5d",
+   "certified": [
+    2.0,
+    18.040867
+   ],
+   "check": "5f32311b89d67372f42c729d9001871369d3355b5bcf3fe265d698b38d3221e0"
+  },
+  "vc1k_android_outdoor_mediummotion_goodlight_720x1280_30_3686945131": {
+   "sha256": "38124da2c0075242a49c4c4c1d6e63ecb02d3860e74a2b1954080ce7f244f65f",
+   "cut": "eba70cfab69a0c1fd3c826192a12b9810e92085d12607e15469a955dcaf3816f",
+   "source_id": "c998c619d2413fe4448300984fd62205c5e557c7d61de12806651eb3c576e63f",
+   "certified": [
+    2.0,
+    19.672644
+   ],
+   "check": "4ab2a94aef0531114bf562a3fd9b0978531f69358fa8d23d525452c9654be795"
+  },
+  "vc1k_android_outdoor_slowmotion_goodlight_1280x720_30_3689555589": {
+   "sha256": "7775c21381ce9dfc9530948c6ff65c74ba8de2515c75d5ac3a7622abc13d99f2",
+   "cut": "74d0fb99037b0f838646e6839830b12f249026fe304df0105893446f90690d42",
+   "source_id": "fafb823833171a385e1beddc17588a9c756ff6037b9e0e94f498d5e3f0efab65",
+   "certified": [
+    2.0,
+    19.199133000000003
+   ],
+   "check": "0b26a9e6f25d8f1a4ffe78f59370f18a433e628a8402de426106a96486dbc5e9"
+  },
+  "vc1k_android_outdoor_slowmotion_goodlight_720x1280_30_3684826395": {
+   "sha256": "de6bd8ce464134d7a6569ee6503200fec0c4edd1a964db876852130c8fc35ef9",
+   "cut": "095a11fca55359c85e42570bcf56c3827a7172c72780d4dc803f5dbdfaa700fb",
+   "source_id": "705f26da25aeec4b4c94f6e389a5f2a0404b131ee9f9c8f64a3efe55099ee053",
+   "certified": [
+    2.0,
+    19.618255
+   ],
+   "check": "fa806e01522e08ee3d5aed2a9c96bbdf543618dfd90779d62349803828e44852"
+  },
+  "vc1k_android_outdoor_slowmotion_goodlight_720x1280_30_3685145396": {
+   "sha256": "cddf51ad7d8be493ed7194f1a0f383e98abf148baa3d09f1b05472254bcd9b93",
+   "cut": "3f73168fc361e52e95ef18c256c383bc8bd7979561ad6b00d2f45bc90e030643",
+   "source_id": "5b15ae5ab64077c5f3c0aacb3de6d0330b44d10e90f658731025eba26f891ada",
+   "certified": [
+    2.0,
+    16.231856
+   ],
+   "check": "aad5654df958c802822db379cba7b023f0082742e2a0ae73787ca09aa2e12b0f"
+  },
+  "vc1k_android_outdoor_slowmotion_mediumlight_720x1280_30_3683570027": {
+   "sha256": "9f769c1162989f23de212ddc61e9b7c9dcb8e63d319b385172ef58e809b61f96",
+   "cut": "b6f41a8e70573edcf6ce4fa49dd2fa6dbb1a543d0a69639674f8b0f51b4958b7",
+   "source_id": "385a55207fb0a989920c21b43c8cff955baf4e320e0dbfae9d3e7db5c818721d",
+   "certified": [
+    2.0,
+    17.421533
+   ],
+   "check": "780a540285ec76ca46ccf7ce580351fbb8afe73f613d4e3001ee6d407614a34d"
+  },
+  "vc1k_android_outdoor_slowmotion_mediumlight_720x1280_30_3684302398": {
+   "sha256": "9f3ee1a2ac2db99445e9f98bba1b1f26f9037d1d1d3fea9894d3ef8e7a87af6d",
+   "cut": "22064800e8f434f8fd75e2ff903e0b038439584c9d5e0e0add3656b168dd1aa1",
+   "source_id": "12a3005590903ccf5a05cf2ff36e6af8665412877a88f8ac6a7b739da427def8",
+   "certified": [
+    2.0,
+    20.717488999999997
+   ],
+   "check": "af10f1279da5794204c1217f4715340c74afdaf1a0f39961e8c2b7534989ba84"
+  },
+  "vc1k_android_outdoor_slowmotion_mediumlight_720x1280_30_3684302399": {
+   "sha256": "8bdc41811821338f210268bc26bcf9e738cda345211bb2cfa27852e739e1ca06",
+   "cut": "f45d24a0107361e46bc83174437b0db7f5364e25e7c3270e453a08ce7ae28b39",
+   "source_id": "3124d030696cf018a1be4920b58eebb60001113e027e8dab93bef0b0a0bb4deb",
+   "certified": [
+    2.0,
+    18.787289
+   ],
+   "check": "f075a9c2cc516c3f112ea6dc06bddcb49896cffca2bdf945242d129c5ccbf808"
+  },
+  "vc1k_android_outdoor_slowmotion_mediumlight_720x1280_30_3685145423": {
+   "sha256": "981802fa6d8735f380b2966cc8e39420a1efaab929856bf7580116f6c460d3f7",
+   "cut": "6a3cc071e7656bc94d2ba21fd2728c041ec6d47c884a5160c31c281329c6a17a",
+   "source_id": "447a5b34a2f998c024cd2b8b2d14267c4d5164af48822a8d880c627c29f43389",
+   "certified": [
+    2.0,
+    17.163165999999997
+   ],
+   "check": "abe025fc3365a0cfb1b714cd593fd18153b2844441619dd39d71e6da1b0e5488"
+  },
+  "vc1k_ios_indoor_fastmotion_goodlight_720x1280_30_3685586877": {
+   "sha256": "0a7063e48c727adbcf8b46ad622888f59ef93dcbc10dc378677dd1c68e883689",
+   "cut": "ee54c2d732dc2a30ed12396c9f2a3a93987f6826173281d4f7b6563fdc811656",
+   "source_id": "92ffef791b4fcc9a374936d8429568111bb3e3e72149f94f34a4aaf25ed2b4e0",
+   "certified": [
+    2.0,
+    19.335001
+   ],
+   "check": "e52f7fccb31afe17b412c7568dbee01f75f8155270323262e3d0bf56703a6cae"
+  },
+  "vc1k_ios_indoor_fastmotion_goodlight_720x1280_30_3686879059": {
+   "sha256": "6ac576e8fdc75b02687bff80ffb110bf420a1104833d34a8aa5edb7b0259e901",
+   "cut": "acc91ddf05547a60187ef21389162b849775d69c61c4f1517ef8c2dcee41c1f1",
+   "source_id": "cc90215c9f87a4372489afa3bfb926661aa1f2fcecce53609831508965369c93",
+   "certified": [
+    2.0,
+    17.833333
+   ],
+   "check": "4a44cc3f58a5106a5be8798d96eb09d70416bdf63a2f833cfb6abfcf70550137"
+  },
+  "vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3685486323": {
+   "sha256": "176c2541035624fc8ba6e26c593ca6abbfb3283982d7664596df907711a1a0e8",
+   "cut": "4079d21f2e5af7ce251c07fb7596ba20662b4018cfc61d340348f6a8ed95ab40",
+   "source_id": "6e3f86d02c7feb72bb41bd6dde59c208767557b9a5ed47ab31d1e81de18a7c5f",
+   "certified": [
+    2.0,
+    18.335001
+   ],
+   "check": "8d08c5616e1ca8280aa3e99375c0f3de63b3dd94cee2de5831b8a60ca99fd5e7"
+  },
+  "vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3686558234": {
+   "sha256": "c7023d99b49072c95f7c0cd53c462424485bcbadb5605bef5622bded92e2145a",
+   "cut": "b38897b6b6b01d53486770c3140348b799c4226208a6006a9e28ce22c1b2d7bf",
+   "source_id": "5db928a6f54460c3c2280b63787e26120e64a99253b7992f2d545dc1cce3cad0",
+   "certified": [
+    2.0,
+    17.418333000000004
+   ],
+   "check": "783f39acb134ba24a69217dff0956aaf08c3cdda600b0f4367d100c00727104c"
+  },
+  "vc1k_ios_indoor_mediummotion_goodlight_720x1280_30_3683961732": {
+   "sha256": "0c1884fffe2384a020ec218e62904fed7d5d84f44ead376bb066e0053c826aab",
+   "cut": "79cb3e4bfeef367eb413804302372a5c786ecd172f5004d1048ba32eef586adf",
+   "source_id": "6f673bc4b59731a7f0549eac6b4e6d8e1264ce6bfe1b25a2fe77fb103d4772be",
+   "certified": [
+    2.0,
+    16.768333
+   ],
+   "check": "4dc98b412ac5bce71af9ca0b63a62915e2c5c74b8460cf2d8eeb72d09936e495"
+  },
+  "vc1k_ios_indoor_mediummotion_goodlight_720x1280_30_3685195038": {
+   "sha256": "70a6b94ffcc210b23edcaf1aec01c4c32d1adc6bd73f7674bea185ad70aef43b",
+   "cut": "b3e18d6935f439411e703b7c4ee1cceda8d65e6c0601b736f19428297b6aa8e8",
+   "source_id": "33ac90aca7980fa020c148592f42a9dae9cdb91513e89c540935fb59a156b85a",
+   "certified": [
+    2.0,
+    19.201666
+   ],
+   "check": "dc6b351da726a7a3ac86e77a6c88c045dcfdcefaed563acc8240433084c1625a"
+  },
+  "vc1k_ios_indoor_mediummotion_mediumlight_1280x720_30_3686709651": {
+   "sha256": "927c5092f58f180cee4d4df1a591653b5e66d3c9d255f58e9c78b5d83e5e0c5f",
+   "cut": "88a93704c3df0085ed63820377f815c0bef6eedf251eafbbf2f004ae1e991735",
+   "source_id": "ed46623c7404504196507f8f3d19e29c31e47452a7ce4689a6d0300268340f1c",
+   "certified": [
+    2.0,
+    19.868333000000003
+   ],
+   "check": "a24396fb09adaef9d63ff5bc8ceae883b063d7d182ee528994934cc1c149cff1"
+  },
+  "vc1k_ios_indoor_mediummotion_mediumlight_720x1280_30_3685144676": {
+   "sha256": "1dcbf1395b8fdc94f36dd3bd77f815665a9bdb636886b49161058a2d8ef7eddb",
+   "cut": "1da6f1ea6fa2ed304b4ab7ae38f5de7961343176a16f38f0271a5557f2d9611a",
+   "source_id": "fb3d8d756587036a2d7840c8363b6701936e270e5ea1ecb2a9a9087cbb5dc210",
+   "certified": [
+    2.0,
+    6.233333
+   ],
+   "check": "187b80fff1082b654cf6cb83ddbc2b83dcd33350a61b8da67099d0ff32d53905"
+  },
+  "vc1k_ios_indoor_slowmotion_goodlight_1280x720_30_3683837801": {
+   "sha256": "b8295d3cb975a8ca3b36c209011b23297f2b64fcaf3ebe267d8b7dbf92a41ab4",
+   "cut": "660789ccf647cc0f97d7ed39cade12da2264ffc9e0aa65e4e0355d859b52a94c",
+   "source_id": "2be539bbfca3b727de96c8a5a5baecdd29b013ee5a06ed5856b64607bfe897ae",
+   "certified": [
+    2.0,
+    18.268333
+   ],
+   "check": "5460f79683b769fbd879050d6e303b2c07783bca5e2f0aa1f9ac2b96855f3f5e"
+  },
+  "vc1k_ios_indoor_slowmotion_goodlight_720x1280_30_3685586871": {
+   "sha256": "f4144c62348b393a9cd1b37b9b2159c5caf016f3d0303a84ab11f9d25ed27f53",
+   "cut": "0e3885f23f1baad1bf2aae15196002ac8a0056395eff3cf5fa3838ed34dcbf79",
+   "source_id": "337981fa38e385942231245d51a6a19b19b50aa95f88afff6d59a3d69353efc4",
+   "certified": [
+    2.0,
+    18.201666
+   ],
+   "check": "5b1508c9904867622c4269e0f678b2ae2500be285f4d3eb9fd546f8acb09bad5"
+  },
+  "vc1k_ios_indoor_slowmotion_mediumlight_1280x720_30_3687390487": {
+   "sha256": "97bca794fc71018ef9a6cc61ed6651ed4a15dfc9df460f0271cf537bf6059985",
+   "cut": "2f0c59df5ab16e8450f1b0dd532b0863624c3b1877c8b93d109574e5e6e6efd9",
+   "source_id": "9c9ed29459efac73a223290d9bb4bf39bad1b236e086f6a5d31c39c54b2ef609",
+   "certified": [
+    2.0,
+    20.368333000000003
+   ],
+   "check": "bb0fbf2eb618e4833254282d48b2aa0b2d1de182edca13d41071868eaa087d2f"
+  },
+  "vc1k_ios_indoor_slowmotion_mediumlight_720x1280_30_3685120560": {
+   "sha256": "e5e73a2e3fc7cf495b020b94280cab4c3c2234c7d416ae01dac4dfa14ebf0b5f",
+   "cut": "6c016630be0e9e7fbcef1a6a36d8f99dd893c01a517c6e60b4e2220c0791be4e",
+   "source_id": "99875824a0d8dfd38ba88238c0219e13faa87d4977c7c4f552ee0a84771678e6",
+   "certified": [
+    2.0,
+    19.801665999999997
+   ],
+   "check": "090a4e097b3652230109b13678de7b510101ca8b133585a3fb3d29492aa772ee"
+  },
+  "vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3685067067": {
+   "sha256": "75aab4747d8a6fae90f842c805222e4aec3fe0955fed937a6592cd6bba6e314f",
+   "cut": "02ba4dce297aa4825072c19084456d3d4fb6f3d23c42a5af06561e190d519772",
+   "source_id": "44e0b42bfddde8f57519fa60586eb5752842e18d0ce5d69126e968f2fbce0e27",
+   "certified": [
+    2.0,
+    17.301665999999997
+   ],
+   "check": "d8678bed89196726b6ce3b9c5017c6b2f9caa7ac23d7f925fd1d77a2f0f981de"
+  },
+  "vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3685144674": {
+   "sha256": "7b7771b19b7379691d3648bc1a093d8a474706838c029ddf6b9d7a7e5130c6b1",
+   "cut": "17daffa6562c2826201257efaa70914d319f7e3f24d723ee313389d27665f23d",
+   "source_id": "38d1621aeabd85dd11ce18664e45fafa127daadf83530492f0bb1793b974d467",
+   "certified": [
+    2.0,
+    16.501666000000004
+   ],
+   "check": "024aeec96a5be14822c09dfcf3e1afeb180fd04b287dcc969619d1e8919e7fa2"
+  },
+  "vc1k_ios_outdoor_mediummotion_goodlight_1280x720_30_3687663166": {
+   "sha256": "ea13e807d4deedc83a0c5dae1f3749bc9f70bba794e95cbd5508609f00455b73",
+   "cut": "c2f516aefdfd3c8b8b0a7993d3434dc202b5e9d432136da8ede0465242470ffb",
+   "source_id": "b0e7a0dfb281934c95df6f17cbd5cf5d19227fff4398d0347776480475ccf8fb",
+   "certified": [
+    2.0,
+    19.368333000000003
+   ],
+   "check": "47061a9e1e7683d48187c920382a6d03755c106323c20fa841fc94405b0fd1d9"
+  },
+  "vc1k_ios_outdoor_mediummotion_goodlight_720x1280_30_3685486324": {
+   "sha256": "a62147bcc412379bc8a7fdf08afd278af7a4e92e7ab32005e010a97d23be0d64",
+   "cut": "2bca03d277c360be9c8d486f4d8d6fa54fdf3bfa6bd91e26de8999058bc056bf",
+   "source_id": "784d55e5a2af5061f3982d7d5cb926f899dcd726c5172c3884287008f6fe5ce8",
+   "certified": [
+    2.0,
+    17.601665999999998
+   ],
+   "check": "3f6101b29e2ce728f5367c2ad50070461e148b010fec094ca364a751797611b1"
+  },
+  "vc1k_ios_outdoor_slowmotion_goodlight_1280x720_30_3687663162": {
+   "sha256": "7ffa4a1627cce87bf9b027f4e35452cf9573cf2bee74aa9bf5d7419f0ef5e5f0",
+   "cut": "9900dd1494777fd200d7cef2085c46157f2981052b99b69718796e2ce167c882",
+   "source_id": "eb4bf1ea6ea072625da57d6f4397f61994ad62e223ef017d12c58a3db1b5e51d",
+   "certified": [
+    2.0,
+    18.868333000000003
+   ],
+   "check": "20b7893ba7ebded7fe1e8c3568cfa33b992f1824b7ceb8f4831d141896d5ebc5"
+  },
+  "vc1k_ios_outdoor_slowmotion_goodlight_720x1280_30_3683837771": {
+   "sha256": "5a8b1860c147d395c059ecf6806d580111676f54236cb4d8d3a96fa9f4f19db7",
+   "cut": "6049acda1f91c70855b2bf91cd8e48f9662e255f778b9f7227ab179fe926546f",
+   "source_id": "b86d456f5ebc1693117167a913067943727cbda75ed0b89306b3cb3a26bd8e3e",
+   "certified": [
+    2.0,
+    16.235001
+   ],
+   "check": "5025158fcb3e995e9bfa6895d7b4fc35b6491d6a8108ba5e26153199f26f0202"
+  },
+  "vc1k_ios_outdoor_slowmotion_goodlight_720x1280_30_3685144710": {
+   "sha256": "df31ec046941b106a9f9bdce3a5344c5018b39214eb21d3de1cddfd43a09d0aa",
+   "cut": "b165a4994204c0013d8ebf9d795c7156ff12f29a547d7d99236c71fad64373d2",
+   "source_id": "dd450593de0e8e0554ef7d57021c194eae511039cf821b2133922a07d29a18a2",
+   "certified": [
+    2.0,
+    18.201666
+   ],
+   "check": "b88ab9e4246c04f7a64f718dcd005ddbda64e43b0884e818d632f3a361b9140a"
+  },
+  "vc1k_ios_outdoor_slowmotion_mediumlight_720x1280_30_3683837785": {
+   "sha256": "d723e74c1f40b84474ee3176c954af2f33a6e6adf7fd8decf3aca82ed7d81285",
+   "cut": "2b130e1bc2022b6c1102a5e7f158bbfcaa9139f3355ef5a268edb4ecdfd1906f",
+   "source_id": "e9224d7d139f7725a2fe2c0a92ae07847aa79a8cabbd3fac2e4bcf06a68245c0",
+   "certified": [
+    2.0,
+    17.035001
+   ],
+   "check": "5826b9bf03efec033ed976e78cf73dd1aabe5c3cddd7ce6e99f7d0a02e1539d3"
+  },
+  "vc1ksub_09275771aba808ef063e2d77d50097ca": {
+   "sha256": "499be3b832c9647bab1a791db0372fbde9026feb0cb310b925a92cea5f35e802",
+   "cut": "525b88179c55a4a5cb415f98f97a8d1a3ede02194c83acf70e67fa6b284a5f08",
+   "source_id": "ec55e32309a18e058fe9f3c66f4a567a57394faf70d08c39bdcf5533d761e96c",
+   "certified": [
+    2.0,
+    7.9
+   ],
+   "check": "2182aaaf7365a2dc242e979d3b03803a770bc3ade8149e85156a25abe80077bc"
+  },
+  "vc1ksub_11e16f4906f724f97c930ff6bb63bbaf": {
+   "sha256": "0127cd41a6de32f229ae7d579d7b7193036950bdd5a568122c83936fe1a4813d",
+   "cut": "7146e82b383d845278fd6dbf5088abe2e83e991ba3656a45e5ebd605791b2b56",
+   "source_id": "4f5b44fe500069c84a5aefe976246feca07c8de12116bb8af22d494309a747dd",
+   "certified": [
+    2.0,
+    7.5
+   ],
+   "check": "e2ff99a5ed3225ce9c3431ba5ca589255cf630416749bdb0154ea6d4d96e2664"
+  },
+  "vc1ksub_2a179437aa7fec75aa0b52e20fd7cb73": {
+   "sha256": "cb62ed9295e77d078b9114b9bf5552e65714f72d5e3064c99246ce0dbdbb965a",
+   "cut": "b54c215259227c7e049a7ec273969c8a3a51892062161baee624276e4bedc117",
+   "source_id": "6cbbd412f6deb98200d7436e1fbed3f526f2c5a98352da509034d07096bee4a2",
+   "certified": [
+    2.0,
+    7.5
+   ],
+   "check": "f5885ad5fb9548b5f8935f02040d451efb43a344b9077f9350882c04bea043aa"
+  },
+  "vc1ksub_36acba1784fa3fa42acb65b7e16165c7": {
+   "sha256": "d96a2bf07d6ba16c5a1d986d23eb40d1d9cf3c94630727701f1d5f6e35bf41b0",
+   "cut": "36f34f81bee2b1f010412890d0c7622121ce6f2c869be34492865d8512bfdfb9",
+   "source_id": "7e86c6e49c0aecd6f2f9a4b92c9734e2cb969271b2be26b4b03f64466ed9361c",
+   "certified": [
+    2.0,
+    7.467
+   ],
+   "check": "9121568ad79efb2c5b3d93c628866c70414a9d0556065a9810839ce5673beb08"
+  },
+  "vc1ksub_3b1093a8cb9aabd3b37bda60b82fa30c": {
+   "sha256": "dee8534a69558a032004019ff6b852bb11f3b0f6e2aa85c1f7028c491cda680c",
+   "cut": "a0110e94eb3e2e9c2f1d01a8070b9dc126db0629e87170533ad91104b330e627",
+   "source_id": "ea339ba8b5c22db32a303b1ad05f0cdd2afba3689d2305c89a75a533dd64c32f",
+   "certified": [
+    2.0,
+    7.5
+   ],
+   "check": "ab25323e83c93074f60ad54c3719427f4a9a773d94beb4764cd11192dec742de"
+  },
+  "vc1ksub_419ca18d2f4211ad60b6fb0473482bcb": {
+   "sha256": "be9de61092d2ab493b13196d941b3e93f0b1a085f103bf549a10f6925b749525",
+   "cut": "a2ab0922be3be7b6db418a7a6b735808fe498d4761d0b637a4e07560d472ea19",
+   "source_id": "a3672e4df81bb6243cab180a9b199571266fbbd610187cce80d4ffba75e235cb",
+   "certified": [
+    2.0,
+    7.566999999999999
+   ],
+   "check": "8224ea49484e48acff092a236438ce235cd689dc7854cd8c0231ec5ae14786fe"
+  },
+  "vc1ksub_5d0aaab8be77666c7e003ba218ee8035": {
+   "sha256": "d3c4beb4d39a142c8d33a5538814e30e7347341b8b55681e1bd375ea9e861f5e",
+   "cut": "8b7fb0b5acce7bbd42406d0adb366e29d0c938b4d9ad2a75b8abf1d0dbe90431",
+   "source_id": "29da9dfc7e4efd03784de63abab7d60b74e467a2bfe446620d9bce8c7824bd4f",
+   "certified": [
+    2.0,
+    7.566
+   ],
+   "check": "234eb79af813b60f64b159315a86e280fe480a1bfe1bc38bcb78e49cc8b44e7a"
+  },
+  "vc1ksub_6413fa8a5c9a4a58a30a1f6ebe4382f5": {
+   "sha256": "0365a5a1e3157d9c85ea75a0ec8251a570eabea2fd02e9f56b2206e057813754",
+   "cut": "60e339e170dcac8c030f57285d3f999c836e4ff4c80d4d41712d65d608ee91a5",
+   "source_id": "3639bec6389a3e218183663024191b11315c238adb0753caf91b14feea09a87c",
+   "certified": [
+    2.0,
+    7.5
+   ],
+   "check": "86d71dc9f6907c6b892833e13f19a531b29f05965acf231731041929d52909a2"
+  },
+  "vc1ksub_807941e681ec08862115a764f1366c91": {
+   "sha256": "76e8704bda8ab0d60fca83a9b6931840f5f94d90dd8ea48d0b83b3e6df5a9c84",
+   "cut": "59dd04d7e7250804fdf0e6f291e4dacb82c5da45202d7d48d3ed2c20aae7f032",
+   "source_id": "b35f192fa1afd9614fc50b4512ee2ad5a73215fbbcc049e829d9cb7d694c6dbc",
+   "certified": [
+    2.0,
+    7.5
+   ],
+   "check": "76c9867dffeef1a5670b73dcfc2afdb660911f05f529ae33f8c78a5d57ac8b1b"
+  },
+  "vc1ksub_824cde4bb6039434f7d78218de2ed122": {
+   "sha256": "d96bc91adda43a0b9dbd67a1cf44a57e5ebdbc02b28dd27b976685eac4eeae65",
+   "cut": "4d7e5314cdce857c777ad16638d192c2f9cb4203eff005336b7b00b789328e86",
+   "source_id": "837b048d993e81f3c1e432d7b35c8014e45e41ada934612b347a99d22126258d",
+   "certified": [
+    2.0,
+    7.567
+   ],
+   "check": "8603f53b48d6e8865720a2f021a3a2ae1392e8eb718060cfa0dda9b989bc604b"
+  },
+  "vc1ksub_87d1bf4fdb60eb59e4ff07319fe32513": {
+   "sha256": "b8342ee612fde49d6626d062791d6eab9aabd6a9491fdc700c13d52b545c8443",
+   "cut": "17c3cb2e7751317674ed640b2cfec79a7e0e4006e4fa40d7a83d39578acee773",
+   "source_id": "fafe7b72870433e429abf0aad727a0a07e929bc5e52b393b647426f4d2aba773",
+   "certified": [
+    2.0,
+    7.6
+   ],
+   "check": "02738e6bef4965264c0e31e6c10b444b1478f9d4994ea5620959434f327fd923"
+  },
+  "vc1ksub_8adc063dad55ea91cfcbc37857afac03": {
+   "sha256": "a841400874118f6f901b3786e0e9215bd9a5cb4d95a65c0e651828bd248df74f",
+   "cut": "2dd623a60bb6ce14e225d218e0204c9caacb7f1089b701fdf42202d12b59baef",
+   "source_id": "20a33f9e3c60518c5f54b3a5380a7a49374aef5ae188677ce2ecc30fab8368ea",
+   "certified": [
+    2.0,
+    7.5
+   ],
+   "check": "3bba33f900d394f05d5cf0e0fd2a466a066413aa1d5c05779a5541800890df40"
+  },
+  "vc1ksub_aabd54a88e84a8d395fb06d63580361f": {
+   "sha256": "a6a66da049a7e4166c3df8c1de33c4882b557bffb76345ec1484224788c3e428",
+   "cut": "bf1fcebff31adaa687bd37cec5430a916615736cd3066be15e46816c1787bef0",
+   "source_id": "29286231478c4438ef996f3b759a137e7d478f763b9745247b4ceff38da90463",
+   "certified": [
+    2.0,
+    7.534
+   ],
+   "check": "daba9d63eec683ab97b27bcae4893dcdb59eac88fc7078929e55d94cb2c7f081"
+  },
+  "vc1ksub_b7f93b4e98e2bf7fbcd0a68b2af23568": {
+   "sha256": "97b4e3da7a8f5c0cdae9a70b9c8c590b7fa18c3145b30131d6989359af5ec7e8",
+   "cut": "57c22e8bab621de6645ca5d827568b09456faedcf5c823150f47721e3cf2b771",
+   "source_id": "5b18e7beaa56f1e0b7b8241a2c78c9796547b5a300649283645c4abadbfe8e9e",
+   "certified": [
+    2.0,
+    7.533
+   ],
+   "check": "aebf0e3ae25ff56229b84adb011bdbdd6a25d3db765868fa1e57f9bfd5c755fc"
+  },
+  "vc1ksub_cd88e965fc81038febd779ad2204caeb": {
+   "sha256": "d51e5db3f3c95629b3c8e4c3ad931380638e9fb2c6a17206ab6ff3aab99c7c88",
+   "cut": "215bab62545437adb39a31e495c267110ea80d88afd64f512ffc4a6dd2678bd3",
+   "source_id": "0ad441e33aee4dc96f2fe0103bfc1ad1326869fb472667a4c12b602662a868f2",
+   "certified": [
+    2.0,
+    7.5
+   ],
+   "check": "f531bb7f76bd16fc73bff41ea0b78388c9debb7e350621a7cadd17433c55ecb6"
+  },
+  "vc1ksub_f5af977db74f1c398f20ab82fcc7bcd8": {
+   "sha256": "df00b0d7c97e9d59675ef70558f7863e87de5431d7c8cb0ecf2ee2e76025a3fd",
+   "cut": "cfcb1a88bd72aa13b529ba3367402c3b163c9f46aa89f96fd28b72a844eb9571",
+   "source_id": "50ad0ed74ed60b199550fa2494f496419afe518716071d8a5f44f4f6f79804dc",
+   "certified": [
+    2.0,
+    7.5
+   ],
+   "check": "a7beca9a604a81fd0514f98f607d2364cb5638cbe5fb0985b85ea1e57c25e6cf"
+  }
+ }
+}

@@ -25,8 +25,6 @@
 
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;
-use nc_dsp::intra_prediction::IntraMode;
-use nc_encoder::IntraModeSet;
 use nc_encoder::{Block, CodecBackend, Mv, PredictionMode};
 
 use super::rd::SavedSquare;
@@ -123,10 +121,7 @@ impl HevcBackend {
     /// enclosing CU's mode, for `PART_NxN` units) the angle sweep is
     /// replaced by the seed: a 4x4 unit's best mode is mostly near its CU's,
     /// and the refinement still moves ±2/±1 from the best. Returns the mode
-    /// and its cost. `ranking`, if given, receives the modes the full search
-    /// scored: the chosen one, then the others by cost
-    /// ([`CodecBackend::intra_alternatives`]); nothing from the coarse
-    /// search.
+    /// and its cost.
     pub(super) fn choose_intra_mode(
         &self,
         (x, y, log2): (usize, usize, u8),
@@ -134,7 +129,6 @@ impl HevcBackend {
         recon: &Picture,
         mpm: [u8; 3],
         seed: Option<u8>,
-        ranking: Option<&mut Vec<(u8, f32)>>,
     ) -> (u8, f32) {
         let log2 = log2.min(self.info.max_transform_log2);
         let n = 1usize << log2;
@@ -214,37 +208,17 @@ impl HevcBackend {
                 }
             }
         }
-        let priced = self.intra_rd_candidates > 1 || self.intra_cut().is_active();
-        let chosen = if priced && seed.is_none() && log2 >= LOG2_MIN_RD_TB {
+        if self.intra_rd_candidates > 1 && seed.is_none() && log2 >= LOG2_MIN_RD_TB {
             self.priced_intra_mode(&refs, (&src, n), mpm, &tried)
         } else {
             (best.1, best.0)
-        };
-        if let Some(ranking) = ranking {
-            // The chosen mode, then the others by cost (a stable sort).
-            ranking.clear();
-            ranking.push((chosen.0, tried[usize::from(chosen.0)]));
-            ranking.extend(
-                (0..predict::MODES)
-                    .map(|m| (m, tried[usize::from(m)]))
-                    .filter(|&(m, cost)| m != chosen.0 && cost.is_finite()),
-            );
-            ranking[1..].sort_by(|a, b| a.1.total_cmp(&b.1));
         }
-        chosen
-    }
-
-    /// The staged intra cut of this slice's intra CUs.
-    fn intra_cut(&self) -> nc_encoder::IntraCut {
-        self.intra_stage.cut(self.slice == SliceKind::Intra)
     }
 
     /// The luma mode the transform-cost pricing chooses among the modes the
     /// search `tried` (their SATD + √λ · mode bits; infinite where not
-    /// tried): the `hevc.intra_rd_candidates` cheapest, or the staged
-    /// decision's survivors where its cut is on ([`nc_encoder::IntraStage`];
-    /// a single survivor is taken unpriced). Returns the mode and its SATD
-    /// cost.
+    /// tried): the `hevc.intra_rd_candidates` cheapest. Returns the mode
+    /// and its SATD cost.
     fn priced_intra_mode(
         &self,
         refs: &predict::Refs,
@@ -254,17 +228,8 @@ impl HevcBackend {
     ) -> (u8, f32) {
         let searched = (0..predict::MODES).filter(|&m| tried[usize::from(m)].is_finite());
         let cost = |m: u8| tried[usize::from(m)];
-        let cut = self.intra_cut();
-        let shortlist = if cut.is_active() {
-            let all = nc_encoder::rank_intra(searched, usize::from(predict::MODES), cost);
-            cut.survivors(all)
-        } else {
-            nc_encoder::rank_intra(searched, self.intra_rd_candidates, cost)
-        };
-        match shortlist.as_slice() {
-            [only] if cut.is_active() => *only,
-            _ => self.rd_intra_mode(refs, (src, n), mpm, &shortlist),
-        }
+        let shortlist = nc_encoder::rank_intra(searched, self.intra_rd_candidates, cost);
+        self.rd_intra_mode(refs, (src, n), mpm, &shortlist)
     }
 
     /// The luma mode among the SATD-ranked `shortlist` (`hevc.intra_rd_candidates`)
@@ -336,7 +301,6 @@ impl HevcBackend {
             recon,
             mpm,
             None,
-            None,
         );
         self.predict_inter_cu(block, mv, reference);
         let n = block.size().min(1 << self.info.max_transform_log2);
@@ -359,21 +323,19 @@ impl HevcBackend {
     /// An intra CU: luma (mode, transform tree, partition) is decided and
     /// reconstructed, then chroma (DM: the first unit's luma mode) is coded
     /// along the same tree. `searched` is the luma mode
-    /// [`Self::choose_intra_mode`] already chose for the CU, if any;
-    /// `chroma` its `intra_chroma_pred_mode` (`predict::CHROMA_DM` unless
-    /// the leaf search tries another, `leaf_alternatives.rs`).
+    /// [`Self::choose_intra_mode`] already chose for the CU, if any.
     pub(super) fn encode_intra_cu(
         &mut self,
         block: &Block,
         source: &Source<'_>,
         recon: &mut Picture,
-        (searched, chroma): (Option<u8>, u8),
+        searched: Option<u8>,
     ) {
         let mut choice = self.choose_intra_luma(block, source, recon, searched);
         if choice.trial && self.trellis_for(PlaneIndex::Y).is_some() {
             self.finalise_intra_luma(&mut choice, source, recon);
         }
-        let chroma_mode = predict::chroma_mode(chroma, choice.modes[0]);
+        let chroma_mode = predict::chroma_mode(predict::CHROMA_DM, choice.modes[0]);
         let mut tus = TransformUnits::default();
         for leaf in choice.leaves.iter() {
             // 4x4 luma blocks: the 8x8 parent's chroma follows the fourth.
@@ -419,7 +381,7 @@ impl HevcBackend {
             block,
             CuKind::Intra {
                 luma: choice.luma,
-                chroma,
+                chroma: predict::CHROMA_DM,
             },
             tus.as_slice(),
         );
@@ -455,9 +417,7 @@ impl HevcBackend {
     }
 
     /// The intra prediction (mode `mode`) of the `n`-square block of `plane`
-    /// at `(x, y)` into `pred`: the one the smooth choice handed over
-    /// ([`Self::smooth_intra_mode`]) when it is that luma block's, else
-    /// predicted from the gathered references.
+    /// at `(x, y)` into `pred`, from the gathered references.
     fn intra_prediction(
         &self,
         plane: PlaneIndex,
@@ -467,15 +427,6 @@ impl HevcBackend {
         pred: &mut [u8; MAX_COEFFS],
     ) {
         let luma = plane == PlaneIndex::Y;
-        {
-            let mut scratch = self.scratch.borrow_mut();
-            let handed = luma && scratch.smooth_prediction == Some(((x, y, n), mode));
-            scratch.smooth_prediction = None;
-            if handed {
-                pred[..n * n].copy_from_slice(&scratch.smooth_samples[..n * n]);
-                return;
-            }
-        }
         let refs = self.intra_refs(recon, plane, x, y, n);
         predict::predict(&self.dsp, &refs, mode, luma, pred);
     }
@@ -507,46 +458,6 @@ impl HevcBackend {
         choice.trial = false;
     }
 
-    /// Planar or DC for P-frame intra CU `block` (`hevc.inter_intra_smooth`),
-    /// the cheaper by SATD + √λ · mode bits on its first transform block,
-    /// as [`Self::choose_intra_mode`] ranks them; the winner's prediction is
-    /// handed to that block's coding ([`Self::code_intra_block`]), so the
-    /// choice costs one reference gather and two predictions in all.
-    /// Measured in docs/analysis/rd-mode-audit-2026-11-19.md.
-    fn smooth_intra_mode(
-        &self,
-        block: &Block,
-        source: &Source<'_>,
-        recon: &Picture,
-        mpm: [u8; 3],
-    ) -> u8 {
-        let n = block.size().min(1 << self.info.max_transform_log2);
-        let refs = self.intra_refs(recon, PlaneIndex::Y, block.x, block.y, n);
-        let size = BlockSize::new(n, n).expect("intra blocks are 4..32");
-        let src = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
-        let sqrt_lambda = self.frame_quantization.sqrt_lambda;
-        let mut predictions = [[0u8; MAX_COEFFS]; 2];
-        let mut costs = [0f32; 2];
-        // The engine's smooth set, planar for its smooth mode.
-        let set = IntraModeSet::Smooth.modes();
-        let modes: [u8; 2] = std::array::from_fn(|i| match set[i] {
-            IntraMode::Smooth => predict::PLANAR,
-            _ => predict::DC,
-        });
-        for ((&mode, pred), cost) in modes.iter().zip(&mut predictions).zip(&mut costs) {
-            predict::predict(&self.dsp, &refs, mode, true, pred);
-            let view = PlaneView::new(&pred[..], n, n, n).expect("prediction covers the block");
-            *cost = self.dsp.satd(size, &src, &view) as f32
-                + sqrt_lambda * ModeCode::of(mode, mpm).bits();
-        }
-        // Ties keep DC, the smooth set's first mode.
-        let best = usize::from(costs[1] < costs[0]);
-        let mut scratch = self.scratch.borrow_mut();
-        scratch.smooth_prediction = Some(((block.x, block.y, n), modes[best]));
-        scratch.smooth_samples[..n * n].copy_from_slice(&predictions[best][..n * n]);
-        modes[best]
-    }
-
     /// Decide and reconstruct the luma of intra `block`.
     fn choose_intra_luma(
         &mut self,
@@ -575,14 +486,8 @@ impl HevcBackend {
         let try_splits = trials && self.info.intra_transform_depth > 0;
         let costed = try_quarters || try_splits;
         let mpm = self.most_probable_modes(block.x, block.y);
-        let smooth_only = matches!(
-            self.inter_intra,
-            InterIntraSearch::DcOnly { smooth: true, .. }
-        );
-        let mode = if dirty_edge || (self.inter_intra_dc_only(block) && !smooth_only) {
+        let mode = if dirty_edge || self.inter_intra_dc_only(block) {
             predict::DC
-        } else if smooth_only && searched.is_none() && self.inter_intra_dc_only(block) {
-            self.smooth_intra_mode(block, source, recon, mpm)
         } else if let Some(mode) = searched {
             mode
         } else {
@@ -591,7 +496,6 @@ impl HevcBackend {
                 source,
                 recon,
                 mpm,
-                None,
                 None,
             )
             .0
@@ -674,14 +578,7 @@ impl HevcBackend {
             let (left, above) = self.grid.neighbour_intra_modes(x, y);
             let mpm = predict::most_probable(left, above);
             let mode = self
-                .choose_intra_mode(
-                    (x, y, LOG2_MIN_TB as u8),
-                    source,
-                    recon,
-                    mpm,
-                    Some(seed),
-                    None,
-                )
+                .choose_intra_mode((x, y, LOG2_MIN_TB as u8), source, recon, mpm, Some(seed))
                 .0;
             modes[index] = mode;
             codes[index] = ModeCode::of(mode, mpm);

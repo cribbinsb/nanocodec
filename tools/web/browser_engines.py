@@ -39,6 +39,7 @@ import http.server
 import json
 import os
 import platform
+import signal
 import subprocess
 import sys
 import threading
@@ -67,6 +68,9 @@ STREAM_TIMEOUT_S = 600
 ENGINE_TIMEOUT_S = 1200
 #: One product smoke, at most (they took 26 to 56 s on 2026-11-28).
 SMOKE_TIMEOUT_S = 300
+#: WebKit's host-library setup (tools/web/webkit_host_libs.sh), lock wait and downloads
+#: included; well inside ENGINE_TIMEOUT_S so a stalled archive is reported as such.
+WEBKIT_SETUP_TIMEOUT_S = 600
 #: Engine bugs, not ours: (engine, build, codec) -> why. Those streams are still decoded and
 #: reported, but are not required. The module's output for them is checked exactly in
 #: the other engines and under node (tools/ci/wasm_conformance.sh).
@@ -93,6 +97,35 @@ def playwright_environment() -> None:
         os.environ.setdefault("PLAYWRIGHT_HOST_PLATFORM_OVERRIDE", "ubuntu24.04-x64")
 
 
+class EngineSetupError(RuntimeError):
+    """An engine that cannot be made to launch on this host."""
+
+
+def webkit_needs_host_libs() -> bool:
+    """Whether this host lacks the Ubuntu 24.04 libraries Playwright's WebKit needs."""
+    return not Path("/usr/lib/x86_64-linux-gnu/libicuuc.so.74").exists()
+
+
+def webkit_host_libs() -> None:
+    """Run tools/web/webkit_host_libs.sh within WEBKIT_SETUP_TIMEOUT_S, killing its
+    whole process group (curl included) past it; any failure is an EngineSetupError."""
+    script = REPO / "tools/web/webkit_host_libs.sh"
+    try:
+        setup = subprocess.Popen([script], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                 start_new_session=True)
+    except OSError as error:
+        raise EngineSetupError(f"setup failed: cannot start {script.name}: {error}") from error
+    try:
+        _, stderr = setup.communicate(timeout=WEBKIT_SETUP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        os.killpg(setup.pid, signal.SIGKILL)
+        setup.wait()
+        raise EngineSetupError(f"setup failed: timed out after {WEBKIT_SETUP_TIMEOUT_S} s") from None
+    if setup.returncode:
+        reason = (stderr.strip().splitlines() or [f"exit status {setup.returncode}"])[-1]
+        raise EngineSetupError(f"setup failed: {reason}")
+
+
 def launch_options(browser_type, engine: str, *, camera: bool = False, simd: bool = True) -> dict:
     """Launch options for ENGINE: a synthetic webcam when CAMERA (Chromium's fake
     device, Firefox's fake streams; Playwright's WebKit has mock capture devices),
@@ -111,8 +144,8 @@ def launch_options(browser_type, engine: str, *, camera: bool = False, simd: boo
             options["firefox_user_prefs"] = {"media.navigator.streams.fake": True,
                                              "media.navigator.permission.disabled": True}
     elif engine == "webkit":
-        if not Path("/usr/lib/x86_64-linux-gnu/libicuuc.so.74").exists():
-            subprocess.run([REPO / "tools/web/webkit_host_libs.sh"], check=True)
+        if webkit_needs_host_libs():
+            webkit_host_libs()
             os.environ["PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS"] = "1"
             options["executable_path"] = str(REPO / "tools/web/webkit-minibrowser.sh")
             options["env"] = {**os.environ, "NC_WEBKIT_DIR": str(Path(browser_type.executable_path).parent),
@@ -163,7 +196,10 @@ async def engine_conformance(p, engine: str, simd: bool, builds: list[str], code
     """Every build in BUILDS over every corpus in CODECS, in one engine (with
     WebAssembly SIMD switched off when not SIMD)."""
     browser_type = getattr(p, engine)
-    browser = await browser_type.launch(**launch_options(browser_type, engine, simd=simd))
+    # In a thread: WebKit's setup may download, and must not stall the event loop
+    # (and with it bounded_engine_conformance's timeout).
+    options = await asyncio.to_thread(launch_options, browser_type, engine, simd=simd)
+    browser = await browser_type.launch(**options)
     try:
         return await browser_conformance(browser, engine, simd, builds, codecs, only, jobs, port)
     finally:
@@ -246,14 +282,17 @@ async def corpus(page, pkg: str, codec: str, only: set[str], port: int, jobs: in
 
 async def bounded_engine_conformance(p, engine: str, simd: bool, builds: list[str], codecs: list[str],
                                      only: set[str], jobs: int, port: int) -> dict:
-    """engine_conformance within ENGINE_TIMEOUT_S; past it, a failing record that says so."""
+    """engine_conformance within ENGINE_TIMEOUT_S; past it, or when the engine cannot be
+    set up, a failing record that says so (the other engines still run)."""
     try:
         return await asyncio.wait_for(engine_conformance(p, engine, simd, builds, codecs, only, jobs, port),
                                       ENGINE_TIMEOUT_S)
     except asyncio.TimeoutError:
         message = f"{engine} launch timed out after {ENGINE_TIMEOUT_S} s"
-        print(f"{engine}: FAIL, {message}", flush=True)
-        return {"engine": engine, "simd_switched_off": not simd, "builds": {}, "page_errors": [message]}
+    except EngineSetupError as error:
+        message = str(error)
+    print(f"{engine}: FAIL, {message}", flush=True)
+    return {"engine": engine, "simd_switched_off": not simd, "builds": {}, "page_errors": [message]}
 
 
 async def conformance(engines, builds, codecs, only, jobs) -> list[dict]:
@@ -287,6 +326,14 @@ def conformance_passed(records: list[dict]) -> bool:
 def smoke(engine: str, no_simd: bool = False) -> dict:
     """The product smoke in ENGINE; its summary line, or the failure's tail."""
     began = time.monotonic()
+    if engine == "webkit" and webkit_needs_host_libs():
+        # Set up here, under this process's own limit, so the smoke's launch finds it
+        # done: a smoke killed at SMOKE_TIMEOUT_S would leave its setup's process
+        # group (its own session) running, holding the cache lock.
+        try:
+            webkit_host_libs()
+        except EngineSetupError as error:
+            return {"status": "fail", "seconds": round(time.monotonic() - began, 1), "error": str(error)}
     try:
         run = subprocess.run([sys.executable, REPO / "web/tests/browser-product-smoke.py", "--engine", engine,
                               *(["--no-simd"] if no_simd else [])], capture_output=True, text=True,

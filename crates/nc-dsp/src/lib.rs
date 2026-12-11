@@ -17,7 +17,7 @@
 //! - SIMD modules contain kernels only, never control logic.
 
 mod analysis_stats;
-pub use analysis_stats::{AnalysisBlock, AnalysisChanges, AnalysisSummary};
+pub use analysis_stats::AnalysisBlock;
 
 pub mod av1_film_grain;
 #[allow(unsafe_code)]
@@ -165,7 +165,7 @@ pub use deblock::runs::{EdgeRun, HevcChromaFilter, HevcLumaFilter, VvcLumaFilter
 pub use deblock::{H264EdgeParams, H264MbEdges};
 pub use diff::{SUBPEL_VARIANCE_POSITIONS, Variance, VarianceEnergy};
 pub use dispatch::{
-    Dsp, H264Predictor, WindowVariance, av1_inverse_add_i16_dav1d_reference,
+    Dsp, H264Predictor, ScanBest, WindowVariance, av1_inverse_add_i16_dav1d_reference,
     av1_inverse_has_dav1d_model,
 };
 pub use mc::{
@@ -177,7 +177,7 @@ pub use nn::{
 };
 pub use pixel::{
     GRID_BLOCKS, GRID_LARGE_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows, HadamardEdge,
-    HadamardTile8x8, MacroblockSad,
+    HadamardPeaks, HadamardTile8x8, MacroblockSad,
 };
 pub use prefetch::prefetch_block;
 pub use resample::PlaneResampler;

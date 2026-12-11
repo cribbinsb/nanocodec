@@ -1,0 +1,205 @@
+{
+ "_comment": "The curve check's held-out VC-1K and AOM-CTC clips, beside the 30 'ours' clips of fast-subset.json (eval/clipset/heldout_select.py has the rule and why this is not tuning on the test set). Compared only, never fitted on; sealed whole by nceval.benchwindows.",
+ "seed": "curvecheck-heldout-2026-12-10",
+ "date": "2026-12-10",
+ "datasets": {
+  "vc1k": {
+   "manifest": "eval/clipset/vc1k_2026-11-18-bp4.manifest.json",
+   "templates": "bp4-vc1k-ours-c8i",
+   "eligible": 90,
+   "clips": [
+    {
+     "name": "vc1k_android_indoor_mediummotion_mediumlight_1280x720_30_3687403043",
+     "class": "medium/medium",
+     "width": 1280,
+     "height": 720,
+     "fps": 29.583,
+     "frames": 150
+    },
+    {
+     "name": "vc1k_android_indoor_slowmotion_lowlight_1280x720_25_3687403080",
+     "class": "slow/low",
+     "width": 1280,
+     "height": 720,
+     "fps": 24.917,
+     "frames": 150
+    },
+    {
+     "name": "vc1k_android_outdoor_fastmotion_darklight_1280x720_30_3687971791",
+     "class": "fast/dark",
+     "width": 1280,
+     "height": 720,
+     "fps": 30.0,
+     "frames": 150
+    },
+    {
+     "name": "vc1k_android_outdoor_fastmotion_lowlight_720x1280_30_3685120508",
+     "class": "fast/low",
+     "width": 720,
+     "height": 1280,
+     "fps": 29.917,
+     "frames": 150
+    },
+    {
+     "name": "vc1k_android_outdoor_fastmotion_mediumlight_720x1280_30_3685120542",
+     "class": "fast/medium",
+     "width": 720,
+     "height": 1280,
+     "fps": 30.0,
+     "frames": 150
+    },
+    {
+     "name": "vc1k_android_outdoor_mediummotion_darklight_1280x720_25_3686179217",
+     "class": "medium/dark",
+     "width": 1280,
+     "height": 720,
+     "fps": 24.917,
+     "frames": 150
+    },
+    {
+     "name": "vc1k_android_outdoor_slowmotion_darklight_1280x720_30_3689905293",
+     "class": "slow/dark",
+     "width": 1280,
+     "height": 720,
+     "fps": 29.917,
+     "frames": 150
+    },
+    {
+     "name": "vc1k_ios_indoor_fastmotion_goodlight_720x1280_30_3686558231",
+     "class": "fast/good",
+     "width": 720,
+     "height": 1280,
+     "fps": 30.0,
+     "frames": 150
+    },
+    {
+     "name": "vc1k_ios_indoor_mediummotion_goodlight_720x1280_30_3685120568",
+     "class": "medium/good",
+     "width": 720,
+     "height": 1280,
+     "fps": 29.97002997002997,
+     "frames": 150
+    },
+    {
+     "name": "vc1k_ios_indoor_mediummotion_lowlight_720x1280_30_3686537795",
+     "class": "medium/low",
+     "width": 720,
+     "height": 1280,
+     "fps": 30.0,
+     "frames": 150
+    },
+    {
+     "name": "vc1k_ios_indoor_slowmotion_goodlight_720x1280_30_3683837792",
+     "class": "slow/good",
+     "width": 720,
+     "height": 1280,
+     "fps": 30.0,
+     "frames": 150
+    },
+    {
+     "name": "vc1k_ios_indoor_slowmotion_mediumlight_1280x720_30_3687663173",
+     "class": "slow/medium",
+     "width": 1280,
+     "height": 720,
+     "fps": 29.97002997002997,
+     "frames": 600
+    },
+    {
+     "name": "vc1k_ios_outdoor_slowmotion_goodlight_1280x720_30_3687533665",
+     "class": "slow/good",
+     "width": 1280,
+     "height": 720,
+     "fps": 30.0,
+     "frames": 150
+    },
+    {
+     "name": "vc1k_ios_outdoor_slowmotion_mediumlight_720x1280_30_3684819017",
+     "class": "slow/medium",
+     "width": 720,
+     "height": 1280,
+     "fps": 30.0,
+     "frames": 150
+    }
+   ]
+  },
+  "aomctc": {
+   "manifest": "eval/clipset/aomctc_bp3.manifest.json",
+   "templates": "bp4-aomctc-ours-c8i",
+   "eligible": 22,
+   "clips": [
+    {
+     "name": "Aerial3200_1920x1080_5994_10bit_420",
+     "class": "A2/50-60/ti-low",
+     "width": 1920,
+     "height": 1080,
+     "fps": 59.94005994005994,
+     "frames": 130
+    },
+    {
+     "name": "DinnerSceneCropped_1920x1080_2997fps_10bit_420",
+     "class": "A2/25-30/ti-low",
+     "width": 1920,
+     "height": 1080,
+     "fps": 29.97002997002997,
+     "frames": 130
+    },
+    {
+     "name": "MeridianTalk_sdr_1920x1080p_5994_10bit",
+     "class": "A2/50-60/ti-low",
+     "width": 1920,
+     "height": 1080,
+     "fps": 59.94005994005994,
+     "frames": 130
+    },
+    {
+     "name": "MountainBike_1920x1080_30fps_8bit",
+     "class": "A2/25-30/ti-high",
+     "width": 1920,
+     "height": 1080,
+     "fps": 30.0,
+     "frames": 130
+    },
+    {
+     "name": "RitualDance_1920x1080_5994_10bit_420",
+     "class": "A2/50-60/ti-mid",
+     "width": 1920,
+     "height": 1080,
+     "fps": 59.94005994005994,
+     "frames": 130
+    },
+    {
+     "name": "Skater227_1920x1080_30fps",
+     "class": "A2/25-30/ti-mid",
+     "width": 1920,
+     "height": 1080,
+     "fps": 30.0,
+     "frames": 130
+    },
+    {
+     "name": "ToddlerFountain_1920x1080_2997fps_10bit_420",
+     "class": "A2/25-30/ti-mid",
+     "width": 1920,
+     "height": 1080,
+     "fps": 29.97002997002997,
+     "frames": 130
+    },
+    {
+     "name": "Vertical_Carnaby_1080x1920_5994",
+     "class": "A2/50-60/ti-high",
+     "width": 1080,
+     "height": 1920,
+     "fps": 59.94005994005994,
+     "frames": 130
+    },
+    {
+     "name": "WalkingInStreet_1920x1080_30fps",
+     "class": "A2/25-30/ti-high",
+     "width": 1080,
+     "height": 1920,
+     "fps": 30.0,
+     "frames": 130
+    }
+   ]
+  }
+ }
+}

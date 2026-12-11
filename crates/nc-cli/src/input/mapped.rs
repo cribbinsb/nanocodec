@@ -10,8 +10,6 @@ use std::path::Path;
 
 use memmap2::Mmap;
 
-use crate::stdio;
-
 /// The mapped input and the read position.
 pub(super) struct MappedInput {
     map: Mmap,
@@ -20,14 +18,11 @@ pub(super) struct MappedInput {
 }
 
 impl MappedInput {
-    /// Map `path` if it is a regular file (`None` for stdin, a pipe, a FIFO
-    /// or a device, which are streamed instead).
-    pub(super) fn open(path: &Path) -> Result<Option<Self>, String> {
-        if stdio::is_stdio(path) {
-            return Ok(None);
-        }
+    /// Map the opened input `file` (named `path`, for errors) if it is a
+    /// regular file; `None` for a pipe, a FIFO or a device, which the caller
+    /// streams from the same handle (see `FrameReader::open`).
+    pub(super) fn map(file: &File, path: &Path) -> Result<Option<Self>, String> {
         let error = |e: std::io::Error| format!("{}: {e}", path.display());
-        let file = File::open(path).map_err(error)?;
         if !file.metadata().map_err(error)?.is_file() {
             return Ok(None);
         }
@@ -38,7 +33,7 @@ impl MappedInput {
         // process truncated it anyway, a read past the new end raises SIGBUS
         // and the encode stops, it does not read other memory.
         #[allow(unsafe_code)]
-        let map = unsafe { Mmap::map(&file) }.map_err(error)?;
+        let map = unsafe { Mmap::map(file) }.map_err(error)?;
         // Frames are read front to back once: ask for read-ahead, so the
         // kernel maps pages in large runs ahead of the encoder.
         #[cfg(unix)]
@@ -74,7 +69,7 @@ impl MappedInput {
 #[cfg(test)]
 mod tests {
     use super::MappedInput;
-    use std::path::Path;
+    use std::fs::File;
 
     /// `data` as a mapped file; the file is removed at once (the mapping
     /// stays valid).
@@ -84,7 +79,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::write(&path, data).unwrap();
-        let input = MappedInput::open(&path)
+        let input = MappedInput::map(&File::open(&path).unwrap(), &path)
             .unwrap()
             .expect("a regular file maps");
         std::fs::remove_file(&path).unwrap();
@@ -107,10 +102,5 @@ mod tests {
     #[test]
     fn an_empty_file_has_no_frames() {
         assert_eq!(mapped("empty.yuv", &[]).next_frame(3), Ok(None));
-    }
-
-    #[test]
-    fn stdin_is_not_mapped() {
-        assert!(MappedInput::open(Path::new("-")).unwrap().is_none());
     }
 }

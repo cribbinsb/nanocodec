@@ -48,7 +48,7 @@ class BdResult:
 
 # The default for a caller that does not state its own minimum. The benchmark's BD-J states
 # 2 (nceval.bdj.MIN_POINTS: owner, 2026-11-25, BP-3.14); staged screens use three outer
-# points in their first stage; the error that adds was measured (nceval.screen).
+# points in their first stage; the error that adds was measured (the old nceval.screen, removed 2026-12-09).
 MIN_POINTS = 4
 
 

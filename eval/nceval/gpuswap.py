@@ -123,30 +123,69 @@ def score(command: list[str], pair: Pair, paths: Paths, report: Path) -> dict:
     return result
 
 
-def differences(current: dict, candidate: dict) -> list[str]:
-    """The compared fields where `candidate` differs from `current`."""
-    return [field for field in COMPARED_FIELDS if current.get(field) != candidate.get(field)]
+def comparable(report: dict) -> dict:
+    """`report` with its backend receipt as a set: the receipt lists the extractors in
+    registration order, which a build may change without changing any score (serve15b
+    submits CAMBI's chain last, 2026-12-11); the extractors and their backends must
+    still be the same."""
+    backends = report.get("feature_backends")
+    if not isinstance(backends, list):
+        return report
+    key = lambda b: json.dumps(b, sort_keys=True)  # noqa: E731
+    return {**report, "feature_backends": sorted(backends, key=key)}
+
+
+def differences(current: dict, candidate: dict, tolerance: dict[str, float] | None = None
+                ) -> list[str]:
+    """The compared fields where `candidate` differs from `current`. `tolerance`
+    (metric -> absolute bound) lets the named metrics differ by at most their bound in
+    every frame and in the pooled values (an intended change of precision, owner
+    2026-12-10: "good enough, not bit exact"); everything else must be identical."""
+    current, candidate = comparable(current), comparable(candidate)
+    if not tolerance:
+        return [field for field in COMPARED_FIELDS
+                if current.get(field) != candidate.get(field)]
+    def strip(report: dict) -> dict:
+        out = dict(report)
+        out["frames"] = [{**f, "metrics": {k: v for k, v in f["metrics"].items()
+                                           if k not in tolerance}}
+                         for f in report.get("frames", [])]
+        out["pooled_metrics"] = {k: v for k, v in report.get("pooled_metrics", {}).items()
+                                 if k not in tolerance}
+        return out
+    found = differences(strip(current), strip(candidate))
+    for metric, bound in tolerance.items():
+        pairs = zip(current.get("frames", []), candidate.get("frames", []))
+        if any(abs(a["metrics"][metric] - b["metrics"][metric]) > bound for a, b in pairs):
+            found.append(f"frames ({metric} beyond {bound:g})")
+        pa = current.get("pooled_metrics", {}).get(metric, {})
+        pb = candidate.get("pooled_metrics", {}).get(metric, {})
+        if any(abs(pa[k] - pb[k]) > bound for k in pa):
+            found.append(f"pooled_metrics ({metric} beyond {bound:g})")
+    return found
 
 
 def prove_identical(current: Path, new: Path, pairs: list[Pair], paths: Paths,
-                    scratch: Path) -> int:
+                    scratch: Path, tolerance: dict[str, float] | None = None) -> int:
     """Raise NotIdentical unless `new` scores every pair exactly as `current` does,
     directly and through its server; the number of frames compared."""
-    runs = {"new": [str(new)], "new via server": [str(new), "--via-server",
-                                                  gpuserve.server_name(new, 0)]}
+    name = gpuserve.server_name(new, 0)
+    gpuserve.ensure_server(new, name)
+    runs = {"new": [str(new)], "new via server": [str(new), "--via-server", name]}
     frames = 0
     for index, pair in enumerate(pairs):
         expected = score([str(current)], pair, paths, scratch / f"current-{index}.json")
         for label, command in runs.items():
             got = score(command, pair, paths, scratch / f"{label.replace(' ', '-')}-{index}.json")
-            if differ := differences(expected, got):
+            if differ := differences(expected, got, tolerance):
                 raise NotIdentical(f"{label} differs from {current} on {pair.distorted} in "
                                    f"{', '.join(differ)}")
         frames += pair.frames
     return frames
 
 
-def swap(new: Path, pairs: list[Pair], paths: Paths, allow_drain: bool = False) -> str:
+def swap(new: Path, pairs: list[Pair], paths: Paths, allow_drain: bool = False,
+         tolerance: dict[str, float] | None = None) -> str:
     """Prove `new` identical to the current build, then make it current; a summary."""
     new = new.resolve()
     current = metrics.vmafx_default_tool(paths).resolve()
@@ -159,9 +198,11 @@ def swap(new: Path, pairs: list[Pair], paths: Paths, allow_drain: bool = False) 
                            f"any job pinned to it; pass --allow-drain once none runs")
     with tempdirs.temp_dir("vmafx-swap") as scratch:
         sample = [synthetic_pair(Path(scratch)), *pairs]
-        frames = prove_identical(current, new, sample, paths, Path(scratch))
+        frames = prove_identical(current, new, sample, paths, Path(scratch), tolerance)
     gpuserve.set_current_tool(paths.data_root, new)
-    return (f"identical on {len(sample)} streams ({frames} frames, every metric, direct and "
+    within = (" except " + ", ".join(f"{m} within {b:g}" for m, b in tolerance.items())
+              if tolerance else "")
+    return (f"identical{within} on {len(sample)} streams ({frames} frames, every metric, direct and "
             f"through its server); new points now score on {new} "
             f"({paths.data_root / gpuserve.CURRENT_BUILD}); points running on {current} "
             f"finish there")

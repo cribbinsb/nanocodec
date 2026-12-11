@@ -1,10 +1,8 @@
-"""V1 preprocessing/model identity and legacy storage/report isolation."""
+"""V1 preprocessing/model identity and the metric engine behind tools/bench/score.py."""
 import io
 import json
 import math
 import os
-import sqlite3
-import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -13,13 +11,14 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import gpuserve, metrics, fingerprint, report, tune
-from nceval.clips import Clip, ClipSet
+from nceval import gpuserve, metrics, fingerprint
 from nceval.config import Paths
-from nceval.framestats import FrameInfo
-from nceval.results import ResultsDb, EncodeRecord, SCHEMA
-from nceval.sweep import SweepConfig
 from nceval.yuv import YuvFormat
+
+
+def scorer_metrics(spec, xpsnr=False):
+    """The metric set tools/bench/score.py scores with (its `gpu_metrics`), XPSNR optional."""
+    return [metrics.PsnrMetric(spec), *metrics.vmaf_v1_and_ms_ssim(spec, ms_ssim=True, xpsnr=xpsnr)]
 
 
 def model_paths(tmp_path):
@@ -126,60 +125,9 @@ def test_psnr_cap_is_part_of_every_profiles_identity(tmp_path):
         uncapped = fingerprint.measurement_fingerprint(metrics.V1_PROFILE, paths, psnr_cap=False)
         with patch.object(fingerprint, 'PSNR_CAP_DB', 100.0):
             assert all(fp(profile) != current[profile] for profile in metrics.PROFILES)
-            # cbr.Bench's key leaves the cap out: its points carry it and are re-capped on read
+            # a key may leave the cap out (psnr_cap=False)
             assert fingerprint.measurement_fingerprint(metrics.V1_PROFILE, paths,
                                                        psnr_cap=False) == uncapped
-
-
-def record(structure):
-    return EncodeRecord('enc', structure, 'clip', 30, 1, 10, 100, True, '', 'test', 'fp', 'test')
-
-
-def test_old_database_keeps_legacy_values_and_migrates_per_frame_v1_fields(tmp_path):
-    path = tmp_path / 'results.sqlite'
-    old_schema = SCHEMA.replace(', vmaf_v1 REAL, ms_ssim REAL', '')
-    old_schema = old_schema.replace("    gate_level TEXT NOT NULL DEFAULT '',\n", '')
-    assert 'gate_level' not in old_schema
-    with sqlite3.connect(path) as conn:
-        conn.executescript(old_schema)
-    db = ResultsDb(path)
-    db.store(record('ip10s-tl1'), {'vmaf_neg': 77}, [FrameInfo(10, 'I')], [{'vmaf_neg': 77}])
-    db.store(record('ip10s-tl1-vmaf-v1'), {'vmaf_v1': 91, 'ms_ssim': .95},
-             [FrameInfo(10, 'I')], [{'vmaf_v1': 91, 'ms_ssim': .95}])
-    assert db.rd_points('enc', 'ip10s-tl1', 'clip', 'test', 'vmaf_neg') == [(100, 77)]
-    assert db.rd_points('enc', 'ip10s-tl1-vmaf-v1', 'clip', 'test', 'vmaf_v1') == [(100, 91)]
-    assert db.conn.execute('select vmaf_neg,vmaf_v1,ms_ssim from frames order by encode_id').fetchall() == [(77, None, None), (None, 91, .95)]
-    db.conn.close()
-
-
-def test_namespace_and_legacy_metric_report_lookup_do_not_mix(tmp_path):
-    assert SweepConfig(10).structure_tag == 'ip10s-tl1-vmaf-v1n'
-    assert SweepConfig(10, measurement_profile='vmaf-v1-display').structure_tag == 'ip10s-tl1-vmaf-v1'
-    assert SweepConfig(10, measurement_profile='legacy').structure_tag == 'ip10s-tl1'
-    db = ResultsDb(tmp_path / 'results.sqlite')
-    for encoder in ['anchor', 'candidate']:
-        for q, rate, quality in [(10, 100, 30), (20, 200, 33), (30, 400, 36), (40, 800, 40)]:
-            for structure, metric, score in [('ip10s-tl1', 'vmaf_neg', quality),
-                                              ('ip10s-tl1-vmaf-v1', 'vmaf_v1', quality + 10)]:
-                rec = EncodeRecord(encoder, structure, 'clip', q, 1, 10, rate, True, '', 'test', 'fp', 'test')
-                db.store(rec, {metric: score})
-    clips = ClipSet('test', (Clip('clip', Path('/clip'), 1280, 720, 30, 1, 2000, 'static', 'val'),))
-    for metric in ['vmaf_neg', 'vmaf_v1']:
-        rows = report.compute(db, clips, 'anchor', metric, 'ip10s-tl1-vmaf-v1', 'test', ['candidate'])
-        assert abs(rows[0].result.bd_rate_percent) < 1e-8
-    db.conn.close()
-
-
-def test_new_curve_storage_never_renames_legacy_values():
-    old = tune.Curve([100], [30], [77], [20])
-    try:
-        tune.curve_record(old)
-    except ValueError as error:
-        assert 'legacy' in str(error)
-    else:
-        assert False, 'legacy curve must not masquerade as v1'
-    new = tune.Curve([100], [30], quantizers=[20], vmaf_v1=[91])
-    assert tune.curve_record(new) == {'kbps': [100], 'psnr': [30], 'quantizers': [20], 'vmaf_v1': [91]}
 
 
 def test_ms_ssim_is_explicit_not_default_sweep_work(tmp_path):
@@ -193,33 +141,6 @@ def test_ms_ssim_is_explicit_not_default_sweep_work(tmp_path):
     assert kinds(explicit)[-1] == 'MsSsimMetric'
     legacy = metrics.profile_metrics(spec, metrics.LEGACY_PROFILE)
     assert legacy[-1]._label == 'vmaf_legacy'
-
-
-def test_tuner_calls_shared_v1_protocol_and_legacy_labels_remain_explicit(tmp_path):
-    from types import SimpleNamespace
-    paths, _ = model_paths(tmp_path)
-    spec = metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(1280, 720), 2, 30, paths)
-    psnr, vmaf = tune.point_metrics(tune.V1_METRIC_PROFILE)(spec)
-    assert isinstance(psnr, metrics.PsnrMetric) and isinstance(vmaf, metrics.VmafV1Metric)
-    assert vmaf._subsample == tune.VMAF_SUBSAMPLE == 1
-    assert tune.study_vmaf_metric(SimpleNamespace(user_attrs={})) == 'vmaf_neg'
-    assert 'legacy' in tune.vmaf_label('vmaf_neg')
-    assert 'v1.0.16' in tune.vmaf_label('vmaf_v1')
-
-
-def test_cli_defaults_new_namespace_and_autodetects_explicit_legacy_metric(tmp_path):
-    from nceval import __main__ as cli
-    paths, _ = model_paths(tmp_path)
-    for extra, expected in [([], 'ip10s-tl1-vmaf-v1n'),
-                            (['--vmaf-display'], 'ip10s-tl1-vmaf-v1'),
-                            (['--metric', 'vmaf_neg'], 'ip10s-tl1'),
-                            (['--legacy-metrics', '--metric', 'psnr_yuv'], 'ip10s-tl1')]:
-        args = cli._parser().parse_args(['report', '--clipset', '/clips'] + extra)
-        with patch.object(cli, 'load_paths', return_value=paths), \
-             patch.object(cli, 'load_clipset', return_value=ClipSet('empty', ())):
-            _, db, _, cfg = cli._setup(args)
-        assert cfg.structure_tag == expected
-        db.conn.close()
 
 
 def test_preprocessing_ffmpeg_binary_and_library_build_change_protocol(tmp_path):
@@ -237,10 +158,10 @@ def test_preprocessing_ffmpeg_binary_and_library_build_change_protocol(tmp_path)
         assert metrics.vmaf_v1_protocol(paths, display=True) != second
 
 
-def test_real_metric_set_is_psnr_one_vmaf_pass_and_every_frame_ms_ssim(tmp_path):
+def test_the_scorers_metric_set_is_psnr_one_vmaf_pass_and_every_frame_ms_ssim(tmp_path):
     paths, model = model_paths(tmp_path)
     spec = metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(640, 360), 150, 30, paths)
-    psnr, vmaf, ms_ssim = metrics.real_metrics(spec)
+    psnr, vmaf, ms_ssim = scorer_metrics(spec)
     assert isinstance(psnr, metrics.PsnrMetric) and isinstance(ms_ssim, metrics.MsSsimMetric)
     processes = RecordingProcesses()
     with patch.object(metrics, 'find_tool', side_effect=lambda name, _: Path('/tools') / name):
@@ -262,6 +183,8 @@ def fake_vmafx(tmp_path, monkeypatch):
     monkeypatch.setenv(metrics.METRICS_BACKEND_ENV, metrics.VMAFX_CUDA_BACKEND)
     monkeypatch.setenv(metrics.VMAFX_ENV, str(vmafx))
     monkeypatch.setattr(metrics, '_vmafx_self_check', lambda tool, model: None)
+    # no server is started for the dummy tool (gpuserve.ensure_server would run systemd-run)
+    monkeypatch.setattr(gpuserve, 'ensure_server', lambda tool, name: True)
     return vmafx
 
 
@@ -277,7 +200,7 @@ def test_vmafx_backend_scores_v1_and_ms_ssim_in_one_gpu_process(tmp_path, monkey
     paths, model = model_paths(tmp_path)
     vmafx = fake_vmafx(tmp_path, monkeypatch)
     spec = metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(640, 360), 6, 30, paths)
-    psnr, gpu = metrics.real_metrics(spec)
+    psnr, gpu = scorer_metrics(spec)
     assert isinstance(gpu, metrics.VmafxMetric)
     assert gpu.cpu_threads == metrics.GPU_METRIC_SLOT_WEIGHT and gpu.uses_gpu
     assert metrics.gpu_slot_need([psnr, gpu]) == 1 and metrics.gpu_slot_need([psnr]) == 0
@@ -310,50 +233,6 @@ def test_vmafx_runs_go_to_a_scoring_server_of_this_build(tmp_path, monkeypatch):
     assert gpuserve.server_name(vmafx, 0) not in names
     monkeypatch.setenv(metrics.VMAFX_SERVER_ENV, '0')
     assert metrics.vmafx_command(paths) == [str(vmafx)]
-
-
-def test_a_metric_dying_under_the_encoder_fails_the_point_loudly(tmp_path):
-    """A VMAFx server that dies mid-run (OOM, crash) breaks the pipe the
-    encoder writes its reconstruction into. That must surface as
-    MetricFailed, not as the encoder failing (which nceval.realuse records
-    as a refused, i.e. silently missing, point)."""
-    from nceval import point
-    from nceval.framepipe import ProcessFailed
-    fmt = YuvFormat(64, 64)
-    spec = metrics.StreamSpec(tmp_path / 'clip.yuv', fmt, 50, 30, None)
-    dying = tmp_path / 'dying-metric'
-    dying.write_text('#!/bin/sh\nhead -c 100 > /dev/null\necho "server ended during the job" >&2\n'
-                     'exit 1\n')
-    dying.chmod(0o755)
-
-    class DyingMetric:
-        cpu_threads = 0
-        uses_gpu = False
-
-        def start(self, processes, scratch):
-            return [metrics.ProcessSink(processes.spawn([str(dying)], 'vmafx',
-                                                        stdin=subprocess.PIPE))]
-
-        def measurement(self, processes):
-            raise AssertionError('never reached')
-
-    writer = tmp_path / 'encoder.py'
-    writer.write_text('import sys\nout = open(sys.argv[1], "wb", buffering=0)\n'
-                      f'for _ in range(50): out.write(bytes({fmt.frame_size}))\n')
-    with pytest.raises(metrics.MetricFailed, match='server ended during the job'):
-        point.score_ungated(lambda recon: [sys.executable, str(writer), recon], spec,
-                            [DyingMetric()], None)
-    # An encoder that fails on its own stays an encoder failure.
-    failing = tmp_path / 'refusing.py'
-    failing.write_text('import sys\nsys.exit("unsupported configuration")\n')
-
-    class QuietMetric(DyingMetric):
-        def start(self, processes, scratch):
-            return [metrics.ProcessSink(processes.spawn(['cat'], 'vmafx', stdin=subprocess.PIPE,
-                                                        stdout=subprocess.DEVNULL))]
-    with pytest.raises(ProcessFailed, match='unsupported configuration'):
-        point.score_ungated(lambda recon: [sys.executable, str(failing), recon], spec,
-                            [QuietMetric()], None)
 
 
 def test_vmafx_report_must_be_cuda_complete_and_finite(tmp_path, monkeypatch):
@@ -389,13 +268,13 @@ def test_metrics_backend_defaults_to_vmafx_and_fails_loudly(tmp_path, monkeypatc
     monkeypatch.setenv(metrics.VMAFX_ENV, str(tmp_path / 'missing'))
     paths, _ = model_paths(tmp_path)
     with pytest.raises(FileNotFoundError):
-        metrics.real_metrics(metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(64, 64), 1, 30, paths))
+        scorer_metrics(metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(64, 64), 1, 30, paths))
     broken = tmp_path / 'broken'
     broken.write_text('#!/bin/sh\nexit 3\n')
     broken.chmod(0o755)
     monkeypatch.setenv(metrics.VMAFX_ENV, str(broken))
     with pytest.raises(RuntimeError, match='self-check'):
-        metrics.real_metrics(metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(64, 64), 1, 30, paths))
+        scorer_metrics(metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(64, 64), 1, 30, paths))
 
 
 def test_sequence_xpsnr_is_the_square_mean_root_of_the_frames():
@@ -410,8 +289,8 @@ def test_vmafx_scores_xpsnr_in_the_same_gpu_pass_when_asked(tmp_path, monkeypatc
     paths, _ = model_paths(tmp_path)
     fake_vmafx(tmp_path, monkeypatch)
     spec = metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(640, 360), 2, 59.94, paths)
-    _, plain = metrics.real_metrics(spec)
-    psnr, gpu = metrics.real_metrics(spec, xpsnr=True)
+    _, plain = scorer_metrics(spec)
+    psnr, gpu = scorer_metrics(spec, xpsnr=True)
     processes = RecordingProcesses()
     gpu.start(processes, tmp_path)
     (cmd, _, _), = processes.calls

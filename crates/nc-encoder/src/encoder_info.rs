@@ -222,7 +222,7 @@ mod tests {
     #[test]
     fn names_the_preset_whatever_else_is_overridden() {
         let mut params = preset_params(Codec::Hevc, 1, "fast").unwrap();
-        params.set("scene.detect", 1.0);
+        params.set("hold.enable", 0.0);
         let info = {
             let c = config(Codec::Hevc, params);
             EncoderInfo::new(&c, &c.params)
@@ -252,5 +252,19 @@ mod tests {
         params.set("stream.encoder_info", 0.0);
         let c = config(Codec::H264, params);
         assert!(EncoderInfo::new(&c, &c.params).payload(30).is_none());
+    }
+
+    /// The preset named is the rung whose settings the encoder carries,
+    /// with the backend's defaults layered under them.
+    #[test]
+    fn the_preset_named_is_the_rung_carried() {
+        for speed in speeds(Codec::Av1) {
+            let params = preset_params(Codec::Av1, 1, speed.name()).unwrap();
+            assert_eq!(preset_of(Codec::Av1, 1, &params), speed.name());
+        }
+        assert_eq!(
+            preset_of(Codec::Av1, 1, &ParamOverrides::default()),
+            "medium"
+        );
     }
 }

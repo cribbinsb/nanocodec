@@ -7,7 +7,7 @@ use crate::{
     recon, transform_tree,
 };
 use nc_common::{
-    Picture, PlaneIndex, PlaneView, PlaneViewMut, Source,
+    Picture, PlaneIndex, PlaneView, PlaneViewMut, Source, SourcePlane,
     decode::{DecodeError, Result},
 };
 use nc_dsp::Dsp;
@@ -309,44 +309,68 @@ fn gather_chain<const CHAIN: usize>(
     tu: &Block,
     cu: &Block,
 ) -> ([i32; CHAIN], (usize, usize)) {
-    let view = picture.plane(plane).view();
-    let area = ChainArea {
-        origin: (0, 0),
-        size: (view.width(), view.height()),
-        view,
-    };
-    gather_chain_in(&area, grid, plane, tu, cu)
+    gather_chain_in(&picture.plane(plane).view(), grid, plane, tu, cu)
 }
 
-/// The samples a reference chain reads: `view`, whose top-left sample is
-/// at `origin` in a plane of `size` samples (the chain stops at the
-/// plane's edges).
-struct ChainArea<'a> {
-    view: PlaneView<'a>,
-    origin: (usize, usize),
-    size: (usize, usize),
+/// The samples a reference chain is gathered from, read a run at a time
+/// (a run is [`crate::motion::GRID_SIZE`] samples at a multiple of it, or
+/// the corner sample): a reconstructed plane, or the source's luma, where
+/// a run lies inside the input or inside its edge blocks (the neighbourhood
+/// as a whole, up to twice the unit's sides right and below, need not be
+/// one piece of the source).
+trait ChainSamples {
+    /// The plane's size: the chain stops at its edges.
+    fn size(&self) -> (usize, usize);
+    /// The samples of row `y` from column `x`, one per element of `out`.
+    fn row_into(&self, x: usize, y: usize, out: &mut [i32]);
+    /// The samples of column `x` from row `bottom` upwards, one per
+    /// element of `out`.
+    fn column_into(&self, x: usize, bottom: usize, out: &mut [i32]);
 }
 
-impl<'a> ChainArea<'a> {
-    /// The luma samples around source block `tu` that its chain reads
-    /// (one column left, one row above, twice its sides right and below,
-    /// within the coded picture).
-    fn of_source(source: &Source<'a>, tu: &Block) -> Self {
-        let plane = source.plane(PlaneIndex::Y);
-        let size = (plane.width(), plane.height());
-        let origin = (tu.x.saturating_sub(1), tu.y.saturating_sub(1));
-        let end = (
-            (tu.x + 2 * tu.width()).min(size.0),
-            (tu.y + 2 * tu.height()).min(size.1),
-        );
-        let view = plane.block(origin.0, origin.1, end.0 - origin.0, end.1 - origin.1);
-        Self { view, origin, size }
+impl ChainSamples for PlaneView<'_> {
+    fn size(&self) -> (usize, usize) {
+        (self.width(), self.height())
+    }
+
+    #[inline]
+    fn row_into(&self, x: usize, y: usize, out: &mut [i32]) {
+        let row = &self.row(y)[x..x + out.len()];
+        for (sample, &value) in out.iter_mut().zip(row) {
+            *sample = i32::from(value);
+        }
+    }
+
+    #[inline]
+    fn column_into(&self, x: usize, bottom: usize, out: &mut [i32]) {
+        let (data, stride) = (self.data(), self.stride());
+        let mut idx = bottom * stride + x;
+        for sample in out {
+            *sample = i32::from(data[idx]);
+            idx = idx.wrapping_sub(stride);
+        }
+    }
+}
+
+impl ChainSamples for SourcePlane<'_> {
+    fn size(&self) -> (usize, usize) {
+        (self.width(), self.height())
+    }
+
+    fn row_into(&self, x: usize, y: usize, out: &mut [i32]) {
+        self.block(x, y, out.len(), 1).row_into(0, 0, out);
+    }
+
+    fn column_into(&self, x: usize, bottom: usize, out: &mut [i32]) {
+        let rows = out.len();
+        self.block(x, bottom + 1 - rows, 1, rows)
+            .column_into(0, rows - 1, out);
     }
 }
 
 /// [`gather_chain`] from the samples of `area`.
 fn gather_chain_in<const CHAIN: usize>(
-    area: &ChainArea<'_>,
+    area: &impl ChainSamples,
     grid: Option<&MotionGrid>,
     plane: PlaneIndex,
     tu: &Block,
@@ -355,11 +379,7 @@ fn gather_chain_in<const CHAIN: usize>(
     let shift = usize::from(plane != PlaneIndex::Y);
     let (x, y) = (tu.x >> shift, tu.y >> shift);
     let (block_w, block_h) = (tu.width() >> shift, tu.height() >> shift);
-    let view = &area.view;
-    let (width, height) = area.size;
-    let (origin_x, origin_y) = area.origin;
-    let data = view.data();
-    let stride = view.stride();
+    let (width, height) = area.size();
     let unit = crate::motion::GRID_SIZE >> shift;
     debug_assert!(x.is_multiple_of(unit) && y.is_multiple_of(unit));
     let mut chain = [0; CHAIN];
@@ -381,11 +401,7 @@ fn gather_chain_in<const CHAIN: usize>(
                         || transform_tree::decoded_before(cu, tu, luma_x, luma_y)
                 });
             if avail {
-                let mut idx = (bottom - origin_y) * stride + col - origin_x;
-                for sample in &mut chain[start..start + unit] {
-                    *sample = i32::from(data[idx]);
-                    idx = idx.wrapping_sub(stride);
-                }
+                area.column_into(col, bottom, &mut chain[start..start + unit]);
                 known |= 1u128 << r;
             }
         }
@@ -396,14 +412,13 @@ fn gather_chain_in<const CHAIN: usize>(
                     || transform_tree::decoded_before(cu, tu, luma_x, luma_y)
             });
             if avail {
-                chain[corner] = i32::from(data[(y - 1 - origin_y) * stride + col - origin_x]);
+                area.row_into(col, y - 1, &mut chain[corner..=corner]);
                 known |= 1u128 << left_runs;
             }
         }
     }
 
     if y > 0 {
-        let top_row = view.row(y - 1 - origin_y);
         let luma_y = (y - 1) << shift;
         for r in 0..top_runs {
             let left = x + r * unit;
@@ -415,12 +430,7 @@ fn gather_chain_in<const CHAIN: usize>(
                 });
             if avail {
                 let start = corner + 1 + r * unit;
-                for (sample, &value) in chain[start..start + unit]
-                    .iter_mut()
-                    .zip(&top_row[left - origin_x..left - origin_x + unit])
-                {
-                    *sample = i32::from(value);
-                }
+                area.row_into(left, y - 1, &mut chain[start..start + unit]);
                 known |= 1u128 << (left_runs + 1 + r);
             }
         }
@@ -474,13 +484,26 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
         Self::of_chain(&chain, size, plane)
     }
 
+    /// The luma references of transform unit `tu` of `cu` gathered from
+    /// `luma` as [`Self::new`] gathers them from a picture's luma.
+    pub(crate) fn of_luma(
+        luma: &PlaneView<'_>,
+        grid: Option<&MotionGrid>,
+        tu: &Block,
+        cu: &Block,
+    ) -> Self {
+        Self::check_fits(PlaneIndex::Y, tu);
+        let (chain, size) = gather_chain_in::<CHAIN>(luma, grid, PlaneIndex::Y, tu, cu);
+        Self::of_chain(&chain, size, PlaneIndex::Y)
+    }
+
     /// The luma references of transform unit `tu` of `cu` from the source
     /// (every sample in the picture is available): the key-frame planner
     /// estimates before any reconstruction exists.
     pub(crate) fn of_source(source: &Source<'_>, tu: &Block, cu: &Block) -> Self {
         Self::check_fits(PlaneIndex::Y, tu);
-        let area = ChainArea::of_source(source, tu);
-        let (chain, size) = gather_chain_in::<CHAIN>(&area, None, PlaneIndex::Y, tu, cu);
+        let luma = source.plane(PlaneIndex::Y);
+        let (chain, size) = gather_chain_in::<CHAIN>(luma, None, PlaneIndex::Y, tu, cu);
         Self::of_chain(&chain, size, PlaneIndex::Y)
     }
 
@@ -651,13 +674,14 @@ pub(crate) fn prediction(
     out
 }
 
-/// The predictions of transform unit `tu` of `cu` in each of `modes`
+/// The luma predictions of transform unit `tu` of `cu` in each of `modes`
 /// (row-major, the unit's samples) into `out`, one buffer per mode, from
-/// one gathering of the references (the final decision stage's intra
-/// screen tries several modes per unit).
+/// one gathering of the references in `luma` (the final decision stage's
+/// intra screen tries several modes per unit, on a plane that holds the
+/// CU's coded neighbours: `nc_encoder::ScreenPlane`).
 pub(crate) fn predictions_into(
     dsp: &Dsp,
-    picture: &Picture,
+    luma: &PlaneView<'_>,
     grid: Option<&MotionGrid>,
     (tu, cu): (&Block, &Block),
     modes: &[u8],
@@ -668,12 +692,12 @@ pub(crate) fn predictions_into(
         buffer.resize(w * h, 0);
     }
     if w.max(h) > SQUARE_KERNEL_MAX_SIDE {
-        let references = LargeReferences::new(picture, grid, PlaneIndex::Y, tu, cu);
+        let references = LargeReferences::of_luma(luma, grid, tu, cu);
         for (&mode, buffer) in modes.iter().zip(out) {
             references.predict(dsp, mode, buffer);
         }
     } else {
-        let references = References::new(picture, grid, PlaneIndex::Y, tu, cu);
+        let references = References::of_luma(luma, grid, tu, cu);
         for (&mode, buffer) in modes.iter().zip(out) {
             references.predict(dsp, mode, buffer);
         }
@@ -694,14 +718,11 @@ pub(crate) enum DirectionSearch {
     /// The four core modes and the cheapest `angular_candidates` others by
     /// the SATD proxy ([`shortlist_directions`]), whose first pass visits
     /// every `coarse_step`-th angular direction (a power of two); with a
-    /// non-zero `rd_candidates`, only that many of them, cheapest first;
-    /// with a non-zero `rd_margin_permille`, only those whose proxy is
-    /// within that many ‰ of the cheapest.
+    /// non-zero `rd_candidates`, only that many of them, cheapest first.
     Ranked {
         angular_candidates: usize,
         coarse_step: u8,
         rd_candidates: usize,
-        rd_margin_permille: u32,
     },
     /// The four core modes and the six MPMs, without a proxy sweep: HEVC's
     /// `hevc.coarse_inter_intra` for intra CUs in P frames; with a non-zero
@@ -712,13 +733,9 @@ pub(crate) enum DirectionSearch {
     /// `hevc.inter_intra_dc_only` for intra CUs in P frames.
     DcOnly,
     /// A key shape's part (`vvc.shape_inherited_modes`): planar, DC, the
-    /// part's MPMs and the best `modes` of the square leaf it splits,
-    /// without the angular sweep; with a non-zero `rd_candidates`, only that
-    /// many of them, the cheapest by the SATD proxy, get full RD.
-    Inherited {
-        modes: InheritedModes,
-        rd_candidates: usize,
-    },
+    /// part's MPMs and the best modes of the square leaf it splits, all in
+    /// full RD, without the angular sweep.
+    Inherited(InheritedModes),
 }
 
 /// The most directions a key leaf hands to the parts of its shapes.
@@ -763,14 +780,11 @@ const MODES: u8 = 67;
 /// `angular_candidates` cheapest others by `proxy` (SATD plus signalling),
 /// and of those only the `rd_candidates` cheapest by `proxy` when it is
 /// non-zero (core modes included: a smooth block's angular proxies, or an
-/// edge's core ones, rarely win the full RD), and of those only the ones
-/// within `rd_margin_permille` ‰ of the cheapest proxy when that is
-/// non-zero (VTM's fast intra search likewise drops directions whose SATD
-/// cost is far above the best before its RD stage).
+/// edge's core ones, rarely win the full RD).
 fn shortlist_directions(
     angular_candidates: usize,
     coarse_step: u8,
-    (rd_candidates, rd_margin_permille): (usize, u32),
+    rd_candidates: usize,
     mut proxy: impl FnMut(u8) -> f32,
 ) -> Vec<u8> {
     let mut costs = [None; MODES as usize];
@@ -781,17 +795,14 @@ fn shortlist_directions(
     } else {
         coarse_to_fine(angular_candidates, coarse_step, &mut cost)
     };
-    let by_count = rd_candidates != 0 && kept.len() > rd_candidates;
-    if !by_count && rd_margin_permille == 0 {
+    if rd_candidates == 0 || kept.len() <= rd_candidates {
         return kept;
     }
-    let ranked: Vec<(u8, f32)> = kept.into_iter().map(|m| (m, cost(m))).collect();
-    let count = if by_count { rd_candidates } else { 0 };
-    nc_encoder::IntraCut::new(count, rd_margin_permille as f32)
-        .survivors(ranked)
-        .into_iter()
-        .map(|(m, _)| m)
-        .collect()
+    // Stable: ties keep the shortlist's order.
+    let mut ranked: Vec<(u8, f32)> = kept.into_iter().map(|m| (m, cost(m))).collect();
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1));
+    ranked.truncate(rd_candidates);
+    ranked.into_iter().map(|(m, _)| m).collect()
 }
 
 /// The core modes and the `angular_candidates` cheapest angular directions,
@@ -1033,27 +1044,20 @@ fn rd_directions(
             angular_candidates,
             coarse_step,
             rd_candidates,
-            rd_margin_permille,
         } => {
             let mut proxy = DirectionProxy::new(dsp, references, source_luma, lambda);
-            return shortlist_directions(
-                angular_candidates,
-                coarse_step,
-                (rd_candidates, rd_margin_permille),
-                |m| proxy.cost(m, contexts, candidates),
-            );
+            return shortlist_directions(angular_candidates, coarse_step, rd_candidates, |m| {
+                proxy.cost(m, contexts, candidates)
+            });
         }
-        DirectionSearch::Inherited {
-            modes: inherited,
-            rd_candidates,
-        } => {
+        DirectionSearch::Inherited(inherited) => {
             let mut modes = vec![PLANAR, DC];
             for &m in inherited.as_slice().iter().chain(&candidates) {
                 if !modes.contains(&m) {
                     modes.push(m);
                 }
             }
-            (modes, rd_candidates)
+            return modes;
         }
         DirectionSearch::CoreAndMpm { rd_candidates } => {
             let mut modes = CORE_MODES.to_vec();
@@ -1197,25 +1201,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_proxy_margin_keeps_directions_near_the_cheapest() {
-        // Planar costs 100, DC 105, every other direction 100 more per step
-        // from DC: a 10% margin keeps planar and DC only.
-        let proxy = |m: u8| {
-            if m == PLANAR {
-                100.
-            } else {
-                105. + 100. * f32::from(m.abs_diff(DC))
-            }
-        };
-        let mut all = shortlist_directions(2, 4, (0, 0), proxy);
-        let mut near = shortlist_directions(2, 4, (0, 100), proxy);
-        all.sort_unstable();
-        near.sort_unstable();
-        assert!(all.len() > 2);
-        assert_eq!(near, [PLANAR, DC]);
-    }
-
-    #[test]
     fn diagonal_content_selects_angular_and_preserves_core_rd_candidates() {
         let mut picture = Picture::new(64, 64, 0).unwrap();
         for plane in PlaneIndex::ALL {
@@ -1248,7 +1233,6 @@ mod tests {
                         angular_candidates: budget,
                         coarse_step: 2,
                         rd_candidates: 0,
-                        rd_margin_permille: 0,
                     },
                     None,
                 ),

@@ -22,6 +22,10 @@
 //! The filter tables and exponents are libvmaf's (BSD+Patent, Copyright
 //! 2016-2020 Netflix, Inc.; `THIRD_PARTY.md`), reimplemented here.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "an evaluation metric: never an encoder decision"
+)]
 use nc_common::PlaneView;
 
 /// 11-tap Gaussian window (sigma 1.5), libvmaf's `g_gaussian_window_h/_v`.

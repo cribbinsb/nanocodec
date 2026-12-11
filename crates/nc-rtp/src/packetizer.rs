@@ -177,9 +177,27 @@ impl Packetizer {
     /// indices; without it the unit is one frame and no descriptor is sent).
     ///
     /// # Errors
-    /// A unit that does not parse as its format, or layer information that
-    /// does not fit it.
+    /// A unit that does not parse as its format, layer information that
+    /// does not fit it, or an MTU its packets do not fit. The packetizer is
+    /// then as it was, as after a unit that makes no packet (an AV1 unit of
+    /// a temporal delimiter alone): what was never sent (a descriptor
+    /// structure, chain state, sequence numbers) must not count as sent.
     pub fn packetize(
+        &mut self,
+        unit: &[u8],
+        timestamp: u32,
+        layers: Option<UnitLayers<'_>>,
+    ) -> Result<Vec<Vec<u8>>> {
+        let before = (self.sequence, self.descriptors.clone(), self.vp9.clone());
+        let packets = self.packetize_unit(unit, timestamp, layers);
+        if packets.as_ref().is_ok_and(Vec::is_empty) || packets.is_err() {
+            (self.sequence, self.descriptors, self.vp9) = before;
+        }
+        packets
+    }
+
+    /// [`Self::packetize`], leaving its state changed on an error.
+    fn packetize_unit(
         &mut self,
         unit: &[u8],
         timestamp: u32,
@@ -207,7 +225,19 @@ impl Packetizer {
                 .max()
                 .unwrap_or(0)
         });
-        let budget = self.config.mtu - FIXED_HEADER_BYTES - largest_extension;
+        // A Dependency Descriptor with its template structure can take a
+        // small MTU whole; the payload format refuses a budget below its own
+        // minimum.
+        let budget = self
+            .config
+            .mtu
+            .checked_sub(FIXED_HEADER_BYTES + largest_extension)
+            .ok_or_else(|| {
+                RtpError::Config(format!(
+                    "MTU {} below the RTP header and a {largest_extension}-byte header extension",
+                    self.config.mtu
+                ))
+            })?;
         let payloads = self.payloads(unit, budget, layers)?;
         let count = payloads.len();
         let mut packets = Vec::with_capacity(count);

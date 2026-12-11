@@ -11,26 +11,37 @@
 //!   horizontal and vertical (the coarse P-frame intra search's fixed
 //!   modes, chosen on the CU's first transform block as that search
 //!   chooses), each transform block predicted from the reconstruction
-//!   around the CU (later blocks would see their coded neighbours:
-//!   pessimistic for 64x64 CUs), plus the intra mode bits the ranking
-//!   charges; whole-CU pricing (`cu_pricing.rs`) reads the same screen;
+//!   around the CU and, inside a CU of several transform blocks (64x64),
+//!   from the source where the coder will have reconstructed the earlier
+//!   blocks (`nc_encoder::ScreenPlane`: the reconstruction there is not yet
+//!   this coding's), plus the intra mode bits the ranking charges; whole-CU
+//!   pricing (`cu_pricing.rs`) reads the same screen;
 //! - the coded cost is [`HevcBackend::luma_residual_cost`] of each transform
 //!   block (plain quantiser, CABAC estimate, distortion measured on the
 //!   coefficients) plus λ times the CU's mode bits: a merged vector whose
 //!   blocks all quantise to zero is priced as the skip it will be coded as;
 //! - while the frame's texture-energy term is on (`nc_encoder::PsyRd`,
-//!   handed over by `set_psy_rd`), each transform block's distortion also
-//!   pays its penalty, measured on the coefficients as the distortion is
+//!   handed over in `nc_encoder::FrameContext::psy_rd`), each transform
+//!   block's distortion also pays its penalty, measured on the
+//!   coefficients as the distortion is
 //!   ([`HevcBackend::luma_residual_cost`]).
 //!
 //! Chroma, the trellis, the transform tree and the intra mode search are
 //! left out (H.264: pricing all three planes cost 2-4 % more instructions
 //! for 0.2-0.3 points of J): the coder still runs them on the candidate
 //! that wins.
+//!
+//! The intra screen is HEVC's own, not the engine's shared loop
+//! (`nc_encoder::IntraScreen`, the family AV1 and AV2 use): the mode is
+//! chosen on the CU's first transform block alone, not on the error it
+//! reports (the winner's, summed over every transform block), so a 64x64
+//! CU's choice differs from a whole-block minimum.
 
-use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
+use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::BlockSize;
-use nc_encoder::{Block, CodecBackend, FinalCandidate, Mv, PredictionMode, ReferenceChoice};
+use nc_encoder::{
+    Block, CodecBackend, FinalCandidate, Mv, PredictionMode, ReferenceChoice, ScreenPlane,
+};
 
 use super::inter_coding::bi_motion;
 use super::residual::transform_units;
@@ -68,6 +79,8 @@ pub(super) struct FinalScratch {
     /// One inter candidate's luma prediction, row-major.
     prediction: Vec<u8>,
     screened: ScreenedIntra,
+    /// The neighbours a CU of several transform blocks is screened from.
+    neighbours: ScreenPlane,
 }
 
 impl HevcBackend {
@@ -88,18 +101,32 @@ impl HevcBackend {
     ) -> (f32, f32) {
         let tus = transform_units(block, self.info.max_transform_log2);
         let tus = tus.as_slice();
+        let side = block.size();
+        let mut neighbours = std::mem::take(&mut self.final_scratch.neighbours);
+        let luma = recon.plane(PlaneIndex::Y);
+        // A single transform block reads only coded neighbours: the
+        // reconstruction itself, without a copy.
+        let refs_plane = if let [(_, _, log2), _, ..] = *tus {
+            let inside = source
+                .plane(PlaneIndex::Y)
+                .block(block.x, block.y, side, side);
+            neighbours.stage(luma, &inside, (block.x, block.y, side), 1 << log2)
+        } else {
+            luma
+        };
         let mode = SCREENED_MODES
             .into_iter()
-            .min_by_key(|&mode| self.intra_luma_sse((source, recon), block, tus[0], mode, None))
+            .min_by_key(|&mode| {
+                self.intra_luma_sse((source, refs_plane), block, tus[0], mode, None)
+            })
             .expect("four modes");
         let mut screened = std::mem::take(&mut self.final_scratch.screened);
-        let side = block.size();
         screened.prediction.resize(side * side, 0);
         let total: u64 = tus
             .iter()
             .map(|&tu| {
                 self.intra_luma_sse(
-                    (source, recon),
+                    (source, refs_plane),
                     block,
                     tu,
                     mode,
@@ -110,6 +137,7 @@ impl HevcBackend {
         screened.block = Some(*block);
         screened.mode = mode;
         self.final_scratch.screened = screened;
+        self.final_scratch.neighbours = neighbours;
         (
             total as f32,
             self.mode_bits(block, &PredictionMode::IntraDc),
@@ -117,19 +145,19 @@ impl HevcBackend {
     }
 
     /// Squared error of luma transform block `(x, y, log2)` of `block`
-    /// predicted with intra `mode` from `recon`'s available neighbours; the
+    /// predicted with intra `mode` from the available neighbours in `refs`; the
     /// prediction is also written to its place in `keep` (the CU's luma,
     /// row-major).
     fn intra_luma_sse(
         &self,
-        (source, recon): (&Source<'_>, &Picture),
+        (source, refs): (&Source<'_>, &Plane),
         block: &Block,
         (x, y, log2): (usize, usize, u8),
         mode: u8,
         keep: Option<&mut Vec<u8>>,
     ) -> u64 {
         let n = 1usize << log2;
-        let refs = self.intra_refs(recon, PlaneIndex::Y, x, y, n);
+        let refs = self.intra_refs_in(refs, PlaneIndex::Y, (x, y), n);
         let mut pred = [0u8; MAX_COEFFS];
         predict::predict(&self.dsp, &refs, mode, true, &mut pred);
         if let Some(keep) = keep {

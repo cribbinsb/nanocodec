@@ -13,13 +13,14 @@ lossy network and receiver feedback (nceval.lossloop, nceval.lossnet).
     python3 -m nceval.losssim table    NAME   (matrix / startup tables, Markdown)
 
 `--kbps` is the 720p30 reference rate, scaled to each clip's pixel rate as
-the real-use screens scale theirs (nceval.cbr.clip_targets); it is the
+the benchmark's ladder scales its rungs (nceval.rate_ladder.clip_targets); it is the
 encoder's payload target, the wire rate adds the packet headers.
 `--ltr N`: a long-term reference marked every N frames (0: off, every loss
 costs a key frame). Results go to ~/nanocodec-data/work/losssim/NAME.jsonl,
 one line per run; a run already there (same binary and settings) is not
-repeated. Nothing but those lines is left behind: the receiver's pictures
-are scored as they stream. See docs/handoff/loss-resilience.md.
+repeated. Nothing but those lines is left behind: the receiver's pictures are
+held in memory and scored by the shared scorer (nceval.scorer: tools/bench/score.py).
+See docs/handoff/loss-resilience.md.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import statistics
 import sys
 import tempfile
@@ -35,18 +37,21 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from .cbr import BUFFER_MS, clip_targets
 from .clipframes import ClipFrames
 from .clips import Clip
 from .config import Paths, load_paths
 from .encoders.base import fps_fraction
+from .fairness import BUFFER_MS
+from .framepipe import FileSink
 from .lossloop import (Feedback, Session, enhancement_recovery_times, first_quality_tick,
                        frame_stats, percentile, recovery_times, run_loop, stall_stats)
 from .lossnet import loss_model
-from .metrics import MetricSession, PsnrMetric, StreamSpec, gpu_slot_need, real_metrics
-from .pool import load_pool
-from .slots import cpu_slots, gpu_slots
+from .devclips import load_dev_set
+from .rate_ladder import clip_targets
+from .scorer import memory_path, score_pictures, score_psnr
+from .slots import cpu_slots
 from .encoders.nanocodec import preset_values
+from .metrics import Measurement
 from .yuv import YuvFormat
 
 PRESETS_DIR = Path(__file__).resolve().parents[2] / "crates/nc-encoder/presets"
@@ -58,8 +63,10 @@ QUALITY_MARGIN_VMAF = 6.0
 QUALITY_MARGIN_PSNR_DB = 2.0
 #: Seed streams: forward loss, feedback loss, S1 loss, S2 loss.
 FORWARD_STREAM, FEEDBACK_STREAM, ENHANCEMENT_STREAM, TOP_ENHANCEMENT_STREAM = 1, 2, 3, 4
-#: Clean 720p pool clips of three classes (crowd, pan, low light).
-DEFAULT_CLIPS = ("external_nyc_crowd_720p", "fit_pan_jaad_0127", "fit_lowlight_police")
+#: Active dev set (dev-A) clips of three classes (crowd 1280x720, pan 640x480, low light
+#: 960x540).
+DEFAULT_CLIPS = ("am_ho_wm_music_batman_cultural_dance_2", "at_ho_caltech_set08_v005",
+                 "at_ho_wm_night_late_night_celebration")
 MAX_WORKERS = 8
 
 
@@ -116,8 +123,10 @@ def preset_params(codec: str, preset: str) -> list[str]:
 def session_command(binary: Path, cfg: RunConfig, clip: Clip, source: Path, kbps: int) -> list[str]:
     num, den = fps_fraction(clip.fps)
     params = preset_params(cfg.codec, cfg.preset) + list(cfg.params)
+    # One layer keeps the preset's own structure (as the benchmark codes it); a count above 1
+    # is coded exactly unless the preset's own `layers.*` values, passed as --param, win.
     layer_flags = (["--scalability", cfg.scalability] if cfg.scalability
-                   else ["--temporal-layers", str(cfg.layers)])
+                   else ["--temporal-layers", str(cfg.layers)] if cfg.layers > 1 else [])
     op_flags = ["--operating-point", str(cfg.operating_point)] if cfg.operating_point else []
     ltr_flags = ["--ltr-interval", str(cfg.ltr)] if cfg.ltr else []
     return [str(binary), "session", "--codec", cfg.codec, "--input", str(source),
@@ -155,26 +164,39 @@ def simulate(cfg: RunConfig, clip: Clip, binary: Path, paths: Paths,
     feedback = Feedback(cfg.feedback_delay_ms,
                         loss_model(feedback_spec, hash_seed(cfg.seed, FEEDBACK_STREAM, clip.name)),
                         cfg.rtx)
+    # The receiver's screen goes to a memory file and is scored, after the loop, by the shared
+    # scorer (nceval.scorer: tools/bench/score.py); nothing is written to disk.
+    screen_fd, screen = memory_path("nanocodec-losssim-screen")
+    reference_fd, reference = memory_path("nanocodec-losssim-reference")
     with tempfile.TemporaryDirectory(prefix="nc-losssim-", dir=paths.work) as scratch, \
-            ClipFrames(clip, cfg.frames, Path(scratch)) as source:
-        spec = StreamSpec(clip.metric_reference if clip.direct else source, fmt, cfg.frames,
-                          clip.fps, paths)
-        metrics = ([] if not cfg.metrics else
-                   real_metrics(spec) if cfg.scores == "real" else [PsnrMetric(spec)])
-        with gpu_slots(gpu_slot_need(metrics)), \
-                cpu_slots(2 + sum(m.cpu_threads for m in metrics)), \
-                MetricSession(spec, metrics) as scoring:
-            session = Session(session_command(binary, cfg, clip, source.reader(), kbps), fmt,
-                              scoring.sinks)
-            try:
-                trace = run_loop(session, cfg.frames, clip.fps, forward, feedback,
-                                 enhancement_forward=enh_forward,
-                                 top_enhancement_forward=top_forward)
-                shown = session.close()
-            except BaseException:
-                session.kill()
-                raise
-            measurement = scoring.result(shown) if metrics else None
+            ClipFrames(clip, cfg.frames, Path(scratch)) as source, \
+            open(screen, "wb") as screen_file:
+        try:
+            with cpu_slots(2):
+                session = Session(session_command(binary, cfg, clip, source.reader(), kbps), fmt,
+                                  [FileSink(screen_file)] if cfg.metrics else [])
+                try:
+                    trace = run_loop(session, cfg.frames, clip.fps, forward, feedback,
+                                     enhancement_forward=enh_forward,
+                                     top_enhancement_forward=top_forward)
+                    shown = session.close()
+                except BaseException:
+                    session.kill()
+                    raise
+            measurement = None
+            if cfg.metrics:
+                screen_file.flush()
+                if clip.direct:
+                    truth = clip.metric_reference
+                else:
+                    with open(source.reader(), "rb") as frames_in, open(reference, "wb") as out:
+                        out.write(frames_in.read(shown * fmt.frame_size))
+                    truth = reference
+                measurement = score_screen(cfg, truth, screen, fmt, shown, clip.fps,
+                                           Path(scratch))
+        finally:
+            os.close(screen_fd)
+            os.close(reference_fd)
     tick_ms = 1000.0 / clip.fps
     result = {"config": config_dict(cfg), "clip": clip.name, "class": clip.content_class,
               "fps": clip.fps, "kbps_target": kbps, "binary": binary_hash(binary)}
@@ -218,6 +240,16 @@ def simulate(cfg: RunConfig, clip: Clip, binary: Path, paths: Paths,
 
 def hash_seed(*parts) -> int:
     return int(hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:12], 16)
+
+
+def score_screen(cfg: RunConfig, truth: Path, screen: Path, fmt: YuvFormat, shown: int,
+                 fps: float, scratch: Path) -> Measurement:
+    """The viewer's `shown` pictures scored against the source by the shared scorer, as
+    `cfg.scores` asks: "psnr" on the CPU with no GPU slot (the start-up grid), "real" the
+    full score on the GPU."""
+    if cfg.scores == "psnr":
+        return score_psnr(truth, screen, fmt, shown)
+    return score_pictures(truth, screen, fmt, shown, fps, scratch)
 
 
 _BINARY_HASHES: dict[Path, str] = {}
@@ -274,11 +306,12 @@ def run_all(jobs: list[tuple[RunConfig, Clip]], binary: Path, paths: Paths, out:
         raise SystemExit(f"{len(failures)} runs failed")
 
 
-def pool_clips(names: list[str], paths: Paths) -> list[Clip]:
-    by_name = {clip.name: clip for clip in load_pool(paths)}
+def dev_clips(names: list[str]) -> list[Clip]:
+    """The named clips of the active dev set (nceval.devsets)."""
+    by_name = {clip.name: clip for clip in load_dev_set()}
     missing = [n for n in names if n not in by_name]
     if missing:
-        raise SystemExit(f"not in the clip pool: {', '.join(missing)}")
+        raise SystemExit(f"not in the active dev set: {', '.join(missing)}")
     return [by_name[n] for n in names]
 
 
@@ -628,7 +661,7 @@ def main(argv: list[str] | None = None) -> None:
         return
     binary = (args.binary or default_binary(paths)).resolve()
     if args.command == "checks":
-        clips = pool_clips(args.clips.split(","), paths)
+        clips = dev_clips(args.clips.split(","))
         rows = []
         for codec in args.codecs.split(","):
             rows += [{"codec": codec, **row}
@@ -648,13 +681,13 @@ def main(argv: list[str] | None = None) -> None:
                         scalability=args.scalability, operating_point=args.operating_point,
                         enhancement_loss=args.enhancement_loss,
                         top_enhancement_loss=args.top_enhancement_loss)
-        clips = pool_clips(args.clips.split(","), paths)
+        clips = dev_clips(args.clips.split(","))
         run_all([(cfg, clip) for clip in clips], binary, paths, out, args.workers)
         for entry in out.entries()[-len(clips):]:
             print(json.dumps({k: v for k, v in entry.items() if k != "screen"}, indent=None))
             print("screen:", entry["screen"])
         return
-    clips = pool_clips(list(DEFAULT_CLIPS), paths)
+    clips = dev_clips(list(DEFAULT_CLIPS))
     run_all(STUDIES[args.command](clips), binary, paths, out, args.workers)
 
 

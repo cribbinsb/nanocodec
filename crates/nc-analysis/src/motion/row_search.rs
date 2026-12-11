@@ -6,10 +6,10 @@
 use nc_common::{SourceFetch, SourcePlane};
 use nc_dsp::Dsp;
 
+use super::predict::PositionCounts;
 use super::{
-    Fields, Level, MotionFields, MotionInputs, SB, SbSearchContext, SbStats, level1_enabled,
+    BLOCK, Fields, Level, MotionFields, MotionInputs, SB, SbSearchContext, SbStats, level1_enabled,
 };
-use crate::effort::MotionEffort;
 use crate::grid::Grid;
 use crate::mv::Mv;
 
@@ -23,6 +23,13 @@ pub struct RowSearch {
     fields: Fields,
     sb_stats: Grid<SbStats>,
     hme: Grid<Mv>,
+    /// Each searched SB's 64x64 SAD per luma sample (`None`: bypassed),
+    /// the predictive search's neighbourhood: made on the first row whose
+    /// inputs run the predictive search ([`MotionInputs::predicts`]), its
+    /// only reader, and otherwise never made, read or written.
+    sad_per_sample: Option<Grid<Option<f32>>>,
+    /// [`MotionFields::mc_sad_total`] of the rows searched so far.
+    mc_sad_total: u64,
     level1: bool,
     /// The next SB row to search.
     next_row: usize,
@@ -38,6 +45,8 @@ impl RowSearch {
             fields: Fields::new(width, height),
             sb_stats: Grid::filled(sb_cols, sb_rows, SbStats::default()),
             hme: Grid::filled(sb_cols, sb_rows, Mv::ZERO),
+            sad_per_sample: None,
+            mc_sad_total: 0,
             level1,
             next_row: 0,
         }
@@ -49,14 +58,20 @@ impl RowSearch {
         self.next_row == self.sb_stats.rows()
     }
 
-    /// Search the next SB row. `inputs` must hold this frame's pre-analysis
-    /// and current levels for the rows up to it.
-    pub fn search_row(&mut self, dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) {
+    /// Search the next SB row, whose current luma `cur` holds (at least
+    /// that row, extended to `SB`-aligned edges). `inputs` must hold this
+    /// frame's pre-analysis and current levels for the rows up to it.
+    pub fn search_row(&mut self, dsp: &Dsp, cur: SourcePlane<'_>, inputs: &MotionInputs<'_>) {
         let sb_row = self.next_row;
         let sb_cols = self.sb_stats.cols();
-        let full = Level::new(inputs.cur, inputs.prev);
+        let full = Level::new(cur, inputs.prev);
         let quarter = Level::from_plane(inputs.cur_quarter, inputs.prev_quarter);
         let half = Level::from_plane(inputs.cur_half, inputs.prev_half);
+        let rows = self.sb_stats.rows();
+        let mut sads = inputs.predicts().then(|| {
+            self.sad_per_sample
+                .get_or_insert_with(|| Grid::filled(sb_cols, rows, None))
+        });
         for sb_col in 0..sb_cols {
             let sb = SbSearchContext {
                 dsp,
@@ -68,6 +83,10 @@ impl RowSearch {
                 sb_col,
                 sb_row,
                 neighbours: self.fields.neighbour_vectors(sb_col, sb_row),
+                neighbour_sads: sads
+                    .as_deref()
+                    .map_or([None; 3], |sads| neighbours_of(sads, sb_col, sb_row)),
+                counts: PositionCounts::default(),
                 fields: &self.fields,
                 temporal: inputs.last_32x32.map_or([None; 4], |f| {
                     [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dc, dr)| {
@@ -77,13 +96,21 @@ impl RowSearch {
                     })
                 }),
             };
-            let (stats, centre, grid_best) = sb.run(effort);
+            let (stats, centre, grid_best) = sb.run();
+            if let Some(sads) = sads.as_deref_mut() {
+                let samples = (sb.visible_blocks() * BLOCK * BLOCK).max(1) as f32;
+                *sads.get_mut(sb_col, sb_row) =
+                    (!stats.search.is_bypass()).then(|| stats.me_dist[3] as f32 / samples);
+            }
             if sb_col + 1 < sb_cols {
                 full.prefetch_window(sb_col + 1, sb_row, centre, inputs.config);
             }
+            self.mc_sad_total += u64::from(stats.me_dist[0]);
             *self.sb_stats.get_mut(sb_col, sb_row) = stats;
             *self.hme.get_mut(sb_col, sb_row) = centre;
-            self.fields.store(sb_col, sb_row, &grid_best);
+            if let Some(best) = &grid_best {
+                self.fields.store(sb_col, sb_row, best);
+            }
         }
         self.next_row += 1;
     }
@@ -100,29 +127,27 @@ impl RowSearch {
         MotionFields {
             sb: self.sb_stats,
             hme: self.hme,
+            mc_sad_total: self.mc_sad_total,
             field_8x8,
             aggregated,
         }
     }
 }
 
-/// Search every SB of the frame.
-#[must_use]
-pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) -> MotionFields {
-    let mut rows = RowSearch::new(inputs.size.0, inputs.size.1, level1_enabled(inputs));
-    while !rows.is_done() {
-        rows.search_row(dsp, inputs, effort);
-    }
-    rows.finish()
+/// The values of `grid` at the left, top and top-right SBs of (`sb_col`,
+/// `sb_row`), where present.
+fn neighbours_of(grid: &Grid<Option<f32>>, sb_col: usize, sb_row: usize) -> [Option<f32>; 3] {
+    let (c, r) = (sb_col as isize, sb_row as isize);
+    [(c - 1, r), (c, r - 1), (c + 1, r - 1)].map(|(nc, nr)| grid.try_get(nc, nr).copied().flatten())
 }
 
-/// [`search`] fetching each SB row's current luma from `cur`.
+/// Search every SB of the frame, fetching each SB row's current luma
+/// from `cur`.
 #[must_use]
 pub fn search_fetch(
     dsp: &Dsp,
     cur: &mut SourceFetch<'_>,
     inputs: &MotionInputs<'_>,
-    effort: &mut MotionEffort,
 ) -> MotionFields {
     let (width, height) = inputs.size;
     let coded = (width.next_multiple_of(SB), height.next_multiple_of(SB));
@@ -130,12 +155,8 @@ pub fn search_fetch(
     let mut sb_row = 0;
     while !rows.is_done() {
         let y0 = sb_row * SB;
-        let luma = cur.fetch_luma(0..coded.0, y0..y0 + SB);
-        let row_inputs = MotionInputs {
-            cur: SourcePlane::from_area(luma, (0, y0), coded.0, coded.1),
-            ..*inputs
-        };
-        rows.search_row(dsp, &row_inputs, effort);
+        let row = cur.fetch_luma(0..coded.0, y0..y0 + SB);
+        rows.search_row(dsp, row, inputs);
         sb_row += 1;
     }
     rows.finish()

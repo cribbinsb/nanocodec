@@ -90,3 +90,11 @@ def test_variants_of_one_commit_never_share_a_stream_identity(tmp_path):
     assert variant_a == variant_a_again
     # A dirty stamp without a diff hash is keyed on the binary's bytes.
     assert not identity("bytes", "abc123-dirty").startswith(buildinfo.COMMIT_IDENTITY_PREFIX)
+
+
+def test_version_name_is_the_release_a_version_line_names():
+    assert buildinfo.version_name("nanocodec 0.6.0 23c962d8b6e0") == "nanocodec 0.6.0"
+    assert buildinfo.version_name(
+        "nanocodec 0.1.0 adaa8531b (this build has no --version: from its Cargo.toml)") == "nanocodec 0.1.0"
+    assert buildinfo.version_name("nanocodec abc123") is None
+    assert buildinfo.version_name("") is None

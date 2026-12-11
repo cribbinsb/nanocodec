@@ -2,7 +2,9 @@
 
 A point scores VMAF v1 / MS-SSIM as a run of `vmaf --via-server NAME`: the
 client hands its arguments and stdin to the `vmaf --serve NAME` process,
-starting it if none listens. The pool of one build is `POOL_SIZE` servers;
+starting it if none listens. Each server is started in its own systemd user unit
+(`ensure_server`), outside the cgroup of whatever command needed it. The pool of one build is
+`POOL_SIZE` servers;
 NAME carries the user, the build's identity (device, inode and mtime of the
 binary) and the server's index, so every user of one build shares one pool
 and a rebuilt binary never reaches a server of the old one.
@@ -58,8 +60,10 @@ from __future__ import annotations
 import functools
 import json
 import os
+import socket
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,6 +86,14 @@ STATUS_STALLED = 88
 DRAIN_TIMEOUT_SECONDS = 10
 #: Generation of builds that predate generations (serve3, serve4).
 UNVERSIONED_GENERATION = 0
+#: A server runs in its own systemd user unit, so an oomd kill of the terminal or job that
+#: happened to start it never takes it down (2026-12-11 11:50: oomd killed a terminal
+#: cgroup and the live server a client in it had started). The cap is host memory; the
+#: server's own peak was 5.3 GB (serve15f).
+SERVER_UNIT_PREFIX = "nanocodec-scorer-"
+SERVER_UNIT_MEMORY_MAX = "16G"
+#: How long ensure_server waits for a server it started to listen.
+SERVER_START_SECONDS = 10.0
 
 
 #: The pointer file, under the data root, holding the absolute path of the VMAFx tool that
@@ -106,6 +118,35 @@ def build_identity(tool: Path) -> str:
 def server_name(tool: Path, index: int) -> str:
     """Scoring server `index` of this build of `tool` for this user."""
     return f"{name_prefix()}{build_identity(tool)}-{index}"
+
+
+def listening(name: str) -> bool:
+    """A server listens on NAME (its abstract socket, vmaf_serve.cpp socket_address)."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        try:
+            probe.connect("\0" + name)
+        except OSError:
+            return False
+    return True
+
+
+def ensure_server(tool: Path, name: str, run: Callable[..., subprocess.CompletedProcess]
+                  = subprocess.run, sleep: Callable[[float], None] = time.sleep) -> bool:
+    """Start server NAME of `tool` in its own systemd user unit unless one listens; True
+    when one listens on return. When the unit cannot be started (no user manager, or a
+    unit of that name still stopping), the client starts the server itself as before."""
+    if listening(name):
+        return True
+    started = run(["systemd-run", "--user", "--quiet", "--collect",
+                   f"--unit={SERVER_UNIT_PREFIX}{name}", "-p",
+                   f"MemoryMax={SERVER_UNIT_MEMORY_MAX}", "--", str(tool), "--serve", name],
+                  capture_output=True, text=True)
+    deadline = time.monotonic() + SERVER_START_SECONDS
+    while started.returncode == 0 and time.monotonic() < deadline:
+        if listening(name):
+            return True
+        sleep(0.1)
+    return listening(name)
 
 
 def current_tool(data_root: Path) -> Path | None:

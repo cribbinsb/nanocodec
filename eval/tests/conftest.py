@@ -4,11 +4,14 @@ Unit tests score with fake tools and models, so they pin the CPU metric
 backend; tests of the VMAFx backend opt in with monkeypatch.
 """
 
+import stat
 import tempfile
+from pathlib import Path
 
 import pytest
 
 from nceval import metrics, tempdirs
+from nceval.config import Paths
 
 
 def pytest_configure(config):
@@ -31,10 +34,10 @@ def private_lever_spool(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def measure_here(monkeypatch):
-    """Entry points offload themselves to a rented box (nceval.cloud) unless they run on
-    one: tests run them here, as if on the box; tests of the offload unset it."""
-    from nceval import cloud
-    monkeypatch.setenv(cloud.ON_BOX_ENV, "1")
+    """Tests run entry points as on a box (nceval.launch.BOX_ENVS): a launcher's gates on the
+    PC (expected time and cost, signed spend) do not stop them; tests of the gates unset it."""
+    from nceval import launch
+    monkeypatch.setenv(launch.BOX_ENVS[0], "1")
 
 
 @pytest.fixture(autouse=True)
@@ -65,3 +68,36 @@ def fresh_launch_plan(monkeypatch):
     for name in (launch.EXPECT_ENV, launch.JUSTIFY_ENV, launch.PLANNED_ENV):
         monkeypatch.setenv(name, "")  # recorded first, so the delete is undone after the test
         monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
+def private_queues(monkeypatch, tmp_path):
+    """The machine's GPU scoring queue and pool_ab's scorer queue live under
+    ~/nanocodec-data/run: tests use their own (2026-12-03: a test waiting on a queue held
+    the verifier for 52 min)."""
+    import sys
+
+    from nceval import gpuscore
+    monkeypatch.setattr(gpuscore, "queue_dir", lambda: tmp_path / "gpu-score")
+    pool_ab = sys.modules.get("pool_ab")
+    if pool_ab is not None:
+        monkeypatch.setattr(pool_ab, "QUEUE", tmp_path / "pool-ab-queue")
+
+
+FAKE_FFMPEG = "#!/bin/sh\necho 'ffmpeg version n8.0.1'\n"
+
+
+@pytest.fixture
+def fake_paths(tmp_path: Path) -> Paths:
+    """Every tool a standards-lens plan names, as a stub (plans never run them): for the
+    lens tests and the one-scoring-path guard."""
+    bin_dir = tmp_path / "anchors" / "bin"
+    bin_dir.mkdir(parents=True)
+    names = {"nanocodec", "x264", "x265", "kvazaar", "SvtAv1EncApp", "aomenc", "vpxenc",
+             "openh264-harness", "ffmpeg-decode", "ldecod", "TAppDecoder", "vvdecapp", "aomdec",
+             "dav1d", "vpxdec", "avmdec", "dav2d"}
+    for name in names:
+        tool = bin_dir / name
+        tool.write_text(FAKE_FFMPEG)
+        tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+    return Paths(data_root=tmp_path, anchors=tmp_path / "anchors", nanocodec_bin=bin_dir)

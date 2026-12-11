@@ -8,7 +8,7 @@ use crate::diff::{
     SUBPEL_VARIANCE_POSITIONS, SubpelVarianceFn, Variance, VarianceEnergy, VarianceFn,
 };
 use crate::pixel;
-use crate::pixel::{GridBest, GridRows, MacroblockSad};
+use crate::pixel::{GridBest, GridRows, MacroblockSad, RefSums};
 use crate::sample::Moments;
 use nc_common::{PlaneView, PlaneViewMut};
 
@@ -208,6 +208,47 @@ impl Dsp {
         unsafe { kernel(src, 2 * src_stride, rf, 2 * rf_stride, size.height() / 2) }
     }
 
+    /// The largest |DC| and the largest |AC| coefficient, over the 8x8
+    /// cells along the top eight rows of `src` and `rf`, of the 4x4
+    /// Walsh-Hadamard transform of each cell's difference at half
+    /// resolution: both cells downscaled 2:1 as [`Dsp::downscale_2x`]
+    /// does (the rounded mean of each 2x2 box), then subtracted. Plain
+    /// sums: a cell's DC is the sum of its 16 downscaled differences. The
+    /// static skip's band test reads it.
+    ///
+    /// # Panics
+    ///
+    /// If the views differ in width, are under eight rows, or their width
+    /// is not a whole number of cells.
+    #[must_use]
+    pub fn half_hadamard_row_peaks(
+        &self,
+        src: &PlaneView<'_>,
+        rf: &PlaneView<'_>,
+    ) -> crate::HadamardPeaks {
+        const CELL: usize = crate::pixel::hadamard_peaks::CELL;
+        let width = src.width();
+        assert!(
+            width.is_multiple_of(CELL) && rf.width() == width,
+            "a row of whole 8x8 cells in both views"
+        );
+        assert!(
+            src.height() >= CELL && rf.height() >= CELL,
+            "eight rows in both views"
+        );
+        // SAFETY: both views cover eight rows of `width` samples, whole
+        // cells (checked above); the table matches a supported ISA.
+        unsafe {
+            (self.pixel.half_hadamard_row_peaks)(
+                src.data(),
+                src.stride(),
+                rf.data(),
+                rf.stride(),
+                width / CELL,
+            )
+        }
+    }
+
     /// SADs of the four 4x4 quadrants of each 8x8 block along a row of
     /// `src` and `rf`: block i covers columns 8i..8i+8 of the top 8 rows.
     /// Each entry is [top-left, top-right, bottom-left, bottom-right] and
@@ -223,6 +264,72 @@ impl Dsp {
         // table matches a supported ISA.
         unsafe {
             (self.pixel.sad_quads_8x8_row)(src.data(), src.stride(), rf.data(), rf.stride(), out);
+        }
+    }
+
+    /// The SAD of each 8x8 block along a row of `src` and `rf`: block i
+    /// covers columns 8i..8i+8 of the top 8 rows. Each equals the sum of
+    /// that block's [`Dsp::sad_quads_8x8_row`] entry, for a caller that
+    /// needs only the total.
+    ///
+    /// # Panics
+    ///
+    /// If either view is smaller than 8 rows of `8 * out.len()` samples.
+    pub fn sad_8x8_row(&self, src: &PlaneView<'_>, rf: &PlaneView<'_>, out: &mut [u16]) {
+        check_covers_row(out.len(), src, "source");
+        check_covers_row(out.len(), rf, "reference");
+        // SAFETY: both views cover the row of blocks (checked above); the
+        // table matches a supported ISA.
+        unsafe {
+            (self.pixel.sad_8x8_row)(src.data(), src.stride(), rf.data(), rf.stride(), out);
+        }
+    }
+
+    /// [`Dsp::sad_8x8_row`] into `sads`, the largest of each block's four
+    /// 4x4 SADs (`[top-left, top-right, bottom-left, bottom-right]` of
+    /// [`Dsp::sad_quads_8x8_row`]) into `quad_max`, and, if given, each `rf`
+    /// block's sample sum into `ref_sums`, from the same loads. Any plane:
+    /// block i covers columns 8i..8i+8 of the top 8 rows. A block's largest
+    /// 4x4 SAD within a bound is exactly every 4x4 SAD of it within that
+    /// bound (at most `16 * 255 = 4080`); with the source block's sum (its
+    /// moments) the reference sum gives the block's signed zero-vector
+    /// change (at most `64 * 255 = 16320`).
+    ///
+    /// # Panics
+    ///
+    /// If either view is smaller than 8 rows of `8 * sads.len()` samples,
+    /// or `quad_max` or a given `ref_sums` is not as long as `sads`.
+    pub fn sad_quad_max_8x8_row(
+        &self,
+        src: &PlaneView<'_>,
+        rf: &PlaneView<'_>,
+        sads: &mut [u16],
+        quad_max: &mut [u16],
+        ref_sums: Option<&mut [u16]>,
+    ) {
+        check_covers_row(sads.len(), src, "source");
+        check_covers_row(sads.len(), rf, "reference");
+        assert_eq!(quad_max.len(), sads.len(), "one maximum per SAD");
+        let (form, ref_sums) = match ref_sums {
+            Some(sums) => {
+                assert_eq!(sums.len(), sads.len(), "one sum per SAD");
+                (RefSums::With, sums)
+            }
+            None => (RefSums::Without, &mut [][..]),
+        };
+        // SAFETY: both views cover the row of blocks and the outputs are
+        // as long as the form reads (checked above); the table matches a
+        // supported ISA.
+        unsafe {
+            (self.pixel.sad_quad_max_8x8_row[form as usize])(
+                src.data(),
+                src.stride(),
+                rf.data(),
+                rf.stride(),
+                sads,
+                quad_max,
+                ref_sums,
+            );
         }
     }
 
@@ -363,43 +470,90 @@ impl Dsp {
         out: &mut [u32],
         bound: u32,
     ) {
-        assert!(!out.is_empty(), "empty SAD scan");
-        check_covers(
-            BlockSize::new(16, 16).expect("16x16 is valid"),
-            src,
-            "source",
-        );
-        let width = 16 + out.len() - 1;
-        let fits = x
-            .checked_add(width)
-            .is_some_and(|end| end <= reference.width())
-            && y.checked_add(16)
-                .is_some_and(|end| end <= reference.height());
-        assert!(
-            fits,
-            "scan of {width}x16 at ({x}, {y}) leaves the {}x{} reference",
-            reference.width(),
-            reference.height()
-        );
+        check_scan(src, reference, (x, y), out.len(), 1);
         let rf = &reference.data()[y * reference.stride() + x..];
-        // SAFETY: the source covers 16x16 and the reference slice covers 16
-        // rows of `16 + out.len() - 1` samples at its stride (checked above);
-        // the table matches a supported ISA.
+        // SAFETY: `check_scan` proved the row's candidates inside
+        // `reference` (`scan_fits`): 16 rows of `out.len() + 15` samples at
+        // its stride from `rf`.
+        unsafe { self.scan_row_16x16(src, rf, reference.stride(), out, bound) };
+    }
+
+    /// The best of the `out.len()` x `rows` candidates of
+    /// [`Self::sad_scan_16x16_even_rows_at`] whose first row starts at
+    /// `position` (candidate (`column`, `row`) at (`x + column`, `y +
+    /// row`)), against `best`, a candidate already measured on the same
+    /// grid (or [`ScanBest::NONE`]): the smallest SAD, ties to the earliest
+    /// in raster order, as a raster scan with a strict `<` finds it. Each
+    /// row is scanned bounded by the best so far, and the scan stops once
+    /// nothing can be below it. Returns the best and the rows scanned. `out`
+    /// is the rows' scratch. With no rows or no columns nothing is scanned
+    /// (no kernel call, nothing checked): it returns `best` and 0.
+    ///
+    /// One call checks the whole area once: scanned a row per call, the
+    /// motion searches' windows paid about 60 instructions of checks and
+    /// call per row beside the kernel's ~200 (x86 callgrind, H.264 medium,
+    /// 2026-12-04).
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than 16x16 or a candidate leaves `reference`.
+    pub fn sad_scan_best_16x16_at(
+        &self,
+        src: &PlaneView<'_>,
+        reference: &PlaneView<'_>,
+        (x, y): (usize, usize),
+        out: &mut [u32],
+        rows: usize,
+        mut best: ScanBest,
+    ) -> (ScanBest, usize) {
+        if rows == 0 || out.is_empty() {
+            return (best, 0);
+        }
+        check_scan(src, reference, (x, y), out.len(), rows);
+        let stride = reference.stride();
+        for row in 0..rows {
+            let bound = best.bound_at(row);
+            if bound == 0 {
+                return (best, row);
+            }
+            let rf = &reference.data()[(y + row) * stride + x..];
+            // SAFETY: `check_scan` proved every candidate of every row
+            // inside `reference` (`scan_fits`), so from this row's first
+            // candidate the plane holds 16 rows of `out.len() + 15` samples
+            // at `stride`: the kernel's reads.
+            unsafe { self.scan_row_16x16(src, rf, stride, out, bound) };
+            best.offer_row(out, row, bound);
+        }
+        (best, rows)
+    }
+
+    /// One row of an even-row 16x16 scan, bounded by `bound` (exclusive)
+    /// where the ISA has a bounded kernel.
+    ///
+    /// # Safety
+    ///
+    /// `src` covers 16x16 and `rf` covers 16 rows of `16 + out.len() - 1`
+    /// samples at `stride` ([`check_scan`]).
+    #[inline]
+    unsafe fn scan_row_16x16(
+        &self,
+        src: &PlaneView<'_>,
+        rf: &[u8],
+        stride: usize,
+        out: &mut [u32],
+        bound: u32,
+    ) {
+        // SAFETY: guaranteed by the caller; the table matches a supported
+        // ISA.
         unsafe {
             // Four sampled rows can sum to at most this much.
             if bound <= 4 * 16 * 255
                 && let Some(scan) = self.pixel.sad_scan_bounded
             {
-                scan(src.data(), src.stride(), rf, reference.stride(), out, bound);
+                scan(src.data(), src.stride(), rf, stride, out, bound);
                 return;
             }
-            (self.pixel.sad_scan_16x16_even_rows)(
-                src.data(),
-                src.stride(),
-                rf,
-                reference.stride(),
-                out,
-            );
+            (self.pixel.sad_scan_16x16_even_rows)(src.data(), src.stride(), rf, stride, out);
         }
     }
 
@@ -639,31 +793,27 @@ impl Dsp {
 }
 
 impl Dsp {
-    /// Finish the statistics and static classification of one 8x8 block row.
-    /// Inputs are moments and quadrant SADs from the corresponding sample
-    /// kernels, including scaled even-row statistics. With no previous-frame
-    /// changes, every output has no previous SAD and is non-static.
+    /// Finish the statistics of one 8x8 block row: each block's sum, spread
+    /// and, with `luma` (its SAD against the reference from
+    /// [`Dsp::sad_8x8_row`]), its SAD. Without `luma` no output has a
+    /// SAD. No output is static: the scene's change decides that
+    /// ([`crate::AnalysisBlock::with_static`]).
     ///
     /// # Panics
-    /// If the moment/output lengths differ or a change plane is too short.
-    #[must_use]
+    /// If the moment/output lengths differ or `luma` is too short.
     pub fn analysis_stats_row(
         &self,
         moments: &[Moments],
-        changes: Option<crate::AnalysisChanges<'_>>,
+        luma: Option<&[u16]>,
         out: &mut [crate::AnalysisBlock],
-    ) -> crate::AnalysisSummary {
+    ) {
         assert_eq!(moments.len(), out.len(), "one moment per output block");
-        if let Some(c) = changes {
-            assert!(c.luma.len() >= out.len(), "luma changes cover the row");
-            assert!(
-                c.chroma.iter().all(|p| p.len() >= out.len().div_ceil(2)),
-                "chroma changes cover block pairs"
-            );
+        if let Some(luma) = luma {
+            assert!(luma.len() >= out.len(), "luma changes cover the row");
         }
         // SAFETY: all input/output extents are checked above; this table was
         // constructed only for a supported ISA.
-        unsafe { (self.analysis_stats)(moments, changes, out) }
+        unsafe { (self.analysis_stats)(moments, luma, out) }
     }
 
     /// Sum and sum of squares of each 8x8 block along a row of `src`: block
@@ -677,54 +827,6 @@ impl Dsp {
         // SAFETY: the view covers the row of blocks (checked above) and the
         // table matches a supported ISA (checked in `with_isa`).
         unsafe { (self.sample.moments_8x8_row)(src.data(), src.stride(), out) }
-    }
-
-    /// Sum and sum of squares of each 8-wide, 4-tall block along a row of
-    /// `src` (block i covers columns 8i..8i+8 of the top 4 rows): with a
-    /// view at twice the plane's stride, the even rows of 8x8 blocks.
-    ///
-    /// # Panics
-    ///
-    /// If `src` is smaller than 4 rows of `8 * out.len()` samples.
-    pub fn moments_8x4_row(&self, src: &PlaneView<'_>, out: &mut [Moments]) {
-        assert!(
-            src.width() >= 8 * out.len() && src.height() >= 4,
-            "moments_8x4_row source smaller than its blocks"
-        );
-        // SAFETY: the view covers the row of blocks (checked above) and the
-        // table matches a supported ISA (checked in `with_isa`).
-        unsafe { (self.sample.moments_8x4_row)(src.data(), src.stride(), out) }
-    }
-
-    /// Fill all of `dst` from horizontal pairs of the same row of `src`
-    /// (row y of `dst` from row y of `src`): each output the pair's rounded
-    /// mean, or with `pick` its left sample. With a view of every other
-    /// row, a 2x decimation.
-    ///
-    /// # Panics
-    ///
-    /// If `src` is narrower than twice `dst` or shorter than it.
-    pub fn pairs_2x(&self, src: &PlaneView<'_>, dst: &mut PlaneViewMut<'_>, pick: bool) {
-        let (w, h) = (dst.width(), dst.height());
-        assert!(
-            src.width() >= 2 * w && src.height() >= h,
-            "pairs_2x source {}x{} does not cover the {w}x{h} destination",
-            src.width(),
-            src.height()
-        );
-        if w == 0 || h == 0 {
-            return;
-        }
-        let dst_stride = dst.stride();
-        let kernel = if pick {
-            self.sample.pair_pick_2x
-        } else {
-            self.sample.pair_mean_2x
-        };
-        // SAFETY: the views cover the source and destination regions
-        // (checked above and by the view constructors) and the table matches
-        // a supported ISA.
-        unsafe { kernel(src.data(), src.stride(), dst.data_mut(), dst_stride, w, h) };
     }
 
     /// Fill all of `dst` with the 2x downscale of the top-left
@@ -1035,6 +1137,104 @@ impl Dsp {
                 h,
             )
         }
+    }
+}
+
+/// The best candidate of an even-row 16x16 scan
+/// ([`Dsp::sad_scan_best_16x16_at`]): its SAD and grid position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanBest {
+    /// The candidate's SAD.
+    pub sad: u32,
+    /// Its column: the offset from the scan's first candidate in x.
+    pub column: usize,
+    /// Its row: the offset in y.
+    pub row: usize,
+}
+
+impl ScanBest {
+    /// No candidate yet: any SAD replaces it.
+    pub const NONE: Self = Self {
+        sad: u32::MAX,
+        column: 0,
+        row: usize::MAX,
+    };
+
+    /// The exclusive bound under which a candidate of `row` can replace
+    /// this best: one more in rows up to its own, where an equal SAD at an
+    /// earlier raster position wins and so must be measured exactly.
+    fn bound_at(&self, row: usize) -> u32 {
+        self.sad.saturating_add(u32::from(row <= self.row))
+    }
+
+    /// Offer the SADs of grid row `row`, scanned with `bound`.
+    fn offer_row(&mut self, sads: &[u32], row: usize, bound: u32) {
+        // A fold over every column from the largest value vectorises in
+        // whole vectors (`Iterator::min` starts from the first column and
+        // leaves a scalar tail); the column is looked for only in a row
+        // that can win.
+        let min = sads.iter().fold(u32::MAX, |min, &sad| min.min(sad));
+        if min >= bound {
+            return;
+        }
+        let column = sads.iter().position(|&sad| sad == min).unwrap_or(0);
+        if (min, row, column) < (self.sad, self.row, self.column) {
+            *self = Self {
+                sad: min,
+                column,
+                row,
+            };
+        }
+    }
+}
+
+/// Check an even-row 16x16 scan of `columns` x `rows` candidates (both at
+/// least one) whose first is at `position` inside `reference`
+/// ([`scan_fits`]).
+#[allow(
+    clippy::inline_always,
+    reason = "every scan row of the motion searches passes here; out of line its call cost the single-row scans about 25 instructions each (callgrind 2026-12-04)"
+)]
+#[inline(always)]
+fn check_scan(
+    src: &PlaneView<'_>,
+    reference: &PlaneView<'_>,
+    position: (usize, usize),
+    columns: usize,
+    rows: usize,
+) {
+    assert!(columns > 0 && rows > 0, "empty SAD scan");
+    check_covers(
+        BlockSize::new(16, 16).expect("16x16 is valid"),
+        src,
+        "source",
+    );
+    let size = (reference.width(), reference.height());
+    assert!(
+        scan_fits(size, position, columns, rows),
+        "scan of {columns}x{rows} 16x16 candidates at {position:?} leaves the {size:?} reference",
+    );
+}
+
+/// Whether every one of `columns` x `rows` 16x16 candidates, the first at
+/// (`x`, `y`), lies inside a `width` x `height` plane: the first candidate
+/// fits, and the further candidates fit in the room it leaves, compared by
+/// subtraction, so no extent is ever formed and no sum can wrap (with or
+/// without overflow checks). With both counts at least one this proves
+/// `x + columns + 15 <= width` and `y + rows + 15 <= height`, so every
+/// sample the kernels read is inside the plane: the last candidate's
+/// columns up to `x + columns + 14` and its rows up to `y + rows + 13`.
+/// Zero counts are never asked (callers return first).
+pub(super) fn scan_fits(
+    (width, height): (usize, usize),
+    (x, y): (usize, usize),
+    columns: usize,
+    rows: usize,
+) -> bool {
+    let room = |extent: usize, at: usize| extent.checked_sub(at)?.checked_sub(16);
+    match (room(width, x), room(height, y)) {
+        (Some(room_x), Some(room_y)) => columns - 1 <= room_x && rows - 1 <= room_y,
+        _ => false,
     }
 }
 

@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "bench"))
 import devscreen  # noqa: E402
 import localscore  # noqa: E402
+import score  # noqa: E402
 from nceval import gpuscore  # noqa: E402
 
 
@@ -20,14 +21,19 @@ def gib(text: str) -> int:
 
 
 def test_the_decodes_have_a_budget_inside_the_pass_cap():
-    env = localscore.local_env(Path("/nonexistent/vmafx"))
-    assert int(env[localscore.MEMORY_BUDGET_ENV]) == localscore.LOCAL_DECODE_BUDGET_BYTES
-    assert localscore.LOCAL_DECODE_BUDGET_BYTES < gib(localscore.LOCAL_MEMORY_MAX)
+    env = localscore.local_env(Path("/nonexistent/vmafx"), 20 << 30)
+    assert int(env[localscore.MEMORY_BUDGET_ENV]) == 20 << 30
+    assert localscore.pass_memory_max(20 << 30) > 20 << 30
 
 
-def test_the_concurrent_passes_and_a_quick_fit_the_scoring_service():
-    held = localscore.LOCAL_PASSES * gib(localscore.LOCAL_MEMORY_MAX)
-    assert held + gpuscore.COMMAND_MEMORY_BYTES <= gib(gpuscore.SCOPE_MEMORY_MAX)
+def test_the_budget_holds_every_workers_largest_decode_or_cuts_the_workers(monkeypatch):
+    monkeypatch.delenv(localscore.DECODE_BUDGET_ENV, raising=False)
+    per_worker = (1 << 30) + score.PC_WORKER_OVERHEAD_BYTES
+    budget, workers, why = localscore.pass_budget(20, 1 << 30, f"MemAvailable: {60 * 2**20} kB\n")
+    assert (budget, workers) == (20 * per_worker, 20) and "20 workers" in why
+    budget, workers, why = localscore.pass_budget(20, 1 << 30, f"MemAvailable: {10 * 2**20} kB\n")
+    assert workers == int(10 * 2**30 * localscore.DECODE_BUDGET_CAP_SHARE) // per_worker
+    assert budget == workers * per_worker and "cut 20 ->" in why
 
 
 def test_a_pass_beyond_the_places_waits_for_one(tmp_path, monkeypatch):
@@ -68,18 +74,17 @@ def test_a_killed_pass_is_scored_again_and_keeps_what_it_scored(tmp_path, monkey
         (out / "scores.jsonl").write_text("".join(f'{{"id": "{r["id"]}"}}\n' for r in todo))
         return out / "scores.jsonl"
 
-    def merge_pass(_base, scores):
+    def merge_pass(_base, scores, _keys=None):
         ids = [line.split('"')[3] for line in scores.read_text().splitlines()]
         merged.append(ids)
         scored.update(ids)
         return len(ids)
 
     monkeypatch.setattr(localscore, "scorer_tool", lambda: Path("/vmafx"))
-    monkeypatch.setattr(localscore, "proven", lambda _identity: True)
     monkeypatch.setattr(localscore, "scorer_identity", lambda _tool: "sha")
     monkeypatch.setattr(localscore, "unscored", lambda _b, done, _ids, _r: [
         dict(r) for r in streams if r["id"] not in done])
-    monkeypatch.setattr(localscore, "copy_known", lambda _b, _s, todo: todo)
+    monkeypatch.setattr(localscore, "copy_known", lambda _b, _s, todo, _k: todo)
     monkeypatch.setattr(localscore, "defer_to_twin", lambda _r, _s, todo: todo)
     monkeypatch.setattr(localscore, "pass_share", lambda todo: todo)
     monkeypatch.setattr(localscore, "run_pass", run_pass)
@@ -101,10 +106,9 @@ def test_a_pass_killed_every_time_gives_up(tmp_path, monkeypatch):
         raise localscore.PassKilled("refused: local score.py killed [-9]")
 
     monkeypatch.setattr(localscore, "scorer_tool", lambda: Path("/vmafx"))
-    monkeypatch.setattr(localscore, "proven", lambda _identity: True)
     monkeypatch.setattr(localscore, "scorer_identity", lambda _tool: "sha")
     monkeypatch.setattr(localscore, "unscored", lambda *_a: [{"id": "s0"}])
-    monkeypatch.setattr(localscore, "copy_known", lambda _b, _s, todo: todo)
+    monkeypatch.setattr(localscore, "copy_known", lambda _b, _s, todo, _k: todo)
     monkeypatch.setattr(localscore, "defer_to_twin", lambda _r, _s, todo: todo)
     monkeypatch.setattr(localscore, "pass_share", lambda todo: todo)
     monkeypatch.setattr(localscore, "run_pass", run_pass)
@@ -133,3 +137,34 @@ def test_a_chip_whose_scoring_failed_is_neither_recoded_nor_pruned(tmp_path, mon
     assert retried == [{"c8g"}]  # only the chip that lacks encodes is coded again
     assert pruned == ["c8g"]  # the unscored chip's streams stay for a resumed screen
     assert devscreen.rescorable(failures) == {"c8i"}
+
+
+def test_the_clip_cache_keeps_its_cap_and_the_clips_in_use(tmp_path):
+    """Least recently used clips go past the cap; a clip used recently stays even then."""
+    import os
+    import time
+    old, recent = tmp_path / "old.yuv", tmp_path / "recent.yuv"
+    old.write_bytes(b"x" * 100)
+    recent.write_bytes(b"x" * 100)
+    os.utime(old, (time.time() - 10_000, time.time() - 10_000))
+    localscore.evict_clip_cache(tmp_path, cap=50, in_use_s=3600)
+    assert not old.exists() and recent.exists()
+
+
+def test_a_new_pass_waits_for_its_memory_and_gives_up_after_the_wait():
+    """A pass is admitted only with PASS_MIN_AVAILABLE_BYTES available (2026-12-11: four
+    passes at once, as many as the scorer's turns)."""
+    seen = iter([4 << 30, 8 << 30, 20 << 30])
+    sleeps = []
+    assert localscore.wait_for_pass_memory(wait_s=600, available=lambda: next(seen),
+                                           sleep=sleeps.append) is None
+    assert len(sleeps) == 2
+    why = localscore.wait_for_pass_memory(wait_s=30, available=lambda: 4 << 30,
+                                          sleep=lambda _: None)
+    assert why and "12 GiB" in why
+
+
+def test_as_many_passes_as_the_scorer_has_turns():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "dev"))
+    import pool_ab  # noqa: PLC0415
+    assert localscore.LOCAL_PASSES == pool_ab.TURNS

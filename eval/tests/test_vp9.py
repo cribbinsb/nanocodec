@@ -11,7 +11,6 @@ from nceval.codecs import Codec
 from nceval.conformance import DECODERS, vp9_forwarded_layers
 from nceval.encoders.anchors import LibvpxRealtime
 from nceval.encoders.base import CodingStructure, EncodeJob
-from nceval.sweep import payload_bytes
 
 
 def test_realtime_job_and_unsupported_layers():
@@ -38,13 +37,6 @@ def test_gate_uses_independent_native_ffmpeg_decoder():
         assert cmd[cmd.index("-c:v") + 1] == "vp9"
         assert "libvpx-vp9" not in cmd
         assert second.command(Path("/in.ivf"), Path("/out.yuv"), Codec.VP9, None)[0] == "/vpxdec"
-
-
-def test_vp9_bitrate_excludes_ivf_container(tmp_path):
-    packet = tmp_path / "packet.ivf"
-    frame = (22).to_bytes(4, "little") + bytes(8 + 22)
-    packet.write_bytes(bytes(32) + 2 * frame)
-    assert payload_bytes(packet, Codec.VP9, 2) == 100 - 32 - 24
 
 
 def _row(sid: int, inter_layer_ref: int, frame_type: str):

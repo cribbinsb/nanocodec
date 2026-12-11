@@ -15,12 +15,10 @@ nc_encoder::param_group! {
         sao_stats_row_step: 4.0, [1.0, 4.0],
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
         sao_search_interval: 1.0, [1.0, 8.0],
-            "SAO types are searched on key pictures and every Nth P picture (by POC) and reused in between, offsets re-derived (HEVC's hevc.sao_search_interval; with vvc.sao_skip_unchanged, all-skip CTUs keep their last types): higher gathers fewer statistics, coarser SAO",
+            "SAO types are searched on key pictures and every Nth P picture (by POC) and reused in between, offsets re-derived (HEVC's hevc.sao_search_interval; all-skip P CTUs keep their last types): higher gathers fewer statistics, coarser SAO",
         // Off, as HEVC's hevc.sao_band (no measured gain for its statistics).
         sao_band: 0.0, [0.0, 1.0],
             "1 evaluates SAO band offset (position search, H.266 §8.8.4.3) beside the four edge classes on searched pictures (HEVC's hevc.sao_band)",
-        sao_skip_unchanged: 0.0, [0.0, 1.0],
-            "1 switches SAO off without statistics in P-frame CTUs whose CUs are all skipped (they copy already filtered samples; HEVC's hevc.sao_skip_unchanged): faster",
     }
 }
 
@@ -30,8 +28,6 @@ nc_encoder::param_group! {
 pub(super) struct SaoSearch {
     /// `vvc.sao_stats_row_step`: statistics on every Nth row.
     pub row_step: usize,
-    /// `vvc.sao_skip_unchanged`: all-skip P-frame CTUs off, no statistics.
-    pub skip_unchanged: bool,
     /// `vvc.sao_luma_lambda_scale`.
     pub luma_lambda_scale: f32,
     /// `vvc.sao_search_interval`: types searched every Nth P picture.
@@ -49,7 +45,6 @@ impl SaoSearch {
     pub(super) fn new(params: &SaoSearchParams) -> Self {
         let mut search = Self {
             row_step: 1,
-            skip_unchanged: false,
             luma_lambda_scale: 1.0,
             interval: 1,
             band: false,
@@ -63,7 +58,6 @@ impl SaoSearch {
     /// This picture's settings; the reused classes carry over.
     pub(super) fn configure(&mut self, params: &SaoSearchParams) {
         self.row_step = params.sao_stats_row_step.round() as usize;
-        self.skip_unchanged = params.sao_skip_unchanged >= 0.5;
         self.luma_lambda_scale = params.sao_luma_lambda_scale;
         self.interval = params.sao_search_interval.round() as u8;
         self.band = params.sao_band >= 0.5;

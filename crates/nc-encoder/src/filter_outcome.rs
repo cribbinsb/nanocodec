@@ -280,41 +280,6 @@ impl<T: PartialEq> OutcomeTracker<T> {
         }
     }
 
-    /// The units `gate` skips this picture (raster order, `units` of them):
-    /// `residual_free(i)` is unit `i`'s share of its area coded without
-    /// residual; the unit's run of searches that ended off comes from the
-    /// committed pictures (none for a unit never searched).
-    #[must_use]
-    pub fn usage_skips(
-        &self,
-        gate: &crate::UsageGate,
-        units: usize,
-        residual_free: impl Fn(usize) -> f32,
-    ) -> Vec<bool> {
-        (0..units)
-            .map(|unit| self.usage_skip(gate, units, unit, residual_free(unit)))
-            .collect()
-    }
-
-    /// Whether `gate` skips unit `unit` of this picture's `units`
-    /// ([`Self::usage_skips`] of one unit, for a filter decided row by row
-    /// behind coding): `residual_free` is its share of area coded without
-    /// residual.
-    #[must_use]
-    pub fn usage_skip(
-        &self,
-        gate: &crate::UsageGate,
-        units: usize,
-        unit: usize,
-        residual_free: f32,
-    ) -> bool {
-        let off_run = (self.history.len() == units)
-            .then(|| self.history[unit])
-            .filter(|history| history.known)
-            .map(|history| history.off_run);
-        gate.skips(unit, residual_free, off_run)
-    }
-
     /// This picture's outcome, if its filter was searched.
     #[must_use]
     pub fn frame(&self) -> Option<FilterOutcome> {

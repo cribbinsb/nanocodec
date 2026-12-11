@@ -198,6 +198,13 @@ impl ModeInfoGrid {
         &self.cells[row * self.cols + col]
     }
 
+    /// The share of the units coded with the effective `skip` (no residual
+    /// in any plane, [`ModeInfo::skip`]).
+    pub(crate) fn skip_share(&self) -> f32 {
+        let skipped = self.cells.iter().filter(|cell| cell.skip).count();
+        skipped as f32 / self.cells.len().max(1) as f32
+    }
+
     /// The unit at `(row + dr, col + dc)` if it lies inside the frame
     /// (libvpx `is_inside` with one tile).
     pub(crate) fn offset(&self, row: usize, col: usize, dr: isize, dc: isize) -> Option<&ModeInfo> {

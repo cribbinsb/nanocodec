@@ -43,18 +43,9 @@ pub struct SplitSearch {
     pub gate_satd: f32,
     /// How many of [`REFINE_STEPS`] refine each quadrant's vector.
     pub refine_steps: usize,
-    /// Refine a quadrant whose best candidate is the 16x16 vector. That
-    /// vector was already refined by the engine for the whole macroblock,
-    /// so skipping saves the search where the quadrant agrees with it.
-    pub refine_mv16: bool,
     /// The vectors the stream's level allows: a quadrant never takes one
     /// past it.
     pub range: MvRange,
-    /// The engine's split override opens this macroblock
-    /// (`CodecBackend::sub_block_motion`): neither the uniform-vector test
-    /// nor the SATD gate keeps it 16x16 (rows of screen text snap one whole
-    /// sample apart, inside the uniform limit, at a small 16x16 SATD).
-    pub forced: bool,
 }
 /// `uCoff` of the `mvd` UEG3 binarization (§9.3.2.3).
 const MVD_PREFIX_MAX: u32 = 9;
@@ -176,9 +167,7 @@ impl QuadrantCosts<'_> {
 /// Choose the partitioning of the inter macroblock at `origin` whose
 /// engine-chosen vector is `mv16`, given the search vectors of its four
 /// quadrants (`sub_vectors`, raster) and the 16x16 predicted vector `pred`.
-/// Returns the shape and the vector of each quadrant, and the split shape
-/// that ranked best (`None` where the search exited before ranking any),
-/// for a rate-distortion decision between the two (`h264.rd_refine` 2).
+/// Returns the shape and the vector of each quadrant.
 pub fn choose_partition(
     dsp: &Dsp,
     mc: &McKernels,
@@ -190,14 +179,13 @@ pub fn choose_partition(
     pred: Mv,
     lambda: f32,
     search: SplitSearch,
-) -> (Motion, Option<Motion>) {
-    let unsplit = ((MbPartition::P16x16, [mv16; 4]), None);
-    let uniform = !search.forced
-        && search.uniform_qpel.is_some_and(|limit| {
-            sub_vectors
-                .iter()
-                .all(|v| (v.x - mv16.x).abs() <= limit && (v.y - mv16.y).abs() <= limit)
-        });
+) -> Motion {
+    let unsplit = (MbPartition::P16x16, [mv16; 4]);
+    let uniform = search.uniform_qpel.is_some_and(|limit| {
+        sub_vectors
+            .iter()
+            .all(|v| (v.x - mv16.x).abs() <= limit && (v.y - mv16.y).abs() <= limit)
+    });
     if uniform {
         return unsplit;
     }
@@ -205,7 +193,7 @@ pub fn choose_partition(
     // and gate the search (a well-predicted macroblock gains nothing from
     // splitting).
     let (cache, total16) = seed_with_16x16(dsp, source, origin, mv16, luma16);
-    if !search.forced && (total16 as f32) < search.gate_satd * 256.0 {
+    if (total16 as f32) < search.gate_satd * 256.0 {
         return unsplit;
     }
     let mut costs = QuadrantCosts {
@@ -231,7 +219,9 @@ pub fn choose_partition(
             .map(|mv| (mv, cost_of(&mut costs, &[q], mv)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .expect("two candidates");
-        let steps = if best.0 == mv16 && !search.refine_mv16 {
+        // The 16x16 vector was already refined by the engine for the whole
+        // macroblock: a quadrant that agrees with it is not searched again.
+        let steps = if best.0 == mv16 {
             0
         } else {
             search.refine_steps.min(REFINE_STEPS.len())
@@ -292,8 +282,7 @@ pub fn choose_partition(
     let by_cost =
         |a: &&(MbPartition, [Mv; 4], f32), b: &&(MbPartition, [Mv; 4], f32)| a.2.total_cmp(&b.2);
     let &(shape, mvs, _) = options.iter().min_by(by_cost).expect("four options");
-    let &(split, split_mvs, _) = options[1..].iter().min_by(by_cost).expect("three splits");
-    ((shape, mvs), Some((split, split_mvs)))
+    (shape, mvs)
 }
 
 /// A macroblock's motion partitioning and the vector of each 8x8 quadrant.

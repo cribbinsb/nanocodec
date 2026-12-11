@@ -11,7 +11,6 @@ merge_b1250_s2: planner.key_rd_split=1 planner.key_rd_deeper=0 planner.key_rd_sh
 deep_b900_d2: planner.key_rd_split=1 planner.key_rd_deeper=2 planner.key_rd_shallower=0 planner.intra_bias=900
 krd22_rdc2: planner.key_rd_split=1 planner.key_rd_deeper=2 planner.key_rd_shallower=2 vvc.rd_candidates=2
 krd22_rdc1: planner.key_rd_split=1 planner.key_rd_deeper=2 planner.key_rd_shallower=2 vvc.rd_candidates=1
-krd22_pm: planner.key_rd_split=1 planner.key_rd_deeper=2 planner.key_rd_shallower=2 vvc.rd_proxy_margin=1100
 krd22_noisp: planner.key_rd_split=1 planner.key_rd_deeper=2 planner.key_rd_shallower=2 vvc.isp=0
 krd22_ispgate: planner.key_rd_split=1 planner.key_rd_deeper=2 planner.key_rd_shallower=2 vvc.isp_residual_gate=1
 krd22_rdc2_noisp: planner.key_rd_split=1 planner.key_rd_deeper=2 planner.key_rd_shallower=2 vvc.rd_candidates=2 vvc.isp=0

@@ -46,8 +46,8 @@ pub(super) struct LayerGrids {
     /// The kind of the last committed frame.
     pub(super) committed_kind: FrameKind,
     /// `MSE_Y / MSE_C` of the last committed frame of this layer
-    /// (`nc_encoder::plane_error_ratio`), measured while
-    /// `quant.rd_trim_chroma` prices chroma by it.
+    /// (`nc_encoder::plane_error_ratio`), measured while the chroma policy
+    /// reads it.
     pub(super) chroma_error_ratio: Option<f64>,
     /// The ratio of the frame being coded, kept once it is committed.
     pub(super) frame_chroma_error_ratio: Option<f64>,

@@ -12,6 +12,7 @@
 
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_common::PlaneView;
+use nc_common::detmath::DetMath;
 use nc_dsp::{BlockSize, Dsp};
 
 use crate::partition::Block;
@@ -41,26 +42,26 @@ pub(crate) struct ActivityMap {
 impl ActivityMap {
     /// Populate per-8x8-cell λ scales for one frame from `pre`.
     pub fn plan(&mut self, pre: &PreAnalysis, strength: f32) {
-        let cells = pre.blocks.cells();
-        self.cols = pre.blocks.cols();
-        self.rows = cells.len().checked_div(self.cols).unwrap_or(0);
+        let cells = pre.block_count();
+        self.cols = pre.cols();
+        self.rows = cells.checked_div(self.cols).unwrap_or(0);
         self.cell_scale.clear();
-        if cells.is_empty() || strength <= 0.0 {
+        if cells == 0 || strength <= 0.0 {
             return;
         }
         let strength = f64::from(strength);
         let mut sum_log = 0.0_f64;
-        self.cell_scale.reserve(cells.len());
-        for b in cells {
+        self.cell_scale.reserve(cells);
+        for b in pre.block_moments() {
             let var = f64::from(b.sum_sq_dev) / CELL_SAMPLES;
-            let log_act = (var + ACTIVITY_FLOOR).ln();
+            let log_act = (var + ACTIVITY_FLOOR).det_ln();
             sum_log += log_act;
             self.cell_scale.push(log_act as f32);
         }
-        let mean_log = sum_log / cells.len() as f64;
+        let mean_log = sum_log / cells as f64;
         for s in &mut self.cell_scale {
             let scale = ((f64::from(*s) - mean_log) * strength)
-                .exp()
+                .det_exp()
                 .clamp(LAMBDA_SCALE_MIN, LAMBDA_SCALE_MAX);
             *s = scale as f32;
         }

@@ -67,6 +67,11 @@ def prepare_command(run_dir: Path) -> str:
         "! ldd bin/* 2>/dev/null | grep 'not found'",
         "bin/nanocodec --version | tee out-version.txt",
         "bin/vmaf --version",
+        # the shared scorer (score.py, staged beside the worker) needs numpy and xxhash
+        "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq update",
+        "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y python3-numpy python3-xxhash"
+        " > /dev/null",
+        "python3 -c 'import score'",
         f"sudo mkdir -p {SOURCE_MOUNT}",
         f"sudo mount -t tmpfs -o size={tmpfs_mb(run_dir)}m,mode=1777 tmpfs {SOURCE_MOUNT}",
         "python3 -I worker.py prepare --workers 8 --scratch /tmp/ctc-scratch",

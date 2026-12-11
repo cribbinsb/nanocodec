@@ -21,14 +21,13 @@
 //! - the camera's motion over the frame, ln(1 + samples per frame) of the
 //!   global motion fit (translation plus zoom at the picture edge, as the
 //!   moving-camera structure reads it, `moving_camera.rs`);
-//! - the frame's static-block share (pre-analysis);
 //! - what finer motion buys in the superblock: ln of the motion search's
 //!   best 16x16 SAD sum over its best 8x8 SAD sum (SVT's `me_dist`), near 0
 //!   where the 8x8 vectors predict no better than the 16x16 ones;
 //! - the residual left at 16x16, ln(1 + SAD per sample / quantizer step):
 //!   small where the residual quantises away whatever the block size.
 //!
-//! The first two carry the measured cause: a moving camera replaces the
+//! The first carries the measured cause: a moving camera replaces the
 //! picture within a second, so the finer partition's bits are not inherited
 //! by the frames after it, as a fixed camera's are.
 //!
@@ -37,13 +36,15 @@
 
 use nc_analysis::MotionAnalysis;
 use nc_analysis::linear_threshold::LinearThreshold;
+use nc_common::detmath::DetMath;
 
 use crate::params::PlannerParams;
 use crate::partition::Block;
 
-/// The gate's features: camera motion, static share, fine-motion gain,
-/// residual.
-pub(crate) const FEATURES: usize = 4;
+/// The gate's features: camera motion, fine-motion gain, residual. (A
+/// static-share term, `planner.fine_floor_static`, was never shipped and
+/// was removed 2026-12-03.)
+pub(crate) const FEATURES: usize = 3;
 /// Index of the 8x8 and 16x16 sums in [`nc_analysis::motion::SbStats::me_dist`].
 const ME_DIST_8X8: usize = 0;
 const ME_DIST_16X16: usize = 1;
@@ -55,36 +56,28 @@ const SAD_FLOOR: f32 = 1.0;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FineFloorGate {
     shift: LinearThreshold<FEATURES>,
-    /// The frame's camera-motion and static-share features, the same for
-    /// every superblock.
+    /// The frame's camera-motion feature, the same for every superblock.
     camera: f32,
-    static_share: f32,
     /// The frame quantizer's sample step.
     step: f32,
 }
 
 impl FineFloorGate {
     /// The gate of an inter frame whose camera moved `camera_motion` luma
-    /// samples per frame, with `static_share` of its blocks static, coded at
-    /// quantizer sample `step`; `None` while it is off.
-    pub fn of(
-        params: &PlannerParams,
-        (camera_motion, static_share): (f32, f32),
-        step: f32,
-    ) -> Option<Self> {
+    /// samples per frame, coded at quantizer sample `step`; `None` while it
+    /// is off.
+    pub fn of(params: &PlannerParams, camera_motion: f32, step: f32) -> Option<Self> {
         LinearThreshold::new(
             params.fine_floor_bias,
             [
                 params.fine_floor_camera,
-                params.fine_floor_static,
                 params.fine_floor_motion_gain,
                 params.fine_floor_residual,
             ],
         )
         .map(|shift| Self {
             shift,
-            camera: camera_motion.max(0.0).ln_1p(),
-            static_share,
+            camera: camera_motion.max(0.0).det_ln_1p(),
             step: step.max(f32::MIN_POSITIVE),
         })
     }
@@ -110,29 +103,87 @@ impl FineFloorGate {
         let (mut fine, mut whole, mut samples) = (0.0_f32, 0.0_f32, 0usize);
         for row in sb.y / size..=last.1 {
             for col in sb.x / size..=last.0 {
-                let Some(stats) = motion.sb.try_get(col as isize, row as isize) else {
+                // Residual: how did the search treat this superblock?
+                let sb = motion.residual().superblocks();
+                let Some(stats) = sb.and_then(|sb| sb.try_get(col as isize, row as isize)) else {
                     return true;
                 };
-                fine += stats.me_dist[ME_DIST_8X8] as f32;
-                whole += stats.me_dist[ME_DIST_16X16] as f32;
+                let me_dist = stats.me_dist();
+                fine += me_dist[ME_DIST_8X8].luma() as f32;
+                whole += me_dist[ME_DIST_16X16].luma() as f32;
                 // The search's sums cover the visible samples only.
                 let (x, y) = (col * size, row * size);
                 samples += size.min(width - x) * size.min(height - y);
             }
         }
+        // A feature with weight 0 adds a signed zero to the sum, so it is
+        // left at 0 without its logarithm: the sign of a zero sum does not
+        // change the test.
+        let [_, gain_weight, residual_weight] = self.shift.weights;
         let features = [
             self.camera,
-            self.static_share,
-            ((whole + SAD_FLOOR) / (fine + SAD_FLOOR)).ln(),
-            (whole / samples.max(1) as f32 / self.step).ln_1p(),
+            if gain_weight == 0.0 {
+                0.0
+            } else {
+                ((whole + SAD_FLOOR) / (fine + SAD_FLOOR)).det_ln()
+            },
+            if residual_weight == 0.0 {
+                0.0
+            } else {
+                (whole / samples.max(1) as f32 / self.step).det_ln_1p()
+            },
         ];
         self.shift.at(&features) >= 0.0
     }
 }
 
+/// One class's planner parameters (regular or light) with its fine-floor
+/// gate, built once per coding of a frame, not per superblock: the gate's
+/// camera feature is the frame's.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GatedFloor {
+    params: PlannerParams,
+    /// `params` with the floor raised one level, and the gate that raises
+    /// it (`None`: off, or not an inter frame).
+    gate: Option<(FineFloorGate, PlannerParams)>,
+}
+
+impl GatedFloor {
+    /// The gate of `params` on an inter frame (`inter`) whose camera moved
+    /// `camera_motion` luma samples per frame, at quantizer sample `step`.
+    pub fn new(params: &PlannerParams, inter: bool, camera_motion: f32, step: f32) -> Self {
+        let gate = inter
+            .then(|| FineFloorGate::of(params, camera_motion, step))
+            .flatten()
+            .map(|gate| (gate, raised(params)));
+        Self {
+            params: *params,
+            gate,
+        }
+    }
+
+    /// The parameters as configured, with no gate applied.
+    pub fn params(&self) -> &PlannerParams {
+        &self.params
+    }
+
+    /// The parameters superblock `sb` of a `width` x `height` picture is
+    /// planned with: raised where the gate closes ([`FineFloorGate::opens`]).
+    pub fn at(
+        &self,
+        motion: Option<&MotionAnalysis>,
+        sb: &Block,
+        dimensions: (usize, usize),
+    ) -> &PlannerParams {
+        match &self.gate {
+            Some((gate, raised)) if !gate.opens(motion, sb, dimensions) => raised,
+            _ => &self.params,
+        }
+    }
+}
+
 /// `params` with the floor raised one level (where the gate closes).
-#[must_use]
-pub(crate) fn raised(params: &PlannerParams) -> PlannerParams {
+fn raised(params: &PlannerParams) -> PlannerParams {
     PlannerParams {
         inter_min_log2: params.inter_min_log2.round() + 1.0,
         ..*params
@@ -153,17 +204,13 @@ mod tests {
 
     #[test]
     fn all_zero_is_off() {
-        assert!(FineFloorGate::of(&params(&[]), (3.0, 0.5), 4.0).is_none());
+        assert!(FineFloorGate::of(&params(&[]), 3.0, 4.0).is_none());
     }
 
     #[test]
     fn a_superblock_without_motion_statistics_keeps_the_floor() {
-        let gate = FineFloorGate::of(
-            &params(&[("planner.fine_floor_bias", -1.0)]),
-            (0.0, 0.0),
-            4.0,
-        )
-        .expect("on");
+        let gate =
+            FineFloorGate::of(&params(&[("planner.fine_floor_bias", -1.0)]), 0.0, 4.0).expect("on");
         assert!(gate.opens(None, &Block::square(0, 0, 6), (64, 64)));
     }
 
@@ -174,20 +221,10 @@ mod tests {
             ("planner.fine_floor_camera", -1.0),
         ];
         let p = params(&settings);
-        let still = FineFloorGate::of(&p, (0.5, 0.8), 4.0).expect("on");
-        let moving = FineFloorGate::of(&p, (8.0, 0.1), 4.0).expect("on");
-        assert!(
-            still
-                .shift
-                .at(&[still.camera, still.static_share, 0.0, 0.0])
-                >= 0.0
-        );
-        assert!(
-            moving
-                .shift
-                .at(&[moving.camera, moving.static_share, 0.0, 0.0])
-                < 0.0
-        );
+        let still = FineFloorGate::of(&p, 0.5, 4.0).expect("on");
+        let moving = FineFloorGate::of(&p, 8.0, 4.0).expect("on");
+        assert!(still.shift.at(&[still.camera, 0.0, 0.0]) >= 0.0);
+        assert!(moving.shift.at(&[moving.camera, 0.0, 0.0]) < 0.0);
     }
 
     #[test]

@@ -18,7 +18,7 @@ import re
 import struct
 import sys
 import threading
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 web = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(web.parent / 'tools/web'))
@@ -259,10 +259,12 @@ try:
         assert page.locator('#keyframe').is_hidden()
         # A sample clip is decoded frame by frame for the comparison (exact-source.js), not played.
         assert page.evaluate("document.querySelector('#input-video').paused")
-        # Live H.264 under CBR holds frame 0 back for the start-up lookahead, then
-        # delivers it with frame 1; the pre-encoded view holds nothing.
-        assert page.evaluate('window.heldFrames') == 1
-        assert page.evaluate('window.workerFrames.filter(f => f.earlier).length') == 1
+        # Neither view holds a frame back: live H.264 under CBR codes frame 0 as it
+        # arrives. Since c5efbff37 (owner ruling 2026-12-07) rate control reads no
+        # start-up look-ahead, and only a fixed-QP stream with rate.fixed_qp_moving_key
+        # asks for frame 1 first (Encoder::wants_look_ahead).
+        assert page.evaluate('window.heldFrames || 0') == 0
+        assert page.evaluate('window.workerFrames.filter(f => f.earlier).length') == 0
         # A decode worker for the stream, an encode and a decode worker for the live
         # view, one capture worker; frames pass from capture to encoder to decoder
         # over MessageChannels, so the encode worker posts nothing but 'ready' and,
@@ -441,7 +443,12 @@ try:
             picker.select_option('30')
         # Let that restart configure its encoders first: on a loaded machine they could
         # otherwise post their configs after the reset below and count as the webcam's.
-        burst = "['vp9', 'av2'].every(codec => window.workerConfigs.some(c => c.codec === codec && c.width === 384 && c.fps === 10))"
+        # The wait names the last change too (the key interval: 30 s at 10 fps), since on a
+        # loaded machine the changes can be more than app.js RESTART_DELAY_MS apart and
+        # restart the comparison more than once; an earlier restart's configs would
+        # otherwise end the wait before the last one's.
+        burst = ("['vp9', 'av2'].every(codec => window.workerConfigs.some(c => c.codec === codec && c.width === 384"
+                 " && c.fps === 10 && c.keyInterval === 300))")
         page.wait_for_function(burst, timeout=60000)
         # Choosing the webcam starts it (camera access is asked for at once). Playwright's
         # WebKit on Linux refuses getUserMedia whatever its mock-device settings, so there
@@ -449,7 +456,15 @@ try:
         live_source = 'scene' if args.engine == 'webkit' else 'camera'
         page.evaluate('window.workerFrames.length = 0; window.workerConfigs.length = 0')
         page.locator(f'[data-source="{live_source}"]').click()
-        page.wait_for_function("window.workerConfigs.length === 2 && window.workerFrames.length >= 16", timeout=60000)
+        live_started = "window.workerConfigs.length === 2 && window.workerFrames.length >= 16"
+        try:
+            page.wait_for_function(live_started, timeout=60000)
+        except PlaywrightTimeoutError:
+            # What the page reached, so a timeout says which half of the condition failed.
+            print(f'{live_source} wait timed out:', page.evaluate(
+                "JSON.stringify({configs: window.workerConfigs.map(c => [c.codec, c.width, c.fps, c.keyInterval]),"
+                " frames: window.workerFrames.length})"))
+            raise
         if live_source == 'camera':
             assert page.locator('#source-name').inner_text() == 'Webcam'
         assert not errors, errors
@@ -508,7 +523,13 @@ try:
         page.wait_for_function("window.workerConfigs.slice(-2).every(c => c.codec === 'vvc') && document.querySelector('#runtime-label').textContent === 'Paused'", timeout=60000)
         page.locator('#pause').click()
         page.evaluate('window.workerFrames.length = 0')
-        page.wait_for_function("window.workerConfigs.slice(-2).every(c => c.codec === 'vvc') && window.workerFrames.length >= 12", timeout=60000)
+        # Each view has decoded at least the 8 pictures its download is checked for below
+        # (one coded picture per decoded frame: no frame is held or delivered with another).
+        # A total over both views was not enough: 12 frames, 6 a view, left the pictures to
+        # whatever arrived before the pause, and one view's stream once had 7.
+        page.wait_for_function("""window.workerConfigs.slice(-2).every(c => c.codec === 'vvc') && (() => {
+          const perView = new Map(); for (const f of window.workerFrames) perView.set(f.view, (perView.get(f.view) || 0) + 1);
+          return perView.size === 2 && [...perView.values()].every(n => n >= 8); })()""", timeout=60000)
         assert page.evaluate(f"window.workerFrames.every(f => f.format === '{frame_format}' && f.width === 384 && f.height === 216)")
         assert [(c['codec'], c['preset']) for c in page.evaluate('window.workerConfigs')[-2:]] == [('vvc', 'medium'), ('vvc', 'fast')]
         assert all(float(t) > 20 for t in page.locator('[data-metric="psnr"]').all_inner_texts())

@@ -1,0 +1,36 @@
+# Files that may write our encoder's rate/condition flags themselves (tools/ci/check_rate_flags.py).
+# One line each: path, then the reason. Shrink only: measurement and data launchers take their
+# flags from nceval.fairness (own_mode, own_conditions, command; `-m nceval.fairness own-mode`).
+eval/distill/repro_inter_tx_split.sh diagnosis: one defect's hand repro, no measurement
+eval/intracheap/key_profile.sh diagnosis: one-frame all-intra key profile at fixed QP (hold and buffer do not apply); its SVT twin's flags
+eval/nceval/ctc/local.py reference encoder: the x264 variant's own --qp/--bitrate/VBV flags, not ours
+eval/nceval/encoders/anchors.py reference encoders' (x264/x265/SVT) own --qp flags
+eval/nceval/encoders/openh264.py reference encoder: openh264's own --qp flag
+eval/nceval/losssim.py own experiment with no benchmark counterpart: our product under packet loss with receiver feedback (session), at fairness.BUFFER_MS; OWNER QUESTION whether it should take the benchmark's conditions
+eval/nceval/stress_matrix.py correctness: rate-control stress cases (rate changes, both modes) decoded for conformance, not scored
+tools/anchors/smoke_test.sh correctness: build smoke of every anchor encoder at one QP
+tools/bench/curvecheck.py reads the record's argv (RATE_FLAGS, check_conditions verifies own_conditions); writes none
+tools/bench/history_plan.py rewrites the record's argv for past days' builds that lacked its flags (documented per day)
+tools/ci/capi_check.sh correctness: the C ABI's rate modes
+tools/ci/foreign_encoder_check.py reference encoders' flags: foreign streams for our decoders
+tools/ci/landing_conformance.py correctness: conformance cases per rate mode, decoded bit-exactly
+tools/ci/nanocodec_conformance.sh correctness: conformance streams at fixed QP
+tools/ci/realuse_conformance.sh correctness: real-use rate options (timestamps, drop, peak, layers) decoded bit-exactly
+tools/ci/temporal_layers_conformance.sh correctness: layered conformance streams at fixed QP
+tools/ci/vvc_temporal_layers.py correctness: VVC layered streams at fixed QP
+tools/dev/av2_cli_smoke.py correctness: AV2 CLI smoke per rate mode
+tools/dev/av2_foreign/encode.sh reference encoder: avmenc's own --qp flag (foreign-stream corpus)
+tools/dev/avx512_identity.py identity: AVX-512 tier streams equal AVX2's
+tools/dev/compare_av1_svt.py diagnosis: per-frame stream statistics at matched size against SVT (no score, no CPU)
+tools/dev/h264_chroma_supplement.sh reference encoder: x264's own lossless --qp flags (decoder conformance streams)
+tools/dev/pgo_build.sh PGO training fallback for builds older than the record's flags (history page); the release path trains with tools/anchors/pgo_train.py (fairness.command)
+tools/dev/preset_identity.py identity: streams before/after a change, at fixed product settings
+tools/dev/rc_feature_identity.py identity: each rate-control feature switched on alone (strict, drop, hold) against the old path
+tools/dev/scene_stat.sh diagnosis: stream statistics of one rendered scene at a fixed QP
+tools/dev/structure_arms.py reads the record's argv (fairness.command) and replaces only the rate values
+tools/rtp/interop.py correctness: RTP interop streams at fixed QP
+tools/rtp/webrtc_check.py correctness: WebRTC receive check at fixed QP
+tools/web/bench.py demo: the browser demo's product settings by design
+tools/web/ffmpeg_wasm_yardstick.py demo: the WASM build's product settings (its runner's --kbps/--buffer-ms options)
+tools/web/make-warmup.sh demo: the page's warm-up stream
+tools/web/replay-debug-report.py demo: replays a browser session's own settings

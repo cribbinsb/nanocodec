@@ -60,6 +60,7 @@ pub fn rtp_layer_frames(frame: &EncodedFrame) -> Vec<LayerFrame> {
             references: metadata.references.iter().collect(),
             key: metadata.frame_type == FrameType::Key,
             inter_layer: false,
+            context_saved: metadata.context_saved,
             range: None,
         }];
     }
@@ -76,6 +77,7 @@ pub fn rtp_layer_frames(frame: &EncodedFrame) -> Vec<LayerFrame> {
             key: layer.frame_type == FrameType::Key,
             inter_layer: layer.inter_layer_ref,
             range: Some(layer.byte_offset..layer.byte_offset + layer.byte_len),
+            context_saved: false,
         })
         .collect()
 }

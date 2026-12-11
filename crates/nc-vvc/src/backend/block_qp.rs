@@ -12,6 +12,7 @@
 use super::VvcBackend;
 use crate::headers;
 use crate::quant_group::{QpMap, QuantGroup, row_start_prediction};
+use nc_common::detmath::DetMath;
 
 /// λ doubles every this many QP (the squared step, §8.7.3).
 const QP_PER_LAMBDA_OCTAVE: f32 = 3.;
@@ -83,7 +84,7 @@ impl VvcBackend {
         let qp = block_qp.group.quantizer(wanted as u32);
         self.qp = qp;
         self.lambda =
-            frame_lambda * 2f32.powf((qp as f32 - frame_qp as f32) / QP_PER_LAMBDA_OCTAVE);
+            frame_lambda * 2f32.det_powf((qp as f32 - frame_qp as f32) / QP_PER_LAMBDA_OCTAVE);
     }
 
     /// Finish CU `cu`, with a coded residual or not: record its `QpY`,

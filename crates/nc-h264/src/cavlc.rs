@@ -97,6 +97,8 @@ pub struct CavlcScratch(Vec<TotalCoeffs>);
 #[derive(Debug)]
 pub struct CavlcEncoder {
     out: BitWriter,
+    /// Bits of the slice header `out` starts with.
+    header_bits: usize,
     slice: SliceKind,
     /// `num_ref_idx_l0_active_minus1` + 1 (`ref_idx_l0` is `te(v)`).
     active_references: u8,
@@ -108,9 +110,16 @@ pub struct CavlcEncoder {
 }
 
 impl CavlcEncoder {
-    /// Bits of the slice written so far (header and macroblocks).
+    /// Bits of slice data so far, as CABAC counts them: the macroblocks
+    /// written, and the `mb_skip_run` the skipped macroblocks since the last
+    /// coded one will take; not the slice header.
     pub fn coded_bits(&self) -> f64 {
-        self.out.bit_len() as f64
+        let pending_run = if self.skip_run > 0 {
+            BitWriter::ue_len(self.skip_run) as usize
+        } else {
+            0
+        };
+        (self.out.bit_len() - self.header_bits + pending_run) as f64
     }
 
     /// Start a slice of `kind` after `header` (not aligned: CAVLC slice data
@@ -126,6 +135,7 @@ impl CavlcEncoder {
         counts.clear();
         counts.resize(mb_count, TotalCoeffs::default());
         Self {
+            header_bits: header.bit_len(),
             out: header,
             slice: kind,
             active_references,
@@ -323,7 +333,7 @@ impl CavlcEncoder {
             let nc = self.luma_nc(&counts, index, 0, 0);
             let mut dc = [0; BLOCK_COEFFS];
             scan_levels(&res.luma_dc, &SCAN_4X4, &mut dc);
-            write_block(&mut self.out, &dc, nc);
+            info.luma_dc_coded = write_block(&mut self.out, &dc, nc) != 0;
         }
         for b8 in 0..4 {
             if (res.cbp_luma >> b8) & 1 == 0 {

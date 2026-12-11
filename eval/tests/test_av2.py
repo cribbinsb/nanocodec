@@ -4,10 +4,8 @@ from unittest.mock import patch
 
 import pytest
 from nceval.clips import Clip
-from nceval.codecs import Codec
 from nceval.encoders.anchors import AvmLowDelay
 from nceval.encoders.base import CodingStructure, EncodeJob
-from nceval.sweep import payload_bytes
 
 
 def test_final_avm_quantizers_and_low_delay():
@@ -23,13 +21,6 @@ def test_final_avm_quantizers_and_low_delay():
             encoder.command(EncodeJob(clip, 140, CodingStructure(2, 2), 3, Path('/out.ivf')), None)
         with pytest.raises(ValueError, match='quantizer'):
             encoder.command(EncodeJob(clip, 256, CodingStructure(2), 3, Path('/out.ivf')), None)
-
-
-def test_av2_payload_excludes_ivf_overhead(tmp_path):
-    stream = tmp_path / 'av2.ivf'
-    frame = (22).to_bytes(4, 'little') + bytes(8 + 22)
-    stream.write_bytes(bytes(32) + 2 * frame)
-    assert payload_bytes(stream, Codec.AV2, 2) == 44
 
 
 def test_av2_ivf_statistics_do_not_require_ffprobe(tmp_path):

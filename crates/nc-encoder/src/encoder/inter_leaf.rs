@@ -7,11 +7,10 @@ use super::block_walk::{
 };
 use super::recon_analysis::analysis_sads;
 use super::search_seeds::search_vector;
+use super::static_skip::SceneStatic;
 use super::{Encoder, FrameInputs, FramePictures};
 use crate::backend::{CodecBackend, PredictionMode, ReferenceChoice};
-use crate::decision::{
-    PricingHint, choose_inter_mode, is_square_leaf, is_static, is_still, leaf_extent,
-};
+use crate::decision::{PricingHint, choose_inter_mode, is_square_leaf, is_still, leaf_extent};
 use crate::mv::Mv;
 use crate::partition::Block;
 use crate::partition_plan::LeafStats;
@@ -54,18 +53,19 @@ impl<B: CodecBackend> Encoder<B> {
             self.window = window;
             return None;
         }
-        // The static skip proves a zero residual at the frame quantizer; a
+        // The skip test proves a zero residual at the frame quantizer; a
         // block coded finer than the frame (`refined`) may well code one.
-        let skip_allowed = !refined
-            && refresh.is_none_or(|w| {
-                self.backend
-                    .static_skip_vector(node)
-                    .is_some_and(|mv| w.allows(node, mv))
-            });
-        // Skip testing, motion ranking and pricing share one analysis verdict.
-        let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, node));
-        let static_skip = skip_allowed
-            .then(|| self.try_static_skip(node, frame, (source, reference), recon, static_block))
+        // Skip testing, motion ranking and pricing share one analysis
+        // verdict, read where first needed: a refined fast-path accept
+        // never reads it.
+        let mut scene = SceneStatic::default();
+        // A forced skip (`forced_skip.rs`, a diagnostic) is coded whatever
+        // the block's quantizer: the skip carries no residual.
+        let static_skip = (!refined || self.forced_skips.wants(node))
+            .then(|| {
+                let offer = (&mut scene, refresh);
+                self.try_static_skip(node, frame, (source, reference), recon, offer)
+            })
             .flatten();
         let mode = if let Some(skip) = static_skip {
             self.code_static_skip(node, skip, (source, reference), recon);
@@ -79,6 +79,7 @@ impl<B: CodecBackend> Encoder<B> {
             // intra trials.
             Some(ZERO_VECTOR_LEAF)
         } else {
+            let static_block = scene.of::<B>(frame, node);
             let search_mv =
                 planned.map_or_else(|| search_vector::<B>(frame.motion, node), |p| p.search_mv);
             // The pre-analysis moments give the source block's energy
@@ -122,11 +123,7 @@ impl<B: CodecBackend> Encoder<B> {
                 if let Some(window) = refresh {
                     forbid_sub_block_vectors(window, node, &mut vectors[..count]);
                 }
-                // The split override also opens the backend's own partition
-                // search (H.264's 8x8), on the primary reference it measured.
-                let split =
-                    chosen == ReferenceChoice::Primary && self.override_opens_leaf(frame, node);
-                self.sub_block_syntax(*node, &vectors[..count], split);
+                self.sub_block_syntax(*node, &vectors[..count]);
             }
             // No pricing against the secondary reference (no hint), nor on
             // blocks pre-analysis marks static: there an intra leaf
@@ -159,8 +156,9 @@ impl<B: CodecBackend> Encoder<B> {
         allow_secondary: bool,
         refresh: Option<&RefreshWindow>,
     ) -> (PredictionMode, ReferenceChoice) {
-        let allow_compound = allow_secondary && self.backend.supports_compound_reference();
-        let allow_pair = self.backend.supports_primary_pair();
+        let allow_compound =
+            allow_secondary && B::COMPOUND.provided() && self.backend.supports_compound_reference();
+        let allow_pair = B::PRIMARY_PAIR.provided() && self.backend.supports_primary_pair();
         let random = self.random.as_mut().expect("random mode checked");
         let mut chosen = if allow_compound && random.compound_reference() {
             ReferenceChoice::Compound {
@@ -233,6 +231,10 @@ impl<B: CodecBackend> Encoder<B> {
                 .select_reference(node, ReferenceChoice::Primary);
             chosen = ReferenceChoice::Primary;
         }
+        self.random
+            .as_mut()
+            .expect("random mode checked")
+            .record_leaf(mode, chosen);
         (mode, chosen)
     }
 }
@@ -273,7 +275,7 @@ pub(super) fn random_inter_leaf<B: CodecBackend>(
         if let Some(window) = refresh {
             forbid_sub_block_vectors(window, node, &mut vectors[..count]);
         }
-        backend.sub_block_motion(node, &vectors[..count], false);
+        backend.sub_block_motion(node, &vectors[..count]);
     }
     mode
 }

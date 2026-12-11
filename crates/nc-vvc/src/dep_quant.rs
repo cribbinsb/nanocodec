@@ -24,6 +24,7 @@ use crate::coeff::{
 };
 use crate::coeff_contexts::CoeffContexts;
 use crate::scan::GROUP_SIZE;
+use nc_common::detmath::DetMath;
 use nc_dsp::{
     Dsp, VVC_DQ_BIT, VVC_DQ_LEVEL_CONTEXTS, VVC_DQ_RICE_VALUES, VVC_DQ_SIG_CONTEXTS, VvcDqBlock,
     VvcDqKind, VvcDqPosition, VvcDqRates, VvcDqScratch, VvcQuantizer, vvc_dq_remainder_bits,
@@ -323,7 +324,7 @@ fn search_levels(
     } = scratch;
     // Magnitudes in steps of QP + 1, 2^(1/6) larger than QP's; the step
     // is linear in the coefficient, so one factor converts them all.
-    let per_unit = quantizer.magnitude_in_steps(1) as f32 * 2f32.powf(-1. / 6.);
+    let per_unit = quantizer.magnitude_in_steps(1) as f32 * 2f32.det_powf(-1. / 6.);
     magnitudes.clear();
     magnitudes.extend(
         coefficients[..samples]
@@ -334,7 +335,7 @@ fn search_levels(
     let first = positions
         .iter()
         .rposition(|p| magnitudes[usize::from(p.raster)] >= MIN_CODED_MAGNITUDE)?;
-    let step = 2f32.powf((qp as f32 + 1. - QSTEP_UNIT_QP) / 6.);
+    let step = 2f32.det_powf((qp as f32 + 1. - QSTEP_UNIT_QP) / 6.);
     let block = VvcDqBlock {
         positions,
         magnitudes,
@@ -373,6 +374,7 @@ fn search_levels(
 mod tests {
     use super::*;
     use crate::coeff::next_state;
+    use nc_common::detmath::DetMath;
 
     fn search(contexts: &CoeffContexts, lambda: f32) -> DepQuant<'_> {
         DepQuant {
@@ -485,7 +487,7 @@ mod tests {
                         }
                         let quantizer =
                             VvcQuantizer::rect(qp as u8, width.ilog2() as u8, height.ilog2() as u8);
-                        let step = 2f64.powf((f64::from(qp) + 1. - 4.) / 6.);
+                        let step = 2f64.det_powf((f64::from(qp) + 1. - 4.) / 6.);
                         let weight = step * step;
                         let lambda = lambda_steps * weight as f32;
                         let mut levels = vec![0i32; samples];
@@ -507,7 +509,7 @@ mod tests {
                         );
                         let scan = crate::scan::rect_positions(width, height);
                         let last = scan.iter().rposition(|&p| levels[p] != 0).unwrap();
-                        let per_unit = quantizer.magnitude_in_steps(1) * 2f64.powf(-1. / 6.);
+                        let per_unit = quantizer.magnitude_in_steps(1) * 2f64.det_powf(-1. / 6.);
                         let mut state = 0;
                         let mut distortion = 0.;
                         for &p in scan[..=last].iter().rev() {

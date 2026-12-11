@@ -53,7 +53,10 @@ typedef struct nc_encoder_config {
     uint32_t fps_num, fps_den;  /* nominal frame rate */
     uint32_t quantizer;         /* fixed QP (AV1: qindex), or the bitrate seed */
     uint32_t intra_period;      /* frames between key frames */
-    uint32_t temporal_layers;   /* 1..3 (hierarchical P) */
+    uint32_t temporal_layers;   /* 0 = the codec's own structure (the default; H.264
+                                   codes gated L1T3), 1 = flat, 2 = fixed L1T2, 3 = fixed
+                                   L1T3 (hierarchical P, top layer droppable); a
+                                   layers.* nc_param wins over it */
     uint32_t intra_refresh_period; /* frames per refresh sweep; 0 = periodic keys */
     uint32_t ltr_interval;      /* frames between long-term reference marks; 0 = none */
     uint32_t target_kbps;       /* 0 = fixed quantizer */
@@ -170,10 +173,24 @@ nc_status nc_encoder_report_loss(nc_encoder *encoder, uint64_t index);
 nc_status nc_encoder_acknowledge_layer(nc_encoder *encoder, uint64_t index, uint8_t spatial_id);
 nc_status nc_encoder_report_layer_loss(nc_encoder *encoder, uint64_t index, uint8_t spatial_id);
 
+/* The quality-for-compute exchange rate of the encoder's per-section
+ * choices: per cent of quality one per cent of instructions is worth.
+ * Higher asks for cheaper sections (a CPU-bound caller); 0 or less returns
+ * to the preset's own (its rung's front slope). Taken from the next section
+ * on; no effect at a fixed quantizer. NaN, infinity and values over 100 are
+ * refused with an error status and change nothing. */
+nc_status nc_encoder_set_compute_weight(nc_encoder *encoder, double weight);
+
 /* The transport's packet loss rate (0..0.5), a hint for loss-aware CBR
  * (--param rate.loss_aware=1; ignored when off). Out of range or NaN:
  * NC_ERROR_INVALID_ARGUMENT. */
 nc_status nc_encoder_set_packet_loss_rate(nc_encoder *encoder, float loss_rate);
+
+/* Upper-layer entropy-context chain (AV1, temporal layers; --param
+ * layers.context_chain): restart every `sections` four-frame sections from
+ * the next frame on, at once; 0 = off. Shorten it when the receiver reports
+ * loss: a lost top-layer picture spoils at most the rest of its period. */
+nc_status nc_encoder_set_context_chain_period(nc_encoder *encoder, uint32_t sections);
 
 /* Resolution change from the next frame on (a key frame with new parameter
  * sets / sequence header); later frames must have the new size. */

@@ -72,9 +72,7 @@
 //! `av1_rd_pick_partition`, SVT-AV1 PD1, `VVenC` `xCompressCU`); measured
 //! in docs/analysis/key-frame-rdo-2026-11-21.md.
 //!
-//! Key shapes (`planner.key_rd_shapes`) may be gated by direction
-//! (`planner.key_rd_shape_gradient`, `shape_gradient.rs`): a cut is tried
-//! only where the source changes across it more than along it; and by the
+//! Key shapes (`planner.key_rd_shapes`) may be gated by the
 //! leaf's coded cost (`planner.key_rd_shape_min_cost`): no shape where the
 //! leaf, coded first, costs less than that many λ per 8x8. What that skips:
 //! shapes of leaves that already predict well, where a rectangle's extra
@@ -93,17 +91,11 @@
 //! PD1 depth refinement keeps a depth for the same reason, where PD0's
 //! cost deviation to it is under a threshold (`DepthRefinementCtrls`).
 //!
-//! Its value per direction (`planner.key_rd_merge_margin`): planned splits
-//! trying the leaf may take another margin than planned leaves trying the
-//! split, since a plan errs one way more than the other (HEVC, VP9 and VVC
-//! plans over-split). Measured (one-frame keys, window 1/2): VP9 deepen
-//! 1.05 with merge 1.5 J -7.1 % at 1.73x the key's CPU against -6.9 % at
-//! 2.03x for 1.2 both ways; VVC, HEVC, AV1 and AV2 within 0.1 % and 0.05x
-//! of the single value (docs/analysis/intra-cheap-2026-11-21.md 4.9).
-//!
-//! The fitted key-trial gate (`planner.key_rd_gate`, `trial_gate.rs`):
-//! where set, a regression tree on the key plan's margin, direction, size,
-//! leaf estimate and λ decides instead of the two margins.
+//! One value serves both directions: a separate merge margin
+//! (`planner.key_rd_merge_margin`, removed 2026-12-03, never shipped) was
+//! within 0.1 % and 0.05x of the single value on VVC, HEVC, AV1 and AV2
+//! keys, VP9 -7.1 % at 1.73x against -6.9 % at 2.03x
+//! (docs/analysis/intra-cheap-2026-11-21.md 4.9).
 //!
 //! Leaf first (`planner.key_rd_leaf_first`): where the plan split and the
 //! leaf is tried, the leaf is coded first, so the split runs under the
@@ -112,19 +104,7 @@
 //! only an exact cost tie now keeps the leaf where it kept the split.
 //! Measured (one key under search 2/2, hardware cycles on Zen 5): AV1
 //! -2.2 % [-2.4, -2.1], VP9 -0.3 %, AV2 -0.2 %, VVC -0.1 %, HEVC +0.1 %.
-//!
-//! Key frames, the leaf pass (`planner.key_rd_leaf_pass`): the key-frame
-//! leaf search (`leaf_rd.rs`) leaves the partition trials, which code the
-//! backend's own leaf choice; the chosen partition is then coded once more
-//! with the leaf search on. What it skips: the alternatives of every leaf
-//! of every losing candidate. What it costs: one more coding of the
-//! superblock, and a partition chosen under the estimate-ranked modes.
-//! Measured (one-frame keys, HEVC, search 2/2 with four margin-gated
-//! alternatives): J -10.2 % at 3.4x the key's CPU against -11.8 % at 5.0x
-//! with the leaf search inside the trials
-//! (docs/analysis/intra-cheap-2026-11-21.md).
 
-use super::leaf_rd::LeafSearch;
 use super::search_seeds::search_vector;
 use super::{Encoder, FrameInputs, FramePictures};
 use crate::backend::CodecBackend;
@@ -134,16 +114,11 @@ use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::partition_plan::Partition;
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape};
-use crate::shape_gradient::DirectionalActivity;
 use crate::stop_inputs::StopEvidence;
-use crate::trial_gate::{KeyNodeEvidence, key_trial_score};
 use candidates::{
     Candidate, Candidates, Gates, MAX_CANDIDATES, Planned, ShapeReach, TAIL_SATD_MIN_SPENT, pruned,
 };
-use gates::{
-    ContextGate, ContextShift, FirstTrialStop, NodeFeatures, SHIFT_MARGIN_MAX,
-    SHIFT_RESIDUAL_LEVELS, SHIFT_SIZE_ORIGIN,
-};
+use gates::{ContextGate, FirstTrialStop};
 use label_dump::candidate_tree;
 use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::BlockSize;
@@ -155,8 +130,7 @@ pub(super) mod candidates;
 pub(super) mod gates;
 #[path = "rd_split/label_dump.rs"]
 mod label_dump;
-pub(super) use candidates::LeafTally;
-pub(super) use gates::{context_reads_margins, stop_reads_inputs};
+pub(super) use gates::{stop_reads_inputs, stop_reads_margins};
 
 /// The area (an 8x8 block) `planner.key_rd_shape_min_cost` is counted per.
 const SHAPE_COST_UNIT_AREA: usize = 64;
@@ -167,8 +141,6 @@ struct RdSplit {
     deeper: u8,
     shallower: u8,
     shapes: ShapeReach,
-    /// `planner.key_rd_shape_gradient` on key frames (0: off; inter: 0).
-    shape_gradient: f32,
     /// `planner.key_rd_shape_min_cost` on key frames (0: off; inter: 0).
     shape_min_cost: f32,
     skip_exit: bool,
@@ -176,12 +148,10 @@ struct RdSplit {
     /// `planner.rd_split_margin` (0: no gate); on key frames
     /// `planner.key_rd_margin`, for planned leaves trying the split.
     margin: f32,
-    /// The margin for planned splits trying the leaf: `margin`, or on key
-    /// frames `planner.key_rd_merge_margin` where it is set.
+    /// The margin for planned splits trying the leaf: today `margin`
+    /// (`planner.key_rd_merge_margin` was removed 2026-12-03; the label
+    /// dump's ungated copy still sets it, so it goes with a later pass).
     merge_margin: f32,
-    /// `planner.key_rd_gate` on key frames (0: off, the margins decide):
-    /// the fitted trial gate's least score for a trial (`trial_gate.rs`).
-    gate: u16,
     /// `planner.key_rd_leaf_first`.
     order: TrialOrder,
     /// The context gate's thresholds (`planner.rd_split_context`), `None`
@@ -193,8 +163,6 @@ struct RdSplit {
     deepen_residual: f32,
     /// The post-trial stop (`planner.rd_split_stop_*`), `None` while off.
     stop: Option<FirstTrialStop>,
-    /// `planner.rd_split_merge_skipped`.
-    merge_skipped: bool,
     /// `planner.rd_split_frame_period`: one inter frame in this many is
     /// searched.
     frame_period: u64,
@@ -206,6 +174,18 @@ struct RdSplit {
     tail_satd: f32,
     /// Whether the search reports the partition it chose.
     tree: TreeReport,
+    /// What a static node is offered.
+    static_nodes: StaticNodes,
+}
+
+/// What the search offers a node pre-analysis finds static.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StaticNodes {
+    /// The plan only, as the planner never splits one.
+    KeepPlan,
+    /// Its alternatives too: the label dump's ungated extras, recorded and
+    /// never chosen (the planner's static rule needs their cost).
+    Search,
 }
 
 /// Which candidate of a planned split is coded first.
@@ -223,8 +203,6 @@ enum TrialOrder {
 enum TreeReport {
     /// No: the coded state is the result.
     None,
-    /// Yes: `planner.key_rd_leaf_pass` codes it again with the leaf search.
-    ForLeafPass,
     /// Yes: the partition transplant log files it (`transplant.rs`).
     ForRecord,
 }
@@ -257,7 +235,7 @@ impl RdSplit {
             (self.deeper == 0 && self.shallower == 0) || (self.margin > 0.0 && self.margin <= 1.0);
         !self.record_depths
             && squares_closed
-            && (!B::RECTANGULAR_LEAVES
+            && (!B::RECTANGULAR_LEAVES.provided()
                 || (self.shapes == ShapeReach::Planned
                     && (params.rect_min_log2.round() >= f32::from(sb_log2) || !plan.has_shape())))
     }
@@ -272,27 +250,24 @@ impl RdSplit {
                 1 => ShapeReach::PlannedLeaves,
                 _ => ShapeReach::Leaves,
             },
-            shape_gradient: 0.0,
             shape_min_cost: 0.0,
             skip_exit: params.rd_split_skip_exit >= 0.5,
             tt_margin: params.rd_split_tt_margin,
             margin: params.rd_split_margin,
             merge_margin: params.rd_split_margin,
-            gate: 0,
             order: TrialOrder::PlannedFirst,
             frame_period: params.rd_split_frame_period.round().max(1.0) as u64,
             deepen_residual: params.rd_split_deepen_residual,
             stop: FirstTrialStop::of(params),
-            merge_skipped: params.rd_split_merge_skipped >= 0.5,
             record_depths: params.rd_split_context >= 0.5,
             context: (params.rd_split_context >= 0.5).then(|| ContextGate {
                 deepen: params.rd_split_deepen_context.round() as i8,
                 merge: params.rd_split_merge_context.round() as i8,
-                shift: ContextShift::of(params),
             }),
             min_log2: params.inter_min_log2.round() as u8,
             tail_satd: params.rd_split_tail_satd,
             tree: TreeReport::None,
+            static_nodes: StaticNodes::KeepPlan,
         })
     }
 
@@ -301,8 +276,6 @@ impl RdSplit {
     /// (on the key plan's margins), since every other gate of the inter
     /// search reads motion, residual or co-located leaves a key frame does
     /// not have.
-    /// `params` are the key frame's, already at its key interval
-    /// (`key_interval::key_search_params`).
     fn of_key(params: &PlannerParams) -> Option<Self> {
         (params.key_rd_split >= 0.5).then(|| Self {
             deeper: params.key_rd_deeper.round() as u8,
@@ -315,17 +288,11 @@ impl RdSplit {
                 (true, false) => ShapeReach::PlannedLeaves,
                 (true, true) => ShapeReach::Leaves,
             },
-            shape_gradient: params.key_rd_shape_gradient,
             shape_min_cost: params.key_rd_shape_min_cost,
             skip_exit: false,
             tt_margin: 0.0,
             margin: params.key_rd_margin,
-            merge_margin: if params.key_rd_merge_margin > 0.0 {
-                params.key_rd_merge_margin
-            } else {
-                params.key_rd_margin
-            },
-            gate: params.key_rd_gate.round() as u16,
+            merge_margin: params.key_rd_margin,
             order: if params.key_rd_leaf_first >= 0.5 {
                 TrialOrder::LeafFirst
             } else {
@@ -334,16 +301,12 @@ impl RdSplit {
             frame_period: 1,
             deepen_residual: 0.0,
             stop: None,
-            merge_skipped: false,
             record_depths: false,
             context: None,
             min_log2: params.intra_min_log2.round() as u8,
             tail_satd: 0.0,
-            tree: if params.key_rd_leaf_pass >= 0.5 {
-                TreeReport::ForLeafPass
-            } else {
-                TreeReport::None
-            },
+            tree: TreeReport::None,
+            static_nodes: StaticNodes::KeepPlan,
         })
     }
 }
@@ -353,7 +316,10 @@ impl<B: CodecBackend> Encoder<B> {
     /// has node trials and nothing constrains the leaves (no intra
     /// refresh, random decisions or spatial layers).
     pub(super) fn rd_split_applies(&self) -> bool {
-        B::NODE_TRIALS && self.window.is_none() && self.random.is_none() && self.spatial.is_none()
+        B::NODE_TRIALS.provided()
+            && self.window.is_none()
+            && self.random.is_none()
+            && self.spatial.is_none()
     }
 
     /// Code superblock `sb` as planned (`plan`, on inter frames), or by the
@@ -367,6 +333,13 @@ impl<B: CodecBackend> Encoder<B> {
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
     ) {
+        // A superblock a skip test settled whole (`settled_squares.rs`) is
+        // coded as planned: nothing in it was measured, so the search has
+        // nothing to weigh.
+        if let Some(plan) = plan.filter(|_| inter.is_some() && self.settled.settled(&sb).is_some())
+        {
+            return self.code_node(sb, Some(plan), pictures, inter);
+        }
         let rd = match inter {
             // A transplanted partition is coded as it is (`transplant.rs`).
             Some(_) if self.replays_partitions() => None,
@@ -395,23 +368,19 @@ impl<B: CodecBackend> Encoder<B> {
                     self.depths
                         .fit(self.layer.coded_width, self.layer.coded_height);
                 }
-                if inter.is_none() && rd.tree.wanted() && self.leaf_rd_applies() {
-                    self.search_then_code_leaves(sb, plan, pictures, rd);
-                } else {
-                    let record = inter.is_some() && self.records_partitions();
-                    let rd = RdSplit {
-                        tree: if record {
-                            TreeReport::ForRecord
-                        } else {
-                            TreeReport::None
-                        },
-                        ..rd
-                    };
-                    let searched =
-                        self.search_node(sb, Planned::Plan(plan), pictures, inter, (rd, false));
-                    if let Some(tree) = searched.tree.filter(|_| record) {
-                        self.record_partition(&sb, &tree);
-                    }
+                let record = inter.is_some() && self.records_partitions();
+                let rd = RdSplit {
+                    tree: if record {
+                        TreeReport::ForRecord
+                    } else {
+                        TreeReport::None
+                    },
+                    ..rd
+                };
+                let searched =
+                    self.search_node(sb, Planned::Plan(plan), pictures, inter, (rd, false));
+                if let Some(tree) = searched.tree.filter(|_| record) {
+                    self.record_partition(&sb, &tree);
                 }
             }
             (plan, _) => {
@@ -421,62 +390,6 @@ impl<B: CodecBackend> Encoder<B> {
                 self.code_node(sb, plan, pictures, inter);
             }
         }
-    }
-
-    /// Key-frame node `node` by the partition search without the leaf
-    /// search, then coded once more as the chosen partition with it
-    /// (`planner.key_rd_leaf_pass`, module docs). A node across the picture
-    /// edge is the forced split of its children, each handled so.
-    fn search_then_code_leaves(
-        &mut self,
-        node: Block,
-        plan: &Partition,
-        mut pictures: FramePictures<'_>,
-        rd: RdSplit,
-    ) {
-        let (width, height) = (self.layer.coded_width, self.layer.coded_height);
-        if node.x >= width || node.y >= height {
-            return; // outside: no syntax
-        }
-        if !node.is_inside(width, height) {
-            let Partition::Split(plans) = plan else {
-                // The key plan splits the picture edge; anything else is
-                // searched in one pass.
-                let rd = RdSplit {
-                    tree: TreeReport::None,
-                    ..rd
-                };
-                self.search_node(
-                    node,
-                    Planned::Plan(plan),
-                    pictures.reborrow(),
-                    None,
-                    (rd, false),
-                );
-                return;
-            };
-            self.partition_syntax(node, true);
-            for (child, plan) in node.quadrants().into_iter().zip(plans.iter()) {
-                self.search_then_code_leaves(child, plan, pictures.reborrow(), rd);
-            }
-            return;
-        }
-        self.backend.begin_node_trial(&node, pictures.recon);
-        let mark = self.engine_mark();
-        self.leaf_search = LeafSearch::Suspended;
-        let searched = self.search_node(
-            node,
-            Planned::Plan(plan),
-            pictures.reborrow(),
-            None,
-            (rd, false),
-        );
-        self.leaf_search = LeafSearch::Active;
-        self.backend.undo_node_trial(pictures.recon);
-        self.undo_engine(&mark);
-        let tree = searched.tree.expect("the leaf pass asks for the tree");
-        self.code_node(node, Some(&tree), pictures.reborrow(), None);
-        self.backend.end_node_trial();
     }
 
     /// Whether this frame is one the search runs on
@@ -529,16 +442,14 @@ impl<B: CodecBackend> Encoder<B> {
                 tree: children.map(Partition::Split),
             };
         }
-        let candidates = self.candidates(&node, planned, (frame, pictures.source), rd);
+        let candidates = self.candidates(&node, planned, frame, rd);
         // The label dump (`labels.rs`) also codes the candidates the
         // preset's gates leave out; they are recorded, never chosen.
         let extras = self
             .labels
             .as_ref()
             .is_some_and(|l| l.records_nodes())
-            .then(|| {
-                self.ungated_extras(&node, planned, (frame, pictures.source), rd, &candidates)
-            });
+            .then(|| self.ungated_extras(&node, planned, frame, rd, &candidates));
         let full = extras.is_some();
         let preset_count = candidates.len;
         if preset_count == 1 && !cost_needed && !full {
@@ -580,10 +491,6 @@ impl<B: CodecBackend> Encoder<B> {
         // The binary shapes' costs (horizontal, vertical), for the ternary
         // rule.
         let mut binary = [f32::INFINITY; 2];
-        // Whether every leaf the planned split coded is a skip
-        // (`planner.rd_split_merge_skipped`; true until it is coded).
-        let tally = self.rd_leaf_tally;
-        let mut split_all_skipped = true;
         // Whether the preset stopped here (the skip exit): the dump codes
         // the rest, the preset's choice is made.
         let mut stopped = false;
@@ -596,7 +503,7 @@ impl<B: CodecBackend> Encoder<B> {
             let (candidate, preset) = at(i);
             let bound = best.as_ref().map_or(f32::INFINITY, |b| b.0);
             let admitted = preset
-                && !pruned(candidate, rd, bound, binary, i > 0 && !split_all_skipped)
+                && !pruned(candidate, rd, bound, binary)
                 && !(matches!(candidate, Candidate::Shape(_))
                     && leaf_cost.is_some_and(|cost| cost < cheap_leaf_cost));
             let eligible = admitted && !stopped;
@@ -637,10 +544,6 @@ impl<B: CodecBackend> Encoder<B> {
                 self.record_abandoned(label, candidate, (bound, started));
             }
             best_is_coded = false;
-            if i == 0 && candidate == Candidate::Split {
-                let now = self.rd_leaf_tally;
-                split_all_skipped = now.skipped - tally.skipped == now.coded - tally.coded;
-            }
             if !coded {
                 continue;
             }
@@ -717,27 +620,6 @@ impl<B: CodecBackend> Encoder<B> {
         Searched { cost, tree }
     }
 
-    /// The fitted key-trial gate's verdict on a planned key node
-    /// (`planner.key_rd_gate`, `trial_gate.rs`): whether it tries its
-    /// alternative; `None` where the gate is off or the node was not planned.
-    fn fitted_gate(&self, node: &Block, planned: Planned<'_>, rd: RdSplit) -> Option<bool> {
-        let margins = self.plan_margins.as_ref().filter(|_| rd.gate > 0)?;
-        let planned_split = match planned {
-            Planned::Plan(Partition::Split(_)) => true,
-            Planned::Plan(_) => false,
-            Planned::Below(_) => return None,
-        };
-        let evidence = KeyNodeEvidence {
-            margin: margins.get(node),
-            planned_split,
-            log2: node.log2_size(),
-            estimate: margins.estimate(node),
-            area: node.area() as f32,
-            lambda: self.backend.lambda(),
-        };
-        Some(key_trial_score(&evidence) >= rd.gate)
-    }
-
     /// Code `candidate` of `node` under `bound`; returns whether it was coded
     /// in full (a split or shape stops at the bound) and a split's children.
     #[allow(clippy::type_complexity, reason = "the search's own result pair")]
@@ -774,7 +656,7 @@ impl<B: CodecBackend> Encoder<B> {
         &self,
         node: &Block,
         planned: Planned<'_>,
-        (frame, source): (Option<&FrameInputs<'_>>, &Source<'_>),
+        frame: Option<&FrameInputs<'_>>,
         rd: RdSplit,
     ) -> Candidates {
         let log2 = node.log2_size();
@@ -785,7 +667,8 @@ impl<B: CodecBackend> Encoder<B> {
             len: 0,
         };
         let pre = frame.and_then(|frame| frame.pre);
-        let static_node = !matches!(planned, Planned::Below(1..))
+        let static_node = rd.static_nodes == StaticNodes::KeepPlan
+            && !matches!(planned, Planned::Below(1..))
             && pre.is_some_and(|pre| is_static::<B>(pre, node));
         let (leaf, split) = match planned {
             Planned::Plan(Partition::Leaf(_)) => {
@@ -793,10 +676,10 @@ impl<B: CodecBackend> Encoder<B> {
                 let split = !static_node
                     && can_split
                     && rd.deeper > 0
-                    && self.margin_allows(node, planned, rd, rd.margin)
-                    && rd.context.is_none_or(|gate| {
-                        gate.deepens(self.depths.of(node), || self.node_features(node, planned))
-                    })
+                    && self.within_margin(node, rd.margin)
+                    && rd
+                        .context
+                        .is_none_or(|gate| gate.deepens(self.depths.of(node)))
                     && self.residual_deepens(node, planned, rd);
                 (true, split)
             }
@@ -808,11 +691,11 @@ impl<B: CodecBackend> Encoder<B> {
                 let leaf = !static_node
                     && can_leaf
                     && rd.shallower > 0
-                    && self.margin_allows(node, planned, rd, rd.merge_margin)
+                    && self.within_margin(node, rd.merge_margin)
                     && log2 - plan.smallest_side_log2(log2) <= rd.shallower
-                    && rd.context.is_none_or(|gate| {
-                        gate.merges(self.depths.of(node), || self.node_features(node, planned))
-                    });
+                    && rd
+                        .context
+                        .is_none_or(|gate| gate.merges(self.depths.of(node)));
                 if !(leaf && rd.order == TrialOrder::LeafFirst) {
                     candidates.push(Candidate::Split);
                 }
@@ -843,16 +726,10 @@ impl<B: CodecBackend> Encoder<B> {
             ShapeReach::Leaves => leaf,
         };
         // The backend declares its rectangles (`CodecBackend::
-        // RECTANGULAR_LEAVES`); key frames may keep out the shapes across
-        // the block's texture (`planner.key_rd_shape_gradient`).
-        if shapes && B::RECTANGULAR_LEAVES {
-            let activity = (rd.shape_gradient > 0.0).then(|| DirectionalActivity::of(source, node));
+        // RECTANGULAR_LEAVES`).
+        if shapes && B::RECTANGULAR_LEAVES.provided() {
             for shape in self.legal_shapes(node).iter() {
-                let undirected =
-                    activity.is_some_and(|activity| !activity.allows(shape, rd.shape_gradient));
-                if !undirected {
-                    candidates.push(Candidate::Shape(shape));
-                }
+                candidates.push(Candidate::Shape(shape));
             }
         }
         candidates
@@ -860,23 +737,15 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// The gates' verdicts at `node` under `rd`.
     fn gates(&self, node: &Block, planned: Planned<'_>, rd: RdSplit) -> Gates {
-        // The fitted key-trial gate replaces both margins where it is set.
-        let (deepen, merge) = match self.fitted_gate(node, planned, rd) {
-            Some(trial) => (trial, trial),
-            None => (
-                self.within_margin(node, rd.margin),
-                self.within_margin(node, rd.merge_margin),
-            ),
-        };
+        let deepen = self.within_margin(node, rd.margin);
+        let merge = self.within_margin(node, rd.merge_margin);
         // The context gate (module docs).
         let context = rd.context.map(|gate| (gate, self.depths.of(node)));
         Gates::of([
             (deepen, labels::GATE_MARGIN_DEEPEN),
             (merge, labels::GATE_MARGIN_MERGE),
             (
-                context.is_none_or(|(gate, context)| {
-                    gate.deepens(context, || self.node_features(node, planned))
-                }),
+                context.is_none_or(|(gate, context)| gate.deepens(context)),
                 labels::GATE_CONTEXT_DEEPEN,
             ),
             (
@@ -884,18 +753,10 @@ impl<B: CodecBackend> Encoder<B> {
                 labels::GATE_RESIDUAL_DEEPEN,
             ),
             (
-                context.is_none_or(|(gate, context)| {
-                    gate.merges(context, || self.node_features(node, planned))
-                }),
+                context.is_none_or(|(gate, context)| gate.merges(context)),
                 labels::GATE_CONTEXT_MERGE,
             ),
         ])
-    }
-
-    /// Only eligible planned nodes need the verdict for their other choice.
-    fn margin_allows(&self, node: &Block, planned: Planned<'_>, rd: RdSplit, margin: f32) -> bool {
-        self.fitted_gate(node, planned, rd)
-            .unwrap_or_else(|| self.within_margin(node, margin))
     }
 
     /// The planner's stored margin is at least 1, including unknown nodes.
@@ -934,29 +795,6 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// The features a shifted context gate reads at `node`.
-    fn node_features(&self, node: &Block, planned: Planned<'_>) -> NodeFeatures {
-        let margin = self
-            .plan_margins
-            .as_ref()
-            .map_or(1.0, |margins| margins.get(node));
-        let residual = match planned {
-            Planned::Plan(Partition::Leaf(Some(stats))) => {
-                let area = (node.width() * node.height()) as f32;
-                let per_sample = n_variance::<B>(stats.search, node) as f32 / area;
-                (per_sample / self.backend.lambda().max(f32::MIN_POSITIVE))
-                    .log2()
-                    .clamp(-SHIFT_RESIDUAL_LEVELS, SHIFT_RESIDUAL_LEVELS)
-            }
-            _ => 0.0,
-        };
-        NodeFeatures {
-            size: f32::from(node.log2_size() as i8 - SHIFT_SIZE_ORIGIN),
-            margin: margin.max(1.0).ln().min(SHIFT_MARGIN_MAX),
-            residual,
-        }
-    }
-
     /// The residual gate (`planner.rd_split_deepen_residual`): whether a
     /// planned leaf's residual variance per sample at its search vector
     /// reaches the threshold in λ. What it skips: the split below leaves
@@ -990,7 +828,6 @@ impl<B: CodecBackend> Encoder<B> {
         };
         self.partition_syntax(node, false);
         self.code_leaf(node, stats, pictures, frame);
-        self.tally_leaf();
     }
 
     /// Code `node` split into quadrants, each searched; `None` once the
@@ -1101,7 +938,6 @@ impl<B: CodecBackend> Encoder<B> {
                 self.backend.begin_node_pricing(&part, pictures.recon);
             }
             self.code_leaf(part, part_stats.as_ref(), pictures, frame);
-            self.tally_leaf();
             if price {
                 spent += self.node_trial_cost_of(&part, source, recon);
                 self.backend.end_node_trial();
@@ -1191,11 +1027,5 @@ impl<B: CodecBackend> Encoder<B> {
             Candidate::Split => return,
         };
         self.depths.record(node, smallest);
-    }
-
-    /// Count the leaf just coded (`LeafTally`).
-    fn tally_leaf(&mut self) {
-        let skipped = self.backend.last_cu_skipped();
-        self.rd_leaf_tally.add(skipped);
     }
 }

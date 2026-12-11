@@ -11,7 +11,7 @@
 //! so its quantizer does not matter.
 //!
 //! Frames code the syntax only when the engine may send offsets
-//! (`CodecBackend::enable_block_qp`) and the frame's blocks may carry them
+//! (`CodecBackend::set_block_qp`) and the frame's blocks may carry them
 //! (`FramePlan::block_qp`), so streams without AQ are unchanged and frames
 //! without offsets pay no zero deltas.
 
@@ -31,7 +31,7 @@ const MAX_QINDEX: i32 = 255;
 /// The superblock quantizer state of the frame being coded.
 #[derive(Debug, Clone, Default)]
 pub(super) struct DeltaQ {
-    /// Whether frames may code deltas (set once by `enable_block_qp`).
+    /// Whether frames may code deltas (set by `set_block_qp`).
     enabled: bool,
     /// `delta_q_present` of the frame being coded.
     present: bool,
@@ -52,10 +52,10 @@ impl DeltaQ {
         }
     }
 
-    /// Code `delta_q_present` = 1 from now on in frames whose blocks may
-    /// carry offsets.
-    pub(super) fn enable(&mut self) {
-        self.enabled = true;
+    /// Whether to code `delta_q_present` = 1 from now on in frames whose
+    /// blocks may carry offsets.
+    pub(super) fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
     }
 
     /// `delta_q_present` of the frame header.
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn first_block_sets_the_superblock_quantizer() {
         let mut dq = DeltaQ::default();
-        dq.enable();
+        dq.set_enabled(true);
         dq.start_frame(100, true);
         dq.start_superblock();
         assert_eq!(dq.block_qindex(100, -120), 1);

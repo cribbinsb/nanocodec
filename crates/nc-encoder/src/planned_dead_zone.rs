@@ -1,6 +1,6 @@
 //! The dead zone of a frame planned past the codec's coarsest quantizer,
 //! shared by the backends that take λ headroom (`FramePlan::lambda_scale`;
-//! H.264, HEVC, AV1, VP9).
+//! all six).
 //!
 //! Rate control may plan a frame coarser than the syntax can code
 //! (`CodecBackend::SUPPORTS_LAMBDA_HEADROOM`): the frame is coded at the

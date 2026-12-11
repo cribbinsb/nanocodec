@@ -6,12 +6,15 @@
 //! with 127 and a missing left one with 129, the chroma choice took a mode
 //! predicting from above, the quantizer dropped the -1 residual and every
 //! later block inherited it.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "synthetic test inputs and checks: never an encoder decision"
+)]
 use std::{
     f64::consts::PI,
     fs,
     path::{Path, PathBuf},
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use nc_encoder::{Codec, Speed, speeds};
@@ -41,14 +44,7 @@ fn high_quantizers(codec: &str) -> [u32; 5] {
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("nanocodec-cli-grey-{}-{stamp}", std::process::id()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(crate::scratch::unique_dir("grey"))
     }
 }
 impl Drop for Scratch {

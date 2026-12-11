@@ -361,7 +361,7 @@ impl Writer {
     }
 
     /// Price rate estimates with the tile's live models as they stand,
-    /// without adapting them within a trial (`av2.estimate_adaptation` 0):
+    /// without adapting them within a trial:
     /// cheaper, and close because the live models already carry every
     /// coded block's adaptation.
     pub(crate) fn freeze_estimates(&mut self) {
@@ -508,7 +508,7 @@ impl Writer {
     /// Bits the tile holds so far: the bytes the coder finished and the bits
     /// pending in it, plus the recorded operations priced as
     /// [`Self::bits_since`] prices them (deferred symbols, chosen later, add
-    /// nothing). In-frame rate control (`rate.in_frame`) reads this after
+    /// nothing). In-frame rate control (`in_frame_rate.rs`) reads this after
     /// every superblock row, so each recorded operation is priced once,
     /// unless the log changed before the last reading
     /// ([`Self::restore_after`]). As `nc_av1::range_coder`'s `coded_bits`.

@@ -98,38 +98,16 @@ const CODED_INTRA_MODES: [IntraMode; 10] = [
     IntraMode::D63,
     IntraMode::Tm,
 ];
-/// VP9's rate model: the shared qindex calibration, plus the start-up
-/// lookahead's first-key cap (`rate.first_key_lookahead`) of 0.3 buffers
-/// under camera motion. `J_real` TRAIN, 150 f, vs off: -0.2% (pan -0.9%,
-/// lowlight -0.9%, bodycam -0.5%, texture +0.3%, worst-1% Y -1.2%; crowd
-/// and static byte-identical, no guard tripped).
-///
-/// QP cadence 1.2x the engine's, re-tuned once MS-SSIM was scored on every
-/// frame instead of every 4th (mostly base frames). `J_real` (k 0.1) vs 1:
-/// TRAIN -1.3%, VAL -0.6%, held-out `broad_independent_v1` (13 clips, every
-/// class) -1.5%; worst-1% VMAF +2.6% there (a 60 fps pan's start-up
-/// transient). 1.4 gains more (TRAIN -2.0%, VAL -1.4%, held-out -2.1%) but
-/// its held-out worst-1% VMAF is +3.8% (the same pan +44%). `VP9 Fast`
-/// takes 1.4 (TRAIN -1.9%, VAL -1.7%, no guard).
-const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
-    // The first key's prior (2026-11-30): 0.03 x the first key's median spend of its plan,
-    // 1.04 at R2's 12-frame cap (30 history clips x 4 CBR rates, medium)
-    // (docs/analysis/key-size-regression-2026-11-30.md section 6); screened with the uniform
-    // first key (DEFAULT_PARAMS).
-    first_key_bits_per_pixel: 0.031,
-    cadence_scale: 1.2,
-    first_key_lookahead: 0.3,
-    first_key: Some(nc_encoder::first_key_model::FirstKeyCalibration {
-        weights: [
-            0.512_549, 0.948_092, 0.126_744, 0.605_836, 0.144_182, -0.910_492, 0.286_988,
-            0.403_286, 0.581_013,
-        ],
-        fast_bias: 0.016_524,
-    }),
-    ..nc_encoder::RateModel::AC_LOOKUP_QINDEX
-};
 /// Lowest and highest `base_q_idx`.
 const QINDEX_MAX: u32 = 255;
+/// VP9's rate model: the shared qindex calibration, with VP9's first-key prior
+/// (2026-11-30, docs/analysis/key-size-regression-2026-11-30.md section 6; restored as
+/// `rate.first_key_prior`'s calibration 2026-12-10, docs/handoff/key-frame-size.md): 0.03 x the first key's median
+/// spend of its plan at R2's 12-frame cap, 1.04 (30 history clips x 4 CBR rates, medium).
+const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    first_key_bits_per_pixel: 0.031,
+    ..nc_encoder::RateModel::AC_LOOKUP_QINDEX
+};
 /// VP9 vectors are in 1/8 samples, the engine's in 1/4.
 const MV_PER_ENGINE_MV: i32 = 2;
 /// AC quantizer table entries per sample-domain quantizer step (the DCT
@@ -158,10 +136,6 @@ const MV_UNITS_PER_SAMPLE: i32 = 8;
 const MAX_TX_AREA: usize = 32 * 32;
 /// Transform blocks of one coded block: 64x64 luma at 4x4 (lossless) plus chroma.
 const MAX_TX_BLOCKS: usize = 256 + 2 * 64;
-/// The segment of skipped inter blocks under `vp9.skip_filter_off` and
-/// its filter-level delta (down to level 0).
-const SKIP_SEGMENT: usize = 1;
-const MAX_FILTER_DELTA: i8 = 63;
 /// Segment-tree probabilities of a frame header before its ids are coded:
 /// the frame's own replace them (`own_segment_tree_probs`).
 const PENDING_TREE_PROBS: [u8; segmentation::TREE_PROBS] = [255; segmentation::TREE_PROBS];
@@ -194,12 +168,6 @@ nc_encoder::param_group! {
             "fixed-QP key frame AC step relative to the inter step, per mille (AV1's value)",
         chroma_delta_q: -8.0, [-15.0, 15.0],
             "chroma DC/AC qindex offset from the frame qindex (negative is finer)",
-        chroma_delta_q_coarse: 0.0, [-15.0, 0.0],
-            "extra chroma qindex offset reached at vp9.chroma_delta_q_coarse_end, ramped linearly from zero at vp9.chroma_delta_q_coarse_start (0 off; AV2's): coarse frames take finer chroma, fine-quantizer frames keep vp9.chroma_delta_q",
-        chroma_delta_q_coarse_start: 150.0, [0.0, 255.0],
-            "frame qindex at which vp9.chroma_delta_q_coarse starts to apply",
-        chroma_delta_q_coarse_end: 210.0, [1.0, 255.0],
-            "frame qindex from which the whole vp9.chroma_delta_q_coarse applies",
         chroma_delta_gap_slope: 0.0, [0.0, 4.0],
             "chroma qindex offset change per dB that the previous frame's chroma was cleaner than its luma beyond vp9.chroma_delta_gap_pivot (finer above it, coarser below; 0 off; AV2's)",
         chroma_delta_gap_pivot: 10.0, [0.0, 30.0],
@@ -208,8 +176,6 @@ nc_encoder::param_group! {
             "multiplies the quantizer-derived loop-filter level (libvpx LPF_PICK_FROM_Q)",
         interp_filter: 3.0, [0.0, 3.0],
             "inter frames' interpolation filter: 0 smooth, 1 regular, 2 sharp, 3 switchable per block",
-        high_precision_qindex: 0.0, [0.0, 256.0],
-            "inter frames below this qindex allow 1/8-sample vectors (libvpx HIGH_PRECISION_MV_QTHRESH)",
         /// 1 hands the engine VP9's own 8-tap filter (`luma_filter`), as
         /// H.264's `h264.exact_ranking` does: inter candidates are ranked
         /// on exact predictions (the engine's light-PD1 flow) and the
@@ -244,8 +210,6 @@ nc_encoder::param_group! {
         /// TRAIN.
         inter_rounding_divisor: 4.0, [2.0, 6.0],
             "inter luma quantizer rounding offset 1/n of the step (HM 6; HEVC's encoder uses 4)",
-        filter_sharpness: 0.0, [0.0, 7.0],
-            "loop-filter sharpness (VP9 sharpness_level): higher filters textured edges less",
         chroma_rounding: 2.0, [0.0, 2.0],
             "chroma quantizer rounding: 0 the block's (1/3 intra, 1/6 inter), 1 at least 1/3, 2 nearest (1/2)",
         coef_updates: 1.0, [0.0, 1.0],
@@ -320,14 +284,10 @@ nc_encoder::param_group! {
             "inter blocks whose largest transform codes at most this many nonzero levels skip the smaller sizes (0 searches all)",
         leaf_cost_transform_domain: 1.0, [0.0, 1.0],
             "key-frame planning measures a leaf's distortion on its coefficients (no inverse transform)",
-        skip_filter_off: 0.0, [0.0, 1.0],
-            "inter frames put skipped inter blocks in a segment with loop-filter level 0",
         residual_rd: 1.0, [0.0, 1.0],
             "inter blocks drop their residual when skipping costs less (SSE + lambda * bits)",
         chroma_sse_weight: 4.0, [0.5, 8.0],
             "weight of chroma squared error against luma in the residual-drop decision",
-        chroma_weight_adapt: 0.0, [0.0, 4.0],
-            "residual-drop chroma weight from the previous frame's MSE_Y / MSE_C times this gain (clamped 0.25..16) in place of vp9.chroma_sse_weight (0 off; AV2's)",
     }
 }
 
@@ -456,6 +416,17 @@ impl LeafPrediction {
     }
 }
 
+/// A block the engine's skip test armed (`CodecBackend::arm_skip`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ArmedSkip {
+    /// The block's origin.
+    origin: (usize, usize),
+    /// Its reconstruction is this backend's prediction of the skip
+    /// candidate (`Vp9Backend::predict_skip_planes`), which its coding
+    /// keeps; otherwise the block is predicted as any inter block.
+    predicted: bool,
+}
+
 /// VP9 encoder backend.
 pub struct Vp9Backend {
     /// The frame's [`FramePlan::lambda_scale`], applied to every λ.
@@ -472,11 +443,9 @@ pub struct Vp9Backend {
     /// `GOLDEN_FRAME`) during mode evaluation and block coding.
     active_ref: ReferenceChoice,
     params: Vp9Params,
-    /// The staged intra decision's first cut (`decision.intra_stage_*`).
-    intra_stage: nc_encoder::IntraStage,
     /// Shared quantizer gates (`gate.partial_transform_min_quantizer`).
     gates: nc_encoder::GateParams,
-    /// Whether block quantizers are enabled (`enable_block_qp`).
+    /// Whether block quantizers are enabled (`set_block_qp`).
     block_qp_enabled: bool,
     /// Block quantizers through segmentation, on frames whose blocks may
     /// carry offsets (`FramePlan::block_qp`): the segment of each offset
@@ -495,6 +464,8 @@ pub struct Vp9Backend {
     /// The segment features in force before the current frame's header.
     segment_state: SegmentFeatures,
     lossless: bool,
+    /// Who reads the frame once finished (`CodecBackend::set_picture_use`).
+    picture_use: nc_encoder::PictureUse,
     /// The engine chroma policy (`chroma.policy` 1): replaces
     /// `vp9.chroma_delta_q` and `vp9.chroma_sse_weight`.
     chroma_policy: Option<nc_encoder::chroma_policy::ChromaPolicy>,
@@ -542,12 +513,22 @@ pub struct Vp9Backend {
     rd_trim: Option<nc_encoder::RateTrim>,
     /// The RD partition search's open node trials (`node_trial.rs`).
     node_trials: node_trial::NodeTrials,
+    /// What each open node trial coded (`CodecBackend::node_trial_summary`),
+    /// counted as the tokens are written (`write_tokens`).
+    trial_summaries: nc_encoder::TrialSummaries,
     /// Whether the block last coded is an inter block without residual
     /// predicted from a candidate vector (`CodecBackend::last_cu_skipped`).
     last_block_skipped: bool,
-    /// The block of a repeat frame `try_static_skip` accepted
-    /// (`StaticSkipTest::repeat`), coded next with no residual.
-    repeat_block: Option<(usize, usize)>,
+    /// What the block last coded was coded as (`CodecBackend::kept_leaf`),
+    /// by position.
+    kept_leaf: Option<((usize, usize), nc_encoder::KeptLeaf)>,
+    /// The block armed as a skip (`CodecBackend::arm_skip`), coded next
+    /// with no residual.
+    armed_skip: Option<ArmedSkip>,
+    /// The skip candidate last predicted into the reconstruction
+    /// (`CodecBackend::predict_at`): the block's origin, the engine's
+    /// vector and the planes reached (luma, then chroma).
+    skip_prediction: Option<((usize, usize), nc_encoder::Mv, nc_encoder::SkipPlanes)>,
     /// The engine's loop-filter decision for this frame (`filter_effort.rs`;
     /// VP9 reads whether an inter frame is deblocked).
     filter_effort: FilterEffort,
@@ -608,30 +589,6 @@ fn coded_size(width: usize, height: usize) -> (usize, usize) {
 /// 720p 20 f CBR 400, callgrind): +1.7%, +0.1%, +0.8%. VP9 Fast keeps
 /// the engine values.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
-    // The first key at 0.8
-    // (`rate.key_cap_buffer_first`): cap 1.0 on the first key too was ejected on L3 at medium
-    // and faster (+0.10 / +0.23 %, the larger first key at 150 f with one key). nceval.train at
-    // both key shares (base 29f3c5a22, front k): L3 byte-identical (one-key streams keep their
-    // first key), final check BETTER at 1/150 and 1/300: medium -0.99 / -0.38 %, faster -1.09 /
-    // -0.39 %. VP9 fast sets the first key at 1.0 (passed).
-    ("rate.key_cap_buffer_first", 0.8),
-    // Periodic keys at a stillness-adaptive cap (e0b983f17's mechanism): 0.85 buffers on
-    // moving scenes, lifted towards 1.0 on fixed-camera ones. Replayed 2026-11-29 on the 11-23
-    // baseline through the timed front gate under the key-frame exception (a change that only
-    // makes keys smaller may cost up to +0.3; docs/analysis/remediation-2026-11-28.md "VP9
-    // replay chain"), score c8i / c8g: faster +0.05 / +0.11, fast +0.28 / +0.29, medium +0.20
-    // / +0.22, slow +0.19 / +0.20, slower +0.17 / +0.18 (J +0.17 to +0.33 %, CPU -0.08 to
-    // -0.83 %). The original 0.4 cost +0.35 to +0.88. VP9 veryfast (+0.33 / +0.49; it takes 0.95) and
-    // the layered rungs (not screened) pin their own caps.
-    // The non-base cheap settings stop below relative quantizer 0.5 (qindex 128; c59f979bc's
-    // second gate). Timed front gate 2026-11-29 on each rung's replay state, score c8i / c8g:
-    // fast -0.28 / -0.26 (J -0.59 %, CPU +1.8 / +1.9 %), faster (with the depth-removal
-    // gate) -0.24 / -0.28, medium -0.04 / -0.01 and slower 0.00 / 0.00 (inert there),
-    // veryfast +0.42 / +0.52 (it pins 0). On from faster to slower keeps the ladder monotone
-    // (docs/analysis/remediation-2026-11-28.md "VP9 replay chain").
-    ("decision.nonbase_min_quantizer", 0.5),
-    ("rate.key_cap_buffer", 0.85),
-    ("rate.key_cap_buffer_still", 1.0),
     // Key intra modes by coded cost among the SATD-best three, trials
     // without the trellis: all-intra PSNR-YUV BD -3.00 % at +43 % key
     // instructions (CBR 150 f +1.7-1.9 %). Pool (k 0.1, dCPU 1.8, draw
@@ -648,29 +605,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -0.83], no guard. CPU x86 -1.5%, Jetson cycles -1.1%. VP9 Fast pins
     // the previous value. (Re-tuned to 2.38 on 2026-11-14: the CPU cut
     // at the end of this list.)
-    // Start-up QP cadence (period 8, base frames 4 QP finer, for the
-    // first 100 frames after a key, then the engine's period 4 / -3 / +1)
-    // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
-    // qp-cascade). J_real (k 0.1, dCPU 0): boost 6 proxy-4 worst-1% Y
-    // +3.0%; boost 4 TRAIN (18 clips) BETTER -2.6% (static -6.4%,
-    // lowlight -5.2%, crowd -2.9%), worst-1% Y -1.2%, pulse -0.02 dB;
-    // VAL BETTER -6.5% (static -22.0%, crowd -7.8%, bodycam -2.2%), pulse
-    // +0.19 dB. Long GOP (900 f, one key, CBR 300): chirla Y 37.14 ->
-    // 37.18, pan_bdd 30.67 -> 30.70.
-    ("rate.cadence_startup_period", 8.0),
-    ("rate.cadence_startup_base_boost", 4.0),
-    ("rate.cadence_motion_gate", 1.0),
-    // The target as a ceiling over every key period (`rate.period_ceiling`,
-    // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
-    // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
-    // J -1.33% [-2.53, -0.32] BETTER, no guard; static -5.5%, crowd +0.2%,
-    // pan and lowlight unchanged; achieved/target max 1.007 -> 1.000; re-codes
-    // on the 22 static and crowd points 5.5 -> 10.8 per 1000 frames.
-    // Inert within one key period. The other VP9 presets pin it off.
-    ("rate.period_ceiling", 1.0),
-    // `rate.still_level_damping` (engine 0.5) was screened on H.264 Default
-    // only (2026-11-18); pinned off here until this codec is screened.
-    ("rate.still_level_damping", 0.0),
     // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
     // times how still the scene is): its later frames inherit it. Pool levels,
     // draw 2026-11-14: L1 -0.16% [-0.62, +0.10]; L2 -1.69% [-2.20, -1.16];
@@ -678,8 +612,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -6.8%, crowd -0.6%, pan and lowlight unchanged; periodic-key pulse
     // -0.26 dB; achieved/target max 1.000 -> 1.000; re-codes on the 22 static
     // and crowd points 10.8 -> 15.7 per 1000 frames.
-    // The other VP9 presets pin it off.
-    ("rate.key_still_boost", 6.0),
+    // On from fast to the slow end; veryfast pins the key rate set off (its file has the screen).
+    // `rate.key_still_boost` 6 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     // The unified structure's reference plan (`structure.unified`,
     // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
     // (key, cadence base) also predict from the high-quality frame before
@@ -691,7 +626,9 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // keys every 10 s): J -0.58% [-0.78, -0.38], no guard. Landing conformance with it on:
     // every stream bit-exact in vpxdec, ffmpeg and ours. The other VP9
     // presets pin it off.
-    ("structure.unified", 1.0),
+    // `structure.unified` 1 is the engine default since 2026-12-09 (uniform settings: every
+    // codec and rung); the record above is this codec's evidence for it.
+
     // The QP cadence at least as strong as the frames between measurably
     // inherit the high-quality frame (`structure.inherited_depth`,
     // `nc-encoder` `inheritance.rs`), beside the static share, with
@@ -708,8 +645,8 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // -0.56% [-0.95, -0.16], no guard (lowlight -1.3%, crowd -0.7%,
     // static +0.2%). Jetson cycles +0.5% (instructions +0.7%). The other
     // VP9 presets pin both off.
-    ("structure.inherited_depth", 1.0),
-    ("persist.reuse_level_price", 1.0),
+    // `structure.inherited_depth` 1 is the engine default since 2026-12-03 (uniform settings); the record
+    // above is this codec's evidence for it.
     ("decision.codec_subpel_seed_lambdas", 0.0),
     ("planner.depth_removal_min_quantizer", 0.86),
     // AV2's error-gap chroma offset: chroma 3 qindex finer per dB that
@@ -750,10 +687,12 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // BETTER; final-check (600 f) -0.86% [-1.11, -0.69], its worst-clip
     // periodic-key pulse guard tripped (+0.58 dB > +0.50), adopted on
     // judgement: that clip (meva_bus_detail, static) codes the same keys
-    // to 0.01 dB in both arms while its P frames gain +0.06..+1.0 dB. The
-    // other VP9 presets pin it off (Fast L1 +0.06, Faster +0.81,
-    // Veryfast +1.53 with their CPU at k 0.6; Slower +0.1 fixed QP).
-    ("planner.split_selector", 1.0),
+    // to 0.01 dB in both arms while its P frames gain +0.06..+1.0 dB. On
+    // from veryfast to slow since 2026-12-03 (the screens are in the preset
+    // files; the 11-21 figures at k 0.6 were Fast +0.06, Faster +0.81,
+    // Veryfast +1.53); slower pins it off, pending its screen.
+    // `planner.split_selector` 1 is the engine default since 2026-12-03 (uniform settings); the
+    // record above is this codec's evidence for it.
     ("planner.split_selector_scale", 0.5),
     ("quant.trellis_lambda_scale", 1.139),
     ("decision.intra_gate_variance", 6.857),
@@ -783,23 +722,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // Kept unwalked, fixed QP (draw fixedqp-2026-11-20, quick): VP9
     // Default J +0.3 % [+0.1, +0.4], n 22.
     ("decision.winner_walk_keeps_skip", 0.0),
-    // Periodic keys planned 2 QP units finer than the inter level, adopted
-    // with the key-frame RD partition search (3ebca4466). The search itself
-    // is off at medium (reverted 2026-11-22): on the published front's chart
-    // timing (150 f, one key) the head cost Zen 5 cycles AV1 +5.3 %, AV2
-    // +9.1 %, VVC +5.9 % against the same head with the search, these finer
-    // keys, the AV1 / AV2 key trellis and H.264's key Intra_8x8 off, which
-    // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
-    // and stays (coordinator decision); a screen of it alone is queued.
-    ("rate.key_level_finer", 2.0),
-    // Each 32x32 quadrant left with SAD >= 4 per pixel after the full-pel
-    // window searches its own vector at half resolution (nc_analysis
-    // `motion/quadrant.rs`; docs/handoff/hierarchical-p.md "Quadrant
-    // search"). Local screens (draw 2026-12-02, 62 clips, recon reference on
-    // both sides): medium dJ -0.48 % dCPU +1.52 % score -0.23 [-0.42,
-    // -0.04], slower dJ -0.46 % +0.48 % -0.42 [-0.57, -0.28]; both IMPROVE.
-    // Fast, faster, veryfast and the SVC presets pin it off until screened.
-    ("analysis.quadrant_min_sad_per_pixel", 4.0),
 ];
 
 impl Vp9Backend {
@@ -847,15 +769,18 @@ impl Vp9Backend {
             size_from_ref,
             refresh,
             interp_filter,
+            // 1/8-sample vectors and a loop-filter sharpness only under
+            // random decisions (syntax coverage); the encoder's own frames
+            // keep quarter-sample vectors and sharpness 0.
             allow_hp: !key
-                && match &mut self.random {
-                    Some(random) => random.allow_hp(),
-                    None => f64::from(qindex) < f64::from(self.params.high_precision_qindex),
-                },
-            sharpness: match &mut self.random {
-                Some(random) => random.sharpness(),
-                None => self.params.filter_sharpness.round() as u8,
-            },
+                && self
+                    .random
+                    .as_mut()
+                    .is_some_and(crate::stress::RandomSyntax::allow_hp),
+            sharpness: self
+                .random
+                .as_mut()
+                .map_or(0, crate::stress::RandomSyntax::sharpness),
             filter_level: match (&mut self.random, self.lossless) {
                 (_, true) => 0,
                 (None, false) if !key && !self.filter_effort.deblock => 0,
@@ -874,7 +799,7 @@ impl Vp9Backend {
                     policy.after_error_ratio(self.grids.chroma_error_ratio),
                     qindex,
                 ),
-                (false, None) => self.own_chroma_delta(qindex),
+                (false, None) => self.own_chroma_delta(),
             },
             colour: self.colour,
         }

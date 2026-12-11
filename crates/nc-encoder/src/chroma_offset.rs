@@ -1,9 +1,7 @@
 //! Frame-level chroma quantizer offset adjustments, shared by the codecs that
 //! code a frame chroma delta (AV1 `DeltaQUAc`, AV2 `u_ac_delta_q`, VP9
-//! `delta_q_uv`) or a QP-dependent chroma QP offset (H.264 one PPS per
-//! offset, HEVC slice offsets, the VVC SPS chroma QP table). Each moves the
-//! codec's own chroma offset (codec qindex or QP units); callers round and
-//! clamp to their syntax range.
+//! `delta_q_uv`). Each moves the codec's own chroma offset (codec qindex
+//! units); callers round and clamp to their syntax range.
 //!
 //! - [`noise_attenuated_chroma_offset`]: a finer chroma quantizer pays on
 //!   clean content but would spend bits coding sensor noise, so the offset
@@ -19,11 +17,14 @@
 //!   cheap to improve and chroma near luma's error (bodycam) is not.
 //! - [`adaptive_error_weight`]: the same ratio as chroma's squared-error
 //!   weight in block decisions (AV2, VP9), where a weight only reshuffles
-//!   decisions at the frame's chroma step.
+//!   decisions at the frame's chroma step;
+//!   [`floored_adaptive_error_weight`] keeps it at or above the caller's
+//!   weight without feedback.
 
 use core::ops::Range;
+use nc_common::detmath::DetMath;
 
-use nc_common::{Picture, PlaneIndex, SourceFetch};
+use nc_common::{Picture, PlaneIndex, SourceFetch, SourcePlane};
 use nc_dsp::{BlockSize, Dsp};
 
 /// Side of the blocks [`plane_error_ratio`] sums plane errors over.
@@ -40,10 +41,13 @@ const ADAPTIVE_WEIGHT_MAX: f64 = 16.0;
 
 /// `base` (a chroma qindex offset, codec units) attenuated linearly to zero
 /// at noise sigma `scale`; a non-positive `scale` disables the adaptation.
-/// Callers round and clamp to their syntax range.
+/// `sigma` and `scale` are in one unit, a ratio: the analyzer's sigma is a
+/// half-level sample's, so the caller's scale is too. Callers round and
+/// clamp to their syntax range.
 ///
-/// AV1 evidence (scale 2): five TRAIN noise families sit above the cutoff,
-/// natural lowlight is 0.22–0.49; with base −24 the 15-natural-clip TRAIN
+/// AV1 evidence (scale 2 on the luma sigma, 1 on the level's): five TRAIN
+/// noise families sit above the cutoff, natural lowlight is 0.22–0.49 in
+/// luma sigma; with base −24 the 15-natural-clip TRAIN
 /// mean PSNR/VMAF-v1 BD-rate is −7.77%/−6.28% versus offset 0 (see
 /// docs/handoff/av1.md).
 #[must_use]
@@ -65,36 +69,6 @@ pub fn coarse_chroma_extra(qindex: f32, extra: f32, start: f32, end: f32) -> f32
     extra * ((qindex - start) / span).clamp(0.0, 1.0)
 }
 
-/// A codec's chroma offset with [`coarse_chroma_extra`] on top: `base` at
-/// every quantizer, plus `extra` ramped in from `start` to `end` (codec
-/// quantizer units). The H.26x codecs read it at each QP to build their
-/// QP-dependent offsets.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ChromaRamp {
-    /// Offset at every quantizer.
-    pub base: f32,
-    /// Further offset, none at or below `start`, all of it from `end` on.
-    pub extra: f32,
-    /// Quantizer at which `extra` starts to apply.
-    pub start: f32,
-    /// Quantizer from which all of `extra` applies.
-    pub end: f32,
-}
-
-impl ChromaRamp {
-    /// The offset at quantizer `q`.
-    #[must_use]
-    pub fn offset(&self, q: f32) -> f32 {
-        self.base + coarse_chroma_extra(q, self.extra, self.start, self.end)
-    }
-
-    /// Whether the offset depends on the quantizer at all.
-    #[must_use]
-    pub fn is_ramped(&self) -> bool {
-        self.extra != 0.0
-    }
-}
-
 /// The chroma qindex change for a frame whose last measured luma/chroma
 /// error ratio is `error_ratio` ([`plane_error_ratio`]): `slope` qindex per
 /// dB that chroma is cleaner than luma beyond `pivot_db`, negative (finer
@@ -103,7 +77,7 @@ impl ChromaRamp {
 #[must_use]
 pub fn error_gap_offset(error_ratio: Option<f64>, slope: f32, pivot_db: f32) -> f32 {
     error_ratio.map_or(0.0, |ratio| {
-        let gap_db = 10.0 * ratio.log10() as f32;
+        let gap_db = 10.0 * ratio.det_log10() as f32;
         (-slope * (gap_db - pivot_db)).clamp(-GAP_OFFSET_LIMIT, GAP_OFFSET_LIMIT)
     })
 }
@@ -121,6 +95,25 @@ pub const PSNR_YUV_CHROMA_GAIN: f32 = 4.0 / 6.0;
 #[must_use]
 pub fn adaptive_error_weight(gain: f32, error_ratio: f64) -> f64 {
     (f64::from(gain) * error_ratio).clamp(ADAPTIVE_WEIGHT_MIN, ADAPTIVE_WEIGHT_MAX)
+}
+
+/// [`adaptive_error_weight`] raised to `fixed` where it is below it.
+/// `fixed` is the caller's weight without feedback
+/// (the squared step ratio, [`crate::chroma_policy::distortion_weight`],
+/// or 1 where the caller does not weigh by step); a `fixed` above the
+/// upper clamp is returned as it is.
+///
+/// Why the floor: the ratio is measured on the encoder's own
+/// reconstruction, so chroma error the encoder left uncoded raises
+/// `MSE_C` and lowers the weight, which leaves more chroma uncoded. On
+/// still luma with a chroma-only change (luma error near zero) that loop
+/// drove AV2's weight to the 0.25 bound within three frames and froze
+/// colour changes (AV2 faster: a chroma ramp 5 levels behind, a chroma pan
+/// frozen 3 inputs in 4; `nc-cli` test `static_chroma_veto`). Feedback may
+/// still raise chroma's weight where chroma is cleaner than luma.
+#[must_use]
+pub fn floored_adaptive_error_weight(gain: f32, error_ratio: f64, fixed: f64) -> f64 {
+    adaptive_error_weight(gain, error_ratio).max(fixed)
 }
 
 /// `MSE_Y / MSE_C` of `recon` against `source` on a row subsample, or `None`
@@ -148,7 +141,8 @@ impl PlaneErrorSums {
     /// cover): every [`ERROR_ROW_PERIOD`]-th row of whole [`ERROR_BLOCK`]
     /// blocks, each counted in the band holding its first line. Each block
     /// row is fetched whole, so a block reaching past `rows.end` reads its
-    /// own lines, not the band's.
+    /// own lines, not the band's. Luma is fetched alone; the two chroma
+    /// planes of a block row share one fetch, so NV12 chroma is split once.
     pub fn add_rows(
         &mut self,
         dsp: &Dsp,
@@ -156,31 +150,26 @@ impl PlaneErrorSums {
         recon: &Picture,
         rows: Range<usize>,
     ) {
-        let size = BlockSize::new(ERROR_BLOCK, ERROR_BLOCK).expect("square block size");
-        for (plane, sums) in PlaneIndex::ALL.into_iter().zip(&mut self.planes) {
-            let shift = usize::from(plane != PlaneIndex::Y);
-            let band = rows.start >> shift..rows.end >> shift;
-            let recon = recon.plane(plane).view();
-            let coded = plane.size_in(source.coded_size());
-            let columns = coded.0.min(recon.width()) / ERROR_BLOCK;
-            let block_rows = coded.1.min(recon.height()) / ERROR_BLOCK;
-            let first = band.start.div_ceil(ERROR_BLOCK * ERROR_ROW_PERIOD) * ERROR_ROW_PERIOD;
-            for row in (first..block_rows).step_by(ERROR_ROW_PERIOD) {
-                let y = row * ERROR_BLOCK;
-                if y >= band.end {
-                    break;
-                }
-                let area = source.fetch_rows(y << shift..(y + ERROR_BLOCK) << shift);
-                let source = area.plane(plane);
-                for x in (0..columns).map(|column| column * ERROR_BLOCK) {
-                    let recon = recon
-                        .sub_view(x, y, ERROR_BLOCK, ERROR_BLOCK)
-                        .expect("whole blocks lie inside the plane");
-                    let source = source.block(x, y, ERROR_BLOCK, ERROR_BLOCK);
-                    sums.0 += u64::from(dsp.variance(size, &source, &recon).sse);
-                    sums.1 += (ERROR_BLOCK * ERROR_BLOCK) as u64;
-                }
-            }
+        let [luma, cb, cr] = &mut self.planes;
+        for y in block_rows(PlaneIndex::Y, source.coded_size(), recon, &rows) {
+            let area = source.fetch_plane_rows(PlaneIndex::Y, y..y + ERROR_BLOCK);
+            add_block_row(dsp, (&area, recon, PlaneIndex::Y), y, luma);
+        }
+        let chroma = (rows.start >> 1)..(rows.end >> 1);
+        for y in block_rows(PlaneIndex::U, source.coded_size(), recon, &chroma) {
+            let area = source.fetch_rows(y << 1..(y + ERROR_BLOCK) << 1);
+            add_block_row(
+                dsp,
+                (area.plane(PlaneIndex::U), recon, PlaneIndex::U),
+                y,
+                cb,
+            );
+            add_block_row(
+                dsp,
+                (area.plane(PlaneIndex::V), recon, PlaneIndex::V),
+                y,
+                cr,
+            );
         }
     }
 
@@ -198,6 +187,48 @@ impl PlaneErrorSums {
         let [luma, cb, cr] = self.planes.map(mse);
         let chroma = f64::midpoint(cb, cr);
         (chroma > 0.0).then(|| luma / chroma)
+    }
+}
+
+/// The first lines of the measured block rows of `plane` (a picture coded
+/// at `coded`, reconstructed in `recon`) that start in its rows `band`:
+/// every [`ERROR_ROW_PERIOD`]-th row of whole [`ERROR_BLOCK`] blocks.
+fn block_rows(
+    plane: PlaneIndex,
+    coded: (usize, usize),
+    recon: &Picture,
+    band: &Range<usize>,
+) -> impl Iterator<Item = usize> + use<> {
+    let height = plane
+        .size_in(coded)
+        .1
+        .min(recon.plane(plane).view().height());
+    let first = band.start.div_ceil(ERROR_BLOCK * ERROR_ROW_PERIOD) * ERROR_ROW_PERIOD;
+    let end = band.end;
+    (first..height / ERROR_BLOCK)
+        .step_by(ERROR_ROW_PERIOD)
+        .map(|row| row * ERROR_BLOCK)
+        .take_while(move |&y| y < end)
+}
+
+/// Add the squared error and samples of the whole [`ERROR_BLOCK`] blocks of
+/// block row `y` of `plane` (its source and `recon`) to `sums`.
+fn add_block_row(
+    dsp: &Dsp,
+    (source, recon, plane): (&SourcePlane<'_>, &Picture, PlaneIndex),
+    y: usize,
+    sums: &mut (u64, u64),
+) {
+    let size = BlockSize::new(ERROR_BLOCK, ERROR_BLOCK).expect("square block size");
+    let recon = recon.plane(plane).view();
+    let columns = source.width().min(recon.width()) / ERROR_BLOCK;
+    for x in (0..columns).map(|column| column * ERROR_BLOCK) {
+        let recon = recon
+            .sub_view(x, y, ERROR_BLOCK, ERROR_BLOCK)
+            .expect("whole blocks lie inside the plane");
+        let source = source.block(x, y, ERROR_BLOCK, ERROR_BLOCK);
+        sums.0 += u64::from(dsp.variance(size, &source, &recon).sse);
+        sums.1 += (ERROR_BLOCK * ERROR_BLOCK) as u64;
     }
 }
 
@@ -240,7 +271,12 @@ mod tests {
             dsp.deinterleave_uv(uv, u, v);
         };
         let mut buffers = SourceBuffers::new();
-        let mut fetch = SourceFetch::new(frame, (width, height), &mut buffers, &split);
+        let mut frame = buffers.frame(
+            frame,
+            nc_common::SourcePadding::luma_only((width, height)),
+            &split,
+        );
+        let mut fetch = frame.fetch((width, height));
         let mut sums = PlaneErrorSums::default();
         for first in (0..height).step_by(37) {
             sums.add_rows(&dsp, &mut fetch, &recon, first..(first + 37).min(height));
@@ -267,16 +303,6 @@ mod tests {
         assert_eq!(coarse_chroma_extra(150.0, -12.0, 120.0, 180.0), -6.0);
         assert_eq!(coarse_chroma_extra(255.0, -12.0, 120.0, 180.0), -12.0);
         assert_eq!(coarse_chroma_extra(121.0, -12.0, 120.0, 120.0), -12.0);
-        let ramp = ChromaRamp {
-            base: 1.0,
-            extra: -3.0,
-            start: 26.0,
-            end: 32.0,
-        };
-        assert_eq!(
-            (ramp.offset(20.0), ramp.offset(29.0), ramp.offset(40.0)),
-            (1.0, -0.5, -2.0)
-        );
     }
 
     #[test]
@@ -297,5 +323,18 @@ mod tests {
         assert_eq!(noise_attenuated_chroma_offset(-24.0, 2.0, 2.0), 0.0);
         assert_eq!(noise_attenuated_chroma_offset(-24.0, 9.0, 2.0), 0.0);
         assert_eq!(noise_attenuated_chroma_offset(-24.0, 9.0, 0.0), -24.0);
+    }
+
+    #[test]
+    fn the_adaptive_weight_is_floored_at_the_weight_without_feedback() {
+        let gain = PSNR_YUV_CHROMA_GAIN;
+        assert_eq!(adaptive_error_weight(gain, 0.01), ADAPTIVE_WEIGHT_MIN);
+        assert_eq!(floored_adaptive_error_weight(gain, 0.01, 1.0), 1.0);
+        assert!((floored_adaptive_error_weight(gain, 3.0, 1.0) - 2.0).abs() < 1e-6);
+        assert_eq!(
+            floored_adaptive_error_weight(gain, 0.01, 0.1),
+            ADAPTIVE_WEIGHT_MIN
+        );
+        assert_eq!(floored_adaptive_error_weight(gain, 100.0, 20.0), 20.0);
     }
 }

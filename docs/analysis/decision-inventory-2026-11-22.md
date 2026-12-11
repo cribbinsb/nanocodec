@@ -95,6 +95,8 @@ none was found. The generalisation options are proposals, each starting off. "me
 
 ## (4) Motion analysis and frame-level gates
 
+> Historical (before the one-path bundle, 81c79b7a3, 2026-12-03): names removed options.
+
 - **Zero-vector SAD gates in `nc-analysis` `motion.rs`.** These are
   `analysis.static_sad_per_pixel`, `one_position_sad_per_pixel` and `skip_hme_sad_per_pixel`.
   - With the gates off (held), crowd 480p BD-J was HEVC −6.5, VP9 −2.2, AV1 −10.7, VVC −7.9 and

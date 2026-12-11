@@ -9,11 +9,18 @@ use crate::resample::PlaneResampler;
 use crate::simd::neon::{I16x4, I16x8};
 
 #[target_feature(enable = "neon")]
-pub(super) unsafe fn resample(
+pub(super) unsafe fn rows(
     plan: &mut PlaneResampler,
-    src: &PlaneView<'_>,
+    band: &PlaneView<'_>,
+    first_row: usize,
     dst: &mut PlaneViewMut<'_>,
 ) {
     // SAFETY: NEON is enabled by this wrapper.
-    unsafe { generic::resample::<I16x4, I16x8, I16x8>(plan, src, dst) }
+    unsafe { generic::rows::<I16x8>(plan, band, first_row, dst) }
+}
+
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn finish(plan: &PlaneResampler, dst: &mut PlaneViewMut<'_>) {
+    // SAFETY: NEON is enabled by this wrapper.
+    unsafe { generic::finish::<I16x4, I16x8, I16x8>(plan, dst) }
 }

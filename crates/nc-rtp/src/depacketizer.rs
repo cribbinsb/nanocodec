@@ -510,6 +510,7 @@ mod tests {
             key,
             inter_layer: spatial > 0,
             range: None,
+            context_saved: false,
         }
     }
 
@@ -547,6 +548,84 @@ mod tests {
                     .unwrap()
             })
             .collect()
+    }
+
+    /// An MTU the packetizer accepts can still leave no payload room beside
+    /// a key unit's Dependency Descriptor (its template structure): an
+    /// error, not an arithmetic underflow. The refused unit was never sent,
+    /// so the packetizer is left as before it: the next unit, which then
+    /// still has to carry the structure, is refused too (it fitted without
+    /// it), and no sequence number was used.
+    #[test]
+    fn a_descriptor_filling_the_mtu_is_an_error() {
+        let structure = LayerStructure {
+            spatial_sizes: vec![(320, 180), (640, 360)],
+            temporal_layers: 1,
+            inter_layer: InterLayer::Full,
+        };
+        let mut config = PacketizerConfig::new(PayloadFormat::Av1);
+        // The smallest MTU the packetizer accepts.
+        config.mtu = 29;
+        let mut packetizer = Packetizer::new(config).unwrap();
+        let units = [
+            [frame(0, 0, &[], true), frame(1, 1, &[], true)],
+            [frame(0, 2, &[0], false), frame(1, 3, &[1], false)],
+        ];
+        for frames in &units {
+            let mut unit = obu(2, None, 0);
+            unit.extend(obu(6, Some((0, 0)), 200));
+            let result = packetizer.packetize(
+                &unit,
+                0,
+                Some(UnitLayers {
+                    structure: &structure,
+                    frames,
+                }),
+            );
+            assert!(
+                matches!(result, Err(crate::RtpError::Config(_))),
+                "{result:?}"
+            );
+            assert_eq!(packetizer.next_sequence(), 0);
+        }
+    }
+
+    /// A unit that makes no packet (an AV1 temporal delimiter alone) sends
+    /// nothing, so a layer structure it carries is not sent either: the
+    /// next unit's packets are those of a sender that never saw it (they
+    /// still carry the structure).
+    #[test]
+    fn a_unit_without_packets_sends_no_structure() {
+        let structure = LayerStructure {
+            spatial_sizes: vec![(320, 180), (640, 360)],
+            temporal_layers: 1,
+            inter_layer: InterLayer::Full,
+        };
+        let frames = [frame(0, 0, &[], true), frame(1, 1, &[], true)];
+        let mut unit = obu(2, None, 0);
+        unit.extend(obu(6, Some((0, 0)), 200));
+        let layers = UnitLayers {
+            structure: &structure,
+            frames: &frames,
+        };
+        let config = PacketizerConfig::new(PayloadFormat::Av1);
+        let mut skipped = Packetizer::new(config.clone()).unwrap();
+        let mut delimited = Packetizer::new(config).unwrap();
+        let empty = delimited
+            .packetize(
+                &obu(2, None, 0),
+                0,
+                Some(UnitLayers {
+                    structure: &structure,
+                    frames: &[],
+                }),
+            )
+            .unwrap();
+        assert_eq!(empty, Vec::<Vec<u8>>::new());
+        assert_eq!(
+            delimited.packetize(&unit, 0, Some(layers)).unwrap(),
+            skipped.packetize(&unit, 0, Some(layers)).unwrap()
+        );
     }
 
     fn receive(packets: &[Vec<u8>]) -> Vec<ReceivedUnit> {

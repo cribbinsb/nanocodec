@@ -1,6 +1,6 @@
 [package]
 name = "nanocodec-analysis"
-description = "nanocodec source analysis: pyramid, pre-analysis, motion estimation, global motion"
+description = "nanocodec frame analysis: pyramid, pre-analysis, motion estimation, global motion"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,9 +14,25 @@ categories.workspace = true
 [lib]
 name = "nc_analysis"
 
+[features]
+# Constructors of analysis results for other crates' unit tests
+# (`PreAnalysis::from_blocks`): never part of an encoder build.
+test-fixtures = []
+# `SourceChain`: an analyzer driven over pictures with no encoder behind it,
+# each slot keeping a bordered full-resolution copy of its picture. For the
+# tools (`examples/`) and tests only: the encoder never enables it, so no
+# encoder build holds that code or those copies.
+source-chain = []
+
 [dependencies]
 nc-common.workspace = true
 nc-dsp.workspace = true
+
+[dev-dependencies]
+# This crate's own examples and tests drive the analyzer through `SourceChain`. A path-only
+# dependency on itself: cargo publish drops it, where a versioned one (`workspace = true`)
+# must resolve against crates.io before this crate is there (0.13.0's publish failed on it).
+nc-analysis = { package = "nanocodec-analysis", path = ".", features = ["source-chain"] }
 
 [lints]
 workspace = true

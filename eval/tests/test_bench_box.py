@@ -165,3 +165,47 @@ def test_the_coded_frame_list_moves_into_the_record(tmp_path):
     box.coded_frames_path(stream).write_text("0\n1\n3\n")
     assert box.take_coded_frames(stream) == [0, 1, 3]
     assert not box.coded_frames_path(stream).exists()
+
+
+def test_a_screens_last_unit_settles_before_another_screens_unit_starts(tmp_path, monkeypatch):
+    """2026-12-03: a finished screen's jobs settled only at the next reference pair, 20 jobs or
+    300 s into another screen's work on the same box, so its request waited 10-18 min."""
+    import json
+    import types
+
+    def fake_encode(job, cpu, group, box_, out, checked=True):
+        name = job["id"].replace("|", "_").replace("/", "_")
+        (box_["streams"] / name).write_bytes(b"s")
+        return {"id": job["id"], "stream": f"streams/{name}", "stream_sha256": "h",
+                "major_faults": 0, "cpu_s": 1.0, "wall_s": 1.0}
+
+    monkeypatch.setattr(box, "encode_job", fake_encode)
+    monkeypatch.setattr(box, "spot_notice", lambda: None)
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    unit = lambda run, n: [{"id": f"{run}/fam|clip{i}|cbr300", "argv": ["e"]}  # noqa: E731
+                           for i in range(n)]
+    (inbox / "unit-00000.json").write_text(json.dumps(unit("screen-a", 3)))
+    (inbox / "unit-00001.json").write_text(json.dumps(unit("screen-a", 2)))
+    (inbox / "unit-00002.json").write_text(json.dumps(unit("screen-b", 2)))
+    (inbox / "END").write_text("")
+    a = types.SimpleNamespace(cpu=1, out=tmp_path / "out", inbox=inbox, discard_streams=False)
+    streams = tmp_path / "out" / "streams"
+    streams.mkdir(parents=True)
+    log_path = tmp_path / "out" / "encodes.jsonl"
+    with open(log_path, "w") as log:
+        box.Server(a, {"streams": streams}, tmp_path, log, [],
+                   [{"id": "ref", "family": "x264-medium", "argv": ["ref"]}]).serve()
+    records = [json.loads(line) for line in log_path.read_text().splitlines()]
+    refs = [r["seq"] for r in records if "reference" in r]
+    assert refs == [0, 5, 7]  # start; screen a's last job (no pair between its own units); end
+
+
+def test_an_explicit_layer_count_runs_as_planned():
+    """box.py runs a plan's command as written: a new plan's explicit flat request is
+    honoured whatever the binary is called (legacy plans are translated where they are read,
+    nceval.legacy_layers)."""
+    job = {"argv": ["{BIN}/renamed-candidate", "encode", "--temporal-layers", "1", "--output",
+                    "{OUTPUT}"]}
+    assert box.concrete(job, {"BIN": "/b", "OUTPUT": "/o"}) == [
+        "/b/renamed-candidate", "encode", "--temporal-layers", "1", "--output", "/o"]

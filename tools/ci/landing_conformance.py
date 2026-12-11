@@ -36,7 +36,20 @@ both standard decoders and our own (nceval.conformance.gate_stream):
              frames (keys under a starved budget) over a source that
              freezes for FREEZE_FRAMES frames (frame holds)
     layers   three temporal layers in CBR, keys interrupting the mini-GOPs
+    layerssecond  `layers` with fixed L1T3 and the second reference on every frame
+             (`refs.second` 1), medium, in the codecs that keep it beside temporal
+             layers (`CodecBackend::SECOND_REFERENCE_WITH_LAYERS`): T1 and T2 frames
+             predict from the base layer's high-quality frame (the `layers` case
+             already carries the unified plan where a preset has it on)
+    contextchain2, contextchain3  fixed L1T2 / L1T3 with the upper layers'
+             entropy-context chain restarting every section (`layers.context_chain`
+             1), medium, in the codecs that carry it (AV1): each top-layer picture
+             loads the CDFs the previous one saved in a spare slot; every operating
+             point (the base layer alone included) decodes as before
     refresh  intra refresh instead of periodic keys, in CBR (not VP9/AV2)
+    refreshloss  `refresh` without frame holds, one coded unit left out: every
+             standard decoder that decodes on past a lost reference shows the
+             reconstruction from two sweeps after the loss (nceval.refresh_loss)
     large    `main` on a few 720-line frames (largest blocks, long vectors)
     farqp    fixed quantizer, one key, on a generated fixed-camera picture over
              1024 wide whose windows flicker (FLICKER): the key stays the held
@@ -103,6 +116,7 @@ from nceval.framepipe import ProcessFailed  # noqa: E402
 from nceval.framestats import UNCODED_FRAME_TYPES  # noqa: E402
 from nceval.metrics import StreamSpec  # noqa: E402
 from nceval.point import run_point  # noqa: E402
+from nceval.refresh_loss import check_recovery  # noqa: E402
 from nceval.yuv import SwitchedFormat, YuvFormat  # noqa: E402
 
 CODECS = (Codec.H264, Codec.HEVC, Codec.VVC, Codec.AV1, Codec.VP9, Codec.AV2)
@@ -237,6 +251,12 @@ OFF_TOOL_ARMS = {
 NO_INTRA_REFRESH = (Codec.VP9, Codec.AV2)
 # Codecs with adaptive resolution (scaled references; docs/handoff/adaptive-resolution.md).
 ADAPTIVE_RESOLUTION_CODECS = (Codec.AV1,)
+# Codecs that keep the second reference beside temporal layers
+# (`CodecBackend::SECOND_REFERENCE_WITH_LAYERS`); the others refuse `refs.second`
+# 1 there. docs/analysis/second-reference-beside-layers-2026-12-04.md.
+SECOND_REFERENCE_WITH_LAYERS_CODECS = (Codec.H264, Codec.HEVC, Codec.AV1, Codec.VP9, Codec.AV2)
+# Codecs carrying the upper layers' entropy-context chain (`CodecBackend::CONTEXT_CHAIN`).
+CONTEXT_CHAIN_CODECS = (Codec.AV1,)
 # Switch case: the starved rate, and the frame from which a rate rise lets the
 # high-quality frame after the switch (the cadence's base frame SWITCH_RISE_FRAME
 # + 7 at the start-up period of 8) code detail.
@@ -322,7 +342,18 @@ class Case:
                      "--scalability", "L1T2", "--param", "layers.adaptive=0"],
             "l1t3": ["--bitrate", kbps(MID_BPP), "--intra-period", str(LAYER_KEY_PERIOD),
                      "--scalability", "L1T3", "--param", "layers.adaptive=0"],
+            "layerssecond": ["--bitrate", kbps(MID_BPP), "--intra-period", str(LAYER_KEY_PERIOD),
+                             "--temporal-layers", "3", "--param", "layers.adaptive=0",
+                             "--param", "refs.second=1"],
+            **{f"contextchain{layers}": ["--bitrate", kbps(MID_BPP), "--intra-period",
+                                         str(LAYER_KEY_PERIOD), "--temporal-layers", str(layers),
+                                         "--param", "layers.adaptive=0",
+                                         "--param", "layers.context_chain=1"]
+               for layers in (2, 3)},
             "refresh": ["--bitrate", kbps(MID_BPP), "--intra-refresh", str(REFRESH_PERIOD)],
+            # Every input coded, so each coded unit is one reconstructed picture.
+            "refreshloss": ["--bitrate", kbps(MID_BPP), "--intra-refresh", str(REFRESH_PERIOD),
+                            "--param", "hold.enable=0"],
             "timed": ["--bitrate", kbps(MID_BPP), "--intra-period", str(TIMED_KEY_PERIOD),
                       "--temporal-layers", "3"],
             "switch": ["--bitrate", kbps(SWITCH_START_BPP), *one_key, "--rate-change",
@@ -375,13 +406,17 @@ def spatial_layers(codec: Codec, preset: str) -> int:
 
 
 def cases(codecs: list[Codec]) -> list[Case]:
-    kinds = ("main", "starved", "layers", "refresh", "large", "fixedqp", "still", "stillqp",
-             "farqp", "widefarqp")
+    kinds = ("main", "starved", "layers", "refresh", "refreshloss", "large", "fixedqp", "still",
+             "stillqp", "farqp", "widefarqp")
     base = [Case(codec, preset, kind) for codec in codecs for preset in shipped_presets(codec)
             if spatial_layers(codec, preset) == 1
             for kind in kinds
-            if not (kind == "refresh" and codec in NO_INTRA_REFRESH)]
+            if not (kind.startswith("refresh") and codec in NO_INTRA_REFRESH)]
     base += [Case(codec, MEDIUM, "timed") for codec in codecs]
+    base += [Case(codec, MEDIUM, "layerssecond") for codec in codecs
+             if codec in SECOND_REFERENCE_WITH_LAYERS_CODECS]
+    base += [Case(codec, MEDIUM, f"contextchain{layers}") for codec in codecs
+             if codec in CONTEXT_CHAIN_CODECS for layers in (2, 3)]
     base += [Case(codec, MEDIUM, kind) for kind, (codec, _) in OFF_TOOL_ARMS.items()
              if codec in codecs]
     base += [Case(codec, preset, "switch") for codec in codecs
@@ -527,12 +562,14 @@ def run_case(case: Case, clips: dict[Shape, Path], binary: Path, paths: Paths,
     if case.kind == "timed":
         extra += ["--timestamps", str(timestamps_file(shape.frames, work))]
 
-    def command(recon: str) -> list[str]:
+    def command(recon: str, recon_flag: str = "--display-recon") -> list[str]:
         return [str(binary), "encode", "--codec", case.codec.value, "--input", str(clip),
                 "--width", str(shape.width), "--height", str(shape.height), "--fps", str(FPS),
                 "--frames", str(shape.frames), *case.flags(),
-                *(["--rate-log", str(rate_log)] if rate_log else []), *extra, "--output", str(stream), "--display-recon", recon]
+                *(["--rate-log", str(rate_log)] if rate_log else []), *extra, "--output", str(stream), recon_flag, recon]
     repro = " ".join(command("recon.yuv"))
+    if case.kind == "refreshloss":
+        return run_refresh_loss(case, stream, rate_log, work, paths, command)
     spec = StreamSpec(reference=clip, fmt=shape.fmt, frames=shape.frames, fps=FPS, paths=None)
     # A VP9 spatial stream shows every layer's frame (ffmpeg outputs them all,
     # vpxdec a unit's last): the standard decoders check it, whole and at each
@@ -560,6 +597,27 @@ def run_case(case: Case, clips: dict[Shape, Path], binary: Path, paths: Paths,
         if t_gate:
             return Outcome(case, False, t_gate, repro)
     return Outcome(case, True, uncoded=uncoded)
+
+
+def run_refresh_loss(case: Case, stream: Path, rate_log: Path, work: Path, paths: Paths,
+                     command) -> Outcome:
+    """The `refreshloss` case: encode with every coded picture's
+    reconstruction, lose one unit, and check the recovery
+    (nceval.refresh_loss)."""
+    recon = work / f"{case.name}.recon.yuv"
+    encode = command(str(recon), "--recon")
+    repro = " ".join(encode)
+    done = subprocess.run(encode, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if done.returncode != 0:
+        return Outcome(case, False, f"encode: {done.stderr.strip()[-300:]}", repro)
+    try:
+        with rate_log.open(newline="") as log:
+            types = [row["type"] for row in csv.DictReader(log)]
+        result = check_recovery(case.codec, stream, (recon, types), case.shape.fmt.frame_size,
+                                REFRESH_PERIOD, paths, work)
+    finally:
+        recon.unlink(missing_ok=True)
+    return Outcome(case, result.passed, result.reason, repro)
 
 
 def _gate_temporal_substreams(case: Case, stream: Path, rate_log: Path,

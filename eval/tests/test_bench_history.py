@@ -62,3 +62,51 @@ def test_days_before_all_skip_output_run_hold_off():
     argv, _ = history_plan.adapt(list(cbr), "2026-11-24", "cbr", "record")
     assert "hold.enable=1" in argv and "hold.code_skip=1" in argv
 
+
+
+#: A real legacy medium template (bench/bp4-prep/history-fast/templates-k150.json, 2026-11-27):
+#: `--temporal-layers 1` there spells the encoder's own structure.
+LEGACY_TEMPLATE = {
+    "id": "nanocodec-h264@medium|ho_epic_kitchens_p11_107|cbr300", "anchor_extra": False,
+    "family": "nanocodec-h264@medium", "variant": "record", "input": "ho_epic_kitchens_p11_107",
+    "w": 960, "h": 540, "fps": "25/1", "frames": 600, "windows": [150, 600], "keyint": 150,
+    "kbps": 178, "rung": 300, "qp": 0, "class": "bodycam", "codec": "h264",
+    "container": "annexb264", "decoder": "ffmpeg", "mode": "cbr",
+    "argv": ["{BIN}/nanocodec", "encode", "--codec", "h264", "--input", "{INPUT}", "--width",
+             "960", "--height", "540", "--fps", "25/1", "--frames", "600", "--intra-period",
+             "150", "--temporal-layers", "1", "--output", "{OUTPUT}", "--bitrate", "178",
+             "--buffer-ms", "1000", "--peak-bitrate", "178", "--strict-buffer", "--param",
+             "rate.first_key_lookahead_off=1", "--param", "hold.enable=1", "--param",
+             "hold.code_skip=1", "--param", "stream.encoder_info=0"]}
+#: main before exact layer counts (2026-12-05).
+LEGACY_COMMIT = "c5b698debe6268cebc3cc8b2206adb4ff28ec1d1"
+
+
+def plan_h264(tmp_path, commit: str, templates: list[dict]) -> list[dict]:
+    """plan_day for an H.264 day whose encoder is `commit` (its presets from its tree)."""
+    import subprocess
+    src = tmp_path / "src"
+    src.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar.gz", "-o",
+                    str(src / f"{commit}.tar.gz"), commit, "crates/nc-encoder/presets"],
+                   check=True)
+    day = {"day": "2026-12-05", "commit": commit, "full": commit, "codecs": "h264"}
+    jobs, _ = history_plan.plan_day(day, templates, [], src, "record")
+    return jobs
+
+
+def test_a_legacy_template_codes_the_presets_structure_on_a_post_change_day(tmp_path):
+    import subprocess
+    head = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+    flat_control = {**LEGACY_TEMPLATE, "structure": history_plan.FLAT_STRUCTURE}
+    new_day = plan_h264(tmp_path / "new", head, [LEGACY_TEMPLATE, flat_control])
+    own = [j for j in new_day if j.get("structure") is None]
+    flat = [j for j in new_day if j.get("structure") == history_plan.FLAT_STRUCTURE]
+    assert own and len(own) == len(flat)
+    assert all("--temporal-layers" not in j["argv"] for j in own)
+    assert all(j["argv"].count("--temporal-layers") == 1 for j in flat)
+    assert {j["id"] for j in own} == {j["id"] for j in flat}  # ids do not depend on the command
+    # A day before the change keeps the template's command (settled plans keep their text).
+    old_day = plan_h264(tmp_path / "old", LEGACY_COMMIT, [LEGACY_TEMPLATE])
+    assert all("--temporal-layers" in j["argv"] for j in old_day)

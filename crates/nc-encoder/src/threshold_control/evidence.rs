@@ -119,22 +119,6 @@ impl FrameEvidence {
         }
     }
 
-    /// A tool that runs where its gate value `value` is at least
-    /// `threshold` and knows the block's cost without its work (`before`)
-    /// and with it (`after`): when `value` is in the band, an observation
-    /// weighing `before`, of which the tool saved the difference.
-    pub fn record_saving_above(
-        &mut self,
-        tool: Tool,
-        value: f32,
-        threshold: f32,
-        (before, after): (f32, f32),
-    ) {
-        if self.band.is_some_and(|band| band.above(value, threshold)) {
-            self.add(tool, before as u64, (before - after).max(0.0) as u64);
-        }
-    }
-
     /// Adds one observation of `tool` of weight `runs`, `wins` of it lost
     /// without the tool.
     pub fn add(&mut self, tool: Tool, runs: u64, wins: u64) {
@@ -270,26 +254,5 @@ mod tests {
                 samples: 2
             }
         );
-    }
-
-    #[test]
-    fn a_saving_weighs_its_block_by_the_cost_at_stake() {
-        let mut evidence = FrameEvidence::default();
-        evidence.clear(Some(Band(2.0)), Tool::ALL, Switch::Preset);
-        evidence.record_saving_above(Tool::Refine, 150.0, 100.0, (400.0, 380.0));
-        evidence.record_saving_above(Tool::Refine, 150.0, 100.0, (600.0, 600.0));
-        evidence.record_saving_above(Tool::Refine, 250.0, 100.0, (900.0, 100.0));
-        let refine = evidence.tools[Tool::Refine as usize];
-        assert_eq!(
-            refine,
-            Evidence {
-                runs: 1000,
-                wins: 20,
-                samples: 2
-            }
-        );
-        assert_eq!(refine.rate(), 0.02);
-        assert_eq!(refine.size(Size::Observations), 2.0);
-        assert_eq!(refine.size(Size::Weight), 1000.0);
     }
 }

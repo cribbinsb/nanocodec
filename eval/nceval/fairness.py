@@ -14,6 +14,8 @@ document and the runs cannot drift (eval/tests/test_fairness_record.py).
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import re
 try:
@@ -141,6 +143,32 @@ def own_conditions(mode: str, record: dict | None = None) -> list[str]:
     return out
 
 
+#: The rate buffer of every CBR point outside the record's own commands (the SVC chart, the
+#: loss simulation): one second, the record's `--buffer-ms` for our encoder.
+BUFFER_MS = 1000
+
+
+def own_mode(kbps: int | str | None, qp: int | None, conditions_: str) -> list[str]:
+    """Our encoder's rate (or quantizer) and conditions: the record's (`own_conditions`), or
+    the shipped defaults at BUFFER_MS (`conditions_` SHIPPED_DEFAULTS). Every launcher that
+    codes our encoder for a measurement or for data takes its rate flags from here (or from
+    `command`): tools/ci/check_rate_flags.py refuses a launcher that writes its own. `kbps`
+    may be the "{KBPS}" placeholder of a plan the worker fills."""
+    if conditions_ == SHIPPED_DEFAULTS:
+        return ["--bitrate", str(kbps), "--buffer-ms", str(BUFFER_MS)] if kbps else \
+            ["--qp", str(qp)]
+    mode = "cbr" if kbps else "qp"
+    flags = [a.replace("{KBPS}", str(kbps)) for a in own_conditions(mode)]
+    return (["--bitrate", str(kbps)] if kbps else ["--qp", str(qp)]) + flags
+
+
+def conditions_tag() -> str:
+    """Our benchmark-condition points' identity part: the record's flags, so a change to them
+    never reuses another condition's points."""
+    flags = own_conditions("cbr") + ["|"] + own_conditions("qp")
+    return "conditions=" + hashlib.sha256(json.dumps(flags).encode()).hexdigest()[:12]
+
+
 #: The labelled frame-dropping rows (review 3 C1): CBR only, for the encoders whose authors
 #: ship them with dropping on.
 DROP_SUFFIX = "+drop"
@@ -229,10 +257,20 @@ def render(record: dict | None = None) -> str:
 
 
 def main() -> None:
+    """`render`: the fairness tables; `own-mode --kbps K | --qp Q`: our rate and condition
+    flags (`own_mode`), one per line, for shell launchers (`mapfile -t`)."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("action", choices=("render",))
-    ap.parse_args()
-    print(render(), end="")
+    ap.add_argument("action", choices=("render", "own-mode"))
+    rate = ap.add_mutually_exclusive_group()
+    rate.add_argument("--kbps", type=int)
+    rate.add_argument("--qp", type=int)
+    args = ap.parse_args()
+    if args.action == "render":
+        print(render(), end="")
+        return
+    if args.kbps is None and args.qp is None:
+        ap.error("own-mode needs --kbps or --qp")
+    print("\n".join(own_mode(args.kbps, args.qp, conditions())))
 
 
 if __name__ == "__main__":

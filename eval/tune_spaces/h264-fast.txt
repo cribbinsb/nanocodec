@@ -13,6 +13,5 @@ decision.intra_gate_variance
 decision.subpel_move_bias
 planner.lambda_scale
 planner.split_rate_factor
-rate.cadence_scale
 layers.adaptive_max_static
 nonbase.h264.inter_zero_luma_scale

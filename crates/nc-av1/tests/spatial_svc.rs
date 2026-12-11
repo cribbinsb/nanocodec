@@ -757,8 +757,8 @@ fn ksvc_s2_and_s1_losses_recover_via_standalone_intra_only_without_lower_resend(
     }
 }
 
-/// A resize keeps spatial CBR: every layer has a controller and the combined
-/// buffer (`rate_control_stats`) is there after `set_resolution`, as before.
+/// A resize keeps spatial CBR: every layer codes and the combined buffer
+/// (`rate_control_stats`) is there after `set_resolution`, as before.
 #[test]
 fn set_resolution_keeps_spatial_rate_control() {
     let mut params = ParamOverrides::default();
@@ -776,13 +776,8 @@ fn set_resolution_keeps_spatial_rate_control() {
         let coded = encoder.encode(&synthetic_frame(128, 64, frame));
         assert_eq!(coded.layers.len(), 2, "both layers coded at the new size");
     }
-    assert!(encoder.rate_control_stats().is_some(), "combined buffer");
-    for layer in 0..2 {
-        assert!(
-            encoder.layer_rate_control_stats(layer).is_some(),
-            "layer {layer} controller"
-        );
-    }
+    let stats = encoder.rate_control_stats().expect("combined buffer");
+    assert_eq!(stats.frames, 6, "every unit counted across the resize");
 }
 
 /// A re-coded enhancement layer counts its reference choices once: under

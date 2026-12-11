@@ -73,12 +73,15 @@ impl CuratedOption {
     }
 }
 
+/// A codec's parameter check (`nc_encoder::validate_params`).
+type Validate = fn(Codec, &ParamOverrides) -> Result<(), ConfigError>;
+
 /// One codec's parameter registry.
 struct Backend {
     specs: Vec<&'static [ParamSpec]>,
     defaults: &'static [(&'static str, f32)],
     block_qp: bool,
-    validate: fn(&ParamOverrides) -> Result<(), ConfigError>,
+    validate: Validate,
 }
 
 fn backend_of<B: CodecBackend>() -> Backend {
@@ -184,7 +187,7 @@ pub(crate) fn parse_overrides(codec: Codec, text: &str) -> Result<ParamOverrides
         if setting.is_empty() {
             continue;
         }
-        match parse_setting(setting, backend.validate) {
+        match parse_setting(setting, (codec, backend.validate)) {
             Ok((name, value)) => overrides.set(name, value),
             Err(message) => errors.push(LineError {
                 line: index + 1,
@@ -203,7 +206,7 @@ pub(crate) fn parse_overrides(codec: Codec, text: &str) -> Result<ParamOverrides
 /// gets its own message.
 fn parse_setting(
     setting: &str,
-    validate: fn(&ParamOverrides) -> Result<(), ConfigError>,
+    (codec, validate): (Codec, Validate),
 ) -> Result<(&str, f32), String> {
     let (name, value) = setting
         .split_once('=')
@@ -215,7 +218,7 @@ fn parse_setting(
         .map_err(|_| format!("'{}' is not a number", value.trim()))?;
     let mut single = ParamOverrides::default();
     single.set(name, value);
-    validate(&single).map_err(|e| e.to_string())?;
+    validate(codec, &single).map_err(|e| e.to_string())?;
     Ok((name, value))
 }
 
@@ -350,6 +353,17 @@ mod tests {
             "refs.second=1 # on\nnonbase.decision.codec_subpel_seed_lambdas=0.05",
         );
         assert_eq!(good.map(|o| o.names().count()), Ok(2));
+    }
+
+    /// A setting the codec cannot act on is refused at its line, as the
+    /// encoder would refuse it (H.264 has no RD partition search).
+    #[test]
+    fn overrides_refuse_what_the_codec_lacks() {
+        let text = "refs.second = 1\nplanner.rd_split = 1\n";
+        let errors = parse_overrides(Codec::H264, text).unwrap_err();
+        assert_eq!(errors.iter().map(|e| e.line).collect::<Vec<_>>(), [2]);
+        assert!(errors[0].message.contains("planner.rd_split"));
+        assert!(parse_overrides(Codec::Hevc, text).is_ok());
     }
 
     #[test]

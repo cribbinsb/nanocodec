@@ -48,26 +48,8 @@ impl ChromaQpTable {
     /// `pps_cb_qp_offset`). Positive offsets therefore only soften HEVC's
     /// finer chroma at high QP; `IDENTITY_OFFSET` and above give the identity.
     pub(crate) fn hevc(offset: i32) -> Self {
-        Self::hevc_by_qp(|_| offset)
-    }
-
-    /// [`Self::hevc`] with the offset ramped by luma QP
-    /// (`nc_encoder::coarse_chroma_extra`): the table is indexed by each
-    /// block's QP, so the ramp needs no slice syntax. Kept non-decreasing
-    /// (a ramp steeper than one offset step per QP would otherwise lower
-    /// the map), so the SPS syntax stays exact.
-    pub(crate) fn hevc_ramped(ramp: nc_encoder::ChromaRamp) -> Self {
-        let table = Self::hevc_by_qp(|qp| ramp.offset(qp as f32).round() as i32);
-        let mut floor = 0;
-        Self(table.0.map(|mapped| {
-            floor = floor.max(mapped);
-            floor
-        }))
-    }
-
-    fn hevc_by_qp(offset: impl Fn(i32) -> i32) -> Self {
         Self(std::array::from_fn(|qp| {
-            let qpi = qp as i32 + offset(qp as i32);
+            let qpi = qp as i32 + offset;
             let mapped = if qpi < HEVC_TABLE_FIRST {
                 qpi
             } else if let Some(&value) = HEVC_TABLE.get((qpi - HEVC_TABLE_FIRST) as usize) {
@@ -201,25 +183,6 @@ mod tests {
         for (qpi, qpc) in [(0, 0), (36, 36), (38, 37), (42, 39), (51, 48), (63, 60)] {
             assert_eq!(table.map(qpi), qpc, "qPi {qpi}");
         }
-        assert_eq!(round_trip(table), table);
-    }
-
-    #[test]
-    fn ramped_map_is_identity_at_fine_qps_and_hevc_at_coarse() {
-        let ramp = nc_encoder::ChromaRamp {
-            base: 2.0,
-            extra: -3.0,
-            start: 26.0,
-            end: 34.0,
-        };
-        let (table, coarse) = (ChromaQpTable::hevc_ramped(ramp), ChromaQpTable::hevc(-1));
-        for qp in 0..=26 {
-            assert_eq!(table.map(qp), qp, "QP {qp}");
-        }
-        for qp in 34..=MAX_QP {
-            assert_eq!(table.map(qp), coarse.map(qp), "QP {qp}");
-        }
-        assert!((1..=MAX_QP).all(|qp| table.map(qp) >= table.map(qp - 1)));
         assert_eq!(round_trip(table), table);
     }
 

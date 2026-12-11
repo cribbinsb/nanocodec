@@ -7,7 +7,7 @@ toggle, on by default): it tests frame-skip rate control alone. One more run
 at share 1/2 with it on checks that the rate still stays under the ceiling.
 
 Headless Chromium's synthetic webcam feeds both views (H.264 and AV1, 640x360,
-30 fps, 100 kbps CBR). The pipeline is starved by letting pictures through to
+30 fps, 70 kbps CBR). The pipeline is starved by letting pictures through to
 the capture worker at most once every 1000 / (30 * share) ms (a slow encoder:
 the page then skips the ticks it cannot take). For share 1/2 and 1/4, over
 MEASURE_S seconds of capture time per view:
@@ -32,7 +32,10 @@ from playwright.sync_api import sync_playwright
 WEB = Path(__file__).resolve().parents[1]
 # A target the synthetic webcam's simple picture needs at every rate tried, so the
 # quality ceiling (rate.max_quality_qp: the target is a ceiling) never caps it.
-TARGET_KBPS, FPS = 100, 30
+# 100 kbps no longer did once the unified structure and rate control were the default
+# (2026-12-10): at share 1/4 H.264 sat at QP 10 on most frames and settled near 89 kbps.
+# At 70 kbps its median QP is about 20 and both views hold the target.
+TARGET_KBPS, FPS = 70, 30
 MEASURE_S = 20
 WARM_S = 6
 # Longer than the panels' metrics interval and the frames in flight.

@@ -17,6 +17,7 @@
 //! −12 QP). The offset grows by 3 QP per factor of 5 in the period and stays
 //! within 3 QP of its value at the reference period.
 
+use nc_common::detmath::DetMath;
 /// Intra period (frames) at which a backend states its offset: 2 s at 30 fps.
 pub const KEY_OFFSET_REFERENCE_PERIOD: f64 = 60.0;
 /// QP added per factor of [`KEY_OFFSET_PERIOD_RATIO`] in the intra period.
@@ -30,8 +31,8 @@ const MAX_PERIOD_ADJUSTMENT: f64 = 3.0;
 /// backend whose offset at [`KEY_OFFSET_REFERENCE_PERIOD`] is `at_reference`.
 #[must_use]
 pub fn fixed_qp_key_offset(period: u32, at_reference: f64) -> i32 {
-    let steps = (f64::from(period.max(1)) / KEY_OFFSET_REFERENCE_PERIOD).ln()
-        / KEY_OFFSET_PERIOD_RATIO.ln();
+    let steps = (f64::from(period.max(1)) / KEY_OFFSET_REFERENCE_PERIOD).det_ln()
+        / KEY_OFFSET_PERIOD_RATIO.det_ln();
     let adjustment =
         (QP_PER_PERIOD_STEP * steps).clamp(-MAX_PERIOD_ADJUSTMENT, MAX_PERIOD_ADJUSTMENT);
     (at_reference + adjustment).round() as i32

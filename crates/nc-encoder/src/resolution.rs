@@ -38,6 +38,7 @@
 
 use crate::params::ResolutionParams;
 use crate::resolution_evidence::Distortions;
+use nc_common::detmath::DetMath;
 
 /// Inter frames between two evidence measurements: each costs a display
 /// upscale and two error sums over the stream-size luma (a half-size
@@ -109,9 +110,9 @@ impl ResolutionPolicy {
     pub(crate) fn new(params: &ResolutionParams, frame_rate: f64) -> Option<Self> {
         let window = (f64::from(params.window_seconds) * frame_rate).max(1.0);
         (params.adaptive >= 0.5).then(|| Self {
-            down_log2: f64::from(params.down_step_ratio).log2(),
-            up_log2: f64::from(params.up_step_ratio).log2(),
-            gain_log2: f64::from(params.half_step_gain).log2(),
+            down_log2: f64::from(params.down_step_ratio).det_log2(),
+            up_log2: f64::from(params.up_step_ratio).det_log2(),
+            gain_log2: f64::from(params.half_step_gain).det_log2(),
             weight: 1.0 / window,
             dwell_frames: (f64::from(params.dwell_seconds) * frame_rate).round() as u32,
             hold_frames: window.round() as u32,
@@ -160,7 +161,7 @@ impl ResolutionPolicy {
     /// `step_ratio` times the codec's largest: the size the next frame
     /// should be coded at, when it changes.
     pub(crate) fn observe(&mut self, step_ratio: f64) -> Option<CodedScale> {
-        let sample = step_ratio.max(f64::MIN_POSITIVE).log2();
+        let sample = step_ratio.max(f64::MIN_POSITIVE).det_log2();
         let average = self
             .average
             .map_or(sample, |a| a + self.weight * (sample - a));

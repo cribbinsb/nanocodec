@@ -1,18 +1,22 @@
 //! Receiver feedback the caller passes on: acknowledged and lost frames
 //! (per spatial layer on a scalable stream), which steer long-term
-//! references and repairs (`feedback.rs`, `ltr.rs`).
+//! references and repairs (`feedback.rs`, `ltr.rs`), and reach rate
+//! control as a [`ReceiverReport`] (`rate_control/api/receiver_report.rs`).
 
 use super::Encoder;
 use crate::backend::CodecBackend;
+use crate::rate_control::api::{KeyRequest, RateControl, ReceiverReport};
 
 impl<B: CodecBackend> Encoder<B> {
     /// The receiver decoded frame `index` (`FrameMetadata::index`): with a
     /// long-term reference (`ltr.interval`), a marked frame becomes the
     /// one recovery can predict from. Ignored otherwise.
     pub fn acknowledge(&mut self, index: u64) {
-        if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.acknowledge_frame(index);
-        }
+        // A single-layer frame's index is its picture id (`picture_ids`); a
+        // spatial unit's pictures each have their own.
+        self.report_unit_to_plugged(index, None, |picture| ReceiverReport::Acknowledged {
+            picture,
+        });
         if let Some(ltr) = self.ltr.as_mut() {
             ltr.acknowledge(index);
         }
@@ -22,10 +26,17 @@ impl<B: CodecBackend> Encoder<B> {
     /// enhancement) of temporal unit `tu_index` (`FrameMetadata::index`).
     /// On single-layer streams (`spatial_id == 0`), delegates to
     /// [`Self::acknowledge`].
+    /// On a spatial stream, a plugged controller hears of that picture.
     pub fn acknowledge_layer(&mut self, tu_index: u64, spatial_id: u8) {
-        if self.spatial.is_none() && spatial_id == 0 {
-            self.acknowledge(tu_index);
+        if self.spatial.is_none() {
+            if spatial_id == 0 {
+                self.acknowledge(tu_index);
+            }
+            return;
         }
+        self.report_unit_to_plugged(tu_index, Some(spatial_id), |picture| {
+            ReceiverReport::Acknowledged { picture }
+        });
     }
 
     /// The receiver is missing frame `index` (`FrameMetadata::index`): the
@@ -46,15 +57,32 @@ impl<B: CodecBackend> Encoder<B> {
             }
             return;
         }
-        if let Some(controller) = self.layer.rate_control.as_mut() {
-            controller.report_frame_loss(index);
+        self.report_to_plugged(ReceiverReport::Lost { picture: index });
+        // A lost top-layer picture of a context chain spoils the contexts
+        // the chain passes on: it restarts (`context_chain.rs`).
+        if let Some(chain) = self.layer.context_chain.as_mut() {
+            chain.report_loss(index);
         }
         if !self.feedback.needs_repair(index) {
             return;
         }
         match self.ltr.as_mut() {
             Some(ltr) => ltr.report_loss(index),
-            None => self.request_keyframe(),
+            None => self.force_key(KeyRequest::LossRepair),
+        }
+    }
+
+    /// Code the next input as a key, for `request`: the controller hears
+    /// the cause.
+    pub(super) fn force_key(&mut self, request: KeyRequest) {
+        self.force_keyframe = true;
+        self.report_to_plugged(ReceiverReport::KeyRequested(request));
+    }
+
+    /// Pass `report` to the plugged controller, if one is in force.
+    pub(super) fn report_to_plugged(&mut self, report: ReceiverReport) {
+        if let Some(plugged) = self.plugged.as_mut() {
+            plugged.control.receiver_report(report);
         }
     }
 
@@ -72,11 +100,19 @@ impl<B: CodecBackend> Encoder<B> {
     ///   the layers above predicted from.
     /// - Losing a non-reference picture (top temporal layer) or a picture
     ///   older than the layer's last repair needs no action.
+    ///
+    /// A plugged controller hears of the lost picture by its own id.
     pub fn report_layer_loss(&mut self, tu_index: u64, spatial_id: u8) {
-        let Some(spatial) = self.spatial.as_mut() else {
+        if self.spatial.is_none() {
             if spatial_id == 0 {
                 self.report_loss(tu_index);
             }
+            return;
+        }
+        self.report_unit_to_plugged(tu_index, Some(spatial_id), |picture| ReceiverReport::Lost {
+            picture,
+        });
+        let Some(spatial) = self.spatial.as_mut() else {
             return;
         };
         let num_layers = spatial.config.layers;
@@ -87,7 +123,7 @@ impl<B: CodecBackend> Encoder<B> {
         let lost_layer_needs_repair = structure.needs_layer_repair(spatial_id, tu_index);
         if lost_layer_needs_repair {
             if spatial_id == 0 {
-                self.request_keyframe();
+                self.force_key(KeyRequest::LossRepair);
                 return;
             }
             structure.request_layer_repair(spatial_id);

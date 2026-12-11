@@ -53,6 +53,35 @@ impl HevcBackend {
         );
     }
 
+    /// The uni-directional prediction of `planes` of `block` at `mv`
+    /// (the luma and chroma interpolation of HEVC §8.5.3.3, as
+    /// [`predict_cu`] makes it), written into `recon`: the skip test reads
+    /// it there and an accepted block keeps it
+    /// (`CodecBackend::predict_at`).
+    pub(super) fn predict_skip_planes(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
+        recon: &mut Picture,
+    ) {
+        for &plane in planes.planes() {
+            let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
+            let predict = if plane == PlaneIndex::Y {
+                // The luma buffer no longer holds a cached candidate's.
+                self.cached_luma = None;
+                predict_luma
+            } else {
+                predict_chroma
+            };
+            let pred = &mut self.inter_pred[plane as usize][..n * n];
+            predict(&self.dsp, reference.plane(plane), x, y, n, n, mv, pred);
+            let mut out = recon.plane_mut(plane).view_mut();
+            copy_square(&mut out, (x, y), n, pred, n);
+        }
+    }
+
     fn early_merge_chroma_confident(&self, block: &Block, source: &Source<'_>, limit: f32) -> bool {
         [PlaneIndex::U, PlaneIndex::V].into_iter().all(|plane| {
             let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());

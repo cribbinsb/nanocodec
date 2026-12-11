@@ -1896,7 +1896,10 @@
         "nanocodec-av2@medium",
         "nanocodec-av2@slow",
         "nanocodec-av2@slower",
+        "nanocodec-h264@medium",
+        "nanocodec-h264@slow",
         "nanocodec-hevc@fast",
+        "nanocodec-hevc@faster",
         "nanocodec-hevc@medium",
         "nanocodec-hevc@slow",
         "nanocodec-hevc@slower",
@@ -1933,8 +1936,8 @@
         "nanocodec-av2@medium",
         "nanocodec-av2@slow",
         "nanocodec-av2@slower",
+        "nanocodec-h264@medium",
         "nanocodec-h264@slow",
-        "nanocodec-h264@slower",
         "nanocodec-hevc@fast",
         "nanocodec-hevc@faster",
         "nanocodec-hevc@medium",
@@ -1942,6 +1945,7 @@
         "nanocodec-hevc@slower",
         "nanocodec-hevc@veryslow",
         "nanocodec-vp9@fast",
+        "nanocodec-vp9@faster",
         "nanocodec-vp9@medium",
         "nanocodec-vp9@slow",
         "nanocodec-vp9@slower",
@@ -1958,6 +1962,7 @@
         "svtav1-m9"
        ],
        "600": [
+        "nanocodec-av1@fast",
         "nanocodec-av1@faster",
         "nanocodec-av1@medium",
         "nanocodec-av1@slow",
@@ -1967,11 +1972,14 @@
         "nanocodec-av2@medium",
         "nanocodec-av2@slow",
         "nanocodec-av2@slower",
+        "nanocodec-hevc@slow",
         "nanocodec-hevc@slower",
         "nanocodec-hevc@veryslow",
+        "nanocodec-vp9@fast",
         "nanocodec-vp9@medium",
         "nanocodec-vp9@slow",
         "nanocodec-vp9@slower",
+        "nanocodec-vvc@fast",
         "nanocodec-vvc@medium",
         "nanocodec-vvc@slow",
         "nanocodec-vvc@slower",
@@ -1990,6 +1998,7 @@
         "nanocodec-av1@medium",
         "nanocodec-av1@slow",
         "nanocodec-av1@slower",
+        "nanocodec-av1@veryfast",
         "nanocodec-av2@fast",
         "nanocodec-av2@faster",
         "nanocodec-av2@medium",
@@ -2000,6 +2009,7 @@
         "nanocodec-hevc@slow",
         "nanocodec-hevc@slower",
         "nanocodec-hevc@veryslow",
+        "nanocodec-vp9@fast",
         "nanocodec-vp9@medium",
         "nanocodec-vp9@slow",
         "nanocodec-vp9@slower",
@@ -2012,6 +2022,8 @@
         "svtav1-m11"
        ],
        "600": [
+        "nanocodec-av1@fast",
+        "nanocodec-av1@faster",
         "nanocodec-av1@medium",
         "nanocodec-av1@slow",
         "nanocodec-av1@slower",
@@ -2020,13 +2032,17 @@
         "nanocodec-av2@medium",
         "nanocodec-av2@slow",
         "nanocodec-av2@slower",
+        "nanocodec-hevc@fast",
+        "nanocodec-hevc@medium",
         "nanocodec-hevc@slow",
         "nanocodec-hevc@slower",
         "nanocodec-hevc@veryslow",
+        "nanocodec-vp9@fast",
         "nanocodec-vp9@medium",
         "nanocodec-vp9@slow",
         "nanocodec-vp9@slower",
         "nanocodec-vvc@fast",
+        "nanocodec-vvc@faster",
         "nanocodec-vvc@medium",
         "nanocodec-vvc@slow",
         "nanocodec-vvc@slower",
@@ -2049,7 +2065,47 @@
         "nanocodec-hevc@slow",
         "nanocodec-hevc@slower",
         "nanocodec-hevc@veryslow",
-        "nanocodec-vp9@fast",
+        "nanocodec-vp9@medium",
+        "nanocodec-vp9@slow",
+        "nanocodec-vp9@slower",
+        "nanocodec-vvc@fast",
+        "nanocodec-vvc@faster",
+        "nanocodec-vvc@medium",
+        "nanocodec-vvc@slow",
+        "nanocodec-vvc@slower",
+        "nanocodec-vvc@veryslow"
+       ],
+       "600": [
+        "nanocodec-av1@medium",
+        "nanocodec-av1@slow",
+        "nanocodec-av1@slower",
+        "nanocodec-av2@fast",
+        "nanocodec-av2@medium",
+        "nanocodec-av2@slow",
+        "nanocodec-av2@slower",
+        "nanocodec-hevc@slower",
+        "nanocodec-hevc@veryslow",
+        "nanocodec-vp9@slower",
+        "nanocodec-vvc@medium",
+        "nanocodec-vvc@slow",
+        "nanocodec-vvc@slower",
+        "nanocodec-vvc@veryslow"
+       ]
+      },
+      "ho_wm_drone_flying_a_drone_in_new_mexico": {
+       "150": [
+        "nanocodec-av1@slow",
+        "nanocodec-av1@slower",
+        "nanocodec-av2@fast",
+        "nanocodec-av2@faster",
+        "nanocodec-av2@medium",
+        "nanocodec-av2@slow",
+        "nanocodec-av2@slower",
+        "nanocodec-hevc@fast",
+        "nanocodec-hevc@medium",
+        "nanocodec-hevc@slow",
+        "nanocodec-hevc@slower",
+        "nanocodec-hevc@veryslow",
         "nanocodec-vp9@medium",
         "nanocodec-vp9@slow",
         "nanocodec-vp9@slower",
@@ -2058,44 +2114,12 @@
         "nanocodec-vvc@slow",
         "nanocodec-vvc@slower",
         "nanocodec-vvc@veryslow"
-       ],
-       "600": [
-        "nanocodec-av1@slower",
-        "nanocodec-av2@slow",
-        "nanocodec-av2@slower",
-        "nanocodec-vp9@slower",
-        "nanocodec-vvc@slow",
-        "nanocodec-vvc@slower",
-        "nanocodec-vvc@veryslow"
        ]
       },
       "ho_vcd2_454a4368ed9678b8c3300e26aa0d02d7": {
        "150": [
-        "nanocodec-av1@faster",
-        "nanocodec-av1@veryfast",
-        "nanocodec-av2@faster"
-       ]
-      },
-      "ho_wm_drone_flying_a_drone_in_new_mexico": {
-       "150": [
-        "nanocodec-av1@faster",
-        "nanocodec-av1@medium",
-        "nanocodec-av1@slow",
-        "nanocodec-av1@slower",
-        "nanocodec-av2@fast",
         "nanocodec-av2@faster",
-        "nanocodec-av2@medium",
-        "nanocodec-av2@slow",
-        "nanocodec-av2@slower",
-        "nanocodec-hevc@slow",
-        "nanocodec-hevc@slower",
-        "nanocodec-hevc@veryslow",
-        "nanocodec-vp9@medium",
-        "nanocodec-vp9@slow",
-        "nanocodec-vp9@slower",
-        "nanocodec-vvc@medium",
-        "nanocodec-vvc@slower",
-        "nanocodec-vvc@veryslow"
+        "nanocodec-h264@veryfast"
        ]
       }
      }
@@ -2120,7 +2144,10 @@
         "nanocodec-av2@medium",
         "nanocodec-av2@slow",
         "nanocodec-av2@slower",
+        "nanocodec-h264@medium",
+        "nanocodec-h264@slow",
         "nanocodec-hevc@fast",
+        "nanocodec-hevc@faster",
         "nanocodec-hevc@medium",
         "nanocodec-hevc@slow",
         "nanocodec-hevc@slower",
@@ -2157,6 +2184,7 @@
         "nanocodec-av2@medium",
         "nanocodec-av2@slow",
         "nanocodec-av2@slower",
+        "nanocodec-h264@medium",
         "nanocodec-h264@slow",
         "nanocodec-h264@slower",
         "nanocodec-hevc@fast",
@@ -2166,6 +2194,7 @@
         "nanocodec-hevc@slower",
         "nanocodec-hevc@veryslow",
         "nanocodec-vp9@fast",
+        "nanocodec-vp9@faster",
         "nanocodec-vp9@medium",
         "nanocodec-vp9@slow",
         "nanocodec-vp9@slower",
@@ -2182,6 +2211,7 @@
         "svtav1-m9"
        ],
        "600": [
+        "nanocodec-av1@fast",
         "nanocodec-av1@faster",
         "nanocodec-av1@medium",
         "nanocodec-av1@slow",
@@ -2191,11 +2221,14 @@
         "nanocodec-av2@medium",
         "nanocodec-av2@slow",
         "nanocodec-av2@slower",
+        "nanocodec-hevc@slow",
         "nanocodec-hevc@slower",
         "nanocodec-hevc@veryslow",
+        "nanocodec-vp9@fast",
         "nanocodec-vp9@medium",
         "nanocodec-vp9@slow",
         "nanocodec-vp9@slower",
+        "nanocodec-vvc@fast",
         "nanocodec-vvc@medium",
         "nanocodec-vvc@slow",
         "nanocodec-vvc@slower",
@@ -2223,6 +2256,7 @@
         "nanocodec-hevc@slow",
         "nanocodec-hevc@slower",
         "nanocodec-hevc@veryslow",
+        "nanocodec-vp9@fast",
         "nanocodec-vp9@medium",
         "nanocodec-vp9@slow",
         "nanocodec-vp9@slower",
@@ -2235,36 +2269,7 @@
         "svtav1-m11"
        ],
        "600": [
-        "nanocodec-av1@medium",
-        "nanocodec-av1@slow",
-        "nanocodec-av1@slower",
-        "nanocodec-av2@fast",
-        "nanocodec-av2@faster",
-        "nanocodec-av2@medium",
-        "nanocodec-av2@slow",
-        "nanocodec-av2@slower",
-        "nanocodec-hevc@slow",
-        "nanocodec-hevc@slower",
-        "nanocodec-hevc@veryslow",
-        "nanocodec-vp9@medium",
-        "nanocodec-vp9@slow",
-        "nanocodec-vp9@slower",
-        "nanocodec-vvc@fast",
-        "nanocodec-vvc@medium",
-        "nanocodec-vvc@slow",
-        "nanocodec-vvc@slower",
-        "nanocodec-vvc@veryslow"
-       ]
-      },
-      "ho_vcd2_454a4368ed9678b8c3300e26aa0d02d7": {
-       "150": [
-        "nanocodec-av1@faster",
-        "nanocodec-av1@veryfast",
-        "nanocodec-av2@faster"
-       ]
-      },
-      "ho_wm_drone_flying_a_drone_in_new_mexico": {
-       "150": [
+        "nanocodec-av1@fast",
         "nanocodec-av1@faster",
         "nanocodec-av1@medium",
         "nanocodec-av1@slow",
@@ -2274,27 +2279,7 @@
         "nanocodec-av2@medium",
         "nanocodec-av2@slow",
         "nanocodec-av2@slower",
-        "nanocodec-hevc@slow",
-        "nanocodec-hevc@slower",
-        "nanocodec-hevc@veryslow",
-        "nanocodec-vp9@medium",
-        "nanocodec-vp9@slow",
-        "nanocodec-vp9@slower",
-        "nanocodec-vvc@medium",
-        "nanocodec-vvc@slower",
-        "nanocodec-vvc@veryslow"
-       ]
-      },
-      "ho_wm_night_urban_fox_at_night": {
-       "150": [
-        "nanocodec-av1@faster",
-        "nanocodec-av1@medium",
-        "nanocodec-av1@slow",
-        "nanocodec-av1@slower",
-        "nanocodec-av2@fast",
-        "nanocodec-av2@medium",
-        "nanocodec-av2@slow",
-        "nanocodec-av2@slower",
+        "nanocodec-hevc@fast",
         "nanocodec-hevc@medium",
         "nanocodec-hevc@slow",
         "nanocodec-hevc@slower",
@@ -2304,19 +2289,85 @@
         "nanocodec-vp9@slow",
         "nanocodec-vp9@slower",
         "nanocodec-vvc@fast",
+        "nanocodec-vvc@faster",
+        "nanocodec-vvc@medium",
+        "nanocodec-vvc@slow",
+        "nanocodec-vvc@slower",
+        "nanocodec-vvc@veryslow"
+       ]
+      },
+      "ho_wm_night_urban_fox_at_night": {
+       "150": [
+        "nanocodec-av1@fast",
+        "nanocodec-av1@faster",
+        "nanocodec-av1@medium",
+        "nanocodec-av1@slow",
+        "nanocodec-av1@slower",
+        "nanocodec-av2@fast",
+        "nanocodec-av2@faster",
+        "nanocodec-av2@medium",
+        "nanocodec-av2@slow",
+        "nanocodec-av2@slower",
+        "nanocodec-hevc@medium",
+        "nanocodec-hevc@slow",
+        "nanocodec-hevc@slower",
+        "nanocodec-hevc@veryslow",
+        "nanocodec-vp9@slow",
+        "nanocodec-vp9@slower",
+        "nanocodec-vvc@fast",
+        "nanocodec-vvc@faster",
         "nanocodec-vvc@medium",
         "nanocodec-vvc@slow",
         "nanocodec-vvc@slower",
         "nanocodec-vvc@veryslow"
        ],
        "600": [
+        "nanocodec-av1@medium",
+        "nanocodec-av1@slow",
         "nanocodec-av1@slower",
+        "nanocodec-av2@fast",
+        "nanocodec-av2@medium",
         "nanocodec-av2@slow",
         "nanocodec-av2@slower",
+        "nanocodec-hevc@veryslow",
         "nanocodec-vp9@slower",
+        "nanocodec-vvc@medium",
         "nanocodec-vvc@slow",
         "nanocodec-vvc@slower",
         "nanocodec-vvc@veryslow"
+       ]
+      },
+      "ho_wm_drone_flying_a_drone_in_new_mexico": {
+       "150": [
+        "nanocodec-av1@medium",
+        "nanocodec-av1@slow",
+        "nanocodec-av1@slower",
+        "nanocodec-av2@fast",
+        "nanocodec-av2@faster",
+        "nanocodec-av2@medium",
+        "nanocodec-av2@slow",
+        "nanocodec-av2@slower",
+        "nanocodec-hevc@fast",
+        "nanocodec-hevc@medium",
+        "nanocodec-hevc@slow",
+        "nanocodec-hevc@slower",
+        "nanocodec-hevc@veryslow",
+        "nanocodec-vp9@fast",
+        "nanocodec-vp9@medium",
+        "nanocodec-vp9@slow",
+        "nanocodec-vp9@slower",
+        "nanocodec-vvc@fast",
+        "nanocodec-vvc@faster",
+        "nanocodec-vvc@medium",
+        "nanocodec-vvc@slow",
+        "nanocodec-vvc@slower",
+        "nanocodec-vvc@veryslow"
+       ]
+      },
+      "ho_vcd2_454a4368ed9678b8c3300e26aa0d02d7": {
+       "150": [
+        "nanocodec-av2@faster",
+        "nanocodec-h264@veryfast"
        ]
       }
      }
@@ -4240,8 +4291,6 @@
       "vc1k_android_indoor_slowmotion_darklight_1280x720_30_3688244638": {
        "150": [
         "nanocodec-h264@fast",
-        "nanocodec-h264@veryfast",
-        "nanocodec-vp9@veryfast",
         "svtav1-m12",
         "svtav1-m13"
        ]
@@ -4255,8 +4304,6 @@
       "vc1k_android_indoor_slowmotion_darklight_1280x720_30_3688244638": {
        "150": [
         "nanocodec-h264@fast",
-        "nanocodec-h264@veryfast",
-        "nanocodec-vp9@veryfast",
         "svtav1-m12",
         "svtav1-m13"
        ]
@@ -4921,7 +4968,7 @@
    "views": {
     "c8i": {
      "view_clips": 34,
-     "common_clips": 34,
+     "common_clips": 33,
      "lost": {
       "TreesAndGrass_1920_1080_30fps_8bit": {
        "all": [
@@ -4931,12 +4978,18 @@
         "libvpx-vp9-cpu9+drop",
         "openh264-baseline+drop"
        ]
+      },
+      "DinnerSceneCropped_1920x1080_2997fps_10bit_420": {
+       "all": [
+        "nanocodec-av2@fast",
+        "nanocodec-av2@faster"
+       ]
       }
      }
     },
     "c8g": {
      "view_clips": 34,
-     "common_clips": 34,
+     "common_clips": 33,
      "lost": {
       "TreesAndGrass_1920_1080_30fps_8bit": {
        "all": [
@@ -4945,6 +4998,12 @@
         "libvpx-vp9-cpu7+drop",
         "libvpx-vp9-cpu9+drop",
         "openh264-baseline+drop"
+       ]
+      },
+      "DinnerSceneCropped_1920x1080_2997fps_10bit_420": {
+       "all": [
+        "nanocodec-av2@fast",
+        "nanocodec-av2@faster"
        ]
       }
      }

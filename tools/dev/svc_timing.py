@@ -36,7 +36,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import Session, SessionSpec, say  # noqa: E402
-from aws_timing import clip_archive, runtime_libraries  # noqa: E402
+from timing_box import clip_archive, runtime_libraries  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 ANCHORS = Path.home() / "nanocodec-data" / "anchors"
@@ -63,7 +63,7 @@ def stage(stage_dir: Path, plan: dict, binary: Path | None, source_commit: str |
     """The upload: the runner, the plan, the programs, the clips (150 frames, zstd), our
     source for an Arm build, and the records of an earlier attempt."""
     from nceval.config import load_paths
-    from nceval.realuse import main_clips
+    from nceval.clips import main_clips
 
     (stage_dir / "bin").mkdir(parents=True)
     (stage_dir / "clips").mkdir()

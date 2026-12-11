@@ -4,13 +4,13 @@
 // codec supports (film grain, persistence AQ, temporal layers, second reference)
 // and a free-form `name=value` editor checked against the engine's parameter
 // registry (options.js). Its settings apply over the panel's preset.
-import { loadOptions, PERSISTENCE_AQ, SECOND_REFERENCE, layerCount, settingLines } from './options.js';
+import { loadOptions, PERSISTENCE_AQ, PRESET_LAYERS, SECOND_REFERENCE, layerRequest, settingLines } from './options.js';
 import { escapeHtml } from './html.js';
 
 const TIPS = {
   filmGrain: 'Experimental AV1 film grain synthesis: the encoder measures the texture that coding smoothed away and signals grain parameters; the decoder re-synthesizes the grain on its output. The WASM decoder\'s grain synthesis is still slow scalar code (no SIMD yet), so decode time rises, roughly doubling on textured clips. PSNR is measured on the grained output and drops by construction. Clean content is gated off and gets no grain.',
-  blockQp: 'Persistence AQ (persist.strength=2): finer block quantizers where past frames predict a block well, coarser where nothing does. Off by default: it lost on BD-rate overall. Still blocks are refined to the quality their reuse warrants by default (persist.reuse).',
-  temporalLayers: 'Temporal layers (layers.count): a hierarchical-P structure whose upper layers a receiver may drop. Costs some compression; not with the second reference.',
+  blockQp: 'Persistence AQ (persist.strength=2): finer block quantizers where past frames predict a block well, coarser where nothing does. Off by default: it lost on BD-rate overall. The reuse term (persist.reuse: still blocks refined to the quality their reuse warrants) is off too since 2026-12-11.',
+  temporalLayers: 'Temporal layers (layers.count, fixed with layers.adaptive=0): a hierarchical-P structure whose upper layers a receiver may drop. Costs some compression; not with the second reference. "Preset\'s own" keeps the preset\'s structure, which may layer adaptively (H.264; AV1 and AV2 fast rungs).',
   secondReference: 'Second reference (refs.second=1): inter blocks may also predict from the last high-quality frame, at a second mode decision per block. Not with temporal layers.',
 };
 
@@ -25,7 +25,7 @@ export class Advanced {
       <div class="advanced-toggles" hidden>
         <label class="toggle" data-option="filmGrain" title="${escapeHtml(TIPS.filmGrain)}"><input class="film-grain" type="checkbox">Film grain · slow decode</label>
         <label class="toggle" data-option="blockQp" title="${escapeHtml(TIPS.blockQp)}"><input class="persist-aq" type="checkbox">Persistence AQ</label>
-        <label class="compact-control" data-option="temporalLayers" title="${escapeHtml(TIPS.temporalLayers)}">Temporal layers<select class="layers"><option value="1">1 · flat</option><option value="2">2 · L1T2</option><option value="3">3 · L1T3</option></select></label>
+        <label class="compact-control" data-option="temporalLayers" title="${escapeHtml(TIPS.temporalLayers)}">Temporal layers<select class="layers"><option value="preset" selected>Preset's own</option><option value="1">1 · flat</option><option value="2">2 · L1T2</option><option value="3">3 · L1T3</option></select></label>
         <label class="toggle" data-option="secondReference" title="${escapeHtml(TIPS.secondReference)}"><input class="second-ref" type="checkbox">Second reference</label>
       </div>
       <label class="param-label" for="params-${letter}">Parameter overrides <small>name=value per line, over the preset</small></label>
@@ -59,7 +59,7 @@ export class Advanced {
     for (const label of this.element.querySelectorAll('[data-option]')) {
       const offered = this.supported[label.dataset.option];
       label.hidden = !offered;
-      if (!offered) { for (const input of label.querySelectorAll('input')) input.checked = false; for (const select of label.querySelectorAll('select')) select.value = '1'; }
+      if (!offered) { for (const input of label.querySelectorAll('input')) input.checked = false; for (const select of label.querySelectorAll('select')) select.value = PRESET_LAYERS; }
     }
     this.syncToggles();
     this.names.innerHTML = this.registry.map(p => `<option value="${p.name}"></option>`).join('');
@@ -71,8 +71,11 @@ export class Advanced {
   }
   /** The temporal-layer control (the panel shows it with the link's resilience options, link-panel.js). */
   get temporalLayersControl() { return this.element.querySelector('[data-option="temporalLayers"]'); }
-  /** The temporal layer count the toggles ask for (1 where the codec offers none). */
-  temporalLayerCount() { return this.offersLayers ? +this.layers.value : 1; }
+  /**
+   * The temporal layer count the toggles fix (1 where the codec offers none or the preset's own
+   * structure applies: the link treats that stream as one layer, as before 2026-12-05).
+   */
+  temporalLayerCount() { return this.offersLayers && this.layers.value !== PRESET_LAYERS ? +this.layers.value : 1; }
   /**
    * Whether the temporal-layer control applies: the codec offers layers, or its options are
    * not loaded yet (the control shows with the link's options before Advanced loads them,
@@ -111,17 +114,18 @@ export class Advanced {
     return true;
   }
   /**
-   * The encoder settings: `filmGrain`, and `overrides` as `name=value` lines, the
-   * toggles' settings first, then the editor's (so they win).
+   * The encoder settings: `filmGrain`, `layerRequest` (the layer count asked for, null for the
+   * preset's own structure; the editor's `layers.*` lines win over it), and `overrides` as
+   * `name=value` lines, the toggles' settings first, then the editor's (so they win).
    */
   settings() {
     const offered = this.supported ?? {};
     const lines = [
       ...(offered.blockQp && this.persist.checked ? PERSISTENCE_AQ : []),
-      ...(this.offersLayers ? layerCount(+this.layers.value) : []),
       ...(offered.secondReference && this.secondRef.checked ? SECOND_REFERENCE : []),
       ...settingLines(this.applied),
     ];
-    return { filmGrain: !!offered.filmGrain && this.filmGrain.checked, overrides: lines.join('\n') };
+    return { filmGrain: !!offered.filmGrain && this.filmGrain.checked, overrides: lines.join('\n'),
+      layerRequest: this.offersLayers ? layerRequest(this.layers.value) : null };
   }
 }

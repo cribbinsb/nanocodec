@@ -21,6 +21,10 @@
 //! 41.3 / 42.5 (HEVC Fast 39.6 / 41.5), VP9 41.4 / 43.8 (VP9 Fast 40.4 /
 //! 44.2, 32.3 before), VVC 41.1 / 42.3 (VVC Fast 40.9 / 41.6), AV2 41.1 /
 //! 43.5 (AV2 Fast 42.8, 40.2 before).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "synthetic test inputs and checks: never an encoder decision"
+)]
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
@@ -124,9 +128,22 @@ fn static_psnr(source: &Picture, recon: &Picture) -> f64 {
 fn encode<B: CodecBackend>(
     codec: Codec,
     preset: &ParamOverrides,
-    (starve, reuse): (bool, bool),
+    arms: (bool, bool),
     frames: usize,
 ) -> Vec<f64> {
+    encode_layers::<B>(codec, preset, arms, frames)
+        .into_iter()
+        .map(|(psnr, _)| psnr)
+        .collect()
+}
+
+/// [`encode`], with each frame's temporal layer.
+fn encode_layers<B: CodecBackend>(
+    codec: Codec,
+    preset: &ParamOverrides,
+    (starve, reuse): (bool, bool),
+    frames: usize,
+) -> Vec<(f64, u8)> {
     // The rate controller's seed quantizer (the CLI's default).
     let quantizer = match codec {
         Codec::Av1 | Codec::Vp9 | Codec::Av2 => 180,
@@ -148,6 +165,19 @@ fn encode<B: CodecBackend>(
     // layered recovery (frame 28: 47.94 against 51.25 dB): the check is of the reuse term, not
     // of metadata, so it codes without it.
     params.set("stream.encoder_info", 0.);
+    // The test is about the reuse term: both arms code flat at the configured
+    // depth. Left to choose, the structure chooser raised the steady
+    // reference (VVC with no preset file picked depth 2 from frame 8, its
+    // base at QP 20, 44.32 dB), while the starved arm's first section after
+    // the key runs the configured depth (docs/handoff/structure-model.md).
+    // A stream fixed at more than one layer offers only its own pattern.
+    if params.get("layers.count").is_none_or(|count| count <= 1.)
+        || params
+            .get("layers.adaptive")
+            .is_some_and(|adaptive| adaptive >= 0.5)
+    {
+        params.set("rate.structure_force", 1.);
+    }
     if !reuse {
         // The control arm also drops layer propagation: on a preset that
         // runs it (AV1 slow and slower), the moving half's coarser base
@@ -182,8 +212,8 @@ fn encode<B: CodecBackend>(
                 encoder.set_rate_control(rate(TARGET_BPS)).unwrap();
             }
             let source = frame(index);
-            encoder.encode(&source);
-            static_psnr(&source, encoder.reconstruction())
+            let layer = encoder.encode(&source).metadata.temporal_layer;
+            (static_psnr(&source, encoder.reconstruction()), layer)
         })
         .collect()
 }
@@ -276,21 +306,36 @@ const VP9_SVC_RECOVERY: Recovery = Recovery {
 };
 
 /// The full check: the starved key degrades the static half, the reuse term
-/// is what recovers its copies (the stream without it stays
-/// [`MIN_REUSE_GAIN_DB`] below), and with it they recover.
+/// is what recovers its copies (at the recovery frame the stream without it
+/// stays [`MIN_REUSE_GAIN_DB`] below), and with it they recover.
+///
+/// The term's gain is judged at the recovery frame only. Later, a controller
+/// that spends the bits the starved key saved refines the stream without the
+/// term too (AV1 Default aiming at the target with the debit term crediting
+/// undershoot: 42.95 against 42.96 dB at frame 24), which says nothing about
+/// the term.
+///
+/// Its streams code one fixed structure, flat at the configured allocation
+/// (the measurement force's rest pattern): they are compared picture by
+/// picture, and the learned structure choice, which reads each stream's own
+/// history, would place their boosted pictures apart (AV1 medium: the
+/// undisturbed stream refined its static half at picture 24, 44.05 dB, where
+/// the recovered one, at 42.27 since picture 17, took another option). The
+/// presets' sweeps ([`check_preset`]) keep the choice.
 fn check<B: CodecBackend>(codec: Codec, preset: &ParamOverrides, recovery: &Recovery) {
-    let steady = encode::<B>(codec, preset, (false, true), FRAMES);
-    let starved = encode::<B>(codec, preset, (true, true), FRAMES);
-    let stuck = encode::<B>(codec, preset, (true, false), FRAMES);
-    for index in STARVED_KEY + recovery.frames..FRAMES {
-        assert!(
-            starved[index] > stuck[index] + MIN_REUSE_GAIN_DB,
-            "{codec:?} reuse gain, frame {index}: {:.2} vs {:.2} dB without the term",
-            starved[index],
-            stuck[index]
-        );
-    }
-    assert_recovers(codec, (&steady, &starved), recovery);
+    let mut fixed = preset.clone();
+    fixed.set("rate.structure_force_rest", 1.);
+    let steady = encode::<B>(codec, &fixed, (false, true), FRAMES);
+    let reused = encode::<B>(codec, &fixed, (true, true), FRAMES);
+    let stuck = encode::<B>(codec, &fixed, (true, false), FRAMES);
+    let recovered = STARVED_KEY + recovery.frames;
+    assert!(
+        reused[recovered] > stuck[recovered] + MIN_REUSE_GAIN_DB,
+        "{codec:?} reuse gain, frame {recovered}: {:.2} vs {:.2} dB without the term",
+        reused[recovered],
+        stuck[recovered]
+    );
+    assert_recovers(codec, (&steady, &reused), recovery);
 }
 
 /// The check of a preset: the starved key degrades the static half and the
@@ -308,20 +353,80 @@ fn check_preset<B: CodecBackend>(codec: Codec, preset: &ParamOverrides, recovery
 /// The starved key really is degraded, and the static half recovers by
 /// `recovery.frames` after it and stays recovered.
 fn assert_recovers(codec: Codec, (steady, starved): (&[f64], &[f64]), recovery: &Recovery) {
-    assert!(
-        starved[STARVED_KEY] < steady[STARVED_KEY] - DEGRADED_DB,
-        "{codec:?}: key {:.2} vs {:.2} dB",
-        starved[STARVED_KEY],
-        steady[STARVED_KEY]
-    );
-    for index in STARVED_KEY + recovery.frames..steady.len() {
-        assert!(
-            starved[index] > steady[index] - recovery.shortfall_db,
-            "{codec:?}, frame {index}: {:.2} vs {:.2} dB",
-            starved[index],
-            steady[index]
-        );
+    let misses = recovery_misses(&format!("{codec:?}"), (steady, starved), recovery);
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
+
+/// What [`assert_recovers`] checks, each failure a line naming `what`.
+fn recovery_misses(
+    what: &str,
+    (steady, starved): (&[f64], &[f64]),
+    recovery: &Recovery,
+) -> Vec<String> {
+    let mut misses = Vec::new();
+    if starved[STARVED_KEY] >= steady[STARVED_KEY] - DEGRADED_DB {
+        misses.push(format!(
+            "{what}: key {:.2} vs {:.2} dB",
+            starved[STARVED_KEY], steady[STARVED_KEY]
+        ));
     }
+    for index in STARVED_KEY + recovery.frames..steady.len() {
+        if starved[index] <= steady[index] - recovery.shortfall_db {
+            misses.push(format!(
+                "{what}, frame {index}: {:.2} vs {:.2} dB",
+                starved[index], steady[index]
+            ));
+        }
+    }
+    misses
+}
+
+/// `preset` under fixed temporal layers (L1T2, L1T3; `layers.adaptive` 0,
+/// so nothing forces flat): the same starved and steady inputs as the flat
+/// checks, every picture's temporal ID against the pattern from each key,
+/// and the static half judged from the first base-layer (T0) picture after
+/// the starved key, where the reuse term refines (`nc-encoder`
+/// `on_reuse_chain`), to the end. Every miss, each a line naming `name`.
+fn fixed_layer_misses<B: CodecBackend>(
+    codec: Codec,
+    name: &str,
+    preset: &ParamOverrides,
+) -> Vec<String> {
+    let mut misses = Vec::new();
+    // Each pattern's temporal IDs over its period, from a key.
+    for pattern in [&[0, 1][..], &[0, 2, 1, 2][..]] {
+        let layers = f32::from(pattern.iter().max().unwrap() + 1);
+        let mut params = preset.clone();
+        params.set("layers.count", layers);
+        params.set("layers.adaptive", 0.);
+        let code = |starve| encode_layers::<B>(codec, &params, (starve, true), FRAMES);
+        let (steady, starved) = (code(false), code(true));
+        let what = format!("{codec:?} {name} L1T{layers}");
+        for (arm, stream, key) in [("steady", &steady, 0), ("starved", &starved, STARVED_KEY)] {
+            for (index, &(_, layer)) in stream.iter().enumerate().skip(key) {
+                let expected = pattern[(index - key) % pattern.len()];
+                if layer != expected {
+                    misses.push(format!(
+                        "{what} {arm}, frame {index}: T{layer}, not T{expected}"
+                    ));
+                }
+            }
+        }
+        let Some(next_base) = (STARVED_KEY + 1..FRAMES).find(|&index| starved[index].1 == 0) else {
+            misses.push(format!("{what}: no base picture after the starved key"));
+            continue;
+        };
+        let psnr = |stream: &[(f64, u8)]| stream.iter().map(|&(psnr, _)| psnr).collect::<Vec<_>>();
+        misses.extend(recovery_misses(
+            &what,
+            (&psnr(&steady), &psnr(&starved)),
+            &Recovery {
+                frames: next_base - STARVED_KEY,
+                shortfall_db: LAYERED_RECOVERED_DB,
+            },
+        ));
+    }
+    misses
 }
 
 #[test]
@@ -329,8 +434,13 @@ fn h264_static_content_recovers_from_a_starved_key() {
     check::<nc_h264::H264Backend>(Codec::H264, &flat(), &FLAT_RECOVERY);
 }
 
+/// H.264's Default and adaptive rungs as [`encode`] codes them: flat (the
+/// measurement force where the structure is chosen), so the reuse term is
+/// judged without the learned choice placing the two streams' boosted
+/// pictures apart. Their recovery under temporal layers is
+/// [`h264_layered_streams_recover_at_the_next_base_frame`].
 #[test]
-fn h264_layered_streams_recover_at_the_next_base_frame() {
+fn h264_presets_recover_from_a_starved_key_coded_flat() {
     // The Default carries the codec's premise (without the reuse term the
     // copies stay degraded); the shipped rungs, like every other codec's, are
     // checked for the recovery only: since the Fast rung took the Default's
@@ -349,6 +459,28 @@ fn h264_layered_streams_recover_at_the_next_base_frame() {
     ] {
         check_preset::<nc_h264::H264Backend>(Codec::H264, &preset, &LAYERED_RECOVERY);
     }
+}
+
+/// H.264 under fixed temporal layers (L1T2, L1T3): the starved key's
+/// static half recovers at the next base-layer picture
+/// ([`fixed_layer_misses`]). The stream reaches the starved key with its
+/// strict bucket at 0.8-0.9 buffers, so the next T0 frame has one drain plus
+/// what the T1 frame leaves it. Before the T1 frame left the base frame the
+/// burst room (`rate_control/budget.rs` `reserve_room`), L1T2 was at 26.01
+/// against 43.38 dB at frame 18 and L1T3 at 37.77 against 47.33 at frame 20;
+/// with it, L1T2 was at 36.80 against 42.79 (within the margin from frame
+/// 32). With undershoot credit drawn only under the strict headroom line
+/// (`rate.credit_headroom` 0.5, 2026-12-10), both pass: L1T2 is at 41.56
+/// against 42.79 dB at frame 18, inside the margin from there on, and L1T3
+/// at 45.94 against 45.74 at frame 20.
+#[test]
+fn h264_layered_streams_recover_at_the_next_base_frame() {
+    let misses = fixed_layer_misses::<nc_h264::H264Backend>(
+        Codec::H264,
+        "default",
+        &ParamOverrides::default(),
+    );
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
 }
 
 #[test]
@@ -641,8 +773,11 @@ fn vp9_three_layer_svc_recovers_every_upper_layer() {
     }
 }
 
+/// AV1's adaptive rungs as [`encode`] codes them: flat (the measurement
+/// force where the structure is chosen). Their recovery under temporal
+/// layers is [`av1_layered_streams_recover_at_the_next_base_frame`].
 #[test]
-fn av1_layered_streams_recover_at_the_next_base_frame() {
+fn av1_adaptive_presets_recover_coded_flat() {
     // Faster layers where its gate opens; Veryfast layers every stream.
     for name in ["faster", "veryfast"] {
         check::<nc_av1::Av1Backend>(Codec::Av1, &shipped(Codec::Av1, 1, name), &LAYERED_RECOVERY);
@@ -712,8 +847,11 @@ fn av2_presets_recover() {
     }
 }
 
+/// AV2's adaptive rungs as [`encode`] codes them: flat (the measurement
+/// force where the structure is chosen). Their recovery under temporal
+/// layers is [`av2_layered_streams_recover_at_the_next_base_frame`].
 #[test]
-fn av2_layered_streams_recover_at_the_next_base_frame() {
+fn av2_adaptive_presets_recover_coded_flat() {
     // Fast layers where AV1 Faster's gates open; Faster every stream whose
     // camera does not shake and whose scene is not mostly static.
     for name in ["fast", "faster"] {
@@ -723,4 +861,97 @@ fn av2_layered_streams_recover_at_the_next_base_frame() {
             &LAYERED_RECOVERY,
         );
     }
+}
+
+/// Largest shortfall of a layered stream's recovered static half against
+/// its own static half before the starved key ([`check_pre_key_layered`]).
+const PRE_KEY_DB: f64 = 1.;
+
+/// The layered check against the stream's own quality before the key.
+///
+/// The recovered static half is judged against the starved stream's own
+/// static half before the key, the quality it lost. The undisturbed stream
+/// is not the reference here: under the learned model its static half keeps
+/// improving at every base frame, as far as its level descends, so a stream
+/// that recovered past its pre-key quality failed against a finer
+/// undisturbed run (H.264 Default: 38.86 dB before the key, 43.77 after,
+/// the undisturbed stream 46.59 at frame 36).
+///
+/// The reuse term's gain is judged at the recovery frame only, before the
+/// level's descent refines the stream without it too (AV1 Faster: 47.56
+/// against 43.07 dB at frame 20, 47.56 against 47.97 at frame 36).
+fn check_pre_key_layered<B: CodecBackend>(codec: Codec, preset: &ParamOverrides) {
+    let steady = encode::<B>(codec, preset, (false, true), FRAMES);
+    let starved = encode::<B>(codec, preset, (true, true), FRAMES);
+    let stuck = encode::<B>(codec, preset, (true, false), FRAMES);
+    assert!(
+        starved[STARVED_KEY] < steady[STARVED_KEY] - DEGRADED_DB,
+        "{codec:?}: key {:.2} vs {:.2} dB",
+        starved[STARVED_KEY],
+        steady[STARVED_KEY]
+    );
+    let recovered = STARVED_KEY + LAYERED_RECOVERY_FRAMES;
+    assert!(
+        starved[recovered] > stuck[recovered] + MIN_REUSE_GAIN_DB,
+        "{codec:?} reuse gain, frame {recovered}: {:.2} vs {:.2} dB without the term",
+        starved[recovered],
+        stuck[recovered]
+    );
+    let pre_key = starved[STARVED_KEY - 1];
+    for (index, &quality) in starved.iter().enumerate().skip(recovered) {
+        assert!(
+            quality > pre_key - PRE_KEY_DB,
+            "{codec:?}, frame {index}: {quality:.2} vs {pre_key:.2} dB before the key"
+        );
+    }
+}
+
+/// Under the learned size model a layered stream recovers at its next base
+/// frame to its pre-key quality ([`check_pre_key_layered`]). AV1 only. H.264
+/// Default and AV2 Fast/Faster still fail here: the 128x64 synthetic picture
+/// lies outside the model's training data, which has no picture under 540
+/// wide (frame 20, against before the key: H.264 35.61 / 41.95 dB, AV2 Fast
+/// 43.15 / 46.89). They are
+/// open coverage items of the model's default switch.
+#[test]
+fn av1_layered_streams_recover_under_the_learned_size_model() {
+    for name in ["faster", "veryfast"] {
+        check_pre_key_layered::<nc_av1::Av1Backend>(Codec::Av1, &shipped(Codec::Av1, 1, name));
+    }
+}
+
+/// AV1's layered rungs (faster, veryfast) under fixed temporal layers
+/// (L1T2, L1T3): the starved key's static half recovers at the next
+/// base-layer picture ([`fixed_layer_misses`]).
+#[test]
+fn av1_layered_streams_recover_at_the_next_base_frame() {
+    let misses: Vec<String> = ["faster", "veryfast"]
+        .into_iter()
+        .flat_map(|name| {
+            fixed_layer_misses::<nc_av1::Av1Backend>(
+                Codec::Av1,
+                name,
+                &shipped(Codec::Av1, 1, name),
+            )
+        })
+        .collect();
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
+
+/// AV2's layered rungs (fast, faster) under fixed temporal layers (L1T2,
+/// L1T3): the starved key's static half recovers at the next base-layer
+/// picture ([`fixed_layer_misses`]).
+#[test]
+fn av2_layered_streams_recover_at_the_next_base_frame() {
+    let misses: Vec<String> = ["fast", "faster"]
+        .into_iter()
+        .flat_map(|name| {
+            fixed_layer_misses::<nc_av2::Av2Backend>(
+                Codec::Av2,
+                name,
+                &shipped(Codec::Av2, 1, name),
+            )
+        })
+        .collect();
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
 }

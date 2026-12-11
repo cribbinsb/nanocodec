@@ -3,7 +3,7 @@
 
 Owner, 2026-11-28: "you must only retain what is actually needed; workspaces etc must be
 cleaned up when no longer needed. Disk discipline is mandatory." Each tool cleans up its own
-workspace when it ends (aws_measure's staging, aws_cpu_ab's clips, the bench's score passes);
+workspace when it ends (aws_cpu_ab's clips, the bench's score passes);
 this is the backstop for work that ended without its cleanup, run every JANITOR_HOURS by a
 systemd user timer (`install`):
 
@@ -13,10 +13,11 @@ systemd user timer (`install`):
     (never --force), then its target under targets/;
   - stale targets: targets/<name> no entry keeps, with no live worktree of that name, unused
     and idle for TARGET_IDLE_HOURS; a worktree's in-tree target/ the same way;
-  - the shared pre-land targets (land.sh's land-shared-N): `prune_target`, each under its
+  - the shared pre-land targets (land.sh's land-tree-N): `prune_target`, each under its
     slot lock so no lander builds in it meanwhile;
-  - the tools' own caches: aws_measure's staging and kept GPU streams, aws_cpu_ab's builds,
-    clips and leftovers, and the manifest's declared-regenerable paths (retention.sweep);
+  - the tools' own caches: the local screens' scratch, aws_cpu_ab's builds, clips and
+    leftovers, the timing sessions' clip archives (timing_box.prune_clip_cache), and the
+    manifest's declared-regenerable paths (retention.sweep);
   - usage: our data's size, one line per run in USAGE_LOG; the watchdog alerts when it grew
     more than GROWTH_ALERT_GB in a day (`growth`), long before the 200 GiB floor.
 
@@ -54,11 +55,12 @@ JANITOR_HOURS = 6
 WORKTREE_IDLE_HOURS = 6
 TARGET_IDLE_HOURS = 6
 #: The shared pre-land targets (land.sh LAND_TARGET_NAME-N, LAND_SLOTS) and their locks.
-LAND_TARGET_PREFIX = "land-shared-"
-#: A pre-land target's cap: one workspace's gate, gate-test and clippy builds take ~4 GB;
+LAND_TARGET_PREFIX = "land-tree-"
+#: A pre-land target's cap: one workspace's gate (check, clippy) and gate-test (the unit
+#: tests, since 2026-12-04) builds take ~8 GB (2026-12-04: gate 4.8 GB, gate-test 3.0 GB);
 #: every other worktree's copies of the workspace crates (their paths give new hashes) and
 #: their incremental sessions are dead weight (2026-11-28: 16 GB, 15 of it incremental).
-LAND_TARGET_CAP_GB = 6.0
+LAND_TARGET_CAP_GB = 10.0
 #: Artifacts not rebuilt or used for this long go first (cargo rebuilds a missing one).
 ARTIFACT_IDLE_HOURS = 24
 #: What a cargo profile directory holds per crate build: removing any entry only makes
@@ -247,14 +249,12 @@ def sweep_tool_caches(apply: bool) -> int:
     if not apply:
         return retention.sweep(apply=False, say=say)
     import aws_cpu_ab
-    import aws_measure
+    import timing_box
     sys.path.insert(0, str(REPO / "tools" / "bench"))
     import localscreen
-    freed = aws_measure.sweep_staging() + aws_measure.prune_cloud_points()
-    freed += localscreen.sweep()  # the local screens' clips and scratch no live process holds
-    gone = aws_measure.prune_prebuilt()
-    freed += aws_cpu_ab.prune()
-    say(f"tool caches: {freed / GB:.2f} GB and {gone} kept GPU stream homes")
+    freed = localscreen.sweep()  # the local screens' clips and scratch no live process holds
+    freed += aws_cpu_ab.prune() + timing_box.prune_clip_cache()
+    say(f"tool caches: {freed / GB:.2f} GB")
     return freed + retention.sweep(apply=True, say=say)
 
 

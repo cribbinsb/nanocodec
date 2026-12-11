@@ -266,7 +266,7 @@ def test_av1_decodes_are_grain_free():
     assert "--film-grain" not in vp9
 
 
-def test_run_point_scores_the_reconstruction_and_writes_only_the_bitstream(tmp_path):
+def test_run_point_gates_the_reconstruction_and_writes_only_the_bitstream(tmp_path):
     reference = tmp_path / "clip.yuv"
     reference.write_bytes(frames(1, 2, 9))
     recon_data = tmp_path / "recon-data"
@@ -279,14 +279,13 @@ def test_run_point_scores_the_reconstruction_and_writes_only_the_bitstream(tmp_p
     command = lambda recon: [sys.executable, "-c", encoder, str(stream), recon, "bits"]
     spec = metrics.StreamSpec(reference, FMT, 2, 30, None)
     with fake_decoders(tmp_path, frames(1, 3), frames(1, 3)):
-        result = point.run_point(command, stream, Codec.H264, spec, None, [metrics.PsnrMetric(spec)])
+        result = point.run_point(command, stream, Codec.H264, spec, None)
     assert result.gate.passed
-    assert result.measurement.summary["psnr_y"] == pytest.approx((framepipe.PSNR_CAP_DB + 10 * np.log10(255 ** 2)) / 2)
     assert list(work.iterdir()) == [stream]
     other = lambda recon: command(recon)[:-1] + ["other bits"]  # not in the verified cache
     with fake_decoders(tmp_path, frames(1, 3), frames(1, 4)):
-        failed = point.run_point(other, stream, Codec.H264, spec, None, [metrics.PsnrMetric(spec)])
-    assert not failed.gate.passed and failed.measurement is None
+        failed = point.run_point(other, stream, Codec.H264, spec, None)
+    assert not failed.gate.passed
 
 
 def test_slots_bound_concurrency_and_are_all_or_nothing(monkeypatch):
@@ -392,31 +391,6 @@ def test_zero_slots_hold_nothing():
         assert slots.slots_in_use() == 0
 
 
-def test_run_point_takes_slots_before_starting_metric_processes(tmp_path, monkeypatch):
-    order = []
-
-    class Recorder:
-        cpu_threads, uses_gpu = 2, False
-
-        def start(self, processes, scratch):
-            order.append("metrics started")
-            return []
-
-        def measurement(self, processes):
-            return metrics.Measurement({})
-
-    real = slots.cpu_slots
-
-    def recording_slots(count):
-        order.append(f"slots {count}")
-        return real(count)
-    monkeypatch.setattr(point, "cpu_slots", recording_slots)
-    spec = metrics.StreamSpec(tmp_path / "clip", FMT, 0, 30, None)
-    with patch.object(point, "gate_stream"), patch.object(point, "encode_streamed", return_value=0):
-        point.run_point(lambda recon: [], tmp_path / "s", Codec.H264, spec, None, [Recorder()])
-    assert order == ["slots 3", "metrics started"]
-
-
 def test_verified_stream_skips_standard_decoders_but_still_checks_the_recon(tmp_path):
     good = md5s(frames(1, 2))
     assert gate(tmp_path, frames(1, 2), frames(1, 2), expected_hashes=good).level == "full"
@@ -462,28 +436,6 @@ def test_an_off_gate_decodes_an_anchor_once_for_its_metrics(tmp_path):
     result = gate(tmp_path, frames(1, 2), b"", standard=False, extra_sinks=[extra])
     assert result.passed and result.level == "unchecked"  # the second decoder never ran
     assert extra.frames == [frames(1), frames(2)]
-
-
-def test_levels_satisfy_the_checks_they_had():
-    from nceval.gatepolicy import PointCheck, level_satisfies
-    assert level_satisfies("unchecked", PointCheck.NONE)
-    assert not level_satisfies("unchecked", PointCheck.OWN)
-    assert level_satisfies("own-decoder", PointCheck.OWN)
-    assert not level_satisfies("own-decoder", PointCheck.STANDARD)
-    assert level_satisfies("cached-verified", PointCheck.STANDARD)
-    assert level_satisfies("", PointCheck.STANDARD)  # stored before levels: fully gated
-
-
-def test_sample_policy_picks_first_and_one_rotating_point():
-    from nceval.gatepolicy import GatePolicy, standard_decoders_needed
-    for key in ("a", "b", "c"):
-        chosen = [i for i in range(6) if standard_decoders_needed(GatePolicy.SAMPLE, key, i, 6)]
-        assert chosen[0] == 0 and len(chosen) == 2
-    rotations = {next(i for i in range(1, 6)
-                      if standard_decoders_needed(GatePolicy.SAMPLE, str(k), i, 6))
-                 for k in range(40)}
-    assert len(rotations) > 1
-    assert all(standard_decoders_needed(GatePolicy.FULL, "a", i, 6) for i in range(6))
 
 
 QUEUE_WAIT_SECONDS = 30

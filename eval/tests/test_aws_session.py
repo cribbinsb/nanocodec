@@ -121,23 +121,6 @@ def test_the_fallback_ladder_follows_the_type_asked_for():
     assert aws_session.fallbacks_after("c7i.4xlarge") == aws_session.THROUGHPUT_X86_TYPES
 
 
-def test_a_scoring_root_volume_holds_its_upload(tmp_path):
-    """2026-11-20: a 24 GB root took a whole held-out set's ~17 GB of streams, then dpkg
-    ran out of space (exit 100)."""
-    import aws_heldout_chart as heldout
-    data = tmp_path / "streams"
-    data.mkdir()
-    (data / "a.ivf").write_bytes(b"x" * 3000)
-    stage = tmp_path / "stage"
-    stage.mkdir()
-    (stage / "streams").symlink_to(data)  # a linked directory is uploaded too (tar -h)
-    (stage / "repo.tar").write_bytes(b"y" * 1000)
-    assert heldout.staged_bytes(stage) == 4000
-    gib = 1 << 30
-    assert heldout.root_gb(17 * gib) == heldout.ROOT_SYSTEM_GB + 22  # 17 x 1.25, up
-    assert heldout.root_gb(0) == heldout.ROOT_SYSTEM_GB
-
-
 class QuotaEc2(FakeEc2):
     """Spot instances in use: (type, vCPUs, Purpose) per describe call, in turn."""
 
@@ -348,7 +331,6 @@ def test_a_spot_notice_pulls_at_once_and_once(monkeypatch, tmp_path):
     with made.pulling("r", tmp_path, ".m", every_s=3600):
         time.sleep(0.2)
     assert len(pulls) == 2  # the notice's pull and the last one, no periodic pull
-
 
 
 class LocalBox:

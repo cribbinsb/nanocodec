@@ -46,6 +46,7 @@ from ..framepipe import PSNR_CAP_DB
 from ..metrics import xpsnr_measurement
 from .conditions import CONDITIONS, JVET_CTC_QPS, Condition, Scale
 from .sequences import HEADLINE_TIERS, Tier, by_name
+from .worker import current_result, result_files
 
 PEAK_SQUARED = 255.0 ** 2
 #: AOM CTC v8 §5.5 and §2.2.3 weights.
@@ -121,13 +122,13 @@ def xpsnr_of(record: dict) -> dict[str, float]:
     return {"XPSNR-YUV": xpsnr_measurement(capped)["xpsnr_yuv"]}
 
 
-def load_points(results: list[Path]) -> list[Point]:
-    """Every result record under the given directories (one per launch)."""
+def load_points(results: list[Path], archived: bool = False) -> list[Point]:
+    """Every result record under the given directories (one per launch), each of the current
+    scoring protocol (worker.current_result), or with `archived` any record (a historical
+    table's results from before 2026-12-09)."""
     points = []
-    for path in sorted(p for directory in results for p in directory.rglob("*.json")):
-        if path.name.endswith(".vmaf.json"):
-            continue
-        record = json.loads(path.read_text())
+    for path in sorted(p for directory in results for p in result_files(directory)):
+        record = json.loads(path.read_text()) if archived else current_result(path)
         condition, sequence, encoder, label = record["id"].split("/")
         kind = "cbr" if label.startswith("cbr") else "qp"
         points.append(Point(condition, sequence, encoder, kind, int(label.lstrip("cbrq")),
@@ -289,10 +290,10 @@ def sources(results: list[Path]) -> list[dict]:
     return [records[name] for name in sorted(records)]
 
 
-def report(results: list[Path], out: Path) -> dict:
+def report(results: list[Path], out: Path, archived: bool = False) -> dict:
     """Write points.csv, bd.csv, streams.csv and sources.json under `out`; return the
-    summaries for the page."""
-    points = load_points(results)
+    summaries for the page (`archived`: load_points)."""
+    points = load_points(results, archived)
     curves = Curves(points)
     out.mkdir(parents=True, exist_ok=True)
     write_csv(out / "points.csv", point_rows(points))

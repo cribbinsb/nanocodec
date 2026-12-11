@@ -10,8 +10,6 @@ homepage.workspace = true
 documentation = "https://docs.rs/nanocodec-encoder"
 keywords.workspace = true
 categories.workspace = true
-# Tuning candidates are harness inputs, not built in.
-exclude = ["presets/candidates/"]
 
 [lib]
 name = "nc_encoder"
@@ -21,6 +19,11 @@ nc-common.workspace = true
 nc-dsp.workspace = true
 nc-analysis.workspace = true
 nc-rtp.workspace = true
+
+[dev-dependencies]
+# The unit tests build analysis results without an analyzer, and `aq.rs`
+# needs a second frame's analysis without an encoder (`SourceChain`).
+nc-analysis = { workspace = true, features = ["test-fixtures", "source-chain"] }
 
 [lints]
 workspace = true

@@ -8,7 +8,6 @@ use crate::inter;
 use crate::intra::LumaIntra;
 use crate::modeinfo::Av1Mv;
 use crate::predict::dc_value;
-use crate::transform::TxSize;
 use crate::warp_samples::WarpModel;
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::BlockSize;
@@ -346,8 +345,6 @@ impl Av1Backend {
         recon: &mut Picture,
     ) -> PlaneResidual {
         self.predict_plane(block, plane, prediction, recon);
-        let shift = u8::from(plane != PlaneIndex::Y);
-        let tx = TxSize::from_log2(block.log2_size() - shift).expect("supported transform size");
-        PlaneResidual::uncoded(tx)
+        PlaneResidual::uncoded_plane(block, plane)
     }
 }

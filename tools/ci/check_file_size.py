@@ -32,6 +32,8 @@ LIMIT = 1500
 # listings, not the design.
 GENERATED = {
     "crates/nc-av1/src/tables/generated.rs": "libaom tables, tools/codegen/gen_av1_tables.py",
+    "crates/nc-encoder/src/rate_control/default_controller/structure_model_weights.rs":
+        "learned structure choice trees, eval/learned/structure_train.py",
     "crates/nc-av2/src/cdf_defaults.rs": "AVM CDF defaults, tools/codegen/check_av2_cdf_models.py",
     "crates/nc-av2/src/general/cdfs/defaults.rs": "AVM CDF defaults, tools/codegen/gen_av2_general_cdfs.py",
     "crates/nc-av2/src/general/cdfs.rs": "AVM CDF models, tools/codegen/gen_av2_general_cdfs.py",
@@ -44,7 +46,6 @@ GENERATED = {
 
 # Offenders at the time the check was added (2026-12-01), non-test lines. Shrink only.
 ALLOWLIST = {
-    "crates/nc-analysis/src/motion.rs": 1526,
 }
 
 CFG_TEST = re.compile(r"^\s*#\[cfg\(test\)\]\s*$")
@@ -53,13 +54,18 @@ ATTRIBUTE = re.compile(r"^\s*#!?\[")
 
 
 def code_lines(path: Path) -> int:
-    """Lines of `path` outside `#[cfg(test)] mod name { ... }` blocks.
+    """How many lines of `path` lie outside `#[cfg(test)] mod name { ... }` blocks."""
+    return sum(1 for _ in non_test_lines(path))
+
+
+def non_test_lines(path: Path):
+    """(line number, text) of each line of `path` outside `#[cfg(test)] mod name { ... }`
+    blocks (also used by check_uniform_settings.py).
 
     rustfmt puts a module's closing brace alone on a line at the `mod` line's
     indentation, so that line ends the block without parsing Rust.
     """
     lines = path.read_text().splitlines()
-    count = 0
     i = 0
     while i < len(lines):
         if CFG_TEST.match(lines[i]):
@@ -74,9 +80,8 @@ def code_lines(path: Path) -> int:
                     k += 1
                 i = k + 1
                 continue
-        count += 1
+        yield i + 1, lines[i]
         i += 1
-    return count
 
 
 def sizes(repo: Path) -> dict[str, int]:

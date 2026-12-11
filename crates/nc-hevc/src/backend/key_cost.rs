@@ -13,7 +13,7 @@
 //! candidate-list code. This is the HEVC form of the AV1 backend's leaf
 //! cost (SVT-AV1's I-frame "light PD0 with a transform").
 
-use nc_common::{PlaneIndex, PlaneView, Source, SourcePlane};
+use nc_common::{PlaneIndex, PlaneView, Source};
 use nc_dsp::{BlockSize, HevcTransform};
 use nc_encoder::{Block, PsyRd, ac_magnitude};
 
@@ -26,9 +26,6 @@ use crate::scan::{ScanKind, coded_sub_blocks};
 /// The forward transform's coefficients are `2^(7 − log2 n)` times the
 /// orthonormal ones (HM scaling, 8-bit: `15 − BitDepth − log2 n`).
 const FORWARD_GAIN_LOG2: u32 = 7;
-/// Sample value of a prediction with no available neighbour (8-bit
-/// `1 << (BitDepth − 1)`, §8.4.4.2.2).
-const MID_SAMPLE: u32 = 128;
 /// Raster index of the DC coefficient.
 const DC_INDEX: usize = 0;
 /// The texture-energy term's sample tiles (`nc_encoder::PsyRd::view_penalty`):
@@ -61,7 +58,8 @@ impl HevcBackend {
     fn dc_luma_cost(&self, source: &Source<'_>, (x, y, n): (usize, usize, usize)) -> (u64, f32) {
         let src_plane = source.plane(PlaneIndex::Y);
         let src = src_plane.block(x, y, n, n);
-        let dc = source_dc(src_plane, x, y, n);
+        // The DC value (§8.4.4.2.5) from the source neighbours.
+        let dc = nc_dsp::intra_prediction::source_dc_value(src_plane, x, y, n);
         let flat = [dc; crate::transform::MAX_COEFFS];
         let pred = PlaneView::new(&flat, n, n, n).expect("flat prediction");
         self.luma_transform_cost(&src, &pred, predict::DC)
@@ -222,32 +220,6 @@ pub(super) struct LumaCost {
     /// The texture-energy penalty (`PsyRd`), in sample SSE units; 0 while
     /// the term is off.
     pub texture: f32,
-}
-
-/// The DC value (§8.4.4.2.5) of the `n`-square block at `(x, y)` predicted
-/// from its source neighbours: the mean of the row above and the column to
-/// the left, either side alone where the other is outside the picture, or
-/// mid-grey at the picture's corner.
-fn source_dc(plane: &SourcePlane<'_>, x: usize, y: usize, side: usize) -> u8 {
-    let above = (y > 0).then(|| {
-        plane.block(x, y - 1, side, 1).row(0)[..side]
-            .iter()
-            .map(|&s| u32::from(s))
-            .sum::<u32>()
-    });
-    let left = (x > 0).then(|| {
-        let column = plane.block(x - 1, y, 1, side);
-        (0..side)
-            .map(|row| u32::from(column.row(row)[0]))
-            .sum::<u32>()
-    });
-    let count = side as u32;
-    let dc = match (above, left) {
-        (Some(above), Some(left)) => (above + left + count) / (2 * count),
-        (Some(sum), None) | (None, Some(sum)) => (sum + count / 2) / count,
-        (None, None) => MID_SAMPLE,
-    };
-    dc as u8
 }
 
 #[cfg(test)]

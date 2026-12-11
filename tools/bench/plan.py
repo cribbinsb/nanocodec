@@ -60,9 +60,11 @@ OURS_CONTAINER = {"h264": "annexb264", "hevc": "annexb265", "vvc": "annexb266", 
 #: (ours), and the 0-63 quantizer of SVT-AV1, libaom and libvpx.
 #: Fixed QP: the six base quantizers of each scale (section 4, `nceval.ctc.conditions.POINTS`).
 Q63_TOOLS = ("SvtAv1EncApp", "svc_encoder_rtc", "aomenc", "vpxenc")
-#: Every stream is decoded for scoring by its codec's standard decoder, ours included (section 6).
-STANDARD_DECODER = {"h264": "ffmpeg", "hevc": "ffmpeg", "vvc": "ffmpeg", "av1": "ffmpeg",
-                    "vp9": "ffmpeg", "av2": "avmdec"}
+#: The standard decoder of a stream's codec (score.STANDARD_DECODERS): the scorer decodes every
+#: stream with ours and uses this one only for a stream ours refuses (owner, 2026-12-10: never
+#: ffmpeg).
+STANDARD_DECODER = {"h264": "ldecod", "hevc": "TAppDecoder", "vvc": "vvdecapp", "av1": "dav1d",
+                    "vp9": "vpxdec", "av2": "avmdec"}
 SEALED_LOG = REPO / "docs" / "results" / "sealed-log.md"
 #: BP-3.4 (owner): the anchor, x264 medium and its per-metric twins, also codes points past
 #: each end of the ladder, so every other family's curve lies inside its quality range and BD
@@ -126,9 +128,13 @@ def anchor_points(clip: dict, rungs: list[int], mode: str,
 
 def clip_frames(clip: dict, short: int, long: int | None) -> tuple[int, list[int]]:
     """(frames to code, windows served): the long window when the clip's source allows it
-    (`frames_available`), else the short one; the short window is always served."""
-    if long and clip.get("frames_available", 0) >= long:
+    (`frames_available`), else the short one; the short window is always served. A clip shorter
+    than the short window is coded whole, one window (the AOM-CTC clips' 130 frames)."""
+    available = clip.get("frames_available", 0)
+    if long and available >= long:
         return long, [short, long]
+    if 0 < available < short:
+        return available, [available]
     return short, [short]
 
 

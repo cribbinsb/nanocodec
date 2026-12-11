@@ -92,7 +92,13 @@ impl VvcBackend {
         (luma, chosen): (u8, u8),
     ) -> u8 {
         let max_side = 1 << self.tools.max_tb_log2();
-        if !self.tools.cclm || block.width().max(block.height()) > max_side {
+        // Under intra refresh a CU whose top reference row runs into the
+        // dirty region keeps DC chroma (`block_mode`): `LM_TOP` reads the
+        // above-right samples there too (H.266 §8.4.5.2.14).
+        if !self.tools.cclm
+            || block.width().max(block.height()) > max_side
+            || self.reads_dirty_above_right(block)
+        {
             return chosen;
         }
         let quantizers = self.quantizers();
@@ -151,12 +157,9 @@ impl VvcBackend {
         // (H.266 §8.4.5.2.8), dirty past the intra range's right edge; DC
         // reads only the top row over the CU's width and the left column
         // (§8.4.5.2.12). Such CUs code DC, chroma derived from it, unsplit.
-        let dirty_above_right = self
-            .refresh
-            .as_ref()
-            .is_some_and(|w| w.reads_dirty_above_right(block));
+        let dirty_above_right = self.reads_dirty_above_right(block);
         let luma = (decided == PredictionMode::IntraDc && !dirty_above_right)
-            .then(|| self.luma_direction(block, fallback.is_some(), source, reconstruction))
+            .then(|| self.luma_direction(block, source, reconstruction))
             .flatten();
         let mode = match self.inter_fallback(block, fallback, luma, source, reference) {
             Some(mv) => PredictionMode::Inter(mv),
@@ -172,27 +175,29 @@ impl VvcBackend {
         (mode, directions)
     }
 
+    /// Whether intra CU `block` lies on the intra-refresh range's right
+    /// edge, where reference rows reaching past its width read the dirty
+    /// region (`nc_encoder::RefreshWindow::reads_dirty_above_right`).
+    fn reads_dirty_above_right(&self, block: &Block) -> bool {
+        self.refresh
+            .as_ref()
+            .is_some_and(|w| w.reads_dirty_above_right(block))
+    }
+
     /// The best whole-CU luma direction of intra leaf `block`, its cost and
     /// the runner-up (`intra::choose`), or `None` where the search is DC
     /// only (DC, chroma derived from it).
     fn luma_direction(
         &mut self,
         block: &Block,
-        estimated: bool,
         source: &Source<'_>,
         reconstruction: &Picture,
     ) -> Option<crate::intra::LumaChoice> {
         let search = if self.inter && !self.cu_trial.full_intra() {
-            self.inter_intra_search.search(
-                block,
-                (self.geometry.coded_width, self.geometry.ctu_size()),
-                estimated,
-            )
+            self.inter_intra_search
+                .search(block, (self.geometry.coded_width, self.geometry.ctu_size()))
         } else if let Some(modes) = self.inherited_modes(block) {
-            crate::intra::DirectionSearch::Inherited {
-                modes,
-                rd_candidates: self.shape_modes.1,
-            }
+            crate::intra::DirectionSearch::Inherited(modes)
         } else {
             self.key_intra_search
         };
@@ -211,7 +216,7 @@ impl VvcBackend {
             )
         });
         if let Some(choice) = &choice
-            && self.shape_modes.0.max(self.split_modes) > 0
+            && self.shape_modes.max(self.split_modes) > 0
             && !self.inter
             && block.is_square()
             && let Some(slot) = block
@@ -240,7 +245,7 @@ impl VvcBackend {
         let count = if block.is_square() {
             self.split_modes
         } else {
-            self.shape_modes.0
+            self.shape_modes
         };
         if self.inter || count == 0 {
             return None;

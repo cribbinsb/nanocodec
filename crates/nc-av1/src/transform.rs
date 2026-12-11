@@ -382,6 +382,7 @@ fn round_shift(value: i32, shift: u32) -> i32 {
 mod tests {
     use super::*;
     use nc_common::Plane;
+    use nc_common::detmath::DetMath;
     use nc_dsp::{AV1_LOW8_MAX_EOB as LOW8_MAX_EOB, AV1_LOW16_MAX_EOB as LOW16_MAX_EOB};
 
     /// The backend's zero-residual limits assume coefficients are 8 times
@@ -416,7 +417,7 @@ mod tests {
                 let residual = vec![value; n * n];
                 let mut coefficients = vec![0; tx.coded_size() * tx.coded_size()];
                 forward_dct(&dsp, tx, &residual, n, &mut coefficients);
-                let energy = (n * n) as f64 * f64::from(value).powi(2);
+                let energy = (n * n) as f64 * f64::from(value).det_powi(2);
                 let ideal_dc = ((8 * n) >> tx.dequant_shift()) as i32 * i32::from(value);
                 let ideal = i16::try_from(ideal_dc).unwrap();
                 assert_eq!(coefficient_gain(&dsp, tx, &[ideal], &[ideal]), energy);

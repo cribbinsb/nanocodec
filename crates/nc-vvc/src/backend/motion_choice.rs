@@ -88,6 +88,13 @@ impl VvcBackend {
         reference: &Picture,
     ) -> Motion {
         let vector = Motion::Vector(mv);
+        // Under intra refresh the engine's vector stands: it is the one
+        // checked against the refresh window (`RefreshWindow::allows_area`);
+        // the alternatives here (off-grid merge averages, affine models,
+        // coarser AMVR vectors) are not, and could read the dirty region.
+        if self.refresh.is_some() {
+            return vector;
+        }
         let affine = self.tools.affine.enabled();
         // Without affine motion, only pairwise averages leave the grid, and
         // only those near the vector are tried: a far average rarely beats

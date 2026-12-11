@@ -2,41 +2,100 @@
 //! (configuration, frame and macroblock calls, row filtering, frame end), each
 //! delegating to the coding modules beside this one.
 
-use super::inter::{SkipPrediction, inter_mv_bits};
+use super::inter::inter_mv_bits;
 use super::residual::H264Trellis;
 use super::stress::RandomSyntax;
 use super::{
     DEFAULT_PARAMS, ExactLuma, H264Backend, INTER_16X16_OVERHEAD_BITS, INTRA_16X16_BITS,
     INTRA_ESTIMATE_LOG2, LightTuning, MB_LOG2, MB_SIZE, NAL_REF_IDC_SHIFT, NAL_SEI,
-    NAL_TYPE_IDR_SLICE, NAL_TYPE_NON_IDR_SLICE, PredictedVectors, QP_MAX, RATE_MODEL, SKIP_BITS,
-    frame_weights,
+    NAL_TYPE_IDR_SLICE, NAL_TYPE_NON_IDR_SLICE, PredictedVectors, QP_MAX, SKIP_BITS, frame_weights,
 };
 use crate::cabac::{BinCosts, CabacEncoder, SliceKind};
 use crate::cavlc::{CavlcEncoder, CavlcScratch};
-use crate::chroma_offsets::pps_id;
+use crate::chroma_offsets::{ChromaOffsets, pps_id};
 use crate::deblock::{DeblockControl, Deblocking, deblock_mb_row};
-use crate::macroblock::{
-    MbQuantizers, Prediction, Residual, ResidualKind, write_prediction, write_prediction_views,
-};
+use crate::macroblock::{MbQuantizers, Prediction, Residual, ResidualKind};
 use crate::mbqp::QpTracker;
 use crate::mc::McKernels;
 use crate::params::{Entropy, StreamParams, idr_slice_header, p_slice_header};
 use crate::references::{NAL_REF_IDC_IDR, ReferenceTracker};
-use crate::skip_pred::NeighbourSads;
 use crate::syntax::{CodedMb, write_skip_run};
 use crate::{H264Params, deblock};
 use core::cell::Cell;
 use nc_common::nal::{SEI_USER_DATA_UNREGISTERED, sei_rbsp, write_nal_unit};
-use nc_common::{BitWriter, Picture, PlaneIndex};
+use nc_common::{BitWriter, Picture};
 use nc_dsp::Dsp;
+use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, DecisionParams, EncoderConfig, FramePlan,
-    FrameType, Mv, PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, RowFilter,
-    StaticSkipTest, long_term_slot, reference_slots, uses_long_term_slot,
+    FrameType, KeptInter, KeptLeaf, Mv, PredictionMode, QuantParams, ReferenceChoice, RowFilter,
+    long_term_slot, reference_slots, uses_long_term_slot,
 };
 
 impl CodecBackend for H264Backend {
+    const CONTEXT_CHAIN: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "no entropy-context chain: CABAC and CAVLC restart in every slice (H.264 §9.3.1), so there is no context to carry between pictures",
+    );
+    const NODE_TRIALS: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "not implemented: macroblocks have no partition syntax to try (the planner's sub-macroblock shapes are coded as planned)",
+    );
+    // H.264 here codes one spatial layer.
+    fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {
+        0
+    }
+
     type LeafChoices = ();
+
+    const COMPOUND: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "the subset codes P slices only: no B-slice bi-prediction (H.264 §7.4.3 slice_type)",
+    );
+    const PRIMARY_PAIR: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "the subset codes P slices only: no B-slice bi-prediction (H.264 §7.4.3 slice_type)",
+    );
+    /// The macroblock records (`mbs`) answer `coded_zero_copy`.
+    const CODED_COPIES: nc_encoder::Support = nc_encoder::Support::Provided;
+    const RECTANGULAR_LEAVES: nc_encoder::Support = nc_encoder::Support::Unsupported(
+        "16x8 and 8x16 macroblock partitions are coded through sub_block_motion, not as engine leaves (H.264 §7.4.5 mb_type)",
+    );
+
+    // Answers that are this codec's syntax facts (no trait defaults:
+    // codec-hook-inventory-2026-12-04.md).
+    /// Vector reach: the level's limit (Table A-1) is refused per vector through `mode_bits`; the syntax itself codes the engine's range.
+    const VECTOR_REACH: usize = nc_encoder::ENGINE_VECTOR_REACH;
+    /// Any offset per macroblock (`mb_qp_delta`, H.264 §7.4.5).
+    const BLOCK_QP_OFFSETS: usize = usize::MAX;
+    /// `mb_qp_delta` is coded in every coded macroblock whether or not it is 0 (H.264 §7.3.5): nothing to enable.
+    fn set_block_qp(&mut self, _enabled: bool) {}
+    /// Any offset is coded as asked (`mb_qp_delta`, H.264 §7.4.5).
+    fn block_qp_offset(&mut self, requested: i16) -> i16 {
+        requested
+    }
+    /// Deblocking modifies at most 3 samples across an edge (H.264 §8.7).
+    fn loop_filter_reach(&self) -> usize {
+        nc_encoder::DEFAULT_LOOP_FILTER_REACH
+    }
+    /// Coding a macroblock reads only the neighbours intra prediction reads.
+    fn source_reach(&self) -> nc_encoder::SourceReach {
+        nc_encoder::SourceReach::DEFAULT
+    }
+    /// Every leaf size up to the macroblock has a transform.
+    fn max_leaf_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// The 8x8 and 4x4 transforms code every frequency of a macroblock's residual.
+    fn full_spectrum_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+    /// `P_Skip` and its predicted vector take every engine skip (random syntax keeps it legal).
+    fn takes_static_skips(&self) -> bool {
+        true
+    }
+    /// The QP scale: the step doubles every 6 QP (H.264 §8.5.12.1).
+    fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
+        nc_encoder::qp_quantizer_step(quantizer)
+    }
+    /// One predicted vector (H.264 §8.4.1.3): no further seeds.
+    fn mv_seeds(&mut self, _block: &nc_encoder::Block, _out: &mut Vec<nc_encoder::Mv>) {}
 
     // The second reference is a long-term frame (`references.rs`), named by
     // its long-term index whatever its age; a held one is marked again within
@@ -58,6 +117,11 @@ impl CodecBackend for H264Backend {
     // temporal direct).
     const INTRA_REFRESH: bool = true;
 
+    /// A sweep's first frame carries its own recovery-point SEI.
+    fn intra_refresh_can_start(&self) -> bool {
+        true
+    }
+
     // λ past QP 51 also widens the zero-residual bounds and prunes residual
     // (`quantizers_at`, `residual_rd_multiplier`). CBR 150 f, headroom 2
     // octaves: crowd_mot20_06 233 kbps 432 -> 242, pan_jaad_0117 200 kbps
@@ -67,17 +131,42 @@ impl CodecBackend for H264Backend {
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
 
     /// Every `h264.*` heuristic is re-read per frame (`set_frame_params`),
-    /// so disposable frames can run cheaper ones (`nonbase.h264.*`).
-    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
-
-    /// The chroma QP offsets are PPS syntax; the scaling lists SPS syntax.
-    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[
-        "h264.chroma_qp_offset",
-        "h264.chroma_qp_offset_coarse",
-        "h264.chroma_qp_offset_coarse_start",
-        "h264.chroma_qp_offset_coarse_end",
-        "h264.cavlc",
-        "h264.scaling_list",
+    /// so disposable frames can run cheaper ones (`nonbase.h264.*`); the
+    /// deblocking settings are slice-header syntax. Not listed: the chroma
+    /// QP offset and the entropy coder (PPS syntax) and the scaling lists
+    /// (SPS syntax).
+    const FRAME_PARAMS: &'static [&'static str] = &[
+        "h264.keyframe_qp_offset",
+        "h264.intra4x4_gate_satd",
+        "h264.split_gate_satd",
+        "h264.split_gate_lambda",
+        "h264.split_uniform_qpel",
+        "h264.split_refine_steps",
+        "h264.partition_search",
+        "h264.subpel_skip_variance",
+        "h264.exact_ranking",
+        "h264.inter_zero_luma_scale",
+        "h264.inter_zero_chroma_scale",
+        "h264.inter_rounding_divisor",
+        "h264.eliminate_luma_8x8",
+        "h264.eliminate_luma_mb",
+        "h264.eliminate_chroma_ac",
+        "h264.residual_rd_lambda",
+        "h264.transform_size_rd",
+        "h264.intra_rd",
+        "h264.intra_rd_candidates",
+        "h264.intra4x4_all_modes",
+        "h264.intra8x8",
+        "h264.intra8x8_gate_satd",
+        "h264.intra8x8_all_modes",
+        "h264.intra8x8_rd_candidates",
+        "h264.trellis_i8x8",
+        "h264.trellis_intra_lambda_ratio",
+        "h264.trellis_intra_final",
+        "h264.deblock_inter",
+        "h264.deblock_alpha_offset",
+        "h264.deblock_beta_offset",
+        "h264.final_chroma",
     ];
 
     /// Read per macroblock ([`H264Params::with_macroblock_settings`]).
@@ -86,15 +175,17 @@ impl CodecBackend for H264Backend {
     /// The shared decision values of the same joint-search set as the
     /// `H264Params` defaults (measured together; validated for H.264 only).
     // The fixed-QP profile (`--qp`): a coarser odd-position leaf (+2), the
-    // gentler cadence (scale 1, not the CBR Default's 1.4), base frames at
+    // gentler cadence (the engine's boosts unscaled, not the CBR Default's
+    // 1.4x: base 3, start-up 4), base frames at
     // 0.8 λ, and the key 8 QP finer than the P frames (6). Fixed QP, matched
     // QP (nceval.fixedqp, 14-16 pool clips): draw fixedqp-2026-11-14 J -1.9%
     // [-2.9, -0.8], draw fixedqp-2026-11-14-second -2.9% [-4.6, -1.6]; each
     // alone -0.4..-1.7%. docs/analysis/fixed-qp-gap-2026-11-14.md
     // "fixed-QP profile". The Fast presets pin it off.
     const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[
+        ("rate.cadence_base_boost", 3.0),
+        ("rate.cadence_startup_base_boost", 4.0),
         ("rate.cadence_leaf_penalty", 2.0),
-        ("rate.cadence_scale", 1.0),
         ("decision.base_lambda_scale", 0.8),
         ("h264.keyframe_qp_offset", 8.0),
     ];
@@ -154,7 +245,9 @@ impl CodecBackend for H264Backend {
             satd_lambda,
             lambda_scale: 1.0,
             mb_qp: qp,
-            chroma_offsets: tuning.chroma_offsets(&config.params),
+            // The QP-dependent offsets of the engine chroma policy, one PPS each;
+            // `None` keeps the single PPS of `h264.chroma_qp_offset`.
+            chroma_offsets: ChromaPolicy::from_params(&config.params).map(ChromaOffsets::policy),
             chroma_offset,
             quantizer_cache: vec![None; QP_MAX as usize + 1],
             qp_tracker: QpTracker::new(qp),
@@ -184,15 +277,13 @@ impl CodecBackend for H264Backend {
             access_unit: Vec::new(),
             encoder_info: None,
             sub_vectors: None,
-            split_forced: false,
             predicted: Cell::new(None),
             residual: Box::new(Residual::empty(ResidualKind::Inter)),
             alt_residual: None,
             static_skip: None,
+            last_coded: None,
             static_pred: Box::new(Prediction::ZERO),
-            neighbour_sads: NeighbourSads::default(),
             mb_pred: None,
-            rd_pred: None,
             final_pred: None,
             screened_intra: None,
             exact_luma: Cell::new(None),
@@ -249,11 +340,13 @@ impl CodecBackend for H264Backend {
         }
     }
 
+    /// The slice data's writer by the stream's entropy coder: in CAVLC
+    /// streams the CABAC encoder is kept too, but only prices decisions and
+    /// writes nothing (it reported 0 bits for CAVLC slices until 2026-12-11).
     fn coded_bits(&mut self) -> Option<f64> {
-        match (self.cabac.as_ref(), self.cavlc.as_ref()) {
-            (Some(cabac), _) => Some(cabac.coded_bits()),
-            (None, Some(cavlc)) => Some(cavlc.coded_bits()),
-            (None, None) => None,
+        match self.tuning.entropy() {
+            Entropy::Cavlc => self.cavlc.as_ref().map(CavlcEncoder::coded_bits),
+            Entropy::Cabac => self.cabac.as_ref().map(CabacEncoder::coded_bits),
         }
     }
 
@@ -275,7 +368,7 @@ impl CodecBackend for H264Backend {
     }
 
     fn rate_model(&self) -> nc_encoder::RateModel {
-        RATE_MODEL
+        super::RATE_MODEL
     }
 
     fn supports_inter(&self) -> bool {
@@ -323,12 +416,7 @@ impl CodecBackend for H264Backend {
     /// below 10 per sample gains H.264 nothing measurable on the quick clips
     /// and costs 6 M instructions/frame.
     fn subpel_skip_variance(&self) -> f32 {
-        let fixed = self.tuning.subpel_skip_variance;
-        if self.tuning.subpel_skip_lambda > 0.0 {
-            fixed.min(self.tuning.subpel_skip_lambda * self.rd_lambda)
-        } else {
-            fixed
-        }
+        self.tuning.subpel_skip_variance
     }
 
     fn luma_filter(&self) -> Option<nc_dsp::Filter> {
@@ -373,47 +461,76 @@ impl CodecBackend for H264Backend {
         f32::from(self.qp) / QP_MAX as f32
     }
 
+    /// Nothing to weigh: the engine's leaf is the macroblock, the
+    /// superblock itself (`min_block_log2` = `superblock_log2`), so the
+    /// planner never splits on H.264; its 8x8 partitions come through
+    /// `sub_block_motion`, priced by the macroblock's own mode decision.
+    fn planner_leaf_bits(&self) -> f32 {
+        0.0
+    }
+
+    /// No key partition to plan: the macroblock is the only leaf
+    /// (`min_block_log2` = `superblock_log2`), so `planner.intra_plan`
+    /// chooses nothing on H.264; `Intra_16x16`, `Intra_8x8` and `Intra_4x4`
+    /// are chosen inside the macroblock (§7.3.5).
+    fn supports_intra_leaf_cost(&self) -> bool {
+        false
+    }
+
+    /// Never asked ([`Self::supports_intra_leaf_cost`] is false).
+    fn intra_leaf_cost(&mut self, _source: &nc_common::Source<'_>, _block: &Block) -> Option<f32> {
+        None
+    }
+
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
         let predicted = self.predicted_vectors(block);
         out.extend(predicted.skip);
         out.push(predicted.mvp);
     }
 
-    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        self.skip_mv_of(block)
+    /// Both predicted vectors from one read of the neighbours.
+    fn ranking_vectors(&mut self, block: &Block, out: &mut Vec<Mv>) -> Option<Mv> {
+        let predicted = self.predicted_vectors(block);
+        out.extend(predicted.skip);
+        out.push(predicted.mvp);
+        predicted.skip
     }
 
-    // Inline hint: once the engine's leaf walk grew (rectangular leaves),
-    // LLVM stopped inlining this into the static-skip test of
-    // `decide_inter_leaf`. Without the hint H.264 Fast costs 0.1% more
-    // x86 instructions and 0.3-0.7% more Jetson cycles (crowd and bodycam
-    // 720p, 60 frames).
-    #[inline]
-    fn try_static_skip(
+    /// `P_Skip`'s vector is predicted from the neighbours (§8.4.1.1), so
+    /// it is the one vector the skip test can be asked at. Right of a
+    /// zero-vector `P_Skip` still to be written (`after_run`) it is zero:
+    /// neighbour A is available with reference 0 and a zero vector. `None`
+    /// where the selected reference does not allow `P_Skip`.
+    fn skip_vector(&mut self, block: &Block, after_run: usize) -> Option<Mv> {
+        if after_run > 0 {
+            return self.usable_skip(Mv::ZERO);
+        }
+        self.usable_skip(self.static_skip_mv(block))
+    }
+
+    /// The macroblock's prediction at `mv` (§8.4.2.2), as `P_Skip` at
+    /// that vector reconstructs it.
+    fn predict_at(
         &mut self,
         block: &Block,
-        source: &nc_common::Source<'_>,
+        mv: Mv,
         reference: &Picture,
+        planes: nc_encoder::SkipPlanes,
         recon: &mut Picture,
-        test: StaticSkipTest,
-    ) -> Option<Mv> {
-        let forced = test.within_noise || test.repeat;
-        if !forced && test.limits.is_none() {
-            return None;
+    ) -> bool {
+        self.predict_skip_planes(block, mv, reference, planes, recon)
+    }
+
+    /// The skip syntax is `P_Skip` (§7.3.5, `mb_skip_flag` / `mb_skip_run`),
+    /// which carries no vector: only a block whose predicted skip vector
+    /// is `mv` is armed. The next `encode_block` writes it and nothing
+    /// else; the engine's skip test wrote its reconstruction.
+    fn arm_skip(&mut self, block: &Block, mv: Mv) -> bool {
+        let armed = self.skip_vector(block, 0) == Some(mv);
+        if armed {
+            self.static_skip = Some(Self::mb_index(block));
         }
-        let pos = (block.x, block.y);
-        let skip = self.static_skip_mv(block);
-        let prediction = self.static_skip_holds(pos, skip, (source, reference), test)?;
-        match prediction {
-            SkipPrediction::Reference(luma, chroma) => {
-                write_prediction_views(recon, pos, &luma, &chroma);
-            }
-            SkipPrediction::Interpolated => {
-                write_prediction(recon, &self.static_pred, pos.0, pos.1);
-            }
-        }
-        self.static_skip = Some(Self::mb_index(block));
-        Some(skip)
+        armed
     }
 
     fn dead_zones(&self) -> Option<[f32; 2]> {
@@ -426,47 +543,12 @@ impl CodecBackend for H264Backend {
         Some(self.quantizers.inter_zero_limits())
     }
 
-    /// Skip runs need the neighbour SAD screen off (`h264.skip_pred_sad`):
-    /// it records each tested macroblock's SAD, which a run's members,
-    /// tested without side effects, would leave out.
+    /// Skip runs, except under random decisions: one skip symbol per
+    /// macroblock (CABAC `mb_skip_flag` with the neighbours' contexts,
+    /// §9.3.3.1.1.1; CAVLC `mb_skip_run`, §7.3.4) is what makes a run
+    /// cheaper to write than its members.
     fn codes_skip_runs(&self) -> bool {
-        self.tuning.skip_pred_sad <= 0.0 && self.random.is_none()
-    }
-
-    /// A macroblock right of a zero-vector `P_Skip` has a zero skip vector
-    /// (§8.4.1.1: neighbour A is available with reference 0 and a zero
-    /// vector); the first of a run asks its coded neighbours. Never with
-    /// the neighbour SAD screen on (`h264.skip_pred_sad`): it reads and
-    /// records each tested macroblock's SAD in the backend's own test, so
-    /// the shared test must not decide the block.
-    fn zero_skip_vector(&mut self, block: &Block, after_run: usize) -> bool {
-        self.tuning.skip_pred_sad <= 0.0
-            && (after_run > 0 || self.static_skip_mv(block) == Mv::ZERO)
-    }
-
-    fn joins_skip_run(
-        &mut self,
-        block: &Block,
-        (source, reference): (&nc_common::Source<'_>, &Picture),
-        test: StaticSkipTest,
-        after_run: usize,
-    ) -> bool {
-        if !(test.within_noise || test.repeat) && test.limits.is_none() {
-            return false;
-        }
-        if !self.zero_skip_vector(block, after_run) {
-            return false;
-        }
-        // The engine's shared static test already decided the zero vector.
-        if let Some(verdict) = test
-            .zero_residual
-            .filter(|_| !(test.within_noise || test.repeat))
-        {
-            return verdict;
-        }
-        let pos = (block.x, block.y);
-        self.static_skip_holds(pos, Mv::ZERO, (source, reference), test)
-            .is_some()
+        self.random.is_none()
     }
 
     fn code_skip_run(&mut self, start: &Block, count: usize) {
@@ -487,25 +569,50 @@ impl CodecBackend for H264Backend {
         }
     }
 
-    fn copy_skip_run(&self, start: &Block, count: usize, reference: &Picture, recon: &mut Picture) {
-        for (plane, side) in [
-            (PlaneIndex::Y, MB_SIZE),
-            (PlaneIndex::U, MB_SIZE / 2),
-            (PlaneIndex::V, MB_SIZE / 2),
-        ] {
-            let scale = MB_SIZE / side;
-            let (x, y) = (start.x / scale, start.y / scale);
-            let columns = x..x + side * count;
-            let from = reference.plane(plane).view();
-            let mut to = recon.plane_mut(plane).view_mut();
-            for r in y..y + side {
-                to.row_mut(r)[columns.clone()].copy_from_slice(&from.row(r)[columns.clone()]);
-            }
-        }
+    /// From the macroblock's record: `ref_idx_l0`, its four 8x8 vectors
+    /// and `CodedBlockPattern` (§7.4.5).
+    fn kept_leaf(&self, block: &Block) -> KeptLeaf {
+        let (col, row) = Self::mb_index(block);
+        self.mbs[row * self.params.mb_cols + col]
+            .as_ref()
+            .map_or_else(KeptLeaf::default, |mb| KeptLeaf {
+                inter: (!mb.is_intra()).then(|| KeptInter {
+                    primary: mb.ref_idx == 0 && mb.mvs.iter().all(|&mv| mv == mb.mvs[0]),
+                    mv: mb.mvs[0],
+                }),
+                luma_residual: mb.codes_luma_residual(),
+                chroma_residual: mb.cbp_chroma != 0,
+            })
     }
 
-    fn copied_reference(&self, block: &Block) -> bool {
-        let (col, row) = Self::mb_index(block);
+    /// The macroblock `encode_block` coded last is inter with no residual:
+    /// `P_Skip`, or an inter `mb_type` whose `coded_block_pattern` is zero
+    /// for luma and chroma (§7.3.5, §7.4.5), read from the record of what
+    /// its writer emitted.
+    fn last_cu_skipped(&self) -> bool {
+        self.last_coded.is_some_and(|(col, row)| {
+            self.mbs[row * self.params.mb_cols + col]
+                .as_ref()
+                .is_some_and(|mb| !mb.is_intra() && !mb.codes_residual())
+        })
+    }
+
+    /// The macroblocks coded with no residual, every macroblock being the
+    /// same area.
+    fn coded_skip_share(&self) -> f32 {
+        let (mut skipped, mut coded) = (0usize, 0usize);
+        for mb in self.mbs.iter().flatten() {
+            coded += 1;
+            skipped += usize::from(!mb.codes_residual());
+        }
+        skipped as f32 / coded.max(1) as f32
+    }
+
+    /// A macroblock's record (`mbs`) is kept for the whole coding and
+    /// cleared as the next begins; a skip run writes its members' records
+    /// as it is coded.
+    fn coded_zero_copy(&self, unit: &Block) -> bool {
+        let (col, row) = Self::mb_index(unit);
         self.mbs[row * self.params.mb_cols + col]
             .as_ref()
             .is_some_and(|mb| {
@@ -513,10 +620,9 @@ impl CodecBackend for H264Backend {
             })
     }
 
-    fn sub_block_motion(&mut self, _block: &Block, vectors: &[Mv], split: bool) {
+    fn sub_block_motion(&mut self, _block: &Block, vectors: &[Mv]) {
         // A macroblock has four 8x8 sub-blocks.
         self.sub_vectors = vectors.try_into().ok();
-        self.split_forced = split;
     }
 
     fn wants_sub_block_motion(&self) -> bool {
@@ -590,11 +696,6 @@ impl CodecBackend for H264Backend {
             .flatten()
     }
 
-    fn set_psy_rd(&mut self, psy: Option<nc_encoder::PsyRd>) {
-        self.psy_rd = psy;
-        self.psy_source.get_mut().clear();
-    }
-
     /// The pricing counts CABAC bits; random decisions bypass it.
     fn prices_final_candidates(&self) -> bool {
         self.cabac.is_some() && self.random.is_none()
@@ -616,8 +717,23 @@ impl CodecBackend for H264Backend {
         self.params = self.params.with_rate(rate);
     }
 
-    fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
-        self.refresh = window.cloned();
+    fn set_frame_context(&mut self, context: &nc_encoder::FrameContext) {
+        // Exhaustive (no `..`): a new field fails to compile until every
+        // backend takes it or states why not (codec-hook-inventory-2026-12-04.md).
+        let nc_encoder::FrameContext {
+            psy_rd,
+            // Not taken: deblocking stays on every frame; H.264 could switch it
+            // per slice (`disable_deblocking_filter_idc`, §7.4.3): listed gap, codec-hook-inventory-2026-12-04.md.
+            filter_effort: _,
+            // Not taken: the first-key refinement frame's tool limits: listed gap, codec-hook-inventory-2026-12-04.md.
+            first_key_refine: _,
+            // Not taken: no H.264 decision reads a noise estimate: listed gap, codec-hook-inventory-2026-12-04.md.
+            noise_sigma: _,
+            refresh,
+        } = context;
+        self.psy_rd = *psy_rd;
+        self.psy_source.get_mut().clear();
+        self.refresh.clone_from(refresh);
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
@@ -627,13 +743,9 @@ impl CodecBackend for H264Backend {
         // Per-macroblock hand-offs never outlive their frame (nor the
         // frame's recode).
         self.sub_vectors = None;
-        self.split_forced = false;
         self.static_skip = None;
+        self.last_coded = None;
         self.screened_intra = None;
-        if self.tuning.skip_pred_sad > 0.0 {
-            self.neighbour_sads
-                .reset(self.params.mb_cols, self.params.mb_rows);
-        }
         self.base_qp = plan.quantizer as u8;
         self.qp = match plan.frame_type {
             FrameType::Key if !self.rate_control_enabled => nc_encoder::offset_key_quantizer(
@@ -668,7 +780,7 @@ impl CodecBackend for H264Backend {
         self.selected_ref = 0;
         self.next_references = Some(next_references);
         self.nal_ref_idc = refs.nal_ref_idc;
-        let mut deblock = self.tuning.deblock_control(plan.frame_type, self.qp);
+        let mut deblock = self.tuning.deblock_control(plan.frame_type);
         if let Some(random) = self.random.as_mut() {
             self.cabac_init_idc = random.cabac_init_idc();
             deblock = random.deblock_control();
@@ -738,10 +850,10 @@ impl CodecBackend for H264Backend {
         self.use_qp(mb_qp as u8);
         self.selected_ref = decision.reference.single_index();
         self.code_macroblock(block, *decision, source, reference, recon, sub_vectors);
+        self.last_coded = Some(Self::mb_index(block));
         // The split override belongs to this macroblock: one the engine
         // reports no sub-block motion for (a still block's zero vector)
         // must not inherit it.
-        self.split_forced = false;
         self.selected_ref = 0;
         self.use_qp(self.qp);
     }
@@ -755,10 +867,16 @@ impl CodecBackend for H264Backend {
         })
     }
 
-    /// The slice header signals the deblocking (§7.3.3) whether or not the
-    /// encoder runs it, so an unseen frame needs no filter work at all.
-    fn signals_unseen_filters(&self) -> bool {
-        true
+    /// The slice header signals the deblocking (§7.3.3) before any block
+    /// is coded, whether or not the encoder runs it, and nothing here
+    /// measures the finished picture: a picture nothing reads needs no
+    /// filter work at all.
+    fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> nc_encoder::FilterWork {
+        if picture.read {
+            nc_encoder::FilterWork::Samples
+        } else {
+            nc_encoder::FilterWork::SignalledOnly
+        }
     }
 
     fn filter_superblock_row(

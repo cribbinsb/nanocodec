@@ -17,9 +17,7 @@
 # backend hooks (`begin_cu_trial`, `inter_leaf_cost`).
 #
 # Exact ranking on VP9's own filter, and the winner walk.
-vp9.exact_ranking = 1
-decision.winner_walk_steps = 3
-decision.winner_walk_square = 0
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 # Every winner is walked (the Default gates at 0.25 lambda per sample:
 # -4.1% instead of -4.8% here).
 decision.winner_walk_min_lambdas = 0
@@ -48,12 +46,11 @@ planner.inter_min_log2 = 3
 # (the gate on at slow, off here): this rung codes 8x8 on every superblock, the stronger form of
 # the same feature, so the 8x8 share is monotone; gating an 8x8 rung lost +0.65 % J (HEVC
 # veryslow, 11-23).
-planner.fine_floor_bias = 0
-planner.fine_floor_motion_gain = 0
-planner.fine_floor_camera = 0
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 
-# The Default's zero-trial split selector (planner.split_selector) stays off
-# here (docs/handoff/planner-selector.md).
+# The zero-trial split selector (planner.split_selector, engine default 1) is still pinned off
+# here: fast loop 2026-12-02 (12 DEV clips, instructions; its adoption screen is pending)
+# dJ -0.21 %, instructions -5.95 %, score -0.71 [-1.14, -0.32].
 planner.split_selector = 0
 # Key frames: VVC slower's key RD search shape (1.5 gate, two levels each way) and periodic
 # keys 2 QP units finer (VP9 medium's). With the search pinned off this rung coded cheaper,
@@ -64,18 +61,11 @@ planner.key_rd_split = 1
 planner.key_rd_margin = 1.5
 planner.key_rd_deeper = 2
 planner.key_rd_shallower = 2
-rate.key_level_finer = 2
 # The first key at rate.key_cap_buffer_first 0.8 (periodic keys take VP9's stillness-adaptive
 # 0.85 cap, backend DEFAULT_PARAMS):
 # nceval.train at both key shares (base 764c45048, front k), L3 byte-identical (one-key
 # streams), final check BETTER at 1/150 and 1/300 (-1.27 / -0.45 %).
-rate.key_cap_buffer_first = 0.8
-
-# Zero-centred MC-confidence QP concentration on cadence base frames (rate.base_mc_aq_qp 4,
-# e26b2447d), replayed 2026-11-29 on the 11-23 baseline plus startup_temporal_ref through the
-# timed front gate (docs/analysis/remediation-2026-11-28.md "VP9 replay chain"); it does not pay
-# at VP9's faster rungs, so it is pinned here, not made the codec default. k 0.084, J -0.13 %, CPU +0.02 / +0.02 %, score -0.13 [-0.27, +0.01] / -0.13 [-0.27, +0.02].
-rate.base_mc_aq_qp = 4
+# Inherited from the engine and codec defaults since 2026-12-03: no pin.
 
 # Psychovisual quantisation as on the other codecs' slow end (the CSF-weighted trellis and the
 # spatial-activity λ map; perceptual-feature audit 2026-11-30). nceval.quick --unify (draw
@@ -83,3 +73,18 @@ rate.base_mc_aq_qp = 4
 # +0.41), so on at slower only.
 quant.trellis_csf = 0.5
 decision.ssim_rd_strength = 0.5
+
+# The predictive analysis search in its always-walk form (nc-analysis motion/predict.rs:
+# the coarse walk on every superblock, a radius-2 descent of up to 3 rings, steps scaled by
+# the reference distance), on from slow to the slowest rung by the owner's decision
+# (2026-12-04, unscreened: "turn it on for all relevant 'slower ends' with no screen";
+# revert on the next screen or history point if it loses). Whole pool 2026-12-04 at H.264
+# slow/slower, HEVC veryslow, AV1 slow/slower: dJ -0.18 to -0.25 %, bodycam -2.5 to -3.9 %,
+# worst clips +1.0 to +4.0 %; unmeasured for VP9
+# (docs/handoff/fast-analysis.md "Predictive search").
+analysis.predict = 1
+analysis.predict_trigger = 0
+analysis.predict_floor_per_sample = 0
+analysis.predict_radius = 2
+analysis.predict_steps = 3
+analysis.predict_distance_scale = 1

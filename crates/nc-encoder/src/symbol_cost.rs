@@ -250,6 +250,7 @@ const fn log2_unit(mut x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_common::detmath::DetMath;
 
     #[test]
     fn cost_table_equals_the_float_formula_for_every_probability() {
@@ -262,7 +263,7 @@ mod tests {
     #[test]
     fn table_cost_tracks_log2() {
         for p in [1, 2, 100, 4096, 16384, 20000, 32767] {
-            let exact = -(f64::from(p) / f64::from(PROB_TOP)).log2();
+            let exact = -(f64::from(p) / f64::from(PROB_TOP)).det_log2();
             assert!(
                 (f64::from(probability_bits(p)) - exact).abs() < 0.01,
                 "p={p}"

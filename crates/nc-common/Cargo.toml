@@ -14,6 +14,14 @@ categories.workspace = true
 [lib]
 name = "nc_common"
 
+[dependencies]
+# Pure-Rust maths (MIT): the deterministic transcendentals of `detmath`, the
+# same bits on every supported platform (the system libm differs by builds).
+# The exact version is pinned (`detmath`'s fingerprints are its results), and
+# `force-soft-floats` keeps its portable code even if another crate in a
+# downstream build enables `arch` or `unstable-intrinsics`.
+libm = { version = "=0.2.16", default-features = false, features = ["force-soft-floats"] }
+
 [features]
 # Coding-tool analysis records (`stream_stats`): off in normal builds.
 analysis = []

@@ -34,11 +34,6 @@ point's decoders, an anchor encode) holds CPU slots while it runs:
     per 150-frame pass at 1 / 4 / 8 / 16 processes, 2026-11-11), so more
     concurrent points only burn CPU. Take GPU slots BEFORE CPU slots (never
     the reverse), so holders of both never wait on each other.
-  - NVENC slots (`nvenc_slots`): NC_NVENC_SLOTS (default
-    `DEFAULT_NVENC_SLOTS`) concurrent hardware encodes machine-wide, in
-    NC_SLOT_DIR/nvenc. NVENC is its own block on the GPU, but each session
-    takes device memory, which VMAFx shares: a request also waits until the
-    GPU has `NVENC_SESSION_MIB` per session plus `NVENC_HEADROOM_MIB` free.
   - Memory: a request also waits while MemAvailable is below
     `MIN_AVAILABLE_BYTES`. A streamed point needs ~100-200 MB, so this only
     trips under real memory pressure.
@@ -54,7 +49,6 @@ from __future__ import annotations
 import fcntl
 import os
 import random
-import subprocess
 import threading
 import time
 from collections import deque
@@ -62,25 +56,22 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from .scoringspeed import SCORING_WORKERS_MAX
+
 DEFAULT_SLOTS = 24  # of 32 hardware threads; everything runs at nice 19, so the desktop stays responsive
 # Concurrent GPU-scored points machine-wide. A slot is held for the whole
 # streamed encode. Since points share the VMAFx scoring servers (no CUDA
 # context per point, nceval.metrics.vmafx_command), 16 concurrent 720p points
 # score ~1.35x the frames/s of 8 on a loaded machine (563 vs 419 fps,
-# 2026-11-12) for ~6 GB of device memory; per-process contexts made more
-# than 8 only burn CPU.
-DEFAULT_GPU_SLOTS = 16
-# Concurrent NVENC encodes machine-wide (owner, 2026-11-12: at most 2, the
-# GPU also scores VMAFx). A 720p session takes ~0.5 GB of device memory, so a
-# request waits for that per session plus 1 GiB of headroom.
-DEFAULT_NVENC_SLOTS = 2
-NVENC_SESSION_MIB = 512
-NVENC_HEADROOM_MIB = 1024
+# 2026-11-12); one server takes ~24 scoring runs at its best rate (2026-11-28),
+# so the pool is the shared scoring concurrency's maximum (nceval.scoringspeed:
+# a fixed count, since every process must agree on the pool; CPU slots and the
+# load still bound what runs).
+DEFAULT_GPU_SLOTS = SCORING_WORKERS_MAX
 # Every harness subprocess runs at the lowest CPU priority, whatever the
 # caller's niceness, so interactive work always wins (`low_priority`).
 NICENESS = 19
 MIN_AVAILABLE_BYTES = 4 << 30
-GPU_MEMORY_POLL_SECONDS = 2.0
 POLL_SECONDS = (0.02, 0.2)  # randomised back-off between attempts
 MIN_OWNER_SHARE = 2
 OWNER_SHARE_DIVISOR = 2
@@ -220,34 +211,6 @@ def gpu_slots(count: int = 1) -> Iterator[None]:
     directory = slot_directory() / "gpu"
     directory.mkdir(parents=True, exist_ok=True)
     with _machine_slots(directory, min(count, total), total):
-        yield
-
-
-def gpu_free_mib() -> int | None:
-    """Free device memory of the first GPU in MiB (nvidia-smi), or None if unknown."""
-    try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free",
-                              "--format=csv,noheader,nounits", "--id=0"],
-                             capture_output=True, text=True, timeout=30, check=True).stdout
-        return int(out.split()[0])
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        return None
-
-
-@contextmanager
-def nvenc_slots(sessions: int = 1) -> Iterator[None]:
-    """Hold NVENC slots for `sessions` concurrent encodes while inside: one slot
-    each, or the whole pool for more sessions than it has (an approved parallel
-    throughput run, tools/dev/nvenc_timing.py, which then has NVENC to itself),
-    once the GPU has the sessions' memory plus headroom free. Enter before
-    `cpu_slots`, like `gpu_slots`."""
-    total = int(os.environ.get("NC_NVENC_SLOTS", DEFAULT_NVENC_SLOTS))
-    directory = slot_directory() / "nvenc"
-    directory.mkdir(parents=True, exist_ok=True)
-    need = sessions * NVENC_SESSION_MIB + NVENC_HEADROOM_MIB
-    with _machine_slots(directory, min(sessions, total), total):
-        while (free := gpu_free_mib()) is not None and free < need:
-            time.sleep(GPU_MEMORY_POLL_SECONDS)
         yield
 
 

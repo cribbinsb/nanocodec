@@ -2,170 +2,114 @@
 //! frame's bits, loss and acknowledgement feedback, the start-up and first-key
 //! observations, and the first key's refinement overrides.
 
-use super::{Complexity, KEY_MODEL, RateControlStats, RateController};
-use crate::aq::FirstKeyRefine;
+use super::size_model::{PictureFacts, PlannedInputs, RoleInputs};
+use super::{KEY_MODEL, LevelEngine, RateControlStats};
+use crate::config::Codec;
+use crate::qp_cadence::CadenceRole;
 use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, nearest_quantizer, step_ratio};
+use crate::rate_control::block_terms::first_key::FirstKeyRefine;
+use crate::reference_refinement::RefineTools;
 use crate::skip_budget;
+use nc_common::detmath::DetMath;
 
-impl RateController {
-    /// Whether the controller wants the frame-0 luma plane to predict the
-    /// first key's size (`rate.first_key_model`).
-    pub fn wants_first_key_picture(&self) -> bool {
-        self.first_key_model.mode > 0
-            && self.model[KEY_MODEL].is_none()
-            && self.calibration.first_key.is_some()
-    }
+/// The least weight of the stream's first key's forecast error in the keys'
+/// correction (`rate.first_key_error_damp` 1 still carries this much): the
+/// first key's error says something of the content's intra cost.
+const MIN_FIRST_KEY_WEIGHT: f64 = 0.05;
 
-    /// Observe the frame-0 luma plane before planning the first key frame.
-    pub fn observe_first_key_picture(&mut self, y: nc_common::PlaneView<'_, u8>, fast_key: bool) {
-        if self.wants_first_key_picture() {
-            self.first_key_model.features =
-                crate::first_key_model::FirstKeyFeatures::extract(y).map(|f| (f, fast_key));
-        }
-    }
-
-    /// Step for a frame with no observed model of its kind: a bits/pixel
-    /// guess at the seed quantizer, scaled by spatial activity, or the
-    /// calibrated deadzone survival model on the first key when enabled (`=1`).
-    pub(super) fn bootstrap_step(&self, key: bool, hint: Complexity, budget: f64) -> f64 {
-        if key
-            && self.first_key_model.mode == 1
-            && let (Some(cal), Some((features, fast_key))) = (
-                self.calibration.first_key.as_ref(),
-                self.first_key_model.features.as_ref(),
-            )
+impl LevelEngine {
+    /// A coding of the picture took `bits` at `step`, the step the encoder
+    /// signalled (`Attempt::step`, sample levels): the learned model's
+    /// correction learns from the first, once per picture, as the model
+    /// was fitted (export6: first codings at their signalled step). Called
+    /// with the first trial, and with the kept coding when no trial came
+    /// first, so a picture the encoder re-coded under a tighter hard room
+    /// still teaches its first coding, and one planned past the codec's
+    /// coarsest quantizer (lambda headroom: H.264 planned QP 57, step
+    /// 452.5, signalled QP 51, 226.3) teaches the step it was coded at. A
+    /// key teaches the keys' correction at `effective_step`, the step its
+    /// blocks realised, as the key model plans it
+    /// (`LearnedSizeModel::learn_key`). A first-key refinement (a deliberate
+    /// investment far finer than its reference, where the network
+    /// extrapolates: AV1 medium `meva_hospital_g301`, a refined picture
+    /// forecast at 1.8M bits cost 1.7k once that forecast steered it)
+    /// teaches nothing.
+    pub(crate) fn observe_coding(&mut self, step: f64, effective_step: f64, bits: u64) {
+        if std::mem::replace(&mut self.coding.first_coding_observed, true)
+            || self.last_refine_applied
         {
-            return features.step_for_bits(
-                cal,
-                self.calibration.sample_step_scale,
-                &self.steps,
-                (self.settings.min, self.settings.max),
-                budget,
-                *fast_key,
-            );
-        }
-        let exponent = self.settings.config.rate_exponent;
-        let activity = (hint.spatial / (self.pixels / 64.).max(1.) / 128.).clamp(0.25, 4.);
-        let calibrated = if !key {
-            self.calibration.bootstrap_bits_per_pixel
-        } else if self.first_key_bits_per_pixel > 0. {
-            self.first_key_bits_per_pixel
-        } else if self.calibration.first_key_bits_per_pixel > 0. {
-            self.calibration.first_key_bits_per_pixel
-        } else {
-            self.calibration.bootstrap_bits_per_pixel
-        };
-        let bpp = self
-            .settings
-            .config
-            .initial_bits_per_pixel
-            .unwrap_or(calibrated);
-        let temporal_scale = if !key && self.startup_temporal_ref > 0. {
-            (hint.temporal / hint.spatial.max(1.) / self.startup_temporal_ref).clamp(1., 4.)
-        } else {
-            1.
-        };
-        let reference_bits = self.pixels
-            * bpp
-            * activity
-            * temporal_scale
-            * if key {
-                self.settings.config.initial_key_complexity
-            } else {
-                1.
-            };
-        self.steps[self.seed as usize] * (reference_bits / budget).powf(1. / exponent)
-    }
-
-    /// Whether the start-up lookahead is wanted (`rate.first_key_lookahead`).
-    pub fn wants_startup_motion(&self) -> bool {
-        self.first_key_lookahead.cap > 0.
-    }
-
-    /// Before the first frame: the peak camera displacement (luma samples)
-    /// from the first to the second source frame, and their share of
-    /// unchanged blocks (how still the scene is before any inter frame,
-    /// `key_still_offset`). Camera motion caps the first GOP's key at
-    /// `rate.first_key_lookahead` buffers, through `key_bits_cap`, so the
-    /// loan and its repayment follow the capped key. The first key's 2.5x
-    /// boost (`rate.first_key_boost_scale`) pays where the picture persists:
-    /// static and crowd scenes (a still camera) keep it. Under camera motion
-    /// the picture is replaced within seconds and a smaller key (cap
-    /// 0.2-0.3) won pan by 12-15% in a blanket screen, which lost crowd by
-    /// 2-11% (`rate.key_cap_buffer`).
-    ///
-    /// The cap eases in with the motion (`FirstKeyLookahead::cap_buffers`) instead of
-    /// switching at one sample per frame: a near-still dark clip whose
-    /// motion fit read 1.06 samples had its first key halved (HEVC
-    /// `pp22_dark`, 82 kbps).
-    pub fn observe_startup_scene(&mut self, peak_displacement: f64, still_share: f64) {
-        self.startup_still_share = still_share;
-        if self.stats.frames == 0 {
-            self.first_key_cap_buffer = self.first_key_lookahead.cap_buffers(
-                peak_displacement,
-                still_share,
-                self.key_cap_buffer(),
-            );
-        }
-    }
-
-    /// Update the current frame's model slot with `bits` coded at the
-    /// current quantizer.
-    pub(super) fn learn(&mut self, bits: u64) {
-        if self.last_refine_applied {
             return;
         }
-        let class = self.current_slot;
-        let content = (bits as f64).max(1.);
-        let value = content
-            * (self.steps[self.current as usize] * self.block_ratio)
-                .powf(self.settings.config.rate_exponent)
-            / self.last_hint;
-        let ratio = (bits as f64 / self.last_predicted.max(1.))
-            .max(self.last_predicted / bits.max(1) as f64);
-        // A large miss restarts the model only when the content changed too.
-        // On static content each frame's bits depend on how finely its
-        // reference was coded, so misses of 5x and more alternate frame to
-        // frame on unchanged content; restarting the model on each of them
-        // made the quantizer bang between its step limits and overspend
-        // (H.264 static_otw_homes390: +16..+19% over target, +2..+5% without).
-        let hint_ratio =
-            (self.last_hint / self.model_hint[class]).max(self.model_hint[class] / self.last_hint);
-        let relearn = std::mem::take(&mut self.relearn[class]);
-        let mut weight = if relearn
-            || (ratio > self.settings.config.scene_change_ratio
-                && hint_ratio >= self.scene_hint_ratio)
-        {
-            1.
+        let planned = self.sample_step(self.current);
+        let first_key_weight = (1. - self.first_key_error_damp).max(MIN_FIRST_KEY_WEIGHT) as f32;
+        if self.current_slot == KEY_MODEL {
+            self.learned
+                .learn_key(effective_step, bits, first_key_weight);
         } else {
-            self.settings.config.model_smoothing
-        };
-        if !self.last_key
-            && self.key_caps.first_frames > 0.
-            && self.first_key_cold_learn_damp > 0.
-            && (2..=4).contains(&self.stats.frames)
-            && (bits as f64) > self.last_predicted
-            && self.model[class].is_some()
-        {
-            weight *= (1. - self.first_key_cold_learn_damp).max(0.05);
+            self.learned.learn(step, planned, bits);
         }
-        self.model[class] =
-            Some(self.model[class].map_or(value, |old| old * (1. - weight) + value * weight));
-        self.model_hint[class] = self.last_hint;
+    }
+
+    /// The picture was kept, taking `bits` with skip share `skip_share`:
+    /// the learned model's drop floor and its second stage's last picture. Not a
+    /// key's nor a first-key refinement's, which [`Self::observe_coding`]
+    /// skips.
+    pub(crate) fn observe_kept_coding(&mut self, bits: u64, skip_share: Option<f64>) {
+        if self.current_slot == KEY_MODEL || self.last_refine_applied {
+            return;
+        }
+        self.learned
+            .kept(bits, skip_share.map(|share| share as f32));
+    }
+
+    /// The ln margin the current picture's learned plan was made with
+    /// (`LearnedSizeModel::margin`), for the rate log.
+    pub(crate) fn learned_margin(&self) -> f64 {
+        self.learned_margin
+    }
+
+    /// Plan an inter picture with the learned size model: its pre-coding
+    /// `facts`, each cadence role's structural inputs and
+    /// the picture's own (`picture`).
+    pub(crate) fn plan_learned(
+        &mut self,
+        facts: &PictureFacts,
+        roles: &[RoleInputs; CadenceRole::COUNT],
+        picture: RoleInputs,
+    ) {
+        self.learned.plan(facts, roles, picture);
+    }
+
+    /// Plan a key with the learned size model: its mean 8x8 luma cell sd
+    /// (`LearnedSizeModel::plan_key`).
+    pub(crate) fn plan_learned_key(&mut self, cell_sd: f32) {
+        self.learned.plan_key(cell_sd);
+    }
+
+    /// The learned size model's inputs of the inter picture last planned.
+    pub(crate) fn learned_inputs(&self) -> PlannedInputs {
+        self.learned.planned_inputs()
+    }
+
+    /// The coarsest step the encoder signals, sample levels: the learned
+    /// size model forecasts a planned step past it as lambda headroom.
+    pub(crate) fn set_max_signalled_step(&mut self, step: f64) {
+        self.learned.set_max_signalled_step(step);
+    }
+
+    /// The coarsest step the learned size model treats as signalled.
+    pub(crate) fn learned_signalled_step(&self) -> f64 {
+        self.learned.max_signalled_step()
+    }
+
+    /// The stream's codec, an input of the learned size model.
+    pub(crate) fn set_codec(&mut self, codec: Codec) {
+        self.learned.set_codec(codec);
     }
 
     pub fn feedback(&mut self, bits: u64) {
         let refined = std::mem::take(&mut self.last_refine_applied);
         self.last_refine_mean_qp = 0.;
-        if !refined {
-            self.learn(bits);
-        }
-        self.refine.observe(
-            self.last_key,
-            self.steps[self.current as usize],
-            bits as f64,
-            self.settings.config.rate_exponent,
-        );
         let uniform = self.uniform_budget();
         let bonus = std::mem::take(&mut self.share.reallocated_bits);
         let p = self.inter_budget();
@@ -188,9 +132,7 @@ impl RateController {
             self.last_key_step = Some(self.steps[self.current as usize]);
             self.frames_since_key = 0;
             self.still.observe_key(bits as f64);
-            if self.holds_still_key() {
-                self.loan_boost = self.boost_repaying(bits as f64);
-            } else if self.key_still_applied > 0. {
+            if self.key_still_applied > 0. {
                 // A boosted key costs more than its plan: its whole size is
                 // scheduled, so the frames of its phase repay it rather than
                 // the proportional correction (an undershoot keeps the plan).
@@ -246,17 +188,17 @@ impl RateController {
         let drain = self.channel_drain();
         self.target_occupancy =
             (self.target_occupancy + bits as f64 - drain).clamp(0., self.settings.capacity);
-        self.strict_occupancy = (self.strict_occupancy + bits as f64 - drain).max(0.);
+        self.charge_strict(bits as f64, drain);
         if bonus > 0.0 {
             self.target_occupancy = (self.target_occupancy - bonus).max(0.);
             self.strict_occupancy = (self.strict_occupancy - bonus).max(0.);
         }
-        self.record_window(bits as f64 - bonus.max(0.), self.last_key);
         self.debit();
         // Keep actual target debt even when it exceeds the physical buffer.
         // Clipping it independently of a large scheduled key loan invents
         // negative excess (and undeserved extra P budget). Response is already
         // bounded by budget()'s correction clamp; physical VBV is separate.
+        self.settle_first_key_refine();
         self.stats.frames += 1;
         self.stats.total_bits = self.stats.total_bits.saturating_add(bits);
         self.stats.current_quantizer = self.current;
@@ -266,14 +208,29 @@ impl RateController {
         self.stats.max_frame_bits = self.stats.max_frame_bits.max(bits);
         self.stats.key_loan_bits = self.scheduled_key_debt;
         self.stats.plan.excess_bits = self.excess();
-        self.stats.plan.debit_bits = self.debit.unwrap_or(0.);
-        self.stats.plan.capacity_bits = self.settings.capacity;
-        self.stats.plan.codings = 1 + self.coding.recodes;
-        self.stats.plan.first_coding_bits = self.coding.first_bits.unwrap_or(bits);
-        if self.last_key {
-            self.first_key_model.features = None;
-        }
+        self.stats.plan.debit_bits = self.debit;
         self.record_loss_coded(bits, uniform, refined);
+    }
+
+    /// Add a kept packet of `bits` to the strict buffer, judged before the
+    /// interval's `drain` (when the packet arrives, as a receiver and
+    /// `nceval.cbr_stats.replay_buffer` see it), then drain. A packet past
+    /// the buffer is a strict overrun: re-codes avoid it up to the maximum
+    /// quantizer (`recodes_left`), so one that still overruns could not fit
+    /// at all. With [`RateControlConfig::frame_drop`] an inter frame that
+    /// cannot fit is skipped beforehand; a key (the first one is required)
+    /// cannot be, and without frame drop no frame is: the encoder's contract
+    /// is then to keep it and report it (`RateControlStats::strict_overruns`,
+    /// the CLI's warning). Spatial units are not judged here. An interval
+    /// that sends nothing (a dropped or held input) is never an overrun: after
+    /// a rate cut the queue carried into the smaller buffer can exceed it, and
+    /// such an interval only drains it.
+    pub(super) fn charge_strict(&mut self, bits: f64, drain: f64) {
+        let room = self.settings.capacity - self.strict_occupancy;
+        let overrun = self.settings.config.strict_buffer && bits > 0. && bits > room;
+        self.stats.strict_overruns += u64::from(overrun);
+        self.stats.plan.strict_room_bits = room;
+        self.strict_occupancy = (self.strict_occupancy + bits - drain).max(0.);
     }
 
     /// Loss-aware CBR's view of the coded frame: refinement bits it spent
@@ -315,35 +272,69 @@ impl RateController {
         self.stats
     }
 
+    /// The frame (counted from the stream's start) from which the first-key
+    /// refinement is due (`rate.first_key_refine_frame`), or `None` once it
+    /// was taken or expired.
+    fn next_first_key_refine(&self) -> Option<u64> {
+        (!self.first_key_refine_settled).then_some(self.first_key_refine_frame)
+    }
+
+    /// Whether the refinement is due on the frame just planned.
+    fn due_first_key_refine(&self) -> bool {
+        self.next_first_key_refine()
+            .is_some_and(|due| due <= self.stats.frames)
+    }
+
+    /// Settle the refinement after the frame just coded: a frame that
+    /// refreshes the base prediction chain takes it when it is due on it; a
+    /// later key expires it if already due (the refinement belongs to the
+    /// first key's picture chain, as before: a key at the due frame left
+    /// nothing to refine), while one not yet due stays scheduled.
+    fn settle_first_key_refine(&mut self) {
+        if self.due_first_key_refine() && (self.last_key || self.current_inherited) {
+            self.first_key_refine_settled = true;
+        }
+    }
+
+    /// Whether the inter frame being planned refines the first key; false
+    /// where it does not
+    /// (`rate.first_key_refine_*`). The due refinement goes to the first frame that
+    /// refreshes the base prediction chain
+    /// ([`crate::layer::LayerPosition::refreshes_base_chain`]): a refinement on a frame
+    /// only its own mini-GOP predicts from is lost after it. (Under L1T3 from the first key, the
+    /// default frame 2 is a T1 frame only frame 3 references: H.264 Medium,
+    /// 7 pool clips x 2 rates, 150 frames, -0.46 dB PSNR-YUV over the clip
+    /// and -0.93 dB over frames 0-39 against the same stream with the key's
+    /// mini-GOP flat, HEVC Faster -0.51 / -0.99 dB; with the pass on the T0
+    /// frame 4 both are level.) A flat stream refines at the configured
+    /// frames, as before.
+    pub(crate) fn first_key_refine_offered(&self) -> bool {
+        self.first_key_refine_qp > 0. && self.current_inherited && self.due_first_key_refine()
+    }
+
+    /// Whether the first-key refinement is still to be offered: the
+    /// start-up camera motion it reads is gathered until then.
+    pub(super) fn first_key_refine_due(&self) -> bool {
+        self.next_first_key_refine().is_some()
+    }
+
     /// The first-key refinement of the inter frame being planned at
     /// `quantizer` (`rate.first_key_refine_*`), or `None` when this frame
     /// does not refine. Its target is `rate.first_key_refine_qp` finer than
-    /// the key, and deeper by what the first-key cap took from the key
-    /// (`rate.first_key_refine_cap_ref`).
+    /// the key.
     pub(crate) fn first_key_mc_block_refine(&self, quantizer: u32) -> Option<FirstKeyRefine> {
-        if self.last_key || self.first_key_refine_qp <= 0. {
+        if self.last_key || !self.first_key_refine_offered() {
             return None;
         }
-        let pass = if self.first_key_refine_frame == 3 {
-            match self.stats.frames {
-                1 => 1,
-                2 => 2,
-                _ => return None,
-            }
-        } else if self.stats.frames == self.first_key_refine_frame {
-            0
-        } else {
-            return None;
-        };
         if quantizer <= self.frame_min_quantizer {
             return None;
         }
         let key_step = self.last_key_step?;
         let frame_step = self.steps[quantizer as usize];
         let min_step = self.steps[self.frame_min_quantizer as usize];
-        let depth = self.first_key_refine_qp + self.first_key_refine_cut_qp;
+        let depth = self.first_key_refine_qp;
         let target_step = (key_step * step_ratio(-depth)).max(min_step);
-        let delta_qp = (QP_UNITS_PER_OCTAVE * (frame_step / target_step).log2()).max(0.);
+        let delta_qp = (QP_UNITS_PER_OCTAVE * (frame_step / target_step).det_log2()).max(0.);
         (delta_qp > 0.).then_some(FirstKeyRefine {
             refine_qp: delta_qp,
             from: self.first_key_refine_from,
@@ -353,7 +344,6 @@ impl RateController {
             cam_shoulder: self.first_key_refine_cam_shoulder,
             cam_scale: self.first_key_refine_cam_scale,
             camera_motion: self.startup_max_cam,
-            pass,
         })
     }
 
@@ -372,20 +362,8 @@ impl RateController {
         self.current
     }
 
-    pub(crate) fn refine_tool_overrides(&self) -> Option<(bool, bool, f64)> {
-        if self.last_refine_applied
-            && self.last_refine_mean_qp >= 0.5
-            && (self.first_key_refine_inter_8x8
-                || self.first_key_refine_rd_split
-                || self.first_key_refine_lambda_scale > 0.)
-        {
-            Some((
-                self.first_key_refine_inter_8x8,
-                self.first_key_refine_rd_split,
-                self.first_key_refine_lambda_scale,
-            ))
-        } else {
-            None
-        }
+    pub(crate) fn refine_tool_overrides(&self) -> Option<RefineTools> {
+        self.first_key_refine_tools
+            .filter(|_| self.last_refine_applied && self.last_refine_mean_qp >= 0.5)
     }
 }

@@ -1,4 +1,4 @@
-//! Decision replay for overflow re-codes (`rate.recode_replay`): a frame
+//! Decision replay for overflow re-codes: a frame
 //! coded again at a coarser quantizer keeps the partitions, modes, vectors
 //! and references of its previous coding, and redoes only what depends on
 //! the quantizer (block quantizer offsets, transform, quantization,
@@ -17,9 +17,8 @@
 //! H.264's sub-block vectors, and each leaf's [`BlockDecision`] as coded.
 //! Trials the search undoes are undone here too (`rd_split.rs`'s engine
 //! marks), so the log holds the kept coding only. A leaf the engine did
-//! not decide by mode (a static skip, a repeat skip) or whose coding names
-//! a backend alternative valid only after its own query (a key leaf's
-//! `IntraChoice`) is decided again ([`Step::Decide`]); a superblock the
+//! not decide by mode (a static skip, a repeat skip) is decided again
+//! ([`Step::Decide`]); a superblock the
 //! previous coding never reached (an early stop) is coded in full.
 //!
 //! The replay is decision-identical, not a new decision: a re-code at the
@@ -27,9 +26,11 @@
 //! recode identity test).
 
 use nc_common::Picture;
+use nc_common::detmath::DetMath;
 
 use super::{Encoder, FrameInputs, FramePictures};
-use crate::backend::{BlockDecision, CodecBackend, IntraChoice, PredictionMode, ReferenceChoice};
+use crate::backend::{BlockDecision, CodecBackend, PredictionMode, ReferenceChoice};
+use crate::coded_blocks::{LeafShare, Survival};
 use crate::decision::leaf_area;
 use crate::mv::Mv;
 use crate::partition::Block;
@@ -90,11 +91,7 @@ pub(crate) enum Step<C> {
     Shape { node: Node, shape: PartitionShape },
     /// [`crate::CodecBackend::sub_block_motion`], its vectors at
     /// `vectors` in the log's vector store.
-    SubBlocks {
-        node: Node,
-        vectors: (u32, u32),
-        split: bool,
-    },
+    SubBlocks { node: Node, vectors: (u32, u32) },
     /// A leaf coded as this decision (its `qp_offset` is recomputed at the
     /// re-code's quantizer), with the backend's own choices for it
     /// ([`CodecBackend::coded_leaf_choices`]).
@@ -102,6 +99,10 @@ pub(crate) enum Step<C> {
         node: Node,
         decision: BlockDecision,
         choices: Option<C>,
+        /// The share of its reference the leaf carried (layer propagation's
+        /// carry, [`crate::coded_blocks::Carry::share`]): the planner's
+        /// statistics it is measured from are not there on a replay.
+        share: LeafShare,
     },
     /// A leaf decided again by the normal leaf path.
     Decide { node: Node },
@@ -223,18 +224,11 @@ impl<C: Copy> DecisionReplay<C> {
         std::mem::take(&mut self.previous)
     }
 
-    /// Superblock `index` starts (again, after an in-frame wind-back:
-    /// its earlier steps are dropped).
+    /// Superblock `index` starts.
     pub fn begin_superblock(&mut self, index: usize) {
-        if !self.recording {
-            return;
+        if self.recording {
+            self.open = Some((index, self.current.steps.len() as u32));
         }
-        let start = match self.open {
-            Some((open, start)) if open == index => start,
-            _ => self.current.steps.len() as u32,
-        };
-        self.current.steps.truncate(start as usize);
-        self.open = Some((index, start));
     }
 
     /// The open superblock is coded.
@@ -253,7 +247,7 @@ impl<C: Copy> DecisionReplay<C> {
     }
 
     /// Record a [`Step::SubBlocks`].
-    pub fn push_sub_blocks(&mut self, node: Node, vectors: &[Mv], split: bool) {
+    pub fn push_sub_blocks(&mut self, node: Node, vectors: &[Mv]) {
         if !self.recording {
             return;
         }
@@ -263,7 +257,6 @@ impl<C: Copy> DecisionReplay<C> {
         self.current.steps.push(Step::SubBlocks {
             node,
             vectors: (start, end),
-            split,
         });
     }
 
@@ -302,11 +295,9 @@ impl<C: Copy> DecisionReplay<C> {
                 Step::SubBlocks {
                     node,
                     vectors: (start, end),
-                    split,
                 } => Step::SubBlocks {
                     node,
                     vectors: (start - kept.base + base, end - kept.base + base),
-                    split,
                 },
                 step => step,
             }));
@@ -324,7 +315,7 @@ impl<C: Copy> DecisionReplay<C> {
 
 impl<B: CodecBackend> Encoder<B> {
     /// Whether this frame's codings record their decisions: re-codes may
-    /// replay them (`rate.recode_replay` with rate control, or the replay
+    /// replay them (with rate control, or the replay
     /// identity test), and nothing else draws or watches the leaves
     /// (random decisions, a partition transplant, spatial layers). The
     /// label dump records and replays as any encode does, or its stream
@@ -335,7 +326,7 @@ impl<B: CodecBackend> Encoder<B> {
             && self.random.is_none()
             && self.transplant.is_none()
             && self.spatial.is_none();
-        free && (self.replay_identity || (self.recode_replay && self.may_overflow(coding)))
+        free && (self.replay_identity || self.may_overflow(coding))
     }
 
     /// Whether `coding` may be re-coded, as far as recording it is
@@ -347,14 +338,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// 7 configurations x 16 points, 16800 frames): the 164 re-coded frames
     /// had room below 21.2 predicted sizes; at 32 half the frames record.
     fn may_overflow(&self, coding: Coding) -> bool {
-        let Some(controller) = self.layer.rate_control.as_ref() else {
-            return false;
-        };
-        if coding != Coding::First || self.replay_record_room <= 0. {
-            return true;
-        }
-        let bounds = controller.in_frame_bounds();
-        bounds.recodable && bounds.room < self.replay_record_room * bounds.predicted
+        self.plugged_may_overflow(coding == Coding::First, self.replay_record_room)
     }
 
     /// Whether a re-code from quantizer `from` to `to` replays the coding at
@@ -364,7 +348,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// blocks and coded residuals the coarse one would merge or skip.
     pub(super) fn replay_spans(&self, from: u32, to: u32) -> bool {
         self.replay_max_octaves <= 0.
-            || (self.sample_step(to) / self.sample_step(from)).log2() <= self.replay_max_octaves
+            || (self.sample_step(to) / self.sample_step(from)).det_log2() <= self.replay_max_octaves
     }
 
     /// Partition syntax of `node` ([`CodecBackend::write_partition`]),
@@ -388,35 +372,33 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// The sub-block vectors of `node` ([`CodecBackend::sub_block_motion`]),
     /// recorded.
-    pub(super) fn sub_block_syntax(&mut self, node: Block, vectors: &[Mv], split: bool) {
-        self.backend.sub_block_motion(&node, vectors, split);
-        self.replay.push_sub_blocks(Node::of(node), vectors, split);
+    pub(super) fn sub_block_syntax(&mut self, node: Block, vectors: &[Mv]) {
+        self.backend.sub_block_motion(&node, vectors);
+        self.replay.push_sub_blocks(Node::of(node), vectors);
     }
 
     /// Record leaf `node`, just coded as `decision` (`inter`: on an inter
-    /// frame). A key leaf's backend alternative is named by its rank in a
-    /// query the replay does not repeat: it is decided again. The backend's
-    /// own choices are those of its last coding only on inter frames (the
-    /// key leaf search may restore an earlier one).
-    pub(super) fn record_coded_leaf(&mut self, node: Block, decision: BlockDecision, inter: bool) {
+    /// frame). The backend's own choices are recorded on inter frames only.
+    pub(super) fn record_coded_leaf(
+        &mut self,
+        node: Block,
+        decision: BlockDecision,
+        (inter, share): (bool, LeafShare),
+    ) {
         if !self.replay.recording() {
             return;
         }
         let node = Node::of(node);
-        let step = if decision.intra == IntraChoice::default() {
-            Step::Leaf {
-                node,
-                decision,
-                choices: if inter {
-                    self.backend.coded_leaf_choices()
-                } else {
-                    None
-                },
-            }
-        } else {
-            Step::Decide { node }
-        };
-        self.replay.push(step);
+        self.replay.push(Step::Leaf {
+            node,
+            decision,
+            choices: if inter {
+                self.backend.coded_leaf_choices()
+            } else {
+                None
+            },
+            share,
+        });
     }
 
     /// Code a superblock as `steps` of the previous coding `log` did.
@@ -442,16 +424,15 @@ impl<B: CodecBackend> Encoder<B> {
             match step {
                 Step::Partition { node, split } => self.partition_syntax(node.block(), split),
                 Step::Shape { node, shape } => self.shape_syntax(node.block(), shape),
-                Step::SubBlocks {
-                    node,
-                    vectors,
-                    split,
-                } => self.sub_block_syntax(node.block(), log.vectors(vectors), split),
+                Step::SubBlocks { node, vectors } => {
+                    self.sub_block_syntax(node.block(), log.vectors(vectors));
+                }
                 Step::Leaf {
                     node,
                     decision,
                     choices,
-                } => self.replay_leaf(node.block(), (decision, choices), pictures, inter),
+                    share,
+                } => self.replay_leaf(node.block(), (decision, choices, share), pictures, inter),
                 Step::Decide { node } => self.code_leaf(node.block(), None, pictures, inter),
             }
         }
@@ -463,7 +444,7 @@ impl<B: CodecBackend> Encoder<B> {
     fn replay_leaf(
         &mut self,
         node: Block,
-        (decision, choices): (BlockDecision, Option<B::LeafChoices>),
+        (decision, choices, share): (BlockDecision, Option<B::LeafChoices>, LeafShare),
         pictures: FramePictures<'_>,
         inter: Option<&FrameInputs<'_>>,
     ) {
@@ -482,8 +463,9 @@ impl<B: CodecBackend> Encoder<B> {
         // The label dump's record of the leaf: no decision ran, so no
         // search positions.
         let positions = self.decision_scratch.search_positions();
-        let static_trial =
-            inter.and_then(|frame| self.open_static_trial(&node, frame, (source, reference)));
+        let static_trial = inter.and_then(|frame| {
+            self.open_static_trial(&node, frame, (source, reference, &mut *recon))
+        });
         let selected: Option<&Picture> = inter.map(|_| match decision.reference {
             ReferenceChoice::Secondary => {
                 secondary.expect("only frames with a secondary reference choose it")
@@ -524,8 +506,27 @@ impl<B: CodecBackend> Encoder<B> {
             node: Node::of(node),
             decision,
             choices,
+            share,
         });
-        self.note_reused_leaf(&node, decision.reference, qp_offset, inter.is_some());
+        let kept = replayed_survival(share, inter.is_some() && self.backend.last_cu_skipped());
+        self.note_reused_leaf(&node, &decision, qp_offset, (inter.is_some(), kept));
+    }
+}
+
+/// The carry of a replayed leaf: the recorded share, which layer
+/// propagation reads as the first coding measured it, with the survival of
+/// this coding. A coarser re-code can quantize a residual away (`skipped`):
+/// the kept leaf then carries all of its prediction. A residual where the
+/// first coding had none was never measured.
+fn replayed_survival(recorded: LeafShare, skipped: bool) -> LeafShare {
+    let survival = match (skipped, recorded.survival) {
+        (true, _) => Survival::NoResidual,
+        (false, Survival::NoResidual) => Survival::Unmeasured,
+        (false, survival) => survival,
+    };
+    LeafShare {
+        share: recorded.share,
+        survival,
     }
 }
 
@@ -539,7 +540,32 @@ mod tests {
             node: Node::of(Block::square(x, 0, 3)),
             decision: BlockDecision::new(PredictionMode::IntraDc),
             choices: None,
+            share: LeafShare::UNMEASURED,
         }
+    }
+
+    /// A re-code that quantizes a measured residual away keeps the
+    /// recorded share (layer propagation reads it unchanged) and reports
+    /// full survival; a residual where the first coding had none is not
+    /// measured.
+    #[test]
+    fn a_replayed_leaf_reports_the_kept_codings_survival() {
+        let measured = LeafShare {
+            share: 0.25,
+            survival: Survival::Measured,
+        };
+        let skipped = replayed_survival(measured, true);
+        assert_eq!(
+            (skipped.share, skipped.survival),
+            (0.25, Survival::NoResidual)
+        );
+        assert_eq!(replayed_survival(measured, false), measured);
+        let coded = replayed_survival(LeafShare::NO_RESIDUAL, false);
+        assert_eq!(coded.survival, Survival::Unmeasured);
+        assert_eq!(
+            replayed_survival(LeafShare::UNMEASURED, false),
+            LeafShare::UNMEASURED
+        );
     }
 
     #[test]
@@ -572,19 +598,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wound_back_superblock_keeps_only_its_last_coding() {
-        let mut replay = DecisionReplay::<()>::default();
-        replay.begin_coding((true, false), 4);
-        replay.begin_superblock(0);
-        replay.push(leaf(0));
-        replay.begin_superblock(0);
-        replay.push(leaf(8));
-        replay.end_superblock();
-        replay.begin_coding((true, true), 4);
-        assert_eq!(replay.take_previous().superblock(0), Some(&[leaf(8)][..]));
-    }
-
-    #[test]
     fn a_restored_candidate_keeps_its_sub_block_vectors() {
         let mut replay = DecisionReplay::<()>::default();
         replay.begin_coding((true, false), 4);
@@ -592,11 +605,11 @@ mod tests {
         let vectors = [Mv { x: 4, y: 0 }, Mv { x: 0, y: 4 }];
         let node = Node::of(Block::square(0, 0, 4));
         let mark = replay.mark();
-        replay.push_sub_blocks(node, &vectors, false);
+        replay.push_sub_blocks(node, &vectors);
         let mut kept = LogKept::default();
         replay.keep(mark, &mut kept);
         replay.undo(mark);
-        replay.push_sub_blocks(node, &[Mv::ZERO; 3], true);
+        replay.push_sub_blocks(node, &[Mv::ZERO; 3]);
         replay.restore(mark, &kept);
         replay.end_superblock();
         replay.begin_coding((true, true), 4);

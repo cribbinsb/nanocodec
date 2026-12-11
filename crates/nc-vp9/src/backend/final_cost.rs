@@ -10,9 +10,11 @@
 //!   `P_Skip` vector cost J +7.2 % on a still camera);
 //! - the intra screen is the squared error of the intra modes the coder
 //!   would choose ([`Vp9Backend::choose_intra_modes`]), each transform
-//!   block predicted from the reconstruction as it stands (blocks after the
-//!   first would see their coded neighbours: pessimistic for blocks of
-//!   several transforms), plus their mode bits;
+//!   block predicted from the reconstruction around the block and, inside a
+//!   block of several transforms (64x64), from the source where the coder
+//!   will have reconstructed the earlier ones (`nc_encoder::ScreenPlane`:
+//!   the reconstruction there is not yet this coding's), plus their mode
+//!   bits;
 //! - the coded cost is the luma residual transformed (DCT for inter, the
 //!   mode's type for intra), quantised without the trellis, its squared
 //!   error measured on the coefficients and its tokens priced at the
@@ -26,9 +28,18 @@
 //! Chroma, the trellis and the transform-size search are left out (they
 //! made H.264's full trials cost +33 to +53 % instructions): the coder
 //! still runs them on the candidate that wins.
+//!
+//! The intra screen is VP9's own, not the engine's shared loop
+//! (`nc_encoder::IntraScreen`, the family AV1 and AV2 use): it is not a
+//! minimum over a list but the coder's own choice
+//! ([`Vp9Backend::choose_intra_modes`]: squared error on the first
+//! transform block or whole-block SATD, each plus λ times the mode bits,
+//! and a chroma mode with it), predicted per transform block.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
-use nc_encoder::{Block, CodecBackend, FinalCandidate, Mv as EngineMv, PredictionMode};
+use nc_encoder::{
+    Block, CodecBackend, FinalCandidate, Mv as EngineMv, PredictionMode, ScreenPlane,
+};
 
 use super::{MI_LOG2, Vp9Backend};
 use crate::coeff::{self, Model};
@@ -62,6 +73,8 @@ pub(super) struct FinalScratch {
     /// The same, row-major over the block.
     block_prediction: Vec<u8>,
     screened: Option<ScreenedIntra>,
+    /// The neighbours a block of several transforms is screened from.
+    neighbours: ScreenPlane,
 }
 
 impl FinalScratch {
@@ -99,7 +112,19 @@ impl Vp9Backend {
         screened.prediction.resize(n * n, 0);
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
         let (top, left) = (row > 0, col > 0);
-        let view = recon.plane(PlaneIndex::Y).view();
+        let luma = recon.plane(PlaneIndex::Y);
+        // One transform block reads only coded neighbours: the
+        // reconstruction itself, without a copy. VP9's edges reach no
+        // further than the transform's side (`intra_pred::gather`).
+        let view = if tx.side() < n {
+            let inside = source.plane(PlaneIndex::Y).block(block.x, block.y, n, n);
+            self.final_scratch
+                .neighbours
+                .stage(luma, &inside, (block.x, block.y, n), 0)
+                .view()
+        } else {
+            luma.view()
+        };
         let area = tx.area();
         for (tx_block, out) in recon::tx_blocks(PlaneIndex::Y, block.x, block.y, n, tx)
             .zip(screened.prediction.chunks_exact_mut(area))

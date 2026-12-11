@@ -1,7 +1,7 @@
 //! Loss-aware CBR rate control (`rate.loss_aware`, default off): frame-size
 //! caps that keep whole frames likely to arrive over a lossy packet link.
 //!
-//! It sits inside [`crate::rate_control::RateController`] as one more bound on
+//! It sits inside [`crate::rate_control::LevelEngine`] as one more bound on
 //! the frame budget and the strict re-code room; it is shared engine logic
 //! that sees only frame indices, sizes and receiver feedback, never codec
 //! syntax.
@@ -37,6 +37,7 @@
 //! VMAF +2.8, PSNR-YUV +1.8 dB, first picture 1.17 s sooner; uniform 10 % at
 //! 50 ms RTT VMAF −1.2; burst loss within ±0.6 VMAF.
 
+use nc_common::detmath::DetMath;
 use std::collections::VecDeque;
 
 use crate::params::RateParams;
@@ -49,7 +50,7 @@ const RTP_PAYLOAD_BYTES: f64 = 1200.0;
 const RTP_PAYLOAD_BITS: f64 = RTP_PAYLOAD_BYTES * 8.0;
 /// Recent coded frames remembered for deduplicated feedback: two seconds at
 /// 30 fps, more than any feedback round trip the demo or `losssim` models.
-const HISTORY_LEN: usize = 64;
+pub(crate) const HISTORY_LEN: usize = 64;
 /// EWMA decay per resolved (acknowledged or lost) frame: a half-life of about
 /// 11 frames, so the estimate follows a change of link within half a second.
 const EWMA_DECAY: f64 = 0.94;
@@ -140,7 +141,7 @@ struct UnackedKey {
     lost: bool,
 }
 
-/// Loss-aware CBR state owned by [`crate::rate_control::RateController`].
+/// Loss-aware CBR state owned by [`crate::rate_control::LevelEngine`].
 #[derive(Debug, Clone)]
 pub(crate) struct LossRateControl {
     enabled: bool,
@@ -476,7 +477,7 @@ fn clamp_loss_rate(rate: f64) -> f64 {
 
 /// Packets `N` for which `(1 - p)^N = probability`.
 fn packets_for_arrival(probability: f64, p: f64) -> f64 {
-    probability.ln() / (1.0 - p).ln()
+    probability.det_ln() / (1.0 - p).det_ln()
 }
 
 /// The tighter of two optional caps.

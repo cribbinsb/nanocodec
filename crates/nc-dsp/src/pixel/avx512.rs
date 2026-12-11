@@ -28,6 +28,7 @@ pub(crate) fn install(table: &mut PixelFns) {
     table.satd_8x8_quads = Some(super::avx512_satd::quads);
     table.ac_energy_8x8 = super::avx512_satd::ac_energies;
     table.hadamard_8x8 = super::avx512_satd::hadamard_tiles;
+    table.half_hadamard_row_peaks = super::hadamard_peaks::x86::row_peaks_avx512;
     table.sad[4] = sad64;
     // Hardware timing: 8-wide x4 loses on SPR (0.63x); retain AVX2.
     table.sad_x4[0] = sad_narrow_x4::<4>;

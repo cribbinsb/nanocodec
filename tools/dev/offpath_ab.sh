@@ -83,9 +83,13 @@ for side in off on; do
     nice -n 19 cargo build --release -j4 --bin nanocodec --target-dir "$targets/$side" 2>&1 | tail -1)
 done
 
+# CBR 600 under the benchmark's conditions (strict buffer, held frames coded as skips, ...):
+# the one definition, nceval.fairness.own_mode, so the cost measured is the benchmark's.
+mapfile -t RATE_ARGS < <(PYTHONPATH="$repo/eval" python3 -m nceval.fairness own-mode --kbps 600)
+((${#RATE_ARGS[@]})) || { echo "offpath_ab: no rate flags from nceval.fairness" >&2; exit 1; }
 encode_args() { # CODEC
   echo --codec "$1" --width 1280 --height 720 --fps 30 --frames $FRAMES \
-    --intra-period 300 --bitrate 600 --buffer-ms 1000
+    --intra-period 300 "${RATE_ARGS[@]}"
 }
 
 ((x86)) && echo "== x86 callgrind instructions, $FRAMES f crowd 720p CBR 600"

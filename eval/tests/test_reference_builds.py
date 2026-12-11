@@ -5,7 +5,6 @@ reference program the charts run, on every timing machine with its own build
 import json
 from pathlib import Path
 
-from nceval.cbr import ANCHOR_TOOLS
 from nceval.config import ANCHOR_BUILD_TOOLS, REFERENCE_BUILDS, reference_bin
 
 REPO = Path(__file__).resolve().parents[2]
@@ -13,8 +12,9 @@ FLAGS = REPO / "tools/anchors/build-flags.json"
 PLAN = REPO / "docs/results/bd-vs-speed-plan.json"
 #: Timing machines whose references are the --opt builds (the Jetson keeps the board's).
 OPT_MACHINES = ("x86_64", "graviton")
-#: Reference kinds that are not built by build_anchors.sh (NVENC is the GPU's).
-NOT_BUILT = {"nvenc"}
+#: The reference encoders build_anchors.sh --opt builds and the timing machines run.
+REFERENCE_PROGRAMS = ("SvtAv1EncApp", "x264", "x265", "vpxenc", "aomenc", "vvencFFapp",
+                      "avmenc")
 RECORD_KEYS = ("ref", "commit", "compile_flags", "lto", "pgo")
 
 
@@ -27,8 +27,7 @@ def recorded() -> dict:
 
 
 def test_every_reference_family_has_a_record_on_every_timed_machine():
-    programs = {ANCHOR_TOOLS[k] for k in ANCHOR_TOOLS if k not in NOT_BUILT}
-    programs.add("openh264-harness")
+    programs = {*REFERENCE_PROGRAMS, "openh264-harness"}
     builds = recorded()
     for machine in OPT_MACHINES:
         tools = builds[machine]["tools"]

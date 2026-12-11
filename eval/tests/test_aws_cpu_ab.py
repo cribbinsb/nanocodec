@@ -218,7 +218,9 @@ def test_a_plan_entry_takes_its_own_rate_and_clips(tmp_path):
     args = type("Args", (), {"plan": plan, "qp": None, "bitrate": 600, "clips": "a,b",
                              "frames": 150})()
     (pair,) = aws_cpu_ab.pairs_from_args(args)
-    assert pair.rate == ("--qp", "32") and pair.frames == 90 and pair.clips == ("a", "b")
+    assert pair.rate == aws_cpu_ab.rate_flags(None, 32) and pair.rate[:2] == ("--qp", "32")
+    assert "hold.enable=0" in pair.rate  # the benchmark's Fixed QP conditions
+    assert pair.frames == 90 and pair.clips == ("a", "b")
     assert pair.cand.argv_tail() == ["--param", "x=1"] and pair.base.argv_tail() == []
 
 

@@ -6,6 +6,7 @@
 //! AVM terms: BSD-3-Clause-Clear and separate AOM patent license.
 use crate::entropy::{Reader, Writer};
 use nc_common::decode::{DecodeError, Result};
+use nc_common::detmath::DetMath;
 
 /// Largest supported even eighth-pel component (signed 16-bit AVM difference).
 pub const MAX_COMPONENT: i32 = 32766;
@@ -31,7 +32,7 @@ static COMPONENT_BITS: std::sync::LazyLock<[f32; COMMON_COMPONENTS]> =
     std::sync::LazyLock::new(|| std::array::from_fn(|magnitude| component_bits(magnitude as u32)));
 
 fn component_bits(magnitude: u32) -> f32 {
-    COMPONENT_BASE_BITS + 2.0 * (magnitude as f32 + 1.0).log2()
+    COMPONENT_BASE_BITS + 2.0 * (magnitude as f32 + 1.0).det_log2()
 }
 
 /// Approximate bits of coding `vector` (eighth-pel row, column) as a

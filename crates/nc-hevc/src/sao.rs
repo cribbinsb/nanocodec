@@ -39,9 +39,6 @@ pub struct Components {
     pub luma_lambda_scale: f64,
     /// Sample one row per group for encoder statistics (1 is full sampling).
     pub stats_row_step: usize,
-    /// CTBs whose CUs are all skipped get SAO off without statistics
-    /// (`hevc.sao_skip_unchanged`).
-    pub skip_unchanged: bool,
     /// Which types are searched, and on which pictures.
     pub search: TypeSearch,
 }
@@ -386,7 +383,6 @@ mod tests {
                         chroma: channels[1],
                         luma_lambda_scale: 1.0,
                         stats_row_step: 1,
-                        skip_unchanged: false,
                         search: TypeSearch {
                             band: true,
                             interval: 1,

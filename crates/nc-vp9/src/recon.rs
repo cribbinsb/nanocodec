@@ -212,29 +212,6 @@ fn write_block(
     }
 }
 
-/// The rounded mean of the source samples above and left of the `n`x`n`
-/// block at plane `(x, y)`, 128 with neither (DC prediction from source
-/// neighbours, for planning before reconstruction exists).
-pub(crate) fn source_dc(plane: &nc_common::SourcePlane<'_>, x: usize, y: usize, n: usize) -> u8 {
-    let mut sum = 0u32;
-    let mut count = 0u32;
-    if y > 0 {
-        sum += plane.block(x, y - 1, n, 1).row(0)[..n]
-            .iter()
-            .map(|&s| u32::from(s))
-            .sum::<u32>();
-        count += n as u32;
-    }
-    if x > 0 {
-        let left = plane.block(x - 1, y, 1, n);
-        sum += (0..n).map(|i| u32::from(left.row(i)[0])).sum::<u32>();
-        count += n as u32;
-    }
-    (sum + count / 2)
-        .checked_div(count)
-        .map_or(128, |dc| dc as u8)
-}
-
 /// Reusable dequantization and inverse-transform buffers (reused rather
 /// than zeroed per transform block: only the block's area is read). Both
 /// are 16-bit: dequantized values fit 16 bits (§8.6.2; the encoder caps its

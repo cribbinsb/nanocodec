@@ -38,6 +38,7 @@ from pathlib import Path
 
 from ..clips import Clip
 from ..config import find_tool
+from ..fairness import conditions, own_mode
 from .shard import META_FILE, PACKED_FILE, ShardError, pack, load as load_shard
 from .validate import validate
 
@@ -79,6 +80,9 @@ FAST_RATES = ("qp-high", "cbr")
 #: rungs, and nn-fast distils the fast rungs' partitions from them (its oracle: the
 #: partition holds the largest prize at every fast rung). Without tools.
 SEARCH_TWIN = ("planner.rd_split=1", "planner.rd_split_context=0", "planner.rd_split_margin=0")
+#: Codecs without node trials (`CodecBackend::NODE_TRIALS`): the encoder refuses the RD
+#: partition search there (it was inert before 2026-12-11), so they take no twin.
+NO_SEARCH_TWIN = frozenset({"h264"})
 #: Rungs whose superblocks get the tool labels (sb/tool_cost): the tools' gains are
 #: what the policy learns, and medium and the slowest are where they run.
 TOOL_RUNGS = 2
@@ -96,8 +100,6 @@ TOOL_CATALOGUE = {
     "trellis": ("quant.trellis", 0.0, 1.0),
     "winner_walk": ("decision.winner_walk_steps", 0.0, 2.0),
     "final_stage": ("decision.final_stage", 0.0, 1.0),
-    "intra_rd_modes": ("decision.intra_rd_modes", 0.0, 4.0),
-    "intra_rd_transforms": ("decision.intra_rd_transforms", 0.0, 2.0),
     # The second reference's trial on a superblock of a frame that carries one
     # (the per-superblock switch; the frame-level `refs.second` stays as the job sets
     # it), and the two-hypothesis pair trial in frames coded as generalised B slices.
@@ -232,7 +234,7 @@ def plan(clips: list[Clip], codecs: list[str], data_root: Path, seed: str,
                               clip.width, clip.height, clip.fps, start, frames, meta,
                               tools=tools_for(codec, preset, ladder))
                     jobs.append(job)
-                    if preset != ladder[-1]:
+                    if preset != ladder[-1] and codec not in NO_SEARCH_TWIN:
                         jobs.append(replace(job, params=SEARCH_TWIN, tools=()))
     return jobs
 
@@ -270,8 +272,9 @@ def tool_flags(job: Job, values: dict[str, float]) -> list[str]:
 
 
 def encode_command(job: Job, binary: Path, output: Path, dump: Path | None) -> list[str]:
-    rate = ["--qp", str(job.quantizer)] if job.quantizer is not None else \
-        ["--bitrate", str(job.kbps)]
+    # the benchmark's conditions for the rate mode (CLAUDE.md "Dev conditions match the
+    # benchmark's"): the models learn the coding the benchmark measures
+    rate = own_mode(job.kbps, job.quantizer, conditions())
     command = [str(binary), "encode", "--codec", job.codec, "--preset", job.preset,
                "--input", "-", "--width", str(job.width), "--height", str(job.height),
                "--fps", f"{job.fps:g}", "--frames", str(job.frames), *rate,

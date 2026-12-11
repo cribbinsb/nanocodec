@@ -27,17 +27,28 @@ pub(crate) struct FrameTime {
     /// Seconds since the previous frame for rate control; `None` means
     /// the nominal frame duration.
     pub interval: Option<f64>,
-    /// Whether the caller gave the capture time (a live source that may skip
-    /// frames: the key schedule then follows time, `key_clock.rs`).
+    /// Whether the stream is timestamped: the caller gave this input's
+    /// capture time or an earlier one's (a live source that may skip frames:
+    /// the key schedule then follows time, `key_clock.rs`). An input without
+    /// one in such a stream is placed one nominal interval after the previous
+    /// capture and stays on the same clock.
     pub timed: bool,
+    /// The input's place among every input given (coded, held or dropped):
+    /// an untimed key schedule counts it (`key_clock.rs`).
+    pub ordinal: u64,
 }
 
-/// The timestamps of the frames coded so far.
+/// The timestamps of the inputs given so far (each input is timed once,
+/// whether it is coded, held or dropped).
 #[derive(Debug, Clone)]
 pub(crate) struct Timeline {
     /// One nominal frame duration, rounded to whole microseconds.
     nominal_us: i64,
     last_us: Option<i64>,
+    /// Inputs timed so far.
+    inputs: u64,
+    /// Whether any input so far had a capture time.
+    timestamped: bool,
 }
 
 impl Timeline {
@@ -48,6 +59,8 @@ impl Timeline {
         Self {
             nominal_us,
             last_us: None,
+            inputs: 0,
+            timestamped: false,
         }
     }
 
@@ -61,8 +74,10 @@ impl Timeline {
         self.nominal_us = Self::new(rate).nominal_us;
     }
 
-    /// Time the next frame: `given` is its capture time, if known.
+    /// Time the next input: `given` is its capture time, if known.
     pub fn next(&mut self, given: Option<i64>) -> FrameTime {
+        let ordinal = self.inputs;
+        self.inputs += 1;
         let time = match (given, self.last_us) {
             (Some(timestamp_us), Some(last)) => {
                 let seconds = (timestamp_us - last) as f64 / MICROS_PER_SECOND as f64;
@@ -70,19 +85,23 @@ impl Timeline {
                     timestamp_us,
                     interval: Some(seconds.clamp(MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS)),
                     timed: true,
+                    ordinal,
                 }
             }
             (Some(timestamp_us), None) => FrameTime {
                 timestamp_us,
                 interval: None,
                 timed: true,
+                ordinal,
             },
             (None, last) => FrameTime {
                 timestamp_us: last.map_or(0, |l| l + self.nominal_us),
                 interval: None,
-                timed: false,
+                timed: self.timestamped,
+                ordinal,
             },
         };
+        self.timestamped = time.timed;
         self.last_us = Some(time.timestamp_us);
         time
     }
@@ -106,6 +125,7 @@ mod tests {
                 timestamp_us: 33367,
                 interval: None,
                 timed: false,
+                ordinal: 1,
             }
         );
     }
@@ -117,6 +137,8 @@ mod tests {
         assert_eq!(t.next(Some(1_066_666)).interval, Some(0.066_666));
         assert_eq!(t.next(Some(1_066_666)).interval, Some(0.001));
         assert_eq!(t.next(Some(9_000_000)).interval, Some(1.0));
-        assert_eq!(t.next(None).timestamp_us, 9_033_333);
+        let untimed = t.next(None);
+        assert_eq!(untimed.timestamp_us, 9_033_333);
+        assert!(untimed.timed, "a timestamped stream stays on capture time");
     }
 }

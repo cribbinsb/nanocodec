@@ -47,6 +47,12 @@ node --no-warnings web/tests/vvc-wasm-smoke.mjs
 node --no-warnings web/tests/colour-wasm.mjs
 # The page's own modules (timeline, pre-encoded stream manifest and loader, containers).
 node --test web/tests/*.test.js
+# NC_BROWSER_SCOPE=node (land.sh for an engine or codec change, land_scope.py `webnode`):
+# the module's node smokes above only, which test the packet contract the page consumes;
+# the stream corpora below test the decoders, which such a change does not reach.
+if [[ "${NC_BROWSER_SCOPE:-all}" == node ]]; then
+    exit 0
+fi
 # Every pre-encoded reference stream decodes bit-exactly in all three WASM builds, and
 # the official conformance corpora (where fetched) go through all three builds. On a
 # machine with the cores (the build box) the two run side by side: one after the other

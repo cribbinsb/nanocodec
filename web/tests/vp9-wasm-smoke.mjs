@@ -47,18 +47,37 @@ try {
 } finally { encoder.free(); decoder.free(); }
 
 // Lossless P frames above use TX4; separately exercise mixed-size lossy TX8.
+// Each input moves the pattern 16 levels (far past frame hold's near bound, so it
+// codes); input 4 is fed three times. An input that repeats the picture codes
+// nothing (BrowserEncoder.repeat: the packet is empty and the decoder keeps
+// showing its last frame), as decode-worker.js handles it. The first exact repeat
+// is coded (hold measures a picture only once its luma repeated, hold.rs), so the
+// third copy is the one held.
+const lossyInputs = [0, 1, 2, 3, 4, 4, 4, 5];
 const lossy = new BrowserEncoder('vp9', 64, 64, 160, 30, 900, 'medium');
 const lossyDecoder = new BrowserDecoder('vp9');
 try {
-  for (let frame = 0; frame < 6; frame++) {
+  let repeats = 0, codedInter = 0, shownPsnr = null;
+  lossyInputs.forEach((input, frame) => {
     if (frame === 3) lossy.request_keyframe();
     if (frame === 2) assert.throws(() => lossyDecoder.decode(new Uint8Array([0])));
     const rgba = new Uint8Array(64 * 64 * 4);
     for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
-      rgba.set([(x * 2 + y + frame) & 255, (x + y * 2 + frame) & 255,
-        (x + y + frame * 2) & 255, 255], (y * 64 + x) * 4);
+      rgba.set([(x * 2 + y + input * 16) & 255, (x + y * 2 + input * 16) & 255,
+        (x + y + input * 32) & 255, 255], (y * 64 + x) * 4);
     }
     const { packet, packed } = encodeRgba(lossy, 64, 64, rgba);
+    const repeatedInput = frame > 0 && input === lossyInputs[frame - 1];
+    if (lossy.repeat) {
+      assert.ok(repeatedInput, `input ${frame} changed the picture but was held`);
+      assert.equal(packet.length, 0, 'a repeat codes nothing');
+      assert.equal(lossy.key, false);
+      // Not decoded: the decoder still shows the last picture, this input's.
+      assert.equal(lossyDecoder.psnr(packed), shownPsnr);
+      repeats++;
+      return;
+    }
+    assert.ok(packet.length > 0, `input ${frame}: a coded frame has a packet`);
     assert.equal(lossy.key, frame === 0 || frame === 3);
     // Key frames report the configured qindex; P frames follow the engine's
     // fixed-QP cadence (rate.cadence_fixed_qp), whose offsets stay well within
@@ -68,9 +87,13 @@ try {
     lossyDecoder.decode(packet);
     assert.ok(lossyDecoder.rgba_frame('bt601') + rgba.length <= wasm.memory.buffer.byteLength, 'RGBA frame in WASM memory');
     assert.equal(lossyDecoder.decoded_i420().length, 64 * 64 * 3 / 2);
-    assert.ok(Number.isFinite(lossyDecoder.psnr(packed)));
-  }
-  console.log('PASS VP9 WASM: six lossy TX8 frames, chroma, forced reset and error recovery');
+    shownPsnr = lossyDecoder.psnr(packed);
+    assert.ok(Number.isFinite(shownPsnr));
+    if (!lossy.key) codedInter++;
+  });
+  assert.ok(repeats >= 1, 'the repeated input was held: frame hold codes nothing for it');
+  assert.ok(codedInter >= 1, 'a lossy inter frame was coded and decoded');
+  console.log(`PASS VP9 WASM: ${lossyInputs.length} lossy TX8 inputs (${codedInter} coded inter, ${repeats} held with an empty packet), chroma, forced reset and error recovery`);
 } finally { lossy.free(); lossyDecoder.free(); }
 
 // Spatial SVC (L2T1, 2:1 scaling 128x72 -> 64x36 base): full superframe view

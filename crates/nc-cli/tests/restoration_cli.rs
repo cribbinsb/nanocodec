@@ -2,12 +2,11 @@
 //! pictures, as our decoder reconstructs them, equal the encoder's
 //! reconstruction (unit syntax placed before each superblock's partition,
 //! filters applied after CDEF), and restoration changes the pictures.
-use std::{
-    fs,
-    path::PathBuf,
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
-};
+#![allow(
+    clippy::disallowed_methods,
+    reason = "synthetic test inputs and checks: never an encoder decision"
+)]
+use std::{fs, path::PathBuf, process::Command};
 
 /// Neither dimension a multiple of 64 (partial units and superblocks).
 const WIDTH: usize = 200;
@@ -19,15 +18,7 @@ impl Scratch {
     /// A smooth moving pattern with noise: restoration finds filters that
     /// pay at a coarse quantizer.
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "nanocodec-cli-restoration-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
+        let path = crate::scratch::unique_dir("restoration");
         let mut state = 1u32;
         let mut bytes = Vec::new();
         for frame in 0..FRAMES {

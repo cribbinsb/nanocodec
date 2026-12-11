@@ -5,12 +5,13 @@
 //! [`Encoder::encode_raw`] as a borrowed [`RawFrame`] pointing into the
 //! mapping, the same path a camera capture loop uses: the CLI copies
 //! nothing. A pipe or FIFO (the evaluation harness streams decoded clips
-//! through one) cannot be mapped; it is read once, straight into the
-//! encoder's source buffer ([`streamed`]).
+//! through one) cannot be mapped; each frame is read once into the reader's
+//! one packed frame buffer ([`streamed`]) and handed over the same way.
 
 mod mapped;
 mod streamed;
 
+use std::fs::File;
 use std::path::Path;
 
 use nc_common::{RawFrame, chroma_len};
@@ -55,20 +56,18 @@ pub struct FrameReader {
 enum Input {
     /// A regular file, read in place.
     Mapped(MappedInput),
-    /// A pipe, FIFO or stdin, read in order (boxed: it carries the NV12
-    /// kernels' dispatch table).
-    Streamed(Box<StreamedInput>),
+    /// A pipe, FIFO or stdin, read in order.
+    Streamed(StreamedInput),
 }
 
 impl FrameReader {
     /// A reader of `format` frames from `path` (stdin for `-`): mapped when
     /// it is a regular file, streamed otherwise.
     pub fn open(path: &Path, format: InputFormat) -> Result<Self, String> {
-        let input = match MappedInput::open(path)? {
-            Some(mapped) => Input::Mapped(mapped),
-            None => Input::Streamed(Box::new(StreamedInput::new(stdio::open_raw(path)?, format))),
-        };
-        Ok(Self { input, format })
+        Ok(Self {
+            input: Input::open(path)?,
+            format,
+        })
     }
 
     /// Read the next frame and encode it (captured at `timestamp_us`, if
@@ -80,21 +79,21 @@ impl FrameReader {
         timestamp_us: Option<i64>,
     ) -> Result<Option<EncodedFrame>, String> {
         let size = (encoder.config().width, encoder.config().height);
-        match &mut self.input {
-            Input::Streamed(streamed) => streamed.encode_next(encoder, size, timestamp_us),
-            Input::Mapped(mapped) => {
-                let Some(data) = mapped.next_frame(frame_bytes(size))? else {
-                    return Ok(None);
-                };
-                let frame = packed_frame(self.format, data, size)?;
-                match timestamp_us {
-                    Some(t) => encoder.encode_raw_at(&frame, t),
-                    None => encoder.encode_raw(&frame),
-                }
-                .map(Some)
-                .map_err(|e| e.to_string())
-            }
+        let bytes = frame_bytes(size);
+        let next = match &mut self.input {
+            Input::Mapped(mapped) => mapped.next_frame(bytes)?,
+            Input::Streamed(streamed) => streamed.next_frame(bytes)?,
+        };
+        let Some(data) = next else {
+            return Ok(None);
+        };
+        let frame = packed_frame(self.format, data, size)?;
+        match timestamp_us {
+            Some(t) => encoder.encode_raw_at(&frame, t),
+            None => encoder.encode_raw(&frame),
         }
+        .map(Some)
+        .map_err(|e| e.to_string())
     }
 
     /// Hand the second frame to `encoder` before the first is encoded
@@ -112,15 +111,31 @@ impl FrameReader {
         let bytes = frame_bytes(size);
         let second = match &mut self.input {
             Input::Mapped(mapped) => mapped.peek_frame(1, bytes),
-            Input::Streamed(streamed) => {
-                streamed.read_ahead(2, bytes)?.map(|ahead| &ahead[bytes..])
-            }
+            Input::Streamed(streamed) => streamed.read_ahead(bytes)?,
         };
         let Some(data) = second else {
             return Ok(());
         };
         let frame = packed_frame(self.format, data, size)?;
         encoder.look_ahead(&frame).map_err(|e| e.to_string())
+    }
+}
+
+impl Input {
+    /// Open `path` once and keep that handle: a regular file is mapped, a
+    /// pipe, FIFO or device is streamed from the same handle. A second open
+    /// of a FIFO waits for a second writer, and a writer that connects once
+    /// fails when the first handle closes (it hung `frame_cost.py` feeders:
+    /// both ends then wait forever).
+    fn open(path: &Path) -> Result<Self, String> {
+        if stdio::is_stdio(path) {
+            return Ok(Self::Streamed(StreamedInput::new(stdio::open_raw(path)?)));
+        }
+        let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(match MappedInput::map(&file, path)? {
+            Some(mapped) => Self::Mapped(mapped),
+            None => Self::Streamed(StreamedInput::new(stdio::raw_file(file))),
+        })
     }
 }
 
@@ -171,5 +186,98 @@ mod tests {
             panic!("planar")
         };
         assert_eq!((u.row(0)[0], v.row(0)[0]), (4, 9));
+    }
+
+    /// The input opens: a regular file is mapped, a FIFO is streamed from
+    /// its one open handle.
+    #[cfg(unix)]
+    mod open_once {
+        use super::super::Input;
+        use std::io::Write;
+        use std::path::{Path, PathBuf};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        /// Bytes of a test frame.
+        const FRAME: usize = 6;
+        /// Frames the writer sends.
+        const FRAMES: usize = 5;
+        /// Long enough for a few small reads; a reader that opened the FIFO a
+        /// second time waits forever for a second writer and trips it.
+        const TIMEOUT: Duration = Duration::from_secs(20);
+
+        fn scratch(name: &str) -> PathBuf {
+            std::env::temp_dir().join(format!("nanocodec-cli-input-{}-{name}", std::process::id()))
+        }
+
+        /// Every frame of `path` (bytes), read on a thread bounded by
+        /// [`TIMEOUT`] so a hung open fails the test instead of hanging it.
+        fn read_all(path: &Path) -> Vec<Vec<u8>> {
+            let (send, receive) = mpsc::channel();
+            let path = path.to_path_buf();
+            std::thread::spawn(move || {
+                let read = || -> Result<Vec<Vec<u8>>, String> {
+                    let mut input = Input::open(&path)?;
+                    let mut frames = Vec::new();
+                    loop {
+                        let next = match &mut input {
+                            Input::Mapped(mapped) => mapped.next_frame(FRAME)?,
+                            Input::Streamed(streamed) => streamed.next_frame(FRAME)?,
+                        };
+                        match next {
+                            Some(frame) => frames.push(frame.to_vec()),
+                            None => return Ok(frames),
+                        }
+                    }
+                };
+                // The receiver is gone only if the test already failed.
+                let _ = send.send(read());
+            });
+            receive
+                .recv_timeout(TIMEOUT)
+                .expect("the reader hung: the input was opened twice")
+                .unwrap()
+        }
+
+        fn frames() -> Vec<u8> {
+            (0..FRAMES * FRAME).map(|i| (i / FRAME) as u8).collect()
+        }
+
+        #[test]
+        fn a_fifo_whose_writer_connects_once_is_read_to_its_end() {
+            let path = scratch("once.fifo");
+            let made = std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(made.success());
+            // The writer connects exactly once (its open waits for the
+            // reader's), writes every frame and closes: the reader must take
+            // them all from that one connection.
+            let writer_path = path.clone();
+            let writer = std::thread::spawn(move || {
+                let mut fifo = std::fs::OpenOptions::new().write(true).open(&writer_path)?;
+                fifo.write_all(&frames())
+            });
+            let read = read_all(&path);
+            std::fs::remove_file(&path).unwrap();
+            writer
+                .join()
+                .unwrap()
+                .expect("the writer's one connection held");
+            assert_eq!(read.len(), FRAMES);
+            assert_eq!(read.concat(), frames());
+        }
+
+        #[test]
+        fn a_regular_file_is_mapped() {
+            let path = scratch("regular.yuv");
+            std::fs::write(&path, frames()).unwrap();
+            let input = Input::open(&path).unwrap();
+            assert!(matches!(input, Input::Mapped(_)));
+            drop(input);
+            assert_eq!(read_all(&path).concat(), frames());
+            std::fs::remove_file(&path).unwrap();
+        }
     }
 }

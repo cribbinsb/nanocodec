@@ -8,11 +8,9 @@
 adapt.subpel 0 1 int
 adapt.rank 0 1 int
 adapt.motion 0 1 int
-adapt.cdef 0 1 int
 adapt.depth 0 1 int
 adapt.quarter 0 1 int
 adapt.aggression 0.5 3 log
-adapt.confidence 0 2
 adapt.probe_period 4 32 int
 decision.subpel_quarter_predict 0 2 int
 decision.codec_subpel_seed_lambdas 0.05 0.25 log

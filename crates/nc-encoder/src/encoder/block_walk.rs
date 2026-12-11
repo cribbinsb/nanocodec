@@ -6,8 +6,9 @@
 use super::construct::{max_quantizer, min_quantizer};
 use super::decision_replay::{Node, Step};
 use super::{Encoder, FrameInputs, FramePictures};
-use crate::aq::native_offset;
-use crate::backend::{BlockDecision, CodecBackend, IntraChoice, PredictionMode, ReferenceChoice};
+use crate::aq::{BlockAq, native_offset};
+use crate::backend::{BlockDecision, CodecBackend, PredictionMode, ReferenceChoice};
+use crate::coded_blocks::{Carry, CarrySource, CodedBlock, LeafShare, Survival};
 use crate::cu_pricing;
 use crate::decision::{PricingHint, leaf_area, leaf_extent};
 use crate::in_frame_rate::InFrameRate;
@@ -16,11 +17,47 @@ use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, Partition};
 use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
 use crate::random_decisions::RandomDecisions;
+use crate::rate_control::api::RealisedLeaf;
 use crate::refresh::{RefreshRegion, RefreshWindow};
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
-use crate::split_override::Opening;
 use nc_analysis::MotionAnalysis;
+use nc_common::detmath::DetMath;
 use nc_common::{Picture, Source};
+
+/// What a coding records of its leaves ([`Encoder::leaf_recording`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct LeafRecording {
+    /// Which of its coded blocks it records (`coded_blocks.rs`).
+    pub blocks: RecordedBlocks,
+    /// Whether each inter leaf was skipped (its share is then 1).
+    pub skips: bool,
+    /// Each residual-coded inter leaf's survival share
+    /// ([`Encoder::measures_survival`]).
+    pub survival: bool,
+}
+
+/// Which coded blocks a coding records ([`LeafRecording::blocks`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum RecordedBlocks {
+    /// None: no reader on this coding.
+    #[default]
+    None,
+    /// An inter picture's: on the reuse term's frames, on every frame
+    /// while layer propagation is on, and for a plugged rate controller
+    /// that asked for the kept leaves or the refreshed cells.
+    Inter,
+    /// A key's leaves too: only for a plugged controller's refresh mask
+    /// (`KeptStats::refreshed_cells`); the reuse term and propagation read
+    /// inter frames only.
+    WithKeys,
+}
+
+impl LeafRecording {
+    /// Whether the coding records its blocks.
+    pub fn records_blocks(self) -> bool {
+        self.blocks != RecordedBlocks::None
+    }
+}
 
 impl<B: CodecBackend> Encoder<B> {
     /// How `node` is partitioned. A node across an edge of the intra-refresh
@@ -76,7 +113,7 @@ impl<B: CodecBackend> Encoder<B> {
         }
         // Key frames take the shapes a backend declares for them (VVC's
         // `vvc.intra_mtt`), coded intra.
-        let random_shape = if B::RECTANGULAR_LEAVES
+        let random_shape = if B::RECTANGULAR_LEAVES.provided()
             && self.window.is_none()
             && node.is_inside(self.layer.coded_width, self.layer.coded_height)
         {
@@ -92,18 +129,6 @@ impl<B: CodecBackend> Encoder<B> {
     /// are no smaller than its minimum block.
     pub(super) fn legal_shapes(&self, node: &Block) -> ShapeSet {
         crate::backend::legal_shapes(&self.backend, node)
-    }
-
-    /// Whether the split override (`split_override.rs`) opens the leaf
-    /// `node`, for the backend's own partition search
-    /// ([`CodecBackend::sub_block_motion`]).
-    pub(super) fn override_opens_leaf(&self, frame: &FrameInputs<'_>, node: &Block) -> bool {
-        self.leaf_split_override.is_some_and(|split| {
-            let step = self.sample_step(self.frame_quantizer) as f32;
-            let square = (node.x, node.y, node.log2_size());
-            let survey = split.survey(frame.motion, square, step);
-            survey.opening(square, false) != Opening::Closed
-        })
     }
 
     /// Depth-first partition walk of one node, following `plan` where there
@@ -210,12 +235,6 @@ impl<B: CodecBackend> Encoder<B> {
                 PricingHint::NONE,
             ),
             Some(frame) => {
-                let pictures = FramePictures {
-                    source,
-                    reference,
-                    secondary,
-                    recon: &mut *recon,
-                };
                 let clean = region == RefreshRegion::Clean;
                 // Rank modes with the λ of the quantizer the block is coded
                 // at: λ scales with the squared step (one frame λ would rank
@@ -230,7 +249,13 @@ impl<B: CodecBackend> Encoder<B> {
                 if self.decision_params.ssim_rd_strength > 0.0 {
                     self.frame_decision_params.lambda_scale *= self.activity_map.block_scale(&node);
                 }
-                static_trial = self.open_static_trial(&node, frame, (source, reference));
+                static_trial = self.open_static_trial(&node, frame, (source, reference, recon));
+                let pictures = FramePictures {
+                    source,
+                    reference,
+                    secondary,
+                    recon: &mut *recon,
+                };
                 let decided =
                     self.decide_inter_leaf(&node, planned, frame, pictures, clean, qp_offset < 0);
                 if self.spatial.is_some() {
@@ -272,7 +297,6 @@ impl<B: CodecBackend> Encoder<B> {
             reference: chosen,
             qp_offset,
             intra_fallback,
-            intra: IntraChoice::default(),
         };
         let decision = self.encode_leaf(
             &node,
@@ -281,10 +305,37 @@ impl<B: CodecBackend> Encoder<B> {
             (source, selected_ref, reference, secondary),
             recon,
         );
-        self.record_coded_leaf(node, decision, inter.is_some());
+        let share = self.carried_share(&node, inter, planned);
+        self.record_coded_leaf(node, decision, (inter.is_some(), share));
         let coded = (&decision, qp_offset, positions);
         self.label_coded_leaf(&node, coded, inter, static_trial, (source, recon));
-        self.note_reused_leaf(&node, decision.reference, qp_offset, inter.is_some());
+        self.note_reused_leaf(&node, &decision, qp_offset, (inter.is_some(), share));
+    }
+
+    /// The share of its reference leaf `node`, just coded, carried (layer
+    /// propagation's carry): 1 for a skip, else [`surviving_share`]. 0 on a
+    /// key frame, without the planner's statistics, or with the term off.
+    fn carried_share(
+        &self,
+        node: &Block,
+        inter: Option<&FrameInputs<'_>>,
+        planned: Option<&LeafStats>,
+    ) -> LeafShare {
+        let recording = self.leaf_recording;
+        match inter.filter(|_| recording.skips) {
+            Some(_) if self.backend.last_cu_skipped() => LeafShare::NO_RESIDUAL,
+            Some(frame) if recording.survival => {
+                surviving_share(node, frame.pre, planned).map_or(LeafShare::UNMEASURED, |share| {
+                    LeafShare {
+                        share,
+                        survival: Survival::Measured,
+                    }
+                })
+            }
+            // Not measured: a key frame, the term off, or a coded leaf the
+            // block feedback reads only as "not skipped".
+            _ => LeafShare::UNMEASURED,
+        }
     }
 
     /// Rate control's realised offset of leaf `node`, coded `qp_offset`
@@ -293,17 +344,27 @@ impl<B: CodecBackend> Encoder<B> {
     /// weight covers them): on a frame where the reuse term refines a few
     /// cells, a few leaves.
     pub(super) fn note_leaf_offset(&mut self, node: &Block, qp_offset: i16) {
+        self.note_steered_leaf(node, qp_offset);
         if qp_offset == 0 {
             return;
         }
         let frame_step = self.quantizer_steps[self.frame_quantizer as usize];
         let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
-        let offset = QP_UNITS_PER_OCTAVE * (self.quantizer_steps[coded] / frame_step).log2();
+        let step_ratio = self.quantizer_steps[coded] / frame_step;
+        let offset = QP_UNITS_PER_OCTAVE * step_ratio.det_log2();
         if let Some(aq) = self.active_aq() {
-            self.block_offsets.push((aq.block_weight(node), offset));
+            self.block_offsets.push(RealisedLeaf {
+                weight: aq.block_weight(node),
+                step_ratio,
+                area: node.area() as u32,
+                qp_offset: offset,
+            });
         } else if self.in_frame.is_some() {
             let area = (1usize << (node.log2_width + node.log2_height)) as f64;
             self.in_frame_offsets.push((area, offset));
+            if let Some(leaf) = self.plugged_steered_leaf(node, step_ratio) {
+                self.block_offsets.push(leaf);
+            }
         }
     }
 
@@ -333,27 +394,124 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// Tell the reuse term (inter frames it runs on) that leaf `node` was
-    /// coded from `chosen` at block quantizer offset `qp_offset`.
+    /// What a coding beginning now records of its leaves: decided once per
+    /// coding, as nothing it reads changes within one, because asking per
+    /// leaf (the reuse frame, the propagation term, the plugged
+    /// controller's requests) cost about 20 instructions a leaf and a
+    /// skip-run member, 0.13 % of an H.264 encode under a plugged
+    /// controller (callgrind, 720p crowd, 30 frames).
+    pub(super) fn leaf_recording(&self) -> LeafRecording {
+        let propagates = self.layer.aq.as_ref().is_some_and(BlockAq::propagates);
+        let plugged = self.plugged_records_leaves();
+        let records =
+            (self.layer.reuse.is_some() && self.reuse_frame.is_some()) || propagates || plugged;
+        let blocks = match (records, self.plugged_measurements().refreshed_cells) {
+            (false, _) => RecordedBlocks::None,
+            (true, false) => RecordedBlocks::Inter,
+            (true, true) => RecordedBlocks::WithKeys,
+        };
+        LeafRecording {
+            blocks,
+            // Only layer propagation and a plugged controller's survival
+            // read the share: without them the energy sums would be work
+            // no reader uses. A plugged rate controller's kept leaves
+            // otherwise read only whether the leaf was skipped
+            // (`plugged_blocks.rs`).
+            skips: propagates || plugged,
+            // On a plugged controller's picture only where it asked for
+            // the picture's leaves or refreshed cells.
+            survival: self.measures_survival() && (propagates || plugged),
+        }
+    }
+
+    /// Record a coded block, if the coding records its blocks.
+    pub(super) fn note_coded_block(&mut self, block: CodedBlock) {
+        if self.leaf_recording.records_blocks() {
+            self.layer.coded_blocks.push(block);
+        }
+    }
+
+    /// Record inter leaf `node`, coded as `decision` at block quantizer
+    /// offset `qp_offset` (`inter`: on an inter frame): whether it copied its
+    /// reference at the zero vector, its step, and what it carried of its
+    /// references (`share`, [`Self::carried_share`]; layer propagation).
+    /// A key's leaves are recorded only for a plugged controller's refresh
+    /// mask (`KeptStats::refreshed_cells`): they are intra, copy and carry
+    /// nothing; the reuse term and propagation read inter frames only.
     pub(super) fn note_reused_leaf(
         &mut self,
         node: &Block,
-        chosen: ReferenceChoice,
+        decision: &BlockDecision,
         qp_offset: i16,
-        inter: bool,
+        (inter, share): (bool, LeafShare),
     ) {
-        let reuse_frame = self.reuse_frame.is_some();
-        let copy = chosen == ReferenceChoice::Primary && self.backend.copied_reference(node);
-        let step = self
-            .sample_step((i64::from(self.frame_quantizer) + i64::from(qp_offset)).max(0) as u32);
-        if let Some(term) = self.layer.reuse.as_mut().filter(|_| inter && reuse_frame) {
-            term.coded_block((node.x, node.y), leaf_extent::<B>(node), (copy, step));
+        if !inter {
+            // A key's intra leaves only for the refreshed cells: the kept
+            // leaves list inter pictures' (`KeptLeaves`).
+            if self.leaf_recording.blocks == RecordedBlocks::WithKeys {
+                let step = self.leaf_step(qp_offset);
+                let extent = leaf_extent::<B>(node);
+                self.layer.coded_blocks.push(CodedBlock::new(
+                    (node.x, node.y),
+                    extent,
+                    (false, step),
+                    None,
+                ));
+            }
+            return;
         }
+        // Nothing reads the copy test or the carry of a block not recorded.
+        if !self.leaf_recording.records_blocks() {
+            return;
+        }
+        let copy = self.backend.kept_leaf(node).zero_copy();
+        let carried = match decision.mode {
+            PredictionMode::Inter(mv) => Some(Carry {
+                mv: (mv.x, mv.y),
+                from: match decision.reference {
+                    ReferenceChoice::Primary => CarrySource::Primary,
+                    ReferenceChoice::PrimaryPair { second_mv } => {
+                        CarrySource::Pair((second_mv.x, second_mv.y))
+                    }
+                    ReferenceChoice::Secondary => CarrySource::Secondary,
+                    ReferenceChoice::Compound { secondary_mv } => {
+                        CarrySource::Compound((secondary_mv.x, secondary_mv.y))
+                    }
+                },
+                share: share.share,
+                survival: share.survival,
+            }),
+            // A backend may code an intra request as its inter fallback
+            // (HEVC's zero-vector CU): a kept copy carries all of its primary
+            // reference at the zero vector whatever the engine proposed, so
+            // a copy never reaches a controller as an intra leaf.
+            PredictionMode::IntraDc if copy => Some(Carry {
+                mv: (0, 0),
+                from: CarrySource::Primary,
+                share: 1.,
+                survival: Survival::NoResidual,
+            }),
+            PredictionMode::IntraDc => None,
+        };
+        let step = self.leaf_step(qp_offset);
+        let extent = leaf_extent::<B>(node);
+        self.layer.coded_blocks.push(CodedBlock::new(
+            (node.x, node.y),
+            extent,
+            (copy, step),
+            carried,
+        ));
+    }
+
+    /// The step of a leaf at block quantizer offset `qp_offset` from the
+    /// frame's quantizer, sample levels.
+    fn leaf_step(&self, qp_offset: i16) -> f64 {
+        self.sample_step((i64::from(self.frame_quantizer) + i64::from(qp_offset)).max(0) as u32)
     }
 
     /// Code leaf `node` as `decision` (compound, whole-CU priced where
     /// `pricing` allows and the leaf is outside intra refresh's constrained
-    /// region, by the key-frame leaf search of `leaf_rd.rs`, or plain);
+    /// region, or plain);
     /// returns what was coded. The pictures are the source, the decision's
     /// reference (`None` only for a key frame's leaf), the primary and the
     /// secondary.
@@ -384,8 +542,6 @@ impl<B: CodecBackend> Encoder<B> {
             self.backend
                 .encode_compound_block(node, &decision, source, reference, reference, recon);
             decision
-        } else if selected_ref.is_none() && self.leaf_rd_applies() {
-            self.code_key_leaf_by_rd(node, decision, source, recon)
         } else if unconstrained && pricing != PricingHint::NONE {
             cu_pricing::code_leaf(
                 &mut self.backend,
@@ -452,6 +608,30 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
+    /// Tell in-frame steering whether its offset changed the quantizer leaf
+    /// `node`, coded `qp_offset` from the frame quantizer, was coded at
+    /// ([`steering_changed_leaf`]): what the trial reports as steered
+    /// (`Attempt::steered`) is what the coding applied, never a request that
+    /// rounded away.
+    fn note_steered_leaf(&mut self, node: &Block, qp_offset: i16) {
+        let steered = self.in_frame.as_ref().map_or(0., InFrameRate::offset_qp);
+        if steered == 0. || self.random.is_some() {
+            return;
+        }
+        let map = self.active_aq().map_or(0., |aq| aq.offset_qp(node));
+        let codec = self.config.codec;
+        let changed = steering_changed_leaf(
+            &self.quantizer_steps,
+            (min_quantizer(codec), max_quantizer(codec)),
+            self.frame_quantizer,
+            (map, steered),
+            qp_offset,
+        );
+        if let Some(control) = self.in_frame.as_mut().filter(|_| changed) {
+            control.note_steered_leaf();
+        }
+    }
+
     /// λ of a block coded `qp_offset` native quantizer steps from the
     /// frame's, relative to the frame λ: λ is proportional to the squared
     /// quantizer step in every codec.
@@ -497,10 +677,12 @@ pub(super) fn sub_block_vectors(
     // separate zero fill: for a macroblock's four vectors that fill was a
     // `memset` call.
     for (r, out_row) in out[..count].chunks_exact_mut(per_side).enumerate() {
-        let cells = motion.map_or(&[][..], |m| m.fine.row_run(col0, row0 + r, per_side));
-        for (i, v) in out_row.iter_mut().enumerate() {
-            *v = cells.get(i).map_or(Mv::ZERO, |b| {
-                Mv::from_full_pel(i32::from(b.mv.x), i32::from(b.mv.y))
+        // Residual: the 8x8 field's vectors, as search seeds.
+        let mut found = motion.map(|m| m.residual().block_vectors(col0, row0 + r, per_side));
+        for v in out_row.iter_mut() {
+            let mv = found.as_mut().and_then(Iterator::next);
+            *v = mv.map_or(Mv::ZERO, |mv| {
+                Mv::from_full_pel(i32::from(mv.x), i32::from(mv.y))
             });
         }
     }
@@ -523,5 +705,109 @@ pub(super) fn forbid_sub_block_vectors(window: &RefreshWindow, block: &Block, ve
         if !window.allows_area(block.x + (i % per_row) * side, side, *mv) {
             *mv = Mv::ZERO;
         }
+    }
+}
+
+/// Energy floor per sample of a block's intra estimate (sensor noise: a
+/// flat block costs at least this much to code from scratch).
+const MIN_INTRA_ENERGY_PER_SAMPLE: f32 = 1.;
+
+/// The share of its reference a leaf coded with a residual keeps (layer
+/// propagation's carry, `coded_blocks.rs` [`Carry`]): `1 - min(residual,
+/// intra) / intra`, the planner's residual energy at the search vector
+/// against the block's own energy (pre-analysis moments, the intra
+/// estimate). 0 without either.
+fn surviving_share(
+    node: &Block,
+    pre: Option<&nc_analysis::preanalysis::PreAnalysis>,
+    planned: Option<&LeafStats>,
+) -> Option<f32> {
+    let (pre, stats) = (pre?, planned?);
+    let side = node.log2_width.min(node.log2_height);
+    let (width, height) = (node.width(), node.height());
+    let step = 1usize << side;
+    let mut energy = 0u64;
+    for y in (node.y..node.y + height).step_by(step) {
+        for x in (node.x..node.x + width).step_by(step) {
+            // Pre-analysis: the block's own luma energy, its intra estimate.
+            // Without the block's energy nothing is measured.
+            let e = pre.luma_energy(x, y, side)?;
+            energy += e;
+        }
+    }
+    let floor = MIN_INTRA_ENERGY_PER_SAMPLE * (width * height) as f32;
+    let intra = (energy as f32).max(floor);
+    Some(1. - (stats.search.sse as f32).min(intra) / intra)
+}
+
+/// Whether in-frame steering's `steered` offset changed the quantizer of a
+/// leaf whose map asked `map` (both QP units) and which was coded `coded`
+/// native steps from the frame's `quantizer` (after the backend's projection):
+/// only where the native rounding of the map's offset with steering differs
+/// from the rounding without it (a request below the quantizer's rounding
+/// boundary, or one the range clamps away, acted on nothing), and the leaf was
+/// not coded where the map alone asked for. Exact where the backend codes any
+/// offset; VP9 and AV1, with a few segment quantizers a frame, may code
+/// either request at the same nearest segment, which counts as acting.
+fn steering_changed_leaf(
+    steps: &[f64],
+    bounds: (u32, u32),
+    quantizer: u32,
+    (map, steered): (f64, f64),
+    coded: i16,
+) -> bool {
+    let mapped = native_offset(steps, bounds, quantizer, map);
+    native_offset(steps, bounds, quantizer, map + steered) != mapped && coded != mapped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// H.264's QP scale: the step doubles every 6 QP.
+    fn h264_steps() -> Vec<f64> {
+        (0..=51).map(crate::backend::qp_quantizer_step).collect()
+    }
+
+    /// A map plus a steering request below the quantizer's rounding
+    /// boundary leaves the leaf where the map put it: steering did not act.
+    /// One that crosses it acts; a coded quantizer the backend projected
+    /// back to the map's did not.
+    #[test]
+    fn steering_acts_only_where_it_moved_a_leafs_coded_quantizer() {
+        let steps = h264_steps();
+        let (bounds, quantizer) = ((0, 51), 30);
+        let map = -3.;
+        assert!(!steering_changed_leaf(
+            &steps,
+            bounds,
+            quantizer,
+            (map, 0.4),
+            -3
+        ));
+        assert!(steering_changed_leaf(
+            &steps,
+            bounds,
+            quantizer,
+            (map, 1.),
+            -2
+        ));
+        assert!(!steering_changed_leaf(
+            &steps,
+            bounds,
+            quantizer,
+            (map, 1.),
+            -3
+        ));
+        // At the largest quantizer no request moves a leaf.
+        assert!(!steering_changed_leaf(&steps, bounds, 51, (0., 4.), 0));
+    }
+
+    /// A residual leaf without the planner's statistics (or the block
+    /// energies) has no measured survival: `None`, never 0.
+    #[test]
+    fn a_leaf_without_planner_statistics_has_no_survival() {
+        let node = Block::square(0, 0, 3);
+        assert_eq!(surviving_share(&node, None, None), None);
     }
 }

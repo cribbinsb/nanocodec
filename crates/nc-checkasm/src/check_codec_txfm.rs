@@ -1,6 +1,10 @@
 //! Bit-exactness checks of the HEVC, H.264 and AV2 transforms and quantisers
 //! against scalar, on random, extreme and sparse inputs.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "kernel test inputs: never an encoder decision"
+)]
 use nc_dsp::{
     Av2TxSize, Dsp, H264Quantizer, H264Scaling, HevcForwardMode, HevcForwardStaging, HevcQuantizer,
     HevcScaling, HevcTransform, VvcQuantizer,
@@ -354,11 +358,7 @@ fn check_hevc_forward_modes(
     rng: &mut Rng,
     report: &mut CheckReport,
 ) {
-    const STAGINGS: [HevcForwardStaging; 3] = [
-        HevcForwardStaging::Exact,
-        HevcForwardStaging::Rows,
-        HevcForwardStaging::RowsAndColumns,
-    ];
+    const STAGINGS: [HevcForwardStaging; 2] = [HevcForwardStaging::Exact, HevcForwardStaging::Rows];
     const LIMITS: [u32; 5] = [0, 7, 31, 127, 511];
     let n = transform.side();
     let forward_mode = HevcForwardMode {

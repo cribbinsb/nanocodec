@@ -30,8 +30,11 @@
 //!   highlights with no noise at all, so noisy mid-tones read as changed
 //!   (a still webcam at 854x480: 7% of the picture static).
 //! - The noise map learns a cell's variance only from such still frames,
-//!   from its zero-motion SAD against the previous source (two noisy
-//!   samples differ by `MEAN_ABS_DIFF_PER_SIGMA` sigma on average), so
+//!   from the scene's change of the cell (`Scene::change`, a level SAD:
+//!   two noisy samples differ by `MEAN_ABS_DIFF_PER_SIGMA` sigma on
+//!   average, and a luma sample's sigma is twice a level sample's: the
+//!   map's variance is the luma's, since it meets the squared error
+//!   against the prediction and the step's codable variance), so
 //!   detail never reads as noise; a cell that moves forgets its estimate,
 //!   and an
 //!   estimate is capped at [`CAP_TO_MEDIAN`] times the frame's median, so
@@ -41,10 +44,11 @@
 //!   variance times `decision.noise_skip_chroma_ratio` squared.
 
 use nc_analysis::Grid;
-use nc_analysis::MotionAnalysis;
+use nc_analysis::global::GlobalMotion;
 use nc_analysis::motion::MotionBlock;
-use nc_analysis::noise::MEAN_ABS_DIFF_PER_SIGMA;
+use nc_analysis::noise::{LUMA_SIGMA_PER_LEVEL_SIGMA, MEAN_ABS_DIFF_PER_SIGMA};
 use nc_analysis::preanalysis::PreAnalysis;
+use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{Dsp, Variance};
 
@@ -54,6 +58,8 @@ use crate::partition::Block;
 const CELL: usize = 8;
 /// Samples in a cell.
 const CELL_SAMPLES: f32 = (CELL * CELL) as f32;
+/// Half-level samples in a cell: what the scene's change of it sums over.
+const CELL_LEVEL_SAMPLES: f32 = nc_analysis::scene_change::LEVEL_SAMPLES as f32;
 /// Smallest block side tested: its 4:2:0 chroma must hold whole 8x8 blocks.
 const MIN_BLOCK: usize = 2 * CELL;
 /// Most cells across a tested block (a 128-sample AV1 superblock).
@@ -82,7 +88,7 @@ const ZERO_MATCH_SLACK: u32 = 64;
 /// skip then kept stale content on a pan (`pool_pan_jaad_video_0194`,
 /// 150 kbps, AV1, with the skip-aware budget: 1.4 dB lost, 14-49% of the
 /// picture skipped). Still cameras read at most 0.5 samples (the TRAIN
-/// and VAL clips, `rate_control.rs` `STARTUP_CAMERA_MOTION`).
+/// and VAL clips, `moving_camera.rs` `STARTUP_CAMERA_MOTION`).
 const MAX_STILL_CAMERA_SAMPLES: f32 = 0.5;
 /// The noise skip acts only where the frame's quantizer step is at most
 /// this many cell noise sigmas. At a coarser step the codec's own
@@ -94,6 +100,15 @@ const MAX_STILL_CAMERA_SAMPLES: f32 = 0.5;
 /// A still webcam at 1 Mbps codes at steps of 7-20 samples with cell sigmas
 /// of 0.5-3.5, inside the bound.
 const CODABLE_STEPS_PER_SIGMA: f32 = 16.;
+/// The luma noise sigma that gives a still cell the scene change
+/// `level_sad`. The scene measures at the half level, so the SAD gives the
+/// level's sigma; the map's variance meets full-resolution quantities (the
+/// zero-vector residual's squared error, the quantizer step), so it takes
+/// the luma's, twice the level's: the one factor, stated here.
+fn luma_sigma(level_sad: u32) -> f32 {
+    LUMA_SIGMA_PER_LEVEL_SIGMA * level_sad as f32 / CELL_LEVEL_SAMPLES / MEAN_ABS_DIFF_PER_SIGMA
+}
+
 /// Smallest cell sigma: half a code value, the rounding the
 /// reconstruction carries even where the source does not change at all
 /// (clipped highlights read sigma 0).
@@ -120,10 +135,8 @@ struct Cell {
 enum Reading {
     /// The zero vector does not explain the cell: it moved.
     Moved,
-    /// Still, with a fresh measurement of its source's own change (its SAD).
+    /// Still, with its source's own change (its SAD).
     Still(u32),
-    /// Still, its source change not measured this frame.
-    StillUnmeasured,
 }
 
 /// Per-8x8-cell temporal noise variance of the still parts of the picture.
@@ -145,56 +158,53 @@ impl NoiseMap {
         }
     }
 
-    /// Learn from a frame's pre-analysis and its motion analysis: cells the
+    /// Learn from a frame's pre-analysis and its blocks' best matches
+    /// (`best`, a block row at a time, `Residual::block_rows`): cells the
     /// zero vector predicts about as well as the best match
     /// ([`zero_explains`], both against the frame's reference) are still and
     /// update their variance from their source's own change
-    /// ([`PreAnalysis::source_change`]), other cells forget theirs. A frame
+    /// ([`PreAnalysis::scene_change`]), other cells forget theirs. A frame
     /// whose camera moves (`camera_still` false, [`camera_is_still`])
     /// forgets the whole map.
     ///
     /// Against the reconstruction the stillness test reads the zero-vector
     /// SAD against the reconstruction (as the best match is), and the
-    /// variance only the rows whose source change this frame measured
-    /// (`pre.sampled`): the other rows' source change is a few frames old,
-    /// and folding it in again each frame weighted one measurement four
-    /// times.
+    /// variance the change against the reference's source (the scene grid),
+    /// which holds no coding error.
     pub(crate) fn update(
         &mut self,
         pre: &PreAnalysis,
-        fine: &Grid<MotionBlock>,
+        best: impl Iterator<Item = impl Iterator<Item = MotionBlock>>,
         camera_still: bool,
     ) {
-        let blocks = &pre.blocks;
+        let (cols, rows) = (pre.cols(), pre.rows());
         if !camera_still {
-            self.cells = Grid::filled(blocks.cols(), blocks.rows(), Cell::default());
+            self.cells = Grid::filled(cols, rows, Cell::default());
             return;
         }
-        if self.cells.cols() != blocks.cols() || self.cells.rows() != blocks.rows() {
-            self.cells = Grid::filled(blocks.cols(), blocks.rows(), Cell::default());
+        if self.cells.cols() != cols || self.cells.rows() != rows {
+            self.cells = Grid::filled(cols, rows, Cell::default());
         }
-        self.read(pre, fine);
-        let sigma = |sad: u32| sad as f32 / CELL_SAMPLES / MEAN_ABS_DIFF_PER_SIGMA;
+        self.read(pre, best);
         self.samples.clear();
         self.samples
             .extend(self.still.iter().filter_map(|reading| match reading {
-                Some(Reading::Still(sad)) => Some(sigma(*sad)),
+                Some(Reading::Still(sad)) => Some(luma_sigma(*sad)),
                 _ => None,
             }));
         if self.samples.is_empty() {
-            self.cells = Grid::filled(blocks.cols(), blocks.rows(), Cell::default());
+            self.cells = Grid::filled(cols, rows, Cell::default());
             return;
         }
         let middle = self.samples.len() / 2;
         let (_, &mut median, _) = self.samples.select_nth_unstable_by(middle, f32::total_cmp);
         let cap = CAP_TO_MEDIAN * median.max(MIN_SIGMA);
-        let cols = blocks.cols();
-        for row in 0..blocks.rows() {
+        for row in 0..rows {
             let still = &self.still[row * cols..(row + 1) * cols];
             for (cell, &reading) in self.cells.row_mut(row).iter_mut().zip(still) {
                 match reading {
                     Some(Reading::Still(sad)) => {
-                        let s = sigma(sad).clamp(MIN_SIGMA, cap);
+                        let s = luma_sigma(sad).clamp(MIN_SIGMA, cap);
                         let sample = s * s;
                         cell.variance = if cell.learned {
                             cell.variance + SMOOTHING * (sample - cell.variance)
@@ -204,57 +214,39 @@ impl NoiseMap {
                         cell.learned = true;
                         cell.run = cell.run.saturating_add(1).min(MIN_RUN);
                     }
-                    Some(Reading::StillUnmeasured) => {
-                        cell.run = cell.run.saturating_add(1).min(MIN_RUN);
-                    }
                     Some(Reading::Moved) | None => *cell = Cell::default(),
                 }
             }
         }
     }
 
-    /// Fill [`Self::still`] with each cell's reading this frame, in raster
+    /// Fill [`Self::still`] with each cell's reading this frame (a still
+    /// cell's is its scene change, a level SAD), in raster
     /// order (a row at a time: no per-cell position iterator).
-    fn read(&mut self, pre: &PreAnalysis, fine: &Grid<MotionBlock>) {
-        let blocks = &pre.blocks;
-        let cols = blocks.cols();
+    fn read(
+        &mut self,
+        pre: &PreAnalysis,
+        mut best: impl Iterator<Item = impl Iterator<Item = MotionBlock>>,
+    ) {
+        let cols = pre.cols();
         self.still.clear();
-        match &pre.sampled {
-            // Against the reconstruction: stillness against the reference,
-            // the measurement from the rows measured this frame.
-            Some(sampled) => {
-                for (row, stats) in blocks.cells().chunks_exact(cols).enumerate() {
-                    self.still.extend(stats.iter().enumerate().map(|(col, b)| {
-                        let zero = u32::from(b.sad_prev()?);
-                        let best = fine.try_get(col as isize, row as isize)?;
-                        Some(if zero_explains(zero, best.sad) {
-                            Reading::StillUnmeasured
-                        } else {
-                            Reading::Moved
-                        })
-                    }));
+        // Stillness against the frame's reference, as the best match is
+        // measured; the reading is the source's own change.
+        // Residual: does the zero vector explain each block's best match?
+        let mut zeros = pre.residual().zero_sads();
+        for row in 0..pre.rows() {
+            let mut found = best.next();
+            let row_zeros = zeros.by_ref().take(cols).enumerate();
+            self.still.extend(row_zeros.map(|(col, zero)| {
+                let best = found.as_mut().and_then(Iterator::next);
+                let zero = zero?.luma();
+                if !zero_explains(zero, best?.sad().luma()) {
+                    return Some(Reading::Moved);
                 }
-                for (cell, sad) in sampled.cells() {
-                    if let Some(Some(reading @ Reading::StillUnmeasured)) = self.still.get_mut(cell)
-                    {
-                        *reading = Reading::Still(u32::from(sad));
-                    }
-                }
-            }
-            // Against the source the zero-vector SAD is the source's change.
-            None => {
-                for row in 0..blocks.rows() {
-                    self.still.extend((0..cols).map(|col| {
-                        let zero = u32::from(pre.source_change(row * cols + col)?);
-                        let best = fine.try_get(col as isize, row as isize)?;
-                        Some(if zero_explains(zero, best.sad) {
-                            Reading::Still(zero)
-                        } else {
-                            Reading::Moved
-                        })
-                    }));
-                }
-            }
+                // Scene: how much did the still block's source change (its noise)?
+                let change = pre.scene().change(row * cols + col)?;
+                Some(Reading::Still(change.level() as u32))
+            }));
         }
     }
 
@@ -370,13 +362,12 @@ fn codable_variance(step: f32) -> f32 {
 /// 150-frame CBR ladder, medium): BD-J AV1 -0.04 %, H.264 -0.08 % against
 /// the peak; the pan 0.00 on both.
 pub(crate) fn camera_is_still(
-    motion: &MotionAnalysis,
+    global: GlobalMotion,
     (width, height): (usize, usize),
     translation_only: bool,
 ) -> bool {
-    let global = &motion.global;
     let displacement = if translation_only {
-        global.tx.hypot(global.ty)
+        global.tx.det_hypot(global.ty)
     } else {
         global.peak_displacement(width, height)
     };
@@ -409,68 +400,74 @@ mod tests {
     use super::*;
     use nc_analysis::Mv;
     use nc_analysis::preanalysis::BlockStats;
+    use nc_common::detmath::DetMath;
 
+    /// A block of mid grey whose zero-vector SAD is `zero`.
+    fn grey_block(zero: u16) -> BlockStats {
+        BlockStats::new(128 * 64, 0, Some(zero), false)
+    }
+
+    /// A frame whose blocks read `zero` at the zero vector, against the
+    /// reference and as the scene's change alike, and match at `best`.
     fn frame(cols: usize, rows: usize, zero: u16, best: u32) -> (PreAnalysis, Grid<MotionBlock>) {
-        let stats = BlockStats::new(128 * 64, 0, Some(zero), false);
-        let pre = PreAnalysis {
-            macroblock_energy: nc_analysis::Grid::filled(0, 0, 0),
-            source_sads: None,
-            sampled: None,
-            corrected_sads: None,
-            blocks: Grid::filled(cols, rows, stats),
-            static_fraction: 0.,
-            mean_luma: 128.,
-            sample: nc_analysis::RowSample::ALL,
-        };
+        let pre = PreAnalysis::from_blocks(Grid::filled(cols, rows, grey_block(zero)), 0.);
         let mv = Mv { x: 1, y: 0 };
-        (pre, Grid::filled(cols, rows, MotionBlock { mv, sad: best }))
+        (
+            pre,
+            Grid::filled(cols, rows, MotionBlock::matched(mv, best)),
+        )
+    }
+
+    /// `fine`'s blocks a row at a time, as the map reads them.
+    fn rows(fine: &Grid<MotionBlock>) -> impl Iterator<Item = impl Iterator<Item = MotionBlock>> {
+        (0..fine.rows()).map(|row| fine.row_run(0, row, fine.cols()).iter().copied())
     }
 
     #[test]
     fn a_cell_is_trusted_after_a_still_run_and_forgets_when_it_moves() {
         let mut map = NoiseMap::new();
         let block = Block::square(0, 0, 4);
-        // Zero SAD 72 per 64 samples (sigma about 1), a noise match at 64.
+        // Zero SAD and scene change 72, a noise match at 64.
         let (pre, fine) = frame(4, 4, 72, 64);
         for _ in 1..MIN_RUN {
-            map.update(&pre, &fine, true);
+            map.update(&pre, rows(&fine), true);
         }
         assert!(!map.trusts(&block));
-        map.update(&pre, &fine, true);
+        map.update(&pre, rows(&fine), true);
         assert!(map.trusts(&block));
         let cell = *map.cells.get(1, 1);
-        assert!((cell.variance - (72. / 64. / MEAN_ABS_DIFF_PER_SIGMA).powi(2)).abs() < 1e-4);
+        // A level SAD of 72 over the cell's 16 level samples: a level
+        // sigma of 72 / 16 / 1.128, a luma sigma of twice that.
+        assert!(
+            (cell.variance - (2. * 72. / 16. / MEAN_ABS_DIFF_PER_SIGMA).det_powi(2)).abs() < 1e-3
+        );
         // Texture moving: the zero vector is far worse than the best match.
         let (pre, fine) = frame(4, 4, 2000, 300);
-        map.update(&pre, &fine, true);
+        map.update(&pre, rows(&fine), true);
         assert!(!map.trusts(&block));
         // A moving camera forgets everything, still-looking cells included.
         let (pre, fine) = frame(4, 4, 72, 64);
         for _ in 0..MIN_RUN {
-            map.update(&pre, &fine, true);
+            map.update(&pre, rows(&fine), true);
         }
-        map.update(&pre, &fine, false);
+        map.update(&pre, rows(&fine), false);
         assert!(!map.trusts(&block));
     }
 
     #[test]
     fn one_cell_cannot_learn_more_than_the_cap_nor_less_than_rounding() {
-        let (mut pre, mut fine) = frame(4, 4, 64, 64);
-        let moving = pre.blocks.get_mut(2, 2);
-        *moving = BlockStats::new(
-            moving.sum,
-            moving.sum_sq_dev,
-            Some(64 * 64),
-            moving.is_static(),
-        );
-        fine.get_mut(2, 2).sad = 64 * 64;
-        let quiet = pre.blocks.get_mut(3, 3);
-        *quiet = BlockStats::new(quiet.sum, quiet.sum_sq_dev, Some(0), quiet.is_static());
+        let (_, mut fine) = frame(4, 4, 64, 64);
+        let mut blocks = Grid::filled(4, 4, grey_block(64));
+        *blocks.get_mut(2, 2) = grey_block(64 * 64);
+        *fine.get_mut(2, 2) = MotionBlock::matched(fine.get(2, 2).mv, 64 * 64);
+        *blocks.get_mut(3, 3) = grey_block(0);
+        // The scene changed by the same amounts.
+        let pre = PreAnalysis::from_blocks(blocks, 0.);
         let mut map = NoiseMap::new();
-        map.update(&pre, &fine, true);
-        let median = 1. / MEAN_ABS_DIFF_PER_SIGMA;
+        map.update(&pre, rows(&fine), true);
+        let median = luma_sigma(64);
         let capped = map.cells.get(2, 2).variance;
-        assert!((capped - (CAP_TO_MEDIAN * median).powi(2)).abs() < 1e-3);
+        assert!((capped - (CAP_TO_MEDIAN * median).det_powi(2)).abs() < 1e-3);
         assert!((map.cells.get(3, 3).variance - MIN_SIGMA * MIN_SIGMA).abs() < 1e-6);
     }
 }

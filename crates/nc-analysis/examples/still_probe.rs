@@ -23,8 +23,9 @@ use std::fs::File;
 use std::io::BufReader;
 use std::process::ExitCode;
 
+use nc_analysis::noise::LUMA_SIGMA_PER_LEVEL_SIGMA;
 use nc_analysis::still::{StillConfig, StillTracker};
-use nc_analysis::{Analyzer, FrameLink};
+use nc_analysis::{Analyzer, SourceChain};
 use nc_common::{PlaneIndex, yuv};
 use nc_dsp::Dsp;
 
@@ -34,8 +35,9 @@ const TREND_WEIGHT: f32 = 0.1;
 const HORIZON: usize = 8;
 const BLOCK: usize = 8;
 const QUARTER: usize = 4;
-/// Pre-analysis' static limits (`preanalysis::StaticLimits`), repeated here
-/// so the oracle uses the same notion of "unchanged".
+/// The oracle's notion of "unchanged" on the luma: the static rule
+/// (`scene_change::static_level_limit`) as it reads per luma sample for
+/// sensor noise.
 const MIN_PER_PIXEL: f32 = 1.0;
 const MAX_PER_PIXEL: f32 = 10.0;
 const NOISE_MARGIN: f32 = 1.5 * nc_analysis::noise::MEAN_ABS_DIFF_PER_SIGMA;
@@ -120,7 +122,10 @@ fn truly_static(
 
 fn run(path: &str, width: usize, height: usize, frames: usize) -> Result<(), String> {
     let mut reader = BufReader::new(File::open(path).map_err(|e| format!("{path}: {e}"))?);
-    let mut analyzer = Analyzer::new(width, height, Dsp::new()).map_err(|e| e.to_string())?;
+    // No encoder runs: each frame stands for its own reconstruction.
+    let analyzer = Analyzer::new(width, height, Dsp::new()).map_err(|e| e.to_string())?;
+    let mut chain = SourceChain::new(analyzer);
+    let mut frame = nc_common::Picture::new(width, height, 0).map_err(|e| e.to_string())?;
     let (cols, rows) = (width.div_ceil(BLOCK), height.div_ceil(BLOCK));
     let (whole_cols, whole_rows) = (width / BLOCK, height / BLOCK);
     let mut trackers: Vec<StillTracker> = CONFIGS
@@ -130,14 +135,14 @@ fn run(path: &str, width: usize, height: usize, frames: usize) -> Result<(), Str
     let mut scores = vec![Score::default(); CONFIGS.len()];
     let mut history: Vec<Vec<u8>> = Vec::new();
     let mut index = 0;
-    while index < frames
-        && yuv::read_frame(&mut reader, analyzer.next_frame_mut()).map_err(|e| e.to_string())?
-    {
-        let analysis =
-            analyzer.analyze_written_timed(FrameLink::PREVIOUS, &mut nc_analysis::NoTimer);
-        let pre = analysis.pre.clone();
-        let per_pixel = (NOISE_MARGIN * analysis.noise_sigma).clamp(MIN_PER_PIXEL, MAX_PER_PIXEL);
-        let luma = analyzer.frame().plane(PlaneIndex::Y).view();
+    while index < frames && yuv::read_frame(&mut reader, &mut frame).map_err(|e| e.to_string())? {
+        let analysis = chain.analyze(&frame).map_err(|e| e.to_string())?;
+        let pre = analysis.pre().clone();
+        // The oracle measures on the luma; the estimate is a level sample's
+        // sigma, half the luma's.
+        let luma_sigma = LUMA_SIGMA_PER_LEVEL_SIGMA * analysis.scene().noise_sigma().unwrap();
+        let per_pixel = (NOISE_MARGIN * luma_sigma).clamp(MIN_PER_PIXEL, MAX_PER_PIXEL);
+        let luma = frame.plane(PlaneIndex::Y).view();
         let cur: Vec<u8> = luma
             .rows()
             .take(height)
@@ -146,7 +151,7 @@ fn run(path: &str, width: usize, height: usize, frames: usize) -> Result<(), Str
         let maps: Vec<_> = trackers
             .iter_mut()
             .zip(CONFIGS)
-            .map(|(t, c)| t.update(&pre, c, 0.))
+            .map(|(t, c)| t.update(&pre, c))
             .collect();
         if history.len() == HORIZON {
             let oracle: Vec<bool> = (0..whole_rows)

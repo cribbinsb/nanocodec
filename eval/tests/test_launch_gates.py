@@ -57,7 +57,7 @@ def test_short_commands_default_to_ten_minutes(command):
     "cargo test -p nc-hevc",  # a whole crate: a value, not a filter
     "cargo build && python3 tools/ci/landing_conformance.py",
     "bash tools/ci/nightly_checks.sh x86",
-    "python3 -m nceval.screen --codec av1",
+    "python3 tools/dev/pool_ab.py run",
 ])
 def test_anything_else_is_refused_without_an_expectation(command):
     with pytest.raises(launch.Refused, match="no expected wall time.*--expect-minutes"):
@@ -77,7 +77,8 @@ def test_nc_remote_run_refuses_before_touching_aws(monkeypatch):
     spec.loader.exec_module(nc_remote)
     monkeypatch.setattr(nc_remote, "Aws", lambda: pytest.fail("AWS touched before the gate"))
     args = argparse.Namespace(command=["bash tools/ci/nightly_checks.sh x86"],
-                              expect_minutes=None, justify=None, worktree=".", name=None)
+                              expect_minutes=None, justify=None, worktree=".", name=None,
+                              allow_release=False)
     with pytest.raises(launch.Refused):
         nc_remote.cmd_run(args)
 

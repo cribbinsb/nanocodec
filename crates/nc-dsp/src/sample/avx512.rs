@@ -6,7 +6,7 @@ use super::{Moments, SampleFns};
 use core::arch::x86_64::{
     _mm_storeu_si128, _mm256_add_epi64, _mm256_cvtepi64_epi32, _mm256_loadu_si256,
     _mm256_mask_storeu_epi8, _mm256_sad_epu8, _mm256_setzero_si256, _mm256_storeu_si256,
-    _mm512_add_epi16, _mm512_add_epi32, _mm512_add_epi64, _mm512_and_si512, _mm512_castsi512_si128,
+    _mm512_add_epi16, _mm512_add_epi32, _mm512_add_epi64, _mm512_castsi512_si128,
     _mm512_cvtepu8_epi16, _mm512_cvtusepi16_epi8, _mm512_dpbusd_epi32, _mm512_loadu_si512,
     _mm512_madd_epi16, _mm512_maddubs_epi16, _mm512_maskz_compress_epi32, _mm512_maskz_loadu_epi8,
     _mm512_or_si512, _mm512_sad_epu8, _mm512_set1_epi8, _mm512_set1_epi16, _mm512_setzero_si512,
@@ -15,33 +15,23 @@ use core::arch::x86_64::{
 };
 
 pub(crate) fn install(table: &mut SampleFns) {
-    table.moments_8x8_row = moments::<8>;
-    table.moments_8x4_row = moments::<4>;
-    table.downscale_2x = resize::<true, false>;
-    table.pair_mean_2x = resize::<false, false>;
-    table.pair_pick_2x = resize::<false, true>;
+    table.moments_8x8_row = moments;
+    table.downscale_2x = downscale_2x;
 }
 const OUTPUTS: usize = 32;
 const MOMENTS_GROUP: usize = 4;
 const BYTE_MOMENTS_GROUP: usize = 8;
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-unsafe fn resize<const BOX: bool, const PICK: bool>(
-    src: &[u8],
-    ss: usize,
-    dst: &mut [u8],
-    ds: usize,
-    w: usize,
-    h: usize,
-) {
+unsafe fn downscale_2x(src: &[u8], ss: usize, dst: &mut [u8], ds: usize, w: usize, h: usize) {
     let full = w / OUTPUTS * OUTPUTS;
     let tail = w - full;
     for y in 0..h {
-        let row = y * if BOX { 2 } else { 1 };
+        let row = 2 * y;
         for x in (0..full).step_by(OUTPUTS) {
             // SAFETY: complete 64-byte input and 32-byte output spans.
             unsafe {
-                chunk::<BOX, PICK, false>(
+                chunk::<false>(
                     src.as_ptr().add(row * ss + 2 * x),
                     ss,
                     dst.as_mut_ptr().add(y * ds + x),
@@ -52,7 +42,7 @@ unsafe fn resize<const BOX: bool, const PICK: bool>(
         if tail != 0 {
             // SAFETY: masks cover exactly the remaining input/output pixels.
             unsafe {
-                chunk::<BOX, PICK, true>(
+                chunk::<true>(
                     src.as_ptr().add(row * ss + 2 * full),
                     ss,
                     dst.as_mut_ptr().add(y * ds + full),
@@ -65,40 +55,26 @@ unsafe fn resize<const BOX: bool, const PICK: bool>(
 
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-unsafe fn chunk<const BOX: bool, const PICK: bool, const TAIL: bool>(
-    src: *const u8,
-    ss: usize,
-    dst: *mut u8,
-    count: usize,
-) {
+unsafe fn chunk<const TAIL: bool>(src: *const u8, ss: usize, dst: *mut u8, count: usize) {
     let mask = u64::MAX >> (64 - 2 * count);
-    // SAFETY: caller supplies a full span or a mask bounded by the visible row.
-    let a = unsafe {
+    // SAFETY: caller supplies a full span or a mask bounded by the visible
+    // row; the second input row has the same validated span.
+    let (a, b) = unsafe {
         if TAIL {
-            _mm512_maskz_loadu_epi8(mask, src.cast())
+            (
+                _mm512_maskz_loadu_epi8(mask, src.cast()),
+                _mm512_maskz_loadu_epi8(mask, src.add(ss).cast()),
+            )
         } else {
-            _mm512_loadu_si512(src.cast())
+            (
+                _mm512_loadu_si512(src.cast()),
+                _mm512_loadu_si512(src.add(ss).cast()),
+            )
         }
     };
-    let value = if PICK {
-        _mm512_and_si512(a, _mm512_set1_epi16(255))
-    } else {
-        let mut sum = _mm512_maddubs_epi16(a, _mm512_set1_epi8(1));
-        if BOX {
-            // SAFETY: the second input row has the same validated span.
-            let b = unsafe {
-                if TAIL {
-                    _mm512_maskz_loadu_epi8(mask, src.add(ss).cast())
-                } else {
-                    _mm512_loadu_si512(src.add(ss).cast())
-                }
-            };
-            sum = _mm512_add_epi16(sum, _mm512_maddubs_epi16(b, _mm512_set1_epi8(1)));
-            _mm512_srli_epi16::<2>(_mm512_add_epi16(sum, _mm512_set1_epi16(2)))
-        } else {
-            _mm512_srli_epi16::<1>(_mm512_add_epi16(sum, _mm512_set1_epi16(1)))
-        }
-    };
+    let ones = _mm512_set1_epi8(1);
+    let sum = _mm512_add_epi16(_mm512_maddubs_epi16(a, ones), _mm512_maddubs_epi16(b, ones));
+    let value = _mm512_srli_epi16::<2>(_mm512_add_epi16(sum, _mm512_set1_epi16(2)));
     let bytes = _mm512_cvtusepi16_epi8(value);
     // SAFETY: store only the full output span or the masked visible tail.
     unsafe {
@@ -114,13 +90,13 @@ unsafe fn chunk<const BOX: bool, const PICK: bool, const TAIL: bool>(
 /// dot squares `b` against `b - 128`; the sum from SAD supplies the exact
 /// `128 * sum(b)` correction at the end of the batch.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
-unsafe fn moments<const ROWS: usize>(src: &[u8], stride: usize, out: &mut [Moments]) {
+unsafe fn moments(src: &[u8], stride: usize, out: &mut [Moments]) {
     let (groups, tail) = out.as_chunks_mut::<BYTE_MOMENTS_GROUP>();
     let zero = _mm512_setzero_si512();
     let bias = _mm512_set1_epi8(i8::MIN);
     for (batch, blocks) in groups.iter_mut().enumerate() {
         let (mut sums, mut squares) = (zero, zero);
-        for y in 0..ROWS {
+        for y in 0..8 {
             // SAFETY: the validated block batch covers 64 bytes per row.
             let bytes =
                 unsafe { _mm512_loadu_si512(src.as_ptr().add(y * stride + batch * 64).cast()) };
@@ -137,17 +113,17 @@ unsafe fn moments<const ROWS: usize>(src: &[u8], stride: usize, out: &mut [Momen
     if !tail.is_empty() {
         let first = groups.len() * BYTE_MOMENTS_GROUP * 8;
         // SAFETY: the same validated contract covers the remaining blocks.
-        unsafe { moments_words::<ROWS>(&src[first..], stride, tail) };
+        unsafe { moments_words(&src[first..], stride, tail) };
     }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-unsafe fn moments_words<const ROWS: usize>(src: &[u8], stride: usize, out: &mut [Moments]) {
+unsafe fn moments_words(src: &[u8], stride: usize, out: &mut [Moments]) {
     let (groups, tail) = out.as_chunks_mut::<MOMENTS_GROUP>();
     for (batch, blocks) in groups.iter_mut().enumerate() {
         let mut sums = _mm256_setzero_si256();
         let mut squares = _mm512_setzero_si512();
-        for y in 0..ROWS {
+        for y in 0..8 {
             // SAFETY: these four blocks supply 32 complete source bytes per row.
             let bytes =
                 unsafe { _mm256_loadu_si256(src.as_ptr().add(y * stride + batch * 32).cast()) };
@@ -179,6 +155,6 @@ unsafe fn moments_words<const ROWS: usize>(src: &[u8], stride: usize, out: &mut 
     // SAFETY: same validated contract; AVX2 is required. Short rows retain its
     // efficient single-block path, and tail handling stays outside the full loop.
     unsafe {
-        super::avx2::moments_row::<ROWS>(&src[first..], stride, tail);
+        super::avx2::moments_row(&src[first..], stride, tail);
     }
 }

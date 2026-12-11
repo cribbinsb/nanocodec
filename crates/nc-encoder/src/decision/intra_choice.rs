@@ -123,7 +123,6 @@ pub(super) fn intra_or_inter<B: CodecBackend>(
                 cost: dc_cost,
                 pricing: PricingHint {
                     intra_margin: inter_cost - dc_cost,
-                    ..PricingHint::NONE
                 },
             };
         }
@@ -148,21 +147,9 @@ pub(super) fn intra_or_inter<B: CodecBackend>(
                 cost,
                 pricing: PricingHint {
                     intra_margin: inter_cost - cost,
-                    ..PricingHint::NONE
                 },
             };
         }
-        let intra_cost = directional.map_or(dc_cost, |cost| cost.min(dc_cost));
-        return Choice {
-            mode: DecidedMode::inter(inter.mv),
-            cost: inter.cost,
-            pricing: PricingHint {
-                winner_error: inter.distortion,
-                intra_ratio: intra_cost / inter_cost,
-                inter_cost,
-                ..PricingHint::NONE
-            },
-        };
     }
     Choice {
         mode: DecidedMode::inter(inter.mv),
