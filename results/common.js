@@ -15,6 +15,12 @@ export async function loadData(name) {
 const MINUS = '−';
 
 /** A BD-rate in percent with its sign ("−44.7%", "+4.7%", "0"). */
+/** The row of `rows` with the lowest finite `value(row)`, or undefined when none has one (a
+ *  "no figure" row's null must not sort as 0 and win). */
+export function lowestFinite(rows, value) {
+  return rows.filter((r) => Number.isFinite(value(r))).sort((a, b) => value(a) - value(b))[0];
+}
+
 export function pct(value, digits = 1) {
   if (value === null || value === undefined) return '–';
   if (value === 0) return '0';

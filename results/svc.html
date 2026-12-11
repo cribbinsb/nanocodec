@@ -28,7 +28,7 @@
 <main>
   <h1>Spatial scalability (SVC)</h1>
   <p class="version-banner"></p>
-  <p class="lede">One AV1 or VP9 stream carrying the 720p picture and lower-resolution layers under it (360p, and 180p with three layers), so a relay can forward a smaller view without a second encode. Rate is the whole stream, every layer; quality is the 720p output, as BD-rate against single-layer x264 medium. Beside them: the same codec coding 720p alone, simulcast (independent streams per size), and the SVC modes of libaom's and libvpx's real-time example encoders.</p>
+  <p class="lede">One AV1 or VP9 stream carrying the 720p picture and lower-resolution layers under it (360p, and 180p with three layers), so a relay can forward a smaller view without a second encode. Rate is the whole stream, every layer; quality is the 720p output, as BD-rate against the benchmark's zero line, single-layer x264 medium. Beside them: the same codec coding 720p alone, simulcast (independent streams per size), and the SVC modes of libaom's and libvpx's real-time example encoders.</p>
   <div class="disclaimer svc-banner" role="note"></div>
   <div id="svc">
     <ul class="prose svc-findings"></ul>

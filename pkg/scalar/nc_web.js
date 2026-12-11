@@ -1032,6 +1032,9 @@ export class BrowserEncoder {
      * (`psy.rd_strength`, 0-8, over `overrides`; `psy_rd.rs` in
      * nc-encoder): mode decision keeps the source's texture energy, at a
      * cost in PSNR/VMAF/MS-SSIM.
+     * `temporal_layers` (optional) asks for exactly that many temporal
+     * layers on every frame (1 flat, 2 L1T2, 3 L1T3), as the CLI's
+     * `--temporal-layers`; absent, the preset's own structure applies.
      * # Errors
      * Rejects invalid codecs, presets, overrides, configurations, film
      * grain outside AV1, unknown colours, a negative or non-finite `psy_rd`,
@@ -1049,8 +1052,9 @@ export class BrowserEncoder {
      * @param {boolean | null} [still_camera]
      * @param {number | null} [spatial_layers]
      * @param {number | null} [psy_rd]
+     * @param {number | null} [temporal_layers]
      */
-    constructor(codec, width, height, qp, fps, key_interval, preset_name, overrides, film_grain, colour, still_camera, spatial_layers, psy_rd) {
+    constructor(codec, width, height, qp, fps, key_interval, preset_name, overrides, film_grain, colour, still_camera, spatial_layers, psy_rd, temporal_layers) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
             const ptr0 = passStringToWasm0(codec, wasm.__wbindgen_export, wasm.__wbindgen_export2);
@@ -1061,7 +1065,7 @@ export class BrowserEncoder {
             var len2 = WASM_VECTOR_LEN;
             var ptr3 = isLikeNone(colour) ? 0 : passStringToWasm0(colour, wasm.__wbindgen_export, wasm.__wbindgen_export2);
             var len3 = WASM_VECTOR_LEN;
-            wasm.browserencoder_new(retptr, ptr0, len0, width, height, qp, fps, key_interval, ptr1, len1, ptr2, len2, film_grain, ptr3, len3, isLikeNone(still_camera) ? 0xFFFFFF : still_camera ? 1 : 0, isLikeNone(spatial_layers) ? 0xFFFFFF : spatial_layers, isLikeNone(psy_rd) ? 0x100000001 : Math.fround(psy_rd));
+            wasm.browserencoder_new(retptr, ptr0, len0, width, height, qp, fps, key_interval, ptr1, len1, ptr2, len2, film_grain, ptr3, len3, isLikeNone(still_camera) ? 0xFFFFFF : still_camera ? 1 : 0, isLikeNone(spatial_layers) ? 0xFFFFFF : spatial_layers, isLikeNone(psy_rd) ? 0x100000001 : Math.fround(psy_rd), isLikeNone(temporal_layers) ? 0xFFFFFF : temporal_layers);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);

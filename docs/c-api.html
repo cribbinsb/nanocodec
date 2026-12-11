@@ -47,7 +47,8 @@ LD_LIBRARY_PATH=target/capi ./app</code></pre>
     <li><code>nc_encoder_config_default</code> fills a configuration for a codec and size (30 fps, a key frame
       every 300 frames, fixed quantiser); set <code>target_kbps</code> for rate control, and the resilience
       fields (<code>temporal_layers</code>, <code>ltr_interval</code>, <code>intra_refresh_period</code>) as
-      needed; <code>psy_rd</code> turns on <a href="cli.html#psy-rd">psychovisual RD</a> at a strength (0 = off,
+      needed (<code>temporal_layers</code>: 0, the default, keeps the codec's own structure; 1 to 3 code exactly
+      that many layers, 1 flat); <code>psy_rd</code> turns on <a href="cli.html#psy-rd">psychovisual RD</a> at a strength (0 = off,
       the default).</li>
     <li><code>nc_encoder_create</code>, with optional <code>nc_param</code> overrides (the names
       <code>nanocodec params</code> lists). The C API has no preset argument: a preset's parameters can be passed
