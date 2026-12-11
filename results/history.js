@@ -3,7 +3,9 @@
 // reference encoders of the same report as fixed points; CBR only. The form is the earlier
 // history page's (web/results/history.js): fixed axes, earlier frames' frontiers fading,
 // play / pause and a day slider. The machine selector and the key-interval control switch
-// between the report's frame lists. Data: data/history.json (tools/bench/preview_history.py).
+// between the report's frame lists; the clip-set control between the fast subset (every day) and
+// a whole results dataset (the days measured on it, with their front comparison).
+// Data: data/history.json (tools/bench/preview_history.py).
 import { paretoFront, frontierLine } from './frontier.js';
 import { drawScatter } from './chart.js';
 import { plotDomain } from './domain.js';
@@ -18,9 +20,11 @@ const FRAME_MS = 700;
 const GHOST_OPACITY = 0.7;
 const GHOST_FADE = 0.6;
 const ALL = 'all';
-const state = { codec: ALL, index: 0, timer: null, machine: null, key: null };
+const state = { codec: ALL, index: 0, timer: null, machine: null, key: null, set: null };
 
-const viewOf = (data) => data.views[state.machine];
+const viewOf = (data) => (state.set === data.fast_set ? data.views : data.set_views[state.set] || {})[state.machine];
+/** The key intervals the current view has frames for (a whole dataset: a key every 150 only). */
+const keysOf = (data) => Object.keys(data.keys).filter((k) => (viewOf(data)?.series[k] || []).length);
 const framesOf = (data) => viewOf(data).series[state.key];
 const inCodec = (key) => state.codec === ALL || key.split('@')[0] === state.codec;
 const presetLabel = (key) => {
@@ -91,7 +95,7 @@ function fillHead(root, data, frame) {
   root.querySelector('.zero-name').textContent = zeroName(viewOf(data), 'j');
   root.querySelector('.frame-day').replaceChildren(
     `${frame.label} · build `, frame.commit ? el('code', {}, frame.commit) : notRecorded(),
-    ` · CBR, ${data.keys[state.key]} · common set of ${view.clips} history clips`);
+    ` · CBR, ${data.keys[state.key]} · ${data.clip_sets[state.set]} · common set of ${view.clips} clips`);
   root.querySelector('.frame-presets').textContent = `Codecs and presets in this build: ${rungsText(frame)}.`;
   const compliance = complianceText(view);
   root.querySelector('.frame-compliance').replaceChildren('Measured compliance, this build: ', compliance || notRecorded(), '.');
@@ -151,12 +155,31 @@ function dayTable(data) {
   ], framesOf(data));
 }
 
+/** A whole dataset's front comparison: per codec, each day's front averaged over the speed range
+ *  every day's front covers (BD-J, lower is better), and the mean over the codecs. */
+function frontTable(data) {
+  const fc = viewOf(data).front_comparison;
+  if (!fc || !Object.keys(fc.codecs).length) return el('div');
+  const best = (values) => fc.days.reduce((a, b) => (values[b] < values[a] ? b : a));
+  const rows = [...Object.entries(fc.codecs).map(([codec, c]) => ({ name: CODEC_NAMES[codec], range: c.speed_range, j: c.j })),
+    { name: 'Mean over these codecs', range: null, j: fc.mean }];
+  return el('div', {},
+    el('h3', {}, 'Which day\'s front is best: each codec\'s front averaged over the speed range every day covers'),
+    el('p', { class: 'note' }, `BD-J of each day's Pareto front of its presets (linear in log speed between presets), averaged over the speed range all ${fc.days.length} days' fronts cover; lower is better. Measured: the same report as the chart.`),
+    table([
+      { label: 'Codec', cell: (r) => r.name },
+      { label: `Speed range, ${SPEED_UNIT}`, num: true, cell: (r) => (r.range ? `${speed(r.range[0])}–${speed(r.range[1])}` : '') },
+      ...fc.days.map((d) => ({ label: dayName(d), num: true, cell: (r) => pct(r.j[d]) })),
+      { label: 'Best', cell: (r) => dayName(best(r.j)) },
+    ], rows));
+}
+
 /** The fixed reference points: BD-J on the common set, speed. */
 function referenceTable(data) {
   const view = viewOf(data);
   return el('div', {},
     el('h3', {}, 'References: the same report, on the same common set'),
-    el('p', { class: 'note' }, `${view.view_clips} history clip windows have a well-formed zero line; every family, ours of every day and the references, has well-formed curves on ${view.common_clips} of them (each clip's 150- and 600-frame windows, counted once per clip in the BDs).`),
+    el('p', { class: 'note' }, `${view.view_clips} clip windows (${data.clip_sets[state.set]}) have a well-formed zero line; every family, ours of every day and the references, has well-formed curves on ${view.common_clips} of them (each clip's 150- and 600-frame windows, counted once per clip in the BDs).`),
     table([
       { label: 'Reference', cell: ([, r]) => r.label },
       { label: 'BD-J (clips)', num: true, cell: ([, r]) => (r.j !== null ? `${pct(r.j)} (${r.clips})` : '–') },
@@ -194,18 +217,23 @@ function animate(root, data) {
   button.addEventListener('click', () => (state.timer ? stop() : play()));
   slider.addEventListener('input', () => { stop(); show(Number(slider.value)); });
   root.querySelector('.all-toggle').addEventListener('change', () => draw(root, data, domain));
+  // the key intervals offered follow the clip set (a whole dataset has a key every 150 only)
+  const keyWidget = () => segmented('Key frames', Object.entries(data.keys).map(([value, label]) => ({ value, label, disabled: !keysOf(data).includes(value) })),
+    state.key, (v) => { state.key = v; refresh(); });
+  const keySlot = el('span', {}, keyWidget());
   root.querySelector('.controls').prepend(
-    control('Key frames', segmented('Key frames', Object.entries(data.keys).map(([value, label]) => ({ value, label })),
-      state.key, (v) => { state.key = v; refresh(); })),
+    control('Key frames', keySlot),
     control('Front of', segmented('Front of', [{ value: ALL, label: 'All' }, ...Object.entries(CODEC_NAMES).map(([value, label]) => ({ value, label }))],
       state.codec, (v) => { state.codec = v; draw(root, data, domain); })));
   // a new machine or key interval: its own frames, axes, tables and text height; from the last frame
   const refresh = () => {
-    root.querySelector('.table-slot').replaceChildren(dayTable(data), referenceTable(data));
+    if (!keysOf(data).includes(state.key)) state.key = data.primary_key;
+    keySlot.replaceChildren(keyWidget());
+    root.querySelector('.table-slot').replaceChildren(frontTable(data), dayTable(data), referenceTable(data));
     fixHeadHeight(root, data);
     reset();
   };
-  root.querySelector('.table-slot').append(dayTable(data), referenceTable(data));
+  root.querySelector('.table-slot').append(frontTable(data), dayTable(data), referenceTable(data));
   fixHeadHeight(root, data);
   const params = new URLSearchParams(location.search);
   reset(params.has('frame') ? Number(params.get('frame')) : undefined);
@@ -256,21 +284,27 @@ async function main() {
     document.querySelector('.history-notes').replaceChildren(...data.notes.map((n) => el('li', {}, n)));
     const absent = document.querySelector('.history-absent');
     state.key = data.primary_key;
+    state.set = data.fast_set;
     let animation = null;
     const pick = (machine) => {
       state.machine = machine;
-      const shown = Boolean(data.views[machine]);
-      const check = shown ? data.views[machine].tracking_check : null;
+      if (!keysOf(data).includes(state.key)) state.key = data.primary_key;
+      const view = viewOf(data);
+      const shown = Boolean(view);
+      const check = shown ? view.tracking_check : null;
       const warn = Boolean(check && !check.passed);
       root.hidden = !shown;
       absent.hidden = shown && !warn;
-      absent.replaceChildren(...(!shown ? [`No history report for ${data.machines[machine].name} yet; this page fills in when it arrives.`]
-        : warn ? trackingWarning({ ...check, source: data.views[machine].source }) : []));
+      absent.replaceChildren(...(!shown ? [`No history report for ${data.machines[machine].name} on the ${data.clip_sets[state.set]} yet; this page fills in when it arrives.`]
+        : warn ? trackingWarning({ ...check, source: view.source }) : []));
       if (!shown) animation?.stop();
       else if (animation) animation.refresh();
       else animation = animate(root, data);
-      document.querySelector('.history-source').textContent = shown ? `Data: ${data.views[machine].source}` : '';
+      document.querySelector('.history-source').textContent = shown ? `Data: ${view.source}` : '';
     };
+    document.querySelector('.set-picker').append(control('Clips', segmented('Clips',
+      Object.entries(data.clip_sets).map(([value, label]) => ({ value, label })), state.set,
+      (v) => { state.set = v; pick(state.machine); })));
     machinePicker(data.machines, chosenMachine(data.machines), pick);
     pick(chosenMachine(data.machines));
     document.body.dataset.ready = 'true';
