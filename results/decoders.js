@@ -91,7 +91,7 @@ function native(data, view, root) {
   }).filter(Boolean), el('p', { class: 'note' }, 'ms per frame: the median of the passes (in brackets, the fastest and slowest pass).'));
 }
 
-const BROWSER_AXIS = 'browser decode time, ours ÷ the yardstick’s (below 1: ours took less time)';
+const BROWSER_AXIS = 'Node.js decode time, ours ÷ the yardstick’s (below 1: ours took less time)';
 
 /** Summary rows of one comparison (wasm or WebCodecs) in the page's format order. */
 function orderedBy(data, summary, references) {
@@ -187,12 +187,34 @@ function webcodecsBlock(data, wc, where) {
   return parts;
 }
 
+// The PC measurement is independent of the AWS machine selector.
+function chromeThroughput(data, root) {
+  const wc = data.pc.webcodecs;
+  if (!wc) return;
+  const speeds = (codec, height) => {
+    const samples = wc.rows.filter(r => r.codec === codec && r.height === height)
+      .map(r => r.decoders['ours-chrome']?.ms).filter(ms => ms > 0).map(ms => Math.round(1000 / ms));
+    if (!samples.length) return '–';
+    const range = samples.length === 1 ? samples[0] : `${Math.min(...samples)}–${Math.max(...samples)}`;
+    return `${range} (${samples.length})`;
+  };
+  root.querySelector('.chrome-fps').replaceChildren(
+    el('h2', {}, 'WebAssembly decoding in Chrome'),
+    el('p', { class: 'note' }, `Chrome ${wc.browser} on ${data.pc.name}. This desktop test stays fixed when you switch servers. `
+      + 'Figures are frames per second across streams, with stream counts in parentheses. '
+      + 'We timed decoding from memory, excluding module loading, demuxing, colour conversion and display. '
+      + 'VVC and AV2 use only nanocodec streams.'),
+    table([{ label: 'Format', cell: c => CODEC_NAMES[c] },
+      ...[720, 1080].map(h => ({ label: `${h}p fps (streams)`, num: true, cell: c => speeds(c, h) }))],
+    data.codec_order));
+}
+
 function webcodecs(data, view, root) {
   root.querySelector('.webcodecs-machine').replaceChildren(
-    el('h3', {}, `Software, on ${data.machines[state.machine].name}`),
+    el('h3', {}, `Software preference on ${data.machines[state.machine].name}`),
     ...webcodecsBlock(data, view.webcodecs, data.machines[state.machine].name));
   root.querySelector('.webcodecs-pc').replaceChildren(
-    el('h3', {}, `Software and hardware, on ${data.pc.name}`),
+    el('h3', {}, `Both acceleration preferences on ${data.pc.name}`),
     ...webcodecsBlock(data, data.pc.webcodecs, data.pc.name));
   root.querySelector('.webcodecs-note').textContent = data.about.webcodecs;
 }
@@ -202,7 +224,7 @@ function method(data, view, root) {
   const p = view.platform;
   root.querySelector('.results-banner').replaceChildren(
     el('strong', {}, `nanocodec ${a.release} PGO release build (${a.commit}). `),
-    `Timed on ${data.machines[state.machine].name}${p.cpu ? `, ${p.cpu}` : ''}: one decode per physical core, every decoder one-threaded, `,
+    `Native measurements on ${data.machines[state.machine].name}${p.cpu ? `, ${p.cpu}` : ''}: one decode per physical core, every decoder one-threaded, `,
     `median of 15 passes per decoder and stream. Our own measurements; the references are timed one-threaded here and are usually run with more threads.`,
     data.missing.length ? ` Not measured yet: ${data.missing.join(', ')}.` : '');
   root.querySelector('.method-detail').replaceChildren(
@@ -228,6 +250,7 @@ async function main() {
   const root = document.getElementById('decoders');
   try {
     const data = await loadData('decoders');
+    chromeThroughput(data, root);
     // Each machine's own record of the binary it timed, not the page-wide description.
     versionBanner('Decoder results for nanocodec', Object.entries(data.views).map(([machine, view]) => ({
       ...identityOf(view.platform.nanocodec), date: view.platform.date, machine: data.machines[machine].label })));

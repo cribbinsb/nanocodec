@@ -29,10 +29,10 @@
 <main id="decoders">
   <h1>Decoder speed</h1>
   <p class="version-banner"></p>
-  <p class="lede">Our six decoders against the established decoder of each format, on one core of an x86 and an Arm
-    server; our browser (WebAssembly) decoders against the same references built for WebAssembly; and,
-    apart, against the browser's own built-in decoders. Below 1, ours took less time than the reference on the
-    same streams.</p>
+  <p class="lede">Compare single-threaded native decoders, WebAssembly builds in Node.js and
+    WebAssembly versus WebCodecs in Chrome. A time ratio below one means nanocodec decoded
+    the same streams faster.</p>
+  <section class="chrome-fps" aria-label="Chrome decoding throughput"></section>
   <div class="disclaimer results-banner" role="note"></div>
   <div class="controls"></div>
   <section aria-label="Native decode speed">
@@ -54,7 +54,7 @@
     </details>
   </section>
   <section aria-label="Browser decode speed">
-    <h2>Browser (WebAssembly): ours against the references built for WebAssembly</h2>
+    <h2>WebAssembly in Node.js against other WebAssembly decoders</h2>
     <div class="chart-card">
       <p class="chart-title">Decode time, our module ÷ each WebAssembly yardstick, geometric mean over streams</p>
       <p class="chart-sub wasm-sub"></p>
@@ -70,7 +70,7 @@
     </details>
   </section>
   <section aria-label="Browser built-in decoders">
-    <h2>The browser's built-in decoders (native code, not WebAssembly)</h2>
+    <h2>WebAssembly versus WebCodecs in Chrome</h2>
     <p class="note webcodecs-note"></p>
     <div class="chart-card webcodecs-machine"></div>
     <div class="chart-card webcodecs-pc"></div>
@@ -81,7 +81,7 @@
   </section>
 </main>
 <footer>
-  <p>The reference decoders are FFmpeg, dav1d, libvpx, VVdeC, dav2d and AVM, and in the browser ffmpeg.wasm and
+  <p>The reference decoders are FFmpeg, dav1d, libvpx, VVdeC, dav2d and AVM, and in Node.js ffmpeg.wasm and
     Chrome's own decoders:
     their implementations are the bar these numbers are held to. With thanks to all of them.</p>
 </footer>

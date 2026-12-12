@@ -11,7 +11,7 @@
 
 const COUNT_ENDPOINT = 'https://nanocodec.goatcounter.com/count';
 const COUNT_SCRIPT = 'https://gc.zgo.at/count.js';
-const NOTICE = 'Page views are counted with GoatCounter (no cookies, no personal data).';
+const NOTICE = 'GoatCounter counts page views. Interaction tracking is disabled.';
 // Local development and the headless page tests serve from these hosts: the
 // counter would skip them anyway, so its script is not fetched there at all
 // (the tests then need no network).
@@ -30,6 +30,13 @@ function appendNotice() {
 
 function loadCounter() {
   if (location.protocol === 'file:' || LOCAL_HOST.test(location.hostname)) return;
+  // Keep third-party scripts off the page with webcam and local file access.
+  if (document.getElementById('showcases')) {
+    const pixel = new Image();
+    pixel.referrerPolicy = 'no-referrer';
+    pixel.src = COUNT_ENDPOINT + '?p=' + encodeURIComponent(location.pathname);
+    return;
+  }
   window.goatcounter = { no_events: true, path: () => location.pathname, referrer: withoutQuery };
   const script = document.createElement('script');
   script.async = true;

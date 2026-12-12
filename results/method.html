@@ -29,7 +29,10 @@
 <main>
   <h1>What each view records</h1>
   <p class="version-banner"></p>
-  <p class="lede">The provenance each benchmark report carries. The procedure itself is docs/benchmark-procedure.md in the repository.</p>
+  <p class="lede">See the <a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/benchmark-procedure.md">benchmark procedure</a>,
+    <a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/benchmark-fairness.toml">encoder commands and settings</a>
+    and <a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/results/sealed-log.md">dataset usage log</a>.
+    Build hashes identify internal commits. The public repository combines changes into periodic sync commits.</p>
   <div class="disclaimer results-banner" role="note"></div>
   <div id="method"></div>
   <h2>How streams are decoded for scoring</h2>
@@ -45,7 +48,7 @@
     <li>Speed on other machines (AMD Zen), the browser build and hardware encoders: these reports time every dataset on two machines, x86 (c8i) and Arm (c8g), and the 30-clip fast subset also on an Apple M4 Mac mini and a Jetson Orin Nano, each under its own timing conditions (stated with each machine above), so speeds compare only within one machine.</li>
     <li>Frames per second: the reports give megapixels per CPU-second over each dataset's own clip sizes.</li>
     <li>XPSNR, luma-only PSNR, the AOM CTC weighted PSNR and the per-rate-regime BD-J: not in the reports.</li>
-    <li>Fixed QP: removed from the procedure (BP-4 measures CBR only). Buffer use is on the Rate control page; the history of the front is on the History page, shown only while it passes its tracking check; spatial scalability is measured separately (the SVC page states its own conditions).</li>
+    <li>Fixed QP: removed from the procedure (BP-4 measures CBR only). Buffer use is on the Rate control page; the history of the front is on the History page, with a warning when the subset fails its tracking check; spatial scalability is measured separately (the SVC page states its own conditions).</li>
     <li>Per-clip tables and per-class means: the report JSON carries set means only.</li>
     <li>Command lines per encoder: the procedure document's fairness record (section 17) lists each flag with its reason.</li>
     <li>Our re-coded share (CBR): ours re-codes a frame that would overflow the buffer at the target rate (--strict-buffer); at a stream's own, lower rate it can still pass one buffer (the Rate control page gives both); the BP-4 runs do not record how many frames were re-coded.</li>

@@ -126,7 +126,7 @@ function draw(root, data, domain) {
   root.querySelector('.day-label').textContent = `${frame.label} · frame ${state.index + 1} of ${frames.length}`;
   drawScatter(root.querySelector('.chart'), points, {
     xLabel: `encode speed, ${SPEED_UNIT}, ${data.machines[state.machine].name}, half load (log scale; faster →)`,
-    yLabel: 'BD-J, % bits for the same quality (lower is fewer bits)',
+    yLabel: 'BD-J, % bits for the same measured quality (lower is fewer bits)',
     describe: (p) => el('div', {}, el('strong', {}, p.label || p.id), el('div', {}, p.aria)), onSelect: () => {},
     frontiers: [
       { kind: 'ref', line: frontierLine(refs), ids: new Set(refs.map((p) => p.id)) },

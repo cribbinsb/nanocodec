@@ -13,7 +13,7 @@ const LIVE_480P = { width: 854, height: 480, fps: 30, kbps: 400, preset: 'medium
 export const SHOWCASES = [
   {
     id: 'x264', label: 'x264 vs nanocodec',
-    tip: 'A: x264 medium, coded offline with the benchmark\'s command. B: nanocodec H.264 live at the same size, rate and bitrate.',
+    tip: 'A: x264 medium, pre-encoded with zerolatency. B: nanocodec H.264 live at the same size, frame rate and target bitrate.',
     views: [{ stream: OPENING_STREAM }, { match: true }],
   },
   {

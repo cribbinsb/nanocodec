@@ -7,7 +7,7 @@ import { drawScatter, pinSwatch, swatch } from './chart.js';
 import { CODEC_NAMES, control, el, fail, fold, loadData, pct, segmented, table } from './common.js';
 import {
   NAMES, SHORT, SPEED_UNIT, banner, chosenMachine, clipsNote, interval, machineFor, machinePicker, machinesOf, mean, reportsVersion,
-  speed, speedName, statement, viewOf, viewTitle, viewsOn, zeroFamily, zeroName,
+  sampleSize, speed, speedName, statement, viewOf, viewTitle, viewsOn, zeroFamily, zeroName,
 } from './bp3.js';
 
 const SHAPES = {
@@ -118,13 +118,13 @@ function detail(data, view, family) {
     ...data.metrics.map((m) => [`${NAMES[m]}, all its own anchor-valid clips (${v.own_clips})`, `${pct(mean(v.bd_own[m]), 2)} (95 % interval ${interval(v.bd_own[m])})`]),
     alt ? [`BD-J ${view.beside.label} (${alt.clips} clips)`, `${pct(mean(alt.bd.j), 2)} (95 % interval ${interval(alt.bd.j)})`] : null,
     long ? [`BD-J on the 600-frame windows only (${long.clips} clips)`, `${pct(mean(long.bd.j), 2)} (95 % interval ${interval(long.bd.j)}); 150-frame windows ${pct(mean(v.bd_by_window['150'].j), 2)}`] : null,
-    ['Clips lost to a malformed curve', String(v.lost)],
-    lost.length ? ['Lost clips and why', el('ul', {}, lost.map(([clip, why]) => el('li', {}, `${clip}: ${why}`)))] : null,
+    ['Windows lost to a malformed curve', String(v.lost)],
+    lost.length ? ['Lost windows and why', el('ul', {}, lost.map(([clip, why]) => el('li', {}, `${clip}: ${why}`)))] : null,
     ['Encode speed', `${speed(v.speed)} ${SPEED_UNIT} (${speedName(data, view.machine)}) over ${v.speed_clips} clips, normalised to the timing references (raw ${speed(v.speed_raw)})`],
     ['On the report’s front (common set, BD-J and speed, all families)', view.front.includes(family) ? 'yes' : 'no'],
     c ? ['Rate compliance (one 1 s bucket for every encoder)', `at its own rate: ${share(c.own_rate.share_points_over_1)} of ${c.points} points over one buffer; peak median ${c.own_rate.median_peak_buffers.toFixed(2)}, 95th percentile ${c.own_rate.p95_peak_buffers.toFixed(2)}, worst ${c.own_rate.worst_peak_buffers.toFixed(2)} buffers. At the target rate: ${share(c.target_rate.share_points_over_1)} of points over one buffer, worst ${c.target_rate.worst_peak_buffers.toFixed(2)}. Rate ${c.mean_rate_over_target.toFixed(3)} of target (mean)${p.ours ? '. Ours re-codes a frame that would overflow the buffer at the target rate (--strict-buffer); the runs do not record the re-coded share' : ''}`] : null,
     c ? ['First key frame', `${c.first_key_seconds.median.toFixed(2)} s of the channel at its own rate (median; 95th percentile ${c.first_key_seconds.p95.toFixed(2)}, worst ${c.first_key_seconds.worst.toFixed(2)})`] : null,
-    x ? ['Exclusion check', `on its ${x.missing_clips} lost clips, rate ${ratio(x.rate_over_target_missing)} of target (kept clips ${ratio(x.rate_over_target_kept)})`] : null,
+    x ? ['Exclusion check', `on its ${x.missing_clips} lost windows, rate ${ratio(x.rate_over_target_missing)} of target (kept windows ${ratio(x.rate_over_target_kept)})`] : null,
     Object.keys(v.envelope_dropped).length ? ['Points dropped by the monotone envelope', Object.entries(v.envelope_dropped).map(([m, n]) => `${SHORT[m]} ${n}`).join(', ')] : null,
   ].filter(Boolean);
   return el('section', { class: 'detail', 'aria-live': 'polite' },
@@ -149,7 +149,8 @@ async function demoLink(data, family) {
   const stream = streams.find((s) => s.chartConfiguration && s.width === ex.width) ?? streams[0];
   if (!stream) return null;
   return { href: `../${demoQuery({ codec: p.codec, stream: stream.id })}`,
-    text: `See a ${stream.label} stream in the demo, beside nanocodec matched to it` };
+    text: p.metric_tuned ? `Demo uses ${stream.label} with a different tune. See the pre-encoded stream`
+      : `See a ${stream.label} stream in the demo, beside nanocodec matched to it` };
 }
 
 function fillDemoLink(data, family, root) {
@@ -174,6 +175,7 @@ function applyLink(data) {
 function render(data, root) {
   const views = viewsOn(data, state.machine);
   if (!views.length) {
+    document.querySelector('.headline').replaceChildren();
     root.querySelector('.controls').replaceChildren();
     machinePicker(data.machines, state.machine, (machine) => pickMachine(data, root, machine), data.views);
     fold(root.querySelector('.view-note'), `No report found on ${data.machines[state.machine].name} yet.`);
@@ -186,6 +188,7 @@ function render(data, root) {
   // first one.
   const view = viewOf(data, state.dataset, state.machine) || views[0];
   state.dataset = view.dataset;
+  headline(data, view);
   controls(data, root);
   machinePicker(data.machines, state.machine, (machine) => pickMachine(data, root, machine), data.views);
   // The view's statement differs in length by dataset and machine: in a box that opens, so the
@@ -212,7 +215,7 @@ function render(data, root) {
   const title = root.querySelector('.chart-title');
   title.textContent = `${NAMES[state.metric]} vs ${zeroName(view, state.metric)}, against encode speed`;
   const sub = root.querySelector('.chart-sub');
-  sub.textContent = `${viewTitle(data, view)} · ${data.machines[view.machine].label} · ${view.procedure} · common set (${view.common_clips} of ${view.view_clips} clips) · lower is fewer bits, right is faster · bars: 95 % bootstrap interval over clips`;
+  sub.textContent = `${viewTitle(data, view)} · ${data.machines[view.machine].label} · ${view.procedure} · common set (${sampleSize(view)}) · lower is fewer bits, right is faster · bars: 95 % bootstrap interval over clips`;
   let pinned = [];
   if (!points.length) {
     chart.replaceChildren(el('p', { class: 'note' }, 'No points match these filters.'));
@@ -240,7 +243,7 @@ function render(data, root) {
   const slot = root.querySelector('.detail-slot');
   const chosen = state.selected && view.values[state.selected];
   slot.replaceChildren(chosen ? detail(data, view, state.selected)
-    : el('p', { class: 'note' }, 'Select a point (click, tap or Enter) for every metric, its lost clips and its rate compliance.'));
+    : el('p', { class: 'note' }, 'Select a point (click, tap or Enter) for every metric, its lost windows and its rate compliance.'));
   if (chosen) fillDemoLink(data, state.selected, root);
 
   const rows = entries.map(([family, v]) => ({ family, v, p: data.points[family] }))
@@ -256,7 +259,7 @@ function render(data, root) {
       { label: 'Clips', num: true, cell: (r) => String(r.v.clips) + (r.v.own_only ? ' (own)' : '') },
       { label: `Own-clip BD-${m}`, num: true, cell: (r) => pct(mean(r.v.bd_own[state.metric]), 2) },
       { label: 'Own clips', num: true, cell: (r) => String(r.v.own_clips) },
-      { label: 'Lost', num: true, cell: (r) => String(r.v.lost) },
+      { label: 'Lost windows', num: true, cell: (r) => String(r.v.lost) },
       ...(view.beside ? [{ label: `BD-${m} ${view.beside.label}`, num: true, cell: (r) => { const a = view.beside.values[r.family]; return a ? pct(mean(a.bd[state.metric]), 2) : '–'; } }] : []),
       ...(view.common_clips > view.distinct_clips ? [{ label: `BD-${m}, 600 f windows`, num: true, cell: (r) => { const l = longWindow(view, r.v); return l ? pct(mean(l.bd[state.metric]), 2) : '–'; } }] : []),
       { label: SPEED_UNIT, num: true, cell: (r) => speed(r.v.speed) },
@@ -301,7 +304,6 @@ function pickMachine(data, root, machine) {
   state.selected = null;
   banner(data, machine);
   render(data, root);
-  headline(data, root);
 }
 
 function controls(data, root) {
@@ -334,34 +336,30 @@ function controls(data, root) {
   );
 }
 
-// The overview's headline: each format's Medium preset against x264 medium (the zero line) and
-// against that format's own reference, on the held-out set of the chosen machine; every figure
-// is the report's own (data/bp3.json). VC-1K is quoted beside H.264, where it differs most.
+// Compare selected presets on the same dataset, machine and metric as the chart.
 const HEADLINE = [
-  { codec: 'av1', ours: 'nanocodec-av1@medium', ref: 'svtav1-m10' },
-  { codec: 'hevc', ours: 'nanocodec-hevc@medium', ref: 'x265-medium' },
-  { codec: 'h264', ours: 'nanocodec-h264@medium', ref: null, also: 'vc1k' },
+  ['av1', 'svtav1-m10'], ['hevc', 'x265-medium'], ['h264', null],
 ];
-const HEADLINE_DATASET = 'ours';
 
-function headline(data, root) {
-  const slot = document.querySelector('.headline');
-  const view = viewOf(data, HEADLINE_DATASET, state.machine);
-  if (!slot || !view) return;
-  const j = (v) => (v?.bd ? pct(mean(v.bd.j)) : '–');
-  const zero = view.values[view.zero_line.j];
-  slot.replaceChildren(...HEADLINE.filter((h) => view.values[h.ours]).map((h) => {
-    const ours = view.values[h.ours];
-    const ref = h.ref && view.values[h.ref];
-    const other = h.also && viewOf(data, h.also, state.machine)?.values[h.ours];
-    return el('div', { class: 'card' },
-      el('strong', {}, `${CODEC_NAMES[h.codec]} Medium: ${j(ours)} bits at ${speed(ours.speed)} ${SPEED_UNIT}`),
-      el('span', {}, ref ? `${data.points[h.ref].label}: ${j(ref)} at ${speed(ref.speed)}.`
-        : `x264 medium: ${speed(zero?.speed)} ${SPEED_UNIT}.`,
-      other ? ` On ${data.datasets[h.also].name}: ${j(other)}.` : ''));
-  }));
-  slot.prepend(el('p', { class: 'note' }, `BD-J against ${zeroName(view, 'j')} on the ${viewTitle(data, view)} (${view.common_clips} clips), `
-    + `single-thread low-delay CBR, speed on ${data.machines[state.machine].label}. Negative is fewer bits for the same quality.`));
+function headline(data, view) {
+  const metric = state.metric;
+  const describe = (key) => {
+    const row = view.values[key];
+    return `${pct(mean(row.bd[metric]))} at ${speed(row.speed)} ${SPEED_UNIT}`;
+  };
+  const cards = [];
+  for (const [codec, reference] of HEADLINE) {
+    const ours = `nanocodec-${codec}@medium`;
+    const ref = reference || zeroFamily(view, metric);
+    if (!view.values[ours]?.bd || !view.values[ref]?.bd) continue;
+    cards.push(el('div', { class: 'card' },
+      el('strong', {}, `${CODEC_NAMES[codec]} Medium: ${describe(ours)}`),
+      el('span', {}, `${data.points[ref].label}: ${describe(ref)}`)));
+  }
+  const note = `${viewTitle(data, view)} · ${sampleSize(view)} · ${data.machines[view.machine].label}. `
+    + `BD-${SHORT[metric]} relative to ${zeroName(view, metric)}. `
+    + 'Negative values mean fewer bits at equivalent measured quality.';
+  document.querySelector('.headline').replaceChildren(el('p', { class: 'note' }, note), ...cards);
 }
 
 async function main() {
@@ -374,7 +372,6 @@ async function main() {
     banner(data, state.machine);
     legend(data, root);
     render(data, root);
-    headline(data, root);
     let width = root.clientWidth;
     new ResizeObserver(() => {
       if (Math.abs(root.clientWidth - width) > 8) { width = root.clientWidth; render(data, root); }
