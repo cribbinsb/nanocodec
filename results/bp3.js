@@ -39,21 +39,20 @@ export function chosenMachine(machines, views = null) {
   return ready.includes(asked) ? asked : ready[0] || Object.keys(machines)[0];
 }
 
-/** The machine selector's entries for one dataset: the machines it is measured on, those
- *  without a report yet shown but not selectable. */
-export function datasetChoices(data, dataset) {
-  const shown = data.datasets[dataset].machines;
-  return { shown, ready: shown.filter((m) => viewOf(data, dataset, m)) };
+/** The machines that have a report for one dataset. */
+export const machinesOf = (data, dataset) => data.datasets[dataset].machines.filter((m) => viewOf(data, dataset, m));
+
+/** `machine` when it has a report for `dataset`, else the first machine that has one (the
+ *  machine to switch to when the reader picks a dataset the current machine does not have). */
+export function machineFor(data, dataset, machine) {
+  return viewOf(data, dataset, machine) ? machine : machinesOf(data, dataset)[0];
 }
 
-/** The machine selector's entries on a page that shows every dataset: every machine, those
- *  without any report yet shown but not selectable. */
-export const allChoices = (data) => ({ shown: Object.keys(data.machines), ready: machinesWithViews(data.machines, data.views) });
-
-/** A dataset's view on `machine`, else on the first machine that has it (the machine to switch
- *  to when the reader picks a dataset the current machine does not have). */
-export function machineFor(data, dataset, machine) {
-  return viewOf(data, dataset, machine) ? machine : datasetChoices(data, dataset).ready[0];
+/** `dataset` when `machine` has a report for it, else the first dataset it has one for (the
+ *  dataset to switch to when the reader picks a machine the current dataset is not measured
+ *  on, e.g. the Mac, which has the fast subset only). */
+export function datasetFor(data, dataset, machine) {
+  return viewOf(data, dataset, machine) ? dataset : viewsOn(data, machine)[0]?.dataset;
 }
 
 /** Keep `machine` in this page's URL and in the links to the other results pages. */
@@ -70,13 +69,14 @@ function keepMachine(machine) {
 
 /** The timing machine selector, first among the page's other controls (the results bar on a
  *  page that has none); onChange(machine) re-renders the page. A page that rebuilds its
- *  controls calls this again after them. `choices` ({shown, ready}, datasetChoices or
- *  allChoices): the machines listed and those selectable (the rest are marked "not yet");
- *  every machine by default. */
-export function machinePicker(machines, machine, onChange, choices = null) {
+ *  controls calls this again after them. It lists every machine, always, in the data's order:
+ *  what else is selected (a dataset) never adds, removes or moves an entry; a page with
+ *  datasets moves to one the picked machine has (datasetFor). `views`: the page's reports,
+ *  where a machine with none yet is listed but not selectable (marked "not yet"). */
+export function machinePicker(machines, machine, onChange, views = null) {
   keepMachine(machine);
-  const shown = choices ? choices.shown : Object.keys(machines);
-  const ready = choices ? choices.ready : shown;
+  const shown = Object.keys(machines);
+  const ready = machinesWithViews(machines, views);
   const host = document.querySelector('.controls') || document.querySelector('.machine-picker');
   host.querySelector('.machine-control')?.remove();
   const node = control('Timing machine', segmented('Timing machine',

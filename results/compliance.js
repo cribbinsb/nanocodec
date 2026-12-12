@@ -4,7 +4,7 @@
 // table, and the exclusion check of each family that lost clips (section 9).
 // Data: data/bp3.json (tools/bench/preview.py).
 import { control, el, fail, loadData, pct, segmented, table } from './common.js';
-import { banner, chosenMachine, datasetChoices, machineFor, machinePicker, reportsVersion, statement, viewTitle, viewsOn } from './bp3.js';
+import { banner, chosenMachine, datasetFor, machineFor, machinePicker, machinesOf, reportsVersion, statement, viewTitle, viewsOn } from './bp3.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const DATASET_PARAM = 'set';
@@ -125,33 +125,34 @@ async function main() {
   try {
     const data = await loadData('bp3');
     reportsVersion(data);
-    const datasets = Object.keys(data.datasets).filter((d) => datasetChoices(data, d).ready.length);
+    const datasets = Object.keys(data.datasets).filter((d) => machinesOf(data, d).length);
     if (!datasets.includes(state.dataset)) [state.dataset] = datasets;
     let machine = machineFor(data, state.dataset, chosenMachine(data.machines, data.views));
-    // The machine selector lists the chosen dataset's machines.
-    const picker = () => machinePicker(data.machines, machine, (m) => { machine = m; show(); }, datasetChoices(data, state.dataset));
+    // Both selectors always list everything; picking a dataset the machine lacks moves the
+    // machine, picking a machine the dataset lacks moves the dataset.
     const show = () => {
+      root.querySelector('.controls').replaceChildren(
+        control('Dataset', segmented('Dataset', datasets.map((value) => ({ value, label: data.datasets[value].name })),
+          state.dataset, (v) => {
+            state.dataset = v;
+            machine = machineFor(data, v, machine);
+            show();
+          })),
+        control('Bucket drained', segmented('Bucket drained', Object.entries(MEASURES).map(([value, label]) => ({ value, label })),
+          state.measure, (v) => { state.measure = v; show(); })));
+      machinePicker(data.machines, machine, (m) => {
+        machine = m;
+        state.dataset = datasetFor(data, state.dataset, m) || state.dataset;
+        show();
+      }, data.views);
+      const url = new URL(location.href);
+      url.searchParams.set(DATASET_PARAM, state.dataset);
+      history.replaceState(null, '', url);
       banner(data, machine);
-      const views = viewsOn(data, machine);
-      const view = views.find((v) => v.dataset === state.dataset) || views[0];
+      const view = viewsOn(data, machine).find((v) => v.dataset === state.dataset);
       root.querySelector('.view').replaceChildren(view ? section(data, view)
         : el('p', { class: 'note' }, 'No report found on this machine yet.'));
     };
-    const controls = root.querySelector('.controls');
-    controls.append(
-      control('Dataset', segmented('Dataset', datasets.map((value) => ({ value, label: data.datasets[value].name })),
-        state.dataset, (v) => {
-          state.dataset = v;
-          machine = machineFor(data, v, machine);
-          picker();
-          const url = new URL(location.href);
-          url.searchParams.set(DATASET_PARAM, v);
-          history.replaceState(null, '', url);
-          show();
-        })),
-      control('Bucket drained', segmented('Bucket drained', Object.entries(MEASURES).map(([value, label]) => ({ value, label })),
-        state.measure, (v) => { state.measure = v; show(); })));
-    picker();
     show();
   } catch (error) {
     fail(root, error);
