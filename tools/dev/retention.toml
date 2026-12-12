@@ -897,22 +897,8 @@ marker = false  # a marker in a worktree is an untracked file (git clean removes
 # release.py's trees (release-v<version>, release-charts-v<version>, release-land-v<version>)
 # are kept only while their release is in progress: one entry per release, added when it
 # starts and dropped once it is tagged. A finished release's trees are clutter (owner,
-# 2026-12-02); its tag keeps the commit. 0.7.0, 0.8.0 and 0.10.0's trees were removed then.
-[[keep]]
-path = "worktrees/release-*v0.11.0"
-class = "tool"
-reader = "release.py's 0.11.0 trees (release-v0.11.0, release-land-v0.11.0), in use by the release agent on 2026-12-02"
-regen = "made by release.py"
-evicted_by = ["janitor"]  # its in-tree target/ once idle (tools/dev/janitor.py)
-marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
-
-[[keep]]
-path = "worktrees/release-*v0.12.0"
-class = "tool"
-reader = "release.py's 0.12.0 trees (release-v0.12.0, release-land-v0.12.0), the release in progress on 2026-12-02"
-regen = "made by release.py"
-evicted_by = ["janitor"]  # its in-tree target/ once idle (tools/dev/janitor.py)
-marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
+# 2026-12-02); its tag keeps the commit. 0.7.0, 0.8.0 and 0.10.0's trees were removed then,
+# 0.11.0 and 0.12.0's on 2026-12-12.
 
 [[keep]]
 path = "worktrees/janitor"

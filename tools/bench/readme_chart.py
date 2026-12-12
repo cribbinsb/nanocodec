@@ -15,7 +15,8 @@ and the data disagree.
 Reads the report stage's JSON (tools/bench/report.py, docs/benchmark-procedure.md sections
 8-9), `<dataset>-<machine>.json` of one timing machine (Arm, Graviton 4, by default: one panel reads
 at README width, two did not), and draws each family's BD-J on the report's headline set (the
-common set) against its loaded speed (megapixels per CPU-second). The +drop rows (frames
+common set) against its loaded speed (megapixels per CPU-second), with our Pareto front and the
+references' own. The +drop rows (frames
 dropped, their own clip sets) and the metric-tuned variants are left out, as on the results
 site's default view. Nothing is measured or averaged here: every figure is the report's own.
 """
@@ -30,7 +31,7 @@ import textwrap
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nceval.chart_svg import ChartPoint, RateCounts, SpeedPlatform, pareto, svg_chart  # noqa: E402
+from nceval.chart_svg import ChartPoint, RateCounts, SpeedPlatform, fronts, svg_chart  # noqa: E402
 from preview import describe  # noqa: E402  (the results site's family labels)
 
 #: The timing machines as the reports name them: the chart title's machine and its axis.
@@ -78,6 +79,14 @@ OWN_REFERENCES = {"hevc": "x265-medium", "av1": "svtav1-m10", "vp9": "libvpx-vp9
 #: The fastest settings of the projects the README names as faster than our medium presets.
 FASTEST = {"SVT-AV1": "svtav1-m13", "libvpx": "libvpx-vp9-cpu9", "openh264": "openh264-baseline"}
 ZERO = "x264-medium~psnr"
+#: The first thing to know about every figure here (owner, 2026-12-12): ours is tuned on the
+#: metrics the benchmark scores, the references for viewers, and nobody has compared the pictures.
+MEASURED_NOT_VIEWED = (
+    "**What these numbers are:** nanocodec was developed and tuned by machine against measured, "
+    "objective quality (PSNR-YUV, VMAF and MS-SSIM, the metrics scored here), while x264, x265, "
+    "SVT-AV1 and the other established encoders were tuned over many years for how the picture "
+    "looks to people. No viewing test has been run: the figures say fewer bits for the same "
+    "measured quality, not a better-looking picture.")
 #: A BD-rate this close to 0 reads as "about the same bits".
 SAME_BITS = 0.5
 WRAP = 110
@@ -137,7 +146,7 @@ def headline_blocks(data: dict) -> dict[str, str]:
     fastest_ours = max(speed(medium(c)) for c in ("h264", "hevc", "vvc", "av1", "vp9", "av2"))
     faster = [name for name, family in FASTEST.items() if speed(family) > fastest_ours]
     behind = (
-        f"**Where we're behind:** our H.264 is close to x264 rather than ahead of it: "
+        f"{MEASURED_NOT_VIEWED} **Where we're behind:** our H.264 is close to x264 rather than ahead of it: "
         f"{bits(j(held, medium('h264')))} on the held-out clips, {bits(j(calls, medium('h264')))} "
         f"on the {call_clips} VC-1K phone-call clips (our other formats save "
         f"{-max(others):.0f}–{-min(others):.0f} % there too{edge}). "
@@ -185,7 +194,7 @@ def main(argv: list[str] | None = None) -> None:
     if not (args.reports and args.out):
         parser.error("the chart needs --reports and --out")
     chart = points(args.reports / f"{args.dataset}-{args.machine}.json", args.machine)
-    args.out.write_text(svg_chart(chart, pareto(chart), args.subtitle, MACHINES[args.machine],
+    args.out.write_text(svg_chart(chart, fronts(chart), args.subtitle, MACHINES[args.machine],
                                   heading=HEADING, note=NOTE, anchor_label=ZERO_LINE))
     print(f"wrote {args.out}")
 

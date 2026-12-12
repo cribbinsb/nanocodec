@@ -86,6 +86,23 @@ export function control(label, widget) {
   return el('label', { class: 'control' }, el('span', {}, label), widget);
 }
 
+/** Long text in a box of fixed height (site.css .fold): `host` shows the first lines of
+ *  `children` until the reader opens it with its "Show all" button ("Show less" closes it).
+ *  Closed, the box is the same size whatever the text, so the page below does not move when
+ *  a selection changes it; a box the reader opened stays open when it is filled again. */
+export function fold(host, ...children) {
+  const label = (open) => (open ? 'Show less' : 'Show all');
+  const open = host.classList.contains('open');
+  const toggle = el('button', { type: 'button', class: 'fold-toggle', 'aria-expanded': String(open),
+    onclick: () => {
+      const now = host.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', String(now));
+      toggle.textContent = label(now);
+    } }, label(open));
+  host.classList.add('fold');
+  host.replaceChildren(el('div', { class: 'fold-body' }, ...children, toggle));
+}
+
 /** The "Data:" line under a table or chart: the checked-in files behind it. */
 export function sources(paths) {
   return el('p', { class: 'sources' }, 'Data: ', paths.flatMap((p, i) => [

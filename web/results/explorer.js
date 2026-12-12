@@ -4,9 +4,9 @@
 import { chartFamily, demoQuery, manifestEncoder, parseResultsQuery } from '../deep-link.js';
 import { paretoFront, frontierLine } from './frontier.js';
 import { drawScatter, pinSwatch, swatch } from './chart.js';
-import { CODEC_NAMES, control, el, fail, loadData, pct, segmented, table } from './common.js';
+import { CODEC_NAMES, control, el, fail, fold, loadData, pct, segmented, table } from './common.js';
 import {
-  NAMES, SHORT, SPEED_UNIT, allChoices, banner, chosenMachine, clipsNote, datasetChoices, interval, machineFor, machinePicker, mean, reportsVersion,
+  NAMES, SHORT, SPEED_UNIT, banner, chosenMachine, clipsNote, interval, machineFor, machinePicker, machinesOf, mean, reportsVersion,
   speed, speedName, statement, viewOf, viewTitle, viewsOn, zeroFamily, zeroName,
 } from './bp3.js';
 
@@ -175,18 +175,22 @@ function render(data, root) {
   const views = viewsOn(data, state.machine);
   if (!views.length) {
     root.querySelector('.controls').replaceChildren();
-    machinePicker(data.machines, state.machine, (machine) => pickMachine(data, root, machine), allChoices(data));
-    root.querySelector('.view-note').textContent = `No report found on ${data.machines[state.machine].name} yet.`;
+    machinePicker(data.machines, state.machine, (machine) => pickMachine(data, root, machine), data.views);
+    fold(root.querySelector('.view-note'), `No report found on ${data.machines[state.machine].name} yet.`);
     for (const slot of ['.chart', '.detail-slot', '.table-slot']) root.querySelector(slot).replaceChildren();
     root.querySelector('.chart-title').textContent = '';
     root.querySelector('.chart-sub').textContent = '';
     return;
   }
+  // A machine picked without the current dataset (the Mac has the fast subset only) shows its
+  // first one.
   const view = viewOf(data, state.dataset, state.machine) || views[0];
   state.dataset = view.dataset;
   controls(data, root);
-  machinePicker(data.machines, state.machine, (machine) => pickMachine(data, root, machine), datasetChoices(data, state.dataset));
-  root.querySelector('.view-note').replaceChildren(...statement(data, view));
+  machinePicker(data.machines, state.machine, (machine) => pickMachine(data, root, machine), data.views);
+  // The view's statement differs in length by dataset and machine: in a box that opens, so the
+  // chart stays where it is.
+  fold(root.querySelector('.view-note'), ...statement(data, view));
 
   const entries = visible(data, view);
   const zero = zeroFamily(view, state.metric);
@@ -311,7 +315,7 @@ function controls(data, root) {
     return node;
   };
   // Every dataset with a report; picking one the machine lacks moves to a machine that has it.
-  const datasets = Object.keys(data.datasets).filter((d) => datasetChoices(data, d).ready.length);
+  const datasets = Object.keys(data.datasets).filter((d) => machinesOf(data, d).length);
   const pickDataset = (dataset) => {
     state.dataset = dataset;
     const machine = machineFor(data, dataset, state.machine);

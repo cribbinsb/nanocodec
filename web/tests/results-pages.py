@@ -283,17 +283,56 @@ def check_page(page, url: str, data_files: tuple[str, ...], problems: list[str],
     scan("default")
     if page.locator("footer .page-views-note").count() != 1:
         problems.append(f"{label}: no page-view notice in the footer (page-views.js)")
+
+    def options() -> list[list[str]]:
+        return [group.locator("button").all_text_contents() for group in page.locator(".segmented").all()]
+
+    def fold_heights() -> list[float]:
+        return page.locator(".fold").evaluate_all("(nodes) => nodes.map((n) => n.getBoundingClientRect().height)")
+
     # Every option of every control, the timing machine picker included; a click may
     # rebuild the controls, so each button is found again by its position.
-    groups = page.locator(".segmented")
-    for g in range(groups.count()):
-        for b in range(groups.nth(g).locator("button").count()):
+    listed = options()
+    closed = fold_heights()
+    views = {(v["dataset"], v["machine"]) for v in load(("bp3",))["bp3"]["views"]} if "bp3" in data_files else set()
+    for g, group in enumerate(listed):
+        for b in range(len(group)):
             button = page.locator(".segmented").nth(g).locator("button").nth(b)
             if not button.count() or button.is_disabled():
                 continue
             button.click()
             page.wait_for_load_state("networkidle")
             scan(f"control {g} option {b}")
+            # A selection never adds, removes or moves another control's options (owner,
+            # 2026-12-12): every machine and dataset stays listed, in place.
+            if options() != listed:
+                problems.append(f"{label} [control {g} option {b}]: the controls' options changed "
+                                f"from {listed} to {options()}")
+            # ... and where one is picked that the other lacks, the other moves to one it has.
+            pressed = page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('.segmented')].map(
+                (g) => [g.getAttribute('aria-label'), g.querySelector('button[aria-pressed="true"]')?.dataset.value]))""")
+            pair = (pressed.get("Dataset"), pressed.get("Timing machine"))
+            if views and all(pair) and pair not in views:
+                problems.append(f"{label} [control {g} option {b}]: no report for the selected {pair}")
+            # The long texts (the procedure banner, the view's statement) are closed boxes of one
+            # size whatever they say (common.js fold), so nothing below them moves.
+            if fold_heights() != closed:
+                problems.append(f"{label} [control {g} option {b}]: a closed text box changed size "
+                                f"from {closed} to {fold_heights()}")
+    # Each box opens to all of its text, and stays open when a selection fills it again.
+    for f in range(len(closed)):
+        box = page.locator(".fold").nth(f)
+        box.locator(".fold-toggle").click()
+        clipped = box.locator(".fold-body").evaluate("(n) => n.scrollHeight - n.clientHeight")
+        if box.locator(".fold-toggle").get_attribute("aria-expanded") != "true" or clipped > 1:
+            problems.append(f"{label}: text box {f} did not open (clipped by {clipped}px)")
+    if closed:
+        scan("text boxes open")
+        machines = page.locator(".machine-control button:not([disabled])")
+        machines.nth(machines.count() - 1).click()
+        page.wait_for_load_state("networkidle")
+        if page.locator(".fold.open").count() != len(closed):
+            problems.append(f"{label}: an opened text box closed when the machine changed")
     if page.query_selector("main .hit"):
         # by keyboard: two points may sit close enough that one's target covers the other
         page.focus("main .hit")

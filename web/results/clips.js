@@ -3,7 +3,7 @@
 // timing machine's report, the families whose curves on a clip were malformed, which is what
 // takes a clip out of the common set. Data: data/clips.json (tools/bench/preview_pages.py).
 import { control, el, fail, loadData, segmented, table } from './common.js';
-import { aboutDataset, banner, chosenMachine, datasetChoices, machineFor, machinePicker, reportsVersion } from './bp3.js';
+import { aboutDataset, banner, chosenMachine, datasetFor, machineFor, machinePicker, reportsVersion } from './bp3.js';
 
 const DATASET_PARAM = 'set';
 const state = { dataset: new URLSearchParams(location.search).get(DATASET_PARAM) };
@@ -55,23 +55,28 @@ async function main() {
     // The clips are the benchmark reports' (bp3.json), so the banner names their builds.
     reportsVersion(bp3);
     if (!(state.dataset in data.datasets)) [state.dataset] = Object.keys(data.datasets);
-    // The machine selector lists the chosen dataset's machines (bp3.json's reports).
     let machine = machineFor(bp3, state.dataset, chosenMachine(bp3.machines, bp3.views)) || chosenMachine(bp3.machines);
-    const picker = () => machinePicker(bp3.machines, machine, (m) => { machine = m; show(); }, datasetChoices(bp3, state.dataset));
-    const show = () => { banner(bp3, machine); render(data, machine, root); };
-    const controls = root.querySelector('.controls');
-    controls.append(control('Dataset', segmented('Dataset',
-      Object.entries(data.datasets).map(([value, d]) => ({ value, label: d.name })), state.dataset,
-      (v) => {
-        state.dataset = v;
-        machine = machineFor(bp3, v, machine) || machine;
-        picker();
-        const url = new URL(location.href);
-        url.searchParams.set(DATASET_PARAM, v);
-        history.replaceState(null, '', url);
+    // Both selectors always list everything; picking a dataset the machine lacks moves the
+    // machine, picking a machine the dataset lacks moves the dataset (bp3.json's reports).
+    const show = () => {
+      root.querySelector('.controls').replaceChildren(control('Dataset', segmented('Dataset',
+        Object.entries(data.datasets).map(([value, d]) => ({ value, label: d.name })), state.dataset,
+        (v) => {
+          state.dataset = v;
+          machine = machineFor(bp3, v, machine) || machine;
+          show();
+        })));
+      machinePicker(bp3.machines, machine, (m) => {
+        machine = m;
+        state.dataset = datasetFor(bp3, state.dataset, m) || state.dataset;
         show();
-      })));
-    picker();
+      }, bp3.views);
+      const url = new URL(location.href);
+      url.searchParams.set(DATASET_PARAM, state.dataset);
+      history.replaceState(null, '', url);
+      banner(bp3, machine);
+      render(data, machine, root);
+    };
     show();
   } catch (error) {
     fail(root, error);

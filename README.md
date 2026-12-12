@@ -13,7 +13,8 @@ one person's direction.
 
 ![Bitrate vs encode speed on the held-out clips (audited once, never tuned on), Arm (Graviton 4)](docs/images/bd-vs-speed-bp4.svg)
 
-*Lower = fewer bits for the same quality; right = faster. Blue is nanocodec, orange the established encoders,
+*Lower = fewer bits for the same quality; right = faster. Blue is nanocodec, orange the established encoders;
+each dashed line is that side's Pareto front (its best trade of bits against speed);
 all single-thread, low-delay CBR, timed on Arm (AWS Graviton 4); x86 and the other datasets are on the
 [results pages](https://cribbinsb.github.io/nanocodec/results/), with
 [how we measured](https://cribbinsb.github.io/nanocodec/results/method.html) and the
@@ -67,17 +68,21 @@ all single-thread, low-delay CBR, timed on Arm (AWS Graviton 4); x86 and the oth
   loss feedback (all six) and intra refresh (H.264, HEVC, VVC, AV1), combinable with each other and with
   temporal layers. Recovery from a lost frame is tested with the standard decoders for all six formats
   ([which tool on which codec](docs/FAQ.md)).
-- **Fast on x86, Arm and the web.** Hand-written SIMD for AVX2, AVX-512, NEON and WebAssembly.
+- **Fast on x86, Arm and the web.** Hand-written SIMD for AVX2, AVX-512, NEON, SVE2 and WebAssembly.
 - **Built by AI.** About 4,000 commits and half a million lines of Rust written by AI coding agents
   (mostly Anthropic's Claude) in its first fifteen days, directed by one person ([how it's checked](docs/FAQ.md#ai-authorship)).
 - **Permissive licence.** BSD 3-Clause; safe Rust except the DSP crate (SIMD kernels, assembly and their dispatch) and the C
   API; every other crate has `#![forbid(unsafe_code)]`.
 
 <!-- readme_chart.py behind -->
-**Where we're behind:** our H.264 is close to x264 rather than ahead of it: 14 % fewer bits than x264 on the
-held-out clips, 5 % more bits than x264 on the 94 VC-1K phone-call clips (our other formats save 25–36 % there
-too). The fastest settings of SVT-AV1 and openh264 run faster than any of our `medium` presets. These are our
-own measurements, not an independent benchmark.
+**What these numbers are:** nanocodec was developed and tuned by machine against measured, objective quality
+(PSNR-YUV, VMAF and MS-SSIM, the metrics scored here), while x264, x265, SVT-AV1 and the other established
+encoders were tuned over many years for how the picture looks to people. No viewing test has been run: the
+figures say fewer bits for the same measured quality, not a better-looking picture. **Where we're behind:**
+our H.264 is close to x264 rather than ahead of it: 14 % fewer bits than x264 on the held-out clips, 5 % more
+bits than x264 on the 94 VC-1K phone-call clips (our other formats save 25–36 % there too). The fastest
+settings of SVT-AV1 and openh264 run faster than any of our `medium` presets. These are our own measurements,
+not an independent benchmark.
 <!-- /readme_chart.py -->
 
 ## Quick start

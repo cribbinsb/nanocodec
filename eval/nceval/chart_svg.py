@@ -183,6 +183,12 @@ def pareto(points: list[ChartPoint]) -> list[ChartPoint]:
     return front
 
 
+def fronts(points: list[ChartPoint]) -> tuple[list[ChartPoint], list[ChartPoint]]:
+    """Our Pareto front and the references' own, each over its group's points alone (as the
+    results site draws them): where theirs runs below ours, a reference is ahead."""
+    return pareto([p for p in points if p.ours]), pareto([p for p in points if not p.ours])
+
+
 def fmt(value: float | None, spec: str = "+.1f", unit: str = "%") -> str:
     return "n/a" if value is None else f"{value:{spec}}{unit}"
 
@@ -207,7 +213,7 @@ class Frame:
         return self.top + (self.bd_hi - bd) / (self.bd_hi - self.bd_lo) * self.height
 #: Colours (dataviz reference palette, light mode): ours vs reference encoders;
 #: marker shape names the reference program, so identity is never colour alone.
-OURS_COLOUR, REFERENCE_COLOUR, FRONT_COLOUR = "#2a78d6", "#eb6834", "#52514e"
+OURS_COLOUR, REFERENCE_COLOUR = "#2a78d6", "#eb6834"
 INK, MUTED, GRID, SURFACE = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
 MARKER_RADIUS = 6
 #: Hardware encoders: their marker colour, the gutter (px) right of the plot that holds
@@ -452,12 +458,13 @@ def off_scale_markers(hardware: list[ChartPoint], frame: Frame) -> list[str]:
     return out
 
 
-def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
+def svg_chart(points: list[ChartPoint], fronts: tuple[list[ChartPoint], list[ChartPoint]], subtitle: str,
               platform: SpeedPlatform = JETSON, stamp: str = "",
               heading: str = "Bitrate vs single-threaded encode speed",
               note: str = BARS_NOTE, hardware: list[ChartPoint] = (),
               hardware_footnote: str = "", anchor_label: str = "x264 medium") -> str:
-    """The chart. `hardware` points (GPU encoders, the PC's chart only) are drawn at
+    """The chart. `fronts`: our Pareto front and the references' (fronts()), each a dashed
+    line in its group's colour. `hardware` points (GPU encoders, the PC's chart only) are drawn at
     their fps in their own style, or past the right edge when faster than the axis
     (off_scale_markers); the axis is set by `points` alone."""
     timed = [p for p in points if p.fps is not None and p.bd_j is not None]
@@ -502,9 +509,11 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
     out.append(f'<text transform="translate(18,{frame.top + frame.height / 2}) rotate(-90)" '
                f'text-anchor="middle" fill="{INK}">BD-rate vs {anchor_label} (J composite; '
                f'lower is better)</text>')
-    path = " ".join(f"{frame.x(p.fps):.1f},{frame.y(p.bd_j):.1f}" for p in front)
-    out.append(f'<polyline points="{path}" fill="none" stroke="{FRONT_COLOUR}" '
-               f'stroke-width="1.5" stroke-dasharray="5 4"/>')
+    front_lines = list(zip(fronts, (OURS_COLOUR, REFERENCE_COLOUR), ("our Pareto front", "the references' front")))
+    for front, colour, _ in front_lines:
+        path = " ".join(f"{frame.x(p.fps):.1f},{frame.y(p.bd_j):.1f}" for p in front)
+        out.append(f'<polyline points="{path}" fill="none" stroke="{colour}" '
+                   f'stroke-width="1.5" stroke-dasharray="5 4"/>')
     items = [(p, frame.x(p.fps), frame.y(p.bd_j)) for p in timed + on_axis]
     twins = {p.family: p for p in timed}
     for p in timed:  # each metric-tuned reference joined to its default-tuned twin
@@ -520,12 +529,12 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
             out.append(f'<line x1="{cx:.1f}" x2="{cx:.1f}" y1="{frame.y(p.iqr[0]):.1f}" '
                        f'y2="{frame.y(p.iqr[1]):.1f}" stroke="{colour}" stroke-opacity="0.45" '
                        f'stroke-width="2"/>')
-    # the spread bars, the anchor's 0% line and the Pareto front, which labels must not cross
+    # the spread bars, the anchor's 0% line and the Pareto fronts, which labels must not cross
     zero = frame.y(0)
     bars = [(cx - 1, frame.y(p.iqr[1]), cx + 1, frame.y(p.iqr[0]))
             for p, cx, _ in items if p.iqr and not is_hardware(p)] + [
-        (frame.left, zero - 1, frame.left + frame.width, zero + 1)] + polyline_boxes(
-        [(frame.x(p.fps), frame.y(p.bd_j)) for p in front]) + [
+        (frame.left, zero - 1, frame.left + frame.width, zero + 1)] + [
+        box for front in fronts for box in polyline_boxes([(frame.x(p.fps), frame.y(p.bd_j)) for p in front])] + [
         (-1e4, -1e4, 2, 1e4), (W - 2, -1e4, 1e4, 1e4)]  # labels stay inside the picture
     labels = place_labels(items, bars)
     for p, cx, cy in items:
@@ -558,10 +567,11 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
         out.append(marker(key, x + 6, legend_y - 4))
         out.append(f'<text x="{x + 18}" y="{legend_y}" fill="{INK}">{text}</text>')
         x += 30 + 7 * len(text)
-    out.append(f'<line x1="{x}" x2="{x + 26}" y1="{legend_y - 4}" y2="{legend_y - 4}" '
-               f'stroke="{FRONT_COLOUR}" stroke-width="1.5" stroke-dasharray="5 4"/>')
-    out.append(f'<text x="{x + 32}" y="{legend_y}" fill="{INK}">Pareto front</text>')
-    x += 32 + 7 * len("Pareto front") + 12
+    for _, colour, text in front_lines:
+        out.append(f'<line x1="{x}" x2="{x + 26}" y1="{legend_y - 4}" y2="{legend_y - 4}" '
+                   f'stroke="{colour}" stroke-width="1.5" stroke-dasharray="5 4"/>')
+        out.append(f'<text x="{x + 32}" y="{legend_y}" fill="{INK}">{text}</text>')
+        x += 32 + 7 * len(text) + 12
     if tuned_shown:  # the tuned key and anything after it on a second legend row
         x, legend_y = frame.left, legend_y + LEGEND_ROW
         key = ChartPoint(TUNED[0][0], "", False, 0, 0, 0, None, 0, 0, (), 0, 0)

@@ -48,7 +48,8 @@
 <text x="821.7" y="756" text-anchor="middle" fill="#52514e">200</text>
 <text x="520.0" y="776" text-anchor="middle" fill="#0b0b0b">encode speed, megapixels per CPU-second, half load (log scale; faster →)</text>
 <text transform="translate(18,390.0) rotate(-90)" text-anchor="middle" fill="#0b0b0b">BD-rate vs x264 medium (tune psnr) (J composite; lower is better)</text>
-<polyline points="893.0,66.1 864.6,530.0 838.8,541.6 797.5,554.8 777.7,605.0 771.5,615.2 720.7,645.4 690.4,655.5 643.8,665.9 613.0,670.2 591.5,676.1 545.4,679.3 541.9,681.7 503.3,684.6 478.1,687.9 464.8,692.6 398.3,701.2 340.4,709.2 267.0,713.9" fill="none" stroke="#52514e" stroke-width="1.5" stroke-dasharray="5 4"/>
+<polyline points="864.6,530.0 838.8,541.6 797.5,554.8 777.7,605.0 771.5,615.2 720.7,645.4 690.4,655.5 643.8,665.9 613.0,670.2 591.5,676.1 545.4,679.3 541.9,681.7 503.3,684.6 478.1,687.9 464.8,692.6 398.3,701.2 340.4,709.2 267.0,713.9" fill="none" stroke="#2a78d6" stroke-width="1.5" stroke-dasharray="5 4"/>
+<polyline points="893.0,66.1 840.6,249.4 816.2,364.2 773.1,501.4 754.9,518.2 707.2,560.4 570.8,568.8 445.4,588.1 235.3,588.9" fill="none" stroke="#eb6834" stroke-width="1.5" stroke-dasharray="5 4"/>
 <g><title>Kvazaar superfast: BD-J -9.4%, BD-PSNR -10.7%, BD-VMAF v1 +0.9%, 15.0 Mpx/CPU-s</title><polygon points="228.21077926688102,568.3961033004431 235.21077926688102,555.3961033004431 221.21077926688102,555.3961033004431" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
 <text x="238.2" y="565.4" text-anchor="start" fill="#0b0b0b">Kvazaar superfast</text>
 <g><title>Kvazaar ultrafast: BD-J +12.2%, BD-PSNR +11.4%, BD-VMAF v1 +25.0%, 26.5 Mpx/CPU-s</title><polygon points="359.4695273755198,474.5376717010196 366.4695273755198,461.5376717010196 352.4695273755198,461.5376717010196" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
@@ -56,14 +57,14 @@
 <g><title>Kvazaar veryfast: BD-J -13.7%, BD-PSNR -15.4%, BD-VMAF v1 -3.7%, 13.8 Mpx/CPU-s</title><polygon points="209.00934715896557,587.0855066311534 216.00934715896557,574.0855066311534 202.00934715896557,574.0855066311534" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
 <text x="199.0" y="584.1" text-anchor="end" fill="#0b0b0b">Kvazaar veryfast</text>
 <g><title>libaom rt 10: BD-J -4.8%, BD-PSNR -6.2%, BD-VMAF v1 +4.6%, 94.9 Mpx/CPU-s</title><polygon points="648.6,534.4 653.6,534.4 653.6,538.9 658.1,538.9 658.1,543.9 653.6,543.9 653.6,548.4 648.6,548.4 648.6,543.9 644.1,543.9 644.1,538.9 648.6,538.9" fill="#eb6834" stroke="#eb6834" stroke-width="1"/></g>
-<line x1="651.1" y1="533.4" x2="651.1" y2="490.4" stroke="#52514e" stroke-width="0.75"/>
-<text x="651.1" y="487.4" text-anchor="middle" fill="#0b0b0b">libaom rt 10</text>
+<text x="661.1" y="545.4" text-anchor="start" fill="#0b0b0b">libaom rt 10</text>
 <g><title>libaom rt 8: BD-J -11.1%, BD-PSNR -11.5%, BD-VMAF v1 -2.2%, 66.8 Mpx/CPU-s</title><polygon points="568.3,561.8 573.3,561.8 573.3,566.3 577.8,566.3 577.8,571.3 573.3,571.3 573.3,575.8 568.3,575.8 568.3,571.3 563.8,571.3 563.8,566.3 568.3,566.3" fill="#eb6834" stroke="#eb6834" stroke-width="1"/></g>
 <text x="580.8" y="572.8" text-anchor="start" fill="#0b0b0b">libaom rt 8</text>
 <g><title>libvpx VP9 rt 7: BD-J -0.0%, BD-PSNR +3.6%, BD-VMAF v1 +5.3%, 83.2 Mpx/CPU-s</title><polygon points="624.1,514.0 627.7,517.6 624.5,520.7 627.7,523.9 624.1,527.5 620.9,524.3 617.8,527.5 614.2,523.9 617.4,520.7 614.2,517.6 617.8,514.0 620.9,517.2" fill="#eb6834" stroke="#eb6834" stroke-width="1"/></g>
-<text x="610.9" y="538.7" text-anchor="end" fill="#0b0b0b">libvpx VP9 rt 7</text>
+<line x1="620.9" y1="512.7" x2="596.9" y2="485.7" stroke="#52514e" stroke-width="0.75"/>
+<text x="596.9" y="482.7" text-anchor="end" fill="#0b0b0b">libvpx VP9 rt 7</text>
 <g><title>libvpx VP9 rt 9: BD-J +10.8%, BD-PSNR +15.6%, BD-VMAF v1 +17.8%, 128.7 Mpx/CPU-s</title><polygon points="723.9,467.1 727.5,470.6 724.3,473.8 727.5,477.0 723.9,480.5 720.8,477.3 717.6,480.5 714.0,477.0 717.2,473.8 714.0,470.6 717.6,467.1 720.8,470.2" fill="#eb6834" stroke="#eb6834" stroke-width="1"/></g>
-<text x="730.8" y="477.8" text-anchor="start" fill="#0b0b0b">libvpx VP9 rt 9</text>
+<text x="710.8" y="477.8" text-anchor="end" fill="#0b0b0b">libvpx VP9 rt 9</text>
 <g><title>AV1 Fast: BD-J -29.5%, BD-PSNR -31.4%, BD-VMAF v1 -28.2%, 106.1 Mpx/CPU-s</title><circle cx="676.6" cy="648.9" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
 <line x1="676.6" y1="656.9" x2="676.6" y2="684.9" stroke="#52514e" stroke-width="0.75"/>
 <text x="676.6" y="696.9" text-anchor="middle" fill="#0b0b0b" font-weight="600">AV1 Fast</text>
@@ -102,8 +103,8 @@
 <line x1="726.7" y1="591.2" x2="710.7" y2="603.2" stroke="#52514e" stroke-width="0.75"/>
 <text x="710.7" y="615.2" text-anchor="end" fill="#0b0b0b" font-weight="600">H.264 Medium</text>
 <g><title>H.264 Slow: BD-J -17.1%, BD-PSNR -17.1%, BD-VMAF v1 -15.3%, 100.0 Mpx/CPU-s</title><circle cx="663.1" cy="594.9" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<line x1="663.1" y1="586.9" x2="695.1" y2="545.9" stroke="#52514e" stroke-width="0.75"/>
-<text x="695.1" y="542.9" text-anchor="start" fill="#0b0b0b" font-weight="600">H.264 Slow</text>
+<line x1="663.1" y1="586.9" x2="631.1" y2="545.9" stroke="#52514e" stroke-width="0.75"/>
+<text x="631.1" y="542.9" text-anchor="end" fill="#0b0b0b" font-weight="600">H.264 Slow</text>
 <g><title>H.264 Slower: BD-J -16.4%, BD-PSNR -18.5%, BD-VMAF v1 -13.7%, 79.9 Mpx/CPU-s</title><circle cx="611.7" cy="592.1" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
 <text x="601.7" y="596.1" text-anchor="end" fill="#0b0b0b" font-weight="600">H.264 Slower</text>
 <g><title>H.264 Veryfast: BD-J -2.1%, BD-PSNR -1.1%, BD-VMAF v1 -1.6%, 241.3 Mpx/CPU-s</title><circle cx="864.6" cy="530.0" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
@@ -159,7 +160,7 @@
 <line x1="267.0" y1="721.9" x2="243.0" y2="747.9" stroke="#52514e" stroke-width="0.75"/>
 <text x="243.0" y="759.9" text-anchor="end" fill="#0b0b0b" font-weight="600">VVC Veryslow</text>
 <g><title>openh264 baseline: BD-J +62.4%, BD-PSNR +59.3%, BD-VMAF v1 +72.5%, 217.2 Mpx/CPU-s</title><polygon points="840.5764889387531,256.3865656171258 847.5764889387531,243.38656561712585 833.5764889387531,243.38656561712585" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
-<text x="830.6" y="253.4" text-anchor="end" fill="#0b0b0b">openh264 baseline</text>
+<text x="850.6" y="253.4" text-anchor="start" fill="#0b0b0b">openh264 baseline</text>
 <g><title>SVT-AV1 M10: BD-J -6.8%, BD-PSNR -13.7%, BD-VMAF v1 +3.1%, 92.3 Mpx/CPU-s</title><polygon points="644.7546000535297,543.4750794012231 651.7546000535297,556.4750794012231 637.7546000535297,556.4750794012231" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
 <text x="654.8" y="554.5" text-anchor="start" fill="#0b0b0b">SVT-AV1 M10</text>
 <g><title>SVT-AV1 M11: BD-J -9.1%, BD-PSNR -10.1%, BD-VMAF v1 -1.8%, 121.3 Mpx/CPU-s</title><polygon points="707.1973824231533,553.4018680835098 714.1973824231533,566.4018680835098 700.1973824231533,566.4018680835098" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
@@ -167,10 +168,9 @@
 <g><title>SVT-AV1 M12: BD-J +0.6%, BD-PSNR -3.2%, BD-VMAF v1 +10.1%, 149.4 Mpx/CPU-s</title><polygon points="754.9348520044513,511.2002233077951 761.9348520044513,524.2002233077951 747.9348520044513,524.2002233077951" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
 <text x="744.9" y="508.2" text-anchor="end" fill="#0b0b0b">SVT-AV1 M12</text>
 <g><title>SVT-AV1 M13: BD-J +4.4%, BD-PSNR +0.7%, BD-VMAF v1 +14.3%, 161.8 Mpx/CPU-s</title><polygon points="773.1053564840101,494.4182984292278 780.1053564840101,507.4182984292278 766.1053564840101,507.4182984292278" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
-<line x1="773.1" y1="493.4" x2="773.1" y2="464.4" stroke="#52514e" stroke-width="0.75"/>
-<text x="773.1" y="461.4" text-anchor="middle" fill="#0b0b0b">SVT-AV1 M13</text>
+<text x="783.1" y="505.4" text-anchor="start" fill="#0b0b0b">SVT-AV1 M13</text>
 <g><title>SVT-AV1 M8: BD-J -15.5%, BD-PSNR -23.1%, BD-VMAF v1 -3.2%, 38.6 Mpx/CPU-s</title><polygon points="445.40573200929595,581.0582309940453 452.40573200929595,594.0582309940453 438.40573200929595,594.0582309940453" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
-<text x="435.4" y="592.1" text-anchor="end" fill="#0b0b0b">SVT-AV1 M8</text>
+<text x="445.4" y="608.1" text-anchor="middle" fill="#0b0b0b">SVT-AV1 M8</text>
 <g><title>SVT-AV1 M9: BD-J -9.0%, BD-PSNR -17.2%, BD-VMAF v1 +2.7%, 76.0 Mpx/CPU-s</title><polygon points="600.2560257552115,552.8369989136822 607.2560257552115,565.8369989136822 593.2560257552115,565.8369989136822" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
 <line x1="600.3" y1="551.8" x2="600.3" y2="508.8" stroke="#52514e" stroke-width="0.75"/>
 <text x="600.3" y="505.8" text-anchor="middle" fill="#0b0b0b">SVT-AV1 M9</text>
@@ -181,7 +181,7 @@
 <g><title>x264 medium: BD-J +14.2%, BD-PSNR +17.6%, BD-VMAF v1 +24.4%, 43.2 Mpx/CPU-s</title><rect x="464.6" y="452.8" width="12" height="12" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
 <text x="460.6" y="462.8" text-anchor="end" fill="#0b0b0b">x264 medium</text>
 <g><title>x264 superfast: BD-J +36.0%, BD-PSNR +37.0%, BD-VMAF v1 +53.0%, 195.3 Mpx/CPU-s</title><rect x="810.2" y="358.2" width="12" height="12" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
-<text x="816.2" y="353.2" text-anchor="middle" fill="#0b0b0b">x264 superfast</text>
+<text x="826.2" y="368.2" text-anchor="start" fill="#0b0b0b">x264 superfast</text>
 <g><title>x264 ultrafast: BD-J +104.5%, BD-PSNR +128.3%, BD-VMAF v1 +84.3%, 273.1 Mpx/CPU-s</title><rect x="887.0" y="60.1" width="12" height="12" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
 <text x="883.0" y="70.1" text-anchor="end" fill="#0b0b0b">x264 ultrafast</text>
 <g><title>x264 veryfast: BD-J +36.9%, BD-PSNR +36.7%, BD-VMAF v1 +55.7%, 126.7 Mpx/CPU-s</title><rect x="711.2" y="354.2" width="12" height="12" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
@@ -216,7 +216,9 @@
 <text x="539" y="802" fill="#0b0b0b">libvpx rt</text>
 <polygon points="617.5,791.0 622.5,791.0 622.5,795.5 627.0,795.5 627.0,800.5 622.5,800.5 622.5,805.0 617.5,805.0 617.5,800.5 613.0,800.5 613.0,795.5 617.5,795.5" fill="#eb6834" stroke="#eb6834" stroke-width="1"/>
 <text x="632" y="802" fill="#0b0b0b">libaom rt</text>
-<line x1="707" x2="733" y1="798" y2="798" stroke="#52514e" stroke-width="1.5" stroke-dasharray="5 4"/>
-<text x="739" y="802" fill="#0b0b0b">Pareto front</text>
+<line x1="707" x2="733" y1="798" y2="798" stroke="#2a78d6" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="739" y="802" fill="#0b0b0b">our Pareto front</text>
+<line x1="863" x2="889" y1="798" y2="798" stroke="#eb6834" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="895" y="802" fill="#0b0b0b">the references' front</text>
 <text x="70" y="824" fill="#52514e">Same clips for every point (the common set). Speed: timed with half the machine's cores busy.</text>
 </svg>
