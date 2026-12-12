@@ -1,0 +1,855 @@
+{
+ "res": {
+  "bp4-bodycam.libvpx-vp9-cpu7.vp9.ivf|vp9|ours-wasm": {
+   "seconds": [
+    0.42765,
+    0.42075,
+    0.41879999999999995,
+    0.41895000000000004,
+    0.42569999999999997
+   ],
+   "frames": 150
+  },
+  "bp4-bodycam.libvpx-vp9-cpu7.vp9.ivf|vp9|ffmpeg-wasm-simd": {
+   "seconds": [
+    1.135313772,
+    1.140410885,
+    1.130159729,
+    1.130338026,
+    1.129453042
+   ],
+   "frames": 150
+  },
+  "bp4-bodycam.libvpx-vp9-cpu7.vp9.ivf|vp9|libvpx-wasm-simd": {
+   "seconds": [
+    1.840055924,
+    1.834062849,
+    1.835628129,
+    1.83306686,
+    1.834324146
+   ],
+   "frames": 150
+  },
+  "bp4-bodycam.libvpx-vp9-cpu7.vp9.ivf|vp9|ffmpeg.wasm": {
+   "seconds": [
+    1.435174,
+    1.444741,
+    1.448307,
+    1.4461389999999998,
+    1.4323409999999999
+   ],
+   "frames": 150
+  },
+  "bp4-bodycam.nanocodec-av2-medium.av2.ivf|av2|ours-wasm": {
+   "seconds": [
+    0.72165,
+    0.7185,
+    0.7149,
+    0.72075,
+    0.7343999999999999
+   ],
+   "frames": 150
+  },
+  "bp4-bodycam.nanocodec-vvc-medium.vvc|vvc|ours-wasm": {
+   "seconds": [
+    0.7863,
+    0.7657500000000002,
+    0.774,
+    0.77805,
+    0.7901999999999999
+   ],
+   "frames": 150
+  },
+  "bp4-bodycam.nanocodec-vvc-medium.vvc|vvc|ffmpeg-wasm-simd": {
+   "seconds": [
+    2.182795439,
+    2.168389522,
+    2.183132349,
+    2.450308237,
+    2.195874065
+   ],
+   "frames": 150
+  },
+  "bp4-crowd.libaom-av1-cpu8.av1.ivf|av1|ours-wasm": {
+   "seconds": [
+    0.42419999999999997,
+    0.42525,
+    0.42135,
+    0.4152,
+    0.43065
+   ],
+   "frames": 150
+  },
+  "bp4-crowd.libaom-av1-cpu8.av1.ivf|av1|dav1d-wasm-simd": {
+   "seconds": [
+    0.914157242,
+    0.906163139,
+    0.908193681,
+    0.916009145,
+    0.934232086
+   ],
+   "frames": 150
+  },
+  "bp4-crowd.nanocodec-h264-medium.264|h264|ours-wasm": {
+   "seconds": [
+    0.21855000000000002,
+    0.21705000000000002,
+    0.21045000000000003,
+    0.2184,
+    0.22875
+   ],
+   "frames": 150
+  },
+  "bp4-crowd.nanocodec-h264-medium.264|h264|ffmpeg-wasm-simd": {
+   "seconds": [
+    0.276980588,
+    0.276050735,
+    0.276236639,
+    0.275990407,
+    0.291583647
+   ],
+   "frames": 150
+  },
+  "bp4-crowd.nanocodec-h264-medium.264|h264|ffmpeg.wasm": {
+   "seconds": [
+    0.316077,
+    0.31526,
+    0.31326499999999996,
+    0.316498,
+    0.32250799999999996
+   ],
+   "frames": 150
+  },
+  "bp4-crowd.nanocodec-vp9-medium.vp9.ivf|vp9|ours-wasm": {
+   "seconds": [
+    0.20655,
+    0.19710000000000003,
+    0.19664999999999996,
+    0.19695,
+    0.20010000000000003
+   ],
+   "frames": 150
+  },
+  "bp4-crowd.nanocodec-vp9-medium.vp9.ivf|vp9|ffmpeg-wasm-simd": {
+   "seconds": [
+    0.548544578,
+    0.545491011,
+    0.546028818,
+    0.547411548,
+    0.55965684
+   ],
+   "frames": 150
+  },
+  "bp4-crowd.nanocodec-vp9-medium.vp9.ivf|vp9|libvpx-wasm-simd": {
+   "seconds": [
+    0.893243008,
+    0.89168016,
+    0.896264214,
+    0.893467044,
+    0.895661056
+   ],
+   "frames": 150
+  },
+  "bp4-crowd.nanocodec-vp9-medium.vp9.ivf|vp9|ffmpeg.wasm": {
+   "seconds": [
+    0.86124,
+    0.8337019999999999,
+    0.8598579999999999,
+    0.850529,
+    0.880399
+   ],
+   "frames": 150
+  },
+  "bp4-crowd.nanocodec-vvc-medium.vvc|vvc|ours-wasm": {
+   "seconds": [
+    0.44654999999999995,
+    0.44310000000000005,
+    0.44430000000000003,
+    0.4512,
+    0.44730000000000003
+   ],
+   "frames": 150
+  },
+  "bp4-crowd.nanocodec-vvc-medium.vvc|vvc|ffmpeg-wasm-simd": {
+   "seconds": [
+    1.247577213,
+    1.239907528,
+    1.249031883,
+    1.239286989,
+    1.330658592
+   ],
+   "frames": 150
+  },
+  "bp4-crowd.x265-medium.hevc|hevc|ours-wasm": {
+   "seconds": [
+    0.34185,
+    0.3429,
+    0.34079999999999994,
+    0.33945,
+    0.3657
+   ],
+   "frames": 150
+  },
+  "bp4-crowd.x265-medium.hevc|hevc|ffmpeg-wasm-simd": {
+   "seconds": [
+    0.490290319,
+    0.491554356,
+    0.492131219,
+    0.494998014,
+    0.520799311
+   ],
+   "frames": 150
+  },
+  "bp4-crowd.x265-medium.hevc|hevc|ffmpeg.wasm": {
+   "seconds": [
+    0.9053490000000001,
+    0.908437,
+    0.8997430000000001,
+    0.9042100000000001,
+    0.960955
+   ],
+   "frames": 150
+  },
+  "bp4-drone.libaom-av1-cpu8.av1.ivf|av1|ours-wasm": {
+   "seconds": [
+    0.44865000000000005,
+    0.444,
+    0.4452,
+    0.4452,
+    0.46545000000000003
+   ],
+   "frames": 150
+  },
+  "bp4-drone.libaom-av1-cpu8.av1.ivf|av1|dav1d-wasm-simd": {
+   "seconds": [
+    0.985472596,
+    0.985100902,
+    0.982181794,
+    0.981232867,
+    1.03104002
+   ],
+   "frames": 150
+  },
+  "bp4-drone.nanocodec-vp9-medium.vp9.ivf|vp9|ours-wasm": {
+   "seconds": [
+    0.24075,
+    0.24180000000000001,
+    0.24015,
+    0.24165,
+    0.2571
+   ],
+   "frames": 150
+  },
+  "bp4-drone.nanocodec-vp9-medium.vp9.ivf|vp9|ffmpeg-wasm-simd": {
+   "seconds": [
+    0.74294377,
+    0.741387079,
+    0.741131968,
+    0.741319041,
+    0.776275426
+   ],
+   "frames": 150
+  },
+  "bp4-drone.nanocodec-vp9-medium.vp9.ivf|vp9|libvpx-wasm-simd": {
+   "seconds": [
+    1.219090778,
+    1.230309789,
+    1.221940734,
+    1.2242288,
+    1.288581386
+   ],
+   "frames": 150
+  },
+  "bp4-drone.nanocodec-vp9-medium.vp9.ivf|vp9|ffmpeg.wasm": {
+   "seconds": [
+    1.0511769999999998,
+    1.037242,
+    1.107311,
+    1.048575,
+    1.143808
+   ],
+   "frames": 150
+  },
+  "bp4-drone.svtav1-m10.av1.ivf|av1|ours-wasm": {
+   "seconds": [
+    0.3402,
+    0.3381,
+    0.3393,
+    0.33945,
+    0.35535
+   ],
+   "frames": 150
+  },
+  "bp4-drone.svtav1-m10.av1.ivf|av1|dav1d-wasm-simd": {
+   "seconds": [
+    0.916385368,
+    0.895894722,
+    0.876920956,
+    0.875934009,
+    0.928389684
+   ],
+   "frames": 150
+  },
+  "bp4-drone.x265-medium.hevc|hevc|ours-wasm": {
+   "seconds": [
+    0.43439999999999995,
+    0.4215,
+    0.41295000000000004,
+    0.41505000000000003,
+    0.44325
+   ],
+   "frames": 150
+  },
+  "bp4-drone.x265-medium.hevc|hevc|ffmpeg-wasm-simd": {
+   "seconds": [
+    0.619661272,
+    0.618713634,
+    0.592948972,
+    0.591429534,
+    0.63497547
+   ],
+   "frames": 150
+  },
+  "bp4-drone.x265-medium.hevc|hevc|ffmpeg.wasm": {
+   "seconds": [
+    1.358166,
+    1.3321800000000001,
+    1.275185,
+    1.274497,
+    1.3581800000000002
+   ],
+   "frames": 150
+  },
+  "bp4-lowlight.libaom-av1-cpu8.av1.ivf|av1|ours-wasm": {
+   "seconds": [
+    1.5683999999999998,
+    1.5768000000000002,
+    1.5222,
+    1.5275999999999998,
+    1.5696
+   ],
+   "frames": 600
+  },
+  "bp4-lowlight.libaom-av1-cpu8.av1.ivf|av1|dav1d-wasm-simd": {
+   "seconds": [
+    3.820502929,
+    3.900540339,
+    3.682280926,
+    3.680043194,
+    3.76319776
+   ],
+   "frames": 600
+  },
+  "bp4-lowlight.libvpx-vp9-cpu7.vp9.ivf|vp9|ours-wasm": {
+   "seconds": [
+    1.0902,
+    1.1196000000000002,
+    1.059,
+    1.0637999999999999,
+    1.1262
+   ],
+   "frames": 600
+  },
+  "bp4-lowlight.libvpx-vp9-cpu7.vp9.ivf|vp9|ffmpeg-wasm-simd": {
+   "seconds": [
+    2.861905564,
+    2.931406849,
+    2.763913252,
+    2.762694143,
+    2.810676179
+   ],
+   "frames": 600
+  },
+  "bp4-lowlight.libvpx-vp9-cpu7.vp9.ivf|vp9|libvpx-wasm-simd": {
+   "seconds": [
+    4.42594239,
+    4.487093909,
+    4.419836064,
+    4.431095083,
+    4.428469199
+   ],
+   "frames": 600
+  },
+  "bp4-lowlight.libvpx-vp9-cpu7.vp9.ivf|vp9|ffmpeg.wasm": {
+   "seconds": [
+    3.21337,
+    3.259223,
+    3.185453,
+    3.1840949999999997,
+    3.206759
+   ],
+   "frames": 600
+  },
+  "bp4-lowlight.nanocodec-av1-medium.av1.ivf|av1|ours-wasm": {
+   "seconds": [
+    1.578,
+    1.608,
+    1.5726,
+    1.5275999999999998,
+    1.5606
+   ],
+   "frames": 600
+  },
+  "bp4-lowlight.nanocodec-av1-medium.av1.ivf|av1|dav1d-wasm-simd": {
+   "seconds": [
+    4.913515578,
+    4.9774838,
+    4.813690362,
+    4.718328964,
+    4.765318036
+   ],
+   "frames": 600
+  },
+  "bp4-lowlight.nanocodec-vvc-medium.vvc|vvc|ours-wasm": {
+   "seconds": [
+    1.9272,
+    1.9758000000000002,
+    1.9158,
+    1.8642,
+    1.8683999999999998
+   ],
+   "frames": 600
+  },
+  "bp4-lowlight.nanocodec-vvc-medium.vvc|vvc|ffmpeg-wasm-simd": {
+   "seconds": [
+    5.599969889,
+    5.844069401,
+    5.810026498,
+    5.65115574,
+    5.631120397
+   ],
+   "frames": 600
+  },
+  "bp4-static.nanocodec-h264-medium.264|h264|ours-wasm": {
+   "seconds": [
+    0.21585000000000001,
+    0.23264999999999997,
+    0.2196,
+    0.21465,
+    0.22305
+   ],
+   "frames": 150
+  },
+  "bp4-static.nanocodec-h264-medium.264|h264|ffmpeg-wasm-simd": {
+   "seconds": [
+    0.34472206,
+    0.344778161,
+    0.341856521,
+    0.339924341,
+    0.342746779
+   ],
+   "frames": 150
+  },
+  "bp4-static.nanocodec-h264-medium.264|h264|ffmpeg.wasm": {
+   "seconds": [
+    0.382679,
+    0.399041,
+    0.395241,
+    0.385162,
+    0.383167
+   ],
+   "frames": 150
+  },
+  "bp4-texture.nanocodec-vp9-medium.vp9.ivf|vp9|ours-wasm": {
+   "seconds": [
+    0.15105,
+    0.15675,
+    0.15494999999999998,
+    0.15195,
+    0.1524
+   ],
+   "frames": 150
+  },
+  "bp4-texture.nanocodec-vp9-medium.vp9.ivf|vp9|ffmpeg-wasm-simd": {
+   "seconds": [
+    0.282527137,
+    0.296868255,
+    0.292755112,
+    0.283953445,
+    0.293157093
+   ],
+   "frames": 150
+  },
+  "bp4-texture.nanocodec-vp9-medium.vp9.ivf|vp9|libvpx-wasm-simd": {
+   "seconds": [
+    0.414181458,
+    0.421375327,
+    0.413592072,
+    0.412934372,
+    0.419210766
+   ],
+   "frames": 150
+  },
+  "bp4-texture.nanocodec-vp9-medium.vp9.ivf|vp9|ffmpeg.wasm": {
+   "seconds": [
+    0.61925,
+    0.646284,
+    0.639931,
+    0.6262519999999999,
+    0.649433
+   ],
+   "frames": 150
+  },
+  "bp4-texture.nanocodec-vvc-medium.vvc|vvc|ours-wasm": {
+   "seconds": [
+    0.28364999999999996,
+    0.28875,
+    0.29669999999999996,
+    0.27990000000000004,
+    0.30015
+   ],
+   "frames": 150
+  },
+  "bp4-texture.nanocodec-vvc-medium.vvc|vvc|ffmpeg-wasm-simd": {
+   "seconds": [
+    0.730979844,
+    0.755245878,
+    0.747821398,
+    0.722112673,
+    0.745213875
+   ],
+   "frames": 150
+  },
+  "bp4-texture.svtav1-m10.av1.ivf|av1|ours-wasm": {
+   "seconds": [
+    0.1542,
+    0.1587,
+    0.1569,
+    0.15435,
+    0.15705
+   ],
+   "frames": 150
+  },
+  "bp4-texture.svtav1-m10.av1.ivf|av1|dav1d-wasm-simd": {
+   "seconds": [
+    0.307829017,
+    0.316693589,
+    0.315900242,
+    0.309804994,
+    0.308018133
+   ],
+   "frames": 150
+  },
+  "bp4-videocall.nanocodec-av2-medium.av2.ivf|av2|ours-wasm": {
+   "seconds": [
+    1.00305,
+    1.02345,
+    1.0374,
+    1.0065,
+    1.0209
+   ],
+   "frames": 150
+  },
+  "bp4-videocall.nanocodec-vvc-medium.vvc|vvc|ours-wasm": {
+   "seconds": [
+    1.239,
+    1.2363000000000002,
+    1.3058999999999998,
+    1.2315000000000003,
+    1.2413999999999998
+   ],
+   "frames": 150
+  },
+  "bp4-videocall.nanocodec-vvc-medium.vvc|vvc|ffmpeg-wasm-simd": {
+   "seconds": [
+    3.672712733,
+    3.669258751,
+    3.802462849,
+    3.670857535,
+    3.687163747
+   ],
+   "frames": 150
+  },
+  "bp4-videocall.svtav1-m10.av1.ivf|av1|ours-wasm": {
+   "seconds": [
+    0.7305,
+    0.7243499999999999,
+    0.7446,
+    0.7375499999999999,
+    0.7321500000000001
+   ],
+   "frames": 150
+  },
+  "bp4-videocall.svtav1-m10.av1.ivf|av1|dav1d-wasm-simd": {
+   "seconds": [
+    2.663100473,
+    2.672128664,
+    2.683623988,
+    2.678823594,
+    2.660701772
+   ],
+   "frames": 150
+  },
+  "bp4-videocall.x264-medium.264|h264|ours-wasm": {
+   "seconds": [
+    0.4503,
+    0.45180000000000003,
+    0.46529999999999994,
+    0.47414999999999996,
+    0.4527
+   ],
+   "frames": 150
+  },
+  "bp4-videocall.x264-medium.264|h264|ffmpeg-wasm-simd": {
+   "seconds": [
+    0.705294961,
+    0.692488657,
+    0.707774026,
+    0.707836074,
+    0.696509952
+   ],
+   "frames": 150
+  },
+  "bp4-videocall.x264-medium.264|h264|ffmpeg.wasm": {
+   "seconds": [
+    0.8381839999999999,
+    0.818005,
+    0.840837,
+    0.844896,
+    0.8303200000000001
+   ],
+   "frames": 150
+  },
+  "bp4-videocall.x265-medium.hevc|hevc|ours-wasm": {
+   "seconds": [
+    0.651,
+    0.64215,
+    0.68715,
+    0.66015,
+    0.6532500000000001
+   ],
+   "frames": 150
+  },
+  "bp4-videocall.x265-medium.hevc|hevc|ffmpeg-wasm-simd": {
+   "seconds": [
+    1.169451683,
+    1.125425712,
+    1.16822381,
+    1.205628732,
+    1.202006313
+   ],
+   "frames": 150
+  },
+  "bp4-videocall.x265-medium.hevc|hevc|ffmpeg.wasm": {
+   "seconds": [
+    1.877736,
+    1.879367,
+    1.929788,
+    1.8981759999999999,
+    1.915625
+   ],
+   "frames": 150
+  },
+  "cam150.axis-m5074-720p.hevc|hevc|ours-wasm": {
+   "seconds": [
+    0.23235,
+    0.23370000000000002,
+    0.23910000000000003,
+    0.23954999999999999,
+    0.23504999999999998
+   ],
+   "frames": 150
+  },
+  "cam150.axis-m5074-720p.hevc|hevc|ffmpeg-wasm-simd": {
+   "seconds": [
+    0.306827731,
+    0.3068945,
+    0.314530931,
+    0.320273705,
+    0.309082651
+   ],
+   "frames": 150
+  },
+  "cam150.axis-m5074-720p.hevc|hevc|ffmpeg.wasm": {
+   "seconds": [
+    0.39030200000000004,
+    0.395546,
+    0.409277,
+    0.396754,
+    0.389262
+   ],
+   "frames": 150
+  },
+  "crowd1080.3000k.ours.av1.ivf|av1|ours-wasm": {
+   "seconds": [
+    1.3566,
+    1.3812,
+    1.4386499999999998,
+    1.4111999999999998,
+    1.4023500000000002
+   ],
+   "frames": 150
+  },
+  "crowd1080.3000k.ours.av1.ivf|av1|dav1d-wasm-simd": {
+   "seconds": [
+    3.903889011,
+    3.90333506,
+    3.997078427,
+    4.005715281,
+    3.921726592
+   ],
+   "frames": 150
+  },
+  "crowd1080.3000k.ours.hevc.hevc|hevc|ours-wasm": {
+   "seconds": [
+    1.0336500000000002,
+    1.06515,
+    1.0752000000000002,
+    1.07685,
+    1.0221
+   ],
+   "frames": 150
+  },
+  "crowd1080.3000k.ours.hevc.hevc|hevc|ffmpeg-wasm-simd": {
+   "seconds": [
+    1.69210012,
+    1.679363571,
+    1.742033912,
+    1.708704848,
+    1.69654549
+   ],
+   "frames": 150
+  },
+  "crowd1080.3000k.ours.hevc.hevc|hevc|ffmpeg.wasm": {
+   "seconds": [
+    2.438571,
+    2.4229920000000003,
+    2.4490979999999998,
+    2.4903359999999997,
+    2.425122
+   ],
+   "frames": 150
+  },
+  "crowd1080.3000k.svt.av1.ivf|av1|ours-wasm": {
+   "seconds": [
+    0.99885,
+    0.9935999999999999,
+    1.0365,
+    1.0335,
+    0.99345
+   ],
+   "frames": 150
+  },
+  "crowd1080.3000k.svt.av1.ivf|av1|dav1d-wasm-simd": {
+   "seconds": [
+    2.363204519,
+    2.332100042,
+    2.334017604,
+    2.383331147,
+    2.335149467
+   ],
+   "frames": 150
+  },
+  "crowd1080.3000k.vpxenc.vp9.ivf|vp9|ours-wasm": {
+   "seconds": [
+    1.1619000000000002,
+    1.1124,
+    1.1110499999999999,
+    1.1713500000000001,
+    1.0697999999999999
+   ],
+   "frames": 150
+  },
+  "crowd1080.3000k.vpxenc.vp9.ivf|vp9|ffmpeg-wasm-simd": {
+   "seconds": [
+    2.791978567,
+    2.730506157,
+    2.7458565,
+    2.780739429,
+    2.721082595
+   ],
+   "frames": 150
+  },
+  "crowd1080.3000k.vpxenc.vp9.ivf|vp9|libvpx-wasm-simd": {
+   "seconds": [
+    4.780336462,
+    4.702609895,
+    4.690322871,
+    4.705287567,
+    4.673700501
+   ],
+   "frames": 150
+  },
+  "crowd1080.3000k.vpxenc.vp9.ivf|vp9|ffmpeg.wasm": {
+   "seconds": [
+    2.916794,
+    2.95534,
+    2.843071,
+    2.879437,
+    2.811737
+   ],
+   "frames": 150
+  },
+  "crowd_mot17_09.600k.av2.ivf|av2|ours-wasm": {
+   "seconds": [
+    0.5224500000000001,
+    0.52155,
+    0.49739999999999995,
+    0.501,
+    0.49515000000000003
+   ],
+   "frames": 150
+  },
+  "novatek-bodycam-2460x1848-1s.hevc|hevc|ours-wasm": {
+   "seconds": [
+    0.26202499999999995,
+    0.25282499999999997,
+    0.2484,
+    0.24947499999999997,
+    0.24325
+   ],
+   "frames": 25
+  },
+  "novatek-bodycam-2460x1848-1s.hevc|hevc|ffmpeg-wasm-simd": {
+   "seconds": [
+    0.416267403,
+    0.411108663,
+    0.403728411,
+    0.408545098,
+    0.40018187
+   ],
+   "frames": 25
+  },
+  "novatek-bodycam-2460x1848-1s.hevc|hevc|ffmpeg.wasm": {
+   "seconds": [
+    0.495121,
+    0.475688,
+    0.473135,
+    0.485752,
+    0.475034
+   ],
+   "frames": 25
+  },
+  "x265-4k-b.hevc|hevc|ours-wasm": {
+   "seconds": [
+    1.79136,
+    1.7988,
+    1.76928,
+    1.81056,
+    1.75104
+   ],
+   "frames": 120
+  },
+  "x265-4k-b.hevc|hevc|ffmpeg-wasm-simd": {
+   "seconds": [
+    3.128745156,
+    3.134898084,
+    3.037708675,
+    3.100599044,
+    3.078156647
+   ],
+   "frames": 120
+  },
+  "x265-4k-b.hevc|hevc|ffmpeg.wasm": {
+   "seconds": [
+    3.4291419999999997,
+    3.4537649999999998,
+    3.318686,
+    3.355991,
+    3.38304
+   ],
+   "frames": 120
+  }
+ },
+ "errors": {}
+}

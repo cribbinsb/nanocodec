@@ -632,6 +632,13 @@ evicted_by = ["curvecheck"]
 cap_gb = 0.2  # one row a scored stream; entries of removed runs go at each refresh
 
 [[keep]]
+path = "bench/fast-mac-jetson-20261211"
+class = "durable"
+reader = "tools/bench/report.py --parts (site-reports/parts-*.json): the published Mac mini M4 and Jetson Orin Nano fast-subset views of main a36cdea70 (2026-12-11): our families' encode and score records (runs/, views/), the mixed reports (site-reports/fast-{mac-m4,jetson-a78ae}.json) and the scripts that made them; scored streams pruned (fleet.prune)"
+regen = "re-run on the Mac and the Jetson: ~3.5 h of machine time, $0"
+evicted_by = []
+
+[[keep]]
 path = "bench/fast-mac-jetson-20261205"
 class = "durable"
 reader = "the owner's sanity test of main 6aafa3184 on the Mac mini M4 and the Jetson Orin Nano (its README): encode and score records, per-preset reports, the mixed fast-subset reports and the local results-site preview; scored streams pruned (fleet.prune)"
@@ -834,6 +841,12 @@ path = "anchors/*-fastmj-6aafa3184"
 class = "durable"
 reader = "tools/bench/provenance.py (report.py V25): the build records (BUILD.json, SHA256SUMS, the binary) of main 6aafa3184 as timed on the Mac mini M4 (PGO, pgo_build.sh) and the Jetson Orin Nano (plain release) by bench/fast-mac-jetson-20261205"
 regen = "rebuild 6aafa3184 the same way (Mac pgo_build.sh ~20 min; aws_cpu_ab.release_build aarch64 ~5 min); a rebuild has another SHA-256, so the run's reports would no longer verify"
+
+[[keep]]
+path = "anchors/*-fastmj-a36cdea70"
+class = "durable"
+reader = "tools/bench/provenance.py (report.py V25): the build records (BUILD.json, SHA256SUMS, the binary) of main a36cdea70 as timed on the Mac mini M4 and the Jetson Orin Nano (both native PGO, pgo_build.sh) by bench/fast-mac-jetson-20261211, the published Mac and Jetson views"
+regen = "rebuild a36cdea70 the same way (Mac pgo_build.sh ~10 min, Jetson ~30 min); a rebuild has another SHA-256, so the published reports would no longer verify"
 
 [[keep]]
 path = "anchors/aarch64-graviton-opt-bp3"

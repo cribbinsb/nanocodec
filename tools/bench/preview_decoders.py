@@ -24,7 +24,7 @@ import statistics
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_RECORD = REPO / "docs" / "results" / "decoder-speed-2026-11-27"
+DEFAULT_RECORD = REPO / "docs" / "results" / "decoder-speed-2026-12-11"
 DATA_NAME = "decoders.json"
 OURS = "ours"
 #: The plain (non-PGO) release build of ours, timed in the same rounds (a secondary figure).

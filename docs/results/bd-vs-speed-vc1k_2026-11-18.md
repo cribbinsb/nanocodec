@@ -1,5 +1,10 @@
 # Bitrate vs encode speed, VC-1K phone video calls (vc1k_2026-11-18)
 
+> **Earlier record, superseded.** A dated measurement from before the current benchmark procedure
+> (BP-4); its date and builds are named below. The current results are on the
+> [results pages](https://cribbinsb.github.io/nanocodec/results/); what is kept in this directory, and
+> why, is in its [README](README.md#earlier-records).
+
 <sub>Updated 2026-11-21, build 730e4e16 (H.264 Veryfast: 20d31869; H.264 Fast, H.264 Faster, HEVC, HEVC Fast, AV1, AV1 Fast, VP9, VP9 Fast, AV2, AV2 Fast, VVC, VVC Fast, AV1 Faster, AV1 Veryfast, HEVC Faster, VP9 Faster, VP9 Veryfast, HEVC Slow, AV1 Slow, VVC Slow, H.264 Slow, VP9 Slow, AV2 Slow, AV2 Faster, H.264 Slower, HEVC Veryslow, HEVC Slower, AV1 Slower, VP9 Slower, AV2 Slower, VVC Veryslow, VVC Slower, VVC Faster: 4fc9a1de; H.264: c9cff89f); H.264 timed on 20d31869 (same streams)</sub>
 
 Quality on the 100 clips of `vc1k_2026-11-18`. Speed is the main chart's: timed on its three timing clips (lowlight_city_night, crowd_mot17_09, bodycam_bc1; tools/dev/anchor_chart_timing.py), not on these clips.
