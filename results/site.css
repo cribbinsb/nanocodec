@@ -125,6 +125,14 @@ h3 { font-size: 16px; margin: 24px 0 8px; }
 .segmented button:disabled { opacity: 0.4; cursor: not-allowed; }
 select { font: inherit; font-size: 13px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-height: 34px; }
 .view-note { font-size: 13px; color: var(--ink-2); margin: 0 0 8px; min-height: 1.5em; }
+/* Long text in a box of fixed height (common.js fold): closed, it shows --fold-lines lines
+   whatever its length, with "Show all" over the end of the last one; open, all of it. */
+.fold { --fold-lines: 2; --fold-ground: var(--page); }
+.disclaimer.fold { --fold-ground: var(--surface); }
+.fold-body { position: relative; line-height: 1.5; height: calc(var(--fold-lines) * 1.5em); overflow: hidden; }
+.fold.open > .fold-body { height: auto; overflow: visible; }
+.fold-toggle { position: absolute; right: 0; bottom: 0; font: inherit; line-height: 1.5; font-weight: 600; color: var(--brand); border: 0; padding: 0 0 0 48px; cursor: pointer; background: linear-gradient(to right, transparent, var(--fold-ground) 36px); }
+.fold.open .fold-toggle { position: static; display: block; margin: 4px 0 0 auto; padding: 0; background: none; }
 
 /* The chart. */
 .chart-card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 8px 6px; position: relative; }
@@ -219,6 +227,7 @@ footer p { margin: 4px 0; }
   footer { padding: 16px 16px 32px; }
   .controls { padding: 10px; gap: 10px 14px; }
   .segmented button { padding: 6px 8px; font-size: 12.5px; }
+  .fold { --fold-lines: 3; }
   .chart .point-label { font-size: 10.5px; }
   th, td { padding: 6px 8px; }
 }

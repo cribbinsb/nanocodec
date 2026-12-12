@@ -4,7 +4,7 @@
 import { chartFamily, demoQuery, manifestEncoder, parseResultsQuery } from '../deep-link.js';
 import { paretoFront, frontierLine } from './frontier.js';
 import { drawScatter, pinSwatch, swatch } from './chart.js';
-import { CODEC_NAMES, control, el, fail, loadData, pct, segmented, table } from './common.js';
+import { CODEC_NAMES, control, el, fail, fold, loadData, pct, segmented, table } from './common.js';
 import {
   NAMES, SHORT, SPEED_UNIT, banner, chosenMachine, clipsNote, interval, machineFor, machinePicker, machinesOf, mean, reportsVersion,
   speed, speedName, statement, viewOf, viewTitle, viewsOn, zeroFamily, zeroName,
@@ -176,7 +176,7 @@ function render(data, root) {
   if (!views.length) {
     root.querySelector('.controls').replaceChildren();
     machinePicker(data.machines, state.machine, (machine) => pickMachine(data, root, machine), data.views);
-    root.querySelector('.view-note').textContent = `No report found on ${data.machines[state.machine].name} yet.`;
+    fold(root.querySelector('.view-note'), `No report found on ${data.machines[state.machine].name} yet.`);
     for (const slot of ['.chart', '.detail-slot', '.table-slot']) root.querySelector(slot).replaceChildren();
     root.querySelector('.chart-title').textContent = '';
     root.querySelector('.chart-sub').textContent = '';
@@ -188,7 +188,9 @@ function render(data, root) {
   state.dataset = view.dataset;
   controls(data, root);
   machinePicker(data.machines, state.machine, (machine) => pickMachine(data, root, machine), data.views);
-  root.querySelector('.view-note').replaceChildren(...statement(data, view));
+  // The view's statement differs in length by dataset and machine: in a box that opens, so the
+  // chart stays where it is.
+  fold(root.querySelector('.view-note'), ...statement(data, view));
 
   const entries = visible(data, view);
   const zero = zeroFamily(view, state.metric);

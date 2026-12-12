@@ -3,7 +3,7 @@
 // the statement under every view (procedure, machine, dataset and clip counts, zero line,
 // phase), view lookup and number formats. Every figure comes from data/bp3.json,
 // which is the benchmark reports' own numbers (tools/bench/report.py).
-import { METRIC_NAMES, METRIC_SHORT, REPO, control, el, pct, segmented, versionBanner } from './common.js';
+import { METRIC_NAMES, METRIC_SHORT, REPO, control, el, fold, pct, segmented, versionBanner } from './common.js';
 
 // The report's metric keys under the site's names.
 export const NAMES = { j: METRIC_NAMES.j, psnr_yuv: METRIC_NAMES.psnr, vmaf_v1: METRIC_NAMES.vmaf, ms_ssim: METRIC_NAMES.ms_ssim };
@@ -136,12 +136,13 @@ function buildIdentity(data, views) {
 /** The procedure versions one machine's reports were made at. */
 const proceduresOf = (views) => [...new Set(views.map((v) => v.procedure))].join(', ') || 'none';
 
-/** The banner for one machine: the procedure, the machine and the reports not there yet. */
+/** The banner for one machine: the procedure, the machine and the reports not there yet, in a
+ *  box that opens (its length differs by machine). */
 export function banner(data, machine) {
   const views = viewsOn(data, machine);
   const missing = data.missing.filter((m) => m.machine === machine).map((m) => data.datasets[m.dataset].name);
   const absent = Object.entries(data.datasets).filter(([, d]) => !d.machines.includes(machine)).map(([, d]) => d.name);
-  document.querySelector('.results-banner').replaceChildren(
+  fold(document.querySelector('.results-banner'),
     `Benchmark procedure ${proceduresOf(views)} (the reports' own record${proceduresOf(views) === data.current_procedure ? '' : `; the procedure is now at ${data.current_procedure}`}); CBR; every figure is from the procedure's own reports, timed on ${data.machines[machine].name}. `,
     missing.length ? `No report found on this machine yet for (not shown): ${missing.join('; ')}. ` : '',
     absent.length ? `Not measured on this machine: ${absent.join('; ')}.` : '',
