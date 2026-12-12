@@ -16,9 +16,9 @@ receives it as periodic sync commits. Commits carry
 
 **Has a human reviewed the code?** Not line by line. The safeguards are mechanical:
 
-- the Rust compiler and `#![forbid(unsafe_code)]` in every crate except `nc-dsp` (SIMD kernels, assembly and
-  their dispatch) and `nc-capi` (the C ABI); every `unsafe` block there carries a `// SAFETY:` comment, and every SIMD kernel has a scalar
-  reference and a bit-exactness test (`nc-checkasm`);
+- the Rust compiler and `#![forbid(unsafe_code)]` in the encoder engine and codec crates. Unsafe Rust is
+  confined to `nc-dsp`, the C API and the [CLI input mapping](../crates/nc-cli/src/input/mapped.rs).
+  Each SIMD kernel has a scalar reference and a bit-exactness test (`nc-checkasm`).
 - `cargo clippy -D warnings`, `cargo fmt`, unit and round-trip tests (run in a post-landing check; not every
   release has a recorded pass of them);
 - after each change lands, short test streams of every shipped preset of every format are decoded by two

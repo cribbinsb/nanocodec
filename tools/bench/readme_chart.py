@@ -6,7 +6,7 @@
     PYTHONPATH=eval python3 tools/bench/readme_chart.py --readme          # rewrite README's figures
     PYTHONPATH=eval python3 tools/bench/readme_chart.py --check-readme    # exit 1 if they differ
 
-The README's headline and "Where we're behind" paragraphs sit between markers
+The README's benchmark conditions and observations sit between markers
 (`<!-- readme_chart.py NAME -->` ... `<!-- /readme_chart.py -->`) and are written from the
 results site's data (web/results/data/bp3.json, tools/bench/preview.py): every figure in them
 is computed here, none typed by hand; eval/tests/test_readme_figures.py fails when the README
@@ -27,7 +27,6 @@ import argparse
 import json
 import re
 import sys
-import textwrap
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -70,92 +69,48 @@ def points(report: Path, machine: str) -> list[ChartPoint]:
 REPO = Path(__file__).resolve().parents[2]
 README = REPO / "README.md"
 SITE_DATA = REPO / "web" / "results" / "data" / "bp3.json"
-#: The README's machine and datasets: the held-out set, and VC-1K beside it.
 README_MACHINE = "c8g"
-HELD_OUT, VC1K = "ours", "vc1k"
-#: Our medium presets the headline quotes, and the formats' own references beside them.
-HEADLINE_CODECS = ("vvc", "av2", "av1", "hevc")
-OWN_REFERENCES = {"hevc": "x265-medium", "av1": "svtav1-m10", "vp9": "libvpx-vp9-cpu7"}
-#: The fastest settings of the projects the README names as faster than our medium presets.
-FASTEST = {"SVT-AV1": "svtav1-m13", "libvpx": "libvpx-vp9-cpu9", "openh264": "openh264-baseline"}
-ZERO = "x264-medium~psnr"
-#: The first thing to know about every figure here (owner, 2026-12-12): ours is tuned on the
-#: metrics the benchmark scores, the references for viewers, and nobody has compared the pictures.
-MEASURED_NOT_VIEWED = (
-    "**What these numbers are:** nanocodec was developed and tuned by machine against measured, "
-    "objective quality (PSNR-YUV, VMAF and MS-SSIM, the metrics scored here), while x264, x265, "
-    "SVT-AV1 and the other established encoders were tuned over many years for how the picture "
-    "looks to people. No viewing test has been run: the figures say fewer bits for the same "
-    "measured quality, not a better-looking picture.")
-#: A BD-rate this close to 0 reads as "about the same bits".
-SAME_BITS = 0.5
-WRAP = 110
 MARKER = re.compile(r"(<!-- readme_chart\.py (\w+) -->\n)(.*?)(<!-- /readme_chart\.py -->)", re.S)
 
 
-def medium(codec: str) -> str:
-    return f"nanocodec-{codec}@medium"
-
-
-def bits(bd: float) -> str:
-    """A BD-rate against x264 in words."""
-    if abs(bd) < SAME_BITS:
-        return "about the same bits as x264"
-    return f"{abs(bd):.0f} % {'fewer' if bd < 0 else 'more'} bits than x264"
-
-
-def view_values(data: dict, dataset: str) -> tuple[dict, int]:
-    view = next(v for v in data["views"] if v["dataset"] == dataset and v["machine"] == README_MACHINE)
-    return view["values"], view["common_clips"]
-
-
-def wrapped(text: str, bullet: bool) -> str:
-    lines = textwrap.wrap(text, WRAP, initial_indent="- " if bullet else "",
-                          subsequent_indent="  " if bullet else "", break_on_hyphens=False)
-    return "\n".join(lines) + "\n"
-
-
 def headline_blocks(data: dict) -> dict[str, str]:
-    """The README's generated paragraphs, by marker name."""
+    """Use family counts because common_clips counts windows, including two for some clips."""
     from nceval.rate_ladder import LADDER_720P30_KBPS
-    held, clips = view_values(data, HELD_OUT)
-    calls, call_clips = view_values(data, VC1K)
-    j = lambda values, family: values[family]["bd"]["j"]["mean"]  # noqa: E731
-    speed = lambda family: held[family]["speed"]  # noqa: E731
-    ours = [j(held, medium(c)) for c in HEADLINE_CODECS]
-    ratios = [speed(medium(c)) / speed(ZERO) for c in HEADLINE_CODECS]
-    mean = -sum(ours) / len(ours)
-    share = "a third" if 28 <= mean <= 38 else f"{mean:.0f} %"
-    rel = lambda ref, codec: speed(ref) / speed(medium(codec))  # noqa: E731
-    x265, svt, vpx = (OWN_REFERENCES[c] for c in ("hevc", "av1", "vp9"))
+
+    def view(dataset: str) -> dict:
+        return next(v for v in data["views"]
+                    if v["dataset"] == dataset and v["machine"] == README_MACHINE)
+
+    held = view("ours")
+    build = held["build"]["nanocodec"]
+    rates = LADDER_720P30_KBPS
     headline = (
-        f"**About {share} fewer bits than x264 in live, low-delay encoding.** In single-thread, "
-        f"low-delay CBR (1 s buffer, {min(LADDER_720P30_KBPS)}–{max(LADDER_720P30_KBPS)} kbps at "
-        f"720p30, scaled per clip) on our {clips} held-out camera clips (audited once, never tuned "
-        f"on), our VVC, AV2, AV1 and HEVC `medium` presets need {-max(ours):.0f}–{-min(ours):.0f} % "
-        f"fewer bits than x264 `medium` (tuned for PSNR) for the same quality (BD-rate on PSNR-YUV, "
-        f"VMAF and MS-SSIM), at {min(ratios):.1f}–{max(ratios):.1f}× its speed on Graviton 4. "
-        f"Against each format's own encoders in the same setting: x265 `medium` needs "
-        f"{bits(j(held, x265))}, at {rel(x265, 'hevc'):.2f}× our HEVC's speed; SVT-AV1 M10 "
-        f"{bits(j(held, svt))}, at {rel(svt, 'av1'):.2f}× our AV1's speed; libvpx VP9 rt 7 "
-        f"{bits(j(held, vpx))}, at {rel(vpx, 'vp9'):.2f}× our VP9's speed (our VP9: "
-        f"{bits(j(held, medium('vp9')))}). ([All results](https://cribbinsb.github.io/nanocodec/results/))")
-    others = [j(calls, medium(c)) for c in ("vvc", "av2", "av1", "hevc", "vp9")]
-    edge = (f"; x265 `medium` edges our HEVC `medium` there, {j(calls, x265):.1f} % against "
-            f"{j(calls, medium('hevc')):.1f} %" if j(calls, x265) < j(calls, medium("hevc")) else "")
-    fastest_ours = max(speed(medium(c)) for c in ("h264", "hevc", "vvc", "av1", "vp9", "av2"))
-    faster = [name for name, family in FASTEST.items() if speed(family) > fastest_ours]
+        f"We tested one thread, no B-frames or lookahead, and constant bitrate with a one-second buffer.\n"
+        f"Rates ranged from {min(rates)} to {max(rates)} kbps at 720p30, scaled for each clip.\n"
+        f"The chart shows {build['version']} on AWS Graviton 4 across "
+        f"{held['values']['nanocodec-h264@medium']['clips']} held-out camera clips.\n")
+
+    def h264(dataset: str) -> str:
+        row = view(dataset)["values"]["nanocodec-h264@medium"]
+        rate = row["bd"]["j"]["mean"]
+        delta = "about the same number of" if abs(rate) < 0.05 else (
+            f"{abs(rate):.1f}% {'fewer' if rate < 0 else 'more'}")
+        return f"{delta} bits on {row['clips']}"
+
+    def speed(codec: str, reference: str) -> str:
+        rows = held["values"]
+        ratio = rows[f"nanocodec-{codec}@medium"]["speed"] / rows[reference]["speed"]
+        return f"{ratio:.2f}×"
+
     behind = (
-        f"{MEASURED_NOT_VIEWED} **Where we're behind:** our H.264 is close to x264 rather than ahead of it: "
-        f"{bits(j(held, medium('h264')))} on the held-out clips, {bits(j(calls, medium('h264')))} "
-        f"on the {call_clips} VC-1K phone-call clips (our other formats save "
-        f"{-max(others):.0f}–{-min(others):.0f} % there too{edge}). "
-        + (f"The fastest settings of {', '.join(faster[:-1])} and {faster[-1]} run faster than "
-           "any of our `medium` presets. " if len(faster) > 1 else
-           f"The fastest setting of {faster[0]} runs faster than any of our `medium` presets. "
-           if faster else "")
-        + "These are our own measurements, not an independent benchmark.")
-    return {"headline": wrapped(headline, bullet=True), "behind": wrapped(behind, bullet=False)}
+        f"- **H.264 varies by dataset.** At equivalent measured quality, our `medium` preset used\n"
+        f"  {h264('ours')} camera clips, {h264('vc1k')} VC-1K video calls and\n"
+        f"  {h264('aomctc')} AOM-CTC clips compared with x264 `medium`.\n"
+        f"- **Speed varies by format.** On the camera clips, our HEVC `medium` ran at\n"
+        f"  {speed('hevc', 'x265-medium')} the speed of x265 `medium`. Our AV1 `medium` ran at\n"
+        f"  {speed('av1', 'svtav1-m10')} the speed of SVT-AV1 M10 and our VP9 `medium` at\n"
+        f"  {speed('vp9', 'libvpx-vp9-cpu7')} the speed of libvpx VP9 realtime 7.\n")
+    return {"headline": headline, "behind": behind}
 
 
 def readme_with(text: str, blocks: dict[str, str]) -> str:

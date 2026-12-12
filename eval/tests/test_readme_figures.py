@@ -18,6 +18,9 @@ def test_the_readme_figures_are_the_site_data():
 
 
 def test_a_changed_figure_is_caught():
-    text = readme_chart.README.read_text().replace("30–36 %", "31–36 %")
+    text = readme_chart.README.read_text()
     data = json.loads(readme_chart.SITE_DATA.read_text())
+    for view in data["views"]:
+        if view["dataset"] == "ours":
+            view["values"]["nanocodec-h264@medium"]["clips"] += 1
     assert text != readme_chart.readme_with(text, readme_chart.headline_blocks(data))
