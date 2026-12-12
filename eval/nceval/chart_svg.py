@@ -509,7 +509,7 @@ def svg_chart(points: list[ChartPoint], fronts: tuple[list[ChartPoint], list[Cha
     out.append(f'<text transform="translate(18,{frame.top + frame.height / 2}) rotate(-90)" '
                f'text-anchor="middle" fill="{INK}">BD-rate vs {anchor_label} (J composite; '
                f'lower is better)</text>')
-    front_lines = list(zip(fronts, (OURS_COLOUR, REFERENCE_COLOUR), ("our Pareto front", "the references' front")))
+    front_lines = list(zip(fronts, (OURS_COLOUR, REFERENCE_COLOUR), ("our Pareto front", "the references'")))
     for front, colour, _ in front_lines:
         path = " ".join(f"{frame.x(p.fps):.1f},{frame.y(p.bd_j):.1f}" for p in front)
         out.append(f'<polyline points="{path}" fill="none" stroke="{colour}" '

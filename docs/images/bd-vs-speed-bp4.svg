@@ -219,6 +219,6 @@
 <line x1="707" x2="733" y1="798" y2="798" stroke="#2a78d6" stroke-width="1.5" stroke-dasharray="5 4"/>
 <text x="739" y="802" fill="#0b0b0b">our Pareto front</text>
 <line x1="863" x2="889" y1="798" y2="798" stroke="#eb6834" stroke-width="1.5" stroke-dasharray="5 4"/>
-<text x="895" y="802" fill="#0b0b0b">the references' front</text>
+<text x="895" y="802" fill="#0b0b0b">the references'</text>
 <text x="70" y="824" fill="#52514e">Same clips for every point (the common set). Speed: timed with half the machine's cores busy.</text>
 </svg>
