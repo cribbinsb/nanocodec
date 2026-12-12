@@ -137,11 +137,8 @@ class Dataset:
 
 DATASETS = (
     Dataset("ours", "\"ours\" held-out set",
-            "the project's held-out clips (eval/clipset/heldout_2026-11-23b.manifest.json), "
-            "\"audited once, never tuned on\": 84 of the 97 clips were read once by the 0.6.0 "
-            "results audit and 13 are unseen (sealed log entries 1b-3); the set was also read for "
-            "quality by release measurements on 2026-11-23 to 11-26 while our encoder changed, "
-            "and no lever is recorded as chosen from it",
+            "97 camera clips reserved for evaluation. We measured them repeatedly during development "
+            "and used them to compare release candidates. We tune parameters on separate development clips",
             "eval/clipset/heldout_2026-11-23b.manifest.json", "ours"),
     Dataset("vc1k", "VC-1K", "phone video calls from Meta's VC-1K dataset (CC BY-NC 4.0); "
                              "numbers only; the headline leaves out the 9 clips our encoders "
@@ -155,8 +152,8 @@ DATASETS = (
             beside="aomctc-out-of-sample", beside_label="without the 12 in-sample clips (A2 only)"),
     Dataset("fast", "Fast subset (30 clips)",
             "30 of the 97 clips of the \"ours\" held-out set (eval/clipset/fast-subset.json), "
-            "chosen once from the BP-4 per-clip results so that it tracks the full set, and never "
-            "tuned on. On both AWS machines every one of the 64 current families' BD-J on the 30 "
+            "chosen from BP-4 per-clip results to track the full set. "
+            "On both AWS machines every one of the 64 current families' BD-J on the 30 "
             "is within 1 point of the median offset from its full-set BD-J (check V17: median "
             "offset +0.36 on x86 and +0.48 on Arm, largest deviation 0.69 and 0.73), with the "
             "same front; so figures on it read about half a point above the full set's. It is "

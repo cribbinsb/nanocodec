@@ -169,6 +169,11 @@ export function versionBanner(lead, builds, facts = []) {
       g.commit ? ` · commit ${g.commit}` : '',
       g.date ? ` · ${dayName(g.date)}` : ''),
   ]), ...facts.map((f) => ` · ${f}`));
+  // Only link hashes whose codec sources have been compared with the public tag.
+  const release = groups.some(g => /^(a36cdea70|4a6c85e6f)/.test(g.commit));
+  if (release) document.querySelector('.version-banner').append(' · ',
+    el('a', { href: 'https://github.com/cribbinsb/nanocodec/tree/v0.13.0' }, 'Public release source'),
+    ' (build hashes are internal)');
 }
 
 /** Report a page that could not load its data, instead of failing silently. */

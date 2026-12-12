@@ -25,6 +25,7 @@ export const zeroName = (view, metric) => ZERO_TUNES[view.zero_line[metric]] || 
 export const zeroFamily = (view, metric) => view.same_streams[view.zero_line[metric]] || view.zero_line[metric];
 export const viewOf = (data, dataset, machine) => data.views.find((v) => v.dataset === dataset && v.machine === machine);
 export const viewsOn = (data, machine) => data.views.filter((v) => v.machine === machine);
+export const sampleSize = (view) => `${view.distinct_clips} clips, ${view.common_clips} measurement windows`;
 export const viewTitle = (data, view) => data.datasets[view.dataset].name;
 
 /** The machines that have at least one report (all of `machines` where views are not given). */
@@ -171,7 +172,7 @@ export function statement(data, view) {
   const zeros = `BD-J and BD-VMAF v1 against ${zeroName(view, 'j')}, BD-PSNR-YUV against ${zeroName(view, 'psnr_yuv')}, BD-MS-SSIM against ${zeroName(view, 'ms_ssim')}`;
   const quality = view.quality_series === view.timing_series ? ''
     : ` Quality is scored from the ${view.quality_series} series' streams, which the timed streams equal byte for byte.`;
-  return [`Procedure ${view.procedure}, CBR, ${d.name}: `, ...aboutDataset(d), '. '
+  return [`Procedure ${view.procedure}, CBR, ${d.name}: `, ...aboutDataset(d), ...(view.dataset === 'ours' ? [' (', el('a', { href: REPO + 'docs/results/sealed-log.md' }, 'usage log'), ')'] : []), '. '
     + (view.common_clips > view.distinct_clips
       ? `View: ${view.view_clips} clip-windows (each clip's 150-frame window, and its 600-frame window where the source allows) where the zero line's curves are well formed; common set: ${view.common_clips} of them, on ${view.distinct_clips} clips, where every family but the +drop rows has well-formed curves; each clip counts once, its windows averaged. `
       : `View: ${view.view_clips} clips where the zero line's curves are well formed; common set: ${view.common_clips} of them, where every family but the +drop rows has well-formed curves. `)

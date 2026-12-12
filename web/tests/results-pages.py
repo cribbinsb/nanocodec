@@ -139,12 +139,14 @@ def check_associations(browser, base: str, problems: list[str]) -> None:
     odd = next(v for v in bp3["views"] if v["machine"] == "c8i" and v["dataset"] != bp3["views"][0]["dataset"])
     odd["build"]["nanocodec"]["version"] = "nanocodec 9.8.7"
     own = bp3["views"][0]["build"]["nanocodec"]
-    tail = f" · commit {own['commit']} · 26 Nov 2026"
+    day = datetime.date.fromisoformat(own["date"][:10]).strftime("%-d %b %Y")
+    release = own["version"].removeprefix("nanocodec ")
+    tail = f" · commit {own['commit']} · {day}"
     rest = [bp3["datasets"][v["dataset"]]["name"] for v in bp3["views"] if v["machine"] == "c8i" and v is not odd]
     others = list(dict.fromkeys(machine[v["machine"]] for v in bp3["views"] if v["machine"] != "c8i"))
     builds, page = rendered_builds(browser, f"{base}/index.html", "bp3", bp3)
     expect("one x86 dataset at another version", builds, [
-        f"0.6.0 ({machine['c8i']}: {', '.join(rest)}; {'; '.join(others)}){tail}",
+        f"{release} ({machine['c8i']}: {', '.join(rest)}; {'; '.join(others)}){tail}",
         f"9.8.7 ({machine['c8i']}: {bp3['datasets'][odd['dataset']]['name']}){tail}"])
     page.context.close()
     for view in bp3["views"]:
@@ -169,10 +171,12 @@ def check_associations(browser, base: str, problems: list[str]) -> None:
     decoders = load(("decoders",))["decoders"]
     decoders["views"]["c8g"]["platform"]["nanocodec"] = "nanocodec 9.8.7 abcdef0123456789"
     dmachine = {m: d["label"] for m, d in decoders["machines"].items()}
-    day = "27 Nov 2026"
+    platform = decoders["views"]["c8i"]["platform"]
+    _, release, commit = platform["nanocodec"].split()
+    day = datetime.date.fromisoformat(platform["date"][:10]).strftime("%-d %b %Y")
     builds, page = rendered_builds(browser, f"{base}/decoders.html?machine=c8g", "decoders", decoders)
     expect("decoders, the Arm binary at another version", builds, [
-        f"0.7.0 ({dmachine['c8i']}) · commit ce89975ea · {day}", f"9.8.7 ({dmachine['c8g']}) · commit abcdef012 · {day}"])
+        f"{release} ({dmachine['c8i']}) · commit {commit[:9]} · {day}", f"9.8.7 ({dmachine['c8g']}) · commit abcdef012 · {day}"])
     if "Ours is the 9.8.7 PGO release build of abcdef012" not in page.inner_text("main"):
         problems.append("decoders: the Arm note does not name the Arm binary's own build")
     page.context.close()
@@ -249,7 +253,13 @@ def allowed_values(names: tuple[str, ...]) -> set[str]:
             for v in x:
                 add(v)
 
-    add(list(load(names).values()))
+    data = load(names)
+    add(list(data.values()))
+    if "decoders" in data:
+        for row in data["decoders"]["pc"]["webcodecs"]["rows"]:
+            timing = row["decoders"].get("ours-chrome")
+            if timing:
+                add(1000 / timing["ms"])
     return values
 
 
@@ -294,7 +304,8 @@ def check_page(page, url: str, data_files: tuple[str, ...], problems: list[str],
     # rebuild the controls, so each button is found again by its position.
     listed = options()
     closed = fold_heights()
-    views = {(v["dataset"], v["machine"]) for v in load(("bp3",))["bp3"]["views"]} if "bp3" in data_files else set()
+    reports = load(("bp3",))["bp3"] if "bp3" in data_files else {}
+    views = {(v["dataset"], v["machine"]): v for v in reports.get("views", [])}
     for g, group in enumerate(listed):
         for b in range(len(group)):
             button = page.locator(".segmented").nth(g).locator("button").nth(b)
@@ -314,6 +325,14 @@ def check_page(page, url: str, data_files: tuple[str, ...], problems: list[str],
             pair = (pressed.get("Dataset"), pressed.get("Timing machine"))
             if views and all(pair) and pair not in views:
                 problems.append(f"{label} [control {g} option {b}]: no report for the selected {pair}")
+            if url.endswith("/index.html") and pair in views:
+                view = views[pair]
+                note = page.inner_text(".headline .note")
+                metric = page.inner_text('[aria-label="Metric"] [aria-pressed="true"]')
+                for part in [reports["datasets"][pair[0]]["name"], f"BD-{metric}",
+                             f"{view['distinct_clips']} clips, {view['common_clips']} measurement windows"]:
+                    if part not in note:
+                        problems.append(f"{label}: headline missing {part!r} after choosing {pressed}")
             # The long texts (the procedure banner, the view's statement) are closed boxes of one
             # size whatever they say (common.js fold), so nothing below them moves.
             if fold_heights() != closed:

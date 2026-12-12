@@ -13,7 +13,8 @@ show against that data.
 
 Every published page loads `page-views.js`: it counts page views with GoatCounter
 (the path only, without query string or fragment; no events) and adds the footer
-line saying so. On localhost it fetches nothing.
+line saying so. The demo uses an image request with no referrer, so no third-party JavaScript runs on the
+page with camera access. On localhost it fetches nothing.
 
 The demo and the results pages share one header (`site-header.css`: Demo ·
 Results · Method · GitHub) and link to each other (`deep-link.js`, checked by

@@ -212,9 +212,9 @@ async function sourceState(loopLength) {
     const decoded = exact?.entries[0].source.clip;
     return { ...base, file: file?.name ?? null, size: file?.size ?? null, type: file?.type ?? null, sha256: file ? await sha256(await file.arrayBuffer()) : null,
       fps: decoded?.fps ?? null, container: containerFacts(decoded), reproducible: false,
-      reason: 'a local file is never embedded; replay checks the statistics and any embedded streams' };
+      reason: 'The original file is omitted. The report includes file metadata and any video you chose to embed.' };
   }
-  const reason = kind === 'camera' ? 'a webcam picture is never embedded; replay checks the statistics and any embedded streams'
+  const reason = kind === 'camera' ? 'Only reports with embedded streams include webcam video.'
     : 'the test scene is drawn by the browser; replay checks the statistics and any embedded streams';
   // A scene is named with its constants: its pixels follow from them and the tick (scene.js).
   const shown = sceneById(sceneId), background = shown.background?.();
@@ -520,6 +520,9 @@ function describeViews() {
   const source = { clip: `the clip ${clip.title}`, scene: `the test scene ${sceneById(sceneId).name}`, camera: 'your webcam', file: file?.name ?? 'a video file' }[kind];
   $('#summary').textContent = `Comparing ${panels[0].summary} in A with ${panels[1].summary} in B, on ${source}.`;
   const configs = panels.map(p => p.config()), notes = [];
+  if (configs.some(c => c.entry?.encoder === 'x264-medium' && /--tune zerolatency( |$)/.test(c.entry.command))) {
+    notes.push('This x264 stream uses zerolatency. The results charts also tune the x264 baseline for PSNR or SSIM. Matching targets can produce different actual bitrates.');
+  }
   if ((configs[0].width !== configs[1].width || configs[0].height !== configs[1].height)) {
     notes.push('The views differ in resolution: each PSNR is against the source at that view’s own size, so the two are not directly comparable.');
   }

@@ -29,17 +29,26 @@
 <main>
   <h1>Bits against speed</h1>
   <p class="version-banner"></p>
-  <p class="lede">Every nanocodec preset and every reference encoder of the benchmark procedure, each timed on one machine (x86 or Arm, at half load; the 30-clip fast subset also on an Apple M4 Mac mini and a Jetson Orin Nano, each under its own conditions), compared with one zero line, in CBR. Lower is fewer bits for the same quality; right is faster. Pick the timing machine, the dataset and the metric.</p>
+  <p class="lede">How much bandwidth does each encoder need for live video? We tested one thread,
+    constant bitrate and a one-second buffer, with no B-frames or lookahead.</p>
+  <div class="disclaimer">We tuned nanocodec for the objective metrics shown here.
+    These are our own measurements. We haven’t run a subjective viewing test.
+    The reference encoders may perform differently with other settings.</div>
   <div class="disclaimer results-banner" role="note"></div>
   <div class="cards headline" aria-label="Headline figures"></div>
-  <div class="disclaimer">
-    <strong>Our own measurements.</strong> BD-J is the mean of the BD-rates on PSNR-YUV, VMAF v1 and MS-SSIM, each
-    against x264 medium (--tune zerolatency) tuned for that metric: --tune psnr for PSNR-YUV, VMAF v1 and BD-J,
-    --tune ssim for MS-SSIM (the reports' zero line); no subjective test was run. Every BD averages every family over the
-    same clips (the common set), except the +drop rows, each over its own clips; the table also gives each
-    family's own anchor-valid clip count. The references are measured only at
-    the low-delay, one-thread settings of the procedure; their other modes may do better.
-  </div>
+  <details class="disclaimer"><summary>How to read the chart</summary>
+    <p>Lower means fewer bits at equivalent measured quality. Right means faster encoding,
+      in megapixels per CPU-second. Compare speeds within one machine.
+      Each dashed line connects the best speed and bitrate combinations among the visible points in its group.</p>
+    <p>BD-rate estimates the bitrate difference from x264 medium across the quality range both encoders reach.
+      BD-J averages the BD-rates for PSNR-YUV, VMAF v1 and MS-SSIM.
+      We use x264’s zerolatency tune with PSNR tuning for BD-J, PSNR-YUV and VMAF,
+      and SSIM tuning for MS-SSIM.</p>
+    <p>The common set contains measurement windows usable by all encoders in the main comparison.
+      A clip may have a short and a long window. We average them so each clip counts once.
+      Optional +drop rows allow frame dropping and use their own sets.</p>
+    <a href="method.html">Method and encoder settings</a>
+  </details>
 
   <section id="explorer" aria-label="Results explorer">
     <div class="controls"></div>

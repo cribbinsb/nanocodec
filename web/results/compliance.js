@@ -1,7 +1,7 @@
 // Rate control (compliance.html): for one dataset at a time on the chosen timing machine, how
 // every encoder's CBR streams use the shared 1 s buffer, from the report's one external bucket
 // replay (procedure section 8): a strip chart of each family's peak fullness, the figures as a
-// table, and the exclusion check of each family that lost clips (section 9).
+// table, and the exclusion check of each family that lost windows (section 9).
 // Data: data/bp3.json (tools/bench/preview.py).
 import { control, el, fail, loadData, pct, segmented, table } from './common.js';
 import { banner, chosenMachine, datasetFor, machineFor, machinePicker, machinesOf, reportsVersion, statement, viewTitle, viewsOn } from './bp3.js';
@@ -108,15 +108,15 @@ function section(data, view) {
         { label: 'First key, median (s of own rate)', num: true, cell: (r) => (r.c.first_key_seconds ? r.c.first_key_seconds.median.toFixed(2) : '–') },
         { label: 'Rate over target', num: true, cell: (r) => ratio(r.c.mean_rate_over_target) },
       ], rows, cls)),
-    el('h3', {}, 'Exclusion check: the families that lost clips'),
-    el('p', { class: 'note' }, 'For each family with a malformed curve on some clip: its rate over target on the lost and on the kept clips, and our BD-J on those clips (as the report prints it). The Clips page lists which clips.'),
+    el('h3', {}, 'Exclusion check: the families that lost windows'),
+    el('p', { class: 'note' }, 'For each family with a malformed curve on some clip: its rate over target on the excluded and retained windows, and our BD-J on those windows (as the report prints it). The Clips page lists which clips.'),
     table([
       name,
-      { label: 'Lost clips', num: true, cell: (r) => String(r.x.missing_clips) },
+      { label: 'Lost windows', num: true, cell: (r) => String(r.x.missing_clips) },
       { label: 'Rate over target, lost', num: true, cell: (r) => ratio(r.x.rate_over_target_missing) },
       { label: 'Rate over target, kept', num: true, cell: (r) => ratio(r.x.rate_over_target_kept) },
-      { label: 'Our BD-J on the lost clips', num: true, cell: (r) => pct(r.x.ours_bd_j_on_missing, 2) },
-      { label: 'Our BD-J on the kept clips', num: true, cell: (r) => pct(r.x.ours_bd_j_on_kept, 2) },
+      { label: 'Our BD-J on the lost windows', num: true, cell: (r) => pct(r.x.ours_bd_j_on_missing, 2) },
+      { label: 'Our BD-J on the kept windows', num: true, cell: (r) => pct(r.x.ours_bd_j_on_kept, 2) },
     ], rows.filter((r) => r.x && r.x.missing_clips), cls));
 }
 

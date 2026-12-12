@@ -10,10 +10,8 @@ also warms the JavaScript engine's optimising compiler) and reports the faster p
 
 - ours-chrome: our module's BrowserDecoder.decode over every packet (module load and fetch
   untimed);
-- webcodecs-sw: VideoDecoder with hardwareAcceleration 'prefer-software' (Chrome's own native
-  software decoders: FFmpeg for H.264, libvpx for VP9, dav1d for AV1, with their assembly);
-- webcodecs-hw (--hardware): 'prefer-hardware', which fails rather than falls back to software,
-  so a run that decodes was decoded by the platform decoder.
+- webcodecs-sw and webcodecs-hw request prefer-software and prefer-hardware respectively.
+  These are hints. Browser support does not identify the decoder used on an individual stream.
 
 The WebCodecs span is from the first decode() to flush() resolving, every chunk queued at once
 and each output frame closed at once (never read back). The driver's CPU affinity (taskset)

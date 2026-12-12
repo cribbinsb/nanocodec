@@ -12,7 +12,7 @@
   "plain_build": "Beside it, in the same rounds: the plain release build of the same commit (no PGO, as crates.io builds it), the page's secondary column",
   "wasm_yardsticks": "Every stream of the native comparison that each yardstick decodes, under node v22.21.1 (V8) on the same machine, one core per process: tools/web/wasm_yardsticks.py, 5 interleaved rounds (order reversed every other round), one process per run. Each process decodes the stream twice, a fresh decoder each pass, and the faster pass counts (WebAssembly starts in V8's baseline compiler); the official ffmpeg.wasm runs one command per module and has one pass. As natively, only the decode calls are timed: no module start-up, demuxing or output. The figure is the median over the rounds. Our module is the v0.13.0 relaxed-SIMD build.",
   "wasm_builds": "The WebAssembly yardsticks were built by us (tools/web/build_wasm_yardsticks.sh; emscripten 4.0.10, -O3 -msimd128, no threads; every flag in wasm-build-flags.json): FFmpeg n8.0.1 (its h264, hevc, vvc and vp9 decoders; configured for --arch=wasm with its simd128 extension, so its only hand-written WebAssembly SIMD kernels, HEVC's inverse transforms and SAO filters, are on; all else is C vectorised by the compiler), dav1d 1.5.4 (its C code: dav1d has no WebAssembly kernels; through libavcodec, as natively) and libvpx v1.16.0 (its generic C target: no WebAssembly kernels upstream). Each is timed by the native comparison's own in-process harness (tools/anchors/libavcodec_bench.c, vpx_bench.c) compiled with it.",
-  "webcodecs": "Chrome's own decoders are native code with their assembly (FFmpeg for H.264, libvpx for VP9, dav1d for AV1) or the GPU's decoder, not WebAssembly, and a web page cannot ship them: a different kind of yardstick from the WebAssembly ones above. Timed in the same headless Chrome as our module (tools/web/webcodecs_yardstick.py), one fresh page per run, the whole browser bound to one core with taskset (Chrome's decoder threads share it): a VideoDecoder over every chunk of the stream, all queued at once, from the first decode() to flush() resolving, each frame closed on output and never read back; our module, the BrowserDecoder.decode calls. Both the faster of two passes per page, median over interleaved rounds (5 on AWS, 2 on the PC). 'prefer-hardware' fails rather than falls back to software, so a stream it decodes was decoded by the platform decoder. Chrome on Linux has no software HEVC decoder, and WebCodecs has no codec string for VVC or AV2. On the PC, hardware decode is the RTX 5090's NVDEC through VA-API (nvidia-vaapi-driver 0.0.14): Chrome needs a window for it (headless Chrome cannot set up the decoder's output), so the PC run's Chrome drew into a private headless Wayland compositor (gnome-shell --headless), not onto any display. The GPU was shared with other work during the run."
+  "webcodecs": "Chrome's own decoders are native code with their assembly (FFmpeg for H.264, libvpx for VP9, dav1d for AV1) or the GPU's decoder, not WebAssembly, and a web page cannot ship them: a different kind of yardstick from the WebAssembly ones above. Timed in the same Chrome environment as our module (tools/web/webcodecs_yardstick.py), one fresh page per run, the whole browser bound to one core with taskset (Chrome's decoder threads share it): a VideoDecoder over every chunk of the stream, all queued at once, from the first decode() to flush() resolving, each frame closed on output and never read back; our module, the BrowserDecoder.decode calls. Both the faster of two passes per page, median over interleaved rounds (5 on AWS, 2 on the PC). The WebCodecs settings prefer-hardware and prefer-software are hints. Chrome reported hardware decoding available on the PC (RTX 5090, VA-API), but we did not verify which decoder handled each stream. The PC ran Chrome in a window on a private Wayland compositor. The GPU was shared with other work during the run."
  },
  "machines": {
   "c8i": {
@@ -58,12 +58,12 @@
   "ffmpeg.wasm": "ffmpeg.wasm (official, no SIMD)"
  },
  "webcodecs": {
-  "webcodecs-sw": "Chrome's software decoders (WebCodecs, prefer-software)",
-  "webcodecs-hw": "Chrome's hardware decoders (WebCodecs, prefer-hardware)"
+  "webcodecs-sw": "WebCodecs (prefer-software)",
+  "webcodecs-hw": "WebCodecs (prefer-hardware)"
  },
  "webcodecs_short": {
-  "webcodecs-sw": "WebCodecs software",
-  "webcodecs-hw": "WebCodecs hardware"
+  "webcodecs-sw": "prefer-software",
+  "webcodecs-hw": "prefer-hardware"
  },
  "pc": {
   "dir": "pc",

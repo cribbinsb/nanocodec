@@ -66,9 +66,9 @@ WASM_SHORT = {"ffmpeg-wasm-simd": "FFmpeg (WASM SIMD)", "dav1d-wasm-simd": "dav1
               "libvpx-wasm-simd": "libvpx (WASM SIMD)", WASM_FFMPEG: "ffmpeg.wasm (official, no SIMD)"}
 #: Our module in Chrome, and Chrome's own decoders through WebCodecs.
 CHROME_OURS = "ours-chrome"
-WEBCODECS = {"webcodecs-sw": "Chrome's software decoders (WebCodecs, prefer-software)",
-             "webcodecs-hw": "Chrome's hardware decoders (WebCodecs, prefer-hardware)"}
-WEBCODECS_SHORT = {"webcodecs-sw": "WebCodecs software", "webcodecs-hw": "WebCodecs hardware"}
+WEBCODECS = {"webcodecs-sw": "WebCodecs (prefer-software)",
+             "webcodecs-hw": "WebCodecs (prefer-hardware)"}
+WEBCODECS_SHORT = {"webcodecs-sw": "prefer-software", "webcodecs-hw": "prefer-hardware"}
 #: The PC's record directory (WebCodecs with and without the GPU), and how the page names it.
 PC = {"dir": "pc", "name": "the project's PC (AMD Ryzen 9 5950X, NVIDIA RTX 5090)"}
 
