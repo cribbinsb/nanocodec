@@ -28,6 +28,7 @@ The chart shows nanocodec 0.13.0 on AWS Graviton 4 across 92 held-out camera cli
 <!-- /readme_chart.py -->
 
 We tuned nanocodec for the same objective metrics we report here (PSNR-YUV, VMAF and MS-SSIM).
+We score them on the GPU with [our fork of VMAFx](https://github.com/cribbinsb/vmafx), checked against libvmaf.
 These are our own measurements. We haven't run a viewing study.
 
 ![Bitrate versus encoding speed on held-out camera clips, AWS Graviton 4](docs/images/bd-vs-speed-bp4.svg)
