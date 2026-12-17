@@ -106,12 +106,19 @@ impl fmt::Display for Isa {
     }
 }
 
+/// One CPUID leaf. `__cpuid` is an unsafe function on older compilers within our minimum
+/// version and a safe one on newer, where the block is unused.
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code, unused_unsafe)]
+fn cpuid(leaf: u32) -> std::arch::x86_64::CpuidResult {
+    // SAFETY: every x86_64 processor has the CPUID instruction.
+    unsafe { std::arch::x86_64::__cpuid(leaf) }
+}
+
 /// Granite Rapids server silicon measured on c8i (family 6, model AD).
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn granite_rapids() -> bool {
-    use std::arch::x86_64::__cpuid;
-
-    let vendor = __cpuid(0);
+    let vendor = cpuid(0);
     if vendor.eax < 1
         || [vendor.ebx, vendor.edx, vendor.ecx]
             != [
@@ -122,7 +129,7 @@ pub(crate) fn granite_rapids() -> bool {
     {
         return false;
     }
-    let signature = __cpuid(1).eax;
+    let signature = cpuid(1).eax;
     let family = (signature >> 8) & 0xf;
     let model = ((signature >> 12) & 0xf0) | ((signature >> 4) & 0xf);
     family == 6 && model == 0xad

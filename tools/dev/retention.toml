@@ -408,6 +408,13 @@ regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0012)"
 release = true
 
 [[keep]]
+path = "ext/vmafx-serve17"
+class = "tool"
+reader = "nceval GPU scoring service selected by ext/vmafx-current (github.com/cribbinsb/vmafx branch nanocodec at 0a92369a6: serve15i + the 2026-12-16 review fixes and memory-gate release)"
+regen = "clone github.com/cribbinsb/vmafx branch nanocodec at 0a92369a6 and build with CUDA (docs/handoff/vmafx-gpu.md)"
+release = true
+
+[[keep]]
 path = "ext/vmafx-serve15i"
 class = "tool"
 reader = "nceval GPU scoring service selected by ext/vmafx-current (serve15h + patch 0034: idle release retries on its own deadline; destroyed sessions counted only when confirmed; idle reference eviction uses the caller's context)"

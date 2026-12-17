@@ -1198,13 +1198,13 @@ impl CodecBackend for Av1Backend {
             self.scratch.cached_intra = None;
             self.scratch.tree_trial = None;
         }
-        let coded = match inter {
-            None => {
+        let coded = match (inter, &warped) {
+            (None, _) => {
                 self.scratch.luma_tx_type = self.key_luma_tx_type(block, intra_mode, source, recon);
                 CodedPrediction::Intra(intra_mode)
             }
-            Some(_) if let Some(warped) = &warped => CodedPrediction::Warped(warped),
-            Some((mv, reference, filter)) => CodedPrediction::Single {
+            (Some(_), Some(warped)) => CodedPrediction::Warped(warped),
+            (Some((mv, reference, filter)), None) => CodedPrediction::Single {
                 reference,
                 mv,
                 filter,
