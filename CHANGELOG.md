@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.13.1 (2026-12-17)
+
+0.13.0 with fixes only. Encoded streams are unchanged unless `--frame-drop` is on.
+
+- The crates build on every rustc from the declared minimum, 1.90. 0.13.0 did not compile on
+  rustc 1.97.1 (`nanocodec-encoder`) and, in `nanocodec-dsp` and `nanocodec-av1`, on 1.90
+  (issue #1, reported by KidIkaros).
+- **`--frame-drop`** (`RateControlConfig::frame_drop`) no longer drops every later frame after one
+  bad size forecast: a frame is coded once the buffer has drained (issue #2).
+- The command-line tool says when a target bitrate is out of reach at `--max-qp`, which is a hard
+  limit (issue #2, reported by KidIkaros).
+
 ## 0.13.0 (2026-12-11)
 
 The code of main at a36cdea70 (2026-12-11). Builds published on crates.io carry source only; no
