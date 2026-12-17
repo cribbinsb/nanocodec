@@ -404,3 +404,34 @@ fn a_rate_cut_keeps_its_queued_bits_and_reports_the_overruns() {
         "the run must fail on request: {stderr}"
     );
 }
+
+/// Issue #2: a `--max-qp` too low for the target sends more than the target, and says so;
+/// the same source at a rate it can meet says nothing.
+#[test]
+fn a_target_out_of_reach_at_the_largest_quantizer_is_reported() {
+    const WARNING: &str = "nanocodec: warning: the target was not reachable";
+    let scratch = Scratch::new();
+    let input = scratch.0.join("noise.yuv");
+    let bytes: Vec<u8> = (0..20u64 * 96 * 64 * 3 / 2)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8)
+        .collect();
+    fs::write(&input, bytes).unwrap();
+    let encode = |options: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_nanocodec"))
+            .args(["encode", "--codec", "h264", "--input", &path(&input)])
+            .args(["--output", &path(&scratch.0.join("noise.264"))])
+            .args(["--width", "96", "--height", "64", "--fps", "15"])
+            .args(["--frames", "20"])
+            .args(options)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+        assert!(result.status.success(), "{stderr}");
+        stderr
+    };
+    let capped = encode(&["--bitrate", "20", "--max-qp", "30"]);
+    assert!(capped.contains(WARNING), "{capped}");
+    assert!(capped.contains("at --max-qp 30"), "{capped}");
+    let met = encode(&["--bitrate", "4000"]);
+    assert!(!met.contains(WARNING), "{met}");
+}

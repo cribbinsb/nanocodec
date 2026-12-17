@@ -1242,6 +1242,8 @@ fn run<B: CodecBackend, S: FrameSink>(
     rate_warning::RateWarnings::finish(
         encoder.rate_misprediction_summary().as_ref(),
         encoder.rate_control_stats().as_ref(),
+        // With rate changes the stream's average has no one target to meet.
+        args.rate_control.filter(|_| args.rate_changes.is_empty()),
     )
 }
 

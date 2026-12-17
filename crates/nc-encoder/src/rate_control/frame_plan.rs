@@ -703,7 +703,19 @@ impl LevelEngine {
         self.spatial_layer = true;
     }
 
-    /// Whether the next inter frame should be skipped: frame dropping is on
+    /// Whether the next inter frame should be skipped: it would overflow the
+    /// buffer ([`Self::overflows_at_coarsest`]), and the buffer still holds
+    /// bits. A drop only waits for the buffer to drain: once it is empty the
+    /// frame is coded whatever its forecast. No further drop makes room for a
+    /// frame forecast larger than the buffer, and the forecast is the last
+    /// coded frame's, so only coding one corrects it (issue #2: one bad
+    /// forecast dropped every later frame of the stream).
+    pub fn should_drop(&self, protected: u32) -> bool {
+        let drained = self.occupancy <= 0. && self.target_occupancy <= 0.;
+        !drained && self.overflows_at_coarsest(protected)
+    }
+
+    /// Whether frame dropping is on
     /// and, even at the maximum quantizer, the frame plus the `protected`
     /// frames that must follow it before the next droppable one (lower
     /// temporal layers) would overflow the buffer after their drain, in
@@ -716,7 +728,7 @@ impl LevelEngine {
     /// that overflows, and an overflow forgets bits, so the stream would
     /// exceed the target. Below the maximum quantizer rate control itself
     /// can still shrink frames, so nothing is dropped there.
-    pub fn should_drop(&self, protected: u32) -> bool {
+    pub fn overflows_at_coarsest(&self, protected: u32) -> bool {
         if !self.settings.config.frame_drop {
             return false;
         }

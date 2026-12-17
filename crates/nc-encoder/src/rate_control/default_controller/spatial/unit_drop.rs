@@ -17,7 +17,8 @@ pub enum SpatialUnitDrop {
 pub struct LayerDropFacts {
     /// The layer's picture may be dropped without breaking later references.
     pub droppable: bool,
-    /// The layer's own controller would drop it ([`crate::LevelEngine::should_drop`]).
+    /// It would overflow the layer's own buffer
+    /// ([`crate::LevelEngine::overflows_at_coarsest`]).
     pub controller_drop: bool,
     /// Predicted bits at the maximum quantizer (`None` before any inter model).
     pub floor_bits: Option<f64>,

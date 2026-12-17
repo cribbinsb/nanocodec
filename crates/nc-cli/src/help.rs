@@ -150,8 +150,9 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                 "--qp",
                 "Q",
                 "Fixed quantiser in the codec's scale (H.264, HEVC: QP 0-51; VVC: QP 0-63; AV1, \
-                 VP9, AV2: base_q_idx); with --bitrate, the starting quantiser only. One of --qp \
-                 and --bitrate is required.",
+                 VP9, AV2: base_q_idx); with --bitrate, only a hint for the start: rate \
+                 control picks every frame's quantiser, the first included. One of --qp and \
+                 --bitrate is required.",
             ),
             opt(
                 "--key-qp-offset",
@@ -194,7 +195,9 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
             opt(
                 "--max-qp",
                 "Q",
-                "Highest quantiser rate control may use, in the --qp scale and range.",
+                "Highest quantiser rate control may use, in the --qp scale and range. A hard \
+                 limit: content that needs a higher one goes over --bitrate, unless --frame-drop \
+                 is given.",
             ),
             opt(
                 "--max-qp-step",
@@ -205,7 +208,7 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                 "--frame-drop",
                 "",
                 "Skip an inter frame that would overflow the buffer even at the highest \
-                 quantiser.",
+                 quantiser, until the buffer has drained.",
             ),
             opt(
                 "--strict-buffer",

@@ -6,13 +6,51 @@
 //! evaluation tools search for (`RATE_WARNING_MARKER`), and
 //! `rate.fail_on_misprediction=1` turns any misprediction into a failed run.
 
-use nc_encoder::{EncodedFrame, FrameType, MispredictionSummary, RateControlStats};
+use nc_encoder::{
+    EncodedFrame, FrameType, MispredictionSummary, RateControlConfig, RateControlStats,
+};
 
 /// The prefix of every warning line; evaluation tools match it verbatim
 /// (`eval/nceval/rate_warnings.py`).
 pub(super) const RATE_WARNING_MARKER: &str = "nanocodec: RATE CONTROL";
 /// Per-frame lines printed before the rest are left to the summary.
 const MAX_FRAME_LINES: u32 = 20;
+
+/// Delivered over target rate from which an encode whose quantizer had no
+/// room left is reported as over an unreachable target.
+const UNREACHABLE_RATIO: f64 = 1.1;
+
+/// What to tell a user whose target could not be met: most frames were at the
+/// largest quantizer allowed (`--max-qp`, else the codec's) and still
+/// over their budget, and the stream came out over the target. Not a
+/// [`RATE_WARNING_MARKER`] line: rate control did all it was allowed to, so
+/// the stream is valid data.
+fn unreachable_target(stats: &RateControlStats, config: &RateControlConfig) -> Option<String> {
+    let target = stats.target_bps as f64;
+    if stats.actual_bps <= target * UNREACHABLE_RATIO
+        || stats.target_unreachable_frames * 2 <= stats.frames
+    {
+        return None;
+    }
+    let (limit, raise) = config.max_quantizer.map_or_else(
+        || ("the codec's highest quantiser".to_string(), ""),
+        |q| (format!("--max-qp {q}"), "raise --max-qp, "),
+    );
+    let drop = if config.frame_drop {
+        ""
+    } else {
+        "add --frame-drop, "
+    };
+    Some(format!(
+        "nanocodec: warning: the target was not reachable: {:.0} kbit/s sent for {:.0} kbit/s. \
+         {} of {} frames were over budget at {limit}. To get closer, {raise}{drop}or lower the \
+         resolution or frame rate.",
+        stats.actual_bps / 1000.,
+        target / 1000.,
+        stats.target_unreachable_frames,
+        stats.frames,
+    ))
+}
 
 /// The per-frame warnings of one encode.
 pub(super) struct RateWarnings {
@@ -89,12 +127,20 @@ impl RateWarnings {
         );
     }
 
-    /// The end-of-encode summary lines; an error when the run must fail
+    /// The end-of-encode summary lines (`config`: the settings in force
+    /// throughout, for the unreachable target's line); an error when the run must fail
     /// (`rate.fail_on_misprediction`: a misprediction or a strict overrun).
     pub(super) fn finish(
         summary: Option<&MispredictionSummary>,
         stats: Option<&RateControlStats>,
+        config: Option<RateControlConfig>,
     ) -> Result<(), String> {
+        if let Some(line) = stats
+            .zip(config)
+            .and_then(|(stats, config)| unreachable_target(stats, &config))
+        {
+            eprintln!("{line}");
+        }
         let overruns = stats.map_or(0, |s| s.strict_overruns);
         let fail = summary.is_some_and(|s| s.fail_requested);
         if overruns > 0 {

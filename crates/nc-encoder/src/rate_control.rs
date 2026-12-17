@@ -67,7 +67,10 @@ pub struct RateControlConfig {
     pub buffer_initial_ms: Option<u32>,
     /// Minimum actual QP/qindex; `None` uses the codec minimum.
     pub min_quantizer: Option<u32>,
-    /// Maximum actual QP/qindex; `None` uses the codec maximum.
+    /// Maximum actual QP/qindex; `None` uses the codec maximum. A hard limit:
+    /// content that costs more than the target at this quantizer is sent
+    /// over the target (`RateControlStats::target_unreachable_frames`)
+    /// unless `frame_drop` is set.
     pub max_quantizer: Option<u32>,
     /// Maximum native quantizer change between inter frames; defaults to4QP/20AV1indices.
     /// Keys use their own budget/model directly within the actual QP bounds.
@@ -77,7 +80,8 @@ pub struct RateControlConfig {
     pub keyframe_boost: f64,
     /// Skip (emit nothing for) an inter frame whose predicted size at the
     /// maximum quantizer would overflow the buffer: the only way to hold an
-    /// unreachable target. Off by default.
+    /// unreachable target. Frames are skipped only until the buffer has
+    /// drained, so a gap is at most about `buffer_ms` long. Off by default.
     pub frame_drop: bool,
     /// Hold every frame inside one buffer drained at the target, the rule a
     /// hard VBV keeps: the re-code ceiling becomes [`STRICT_RECODE_CEILING`]

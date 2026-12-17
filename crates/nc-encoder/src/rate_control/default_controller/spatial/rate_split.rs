@@ -539,6 +539,14 @@ impl CombinedCbrBuffer {
         self.drained_occupancy(interval) + tu_bits > self.capacity_bits
     }
 
+    /// Whether the buffer is empty once a TU of duration `interval` has
+    /// drained: skipping a whole TU makes no more room
+    /// (`LevelEngine::should_drop`).
+    #[must_use]
+    pub fn is_drained(&self, interval: Option<f64>) -> bool {
+        self.drained_occupancy(interval) <= 0.0
+    }
+
     /// Occupancy after a TU of duration `interval` drains at the target rate.
     fn drained_occupancy(&self, interval: Option<f64>) -> f64 {
         let dt = interval.unwrap_or(self.nominal_dt).max(0.0);

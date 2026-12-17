@@ -790,7 +790,7 @@ impl RateControl for DefaultSpatialController {
         for (fact, (layer, due)) in facts.iter_mut().zip(self.layers.iter().zip(due)) {
             *fact = LayerDropFacts {
                 droppable: due.droppable,
-                controller_drop: layer.rc.should_drop(due.protected_after),
+                controller_drop: layer.rc.overflows_at_coarsest(due.protected_after),
                 floor_bits: layer.rc.smallest_inter_bits(),
             };
         }
@@ -803,6 +803,12 @@ impl RateControl for DefaultSpatialController {
             &facts[..due.len()],
             |bits| cbr.would_overflow(bits, interval),
         );
+        // The enhancement layers give way for as long as they do not fit; the
+        // base layer only until the stream's buffer has drained.
+        let decided = match decided {
+            SpatialUnitDrop::Unit if cbr.is_drained(interval) => SpatialUnitDrop::KeepLayers(1),
+            decided => decided,
+        };
         match decided {
             SpatialUnitDrop::Unit => {
                 self.drop_unit(s1_due);

@@ -721,6 +721,28 @@ fn drops_only_when_the_maximum_quantizer_overflows() {
     assert_eq!((r.stats().dropped_frames, r.stats().frames), (1, 1));
 }
 
+/// Issue #2: a frame forecast larger than the buffer never fits, and no drop
+/// changes the forecast, so every later frame of the stream was dropped.
+#[test]
+fn a_frame_forecast_past_the_whole_buffer_is_coded_once_the_buffer_has_drained() {
+    let mut cfg = RateControlConfig::new(30_000);
+    cfg.frame_drop = true;
+    let mut r = controller(30_000);
+    r.reconfigure(cfg).unwrap();
+    plan_inter(&mut r, 1, &FACTS);
+    code(&mut r, 200_000);
+    assert!(r.smallest_inter_bits().unwrap() > r.settings.capacity);
+    let drain = r.settings.config.target_bps as f64 / r.frame_fps;
+    let to_empty = (r.target_occupancy / drain).ceil() as u32;
+    let mut dropped = 0;
+    while r.should_drop(0) {
+        r.drop_frame();
+        dropped += 1;
+        assert!(dropped <= to_empty, "still dropping with an empty buffer");
+    }
+    assert_eq!(dropped, to_empty);
+}
+
 #[test]
 fn drops_hold_the_target_rate_bucket_under_a_higher_peak() {
     let mut cfg = RateControlConfig::new(30_000);

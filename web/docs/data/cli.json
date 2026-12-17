@@ -23,7 +23,7 @@
     {"flag": "--preset", "value": "veryfast|faster|fast|medium|slow|slower|veryslow", "help": "A rung of the speed ladder; medium is the codec's Default and is used without --preset. A name is a position on that codec's ladder (in this order); not every codec has every rung (`nanocodec params --codec C`); with --scalability L2*/L3* a rung takes the codec's file for that many layers."},
     {"flag": "--block", "value": "8|16|32|64", "help": "Fixed key-frame leaf size (default 16; AV2 8, VVC 32), coded only with the key planner off (`planner.intra_plan` 0; H.264 is always 16): refused where the planner chooses every block size, as the presets do."}]},
    {"title": "Fixed QP", "options": [
-    {"flag": "--qp", "value": "Q", "help": "Fixed quantiser in the codec's scale (H.264, HEVC: QP 0-51; VVC: QP 0-63; AV1, VP9, AV2: base_q_idx); with --bitrate, the starting quantiser only. One of --qp and --bitrate is required."},
+    {"flag": "--qp", "value": "Q", "help": "Fixed quantiser in the codec's scale (H.264, HEVC: QP 0-51; VVC: QP 0-63; AV1, VP9, AV2: base_q_idx); with --bitrate, only a hint for the start: rate control picks every frame's quantiser, the first included. One of --qp and --bitrate is required."},
     {"flag": "--key-qp-offset", "value": "D", "help": "Code fixed-QP key frames D quantiser steps finer than --qp (default: the codec chooses). Refused with --bitrate: rate control sizes key frames itself."}]},
    {"title": "Rate control (CBR) and buffer", "options": [
     {"flag": "--bitrate", "value": "KBPS", "help": "Real-time rate control at this target bitrate."},
@@ -31,9 +31,9 @@
     {"flag": "--buffer-ms", "value": "MS", "help": "Virtual decoder buffer duration (default 1000 ms)."},
     {"flag": "--buffer-initial-ms", "value": "MS", "help": "Decoder buffer fullness when the stream starts, at most the buffer: the first frames may send this much ahead of the drain (x264 --vbv-init, --buf-initial-sz). Default: the whole buffer."},
     {"flag": "--min-qp", "value": "Q", "help": "Lowest quantiser rate control may use, in the --qp scale and range."},
-    {"flag": "--max-qp", "value": "Q", "help": "Highest quantiser rate control may use, in the --qp scale and range."},
+    {"flag": "--max-qp", "value": "Q", "help": "Highest quantiser rate control may use, in the --qp scale and range. A hard limit: content that needs a higher one goes over --bitrate, unless --frame-drop is given."},
     {"flag": "--max-qp-step", "value": "N", "help": "Largest quantiser change between inter frames (default 4 QP, 20 AV1 indices)."},
-    {"flag": "--frame-drop", "value": "", "help": "Skip an inter frame that would overflow the buffer even at the highest quantiser."},
+    {"flag": "--frame-drop", "value": "", "help": "Skip an inter frame that would overflow the buffer even at the highest quantiser, until the buffer has drained."},
     {"flag": "--strict-buffer", "value": "", "help": "Never pass one buffer: re-code any frame that would fill it past its capacity (a hard VBV). By default a frame may reach 1.15 buffers, as the reference encoders' worst points do."},
     {"flag": "--rate-change", "value": "FRAME:KBPS[:PEAK_KBPS[:BUFFER_MS]]", "help": "Change the target (and peak, buffer) before frame FRAME, as a transport's bandwidth estimate would; repeatable."}]},
    {"title": "Key frames and resilience", "options": [
