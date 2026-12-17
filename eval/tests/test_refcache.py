@@ -99,19 +99,3 @@ def test_a_file_gone_after_the_snapshot_is_debited_never_over_pruned(tmp_path, m
     monkeypatch.setattr(Path, "stat", stat)
     assert refcache.prune(cache, 20) == 0
     assert sorted(p.stem for p in cache.glob("*.yuv")) == ["mid", "new"]
-
-
-def test_a_content_key_is_hashed_once_per_file_version(tmp_path, monkeypatch):
-    """A pass is a fresh process: the key is remembered on disk per file version, and a
-    changed file is hashed again (2026-12-11: every pass re-read its references to hash them
-    while holding a scorer turn)."""
-    src = tmp_path / "clip.yuv.zst"
-    src.write_bytes(b"a" * 1000)
-    memo = tmp_path / "memo"
-    calls = []
-    real = refcache._hash
-    monkeypatch.setattr(refcache, "_hash", lambda p: calls.append(p) or real(p))
-    first = refcache.content_key(src, memo)
-    assert refcache.content_key(src, memo) == first and len(calls) == 1
-    src.write_bytes(b"b" * 1001)
-    assert refcache.content_key(src, memo) != first and len(calls) == 2

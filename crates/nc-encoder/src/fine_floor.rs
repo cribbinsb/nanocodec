@@ -36,7 +36,6 @@
 
 use nc_analysis::MotionAnalysis;
 use nc_analysis::linear_threshold::LinearThreshold;
-use nc_common::detmath::DetMath;
 
 use crate::params::PlannerParams;
 use crate::partition::Block;
@@ -77,7 +76,7 @@ impl FineFloorGate {
         )
         .map(|shift| Self {
             shift,
-            camera: camera_motion.max(0.0).det_ln_1p(),
+            camera: camera_motion.max(0.0).ln_1p(),
             step: step.max(f32::MIN_POSITIVE),
         })
     }
@@ -125,12 +124,12 @@ impl FineFloorGate {
             if gain_weight == 0.0 {
                 0.0
             } else {
-                ((whole + SAD_FLOOR) / (fine + SAD_FLOOR)).det_ln()
+                ((whole + SAD_FLOOR) / (fine + SAD_FLOOR)).ln()
             },
             if residual_weight == 0.0 {
                 0.0
             } else {
-                (whole / samples.max(1) as f32 / self.step).det_ln_1p()
+                (whole / samples.max(1) as f32 / self.step).ln_1p()
             },
         ];
         self.shift.at(&features) >= 0.0

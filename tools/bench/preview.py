@@ -137,8 +137,11 @@ class Dataset:
 
 DATASETS = (
     Dataset("ours", "\"ours\" held-out set",
-            "97 camera clips reserved for evaluation. We measured them repeatedly during development "
-            "and used them to compare release candidates. We tune parameters on separate development clips",
+            "the project's held-out clips (eval/clipset/heldout_2026-11-23b.manifest.json), "
+            "\"audited once, never tuned on\": 84 of the 97 clips were read once by the 0.6.0 "
+            "results audit and 13 are unseen (sealed log entries 1b-3); the set was also read for "
+            "quality by release measurements on 2026-11-23 to 11-26 while our encoder changed, "
+            "and no lever is recorded as chosen from it",
             "eval/clipset/heldout_2026-11-23b.manifest.json", "ours"),
     Dataset("vc1k", "VC-1K", "phone video calls from Meta's VC-1K dataset (CC BY-NC 4.0); "
                              "numbers only; the headline leaves out the 9 clips our encoders "
@@ -152,8 +155,8 @@ DATASETS = (
             beside="aomctc-out-of-sample", beside_label="without the 12 in-sample clips (A2 only)"),
     Dataset("fast", "Fast subset (30 clips)",
             "30 of the 97 clips of the \"ours\" held-out set (eval/clipset/fast-subset.json), "
-            "chosen from BP-4 per-clip results to track the full set. "
-            "On both AWS machines every one of the 64 current families' BD-J on the 30 "
+            "chosen once from the BP-4 per-clip results so that it tracks the full set, and never "
+            "tuned on. On both AWS machines every one of the 64 current families' BD-J on the 30 "
             "is within 1 point of the median offset from its full-set BD-J (check V17: median "
             "offset +0.36 on x86 and +0.48 on Arm, largest deviation 0.69 and 0.73), with the "
             "same front; so figures on it read about half a point above the full set's. It is "
@@ -167,11 +170,13 @@ TUNED_ON = REPO / "eval" / "clipset" / "tuned_on.json"
 #: Per view, what the reports cannot show about how it was timed (benchmark integrity audit
 #: 2026-11-27, finding 6): the c8i "ours" families were timed on two machines.
 TIMING_NOTES = {
-    "ours-c8i": "Our families were timed on two c8i machines of the 2026-12-11 history run (both "
-                "eu-west-2, each family wholly on one of them), the references on the BP-4 run's "
-                "machine. Speeds are each machine's own CPU time; procedure D13 assumes machines "
-                "of one type agree (where two c8i or c8g machines could be compared they agreed "
-                "within 0.1-1.2 %).",
+    "ours-c8i": "Our families were timed on one c8i machine (box0-154435-0) and the references "
+                "on another (box0-175911-0). The two machines' start check sets used different "
+                "clips, so their agreement was not measured (the check, V6, compares machines "
+                "only on shared check clips). Where two c8i or c8g machines could be compared, "
+                "they agreed within 0.1-1.2 % (c8g \"ours\" 0.1-0.5 % per check job; c8i "
+                "VC-1K 0.2-1.2 %, ours' machine the slower). Procedure D13 assumes machines of "
+                "one type agree.",
 }
 #: The report's headline set of a family averaged over the common set; a +drop row's headline
 #: is its own clips (section 9).
@@ -286,8 +291,7 @@ def build_identity(encoders: dict, used: set[str]) -> dict:
     ours = encoders.get(OWN_BINARY)
     own = ours and {
         "commit": ours["commit"][:COMMIT_SHOWN], "date": commit_date(ours["commit"]),
-        "version": preview_history.shown_version(
-            ours["commit"], ours["version"].removesuffix(ours["commit"]).strip(), ours["build"]),
+        "version": ours["version"].removesuffix(ours["commit"]).strip(),
         "build": ours["build"], "sha256": ours["sha256"]}
     references = []
     for name, programs in REFERENCE_BUILDS:

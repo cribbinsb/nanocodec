@@ -169,9 +169,7 @@ def vmafx_command(paths: Paths) -> list[str]:
             _retire_other_pools(tool)
         # Any server of the pool will do: points spread over them at random.
         index = random.randrange(gpuserve.pool_size())
-        name = gpuserve.server_name(tool, index)
-        gpuserve.ensure_server(tool, name)
-        command += ["--via-server", name]
+        command += ["--via-server", gpuserve.server_name(tool, index)]
     _vmafx_self_check(tuple(command), paths.anchors / VMAF_V1_MODEL)
     return command
 

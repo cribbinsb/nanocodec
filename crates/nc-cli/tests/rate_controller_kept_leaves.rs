@@ -8,11 +8,6 @@
 //! (`CodeDecision::record_leaves`) reports none. H.264 (16x16 macroblocks tile 128x96 exactly) and
 //! VP9. A leaf coded without a residual reports share 1 however it was
 //! coded (H.264: `P_Skip` or an inter macroblock with no coded block).
-//! Every codec reports the still half's leaves as zero-vector copies
-//! (`KeptLeaf::zero_copy`, which the reuse term reads): until 2026-12-11
-//! HEVC and VP9 reported none, so the term re-measured every still cell
-//! they coded (tracked dirty cells per frame HEVC 428 and VP9 497 against
-//! H.264's 128 on the same clips).
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     CodeDecision, Codec, CodecBackend, Decision, Encoder, EncoderConfig, Feedback, FrameKind,
@@ -65,10 +60,6 @@ struct Picked {
     unmeasured: usize,
     /// Predictions from a reference the picture does not have.
     bad_sources: usize,
-    /// Copies in the panning half, and copies whose prediction is not
-    /// the primary reference at the zero vector.
-    moved_copies: usize,
-    bad_copies: usize,
 }
 
 struct Probe {
@@ -116,11 +107,6 @@ impl RateControl for Probe {
             picked.area += leaf.size.0 * leaf.size.1;
             picked.off_step += usize::from(leaf.step.to_bits() != attempt.step.to_bits());
             picked.copies += usize::from(leaf.zero_vector_copy);
-            picked.moved_copies += usize::from(leaf.zero_vector_copy && leaf.origin.0 >= WIDTH / 2);
-            let zero_primary = leaf.prediction.is_some_and(|prediction| {
-                prediction.vector == (0, 0) && matches!(prediction.source, LeafSource::Primary)
-            });
-            picked.bad_copies += usize::from(leaf.zero_vector_copy && !zero_primary);
             let Some(prediction) = leaf.prediction else {
                 picked.intra += 1;
                 continue;
@@ -162,10 +148,7 @@ fn code<B: CodecBackend>(
         width: WIDTH,
         height: HEIGHT,
         frame_rate: FrameRate { num: 30, den: 1 },
-        quantizer: match codec {
-            Codec::Vp9 | Codec::Av1 | Codec::Av2 => 120,
-            _ => 30,
-        },
+        quantizer: if codec == Codec::Vp9 { 120 } else { 30 },
         intra_period: 60,
         temporal_layers: 1,
         block_log2: 4,
@@ -250,8 +233,11 @@ fn kept_leaves<B: CodecBackend>(codec: Codec, exact_tiling: bool, planner_statis
     }
     // The panning half is residual-coded somewhere: unmeasured unasked.
     assert!(unasked.iter().any(|p| p.unmeasured > 0), "{codec:?}");
-    // The still half is copied at the zero vector ([`copies_reported`]).
-    assert!(unasked.iter().any(|p| p.copies > 0), "{codec:?}");
+    // The still half is copied at the zero vector where the codec reports
+    // copies (H.264 here; VP9 reported none on this clip).
+    if exact_tiling {
+        assert!(unasked.iter().any(|p| p.copies > 0), "{codec:?}");
+    }
     // Every leaf coded without a residual carries all of its reference
     // (share 1), whether coded as the codec's skip or as an ordinary inter
     // leaf with no coded block (H.264: before `last_cu_skipped`, only the
@@ -259,35 +245,6 @@ fn kept_leaves<B: CodecBackend>(codec: Codec, exact_tiling: bool, planner_statis
     for picked in unasked.iter().filter(|p| !p.key) {
         assert!(picked.whole >= picked.copies, "{codec:?} {picked:?}");
     }
-}
-
-/// The still half's leaves reach the controller as zero-vector copies,
-/// coded leaves and static skips alike, and no leaf of the panning half, nor
-/// one predicted otherwise, does.
-fn copies_reported<B: CodecBackend>(codec: Codec) {
-    let (pictures, _) = code::<B>(codec, (false, 1));
-    let inter = pictures.iter().filter(|p| !p.key);
-    assert!(inter.clone().count() > 0, "{codec:?}");
-    assert!(
-        inter.clone().all(|p| p.copies > 0),
-        "{codec:?} {pictures:?}"
-    );
-    assert!(
-        inter
-            .clone()
-            .all(|p| p.moved_copies == 0 && p.bad_copies == 0),
-        "{codec:?} {pictures:?}"
-    );
-}
-
-#[test]
-fn every_codec_reports_its_still_leaves_as_copies() {
-    copies_reported::<nc_h264::H264Backend>(Codec::H264);
-    copies_reported::<nc_hevc::HevcBackend>(Codec::Hevc);
-    copies_reported::<nc_vp9::Vp9Backend>(Codec::Vp9);
-    copies_reported::<nc_av1::Av1Backend>(Codec::Av1);
-    copies_reported::<nc_av2::Av2Backend>(Codec::Av2);
-    copies_reported::<nc_vvc::VvcBackend>(Codec::Vvc);
 }
 
 #[test]

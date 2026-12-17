@@ -342,10 +342,6 @@ const CASES: &[Case] = &[
     ),
     effect(&["--key-offsets", "{dir}/key_offsets.txt"], Base::Qp),
     effect(&["--simulate-loss", "4"], Base::Qp),
-    // A spatial layer the stream does not code (it has one): refused, not
-    // the whole frame dropped (layer 1) or a shift overflow (layer 9).
-    refused(&["--simulate-loss", "4:1"], Base::Qp),
-    refused(&["--simulate-loss", "4:9"], Base::Qp),
 ];
 
 struct Scratch(PathBuf);

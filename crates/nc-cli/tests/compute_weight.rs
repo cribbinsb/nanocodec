@@ -4,10 +4,6 @@
 //! nothing before it; asking for the preset's own rate changes nothing; a
 //! weight outside the parameter's range (NaN, infinite, negative, over 100)
 //! is refused and changes nothing.
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig, StreamSignal,
@@ -52,7 +48,7 @@ enum Change {
 }
 
 /// The packets of an H.264 stream with `change`, and the option chosen at
-/// each input (the rate log's `sf_in_force`).
+/// each input (the rate log's `sf_choice`).
 fn coded(change: Change) -> (Vec<Vec<u8>>, Vec<f64>) {
     let mut encoder = Encoder::<nc_h264::H264Backend>::new(EncoderConfig {
         codec: Codec::H264,
@@ -98,7 +94,7 @@ fn coded(change: Change) -> (Vec<Vec<u8>>, Vec<f64>) {
             encoder
                 .rate_controller_state()
                 .iter()
-                .find(|(name, _)| *name == "sf_in_force")
+                .find(|(name, _)| *name == "sf_choice")
                 .map_or(f64::NAN, |&(_, value)| value),
         );
     }

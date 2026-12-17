@@ -105,6 +105,15 @@ impl PeriodLedger {
         self.key_in_period = self.key_due.is_some_and(|frames| frames < left);
     }
 
+    /// Share of a normal picture budget affordable over the remaining period.
+    /// Use the same deadline as the packet ceiling, so repayment starts
+    /// before only one frame remains to correct the debt.
+    pub fn affordable_share(&self, uniform: f64, debt: f64) -> f64 {
+        self.frames_left.map_or(1., |n| {
+            (1. - debt / (n as f64 * uniform).max(1.)).clamp(0., 1.)
+        })
+    }
+
     /// Whether a key's loan is repaid over the whole key period.
     pub fn set_loan_spans_period(&mut self, spans: bool) {
         self.loan_spans_period = spans;

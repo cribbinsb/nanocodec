@@ -86,16 +86,3 @@ def test_a_tolerated_metric_may_move_within_its_bound_and_nothing_else_may():
     assert gpuswap.differences(base, report(0.5 + 1e-5, 90.0), {"float_ms_ssim": 1e-6})
     assert gpuswap.differences(base, report(0.5, 90.1), {"float_ms_ssim": 1e-6}) == ["frames",
                                                                                      "pooled_metrics"]
-
-
-def test_the_backend_receipt_is_compared_as_a_set():
-    """A build may register the extractors in another order (serve15b: CAMBI last); the
-    same extractors on the same backends are identical, another backend is not."""
-    a = {"frames": [], "pooled_metrics": {}, "aggregate_metrics": {},
-         "feature_backends": [{"extractor": "cambi_cuda", "backend": "cuda"},
-                              {"extractor": "psnr_cuda", "backend": "cuda"}]}
-    b = {**a, "feature_backends": list(reversed(a["feature_backends"]))}
-    assert gpuswap.differences(a, b) == []
-    c = {**a, "feature_backends": [{"extractor": "cambi", "backend": "cpu"},
-                                   {"extractor": "psnr_cuda", "backend": "cuda"}]}
-    assert gpuswap.differences(a, c) == ["feature_backends"]

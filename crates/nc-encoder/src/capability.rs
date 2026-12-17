@@ -66,32 +66,16 @@ pub struct Need {
     pub on_from: f32,
 }
 
-/// Every setting that switches on a feature only a tool family provides,
-/// with `B`'s answer for it (`Encoder::new` refuses each that is on while
-/// unsupported). A family whose engine settings are tunings rather than
-/// switches is not listed: `CODED_COPIES` (`decision.refined_skip`: a codec
-/// without it keeps its own early skip test, a whole path of its own) and
-/// `COMPOUND` (`refs.second_compound_margin`, a margin every codec reads
-/// beside the second reference).
+/// Every setting that needs a tool family, with `B`'s answer for it
+/// (`Encoder::new` refuses each that is on while unsupported).
 #[must_use]
-pub fn needs<B: CodecBackend>() -> [Need; 5] {
-    let need = |capability, support, setting| Need {
-        capability,
-        support,
-        setting,
+pub fn needs<B: CodecBackend>() -> [Need; 1] {
+    [Need {
+        capability: "PRIMARY_PAIR",
+        support: B::PRIMARY_PAIR,
+        setting: "decision.bi_pair",
         on_from: 0.5,
-    };
-    [
-        need("PRIMARY_PAIR", B::PRIMARY_PAIR, "decision.bi_pair"),
-        need("NODE_TRIALS", B::NODE_TRIALS, "planner.rd_split"),
-        need("NODE_TRIALS", B::NODE_TRIALS, "planner.key_rd_split"),
-        need(
-            "RECTANGULAR_LEAVES",
-            B::RECTANGULAR_LEAVES,
-            "planner.key_rd_shapes",
-        ),
-        need("CONTEXT_CHAIN", B::CONTEXT_CHAIN, "layers.context_chain"),
-    ]
+    }]
 }
 
 /// The engine default of parameter `name` (0 for a name it does not know:

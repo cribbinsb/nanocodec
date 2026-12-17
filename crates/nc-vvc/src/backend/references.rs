@@ -24,9 +24,8 @@ pub(super) fn sequence_tools(params: &VvcParams, config: &EncoderConfig) -> (boo
     let tools = headers::Tools {
         long_term_refs: long_term,
         // GDR pictures start the sweeps of an encoder created with intra
-        // refresh; the engine refuses a sweep switched on later
-        // (`intra_refresh_can_start`), which would code trailing pictures
-        // without a recovery point (the SPS is built once).
+        // refresh; one switched on later codes trailing pictures until the
+        // next key's SPS (`VvcBackend::picture_kind`).
         gdr: nc_encoder::RefreshParams::from_overrides(&config.params).period > 0.0,
         ..params
             .tools()

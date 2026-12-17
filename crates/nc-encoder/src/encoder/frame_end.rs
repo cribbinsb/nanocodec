@@ -20,7 +20,6 @@ use crate::partition::Block;
 use crate::partition_plan::{Partition, Planner};
 use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
 use crate::rate_control::RateMisprediction;
-use nc_common::detmath::DetMath;
 
 use crate::block_error::luma_mse;
 use crate::rate_control::block_terms::reuse::{CodedFrame, SceneChange};
@@ -206,7 +205,10 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(second) = self.layer.second.as_mut().filter(|s| s.watches_usage()) {
             second.finish_usage();
         }
-        self.note_kept_measurements();
+        self.previous_skip_share = crate::filter_effort::reads_skip_share(&self.filter_params)
+            .then(|| self.backend.coded_skip_share());
+        let relative_quantizer = self.backend.relative_quantizer();
+        self.last_relative_quantizer = Some(relative_quantizer);
         if !key
             && let Some(motion) = motion
             && self.decision_scratch.evidence.gathers(Tool::Motion)
@@ -216,16 +218,6 @@ impl<B: CodecBackend> Encoder<B> {
         if let (Some(control), false) = (self.threshold_control.as_mut(), key) {
             control.observe(role, &self.decision_scratch.evidence);
         }
-    }
-
-    /// What the layer's next picture reads of the one just kept: its
-    /// skipped share (while the filter effort reads it) and its relative
-    /// quantizer. Per layer, so a spatial layer reads its own last picture's.
-    pub(super) fn note_kept_measurements(&mut self) {
-        self.layer.previous_skip_share =
-            crate::filter_effort::reads_skip_share(&self.filter_params)
-                .then(|| self.backend.coded_skip_share());
-        self.layer.last_relative_quantizer = Some(self.backend.relative_quantizer());
     }
 
     pub(crate) fn finish_coded_frame_feedback(
@@ -276,7 +268,7 @@ impl<B: CodecBackend> Encoder<B> {
             // quantizer, and the loss per QP unit read against the frame QP alone
             // made the inherited depth follow them (AV2 slow, propagation off,
             // carried no second reference on crowd where medium did, 2026-11-24).
-            let qp_units = QP_UNITS_PER_OCTAVE * step.det_log2() + realised_offset.unwrap_or(0.);
+            let qp_units = QP_UNITS_PER_OCTAVE * step.log2() + realised_offset.unwrap_or(0.);
             inheritance.observe(tier, qp_units, mse);
         }
         if let Some(term) = self.layer.reuse.as_mut().filter(|_| reuse_frame) {

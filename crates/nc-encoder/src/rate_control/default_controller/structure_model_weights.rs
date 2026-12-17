@@ -8,7 +8,7 @@ use super::structure_model::{ModelOption, Node, OptionTrees};
 use crate::rate_control::api::TemporalPattern;
 
 /// Inputs the trees read (`structure_features::INPUTS`).
-pub(super) const INPUTS: usize = 58;
+pub(super) const INPUTS: usize = 43;
 
 /// The options, in the trees' order.
 pub(super) const OPTIONS: [ModelOption; 6] = [

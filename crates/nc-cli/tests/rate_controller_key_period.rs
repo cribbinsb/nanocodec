@@ -20,6 +20,9 @@ const REFRESH_ON: usize = 6;
 const REFRESH_OFF: usize = 30;
 /// Frames one refresh sweep takes.
 const SWEEP: u32 = 12;
+/// The block terms, off: the key period alone moves the stream.
+const PARITY: [(&str, f32); 2] = [("rate.key_aq_qp", 0.), ("rate.base_mc_aq_qp", 0.)];
+
 /// Moving textured content: every rate setting acts on it.
 fn frame(index: usize) -> Picture {
     let mut picture = Picture::new(WIDTH, HEIGHT, 0).unwrap();
@@ -39,7 +42,11 @@ fn frame(index: usize) -> Picture {
 /// intra refresh toggled at [`REFRESH_ON`] and [`REFRESH_OFF`] (`toggle`),
 /// or never.
 fn coded(toggle: bool) -> Vec<(Vec<u8>, f64)> {
-    let mut encoder = encoder(ParamOverrides::default());
+    let mut params = ParamOverrides::default();
+    for (name, value) in PARITY {
+        params.set(name, value);
+    }
+    let mut encoder = encoder(params);
     let mut rate = RateControlConfig::new(400_000);
     rate.buffer_ms = 500;
     encoder.set_rate_control(rate).unwrap();

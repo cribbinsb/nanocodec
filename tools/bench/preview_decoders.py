@@ -24,7 +24,7 @@ import statistics
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_RECORD = REPO / "docs" / "results" / "decoder-speed-2026-12-11"
+DEFAULT_RECORD = REPO / "docs" / "results" / "decoder-speed-2026-11-27"
 DATA_NAME = "decoders.json"
 OURS = "ours"
 #: The plain (non-PGO) release build of ours, timed in the same rounds (a secondary figure).
@@ -66,9 +66,9 @@ WASM_SHORT = {"ffmpeg-wasm-simd": "FFmpeg (WASM SIMD)", "dav1d-wasm-simd": "dav1
               "libvpx-wasm-simd": "libvpx (WASM SIMD)", WASM_FFMPEG: "ffmpeg.wasm (official, no SIMD)"}
 #: Our module in Chrome, and Chrome's own decoders through WebCodecs.
 CHROME_OURS = "ours-chrome"
-WEBCODECS = {"webcodecs-sw": "WebCodecs (prefer-software)",
-             "webcodecs-hw": "WebCodecs (prefer-hardware)"}
-WEBCODECS_SHORT = {"webcodecs-sw": "prefer-software", "webcodecs-hw": "prefer-hardware"}
+WEBCODECS = {"webcodecs-sw": "Chrome's software decoders (WebCodecs, prefer-software)",
+             "webcodecs-hw": "Chrome's hardware decoders (WebCodecs, prefer-hardware)"}
+WEBCODECS_SHORT = {"webcodecs-sw": "WebCodecs software", "webcodecs-hw": "WebCodecs hardware"}
 #: The PC's record directory (WebCodecs with and without the GPU), and how the page names it.
 PC = {"dir": "pc", "name": "the project's PC (AMD Ryzen 9 5950X, NVIDIA RTX 5090)"}
 

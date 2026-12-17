@@ -5,13 +5,12 @@
 //! with, an illegal answer falls back to the encoder's own choice and is
 //! reported, and a chosen flat cadence is the one `FrameParams::cadence`
 //! reports.
-use crate::constant_controller::Constant;
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
-    Codec, CodecBackend, Decision, Encoder, EncoderConfig, Feedback, FlatCadence, FrameKind,
-    FrameParams, FrameRate, LayerBudget, ParamOverrides, PictureRole, RateConfig, RateControl,
-    RateControlConfig, Retry, StreamSignal, StructureChoice, StructureOptions, TemporalPattern,
-    TimingSignal,
+    Codec, CodecBackend, Decision, Encoder, EncoderConfig, Feedback, FixedShare, FlatCadence,
+    FrameKind, FrameParams, FrameRate, LayerBudget, ParamOverrides, PictureRole, RateConfig,
+    RateControl, RateControlConfig, Retry, StreamSignal, StructureChoice, StructureOptions,
+    TemporalPattern, TimingSignal,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -71,7 +70,7 @@ struct Log {
 
 /// The reference controller, with the structure answered by a policy.
 struct Chooser {
-    inner: Constant,
+    inner: FixedShare,
     policy: Policy,
     log: Rc<RefCell<Log>>,
 }
@@ -235,7 +234,7 @@ fn run<B: CodecBackend>(
     let mut encoder = Encoder::<B>::new(config).unwrap();
     encoder.set_rate_trace(true);
     let chooser = Chooser {
-        inner: Constant,
+        inner: FixedShare::default(),
         policy,
         log: Rc::clone(&log),
     };

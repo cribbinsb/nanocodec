@@ -4,7 +4,6 @@
 //! The default controller needs no inverse: it takes the caller's native
 //! value whole (`RateConfig::requested`).
 
-use nc_common::detmath::DetMath;
 /// What a span is measured on: the stream's step per native quantizer, the
 /// codec's native bounds and the seed quantizer the span is centred on.
 #[derive(Clone, Copy, Debug)]
@@ -24,19 +23,18 @@ impl SpanBasis<'_> {
         let last_from = high.saturating_sub(span).max(low);
         let from = self.seed.saturating_sub(span / 2).clamp(low, last_from);
         let to = (from + span).min(high);
-        (self.steps[to as usize] / self.steps[from as usize]).det_log2()
+        (self.steps[to as usize] / self.steps[from as usize]).log2()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_common::detmath::DetMath;
 
     #[test]
     fn a_span_is_measured_in_octaves_around_the_seed() {
         // Six quantizers per octave (H.264): exact anywhere in the range.
-        let even: Vec<f64> = (0..52).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect();
+        let even: Vec<f64> = (0..52).map(|q| 2f64.powf(f64::from(q) / 6.)).collect();
         let basis = SpanBasis {
             steps: &even,
             bounds: (0, 51),

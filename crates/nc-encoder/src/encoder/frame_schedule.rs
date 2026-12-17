@@ -12,7 +12,6 @@ use crate::rate_control::api::Restart;
 use crate::structure::{FrameReferences, MotionSignal};
 use nc_analysis::global::GlobalMotion;
 use nc_analysis::{Analyzer, FrameAnalysis, Scene};
-use nc_common::detmath::DetMath;
 
 impl<B: CodecBackend> Encoder<B> {
     /// The structure planned before analysis: the scheduled type, the
@@ -124,14 +123,8 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let since_key = index - self.layer.last_key_index;
         let size = (self.layer.coded_width, self.layer.coded_height);
-        let chain_off = self.refresh.is_some();
         if let Some(chain) = self.layer.context_chain.as_mut() {
-            chain.coded(
-                (index, since_key),
-                key || recovery || chain_off,
-                size,
-                &references,
-            );
+            chain.coded((index, since_key), key || recovery, size, &references);
         }
         let referenced = self.feedback.coded(index, (key, recovery), &references);
         FrameDecision {
@@ -296,11 +289,7 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// `references` of frame `index` with the upper layers' context chain
-    /// (`context_chain.rs`), when the stream keeps one. Not while intra
-    /// refresh is on: the sweep repairs only the base layer, and a chained
-    /// upper-layer picture would load the context a lost one saved (a lost
-    /// T1 spoiled every later T1 of an L1T2 stream, Astra review
-    /// 2026-12-11); each starts from its reference's context instead.
+    /// (`context_chain.rs`), when the stream keeps one.
     fn with_context_chain(
         &self,
         index: u64,
@@ -309,9 +298,8 @@ impl<B: CodecBackend> Encoder<B> {
     ) -> FrameReferences {
         let since_key = index - self.layer.last_key_index;
         let size = (self.layer.coded_width, self.layer.coded_height);
-        let restart = key || self.refresh.is_some();
         match self.layer.context_chain.as_ref() {
-            Some(chain) => chain.apply((index, since_key), restart, size, references),
+            Some(chain) => chain.apply((index, since_key), key, size, references),
             None => references,
         }
     }
@@ -381,7 +369,7 @@ impl<B: CodecBackend> Encoder<B> {
 /// The camera's displacement against the frame's reference (luma samples):
 /// the global motion fit's translation plus its zoom at the picture edge.
 pub(super) fn camera_displacement(global: GlobalMotion, width: usize) -> f32 {
-    global.tx.det_hypot(global.ty) + global.zoom.abs() * width as f32 / 2.0
+    global.tx.hypot(global.ty) + global.zoom.abs() * width as f32 / 2.0
 }
 
 /// What the adaptive temporal structure reads from one frame's motion:
@@ -435,7 +423,6 @@ pub(super) fn cadence_motion_hint(
 mod tests {
     use super::*;
     use nc_analysis::SourceChain;
-    use nc_common::detmath::DetMath;
     use nc_common::{Picture, PlaneIndex};
 
     /// Wide enough for the global motion fit's minimum number of points.
@@ -450,9 +437,9 @@ mod tests {
             for (x, sample) in luma.row_mut(y).iter_mut().enumerate() {
                 let (x, y) = (x as f64 + dx, y as f64);
                 let value = 128.
-                    + 40. * (0.131 * x + 0.071 * y).det_sin()
-                    + 30. * (0.053 * x - 0.113 * y + 1.).det_sin()
-                    + 25. * (0.217 * x + 0.171 * y + 2.).det_sin();
+                    + 40. * (0.131 * x + 0.071 * y).sin()
+                    + 30. * (0.053 * x - 0.113 * y + 1.).sin()
+                    + 25. * (0.217 * x + 0.171 * y + 2.).sin();
                 *sample = value.round().clamp(0., 255.) as u8;
             }
         }

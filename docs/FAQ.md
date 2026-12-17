@@ -16,9 +16,9 @@ receives it as periodic sync commits. Commits carry
 
 **Has a human reviewed the code?** Not line by line. The safeguards are mechanical:
 
-- the Rust compiler and `#![forbid(unsafe_code)]` in the encoder engine and codec crates. Unsafe Rust is
-  confined to `nc-dsp`, the C API and the [CLI input mapping](../crates/nc-cli/src/input/mapped.rs).
-  Each SIMD kernel has a scalar reference and a bit-exactness test (`nc-checkasm`).
+- the Rust compiler and `#![forbid(unsafe_code)]` in every crate except `nc-dsp` (SIMD kernels, assembly and
+  their dispatch) and `nc-capi` (the C ABI); every `unsafe` block there carries a `// SAFETY:` comment, and every SIMD kernel has a scalar
+  reference and a bit-exactness test (`nc-checkasm`);
 - `cargo clippy -D warnings`, `cargo fmt`, unit and round-trip tests (run in a post-landing check; not every
   release has a recorded pass of them);
 - after each change lands, short test streams of every shipped preset of every format are decoded by two
@@ -104,7 +104,7 @@ the BD by rate regime (up to 600 kbps, and 600 kbps–4 Mbps, at 720p30 scaled) 
 (`eval/nceval/chart.py`, `eval/nceval/jreal.py`). VMAF is Netflix's model
 `vmaf_v1.0.16` (the "v1" model of libvmaf 3), computed by libvmaf 3.2.1 on the CPU (points scored on rented machines) or by VMAFx, a GPU (CUDA) build of
 libvmaf (points scored on our PC), at each clip's own size: most held-out clips are below 720p, so these VMAF values are not
-comparable with figures from the 1080p VMAF protocol. Does the GPU fork change the scores? An independent cross-check of 200 held-out points (stock libvmaf 3.2.1 on CPU with `vmaf_v1.0.16_3d0h.json`, plus our MS-SSIM, against the GPU path on the same streams) found PSNR-YUV within 7e-15 dB, VMAF identical, MS-SSIM within 3.9e-6 and identical packet sizes. The GPU scorer is reproducible: 1,040 repeated runs of the current build (direct, concurrent, GPU-decoded and through its scoring server) gave identical per-frame values. An earlier report of 8 of 144 points moving by up to 0.037 VMAF came from scores stored before a fix for a frame-0 start-up race in the GPU code; the fork and its tests are at [cribbinsb/vmafx](https://github.com/cribbinsb/vmafx). MS-SSIM is scored on every frame
+comparable with figures from the 1080p VMAF protocol. Does the GPU fork change the scores? An independent cross-check of 200 held-out points (stock libvmaf 3.2.1 on CPU with `vmaf_v1.0.16_3d0h.json`, plus our MS-SSIM, against the GPU path on the same streams) found PSNR-YUV within 7e-15 dB, VMAF identical, MS-SSIM within 3.9e-6 and identical packet sizes. One caveat: the GPU scorer was not run-to-run reproducible on 8 of 144 chart points (sequence VMAF moved by up to 0.037, single frames by up to 5.5, on bit-identical pictures), so scores are reproducible to about 0.04 VMAF at sequence level; this is a known, open scorer issue. MS-SSIM is scored on every frame
 by our reimplementation of libvmaf's float MS-SSIM (agreeing to about 1e-6).
 
 **Are your streams actually decoded, or do you score your own reconstruction?** In the charts, decoded: every

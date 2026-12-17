@@ -66,7 +66,6 @@
 //! with the same kernel.
 
 use nc_analysis::noise::LUMA_SIGMA_PER_LEVEL_SIGMA;
-use nc_common::detmath::DetMath;
 
 use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, step_ratio};
 
@@ -530,8 +529,7 @@ impl ReuseRefine {
         }
         // What coding the cell at the inter level would deliver.
         let at_level = |cell: usize| {
-            f64::from(self.coded_error[cell])
-                * (frame.sample_step / self.coded_step[cell]).det_powi(2)
+            f64::from(self.coded_error[cell]) * (frame.sample_step / self.coded_step[cell]).powi(2)
         };
         let target = |cell: usize| f64::from(self.restore[cell]).min(at_level(cell));
         // A copy is worse than its target only beyond the measurements'
@@ -961,12 +959,12 @@ fn stored_error(sse: u32) -> f32 {
 
 /// Offset of a block reused by `reuse` later frames, in QP units.
 fn reuse_offset(reuse: f64) -> f64 {
-    -REUSE_QP_PER_OCTAVE * (1. + reuse).det_log2()
+    -REUSE_QP_PER_OCTAVE * (1. + reuse).log2()
 }
 
 /// QP-unit offset from step `from` to step `to`.
 fn offset_to(to: f64, from: f64) -> f64 {
-    QP_UNITS_PER_OCTAVE * (to / from).det_log2()
+    QP_UNITS_PER_OCTAVE * (to / from).log2()
 }
 
 /// Mean squared frame-to-frame change of a cell's source in luma samples,

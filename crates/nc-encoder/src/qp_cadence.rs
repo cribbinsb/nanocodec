@@ -41,7 +41,6 @@ use crate::chunk::{ChunkPosition, HqChunks, cadence_period_on_grid};
 use crate::layer::LayerPosition;
 use crate::params::{LayerParams, ParamOverrides, RateParams};
 use crate::structure::MAX_TEMPORAL_LAYERS;
-use nc_common::detmath::DetMath;
 
 /// QP units per octave of quantizer step (H.264 §8.5.12.1: step doubles every 6 QP).
 pub(crate) const QP_UNITS_PER_OCTAVE: f64 = 6.;
@@ -350,7 +349,7 @@ impl LayerLadder {
     /// two-layer ones, in a structure of up to `layers` layers.
     pub fn new((base, middle): (f32, f32), base_two: f32, layers: u8) -> Self {
         let offset = |ratio: f32, base: f32| {
-            QP_UNITS_PER_OCTAVE * (f64::from(ratio) / f64::from(base)).det_log2()
+            QP_UNITS_PER_OCTAVE * (f64::from(ratio) / f64::from(base)).log2()
         };
         if layers <= 1 {
             return Self {
@@ -452,7 +451,7 @@ pub(crate) fn static_strength(scaling: f64, static_fraction: f64) -> f64 {
 
 /// Quantizer-step multiplier for an offset in QP units.
 pub(crate) fn step_ratio(offset: f64) -> f64 {
-    (offset / QP_UNITS_PER_OCTAVE).det_exp2()
+    (offset / QP_UNITS_PER_OCTAVE).exp2()
 }
 
 /// The quantizer in `bounds` whose step is nearest (in log step) to `step`,
@@ -487,7 +486,7 @@ fn nearest_by_scan(
     candidates: impl IntoIterator<Item = u32>,
     step: f64,
 ) -> Option<u32> {
-    let distance = |q: u32| (steps[q as usize] / step).det_ln().abs();
+    let distance = |q: u32| (steps[q as usize] / step).ln().abs();
     candidates
         .into_iter()
         .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
@@ -497,7 +496,6 @@ fn nearest_by_scan(
 mod tests {
     use super::*;
     use crate::params::ParamOverrides;
-    use nc_common::detmath::DetMath;
 
     fn cadence(period: f32, boost: f32, penalty: f32) -> QpCadence {
         let mut o = ParamOverrides::default();
@@ -710,8 +708,8 @@ mod tests {
             period: 4,
         };
         assert_eq!(three.offset(at(0)), 0.);
-        assert!((three.offset(at(1)) - 6. * (0.7f64 / 0.4).det_log2()).abs() < 1e-6);
-        assert!((three.offset(at(2)) - 6. * (1f64 / 0.4).det_log2()).abs() < 1e-6);
+        assert!((three.offset(at(1)) - 6. * (0.7f64 / 0.4).log2()).abs() < 1e-6);
+        assert!((three.offset(at(2)) - 6. * (1f64 / 0.4).log2()).abs() < 1e-6);
         assert_eq!(CadenceRole::of_layer(at(1)), CadenceRole::Middle);
         assert_eq!(CadenceRole::of_layer(at(2)), CadenceRole::Leaf);
         // A two-layer mini-GOP, alone or inside a three-layer stream (its
@@ -750,7 +748,7 @@ mod tests {
     fn nearest_quantizer_matches_the_full_scan() {
         // Codec-like tables, one with runs of equal steps, against targets
         // between, on and beyond the steps, and degenerate ones.
-        let smooth: Vec<f64> = (0..256).map(|q| 4. + f64::from(q).det_powf(1.3)).collect();
+        let smooth: Vec<f64> = (0..256).map(|q| 4. + f64::from(q).powf(1.3)).collect();
         let runs: Vec<f64> = (0..64).map(|q| f64::from(q / 3 + 1)).collect();
         for steps in [&smooth, &runs] {
             let last = steps.len() as u32 - 1;

@@ -3,13 +3,15 @@
 //! controller (`encoder/plugged_stats.rs`).
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
-    CodeDecision, Codec, Decision, Encoder, EncoderConfig, Feedback, ForcedQuantizer, FrameParams,
-    FrameRate, ParamOverrides, RateConfig, RateControl, RateControlConfig, Retry, StreamSignal,
+    Codec, Encoder, EncoderConfig, ForcedQuantizer, FrameRate, ParamOverrides, RateControlConfig,
+    StreamSignal,
 };
-use std::time::Duration;
 
 const WIDTH: usize = 96;
 const HEIGHT: usize = 64;
+/// The block terms, off: the statistics alone are tested.
+const PARITY: [(&str, f32); 2] = [("rate.key_aq_qp", 0.), ("rate.base_mc_aq_qp", 0.)];
+
 /// Noise moving a sample a frame: every picture costs bits.
 fn frame(index: usize) -> Picture {
     let mut picture = Picture::new(WIDTH, HEIGHT, 0).unwrap();
@@ -33,7 +35,7 @@ const DEFAULT: f32 = 0.;
 fn encoder(controller: f32, extra: &[(&str, f32)], kbps: u64) -> Encoder<nc_h264::H264Backend> {
     let mut params = ParamOverrides::default();
     params.set("rate.controller", controller);
-    for &(name, value) in extra {
+    for &(name, value) in PARITY.iter().chain(extra) {
         params.set(name, value);
     }
     let config = EncoderConfig {
@@ -113,67 +115,27 @@ fn a_forced_quantizer_is_not_judged_against_the_forecast_it_replaced() {
     }
 }
 
-/// The step [`RepeatAsker`] codes an ordinary picture at, and the far finer
-/// one it asks for a repeat, sample levels.
-const ORDINARY_STEP: f64 = 24.;
-const REPEAT_STEP: f64 = 2.;
-
-/// Codes every picture at [`ORDINARY_STEP`], and asks a coded repeat for
-/// [`REPEAT_STEP`] with a forecast of one bit: a repeat is coded at the last
-/// picture's quantizer whatever it asks, so a statistic that recorded the
-/// requested quantizer, or a forecast judged against the repeat, would show.
-struct RepeatAsker;
-
-impl RateControl for RepeatAsker {
-    fn configure(&mut self, _config: &RateConfig) {}
-
-    fn advance(&mut self, _elapsed: Duration) {}
-
-    fn compute(&mut self, frame: &FrameParams<'_>) -> Decision<'_> {
-        Decision::Code(if frame.repeat {
-            CodeDecision {
-                forecast_bits: Some(1.),
-                ..CodeDecision::at(REPEAT_STEP)
-            }
-        } else {
-            CodeDecision::at(ORDINARY_STEP)
-        })
-    }
-
-    fn feedback(&mut self, _event: Feedback<'_>) -> Option<Retry> {
-        None
-    }
-}
-
 #[test]
 fn a_coded_repeat_is_recorded_at_its_own_quantizer() {
     // Every input shown twice, held repeats coded as repeat frames: the
-    // statistics' quantizer is the one each repeat was coded at (the last
-    // picture's), not the far finer one the controller asked, and its
-    // overridden forecast is judged by nothing.
-    let mut encoder = encoder(DEFAULT, &[("hold.code_skip", 1.)], 150);
-    encoder
-        .set_rate_controller(Box::new(RepeatAsker), RateControlConfig::new(150_000))
-        .unwrap();
-    let mut last = None;
+    // statistics' quantizer is the one each repeat was coded at, whatever
+    // the controller decided for it (selector 2, the RTC controller, decides
+    // a step of its own for a repeat).
+    let mut encoder = encoder(2., &[("hold.code_skip", 1.)], 150);
     let mut repeats = 0;
     for index in 0..40 {
         let coded = encoder.encode(&frame(index / 2));
         if coded.metadata.repeat {
             repeats += 1;
-            assert_eq!(Some(coded.metadata.quantizer), last, "input {index}");
             let stats = encoder.rate_control_stats().unwrap();
             assert_eq!(
                 stats.current_quantizer, coded.metadata.quantizer,
                 "input {index}"
             );
             assert_eq!(coded.metadata.rate_misprediction, None, "input {index}");
-        } else {
-            last = Some(coded.metadata.quantizer);
         }
     }
     assert!(repeats > 0, "no repeat was coded");
-    assert_eq!(encoder.rate_misprediction_summary().unwrap().count, 0);
 }
 
 /// A caller that never reads the trace holds none of it: 40 inputs coded

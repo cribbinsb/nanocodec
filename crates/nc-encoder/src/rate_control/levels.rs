@@ -2,14 +2,11 @@
 //! offsets, quality and stillness floors, pre-key quieting, and the noise and
 //! distortion signals that move them.
 
-use super::block_terms::price::effective_block_offset;
 use super::key_budget::ToldToKey;
-use super::size_model::PICTURE;
 use super::{Complexity, INTER_MODEL, KEY_MODEL, LayerShare, LevelEngine, STILL_AVERAGE_SECONDS};
 use crate::layer::LayerPosition;
-use crate::qp_cadence::{CadenceRole, QP_UNITS_PER_OCTAVE, step_ratio};
+use crate::qp_cadence::{CadenceRole, step_ratio};
 use crate::still_refine::KEY_RUN_UP_FRAMES;
-use nc_common::detmath::DetMath;
 
 /// Running static share below which a duplicate counts as inside motion
 /// (`LevelEngine::in_motion`): a source duplicating frames of a moving
@@ -88,7 +85,19 @@ impl LevelEngine {
     /// 2026-12-09). Each role's forecast is
     /// taken with its uncertainty's margin (`LearnedSizeModel::margin`). Scaled by the
     /// picture's `block_ratio`, as the closed form's level step is an
-    /// effective step. Also returns the table quantizer solved.
+    /// effective step.
+    ///
+    /// Each role is forecast against its own reference in the cycle at the
+    /// candidate level ([`cycle_references`]), not against the planned
+    /// picture's reference: with the planned picture's, a cycle planned
+    /// from the picture after the boosted one read every role as
+    /// referencing a fine step, and one planned from the boosted picture
+    /// every role as referencing a coarse one, so the level swung with the
+    /// picture being planned (AV1 medium `pool_in_to_tree_pristine` 730k:
+    /// up to 20 levels finer through the cycle, the boosted picture back
+    /// at the top), the ordinary pictures came out 22 % finer than the
+    /// source-change model's against the boosted one's step, and the encode
+    /// took 15 % more instructions.
     pub(super) fn learned_level_step(
         &self,
         budget: f64,
@@ -96,10 +105,27 @@ impl LevelEngine {
         layer: LayerPosition,
         distance: u64,
         block_ratio: f64,
-    ) -> (f64, u32) {
-        let cycle = self.cycle_solve(strength, layer, distance);
-        let goal = cycle.slots.len() as f64 * budget.max(1.);
-        let total = |q: u32| -> f64 { cycle.terms(self, q).sum() };
+    ) -> f64 {
+        let model = &self.learned;
+        let slots = self.cycle_slots(strength, layer, distance);
+        let references = cycle_references(&self.cycle_layers(layer, distance, slots.len()));
+        let goal = slots.len() as f64 * budget.max(1.);
+        let margins: Vec<f64> = slots
+            .iter()
+            .map(|&(slot, _)| model.margin(slot - INTER_MODEL).exp())
+            .collect();
+        let total = |q: u32| -> f64 {
+            let step = self.sample_step(q);
+            slots
+                .iter()
+                .zip(&references)
+                .zip(&margins)
+                .map(|((&(slot, ratio), &reference), margin)| {
+                    let reference = step * slots[reference].1;
+                    margin * model.bits_referenced(slot - INTER_MODEL, step * ratio, reference)
+                })
+                .sum()
+        };
         let fits = |q: u32| total(q) <= goal;
         let (mut finest, mut coarsest) = (self.settings.min, self.settings.max);
         while finest < coarsest {
@@ -127,112 +153,7 @@ impl LevelEngine {
             .filter(|&finer| finer >= self.settings.min)
             .filter(|&finer| total(finer) * total(q) < goal * goal);
         let q = nearer.unwrap_or(q);
-        (self.steps[q as usize] * block_ratio, q)
-    }
-
-    /// The cycle solve's forecast bits at table quantizer `q`, summed by
-    /// cadence role, and the planned picture's own term (at its place in
-    /// the cycle, however the solve priced it): the rate log's record of a
-    /// section's opening plan.
-    pub(super) fn cycle_forecasts(
-        &self,
-        strength: f64,
-        layer: LayerPosition,
-        distance: u64,
-        q: u32,
-    ) -> ([f64; CadenceRole::COUNT], f64) {
-        let cycle = self.cycle_solve(strength, layer, distance);
-        let position = self.cycle_position(layer, distance);
-        let mut roles = [0.; CadenceRole::COUNT];
-        let mut picture = 0.;
-        for (n, (&(slot, _), term)) in cycle.slots.iter().zip(cycle.terms(self, q)).enumerate() {
-            roles[slot - INTER_MODEL] += term;
-            if n == position {
-                picture = term;
-            }
-        }
-        (roles, picture)
-    }
-
-    /// The pictures of the cycle holding the inter picture `distance`
-    /// pictures after the key at `layer`, as the solve prices them.
-    ///
-    /// The first picture of a structure switch (`section.rs`) is priced
-    /// against its actual reference (the learned model's own row,
-    /// [`PICTURE`]): the entry state, e.g. a T2 leaf of the old structure,
-    /// where the steady state of the cycle would assume a reference at the
-    /// candidate level the stream has not coded (after L1T3, a flat picture
-    /// referenced a T2 leaf at QP 30 while the steady state priced it
-    /// against one at its own level: forecast 231 kbit against a 65 kbit
-    /// target, coded 147 kbit; run100 logs, H.264 veryfast, 2026-12-11).
-    /// Every other picture keeps the steady state: priced against its
-    /// actual reference at every picture, the picture after a starved key
-    /// was planned coarser, as refining the coarse key costs more, and the
-    /// static half recovered later (`static_recovery`: AV1 layered 40.67
-    /// against 39.92 dB without the reuse term at frame 20, where the gain
-    /// must pass 1 dB; VVC 0.95 dB short of the steady stream at frames
-    /// 17-19). The other pictures of the cycle are priced
-    /// against their own references in it at the candidate level
-    /// ([`cycle_references`]), not against the planned picture's: with the
-    /// planned picture's, a cycle planned from the picture after the
-    /// boosted one read every role as referencing a fine step, and one
-    /// planned from the boosted picture every role as referencing a coarse
-    /// one, so the level swung with the picture being planned (AV1 medium
-    /// `pool_in_to_tree_pristine` 730k: up to 20 levels finer through the
-    /// cycle), the ordinary pictures came out 22 % finer than the
-    /// source-change model's, and the encode took 15 % more instructions.
-    /// Without a known reference (none coded under this controller) the
-    /// planned picture is priced as the others.
-    fn cycle_solve(&self, strength: f64, layer: LayerPosition, distance: u64) -> CycleSolve {
-        let model = &self.learned;
-        let slots = self.cycle_slots(strength, layer, distance);
-        let references = cycle_references(&self.cycle_layers(layer, distance, slots.len()));
-        let current = (self.section.at_switch() && model.has_reference())
-            .then(|| self.cycle_position(layer, distance))
-            .filter(|&position| position < slots.len());
-        let margins = slots
-            .iter()
-            .enumerate()
-            .map(|(n, &(slot, _))| {
-                let row = if current == Some(n) {
-                    PICTURE
-                } else {
-                    slot - INTER_MODEL
-                };
-                model.margin(row).det_exp()
-            })
-            .collect();
-        CycleSolve {
-            slots,
-            references,
-            margins,
-            current,
-        }
-    }
-
-    /// The planned picture's place in the cycle [`Self::cycle_slots`] lists.
-    fn cycle_position(&self, layer: LayerPosition, distance: u64) -> usize {
-        let cadence_cycle = || {
-            let start = *self.cadence.cycle(distance).start();
-            usize::try_from(distance - start).unwrap_or(usize::MAX)
-        };
-        if layer.is_flat() {
-            if self.cadence.is_flat() {
-                0
-            } else {
-                cadence_cycle()
-            }
-        } else if self.ladder.base_cadence() == 0. || self.cadence.is_flat() {
-            usize::from(layer.position)
-        } else {
-            cadence_cycle()
-        }
-    }
-
-    /// Whether inter picture `distance` pictures after the key at `layer`
-    /// starts its cycle (a section boundary may fall there).
-    pub(super) fn starts_cycle(&self, layer: LayerPosition, distance: u64) -> bool {
-        distance == 0 || self.cycle_position(layer, distance) == 0
+        self.steps[q as usize] * block_ratio
     }
 
     /// Quantizer `q`'s step in sample levels (what the learned size model
@@ -319,31 +240,6 @@ impl LevelEngine {
                     .collect()
             }
         }
-    }
-
-    /// QP offset from the inter level to the step that gives the cycle
-    /// holding the inter picture `distance` pictures after the key at
-    /// `layer` and cadence `strength` the bits its pictures' offsets give
-    /// ([`Self::cycle_slots`]: the layer ladder's, a flat cadence's and the
-    /// base layer's cadence share alike), bits scaling as
-    /// `step^-RATE_EXPONENT` (`block_terms/price.rs`, each picture weighted
-    /// alike). The level a structure settles at is anchored differently in
-    /// each (T0 for a layered one, the middle pictures for a flat cadence),
-    /// so the level is carried across a change of structure at this
-    /// offset's step, an unchanged cycle spend (`frame_plan.rs`
-    /// `carried_level`). Measured over the eight inputs after a switch
-    /// against the destination's fixed encode (`rc_stress`, 280 encodes,
-    /// 2026-12-11): carried at the ladder's mean QP, which leaves the base
-    /// layer's cadence share out, entering L1T3 with a base cadence spent
-    /// 1.40x and leaving it for flat depth 2 0.59x; at the mean QP of every
-    /// offset 1.27x and 0.64x, and flat to flat depth 2 1.17x (1.12x
-    /// uncarried), as the boosted base's bits outweigh its QP share.
-    pub(super) fn anchor_offset(&self, strength: f64, layer: LayerPosition, distance: u64) -> f64 {
-        let slots = self.cycle_slots(strength, layer, distance);
-        let offsets = slots
-            .iter()
-            .map(|&(_, ratio)| (1., QP_UNITS_PER_OCTAVE * ratio.det_log2()));
-        effective_block_offset(slots.len() as f64, offsets)
     }
 
     /// The inter level quantizer of the latest inter frame (`None` before
@@ -464,6 +360,26 @@ impl LevelEngine {
             return 0.;
         }
         self.ladder.base_cadence() * self.cadence_offset(layer, index, strength)
+    }
+
+    /// QP offset from the inter level to the mean step of the mini-GOP
+    /// holding `layer`, the level a key is planned against (`key_step`). A
+    /// flat cadence's level is its middle frames' quantizer (base finer,
+    /// leaves coarser: 0 here), but the layer ladder anchors the level at
+    /// T0, its finest frame, so a key held to that level was planned like a
+    /// T0 frame instead of like its inter frames. AV1 Veryfast with fixed
+    /// L1T3 (`pool_crowd_mot_mot17_04`, 97 kbit/s, keys every 2 s): keys at
+    /// qindex 180 against 203 unlayered, 1.8x the bytes, 2.8 dB above the P
+    /// frames before them; planned against the mean (`rate.key_level_mean`
+    /// 1), qindex 216 and 0.64 dB. L1T3 at the CBR ladder (0.35 / 0.7) puts
+    /// the mean 6 QP above T0.
+    pub(super) fn level_mean_offset(&self, layer: LayerPosition) -> f64 {
+        if layer.is_flat() {
+            return 0.;
+        }
+        let cycle = layer.cycle();
+        let sum: f64 = cycle.iter().map(|&p| self.ladder_offset(p)).sum();
+        sum / cycle.len() as f64
     }
 
     /// The QP offset inter frame `index` at `layer` gets from the inter
@@ -658,41 +574,6 @@ impl LevelEngine {
             level = level.clamp(lo, anchor.max.clamp(lo, max));
         }
         (level, capped)
-    }
-}
-
-/// A cycle as the level solve prices it ([`LevelEngine::cycle_solve`]).
-struct CycleSolve {
-    /// Each picture's model slot and step ratio to the level.
-    slots: Vec<(usize, f64)>,
-    /// Each picture's reference in the cycle.
-    references: Vec<usize>,
-    /// Each picture's forecast margin, as a factor.
-    margins: Vec<f64>,
-    /// The planned picture's place, where it is priced against its actual
-    /// reference.
-    current: Option<usize>,
-}
-
-impl CycleSolve {
-    /// Each picture's forecast bits, with its margin, at table quantizer `q`.
-    fn terms<'a>(&'a self, engine: &'a LevelEngine, q: u32) -> impl Iterator<Item = f64> + 'a {
-        let model = &engine.learned;
-        let step = engine.sample_step(q);
-        self.slots
-            .iter()
-            .zip(&self.references)
-            .zip(&self.margins)
-            .enumerate()
-            .map(move |(n, ((&(slot, ratio), &reference), margin))| {
-                let bits = if self.current == Some(n) {
-                    model.bits(PICTURE, step * ratio)
-                } else {
-                    let reference = step * self.slots[reference].1;
-                    model.bits_referenced(slot - INTER_MODEL, step * ratio, reference)
-                };
-                margin * bits
-            })
     }
 }
 

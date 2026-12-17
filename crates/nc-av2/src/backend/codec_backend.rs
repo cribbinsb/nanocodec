@@ -3,9 +3,9 @@
 //! the block coder and the backend's own helpers.
 
 use super::{
-    Av2Backend, DEFAULT_PARAMS, FRAME_PARAMS, KeySignalling, MAX_DIMENSION, MAX_QINDEX,
-    MAX_SUPERBLOCKS, MIN_BLOCK_LOG2, RATE_MODEL, SMOOTH_CANDIDATE, SUPERBLOCK_LOG2, cfl_search,
-    frame_qm_levels, inter_mode_bits, layering, reference_lists, to_av2, to_engine,
+    Av2Backend, DEFAULT_PARAMS, KeySignalling, MAX_DIMENSION, MAX_QINDEX, MAX_SUPERBLOCKS,
+    MIN_BLOCK_LOG2, RATE_MODEL, SMOOTH_CANDIDATE, SUPERBLOCK_LOG2, cfl_search, frame_qm_levels,
+    inter_mode_bits, layering, reference_lists, to_av2, to_engine,
 };
 use crate::backend::ToolParams;
 use crate::block_coder::{
@@ -32,9 +32,9 @@ use nc_encoder::{
 use std::rc::Rc;
 
 impl CodecBackend for Av2Backend {
-    const CONTEXT_CHAIN: nc_encoder::Support = nc_encoder::Support::Unsupported(
-        "not implemented: AV2 loads CDFs from primary_ref_frame as AV1 does, so the same mechanism would apply (docs/handoff/context-chain.md)",
-    );
+    /// Not wired yet: AV2 loads CDFs from `primary_ref_frame` as AV1 does (the same mechanism
+    /// would apply; docs/handoff/context-chain.md).
+    const CONTEXT_CHAIN: bool = false;
     // AV2 here codes one spatial layer.
     fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {
         0
@@ -61,19 +61,15 @@ impl CodecBackend for Av2Backend {
 
     // Answers that are this codec's syntax facts (no trait defaults:
     // codec-hook-inventory-2026-12-04.md).
+    /// No parameter of [`Self::FRAME_PARAM_SPECS`] is fixed for the stream: AV2 frame headers carry every per-frame choice.
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[];
     /// AV2 vector differences code the engine's whole range.
     const VECTOR_REACH: usize = nc_encoder::ENGINE_VECTOR_REACH;
     /// Any offset per superblock (`delta_q`).
     const BLOCK_QP_OFFSETS: usize = usize::MAX;
-    /// Any offset is coded as asked (`delta_q`, `delta_q_res` 1) in a frame
-    /// that codes deltas; a frame without them codes every block at its
-    /// qindex.
+    /// Any offset is coded as asked (`delta_q`).
     fn block_qp_offset(&mut self, requested: i16) -> i16 {
-        if self.frame_delta_q().is_some() {
-            requested
-        } else {
-            0
-        }
+        requested
     }
     /// Intra refresh is not provided (`INTRA_REFRESH` false), so the reach is not read.
     fn loop_filter_reach(&self) -> usize {
@@ -121,7 +117,10 @@ impl CodecBackend for Av2Backend {
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[ToolParams::SPECS];
 
-    const FRAME_PARAMS: &'static [&'static str] = FRAME_PARAMS;
+    /// Every `av2.*` setting is read when a frame begins (the block coder,
+    /// filters and quantizer offsets are built from `self.params` there),
+    /// so each may take a non-base frame value (`nonbase.av2.<name>`).
+    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[ToolParams::SPECS];
 
     /// `begin_frame` builds a fresh block coder from the plan (CDFs come
     /// only from the primary reference's saved context, which a recode
@@ -132,11 +131,6 @@ impl CodecBackend for Av2Backend {
     // primary reference saved, which a lost frame changes, until a key
     // (measured: avmdec decodes nothing after a dropped frame).
     const INTRA_REFRESH: bool = false;
-
-    /// Not read: no intra refresh (`INTRA_REFRESH` false).
-    fn intra_refresh_can_start(&self) -> bool {
-        true
-    }
 
     /// Superblock quantizer deltas (`delta_q`, [`crate::delta_q`]): one
     /// qindex per 64x64 superblock, set by its first block.
@@ -252,13 +246,8 @@ impl CodecBackend for Av2Backend {
             layering(config),
             reference_lists(&params),
             packet::SequenceTools {
-                // Sequence flags gating per-frame tools follow every frame's value.
-                parity_hiding: nc_encoder::on_in_any_frame(
-                    &config.params,
-                    "av2.parity_hiding",
-                    params.parity_hiding,
-                ),
-                tcq: nc_encoder::on_in_any_frame(&config.params, "av2.tcq", params.tcq),
+                parity_hiding: params.parity_hiding >= 0.5,
+                tcq: params.tcq >= 0.5,
                 ccso: params.ccso >= 0.5,
                 chroma_from_luma: params.cfl >= 0.5,
             },
@@ -282,12 +271,9 @@ impl CodecBackend for Av2Backend {
             order_hint: 0,
             display_order: 0,
             slot_display_orders: [0; REFERENCE_SLOTS as usize],
-            // Every stream that keeps a picture in the long-term slot (a
-            // second reference or a long-term reference, flat or beside
-            // temporal layers): after a key AV2 holds the key in its first
-            // slot only, so a long-term reference naming the engine's slot
-            // directly found it empty (recovery from the key frame).
-            physical: nc_encoder::uses_long_term_slot(&config.params)
+            // The second reference's slots, for `refs.second` and for the
+            // unified plan alike, flat or beside temporal layers.
+            physical: nc_encoder::second_reference_enabled(&config.params)
                 .then_some(PhysicalSlots::AFTER_KEY),
             qindex: 0,
             quant_deltas: QuantDeltas::NONE,
@@ -324,7 +310,6 @@ impl CodecBackend for Av2Backend {
             sequence,
             references: FrameReferences::FLAT,
             block_qp: false,
-            frame_block_qp: false,
         })
     }
 
@@ -720,7 +705,6 @@ impl CodecBackend for Av2Backend {
         self.key = plan.frame_type == FrameType::Key;
         self.references = plan.references;
         self.qindex = self.frame_qindex(plan);
-        self.frame_block_qp = plan.block_qp;
         self.lambda_scale = plan.lambda_scale;
         self.quant_deltas = self.frame_quant_deltas();
         self.frame_filter = self.choose_frame_filter();
@@ -820,7 +804,7 @@ impl CodecBackend for Av2Backend {
 
     /// Node trials (`block_coder/node_trial.rs`) for the RD partition
     /// search (`planner.rd_split`).
-    const NODE_TRIALS: nc_encoder::Support = nc_encoder::Support::Provided;
+    const NODE_TRIALS: bool = true;
 
     fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
         self.coder()
@@ -943,8 +927,7 @@ impl CodecBackend for Av2Backend {
     /// choice (`cdef::CdefChoice`) and measures nothing; unread and without
     /// CCSO it runs no filter at all.
     fn filter_frame(&mut self, source: &mut nc_common::SourceFetch<'_>, recon: &mut Picture) {
-        // CCSO filters skipped blocks too: a repeat frame takes none.
-        let ccso = self.sequence.ccso && self.qindex != 0 && self.filter_effort.sample_filters;
+        let ccso = self.sequence.ccso && self.qindex != 0;
         let cdef = self.params.cdef >= 0.5;
         let measures_ratio = self.measures_chroma_error_ratio();
         let unread = !self.picture_use.read && !measures_ratio;

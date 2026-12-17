@@ -64,7 +64,7 @@ pub const ENGINE_VECTOR_REACH: usize =
 /// QP scale: the step doubles every 6 QP (H.264 §8.5.12.1).
 #[must_use]
 pub fn qp_quantizer_step(qp: u32) -> f64 {
-    nc_common::detmath::DetMath::det_powf(2f64, f64::from(qp) / 6.)
+    2f64.powf(f64::from(qp) / 6.)
 }
 
 /// The answer of [`CodecBackend::filter_superblock_row`] in a backend whose
@@ -222,7 +222,7 @@ impl KeptLeaf {
     /// vector, before the loop filters: predicted from it alone at the
     /// zero vector, no luma residual. The one derivation of "a zero-vector
     /// copy" the engine's readers take (the static evidence's neighbours,
-    /// the reuse term's clean cells and the label dump).
+    /// and the reuse term once it moves off `copied_reference`).
     #[must_use]
     pub fn zero_copy(&self) -> bool {
         matches!(self.inter, Some(KeptInter { primary: true, mv }) if mv == Mv::ZERO)
@@ -330,11 +330,15 @@ pub trait CodecBackend {
     /// [`CodecBackend::new`]). Validated by the engine together with its own.
     const PARAM_SPECS: &'static [&'static [crate::ParamSpec]];
 
-    /// The parameters re-read per frame ([`CodecBackend::set_frame_params`]), each in full:
-    /// only these take `nonbase.`/`key.` values (`frame_role.rs`). An allowlist, so sequence
-    /// syntax never varies per frame (a denylist let AV1 `keyframe_filter_intra` and AV2 `cfl`
-    /// do so). A sequence-gated tool is listed only if its flag uses [`crate::on_in_any_frame`].
-    const FRAME_PARAMS: &'static [&'static str];
+    /// The groups of [`CodecBackend::PARAM_SPECS`] this backend re-reads per
+    /// frame in [`CodecBackend::set_frame_params`]: only these may take a
+    /// non-base frame value (`nonbase.<name>`, `frame_role.rs`).
+    const FRAME_PARAM_SPECS: &'static [&'static [crate::ParamSpec]];
+
+    /// Parameters of the [`CodecBackend::FRAME_PARAM_SPECS`] groups that
+    /// stay fixed for the stream (parameter-set syntax, state built once):
+    /// they may not take a non-base frame value.
+    const STREAM_FIXED_PARAMS: &'static [&'static str];
 
     /// Parameters of [`CodecBackend::PARAM_SPECS`] (or engine groups the
     /// backend reads, such as `quant.trellis`) that this backend reads per
@@ -366,9 +370,8 @@ pub trait CodecBackend {
     const SECOND_REFERENCE_WITH_LAYERS: bool = false;
 
     /// Whether frames may load and save their entropy context in slots
-    /// beside their references ([`crate::ContextLink`], `context_chain.rs`);
-    /// required. `layers.context_chain` is refused without it.
-    const CONTEXT_CHAIN: Support;
+    /// beside their references ([`crate::ContextLink`], `context_chain.rs`); required.
+    const CONTEXT_CHAIN: bool;
 
     /// Farthest back, in frames, the second reference may lie: what the
     /// backend's reference syntax can name. [`POC_SECOND_REFERENCE_REACH`] suits picture-order
@@ -619,12 +622,11 @@ pub trait CodecBackend {
     /// refresh otherwise (`Encoder::set_intra_refresh`).
     const INTRA_REFRESH: bool;
 
-    /// Whether a sweep can start now (else `Encoder::set_intra_refresh` refuses): VVC's GDR
-    /// pictures need the SPS flag of a stream created with refresh; AV1 frame ids block it.
-    fn intra_refresh_can_start(&self) -> bool;
-
-    /// Re-read the [`CodecBackend::FRAME_PARAMS`] from `params` for the next frame, before
-    /// [`CodecBackend::begin_frame`]: every frame, when some parameter has a frame value.
+    /// Re-read the [`CodecBackend::FRAME_PARAM_SPECS`] groups from `params`
+    /// for the next frame, before [`CodecBackend::begin_frame`]. The engine
+    /// calls it on every frame, and only when a preset gives some parameter
+    /// a non-base frame value (`frame_role.rs`), so backends without such
+    /// groups do nothing.
     fn set_frame_params(&mut self, params: &crate::ParamOverrides);
 
     /// The settings of this frame's light superblocks: every override of
@@ -1080,10 +1082,11 @@ pub trait CodecBackend {
         self.skip_vector(block, 0)
     }
 
-    /// Whether the codec implements node trials ([`CodecBackend::begin_node_trial`]
-    /// and the calls after it), which the RD partition searches need
-    /// (`planner.rd_split`, `planner.key_rd_split`: refused without). Required.
-    const NODE_TRIALS: Support;
+    /// Whether the codec implements node trials
+    /// ([`CodecBackend::begin_node_trial`] and the calls after it), which
+    /// the RD partition search (`planner.rd_split`) needs. Without them the
+    /// planned partition is coded.
+    const NODE_TRIALS: bool = false;
 
     /// Start a partition trial of inter-frame `node` (inside the picture;
     /// `rd_split.rs`): note the coded state that coding the node's
@@ -1093,7 +1096,7 @@ pub trait CodecBackend {
     /// Called only where [`CodecBackend::NODE_TRIALS`].
     fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
         let _ = (node, recon);
-        unreachable_hook("begin_node_trial", Self::NODE_TRIALS)
+        unreachable!("NODE_TRIALS is false");
     }
 
     /// Start a node trial that is only priced and ended, never undone or
@@ -1230,6 +1233,21 @@ pub trait CodecBackend {
     fn coded_zero_copy(&self, unit: &Block) -> bool {
         let _ = unit;
         unreachable_hook("coded_zero_copy", Self::CODED_COPIES)
+    }
+
+    /// Whether the [`CodecBackend::encode_block`] just made of inter `block`
+    /// left its luma an exact copy of the primary reference at the zero
+    /// vector (zero motion, no luma residual), before the loop filters. The
+    /// engine's reuse term then keeps the block's measured error instead
+    /// of measuring it again (`reuse.rs`). The default reports no copies,
+    /// which is always correct, only slower. Interim: a second notion
+    /// beside [`CodecBackend::kept_leaf`]'s [`KeptLeaf::zero_copy`]; the
+    /// reuse term moves onto that (stream-changing on VP9, VVC and AV2, to
+    /// be measured) and this is then deleted
+    /// (docs/handoff/static-detect.md, "Kept leaves").
+    fn copied_reference(&self, block: &Block) -> bool {
+        let _ = block;
+        false
     }
 
     /// The frame quantizer's inter dead zones `[luma, chroma]`: the largest
@@ -1431,7 +1449,7 @@ pub trait CodecBackend {
     /// What the backend chose for itself in coding a leaf (transform size,
     /// interpolation filter, intra modes, ...): recorded after each leaf
     /// and handed back when a re-code replays the leaf
-    /// (`decision_replay.rs`). `()` for a backend
+    /// (`decision_replay.rs`, `rate.recode_replay`). `()` for a backend
     /// that searches nothing it could keep.
     type LeafChoices: Copy + std::fmt::Debug + PartialEq;
 

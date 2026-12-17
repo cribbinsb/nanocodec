@@ -6,10 +6,11 @@
 //! the whole budget; a spatially scalable stream has one per spatial layer,
 //! each with its own level and model.
 
+use super::concentration::DefaultConcentration;
+use super::flat_price::FlatPrice;
 use super::learned_inputs::{picture_facts, picture_inputs, role_inputs};
 use super::propagation::{DefaultPropagation, Opens, Place};
 use super::reuse::{DefaultReuse, PlanInputs};
-use super::structure_features::EnteringState;
 use crate::layer::LayerPosition;
 use crate::qp_cadence::{MotionHint, nearest_quantizer};
 use crate::rate_control::api::{
@@ -20,18 +21,49 @@ use crate::rate_control::api::{
 use crate::rate_control::block_terms::first_key::{FirstKeyRefinement, RefineCell};
 use crate::rate_control::block_terms::pool::pool_squares;
 use crate::rate_control::block_terms::price::effective_block_offset;
+use crate::rate_control::rtc::PacketForecast;
 use crate::rate_control::{Complexity, ForcedQuantizer, LayerShare, LevelEngine};
 
 /// Static-block share from which a coded input counts as a duplicate of its
 /// reference (`Encoder::plan_rate`'s `DUPLICATE_STATIC_SHARE`).
 const DUPLICATE_STATIC_SHARE: f64 = 0.95;
 
-/// Luma samples of an 8x8 cell (`aq.rs` `CELL_SAMPLES`).
+/// Luma samples of an 8x8 cell, and the variance floor that keeps flat
+/// cells from dominating the log mean (`aq.rs` `CELL_SAMPLES`,
+/// `MIN_VARIANCE`).
 const CELL_SAMPLES: f64 = 64.;
+const MIN_VARIANCE: f64 = 1.;
 /// The least motion-compensated SAD per sample an inter picture's hint
 /// (the rate log's `temporal_hint`) takes: a static picture's SAD is about
 /// 0, and a hundredth of a level keeps the hint a positive measure.
 const MIN_MC_SAD_PER_SAMPLE: f64 = 0.01;
+
+/// The encoder's variance AQ (`rate.aq_strength`, `aq.rs`), planned by the
+/// port as its block map: each cell `strength` QP units per octave of
+/// variance from the picture's log mean, within `max_offset`. The encoder
+/// pools the map onto the codec's quantizer squares as it pools its own.
+/// Differences from the encoder's term: each cell is clamped before
+/// pooling (the encoder clamps the pooled value), and the offsets are not
+/// rounded to the few a segment codec codes (VP9: its own projection
+/// does that); every picture with an analysis is mapped (the encoder's
+/// planner skips a picture without a still map, the first key).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VarianceAq {
+    /// `rate.aq_strength`, QP units per octave of variance.
+    pub strength: f64,
+    /// `rate.aq_max_offset`, QP units.
+    pub max_offset: f64,
+}
+
+impl VarianceAq {
+    /// The term of `params`, or `None` when it is off.
+    pub(crate) fn of(params: &crate::params::RateParams) -> Option<Self> {
+        (params.aq_strength > 0.).then(|| Self {
+            strength: f64::from(params.aq_strength),
+            max_offset: f64::from(params.aq_max_offset),
+        })
+    }
+}
 
 /// Which of the port's buffers holds the picture's map.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,7 +71,7 @@ pub(super) enum MapSource {
     /// The picture in hand has no map.
     #[default]
     None,
-    /// The port's offsets (propagation, and the
+    /// The port's offsets (variance, propagation, concentration, and the
     /// reuse term added to them).
     Offsets,
     /// The first-key refinement's composed map.
@@ -93,10 +125,14 @@ impl LentMap {
 )]
 pub(crate) struct Layer {
     pub(super) rc: LevelEngine,
+    pub(super) packet_forecast: Option<PacketForecast>,
+    flat_price: Option<FlatPrice>,
     unrefined_step: Option<f64>,
     max_signalled_step: f64,
-    /// The composed map, QP units per cell (empty where no term composes
-    /// one), and the picture's map the decision borrows.
+    /// The variance AQ the port maps (`None`: off).
+    variance: Option<VarianceAq>,
+    /// The variance map, QP units per cell (empty without the term), and
+    /// the picture's map the decision borrows.
     pub(super) offsets: Vec<f64>,
     pub(super) map: LentMap,
     /// The frame index of the picture being computed (its id,
@@ -145,6 +181,8 @@ pub(crate) struct Layer {
     /// the map it composes.
     propagation: Option<DefaultPropagation>,
     term_scratch: Vec<f64>,
+    /// Base-MC concentration and key AQ (`None`: both off).
+    pub(super) concentration: Option<DefaultConcentration>,
     /// Whether the kept coding's realised offsets are the model's: the
     /// picture has a map and does not hold its still cells. A picture
     /// holding them (`rate.prekey_quiet`, `StillPlan::without_offsets`,
@@ -173,9 +211,34 @@ pub(crate) struct Layer {
 struct InitialTerms {
     reuse: Option<DefaultReuse>,
     propagation: Option<DefaultPropagation>,
+    concentration: Option<DefaultConcentration>,
 }
 
 impl Layer {
+    /// Price packets from observed codings. In a fixed three-layer stream,
+    /// halve the default log-step spacing to reduce the quality pulse between
+    /// a base picture and its neighbours. Explicit layer ratios take priority.
+    pub(crate) fn enable_rtc_policy(&mut self, config: &crate::EncoderConfig, adaptive: bool) {
+        self.packet_forecast = Some(PacketForecast::default());
+        self.flat_price = Some(FlatPrice::default());
+        if config.temporal_layers == 3 && !adaptive {
+            let mut layers = crate::LayerParams::from_overrides(&config.params);
+            if config.params.get("layers.cbr_base_step_ratio").is_none() {
+                layers.cbr_base_step_ratio = layers.cbr_base_step_ratio.sqrt();
+            }
+            if config.params.get("layers.cbr_middle_step_ratio").is_none() {
+                layers.cbr_middle_step_ratio = layers.cbr_middle_step_ratio.sqrt();
+            }
+            self.rc.ladder = layers.rate_control_ladder(config.temporal_layers, adaptive);
+        }
+    }
+
+    pub(super) fn change_forecast_rate(&mut self) {
+        if let Some(model) = &mut self.packet_forecast {
+            model.reset_for_rate_change();
+        }
+    }
+
     /// The configured step range's top, `max_signalled_step`: the caller's
     /// coarsest quantizer, or without one the planning limit (lambda
     /// headroom past the codec's coarsest native quantizer).
@@ -193,19 +256,31 @@ impl Layer {
         };
         self.rc
             .set_max_signalled_step(max_signalled_step.min(native));
+        if let Some(model) = &mut self.flat_price {
+            *model = FlatPrice::default();
+        }
     }
 
-    /// The next input arrived: the last picture's unrefined step is spent.
-    pub(super) fn advance(&mut self) {
+    pub(super) fn advance_prices(&mut self, uncomputed: bool) {
         self.unrefined_step = None;
+        if let Some(model) = &mut self.flat_price {
+            if uncomputed {
+                *model = FlatPrice::default();
+            }
+            model.quote = None;
+        }
     }
 
     /// The layer driving `rc`, a controller built for the stream's settings,
-    pub(crate) fn new(rc: LevelEngine) -> Self {
+    /// planning `variance` AQ as its block map.
+    pub(crate) fn new(rc: LevelEngine, variance: Option<VarianceAq>) -> Self {
         Self {
             rc,
+            packet_forecast: None,
+            flat_price: None,
             unrefined_step: None,
             max_signalled_step: f64::INFINITY,
+            variance,
             offsets: Vec::new(),
             map: LentMap::default(),
             index: 0,
@@ -227,6 +302,7 @@ impl Layer {
             composed_cells: Vec::new(),
             propagation: None,
             term_scratch: Vec::new(),
+            concentration: None,
             reads_realised: false,
             spatial_pictures: None,
             initial: Box::default(),
@@ -260,6 +336,16 @@ impl Layer {
         self
     }
 
+    /// The layer with base-MC concentration `concentration`.
+    pub(crate) fn with_concentration(
+        mut self,
+        concentration: Option<DefaultConcentration>,
+    ) -> Self {
+        self.initial.concentration.clone_from(&concentration);
+        self.concentration = concentration;
+        self
+    }
+
     /// The layer with the layer propagation term `propagation`.
     pub(crate) fn with_propagation(mut self, propagation: Option<DefaultPropagation>) -> Self {
         self.initial.propagation.clone_from(&propagation);
@@ -272,6 +358,9 @@ impl Layer {
     /// next picture ([`Self::restart_terms`]).
     pub(super) fn picture_size_changed(&mut self) {
         self.resized = true;
+        if let Some(model) = &mut self.packet_forecast {
+            *model = PacketForecast::default();
+        }
     }
 
     /// Restart the block terms for a new picture size, before picture
@@ -294,6 +383,9 @@ impl Layer {
     pub(super) fn restart(&mut self, rc: LevelEngine) {
         self.rc = rc;
         self.resized = false;
+        if let Some(model) = &mut self.packet_forecast {
+            *model = PacketForecast::default();
+        }
         self.reuse.clone_from(&self.initial.reuse);
         self.restart_other_terms();
         if self.spatial_pictures.is_some() {
@@ -305,6 +397,7 @@ impl Layer {
     /// frame-end flags cleared, as a resized layer starts.
     fn restart_other_terms(&mut self) {
         self.propagation.clone_from(&self.initial.propagation);
+        self.concentration.clone_from(&self.initial.concentration);
         if self.first_key.is_some() {
             self.first_key = Some(FirstKeyRefinement::default());
         }
@@ -416,9 +509,8 @@ impl Layer {
     }
 
     /// Hand the learned size model the picture's pre-coding facts before
-    /// its plan, and the level engine its references (the rate log).
+    /// its plan.
     fn plan_size_model(&mut self, frame: &FrameParams<'_>, key: bool) {
-        self.rc.note_reference(frame.reference_step);
         if key {
             // The key's spatial hint per cell, as a sample sd (its `1 + sqrt`
             // of a cell's sum of squared deviations is 1 + 8 sd): a key's
@@ -437,10 +529,37 @@ impl Layer {
         }
     }
 
-    /// Start the picture's map empty: the block terms compose onto it.
-    fn clear_map(&mut self) {
+    /// Plan the variance map of a picture with `cells` (none without the
+    /// term), and its offset as the legacy model reads it
+    /// (`effective_block_offset`, weighted by the cells' expected bits).
+    fn plan_map(&mut self, cells: Option<&PictureCells<'_>>) -> f64 {
         self.offsets.clear();
         self.map.withdraw();
+        let (Some(aq), Some(cells)) = (self.variance, cells) else {
+            return 0.;
+        };
+        let n = cells.grid.len();
+        self.offsets.extend((0..n).map(|cell| {
+            let variance = f64::from(cells.cells.variance_sum(cell)) / CELL_SAMPLES;
+            variance.max(MIN_VARIANCE).log2()
+        }));
+        let mean = self.offsets.iter().sum::<f64>() / n.max(1) as f64;
+        for offset in &mut self.offsets {
+            *offset = (aq.strength * (*offset - mean)).clamp(-aq.max_offset, aq.max_offset);
+        }
+        self.map.lend(MapSource::Offsets, false);
+        let weight = |cell: usize| {
+            // A cell's expected bits (`aq.rs` `bit_weight`): its zero-vector
+            // SAD against the reference where it has one, else its variance.
+            let activity = cells
+                .cells
+                .zero_motion_sad(cell)
+                .map_or(cells.cells.variance_sum(cell), u32::from);
+            f64::from(1. + (activity as f32).sqrt())
+        };
+        let total: f64 = (0..n).map(weight).sum();
+        let offsets = &self.offsets;
+        effective_block_offset(total, (0..n).map(|cell| (weight(cell), offsets[cell])))
     }
 
     /// The block ratio a discarded coding is learnt and re-coded from
@@ -525,12 +644,12 @@ impl Layer {
 
     /// The decision to code at planned quantizer `q`, with the room before
     /// the controller's re-code, its target and forecast, and the map.
-    fn code(&self, q: u32, intent: CodingIntent) -> Decision<'_> {
+    fn code(&self, q: u32, intent: CodingIntent, price: Option<f64>) -> Decision<'_> {
         let room = self.rc.recode_room();
         Decision::Code(CodeDecision {
             max_bits: room.is_finite().then(|| room.max(0.)),
             target_bits: Some(self.rc.last_budget.max(0.)),
-            forecast_bits: Some(self.rc.last_predicted.max(0.)),
+            forecast_bits: Some(price.unwrap_or(self.rc.last_predicted).max(0.)),
             block_offsets: self.lent_map(),
             record_leaves: self.records_leaves(),
             picture_mse: self.wanted_distortion,
@@ -637,7 +756,7 @@ impl Layer {
     }
 
     /// The picture's map where layer propagation has offsets on it: the
-    /// reuse offsets and the term's, composed as the
+    /// variance map, the reuse offsets and the term's, composed as the
     /// encoder's block planner composes them (`BlockAq::plan`), and its
     /// effect on the level (none on a picture holding its still cells);
     /// `None` where the term has none.
@@ -646,7 +765,8 @@ impl Layer {
             return None;
         };
         let reuse = self.reuse.as_ref().map_or(&[][..], DefaultReuse::offsets);
-        // The term and the reuse offsets are pooled on the codec's squares.
+        // The term and the reuse offsets are pooled on the codec's squares;
+        // the variance map under them is not.
         let pooled = self.map.pooled();
         if !term.compose(cells, reuse, (&mut self.offsets, &mut self.term_scratch)) {
             return None;
@@ -705,8 +825,8 @@ impl Layer {
     }
 
     /// The refining picture's map: the offsets planned so far, as the
-    /// encoder's planner holds them (propagation's composed map, or the
-    /// reuse offsets pooled on the codec's squares), plus the first-key term's
+    /// encoder's planner holds them (the variance map, or the reuse
+    /// offsets pooled on the codec's squares), plus the first-key term's
     /// centred map.
     fn compose_refinement(&mut self, cols: usize, unit_log2: u8) {
         let Some(term) = self.first_key.as_ref() else {
@@ -753,17 +873,26 @@ impl Layer {
     /// effect on the level: pooled on the
     /// codec's squares (`block_terms/pool.rs`), weighed by the planner's
     /// weights against its whole weight; none on a picture holding its
-    /// still cells.
-    fn add_reuse(&mut self, cells: Option<&PictureCells<'_>>) -> f64 {
+    /// still cells. With variance AQ on as well, `variance_hint` (the
+    /// variance term's reading) over the summed map instead.
+    fn add_reuse(&mut self, cells: Option<&PictureCells<'_>>, variance_hint: f64) -> f64 {
         let (Some(reuse), Some(cells)) = (self.reuse.as_ref(), cells) else {
-            return 0.;
+            return variance_hint;
         };
         let planned = reuse.offsets();
         if planned.is_empty() {
-            return 0.;
+            return variance_hint;
         }
         let holds = reuse.holds();
+        let variance = !self.offsets.is_empty();
         reuse.offset_cells(&mut self.nonzero);
+        if variance {
+            for (offset, &add) in self.offsets.iter_mut().zip(planned) {
+                *offset += add;
+            }
+            self.map.lend(MapSource::Offsets, false);
+            return if holds { 0. } else { variance_hint };
+        }
         self.map.lend(MapSource::Reuse, false);
         if holds {
             return 0.;
@@ -817,6 +946,15 @@ impl Layer {
     /// The decision on picture `frame`, which may spend `share` of the
     /// stream's budget.
     pub(super) fn compute(&mut self, frame: &FrameParams<'_>, share: &LayerShare) -> Decision<'_> {
+        if let Some(model) = &mut self.packet_forecast {
+            if frame.scene_change {
+                *model = PacketForecast::default();
+            }
+            model.begin_picture();
+            if frame.kind == FrameKind::Key {
+                model.plan_key(frame.ids.picture, frame.key_cause);
+            }
+        }
         // A spatial layer indexes its own pictures (its count of them); a
         // single-layer stream, by the picture's id.
         self.index = match self.spatial_pictures.as_mut() {
@@ -842,6 +980,9 @@ impl Layer {
             .then(|| self.rc.layered_cadence_base(position, self.index))
             .flatten();
         if frame.droppable && self.rc.should_drop(frame.protected_after) {
+            if let Some(shadow) = &mut self.flat_price {
+                *shadow = FlatPrice::default();
+            }
             self.rc.drop_frame();
             return Decision::Drop;
         }
@@ -865,11 +1006,15 @@ impl Layer {
         self.plan_propagation(frame, position, &hint);
         // Set before each picture's plan, which reads it.
         self.rc.set_cadence_depth(frame.inheritance_strength);
-        self.clear_map();
+        let previous_was_key = self.rc.last_key;
+        let variance_hint = self.plan_map(frame.blocks.as_ref());
         hint.block_qp_offset = match self.add_propagation(frame.blocks.as_ref()) {
             Some(offset) => offset,
-            None => self.add_reuse(frame.blocks.as_ref()),
+            None => self.add_reuse(frame.blocks.as_ref(), variance_hint),
         };
+        if let Some(offset) = self.concentrate(frame, &hint) {
+            hint.block_qp_offset = offset;
+        }
         self.reads_realised =
             self.map.lent() && !self.reuse.as_ref().is_some_and(DefaultReuse::holds);
         self.cap_refinement(frame);
@@ -899,11 +1044,61 @@ impl Layer {
             CodingIntent::Ordinary
         };
         self.list_map();
-        self.code(q, intent)
+        let price = self.rtc_price(
+            frame,
+            q,
+            previous_was_key,
+            refined.is_some(),
+            intent,
+            position,
+        );
+        let (q, price) = self.fit_ordinary_inter(frame, q, refined.is_some(), intent, price);
+        self.code(q, intent, price)
+    }
+
+    fn fit_ordinary_inter(
+        &mut self,
+        frame: &FrameParams<'_>,
+        q: u32,
+        refined: bool,
+        intent: CodingIntent,
+        price: Option<f64>,
+    ) -> (u32, Option<f64>) {
+        let Some(model) = &self.packet_forecast else {
+            return (q, price);
+        };
+        if frame.kind == FrameKind::Key
+            || self.passes_place
+            || frame.scene_change
+            || frame.forced.is_some()
+            || refined
+            || intent != CodingIntent::Ordinary
+        {
+            return (q, price);
+        }
+        let measured = model.used()
+            || self
+                .flat_price
+                .as_ref()
+                .is_some_and(|model| model.quote.is_some());
+        let reference_static_share = if frame.referenced {
+            f64::from(frame.complexity.low_motion_share().unwrap_or(0.)).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let fitted = self.rc.fit_inter_packet(
+            price.filter(|_| measured),
+            PacketForecast::inter_elasticity(),
+            reference_static_share,
+        );
+        (self.rc.current, fitted.or(price))
     }
 
     /// Carry the reference and advance the cadence on a coded repeat.
     fn code_repeat(&mut self, frame: &FrameParams<'_>, position: LayerPosition) -> Decision<'_> {
+        if let Some(shadow) = &mut self.flat_price {
+            *shadow = FlatPrice::default();
+        }
         self.map.withdraw();
         self.reads_realised = false;
         if let Some(reuse) = self
@@ -925,6 +1120,86 @@ impl Layer {
         })
     }
 
+    /// Price the first coding from the hybrid's prior measurements.
+    fn rtc_price(
+        &mut self,
+        frame: &FrameParams<'_>,
+        q: u32,
+        previous_was_key: bool,
+        refined: bool,
+        intent: CodingIntent,
+        position: LayerPosition,
+    ) -> Option<f64> {
+        self.packet_forecast.as_ref()?;
+        let key = frame.kind == FrameKind::Key;
+        let eligible = !key && !self.passes_place && frame.forced.is_none() && !frame.scene_change;
+        let step = self.step_of(q);
+        let mapped = self.map.lent();
+        let price = if self.packet_forecast.is_some()
+            // Refinement can compose a map even without a backend tool override.
+            && !refined
+            && intent == CodingIntent::Ordinary
+            && eligible
+        {
+            self.packet_forecast
+                .as_mut()
+                .and_then(|model| {
+                    let learned =
+                        model.plan(frame, self.rc.pixels, step, self.rc.last_budget, mapped);
+                    if frame.temporal == 0 && !mapped {
+                        model.child_price(
+                            frame.ids.primary,
+                            self.rc.pixels,
+                            step,
+                            self.rc.last_predicted,
+                            learned,
+                        )
+                    } else {
+                        learned
+                    }
+                })
+                .or_else(|| {
+                    if !previous_was_key || mapped {
+                        return None;
+                    }
+                    self.packet_forecast.as_ref()?.opening_price(
+                        frame,
+                        self.rc.pixels,
+                        step,
+                        self.rc.last_predicted,
+                    )
+                })
+        } else if refined && mapped {
+            self.packet_forecast.as_mut().and_then(|model| {
+                model.refinement_price(
+                    frame.ids.picture,
+                    self.rc.pixels,
+                    step,
+                    self.rc.predicted_bits(q),
+                    self.rc.last_budget,
+                )
+            })
+        } else {
+            None
+        };
+        if self.flat_price.is_some() {
+            let drain = self.rc.channel_drain();
+            let place = frame.cadence.filter(|_| {
+                eligible
+                    && position.is_flat()
+                    && frame.temporal == 0
+                    && frame.spatial == 0
+                    && !refined
+                    && intent == CodingIntent::Ordinary
+            });
+            if let Some(shadow) = &mut self.flat_price {
+                shadow.plan(place, step, drain);
+            }
+        }
+        let base_price = self.flat_price.as_ref().and_then(|model| model.quote);
+        base_price.map(|(bits, _)| bits).or(price)
+    }
+
     /// A coding of the picture last decided: a trial's re-code, or the
     /// kept coding's charge.
     // With 32-bit pointers (wasm32) `Feedback` stays under the lint's
@@ -941,6 +1216,9 @@ impl Layer {
             // The level engine predicts its re-code at the size it aimed it
             // at (`recode_fill` of its room).
             Feedback::Trial(attempt) => {
+                if let Some(model) = &mut self.packet_forecast {
+                    model.trial(attempt);
+                }
                 self.rc
                     .observe_coding(attempt.step, attempt.effective_step, attempt.bits);
                 self.rc
@@ -956,6 +1234,15 @@ impl Layer {
                 })
             }
             Feedback::Kept(attempt, stats) => {
+                if let Some(shadow) = &mut self.flat_price {
+                    shadow.kept(attempt.bits, attempt.step * attempt.lambda_scale.sqrt());
+                }
+                if let Some(model) = &mut self.packet_forecast {
+                    if self.rc.last_key && !self.repeat {
+                        model.kept_key(attempt, self.rc.pixels);
+                    }
+                    model.kept(attempt, self.rc.pixels);
+                }
                 if std::mem::take(&mut self.passes_place) {
                     self.rc.pass_cadence_place();
                 }
@@ -1010,7 +1297,11 @@ impl Layer {
     /// Whether a block term is on (the port then returns block maps,
     /// [`super::DefaultController`]'s `returns_block_maps`).
     pub(super) fn maps_blocks(&self) -> bool {
-        self.reuse.is_some() || self.first_key.is_some() || self.propagation.is_some()
+        self.variance.is_some()
+            || self.reuse.is_some()
+            || self.first_key.is_some()
+            || self.propagation.is_some()
+            || self.concentration.is_some()
     }
 
     /// What the engine counts and plans, for the encoder's statistics.
@@ -1020,20 +1311,6 @@ impl Layer {
             peak_overflows: stats.peak_overflows,
             target_unreachable_frames: stats.target_unreachable_frames,
             plan: stats.plan,
-        }
-    }
-
-    /// The state a structure decision reads: the values [`Self::debug_state`]
-    /// logs under the same names, now.
-    pub(super) fn entering_state(&self) -> EnteringState {
-        let stats = self.rc.stats();
-        EnteringState {
-            buffer_fullness: stats.buffer_fullness,
-            key_loan_bits: stats.key_loan_bits,
-            level_q: f64::from(stats.plan.level_quantizer),
-            budget_bits: stats.plan.budget_bits,
-            excess_bits: stats.plan.excess_bits,
-            debit_bits: stats.plan.debit_bits,
         }
     }
 
@@ -1062,13 +1339,28 @@ impl Layer {
             (KEY_LOAN_STATE, stats.key_loan_bits),
         ];
         state.push(("learned_margin", self.rc.learned_margin()));
-        self.rc.trace_section(&mut state);
         state.push((
             crate::rate_control::api::LEARNED_SIGNALLED_STEP_STATE,
             self.rc.learned_signalled_step(),
         ));
         if let Some(step) = self.unrefined_step {
             state.push((crate::rate_control::api::UNREFINED_STEP_STATE, step));
+        }
+        if let Some((price, step)) = self.flat_price.as_ref().and_then(|s| s.quote) {
+            state.push(("flat_shadow_bits", price));
+            state.push(("flat_shadow_step", step));
+        }
+        if let Some(model) = &self.packet_forecast {
+            state.push((
+                "rtc_inter_price",
+                f64::from(
+                    model.used() && self.flat_price.as_ref().is_none_or(|s| s.quote.is_none()),
+                ),
+            ));
+            state.push((
+                "rtc_refinement_map",
+                f64::from(self.map.source == MapSource::Composed),
+            ));
         }
         state
     }

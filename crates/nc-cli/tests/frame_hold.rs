@@ -20,10 +20,6 @@
 //! unit reconstructs exactly the picture before it. Under `--frame-drop`
 //! and buffer pressure rate control may drop such a repeat instead: the
 //! picture shown stays.
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex, RawFrame};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
@@ -447,16 +443,13 @@ fn av1_refines_a_still_scene_while_its_repeats_would_be_held() {
 /// frame header).
 const MAX_REPEAT_BYTES: usize = 64;
 
-/// Every source frame given twice with `hold.code_skip` (and `extra`
-/// settings): each input codes a unit, and every unit hold would have left
-/// out reconstructs the picture before it exactly, at fixed QP and under CBR.
-fn check_repeat_frames<B: CodecBackend>(codec: Codec, extra: &[(&str, f32)]) {
+/// Every source frame given twice with `hold.code_skip`: each input codes a
+/// unit, and every unit hold would have left out reconstructs the picture
+/// before it exactly, at fixed QP and under CBR.
+fn check_repeat_frames<B: CodecBackend>(codec: Codec) {
     for cbr in [false, true] {
         let mut params = ParamOverrides::default();
         params.set("hold.code_skip", 1.0);
-        for &(name, value) in extra {
-            params.set(name, value);
-        }
         let mut encoder = Encoder::<B>::new(EncoderConfig {
             codec,
             width: WIDTH,
@@ -518,41 +511,32 @@ fn planes_equal(a: &Picture, b: &Picture) -> bool {
 
 #[test]
 fn h264_repeat_frames_copy_the_picture_before() {
-    check_repeat_frames::<nc_h264::H264Backend>(Codec::H264, &[]);
+    check_repeat_frames::<nc_h264::H264Backend>(Codec::H264);
 }
 
 #[test]
 fn hevc_repeat_frames_copy_the_picture_before() {
-    check_repeat_frames::<nc_hevc::HevcBackend>(Codec::Hevc, &[]);
+    check_repeat_frames::<nc_hevc::HevcBackend>(Codec::Hevc);
 }
 
 #[test]
 fn vvc_repeat_frames_copy_the_picture_before() {
-    check_repeat_frames::<nc_vvc::VvcBackend>(Codec::Vvc, &[]);
+    check_repeat_frames::<nc_vvc::VvcBackend>(Codec::Vvc);
 }
 
 #[test]
 fn av1_repeat_frames_copy_the_picture_before() {
-    check_repeat_frames::<nc_av1::Av1Backend>(Codec::Av1, &[]);
+    check_repeat_frames::<nc_av1::Av1Backend>(Codec::Av1);
 }
 
 #[test]
 fn vp9_repeat_frames_copy_the_picture_before() {
-    check_repeat_frames::<nc_vp9::Vp9Backend>(Codec::Vp9, &[]);
+    check_repeat_frames::<nc_vp9::Vp9Backend>(Codec::Vp9);
 }
 
 #[test]
 fn av2_repeat_frames_copy_the_picture_before() {
-    check_repeat_frames::<nc_av2::Av2Backend>(Codec::Av2, &[]);
-}
-
-/// The filters that change skipped blocks too stay off on a repeat frame
-/// (`FilterEffort::sample_filters`): AV1 loop restoration on every frame
-/// (`av1.restoration` 1), AV2 CCSO.
-#[test]
-fn repeat_frames_take_no_restoration_or_ccso() {
-    check_repeat_frames::<nc_av1::Av1Backend>(Codec::Av1, &[("av1.restoration", 1.0)]);
-    check_repeat_frames::<nc_av2::Av2Backend>(Codec::Av2, &[("av2.ccso", 1.0)]);
+    check_repeat_frames::<nc_av2::Av2Backend>(Codec::Av2);
 }
 
 /// Inputs of the chroma-change test: the same luma throughout.
@@ -693,7 +677,13 @@ const DROP_BUFFER_MS: u32 = 300;
 /// dropped, whose drop left the reconstruction as it was.
 fn dropped_repeats_under_pressure() -> usize {
     let mut params = ParamOverrides::default();
-    params.set("hold.code_skip", 1.);
+    for (name, value) in [
+        ("hold.code_skip", 1.),
+        ("rate.key_aq_qp", 0.),
+        ("rate.base_mc_aq_qp", 0.),
+    ] {
+        params.set(name, value);
+    }
     let mut encoder = Encoder::<nc_h264::H264Backend>::new(EncoderConfig {
         codec: Codec::H264,
         width: WIDTH,

@@ -176,17 +176,12 @@ JETSON_BUILD = "~/nanocodec-data/jetson-build.sh"
 #: for the PGO training): `pip3 install --target ~/nanocodec-data/tools/pylib tomli`, once.
 JETSON_PYTHONPATH = "~/nanocodec-data/tools/pylib"
 JETSON_TIMED = "~/nanocodec-data/jetson-timed.sh"
-#: The board's Python for the release tools: its system python3 is 3.10, and
-#: preset_identity.py's cache reads TOML (tomllib, 3.11+); 0.13.0's check failed on it.
-JETSON_PYTHON = "~/.local/bin/python3.12"
 #: The sources an aarch64 build and its checks need (the presets live in crates/).
 JETSON_SOURCES = ("crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo",
                   "docs/benchmark-fairness.toml", "eval/nceval",
                   str(TRAINING_SET.relative_to(REPO)),
-                  # the whole tools/dev: preset_identity.py imports its neighbours (land_scope,
-                  # preset_identity_cache, build_cache), and 0.13.0's board check failed on
-                  # each in turn when they were listed one by one
-                  "tools/anchors/pgo_train.py", "tools/dev")
+                  "tools/anchors/pgo_train.py", "tools/dev/pgo_build.sh",
+                  "tools/dev/preset_identity.py", "tools/dev/jperf.py")
 #: JETSON_SOURCES taken from this checkout, not the release commit: the release tools and
 #: the evaluation library they import (both tooling; no binary is built from them).
 LAUNCH_TREE_SOURCES = ("tools/", "eval/")
@@ -715,7 +710,7 @@ class Release:
         log = self.log("identity-aarch64")
         # --local: the board runs its own identity (preset_identity goes to the build box by
         # default since 2026-11-21, which the board has no client for)
-        jetson(f"cd ~/{remote}/src && {JETSON_BUILD} nice -n 19 {JETSON_PYTHON} tools/dev/preset_identity.py "
+        jetson(f"cd ~/{remote}/src && {JETSON_BUILD} nice -n 19 python3 tools/dev/preset_identity.py "
                f"~/{remote}/plain/nanocodec ~/{remote}/pgo/nanocodec "
                f"--clip-dir {JETSON_IDENTITY_CLIPS} --jobs {JETSON_JOBS} --local", log=log)
         identity = log.read_text().strip().splitlines()[-1]

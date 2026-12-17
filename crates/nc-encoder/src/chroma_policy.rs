@@ -47,7 +47,6 @@
 //!   AVM by 1 at their equal steps).
 
 use crate::params::{ChromaParams, ParamOverrides};
-use nc_common::detmath::DetMath;
 
 /// The policy as a backend applies it: `None` from [`ChromaPolicy::from_params`]
 /// while `chroma.policy` is 0 (the codec keeps its own chroma settings).
@@ -133,7 +132,7 @@ impl ChromaPolicy {
         let Some(ratio) = error_ratio.filter(|_| self.feedback.gap_slope > 0.0) else {
             return self;
         };
-        let gap_db = 10.0 * ratio.det_log10();
+        let gap_db = 10.0 * ratio.log10();
         let octaves = (-self.feedback.gap_slope * (gap_db - self.feedback.gap_pivot_db))
             .clamp(-GAP_LIMIT_OCTAVES, GAP_LIMIT_OCTAVES);
         Self {
@@ -200,7 +199,7 @@ impl ChromaPolicy {
     #[must_use]
     pub fn chroma_step(&self, luma_step: f64) -> f64 {
         let luma_q = q_of_step(luma_step);
-        luma_step * 2f64.det_powf((self.chroma_q(luma_q) - luma_q) / Q_PER_OCTAVE)
+        luma_step * 2f64.powf((self.chroma_q(luma_q) - luma_q) / Q_PER_OCTAVE)
     }
 
     /// How a codec with a fixed chroma QP table (H.264 Table 8-15, HEVC
@@ -214,10 +213,10 @@ impl ChromaPolicy {
         luma_q: f64,
         table_q: impl Fn(i32) -> f64,
     ) -> i32 {
-        let target = 2f64.det_powf(self.chroma_q(luma_q) / Q_PER_OCTAVE);
+        let target = 2f64.powf(self.chroma_q(luma_q) / Q_PER_OCTAVE);
         closest_index(
             range,
-            |offset| 2f64.det_powf(table_q(offset) / Q_PER_OCTAVE),
+            |offset| 2f64.powf(table_q(offset) / Q_PER_OCTAVE),
             target,
         )
     }
@@ -261,14 +260,14 @@ pub fn chroma_q(luma_q: f64, offset: f64) -> f64 {
 /// (`Qstep`; AV1/VP9 8-bit `ac_q` / 8, AV2 likewise).
 #[must_use]
 pub fn q_of_step(step: f64) -> f64 {
-    Q_PER_OCTAVE * (step / STEP_AT_Q0).det_log2()
+    Q_PER_OCTAVE * (step / STEP_AT_Q0).log2()
 }
 
 /// The policy's chroma step for luma step `luma_step` (same units).
 #[must_use]
 pub fn chroma_step(luma_step: f64, offset: f64) -> f64 {
     let luma_q = q_of_step(luma_step);
-    luma_step * 2f64.det_powf((chroma_q(luma_q, offset) - luma_q) / Q_PER_OCTAVE)
+    luma_step * 2f64.powf((chroma_q(luma_q, offset) - luma_q) / Q_PER_OCTAVE)
 }
 
 /// Offset into a monotone step table whose step is closest (in log domain)
@@ -282,7 +281,7 @@ pub fn closest_index(
 ) -> i32 {
     // Ties (a clamped table repeats its end steps) go to the index nearest
     // zero: the smallest offset that reaches the step.
-    let distance = |i: i32| (step(i) / target).det_ln().abs();
+    let distance = |i: i32| (step(i) / target).ln().abs();
     range
         .min_by(|&a, &b| {
             distance(a)
@@ -296,13 +295,12 @@ pub fn closest_index(
 /// distortion for bits: (`luma_step` / `chroma_step`)².
 #[must_use]
 pub fn distortion_weight(luma_step: f64, chroma_step: f64) -> f64 {
-    (luma_step / chroma_step).det_powi(2)
+    (luma_step / chroma_step).powi(2)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_common::detmath::DetMath;
 
     #[test]
     fn chroma_follows_luma_then_gets_up_to_three_finer() {
@@ -321,7 +319,7 @@ mod tests {
     #[test]
     fn steps_round_trip_through_qp_equivalents() {
         assert!((q_of_step(STEP_AT_Q0 * 2.0) - 6.0).abs() < 1e-9);
-        let luma = STEP_AT_Q0 * 2f64.det_powf(42.0 / 6.0);
+        let luma = STEP_AT_Q0 * 2f64.powf(42.0 / 6.0);
         let chroma = chroma_step(luma, 0.0);
         assert!((q_of_step(chroma) - 39.0).abs() < 1e-9);
         assert!((distortion_weight(luma, chroma) - 2.0).abs() < 1e-9);
@@ -349,10 +347,10 @@ mod tests {
         };
         assert_eq!(policy.after_error_ratio(None), policy);
         // Chroma 15 dB cleaner than luma: 5 dB beyond the pivot, half an octave finer.
-        let cleaner = policy.after_error_ratio(Some(10f64.det_powf(1.5)));
+        let cleaner = policy.after_error_ratio(Some(10f64.powf(1.5)));
         assert!((cleaner.chroma_q(30.0) - (30.0 - 6.0)).abs() < 1e-9);
         // 30 dB beyond the pivot: held at the limit.
-        let far = policy.after_error_ratio(Some(10f64.det_powf(4.0)));
+        let far = policy.after_error_ratio(Some(10f64.powf(4.0)));
         assert!((far.chroma_q(30.0) - (30.0 - 3.0 - 4.0)).abs() < 1e-9);
     }
 

@@ -12,9 +12,6 @@ the single-key families are on their own long-source clips (report.py `OWN_CLIP_
     <days>                               [{day, commit, full, codecs}]: each day's build; a day
                                          it does not list is the report's own `nanocodec`
                                          build (the BP-4 benchmark build)
-    <reports>/history-full-<set>-<machine>.json   a history run of chosen days on a whole results
-                                         dataset (`CLIP_SETS`: ours, VC-1K, AOM-CTC), the same
-                                         families and references; shown beside the fast subset
 
 Every figure is the report's: each family's headline BD-J (its `bd`: the common set, or its own
 clips for a single-key family; `clips` is the clips it averages, each clip's windows averaged
@@ -24,11 +21,8 @@ day's compliance as the worst over our families.
 
 from __future__ import annotations
 
-import functools
 import json
-import math
 import re
-import subprocess
 import statistics
 from pathlib import Path
 
@@ -63,23 +57,8 @@ COMMIT_SHOWN = 9
 TRACKING_LIMIT = 1.0
 #: The full set the history subset is checked against: the "ours" report of the same machine.
 FULL_REPORT = "ours"
-#: The clip sets a history frame list can be read on: the fast subset (every day, the report
-#: above) and, for the days measured on them, the three results datasets whole
-#: (`history-full-<set>-<machine>.json`; owner, 2026-12-11: "record and publish history points
-#: for those 3 days" on every dataset). The fast subset is the primary set.
-FAST_SET = "fast"
-FULL_SET_REPORT = "history-full-{}"
-CLIP_SETS = {
-    FAST_SET: "fast subset (30 clips of \"ours\"), every day",
-    "ours": "\"ours\" held-out set, 97 clips",
-    "vc1k": "VC-1K, all 100 clips (its 9 in-sample clips included)",
-    "aomctc": "AOM-CTC, 34 clips (its 12 low-delay clips are in-sample)",
-}
 DROP_SUFFIX = "+drop"
 BENCHMARK_CAPTION = "The BP-4 benchmark build: the build the main results pages measure."
-#: The day the BP-4 benchmark build (0.6.0, 23c962d8b) was measured: its frame's day on a whole
-#: dataset, where every other frame is a listed day (the record's runs, 2026-11-26).
-BENCHMARK_DAY = "2026-11-26"
 
 NOTES = (
     "CBR only, strict buffer (bound 1.0), the first key frame's lookahead off. Builds from "
@@ -147,8 +126,7 @@ def compliance(families: dict) -> list[dict]:
             if value is not None]
 
 
-def by_day(families: dict, listed: set[str],
-           benchmark_day: str | None = None) -> dict[tuple[str, str], dict[str, dict]]:
+def by_day(families: dict, listed: set[str]) -> dict[tuple[str, str], dict[str, dict]]:
     """Our history families grouped by (key variant, day): {"<codec>@<preset>": row}. The
     benchmark build's own families (`nanocodec-<codec>@<preset>`, from the main run on the
     history clips, primary key interval) are the primary frame of the benchmark build's day:
@@ -166,39 +144,9 @@ def by_day(families: dict, listed: set[str],
         elif BENCHMARK_FAMILY.match(family):
             benchmark[family.removeprefix(OWN_PREFIX)] = row
     unlisted = [day for _, day in days if day not in listed]
-    if benchmark and (unlisted or benchmark_day):
-        days[(PRIMARY_KEY, max(unlisted) if unlisted else benchmark_day)] = benchmark
+    if benchmark and unlisted:
+        days[(PRIMARY_KEY, max(unlisted))] = benchmark
     return days
-
-
-@functools.cache
-def release_bases() -> dict[str, str]:
-    """{full commit: "nanocodec X.Y.Z"} for each release whose code is that commit: a release
-    tag `vX.Y.Z` names the release commit, one commit on its base that changes only the version
-    files (tools/release/release.py), so the base's build is that release's code."""
-    repo = Path(__file__).resolve().parents[2]
-    tags = subprocess.run(["git", "-C", str(repo), "tag", "-l", "v[0-9]*"], capture_output=True,
-                          text=True, check=False).stdout.split()
-    out = {}
-    for tag in tags:
-        base = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify",
-                               f"{tag}^{{commit}}~1"], capture_output=True, text=True,
-                              check=False).stdout.strip()
-        if base:
-            out[base] = f"nanocodec {tag[1:]}"
-    return out
-
-
-def shown_version(commit: str, version: str | None, build: str) -> str | None:
-    """The version the pages name for a build of ours: the release whose code it is (its
-    commit is a release's base), else its package version, except for a build its record calls
-    "not a release" (a history day's build keeps the last release's package version, which
-    would name a release it is not: owner, 2026-12-11)."""
-    released = next((v for base, v in release_bases().items()
-                     if commit and base.startswith(commit)), None)
-    if released:
-        return released
-    return None if "not a release" in (build or "") else version
 
 
 def versions(report: dict) -> dict[str, str]:
@@ -206,9 +154,7 @@ def versions(report: dict) -> dict[str, str]:
     provenance (every day's build is one of its encoders: tools/bench/history_stage.py)."""
     found = {}
     for name, encoder in (dig(report, "provenance", "encoders") or {}).items():
-        version = shown_version(encoder.get("commit") or "",
-                                buildinfo.version_name(encoder.get("version") or ""),
-                                encoder.get("build") or "")
+        version = buildinfo.version_name(encoder.get("version") or "")
         if (name == OWN_BINARY or name.startswith(OWN_PREFIX)) and version and encoder.get("commit"):
             found[encoder["commit"]] = version
     return found
@@ -256,7 +202,7 @@ def references(families: dict, describe, finite) -> dict:
 
 
 def machine_view(report: dict, machine: str, builds: dict[str, dict], captions: dict,
-                 describe, finite, source: Path, benchmark_day: str | None = None) -> dict:
+                 describe, finite, source: Path) -> dict:
     """One machine's history: a frame list per key interval, oldest first, and the references."""
     body = report["series"][machine]
     families = body["families"]
@@ -266,7 +212,7 @@ def machine_view(report: dict, machine: str, builds: dict[str, dict], captions: 
     benchmark = {"commit": own.get("commit") or "", "caption": [BENCHMARK_CAPTION]}
     known = versions(report)
     series = {key: [frame(day, rows, builds.get(day, benchmark), captions, finite, known)
-                    for (variant, day), rows in sorted(by_day(families, set(builds), benchmark_day).items(),
+                    for (variant, day), rows in sorted(by_day(families, set(builds)).items(),
                                                        key=lambda item: item[0][1])
                     if variant == key]
               for key in KEYS}
@@ -278,73 +224,12 @@ def machine_view(report: dict, machine: str, builds: dict[str, dict], captions: 
     }
 
 
-#: Points of the speed grid a front comparison averages over.
-FRONT_GRID = 200
-
-
-def pareto(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    """The (ln speed, BD-J) points no other point beats on both, slowest first."""
-    kept, best = [], math.inf
-    for x, j in sorted(points, key=lambda p: -p[0]):
-        if j < best:
-            kept.append((x, j))
-            best = j
-    return sorted(kept)
-
-
-def front_at(front: list[tuple[float, float]], x: float) -> float:
-    """The front's BD-J at ln speed `x`, linear between its points."""
-    for (x0, j0), (x1, j1) in zip(front, front[1:]):
-        if x0 <= x <= x1:
-            return j0 + (j1 - j0) * (x - x0) / (x1 - x0) if x1 > x0 else min(j0, j1)
-    return front[0][1] if x <= front[0][0] else front[-1][1]
-
-
-def front_comparison(frames: list[dict]) -> dict:
-    """Per codec, each frame's front of its presets (BD-J against log speed) averaged over the
-    speed range every frame's front covers: the one figure that says which day's speed-quality
-    front is best (lower is better). Codecs some frame lacks, or with no shared range, are left
-    out; `mean` is over the codecs compared."""
-    codecs: dict[str, dict] = {}
-    for codec in sorted({c for f in frames for c in f["codecs"]}):
-        fronts = {}
-        for f in frames:
-            pts = [(math.log(v["speed"]), v["j"]) for k, v in f["view"]["values"].items()
-                   if k.split("@")[0] == codec and v.get("j") is not None and v.get("speed")]
-            if pts:
-                fronts[f["id"]] = pareto(pts)
-        if len(fronts) < len(frames):
-            continue
-        lo = max(fr[0][0] for fr in fronts.values())
-        hi = min(fr[-1][0] for fr in fronts.values())
-        if hi <= lo:
-            continue
-        xs = [lo + (hi - lo) * i / FRONT_GRID for i in range(FRONT_GRID + 1)]
-        codecs[codec] = {"speed_range": [math.exp(lo), math.exp(hi)],
-                         "j": {d: sum(front_at(fr, x) for x in xs) / len(xs)
-                               for d, fr in fronts.items()}}
-    days = [f["id"] for f in frames]
-    mean = {d: sum(c["j"][d] for c in codecs.values()) / len(codecs) for d in days} if codecs else {}
-    return {"days": days, "codecs": codecs, "mean": mean}
-
-
-def as_day(families: dict, day: str | None) -> dict:
-    """The history report's families with `day`'s build standing for ours (its suffix taken
-    off, the benchmark build's own families left out): the build the full report measures, when
-    that is a history day's (the main pages from a history point, 2026-12-11)."""
-    if day is None:
-        return families
-    suffix = "~" + day
-    return {f.removesuffix(suffix): row for f, row in families.items()
-            if f.endswith(suffix) or not f.startswith(OWN_PREFIX)}
-
-
-def tracking_check(history: dict, full: dict, day: str | None = None) -> dict:
-    """V17 over the families both reports hold for the current build (the full report's own
-    build: the benchmark build's own families, or `day`'s, and the references; not the earlier
-    days, not the +drop rows, which are on their own clips): each one's subset-minus-full BD-J
-    offset against the median offset, and the front membership among them."""
-    families, full_families = as_day(history["families"], day), full["families"]
+def tracking_check(history: dict, full: dict) -> dict:
+    """V17 over the families both reports hold for the current build (our benchmark build's
+    own families and the references; not the earlier days, not the +drop rows, which are on
+    their own clips): each one's subset-minus-full BD-J offset against the median offset, and
+    the front membership among them."""
+    families, full_families = history["families"], full["families"]
     offsets = {f: row["bd"]["j"]["mean"] - full_families[f]["bd"]["j"]["mean"]
                for f, row in families.items()
                if not HISTORY_FAMILY.match(f) and not f.endswith(DROP_SUFFIX) and row.get("clips")
@@ -370,18 +255,6 @@ def history_data(reports: Path, days_path: Path, captions_path: Path, machines: 
     builds = {d["day"]: d for d in read_json(days_path) or []}
     captions = read_json(captions_path) or {}
     views, missing = {}, []
-    set_views: dict[str, dict] = {}
-    for clip_set in CLIP_SETS:
-        if clip_set == FAST_SET:
-            continue
-        for machine in machines:
-            path = report_path(reports, FULL_SET_REPORT.format(clip_set), machine)
-            report = read_json(path)
-            if report is not None:  # a set not measured is not offered (no "missing" entry)
-                view = machine_view(report, machine, builds, captions, describe, finite, path,
-                                    BENCHMARK_DAY)
-                view["front_comparison"] = finite(front_comparison(view["series"][PRIMARY_KEY]))
-                set_views.setdefault(clip_set, {})[machine] = view
     for machine in machines:
         path = report_path(reports, REPORT_NAME, machine)
         report = read_json(path)
@@ -389,12 +262,8 @@ def history_data(reports: Path, days_path: Path, captions_path: Path, machines: 
             missing.append(path.name)  # published: the file name, never a local path
             continue
         full = read_json(report_path(reports, FULL_REPORT, machine))
-        own = (dig(full, "provenance", "encoders", OWN_BINARY) or {}).get("commit") or ""
-        day = next((d for d, b in builds.items() if own and (b.get("full") or "") == own), None)
-        check = full and tracking_check(report["series"][machine], full["series"][machine], day)
+        check = full and tracking_check(report["series"][machine], full["series"][machine])
         views[machine] = machine_view(report, machine, builds, captions, describe, finite, path)
         views[machine]["tracking_check"] = check and finite(check)
-    sets = {k: v for k, v in CLIP_SETS.items() if k == FAST_SET or k in set_views}
     return shared | {"keys": KEYS, "primary_key": PRIMARY_KEY, "notes": list(NOTES),
-                     "views": views, "missing": missing, "clip_sets": sets,
-                     "fast_set": FAST_SET, "set_views": set_views}
+                     "views": views, "missing": missing}

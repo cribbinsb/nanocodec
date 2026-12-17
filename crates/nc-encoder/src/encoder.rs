@@ -206,12 +206,6 @@ pub struct EncodedFrame {
 /// needs its own.
 #[derive(Debug)]
 pub(super) struct LayerState {
-    /// The layer's last kept picture's skipped share of its area, from its
-    /// backend, while the filter effort reads it (`filter.deblock_skip_share`).
-    pub(super) previous_skip_share: Option<f32>,
-    /// The layer's last kept picture's relative quantizer (`0..=1`), for
-    /// high-rate gates (`decision.nonbase_min_quantizer`).
-    pub(super) last_relative_quantizer: Option<f32>,
     /// Size of the pictures the engine codes ([`CodecBackend::frame_size`]):
     /// the stream size, or smaller (AV1 superres).
     pub(super) width: usize,
@@ -253,9 +247,11 @@ pub(super) struct LayerState {
     /// The blocks the frame's coding coded, for the reuse term and layer
     /// propagation (`coded_blocks.rs`); empty while neither reads them.
     pub(super) coded_blocks: Vec<CodedBlock>,
+    pub(super) key_aq_qp: f64,
     /// `rate.prekey_quiet` (seconds), read once: layer propagation asks for
     /// it on every frame.
     pub(super) prekey_quiet: f64,
+    pub(super) last_camera_motion: f64,
     /// Per-layer quantizer offsets of a layered structure: fixed QP.
     pub(super) ladder: LayerLadder,
     /// The same for rate control (`layers.cbr_*`).
@@ -495,6 +491,11 @@ pub struct Encoder<B: CodecBackend> {
     frame_light: Option<FrameLight>,
     /// Frame-level loop-filter effort (`filter.*`, `filter_effort.rs`).
     filter_params: FilterParams,
+    /// The last coded frame's skipped share of its area, from its backend.
+    previous_skip_share: Option<f32>,
+    /// The last committed frame's relative quantizer (`0..=1`), for high-rate
+    /// gates (`decision.nonbase_min_quantizer`).
+    last_relative_quantizer: Option<f32>,
     /// Adaptive tool thresholds (`adapt.*`, `threshold_control.rs`);
     /// `None` while every tool is off.
     threshold_control: Option<ThresholdControl>,
@@ -510,6 +511,9 @@ pub struct Encoder<B: CodecBackend> {
     /// `debug.replay_identity`: every frame is coded twice, the second
     /// coding replaying the first (`decision_replay.rs`'s test).
     replay_identity: bool,
+    /// `rate.recode_replay`: overflow re-codes replay the previous
+    /// coding's decisions (`decision_replay.rs`).
+    recode_replay: bool,
     /// `rate.recode_replay_max_octaves`: the largest step jump a re-code
     /// replays across (0: any).
     replay_max_octaves: f64,

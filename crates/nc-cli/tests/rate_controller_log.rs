@@ -163,7 +163,12 @@ fn the_rate_log_attributes_only_a_kept_planned_refinement() {
                     "--scalability",
                     "L1T3",
                 ]);
-            for param in ["hold.enable=0", "persist.reuse=1", "layers.adaptive=0"] {
+            for param in [
+                "rate.controller=5",
+                "hold.enable=0",
+                "rate.aq_strength=1",
+                "layers.adaptive=0",
+            ] {
                 cmd.args(["--param", param]);
             }
             if !refine {
@@ -199,36 +204,31 @@ fn the_rate_log_attributes_only_a_kept_planned_refinement() {
     }
 }
 
-/// Only the default controller is built in: its selector 0 and alias 4
-/// encode; the removed controllers' values (1, 2, 5) and any other are
-/// refused with the reason.
 #[test]
-fn only_the_default_controller_is_selected() {
+fn selector_five_rejects_spatial_rate_control() {
     let scratch = Scratch::new();
-    let input = scratch.0.join("flat.yuv");
-    fs::write(&input, vec![128_u8; 64 * 64 * 3 / 2]).unwrap();
-    for (selector, accepted) in [
-        ("0", true),
-        ("4", true),
-        ("1", false),
-        ("2", false),
-        ("5", false),
-    ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_nanocodec"))
-            .args(["encode", "--codec", "h264", "--input"])
-            .arg(&input)
-            .args(["--output", "/dev/null", "--width", "64", "--height", "64"])
-            .args(["--fps", "30", "--frames", "1", "--bitrate", "300"])
-            .args(["--param", &format!("rate.controller={selector}")])
-            .output()
-            .unwrap();
-        assert_eq!(out.status.success(), accepted, "selector {selector}");
-        if !accepted {
-            assert!(
-                String::from_utf8_lossy(&out.stderr).contains("were removed"),
-                "selector {selector}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
-    }
+    let input = scratch.0.join("spatial.yuv");
+    fs::write(&input, vec![128_u8; 256 * 144 * 3 / 2]).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanocodec"))
+        .args(["encode", "--codec", "av1", "--input"])
+        .arg(&input)
+        .args(["--output", "/dev/null", "--width", "256", "--height", "144"])
+        .args([
+            "--fps",
+            "30",
+            "--frames",
+            "1",
+            "--bitrate",
+            "300",
+            "--scalability",
+            "L2T1",
+        ])
+        .args(["--param", "rate.controller=5"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("rate.controller=5 supports only one spatial layer")
+    );
 }

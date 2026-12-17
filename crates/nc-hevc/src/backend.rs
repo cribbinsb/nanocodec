@@ -35,7 +35,7 @@ use crate::scan::Scans;
 use crate::transform::MAX_COEFFS;
 use block_qp::BlockQp;
 use inter_coding::EarlyMergeHint;
-use nc_common::{Picture, Plane, PlaneIndex};
+use nc_common::{Picture, PlaneIndex};
 use nc_encoder::IntraGate;
 use nc_encoder::chroma_policy::ChromaPolicy;
 use quantization::{DefaultScaling, FrameQuantization};
@@ -424,6 +424,8 @@ struct BlockSettings {
     tools: CodingTools,
     trellis: Option<TrellisQuant>,
     fast_forward: FastForward,
+    column_zero_scale: f32,
+    pre_transform_zero_scale: f32,
     shave_gap: usize,
     early_merge_lambdas: f32,
     inter_intra: InterIntraSearch,
@@ -448,6 +450,8 @@ impl BlockSettings {
             },
             trellis: TrellisQuant::from_params(&QuantParams::from_overrides(overrides)),
             fast_forward: FastForward::new(&params),
+            column_zero_scale: params.column_zero_scale,
+            pre_transform_zero_scale: params.pre_transform_zero_scale,
             shave_gap: params.shave_gap.round() as usize,
             early_merge_lambdas: params.early_merge_lambdas,
             inter_intra: InterIntraSearch::new(&params),
@@ -1005,11 +1009,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
 ];
 
 /// Read per CU (`BlockSettings`); transform trees and `NxN` intra can only
-/// be switched off, as the parameter sets allow them or not. The zero bounds
-/// (`hevc.column_zero_scale`, `hevc.pre_transform_zero_scale`) are not here:
-/// they shape the frame's quantisation tables (`FrameQuantization`, one per
-/// block QP), built once per frame, so a light value was never applied
-/// (accepted and ignored until 2026-12-11).
+/// be switched off, as the parameter sets allow them or not.
 const SUPERBLOCK_PARAMS: &[&str] = &[
     "hevc.inter_tu_split",
     "hevc.inter_tu_split_spread",
@@ -1018,6 +1018,8 @@ const SUPERBLOCK_PARAMS: &[&str] = &[
     "hevc.fast_forward32",
     "hevc.forward_zero_columns",
     "hevc.partial_forward",
+    "hevc.column_zero_scale",
+    "hevc.pre_transform_zero_scale",
     "hevc.shave_gap",
     "hevc.early_merge_lambdas",
     "hevc.coarse_inter_intra",
@@ -1037,19 +1039,6 @@ impl HevcBackend {
     /// The reference samples of a transform block of `plane` at `(x, y)`
     /// (plane coordinates), with availability in z-scan order (§6.4.1).
     fn intra_refs(&self, recon: &Picture, plane: PlaneIndex, x: usize, y: usize, n: usize) -> Refs {
-        self.intra_refs_in(recon.plane(plane), plane, (x, y), n)
-    }
-
-    /// [`Self::intra_refs`] gathered from `samples`, a plane of `plane`'s
-    /// size holding at least the block's available neighbours (the final
-    /// stage's intra screen, `nc_encoder::ScreenPlane`).
-    fn intra_refs_in(
-        &self,
-        samples: &Plane,
-        plane: PlaneIndex,
-        (x, y): (usize, usize),
-        n: usize,
-    ) -> Refs {
         // Chroma positions map to luma at twice the coordinates (4:2:0).
         let scale = usize::from(plane != PlaneIndex::Y);
         let (lx, ly) = (x << scale, y << scale);
@@ -1061,7 +1050,7 @@ impl HevcBackend {
         // sides and each extension (below-left, above-right) is uniform: exact.
         let availability = self.grid.reference_availability(lx, ly, n << scale);
         Refs::gather_regions(
-            samples,
+            recon.plane(plane),
             (x, y),
             n,
             availability.below_left(),
@@ -1210,7 +1199,6 @@ mod frame_quantization_tests {
     use super::{FrameQuantization, LAMBDA_AT_QP12};
     use crate::quant::chroma_qp;
     use crate::quant::largest_zero_coefficient;
-    use nc_common::detmath::DetMath;
     use nc_dsp::HevcQuantizer;
 
     #[test]
@@ -1271,7 +1259,7 @@ mod frame_quantization_tests {
                             1.0,
                             None,
                         );
-                        let lambda = scale * LAMBDA_AT_QP12 * 2f32.det_powf((qp - 12) as f32 / 3.0);
+                        let lambda = scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
                         assert_eq!(frame.lambda.to_bits(), lambda.to_bits());
                         assert_eq!(frame.sqrt_lambda.to_bits(), lambda.sqrt().to_bits());
                         for (plane, q) in frame.planes.iter().zip([qp, chroma_qp(qp + offset)]) {

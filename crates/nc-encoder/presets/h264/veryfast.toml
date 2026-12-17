@@ -53,6 +53,8 @@ h264.partition_search = 0
 # [-1.88, -0.76] BETTER, quality -2.27%, every class better (bodycam -4.0%,
 # videocall -3.3%, static -1.0%), no guard.
 # Inherited from the engine and codec defaults since 2026-12-03: no pin.
+# Reuse term off: time -2.5%, J -0.2% (static_recovery still passes).
+persist.reuse = 0
 
 # H.264 Faster's jointly tuned decision values (2026-11-12), screened for this
 # preset on 2026-11-14 (equal-CPU study h264-fastest-eq-2026-11-14, trial #4):

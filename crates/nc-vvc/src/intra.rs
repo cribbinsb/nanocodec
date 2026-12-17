@@ -484,19 +484,6 @@ impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<ED
         Self::of_chain(&chain, size, plane)
     }
 
-    /// The luma references of transform unit `tu` of `cu` gathered from
-    /// `luma` as [`Self::new`] gathers them from a picture's luma.
-    pub(crate) fn of_luma(
-        luma: &PlaneView<'_>,
-        grid: Option<&MotionGrid>,
-        tu: &Block,
-        cu: &Block,
-    ) -> Self {
-        Self::check_fits(PlaneIndex::Y, tu);
-        let (chain, size) = gather_chain_in::<CHAIN>(luma, grid, PlaneIndex::Y, tu, cu);
-        Self::of_chain(&chain, size, PlaneIndex::Y)
-    }
-
     /// The luma references of transform unit `tu` of `cu` from the source
     /// (every sample in the picture is available): the key-frame planner
     /// estimates before any reconstruction exists.
@@ -674,14 +661,13 @@ pub(crate) fn prediction(
     out
 }
 
-/// The luma predictions of transform unit `tu` of `cu` in each of `modes`
+/// The predictions of transform unit `tu` of `cu` in each of `modes`
 /// (row-major, the unit's samples) into `out`, one buffer per mode, from
-/// one gathering of the references in `luma` (the final decision stage's
-/// intra screen tries several modes per unit, on a plane that holds the
-/// CU's coded neighbours: `nc_encoder::ScreenPlane`).
+/// one gathering of the references (the final decision stage's intra
+/// screen tries several modes per unit).
 pub(crate) fn predictions_into(
     dsp: &Dsp,
-    luma: &PlaneView<'_>,
+    picture: &Picture,
     grid: Option<&MotionGrid>,
     (tu, cu): (&Block, &Block),
     modes: &[u8],
@@ -692,12 +678,12 @@ pub(crate) fn predictions_into(
         buffer.resize(w * h, 0);
     }
     if w.max(h) > SQUARE_KERNEL_MAX_SIDE {
-        let references = LargeReferences::of_luma(luma, grid, tu, cu);
+        let references = LargeReferences::new(picture, grid, PlaneIndex::Y, tu, cu);
         for (&mode, buffer) in modes.iter().zip(out) {
             references.predict(dsp, mode, buffer);
         }
     } else {
-        let references = References::of_luma(luma, grid, tu, cu);
+        let references = References::new(picture, grid, PlaneIndex::Y, tu, cu);
         for (&mode, buffer) in modes.iter().zip(out) {
             references.predict(dsp, mode, buffer);
         }

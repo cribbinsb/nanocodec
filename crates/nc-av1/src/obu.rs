@@ -685,9 +685,6 @@ pub enum FrameKind {
 /// they load the CDFs saved with the reference's slot (AV1 §5.9.2
 /// `load_cdfs`).
 const PRIMARY_REF_LAST: u32 = 0;
-/// `PRIMARY_REF_NONE`: the frame starts from the default CDFs and loads
-/// nothing from an earlier frame (`setup_past_independence`, §5.9.2).
-const PRIMARY_REF_NONE: u32 = 7;
 /// `ALTREF_FRAME − LAST_FRAME`: the `ref_frame_idx` entry that names the
 /// context chain's slot (`SlotUse::context`), which no block predicts from
 /// (blocks code `LAST_FRAME` and `LAST2_FRAME` only), and the
@@ -778,10 +775,6 @@ pub struct FrameHeader {
     /// optional `LAST2_FRAME`) and `refresh_frame_flags`. Unused for key frames,
     /// which refresh every slot.
     pub references: SlotUse,
-    /// An inter frame that loads nothing from an earlier frame
-    /// (`primary_ref_frame` = `PRIMARY_REF_NONE`): under intra refresh, a
-    /// lost frame must not change the entropy state of the frames after it.
-    pub past_independent: bool,
     /// `film_grain_params()`, when the sequence header enables film grain.
     pub film_grain: Option<FrameGrain>,
     /// `superres_params()` (§5.9.8) of a sequence with `enable_superres`:
@@ -990,7 +983,6 @@ impl FrameHeader {
             // primary_ref_frame (§5.9.2): the slot whose CDFs, loop filter
             // deltas and segmentation the frame loads (`load_previous`).
             let primary_ref_frame = match self.references.context {
-                _ if self.past_independent => PRIMARY_REF_NONE,
                 Some(_) => CONTEXT_REF as u32,
                 None => PRIMARY_REF_LAST,
             };
@@ -1040,7 +1032,7 @@ impl FrameHeader {
         }
         self.write_tile_info(w);
         self.write_quantization_params(w);
-        self.write_segmentation(w, inter && !self.past_independent);
+        self.write_segmentation(w, inter);
         // delta_q_params() (coded because base_q_idx > 0), §5.9.17.
         w.put_bit(self.delta_q_present);
         if self.delta_q_present {
@@ -1099,16 +1091,13 @@ impl FrameHeader {
     /// segment but 0, `SEG_LVL_ALT_Q` (so `LastActiveSegId` is 7). Inter
     /// frames load from a primary reference and so code the update flags;
     /// intra frames imply them.
-    /// `segmentation_params()` (§5.9.14); `loads_previous`: the frame has a
-    /// primary reference frame, so the update flags are coded (implied 1, 0,
-    /// 1 otherwise).
-    fn write_segmentation(&self, w: &mut BitWriter, loads_previous: bool) {
+    fn write_segmentation(&self, w: &mut BitWriter, inter: bool) {
         let Some(alt_q) = self.segmentation else {
             w.put_bit(false); // segmentation_enabled
             return;
         };
         w.put_bit(true); // segmentation_enabled
-        if loads_previous {
+        if inter {
             w.put_bit(true); // segmentation_update_map
             w.put_bit(false); // segmentation_temporal_update
             w.put_bit(true); // segmentation_update_data
@@ -1224,14 +1213,18 @@ impl FrameHeader {
 
     /// `tile_info()` for a single uniformly spaced tile (AV1 §5.9.15).
     fn write_tile_info(&self, w: &mut BitWriter) {
-        assert!(
-            fits_one_tile(self.width, self.height),
-            "frame too large for a single tile"
-        );
-        let (sb_cols, sb_rows) = superblock_grid(self.width, self.height);
-        let min_log2_tile_cols = tile_log2(MAX_TILE_WIDTH >> SUPERBLOCK_LOG2, sb_cols);
+        let mi_cols = 2 * self.width.div_ceil(8);
+        let mi_rows = 2 * self.height.div_ceil(8);
+        let sb_shift = SUPERBLOCK_LOG2 - 2;
+        let sb_cols = (mi_cols + (1 << sb_shift) - 1) >> sb_shift;
+        let sb_rows = (mi_rows + (1 << sb_shift) - 1) >> sb_shift;
+        let max_tile_width_sb = MAX_TILE_WIDTH >> SUPERBLOCK_LOG2;
+        let max_tile_area_sb = MAX_TILE_AREA >> (2 * SUPERBLOCK_LOG2);
+        let min_log2_tile_cols = tile_log2(max_tile_width_sb, sb_cols);
         let max_log2_tile_cols = tile_log2(1, sb_cols.min(MAX_TILE_COLS));
         let max_log2_tile_rows = tile_log2(1, sb_rows.min(MAX_TILE_ROWS));
+        let min_log2_tiles = min_log2_tile_cols.max(tile_log2(max_tile_area_sb, sb_rows * sb_cols));
+        assert!(min_log2_tiles == 0, "frame too large for a single tile");
 
         w.put_bit(true); // uniform_tile_spacing_flag
         if min_log2_tile_cols < max_log2_tile_cols {
@@ -1242,30 +1235,6 @@ impl FrameHeader {
         }
         // One tile: context_update_tile_id and tile_size_bytes are not coded.
     }
-}
-
-/// Superblock columns and rows of a `width` x `height` frame (AV1 §5.9.15:
-/// `sbCols`, `sbRows` from `MiCols`, `MiRows`).
-fn superblock_grid(width: usize, height: usize) -> (usize, usize) {
-    let mi_cols = 2 * width.div_ceil(8);
-    let mi_rows = 2 * height.div_ceil(8);
-    let sb_shift = SUPERBLOCK_LOG2 - 2;
-    (
-        (mi_cols + (1 << sb_shift) - 1) >> sb_shift,
-        (mi_rows + (1 << sb_shift) - 1) >> sb_shift,
-    )
-}
-
-/// Whether a `width` x `height` frame is codable as the single tile we
-/// write: `minLog2TileCols` and `minLog2Tiles` are 0 (AV1 §5.9.15; at most
-/// 4096 samples wide and 4096x2304 in superblock area, §A.3).
-#[must_use]
-pub(crate) fn fits_one_tile(width: usize, height: usize) -> bool {
-    let (sb_cols, sb_rows) = superblock_grid(width, height);
-    let max_tile_width_sb = MAX_TILE_WIDTH >> SUPERBLOCK_LOG2;
-    let max_tile_area_sb = MAX_TILE_AREA >> (2 * SUPERBLOCK_LOG2);
-    tile_log2(max_tile_width_sb, sb_cols) == 0
-        && tile_log2(max_tile_area_sb, sb_rows * sb_cols) == 0
 }
 
 /// Smallest `k` with `block << k >= target` (AV1 §5.9.15 `tile_log2`).

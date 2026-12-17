@@ -64,7 +64,6 @@
 //! horizon) but not their controllers, which keep their own schedule as
 //! in a spatial stream (`Layer::in_spatial_stream`).
 
-use nc_common::detmath::DetMath;
 mod rate_split;
 mod unit_drop;
 pub(crate) use rate_split::ShareRequest;
@@ -72,7 +71,6 @@ pub use rate_split::{CombinedCbrBuffer, LayerRateBudget, split_rate_control};
 pub use unit_drop::{EnhancementClock, LayerDropFacts, SpatialUnitDrop, decide_unit_drop_layers};
 
 use super::layer::Layer;
-use super::structure_features::EnteringState;
 use super::{changed_settings, nominal_interval};
 use crate::config::{Codec, FrameRate};
 use crate::loss_rate::HISTORY_LEN;
@@ -277,14 +275,6 @@ pub(crate) struct DefaultSpatialController {
 }
 
 impl DefaultSpatialController {
-    /// The stream's outstanding key loan: every layer's.
-    fn key_loan_bits(&self) -> f64 {
-        self.layers
-            .iter()
-            .map(|layer| layer.rc.stats().key_loan_bits)
-            .sum()
-    }
-
     /// The port driving `layers` (bottom up, each built for its budget of
     /// `stream` from `setup.layer_budgets`) at `frame_rate`.
     /// The controller choosing its temporal structure as `params` set, from
@@ -538,7 +528,7 @@ impl DefaultSpatialController {
         let current = layer.rc.steps[quantizer as usize];
         let target = current
             * layer.rc.retry_realisation(realised_ratio, steered)
-            * (bits as f64 / room).det_powf(1. / rule.first_exponent);
+            * (bits as f64 / room).powf(1. / rule.first_exponent);
         let planned = quantizer_for_step(&layer.rc.steps, (quantizer + 1, max), target);
         layer
             .rc
@@ -892,7 +882,11 @@ impl RateControl for DefaultSpatialController {
     fn debug_state(&self) -> Vec<(&'static str, f64)> {
         // The last layer's plan; the key loan is the stream's: every layer's.
         let mut state = self.layers[self.active].debug_state();
-        let loan = self.key_loan_bits();
+        let loan = self
+            .layers
+            .iter()
+            .map(|layer| layer.rc.stats().key_loan_bits)
+            .sum();
         for (name, value) in &mut state {
             if *name == KEY_LOAN_STATE {
                 *value = loan;
@@ -905,16 +899,10 @@ impl RateControl for DefaultSpatialController {
     }
 
     fn plan_structure(&mut self, options: &StructureOptions<'_>) -> StructureChoice {
-        // The entering state as `debug_state` logs it (the last layer's plan,
-        // the stream's key loan): what the labels were captured from.
-        let entering = EnteringState {
-            key_loan_bits: self.key_loan_bits(),
-            ..self.layers[self.active].entering_state()
-        };
         self.structure
             .as_mut()
             .map_or(StructureChoice::EncoderChoice, |structure| {
-                structure.plan(options, &self.layers[0].rc, &entering)
+                structure.plan(options, &self.layers[0].rc)
             })
     }
 

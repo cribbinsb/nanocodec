@@ -46,9 +46,9 @@ pub(super) fn cdef_slots(coded_width: usize, coded_height: usize) -> Vec<Option<
 /// Loop restoration state of the stream and of the frame being coded.
 #[derive(Debug, Default)]
 pub(super) struct RestorationState {
-    /// `enable_restoration` (sequence header): `av1.restoration` on some
-    /// frame of the stream (`nc_encoder::on_in_any_frame`), without superres
-    /// or spatial layers (whose unit grids the search does not map).
+    /// `enable_restoration` (sequence header): `av1.restoration` at
+    /// configuration, without superres or spatial layers (whose unit grids
+    /// the search does not map).
     pub(super) sequence: bool,
     /// This frame searches restoration (and so reserves unit syntax).
     pub(super) frame: bool,
@@ -293,11 +293,10 @@ impl Av1Backend {
             self.grids.frame_chroma_error_ratio =
                 nc_encoder::plane_error_ratio(&self.dsp, source, recon);
         }
-        let key = self.kind == FrameKind::Key;
-        let reusable = !key && !self.past_independent();
-        let reference = reusable.then_some(self.references.reference.slot as u8);
         if let Some(grain) = &mut self.grain {
-            grain.plan(source, recon, (size, key), reference);
+            let reference =
+                (self.kind == FrameKind::Inter).then_some(self.references.reference.slot as u8);
+            grain.plan(source, recon, size, reference);
         }
     }
 
@@ -336,8 +335,7 @@ impl Av1Backend {
         }
     }
 
-    /// Whether this frame searches loop restoration: never on a repeat
-    /// frame (`FilterEffort::sample_filters`). SVT-AV1 (non-RTC
+    /// Whether this frame searches loop restoration. SVT-AV1 (non-RTC
     /// presets) restores only frames other frames predict from; with
     /// `restoration_top_layer` 0 the top temporal layer of a layered
     /// stream skips the search (and its cost) likewise.
@@ -345,7 +343,6 @@ impl Av1Backend {
         let position = plan.references.position;
         let top_layer = self.temporal_layers > 1 && position.layer + 1 == self.temporal_layers;
         self.restoration.sequence
-            && self.filter_effort.sample_filters
             && self.random.is_none()
             && self.frame_params().restoration >= 0.5
             && (self.frame_params().restoration_top_layer >= 0.5 || !top_layer)

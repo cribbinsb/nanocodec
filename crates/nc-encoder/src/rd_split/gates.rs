@@ -6,7 +6,6 @@ use crate::params::PlannerParams;
 use crate::stop_inputs::{StopEvidence, StopInputs};
 use crate::stop_value::StopNetwork;
 use nc_analysis::linear_threshold::LinearThreshold;
-use nc_common::detmath::DetMath;
 use nc_dsp::Dsp;
 
 /// The context gate (module docs; `planner.rd_split_deepen_context` and
@@ -100,8 +99,8 @@ impl FirstTrialStop {
 /// sample / λ) (0 without parts), skip, ln(1 + levels per 8x8), planned
 /// split, size, ln margin, and the clamped context levels.
 fn stop_features(e: &StopEvidence) -> [f32; STOP_FEATURES] {
-    let per_lambda = |v: f32| (v / e.area / e.lambda.max(f32::MIN_POSITIVE)).det_ln_1p();
-    let per_unit = |v: f32| (v * STOP_UNIT_AREA / e.area).det_ln_1p();
+    let per_lambda = |v: f32| (v / e.area / e.lambda.max(f32::MIN_POSITIVE)).ln_1p();
+    let per_unit = |v: f32| (v * STOP_UNIT_AREA / e.area).ln_1p();
     let (bits, distortion) = e
         .parts
         .map_or((0.0, 0.0), |p| (per_unit(p.bits), per_lambda(p.distortion)));
@@ -115,7 +114,7 @@ fn stop_features(e: &StopEvidence) -> [f32; STOP_FEATURES] {
         per_unit(f32::from(nonzero_levels)),
         f32::from(u8::from(e.planned_split)),
         f32::from(e.log2 as i8 - SHIFT_SIZE_ORIGIN),
-        e.margin.max(1.0).det_ln().min(SHIFT_MARGIN_MAX),
+        e.margin.max(1.0).ln().min(SHIFT_MARGIN_MAX),
         neighbours,
         co_located,
     ]

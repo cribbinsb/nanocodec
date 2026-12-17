@@ -21,7 +21,6 @@ use crate::mc::McKernels;
 use crate::references::ReferenceTracker;
 use crate::syntax::{CodedMb, write_macroblock};
 use core::cell::Cell;
-use nc_common::detmath::DetMath;
 use nc_common::{BitWriter, Picture, Source};
 use nc_dsp::Dsp;
 use residual::H264Trellis;
@@ -1146,7 +1145,7 @@ impl H264Params {
 /// caching removes repeated exponentials and square roots without new weights.
 /// Two legal TRAIN cost points: P -0.39%, GOP300 -0.38% instructions, exact bytes.
 fn frame_weights(qp: u8) -> (f32, f32) {
-    let lambda = LAMBDA_SCALE * 2f32.det_powf((f32::from(qp) - 12.0) / 3.0);
+    let lambda = LAMBDA_SCALE * 2f32.powf((f32::from(qp) - 12.0) / 3.0);
     (lambda, lambda.sqrt())
 }
 
@@ -1233,8 +1232,7 @@ mod weight_tests {
                     } else {
                         qp
                     };
-                    let expected =
-                        LAMBDA_SCALE * 2f32.det_powf((f32::from(expected_qp) - 12.0) / 3.0);
+                    let expected = LAMBDA_SCALE * 2f32.powf((f32::from(expected_qp) - 12.0) / 3.0);
                     assert_eq!(backend.lambda().to_bits(), expected.to_bits());
                     assert_eq!(backend.satd_lambda.to_bits(), expected.sqrt().to_bits());
                 }

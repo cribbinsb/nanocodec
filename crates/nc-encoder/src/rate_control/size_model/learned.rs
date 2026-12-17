@@ -30,7 +30,6 @@ use super::weights::{
 };
 use crate::config::Codec;
 use crate::qp_cadence::CadenceRole;
-use nc_common::detmath::DetMath;
 
 const INPUTS: usize = LO.len();
 const HIDDEN: usize = B1.len();
@@ -407,7 +406,7 @@ impl LearnedSizeModel {
     /// bits lambda headroom takes off past it.
     fn signalled(&self, step: f64) -> (f64, f32) {
         let signalled = step.min(self.max_signalled_step);
-        let fall = self.headroom_elasticity * ((step / signalled).det_ln() as f32).max(0.);
+        let fall = self.headroom_elasticity * ((step / signalled).ln() as f32).max(0.);
         (signalled, fall)
     }
 
@@ -437,7 +436,7 @@ impl LearnedSizeModel {
         self.rows[..ROLES].copy_from_slice(roles);
         self.rows[PICTURE] = picture;
         let mut x = [0_f32; INPUTS];
-        let ln_sad = |sad: Option<f32>| (sad.unwrap_or(0.).max(0.) + SAD_LOG_OFFSET).det_ln();
+        let ln_sad = |sad: Option<f32>| (sad.unwrap_or(0.).max(0.) + SAD_LOG_OFFSET).ln();
         x[LN_MC_SAD] = ln_sad(facts.mc_sad.or(facts.zero_motion_sad));
         x[LN_ZERO_SAD] = ln_sad(facts.zero_motion_sad);
         x[LN_SOURCE_CHANGE] = ln_sad(facts.source_change_sad);
@@ -445,8 +444,8 @@ impl LearnedSizeModel {
         stage2.motion = [x[LN_MC_SAD], x[LN_ZERO_SAD], x[LN_SOURCE_CHANGE]];
         stage2.inter_index = stage2.inter_count;
         stage2.inter_count = stage2.inter_count.saturating_add(1).min(MAX_INTER_INDEX);
-        x[LN_INTRA_VAR] = (facts.intra_variance.max(0.) + 1.).det_ln();
-        x[LN_PIXELS] = self.pixels.det_ln() as f32;
+        x[LN_INTRA_VAR] = (facts.intra_variance.max(0.) + 1.).ln();
+        x[LN_PIXELS] = self.pixels.ln() as f32;
         if let Some(codec) = self.codec {
             x[codec] = 1.;
         }
@@ -463,7 +462,7 @@ impl LearnedSizeModel {
                 }
             }
         }
-        self.ln_reference_step = facts.reference_step.map(|step| step.det_ln() as f32);
+        self.ln_reference_step = facts.reference_step.map(|step| step.ln() as f32);
         self.planned = PlannedInputs {
             ln_mc_sad: facts.mc_sad.or(facts.zero_motion_sad).map(|_| x[LN_MC_SAD]),
             ln_zero_sad: facts.zero_motion_sad.map(|_| x[LN_ZERO_SAD]),
@@ -495,7 +494,7 @@ impl LearnedSizeModel {
     fn below(&self, x: f32) -> f32 {
         let u = x
             .max(f32::MIN_POSITIVE)
-            .det_log2()
+            .log2()
             .clamp(BELOW_LOG2_FIRST, BELOW_LOG2_LAST);
         // Points at log2 -3 (share 0), then -1, 0, ..., 5 for c0..c6.
         let value = |point: usize| {
@@ -529,7 +528,7 @@ impl LearnedSizeModel {
     /// [`MIN_FINE_EDGE_SLOPE`] fine).
     fn ln_bpp(&self, role: usize, step: f64, ln_reference: Option<f32>) -> f32 {
         let step = step as f32;
-        let ln_step = step.det_ln();
+        let ln_step = step.ln();
         if (LO[LN_STEP]..=HI[LN_STEP]).contains(&ln_step) {
             return self.network(role, step, ln_reference);
         }
@@ -539,27 +538,26 @@ impl LearnedSizeModel {
         } else {
             edge + EDGE_SLOPE_SPAN
         };
-        let at_edge = self.network(role, edge.det_exp(), ln_reference);
+        let at_edge = self.network(role, edge.exp(), ln_reference);
         let least = if ln_step > edge {
             MIN_EDGE_SLOPE
         } else {
             MIN_FINE_EDGE_SLOPE
         };
-        let slope = ((self.network(role, inner.det_exp(), ln_reference) - at_edge)
-            / (edge - inner))
-            .max(least);
+        let slope =
+            ((self.network(role, inner.exp(), ln_reference) - at_edge) / (edge - inner)).max(least);
         at_edge - slope * (ln_step - edge)
     }
 
     /// The network's ln bits per pixel for role `role` at sample step
     /// `step`, inside the fitted range.
     fn network(&self, role: usize, step: f32, ln_reference: Option<f32>) -> f32 {
-        let ln_step = step.det_ln();
+        let ln_step = step.ln();
         let mut dependent = [0_f32; STEP_DEPENDENT.len()];
         dependent[0] = ln_step;
         dependent[1] = ln_reference.map_or(0., |r| r - ln_step);
         for (value, shift) in dependent[2..].iter_mut().zip(BELOW_STEP_SHIFTS) {
-            *value = self.below(step * 2_f32.det_powi(-shift));
+            *value = self.below(step * 2_f32.powi(-shift));
         }
         let mut output = B2;
         for ((&base, weights), &w2) in self.base[role].iter().zip(&W1).zip(&W2) {
@@ -588,12 +586,6 @@ impl LearnedSizeModel {
         self.planned
     }
 
-    /// Whether the planned picture's reference step is known (it was coded
-    /// under this controller): [`Self::bits`] then reads it.
-    pub(crate) fn has_reference(&self) -> bool {
-        self.ln_reference_step.is_some()
-    }
-
     /// Forecast bits of the planned picture in row `row` (a cadence role,
     /// or [`PICTURE`]) at planned sample step `step`: stage 1 at the step
     /// signalled with its correction, stage 2's correction of that, less what lambda headroom takes past the signalled step.
@@ -609,7 +601,7 @@ impl LearnedSizeModel {
     /// being planned.
     pub(crate) fn bits_referenced(&self, row: usize, step: f64, reference: f64) -> f64 {
         let (reference, _) = self.signalled(reference);
-        self.bits_from(row, step, Some(reference.det_ln() as f32))
+        self.bits_from(row, step, Some(reference.ln() as f32))
     }
 
     /// Forecast bits of the planned picture in row `row` coded at signalled
@@ -619,10 +611,10 @@ impl LearnedSizeModel {
     /// (`Attempt::effective_step`, `Attempt::lambda_scale`), headroom and
     /// block offsets kept apart.
     pub(crate) fn bits_coded(&self, row: usize, step: f64, lambda_ratio: f64) -> f64 {
-        let fall = self.headroom_elasticity * (lambda_ratio.det_ln() as f32).max(0.);
+        let fall = self.headroom_elasticity * (lambda_ratio.ln() as f32).max(0.);
         let forecast = self.ln_bpp(row, step, self.ln_reference_step) + self.correction(row);
         let refined = forecast + self.stage2_correction(row, step, forecast) - fall;
-        self.pixels * f64::from(refined).det_exp()
+        self.pixels * f64::from(refined).exp()
     }
 
     /// [`Self::bits`] with the reference's ln step `ln_reference`.
@@ -630,7 +622,7 @@ impl LearnedSizeModel {
         let (signalled, fall) = self.signalled(step);
         let forecast = self.ln_bpp(row, signalled, ln_reference) + self.correction(row);
         let refined = forecast + self.stage2_correction(row, signalled, forecast) - fall;
-        self.pixels * f64::from(refined).det_exp()
+        self.pixels * f64::from(refined).exp()
     }
 
     /// The ln margin row `row`'s forecast is planned with: [`COLD_MARGIN`]
@@ -688,16 +680,16 @@ impl LearnedSizeModel {
             last: self.stage2.last,
             motion: self.stage2.motion,
             inter_index: self.stage2.inter_index,
-            ln_pixels: self.pixels.det_ln() as f32,
+            ln_pixels: self.pixels.ln() as f32,
         };
         let step = step as f32;
-        stage2::correction(&context, step.det_ln(), forecast, self.below_step_4(step))
+        stage2::correction(&context, step.ln(), forecast, self.below_step_4(step))
     }
 
     /// The planned picture's share of cells below a 16th of `step`
     /// (stage 1's `below_step_4`).
     fn below_step_4(&self, step: f32) -> f32 {
-        self.below(step * 2_f32.det_powi(-BELOW_STEP_SHIFTS[2]))
+        self.below(step * 2_f32.powi(-BELOW_STEP_SHIFTS[2]))
     }
 
     /// The planned picture's first coding at sample step `step` took
@@ -718,14 +710,14 @@ impl LearnedSizeModel {
     /// yet, which disabled stage 2 for the very picture it had forecast
     /// (review 2026-12-09, finding 2).
     pub(crate) fn learn(&mut self, step: f64, planned: f64, bits: u64) {
-        let ln_bpp = (bits.max(1) as f64 / self.pixels).det_ln() as f32;
+        let ln_bpp = (bits.max(1) as f64 / self.pixels).ln() as f32;
         let (step, _) = self.signalled(step);
-        let fall = self.headroom_elasticity * ((planned / step).det_ln() as f32).max(0.);
+        let fall = self.headroom_elasticity * ((planned / step).ln() as f32).max(0.);
         let error = ln_bpp + fall - self.ln_bpp(PICTURE, step, self.ln_reference_step);
         let last_error = error - self.correction(PICTURE);
         let coded = Coded {
             ln_bpp,
-            ln_step: (step as f32).det_ln(),
+            ln_step: (step as f32).ln(),
             residual: last_error,
             skip: None,
             below4: self.below_step_4(step as f32),
@@ -788,8 +780,8 @@ impl LearnedSizeModel {
             KeysPlanned::First | KeysPlanned::Later => KeysPlanned::Later,
         };
         let mut x = [0.; KEY_INPUT_COUNT];
-        x[KEY_LN_CELL_SD] = (cell_sd.max(0.) + 1.).det_ln();
-        x[KEY_LN_PIXELS] = self.pixels.det_ln() as f32;
+        x[KEY_LN_CELL_SD] = (cell_sd.max(0.) + 1.).ln();
+        x[KEY_LN_PIXELS] = self.pixels.ln() as f32;
         if let Some(input) = self.codec {
             x[input - CODEC + KEY_CODEC] = 1.;
         }
@@ -815,8 +807,8 @@ impl LearnedSizeModel {
     /// 6.2 %, 0.42 %; from the second periodic key on 0.033, 0.6 %, 0
     /// against form 0's 0.060, 0.9 %, 0.
     pub(crate) fn learn_key(&mut self, step: f64, bits: u64, first_weight: f32) {
-        let ln_bpp = (bits.max(1) as f64 / self.pixels).det_ln() as f32;
-        let error = ln_bpp - self.key_network_ln_bpp((step as f32).det_ln());
+        let ln_bpp = (bits.max(1) as f64 / self.pixels).ln() as f32;
+        let error = ln_bpp - self.key_network_ln_bpp((step as f32).ln());
         let weight = if self.keys == KeysPlanned::First {
             first_weight
         } else {
@@ -841,7 +833,7 @@ impl LearnedSizeModel {
     /// Forecast bits of the planned key at sample step `step` (the network
     /// clamps the step to the range it was fitted over).
     pub(crate) fn key_bits(&self, step: f64) -> f64 {
-        self.pixels * f64::from(self.key_ln_bpp(step.det_ln() as f32)).det_exp()
+        self.pixels * f64::from(self.key_ln_bpp(step.ln() as f32)).exp()
     }
 
     /// The sample step at which the planned key's forecast is `bits`, within
@@ -849,7 +841,7 @@ impl LearnedSizeModel {
     /// The forecast falls with the step at every point of the fitted range
     /// on every fitting row (checked by the export over a 40-point grid).
     pub(crate) fn key_step(&self, bits: f64) -> f64 {
-        let target = (bits.max(1.) / self.pixels).det_ln() as f32;
+        let target = (bits.max(1.) / self.pixels).ln() as f32;
         let (mut fine, mut coarse) = (KEY_LO[KEY_LN_STEP], KEY_HI[KEY_LN_STEP]);
         for _ in 0..KEY_STEP_ROUNDS {
             let middle = f32::midpoint(fine, coarse);
@@ -859,7 +851,7 @@ impl LearnedSizeModel {
                 coarse = middle;
             }
         }
-        f64::from(f32::midpoint(fine, coarse)).det_exp()
+        f64::from(f32::midpoint(fine, coarse)).exp()
     }
 
     /// The planned picture was kept, taking `bits`, with skip share `skip`
@@ -897,7 +889,6 @@ fn standardised(input: usize, value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_common::detmath::DetMath;
 
     /// The export's 200 test rows (31 raw inputs, then ln bpp before the
     /// EMA) through the same arithmetic as [`LearnedSizeModel::ln_bpp`].
@@ -977,7 +968,7 @@ mod tests {
                 .split_whitespace()
                 .map(|s| s.parse().unwrap())
                 .collect();
-            let pixels = v[KEY_LN_PIXELS].det_exp();
+            let pixels = v[KEY_LN_PIXELS].exp();
             let mut model = LearnedSizeModel::new(pixels);
             let one_hot = v[KEY_CODEC..KEY_CODEC + codecs.len()]
                 .iter()
@@ -985,9 +976,9 @@ mod tests {
             if let Some(codec) = one_hot {
                 model.set_codec(codecs[codec]);
             }
-            model.plan_key((v[KEY_LN_CELL_SD].det_exp() - 1.) as f32);
-            let step = v[KEY_LN_STEP].det_exp();
-            let ln_bpp = (model.key_bits(step) / pixels).det_ln();
+            model.plan_key((v[KEY_LN_CELL_SD].exp() - 1.) as f32);
+            let step = v[KEY_LN_STEP].exp();
+            let ln_bpp = (model.key_bits(step) / pixels).ln();
             assert!(
                 (ln_bpp - v[KEY_INPUTS.len()]).abs() < 1e-4,
                 "{ln_bpp} vs {}",
@@ -995,7 +986,7 @@ mod tests {
             );
             // The inversion returns a step inside the fitted range.
             let middle = f64::from(KEY_LO[KEY_LN_STEP] + KEY_HI[KEY_LN_STEP])
-                .det_exp()
+                .exp()
                 .sqrt();
             assert!((model.key_step(model.key_bits(middle)) / middle - 1.).abs() < 1e-3);
             checked += 1;
@@ -1033,12 +1024,12 @@ mod tests {
         let network = model.key_bits(step);
         model.learn_key(step, (2. * network) as u64, 0.3);
         model.plan_key(10.);
-        let first = (model.key_bits(step) / network).det_ln();
-        assert!((first - 0.3 * 2_f64.det_ln()).abs() < 1e-3, "{first}");
+        let first = (model.key_bits(step) / network).ln();
+        assert!((first - 0.3 * 2_f64.ln()).abs() < 1e-3, "{first}");
         model.learn_key(step, (0.5 * network) as u64, 0.3);
         model.plan_key(10.);
-        let later = (model.key_bits(step) / network).det_ln();
-        assert!((later - 0.5_f64.det_ln()).abs() < 1e-3, "{later}");
+        let later = (model.key_bits(step) / network).ln();
+        assert!((later - 0.5_f64.ln()).abs() < 1e-3, "{later}");
     }
 
     /// Stage 2's opening input counts a stream's inter pictures once, as
@@ -1074,21 +1065,21 @@ mod tests {
         let model = model_with_histogram();
         let step = 24.;
         let mut x = [0_f32; INPUTS];
-        x[LN_STEP] = 24_f32.det_ln();
-        x[LN_MC_SAD] = 2.05_f32.det_ln();
-        x[LN_ZERO_SAD] = 4.05_f32.det_ln();
-        x[LN_SOURCE_CHANGE] = 3.05_f32.det_ln();
-        x[LN_INTRA_VAR] = 201_f32.det_ln();
-        x[LN_REF_STEP_RATIO] = (20_f32 / 24.).det_ln();
+        x[LN_STEP] = 24_f32.ln();
+        x[LN_MC_SAD] = 2.05_f32.ln();
+        x[LN_ZERO_SAD] = 4.05_f32.ln();
+        x[LN_SOURCE_CHANGE] = 3.05_f32.ln();
+        x[LN_INTRA_VAR] = 201_f32.ln();
+        x[LN_REF_STEP_RATIO] = (20_f32 / 24.).ln();
         x[LAYER] = 1.;
         x[CODEC] = 1.;
-        x[LN_PIXELS] = (1280_f32 * 720.).det_ln();
+        x[LN_PIXELS] = (1280_f32 * 720.).ln();
         let bins = [100., 200., 300., 200., 100., 50., 30., 20.];
         for (i, b) in bins.iter().enumerate() {
             x[HISTOGRAM + i] = b / 1000.;
         }
         for (k, shift) in BELOW_STEP_SHIFTS.iter().enumerate() {
-            x[BELOW_STEP + k] = model.below(24. * 2_f32.det_powi(-shift));
+            x[BELOW_STEP + k] = model.below(24. * 2_f32.powi(-shift));
         }
         let mut full = B2;
         for (k, weights) in W1.iter().enumerate() {
@@ -1125,7 +1116,7 @@ mod tests {
         model.learn(step, step, (corrected * 2.).round() as u64);
         model.publish();
         let moved = model.bits(0, step) / corrected;
-        assert!((moved.det_ln() - f64::from(EMA_WEIGHT) * 2_f64.det_ln()).abs() < 1e-3);
+        assert!((moved.ln() - f64::from(EMA_WEIGHT) * 2_f64.ln()).abs() < 1e-3);
         // Every row with the same inputs reads the same history.
         assert!((model.bits(1, step) / model.bits(PICTURE, step) - 1.).abs() < 1e-9);
         assert!(model.bits(0, 60.) < model.bits(0, 15.));
@@ -1137,11 +1128,11 @@ mod tests {
     fn past_the_fitted_range_the_forecast_falls_at_the_edge_slope() {
         let model = model_with_histogram();
         for (edge, outward) in [(HI[LN_STEP], 1_f64), (LO[LN_STEP], -1.)] {
-            let edge = f64::from(edge).det_exp();
+            let edge = f64::from(edge).exp();
             let at = model.bits(0, edge);
-            let just_past = model.bits(0, edge * (outward * 1e-4).det_exp());
+            let just_past = model.bits(0, edge * (outward * 1e-4).exp());
             assert!((just_past / at - 1.).abs() < 1e-3, "{just_past} {at}");
-            let doubled = model.bits(0, edge * (outward * 2_f64.det_ln()).det_exp());
+            let doubled = model.bits(0, edge * (outward * 2_f64.ln()).exp());
             if outward > 0. {
                 assert!(doubled <= at / 2. * (1. + 1e-4), "{doubled} {at}");
             } else {

@@ -7,7 +7,6 @@
 
 use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, step_ratio};
 use crate::rate_control::RATE_EXPONENT;
-use nc_common::detmath::DetMath;
 
 /// The single offset, in QP units, whose step gives a picture the same bits
 /// as its blocks' `(weight, offset)` mix at [`RATE_EXPONENT`], `weight` being each
@@ -29,7 +28,7 @@ pub(crate) fn effective_block_offset(
         let term = match last {
             Some((previous, term)) if previous.to_bits() == offset.to_bits() => term,
             _ => {
-                let term = step_ratio(offset).det_powf(-RATE_EXPONENT) - 1.;
+                let term = step_ratio(offset).powf(-RATE_EXPONENT) - 1.;
                 last = Some((offset, term));
                 term
             }
@@ -39,21 +38,19 @@ pub(crate) fn effective_block_offset(
     if total_weight <= 0. || weighted <= 0. {
         return 0.;
     }
-    -QP_UNITS_PER_OCTAVE / RATE_EXPONENT * (weighted / total_weight).det_log2()
+    -QP_UNITS_PER_OCTAVE / RATE_EXPONENT * (weighted / total_weight).log2()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_common::detmath::DetMath;
 
     /// Half the weight an octave finer: the mean of `2^1.1` and 1, read
     /// back as one offset at the same exponent.
     #[test]
     fn half_the_weight_an_octave_finer_prices_between_the_two() {
         let offset = effective_block_offset(2., std::iter::once((1., -QP_UNITS_PER_OCTAVE)));
-        let expected =
-            -QP_UNITS_PER_OCTAVE / 1.1 * f64::midpoint(2_f64.det_powf(1.1), 1.).det_log2();
+        let expected = -QP_UNITS_PER_OCTAVE / 1.1 * f64::midpoint(2_f64.powf(1.1), 1.).log2();
         assert_eq!(offset.to_bits(), expected.to_bits());
         assert!(offset < 0. && offset > -QP_UNITS_PER_OCTAVE);
     }

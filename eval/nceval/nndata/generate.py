@@ -80,9 +80,6 @@ FAST_RATES = ("qp-high", "cbr")
 #: rungs, and nn-fast distils the fast rungs' partitions from them (its oracle: the
 #: partition holds the largest prize at every fast rung). Without tools.
 SEARCH_TWIN = ("planner.rd_split=1", "planner.rd_split_context=0", "planner.rd_split_margin=0")
-#: Codecs without node trials (`CodecBackend::NODE_TRIALS`): the encoder refuses the RD
-#: partition search there (it was inert before 2026-12-11), so they take no twin.
-NO_SEARCH_TWIN = frozenset({"h264"})
 #: Rungs whose superblocks get the tool labels (sb/tool_cost): the tools' gains are
 #: what the policy learns, and medium and the slowest are where they run.
 TOOL_RUNGS = 2
@@ -234,7 +231,7 @@ def plan(clips: list[Clip], codecs: list[str], data_root: Path, seed: str,
                               clip.width, clip.height, clip.fps, start, frames, meta,
                               tools=tools_for(codec, preset, ladder))
                     jobs.append(job)
-                    if preset != ladder[-1] and codec not in NO_SEARCH_TWIN:
+                    if preset != ladder[-1]:
                         jobs.append(replace(job, params=SEARCH_TWIN, tools=()))
     return jobs
 

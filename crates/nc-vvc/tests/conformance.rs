@@ -1,8 +1,4 @@
 //! Independent decoder checks of the VVC subset. No YUV files.
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex, yuv};
 use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides, StreamSignal};
 use nc_vvc::VvcBackend;
@@ -804,13 +800,16 @@ fn intra_refresh_switches_temporal_candidates_off() {
     c.intra_period = 1000;
     c.params.set("vvc.temporal_mvp", 1.);
     c.params.set("vvc.merge_candidates", 4.);
-    // Set at creation: a sweep needs the SPS's GDR pictures (`intra_refresh_can_start`).
-    c.params.set("refresh.period", 4.);
     let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
     let mut decoder = nc_vvc::Decoder::new();
     let mut stream = Vec::new();
     let mut expected = Vec::new();
     for frame in 0..10 {
+        if frame == 4 {
+            encoder
+                .set_intra_refresh(Some(nc_encoder::IntraRefresh { period: 4 }))
+                .unwrap();
+        }
         let source = turning_texture(width, height, frame);
         let packet = encoder.encode(&source).data;
         let own = decoder.decode(&packet).unwrap();

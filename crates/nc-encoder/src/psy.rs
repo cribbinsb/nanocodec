@@ -12,7 +12,6 @@
 
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_common::PlaneView;
-use nc_common::detmath::DetMath;
 use nc_dsp::{BlockSize, Dsp};
 
 use crate::partition::Block;
@@ -54,14 +53,14 @@ impl ActivityMap {
         self.cell_scale.reserve(cells);
         for b in pre.block_moments() {
             let var = f64::from(b.sum_sq_dev) / CELL_SAMPLES;
-            let log_act = (var + ACTIVITY_FLOOR).det_ln();
+            let log_act = (var + ACTIVITY_FLOOR).ln();
             sum_log += log_act;
             self.cell_scale.push(log_act as f32);
         }
         let mean_log = sum_log / cells as f64;
         for s in &mut self.cell_scale {
             let scale = ((f64::from(*s) - mean_log) * strength)
-                .det_exp()
+                .exp()
                 .clamp(LAMBDA_SCALE_MIN, LAMBDA_SCALE_MAX);
             *s = scale as f32;
         }

@@ -316,10 +316,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// has node trials and nothing constrains the leaves (no intra
     /// refresh, random decisions or spatial layers).
     pub(super) fn rd_split_applies(&self) -> bool {
-        B::NODE_TRIALS.provided()
-            && self.window.is_none()
-            && self.random.is_none()
-            && self.spatial.is_none()
+        B::NODE_TRIALS && self.window.is_none() && self.random.is_none() && self.spatial.is_none()
     }
 
     /// Code superblock `sb` as planned (`plan`, on inter frames), or by the

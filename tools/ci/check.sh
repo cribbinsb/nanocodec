@@ -139,7 +139,6 @@ quick_steps() {
     python3 tools/ci/check_analysis_readers.py
     python3 tools/ci/check_names.py
     python3 tools/ci/check_scoring_decoders.py
-    python3 tools/ci/check_reuse_off.py
     python3 tools/ci/check_sealed_sets.py
     python3 tools/ci/check_aws_launchers.py
     python3 tools/ci/check_rate_flags.py

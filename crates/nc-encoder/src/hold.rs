@@ -173,7 +173,6 @@ use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::residual_cells::{CellSads, Slack};
 use nc_analysis::row_marks::{chroma_mark, luma_mark};
 use nc_analysis::scene_change::LEVEL_SAMPLES;
-use nc_common::detmath::DetMath;
 use nc_common::{Picture, RawFrame};
 use nc_dsp::Dsp;
 
@@ -235,6 +234,9 @@ pub(crate) struct FrameHold {
     /// Whether the last input repeated the one before it too (a still
     /// source, not a repeat source alternating new and repeated frames).
     still_run: bool,
+    /// A camera can repeat twice or more between exposures. Keep recent
+    /// repeat lengths to distinguish that cadence from a stopped picture.
+    repeat_history: Option<RepeatHistory>,
     /// The finest inter level of the run's refinement frames (`None`: none
     /// yet): a refinement counts as gaining only past it, so a level that
     /// oscillates with the cadence does not re-arm refinement.
@@ -286,12 +288,32 @@ enum HeldAs {
     Repeat,
 }
 
+#[derive(Clone, Debug, Default)]
+struct RepeatHistory {
+    current: u32,
+    previous: [u32; 2],
+}
+
+impl RepeatHistory {
+    fn update(&mut self, repeated: bool, recurrence_limit: u32) -> bool {
+        if repeated {
+            self.current = self.current.saturating_add(1);
+        } else {
+            // A long still is not a camera cadence. Keep the wait bounded
+            // by the interval in which this hold policy recognises repeats.
+            self.previous = [self.previous[1], self.current.min(recurrence_limit)];
+            self.current = 0;
+        }
+        self.current > self.previous[0].max(self.previous[1])
+    }
+}
+
 impl FrameHold {
     /// The hold policy of `config`, or `None` when it holds no frames.
     pub fn new(config: &EncoderConfig) -> Option<Self> {
         let params = HoldParams::from_overrides(&config.params);
         holds_frames(config).then(|| Self {
-            coarser_ratio: f64::from(params.refine_octaves).det_exp2(),
+            coarser_ratio: f64::from(params.refine_octaves).exp2(),
             // The range [0, 64] makes the cast exact.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             recur_frames: params.recur_frames.round() as u32,
@@ -300,6 +322,7 @@ impl FrameHold {
             refine_gaining: true,
             refining: false,
             still_run: false,
+            repeat_history: (params.refine_after_cadence >= 0.5).then(RepeatHistory::default),
             refine_level: None,
             refine_idle: 0,
             held_as: if params.code_skip >= 0.5 {
@@ -368,7 +391,11 @@ impl FrameHold {
         self.since_repeat = if repeated { Some(0) } else { since };
         // A repeat right after a repeat: the source has stopped (a repeat
         // source alternates new and repeated frames).
-        self.still_run = repeated && since == Some(1);
+        let exceeds_cadence = self
+            .repeat_history
+            .as_mut()
+            .is_none_or(|history| history.update(repeated, self.recur_frames));
+        self.still_run = repeated && since == Some(1) && exceeds_cadence;
         repeat == Repeat::Same && since.is_some_and(|n| n <= self.recur_frames)
     }
 
@@ -753,6 +780,26 @@ mod tests {
         assert!(hold.holds(Repeat::Same));
         assert!(!hold.holds(Repeat::No));
         assert!(hold.holds(Repeat::Same));
+    }
+
+    #[test]
+    fn ordinary_camera_repeats_do_not_spend_the_still_refinement() {
+        let mut on = config(TimingSignal::Nominal);
+        on.params.set("hold.refine_after_cadence", 1.);
+        let mut hold = FrameHold::new(&on).unwrap();
+        for length in [2, 1, 2, 1] {
+            hold.holds(Repeat::No);
+            for _ in 0..length {
+                hold.holds(Repeat::Same);
+            }
+        }
+        hold.holds(Repeat::No);
+        for _ in 0..2 {
+            assert!(hold.holds(Repeat::Same));
+            assert!(!hold.refine_instead(Some(0.)));
+        }
+        assert!(hold.holds(Repeat::Same));
+        assert!(hold.refine_instead(Some(0.)));
     }
 
     #[test]

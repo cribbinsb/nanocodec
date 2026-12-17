@@ -5,10 +5,6 @@
 //! or rate control would drop it. A requested key restarts the schedule.
 //! Single-layer and spatial streams keep the same schedule, untimed (one
 //! input per nominal interval) and timestamped.
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType,

@@ -12,8 +12,9 @@
 
 use super::Encoder;
 use crate::backend::CodecBackend;
+use crate::encoder_info::preset_speed;
 use crate::layer::LayerPosition;
-use crate::rate_control::api::{CadencePlace, PictureRole};
+use crate::rate_control::api::{CadencePlace, ControllerTuning, PictureRole};
 use crate::rate_control::max_step::SpanBasis;
 use crate::rate_control::{RateControlConfig, quantizer_for_step};
 
@@ -46,6 +47,16 @@ impl<B: CodecBackend> Encoder<B> {
             position: u32::try_from(place).unwrap_or(u32::MAX),
             length: u32::try_from(length).unwrap_or(u32::MAX),
         })
+    }
+
+    /// The stream facts a controller `rate.controller` selects is built
+    /// with (single-layer: a plugged controller refuses spatial layers).
+    pub(super) fn controller_tuning(&self) -> ControllerTuning {
+        ControllerTuning {
+            codec: self.config.codec,
+            pixels: self.layer.width * self.layer.height,
+            speed: preset_speed(self.config.codec, 1, &self.config.params),
+        }
     }
 
     /// The finest quantizer the quality ceiling allows, within `bounds`

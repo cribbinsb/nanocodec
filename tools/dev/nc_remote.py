@@ -1090,13 +1090,7 @@ def live_box(aws: Aws) -> Box | None:
         regional = aws.regional(box.region)
         if regional.state(box.instance_id) not in ("pending", "running"):
             close_out(aws, box, regional.end_time(box.instance_id))
-    current = load_state()
-    if current is not None and current.instance_id not in {box.instance_id for box in unended()}:
-        # The history already closed this box (a stop racing a replace left it in state.json,
-        # 2026-12-11: every run then timed out on ssh to a terminated machine).
-        save_state(None)
-        return None
-    return current
+    return load_state()
 
 
 def launch_anywhere(aws: Aws, plan: MarketPlan, on_demand_fallback: bool) -> Box:

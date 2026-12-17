@@ -83,6 +83,15 @@ impl<B: CodecBackend> Encoder<B> {
             if let Some(aq) = self.layer.aq.as_mut() {
                 aq.plan_layer(&frame, ids);
                 aq.plan(analysis.pre(), offsets);
+                if key && index > 0 && self.forced_quantizer.is_none() && self.layer.key_aq_qp > 0.
+                {
+                    aq.apply_periodic_key_aq(
+                        analysis.pre(),
+                        still,
+                        self.layer.key_aq_qp,
+                        self.layer.last_camera_motion,
+                    );
+                }
             }
         }
         BlockPlan { reuse_frame }

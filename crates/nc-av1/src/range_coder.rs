@@ -22,7 +22,6 @@
 //! `disable_cdf_update` ([`SymbolWriter::restart`]); booleans and
 //! literals (`L(n)`) use fixed probabilities (AV1 §8.2.3).
 
-use nc_common::detmath::DetMath;
 use std::sync::OnceLock;
 
 use nc_encoder::symbol_cost::BitCounter;
@@ -826,9 +825,9 @@ impl SymbolWriter {
         // can price the same intervals, so compute each possible cost once.
         static COSTS: OnceLock<Box<[f32]>> = OnceLock::new();
         let costs = COSTS.get_or_init(|| {
-            let top = (PROB_TOP as f32).det_log2();
+            let top = (PROB_TOP as f32).log2();
             (0..=PROB_TOP)
-                .map(|width| top - (width.max(1) as f32).det_log2())
+                .map(|width| top - (width.max(1) as f32).log2())
                 .collect()
         });
         let mut bits = 0.;

@@ -5,10 +5,6 @@
 //! the configured allocation, never at the learned option's (review
 //! 2026-12-09, second round, finding 1: pictures 5-7 of such a pair were
 //! planned at different depths).
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig, StreamSignal,
@@ -160,73 +156,4 @@ fn a_forced_allocation_on_a_fixed_structure_is_refused() {
         assert!(configure(0., force).is_err(), "{force:?} on fixed L1T2");
         assert!(configure(1., force).is_ok(), "{force:?} on adaptive L1T2");
     }
-}
-
-/// The rate log names what each boundary applied after the final selection
-/// (`sf_in_force`): inside a span forcing flat it reports the force (-2),
-/// not the learned winner (`sf_choice`, which stays the latched decision's),
-/// and outside it the learned option (Astra review 3, 2026-12-11).
-#[test]
-fn the_trace_reports_a_forced_option_as_forced_not_as_the_learned_winner() {
-    const L3: f64 = 2.;
-    const FORCED: f64 = -2.;
-    let mut params = ParamOverrides::default();
-    for (name, value) in [
-        ("layers.adaptive", 1.),
-        ("rate.structure_model_options", 4.),
-        ("rate.structure_force", 1.),
-        ("rate.structure_force_from", SPAN_FROM as f32),
-        ("rate.structure_force_frames", 4.),
-    ] {
-        params.set(name, value);
-    }
-    let mut encoder = Encoder::<nc_h264::H264Backend>::new(EncoderConfig {
-        codec: Codec::H264,
-        width: WIDTH,
-        height: HEIGHT,
-        frame_rate: FrameRate { num: 30, den: 1 },
-        quantizer: 30,
-        intra_period: 150,
-        temporal_layers: 3,
-        block_log2: 4,
-        key_qp_offset: None,
-        signal: StreamSignal::default(),
-        params,
-    })
-    .unwrap();
-    encoder
-        .set_rate_control(RateControlConfig::new(150_000))
-        .unwrap();
-    let mut rows = Vec::new();
-    for index in 0..FRAMES {
-        encoder.encode(&frame(index));
-        let state = encoder.rate_controller_state();
-        let value = |name: &str| {
-            state
-                .iter()
-                .find(|(n, _)| *n == name)
-                .map_or(f64::NAN, |&(_, v)| v)
-        };
-        rows.push((index, value("sf_in_force"), value("sf_choice")));
-    }
-    // the trace's values are small integers carried as floats
-    let same = |a: f64, b: f64| (a - b).abs() < 0.5;
-    let in_span = |index: usize| (SPAN_FROM..SPAN_FROM + 4).contains(&index);
-    assert!(
-        rows.iter()
-            .filter(|&&(index, _, _)| in_span(index))
-            .all(|&(_, in_force, _)| same(in_force, FORCED)),
-        "{rows:?}"
-    );
-    assert!(
-        rows.iter().any(|&(index, in_force, choice)| in_span(index)
-            && same(choice, L3)
-            && !same(in_force, choice)),
-        "a forced flat beside the learned L1T3 winner: {rows:?}"
-    );
-    assert!(
-        rows.iter()
-            .any(|&(index, in_force, _)| index >= 4 && !in_span(index) && same(in_force, L3)),
-        "the learned option applied outside the span: {rows:?}"
-    );
 }

@@ -6,10 +6,10 @@
 //! labels (`--label-intra-trials`), the planner's terms
 //! (`--label-plan-terms`) and the first tool's node records
 //! (`--label-tool-nodes`) leave it unchanged too, and `--label-tables`
-//! writes only the tables named. A static skip is labelled a copy.
+//! writes only the tables named.
 //!
 //! Under rate control too, on frames that are coded again: a re-code replays
-//! the decisions of the coding before it (`decision_replay.rs`), and the
+//! the decisions of the coding before it (`rate.recode_replay`), and the
 //! dump once decided them afresh instead, so every re-coded frame's stream
 //! differed from the plain encode's (2026-12-02; every codec).
 use std::{
@@ -314,30 +314,4 @@ fn the_dump_leaves_recoded_frames_unchanged() {
         assert!(!frames.is_empty(), "{codec}: no leaf rows");
         assert!(dump.join("leaf/static_sads.npy").exists());
     }
-}
-
-/// A static skip is labelled a copy (`copied`, from the kept coding): the
-/// label once required a decision, which a static skip has none of, and
-/// marked every static skip uncopied (Astra, reuse-fix review finding 6).
-#[test]
-fn a_static_skip_is_labelled_a_copy() {
-    let scratch = Scratch::new();
-    let input = scratch.0.join("still.yuv");
-    let frame = WIDTH * HEIGHT * 3 / 2;
-    fs::write(&input, source()[..frame].repeat(FRAMES)).unwrap();
-    let dump = scratch.0.join("still-labels");
-    let extra = ["--label-tables", "leaf"];
-    let output = scratch.0.join("still.bin");
-    encode_with(&input, "h264", "medium", &output, Some(&dump), &extra);
-    let modes = npy_body(&dump.join("leaf/mode.npy"));
-    let copied = npy_body(&dump.join("leaf/copied.npy"));
-    assert_eq!(modes.len(), copied.len());
-    let skips: Vec<u8> = modes
-        .iter()
-        .zip(&copied)
-        .filter(|&(&mode, _)| mode == nc_encoder::labels::MODE_STATIC_SKIP)
-        .map(|(_, &copied)| copied)
-        .collect();
-    assert!(!skips.is_empty(), "no static skip on a still picture");
-    assert!(skips.iter().all(|&copied| copied == 1), "{skips:?}");
 }

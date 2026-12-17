@@ -6,10 +6,6 @@
 //! chroma-only step, a slow chroma ramp, a chroma-only pan and a chroma
 //! flicker that cancels within each 8x8 cell each reach the reconstruction
 //! within a stated number of frames.
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex, RawFrame};
 use nc_encoder::{Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, StreamSignal};
 

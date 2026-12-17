@@ -6,10 +6,6 @@
 //! one `Kept` before the next `compute`; the container's exact bits
 //! (VP9's superframe index or escape byte) on the unit's last `Kept`
 //! only; drops by unit, never by picture.
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     CadencePlace, CodeDecision, Codec, CodecBackend, Decision, EncodedFrame, Encoder,
@@ -1114,8 +1110,13 @@ fn every_spatial_pictures_rows_follow_its_own_layers_pattern() {
         params,
     })
     .unwrap();
+    let tuning = nc_encoder::ControllerTuning {
+        codec: Codec::Av1,
+        pixels: WIDTH * HEIGHT,
+        speed: nc_encoder::Speed::Medium,
+    };
     let control = Checked {
-        inner: Box::new(crate::constant_controller::Constant),
+        inner: nc_encoder::ControllerKind::Rtc.build(&tuning).unwrap(),
         rows: Vec::new(),
         patterns: Rc::clone(&patterns),
     };

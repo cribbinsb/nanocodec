@@ -48,6 +48,8 @@ fn stream<B: CodecBackend>(codec: Codec, propagation: f32, layers: u8) -> Vec<u8
         // before a key) round this small picture's offsets to nothing.
         ("layers.propagation_grid", 1.),
         ("layers.propagation_prekey", 0.),
+        ("rate.key_aq_qp", 0.),
+        ("rate.base_mc_aq_qp", 0.),
     ] {
         params.set(name, value);
     }

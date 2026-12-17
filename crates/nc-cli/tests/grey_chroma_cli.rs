@@ -6,10 +6,6 @@
 //! with 127 and a missing left one with 129, the chroma choice took a mode
 //! predicting from above, the quantizer dropped the -1 residual and every
 //! later block inherited it.
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use std::{
     f64::consts::PI,
     fs,

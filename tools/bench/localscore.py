@@ -49,7 +49,7 @@ from typing import Callable
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "eval"))
-from nceval import gpuscore, perframe, scorerphases  # noqa: E402
+from nceval import gpuscore, perframe  # noqa: E402
 from nceval.gpuserve import POOL_SIZE_ENV  # noqa: E402
 from nceval.metrics import REAL_METRICS_REVISION, VMAFX_ENV  # noqa: E402
 from nceval.scoringspeed import (PROCESSES_ENV, REFERENCE_FRAMES_PER_S, rate_line,  # noqa: E402
@@ -132,18 +132,8 @@ def pass_memory_max(budget: int) -> int:
 
 #: Passes scoring at once on the PC: the scoring service's memory cap is raised to hold them
 #: and a quick's command (`gpuscore.ensure_slice`). A pass beyond them waits for a place
-#: (`pass_places`) instead of being OOM-killed. Four, as many as the scorer's turns
-#: (pool_ab.TURNS): at two, two of the four turns waited for a pass place, and each small
-#: pass's CPU phase (staging its clips, decoding VVC/AV2) left the GPU under 40 % between
-#: passes (2026-12-11, the progress check's BOTTLENECK); the server's run cap (six) still
-#: bounds the GPU work.
-LOCAL_PASSES = int(os.environ.get("NC_LOCAL_SCORE_PASSES", "4"))
-#: A new pass is admitted only while the PC has this much memory available: four passes'
-#: decodes and clip staging must not push it into the pressure systemd-oomd kills at
-#: (coordinator, 2026-12-11: 12 GB; about 32 GB is available on a working day).
-PASS_MIN_AVAILABLE_BYTES = 12 << 30
-#: Seconds between the memory checks of a pass waiting for that memory.
-PASS_MEMORY_POLL_S = 15
+#: (`pass_places`) instead of being OOM-killed.
+LOCAL_PASSES = int(os.environ.get("NC_LOCAL_SCORE_PASSES", "2"))
 #: The passes' places, beside the scoring service's own places (gpuscore.queue_dir).
 PASS_PLACES_DIR = "local-passes"
 #: A pass whose score.py was killed (a signal: the OOM killer or systemd-oomd) is scored again
@@ -425,32 +415,10 @@ def pass_places() -> gpuscore.GpuQueue:
     return gpuscore.GpuQueue(gpuscore.queue_dir() / PASS_PLACES_DIR, places=LOCAL_PASSES)
 
 
-def wait_for_pass_memory(wait_s: float = gpuscore.QUEUE_WAIT_MINUTES * 60,
-                         available: Callable[[], int] = available_bytes,
-                         sleep: Callable[[float], None] = time.sleep) -> str | None:
-    """None once the PC has PASS_MIN_AVAILABLE_BYTES available, else why not after `wait_s`
-    (a pass is not admitted below it)."""
-    waited = 0.0
-    while True:
-        have = available()
-        if have >= PASS_MIN_AVAILABLE_BYTES:
-            return None
-        if waited >= wait_s:
-            return (f"{have / 2**30:.1f} GiB available, under the "
-                    f"{PASS_MIN_AVAILABLE_BYTES / 2**30:.0f} GiB a new pass needs, for {waited / 60:.0f} min")
-        if waited == 0:
-            print(f"memory: {have / 2**30:.1f} GiB available, waiting for "
-                  f"{PASS_MIN_AVAILABLE_BYTES / 2**30:.0f} GiB before the pass starts", flush=True)
-        sleep(PASS_MEMORY_POLL_S)
-        waited += PASS_MEMORY_POLL_S
-
-
 def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: int,
              tool: Path) -> Path:
     """One local scoring pass over `encodes` on the VMAFx build `tool`; returns its
     scores.jsonl."""
-    context = {"run": run.name, "pass": work.name, "streams": len(encodes)}
-    linking = time.time()
     out = work / "out"
     (out / "streams").mkdir(parents=True, exist_ok=True)
     encodes = list({r["id"]: dict(r) for r in encodes}.values())  # a merged and a box record
@@ -507,9 +475,7 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
     if not (PINNED_FFMPEG_DIR / "ffmpeg").exists():
         raise SystemExit(f"refused: the pinned ffmpeg 8.0.1 is missing ({PINNED_FFMPEG_DIR})")
     gpu = on_gpu()
-    scorerphases.record("link_streams", linking, time.time(), **context)
-    with scorerphases.phase("gpu_memory_wait", **context):
-        reason = gpu_refusal() if gpu else None
+    reason = gpu_refusal() if gpu else None
     if reason:
         raise SystemExit(f"refused: {reason}; free the GPU (or start the scoring service) "
                          f"and run again, or score on this PC's CPUs with "
@@ -517,18 +483,12 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
                          f"on its own")
     # a pass's memory place first, then a place in the scoring service: a pass waiting for
     # memory never holds a service place that a quick's command could use
-    with scorerphases.phase("memory_wait", **context):
-        why = wait_for_pass_memory()
-    if why:
-        raise GpuBusy(f"the PC has too little memory for another scoring pass: {why}")
     places = pass_places()
-    with scorerphases.phase("pass_place_wait", **context):
-        why = places.acquire(progress=lambda line: print(f"memory: {line}", flush=True))
+    why = places.acquire(progress=lambda line: print(f"memory: {line}", flush=True))
     if why:
         raise GpuBusy(f"the PC's scoring passes are all running: {why}")
     queue = gpuscore.GpuQueue() if gpu else None
-    with scorerphases.phase("service_place_wait", **context):
-        why = queue.acquire() if queue else None
+    why = queue.acquire() if queue else None
     if why:
         places.release()
         raise GpuBusy(f"the GPU scoring service is busy: {why}")
@@ -537,13 +497,11 @@ def run_pass(run: Path, base: Path, encodes: list[dict], work: Path, workers: in
     print(why, flush=True)
     started = time.time()
     try:
-        with scorerphases.phase("stage_clips", **context):
-            stage_clips(run, {r["id"].split("|")[1] for r in encodes}, clips)
+        stage_clips(run, {r["id"].split("|")[1] for r in encodes}, clips)
         if gpu:
             gpuscore.ensure_slice(LOCAL_PASSES * pass_memory_max(budget)
                                   + gpuscore.COMMAND_MEMORY_BYTES)
-        with scorerphases.phase("score", **context):
-            codes = run_shards(run, out, clips, workers, encodes, tool, budget)
+        codes = run_shards(run, out, clips, workers, encodes, tool, budget)
     finally:
         if queue:
             queue.release()
@@ -1132,9 +1090,7 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
             if p.name.rsplit("-", 1)[1].isdigit()]
     quiet_since, index = time.monotonic(), max(used, default=-1) + 1
     killed = 0
-    context = {"run": run.name, "tag": a.tag}
     while True:
-        planned = time.time()
         todo = unscored(base, scored(base), ids,
                         lambda r, done: needs_score(r, done, a.rescore))
         keys = score_keys(run, todo, scorer, reference_hashes)
@@ -1144,7 +1100,6 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
             todo = defer_to_twin(run, a.series, todo)
             if ids is None:  # the rest is scored by the next rounds of this loop
                 todo = pass_share(one_per_stream(todo, keys))
-        scorerphases.record("plan", planned, time.time(), streams=len(todo), **context)
         if todo:
             work = base / f"score{a.tag}local-{index}"
             # sized for each pass from the PC's load now (a --follow run lasts hours; an
@@ -1188,8 +1143,7 @@ def score_local(a, scored: Callable[[Path], set[str]], needs_score,
                 record_proven(scorer_identity(tool), str(base / f"v27-{a.tag}v27-{index}.json"))
                 return
             if not a.no_merge:
-                with scorerphases.phase("merge", **context):
-                    print(f"merged {merge_pass(base, scores, keys)} records", flush=True)
+                print(f"merged {merge_pass(base, scores, keys)} records", flush=True)
                 # merged: the pass directory's stream links and score copy are dead weight
                 # (owner, 2026-11-28: 2.5-3 GB a pass were left behind, ~11 GB a series)
                 shutil.rmtree(work, ignore_errors=True)

@@ -1,6 +1,5 @@
 //! Where the engine's reference slots live in the AV2 picture buffer, for
-//! streams that keep a picture in the long-term slot (a second reference,
-//! `refs.second`, or a long-term reference, `ltr.interval`).
+//! streams with a second reference (`refs.second`).
 //!
 //! The engine names its references by slot and refreshes a mask of slots;
 //! a key frame refreshes all of them. AV2 stores a key frame in its first
@@ -12,13 +11,10 @@
 //! writes one AV2 slot that no picture still held by another engine slot
 //! occupies (reusing its own slot where it can).
 //!
-//! Only streams with a long-term slot use it (`nc_encoder::uses_long_term_slot`),
-//! flat or beside temporal layers: flat streams without one refresh every
-//! slot implicitly, and layered streams without one keep naming the
-//! engine's slots directly (their byte streams predate this map). Long-term
-//! reference streams named them directly too until 2026-12-11, when a
-//! recovery from the key frame, still the long-term reference, named an AV2
-//! slot the key had emptied (avmdec: nonexistent reference). Beside
+//! Only streams with a second reference use it, flat or beside temporal
+//! layers: flat streams without one refresh every slot implicitly, and
+//! long-term streams and layered streams without one keep naming the
+//! engine's slots directly (their byte streams predate this map). Beside
 //! layers the map stays valid for the base-layer sub-stream: an upper-layer
 //! frame writes only an AV2 slot no kept engine slot occupies, so it never
 //! replaces a picture a base-layer frame still names.

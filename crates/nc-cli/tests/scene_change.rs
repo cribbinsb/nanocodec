@@ -27,10 +27,6 @@
 //! has no evidence for the scalar read from that search, and it is
 //! `None` ([`check_spatial`]). The adaptive structure reads the first of
 //! them ([`check_adaptive_structure`]).
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, FrameType, ParamOverrides,

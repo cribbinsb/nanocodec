@@ -17,7 +17,6 @@ machine or a day at another version, versions removed) each build is shown with 
 
   python3 web/tests/results-pages.py
 """
-import datetime
 import functools
 import http.server
 import json
@@ -139,14 +138,12 @@ def check_associations(browser, base: str, problems: list[str]) -> None:
     odd = next(v for v in bp3["views"] if v["machine"] == "c8i" and v["dataset"] != bp3["views"][0]["dataset"])
     odd["build"]["nanocodec"]["version"] = "nanocodec 9.8.7"
     own = bp3["views"][0]["build"]["nanocodec"]
-    day = datetime.date.fromisoformat(own["date"][:10]).strftime("%-d %b %Y")
-    release = own["version"].removeprefix("nanocodec ")
-    tail = f" · commit {own['commit']} · {day}"
+    tail = f" · commit {own['commit']} · 26 Nov 2026"
     rest = [bp3["datasets"][v["dataset"]]["name"] for v in bp3["views"] if v["machine"] == "c8i" and v is not odd]
     others = list(dict.fromkeys(machine[v["machine"]] for v in bp3["views"] if v["machine"] != "c8i"))
     builds, page = rendered_builds(browser, f"{base}/index.html", "bp3", bp3)
     expect("one x86 dataset at another version", builds, [
-        f"{release} ({machine['c8i']}: {', '.join(rest)}; {'; '.join(others)}){tail}",
+        f"0.6.0 ({machine['c8i']}: {', '.join(rest)}; {'; '.join(others)}){tail}",
         f"9.8.7 ({machine['c8i']}: {bp3['datasets'][odd['dataset']]['name']}){tail}"])
     page.context.close()
     for view in bp3["views"]:
@@ -160,23 +157,18 @@ def check_associations(browser, base: str, problems: list[str]) -> None:
         series[-1]["version"] = "nanocodec 9.8.7"
     last = history["views"]["c8i"]["series"][history["primary_key"]][-1]
     builds, page = rendered_builds(browser, f"{base}/history.html", "history", history)
-    # the x86 frame's own record: its version where the data has one, its day as the page names it
-    x86 = last["version"].removeprefix("nanocodec ") if last.get("version") else NOT_RECORDED
-    day = datetime.date.fromisoformat(last["id"]).strftime("%-d %b %Y")
     expect("history, Arm's newest build at another version", builds, [
-        f"{x86} ({machine['c8i']}) · commit {last['commit']} · {day}",
-        f"9.8.7 ({machine['c8g']}) · commit {last['commit']} · {day}"])
+        f"{NOT_RECORDED} ({machine['c8i']}) · commit {last['commit']} · 4 Dec 2026",
+        f"9.8.7 ({machine['c8g']}) · commit {last['commit']} · 4 Dec 2026"])
     page.context.close()
 
     decoders = load(("decoders",))["decoders"]
     decoders["views"]["c8g"]["platform"]["nanocodec"] = "nanocodec 9.8.7 abcdef0123456789"
     dmachine = {m: d["label"] for m, d in decoders["machines"].items()}
-    platform = decoders["views"]["c8i"]["platform"]
-    _, release, commit = platform["nanocodec"].split()
-    day = datetime.date.fromisoformat(platform["date"][:10]).strftime("%-d %b %Y")
+    day = "27 Nov 2026"
     builds, page = rendered_builds(browser, f"{base}/decoders.html?machine=c8g", "decoders", decoders)
     expect("decoders, the Arm binary at another version", builds, [
-        f"{release} ({dmachine['c8i']}) · commit {commit[:9]} · {day}", f"9.8.7 ({dmachine['c8g']}) · commit abcdef012 · {day}"])
+        f"0.7.0 ({dmachine['c8i']}) · commit ce89975ea · {day}", f"9.8.7 ({dmachine['c8g']}) · commit abcdef012 · {day}"])
     if "Ours is the 9.8.7 PGO release build of abcdef012" not in page.inner_text("main"):
         problems.append("decoders: the Arm note does not name the Arm binary's own build")
     page.context.close()
@@ -253,13 +245,7 @@ def allowed_values(names: tuple[str, ...]) -> set[str]:
             for v in x:
                 add(v)
 
-    data = load(names)
-    add(list(data.values()))
-    if "decoders" in data:
-        for row in data["decoders"]["pc"]["webcodecs"]["rows"]:
-            timing = row["decoders"].get("ours-chrome")
-            if timing:
-                add(1000 / timing["ms"])
+    add(list(load(names).values()))
     return values
 
 
@@ -293,65 +279,17 @@ def check_page(page, url: str, data_files: tuple[str, ...], problems: list[str],
     scan("default")
     if page.locator("footer .page-views-note").count() != 1:
         problems.append(f"{label}: no page-view notice in the footer (page-views.js)")
-
-    def options() -> list[list[str]]:
-        return [group.locator("button").all_text_contents() for group in page.locator(".segmented").all()]
-
-    def fold_heights() -> list[float]:
-        return page.locator(".fold").evaluate_all("(nodes) => nodes.map((n) => n.getBoundingClientRect().height)")
-
     # Every option of every control, the timing machine picker included; a click may
     # rebuild the controls, so each button is found again by its position.
-    listed = options()
-    closed = fold_heights()
-    reports = load(("bp3",))["bp3"] if "bp3" in data_files else {}
-    views = {(v["dataset"], v["machine"]): v for v in reports.get("views", [])}
-    for g, group in enumerate(listed):
-        for b in range(len(group)):
+    groups = page.locator(".segmented")
+    for g in range(groups.count()):
+        for b in range(groups.nth(g).locator("button").count()):
             button = page.locator(".segmented").nth(g).locator("button").nth(b)
             if not button.count() or button.is_disabled():
                 continue
             button.click()
             page.wait_for_load_state("networkidle")
             scan(f"control {g} option {b}")
-            # A selection never adds, removes or moves another control's options (owner,
-            # 2026-12-12): every machine and dataset stays listed, in place.
-            if options() != listed:
-                problems.append(f"{label} [control {g} option {b}]: the controls' options changed "
-                                f"from {listed} to {options()}")
-            # ... and where one is picked that the other lacks, the other moves to one it has.
-            pressed = page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('.segmented')].map(
-                (g) => [g.getAttribute('aria-label'), g.querySelector('button[aria-pressed="true"]')?.dataset.value]))""")
-            pair = (pressed.get("Dataset"), pressed.get("Timing machine"))
-            if views and all(pair) and pair not in views:
-                problems.append(f"{label} [control {g} option {b}]: no report for the selected {pair}")
-            if url.endswith("/index.html") and pair in views:
-                view = views[pair]
-                note = page.inner_text(".headline .note")
-                metric = page.inner_text('[aria-label="Metric"] [aria-pressed="true"]')
-                for part in [reports["datasets"][pair[0]]["name"], f"BD-{metric}",
-                             f"{view['distinct_clips']} clips, {view['common_clips']} measurement windows"]:
-                    if part not in note:
-                        problems.append(f"{label}: headline missing {part!r} after choosing {pressed}")
-            # The long texts (the procedure banner, the view's statement) are closed boxes of one
-            # size whatever they say (common.js fold), so nothing below them moves.
-            if fold_heights() != closed:
-                problems.append(f"{label} [control {g} option {b}]: a closed text box changed size "
-                                f"from {closed} to {fold_heights()}")
-    # Each box opens to all of its text, and stays open when a selection fills it again.
-    for f in range(len(closed)):
-        box = page.locator(".fold").nth(f)
-        box.locator(".fold-toggle").click()
-        clipped = box.locator(".fold-body").evaluate("(n) => n.scrollHeight - n.clientHeight")
-        if box.locator(".fold-toggle").get_attribute("aria-expanded") != "true" or clipped > 1:
-            problems.append(f"{label}: text box {f} did not open (clipped by {clipped}px)")
-    if closed:
-        scan("text boxes open")
-        machines = page.locator(".machine-control button:not([disabled])")
-        machines.nth(machines.count() - 1).click()
-        page.wait_for_load_state("networkidle")
-        if page.locator(".fold.open").count() != len(closed):
-            problems.append(f"{label}: an opened text box closed when the machine changed")
     if page.query_selector("main .hit"):
         # by keyboard: two points may sit close enough that one's target covers the other
         page.focus("main .hit")

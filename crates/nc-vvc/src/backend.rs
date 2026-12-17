@@ -77,7 +77,7 @@ nc_encoder::param_group! {
         // are flat on keys, and the old 0.5 made up for the old rate model
         // (docs/handoff/vvc.md "Intra tools").
         dep_quant_key_scale: 1.0, [0.0, 2.0],
-            "with vvc.dep_quant, a further multiple of that λ on key pictures (as quant.trellis_key_lambda_scale for the trellis)",
+            "with vvc.dep_quant, a further multiple of that λ on key pictures (as vvc.trellis_key_lambda_scale)",
         // Default off until screened (docs/handoff/vvc.md "ISP").
         isp: 0.0, [0.0, 1.0],
             "1 enables intra sub-partitions (sps_isp_enabled_flag): intra CUs from 8x8 may code their luma as four strips or columns, each predicted from the one before: sharper intra, a second RD pass per such CU",
@@ -148,6 +148,8 @@ nc_encoder::param_group! {
             "with `vvc.unit_zero_rd`, only units with at most this many nonzero levels are checked: lower is faster, checks fewer units",
         trellis_round_up: 1.0, [0.0, 1.0],
             "with quant.trellis, 1 lets a level rise to the nearest above the dead-zone quantiser's (HEVC's trellis); 0 only lowers levels: cheaper, keeps the dead zones",
+        trellis_key_lambda_scale: 1.0, [0.0, 2.0],
+            "with quant.trellis and quant.trellis_key, a further multiple of the trellis λ on key pictures: lower keeps more of the key's levels (the copies after a key inherit its quality)",
         key_qp_offset_delta: 0.0, [-6.0, 6.0],
             "added to the intra-period-derived fixed-QP key-frame QP offset (HEVC's hevc.key_qp_offset_delta): higher spends more on key frames",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
@@ -752,12 +754,7 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // rate control left unspent, so the copies after each key were the
     // clip's worst frames (VAL worst-1% Y +2.6, a guard). Evidence:
     // docs/handoff/trellis.md "Adoption evidence per codec".
-    // Measured: VVC medium, full λ on keys: VAL worst-1% Y +2.6 (a guard);
-    // key-frame-size study 1.0 -0.7, 1.4 -1.1, 0.35 +0.8 (docs/handoff/
-    // key-frame-size.md, docs/handoff/trellis.md). The shared key multiple
-    // (`vvc.trellis_key_lambda_scale` until 2026-12-11, which duplicated it
-    // and left the shared one unread).
-    ("quant.trellis_key_lambda_scale", 0.5),
+    ("vvc.trellis_key_lambda_scale", 0.5),
     // Intra sub-partitions of 16x16 and 32x32 intra CUs, searched on key
     // pictures (`isp.rs`). Staged J_real (k 0.1, dCPU +0.5%: x86 tune
     // cost +0.64%, key +26.6%; Jetson user time +0.3%): TRAIN BETTER,

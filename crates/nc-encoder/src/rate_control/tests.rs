@@ -2,15 +2,15 @@
 
 use super::*;
 use crate::LayerPosition;
+use crate::qp_cadence::step_ratio;
 use crate::rate_control::size_model::{PictureFacts, RoleInputs};
-use nc_common::detmath::DetMath;
 
 mod chosen_depth;
 mod first_key;
 mod layered_cadence;
 mod rate_change;
 mod recode_trial;
-mod sections;
+mod selector5;
 mod size_model;
 
 /// A controller whose first key gets the normal key budget, so the
@@ -38,7 +38,7 @@ fn controller_with(target: u64, overrides: &[(&str, f32)]) -> LevelEngine {
         FrameRate { num: 30, den: 1 },
         30,
         32,
-        (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
+        (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         640 * 360,
         &RateParams::from_overrides(&params),
         crate::LayerParams::default().rate_control_ladder(1, false),
@@ -73,7 +73,7 @@ fn controller_for(config: RateControlConfig) -> Result<LevelEngine, RateControlE
         FrameRate { num: 30, den: 1 },
         30,
         32,
-        (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
+        (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         640 * 360,
         &RateParams::from_overrides(&settled_engine()),
         crate::LayerParams::default().rate_control_ladder(1, false),
@@ -406,10 +406,10 @@ fn tracks_budget_scene_spikes_and_bounded_quantizer_changes() {
             assert!(q.abs_diff(old) <= 4);
         }
         previous[class] = Some(q);
-        let step = 2f64.det_powf(f64::from(q) / 6.);
-        let reference = 2f64.det_powf(32. / 6.);
+        let step = 2f64.powf(f64::from(q) / 6.);
+        let reference = 2f64.powf(32. / 6.);
         let actual = (500_000. / 30.
-            * (reference / step).det_powf(1.1)
+            * (reference / step).powf(1.1)
             * multiplier
             * if key { 4. } else { 1. }) as u64;
         code(&mut r, actual);
@@ -567,7 +567,7 @@ fn the_first_key_gets_a_larger_budget_by_default() {
         FrameRate { num: 30, den: 1 },
         30,
         32,
-        (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
+        (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         640 * 360,
         &RateParams::default(),
         crate::LayerParams::default().rate_control_ladder(1, false),
@@ -587,7 +587,7 @@ fn saturation_is_reported_instead_of_fake_padding_or_dropping() {
         FrameRate { num: 30, den: 1 },
         30,
         51,
-        (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
+        (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         640 * 360,
         &RateParams::default(),
         crate::LayerParams::default().rate_control_ladder(1, false),
@@ -638,6 +638,35 @@ fn layered_structure_gives_base_frames_finer_quantizers() {
 }
 
 #[test]
+fn a_layered_key_is_planned_against_its_mini_gops_mean_not_t0() {
+    let mut r = controller(3_000_000);
+    r.ladder = crate::LayerParams::default().rate_control_ladder(3, false);
+    let structure = LayerPosition {
+        layer: 0,
+        layers: 3,
+        position: 0,
+        period: 4,
+    };
+    // T0 0, T1 +6, T2 +9.09 QP (0.35 / 0.7 / 1): a mean of 6.05 over T0 T2 T1 T2,
+    // times `rate.cadence_depth_scale`.
+    let depth = f64::from(crate::params::RateParams::default().cadence_depth_scale);
+    let mean = r.level_mean_offset(structure);
+    assert!((mean - 6.05 * depth).abs() < 0.01, "{mean}");
+    assert_eq!(r.level_mean_offset(LayerPosition::FLAT), 0.);
+    r.last_inter_quantizer = Some(30);
+    let coarse_budget = r.steps[51];
+    let flat = r.key_step(coarse_budget);
+    r.last_level_mean_offset = mean;
+    assert_eq!(r.key_step(coarse_budget), flat);
+    r.key_level_mean = 1.;
+    let layered = r.key_step(coarse_budget);
+    assert!(
+        (layered / flat - step_ratio(mean)).abs() < 1e-9,
+        "{flat} {layered}"
+    );
+}
+
+#[test]
 fn key_quality_match_plans_a_key_at_its_inter_frames_quality() {
     let mut r = controller(300_000);
     let level = r.steps[40];
@@ -647,7 +676,7 @@ fn key_quality_match_plans_a_key_at_its_inter_frames_quality() {
     r.last_key_step = Some(20.);
     r.key_quality.observe(true, 64.);
     r.key_quality.observe(false, 16.);
-    let bound = (-10. * 4f64.det_log10() / DB_PER_STEP_OCTAVE).det_exp2();
+    let bound = (-10. * 4f64.log10() / DB_PER_STEP_OCTAVE).exp2();
     let matched = 20. * bound;
     assert!((r.quality_matched_ratio(18.) - matched / 18.).abs() < 1e-9);
     // Only ever finer: an inter level already finer is kept.
@@ -853,7 +882,7 @@ fn a_frame_off_the_base_chain_leaves_the_next_base_frame_the_burst_room() {
             FrameRate { num: 30, den: 1 },
             30,
             32,
-            (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
+            (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
             &RateParams::from_overrides(&params),
             crate::LayerParams::default().rate_control_ladder(2, false),
@@ -1118,10 +1147,10 @@ fn r2_respects_spatial_min_inter_quantizer_and_skips_recode_learning() {
     assert_eq!(r2.learned, model_before, "R2 coding polluted the model");
 }
 
-/// Whether each frame is offered the refinement, frame `i` coded at
+/// The refinement pass each frame is offered, frame `i` coded at
 /// `positions[i]`, a key where `keys` holds its index (frame 0 always), with
 /// `rate.first_key_refine_frame` at `frame`.
-fn refine_passes(frame: f32, keys: &[u64], positions: &[LayerPosition]) -> Vec<bool> {
+fn refine_passes(frame: f32, keys: &[u64], positions: &[LayerPosition]) -> Vec<Option<u8>> {
     let mut params = R2_ON.to_vec();
     params.push(("rate.first_key_refine_frame", frame));
     let mut r = controller_with(500_000, &params);
@@ -1135,7 +1164,7 @@ fn refine_passes(frame: f32, keys: &[u64], positions: &[LayerPosition]) -> Vec<b
                 positions[index as usize],
                 &LayerShare::WHOLE,
             );
-            let pass = r.first_key_refine_offered() && !key;
+            let pass = r.first_key_refine_pass().filter(|_| !key);
             r.feedback(if key { 120_000 } else { 15_000 });
             pass
         })
@@ -1147,12 +1176,12 @@ fn repeating(cycle: &[LayerPosition], frames: usize) -> Vec<LayerPosition> {
     cycle.iter().copied().cycle().take(frames).collect()
 }
 
-/// The frame indices offered the refinement.
-fn offered(passes: &[bool]) -> Vec<usize> {
+/// The frame indices offered a pass, with the pass.
+fn offered(passes: &[Option<u8>]) -> Vec<(usize, u8)> {
     passes
         .iter()
         .enumerate()
-        .filter_map(|(index, &offered)| offered.then_some(index))
+        .filter_map(|(index, pass)| pass.map(|pass| (index, pass)))
         .collect()
 }
 
@@ -1169,35 +1198,41 @@ fn l1t3() -> Vec<LayerPosition> {
 #[test]
 fn the_first_key_is_refined_on_a_frame_that_refreshes_the_base_chain() {
     let flat = repeating(&[LayerPosition::FLAT], 10);
-    assert_eq!(offered(&refine_passes(2., &[], &flat)), [2]);
+    assert_eq!(offered(&refine_passes(2., &[], &flat)), [(2, 0)]);
     // L1T3 from the key: frames 1-3 are T2, T1, T2; the T0 frame 4 refines.
     assert_eq!(
         offered(&refine_passes(2., &[], &repeating(&l1t3(), 10))),
-        [4]
+        [(4, 0)]
+    );
+    // Split: the two passes on the first two base-chain frames.
+    assert_eq!(offered(&refine_passes(3., &[], &flat)), [(1, 1), (2, 2)]);
+    assert_eq!(
+        offered(&refine_passes(3., &[], &repeating(&l1t3(), 10))),
+        [(4, 1), (8, 2)]
     );
 }
 
 #[test]
-fn a_later_key_expires_the_refinement_already_due() {
+fn a_later_key_expires_the_passes_already_due() {
     let flat = repeating(&[LayerPosition::FLAT], 10);
     // Flat, as index-based scheduling did: a key at the due frame leaves
     // nothing to refine; a key before it leaves the pass scheduled; a key
     // after it changes nothing.
-    assert_eq!(
-        offered(&refine_passes(2., &[2], &flat)),
-        Vec::<usize>::new()
-    );
-    assert_eq!(offered(&refine_passes(2., &[1], &flat)), [2]);
+    assert_eq!(offered(&refine_passes(2., &[2], &flat)), []);
+    assert_eq!(offered(&refine_passes(2., &[1], &flat)), [(2, 0)]);
     for key in [3, 4] {
-        assert_eq!(offered(&refine_passes(2., &[key], &flat)), [2]);
+        assert_eq!(offered(&refine_passes(2., &[key], &flat)), [(2, 0)]);
     }
+    // Split, a key between the passes: the second pass expires with it.
+    assert_eq!(offered(&refine_passes(3., &[2], &flat)), [(1, 1)]);
     // L1T3, the deferred pass expires on a key before the T0 frame.
     let mut layered = repeating(&l1t3(), 3);
     layered.extend(repeating(&l1t3(), 7));
-    assert_eq!(
-        offered(&refine_passes(2., &[3], &layered)),
-        Vec::<usize>::new()
-    );
+    assert_eq!(offered(&refine_passes(2., &[3], &layered)), []);
+    // Split under L1T3: a key between frame 4's pass and frame 8's.
+    let mut layered = repeating(&l1t3(), 6);
+    layered.extend(repeating(&l1t3(), 8));
+    assert_eq!(offered(&refine_passes(3., &[6], &layered)), [(4, 1)]);
 }
 
 #[test]
@@ -1225,9 +1260,9 @@ fn a_decimated_enhancement_layer_refines_on_its_flat_chain() {
         }
     }
     assert!(s1.iter().all(|position| position.refreshes_base_chain()));
-    assert_eq!(offered(&refine_passes(2., &[], &s1)), [2]);
+    assert_eq!(offered(&refine_passes(2., &[], &s1)), [(2, 0)]);
     // S0 keeps its own L1T3 chain: T1 and T2 pictures do not refresh it.
-    assert_eq!(offered(&refine_passes(2., &[], &s0)), [4]);
+    assert_eq!(offered(&refine_passes(2., &[], &s0)), [(4, 0)]);
 }
 
 #[test]
@@ -1269,7 +1304,7 @@ fn engine_controller(target: u64, overrides: &[(&str, f32)]) -> LevelEngine {
         FrameRate { num: 30, den: 1 },
         30,
         32,
-        (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
+        (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         640 * 360,
         &RateParams::from_overrides(&params),
         crate::LayerParams::default().rate_control_ladder(1, false),

@@ -22,7 +22,7 @@ vvc.shave_gap int
 vvc.sao_luma_lambda_scale
 vvc.alf_lambda_scale
 vvc.alf_detail_weight
-quant.trellis_key_lambda_scale
+vvc.trellis_key_lambda_scale
 vvc.affine_amvp_gate
 vvc.affine_merge_gate
 vvc.coarse_intra_dense_share

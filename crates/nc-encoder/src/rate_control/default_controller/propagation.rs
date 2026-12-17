@@ -142,8 +142,8 @@ impl DefaultPropagation {
     }
 
     /// Compose the picture's map as the block planner does (`BlockAq::plan`) when the
-    /// term has offsets on `cells`' grid: into `composed` (empty), the reuse
-    /// offsets `reuse` (if any is not 0)
+    /// term has offsets on `cells`' grid: into `composed` (holding the
+    /// variance map, or empty), the reuse offsets `reuse` (if any is not 0)
     /// pooled on the codec's squares, then the term's pooled and rounded.
     /// False (and `composed` untouched) where the term has none.
     pub(crate) fn compose(

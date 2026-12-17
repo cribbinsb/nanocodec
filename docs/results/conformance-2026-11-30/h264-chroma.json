@@ -1,0 +1,276 @@
+{
+ "Hi422FR10_SONY_A": {
+  "bytes": 1013760,
+  "error": "",
+  "md5": "b32b7847f791ce22bad747cff08ce398",
+  "seconds": 0.03,
+  "status": "pass"
+ },
+ "Hi422FR11_SONY_A": {
+  "bytes": 1013760,
+  "error": "",
+  "md5": "f50fb1a31adf9985b864b959d890922b",
+  "seconds": 0.02,
+  "status": "pass"
+ },
+ "Hi422FR12_SONY_A": {
+  "bytes": 1013760,
+  "error": "",
+  "md5": "513afd34c94411f91dfecf2dd1880323",
+  "seconds": 0.02,
+  "status": "pass"
+ },
+ "Hi422FR13_SONY_A": {
+  "bytes": 2027520,
+  "error": "",
+  "md5": "412bad3d2624a83428571d1c7a6d6f92",
+  "seconds": 0.02,
+  "status": "pass"
+ },
+ "Hi422FR14_SONY_A": {
+  "bytes": 2027520,
+  "error": "",
+  "md5": "43913b65400b8af68f65aa2520666030",
+  "seconds": 0.02,
+  "status": "pass"
+ },
+ "Hi422FR15_SONY_A": {
+  "bytes": 2027520,
+  "error": "",
+  "md5": "234509d38715eeed66b55fa8f03074f8",
+  "seconds": 0.02,
+  "status": "pass"
+ },
+ "Hi422FR1_SONY_A": {
+  "bytes": 1013760,
+  "error": "",
+  "md5": "e9828a1e3fdc1e3c1760e736ced80211",
+  "seconds": 0.02,
+  "status": "pass"
+ },
+ "Hi422FR2_SONY_A": {
+  "bytes": 1013760,
+  "error": "",
+  "md5": "8da5d0e6233dfe33b251d32b68a775de",
+  "seconds": 0.01,
+  "status": "pass"
+ },
+ "Hi422FR3_SONY_A": {
+  "bytes": 1013760,
+  "error": "",
+  "md5": "58516c013ae18d56abac50e80b9c7d39",
+  "seconds": 0.01,
+  "status": "pass"
+ },
+ "Hi422FR4_SONY_A": {
+  "bytes": 1013760,
+  "error": "",
+  "md5": "7faa9c7c38da168dff60eaf9528c9544",
+  "seconds": 0.01,
+  "status": "pass"
+ },
+ "Hi422FR6_SONY_A": {
+  "bytes": 2027520,
+  "error": "",
+  "md5": "9681ee446d3f9247553ad2b7ed34f562",
+  "seconds": 0.01,
+  "status": "pass"
+ },
+ "Hi422FR7_SONY_A": {
+  "bytes": 2027520,
+  "error": "",
+  "md5": "6c044824f67d9b06b26fa1e2bb9c7946",
+  "seconds": 0.02,
+  "status": "pass"
+ },
+ "Hi422FR8_SONY_A": {
+  "bytes": 2027520,
+  "error": "",
+  "md5": "facb28dec0ad67a1786a8e5d6735c77f",
+  "seconds": 0.02,
+  "status": "pass"
+ },
+ "Hi422FR9_SONY_A": {
+  "bytes": 2027520,
+  "error": "",
+  "md5": "80039bfe8c1d434d27743a3538bfb209",
+  "seconds": 0.02,
+  "status": "pass"
+ },
+ "Hi422FREXT16_SONY_A": {
+  "bytes": 41779200,
+  "error": "",
+  "md5": "7c05357a73524cff43a503b24738b1b7",
+  "seconds": 0.33,
+  "status": "pass"
+ },
+ "Hi422FREXT17_SONY_A": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: H264 MBAFF frames in 4:2:2 or 4:4:4",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/5",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "Hi422FREXT18_SONY_A": {
+  "bytes": 142387200,
+  "error": "",
+  "md5": "2d6d8e2651b15c2daa217aefc11bc3ea",
+  "seconds": 1.08,
+  "status": "pass"
+ },
+ "Hi422FREXT19_SONY_A": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: H264 MBAFF frames in 4:2:2 or 4:4:4",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/103",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "PPCV444I4_Mitsubishi_A": {
+  "bytes": 373248000,
+  "error": "",
+  "md5": "6ddc08441ca450ae94c661e4978b777d",
+  "seconds": 4.39,
+  "status": "pass"
+ },
+ "PPCV444I5_Mitsubishi_A": {
+  "bytes": 373248000,
+  "error": "",
+  "md5": "679ca1edd2902c500fc137d7fdca3954",
+  "seconds": 3.56,
+  "status": "pass"
+ },
+ "PPCV444I6_Mitsubishi_A": {
+  "bytes": 373248000,
+  "error": "",
+  "md5": "6ddc08441ca450ae94c661e4978b777d",
+  "seconds": 4.23,
+  "status": "pass"
+ },
+ "PPCV444I7_SejongUniv_A": {
+  "bytes": 15206400,
+  "error": "",
+  "md5": "112e8ad2c3dedb972c5ae66c0a1455c4",
+  "seconds": 0.16,
+  "status": "pass"
+ },
+ "PPH422I1_Panasonic_A": {
+  "bytes": 36864000,
+  "error": "",
+  "md5": "1ac8535dd650c138d590951f7914b27d",
+  "seconds": 0.43,
+  "status": "pass"
+ },
+ "PPH422I2_Panasonic_A": {
+  "bytes": 36864000,
+  "error": "",
+  "md5": "fd1d90779487e37e117e6b1470de0883",
+  "seconds": 0.48,
+  "status": "pass"
+ },
+ "PPH422I3_Panasonic_A": {
+  "bytes": 36864000,
+  "error": "",
+  "md5": "19006fed447cd2017e028beb91ebf0e2",
+  "seconds": 0.39,
+  "status": "pass"
+ },
+ "PPH422I4_Panasonic_A": {
+  "bytes": 82944000,
+  "error": "",
+  "md5": "0f92db24eb5b64495712532257da55c1",
+  "seconds": 0.78,
+  "status": "pass"
+ },
+ "PPH422I5_Panasonic_A": {
+  "bytes": 82944000,
+  "error": "",
+  "md5": "70d580af451d845300a5c476ca8c871d",
+  "seconds": 0.94,
+  "status": "pass"
+ },
+ "PPH422I6_Panasonic_A": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: H264 MBAFF frames in 4:2:2 or 4:4:4",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/10",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "PPH422I7_Panasonic_A": {
+  "bytes": 0,
+  "error": "nanocodec: unsupported bitstream: H264 MBAFF frames in 4:2:2 or 4:4:4",
+  "first_wrong_picture": 0,
+  "md5": "d41d8cd98f00b204e9800998ecf8427e",
+  "pictures": "0/10",
+  "seconds": 0.0,
+  "status": "error"
+ },
+ "PPH444I4_Mitsubishi_A": {
+  "bytes": 373248000,
+  "error": "",
+  "md5": "65f523ebe1fd966b1f86d2b3e415d7d5",
+  "seconds": 4.41,
+  "status": "pass"
+ },
+ "PPH444I5_Mitsubishi_A": {
+  "bytes": 373248000,
+  "error": "",
+  "md5": "7362fc0ab046c7f0434f1cc4f26dbeed",
+  "seconds": 4.54,
+  "status": "pass"
+ },
+ "PPH444I6_Mitsubishi_A": {
+  "bytes": 373248000,
+  "error": "",
+  "md5": "65f523ebe1fd966b1f86d2b3e415d7d5",
+  "seconds": 4.52,
+  "status": "pass"
+ },
+ "PPH444I7_SejongUniv_A": {
+  "bytes": 15206400,
+  "error": "",
+  "md5": "112e8ad2c3dedb972c5ae66c0a1455c4",
+  "seconds": 0.53,
+  "status": "pass"
+ },
+ "PPH444P10_SejongUniv_A": {
+  "bytes": 15206400,
+  "error": "",
+  "md5": "112e8ad2c3dedb972c5ae66c0a1455c4",
+  "seconds": 0.53,
+  "status": "pass"
+ },
+ "PPH444P6_Mitsubishi_A": {
+  "bytes": 373248000,
+  "error": "",
+  "md5": "80a3e16e08a662e5b784aa1380c048e1",
+  "seconds": 4.65,
+  "status": "pass"
+ },
+ "PPH444P7_Mitsubishi_A": {
+  "bytes": 373248000,
+  "error": "",
+  "md5": "2de6c4b551178c74aca5375f95bb15f8",
+  "seconds": 4.96,
+  "status": "pass"
+ },
+ "PPH444P8_Mitsubishi_A": {
+  "bytes": 348364800,
+  "error": "",
+  "md5": "42c6e811b6386158811a8a10fbf72e46",
+  "seconds": 4.44,
+  "status": "pass"
+ },
+ "PPH444P9_Mitsubishi_A": {
+  "bytes": 154828800,
+  "error": "",
+  "md5": "3a77d0018ccb8784e298269a0c2e9aa7",
+  "seconds": 3.7,
+  "status": "pass"
+ }
+}

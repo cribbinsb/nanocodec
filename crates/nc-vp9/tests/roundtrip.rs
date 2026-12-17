@@ -1,10 +1,6 @@
 //! The VP9 backend through the shared engine, decoded by the subset
 //! decoder: reconstruction identity across geometries, quantizers, key and
 //! inter frames, rate control and dropped frames.
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex, yuv};
 use nc_encoder::{
     Codec, Encoder, EncoderConfig, FrameRate, FrameType, ParamOverrides, RateControlConfig,
@@ -265,15 +261,15 @@ fn half_flat(width: usize, height: usize, frame: usize) -> Picture {
 
 /// Block quantizers through segmentation (`SEG_LVL_ALT_Q`): with AQ the
 /// stream differs from frame-QP coding, every frame decodes to the
-/// reconstruction across keys and layers, and coding every frame twice
-/// changes nothing. (Variance AQ acts at fixed QP only since 2026-12-11.)
+/// reconstruction across keys, layers and rate control, and coding every
+/// frame twice changes nothing.
 #[test]
 fn block_quantizer_segments_decode_exactly() {
     let aq = [("rate.aq_strength", 3.), ("rate.aq_max_offset", 12.)];
     let coded = |params: &[(&str, f32)], layers, bitrate| {
         coded_sequence_of(half_flat, AQ_SIZE, layers, params, bitrate)
     };
-    for (layers, bitrate) in [(1, None), (2, None)] {
+    for (layers, bitrate) in [(1, None), (2, None), (1, Some(150_000))] {
         let (packets, recons, _) = coded(&aq, layers, bitrate);
         let (plain, _, _) = coded(&[], layers, bitrate);
         let case = format!("layers {layers} rate {bitrate:?}");

@@ -7,7 +7,6 @@
 //! `pool_otw_homes_00004` 300 kbps: P frames 31 -> 37 dB over 10 s; the key
 //! fills the buffer from empty and codes 31.1 dB).
 
-use nc_common::detmath::DetMath;
 /// Frames the inter frames' running PSNR-Y averages over: the pulse guard's
 /// 8-frame median before a key, over a cadence cycle's base and its others.
 const INTER_DB_FRAMES: f64 = 8.;
@@ -71,13 +70,12 @@ impl KeyQuality {
 /// PSNR of an 8-bit picture at luma MSE `mse`.
 fn psnr(mse: f64) -> f64 {
     const PEAK_SQUARED: f64 = 255. * 255.;
-    10. * (PEAK_SQUARED / mse.max(f64::EPSILON)).det_log10()
+    10. * (PEAK_SQUARED / mse.max(f64::EPSILON)).log10()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_common::detmath::DetMath;
 
     #[test]
     fn the_quiet_follows_how_far_the_inter_frames_stand_above_the_key() {
@@ -93,6 +91,6 @@ mod tests {
     }
 
     fn psnr_mse(db: f64) -> f64 {
-        255. * 255. / 10f64.det_powf(db / 10.)
+        255. * 255. / 10f64.powf(db / 10.)
     }
 }

@@ -38,9 +38,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 impl CodecBackend for HevcBackend {
-    const CONTEXT_CHAIN: nc_encoder::Support = nc_encoder::Support::Unsupported(
-        "no entropy-context chain: CABAC restarts in every slice segment (HEVC §9.3.2.2), so there is no context to carry between pictures",
-    );
+    /// No entropy-context chain: CABAC restarts in every slice segment (§9.3.2.2), so there is no
+    /// context to carry between pictures.
+    const CONTEXT_CHAIN: bool = false;
     // HEVC here codes one spatial layer.
     fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {
         0
@@ -133,39 +133,28 @@ impl CodecBackend for HevcBackend {
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[HevcParams::SPECS];
 
-    /// The `hevc.*` heuristics `set_frame_params` re-reads, so frames
-    /// nothing references can run cheaper ones (`nonbase.hevc.*`,
-    /// `frame_role.rs`); the merge candidate count, SAO
-    /// and deblocking switches are slice-header syntax (HEVC §7.3.6.1). Not
-    /// listed: parameter-set syntax (SPS/PPS: transform sizes and depths,
-    /// scaling lists, chroma QP offset) and the key-frame and intra
-    /// settings built once.
-    const FRAME_PARAMS: &'static [&'static str] = &[
-        "hevc.intra_rounding",
-        "hevc.inter_rounding",
-        "hevc.chroma_inter_rounding",
-        "hevc.merge_candidates",
-        "hevc.sao_luma",
-        "hevc.sao_chroma",
-        "hevc.sao_stats_row_step",
-        "hevc.sao_band",
-        "hevc.sao_search_interval",
-        "hevc.sao_luma_lambda_scale",
-        "hevc.b_slice_min_share",
-        "hevc.b_slice_retry",
-        "hevc.deblock_inter",
-        "hevc.lambda_scale",
-        "hevc.column_zero_scale",
-        "hevc.fast_forward16",
-        "hevc.fast_forward32",
-        "hevc.forward_zero_columns",
-        "hevc.partial_forward",
-        "hevc.coarse_inter_intra",
-        "hevc.inter_intra_dc_only",
-        "hevc.inter_intra_dc_only_max_log2",
-        "hevc.early_merge_lambdas",
-        "hevc.pre_transform_zero_scale",
-        "hevc.shave_gap",
+    /// The `hevc.*` heuristics are re-read per frame (`set_frame_params`),
+    /// so frames nothing references can run cheaper ones
+    /// (`nonbase.hevc.*`, `decision.nonbase_disposable_only`).
+    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[HevcParams::SPECS];
+
+    /// Parameter-set syntax (SPS/PPS: transform sizes and depths, chroma QP
+    /// and deblocking offsets) and key-frame settings, read once.
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[
+        "hevc.max_transform_log2",
+        "hevc.scaling_list",
+        "hevc.tu16_chroma_concentration",
+        "hevc.chroma_qp_offset",
+        "hevc.key_intra_coarse",
+        "hevc.intra_rd_candidates",
+        "hevc.intra_leaf_cost",
+        "hevc.intra_nxn",
+        "hevc.intra_tu_depth",
+        "hevc.intra_tu_split_spread",
+        "hevc.intra_tu_split_min_cost",
+        "hevc.inter_tu_split",
+        "hevc.inter_tu_split_spread",
+        "hevc.trial_full_intra",
     ];
 
     const SUPERBLOCK_PARAMS: &'static [&'static str] = SUPERBLOCK_PARAMS;
@@ -178,12 +167,7 @@ impl CodecBackend for HevcBackend {
     // (`slice_temporal_mvp_enabled_flag`, HEVC §7.4.7.1).
     const INTRA_REFRESH: bool = true;
 
-    /// A sweep's first frame carries its own recovery-point SEI.
-    fn intra_refresh_can_start(&self) -> bool {
-        true
-    }
-
-    const NODE_TRIALS: nc_encoder::Support = nc_encoder::Support::Provided;
+    const NODE_TRIALS: bool = true;
 
     /// Shared decision values for HEVC:
     /// - `intra_gate_variance` 0: with the DC-aware intra test, trying intra
@@ -562,14 +546,6 @@ impl CodecBackend for HevcBackend {
     fn set_frame_params(&mut self, overrides: &nc_encoder::ParamOverrides) {
         self.gates = nc_encoder::GateParams::from_overrides(overrides);
         let params = HevcParams::from_overrides(overrides);
-        // The engine's `PART_NxN` gate (`decision.intra_split_*`) is a
-        // per-frame setting (`nonbase.decision.*`); the tools' parameter-set
-        // switches are the stream's (`STREAM_FIXED_PARAMS`), so rebuilding
-        // keeps them.
-        self.tools = CodingTools::new(
-            &params,
-            &nc_encoder::DecisionParams::from_overrides(overrides),
-        );
         // The frame's quantisation is derived from these in `begin_frame`.
         self.rounding = rounding_of(&params);
         self.lambda_scale = params.lambda_scale;
@@ -585,7 +561,6 @@ impl CodecBackend for HevcBackend {
         self.deblock_inter = params.deblock_inter >= 0.5;
         self.b_schedule.configure(&params);
         self.inter_slice = inter_slice_of(overrides);
-        self.info.merge_candidates = params.merge_candidates.round() as usize;
     }
 
     fn set_light_params(&mut self, params: Option<&nc_encoder::ParamOverrides>) {
@@ -607,6 +582,11 @@ impl CodecBackend for HevcBackend {
         std::mem::swap(&mut self.tools, &mut theirs.tools);
         std::mem::swap(&mut self.trellis, &mut theirs.trellis);
         std::mem::swap(&mut self.fast_forward, &mut theirs.fast_forward);
+        std::mem::swap(&mut self.column_zero_scale, &mut theirs.column_zero_scale);
+        std::mem::swap(
+            &mut self.pre_transform_zero_scale,
+            &mut theirs.pre_transform_zero_scale,
+        );
         std::mem::swap(&mut self.shave_gap, &mut theirs.shave_gap);
         std::mem::swap(
             &mut self.early_merge_lambdas,

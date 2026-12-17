@@ -887,7 +887,7 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Whether the picture being coded may be re-coded, for decision replay
-    /// (`Encoder::may_overflow`, `decision_replay.rs`): every re-code; a
+    /// (`Encoder::may_overflow`, `rate.recode_replay`): every re-code; a
     /// `first` coding when it has a room to overflow below `record_room`
     /// times its forecast (its target without one; always without either,
     /// and always while `record_room` is 0): only a coding predicted near
@@ -1504,8 +1504,8 @@ mod tests {
     }
 
     /// A rate and buffer cut keeps the encoder's queue whole, and frame hold
-    /// reads it for a controller without a view of its own (a caller's
-    /// installed one; here `Steps`): a full queue still reads full a drain after the
+    /// reads it for a controller without a view of its own (`FixedShare`,
+    /// RTC; here `Steps`): a full queue still reads full a drain after the
     /// cut, where a queue clipped to the smaller buffer read 0.4 and passed
     /// `hold.refine_fullness` 0.5.
     #[test]

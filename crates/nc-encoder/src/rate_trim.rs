@@ -28,7 +28,6 @@
 //! ([`trim_levels`]'s `added`), in sample-SSE units.
 
 use crate::params::{ParamOverrides, QuantParams};
-use nc_common::detmath::DetMath;
 
 /// Estimated bits of a trailing level of one: its sign plus its
 /// last-position or significance symbol (one is the likeliest level).
@@ -116,7 +115,7 @@ pub fn dequantized_removal_sse(coefficient: i64, dequantized: i64, to_sse: f64) 
 /// the offset bits of its class, about `log2(eob)` (AV1/AV2 end-of-block
 /// classes; HEVC/VVC last-position prefixes grow alike).
 fn eob_offset_bits(eob: usize) -> f64 {
-    (eob as f64).det_log2()
+    (eob as f64).log2()
 }
 
 /// Drop trailing ±1 `levels` (raster, coded in `scan` order up to `eob`)
@@ -215,7 +214,7 @@ where
             let zeros = i - previous.map_or(0, |q: usize| q + 1);
             bits += LEVEL_ONE_BITS + ZERO_BITS * zeros as f64;
             if magnitude > 1 {
-                bits += LEVEL_DOUBLING_BITS * f64::from(magnitude).det_log2();
+                bits += LEVEL_DOUBLING_BITS * f64::from(magnitude).log2();
             }
             distortion += added(pos, magnitude);
             previous = Some(i);

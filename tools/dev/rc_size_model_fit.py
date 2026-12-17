@@ -3,12 +3,12 @@
 (owner rule, 2026-12-03): capture per-picture data on dev clips, then compare model forms by
 held-out forecast error. Re-run after encoder changes that move picture sizes.
 
-  rc_size_model_fit.py gen --binary BIN [--controllers 0] [--out DIR]   # capture: ~280 encodes per controller
+  rc_size_model_fit.py gen --binary BIN [--controllers 1,3] [--out DIR]   # capture: ~280 encodes per controller
   rc_size_model_fit.py fit [--out DIR]                # compare forms: a table, ~10 s
 
 gen: the checker's full-tier dev clips plus 8 more from its dev sets (never rated or sealed
 clips), H.264 / AV1 / VP9 medium, flat and L1T3, two rungs, each plugged `rate.controller` of --controllers
-(default 0, the default controller, the only one built in since 2026-12-11), 150 frames, the benchmark's CBR conditions. Each run keeps its `--rate-log`
+(default 1; two controllers make the steps vary), 150 frames, the benchmark's CBR conditions. Each run keeps its `--rate-log`
 (runs/<name>.rate.csv: the plugged controllers' trace, whose last columns are each picture's
 cadence place, repeat flag, reference step, complexity means and every attempt's bits, step and
 effective step; `rate_control/traced.rs` CSV_HEADER) and runs/<name>.meta (width height).
@@ -316,7 +316,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     g = sub.add_parser("gen"); g.add_argument("--binary", type=Path, required=True)
     g.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    g.add_argument("--controllers", default="0",
+    g.add_argument("--controllers", default="1",
                    help="comma-separated rate.controller values")
     f = sub.add_parser("fit"); f.add_argument("--out", type=Path, default=DEFAULT_OUT)
     args = ap.parse_args()

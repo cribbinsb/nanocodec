@@ -43,7 +43,7 @@ use std::fmt::Write as _;
 
 use crate::config::{Codec, EncoderConfig, StreamRate};
 use crate::params::{ParamOverrides, SpatialParams, StreamParams};
-use crate::presets::{preset_params, speeds};
+use crate::presets::{Speed, preset_params, speeds};
 use crate::rate_control::RateControlConfig;
 
 /// The `uuid_iso_iec_11578` that marks nanocodec's message (a random
@@ -187,6 +187,11 @@ fn preset_of(codec: Codec, spatial_layers: u8, params: &ParamOverrides) -> &'sta
         .map_or("medium", |(name, _)| name)
 }
 
+/// [`preset_of`] as a rung of the ladder.
+pub(crate) fn preset_speed(codec: Codec, spatial_layers: u8, params: &ParamOverrides) -> Speed {
+    Speed::parse(preset_of(codec, spatial_layers, params)).unwrap_or(Speed::Medium)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,17 +259,18 @@ mod tests {
         assert!(EncoderInfo::new(&c, &c.params).payload(30).is_none());
     }
 
-    /// The preset named is the rung whose settings the encoder carries,
-    /// with the backend's defaults layered under them.
+    /// A rate controller is built for the rung whose settings the encoder
+    /// carries, with the backend's defaults layered under them.
     #[test]
-    fn the_preset_named_is_the_rung_carried() {
+    fn the_preset_speed_is_the_rung_carried() {
         for speed in speeds(Codec::Av1) {
-            let params = preset_params(Codec::Av1, 1, speed.name()).unwrap();
-            assert_eq!(preset_of(Codec::Av1, 1, &params), speed.name());
+            let mut params = preset_params(Codec::Av1, 1, speed.name()).unwrap();
+            params.set("rate.controller", 1.0);
+            assert_eq!(preset_speed(Codec::Av1, 1, &params), speed);
         }
         assert_eq!(
-            preset_of(Codec::Av1, 1, &ParamOverrides::default()),
-            "medium"
+            preset_speed(Codec::Av1, 1, &ParamOverrides::default()),
+            Speed::Medium
         );
     }
 }

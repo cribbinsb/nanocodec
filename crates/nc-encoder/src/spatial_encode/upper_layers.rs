@@ -14,7 +14,7 @@ use crate::spatial::{BASE_SLOT_OFFSET, SpatialLayerPlan, layer_slot_offset, laye
 use nc_analysis::grid::Grid;
 use nc_analysis::link::FrameLink;
 use nc_analysis::mv::Mv;
-use nc_analysis::{Analyzer, FrameAnalysis, MotionAnalysis, NoTimer};
+use nc_analysis::{Analyzer, FrameAnalysis, NoTimer};
 use nc_common::{FrameSource, Picture, RawFrame, SourceFetch};
 
 impl<B: CodecBackend> Encoder<B> {
@@ -244,14 +244,15 @@ impl<B: CodecBackend> Encoder<B> {
         // or not: their streams were not screened with the disposable
         // frames left out (`Encoder::observes_frame_distortion`).
         self.frame_disposable = false;
-        let layer_ctx =
-            self.prepare_spatial_backend((layer_plan, key_unit, role), (analysis, motion));
-        // The enhancement picture's intra gate holds on its light
-        // superblocks too, whose settings replace the frame's.
-        if let Some(mut light) = self.frame_light.take() {
-            self.gate_enhancement_intra(layer_plan, &mut light.params.decision);
-            self.frame_light = Some(light);
-        }
+        let layer_ctx = self.prepare_spatial_backend(
+            layer_plan,
+            key_unit,
+            role,
+            // Scene: the sensor noise level.
+            analysis
+                .and_then(|a| a.scene().noise_sigma())
+                .unwrap_or(0.0),
+        );
 
         let areas_before = self.spatial_reference_counters();
         let mut pool = self.layer.references.take().expect("layer pool present");
@@ -270,7 +271,6 @@ impl<B: CodecBackend> Encoder<B> {
             &planner_params,
         );
         self.backend.commit_frame();
-        self.note_kept_measurements();
         self.finish_coded_frame_feedback(
             layer_plan.layer_frame_index,
             rc_key,
@@ -301,29 +301,19 @@ impl<B: CodecBackend> Encoder<B> {
         (data, final_plan.quantizer)
     }
 
-    /// The backend's settings for the layer picture of `layer_plan` (in a
-    /// key unit or not, of `role`): the same role tools as a single-layer
-    /// frame's (`Encoder::apply_role_tools`), from its `analysis` and
-    /// `motion` search, and the layer's own picture context.
     fn prepare_spatial_backend(
         &mut self,
-        (layer_plan, key_unit, role): (&SpatialLayerPlan, bool, crate::encoder::FrameRole),
-        (analysis, motion): (Option<&FrameAnalysis>, Option<&MotionAnalysis>),
+        layer_plan: &SpatialLayerPlan,
+        key_unit: bool,
+        role: crate::encoder::FrameRole,
+        noise_sigma: f32,
     ) -> SpatialLayerFrame {
-        let inter = layer_plan.frame_type == FrameType::Inter;
-        // The picture's own key decision (an enhancement layer may restart
-        // alone, an intra key in an inter unit) picks its key tools; the
-        // unit's flag stays the spatial signalling's.
-        let key = key_unit || !inter;
-        self.apply_role_tools(
-            (layer_plan.layer_frame_index, &layer_plan.references, inter),
-            (role, key),
-            (analysis, motion.filter(|_| inter)),
-        );
-        // Scene: the sensor noise level.
-        self.frame_context.noise_sigma = analysis
-            .and_then(|a| a.scene().noise_sigma())
-            .unwrap_or(0.0);
+        self.apply_backend_role(role, key_unit);
+        // Spatial layers code every superblock with the frame's settings,
+        // and filter every frame fully.
+        self.frame_light = None;
+        self.frame_context.filter_effort = crate::filter_effort::FilterEffort::FULL;
+        self.frame_context.noise_sigma = noise_sigma;
         self.window = None;
         self.frame_context.refresh = None;
         self.backend.set_frame_context(&self.frame_context);

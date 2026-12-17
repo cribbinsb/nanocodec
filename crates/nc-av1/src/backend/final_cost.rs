@@ -29,7 +29,6 @@
 //! bought 0.2-0.3 points of J for 2-4 % instructions there): the coder
 //! still runs them on the candidate that wins.
 
-use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::av1_mc::filter::Av1Filter;
 use nc_dsp::{Av1TxType, BlockSize};
@@ -244,7 +243,7 @@ impl Av1Backend {
             );
             ac_magnitude(dequant, DC_INDEX)
         };
-        let amplitude = 2_f32.det_powi(tx.dequant_shift() as i32 - FORWARD_GAIN_LOG2);
+        let amplitude = 2_f32.powi(tx.dequant_shift() as i32 - FORWARD_GAIN_LOG2);
         psy.coefficient_penalty(source_ac, recon_ac, amplitude)
     }
 

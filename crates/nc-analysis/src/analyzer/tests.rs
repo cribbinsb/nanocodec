@@ -3,7 +3,6 @@
 //! source levels a slot keeps, dropped to show that a reconstruction alone is a
 //! reference (searched, its scene evidence unknown).
 
-use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
@@ -27,9 +26,9 @@ fn picture(dx: f64, dy: f64) -> Picture {
 fn picture_sized((width, height): (usize, usize), dx: f64, dy: f64) -> Picture {
     let texture = |x: f64, y: f64| {
         let smooth = 128.0
-            + 40.0 * (0.131 * x + 0.071 * y).det_sin()
-            + 30.0 * (0.053 * x - 0.113 * y + 1.0).det_sin()
-            + 25.0 * (0.217 * x + 0.171 * y + 2.0).det_sin();
+            + 40.0 * (0.131 * x + 0.071 * y).sin()
+            + 30.0 * (0.053 * x - 0.113 * y + 1.0).sin()
+            + 25.0 * (0.217 * x + 0.171 * y + 2.0).sin();
         let (hx, hy) = (x as i64 as u64, y as i64 as u64);
         let mut h = hx.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ hy.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
         h ^= h >> 29;

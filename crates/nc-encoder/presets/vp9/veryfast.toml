@@ -60,6 +60,9 @@ planner.depth_removal_min_quantizer = 0
 # The Faster levers (quality / Jetson time, each alone vs vp9-fast):
 # Intra blocks of inter frames take DC without a mode search (-0.6 / -2.3%).
 # Inherited from the engine and codec defaults since 2026-12-03: no pin.
+# No reuse-term refinement of still blocks (-0.2 / -1.2%; static_recovery
+# still passes).
+persist.reuse = 0
 # Round 4 (2026-11-13): libvpx real-time intra masks (luma DC/V/H, chroma
 # DC; vp9_speed_features.c): pool L1-L3 (n 127) quality +0.07%, J -0.75% [-1.08, -0.45], BETTER at k 0.6;
 # Jetson -1.1%, x86 -6.2% on 31 f (its key frame).

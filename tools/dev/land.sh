@@ -439,12 +439,6 @@ pre_land_checks() {
         timed "backend defaults" python3 tools/ci/check_backend_defaults.py ||
             die "a CodecBackend default outside its allowlist (tools/ci/check_backend_defaults.py): not landed"
     fi
-    # The reuse term stays off everywhere until its three defects are fixed in one landing
-    # (owner, 2026-12-11): no default or preset may set persist.reuse* (under a second).
-    if [[ -f tools/ci/check_reuse_off.py ]]; then
-        timed "reuse term off" python3 tools/ci/check_reuse_off.py ||
-            die "a default or preset sets the reuse term on (tools/ci/check_reuse_off.py): not landed"
-    fi
     # No scoring decode by ffmpeg (owner, 2026-12-10): ffmpeg/ffprobe only where the allowlist
     # says why (under a second).
     if [[ -f tools/ci/check_scoring_decoders.py ]]; then

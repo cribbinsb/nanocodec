@@ -5,10 +5,6 @@
 //! name the references the picture was coded with, which may differ from
 //! the plan the controller was given before the picture's analysis (a
 //! withdrawn secondary reference).
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     CodeDecision, Codec, CodecBackend, Decision, Encoder, EncoderConfig, Feedback, FrameParams,

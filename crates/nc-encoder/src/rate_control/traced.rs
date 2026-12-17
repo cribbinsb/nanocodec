@@ -1344,7 +1344,7 @@ fn write_model_columns(out: &mut impl Write, row: &InputRow) -> io::Result<()> {
         per_picture(&|p| p.kept_facts.text()),
         row.controller_state
             .iter()
-            .map(|(name, value)| state_text(name, *value))
+            .map(|(name, value)| format!("{name}={value:.3}"))
             .collect::<Vec<_>>()
             .join(";"),
         row.unit_plan
@@ -1359,19 +1359,6 @@ fn write_model_columns(out: &mut impl Write, row: &InputRow) -> io::Result<()> {
         }),
     ];
     writeln!(out, ",{}", columns.join(","))
-}
-
-/// One `controller_state` entry. The structure choice's decision inputs
-/// (`sf_*`) are written with their full value (the shortest text that reads
-/// back to the same number), so an offline replay sees the f32 inputs the
-/// trees compared (Astra review 2026-12-11, finding 10: three decimals merged
-/// values either side of a split); the rest to three decimals.
-fn state_text(name: &str, value: f64) -> String {
-    if name.starts_with("sf_") {
-        format!("{name}={value}")
-    } else {
-        format!("{name}={value:.3}")
-    }
 }
 
 #[cfg(test)]

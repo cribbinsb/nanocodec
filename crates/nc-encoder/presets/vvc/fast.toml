@@ -91,9 +91,9 @@ decision.subpel_seed_shift_size = 0
 decision.subpel_seed_shift_zero_mv = 0
 
 # Replay chain (2026-11-29), monotone ladder (owner rule, CLAUDE.md "Monotone ladder"):
-# - base-frame MC AQ (rate.base_mc_aq_qp 4) scored -0.10 / -0.08 (c8i / c8g) here, between
-#   faster (-0.12 / -0.12) and medium (-0.25 / -0.26); 06166021d's one block-term set left it
-#   off everywhere, and the term was deleted on 2026-12-11 (no preset used it).
+# - base-frame MC AQ (rate.base_mc_aq_qp 4) is on, as on faster, medium and slow: here it
+#   scored -0.10 / -0.08 (c8i / c8g), at the threshold, between passing faster (-0.12 / -0.12)
+#   and medium (-0.25 / -0.26).
 # - the stillness key cap (0.7, first 1, still 1) is VVC's DEFAULT_PARAMS value: +0.23 / +0.23
 #   here, under the key-frame allowance.
 # The Default's 8x8 floor with its motion-gain gate (salvage-review-2026-11-29): screened at

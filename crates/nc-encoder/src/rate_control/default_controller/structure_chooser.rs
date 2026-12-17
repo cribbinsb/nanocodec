@@ -13,8 +13,7 @@
 //! learned option's; a learned answer with its option's allocation, unless
 //! an allocation-only span forces one.
 
-use super::structure_explore::Explore;
-use super::structure_features::{self, EnteringState, StructureFeatures};
+use super::structure_features::{self, StructureFeatures};
 use super::structure_force::StructureForce;
 use super::structure_model::StructureModel;
 use crate::params::RateParams;
@@ -42,35 +41,6 @@ pub(crate) struct StructureChooser {
     leaf: f64,
     model: StructureModel,
     features: Box<StructureFeatures>,
-    /// The picture of the inputs the model's last decision read.
-    decision_picture: Option<u64>,
-    /// What the last boundary's answer applied, for the trace.
-    in_force: InForce,
-}
-
-/// What a boundary's answer applied (the rate log's `sf_in_force`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InForce {
-    /// A learned option, by its index in the table's options.
-    Learned(usize),
-    /// The encoder's own choice: no learned choice yet, or a held one the
-    /// boundary no longer offers.
-    Encoder,
-    /// A measurement force's pattern or allocation (`rate.structure_force*`).
-    Forced,
-}
-
-impl InForce {
-    /// The trace's value: the option index, -1 for the encoder's own
-    /// choice, -2 for a force.
-    #[expect(clippy::cast_precision_loss, reason = "a small option index")]
-    fn value(self) -> f64 {
-        match self {
-            Self::Learned(index) => index as f64,
-            Self::Encoder => -1.,
-            Self::Forced => -2.,
-        }
-    }
 }
 
 impl StructureChooser {
@@ -88,27 +58,12 @@ impl StructureChooser {
             params.structure_model_options.round() as u32,
             params.structure_model_dwell.round() as u64,
         );
-        let explore = Explore::of(
-            params.structure_explore_seed,
-            params.structure_explore_stay,
-            params.structure_explore_flat,
-            params.structure_explore_greedy,
-        );
-        let force = StructureForce::of(params);
-        if explore.is_some() && force.is_some() {
-            // A force overrides the draw, so the logged probability would
-            // not be the applied option's (Gemini review 2026-12-11, B2.2).
-            return Err(RateControlError(
-                "rate.structure_explore_seed cannot be combined with rate.structure_force*",
-            ));
-        }
-        let model = StructureModel::new(set, allowed, dwell, params.compute_weight, explore)
-            .ok_or(RateControlError(
-                "rate.structure_model_fold names a tree set this build does not hold",
-            ))?;
+        let model = StructureModel::new(set, allowed, dwell, params.compute_weight).ok_or(
+            RateControlError("rate.structure_model_fold names a tree set this build does not hold"),
+        )?;
         let configured = (rc.depth_scale, rc.base_cadence());
         Ok(Self {
-            force,
+            force: StructureForce::of(params),
             configured,
             preset_weight: params.compute_weight,
             allocation: configured,
@@ -117,8 +72,6 @@ impl StructureChooser {
             leaf: rc.leaf_penalty(),
             model,
             features: Box::new(StructureFeatures::new(params)),
-            decision_picture: None,
-            in_force: InForce::Encoder,
         })
     }
 
@@ -167,7 +120,6 @@ impl StructureChooser {
     /// the size model's do, being per sample.
     pub(crate) fn resized(&mut self) {
         self.model.reset();
-        self.features.resized();
         self.allocation = self.forced_allocation().unwrap_or(self.configured);
         self.depth_chosen = self.forced_depth();
         self.leaf = self.forced_leaf().unwrap_or(self.configured_leaf);
@@ -196,26 +148,19 @@ impl StructureChooser {
     }
 
     /// The answer at the boundary `options` describes, with `rc` the engine
-    /// whose budget the inputs read and `entering` the controller's state as
-    /// its rate log reports it at this input.
-    pub(super) fn plan(
+    /// whose budget the inputs read.
+    pub(crate) fn plan(
         &mut self,
         options: &StructureOptions<'_>,
         rc: &LevelEngine,
-        entering: &EnteringState,
     ) -> StructureChoice {
         // Read only where a decision is taken (the encoder's own section
         // boundaries): a flat stream offers a choice at every picture.
-        let x = self.features.decision_point(options).then(|| {
-            self.features
-                .read(options, rc.last_budget / rc.pixels, entering)
-        });
-        let before = self.model.decision().map(|d| d.id);
+        let x = self
+            .features
+            .decision_point(options)
+            .then(|| self.features.read(options, rc.last_budget / rc.pixels));
         let answer_learned = self.model.choose(options, x.as_ref());
-        if self.model.decision().map(|d| d.id) != before {
-            // the picture of the inputs this decision read
-            self.decision_picture = self.features.last().map(|(picture, _)| picture);
-        }
         let forced = self.force.as_mut().map(|force| force.choose(options));
         let forced_allocation = self.forced_allocation();
         let forced_depth = self.forced_depth();
@@ -255,60 +200,25 @@ impl StructureChooser {
             learned_leaf
         }
         .unwrap_or(self.configured_leaf);
-        self.in_force = if forced_pattern || forced_allocation.is_some() {
-            InForce::Forced
-        } else {
-            self.model
-                .applied_index()
-                .map_or(InForce::Encoder, InForce::Learned)
-        };
         answer
     }
 
-    /// The rate log's columns: the last decision the trees scored, latched
-    /// together (its identity, picture, inputs, offer, admitted options,
-    /// slope and winner; `sf_decision` -1 before the first), and what the
-    /// last boundary applied after the final selection (`sf_in_force`: the
-    /// learned option's index, -1 the encoder's own choice, -2 a force).
+    /// The rate log's columns: the decision picture, the option chosen and
+    /// the inputs read there.
     pub(crate) fn debug_state(&self, state: &mut Vec<(&'static str, f64)>) {
-        #[expect(clippy::cast_precision_loss, reason = "small counts and indices")]
-        let index = |value: Option<usize>| value.map_or(-1., |index| index as f64);
-        let decision = self.model.decision();
-        #[expect(clippy::cast_precision_loss, reason = "a decision count")]
-        state.push(("sf_decision", decision.map_or(-1., |d| d.id as f64)));
+        let (picture, vector) = self
+            .features
+            .last()
+            .unwrap_or((u64::MAX, [f32::NAN; structure_features::INPUTS]));
         #[expect(clippy::cast_precision_loss, reason = "a frame index")]
-        state.push((
-            "sf_picture",
-            self.decision_picture.map_or(-1., |p| p as f64),
-        ));
-        state.push(("sf_choice", index(decision.and_then(|d| d.winner))));
-        state.push(("sf_in_force", self.in_force.value()));
-        state.push(("sf_offered", decision.map_or(0., |d| f64::from(d.offered))));
-        state.push((
-            "sf_admitted",
-            decision.map_or(0., |d| f64::from(d.admitted)),
-        ));
-        state.push(("sf_k", decision.map_or(f64::NAN, |d| f64::from(d.k))));
-        // The measurement policy's LATCHED probability of the option applied
-        // at the last decision point: the draw's (one observation per draw:
-        // a boundary offered again re-applies the cached answer and carries
-        // the same value), 1 where a dwell held it; NaN where the policy is
-        // off or the option is not applied (the encoder's own choice, a held
-        // option the boundary no longer offers). Readers take it once per
-        // decision id, on the input the decision was applied on.
-        let applied = matches!(self.in_force, InForce::Learned(_));
-        state.push((
-            "sf_explore_prob",
-            self.model
-                .step_probability()
-                .filter(|_| applied)
-                .map_or(f64::NAN, f64::from),
-        ));
-        let inputs = decision.map_or([f32::NAN; structure_features::INPUTS], |d| d.inputs);
+        state.push(("sf_picture", picture as f64));
+        #[expect(clippy::cast_precision_loss, reason = "a small option index")]
+        let choice = self.model.chosen_index().map_or(-1., |index| index as f64);
+        state.push(("sf_choice", choice));
         state.extend(
             structure_features::NAMES
                 .iter()
-                .zip(inputs)
+                .zip(vector)
                 .map(|(&name, value)| (name, f64::from(value))),
         );
     }

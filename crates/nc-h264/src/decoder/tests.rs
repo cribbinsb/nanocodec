@@ -1033,6 +1033,7 @@ fn disposable_overlay_changes_only_disposable_frames_and_decodes() {
     };
     let plain = layered(&[]);
     let cheap = layered(&[
+        ("decision.nonbase_disposable_only", 1.0),
         ("nonbase.h264.deblock_inter", 0.0),
         ("nonbase.h264.inter_zero_luma_scale", 3.0),
         ("nonbase.decision.subpel_half_only", 1.0),

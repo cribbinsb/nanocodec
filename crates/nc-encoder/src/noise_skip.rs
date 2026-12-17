@@ -48,7 +48,6 @@ use nc_analysis::global::GlobalMotion;
 use nc_analysis::motion::MotionBlock;
 use nc_analysis::noise::{LUMA_SIGMA_PER_LEVEL_SIGMA, MEAN_ABS_DIFF_PER_SIGMA};
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::{Dsp, Variance};
 
@@ -367,7 +366,7 @@ pub(crate) fn camera_is_still(
     translation_only: bool,
 ) -> bool {
     let displacement = if translation_only {
-        global.tx.det_hypot(global.ty)
+        global.tx.hypot(global.ty)
     } else {
         global.peak_displacement(width, height)
     };
@@ -400,7 +399,6 @@ mod tests {
     use super::*;
     use nc_analysis::Mv;
     use nc_analysis::preanalysis::BlockStats;
-    use nc_common::detmath::DetMath;
 
     /// A block of mid grey whose zero-vector SAD is `zero`.
     fn grey_block(zero: u16) -> BlockStats {
@@ -438,9 +436,7 @@ mod tests {
         let cell = *map.cells.get(1, 1);
         // A level SAD of 72 over the cell's 16 level samples: a level
         // sigma of 72 / 16 / 1.128, a luma sigma of twice that.
-        assert!(
-            (cell.variance - (2. * 72. / 16. / MEAN_ABS_DIFF_PER_SIGMA).det_powi(2)).abs() < 1e-3
-        );
+        assert!((cell.variance - (2. * 72. / 16. / MEAN_ABS_DIFF_PER_SIGMA).powi(2)).abs() < 1e-3);
         // Texture moving: the zero vector is far worse than the best match.
         let (pre, fine) = frame(4, 4, 2000, 300);
         map.update(&pre, rows(&fine), true);
@@ -467,7 +463,7 @@ mod tests {
         map.update(&pre, rows(&fine), true);
         let median = luma_sigma(64);
         let capped = map.cells.get(2, 2).variance;
-        assert!((capped - (CAP_TO_MEDIAN * median).det_powi(2)).abs() < 1e-3);
+        assert!((capped - (CAP_TO_MEDIAN * median).powi(2)).abs() < 1e-3);
         assert!((map.cells.get(3, 3).variance - MIN_SIGMA * MIN_SIGMA).abs() < 1e-6);
     }
 }

@@ -22,7 +22,6 @@
 //!   weight without feedback.
 
 use core::ops::Range;
-use nc_common::detmath::DetMath;
 
 use nc_common::{Picture, PlaneIndex, SourceFetch, SourcePlane};
 use nc_dsp::{BlockSize, Dsp};
@@ -77,7 +76,7 @@ pub fn coarse_chroma_extra(qindex: f32, extra: f32, start: f32, end: f32) -> f32
 #[must_use]
 pub fn error_gap_offset(error_ratio: Option<f64>, slope: f32, pivot_db: f32) -> f32 {
     error_ratio.map_or(0.0, |ratio| {
-        let gap_db = 10.0 * ratio.det_log10() as f32;
+        let gap_db = 10.0 * ratio.log10() as f32;
         (-slope * (gap_db - pivot_db)).clamp(-GAP_OFFSET_LIMIT, GAP_OFFSET_LIMIT)
     })
 }

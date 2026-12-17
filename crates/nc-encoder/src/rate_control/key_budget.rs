@@ -9,7 +9,6 @@ use super::{
 use crate::params::RateParams;
 use crate::period_ledger::fixed_camera;
 use crate::qp_cadence::step_ratio;
-use nc_common::detmath::DetMath;
 
 /// The spatial activity at which the first-key prior holds: a cell's
 /// `1 + sqrt(sum of squared deviations)` of 128 (form 0's bootstrap).
@@ -107,7 +106,8 @@ impl LevelEngine {
     /// configured key boost, repaid on schedule) and what the quality
     /// around it requires, coarsened only where its bits would not fit
     /// `key_allowance`. The quality requirement is the inter level's step
-    /// (moved by `rate.key_quality_match` toward the
+    /// (moved `rate.key_level_mean` of the way to its mini-GOP's mean,
+    /// `level_mean_offset`, and with `rate.key_quality_match` toward the
     /// step that matches the inter frames' measured quality,
     /// `quality_matched_ratio`), the λ of the
     /// frames that will predict from the key, made finer
@@ -129,6 +129,11 @@ impl LevelEngine {
             return budget_step * finer;
         };
         let allowance_step = self.key_allowance_step() / self.block_ratio;
+        if self.holds_still_key() {
+            // The held quality, within the buffers alone: the frames after
+            // the key repay what it borrows.
+            return level_step.max(allowance_step);
+        }
         (level_step.min(budget_step) * finer).max(allowance_step)
     }
 
@@ -156,10 +161,7 @@ impl LevelEngine {
         let cells = (self.pixels / 64.).max(1.);
         let activity = (hint.spatial? / cells / PRIOR_ACTIVITY_UNIT).clamp(low, high);
         let reference_bits = self.pixels * bpp * activity * PRIOR_KEY_COMPLEXITY;
-        Some(
-            self.steps[self.seed as usize]
-                * (reference_bits / budget).det_powf(RATE_EXPONENT.recip()),
-        )
+        Some(self.steps[self.seed as usize] * (reference_bits / budget).powf(RATE_EXPONENT.recip()))
     }
 
     /// The step at which the key being planned codes as well as the inter
@@ -167,12 +169,13 @@ impl LevelEngine {
     /// (`None` before any inter frame).
     fn key_quality_step(&self) -> Option<f64> {
         let level = self.last_inter_quantizer?;
-        let level_step = self.steps[level as usize];
+        let level_step = self.steps[level as usize]
+            * step_ratio(self.key_level_mean * self.last_level_mean_offset - self.key_level_finer);
         Some(
             level_step
                 * self
                     .quality_matched_ratio(level_step)
-                    .det_powf(self.key_quality_match),
+                    .powf(self.key_quality_match),
         )
     }
 
@@ -182,7 +185,7 @@ impl LevelEngine {
     /// key fit's step range, as the plan's own step: past it the model is
     /// flat and the re-code bounds the key.
     fn key_allowance_step(&self) -> f64 {
-        let margin = self.learned.key_margin().det_exp();
+        let margin = self.learned.key_margin().exp();
         self.learned.key_step(self.key_allowance() / margin) / self.calibration.sample_step_scale
     }
 
@@ -198,7 +201,11 @@ impl LevelEngine {
         let Some(level_step) = self.key_quality_step() else {
             return false;
         };
-        let quality_step = level_step * step_ratio(-self.key_still_offset());
+        let quality_step = if self.holds_still_key() {
+            level_step
+        } else {
+            level_step * step_ratio(-self.key_still_offset())
+        };
         self.key_allowance_step() > quality_step
     }
 
@@ -248,7 +255,7 @@ impl LevelEngine {
         else {
             return 1.;
         };
-        let move_ratio = (-gain / DB_PER_STEP_OCTAVE).det_exp2();
+        let move_ratio = (-gain / DB_PER_STEP_OCTAVE).exp2();
         let matched = (key_step * move_ratio / level_step).min(1.);
         let coded = if gain > 0. {
             matched.max(move_ratio)
@@ -256,7 +263,7 @@ impl LevelEngine {
             1.
         };
         let held = self.still_share.clamp(0., 1.);
-        coded.det_powf(1. - held) * matched.det_powf(held)
+        coded.powf(1. - held) * matched.powf(held)
     }
 
     /// QP units finer the key being planned is coded on a fixed camera
@@ -272,12 +279,13 @@ impl LevelEngine {
         self.key_still_boost * fixed_camera(self.still_share)
     }
 
-    /// The repayment-phase boost whose phase repays a key of `bits`: its
-    /// whole size is scheduled as its loan and the inter frames of its
-    /// phase (within the key period) repay it, rather than the excess
-    /// falling to the proportional correction, which on still scenes left
-    /// it partly unpaid at the next key (AV1 chirla 187 kbps, 600 f, N 1.5:
-    /// 1.053 of target; a boosted still key, `feedback`). With F phase frames at
+    /// The repayment-phase boost whose phase repays a key of `bits`: a held
+    /// still key (`rate.key_hold_still`) is sized by the quality it holds,
+    /// not by its plan, so its whole size is scheduled as its loan and the
+    /// inter frames of its phase (within the key period) repay it, rather
+    /// than the excess falling to the proportional correction, which on
+    /// still scenes left it partly unpaid at the next key (AV1 chirla
+    /// 187 kbps, 600 f, N 1.5: 1.053 of target). With F phase frames at
     /// uniform budget U, the key at boost b and F - 1 frames at
     /// U·F/(F-1+b) spend F·U when b = bits·(F-1)/(F·U - bits); a key of a
     /// whole phase or more leaves the phase's frames almost nothing.
@@ -309,6 +317,14 @@ impl LevelEngine {
         self.boost_repaying(planned + carried)
     }
 
+    /// Whether the key being planned is a periodic key of a still scene
+    /// planned at the quality its inter frames hold (`rate.key_hold_still`).
+    pub(super) fn holds_still_key(&self) -> bool {
+        self.still.key_hold_buffers > 0.
+            && self.stats.frames > 0
+            && self.still_share >= self.key_repay_still_from
+    }
+
     /// Most bits a key may take: what the peak channel and the physical
     /// buffer can hold, the re-code ceiling's room, `key_bits_cap`, and the
     /// largest loan its repayment phase can repay while leaving its inter
@@ -317,7 +333,14 @@ impl LevelEngine {
     /// level took a whole 1 s GOP's bits (VP9 `static_chirla_s000c3_360p`
     /// 150 kbps, key every 30 frames: keys of 141-150 kbit against a budget
     /// of 32 kbit, every GOP 13-23% over).
+    ///
+    /// A still scene's key with `rate.key_hold_still` is bounded by the
+    /// strict buffer's room alone (at least that many buffers): its loan is
+    /// repaid by the frames after it.
     fn key_allowance(&self) -> f64 {
+        if self.holds_still_key() {
+            return self.strict_room(true).max(1.);
+        }
         (self.settings.peak / self.frame_fps + (self.settings.capacity - self.occupancy))
             .min(self.strict_room(true))
             .min(self.key_bits_cap())
@@ -340,9 +363,14 @@ impl LevelEngine {
         let ceiling = self.recode_ceiling();
         let strict = if ceiling <= 0. {
             f64::INFINITY
+        } else if self.holds_still_key() {
+            (ceiling * s.capacity).max(s.capacity * self.still.key_hold_buffers)
         } else {
             ceiling * s.capacity
         };
+        if self.holds_still_key() {
+            return strict;
+        }
         (s.peak / self.frame_fps + s.capacity)
             .min(strict)
             .min(self.key_bits_cap())

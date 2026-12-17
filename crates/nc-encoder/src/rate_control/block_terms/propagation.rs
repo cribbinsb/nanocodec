@@ -42,13 +42,19 @@
 //! so a history of it correlates with it partly by construction: the
 //! whole-pool A/B decides, not the correlation.
 //!
-//! **Offset** (one-sided): `strength · top · (1 - forecast)`, where
+//! **Offset** (one-sided): `strength · gate · top · (1 - forecast)`, where
 //! `top` is the ladder's top-layer offset: a block nothing reused goes up to
 //! `strength` of the way to the top layer's quantizer, a block reused like
 //! a still one keeps the T0 quantizer. Rate control budgets the offsets as
 //! any block AQ (`LevelEngine::effective_block_offset`), so the bits
 //! move inside the T0 frame from unreferenced to referenced blocks; under
 //! fixed QP they are saved.
+//!
+//! **Gate**: each period compares the forecast made for the previous base
+//! frame with the share then measured (mapped alike); the moving average of
+//! the mean absolute difference (QP units) closes the gate linearly up to
+//! `layers.propagation_gate`, so content whose reuse the history does not
+//! predict (a shaking camera) keeps the static ladder.
 //!
 //! **No history** (the first period after a key, a scene cut, which codes
 //! a key, or a new geometry): no offsets until a period has been coded and
@@ -111,6 +117,8 @@ const MV_UNITS_PER_CELL: i32 = MV_UNITS_PER_SAMPLE << CELL_LOG2;
 /// that puts the cadence bases on upper-layer frames) keeps at most this
 /// many origin maps instead of one per base-layer frame until the next key.
 const MAX_PERIOD_FRAMES: u32 = 2 * HqChunks::Even.period() as u32;
+/// Weight of the gate's error history per period.
+const GATE_MEMORY: f64 = 0.75;
 /// The forecast of a cell's carried share over the next period from its
 /// history: `FORECAST_INTERCEPT + FORECAST_SLOPE · history`, clamped to
 /// `[0, 1]` (fitted by `reuse_calibration.py`, the module doc).
@@ -226,6 +234,7 @@ pub(crate) struct Propagation {
     /// (`layers.propagation_flat`).
     flat: bool,
     memory: f32,
+    gate_error: f64,
     grid: (usize, usize),
     /// The picture being coded, whether it continues the running period
     /// (false: it starts one) and whether it refreshes a reference slot, as
@@ -249,6 +258,10 @@ pub(crate) struct Propagation {
     measured: Option<Vec<f32>>,
     /// Frames [`Self::measured`] was measured over.
     measured_frames: u32,
+    /// Moving average of the forecast's offset error (QP units).
+    error: f64,
+    /// Offset error of the last measured period.
+    last_error: Option<f64>,
     /// The current frame's offsets (QP units), empty when it has none.
     offsets: Vec<f64>,
 }
@@ -261,6 +274,7 @@ impl Propagation {
             prekey: params.propagation_prekey >= 0.5,
             flat: params.propagation_flat >= 0.5,
             memory: params.propagation_memory,
+            gate_error: f64::from(params.propagation_gate),
             grid: (0, 0),
             planned: None,
             origins: Vec::new(),
@@ -271,6 +285,8 @@ impl Propagation {
             forecast: None,
             measured: None,
             measured_frames: 0,
+            error: 0.,
+            last_error: None,
             offsets: Vec::new(),
         })
     }
@@ -330,7 +346,7 @@ impl Propagation {
             return;
         }
         if self.frames > 0 && self.carried.len() == cells {
-            self.measure();
+            self.measure(frame.top_offset);
             self.forecast_offsets(frame);
         }
         self.start_period(frame.picture, cells);
@@ -349,12 +365,26 @@ impl Propagation {
         self.frames = 0;
     }
 
-    /// Close the running period: its measured share per cell and the
-    /// history.
-    fn measure(&mut self) {
+    /// Close the running period: its measured share per cell, the gate's
+    /// error against the forecast made for it, and the history.
+    fn measure(&mut self, top_offset: f64) {
         let frames = self.frames as f32;
         // Several later cells may carry one base cell: past 1 it is fully carried.
         let measured: Vec<f32> = self.carried.iter().map(|&c| (c / frames).min(1.)).collect();
+        if let Some(forecast) = &self.forecast {
+            let error = forecast
+                .iter()
+                .zip(&measured)
+                .map(|(&f, &m)| f64::from((f - forecast_share(m)).abs()))
+                .sum::<f64>()
+                / measured.len().max(1) as f64
+                * top_offset.max(0.);
+            self.error = match self.last_error {
+                Some(_) => GATE_MEMORY * self.error + (1. - GATE_MEMORY) * error,
+                None => error,
+            };
+            self.last_error = Some(error);
+        }
         let memory = self.memory;
         match self.history.as_mut() {
             Some(history) => {
@@ -380,13 +410,21 @@ impl Propagation {
         let scale = if quiet {
             0.
         } else {
-            self.strength * frame.top_offset.max(0.)
+            self.strength * self.gate() * frame.top_offset.max(0.)
         };
         if scale > 0. {
             self.offsets
                 .extend(forecast.iter().map(|&f| scale * f64::from(1. - f)));
         }
         self.forecast = Some(forecast);
+    }
+
+    /// The gate (0..1) from the forecast's recent error.
+    fn gate(&self) -> f64 {
+        if self.gate_error <= 0. {
+            return 1.;
+        }
+        (1. - self.error / self.gate_error).clamp(0., 1.)
     }
 
     /// Fold in the kept picture `ids` names, coded with its references, whose

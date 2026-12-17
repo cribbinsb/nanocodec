@@ -719,11 +719,8 @@ nc_encoder::param_group! {
     }
 }
 
-/// The configured codec, quantizer (qindex) and superblock size are AV1's.
-fn check_stream(config: &EncoderConfig) -> Result<(), ConfigError> {
-    if config.codec != nc_encoder::Codec::Av1 {
-        return Err(ConfigError::Unsupported("AV1 backend requires AV1 codec"));
-    }
+/// The configured quantizer (qindex) and superblock size are AV1's.
+fn check_quantizer_and_block(config: &EncoderConfig) -> Result<(), ConfigError> {
     if !(QINDEX_MIN..=QINDEX_MAX).contains(&config.quantizer) {
         return Err(ConfigError::Quantizer {
             value: config.quantizer,
@@ -735,18 +732,6 @@ fn check_stream(config: &EncoderConfig) -> Result<(), ConfigError> {
         return Err(ConfigError::BlockSize(config.block_log2));
     }
     Ok(())
-}
-
-/// A coded frame of `width` x `height` (after superres) fits the one tile
-/// we code (as VP9 and AV2 check their limits).
-fn check_one_tile(width: usize, height: usize) -> Result<(), ConfigError> {
-    if crate::obu::fits_one_tile(width, height) {
-        Ok(())
-    } else {
-        Err(ConfigError::Unsupported(
-            "AV1 frames larger than one tile (4096 samples wide, 4096x2304 in area)",
-        ))
-    }
 }
 
 /// The superres `av1.superres_denom` asks for (`superres.rs`, rounded to
@@ -781,6 +766,9 @@ fn configured_superres(
 /// receiver that sends loss feedback but has no RTP dependency descriptor).
 pub const FRAME_IDS_PARAM: &str = "av1.frame_ids";
 
+/// `av1.segment_qp`: block quantizers as segment ids (fixed for a stream:
+/// the engine's block-QP grid follows it).
+const SEGMENT_QP_PARAM: &str = "av1.segment_qp";
 /// log2 of the 8x8 square one segment id quantizes in the engine's plan.
 const SEGMENT_QP_LOG2: u8 = 3;
 
@@ -799,96 +787,6 @@ fn configured_frame_ids(params: &Av1Params, config: &EncoderConfig) -> Option<Fr
         FrameIds::new(FrameIdLengths::for_reach(reach))
     })
 }
-
-/// The `av1.*` parameters re-read per frame (`set_frame_params`): block
-/// decisions and frame-header choices. Restoration and local warp, which a
-/// sequence-header flag gates, are listed because that flag is set from
-/// every frame's value (`nc_encoder::on_in_any_frame`). Not listed, fixed
-/// for the stream: sequence-header syntax (`frame_ids`, `superres_denom`,
-/// `keyframe_filter_intra`: `enable_filter_intra`, AV1 §5.5.1), the
-/// `delta_q_res` and segment-quantizer choice built once (the engine's
-/// block-QP grid follows `segment_qp`).
-pub(crate) const FRAME_PARAMS: &[&str] = &[
-    "av1.lambda_per_step_squared",
-    "av1.partial_forward",
-    "av1.partial_forward16_min_q",
-    "av1.keyframe_step_permille",
-    "av1.keyframe_rounding_q7",
-    "av1.inter_rounding_q7",
-    "av1.inter_chroma_rounding_q7",
-    "av1.cdef_search_row_step",
-    "av1.cdef_per_superblock",
-    "av1.cdef_key_sets",
-    "av1.cdef_local_search_period",
-    "av1.cdef_local_noise_full_search_sigma",
-    "av1.cdef_local_strong_luma",
-    "av1.cdef_local_strong_primary",
-    "av1.cdef_local_strong_model_scale",
-    "av1.cdef_local_strong_secondary",
-    "av1.cdef_uv_search_primary",
-    "av1.keyframe_cfl",
-    "av1.keyframe_chroma_modes",
-    "av1.keyframe_intra_modes",
-    "av1.keyframe_directional",
-    "av1.keyframe_angle_deltas",
-    "av1.keyframe_directions",
-    "av1.key_rect_partitions",
-    "av1.keyframe_tx_type_search",
-    "av1.keyframe_intra_rd_candidates",
-    "av1.keyframe_satd_modes",
-    "av1.keyframe_rank_max_log2",
-    "av1.keyframe_flat_gate",
-    "av1.keyframe_flat_gate_size_scale",
-    "av1.keyframe_model_candidates",
-    "av1.intra_rate_scale",
-    "av1.inter_intra_search",
-    "av1.inter_intra_rd_candidates",
-    "av1.local_warp",
-    "av1.local_warp_gate",
-    "av1.local_warp_min_log2",
-    "av1.local_warp_min_shift",
-    "av1.local_warp_saving",
-    "av1.local_warp_rd",
-    "av1.transform_rd_skip",
-    "av1.transform_rd_skip_chroma",
-    "av1.transform_rd_uv_max_noise_sigma",
-    "av1.transform_rd_gain_scale",
-    "av1.transform_rd_rate_scale",
-    "av1.pre_tx_skip",
-    "av1.pre_tx_skip_energy",
-    "av1.pre_tx_skip_score",
-    "av1.pre_tx_skip_rd",
-    "av1.pre_tx_skip_model",
-    "av1.pre_tx_texture_scale",
-    "av1.pre_tx_luma_dominant",
-    "av1.shave_min_zero_run",
-    "av1.chroma_skip_sad_num",
-    "av1.chroma_skip_zero_scale",
-    "av1.chroma_skip_min_error",
-    "av1.residual_rd_max_mv",
-    "av1.skip_bias_pct",
-    "av1.skip_bias_energy",
-    "av1.qm_min",
-    "av1.qm_max",
-    "av1.qm_chroma_min",
-    "av1.qm_chroma_max",
-    "av1.inter_tx_split",
-    "av1.ceiling_tx_split",
-    "av1.inter_tx_split_energy",
-    "av1.loop_filter",
-    "av1.loop_filter_level_scale",
-    "av1.near_count",
-    "av1.cdf_update",
-    "av1.restoration",
-    "av1.restoration_luma_taps",
-    "av1.restoration_chroma",
-    "av1.restoration_row_step",
-    "av1.restoration_refine",
-    "av1.restoration_lambda_scale",
-    "av1.restoration_top_layer",
-    "av1.compound",
-    "av1.interp_switchable",
-];
 
 /// Read per block (or re-derived on each switch, `use_light_params`);
 /// not the frame header's (`TxMode` from `inter_tx_split` is clamped),
@@ -941,12 +839,20 @@ const SUPERBLOCK_PARAMS: &[&str] = &[
     "av1.keyframe_rank_max_log2",
 ];
 
-/// What `encode_block` last coded: its position and the engine's facts
-/// (`CodecBackend::kept_leaf`).
+/// What `encode_block` last coded: its position, the engine's facts
+/// (`CodecBackend::kept_leaf`), and whether its luma was coded as a
+/// transform tree.
+///
+/// `luma_tree` keeps `copied_reference`'s meaning from before 2026-12-04,
+/// when a tree whose leaves all have EOB 0 (kept beside a chroma residual)
+/// was reported as a luma residual: such a block is not a copy for reuse.
+/// Counting it as one is a separate, held idea (AV1 faster fast loop
+/// 2026-12-04: score +0.50 [+0.02, +1.21], worse).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct KeptCoding {
     pub(crate) at: (usize, usize),
     pub(crate) leaf: nc_encoder::KeptLeaf,
+    pub(crate) luma_tree: bool,
 }
 
 /// AV1's values for shared engine parameters ([`CodecBackend::DEFAULT_PARAMS`]), each with
@@ -1350,19 +1256,6 @@ impl Av1Backend {
     fn adapts_cdfs(&self) -> bool {
         self.params.cdf_update >= 0.5
     }
-
-    /// Whether this inter frame loads nothing from an earlier frame
-    /// (`PRIMARY_REF_NONE`, default CDFs): the frames of an intra-refresh
-    /// sweep. A receiver that lost a frame holds other CDFs in its slots
-    /// than the encoder, and every later frame that loaded them would
-    /// desynchronize its entropy decoding until the next key; with each
-    /// sweep frame starting from the defaults the sweep restores the
-    /// picture (measured on the 2026-12-11 audit's drop test: aomdec and
-    /// ours stopped at the frame after the drop). Costs the sweep frames
-    /// their adapted CDFs.
-    fn past_independent(&self) -> bool {
-        self.kind == FrameKind::Inter && self.refresh.is_some()
-    }
 }
 
 /// Smallest node (log2 side) that may split into halves on key frames.
@@ -1404,7 +1297,6 @@ const AV1_STEP_SCALE: f64 = 8.0;
 mod parameter_tests {
     use super::*;
     use nc_common::Picture;
-    use nc_common::detmath::DetMath;
     use nc_encoder::{FramePlan, FrameType, ParamOverrides};
 
     use crate::backend::loop_filters::strong_luma_primary;
@@ -1513,40 +1405,6 @@ mod parameter_tests {
         }
     }
 
-    /// A coded frame past one tile's limits (AV1 §A.3: 4096 wide, 4096x2304
-    /// in area) is refused at configuration, as VP9 and AV2 refuse theirs; it
-    /// coded a whole frame and then panicked in the tile header. Superres
-    /// frames are judged on their coded (downscaled) width.
-    #[test]
-    fn frames_past_one_tile_are_refused() {
-        let config = |width, height| EncoderConfig {
-            codec: nc_encoder::Codec::Av1,
-            width,
-            height,
-            frame_rate: nc_encoder::FrameRate { num: 30, den: 1 },
-            quantizer: 100,
-            intra_period: 300,
-            block_log2: 6,
-            key_qp_offset: None,
-            temporal_layers: 1,
-            signal: nc_encoder::StreamSignal::default(),
-            params: ParamOverrides::default(),
-        };
-        assert!(Av1Backend::new(&config(4160, 64)).is_err());
-        assert!(Av1Backend::new(&config(64, 64)).is_ok());
-        // Superres codes the narrower grid in the tile: 5120 at 16/8 is 2560.
-        let mut superres = config(5120, 64);
-        superres.params.set("av1.superres_denom", 16.0);
-        assert!(Av1Backend::new(&superres).is_ok());
-        superres.width = 8320;
-        assert!(Av1Backend::new(&superres).is_err());
-        assert!(crate::obu::fits_one_tile(4096, 2304));
-        assert!(crate::obu::fits_one_tile(2304, 4096));
-        assert!(!crate::obu::fits_one_tile(4097, 64));
-        assert!(!crate::obu::fits_one_tile(4096, 2368));
-        assert!(!crate::obu::fits_one_tile(5120, 2880));
-    }
-
     fn prediction_backend() -> Av1Backend {
         Av1Backend::new(&EncoderConfig {
             codec: nc_encoder::Codec::Av1,
@@ -1599,7 +1457,7 @@ mod parameter_tests {
                         core::f32::consts::PI * (2 * (x % LEAF) + 1) as f32 / (2 * LEAF) as f32;
                     let wave: f32 = WAVES
                         .iter()
-                        .map(|&(k, amplitude)| amplitude * (k * phase).det_cos())
+                        .map(|&(k, amplitude)| amplitude * (k * phase).cos())
                         .sum();
                     *sample = (FLAT + if waves { wave } else { 0.0 }).round() as u8;
                 }

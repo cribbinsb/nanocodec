@@ -8,11 +8,10 @@
 //! `backend/final_cost.rs`, has the same shape):
 //! - the intra screen is the squared error of the best of the core modes
 //!   (planar, DC, horizontal, vertical: the coarse P-picture search's
-//!   first candidates), each unit predicted from the reconstruction around
-//!   the CU and, inside a CU of several units, from the source where the
-//!   coder will have reconstructed the earlier units
-//!   (`nc_encoder::ScreenPlane`: the reconstruction there is not yet this
-//!   coding's), plus the intra mode bits the ranking charges;
+//!   first candidates), each unit predicted from the reconstruction as it
+//!   stands (units after the first would see their coded neighbours:
+//!   pessimistic for CUs of several units), plus the intra mode bits the
+//!   ranking charges;
 //! - the coded cost is `inter_cost::residual_cost` (the pricing the planner's
 //!   `inter_leaf_cost` uses: plain quantiser, coefficient bits at a copy of
 //!   the contexts) plus λ times the CU's mode bits; while the frame's
@@ -34,7 +33,7 @@
 
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;
-use nc_encoder::{Block, CodecBackend, FinalCandidate, PredictionMode, ScreenPlane};
+use nc_encoder::{Block, CodecBackend, FinalCandidate, PredictionMode};
 
 use super::VvcBackend;
 use crate::intra::{self, DC, HORIZONTAL, PLANAR, VERTICAL};
@@ -52,8 +51,6 @@ pub(super) struct ScreenedIntra {
     best: usize,
     /// One unit's predictions (scratch).
     units: [Vec<u8>; SCREENED_MODES.len()],
-    /// The neighbours a CU of several units is screened from.
-    neighbours: ScreenPlane,
 }
 
 impl ScreenedIntra {
@@ -76,23 +73,14 @@ impl VvcBackend {
         let mut screened = std::mem::take(&mut self.final_screen);
         let side = block.size();
         let max_tb = self.tools.max_tb_log2();
-        let luma = recon.plane(PlaneIndex::Y);
         if transform_tree::splits(block, max_tb) {
             for prediction in &mut screened.modes {
                 prediction.resize(side * side, 0);
             }
-            // A unit's references reach at most one CU side past it.
-            let inside = source
-                .plane(PlaneIndex::Y)
-                .block(block.x, block.y, side, side);
-            let staged = screened
-                .neighbours
-                .stage(luma, &inside, (block.x, block.y, side), side)
-                .view();
             for tu in transform_tree::units(block, max_tb) {
                 intra::predictions_into(
                     &self.dsp,
-                    &staged,
+                    recon,
                     Some(&self.motion),
                     (&tu, block),
                     &SCREENED_MODES,
@@ -108,7 +96,7 @@ impl VvcBackend {
         } else {
             intra::predictions_into(
                 &self.dsp,
-                &luma.view(),
+                recon,
                 Some(&self.motion),
                 (block, block),
                 &SCREENED_MODES,

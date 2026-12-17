@@ -298,13 +298,6 @@ impl<B: CodecBackend> Encoder<B> {
                     "the codec cannot recover by intra refresh (VP9, AV2)",
                 ));
             }
-            if self.refresh.is_none() && !self.backend.intra_refresh_can_start() {
-                return Err(ConfigError::IntraRefresh(
-                    "the stream cannot recover by a sweep started now (VVC: an SPS without \
-                     sps_gdr_enabled_flag, so set it when the encoder is created; AV1: frame ids, \
-                     as with a long-term reference)",
-                ));
-            }
             // A block predicting from the HQ frame may reach back past the
             // sweep's clean region: an explicit `refs.second` refuses the
             // sweep, the unified plan (a default) is suspended for it below.

@@ -37,7 +37,6 @@
 //! VMAF +2.8, PSNR-YUV +1.8 dB, first picture 1.17 s sooner; uniform 10 % at
 //! 50 ms RTT VMAF −1.2; burst loss within ±0.6 VMAF.
 
-use nc_common::detmath::DetMath;
 use std::collections::VecDeque;
 
 use crate::params::RateParams;
@@ -477,7 +476,7 @@ fn clamp_loss_rate(rate: f64) -> f64 {
 
 /// Packets `N` for which `(1 - p)^N = probability`.
 fn packets_for_arrival(probability: f64, p: f64) -> f64 {
-    probability.det_ln() / (1.0 - p).det_ln()
+    probability.ln() / (1.0 - p).ln()
 }
 
 /// The tighter of two optional caps.

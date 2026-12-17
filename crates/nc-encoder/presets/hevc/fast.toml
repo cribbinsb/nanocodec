@@ -26,9 +26,10 @@ quant.trellis = 0
 # 85 (2026-11-16 re-point, top of file).
 hevc.inter_rounding = 85
 hevc.intra_rounding = 171
-# Default's depth removal thresholds (0, no removal) are taken (2026-11-16
-# re-point, top of file). Its four merge candidates are inherited on every
-# frame (a non-base pin of 4 equalled the inherited value).
+# Default's four merge candidates (2026-11-14, fixed-qp program) stay off
+# here; its depth removal thresholds (0, no removal) are taken (2026-11-16
+# re-point, top of file).
+nonbase.hevc.merge_candidates = 4
 # HEVC Default's fixed-QP profile (2026-11-14) stays off here: pinned, byte-identical.
 rate.fixed_qp_profile = 0
 

@@ -26,7 +26,6 @@ use crate::still_rate::StillRate;
 use crate::still_refine::KeyQuality;
 use crate::{FrameRate, StreamRate};
 use key_budget::{KeyCaps, KeySchedule, ToldToKey};
-use section::Section;
 use size_model::LearnedSizeModel;
 use std::fmt;
 pub mod api;
@@ -34,17 +33,20 @@ pub(crate) mod block_terms;
 mod budget;
 pub(crate) mod default_controller;
 mod feedback;
+mod fixed_share;
 mod frame_plan;
 mod key_budget;
 mod levels;
 pub(crate) mod max_step;
 pub(crate) use levels::RunningStillness;
 mod misprediction;
-mod section;
+mod rtc;
 pub(crate) mod size_model;
 pub mod traced;
+pub use fixed_share::FixedShare;
 pub(crate) use misprediction::MispredictionWatch;
 pub use misprediction::{MISPREDICTION_FRAMES_KEPT, MispredictionSummary, RateMisprediction};
+pub use rtc::RtcRateControl;
 
 /// Runtime target and low-delay controller tuning; quantizer bounds are actual QP/qindex.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,8 +103,12 @@ pub struct RateControlConfig {
 }
 /// Default [`RateControlConfig::buffer_ms`].
 pub const DEFAULT_BUFFER_MS: u32 = 1000;
+/// EWMA weight of the RTC controller's per-cycle model feedback
+/// (`rtc/cycle.rs`).
+const MODEL_SMOOTHING: f64 = 0.25;
 /// The exponent of a picture's bits in its step that a mix of block offsets
-/// is weighed at, to one effective offset (`block_terms/price.rs`).
+/// is weighed at, to one effective offset (`block_terms/price.rs`), and that
+/// the RTC controller's models assume.
 pub(crate) const RATE_EXPONENT: f64 = 1.1;
 
 impl RateControlConfig {
@@ -362,8 +368,8 @@ struct FrameCoding {
     recodes: u32,
     trial: Option<(f64, f64)>,
     first_bits: Option<u64>,
-    /// The stream's first key's bound (`first_key_bound`), separate from
-    /// the physical buffer room. Reset when the next picture is selected.
+    /// The optional ordinary-picture allocation limit, separate from the
+    /// physical buffer room. Reset when the next picture is selected.
     picture_limit: Option<f64>,
     forced: bool,
     /// The most bits the encoder accepts for the picture
@@ -640,14 +646,9 @@ pub(crate) struct LevelEngine {
     current: u32,
     /// Inter-frame *level* quantizer (before cadence offsets): what smoothing limits.
     last_inter_quantizer: Option<u32>,
-    /// The level the latest inter picture was planned at (before its role
-    /// offset; a re-code moves `last_inter_quantizer`, not this) and the QP
-    /// offset from it to its cycle's spend (`anchor_offset`): what a
-    /// structure switch carries (`carried_level`). `None` where no inter
-    /// picture set the level (a seeded one).
-    last_anchor: Option<(u32, f64)>,
-    /// The current section (`section.rs`).
-    section: Section,
+    /// QP offset from that level to the mean step of the mini-GOP it was
+    /// planned for (`level_mean_offset`): 0 for flat streams.
+    last_level_mean_offset: f64,
     /// The quality ceiling: the finest step any frame may use.
     quality_floor: QualityFloor,
     /// Whether the quality cap raised the current frame's quantizer.
@@ -700,6 +701,9 @@ pub(crate) struct LevelEngine {
     /// `rate.key_repay_seconds`: each key's repay horizon and the debit
     /// term's horizon.
     key_repay_seconds: f64,
+    /// `rate.key_repay_still_from`: the running unchanged-block share from
+    /// which a scene is still (`rate.key_hold_still`).
+    key_repay_still_from: f64,
     /// Running share of unchanged 8x8 blocks over the inter frames: their
     /// mean until [`STILL_AVERAGE_SECONDS`] of them are in, then an average
     /// with that time constant; 0 before the first one.
@@ -710,6 +714,11 @@ pub(crate) struct LevelEngine {
     /// `rate.key_cap_frames_first` (`key_bits_cap`).
     key_caps: KeyCaps,
     key_cap_buffer_still: f64,
+    /// `rate.key_level_mean`: share of `level_mean_offset` a key takes.
+    key_level_mean: f64,
+    /// `rate.key_level_finer`: QP units a key's quality requirement is
+    /// finer than the inter level.
+    key_level_finer: f64,
     /// `rate.key_quality_match`: share of `quality_matched_ratio` a key takes.
     key_quality_match: f64,
     /// Step of the last key frame coded (`quality_matched_ratio`).
@@ -722,9 +731,8 @@ pub(crate) struct LevelEngine {
     first_key_keep_loan: f64,
     first_key_refine_qp: f64,
     first_key_refine_frame: u64,
-    /// Whether the first-key refinement was taken or expired
-    /// (`first_key_refine_offered`).
-    first_key_refine_settled: bool,
+    /// First-key refinement passes taken or expired (`first_key_refine_pass`).
+    first_key_refine_settled: usize,
     /// Whether the frame being planned refreshes the base prediction chain
     /// ([`crate::layer::LayerPosition::refreshes_base_chain`]).
     current_inherited: bool,
@@ -846,8 +854,7 @@ impl LevelEngine {
             pixels: pixels as f64,
             current: q,
             last_inter_quantizer: None,
-            last_anchor: None,
-            section: Section::default(),
+            last_level_mean_offset: 0.,
             quality_floor: QualityFloor::new(params, calibration.sample_step_scale),
             quality_capped: false,
             spatial_layer: false,
@@ -866,10 +873,13 @@ impl LevelEngine {
             held_spent: 0.,
             block_ratio: 1.,
             key_repay_seconds: f64::from(params.key_repay_seconds),
+            key_repay_still_from: f64::from(params.key_repay_still_from),
             still_share: 0.,
             still_frames: 0,
             key_caps: KeyCaps::of(params),
             key_cap_buffer_still: f64::from(params.key_cap_buffer_still),
+            key_level_mean: f64::from(params.key_level_mean),
+            key_level_finer: f64::from(params.key_level_finer),
             key_quality_match: f64::from(params.key_quality_match),
             last_key_step: None,
             key_reserve: f64::from(params.key_reserve),
@@ -877,7 +887,7 @@ impl LevelEngine {
             first_key_keep_loan: f64::from(params.first_key_keep_loan),
             first_key_refine_qp: f64::from(params.first_key_refine_qp),
             first_key_refine_frame: params.first_key_refine_frame.round().clamp(1., 4.) as u64,
-            first_key_refine_settled: false,
+            first_key_refine_settled: 0,
             current_inherited: true,
             startup_max_cam: 0.,
             first_key_refine_from: f64::from(params.first_key_refine_from),

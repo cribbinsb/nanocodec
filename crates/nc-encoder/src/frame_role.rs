@@ -12,20 +12,18 @@
 //!
 //! Any parameter that is re-read per frame may take a non-base value: the
 //! engine's decision, planner and analysis groups ([`FRAME_PARAM_SPECS`]),
-//! and the parameters a backend lists in
-//! [`CodecBackend::FRAME_PARAMS`](crate::CodecBackend::FRAME_PARAMS),
+//! and the groups a backend lists in
+//! [`CodecBackend::FRAME_PARAM_SPECS`](crate::CodecBackend::FRAME_PARAM_SPECS),
 //! which it re-reads in
 //! [`CodecBackend::set_frame_params`](crate::CodecBackend::set_frame_params).
 //! The parameters that define the cadence itself cannot.
 //!
 //! Base frames are the engine's existing cadence: the T0 frames with
 //! temporal layers, else every `decision.base_period`th frame (the frame
-//! `decision.base_lambda_scale` applies to). Key frames are always base, and
-//! so is every frame a later frame references: only disposable frames (the
-//! top temporal layer) are non-base, so cheap settings there cannot
-//! propagate into other frames (`Encoder::frame_role`). A flat stream has no
-//! disposable frames, so its `nonbase.` settings apply only when the caller
-//! asks for temporal layers (`--temporal-layers`, `--scalability L1T2`).
+//! `decision.base_lambda_scale` applies to). Key frames are always base.
+//! With `decision.nonbase_disposable_only`, only frames no later frame
+//! references (the top temporal layer) are non-base: cheap settings there
+//! cannot propagate into other frames.
 //!
 //! Key frames may take their own backend values too, `key.<name> = value`
 //! (a backend per-frame parameter only): a frame-level search that costs
@@ -57,7 +55,11 @@ pub const FRAME_PARAM_SPECS: &[&[ParamSpec]] = &[
 
 /// Parameters that decide which frames are base: overlaying them per frame
 /// would be circular.
-const CADENCE_PARAMS: &[&str] = &["decision.base_period", "decision.base_lambda_scale"];
+const CADENCE_PARAMS: &[&str] = &[
+    "decision.base_period",
+    "decision.base_lambda_scale",
+    "decision.nonbase_disposable_only",
+];
 
 /// Parameters the static evidence's producer, the analyzer, takes once at
 /// construction (`encoder/construct.rs`): its refined fractions, and the
@@ -72,21 +74,6 @@ const STREAM_EVIDENCE_PARAMS: &[&str] = &[
     "analysis.refined_luma",
     "analysis.refined_drift",
 ];
-
-/// Whether the switch `name` (on at 0.5 and above) is on for some frame of
-/// a stream with `params`, whose ordinary value is `ordinary`: that value,
-/// or its `key.` or `nonbase.` value. A sequence-header flag that gates a
-/// per-frame tool is set from this, so a frame value can switch the tool on
-/// as well as off ([`CodecBackend::FRAME_PARAMS`](crate::CodecBackend::FRAME_PARAMS)).
-#[must_use]
-pub fn on_in_any_frame(params: &ParamOverrides, name: &str, ordinary: f32) -> bool {
-    const ON: f32 = 0.5;
-    [KEY_PREFIX, NONBASE_PREFIX]
-        .iter()
-        .filter_map(|prefix| params.get(&format!("{prefix}{name}")))
-        .chain([ordinary])
-        .any(|value| value >= ON)
-}
 
 /// A frame's place in the effort cadence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,37 +121,42 @@ pub(crate) struct EffortOverlay {
 impl EffortOverlay {
     /// The overlay `params` asks for, or `None` without `nonbase.` or
     /// `key.` settings. `params` holds every kind of setting;
-    /// `backend_specs` are the backend's parameters and `backend_frame` the
-    /// names among them it re-reads per frame
-    /// ([`CodecBackend::FRAME_PARAMS`](crate::CodecBackend::FRAME_PARAMS)).
+    /// `backend_frame_specs` are the backend's per-frame groups and
+    /// `backend_fixed` the names in them that stay fixed for the stream.
     ///
     /// # Errors
     ///
     /// A non-base or key setting that names an unknown parameter, lies
     /// outside its range, or names a parameter that is not re-read per frame
-    /// (for `key.`, one outside the backend's per-frame parameters).
+    /// (for `key.`, one outside the backend's per-frame groups).
     pub fn from_overrides(
         params: &ParamOverrides,
-        backend_specs: &[&[ParamSpec]],
-        backend_frame: &[&str],
+        backend_frame_specs: &[&[ParamSpec]],
+        backend_fixed: &[&str],
     ) -> Result<Option<Self>, ParamError> {
         let (key, framed) = params.split_prefix(KEY_PREFIX);
         let (nonbase, ordinary) = framed.split_prefix(NONBASE_PREFIX);
         if nonbase.is_empty() && key.is_empty() {
             return Ok(None);
         }
-        let backend_only = |name: &str| backend_frame.contains(&name);
-        let engine_or_backend = |name: &str| {
-            backend_only(name)
-                || (FRAME_PARAM_SPECS
-                    .iter()
-                    .any(|group| group.iter().any(|spec| spec.name == name))
-                    && !CADENCE_PARAMS.contains(&name)
-                    && !STREAM_EVIDENCE_PARAMS.contains(&name))
+        let in_groups = |groups: &[&[ParamSpec]], name: &str| {
+            groups
+                .iter()
+                .any(|group| group.iter().any(|spec| spec.name == name))
+                && !CADENCE_PARAMS.contains(&name)
+                && !STREAM_EVIDENCE_PARAMS.contains(&name)
+                && !backend_fixed.contains(&name)
         };
+        let engine_and_backend: Vec<&[ParamSpec]> = FRAME_PARAM_SPECS
+            .iter()
+            .chain(backend_frame_specs)
+            .copied()
+            .collect();
+        let engine_or_backend = |name: &str| in_groups(&engine_and_backend, name);
+        let backend_only = |name: &str| in_groups(backend_frame_specs, name);
         let every: Vec<&[ParamSpec]> = engine_specs()
             .into_iter()
-            .chain(backend_specs.iter().copied())
+            .chain(backend_frame_specs.iter().copied())
             .collect();
         for (prefix, settings, per_frame) in [
             (
@@ -245,18 +237,6 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_is_on_in_some_frame_when_any_role_has_it_on() {
-        let off = overrides(&[("codec.tool", 0.0)]);
-        assert!(!on_in_any_frame(&off, "codec.tool", 0.0));
-        assert!(on_in_any_frame(&off, "codec.tool", 1.0));
-        for prefix in [KEY_PREFIX, NONBASE_PREFIX] {
-            let on = overrides(&[(&format!("{prefix}codec.tool"), 2.0)]);
-            assert!(on_in_any_frame(&on, "codec.tool", 0.0), "{prefix}");
-            assert!(!on_in_any_frame(&on, "codec.other", 0.0), "{prefix}");
-        }
-    }
-
-    #[test]
     fn no_nonbase_settings_means_no_overlay() {
         let o = overrides(&[("decision.max_cheap_vectors", 2.0)]);
         assert!(
@@ -304,7 +284,7 @@ mod tests {
             doc: "a backend per-frame setting",
         }];
         let stream = overrides(&[("codec.density", 4.0), ("key.codec.density", 1.0)]);
-        let overlay = EffortOverlay::from_overrides(&stream, &[SPECS], &["codec.density"])
+        let overlay = EffortOverlay::from_overrides(&stream, &[SPECS], &[])
             .unwrap()
             .expect("key settings make an overlay");
         let value = |key, role| {
@@ -318,20 +298,13 @@ mod tests {
         // Engine groups are per frame for non-base frames, not for keys.
         let engine = overrides(&[("key.decision.max_cheap_vectors", 2.0)]);
         assert!(matches!(
-            EffortOverlay::from_overrides(&engine, &[SPECS], &["codec.density"]),
+            EffortOverlay::from_overrides(&engine, &[SPECS], &[]),
             Err(ParamError::NotPerFrame(_))
         ));
     }
 
     #[test]
     fn rejects_unknown_out_of_range_and_fixed_parameters() {
-        const SPECS: &[ParamSpec] = &[ParamSpec {
-            name: "codec.sequence_tool",
-            default: 1.0,
-            min: 0.0,
-            max: 1.0,
-            doc: "a backend parameter-set setting",
-        }];
         let unknown = overrides(&[("nonbase.decision.nope", 1.0)]);
         assert_eq!(
             EffortOverlay::from_overrides(&unknown, &[], &[]).unwrap_err(),
@@ -342,15 +315,11 @@ mod tests {
             EffortOverlay::from_overrides(&range, &[], &[]),
             Err(ParamError::OutOfRange { .. })
         ));
-        // A backend parameter it does not list as per frame stays fixed for
-        // the stream, under either prefix.
-        for prefix in [NONBASE_PREFIX, KEY_PREFIX] {
-            let o = overrides(&[(&format!("{prefix}codec.sequence_tool"), 0.0)]);
-            assert!(matches!(
-                EffortOverlay::from_overrides(&o, &[SPECS], &[]),
-                Err(ParamError::NotPerFrame(_))
-            ));
-        }
+        let backend_fixed = overrides(&[("nonbase.decision.lambda_scale", 1.5)]);
+        assert!(matches!(
+            EffortOverlay::from_overrides(&backend_fixed, &[], &["decision.lambda_scale"]),
+            Err(ParamError::NotPerFrame(_))
+        ));
         for fixed in ["rate.cadence_base_boost", "decision.base_period"] {
             let o = overrides(&[(&format!("nonbase.{fixed}"), 1.0)]);
             assert!(matches!(

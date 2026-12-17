@@ -1,4 +1,4 @@
-//! Decision replay for overflow re-codes: a frame
+//! Decision replay for overflow re-codes (`rate.recode_replay`): a frame
 //! coded again at a coarser quantizer keeps the partitions, modes, vectors
 //! and references of its previous coding, and redoes only what depends on
 //! the quantizer (block quantizer offsets, transform, quantization,
@@ -26,7 +26,6 @@
 //! recode identity test).
 
 use nc_common::Picture;
-use nc_common::detmath::DetMath;
 
 use super::{Encoder, FrameInputs, FramePictures};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode, ReferenceChoice};
@@ -315,7 +314,7 @@ impl<C: Copy> DecisionReplay<C> {
 
 impl<B: CodecBackend> Encoder<B> {
     /// Whether this frame's codings record their decisions: re-codes may
-    /// replay them (with rate control, or the replay
+    /// replay them (`rate.recode_replay` with rate control, or the replay
     /// identity test), and nothing else draws or watches the leaves
     /// (random decisions, a partition transplant, spatial layers). The
     /// label dump records and replays as any encode does, or its stream
@@ -326,7 +325,7 @@ impl<B: CodecBackend> Encoder<B> {
             && self.random.is_none()
             && self.transplant.is_none()
             && self.spatial.is_none();
-        free && (self.replay_identity || self.may_overflow(coding))
+        free && (self.replay_identity || (self.recode_replay && self.may_overflow(coding)))
     }
 
     /// Whether `coding` may be re-coded, as far as recording it is
@@ -348,7 +347,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// blocks and coded residuals the coarse one would merge or skip.
     pub(super) fn replay_spans(&self, from: u32, to: u32) -> bool {
         self.replay_max_octaves <= 0.
-            || (self.sample_step(to) / self.sample_step(from)).det_log2() <= self.replay_max_octaves
+            || (self.sample_step(to) / self.sample_step(from)).log2() <= self.replay_max_octaves
     }
 
     /// Partition syntax of `node` ([`CodecBackend::write_partition`]),

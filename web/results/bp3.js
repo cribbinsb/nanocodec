@@ -3,7 +3,7 @@
 // the statement under every view (procedure, machine, dataset and clip counts, zero line,
 // phase), view lookup and number formats. Every figure comes from data/bp3.json,
 // which is the benchmark reports' own numbers (tools/bench/report.py).
-import { METRIC_NAMES, METRIC_SHORT, REPO, control, el, fold, pct, segmented, versionBanner } from './common.js';
+import { METRIC_NAMES, METRIC_SHORT, REPO, control, el, pct, segmented, versionBanner } from './common.js';
 
 // The report's metric keys under the site's names.
 export const NAMES = { j: METRIC_NAMES.j, psnr_yuv: METRIC_NAMES.psnr, vmaf_v1: METRIC_NAMES.vmaf, ms_ssim: METRIC_NAMES.ms_ssim };
@@ -25,7 +25,6 @@ export const zeroName = (view, metric) => ZERO_TUNES[view.zero_line[metric]] || 
 export const zeroFamily = (view, metric) => view.same_streams[view.zero_line[metric]] || view.zero_line[metric];
 export const viewOf = (data, dataset, machine) => data.views.find((v) => v.dataset === dataset && v.machine === machine);
 export const viewsOn = (data, machine) => data.views.filter((v) => v.machine === machine);
-export const sampleSize = (view) => `${view.distinct_clips} clips, ${view.common_clips} measurement windows`;
 export const viewTitle = (data, view) => data.datasets[view.dataset].name;
 
 /** The machines that have at least one report (all of `machines` where views are not given). */
@@ -40,20 +39,21 @@ export function chosenMachine(machines, views = null) {
   return ready.includes(asked) ? asked : ready[0] || Object.keys(machines)[0];
 }
 
-/** The machines that have a report for one dataset. */
-export const machinesOf = (data, dataset) => data.datasets[dataset].machines.filter((m) => viewOf(data, dataset, m));
-
-/** `machine` when it has a report for `dataset`, else the first machine that has one (the
- *  machine to switch to when the reader picks a dataset the current machine does not have). */
-export function machineFor(data, dataset, machine) {
-  return viewOf(data, dataset, machine) ? machine : machinesOf(data, dataset)[0];
+/** The machine selector's entries for one dataset: the machines it is measured on, those
+ *  without a report yet shown but not selectable. */
+export function datasetChoices(data, dataset) {
+  const shown = data.datasets[dataset].machines;
+  return { shown, ready: shown.filter((m) => viewOf(data, dataset, m)) };
 }
 
-/** `dataset` when `machine` has a report for it, else the first dataset it has one for (the
- *  dataset to switch to when the reader picks a machine the current dataset is not measured
- *  on, e.g. the Mac, which has the fast subset only). */
-export function datasetFor(data, dataset, machine) {
-  return viewOf(data, dataset, machine) ? dataset : viewsOn(data, machine)[0]?.dataset;
+/** The machine selector's entries on a page that shows every dataset: every machine, those
+ *  without any report yet shown but not selectable. */
+export const allChoices = (data) => ({ shown: Object.keys(data.machines), ready: machinesWithViews(data.machines, data.views) });
+
+/** A dataset's view on `machine`, else on the first machine that has it (the machine to switch
+ *  to when the reader picks a dataset the current machine does not have). */
+export function machineFor(data, dataset, machine) {
+  return viewOf(data, dataset, machine) ? machine : datasetChoices(data, dataset).ready[0];
 }
 
 /** Keep `machine` in this page's URL and in the links to the other results pages. */
@@ -70,14 +70,13 @@ function keepMachine(machine) {
 
 /** The timing machine selector, first among the page's other controls (the results bar on a
  *  page that has none); onChange(machine) re-renders the page. A page that rebuilds its
- *  controls calls this again after them. It lists every machine, always, in the data's order:
- *  what else is selected (a dataset) never adds, removes or moves an entry; a page with
- *  datasets moves to one the picked machine has (datasetFor). `views`: the page's reports,
- *  where a machine with none yet is listed but not selectable (marked "not yet"). */
-export function machinePicker(machines, machine, onChange, views = null) {
+ *  controls calls this again after them. `choices` ({shown, ready}, datasetChoices or
+ *  allChoices): the machines listed and those selectable (the rest are marked "not yet");
+ *  every machine by default. */
+export function machinePicker(machines, machine, onChange, choices = null) {
   keepMachine(machine);
-  const shown = Object.keys(machines);
-  const ready = machinesWithViews(machines, views);
+  const shown = choices ? choices.shown : Object.keys(machines);
+  const ready = choices ? choices.ready : shown;
   const host = document.querySelector('.controls') || document.querySelector('.machine-picker');
   host.querySelector('.machine-control')?.remove();
   const node = control('Timing machine', segmented('Timing machine',
@@ -137,13 +136,12 @@ function buildIdentity(data, views) {
 /** The procedure versions one machine's reports were made at. */
 const proceduresOf = (views) => [...new Set(views.map((v) => v.procedure))].join(', ') || 'none';
 
-/** The banner for one machine: the procedure, the machine and the reports not there yet, in a
- *  box that opens (its length differs by machine). */
+/** The banner for one machine: the procedure, the machine and the reports not there yet. */
 export function banner(data, machine) {
   const views = viewsOn(data, machine);
   const missing = data.missing.filter((m) => m.machine === machine).map((m) => data.datasets[m.dataset].name);
   const absent = Object.entries(data.datasets).filter(([, d]) => !d.machines.includes(machine)).map(([, d]) => d.name);
-  fold(document.querySelector('.results-banner'),
+  document.querySelector('.results-banner').replaceChildren(
     `Benchmark procedure ${proceduresOf(views)} (the reports' own record${proceduresOf(views) === data.current_procedure ? '' : `; the procedure is now at ${data.current_procedure}`}); CBR; every figure is from the procedure's own reports, timed on ${data.machines[machine].name}. `,
     missing.length ? `No report found on this machine yet for (not shown): ${missing.join('; ')}. ` : '',
     absent.length ? `Not measured on this machine: ${absent.join('; ')}.` : '',
@@ -172,7 +170,7 @@ export function statement(data, view) {
   const zeros = `BD-J and BD-VMAF v1 against ${zeroName(view, 'j')}, BD-PSNR-YUV against ${zeroName(view, 'psnr_yuv')}, BD-MS-SSIM against ${zeroName(view, 'ms_ssim')}`;
   const quality = view.quality_series === view.timing_series ? ''
     : ` Quality is scored from the ${view.quality_series} series' streams, which the timed streams equal byte for byte.`;
-  return [`Procedure ${view.procedure}, CBR, ${d.name}: `, ...aboutDataset(d), ...(view.dataset === 'ours' ? [' (', el('a', { href: REPO + 'docs/results/sealed-log.md' }, 'usage log'), ')'] : []), '. '
+  return [`Procedure ${view.procedure}, CBR, ${d.name}: `, ...aboutDataset(d), '. '
     + (view.common_clips > view.distinct_clips
       ? `View: ${view.view_clips} clip-windows (each clip's 150-frame window, and its 600-frame window where the source allows) where the zero line's curves are well formed; common set: ${view.common_clips} of them, on ${view.distinct_clips} clips, where every family but the +drop rows has well-formed curves; each clip counts once, its windows averaged. `
       : `View: ${view.view_clips} clips where the zero line's curves are well formed; common set: ${view.common_clips} of them, where every family but the +drop rows has well-formed curves. `)

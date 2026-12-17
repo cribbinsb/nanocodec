@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::FrameRate;
+use crate::rate_control::FixedShare;
 use crate::rate_control::api::{BlockMap, Complexity, ComplexityValues, KeptStats, LayerBudget};
 
 const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 30);
@@ -464,10 +465,25 @@ fn forwarding_is_transparent() {
     assert_eq!(drive(&mut bare), drive(&mut wrapped));
     assert_eq!(bare.calls, wrapped.inner().calls);
 
-    // and boxed, as the encoder holds a controller
-    let mut bare = script();
-    let mut boxed: Traced<Box<dyn RateControl>> = Traced::new(Box::new(script()));
-    assert_eq!(drive(&mut bare), drive(&mut boxed));
+    // and around a real controller, boxed as the encoder holds it
+    let mut real = FixedShare::default();
+    let mut boxed: Traced<Box<dyn RateControl>> = Traced::new(Box::new(FixedShare::default()));
+    for rc in [&mut real as &mut dyn RateControl, &mut boxed] {
+        rc.configure(&config(300_000, 300_000, 0));
+    }
+    for n in 0..50u64 {
+        let size = 5_000 + 300 * (n % 7);
+        real.advance(FRAME);
+        boxed.advance(FRAME);
+        let a = real.compute(&picture(FrameKind::Inter));
+        let b = boxed.compute(&picture(FrameKind::Inter));
+        assert_eq!(a, b);
+        let Decision::Code(CodeDecision { step, .. }) = a else {
+            panic!("drops are off")
+        };
+        real.feedback(kept(size, step));
+        boxed.feedback(kept(size, step));
+    }
 }
 
 /// The CSV carries the checker's columns by name, one line per input.

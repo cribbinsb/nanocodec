@@ -352,12 +352,9 @@ pub struct Av2Backend {
     sequence: SequenceHeader,
     /// The current frame's temporal layer, reference slot and refreshes.
     references: FrameReferences,
-    /// Lossy frames may code superblock quantizer deltas
+    /// Lossy frames code superblock quantizer deltas
     /// ([`CodecBackend::set_block_qp`]).
     block_qp: bool,
-    /// The frame being coded may carry block offsets
-    /// ([`nc_encoder::FramePlan::block_qp`]).
-    frame_block_qp: bool,
 }
 
 /// The sequence's layering for `config`: layered structures and those
@@ -417,12 +414,10 @@ impl Av2Backend {
     }
 
     /// The frame header's `delta_q` (`log2(delta_q_res)`, coded 0): lossy
-    /// frames code superblock deltas where the engine enabled block QP and
-    /// the frame's blocks may carry offsets (as AV1's `DeltaQ`), so frames
-    /// without offsets pay no zero deltas; lossless frames have no delta
-    /// syntax.
+    /// frames code superblock deltas once the engine enabled block QP;
+    /// lossless frames have no delta syntax.
     fn frame_delta_q(&self) -> Option<u8> {
-        (self.block_qp && self.frame_block_qp && self.qindex != 0).then_some(0)
+        (self.block_qp && self.qindex != 0).then_some(0)
     }
 
     /// Start the frame's block coder with `options`, from the inherited
@@ -516,82 +511,6 @@ impl Av2Backend {
 
 /// AVM `RELATIVE_DIST_BITS` 8: reference distances are clamped to 127.
 const MAX_RELATIVE_DISTANCE: u32 = 127;
-
-/// The `av2.*` settings re-read per frame (`set_frame_params`; the block
-/// coder, filters and quantizer offsets are built from them when a frame
-/// begins). Parity hiding and TCQ, which a sequence-header flag gates, are
-/// listed because that flag is set from every frame's value
-/// (`nc_encoder::on_in_any_frame`). Not listed, fixed for the stream:
-/// sequence-header tools (`cfl`: `enable_cfl_intra`, whose `CfL` flag every
-/// intra block then codes; `ccso`; the reference-list `max_drl_bits` and
-/// `ref_mv_bank`).
-const FRAME_PARAMS: &[&str] = &[
-    "av2.cdf_adaptation",
-    "av2.tx_split",
-    "av2.p_tx_split",
-    "av2.p_intra_tx_split",
-    "av2.p_intra_type_retry",
-    "av2.coeff_rate_model",
-    "av2.lambda_per_step_squared",
-    "av2.deblock",
-    "av2.deblock_chroma",
-    "av2.cdef",
-    "av2.cdef_check_row_period",
-    "av2.cdef_max_sets",
-    "av2.cdef_search_row_period",
-    "av2.key_rounding_q7",
-    "av2.inter_rounding_q7",
-    "av2.inter_chroma_rounding_delta_q7",
-    "av2.dc_rounding_delta_q7",
-    "av2.coeff_trim",
-    "av2.coeff_trim_rate_scale",
-    "av2.coeff_trim_chroma_rate_scale",
-    "av2.interp_filter",
-    "av2.interp_switchable",
-    "av2.intra_delta_search",
-    "av2.intra_chroma_candidates",
-    "av2.intra_modes",
-    "av2.p_intra_modes",
-    "av2.p_intra_rd_candidates",
-    "av2.p_intra_delta_search",
-    "av2.p_intra_chroma_candidates",
-    "av2.inter_split_min_nonzero",
-    "av2.intra_flat_gate",
-    "av2.intra_flat_gate_size_scale",
-    "av2.intra_rd_candidates",
-    "av2.keyframe_step_permille",
-    "av2.intra_tx_types",
-    "av2.chroma_delta_q",
-    "av2.chroma_delta_q_coarse",
-    "av2.chroma_delta_q_coarse_start",
-    "av2.chroma_delta_q_coarse_end",
-    "av2.chroma_delta_gap_slope",
-    "av2.chroma_delta_gap_pivot",
-    "av2.chroma_noise_scale",
-    "av2.key_dc_delta_q",
-    "av2.pre_tx_skip",
-    "av2.pre_tx_skip_energy",
-    "av2.pre_tx_skip_score",
-    "av2.pre_tx_texture_scale",
-    "av2.pre_tx_luma_dominant",
-    "av2.skip_estimate",
-    "av2.chroma_distortion_weight",
-    "av2.chroma_rd_by_step",
-    "av2.chroma_weight_adapt",
-    "av2.zero_test_texture_scale",
-    "av2.cross_frame_cdf",
-    "av2.parity_hiding",
-    "av2.tcq",
-    "av2.tcq_prune_bits",
-    "av2.skip_mode",
-    "av2.skip_mode_candidates",
-    "av2.drl_ranked_entries",
-    "av2.max_leaf_log2",
-    "av2.qm_min",
-    "av2.qm_max",
-    "av2.qm_chroma_min",
-    "av2.qm_chroma_max",
-];
 
 /// The sequence's motion-vector reference lists from `av2.max_drl_bits`
 /// and `av2.ref_mv_bank`.

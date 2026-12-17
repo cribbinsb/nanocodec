@@ -5,16 +5,12 @@
 //! or dropped before it), at a fixed structure's flat boundaries too (an
 //! allocation-only choice), and with a restart where an enhancement repair
 //! restarts the layered schedule (pre-review 2026-12-09, findings 1, 2, 4).
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
-    Codec, Decision, Encoder, EncoderConfig, Feedback, FrameParams, FrameRate, HoldView,
-    LayerBudget, LayerDue, ParamOverrides, RateConfig, RateControl, RateControlConfig,
-    ReceiverReport, Restart, Retry, StreamSignal, StructureChoice, StructureOptions,
-    TemporalPattern, TimingSignal,
+    Codec, ControllerKind, ControllerTuning, Decision, Encoder, EncoderConfig, Feedback,
+    FrameParams, FrameRate, HoldView, LayerBudget, LayerDue, ParamOverrides, RateConfig,
+    RateControl, RateControlConfig, ReceiverReport, Restart, Retry, Speed, StreamSignal,
+    StructureChoice, StructureOptions, TemporalPattern, TimingSignal,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -54,7 +50,7 @@ struct Offer {
     camera_motion: Option<f32>,
 }
 
-/// A constant-step controller, recording each structure offer and
+/// The reference spatial controller, recording each structure offer and
 /// answering `pattern` for it (`None`: the encoder's choice).
 struct Recorder {
     inner: Box<dyn RateControl>,
@@ -208,8 +204,13 @@ fn coded(
     let offers: Rc<RefCell<Vec<Offer>>> = Rc::default();
     let units: Rc<RefCell<Vec<(bool, u8)>>> = Rc::default();
     let rows: Rc<RefCell<Vec<RowEvent>>> = Rc::default();
+    let tuning = ControllerTuning {
+        codec: Codec::Av1,
+        pixels: WIDTH * HEIGHT,
+        speed: Speed::Medium,
+    };
     let recorder = Recorder {
-        inner: Box::new(crate::constant_controller::Constant),
+        inner: ControllerKind::Rtc.build(&tuning).unwrap(),
         offers: Rc::clone(&offers),
         pattern,
         short_prefix,

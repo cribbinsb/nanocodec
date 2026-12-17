@@ -1,10 +1,6 @@
 //! End-to-end checks of the analysis pipeline on synthetic sequences whose
 //! true motion is known exactly.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_analysis::SceneSad;
 use nc_analysis::motion::{EvidenceLattice, GateCell, MotionBlock, SearchConfig};
 use nc_analysis::{Analyzer, FrameAnalysis, Grid, Mv, SourceChain, StillEvidence};

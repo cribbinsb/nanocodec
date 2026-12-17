@@ -74,7 +74,7 @@ import fit_gate  # noqa: E402
 import localscreen  # noqa: E402
 import refcache  # noqa: E402
 import skip_model  # noqa: E402  (screen_clips, spearman)
-from nceval import diskguard, perframe, rate_warnings, scorerphases  # noqa: E402
+from nceval import diskguard, perframe, rate_warnings  # noqa: E402
 
 DATA = Path.home() / "nanocodec-data"
 #: The runs: the agents' scratch, swept when finished (retention.toml).
@@ -524,21 +524,17 @@ def score(run: Path, priority: str = "research", env: dict[str, str] | None = No
         wait_quiet(priority)
         check_cap(run, priority, root)
         ids = [i for c in chunks[index] for i in by_clip[c]]
-        context = {"run": run.name, "tag": f"c{index}", "streams": len(ids)}
-        asked = time.time()
         with ScorerTurn(priority):
-            scorerphases.record("turn_wait", asked, time.time(), **context)
-            with scorerphases.phase("turn_held", **context):
-                score_chunk(run, jobs, chunks[index], ids, tag=f"c{index}", env=env)
+            score_chunk(run, jobs, chunks[index], ids, tag=f"c{index}", env=env)
 
     with ThreadPoolExecutor(RUN_PASSES) as pool:
         list(pool.map(one, [i for i, chunk in enumerate(chunks) if chunk]))
 
 
-#: A run's chunks scored at once (each its own turn and pass; the PC scores up to
-#: localscore.LOCAL_PASSES passes in all, as many as TURNS). Two (2026-12-03: 500-1,100
-#: frames/s a pass); one chunk at a time left half of the card idle between a lone run's
-#: chunks.
+#: A run's chunks scored at once (each its own turn and pass). The PC scores two passes at a
+#: time (localscore.LOCAL_PASSES), which together keep the card near its ~1,400 frames/s
+#: (2026-12-03: 500-1,100 frames/s a pass); one chunk at a time left half of it idle between
+#: a lone run's chunks.
 RUN_PASSES = 2
 
 
@@ -551,13 +547,12 @@ def score_chunk(run: Path, jobs: dict, chunk: list[str], ids: list[str], tag: st
     staged = [run / "stage" / "clips" / f"{clip}.yuv" for clip in chunk]
     try:
         with tempfile.NamedTemporaryFile("w", suffix=".json", dir=run) as chosen:
-            with scorerphases.phase("stage_references", run=run.name, tag=tag, clips=len(chunk)):
-                for clip, link in zip(chunk, staged):
-                    job = jobs[clip]
-                    # a hard link of the pass's own: another pass's prune cannot take it from
-                    # a queued worker, and prune leaves the cached file while it is staged
-                    refcache.stage(staged_source(run, clip),
-                                   job["w"] * job["h"] * 3 // 2 * job["frames"], link)
+            for clip, link in zip(chunk, staged):
+                job = jobs[clip]
+                # a hard link of the pass's own: another pass's prune cannot take it from a
+                # queued worker, and prune leaves the cached file while it is staged
+                refcache.stage(staged_source(run, clip),
+                               job["w"] * job["h"] * 3 // 2 * job["frames"], link)
             json.dump(ids, chosen)
             chosen.flush()
             subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "-p",

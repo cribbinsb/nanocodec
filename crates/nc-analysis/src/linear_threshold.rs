@@ -15,7 +15,6 @@
 //! lives in nc-analysis, the lowest engine crate, so both crates share it.
 
 use crate::noise::LUMA_SIGMA_PER_LEVEL_SIGMA;
-use nc_common::detmath::DetMath;
 
 /// `bias + weights · features`, the shift added to a fixed threshold.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -60,7 +59,7 @@ const LOG2_AREA_SCALE: f32 = 0.25;
 /// The frame λ as a feature: ln λ, centred and scaled.
 #[must_use]
 pub fn log_lambda_feature(lambda: f32) -> f32 {
-    (lambda.max(LAMBDA_FLOOR).det_ln() - LOG_LAMBDA_CENTRE) * LOG_LAMBDA_SCALE
+    (lambda.max(LAMBDA_FLOOR).ln() - LOG_LAMBDA_CENTRE) * LOG_LAMBDA_SCALE
 }
 
 /// The source's noise sigma (`noise.rs`: a level-sample sigma) as a
@@ -75,7 +74,7 @@ pub fn noise_feature(noise_sigma: f32) -> f32 {
 /// A block's area (luma samples) as a feature: log2 area, centred and scaled.
 #[must_use]
 pub fn block_size_feature(area: f32) -> f32 {
-    (area.det_log2() - LOG2_AREA_CENTRE) * LOG2_AREA_SCALE
+    (area.log2() - LOG2_AREA_CENTRE) * LOG2_AREA_SCALE
 }
 
 /// A 0/1 flag as a feature.

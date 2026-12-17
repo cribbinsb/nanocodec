@@ -30,7 +30,6 @@
 //! Media. Ideas only, reimplemented (see `THIRD_PARTY.md`).
 
 use nc_common::PlaneView;
-use nc_common::detmath::DetMath;
 use nc_dsp::{Dsp, Variance};
 
 /// Side of the sub-blocks whose texture is judged separately.
@@ -190,7 +189,7 @@ fn settled_by_block_stats(
     let sse = f64::from(stats.sse);
     let energy = sse - (block_sum * block_sum) as f64 / area;
     let margin = ENERGY_MARGIN * (sse + 1.0);
-    let allowance = f64::from(texture_scale) * f64::from(limits.ac).det_powi(2);
+    let allowance = f64::from(texture_scale) * f64::from(limits.ac).powi(2);
     let sub_blocks = ((n / SUB_BLOCK) * (n / SUB_BLOCK)) as f64;
     if energy + margin < allowance {
         Some(true)
@@ -233,7 +232,7 @@ pub fn residual_quantises_to_zero_scaled(
         n.is_multiple_of(SUB_BLOCK),
         "block side {n} is not a multiple of 8"
     );
-    let ac_squared = f64::from(limits.ac).det_powi(2);
+    let ac_squared = f64::from(limits.ac).powi(2);
     let sub_block_limit = f64::from(scales.sub_block) * ac_squared;
     let gradient_limit = f64::from(scales.gradient) * ac_squared;
     let mut block_sum = 0_i64;

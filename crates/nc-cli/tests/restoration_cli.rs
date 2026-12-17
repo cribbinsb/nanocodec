@@ -2,10 +2,6 @@
 //! pictures, as our decoder reconstructs them, equal the encoder's
 //! reconstruction (unit syntax placed before each superblock's partition,
 //! filters applied after CDEF), and restoration changes the pictures.
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use std::{fs, path::PathBuf, process::Command};
 
 /// Neither dimension a multiple of 64 (partial units and superblocks).

@@ -1,6 +1,6 @@
-//! The default controller through the CLI: every codec encodes within the
-//! target rate, logs every packet and decodes to the encoder's
-//! reconstruction; a structure switch and the strict buffer.
+//! The fixed-share and RTC controllers through the rate control trait: every codec
+//! encodes within the target rate and decodes to the encoder's
+//! reconstruction.
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -37,7 +37,16 @@ fn run(args: &[String]) {
 }
 
 #[test]
-fn the_controller_holds_the_rate_and_decodes_in_every_codec() {
+fn the_reference_controller_holds_the_rate_and_decodes_in_every_codec() {
+    controller_holds_the_rate_and_decodes_in_every_codec("rate.controller=1");
+}
+
+#[test]
+fn the_rtc_controller_holds_the_rate_and_decodes_in_every_codec() {
+    controller_holds_the_rate_and_decodes_in_every_codec("rate.controller=2");
+}
+
+fn controller_holds_the_rate_and_decodes_in_every_codec(controller: &str) {
     let scratch = Scratch::new();
     let input = scratch.0.join("source.yuv");
     let (width, height, frames, fps, kbps) = (128, 96, 60, 15, 60);
@@ -82,6 +91,8 @@ fn the_controller_holds_the_rate_and_decodes_in_every_codec() {
             frames.to_string(),
             "--bitrate".into(),
             kbps.to_string(),
+            "--param".into(),
+            controller.into(),
         ]);
         let csv = fs::read_to_string(log).unwrap();
         let mut rows = csv.lines();
@@ -139,8 +150,9 @@ fn the_controller_holds_the_rate_and_decodes_in_every_codec() {
 /// the still stretch codes below it whatever the step (its blocks are
 /// skipped), so only the ceiling is tight. Under rate control the
 /// controller makes every structure switch (the adaptive rule serves only
-/// fixed-quantizer streams): the default controller's measurement force
-/// switches to L1T3 at picture 8 here.
+/// fixed-quantizer streams), and a controller that answers none, such as
+/// the reference one, keeps its pattern: the default controller's
+/// measurement force switches to L1T3 at picture 8 here.
 #[test]
 fn the_controller_follows_a_structure_switch() {
     let scratch = Scratch::new();
@@ -228,11 +240,12 @@ fn ivf_frame_bytes(stream: &Path) -> Vec<usize> {
 }
 
 /// Under `--strict-buffer` the encoder owns the hard bound
-/// (`FrameParams::hard_room_bits`): no packet overruns one buffer drained at the target
+/// (`FrameParams::hard_room_bits`): with the reference controller, which
+/// knows nothing of it, no packet overruns one buffer drained at the target
 /// (the leaky bucket of `nceval.cbr_stats.replay_buffer`). Noise with a new
 /// pattern every 5 frames at a rate far below it, as the legacy strict test.
 #[test]
-fn no_packet_overruns_a_strict_buffer() {
+fn the_reference_controller_never_overruns_a_strict_buffer() {
     let scratch = Scratch::new();
     let input = scratch.0.join("source.yuv");
     let frame = 96 * 64 * 3 / 2;
@@ -271,6 +284,8 @@ fn no_packet_overruns_a_strict_buffer() {
             "--buffer-ms",
             "500",
             "--strict-buffer",
+            "--param",
+            "rate.controller=1",
         ]
         .map(String::from));
         let capacity = kbps * buffer_ms;

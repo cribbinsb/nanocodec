@@ -126,7 +126,6 @@
 //! confirms each planned shape against the square plan: the variance model
 //! proposes, the coded cost decides.
 
-use nc_common::detmath::DetMath;
 use std::cell::{LazyCell, OnceCell, RefCell};
 
 use nc_analysis::motion::SbStats;
@@ -969,7 +968,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         // step leaves the four leaves' fine detail quantised away too.
         let area = leaf_area::<B>(node) as f32;
         if (n_variance::<B>(stats.search, node) as f32)
-            < area * (self.params.zero_out_gate * self.step).det_powi(2)
+            < area * (self.params.zero_out_gate * self.step).powi(2)
         {
             return leaf;
         }
@@ -1198,7 +1197,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         // Past the largest quantizer: the planned quantizer, continued by
         // the step octaves λ grew by (λ ∝ step²).
         let headroom = self.lambda_headroom.max(1.0);
-        let q = coded_q + QUANTIZER_PER_STEP_OCTAVE * 0.5 * headroom.det_log2();
+        let q = coded_q + QUANTIZER_PER_STEP_OCTAVE * 0.5 * headroom.log2();
         (coded_q * SVT_QP_MAX, q, headroom)
     }
 
@@ -1305,7 +1304,7 @@ fn qp_weight(qp: f32) -> f32 {
     if qp < 46.0 {
         qp.max(10.0) / SVT_QP_MAX
     } else {
-        1.05 - (-(qp - 35.0) / 10.0).det_exp()
+        1.05 - (-(qp - 35.0) / 10.0).exp()
     }
 }
 
@@ -1388,8 +1387,7 @@ mod tests {
         rect_coded_cost: Option<f32>,
     }
     impl CodecBackend for ShapeBackend {
-        const CONTEXT_CHAIN: crate::Support = crate::Support::Unsupported("test backend");
-        const NODE_TRIALS: crate::Support = crate::Support::Unsupported("test backend");
+        const CONTEXT_CHAIN: bool = false;
         // A stub: no container.
         fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {
             0

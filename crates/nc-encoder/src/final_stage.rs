@@ -191,8 +191,7 @@ mod tests {
     }
 
     impl CodecBackend for Priced {
-        const CONTEXT_CHAIN: crate::Support = crate::Support::Unsupported("test backend");
-        const NODE_TRIALS: crate::Support = crate::Support::Unsupported("test backend");
+        const CONTEXT_CHAIN: bool = false;
         // A stub: no container.
         fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {
             0

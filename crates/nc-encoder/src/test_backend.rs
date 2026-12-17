@@ -32,7 +32,8 @@ macro_rules! inert_hooks {
     };
     (stream) => {
         const PARAM_SPECS: &'static [&'static [$crate::ParamSpec]] = &[];
-        const FRAME_PARAMS: &'static [&'static str] = &[];
+        const FRAME_PARAM_SPECS: &'static [&'static [$crate::ParamSpec]] = &[];
+        const STREAM_FIXED_PARAMS: &'static [&'static str] = &[];
         const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[];
         const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[];
         const SECOND_REFERENCE_REACH: u64 = $crate::POC_SECOND_REFERENCE_REACH;
@@ -41,10 +42,6 @@ macro_rules! inert_hooks {
         const BLOCK_QP_LOG2: u8 = 0;
         const BLOCK_QP_OFFSETS: usize = usize::MAX;
         const INTRA_REFRESH: bool = false;
-
-        fn intra_refresh_can_start(&self) -> bool {
-            true
-        }
         const RECODE: bool = false;
         const SUPPORTS_LAMBDA_HEADROOM: bool = false;
 

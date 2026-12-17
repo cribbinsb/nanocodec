@@ -18,10 +18,6 @@
 //!   the input without them, and holds keep working across key frames and
 //!   under temporal layers.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType,

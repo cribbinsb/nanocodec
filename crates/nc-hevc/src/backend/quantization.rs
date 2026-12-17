@@ -6,7 +6,6 @@ use crate::backend::HevcParams;
 use crate::dec::params::ScalingLists;
 use crate::quant;
 use crate::quant::{chroma_qp, largest_zero_coefficient};
-use nc_common::detmath::DetMath;
 use nc_dsp::{Dsp, HevcQuantizer, HevcScaling};
 use nc_encoder::chroma_policy::ChromaPolicy;
 use std::rc::Rc;
@@ -105,7 +104,7 @@ impl FrameQuantization {
         headroom_step: f32,
         scaling: Option<&DefaultScaling>,
     ) -> Self {
-        let lambda = lambda_scale * LAMBDA_AT_QP12 * 2f32.det_powf((qp - 12) as f32 / 3.0);
+        let lambda = lambda_scale * LAMBDA_AT_QP12 * 2f32.powf((qp - 12) as f32 / 3.0);
         Self {
             lambda,
             sqrt_lambda: lambda.sqrt(),
@@ -227,7 +226,7 @@ impl HevcBackend {
     /// `chroma_lambda`), so chroma offsets are priced at chroma's own step.
     pub(super) fn chroma_lambda_ratio(&self) -> f64 {
         let chroma = chroma_qp(self.qp + self.chroma_offset());
-        2f64.det_powf(f64::from(chroma - self.qp) / 3.0)
+        2f64.powf(f64::from(chroma - self.qp) / 3.0)
     }
 }
 

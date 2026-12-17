@@ -574,7 +574,7 @@ fn plain_encoder<B: CodecBackend>(codec: Codec, params: ParamOverrides) -> Encod
 }
 
 /// A key offset map the stream cannot code is refused, not ignored (review
-/// 2026-12-07: H.264 under a controller that returns no maps, and AV1 /
+/// 2026-12-07: H.264 under `FixedShare`, which returns no maps, and AV1 /
 /// VP9 L2T1, whose base layer took the full-size map, coded the control
 /// byte for byte): clearing is always accepted.
 #[test]
@@ -582,7 +582,7 @@ fn a_key_offset_map_the_stream_cannot_code_is_refused() {
     let mut mapless = plain_encoder::<nc_h264::H264Backend>(Codec::H264, ParamOverrides::default());
     mapless
         .set_rate_controller(
-            Box::new(crate::constant_controller::Constant),
+            Box::new(nc_encoder::FixedShare::default()),
             RateControlConfig::new(500_000),
         )
         .unwrap();

@@ -408,69 +408,6 @@ regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0012)"
 release = true
 
 [[keep]]
-path = "ext/vmafx-serve17"
-class = "tool"
-reader = "nceval GPU scoring service selected by ext/vmafx-current (github.com/cribbinsb/vmafx branch nanocodec at 0a92369a6: serve15i + the 2026-12-16 review fixes and memory-gate release)"
-regen = "clone github.com/cribbinsb/vmafx branch nanocodec at 0a92369a6 and build with CUDA (docs/handoff/vmafx-gpu.md)"
-release = true
-
-[[keep]]
-path = "ext/vmafx-serve15i"
-class = "tool"
-reader = "nceval GPU scoring service selected by ext/vmafx-current (serve15h + patch 0034: idle release retries on its own deadline; destroyed sessions counted only when confirmed; idle reference eviction uses the caller's context)"
-regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0034)"
-release = true
-
-[[keep]]
-path = "ext/vmafx-serve15h"
-class = "tool"
-reader = "nceval GPU scoring service selected by ext/vmafx-current (serve15g + patch 0033: a failed teardown drain withholds a pool frame's planes; idle releases take the context before detaching and retry when the push fails)"
-regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0033)"
-release = true
-
-[[keep]]
-path = "ext/vmafx-serve15g"
-class = "tool"
-reader = "nceval GPU scoring service selected by ext/vmafx-current (serve15f + patch 0032: idle release re-armed by every job and safe without a driver; a failed pool-frame release quarantines its slot)"
-regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0032)"
-release = true
-
-[[keep]]
-path = "ext/vmafx-serve15f"
-class = "tool"
-reader = "nceval GPU scoring service selected by ext/vmafx-current (serve15e + patch 0031: bounded server memory with an idle release, failed releases fail their fences, failure records name the right client)"
-regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0031)"
-release = true
-
-[[keep]]
-path = "ext/vmafx-serve15e"
-class = "tool"
-reader = "nceval GPU scoring service selected by ext/vmafx-current (serve15d + patch 0030: import failures withhold their buffer, host fences can fail, every failed server run logged with its reason)"
-regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0030)"
-release = true
-
-[[keep]]
-path = "ext/vmafx-serve15d"
-class = "tool"
-reader = "nceval GPU scoring service selected by ext/vmafx-current (serve15c + patch 0029: Astra's re-review: lane drained after any failed copy, VMAFx-checked fence waits, failed release fences/records withheld, close-sync quarantine scoped to its context)"
-regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0029)"
-release = true
-
-[[keep]]
-path = "ext/vmafx-serve15c"
-class = "tool"
-reader = "nceval GPU scoring service selected by ext/vmafx-current (serve15b with patch 0026 reverted + 0027-0028: no resource recirculates unless its last writer is known complete; CAMBI-last by submission order; fault injection VMAFX_FAULT)"
-regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0028)"
-release = true
-
-[[keep]]
-path = "ext/vmafx-serve15b"
-class = "tool"
-reader = "nceval GPU scoring service selected by ext/vmafx-current (serve13 + patches 0024-0026: decoder sessions, streams and staging kept across runs; oldest-first cache trims at 3 GiB; CAMBI's extractor submitted last)"
-regen = "build VMAFx at c7cad62 with CUDA (patches 0001-0026)"
-release = true
-
-[[keep]]
 path = "ext/vmafx-serve13"
 class = "tool"
 reader = "nceval GPU scoring service selected by ext/vmafx-current (serve12 + patches 0022-0023: ADM without fp64, release-fence fix)"
@@ -639,13 +576,6 @@ evicted_by = ["curvecheck"]
 cap_gb = 0.2  # one row a scored stream; entries of removed runs go at each refresh
 
 [[keep]]
-path = "bench/fast-mac-jetson-20261211"
-class = "durable"
-reader = "tools/bench/report.py --parts (site-reports/parts-*.json): the published Mac mini M4 and Jetson Orin Nano fast-subset views of main a36cdea70 (2026-12-11): our families' encode and score records (runs/, views/), the mixed reports (site-reports/fast-{mac-m4,jetson-a78ae}.json) and the scripts that made them; scored streams pruned (fleet.prune)"
-regen = "re-run on the Mac and the Jetson: ~3.5 h of machine time, $0"
-evicted_by = []
-
-[[keep]]
 path = "bench/fast-mac-jetson-20261205"
 class = "durable"
 reader = "the owner's sanity test of main 6aafa3184 on the Mac mini M4 and the Jetson Orin Nano (its README): encode and score records, per-preset reports, the mixed fast-subset reports and the local results-site preview; scored streams pruned (fleet.prune)"
@@ -666,14 +596,6 @@ reader = "tools/bench/report_cache.py (tools/bench/report.py): each family's cli
 regen = "recomputed by the next report (about a minute for the history report)"
 evicted_by = ["report_cache"]
 cap_gb = 0.5  # report_cache.CAP_BYTES, least recently used out
-
-[[keep]]
-path = "cache/score-ref-keys"
-class = "cache"
-reader = "tools/bench/refcache.py content_key: each reference file's content key per file version (path, size, inode, mtime), so a scoring pass does not re-read its references to hash them"
-regen = "hashed again on the next pass that needs it (a full read of each reference)"
-evicted_by = ["refcache"]
-cap_gb = 0.05  # one 17-byte file a reference version
 
 [[keep]]
 path = "cache/score-refs"
@@ -850,12 +772,6 @@ reader = "tools/bench/provenance.py (report.py V25): the build records (BUILD.js
 regen = "rebuild 6aafa3184 the same way (Mac pgo_build.sh ~20 min; aws_cpu_ab.release_build aarch64 ~5 min); a rebuild has another SHA-256, so the run's reports would no longer verify"
 
 [[keep]]
-path = "anchors/*-fastmj-a36cdea70"
-class = "durable"
-reader = "tools/bench/provenance.py (report.py V25): the build records (BUILD.json, SHA256SUMS, the binary) of main a36cdea70 as timed on the Mac mini M4 and the Jetson Orin Nano (both native PGO, pgo_build.sh) by bench/fast-mac-jetson-20261211, the published Mac and Jetson views"
-regen = "rebuild a36cdea70 the same way (Mac pgo_build.sh ~10 min, Jetson ~30 min); a rebuild has another SHA-256, so the published reports would no longer verify"
-
-[[keep]]
 path = "anchors/aarch64-graviton-opt-bp3"
 class = "durable"
 reader = "BP-3 Graviton history leg: the aarch64 twin of anchors/x86_64-opt-bp3 (every reference encoder with LTO + PGO trained on release/pgo-clips-2026-11-23, aomdec/vpxdec/avmdec, our aarch64 PGO build nanocodec with BUILD.json), SHA256SUMS, build-flags.json, build logs"
@@ -904,8 +820,22 @@ marker = false  # a marker in a worktree is an untracked file (git clean removes
 # release.py's trees (release-v<version>, release-charts-v<version>, release-land-v<version>)
 # are kept only while their release is in progress: one entry per release, added when it
 # starts and dropped once it is tagged. A finished release's trees are clutter (owner,
-# 2026-12-02); its tag keeps the commit. 0.7.0, 0.8.0 and 0.10.0's trees were removed then,
-# 0.11.0 and 0.12.0's on 2026-12-12.
+# 2026-12-02); its tag keeps the commit. 0.7.0, 0.8.0 and 0.10.0's trees were removed then.
+[[keep]]
+path = "worktrees/release-*v0.11.0"
+class = "tool"
+reader = "release.py's 0.11.0 trees (release-v0.11.0, release-land-v0.11.0), in use by the release agent on 2026-12-02"
+regen = "made by release.py"
+evicted_by = ["janitor"]  # its in-tree target/ once idle (tools/dev/janitor.py)
+marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
+
+[[keep]]
+path = "worktrees/release-*v0.12.0"
+class = "tool"
+reader = "release.py's 0.12.0 trees (release-v0.12.0, release-land-v0.12.0), the release in progress on 2026-12-02"
+regen = "made by release.py"
+evicted_by = ["janitor"]  # its in-tree target/ once idle (tools/dev/janitor.py)
+marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
 
 [[keep]]
 path = "worktrees/janitor"

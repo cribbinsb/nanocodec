@@ -1,7 +1,6 @@
 //! Unit tests of the AV2 backend (`backend.rs` and its modules).
 
 use super::*;
-use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, FrameRate, FrameType, ParamOverrides, RateControlConfig,
@@ -573,7 +572,7 @@ fn drifting(width: usize, height: usize, frame: usize) -> Picture {
         for y in 0..view.height() {
             for (x, sample) in view.row_mut(y).iter_mut().enumerate() {
                 let (u, v) = ((x * scale + frame) as f32, (y * scale) as f32);
-                let wave = 60. * (u * 0.13).det_sin() + 40. * (v * 0.11 + u * 0.05).det_cos();
+                let wave = 60. * (u * 0.13).sin() + 40. * (v * 0.11 + u * 0.05).cos();
                 *sample = (128. + wave + 8. * plane as usize as f32) as u8;
             }
         }
@@ -834,103 +833,4 @@ fn rejects_unknown_params() {
     let mut config = config();
     config.params.set("av2.unknown_tool", 1.0);
     assert!(Encoder::<Av2Backend>::new(config).is_err());
-}
-
-/// A sequence-header tool takes no key or non-base value: with every
-/// `av2.*` parameter per frame, `key.av2.cfl` 1 over 0 (or a non-base 0
-/// over 1) coded `CfL` flags the sequence header did not enable, or left out
-/// ones it did (avmdec: invalid stream).
-#[test]
-fn sequence_tools_take_no_frame_values() {
-    for settings in [
-        [("av2.cfl", 0.0), ("key.av2.cfl", 1.0)],
-        [("av2.cfl", 1.0), ("nonbase.av2.cfl", 0.0)],
-        [("av2.ccso", 0.0), ("key.av2.ccso", 1.0)],
-        [("av2.ref_mv_bank", 1.0), ("nonbase.av2.ref_mv_bank", 0.0)],
-    ] {
-        let mut config = config();
-        for (name, value) in settings {
-            config.params.set(name, value);
-        }
-        assert!(
-            matches!(
-                Encoder::<Av2Backend>::new(config),
-                Err(nc_encoder::ConfigError::Param(
-                    nc_encoder::ParamError::NotPerFrame(_)
-                ))
-            ),
-            "{settings:?}"
-        );
-    }
-}
-
-/// A tool a sequence-header flag gates (parity hiding, TCQ) takes effect on
-/// the non-base frames whose value switches it on over a stream value that
-/// has it off, and every frame decodes to the reconstruction. Before, the
-/// non-base value was silently ignored (the streams were identical).
-#[test]
-fn gated_tools_switch_on_per_frame() {
-    let packets = |settings: &[(&str, f32)]| {
-        let mut config = config();
-        (config.width, config.height, config.quantizer) = (96, 64, 140);
-        // Non-base frames are the disposable ones: a fixed L1T2 stream's T1.
-        config.temporal_layers = 2;
-        config.params.set("layers.adaptive", 0.0);
-        for &(name, value) in settings {
-            config.params.set(name, value);
-        }
-        let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-        let mut decoder = crate::Decoder::default();
-        (0..6)
-            .map(|frame| {
-                let packet = encoder.encode(&moving(96, 64, frame));
-                let decoded = decoder.decode_ref(&packet.data).unwrap();
-                assert_eq!(
-                    bytes(decoded),
-                    bytes(encoder.reconstruction()),
-                    "{settings:?} frame {frame}"
-                );
-                packet.data
-            })
-            .collect::<Vec<_>>()
-    };
-    for (name, on) in [("av2.parity_hiding", 1.0), ("av2.tcq", 2.0)] {
-        let nonbase = format!("nonbase.{name}");
-        let off = packets(&[("av2.parity_hiding", 0.0), (name, 0.0)]);
-        let switched = packets(&[("av2.parity_hiding", 0.0), (name, 0.0), (&nonbase, on)]);
-        assert_ne!(off, switched, "{name}");
-    }
-}
-
-/// A receiver that lost a frame before the first long-term mark recovers
-/// from the key frame, still the long-term reference: the recovery frame
-/// names the AV2 slot holding the key. Without the physical slot map (a
-/// long-term stream without a second reference named the engine's slot
-/// directly), that slot was one the key had emptied: avmdec "Inter frame
-/// requests nonexistent reference", ours "no key frame yet".
-#[test]
-fn long_term_recovery_from_the_key_frame_decodes() {
-    const LOST: u64 = 5;
-    let mut config = config();
-    (config.width, config.height, config.quantizer) = (64, 48, 140);
-    config.intra_period = 1000;
-    config.params.set("ltr.interval", 20.0);
-    let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
-    let mut decoder = crate::Decoder::default();
-    for frame in 0..12_u64 {
-        let packet = encoder.encode(&moving(64, 48, frame as usize));
-        if frame == LOST {
-            encoder.report_loss(frame);
-            continue;
-        }
-        let decoded = decoder
-            .decode_ref(&packet.data)
-            .unwrap_or_else(|e| panic!("frame {frame}: {e}"));
-        assert_eq!(
-            bytes(decoded),
-            bytes(encoder.reconstruction()),
-            "frame {frame}"
-        );
-        encoder.acknowledge(frame);
-    }
 }

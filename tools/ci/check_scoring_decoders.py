@@ -42,8 +42,6 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("tools/bench/fleet.py", "<module>"): NAME,
     ("tools/bench/preview_decoders.py", "*"): TOOLING,
     ("eval/nceval/framestats.py", "*"): PROBE,
-    ("eval/nceval/refresh_loss.py", "_decoder_commands"): CONFORMANCE
-    + " (decoding on past a lost frame, the landing conformance's refreshloss case)",
     ("eval/nceval/clipframes.py", "*"): SOURCE,
     ("eval/nceval/sourcetime.py", "*"): SOURCE,
     ("eval/nceval/nndata/generate.py", "*"): SOURCE,
@@ -56,7 +54,6 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("tools/dev/aws_decode_speed.py", "*"): TOOLING,
     ("tools/dev/decoder_speed.py", "*"): TOOLING,
     ("tools/dev/decoder_yardstick.py", "*"): TOOLING,
-    ("tools/dev/rc_stress.py", "source_command"): SOURCE,
     ("tools/dev/conformance_manifest.py", "*"): CONFORMANCE,
     ("tools/dev/vvc_foreign_corpus.py", "*"): CONFORMANCE,
     ("tools/dev/vvc_conformance_fetch.py", "*"): CONFORMANCE,

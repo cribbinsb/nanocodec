@@ -182,7 +182,11 @@ impl LevelEngine {
             f64::INFINITY
         } else {
             let room = ceiling * self.settings.capacity - self.strict_occupancy;
-            if key {
+            if key && self.holds_still_key() {
+                // A still scene's key may take `rate.key_hold_still` buffers whatever the
+                // debt: the frames after it repay it.
+                room.max(self.settings.capacity * self.still.key_hold_buffers)
+            } else if key {
                 room
             } else {
                 room.max(self.channel_drain())

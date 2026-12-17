@@ -149,22 +149,3 @@ def test_the_clip_cache_keeps_its_cap_and_the_clips_in_use(tmp_path):
     os.utime(old, (time.time() - 10_000, time.time() - 10_000))
     localscore.evict_clip_cache(tmp_path, cap=50, in_use_s=3600)
     assert not old.exists() and recent.exists()
-
-
-def test_a_new_pass_waits_for_its_memory_and_gives_up_after_the_wait():
-    """A pass is admitted only with PASS_MIN_AVAILABLE_BYTES available (2026-12-11: four
-    passes at once, as many as the scorer's turns)."""
-    seen = iter([4 << 30, 8 << 30, 20 << 30])
-    sleeps = []
-    assert localscore.wait_for_pass_memory(wait_s=600, available=lambda: next(seen),
-                                           sleep=sleeps.append) is None
-    assert len(sleeps) == 2
-    why = localscore.wait_for_pass_memory(wait_s=30, available=lambda: 4 << 30,
-                                          sleep=lambda _: None)
-    assert why and "12 GiB" in why
-
-
-def test_as_many_passes_as_the_scorer_has_turns():
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "dev"))
-    import pool_ab  # noqa: PLC0415
-    assert localscore.LOCAL_PASSES == pool_ab.TURNS

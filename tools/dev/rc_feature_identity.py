@@ -36,7 +36,8 @@ frame hold holds them), `layers2` / `layers3` (--temporal-layers 2 / 3), `timest
 loan outstanding, then off: --intra-refresh-change; not VP9 or AV2), `replay` (forced
 quantizers: the binary's own stream recorded with --rate-log, its logged quantizers and
 levels replayed through --qp-replay, as the retired RC oracle's `replay` variant wrote
-them; key period 30, so a periodic key is forced too), `resize` (the stream resized to half its size halfway:
+them; key period 30, so a periodic key is forced too; key AQ on where the preset leaves
+it off: REPLAY_KEY_AQ), `resize` (the stream resized to half its size halfway:
 --resize, a key at the new size; the source's second half subsampled to it), `rotate`
 (`resize` to the transposed size, HEIGHT x WIDTH: the same area, so a controller that
 compared areas alone would carry the old picture's state on; the source's second half
@@ -111,13 +112,13 @@ NEAR_KEY_PERIOD, NEAR_KEY_REQUEST = 60, 55
 NO_REFRESH = ("vp9", "av2")
 #: The features that code intra refresh.
 REFRESH_FEATURES = ("refresh", "refresh_toggle")
-#: Codecs that start intra refresh only in a stream created with it (VVC: its SPS
-#: enables GDR pictures), so `refresh_toggle`, which turns it on mid-stream, is refused.
-NO_REFRESH_TOGGLE = ("vvc",)
 #: Input frames shown per source frame for `hold`: a repeat source.
 HOLD_REPEATS = 3
-#: `replay`'s key period: a periodic key inside the window, forced too.
+#: `replay`'s key period: a periodic key inside the window, so key AQ acts.
 REPLAY_KEY_PERIOD = 30
+#: `replay`: key AQ on where the default preset leaves it off (HEVC sets 4 itself), so
+#: HEVC and VVC code base-MC and key AQ, AV1 steering and propagation.
+REPLAY_KEY_AQ = {"vvc": ("--param", "rate.key_aq_qp=4")}
 #: Codecs with spatial layers, and the features that code them.
 SPATIAL_CODECS = ("av1", "vp9")
 #: A spatial stream's rates, kbps: two layers, three, and a starved one (`*_drop`:
@@ -359,8 +360,6 @@ def jobs_for(codecs: list[str], chosen: list[Feature], a, work: Path) -> list[tu
         for feature in chosen:
             if feature.name in REFRESH_FEATURES and codec in NO_REFRESH:
                 continue
-            if feature.name == "refresh_toggle" and codec in NO_REFRESH_TOGGLE:
-                continue
             if feature.spatial and codec not in SPATIAL_CODECS:
                 continue
             source = repeated if feature.name in repeats else a.clip_dir / f"{feature.clip}.yuv"
@@ -372,6 +371,7 @@ def jobs_for(codecs: list[str], chosen: list[Feature], a, work: Path) -> list[tu
                 "drop": ["--max-qp", str(DROP_MAX_QP[codec])],
                 "drop_l2": ["--max-qp", str(MARGINAL_DROP_MAX_QP[codec])],
                 "drop_repeat": ["--max-qp", str(MARGINAL_DROP_MAX_QP[codec])],
+                "replay": list(REPLAY_KEY_AQ.get(codec, ())),
             }.get(feature.name, [])
             args = ["encode", "--codec", codec, "--width", str(WIDTH), "--height",
                     str(HEIGHT), "--fps", str(FPS), "--frames", str(a.frames), "--input",

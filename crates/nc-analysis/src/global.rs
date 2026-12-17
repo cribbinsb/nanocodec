@@ -20,7 +20,6 @@
 use crate::grid::Grid;
 use crate::mv::Mv;
 use crate::preanalysis::BlockStats;
-use nc_common::detmath::DetMath;
 
 /// Minimum mean variance (per sample) of a block's area for its vector to
 /// be trusted. Provisional.
@@ -80,7 +79,7 @@ impl GlobalMotion {
             .map(|(x, y)| {
                 let mx = self.tx + self.zoom * (x - self.centre_x);
                 let my = self.ty + self.zoom * (y - self.centre_y);
-                mx.det_hypot(my)
+                mx.hypot(my)
             })
             .fold(0.0, f32::max)
     }
@@ -210,7 +209,6 @@ fn median(values: &mut [f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::GlobalMotion;
-    use nc_common::detmath::DetMath;
 
     #[test]
     fn peak_displacement_is_largest_at_a_corner() {
@@ -227,6 +225,6 @@ mod tests {
             centre_y: 50.0,
             ..GlobalMotion::NONE
         };
-        assert!((zoom.peak_displacement(200, 100) - 1.0_f32.det_hypot(0.5)).abs() < 1e-6);
+        assert!((zoom.peak_displacement(200, 100) - 1.0_f32.hypot(0.5)).abs() < 1e-6);
     }
 }

@@ -64,8 +64,8 @@ impl StrictQueue {
     /// The queue has two readers, and both see the whole queue after a cut:
     /// the strict bound's room (any controller with `strict_buffer`), and
     /// frame hold's spare-budget gate (`hold.refine_fullness`) for a
-    /// controller without a hold view of its own (a caller's installed
-    /// controller; the default controllers give their own). So a cut that leaves more
+    /// controller without a hold view of its own (`FixedShare`, RTC; the
+    /// default controllers give their own). So a cut that leaves more
     /// queued than the new buffer also changes such a non-strict stream
     /// with hold on: [`Self::fullness`] reads 1 until the excess drains,
     /// and hold refines nothing meanwhile, as a full channel warrants.

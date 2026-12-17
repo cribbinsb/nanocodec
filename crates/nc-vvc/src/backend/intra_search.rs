@@ -92,13 +92,7 @@ impl VvcBackend {
         (luma, chosen): (u8, u8),
     ) -> u8 {
         let max_side = 1 << self.tools.max_tb_log2();
-        // Under intra refresh a CU whose top reference row runs into the
-        // dirty region keeps DC chroma (`block_mode`): `LM_TOP` reads the
-        // above-right samples there too (H.266 §8.4.5.2.14).
-        if !self.tools.cclm
-            || block.width().max(block.height()) > max_side
-            || self.reads_dirty_above_right(block)
-        {
+        if !self.tools.cclm || block.width().max(block.height()) > max_side {
             return chosen;
         }
         let quantizers = self.quantizers();
@@ -157,7 +151,10 @@ impl VvcBackend {
         // (H.266 §8.4.5.2.8), dirty past the intra range's right edge; DC
         // reads only the top row over the CU's width and the left column
         // (§8.4.5.2.12). Such CUs code DC, chroma derived from it, unsplit.
-        let dirty_above_right = self.reads_dirty_above_right(block);
+        let dirty_above_right = self
+            .refresh
+            .as_ref()
+            .is_some_and(|w| w.reads_dirty_above_right(block));
         let luma = (decided == PredictionMode::IntraDc && !dirty_above_right)
             .then(|| self.luma_direction(block, source, reconstruction))
             .flatten();
@@ -173,15 +170,6 @@ impl VvcBackend {
             _ => (crate::intra::DC, crate::intra::DC, None),
         };
         (mode, directions)
-    }
-
-    /// Whether intra CU `block` lies on the intra-refresh range's right
-    /// edge, where reference rows reaching past its width read the dirty
-    /// region (`nc_encoder::RefreshWindow::reads_dirty_above_right`).
-    fn reads_dirty_above_right(&self, block: &Block) -> bool {
-        self.refresh
-            .as_ref()
-            .is_some_and(|w| w.reads_dirty_above_right(block))
     }
 
     /// The best whole-CU luma direction of intra leaf `block`, its cost and

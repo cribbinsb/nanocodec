@@ -319,7 +319,7 @@ fn trial_candidate<B: CodecBackend>(
 /// coded alone, whatever was tried and undone before it; once a kept
 /// candidate is restored over it, the kept candidate's count.
 fn summaries_count_what_survived<B: CodecBackend>(codec: Codec) {
-    if !B::NODE_TRIALS.provided() {
+    if !B::NODE_TRIALS {
         return;
     }
     let q = quantizer(codec);

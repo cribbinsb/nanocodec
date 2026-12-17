@@ -18,7 +18,6 @@ use crate::contexts::Contexts;
 use crate::motion::{MotionGrid, Mv16};
 use crate::references::References;
 use crate::{VvcParams, headers, syntax, transform_tree};
-use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, Filter};
 use nc_encoder::snapshot_trials::{NodeTrials, SnapshotTrials};
@@ -28,9 +27,9 @@ use nc_encoder::{
 };
 
 impl CodecBackend for VvcBackend {
-    const CONTEXT_CHAIN: nc_encoder::Support = nc_encoder::Support::Unsupported(
-        "no entropy-context chain: CABAC restarts in every slice (H.266 §9.3.2.2), so there is no context to carry between pictures",
-    );
+    /// No entropy-context chain: CABAC restarts in every slice (§9.3.2.2), so there is no context
+    /// to carry between pictures.
+    const CONTEXT_CHAIN: bool = false;
     // VVC here codes one spatial layer.
     fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {
         0
@@ -55,6 +54,8 @@ impl CodecBackend for VvcBackend {
 
     // Answers that are this codec's syntax facts (no trait defaults:
     // codec-hook-inventory-2026-12-04.md).
+    /// No parameter of [`Self::FRAME_PARAM_SPECS`] is fixed for the stream: its per-frame parameters are picture and slice header syntax (H.266 §7.3.9).
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[];
     /// VVC vector differences code the engine's whole range (H.266 §7.4.11.8).
     const VECTOR_REACH: usize = nc_encoder::ENGINE_VECTOR_REACH;
     /// Any offset per quantization group (`cu_qp_delta_abs`, H.266 §7.4.11.14).
@@ -100,15 +101,9 @@ impl CodecBackend for VvcBackend {
     // `temporal_mvp_enabled`).
     const INTRA_REFRESH: bool = true;
 
-    /// GDR pictures need `sps_gdr_enabled_flag` (H.266 §7.4.3.4), set for
-    /// a stream created with intra refresh (`references.rs` `gdr`).
-    fn intra_refresh_can_start(&self) -> bool {
-        self.tools.gdr
-    }
-
     // Multi-type tree leaves (`vvc.mtt`) are rectangular.
 
-    const NODE_TRIALS: nc_encoder::Support = nc_encoder::Support::Provided;
+    const NODE_TRIALS: bool = true;
 
     // Depth removal (dropping blocks below 32x32 where the motion analysis
     // says they barely help) only at coarse quantizers, as HEVC Default:
@@ -142,24 +137,10 @@ impl CodecBackend for VvcBackend {
         SaoSearchParams::SPECS,
     ];
 
-    /// The ALF and SAO search settings are read when a picture is filtered
-    /// (`set_frame_params`), so each may take a non-base picture value
-    /// (`nonbase.vvc.alf_*`); what they choose is picture and slice header
-    /// syntax (H.266 §7.3.9). The other `vvc.*` settings are built once.
-    const FRAME_PARAMS: &'static [&'static str] = &[
-        "vvc.alf_aps",
-        "vvc.alf_lambda_scale",
-        "vvc.alf_detail_weight",
-        "vvc.alf_exact_decision",
-        "vvc.alf_fixed_sets",
-        "vvc.alf_stats_row_step",
-        "vvc.alf_bank_interval",
-        "vvc.alf_reuse_on_only",
-        "vvc.sao_luma_lambda_scale",
-        "vvc.sao_stats_row_step",
-        "vvc.sao_search_interval",
-        "vvc.sao_band",
-    ];
+    /// The ALF search settings are read when a picture is filtered, so each
+    /// may take a non-base picture value (`nonbase.vvc.alf_*`).
+    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
+        &[AlfSearchParams::SPECS, SaoSearchParams::SPECS];
 
     // λ, the inter zero bound and the plain quantiser's levels follow the
     // planned step past QP 63 (`begin_frame`, `recon::Quant::planned_min_level`);
@@ -172,12 +153,12 @@ impl CodecBackend for VvcBackend {
     // 64x64 square's offset (an exact, slightly redundant delta).
     const BLOCK_QP_LOG2: u8 = 6;
 
-    /// Every structure: our decoder's general path (layered parameter sets)
-    /// reads `cu_qp_delta` too (`decoder_blocks::quant_groups`). Until
-    /// 2026-12-11 layered streams kept one QP per picture here while the
-    /// engine still planned and budgeted block offsets for them.
+    /// Single-layer streams only: our decoder takes `cu_qp_delta` in the
+    /// subset's own parameter sets, while a layered SPS goes to its general
+    /// path, which has no `cu_qp_delta` yet (`decoder_blocks::validate_tools`).
+    /// Layered streams keep one QP per picture until it does.
     fn set_block_qp(&mut self, enabled: bool) {
-        self.block_qp = enabled.then(block_qp::BlockQp::new);
+        self.block_qp = (enabled && self.temporal_layers == 1).then(block_qp::BlockQp::new);
     }
 
     /// An estimate: the slice is entropy coded only at `end_frame`, so the
@@ -228,6 +209,7 @@ impl CodecBackend for VvcBackend {
         let trellis = crate::trellis::TrellisQuant::from_params(
             &nc_encoder::QuantParams::from_overrides(&config.params),
             params.trellis_round_up >= 0.5,
+            params.trellis_key_lambda_scale,
         );
         Ok(Self {
             geometry,
@@ -760,8 +742,7 @@ impl CodecBackend for VvcBackend {
         // Planned past QP 63 (`FramePlan::lambda_scale`): λ follows the
         // planned step, and residual is thinned and proven zero against it
         // (√ of the λ scale times the coded step), as HEVC does.
-        self.lambda =
-            LAMBDA_AT_QP12 * 2f32.det_powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
+        self.lambda = LAMBDA_AT_QP12 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
         self.headroom_step = plan.lambda_scale.sqrt();
         self.contexts =
             Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);

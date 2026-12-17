@@ -183,8 +183,6 @@ def fake_vmafx(tmp_path, monkeypatch):
     monkeypatch.setenv(metrics.METRICS_BACKEND_ENV, metrics.VMAFX_CUDA_BACKEND)
     monkeypatch.setenv(metrics.VMAFX_ENV, str(vmafx))
     monkeypatch.setattr(metrics, '_vmafx_self_check', lambda tool, model: None)
-    # no server is started for the dummy tool (gpuserve.ensure_server would run systemd-run)
-    monkeypatch.setattr(gpuserve, 'ensure_server', lambda tool, name: True)
     return vmafx
 
 

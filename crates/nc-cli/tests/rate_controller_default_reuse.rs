@@ -40,26 +40,16 @@ fn frame(index: usize, still: bool) -> Picture {
 /// The stream with the reuse term where `reuse`, the first-key refinement
 /// where `refine`, of a picture still everywhere where `still` (else half
 /// pans).
-fn stream<B: CodecBackend>(codec: Codec, flags: (bool, bool, bool)) -> Vec<u8> {
-    stream_with::<B>(codec, flags, &[])
-}
-
-/// [`stream`] with the `extra` parameters.
-fn stream_with<B: CodecBackend>(
-    codec: Codec,
-    (reuse, refine, still): (bool, bool, bool),
-    extra: &[(&str, f32)],
-) -> Vec<u8> {
+fn stream<B: CodecBackend>(codec: Codec, (reuse, refine, still): (bool, bool, bool)) -> Vec<u8> {
     let mut params = ParamOverrides::default();
-    for &(name, value) in extra {
-        params.set(name, value);
-    }
     if !refine {
         params.set("rate.first_key_refine_qp", 0.);
     }
     for (name, value) in [
         ("persist.reuse", f32::from(u8::from(reuse))),
         ("layers.propagation", 0.),
+        ("rate.key_aq_qp", 0.),
+        ("rate.base_mc_aq_qp", 0.),
     ] {
         params.set(name, value);
     }
@@ -100,19 +90,6 @@ fn term_acts<B: CodecBackend>(codec: Codec, refine: bool) {
     );
 }
 
-/// Under rate control variance AQ (`rate.aq_strength`, fixed QP only) plans
-/// nothing and builds nothing: with the reuse term and propagation off, the
-/// first-key refinement eligible, the stream at strength 1 is the stream at
-/// 0 (review 2026-12-11: the planner gate read it and built the refinement).
-#[test]
-fn variance_aq_leaves_a_rate_controlled_stream_unchanged() {
-    let flags = (false, true, true);
-    assert_eq!(
-        stream_with::<nc_h264::H264Backend>(Codec::H264, flags, &[("rate.aq_strength", 1.)]),
-        stream::<nc_h264::H264Backend>(Codec::H264, flags)
-    );
-}
-
 #[test]
 fn the_reuse_term_acts_on_h264() {
     term_acts::<nc_h264::H264Backend>(Codec::H264, false);
@@ -131,4 +108,68 @@ fn the_first_key_refinement_acts_on_h264() {
 #[test]
 fn the_first_key_refinement_acts_on_vp9() {
     term_acts::<nc_vp9::Vp9Backend>(Codec::Vp9, true);
+}
+
+/// The empirical first-inter price was fitted at the opening key's size.
+#[test]
+fn the_opening_inter_price_uses_the_port_quote_after_a_coded_resize() {
+    // Keep this synthetic texture within the opening model's bits-per-pixel
+    // domain so the comparison isolates the reference geometry.
+    let rate = |bps| RateControlConfig {
+        min_quantizer: Some(220),
+        ..RateControlConfig::new(bps)
+    };
+    for resize in [false, true] {
+        let mut params = ParamOverrides::default();
+        for (name, value) in [
+            ("rate.controller", 5.),
+            ("persist.reuse", 0.),
+            ("layers.propagation", 0.),
+            ("hold.enable", 0.),
+            ("resolution.adaptive", 0.),
+        ] {
+            params.set(name, value);
+        }
+        let mut encoder = Encoder::<nc_av1::Av1Backend>::new(EncoderConfig {
+            codec: Codec::Av1,
+            width: WIDTH,
+            height: HEIGHT,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 120,
+            intra_period: 150,
+            temporal_layers: 1,
+            block_log2: 4,
+            key_qp_offset: None,
+            signal: StreamSignal::default(),
+            params,
+        })
+        .unwrap();
+        encoder.set_rate_control(rate(300_000)).unwrap();
+        encoder.set_rate_trace(true);
+        encoder.encode(&frame(0, true));
+        if resize {
+            encoder.set_coded_resolution(WIDTH / 2, HEIGHT / 2).unwrap();
+        } else {
+            encoder.set_rate_control(rate(270_000)).unwrap();
+        }
+        encoder.encode(&frame(1, true));
+        encoder.finish_rate_trace();
+        let key = encoder.take_rate_trace_row().unwrap();
+        let inter = encoder.take_rate_trace_row().unwrap();
+        assert_eq!((key.input, inter.input), (0, 1));
+        let price = inter.pictures[0].forecast_bits().unwrap();
+        let state = encoder.rate_controller_state();
+        let (_, port_price) = state
+            .iter()
+            .find(|(name, _)| *name == "predicted_bits")
+            .unwrap();
+        if resize {
+            assert_eq!(price, *port_price);
+        } else {
+            assert_ne!(
+                price, *port_price,
+                "a rate-only update keeps the opening price"
+            );
+        }
+    }
 }

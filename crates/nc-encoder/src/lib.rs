@@ -121,7 +121,6 @@ mod reuse;
 mod row_filter;
 mod rtp_frames;
 pub mod sao;
-mod screen_plane;
 mod second_reference;
 pub mod segment_quantizers;
 mod session_switches;
@@ -197,7 +196,7 @@ pub use filter_outcome::{
 };
 pub use forced_skip::{AppliedSkip, FORCED_SKIP_LOG2, ForcedSkipMap};
 pub use frame_context::FrameContext;
-pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, KEY_PREFIX, NONBASE_PREFIX, on_in_any_frame};
+pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, KEY_PREFIX, NONBASE_PREFIX};
 pub use held_slots::{HeldSlots, scaled_reference_allowed};
 pub use hold::signalled_timing;
 pub use interp_search::{InterpFilterSearch, cheapest_filter_symbol};
@@ -242,7 +241,6 @@ pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow
 pub use resolution_evidence::PROBE_BAND_ROWS;
 pub use row_filter::RowFilter;
 pub use rtp_frames::{rtp_layer_frames, rtp_layer_structure};
-pub use screen_plane::ScreenPlane;
 pub use second_reference::{holds_second_reference, second_reference_enabled, uses_long_term_slot};
 pub use session_switches::{SessionSwitches, requested_temporal_layers};
 pub use shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
@@ -264,22 +262,23 @@ pub use zero_residual::{
 
 pub use rate_control::api::{
     Attempt, BlockMap, BlockQuantizerGrid, CadencePlace, CellView, CodeDecision, CodedLeaf,
-    CodedShares, CodingIntent, Complexity, ComplexityValues, ControllerStats, Decision, DropPolicy,
-    Feedback, FlatCadence, ForcedStep, FrameKind, FrameParams, Grid8, HoldTrace, HoldVerdict,
-    HoldView, KEY_LOAN_STATE, KeptErrors, KeptLeaves, KeptStats, KeyCause, KeyRequest,
-    LEARNED_SIGNALLED_STEP_STATE, LayerBudget, LayerDue, LeafCoding, LeafPrediction, LeafSource,
-    MaxFrameBits, Measurements, PictureCells, PictureIds, PictureRole, QP_PER_OCTAVE, RateConfig,
-    RateControl, RealisedLeaf, RealisedOffsets, ReceiverReport, ReferenceAreas, Restart, Retry,
-    SceneCell, SceneCells, StepView, StretchFacts, StructureChoice, StructureOption,
-    StructureOptions, TemporalPattern, UNREFINED_STEP_STATE, kept_prefix,
+    CodedShares, CodingIntent, Complexity, ComplexityValues, ControllerKind, ControllerStats,
+    ControllerTuning, Decision, DropPolicy, Feedback, FlatCadence, ForcedStep, FrameKind,
+    FrameParams, Grid8, HoldTrace, HoldVerdict, HoldView, KEY_LOAN_STATE, KeptErrors, KeptLeaves,
+    KeptStats, KeyCause, KeyRequest, LEARNED_SIGNALLED_STEP_STATE, LayerBudget, LayerDue,
+    LeafCoding, LeafPrediction, LeafSource, MaxFrameBits, Measurements, PictureCells, PictureIds,
+    PictureRole, QP_PER_OCTAVE, RateConfig, RateControl, RealisedLeaf, RealisedOffsets,
+    ReceiverReport, ReferenceAreas, Restart, Retry, SceneCell, SceneCells, StepView, StretchFacts,
+    StructureChoice, StructureOption, StructureOptions, TemporalPattern, UNREFINED_STEP_STATE,
+    kept_prefix,
 };
 pub use rate_control::default_controller::spatial::CombinedCbrBuffer;
 /// The debug and check layer around any [`RateControl`].
 pub use rate_control::traced as rate_trace;
 pub use rate_control::{
-    ForcedQuantizer, MISPREDICTION_FRAMES_KEPT, MispredictionSummary, RateControlConfig,
-    RateControlError, RateControlStats, RateMisprediction, RateModel, RatePlanTrace,
-    STRICT_RECODE_CEILING,
+    FixedShare, ForcedQuantizer, MISPREDICTION_FRAMES_KEPT, MispredictionSummary,
+    RateControlConfig, RateControlError, RateControlStats, RateMisprediction, RateModel,
+    RatePlanTrace, RtcRateControl, STRICT_RECODE_CEILING,
 };
 pub use spatial::{
     EnhancementIntra, InterLayerMode, MAX_SPATIAL_LAYERS, OperatingPointSpec, ScalabilityMode,

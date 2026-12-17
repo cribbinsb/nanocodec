@@ -83,19 +83,20 @@ impl<B: CodecBackend> Encoder<B> {
             self.frame_disposable,
             self.reads_finished_picture(frame_type),
         );
-        let inter_frame = frame_type == FrameType::Inter;
-        self.apply_role_tools(
-            (index, &references, inter_frame),
-            (role, key),
-            (analysis, motion.filter(|_| inter_frame)),
-        );
+        self.frame_psy_rd = PsyRd::for_frame(&self.psy_params, key, references.position.layer);
+        self.frame_context.psy_rd = self.frame_psy_rd;
+        self.psy_source.clear();
+        self.apply_backend_role(role, key);
+        self.apply_light_role(index, &references, (role, key), analysis);
         self.note_label_overrides(role, key);
+        let inter_frame = frame_type == FrameType::Inter;
         if self.repeating {
             self.frame_context.filter_effort = FilterEffort::REPEAT;
             // A repeat frame is not the first key's refinement frame, even
             // when it follows one.
             self.frame_context.first_key_refine = false;
         } else {
+            self.apply_filter_effort((role, index), inter_frame, motion.filter(|_| inter_frame));
             let refining = inter_frame && self.refinement_tools().is_some();
             self.frame_context.first_key_refine = refining;
         }
@@ -164,38 +165,26 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// The effort role of frame `index` (`frame_role.rs`): key frames,
-    /// cadence base frames and every frame a later frame references are
-    /// base; only disposable frames take the cheap non-base settings.
-    ///
-    /// Why only disposable frames: a referenced frame's damage propagates
-    /// into every frame predicted from it; a disposable frame's does not. On
-    /// every referenced cadence frame, H.264 veryfast's intra gate (variance
-    /// 1024) alone coded bodycam `antare_intruder_bwc` frames 1-3 at
-    /// 26.3-26.8 dB against 32.1-31.4 at the same QP (fixed QP 42; whole
-    /// clip 29.28 against 31.42 dB). Measured against applying the settings
-    /// on every non-base cadence frame (2026-12-10, 16-clip local fast loop;
-    /// score = dJ + k dCPU, 95 % interval): H.264 veryfast -3.53 [-6.42,
-    /// -1.25], VP9 veryfast -1.43 [-2.71, -0.41], AV2 faster -4.80 [-7.84,
-    /// -2.80], VVC faster -7.46 [-11.06, -5.03], HEVC faster -1.56 [-3.66,
-    /// +0.05], AV1 veryfast -0.69 [-3.51, +1.32], H.264 medium -0.92 [-2.23,
-    /// +0.24]; HEVC, AV2 and VVC medium level (+0.04 to +0.12); AV1 and VP9
-    /// medium byte-identical; instructions +2 to +13 %; no cell worse. The
-    /// switch that chose between the two (`decision.nonbase_disposable_only`)
-    /// was retired on 2026-12-11 with every codec and preset at 1.
+    /// The effort role of frame `index` (`frame_role.rs`): key frames and
+    /// cadence base frames are base, and with
+    /// `decision.nonbase_disposable_only` so is every referenced frame.
     pub(super) fn frame_role(
         &self,
         index: u64,
         references: &FrameReferences,
         key: bool,
     ) -> FrameRole {
-        let referenced = !references.is_disposable();
+        let disposable = references.is_disposable();
+        let referenced_nonbase = self.decision_params.nonbase_disposable_only >= 0.5 && !disposable;
         let high_rate_base = self.decision_params.nonbase_min_quantizer > 0.0
             && self
-                .layer
                 .last_relative_quantizer
                 .is_some_and(|q| q < self.decision_params.nonbase_min_quantizer);
-        if key || referenced || high_rate_base || self.is_cadence_base(index, references.position) {
+        if key
+            || referenced_nonbase
+            || high_rate_base
+            || self.is_cadence_base(index, references.position)
+        {
             FrameRole::Base
         } else {
             FrameRole::NonBase
@@ -251,29 +240,6 @@ impl<B: CodecBackend> Encoder<B> {
             );
         }
         Some(search)
-    }
-
-    /// The coding tools every coded picture `index` of `role` takes, a
-    /// single-layer frame or a spatial layer's picture alike (`key`: a key
-    /// frame or unit; `inter`: an inter picture): its layer's psychovisual
-    /// RD, the backend's role settings, the light superblocks from
-    /// `analysis`, and the loop-filter effort from `motion` (an inter
-    /// picture's search; `None` keeps the full filters).
-    /// One prologue, so spatial layers cannot drift from single-layer
-    /// streams (they coded without light superblocks, psychovisual RD or
-    /// filter effort until 2026-12-11).
-    pub(super) fn apply_role_tools(
-        &mut self,
-        (index, references, inter): (u64, &FrameReferences, bool),
-        (role, key): (FrameRole, bool),
-        (analysis, motion): (Option<&FrameAnalysis>, Option<&MotionAnalysis>),
-    ) {
-        self.frame_psy_rd = PsyRd::for_frame(&self.psy_params, key, references.position.layer);
-        self.frame_context.psy_rd = self.frame_psy_rd;
-        self.psy_source.clear();
-        self.apply_backend_role(role, key);
-        self.apply_light_role(index, references, (role, key), analysis);
-        self.apply_filter_effort((role, index), (inter, references.is_disposable()), motion);
     }
 
     /// Before coding frame `index`, the backend's settings of its `role`
@@ -361,7 +327,7 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn apply_filter_effort(
         &mut self,
         (role, index): (FrameRole, u64),
-        (inter, disposable): (bool, bool),
+        inter: bool,
         motion: Option<&MotionAnalysis>,
     ) {
         // Only frames with a motion search are judged (key frames keep the
@@ -371,7 +337,7 @@ impl<B: CodecBackend> Encoder<B> {
         let mut effort = if searched {
             let activity = FrameActivity {
                 role,
-                previous_skip_share: self.layer.previous_skip_share,
+                previous_skip_share: self.previous_skip_share,
             };
             crate::filter_effort::decide(&self.filter_params, activity)
         } else {
@@ -379,7 +345,7 @@ impl<B: CodecBackend> Encoder<B> {
         };
         if inter {
             effort.usage = crate::filter_effort::usage_gate(&self.filter_params, role, index);
-            if disposable {
+            if self.frame_disposable {
                 effort.cdef = CdefEffort::Reuse;
                 effort.usage = Some(UsageGate::EVERY_UNIT);
             }

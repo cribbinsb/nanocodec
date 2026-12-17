@@ -112,6 +112,7 @@ impl Av1Backend {
         self.kept_leaf = Some(super::KeptCoding {
             at: (block.x, block.y),
             leaf: kept,
+            luma_tree: !luma_leaves.is_empty(),
         });
         if let Some(compound) = compound {
             self.grids.mode_info.fill_mv2(

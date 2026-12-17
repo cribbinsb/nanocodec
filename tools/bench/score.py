@@ -63,8 +63,8 @@ sys.path.insert(0, str(HERE))
 from nceval import perframe  # noqa: E402  (shipped beside this file)
 from nceval.codecs import Codec  # noqa: E402  (shipped beside this file)
 from nceval.display import scale_frame  # noqa: E402
-from nceval.scoringspeed import (REFERENCE_FRAMES_PER_S, REPORT_EVERY_S,  # noqa: E402
-                                 CompletionLedger, RateWatch, scoring_workers, warning_line)
+from nceval.scoringspeed import (PROCESSES_ENV, REFERENCE_FRAMES_PER_S,  # noqa: E402
+                                 REPORT_EVERY_S, RateWatch, scoring_workers, warning_line)
 from nceval.yuv import YuvFormat  # noqa: E402
 import streamcheck  # noqa: E402  (shipped beside this file)
 
@@ -809,14 +809,13 @@ DECODE_BUDGET: ByteBudget | None = None
 
 class PassRate:
     """The pass's rate (nceval.scoringspeed): a line every REPORT_EVERY_S and at the end, and
-    a WARNING when the GPU's scoring stays far under the PC's reference rate (vmafx backend
-    only: the reference is the GPU's, judged on every pass's completions in the interval,
-    from the machine-wide CompletionLedger each stream is recorded in)."""
+    a WARNING when it stays far under the PC's reference rate (vmafx backend only: the
+    reference is the GPU's; a local pass's processes share it)."""
 
     def __init__(self, workers: int, backend: str) -> None:
         gpu = backend == VMAFX_BACKEND
-        self.ledger = CompletionLedger.machine() if gpu else None
-        self.watch = RateWatch(REFERENCE_FRAMES_PER_S if gpu else None, self.ledger)
+        processes = max(1, int(os.environ.get(PROCESSES_ENV) or 1))
+        self.watch = RateWatch(REFERENCE_FRAMES_PER_S / processes if gpu else None)
         self.workers, self.streams, self.frames, self.busy = workers, 0, 0, 0
         self.lock = threading.Lock()
         self.started = time.monotonic()
@@ -835,12 +834,9 @@ class PassRate:
         finally:
             with self.lock:
                 self.busy -= 1
-        frames = len(perframe.frames(rec).get("vmaf_v1", []))
         with self.lock:
             self.streams += 1
-            self.frames += frames
-        if self.ledger is not None:
-            self.ledger.record(frames)
+            self.frames += len(perframe.frames(rec).get("vmaf_v1", []))
         return rec
 
     def report(self) -> None:

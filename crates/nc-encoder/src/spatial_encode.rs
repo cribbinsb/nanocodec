@@ -240,8 +240,6 @@ fn spatial_layer_state<B: CodecBackend>(
     let layer_params = LayerParams::from_overrides(&config.params);
     let structure_params = StructureParams::from_overrides(&config.params);
     let state = LayerState {
-        previous_skip_share: None,
-        last_relative_quantizer: None,
         width: w,
         height: h,
         coded_width: coded.0,
@@ -258,7 +256,9 @@ fn spatial_layer_state<B: CodecBackend>(
         reuse,
         reuse_last_frame: None,
         coded_blocks: Vec::new(),
+        key_aq_qp: 0.0,
         prekey_quiet: f64::from(RateParams::from_overrides(&config.params).prekey_quiet),
+        last_camera_motion: 0.0,
         ladder: layer_params.fixed_ladder(temporal_layers),
         // The base-layer cadence only on fixed structures; an adaptive rule
         // counts as adaptive even where an enhancement interval fixes the

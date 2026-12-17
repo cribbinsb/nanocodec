@@ -2,7 +2,6 @@
 //! and the picture, and `rate.first_key_prior` only ever coarsens it.
 
 use super::*;
-use nc_common::detmath::DetMath;
 
 #[test]
 fn first_key_responds_to_target_and_current_complexity() {
@@ -28,7 +27,7 @@ fn controller_with_prior(target: u64, overrides: &[(&str, f32)]) -> LevelEngine 
         FrameRate { num: 30, den: 1 },
         30,
         32,
-        (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
+        (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         640 * 360,
         &RateParams::from_overrides(&params),
         crate::LayerParams::default().rate_control_ladder(1, false),

@@ -20,7 +20,6 @@
 
 use crate::block_coder::pixel_step;
 use crate::transform::PlaneQindex;
-use nc_common::detmath::DetMath;
 
 /// The weight's controls (registered parameters).
 #[derive(Debug, Clone, Copy)]
@@ -51,7 +50,7 @@ impl ChromaWeight {
     /// below that fixed weight ([`nc_encoder::floored_adaptive_error_weight`]).
     pub(crate) fn of(self, qindex: PlaneQindex, error_ratio: Option<f64>) -> f64 {
         let fixed = if self.by_step {
-            chroma_step_ratio(qindex).det_powi(-2)
+            chroma_step_ratio(qindex).powi(-2)
         } else {
             1.0
         };

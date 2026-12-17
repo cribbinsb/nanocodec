@@ -18,6 +18,9 @@ const KEY_PERIOD: u32 = 16;
 /// [`tight`]'s target, bits per second, and buffer, ms.
 const TIGHT_BPS: u64 = 30_000;
 const TIGHT_BUFFER_MS: u32 = 100;
+/// The block terms, off: the settings alone move the stream.
+const PARITY: [(&str, f32); 2] = [("rate.key_aq_qp", 0.), ("rate.base_mc_aq_qp", 0.)];
+
 /// Moving textured content: every rate setting acts on it.
 fn frame(index: usize) -> Picture {
     let mut picture = Picture::new(WIDTH, HEIGHT, 0).unwrap();
@@ -34,9 +37,12 @@ fn frame(index: usize) -> Picture {
 }
 
 /// The packets of the stream coded with `first` from the start and `second`
-/// from [`SWITCH`].
+/// from [`SWITCH`], with [`PARITY`] set.
 fn packets(first: RateControlConfig, second: RateControlConfig) -> Vec<Vec<u8>> {
-    let params = ParamOverrides::default();
+    let mut params = ParamOverrides::default();
+    for (name, value) in PARITY {
+        params.set(name, value);
+    }
     let config = EncoderConfig {
         codec: Codec::H264,
         width: WIDTH,

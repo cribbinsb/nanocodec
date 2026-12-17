@@ -2,10 +2,6 @@
 //! (`rate_control/size_model/learned.rs`) as the encoder builds it: the
 //! limits and context the encoder hands it, read back from the
 //! controller's state (`Encoder::rate_controller_state`).
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, Encoder, EncoderConfig, FrameRate, LEARNED_SIGNALLED_STEP_STATE, ParamOverrides,

@@ -42,7 +42,6 @@
 //! at a time.
 
 use nc_common::decode::{BitReader, DecodeError, Result};
-use nc_common::detmath::DetMath;
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, Sample, SourceFetch};
 use nc_dsp::{
     CdefBlock, CdefLines, CdefSets, CdefSource, CdefStrengths, CdefUnit, DepthKernels, Dsp, Pixel,
@@ -1051,7 +1050,7 @@ fn index_bits(count: usize) -> f64 {
     match count {
         0 | 1 => 0.0,
         2 => 1.0,
-        _ => 1.0 + ((count - 1) as f64).det_log2(),
+        _ => 1.0 + ((count - 1) as f64).log2(),
     }
 }
 

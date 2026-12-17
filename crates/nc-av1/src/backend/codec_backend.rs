@@ -18,11 +18,11 @@ use super::segments::SegmentCoding;
 use super::stress::RandomSyntax;
 use super::{
     AC_Q_PER_SAMPLE_STEP, AV1_LOOP_FILTER_REACH, Alternate, Av1Backend, BlockSettings,
-    DEFAULT_PARAMS, FRAME_PARAMS, FULL_SPECTRUM_LOG2, MAX_NEAR_INDEX, MIN_BLOCK_LOG2,
+    DEFAULT_PARAMS, FRAME_IDS_PARAM, FULL_SPECTRUM_LOG2, MAX_NEAR_INDEX, MIN_BLOCK_LOG2,
     MIN_RECT_NODE_LOG2, MV_EIGHTHS_LOG2, QINDEX_MAX, QuantizerMode, SEGMENT_QP_LOG2,
-    SUPERBLOCK_LOG2, SUPERBLOCK_PARAMS, Scratch, TxMode, check_one_tile, check_stream,
-    coded_picture_size, configured_frame_ids, configured_superres, final_cost, local_warp,
-    node_trial, to_av1_mv, to_engine_mv, valid_av1_mv,
+    SEGMENT_QP_PARAM, SUPERBLOCK_LOG2, SUPERBLOCK_PARAMS, Scratch, TxMode,
+    check_quantizer_and_block, coded_picture_size, configured_frame_ids, configured_superres,
+    final_cost, local_warp, node_trial, to_av1_mv, to_engine_mv, valid_av1_mv,
 };
 use crate::backend::Av1Params;
 use crate::cdef::CdefStrengthSets;
@@ -49,7 +49,6 @@ use crate::tx_partition::TxfmContexts;
 use crate::{loopfilter, mvcoding};
 use nc_common::{BitWriter, Picture, PlaneIndex};
 use nc_dsp::{Av1TxType, CdefSource, Dsp};
-use nc_encoder::on_in_any_frame;
 use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FilterEffort, FilterWork,
@@ -129,7 +128,12 @@ impl CodecBackend for Av1Backend {
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
         &[Av1Params::SPECS, GrainParams::SPECS];
 
-    const FRAME_PARAMS: &'static [&'static str] = FRAME_PARAMS;
+    /// Every `av1.*` parameter is read per frame (`set_frame_params`) except
+    /// the stream-fixed ones below.
+    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Av1Params::SPECS];
+
+    /// Frame ids are sequence-header syntax.
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[FRAME_IDS_PARAM, SEGMENT_QP_PARAM];
 
     const SUPERBLOCK_PARAMS: &'static [&'static str] = SUPERBLOCK_PARAMS;
 
@@ -143,11 +147,7 @@ impl CodecBackend for Av1Backend {
 
     /// A frame without `delta_q_present` or segment quantizers codes every
     /// block at the frame's qindex: the engine is told so, and budgets and
-    /// learns from what was coded. With `delta_q_present` the request is
-    /// reported as asked, though `delta_q_res` rounds it (open: the engine
-    /// prices a block before its superblock's delta is final, and from its
-    /// own quantizer, not a fixed-QP key's signalled one; external audit
-    /// 2026-12-11, finding 1.9).
+    /// learns from what was coded.
     fn block_qp_offset(&mut self, requested: i16) -> i16 {
         if self.delta_q.present() || self.segments.active() {
             self.segments.assign(requested)
@@ -168,16 +168,7 @@ impl CodecBackend for Av1Backend {
     // edge; no temporal motion (`use_ref_frame_mvs` 0).
     const INTRA_REFRESH: bool = true;
 
-    /// Not with frame ids (`av1.frame_ids`, or a long-term reference, which
-    /// turns them on): a receiver that lost a frame holds another id in the
-    /// slot a sweep frame names and refuses it (§7.5 reference id check),
-    /// so the sweep could never repair it (Astra review 2026-12-11: dav1d
-    /// and ours stopped at the frame after the loss).
-    fn intra_refresh_can_start(&self) -> bool {
-        self.frame_ids.is_none()
-    }
-
-    const NODE_TRIALS: nc_encoder::Support = nc_encoder::Support::Provided;
+    const NODE_TRIALS: bool = true;
 
     /// Key frames' `PARTITION_HORZ` / `VERT` (`av1.key_rect_partitions`),
     /// on nodes of 16x16 to 64x64 inside the picture: their halves are at
@@ -277,7 +268,7 @@ impl CodecBackend for Av1Backend {
     /// (§5.9.2, `load_cdfs`) and every refreshed slot saves the frame's
     /// (§7.20): the chain's slot is one more `ref_frame_idx` entry
     /// (`obu.rs` `CONTEXT_REF`) and `refresh_frame_flags` bit.
-    const CONTEXT_CHAIN: nc_encoder::Support = nc_encoder::Support::Provided;
+    const CONTEXT_CHAIN: bool = true;
 
     // Slots are named by index, without order hints (`enable_order_hint`
     // 0, obu.rs); frame ids, when coded, are sized to cover this reach
@@ -316,17 +307,13 @@ impl CodecBackend for Av1Backend {
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = DEFAULT_PARAMS;
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
-        check_stream(config)?;
+        check_quantizer_and_block(config)?;
         let params = Av1Params::from_overrides(&config.params);
         let superres = configured_superres(&params, config)?;
-        // Sequence flags gating per-frame tools follow every frame's value.
-        let restoration_sequence =
-            on_in_any_frame(&config.params, "av1.restoration", params.restoration)
-                && superres.is_none();
+        let restoration_sequence = params.restoration >= 0.5 && superres.is_none();
         let width = superres
             .as_ref()
             .map_or(config.width, |s| downscaled_width(config.width, s.denom()));
-        check_one_tile(width, config.height)?;
         let dsp = Dsp::new();
         Ok(Self {
             lambda_scale: 1.0,
@@ -409,10 +396,7 @@ impl CodecBackend for Av1Backend {
             },
             node_trials: node_trial::NodeTrials::default(),
             last_coded: None,
-            local_warp: local_warp::WarpSignalling {
-                sequence: on_in_any_frame(&config.params, "av1.local_warp", params.local_warp),
-                frame: false,
-            },
+            local_warp: local_warp::WarpSignalling::for_stream(&params),
         })
     }
 
@@ -855,6 +839,14 @@ impl CodecBackend for Av1Backend {
             .map_or_else(nc_encoder::KeptLeaf::default, |kept| kept.leaf)
     }
 
+    /// A zero-vector luma copy that coded no luma transform tree
+    /// ([`super::KeptCoding::luma_tree`]: reuse's meaning, kept explicitly).
+    fn copied_reference(&self, block: &Block) -> bool {
+        self.kept_leaf
+            .filter(|kept| kept.at == (block.x, block.y))
+            .is_some_and(|kept| kept.leaf.zero_copy() && !kept.luma_tree)
+    }
+
     /// The AC dead zones at the planned step (`Quantizers::zero_limits`).
     fn dead_zones(&self) -> Option<[f32; 2]> {
         Some([PlaneIndex::Y, PlaneIndex::U].map(|plane| self.zero_limits(plane).ac))
@@ -1094,24 +1086,26 @@ impl CodecBackend for Av1Backend {
         self.loop_filter = self.frame_loop_filter();
         self.tx_mode = self.frame_tx_mode();
         self.grids.txfm.start_frame();
-        if self.kind == FrameKind::Key || self.past_independent() {
-            // `init_coeff_cdfs()` / `init_non_coeff_cdfs()` (§5.9.2).
-            *self.cdfs = CdfContext::new(
-                coeff_cdf_q_ctx(self.frame_q_idx),
-                nc_dsp::Av1DenseLevels::for_dsp(&self.dsp),
-            );
-        } else {
-            // `load_cdfs(ref_frame_idx[primary_ref_frame])` (§5.9.2): the
-            // context chain's slot, else the primary reference's.
-            let slot = plan
-                .references
-                .context
-                .load
-                .map_or(plan.references.reference.slot, |link| link.slot);
-            let saved = self.slot_cdfs[slot]
-                .as_deref()
-                .expect("inter frames follow a key frame");
-            self.cdfs.as_mut().clone_from(saved);
+        match self.kind {
+            FrameKind::Key => {
+                *self.cdfs = CdfContext::new(
+                    coeff_cdf_q_ctx(self.frame_q_idx),
+                    nc_dsp::Av1DenseLevels::for_dsp(&self.dsp),
+                );
+            }
+            FrameKind::Inter => {
+                // `load_cdfs(ref_frame_idx[primary_ref_frame])` (§5.9.2): the
+                // context chain's slot, else the primary reference's.
+                let slot = plan
+                    .references
+                    .context
+                    .load
+                    .map_or(plan.references.reference.slot, |link| link.slot);
+                let saved = self.slot_cdfs[slot]
+                    .as_deref()
+                    .expect("inter frames follow a key frame");
+                self.cdfs.as_mut().clone_from(saved);
+            }
         }
         self.cdef_frame = self.cdef_frame_choice(plan.index, previous_was_key);
         self.grids.cdef_slots.fill(None);
@@ -1343,7 +1337,6 @@ impl CodecBackend for Av1Backend {
             loop_filter: self.loop_filter,
             tx_mode_select: self.tx_mode == TxMode::Select,
             disable_cdf_update: !self.adapts_cdfs(),
-            past_independent: self.past_independent(),
             warped_motion: self.local_warp.sequence.then_some(self.local_warp.frame),
             reference_select: self.frame_reference_select(),
             filter_switchable: self.switchable_filters.is_some(),

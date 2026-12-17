@@ -318,13 +318,12 @@ encoder tells a controller the configuration, each input's time, each
 picture's kind, references, measured complexity and room, and each coding's
 bits; the controller answers a step (and optionally a block map, a drop, a
 re-code, the temporal structure). The encoder calls no controller any other
-way. The built-in implementation is the default controller
-(`rate_control/default_controller.rs`, the level engine `LevelEngine` in
-`rate_control.rs` with its budgets, key loan, re-code rule and block terms;
-one engine per spatial layer within a combined buffer on SVC streams;
-`rate.controller` 0, 4 an alias); `Encoder::set_rate_controller` installs the
-caller's own. The fixed-share, one-pass RTC and packet-forecast controllers
-(selectors 1, 2 and 5), which no preset used, were removed on 2026-12-11.
+way. `rate.controller` picks the built-in implementation: 0 (default; 4 is
+an alias) the default controller (`rate_control/default_controller.rs`, the
+level engine `LevelEngine` in `rate_control.rs` with its budgets, key loan,
+re-code rule and block terms; one engine per spatial layer within a combined
+buffer on SVC streams), 1 the fixed-share reference, 2 a one-pass RTC
+controller; `Encoder::set_rate_controller` installs the caller's own.
 
 The encoder's duties around any controller: mapping steps onto the codec's
 quantizers and re-coding at a coarser one when asked, the strict buffer's

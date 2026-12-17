@@ -1011,7 +1011,6 @@ impl<S: Clone + PartialEq> Trellis<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_common::detmath::DetMath;
 
     /// A toy codec: each level costs `1 + level` bits after a nonzero level
     /// and `2 + level` after a zero (the state is "previous level was
@@ -1052,7 +1051,7 @@ mod tests {
     }
 
     fn squared(original: f32) -> impl Fn(u32) -> f32 {
-        move |level| (original - level as f32).det_powi(2)
+        move |level| (original - level as f32).powi(2)
     }
 
     /// Cost of one level choice, priced as the bitstream would code it.

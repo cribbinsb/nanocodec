@@ -50,7 +50,6 @@ use crate::in_frame_rate::InFrameRate;
 use crate::partition::Block;
 use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
 use crate::rate_control::api::RealisedLeaf;
-use nc_common::detmath::DetMath;
 
 /// Steering's state of the picture a plugged controller is coding.
 #[derive(Debug, Default, Clone, Copy)]
@@ -159,7 +158,7 @@ impl<B: CodecBackend> Encoder<B> {
             weight: aq.block_weight(node),
             step_ratio,
             area: node.area() as u32,
-            qp_offset: QP_UNITS_PER_OCTAVE * step_ratio.det_log2(),
+            qp_offset: QP_UNITS_PER_OCTAVE * step_ratio.log2(),
         })
     }
 

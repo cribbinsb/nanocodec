@@ -19,10 +19,6 @@
 //!
 //! The faint edge is also judged against the early skip test alone, which
 //! leaves it behind at leaf QPs (a known defect of the early test, kept red).
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, StreamSignal, preset_params};
 use nc_h264::H264Backend;

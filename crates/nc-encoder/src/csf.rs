@@ -14,7 +14,6 @@
 //! keeps weight 1, so the block mean is priced as before.
 
 use crate::trellis::Candidates;
-use nc_common::detmath::DetMath;
 
 /// Scan positions with their own weight: a 32x32 block's, the most any codec
 /// codes (64-point transforms code only their low 32x32 quarter). Later
@@ -40,9 +39,9 @@ pub fn csf_weight(tilt: f32, scan_index: usize) -> f32 {
     if tilt <= 0.0 || scan_index == 0 {
         return 1.0;
     }
-    let ln_pos = (scan_index.min(MAX_SCAN_POSITIONS - 1) as f64).det_ln();
+    let ln_pos = (scan_index.min(MAX_SCAN_POSITIONS - 1) as f64).ln();
     ((PIVOT_LN_POSITION - ln_pos) * SLOPE * f64::from(tilt))
-        .det_exp()
+        .exp()
         .clamp(MIN_WEIGHT, MAX_WEIGHT) as f32
 }
 

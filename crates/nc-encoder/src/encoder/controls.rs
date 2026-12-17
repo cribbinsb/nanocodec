@@ -5,6 +5,7 @@
 use super::Encoder;
 use super::plugged_stats::{Loan, PluggedStats};
 use super::spatial_encode::SpatialSession;
+use crate::aq::{BlockAq, heuristic_offset_step};
 use crate::backend::CodecBackend;
 use crate::config::EncoderConfig;
 use crate::context_chain::ContextChain;
@@ -16,14 +17,13 @@ use crate::labels::{FrameLabels, LabelConfig, Labeller};
 use crate::params::{LayerParams, PersistParams, RateParams};
 use crate::partition::Block;
 use crate::partition_plan::Partition;
-use crate::rate_control::api::{
-    KeyRequest, RateControl, ReceiverReport, selects_default_controller,
-};
+use crate::rate_control::api::{ControllerKind, KeyRequest, RateControl, ReceiverReport};
 use crate::rate_control::block_terms::propagation::Propagation;
 use crate::rate_control::block_terms::reuse::ReuseRefine;
 use crate::rate_control::default_controller::spatial::DefaultSpatialController;
 use crate::rate_control::default_controller::{
-    DefaultController, DefaultPropagation, DefaultReuse, Layer, forced_allocation,
+    DefaultConcentration, DefaultController, DefaultPropagation, DefaultReuse, Layer, VarianceAq,
+    forced_allocation,
 };
 use crate::rate_control::{
     ForcedQuantizer, LevelEngine, MispredictionSummary, RateControlConfig, RateControlError,
@@ -157,20 +157,29 @@ impl<B: CodecBackend> Encoder<B> {
     /// # Errors
     /// Rejects invalid targets, buffers or actual codec quantizer bounds.
     pub fn set_rate_control(&mut self, config: RateControlConfig) -> Result<(), RateControlError> {
+        self.check_quantizer_bounds(&config)?;
         // The parameters are parsed once here and lent to whatever is built.
         let rate_params = RateParams::from_overrides(&self.config.params);
-        Self::check_not_constant_qp(&rate_params)?;
-        self.check_quantizer_bounds(&config)?;
-        if !selects_default_controller(rate_params.controller) {
-            return Err(RateControlError(super::construct::CONTROLLER_REFUSAL));
-        }
+        let kind = ControllerKind::from_param(rate_params.controller).ok_or(RateControlError(
+            "rate.controller names no rate controller this build registers",
+        ))?;
         validate_config(config, &self.backend.rate_model())?;
-        // A controller in force (built here, or installed by
-        // `set_rate_controller`) takes the update.
+        // A controller in force (selected, or installed by
+        // `set_rate_controller`) takes the update, whatever the selector
+        // says: the selector only picks the controller to build.
         let control = if self.plugged.is_some() {
             None
+        } else if matches!(
+            kind,
+            ControllerKind::DefaultController | ControllerKind::PortRtc
+        ) {
+            // The one construction special case (`ControllerKind::build`):
+            // the default controller's calibration is its engine's.
+            Some(self.default_controller(config, &rate_params, kind == ControllerKind::PortRtc)?)
         } else {
-            Some(self.default_controller(config, &rate_params)?)
+            // The preset's rung is found by parsing every preset file
+            // (`preset_speed`): only a controller tuned by it pays for it.
+            kind.build(&self.controller_tuning())
         };
         let refine_tools = RefineTools::of(&rate_params);
         let stats = PluggedStats::of(&rate_params, self.config.quantizer);
@@ -194,30 +203,16 @@ impl<B: CodecBackend> Encoder<B> {
         control: Box<dyn RateControl>,
         config: RateControlConfig,
     ) -> Result<(), RateControlError> {
-        let rate_params = RateParams::from_overrides(&self.config.params);
-        Self::check_not_constant_qp(&rate_params)?;
         self.check_quantizer_bounds(&config)?;
         validate_config(config, &self.backend.rate_model())?;
         self.plugged = None;
+        let rate_params = RateParams::from_overrides(&self.config.params);
         let refine_tools = RefineTools::of(&rate_params);
         let stats = PluggedStats::of(&rate_params, self.config.quantizer);
         self.set_plugged_rate_control(Some((control, refine_tools, stats)), config);
         self.note_plugged_spatial_config(config);
         self.info.set_rate(Some(config));
         self.send_encoder_info();
-        Ok(())
-    }
-
-    /// Refuse rate control on a constant-QP stream (`rate.constant_qp`,
-    /// `constant_qp.rs`): its switch turned the block-offset terms off for a
-    /// fixed quantizer, while a controller would vary the quantizer every
-    /// frame (accepted, and both half-applied, until 2026-12-11).
-    fn check_not_constant_qp(rate_params: &RateParams) -> Result<(), RateControlError> {
-        if rate_params.constant_qp >= 0.5 {
-            return Err(RateControlError(
-                "rate.constant_qp codes every picture at the fixed quantizer: not with rate control",
-            ));
-        }
         Ok(())
     }
 
@@ -314,10 +309,16 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         config: RateControlConfig,
         rate_params: &RateParams,
+        experimental: bool,
     ) -> Result<Box<dyn RateControl>, RateControlError> {
         let steered = self.in_frame.is_some();
         self.check_structure_force(rate_params)?;
         if self.spatial.is_some() {
+            if experimental {
+                return Err(RateControlError(
+                    "rate.controller=5 supports only one spatial layer",
+                ));
+            }
             let (controllers, setup) = self.new_spatial_layer_controllers(config, rate_params)?;
             let layers = controllers
                 .into_iter()
@@ -329,7 +330,10 @@ impl<B: CodecBackend> Encoder<B> {
             return Ok(Box::new(port));
         }
         let controller = self.new_layer_rate_controller(config, rate_params)?;
-        let layer = self.default_layer(controller, rate_params);
+        let mut layer = self.default_layer(controller, rate_params);
+        if experimental {
+            layer.enable_rtc_policy(&self.config, self.structure.is_adaptive());
+        }
         let port = DefaultController::new(layer)
             .with_steering(steered)
             .with_structure_choice(rate_params)?;
@@ -341,14 +345,19 @@ impl<B: CodecBackend> Encoder<B> {
     fn default_layer(&self, controller: LevelEngine, rate_params: &RateParams) -> Layer {
         let persist = PersistParams::from_overrides(&self.config.params);
         let layers = LayerParams::from_overrides(&self.config.params);
-        let planner = Self::default_block_planner(&persist, &layers);
-        Layer::new(controller)
+        let planner = Self::default_block_planner(rate_params, &persist, &layers);
+        Layer::new(controller, VarianceAq::of(rate_params))
             .with_reuse(
                 self.default_reuse(rate_params, &persist),
                 self.default_reuse_quantizers(),
             )
             .with_first_key(planner)
             .with_propagation(Self::default_propagation(rate_params, &layers))
+            .with_concentration(
+                planner
+                    .then(|| self.default_concentration(rate_params))
+                    .flatten(),
+            )
     }
 
     /// Restore fixed-QP operation and its configured keyframe quality boost:
@@ -655,14 +664,34 @@ impl<B: CodecBackend> Encoder<B> {
         ))
     }
 
+    /// The legacy port's base-MC concentration and key AQ, where the legacy
+    /// encoder would plan them (through its block planner; base-MC on its
+    /// tool-cadence base pictures, `decision.base_period`), on a stream
+    /// with the legacy block planner.
+    fn default_concentration(&self, rate_params: &RateParams) -> Option<DefaultConcentration> {
+        let (_, qp_offsets) = self.backend.block_qp_grid();
+        let max_offset = rate_params.aq_max_offset;
+        let grid = (
+            f64::from(max_offset),
+            heuristic_offset_step(max_offset, qp_offsets),
+        );
+        let base_period = (self.decision_params.base_period.round() as u64).max(1);
+        let strengths = (
+            f64::from(rate_params.base_mc_aq_qp),
+            f64::from(rate_params.key_aq_qp),
+        );
+        DefaultConcentration::new(strengths, grid, base_period)
+    }
+
     /// Whether the legacy encoder builds a block planner for this stream's
     /// settings (`construct.rs`): its first-key refinement goes through it,
     /// so the port refines only where it would.
-    ///
-    /// Variance AQ is left out: it acts at fixed QP only, so under rate
-    /// control it builds nothing (review 2026-12-11).
-    fn default_block_planner(persist: &PersistParams, layers: &LayerParams) -> bool {
-        B::SUPPORTS_BLOCK_QP && (persist.reuse >= 0.5 || Propagation::new(layers).is_some())
+    fn default_block_planner(
+        rate_params: &RateParams,
+        persist: &PersistParams,
+        layers: &LayerParams,
+    ) -> bool {
+        B::SUPPORTS_BLOCK_QP && BlockAq::planned(rate_params, persist, layers)
     }
 
     /// The quantizers the legacy port's reuse level is read from: the

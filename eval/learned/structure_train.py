@@ -50,12 +50,6 @@ LABEL_CLIP = 15.0
 FILL_MISSING = False
 
 
-
-def names_block(text: str) -> list[str]:
-    """structure_features::NAMES, in order (the file holds other `sf_*` names too)."""
-    block = text[text.index("pub(super) const NAMES"):]
-    return re.findall(r'"(sf_[a-z0-9_]+)"', block[:block.index("];")])
-
 def load(labels: list[Path], features: Path) -> tuple[pd.DataFrame, list[str], list[str]]:
     # "null" is an option name (the same-action twin), not a missing value.
     lab = pd.concat([pd.read_csv(p, keep_default_na=False, na_values=[""]) for p in labels],
@@ -64,7 +58,7 @@ def load(labels: list[Path], features: Path) -> tuple[pd.DataFrame, list[str], l
     feats = feats[(feats["boundary"] == 1) & (feats["identical"] == 1)]
     # The encoder's input order (structure_features::NAMES): a logged input it no longer
     # reads is left out, one it reads but the log lacks is an error.
-    inputs = names_block(NAMES_SOURCE.read_text())
+    inputs = re.findall(r'"(sf_[a-z0-9_]+)"', NAMES_SOURCE.read_text())
     index = ["clip", "class", "source_family", "rung", "t"]
     # Per option its score at the labels' k and its two parts, each clipped: single-point
     # labels extrapolate the anchor's curve and can blow up (vc1k darklight: Fd2 +766), and a

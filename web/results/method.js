@@ -2,7 +2,7 @@
 // (procedure commits, phase, series, clip counts, zero lines, envelope drops, refused timing
 // windows, patches, exceptions, binaries). Data: data/bp3.json (tools/bench/preview.py).
 import { el, fail, loadData, table } from './common.js';
-import { SHORT, banner, chosenMachine, machinePicker, reportsVersion, sampleSize, statement, viewTitle, viewsOn, zeroName } from './bp3.js';
+import { SHORT, allChoices, banner, chosenMachine, machinePicker, reportsVersion, statement, viewTitle, viewsOn, zeroName } from './bp3.js';
 
 const SHA_SHOWN = 16;
 
@@ -19,7 +19,7 @@ function section(data, view) {
     ['nanocodec build', view.build.nanocodec ? `commit ${view.build.nanocodec.commit} (${view.build.nanocodec.date || 'date not recorded'}); ${view.build.nanocodec.version}; ${view.build.nanocodec.build}; SHA-256 ${view.build.nanocodec.sha256.slice(0, SHA_SHOWN)}` : el('strong', { class: 'not-recorded' }, 'not recorded')],
     ...view.build.references.map((r) => [`${r.name} build`, r.version ? `${r.version} (${r.commit}); LTO: ${r.lto}; PGO: ${r.pgo}` : el('strong', { class: 'not-recorded' }, 'not recorded')]),
     ['Build record', el('code', {}, view.build.record)],
-    ['Common set', `${sampleSize(view)} out of ${view.view_clips} eligible windows`],
+    ['Clips', `${view.view_clips} in the view; ${view.common_clips} in the common set`],
     ['Zero line', data.metrics.map((m) => `${SHORT[m]}: ${zeroName(view, m)}`).join('; ')],
     ['Monotone envelope', view.envelope ? `on; ${dropped} points dropped over all families and metrics` : 'off'],
     ['Speed', view.speed_provisional ? 'provisional (a timing check failed)' : 'every timing check passed for the times used'],
@@ -53,7 +53,7 @@ async function main() {
       root.replaceChildren(...(views.length ? views.map((v) => section(data, v)) : [el('p', { class: 'note' }, 'No report found on this machine yet.')]));
     };
     const machine = chosenMachine(data.machines, data.views);
-    machinePicker(data.machines, machine, show, data.views);
+    machinePicker(data.machines, machine, show, allChoices(data));
     show(machine);
   } catch (error) {
     fail(root, error);

@@ -37,10 +37,10 @@ vp9.inter_intra_dc_only = 2
 # ceiling (rate.period_ceiling 1) and unified second reference
 # (structure.unified 1; T1 only via SECOND_REFERENCE_WITH_LAYERS), plus the
 # engine's inherited cadence depth (structure.inherited_depth 1) with its
-# companion level-priced still refinement (then persist.reuse_level_price 1;
-# the reuse term is off since 2026-12-11):
+# companion level-priced still refinement (persist.reuse_level_price 1):
 # 11-clip [8] BD-J L2T1 720p +23.0% -> +21.7% [+23.8% -> +21.6%], 360p +1.3%
 # -> -0.2%; L2T1_KEY 720p +3.9% -> +2.5% [+4.1% -> +2.4%], 360p +1.0% -> +0.2%.
+persist.reuse_level_price = 1
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
@@ -56,6 +56,11 @@ vp9.exact_ranking = 0
 # became live when VP9 gained its skip vector (NEARESTMV, 2026-11-20);
 # pinned off, as before, until screened on this rung.
 decision.skip_no_refine_lambdas = 0
+# The reuse term's key offsets unless the buffer bounds the key became the
+# engine default (2026-11-21, docs/handoff/rate-control.md "Reuse offsets on
+# keys"): not screened for SVC; AV1 L3 Medium's starved-key recovery
+# (static_recovery) fell 0.2 dB outside its bound with it.
+persist.reuse_keys = 1
 
 # The Default's zero-trial split selector (planner.split_selector) stays off
 # here (docs/handoff/planner-selector.md).

@@ -2,7 +2,6 @@
 //! engine.
 
 use super::*;
-use nc_common::detmath::DetMath;
 
 /// The learned size model's level solve returns, of
 /// the two table steps whose forecasts bracket the budget (the finest that
@@ -14,14 +13,14 @@ use nc_common::detmath::DetMath;
 fn learned_level_step_fits_the_budget_over_the_whole_table() {
     let mut r = learned_controller(&[]);
     // A planning table running past the fitted range (ends near 570).
-    r.steps = (0..=80).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect();
+    r.steps = (0..=80).map(|q| 2f64.powf(f64::from(q) / 6.)).collect();
     r.settings.max = 80;
     let model = r.learned.clone();
     // Each forecast with its margin (cold: the model has learnt nothing).
-    let total = |q: u32| model.bits(0, r.sample_step(q)) * model.margin(0).det_exp();
+    let total = |q: u32| model.bits(0, r.sample_step(q)) * model.margin(0).exp();
     let mut past_the_range = false;
     for budget in [2., 200., 2_000., 20_000., 200_000.] {
-        let (step, _) = r.learned_level_step(budget, 0., LayerPosition::FLAT, 1, 1.);
+        let step = r.learned_level_step(budget, 0., LayerPosition::FLAT, 1, 1.);
         let q = r.quantizer_for(step);
         if total(q) <= budget {
             // The finest that fits, kept where the one finer is further off.
@@ -80,8 +79,8 @@ fn the_learned_model_learns_the_signalled_step() {
     // Lambda headroom: past the signalled step the forecast falls at the
     // codec's elasticity (AV1 0.64), not the network's step response.
     let at_signalled = model.bits(role, signalled);
-    assert!((at_signalled / forecast - 2_f64.det_powf(0.64)).abs() < 1e-3);
-    assert!((model.bits(role, 2. * planned) / forecast - 2_f64.det_powf(-0.64)).abs() < 1e-3);
+    assert!((at_signalled / forecast - 2_f64.powf(0.64)).abs() < 1e-3);
+    assert!((model.bits(role, 2. * planned) / forecast - 2_f64.powf(-0.64)).abs() < 1e-3);
 }
 
 /// Of a picture the encoder re-coded under its tighter hard room, the
@@ -266,7 +265,7 @@ fn a_steered_first_key_retries_on_the_key_model_or_the_slope_rule() {
     // The last quantizer inside the key fit's step range (ln step 5.10):
     // every coarser candidate reads the range's edge.
     let top = (planned..r.settings.max)
-        .take_while(|&q| r.sample_step(q).det_ln() < 5.09)
+        .take_while(|&q| r.sample_step(q).ln() < 5.09)
         .last()
         .expect("a quantizer inside the key fit's step range");
     r.current = top;
@@ -321,7 +320,7 @@ fn a_fine_map_in_headroom_retries_from_its_coded_step_and_lambda() {
     let model = r.learned.clone();
     let base = r.sample_step(r.current);
     let ceiling = model.signalled_step(base);
-    let (effective, lambda_scale) = (ceiling * 0.65, (base / ceiling).det_powi(2));
+    let (effective, lambda_scale) = (ceiling * 0.65, (base / ceiling).powi(2));
     let trial = model.bits_coded(PICTURE, effective, base / ceiling);
     let fit = fitted(&r, bits, goal, trial, 0.65);
     let as_headroom = model.bits(PICTURE, base * 0.65);
@@ -378,7 +377,7 @@ fn a_credited_plan_never_forecasts_past_its_room() {
         r.strict_occupancy = fill * r.settings.capacity;
         plan_inter(&mut r, 40, &FACTS);
         let room = r.recode_room();
-        let planned = r.predicted_bits(r.current) * r.learned_margin().det_exp();
+        let planned = r.predicted_bits(r.current) * r.learned_margin().exp();
         assert!(
             r.current == r.settings.max || planned <= room,
             "fill {fill}: forecast {planned:.0} over room {room:.0} at q {}",
@@ -442,7 +441,7 @@ fn the_first_inter_coding_fits_the_smaller_of_the_two_rooms() {
         };
         let mut free = engine();
         let q_free = free.select(false, 2, HINT, LayerPosition::FLAT, &share);
-        let margin = free.learned_margin.det_exp();
+        let margin = free.learned_margin.exp();
         let forecast = free.predicted_bits(q_free) * margin;
         let room = free.recode_room();
         assert!(forecast <= room, "{case}: the controller's own fit");

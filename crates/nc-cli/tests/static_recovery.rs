@@ -21,10 +21,6 @@
 //! 41.3 / 42.5 (HEVC Fast 39.6 / 41.5), VP9 41.4 / 43.8 (VP9 Fast 40.4 /
 //! 44.2, 32.3 before), VVC 41.1 / 42.3 (VVC Fast 40.9 / 41.6), AV2 41.1 /
 //! 43.5 (AV2 Fast 42.8, 40.2 before).
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,

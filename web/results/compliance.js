@@ -1,10 +1,10 @@
 // Rate control (compliance.html): for one dataset at a time on the chosen timing machine, how
 // every encoder's CBR streams use the shared 1 s buffer, from the report's one external bucket
 // replay (procedure section 8): a strip chart of each family's peak fullness, the figures as a
-// table, and the exclusion check of each family that lost windows (section 9).
+// table, and the exclusion check of each family that lost clips (section 9).
 // Data: data/bp3.json (tools/bench/preview.py).
 import { control, el, fail, loadData, pct, segmented, table } from './common.js';
-import { banner, chosenMachine, datasetFor, machineFor, machinePicker, machinesOf, reportsVersion, statement, viewTitle, viewsOn } from './bp3.js';
+import { banner, chosenMachine, datasetChoices, machineFor, machinePicker, reportsVersion, statement, viewTitle, viewsOn } from './bp3.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const DATASET_PARAM = 'set';
@@ -108,15 +108,15 @@ function section(data, view) {
         { label: 'First key, median (s of own rate)', num: true, cell: (r) => (r.c.first_key_seconds ? r.c.first_key_seconds.median.toFixed(2) : '–') },
         { label: 'Rate over target', num: true, cell: (r) => ratio(r.c.mean_rate_over_target) },
       ], rows, cls)),
-    el('h3', {}, 'Exclusion check: the families that lost windows'),
-    el('p', { class: 'note' }, 'For each family with a malformed curve on some clip: its rate over target on the excluded and retained windows, and our BD-J on those windows (as the report prints it). The Clips page lists which clips.'),
+    el('h3', {}, 'Exclusion check: the families that lost clips'),
+    el('p', { class: 'note' }, 'For each family with a malformed curve on some clip: its rate over target on the lost and on the kept clips, and our BD-J on those clips (as the report prints it). The Clips page lists which clips.'),
     table([
       name,
-      { label: 'Lost windows', num: true, cell: (r) => String(r.x.missing_clips) },
+      { label: 'Lost clips', num: true, cell: (r) => String(r.x.missing_clips) },
       { label: 'Rate over target, lost', num: true, cell: (r) => ratio(r.x.rate_over_target_missing) },
       { label: 'Rate over target, kept', num: true, cell: (r) => ratio(r.x.rate_over_target_kept) },
-      { label: 'Our BD-J on the lost windows', num: true, cell: (r) => pct(r.x.ours_bd_j_on_missing, 2) },
-      { label: 'Our BD-J on the kept windows', num: true, cell: (r) => pct(r.x.ours_bd_j_on_kept, 2) },
+      { label: 'Our BD-J on the lost clips', num: true, cell: (r) => pct(r.x.ours_bd_j_on_missing, 2) },
+      { label: 'Our BD-J on the kept clips', num: true, cell: (r) => pct(r.x.ours_bd_j_on_kept, 2) },
     ], rows.filter((r) => r.x && r.x.missing_clips), cls));
 }
 
@@ -125,34 +125,33 @@ async function main() {
   try {
     const data = await loadData('bp3');
     reportsVersion(data);
-    const datasets = Object.keys(data.datasets).filter((d) => machinesOf(data, d).length);
+    const datasets = Object.keys(data.datasets).filter((d) => datasetChoices(data, d).ready.length);
     if (!datasets.includes(state.dataset)) [state.dataset] = datasets;
     let machine = machineFor(data, state.dataset, chosenMachine(data.machines, data.views));
-    // Both selectors always list everything; picking a dataset the machine lacks moves the
-    // machine, picking a machine the dataset lacks moves the dataset.
+    // The machine selector lists the chosen dataset's machines.
+    const picker = () => machinePicker(data.machines, machine, (m) => { machine = m; show(); }, datasetChoices(data, state.dataset));
     const show = () => {
-      root.querySelector('.controls').replaceChildren(
-        control('Dataset', segmented('Dataset', datasets.map((value) => ({ value, label: data.datasets[value].name })),
-          state.dataset, (v) => {
-            state.dataset = v;
-            machine = machineFor(data, v, machine);
-            show();
-          })),
-        control('Bucket drained', segmented('Bucket drained', Object.entries(MEASURES).map(([value, label]) => ({ value, label })),
-          state.measure, (v) => { state.measure = v; show(); })));
-      machinePicker(data.machines, machine, (m) => {
-        machine = m;
-        state.dataset = datasetFor(data, state.dataset, m) || state.dataset;
-        show();
-      }, data.views);
-      const url = new URL(location.href);
-      url.searchParams.set(DATASET_PARAM, state.dataset);
-      history.replaceState(null, '', url);
       banner(data, machine);
-      const view = viewsOn(data, machine).find((v) => v.dataset === state.dataset);
+      const views = viewsOn(data, machine);
+      const view = views.find((v) => v.dataset === state.dataset) || views[0];
       root.querySelector('.view').replaceChildren(view ? section(data, view)
         : el('p', { class: 'note' }, 'No report found on this machine yet.'));
     };
+    const controls = root.querySelector('.controls');
+    controls.append(
+      control('Dataset', segmented('Dataset', datasets.map((value) => ({ value, label: data.datasets[value].name })),
+        state.dataset, (v) => {
+          state.dataset = v;
+          machine = machineFor(data, v, machine);
+          picker();
+          const url = new URL(location.href);
+          url.searchParams.set(DATASET_PARAM, v);
+          history.replaceState(null, '', url);
+          show();
+        })),
+      control('Bucket drained', segmented('Bucket drained', Object.entries(MEASURES).map(([value, label]) => ({ value, label })),
+        state.measure, (v) => { state.measure = v; show(); })));
+    picker();
     show();
   } catch (error) {
     fail(root, error);

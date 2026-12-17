@@ -72,11 +72,7 @@ mod tests {
 
     #[test]
     fn switch_flattens_every_quantizer_term() {
-        let mut config = config(&[
-            ("rate.aq_strength", 1.0),
-            ("persist.reuse", 1.0),
-            ("rate.constant_qp", 1.0),
-        ]);
+        let mut config = config(&[("rate.aq_strength", 1.0), ("rate.constant_qp", 1.0)]);
         apply(&mut config);
         let rate = RateParams::from_overrides(&config.params);
         let persist = PersistParams::from_overrides(&config.params);

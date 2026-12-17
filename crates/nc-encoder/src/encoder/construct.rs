@@ -37,7 +37,6 @@ use crate::psy_rd::{PsyParams, SourceEnergies};
 use crate::qp_cadence::{QpCadence, cadence_grid_refusal};
 use crate::quality_cap::max_quality_step;
 use crate::random_decisions::{DebugRng, RandomDecisions};
-use crate::rate_control::api::selects_default_controller;
 use crate::rate_control::block_terms::reuse::ReuseRefine;
 use crate::rate_control::rate_cadence;
 use crate::references::ReferencePool;
@@ -57,7 +56,6 @@ use crate::timeline::{FrameTime, Timeline};
 use nc_analysis::Analyzer;
 use nc_analysis::link::MAX_REFERENCE_SLOTS;
 use nc_common::Picture;
-use nc_common::detmath::DetMath;
 use nc_dsp::Dsp;
 
 impl<B: CodecBackend> Encoder<B> {
@@ -71,17 +69,20 @@ impl<B: CodecBackend> Encoder<B> {
         let caller_temporal_layers = config.temporal_layers;
         fixed_layers_for_refresh(&mut config);
         let caller_params = config.params.clone();
-        let layered = config.params.layered_over(&backend_defaults::<B>(&config));
-        // Both rate profiles are checked before the rate mode drops the
-        // other's `fixed_qp.*` settings, so a bad one is refused in every mode.
-        validate_params::<B>(config.codec, &layered)?;
-        config.params = rate_mode_settings(&layered);
+        config.params =
+            rate_mode_settings(&config.params.layered_over(&backend_defaults::<B>(&config)));
         crate::constant_qp::apply(&mut config);
         config.temporal_layers = configured_temporal_layers(&config);
         config.signal.timing = signalled_timing(&config);
         let info = EncoderInfo::new(&config, &caller_params);
         validate_stream(&config)?;
-        let (effort_overlay, light_overlay) = validated_profile::<B>(config.codec, &config.params)?;
+        let (effort_overlay, light_overlay) = validated_params::<B>(&config.params)?;
+        crate::capability::check(
+            config.codec,
+            &config.params,
+            &crate::capability::needs::<B>(),
+            crate::capability::engine_default,
+        )?;
         let planner_params = PlannerParams::from_overrides(&config.params);
         let psy_params = PsyParams::from_overrides(&config.params);
         let decision_params = DecisionParams::from_overrides(&config.params);
@@ -147,8 +148,6 @@ impl<B: CodecBackend> Encoder<B> {
                 .flatten();
             let layer_params = LayerParams::from_overrides(&config.params);
             let layer = LayerState {
-                previous_skip_share: None,
-                last_relative_quantizer: None,
                 width,
                 height,
                 coded_width,
@@ -164,7 +163,9 @@ impl<B: CodecBackend> Encoder<B> {
                 reuse,
                 reuse_last_frame: None,
                 coded_blocks: Vec::new(),
+                key_aq_qp: f64::from(rate_params.key_aq_qp),
                 prekey_quiet: f64::from(rate_params.prekey_quiet),
+                last_camera_motion: 0.,
                 ladder: layer_params.fixed_ladder(config.temporal_layers),
                 rate_control_ladder: layer_params
                     .rate_control_ladder(config.temporal_layers, structure.is_adaptive()),
@@ -211,6 +212,7 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             StopRule::Never
         };
+        let recode_replay = rate_params.recode_replay >= 0.5;
         let replay_max_octaves = f64::from(rate_params.recode_replay_max_octaves);
         let replay_record_room = f64::from(rate_params.recode_replay_record_room);
         // Steered frames need block QP syntax; random decisions choose
@@ -232,6 +234,7 @@ impl<B: CodecBackend> Encoder<B> {
             recode_identity,
             coded_luma_mse: None,
             replay_identity,
+            recode_replay,
             replay_max_octaves,
             replay_record_room,
             replay: DecisionReplay::default(),
@@ -315,6 +318,8 @@ impl<B: CodecBackend> Encoder<B> {
             light_overlay,
             frame_light: None,
             filter_params,
+            previous_skip_share: None,
+            last_relative_quantizer: None,
             threshold_control,
             motion_shifts,
             random,
@@ -437,10 +442,6 @@ const STRUCTURE_PARAMS: [&str; 2] = [LAYER_COUNT_PARAM, "layers.adaptive"];
 /// screened apart (2026-11-24: AV1 and VP9 fast code fixed QP at period 8, base
 /// boost 4 and no start-up cadence while their rate control keeps its pins).
 pub(super) const FIXED_QP_PREFIX: &str = "fixed_qp.";
-/// Why a `rate.controller` value other than the built-in controller's is
-/// refused (`rate_control::api::selects_default_controller`).
-pub(super) const CONTROLLER_REFUSAL: &str = "rate.controller: 0 (or its alias 4), the default \
-    controller; 1, 2 and 5 (fixed-share, one-pass RTC, packet forecast) were removed";
 
 /// `params` for the stream's rate mode: the `fixed_qp.` settings over the rest
 /// under the fixed-QP profile, and dropped otherwise.
@@ -659,15 +660,13 @@ pub(super) fn context_chain<B: CodecBackend>(
     layers: &LayerParams,
 ) -> Option<ContextChain> {
     let slot = long_term_slot(config.temporal_layers) + 1;
-    (B::CONTEXT_CHAIN.provided() && config.temporal_layers > 1 && slot < MAX_REFERENCE_SLOTS).then(
-        || {
-            ContextChain::new(
-                slot,
-                layers.context_chain.round() as u64,
-                reference_reach(config),
-            )
-        },
-    )
+    (B::CONTEXT_CHAIN && config.temporal_layers > 1 && slot < MAX_REFERENCE_SLOTS).then(|| {
+        ContextChain::new(
+            slot,
+            layers.context_chain.round() as u64,
+            reference_reach(config),
+        )
+    })
 }
 
 /// Intra refresh asked for at creation (`refresh.period`) beside temporal
@@ -696,54 +695,39 @@ pub(super) fn temporal_structure(config: &EncoderConfig) -> TemporalStructure {
     }
 }
 
-/// Check every setting in `params` (role settings `nonbase.*`, `key.*`,
-/// `light.*` too) for `codec` against the engine's and `B`'s registries,
-/// the cadence grid, the controller selector and `B`'s tool families,
-/// exactly as [`Encoder::new`] does: front ends use it to report a bad
-/// setting before encoding. Both rate profiles are checked, the plain one
-/// and the fixed-QP one (`fixed_qp.*` over it), whichever the stream codes.
+/// Check every setting in `params` (non-base `nonbase.*` settings too)
+/// against the engine's and `B`'s registries, exactly as [`Encoder::new`]
+/// does: front ends use it to report a bad setting before encoding.
 ///
 /// # Errors
 ///
-/// The first refused setting: [`ConfigError::Param`] for an unknown or
-/// out-of-range one, [`ConfigError::Unsupported`] for an off-grid cadence
-/// or an unknown controller, [`ConfigError::UnsupportedHook`] for a feature
-/// the codec lacks.
-pub fn validate_params<B: CodecBackend>(
-    codec: Codec,
-    params: &ParamOverrides,
-) -> Result<(), ConfigError> {
-    let (fixed_qp_only, plain) = params.split_prefix(FIXED_QP_PREFIX);
-    validated_profile::<B>(codec, &plain.overlaid_with(&fixed_qp_only))?;
-    validated_profile::<B>(codec, &plain).map(|_| ())
+/// [`ConfigError::Param`] for the first unknown or out-of-range setting.
+pub fn validate_params<B: CodecBackend>(params: &ParamOverrides) -> Result<(), ConfigError> {
+    validated_params::<B>(params).map(|_| ())
 }
 
-/// Check one rate profile's settings (no `fixed_qp.*` left) as
-/// [`validate_params`] does, and build the role overlays they ask for.
-pub(super) fn validated_profile<B: CodecBackend>(
-    codec: Codec,
+/// Check every setting in `params` against the engine's and `B`'s
+/// registries, and build the non-base effort overlay they ask for.
+pub(super) fn validated_params<B: CodecBackend>(
     params: &ParamOverrides,
 ) -> Result<(Option<EffortOverlay>, Option<LightOverlay>), ConfigError> {
     let specs = [engine_specs(), B::PARAM_SPECS.to_vec()].concat();
-    crate::capability::check(
-        codec,
-        params,
-        &crate::capability::needs::<B>(),
-        crate::capability::engine_default,
-    )?;
+    // Fixed-QP-only settings are checked whatever the stream's rate mode.
+    let (fixed_qp_only, params) = params.split_prefix(FIXED_QP_PREFIX);
+    fixed_qp_only.validate(&specs).map_err(ConfigError::Param)?;
     // Cadence periods on the chunk grid only (`chunk.rs`).
-    if let Some(refusal) = cadence_grid_refusal(params) {
+    if let Some(refusal) =
+        cadence_grid_refusal(&params).or_else(|| cadence_grid_refusal(&fixed_qp_only))
+    {
         return Err(ConfigError::Unsupported(refusal));
-    }
-    if !selects_default_controller(RateParams::from_overrides(params).controller) {
-        return Err(ConfigError::Unsupported(CONTROLLER_REFUSAL));
     }
     let (light, framed) = params.split_prefix(LIGHT_PREFIX);
     let (nonbase, ordinary) = framed.split_prefix(NONBASE_PREFIX);
     let (_, ordinary) = ordinary.split_prefix(KEY_PREFIX);
     ordinary.validate(&specs).map_err(ConfigError::Param)?;
-    let effort = EffortOverlay::from_overrides(&framed, B::PARAM_SPECS, B::FRAME_PARAMS)
-        .map_err(ConfigError::Param)?;
+    let effort =
+        EffortOverlay::from_overrides(&framed, B::FRAME_PARAM_SPECS, B::STREAM_FIXED_PARAMS)
+            .map_err(ConfigError::Param)?;
     let light = LightOverlay::from_overrides(
         &light,
         &ordinary,
@@ -830,8 +814,8 @@ pub(super) fn extend_steps(steps: &[f64], octaves: f64) -> Vec<f64> {
     let mut extended = steps.to_vec();
     let last = steps.len() - 1;
     let ratio = (steps[last] / steps[last - STEP_EXTRAPOLATION_UNITS])
-        .det_powf(1.0 / STEP_EXTRAPOLATION_UNITS as f64);
-    let limit = steps[last] * 2f64.det_powf(octaves) * (1.0 + 1e-9);
+        .powf(1.0 / STEP_EXTRAPOLATION_UNITS as f64);
+    let limit = steps[last] * 2f64.powf(octaves) * (1.0 + 1e-9);
     loop {
         let next = extended[extended.len() - 1] * ratio;
         if next > limit {

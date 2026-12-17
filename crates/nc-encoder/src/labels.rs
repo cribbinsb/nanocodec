@@ -24,7 +24,6 @@ use nc_analysis::motion::HmeSeed;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_analysis::{MotionAnalysis, Residual, ResidualSad};
-use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex, Source};
 
 use crate::NodeTrialSummary;
@@ -439,8 +438,8 @@ pub struct LeafLabel {
     /// [`SEARCH_NONE`].
     pub search: u8,
     /// Whether its coding left the luma an exact copy of the primary
-    /// reference at the zero vector, before the loop filters
-    /// (`KeptLeaf::zero_copy`).
+    /// reference at the zero vector (`CodecBackend::copied_reference`;
+    /// false for codecs that do not report it).
     pub copied: bool,
     /// The temporal-reuse term's planned offset for it (`reuse.rs`; QP
     /// units, the finest over its 8x8 cells; 0 where the term is off or
@@ -1194,7 +1193,7 @@ fn source_statistics(rows: &[&[u8]], f: &mut SuperblockFeatures) {
     f.gradient = [(ax / inner) as f32, (ay / inner) as f32];
     let energy = gxx + gyy;
     f.coherence = if energy > 0.0 {
-        (((gxx - gyy).det_powi(2) + 4.0 * gxy * gxy).sqrt() / energy) as f32
+        (((gxx - gyy).powi(2) + 4.0 * gxy * gxy).sqrt() / energy) as f32
     } else {
         0.0
     };
@@ -1230,7 +1229,7 @@ fn mean_std(values: &[f32]) -> [f32; 2] {
     }
     let n = values.len() as f32;
     let mean = values.iter().sum::<f32>() / n;
-    let var = values.iter().map(|v| (v - mean).det_powi(2)).sum::<f32>() / n;
+    let var = values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / n;
     [mean, var.sqrt()]
 }
 

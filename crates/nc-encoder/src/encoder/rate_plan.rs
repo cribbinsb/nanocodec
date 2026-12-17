@@ -111,6 +111,11 @@ impl<B: CodecBackend> Encoder<B> {
             let scene = motion.scene(pre);
             cadence_motion_hint(scene, references.reference.distance, self.layer.width)
         });
+        if index == 0 {
+            self.layer.last_camera_motion = 0.;
+        } else if let Some(m) = cadence_motion {
+            self.layer.last_camera_motion = m.camera_motion;
+        }
         let quantizer = if let Some(quantizer) = self.plugged_quantizer() {
             let forced = self.forced_quantizer.take();
             self.plugged_force(forced).unwrap_or(quantizer)

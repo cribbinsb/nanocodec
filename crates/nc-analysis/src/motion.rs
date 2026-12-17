@@ -1341,7 +1341,6 @@ fn quad_sum(sads: &[u16], first: usize, stride: usize) -> u32 {
 mod tests {
     use super::{AT_16, Level, Mv, SB, SbBest};
     use nc_common::Plane;
-    use nc_common::detmath::DetMath;
 
     /// A gathered block equals what a border wide enough to hold it reads.
     #[test]
@@ -1380,7 +1379,7 @@ mod tests {
         let mean = sads.iter().map(|&s| f64::from(s)).sum::<f64>() / n;
         let var = sads
             .iter()
-            .map(|&s| (f64::from(s) - mean).det_powi(2))
+            .map(|&s| (f64::from(s) - mean).powi(2))
             .sum::<f64>()
             / n;
         var as f32

@@ -48,11 +48,6 @@ pub struct FilterEffort {
     /// Which units skip their filter statistics by usage (`None`: every
     /// unit the backend's own settings search).
     pub usage: Option<UsageGate>,
-    /// Whether the frame may run the filters that change the samples of
-    /// skipped blocks too (AV1 loop restoration, AV2 CCSO): the backend's
-    /// own settings decide where it may. Off on a repeat frame, which must
-    /// stay a copy of its reference.
-    pub sample_filters: bool,
 }
 
 impl FilterEffort {
@@ -61,19 +56,16 @@ impl FilterEffort {
         deblock: true,
         cdef: CdefEffort::Search,
         usage: None,
-        sample_filters: true,
     };
 
     /// A repeat frame's (`hold.rs` "Repeat frames"), which must stay a copy
     /// of its reference: no deblocking, no CDEF search (a superblock whose
     /// every block skips is not CDEF-filtered, AV1 §5.11.56 `read_cdef`), and
-    /// every unit's SAO / ALF off without statistics, and no loop
-    /// restoration or CCSO (which filter skipped blocks too).
+    /// every unit's SAO / ALF off without statistics.
     pub const REPEAT: Self = Self {
         deblock: false,
         cdef: CdefEffort::Reuse,
         usage: Some(UsageGate::EVERY_UNIT),
-        sample_filters: false,
     };
 }
 
@@ -193,7 +185,8 @@ pub(crate) fn decide(params: &FilterParams, activity: FrameActivity) -> FilterEf
             .is_some_and(|share| share >= params.deblock_skip_share);
     FilterEffort {
         deblock: !(activity.role == FrameRole::NonBase && skipped_reference),
-        ..FilterEffort::FULL
+        cdef: CdefEffort::Search,
+        usage: None,
     }
 }
 

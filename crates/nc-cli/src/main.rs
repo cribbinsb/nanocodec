@@ -993,7 +993,6 @@ fn start_encoder<B: CodecBackend>(
     config: EncoderConfig,
 ) -> Result<(Encoder<B>, Option<LabelDump>), String> {
     let mut encoder = Encoder::<B>::new(config).map_err(|e| e.to_string())?;
-    check_simulated_loss(args.simulate_loss, &encoder)?;
     encoder.set_reconstruction_read(ReconOutputs::requested(args));
     // The rate log prints rate control's plan of each frame, its spatial hint
     // included (`Encoder::set_rate_trace`); the trace's warnings are printed
@@ -1299,22 +1298,6 @@ fn write_filter_stats(path: &Path, stats: &nc_encoder::FilterOutcomeStats) -> Re
     writeln!(out, "[{}]", rows.join(","))
         .and_then(|()| out.flush())
         .map_err(|error| format!("{}: {error}", path.display()))
-}
-
-/// `--simulate-loss FRAME:LAYER` names a spatial layer the encoder codes
-/// (its resolved configuration: presets and fixed-QP settings applied).
-fn check_simulated_loss<B: CodecBackend>(
-    loss: Option<SimulatedLoss>,
-    encoder: &Encoder<B>,
-) -> Result<(), String> {
-    let layers = encoder.spatial_config().map_or(1, |spatial| spatial.layers);
-    match loss.and_then(|loss| loss.spatial_id) {
-        Some(layer) if layer >= layers => Err(format!(
-            "--simulate-loss names spatial layer {layer}; the stream codes {layers} spatial \
-             layer(s), numbered from 0"
-        )),
-        _ => Ok(()),
-    }
 }
 
 fn apply_simulated_loss<B: CodecBackend>(

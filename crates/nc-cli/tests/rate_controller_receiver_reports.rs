@@ -16,6 +16,9 @@ use std::time::Duration;
 const WIDTH: usize = 320;
 const HEIGHT: usize = 192;
 const STEP: f64 = 16.;
+/// The block terms, off: the reports alone move the stream.
+const PARITY: [(&str, f32); 2] = [("rate.key_aq_qp", 0.), ("rate.base_mc_aq_qp", 0.)];
+
 /// Moving textured content: every rate setting acts on it.
 fn frame(index: usize) -> Picture {
     let mut picture = Picture::new(WIDTH, HEIGHT, 0).unwrap();
@@ -185,6 +188,9 @@ fn session(hint: Option<f32>) -> Vec<Vec<u8>> {
     const INPUTS: usize = 48;
     let mut params = ParamOverrides::default();
     params.set("rate.loss_aware", 1.);
+    for (name, value) in PARITY {
+        params.set(name, value);
+    }
     let mut encoder = encoder(params);
     if let Some(rate) = hint {
         encoder.set_packet_loss_rate(rate);
@@ -222,6 +228,9 @@ fn late_session(acknowledged: bool) -> Vec<Vec<u8>> {
     const REQUEST_EVERY: usize = 4;
     let mut params = ParamOverrides::default();
     params.set("rate.loss_aware", 1.);
+    for (name, value) in PARITY {
+        params.set(name, value);
+    }
     let mut encoder = encoder(params);
     for index in 0..LATE_START {
         encoder.encode(&frame(index));

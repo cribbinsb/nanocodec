@@ -20,11 +20,9 @@
 //! `product_coding_loop.c`). A superblock is **regular** when it is among
 //! the `effort.regular_fraction` of the frame's superblocks with the highest
 //! proxy (a work budget: the expensive tools run on a bounded, predictable
-//! share of each frame), and **light** otherwise. Key frames (unless
-//! `effort.key_regular_fraction` is below 1) and, with
+//! share of each frame), and **light** otherwise. Key frames, spatial layers and, with
 //! `effort.light_nonbase_only`, base frames (SVT runs regular PD1 on every
-//! base frame) are all regular. A spatial layer's picture is classed as a
-//! single-layer frame of its role is (`Encoder::apply_role_tools`).
+//! base frame) are all regular.
 //!
 //! A light superblock is coded with the `light.<name> = value` settings on
 //! top of the frame's own: the engine's decision and planner groups, and the
@@ -60,6 +58,7 @@ const ME_8X8_SAMPLES: f32 = 64.0;
 const FRAME_ONLY_PARAMS: &[&str] = &[
     "decision.base_period",
     "decision.base_lambda_scale",
+    "decision.nonbase_disposable_only",
     "decision.noise_skip",
     "decision.noise_skip_chroma_ratio",
     "decision.subpel_walk_max_noise_sigma",

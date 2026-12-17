@@ -86,23 +86,6 @@ export function control(label, widget) {
   return el('label', { class: 'control' }, el('span', {}, label), widget);
 }
 
-/** Long text in a box of fixed height (site.css .fold): `host` shows the first lines of
- *  `children` until the reader opens it with its "Show all" button ("Show less" closes it).
- *  Closed, the box is the same size whatever the text, so the page below does not move when
- *  a selection changes it; a box the reader opened stays open when it is filled again. */
-export function fold(host, ...children) {
-  const label = (open) => (open ? 'Show less' : 'Show all');
-  const open = host.classList.contains('open');
-  const toggle = el('button', { type: 'button', class: 'fold-toggle', 'aria-expanded': String(open),
-    onclick: () => {
-      const now = host.classList.toggle('open');
-      toggle.setAttribute('aria-expanded', String(now));
-      toggle.textContent = label(now);
-    } }, label(open));
-  host.classList.add('fold');
-  host.replaceChildren(el('div', { class: 'fold-body' }, ...children, toggle));
-}
-
 /** The "Data:" line under a table or chart: the checked-in files behind it. */
 export function sources(paths) {
   return el('p', { class: 'sources' }, 'Data: ', paths.flatMap((p, i) => [
@@ -169,11 +152,6 @@ export function versionBanner(lead, builds, facts = []) {
       g.commit ? ` · commit ${g.commit}` : '',
       g.date ? ` · ${dayName(g.date)}` : ''),
   ]), ...facts.map((f) => ` · ${f}`));
-  // Only link hashes whose codec sources have been compared with the public tag.
-  const release = groups.some(g => /^(a36cdea70|4a6c85e6f)/.test(g.commit));
-  if (release) document.querySelector('.version-banner').append(' · ',
-    el('a', { href: 'https://github.com/cribbinsb/nanocodec/tree/v0.13.0' }, 'Public release source'),
-    ' (build hashes are internal)');
 }
 
 /** Report a page that could not load its data, instead of failing silently. */

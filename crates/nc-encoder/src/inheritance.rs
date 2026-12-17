@@ -38,7 +38,6 @@
 //!   follows content.
 
 use crate::params::StructureParams;
-use nc_common::detmath::DetMath;
 
 /// Peak 8-bit sample value squared, for PSNR.
 const PEAK_SQUARED: f64 = 255. * 255.;
@@ -193,7 +192,7 @@ impl Inheritance {
     /// A frame of `tier` was coded at `qp_units` (6 log2 of its quantizer
     /// step) with luma mean squared error `mse`.
     pub(crate) fn observe(&mut self, tier: Tier, qp_units: f64, mse: f64) {
-        let psnr = 10. * (PEAK_SQUARED / mse.max(1e-3)).det_log10();
+        let psnr = 10. * (PEAK_SQUARED / mse.max(1e-3)).log10();
         match tier {
             Tier::Key => {
                 self.close();
@@ -283,7 +282,6 @@ impl Inheritance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_common::detmath::DetMath;
 
     fn measure(depth: bool) -> Inheritance {
         Inheritance {
@@ -337,7 +335,7 @@ mod tests {
 
     /// Mean squared error of a frame at `psnr` dB.
     fn mse(psnr: f64) -> f64 {
-        PEAK_SQUARED / 10f64.det_powf(psnr / 10.)
+        PEAK_SQUARED / 10f64.powf(psnr / 10.)
     }
 
     /// Code `mini_gops` mini-GOPs whose three other frames are 4 QP units

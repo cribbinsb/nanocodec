@@ -1,9 +1,11 @@
 //! The rate control interface: what a frame-level rate controller is told
 //! and what it answers, as plain data and one small trait. It is THE rate
 //! control: every rate-controlled stream runs an implementation of
-//! [`RateControl`] (the built-in one, `default_controller.rs`'s, or the
-//! caller's, which `Encoder::set_rate_controller` installs), and the
-//! encoder calls no controller any other way.
+//! [`RateControl`] (`rate.controller` picks the built-in one,
+//! [`ControllerKind`]; `Encoder::set_rate_controller` installs the
+//! caller's), and the encoder calls no controller any other way. The
+//! default is `default_controller.rs`'s; `fixed_share.rs` is the smallest
+//! reference implementation, `rtc.rs` a one-pass RTC controller.
 //!
 //! Modelled on the stand-alone real-time rate control of libvpx / libaom
 //! (`VP9RateControlRTC`, `AV1RateControlRTC`: create with a config, update
@@ -58,6 +60,9 @@
 //!
 //! Features a controller implements itself (the encoder runs none of them
 //! for it), from what [`FrameParams`] and [`Feedback`] give it:
+//! - base-MC concentration (`rate.base_mc_aq_qp`): block quantizer offsets
+//!   on cadence base frames, so the controller's block map
+//!   (`CodeDecision::block_offsets`);
 //! - first-key refinement (`first_key_mc_block_refine` and its frame
 //!   shift): the size and block offsets of the frames after the first key,
 //!   so rate control.
@@ -118,7 +123,7 @@
 
 use crate::coded_blocks::{CodedBlock, Survival};
 use crate::mv::MV_UNITS_PER_SAMPLE;
-use crate::{FrameRate, RateControlConfig, RatePlanTrace};
+use crate::{Codec, FrameRate, RateControlConfig, RatePlanTrace, Speed};
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::{Residual, Scene, SceneBlocks};
 use std::time::Duration;
@@ -1403,16 +1408,68 @@ pub trait RateControl {
     fn receiver_report(&mut self, _report: ReceiverReport) {}
 }
 
-/// Whether `rate.controller` value `value` (rounded) selects the built-in
-/// controller: 0, the default controller
-/// ([`super::default_controller::DefaultController`]), or 4, its alias, so
-/// stored commands keep their meaning. The fixed-share (1), one-pass RTC
-/// (2) and experimental packet-forecast (5) controllers, which no preset
-/// used, were removed (owner, 2026-12-11); a caller's own implementation is
-/// installed with `Encoder::set_rate_controller`.
-#[must_use]
-pub(crate) fn selects_default_controller(value: f32) -> bool {
-    matches!(value.round() as i32, 0 | 4)
+/// What an implementation may calibrate itself for when it is built
+/// ([`ControllerKind::build`]): plain facts of the stream, fixed for its
+/// life (a later picture size reaches it through [`RateConfig::layers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControllerTuning {
+    /// The codec coded.
+    pub codec: Codec,
+    /// The coded picture size when built, luma samples.
+    pub pixels: usize,
+    /// The preset rung whose settings the encoder carries (the largest
+    /// built-in rung all of whose settings it has; [`Speed::Medium`] when
+    /// none): how much CPU the stream spends on compression.
+    pub speed: Speed,
+}
+
+/// The implementations `rate.controller` selects: the one place an
+/// implementation is registered (a variant, its parameter value in
+/// [`Self::from_param`] and one arm in [`Self::build`]). Value 3 is reserved
+/// for `Roles` (work/rc-roles).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControllerKind {
+    /// 1: [`super::fixed_share::FixedShare`], the reference implementation.
+    FixedShare,
+    /// 2: one-pass RTC with content-adaptive size models and layer budgets.
+    Rtc,
+    /// 0 (default; 4 is its alias, so stored commands keep their meaning):
+    /// [`super::default_controller::DefaultController`], the level controller driven
+    /// through this trait. The one construction special case: its
+    /// calibration (the codec's rate model and step table, the preset's
+    /// rate parameters, the layer ladder) is more than [`ControllerTuning`]
+    /// carries, so the encoder builds it (`Encoder::set_rate_control`).
+    DefaultController,
+    /// 5: the default planner with experimental RTC packet forecasting and retries.
+    PortRtc,
+}
+
+impl ControllerKind {
+    /// The kind `rate.controller` value `value` selects (rounded), or
+    /// `None` for a value no implementation in this build registers.
+    #[must_use]
+    pub fn from_param(value: f32) -> Option<Self> {
+        match value.round() as i32 {
+            0 | 4 => Some(Self::DefaultController),
+            1 => Some(Self::FixedShare),
+            2 => Some(Self::Rtc),
+            5 => Some(Self::PortRtc),
+            _ => None,
+        }
+    }
+
+    /// A new controller of this kind for a stream `tuning` describes, or
+    /// `None` for [`Self::DefaultController`], which the encoder builds.
+    /// [`super::fixed_share::FixedShare`] needs no calibration and ignores
+    /// `tuning`.
+    #[must_use]
+    pub fn build(self, _tuning: &ControllerTuning) -> Option<Box<dyn RateControl>> {
+        match self {
+            Self::Rtc => Some(Box::new(super::rtc::RtcRateControl::cycle_level())),
+            Self::DefaultController | Self::PortRtc => None,
+            Self::FixedShare => Some(Box::new(super::fixed_share::FixedShare::default())),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -2,7 +2,6 @@
 //! picture the cadence boosts, and the room layer propagation prices it in.
 
 use super::*;
-use nc_common::detmath::DetMath;
 
 /// L1T2 with the base layer on the cadence: only the base-layer picture on
 /// the cadence's base place opens a propagation period, its room the
@@ -26,7 +25,7 @@ fn a_layered_cadence_base_is_the_boosted_base_layer_picture() {
             FrameRate { num: 30, den: 1 },
             30,
             32,
-            (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
+            (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
             &RateParams::from_overrides(&settled_engine()),
             ladder,
@@ -72,7 +71,7 @@ fn no_layered_cadence_base_after_a_startup_that_ends_into_none() {
         FrameRate { num: 30, den: 1 },
         30,
         32,
-        (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
+        (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         640 * 360,
         &RateParams::from_overrides(&params),
         ladder,
@@ -108,7 +107,7 @@ fn the_layered_cadence_base_follows_the_allocation_in_force() {
             FrameRate { num: 30, den: 1 },
             30,
             32,
-            (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
+            (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
             &RateParams::from_overrides(&params),
             crate::LayerParams::default().rate_control_ladder(2, true),

@@ -12,15 +12,11 @@
 //! A controller the application installed carries on through the resize,
 //! whatever the selector says (review 2026-12-07: an installed controller
 //! was swapped for a new default controller, which panicked).
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
-use crate::constant_controller::Constant;
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
-    Codec, CodecBackend, Decision, Encoder, EncoderConfig, Feedback, FrameParams, FrameRate,
-    ParamOverrides, RateConfig, RateControl, RateControlConfig, Retry, StreamSignal, TimingSignal,
+    Codec, CodecBackend, Decision, Encoder, EncoderConfig, Feedback, FixedShare, FrameParams,
+    FrameRate, ParamOverrides, RateConfig, RateControl, RateControlConfig, Retry, StreamSignal,
+    TimingSignal,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -168,7 +164,7 @@ fn a_resized_single_layer_vp9_stream_carries_on() {
 /// spatial layer and grid width of every picture it decides.
 struct Noting {
     pictures: Rc<RefCell<Vec<(u8, usize)>>>,
-    inner: Constant,
+    inner: FixedShare,
 }
 
 impl RateControl for Noting {
@@ -197,7 +193,7 @@ fn an_installed_controller_carries_on_through_a_resize() {
     let pictures = Rc::new(RefCell::new(Vec::new()));
     let control = Noting {
         pictures: Rc::clone(&pictures),
-        inner: Constant,
+        inner: FixedShare::default(),
     };
     encoder
         .set_rate_controller(Box::new(control), RateControlConfig::new(TARGET_BPS))

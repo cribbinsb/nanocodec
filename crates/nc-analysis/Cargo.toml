@@ -29,9 +29,9 @@ nc-common.workspace = true
 nc-dsp.workspace = true
 
 [dev-dependencies]
-# This crate's own examples and tests drive the analyzer through `SourceChain`. A path-only
-# dependency on itself: cargo publish drops it, where a versioned one (`workspace = true`)
-# must resolve against crates.io before this crate is there (0.13.0's publish failed on it).
+# This crate's own examples and tests drive the analyzer through `SourceChain`.
+# By path alone, with no version: cargo leaves it out of the published crate. With one, a new
+# version cannot be packaged, as it would need itself on crates.io first.
 nc-analysis = { package = "nanocodec-analysis", path = ".", features = ["source-chain"] }
 
 [lints]

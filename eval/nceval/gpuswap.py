@@ -123,25 +123,12 @@ def score(command: list[str], pair: Pair, paths: Paths, report: Path) -> dict:
     return result
 
 
-def comparable(report: dict) -> dict:
-    """`report` with its backend receipt as a set: the receipt lists the extractors in
-    registration order, which a build may change without changing any score (serve15b
-    submits CAMBI's chain last, 2026-12-11); the extractors and their backends must
-    still be the same."""
-    backends = report.get("feature_backends")
-    if not isinstance(backends, list):
-        return report
-    key = lambda b: json.dumps(b, sort_keys=True)  # noqa: E731
-    return {**report, "feature_backends": sorted(backends, key=key)}
-
-
 def differences(current: dict, candidate: dict, tolerance: dict[str, float] | None = None
                 ) -> list[str]:
     """The compared fields where `candidate` differs from `current`. `tolerance`
     (metric -> absolute bound) lets the named metrics differ by at most their bound in
     every frame and in the pooled values (an intended change of precision, owner
     2026-12-10: "good enough, not bit exact"); everything else must be identical."""
-    current, candidate = comparable(current), comparable(candidate)
     if not tolerance:
         return [field for field in COMPARED_FIELDS
                 if current.get(field) != candidate.get(field)]
@@ -169,9 +156,8 @@ def prove_identical(current: Path, new: Path, pairs: list[Pair], paths: Paths,
                     scratch: Path, tolerance: dict[str, float] | None = None) -> int:
     """Raise NotIdentical unless `new` scores every pair exactly as `current` does,
     directly and through its server; the number of frames compared."""
-    name = gpuserve.server_name(new, 0)
-    gpuserve.ensure_server(new, name)
-    runs = {"new": [str(new)], "new via server": [str(new), "--via-server", name]}
+    runs = {"new": [str(new)], "new via server": [str(new), "--via-server",
+                                                  gpuserve.server_name(new, 0)]}
     frames = 0
     for index, pair in enumerate(pairs):
         expected = score([str(current)], pair, paths, scratch / f"current-{index}.json")

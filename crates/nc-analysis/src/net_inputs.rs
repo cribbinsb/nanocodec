@@ -45,12 +45,11 @@ pub fn input(value: i32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_common::detmath::DetMath;
 
     #[test]
     fn log2_steps_matches_the_logarithm() {
         for &x in &[1.0f32, 1.5, 2.0, 3.0, 10.0, 0.25, 0.001, 12345.0, 1e6] {
-            let exact = 16.0 * x.det_log2();
+            let exact = 16.0 * x.log2();
             assert!(
                 (log2_steps(x) as f32 - exact).abs() <= 1.5,
                 "{x}: {} vs {exact}",

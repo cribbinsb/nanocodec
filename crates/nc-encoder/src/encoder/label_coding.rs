@@ -315,9 +315,8 @@ impl<B: CodecBackend> Encoder<B> {
             return;
         }
         let skip = decision.is_some() && self.backend.last_cu_skipped();
-        // From the kept coding, a static skip's too (coded as an inter leaf
-        // at its skip vector).
-        let copied = self.backend.kept_leaf(node).zero_copy();
+        let copied = decision.is_some_and(|d| d.reference == ReferenceChoice::Primary)
+            && self.backend.copied_reference(node);
         let pre = inter.and_then(|frame| frame.pre);
         let static_block = pre.is_some_and(|pre| is_static::<B>(pre, node));
         let search = inter

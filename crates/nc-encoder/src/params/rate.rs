@@ -42,7 +42,7 @@ param_group! {
         first_key_lookahead_off: 0.0, [0.0, 1.0],
             "retired, accepted and ignored: the start-up look-ahead no longer feeds rate control (kept so stored benchmark commands stay valid)",
         controller: 0.0, [0.0, 5.0],
-            "the rate controller (`rate_control/api.rs` `selects_default_controller`): 0 = the default level controller driven through the `RateControl` trait (`rate_control/default_controller.rs`); 4 = an alias of 0, so stored commands keep their meaning; any other value is refused (1 fixed-share, 2 one-pass RTC and 5 the packet-forecast variant were removed 2026-12-11: no preset used them)",
+            "the rate controller (`rate_control/api.rs` `ControllerKind`): 0 = the default level controller driven through the `RateControl` trait (`rate_control/default_controller.rs`); 1 = fixed-share, the reference implementation (single-layer streams); 2 = one-pass RTC; 3 is reserved; 4 = an alias of 0; 5 = default planner with experimental RTC packet forecasting and retries",
         startup_lookahead: 1.0, [0.0, 1.0],
             "1 lets the encoder ask for the second source frame before coding the first (`Encoder::wants_look_ahead`: the fixed-QP moving-camera offset reads it; rate control reads none); 0 asks for none in any codec or rate mode, so the first frame is coded as soon as it arrives (benchmarks against encoders run without lookahead)",
         // 0.8, chosen under the 1.0 re-code ceiling (`rate.recode_overflow`,
@@ -101,6 +101,17 @@ param_group! {
         // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
         key_cap_frames_first: 12.0, [0.0, 60.0],
             "rate control: most bits the stream's first key may take, in mean frames (0 = off)",
+        // The layer ladder anchors the inter level at T0, so a layered
+        // stream's key was planned against its finest frame. 1 plans it
+        // against the mini-GOP's mean step instead (`level_mean_offset`).
+        // AV1 Veryfast + fixed L1T3, final-check vs shipped Veryfast (2026-11-16,
+        // 27 clips, keys every 10 s): J +0.67% [+0.26, +1.11], periodic-key
+        // pulse -0.86 dB; `pool_crowd_mot_mot17_04` 97k pulse 2.83 -> 0.64 dB.
+        // As an engine default it cost Faster (adaptive layers) AV1 J +1.13%
+        // [+0.59, +1.72] (worst-1% VMAF +2.64%), H.264 +0.36% [+0.12, +0.64]:
+        // over 10 s GOPs their finer keys pay back, so 0 stays the default.
+        key_level_mean: 0.0, [0.0, 1.0],
+            "rate control: share of the layer ladder's mean offset a layered stream's key is planned against (0: T0's level, its finest frame; 1: the mini-GOP's mean step): higher codes layered keys coarser, closer to their P frames",
         // A key planned at the inter level's quantizer is only as good as
         // the inter frames where both code alike. Where the inter frames
         // reach more at that quantizer (finer-coded base frames, a still
@@ -113,6 +124,12 @@ param_group! {
         // +0.00]; no guard in either.
         key_quality_match: 1.0, [0.0, 1.0],
             "rate control: share of the way a key's quality requirement moves from the inter level's step toward the step that would bring the last key to the inter frames' running PSNR-Y (6.02 dB per octave of step; in the running unchanged-block share in full, in the rest only finer and bounded by that gain; never coarser than the level) (0 = off); measures the keys' and the last 16 inter frames' distortion where nothing else does; the buffers still bound it",
+        // Off by default. Screened with the key RD search's gate
+        // (docs/analysis/intra-selection-2026-11-21.md "Rate control"):
+        // periodic keys sit at the inter level, so a cheaper-coding key
+        // keeps its quantizer and banks nothing.
+        key_level_finer: 0.0, [0.0, 6.0],
+            "rate control: QP units finer than the quality requirement (the inter level) a key with an inter level is planned at; the buffers still bound it (0 = off): higher invests more in the periodic keys later frames inherit",
         // The key's room is the physical buffer's, so the run-up keeps it
         // rather than the key borrowing: AV1 Fast base-only on
         // `pool_external_meva_admin_720p_536p` (194k, keys every 300) lost
@@ -126,6 +143,8 @@ param_group! {
             "rate control: share of a periodic key's room with empty buffers (peak and strict buckets, `key_allowance`) that the inter frames before it keep free: an inter frame may take at most what leaves that room once the frames up to the key have drained, and is re-coded coarser past it (0 = off): higher keeps a burst just before a key from starving it",
         key_repay_seconds: 5.0, [0.1, 60.0],
             "rate control: longest time over which a key's extra bits are repaid by the following P frames (the key period if shorter), and the debit term's horizon: lower recovers sooner after a key in long or single-key streams",
+        key_repay_still_from: 0.5, [0.0, 1.0],
+            "rate control: running share of unchanged 8x8 blocks from which a scene counts as still for `rate.key_hold_still`",
         // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
         first_key_keep_loan: 1.0, [0.0, 1.0],
             "rate control: share of the uncapped first key's loan kept scheduled when a first-key cap (`rate.key_cap_frames_first` or `rate.key_cap_buffer_first`) binds, so the bits the cap saves flow to the early inter frames (the refinement frame) instead of being repaid",
@@ -134,7 +153,7 @@ param_group! {
             "rate control: QP units finer than the first key that the refinement frame (`rate.first_key_refine_frame`) codes its well-predicted blocks at, per block by motion-compensation goodness (0 = off): higher re-sends more of the first key's lost detail",
         // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
         first_key_refine_frame: 2.0, [1.0, 4.0],
-            "rate control, with `rate.first_key_refine_qp`: which inter frame refines the first key (frame 1 to 4; 2 = frame 2, after an ordinary frame 1); a layered stream refines on the first base-layer (T0) frames from there, the frames later frames predict from",
+            "rate control, with `rate.first_key_refine_qp`: which inter frame refines the first key (1 = frame 1; 2 = frame 2, after an ordinary frame 1; 3 = split: the surest blocks on frame 1, the remaining consistent ones on frame 2); a layered stream refines on the first base-layer (T0) frames from there, the frames later frames predict from",
         first_key_refine_from: 0.5, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: per-block MC goodness below which refinement weight is 0",
         first_key_refine_full: 0.85, [0.0, 1.0],
@@ -181,6 +200,19 @@ param_group! {
         // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
         first_key_refine_lambda_scale: 0.7, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: the refinement frame's decision and planner `lambda_scale` are multiplied by this (0 = off)",
+        // Zero-centered MC-confidence concentration on cadence base frames (L3 n=98,
+        // 150f, --strict-buffer, 2026-11-26): HEVC -0.82%, VP9 -0.69%, AV1 -0.45%,
+        // AV2 -0.30%, H.264 -0.27%, VVC -0.09% (0 guards on 5/6; HEVC 1-clip 10s pulse).
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        base_mc_aq_qp: 0.0, [0.0, 12.0],
+            "rate control: zero-centered per-block MC-confidence QP concentration on cadence base frames (f > 2, 0 = off)",
+        // Zero-centered temporal-persistence QP concentration on non-initial keys
+        // (2s periodic keys, 180f, --strict-buffer, 2026-11-26): improves quality
+        // (+0.004..+0.020 dB) and cuts periodic-key pulse (-0.03..-0.08 dB) across
+        // all 6 codecs at ~0% CPU and zero extra key bits.
+        // The 11-23 baseline value (2026-11-28): its later adoption is replayed through the front gate.
+        key_aq_qp: 0.0, [0.0, 12.0],
+            "rate control: zero-centered per-block temporal-persistence QP concentration on non-initial key frames (key && f > 0, 0 = off)",
         loss_aware: 0.0, [0.0, 1.0],
             "rate control: 1 enables loss-aware CBR — tracks packet loss from receiver feedback (or `rate.loss_rate` / `set_packet_loss_rate`), caps key and inter frame sizes for high whole-frame arrival probability, backs off exponentially on consecutive lost keys, and reinvests saved key bits into following inter frames (0 = off)",
         loss_rate: 0.0, [0.0, 0.5],
@@ -270,16 +302,6 @@ param_group! {
             "learned structure choice: decision points an option is held for once chosen (1 = choose at every one)",
         structure_model_fold: 0.0, [0.0, 5.0],
             "learned structure choice, measurement: the tree set fitted without source-family fold k, in a table built with them (`structure_train.py --with-folds`); 0 = the shipped set; a set the build's table lacks is a configuration error, never set 0",
-        // Measurement only (structure_explore.rs): per-chunk labels from
-        // seeded sticky random choices. 0 leaves the choice to the trees.
-        structure_explore_seed: 0.0, [0.0, 16_777_216.0],
-            "learned structure choice, measurement: a seed for a sticky random policy over the admitted options at each decision point, in place of the trees (0 = off); each decision logs the drawn option's probability (`sf_explore_prob`)",
-        structure_explore_stay: 0.75, [0.0, 1.0],
-            "with `rate.structure_explore_seed`, the probability of keeping the option in force at a decision point (the draw's sticky part); otherwise another admitted option is drawn, flat and layered ones by `rate.structure_explore_flat`",
-        structure_explore_flat: 0.5, [0.0, 1.0],
-            "with `rate.structure_explore_seed`, the share of a switch (or of a stretch's first draw) given to the flat options, each group uniform",
-        structure_explore_greedy: 0.0, [0.0, 1.0],
-            "with `rate.structure_explore_seed`, the weight of the trees' own winner in the draw (an epsilon-greedy perturbation of the shipped policy: epsilon is 1 minus this)",
         structure_force_rest: 0.0, [0.0, 3.0],
             "rate control (measurement): the temporal pattern outside the forced span, from the first section after the key's (frame 4) on (0 = the encoder's choice; 1 flat, 2 L1T2, 3 L1T3; a pattern the stream does not offer is a configuration error): A -> B -> A switch-cost twins",
         structure_force_cadence: 0.0, [0.0, 8.0],
@@ -326,26 +348,27 @@ param_group! {
             "in-frame rate control: weight of the last frame's actual bits per superblock against the analysis' complexity per superblock in the prediction",
         in_frame_correct_qp: 2.0, [0.0, 12.0],
             "proactive in-frame rate control: how far superblocks may move the frame's starting offset either way, in QP units",
-        // The replayed re-code (`decision_replay.rs`) is on in every codec since 2026-11-30
-        // (its switch, `rate.recode_replay`, was removed 2026-12-11), with a record room of 32
-        // and an octave limit of 0.5: `--unify` stage 1 at medium (draw 2026-11-30, 15 clips,
-        // both chips), mean score [upper bound]: H.264 -0.02 [+0.07], HEVC -0.09 [+0.09], VVC
-        // -0.02 [+0.14], AV1 +0.05 [+0.20], VP9 -0.09 [+0.04], AV2 -0.14 [+0.01]. VP9 first took
-        // it with its uniform first key (IMPROVES, mean -0.41, upper bound +0.17).
+        // On in every codec (2026-11-30, `decision_replay.rs`), with a record room of 32 and an
+        // octave limit of 0.5: `--unify` stage 1 at medium (draw 2026-11-30, 15 clips, both
+        // chips), mean score [upper bound]: H.264 -0.02 [+0.07], HEVC -0.09 [+0.09], VVC -0.02
+        // [+0.14], AV1 +0.05 [+0.20], VP9 -0.09 [+0.04], AV2 -0.14 [+0.01]. VP9 first took it
+        // with its uniform first key (IMPROVES, mean -0.41, upper bound +0.17).
+        recode_replay: 1.0, [0.0, 1.0],
+            "rate control: an overflow re-code keeps the partitions, modes, vectors and references of the frame's previous coding and redoes only the quantizer-dependent coding (1 = on): a re-code for a fraction of a full coding's time",
         // 32: the 164 re-coded frames of 16800 (7 configurations x 16 points, medium) all had
         // room below 21.2 predicted sizes; half the frames record (H.264 log cost +0.57 -> +0.34 %
         // instructions), with the savings and streams of recording every frame.
         recode_replay_record_room: 32.0, [0.0, 1000.0],
-            "replayed re-code (`decision_replay.rs`): a frame's first coding records its decisions only when its re-code room is below this many predicted frame sizes (0 = always): lower records fewer frames, and a frame re-coded unrecorded is re-coded in full",
+            "replayed re-code (`rate.recode_replay`): a frame's first coding records its decisions only when its re-code room is below this many predicted frame sizes (0 = always): lower records fewer frames, and a frame re-coded unrecorded is re-coded in full",
         // 0.5: decisions made for a much finer quantizer cost more at the coarse one (VVC
         // static refinement bursts 7-26 % larger at the same quantizer); static_chirla PSNR BD
         // +1.85 -> -1.06 %, at about half the re-code saving.
         recode_replay_max_octaves: 0.5, [0.0, 4.0],
-            "replayed re-code (`decision_replay.rs`): the largest quantizer step jump, in octaves, a re-code replays across; a larger one decides again (0 = any): lower re-decides more re-codes, at their full cost",
+            "replayed re-code (`rate.recode_replay`): the largest quantizer step jump, in octaves, a re-code replays across; a larger one decides again (0 = any): lower re-decides more re-codes, at their full cost",
         aq_max_offset: 8.0, [1.0, 12.0],
             "variance AQ: largest block offset either way, in QP units: higher allows stronger per-block redistribution",
         aq_strength: 0.0, [0.0, 3.0],
-            "variance AQ, at fixed QP only (the encoder's block planner, `aq.rs`; no preset sets it, and the rate controller's copy was removed 2026-12-11): QP units per octave of block variance away from the frame mean (0 = off): higher moves more bits from detailed to flat blocks; the decoder tests' source of per-block quantizer changes",
+            "variance AQ: QP units per octave of block variance away from the frame mean (0 = off): higher moves more bits from detailed to flat blocks",
         // One codec-independent form: the H.264 QP of the pixel-domain step
         // (0.625 * 2^(QP/6)), mapped per codec by `quality_cap.rs`, so one
         // value is one step in every codec. Equivalents (AV1 and VP9 by
@@ -420,6 +443,8 @@ param_group! {
         // measured reason in `DEFAULT_PARAMS`).
         key_still_boost: 6.0, [0.0, 18.0],
             "QP units finer a key frame is coded on a fixed camera (scaled by how still the scene is: the running unchanged-block share, or the start-up lookahead's for the first key, from 0.8 to 1), its loan repaid on schedule by the frames after it (0 = off): higher invests more in the picture a still scene's later frames inherit",
+        key_hold_still: 0.0, [0.0, 4.0],
+            "buffers a periodic key of a still scene (running unchanged-block share at least `rate.key_repay_still_from`) may take whatever the debt, planned at the quality the inter frames hold rather than by its repay phase or the debt correction (0 = off): the frames after it repay it",
         period_ceiling: 1.0, [0.0, 1.0],
             "1 holds the target as a ceiling over every key period: an inter frame may take at most what the rest of the period can repay of the stream's spend above the target line (`period_ledger.rs`), and is re-coded coarser past it; 0 corrects debt through budgets only",
         // 0 since 2026-11-20 (docs/handoff/rate-control.md "The still boost on

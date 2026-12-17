@@ -44,9 +44,10 @@ use nc_encoder::{
 use std::rc::Rc;
 
 impl CodecBackend for Vp9Backend {
-    const CONTEXT_CHAIN: nc_encoder::Support = nc_encoder::Support::Unsupported(
-        "no entropy-context chain: a base-layer frame after a dropped one must be error resilient, which resets every context (VP9 error_resilient_mode, setup_past_independence), so a chain cannot survive a lost upper-layer frame",
-    );
+    /// No entropy-context chain: a base-layer frame after a dropped one must be error resilient,
+    /// which resets every context (`error_resilient_mode`, `setup_past_independence`), so a chain
+    /// cannot survive a lost upper-layer frame.
+    const CONTEXT_CHAIN: bool = false;
     type LeafChoices = Vp9LeafChoices;
 
     const COMPOUND: nc_encoder::Support = nc_encoder::Support::Unsupported(
@@ -68,6 +69,8 @@ impl CodecBackend for Vp9Backend {
 
     // Answers that are this codec's syntax facts (no trait defaults:
     // codec-hook-inventory-2026-12-04.md).
+    /// No parameter of [`Self::FRAME_PARAM_SPECS`] is fixed for the stream: VP9 frame headers carry every per-frame choice (§6.2).
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[];
     /// The high-quality frame's slot is one more `ref_frame_idx` target
     /// (`GOLDEN_FRAME`) and `refresh_frame_flags` bit beside the layer
     /// pattern's slots (§6.2). VP9 carries no layer id: a frame's layer is
@@ -133,57 +136,18 @@ impl CodecBackend for Vp9Backend {
     // 12-15 dB for the rest of the stream).
     const INTRA_REFRESH: bool = false;
 
-    /// Not read: no intra refresh (`INTRA_REFRESH` false).
-    fn intra_refresh_can_start(&self) -> bool {
-        true
-    }
-
     // Scaling λ alone reaches low targets here: crowd_mot20_06 CBR 150 kbps,
     // 150 f, headroom 2 octaves: 309 -> 159 kbps.
     const SUPPORTS_LAMBDA_HEADROOM: bool = true;
 
-    const NODE_TRIALS: nc_encoder::Support = nc_encoder::Support::Provided;
+    const NODE_TRIALS: bool = true;
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Vp9Params::SPECS];
 
     /// Every `vp9.*` parameter is read per frame (`set_frame_params`): each
-    /// is a block decision or a choice the frame header carries (§6.2), so a
+    /// is a block decision or a choice the frame header carries, so a
     /// non-base frame (`nonbase.vp9.*`, `frame_role.rs`) may take its own.
-    const FRAME_PARAMS: &'static [&'static str] = &[
-        "vp9.lambda_per_step_squared",
-        "vp9.keyframe_step_permille",
-        "vp9.chroma_delta_q",
-        "vp9.chroma_delta_gap_slope",
-        "vp9.chroma_delta_gap_pivot",
-        "vp9.filter_level_scale",
-        "vp9.interp_filter",
-        "vp9.exact_ranking",
-        "vp9.intra_mode_estimate",
-        "vp9.intra_mode_search",
-        "vp9.intra_rd_candidates",
-        "vp9.intra_rd_trellis",
-        "vp9.inter_rounding_divisor",
-        "vp9.chroma_rounding",
-        "vp9.coef_updates",
-        "vp9.intra_tx_depth",
-        "vp9.inter_tx_depth",
-        "vp9.inter_tx_split_spread",
-        "vp9.shave_gap",
-        "vp9.partial_forward",
-        "vp9.pre_transform_zero_scale",
-        "vp9.inter_max_tx_log2",
-        "vp9.pre_tx_skip_energy",
-        "vp9.inter_intra_dc_only",
-        "vp9.inter_intra_tx_depth",
-        "vp9.nonrd_skip_scale",
-        "vp9.nonrd_block_test",
-        "vp9.residual_bits_per_level",
-        "vp9.filter_search_rt",
-        "vp9.tx_search_min_levels",
-        "vp9.leaf_cost_transform_domain",
-        "vp9.residual_rd",
-        "vp9.chroma_sse_weight",
-    ];
+    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Vp9Params::SPECS];
 
     const SUPPORTS_BLOCK_QP: bool = true;
 

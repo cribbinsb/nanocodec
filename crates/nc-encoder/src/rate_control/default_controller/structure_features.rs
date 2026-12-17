@@ -23,19 +23,12 @@
 //! leaves' small-vector, copy and secondary shares and the size model's
 //! per-option cycle solves added nothing held out and cost about 2 % of
 //! H.264 veryfast's instructions.
-//!
-//! Beside them (2026-12-11, the per-chunk labels' inputs): the controller's
-//! state entering the decision ([`EnteringState`]), each error average's
-//! observation weight ([`Reliability`]: the model knows when an input has no
-//! measure) and the model's own history (the option applied before and its
-//! run, filled by `structure_model.rs`).
 
 use super::structure_model::is_decision_point;
 use crate::rate_control::api::{
     FrameKind, FrameParams, Restart, StructureOptions, TemporalPattern,
 };
 use crate::rate_control::size_model::PlannedInputs;
-use nc_common::detmath::DetMath;
 
 /// Weight of the newest picture in every running average (about an
 /// eight-picture window: two decision sections).
@@ -94,58 +87,10 @@ pub(super) const NAMES: [&str; INPUTS] = [
     "sf_codec_vp9",
     "sf_codec_av2",
     "sf_codec_vvc",
-    // The controller's state entering the decision (`EnteringState`).
-    "sf_buffer_fullness",
-    "sf_key_loan",
-    "sf_level_q",
-    "sf_budget_bits",
-    "sf_excess_bits",
-    "sf_debit_bits",
-    // How recently each error average was observed ([`Reliability`]): the
-    // model knows when an input has no measure (owner, 2026-12-11).
-    "sf_w_err_d1",
-    "sf_w_err_d2",
-    "sf_w_err_d4",
-    "sf_w_zero_d1",
-    "sf_w_zero_d2",
-    "sf_w_zero_d4",
-    "sf_w_err_noise",
-    // The option applied before the decision and the decision points it has
-    // held: the model's own history (`structure_model.rs` fills them).
-    "sf_previous_option",
-    "sf_option_run",
 ];
-pub(super) const INPUTS: usize = 58;
+pub(super) const INPUTS: usize = 43;
 /// Codecs of the one-hot `sf_codec_*` inputs, in `rate.preset_codec` order.
 const CODECS: usize = 6;
-/// The first `sf_codec_*` input (in `rate.preset_codec` order, the
-/// weights table's time-per-instruction order too).
-pub(super) const CODEC_FIRST: usize = 37;
-/// The first entering-state input.
-const ENTERING_FIRST: usize = CODEC_FIRST + CODECS;
-/// Entering-state inputs ([`EnteringState`]).
-const ENTERING: usize = 6;
-/// The first observation-weight input.
-const RELIABILITY_FIRST: usize = ENTERING_FIRST + ENTERING;
-/// The previous option's input ([`OPTIONS`](super::structure_model_weights::OPTIONS)
-/// index, -1 for the encoder's own choice) and its run's, filled by the model.
-pub(super) const PREVIOUS_OPTION_INPUT: usize = RELIABILITY_FIRST + RELIABILITY;
-pub(super) const OPTION_RUN_INPUT: usize = PREVIOUS_OPTION_INPUT + 1;
-const _: () = assert!(OPTION_RUN_INPUT + 1 == INPUTS);
-
-/// The rate controller's state as a decision reads it: the plan of the last
-/// picture planned and the buffer after it, the same values (and units) as
-/// the rate log's `controller_state` before the input (`layer.rs`
-/// `debug_state`), which the labels were captured from.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct EnteringState {
-    pub buffer_fullness: f64,
-    pub key_loan_bits: f64,
-    pub level_q: f64,
-    pub budget_bits: f64,
-    pub excess_bits: f64,
-    pub debit_bits: f64,
-}
 
 /// `rate.preset_codec` as a one-hot over [`CODECS`], every entry `NaN` when
 /// it names none (-1: not from a preset).
@@ -164,36 +109,6 @@ fn codec_one_hot(codec: f32) -> [f32; CODECS] {
         None => out = [f32::NAN; CODECS],
     }
     out
-}
-
-/// Signals with an observation weight (the `sf_w_*` inputs, in [`NAMES`] order).
-pub(super) const RELIABILITY: usize = 7;
-
-/// How recently each running average was observed (owner, 2026-12-11: an
-/// input may have no measure "as long as it knows it has no measure"): per
-/// signal, 1 at a kept picture that observed it, else its value times
-/// `1 - WEIGHT` per kept or repeated picture, so ln(w) / ln(1 - WEIGHT) is
-/// its exact age in pictures whatever the structure's duty cycle (Gemini
-/// review 2026-12-11, B3.1: a running average of "observed" read a fresh
-/// distance-4 error under L1T3 as stale). 0: not observed since the last
-/// key or resize (the average itself may still hold an older value). The
-/// growth inputs read two averages (the weaker weight of the two applies),
-/// the error trend the distance-1 error. All are inputs.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Reliability([f32; RELIABILITY]);
-
-impl Reliability {
-    /// A kept picture observed the signals `observed` marks.
-    fn kept(&mut self, observed: [bool; RELIABILITY]) {
-        for (weight, seen) in self.0.iter_mut().zip(observed) {
-            *weight = if seen { 1. } else { *weight * (1. - WEIGHT) };
-        }
-    }
-
-    /// A picture observed nothing (a coded repeat).
-    fn aged(&mut self) {
-        self.kept([false; RELIABILITY]);
-    }
 }
 
 /// A running average, `None` until its first observation.
@@ -282,8 +197,6 @@ pub(super) struct StructureFeatures {
     switch_rate: Average,
     /// The vector of the decision point last asked, and its picture.
     last: Option<(u64, [f32; INPUTS])>,
-    /// How recently the error averages were observed (inputs).
-    reliability: Reliability,
 }
 
 impl StructureFeatures {
@@ -320,7 +233,7 @@ impl StructureFeatures {
         }
         if interval > 0. {
             #[expect(clippy::cast_possible_truncation, reason = "an input's ln seconds")]
-            self.ln_interval.add(interval.det_ln() as f32, WEIGHT);
+            self.ln_interval.add(interval.ln() as f32, WEIGHT);
         }
     }
 
@@ -345,7 +258,6 @@ impl StructureFeatures {
         }
         if frame.repeat {
             self.pending = None;
-            self.reliability.aged();
             return;
         }
         self.pending = Some(Pending {
@@ -355,40 +267,21 @@ impl StructureFeatures {
                 .complexity
                 .noise_sigma()
                 .filter(|&sigma| sigma > 0.)
-                .map(|sigma| (2. * sigma).det_ln()),
+                .map(|sigma| (2. * sigma).ln()),
         });
     }
 
     /// The picture planned last is kept at `bits` against the plan's
     /// `predicted` bits, with the size model's inputs `inputs`.
     pub(super) fn kept(&mut self, bits: u64, predicted: f64, inputs: PlannedInputs) {
-        if self.pending.is_some_and(|p| p.key) {
-            // A key starts the inputs' history afresh: nothing measured
-            // before it describes the pictures after.
-            self.reliability = Reliability::default();
-        }
         let Some(pending) = self.pending.take().filter(|p| !p.key) else {
             return;
         };
         if predicted > 0. && bits > 0 {
             self.forecast_miss
-                .add((bits as f64 / predicted).det_ln() as f32, WEIGHT);
+                .add((bits as f64 / predicted).ln() as f32, WEIGHT);
         }
-        let bucket = pending.distance.and_then(distance_bucket);
-        self.observe_inputs(&inputs, bucket);
-        let step = inputs.ln_reference_step.is_some();
-        let error = step && inputs.ln_mc_sad.is_some();
-        let zero = step && inputs.ln_zero_sad.is_some();
-        let at = |b: usize| bucket == Some(b);
-        self.reliability.kept([
-            error && at(0),
-            error && at(1),
-            error && at(2),
-            zero && at(0),
-            zero && at(1),
-            zero && at(2),
-            pending.ln_noise.is_some() && pending.distance == Some(1) && inputs.ln_mc_sad.is_some(),
-        ]);
+        self.observe_inputs(&inputs, pending.distance.and_then(distance_bucket));
         if let Some(noise) = pending.ln_noise {
             if let (Some(1), Some(error)) = (pending.distance, inputs.ln_mc_sad) {
                 self.error_noise.add(error - noise, WEIGHT);
@@ -442,7 +335,6 @@ impl StructureFeatures {
         &mut self,
         options: &StructureOptions<'_>,
         budget_bpp: f64,
-        entering: &EnteringState,
     ) -> [f32; INPUTS] {
         let picture = options.picture;
         match self.current {
@@ -462,9 +354,9 @@ impl StructureFeatures {
         let fact = |value: Option<f32>| value.unwrap_or(f32::NAN);
         let growth = |bucket: usize| self.error[bucket].value() - self.error[0].value();
         #[expect(clippy::cast_precision_loss, reason = "small frame counts")]
-        let own: [f32; ENTERING_FIRST] = [
-            budget_bpp.max(f64::MIN_POSITIVE).det_ln() as f32,
-            (since_key as f32).det_ln_1p(),
+        let vector = [
+            budget_bpp.max(f64::MIN_POSITIVE).ln() as f32,
+            (since_key as f32).ln_1p(),
             // The encoder's place on its cadence cycle, not the key's: a
             // coded repeat on a base place shifts it.
             ((options.cadence_distance % CYCLE) / SECTION) as f32,
@@ -472,7 +364,7 @@ impl StructureFeatures {
                 .frames_to_next_key
                 .map_or(1., |frames| (frames as f32 / KEY_HORIZON).min(1.)),
             f32::from(options.current.layers()),
-            (held as f32).det_ln_1p(),
+            (held as f32).ln_1p(),
             self.switch_rate.value(),
             fact(facts.camera_motion),
             fact(facts.compensable_share),
@@ -511,35 +403,12 @@ impl StructureFeatures {
             self.preset.codec[4],
             self.preset.codec[5],
         ];
-        let mut vector = [f32::NAN; INPUTS];
-        vector[..ENTERING_FIRST].copy_from_slice(&own);
-        #[expect(clippy::cast_possible_truncation, reason = "inputs are f32")]
-        vector[ENTERING_FIRST..RELIABILITY_FIRST].copy_from_slice(&[
-            entering.buffer_fullness as f32,
-            entering.key_loan_bits as f32,
-            entering.level_q as f32,
-            entering.budget_bits as f32,
-            entering.excess_bits as f32,
-            entering.debit_bits as f32,
-        ]);
-        vector[RELIABILITY_FIRST..PREVIOUS_OPTION_INPUT].copy_from_slice(&self.reliability.0);
         // Switches decay per section, as they count.
         if self.new_section {
             self.switch_rate.add(0., WEIGHT);
         }
         self.last = Some((picture, vector));
         vector
-    }
-
-    /// The coded picture size changed: no measure carries its reliability.
-    pub(super) fn resized(&mut self) {
-        self.reliability = Reliability::default();
-    }
-
-    /// The observation weights now (the `sf_w_*` inputs' order).
-    #[cfg(test)]
-    fn reliability(&self) -> [f32; RELIABILITY] {
-        self.reliability.0
     }
 
     /// The vector last read, and the picture it was read for: the rate
@@ -591,36 +460,5 @@ mod tests {
         assert_eq!(features.forecast_miss, miss);
         assert_eq!(features.error[0], error);
         assert!(features.held_inputs.value() > 0.);
-    }
-
-    /// The observation weights are recency (Gemini review 2026-12-11,
-    /// B3): 1 at the picture that observed a signal, whatever the
-    /// structure's duty cycle, aged by every kept or repeated picture after
-    /// it, and 0 after a key.
-    #[test]
-    fn observation_weights_are_the_age_of_each_measure() {
-        const D1: usize = 0;
-        const D4: usize = 2;
-        let mut features = StructureFeatures::new(&RateParams::from_overrides(
-            &crate::ParamOverrides::default(),
-        ));
-        assert_eq!(features.reliability(), [0.; RELIABILITY]);
-        features.computed(&inter(4, false), 4, Some(4));
-        features.kept(4_000, 2_000., INPUTS_SEEN);
-        assert_eq!(features.reliability()[D4], 1.);
-        assert_eq!(features.reliability()[D1], 0.);
-        features.computed(&inter(5, false), 5, Some(1));
-        features.kept(4_000, 2_000., INPUTS_SEEN);
-        assert_eq!(features.reliability()[D1], 1.);
-        assert_eq!(features.reliability()[D4], 1. - WEIGHT);
-        features.computed(&inter(6, true), 6, Some(1));
-        assert_eq!(features.reliability()[D4], (1. - WEIGHT) * (1. - WEIGHT));
-        let key = FrameParams {
-            kind: FrameKind::Key,
-            ..inter(7, false)
-        };
-        features.computed(&key, 7, None);
-        features.kept(9_000, 9_000., INPUTS_SEEN);
-        assert_eq!(features.reliability(), [0.; RELIABILITY]);
     }
 }

@@ -13,7 +13,6 @@
 
 use crate::input_moments::LUMA_SAD_PER_LEVEL_SAD;
 use crate::rate_control::block_terms::pool::pool_units;
-use nc_common::detmath::DetMath;
 
 /// log2 of a cell's side, luma samples.
 const CELL_LOG2: u8 = 3;
@@ -26,6 +25,10 @@ const FLAT_SIGMA: f64 = 4.;
 /// The mean absolute match error (sample levels) a flat cell may have and
 /// still count as predicted.
 const FLAT_MATCH_ERROR: f64 = 1.;
+/// The camera motion (px/frame) above which the split schedule's first
+/// pass refines nothing, and a cell's `|mv|` (px) above which that pass
+/// skips it: the first pass takes only certain zero-vector cells.
+const FIRST_PASS_STILL: f64 = 0.5;
 /// The least refinement (QP units) worth coding, for a cell and for the
 /// picture as a whole.
 const MIN_REFINE_QP: f64 = 0.1;
@@ -54,6 +57,10 @@ pub(crate) struct FirstKeyRefine {
     pub cam_scale: f64,
     /// The camera motion measured since the key.
     pub camera_motion: f64,
+    /// `0` single-shot; `1` split, first picture (certain zero-vector
+    /// blocks only, recorded); `2` split, second picture (skips the blocks
+    /// of 1).
+    pub pass: u8,
 }
 
 /// One cell's facts the term reads.
@@ -67,9 +74,11 @@ pub(crate) struct RefineCell {
     pub sad: u64,
 }
 
-/// The term's state: the centred map of the last picture planned.
+/// The term's state: the cells the split schedule's first pass refined,
+/// and the centred map of the last picture planned.
 #[derive(Debug, Default)]
 pub(crate) struct FirstKeyRefinement {
+    first_pass: Vec<bool>,
     centred: Vec<f64>,
 }
 
@@ -95,9 +104,17 @@ impl FirstKeyRefinement {
             cam_shoulder,
             cam_scale,
             camera_motion,
+            pass,
         } = *plan;
         if cells == 0 || cols == 0 || refine_qp <= 0. {
             return None;
+        }
+        if pass == 1 {
+            self.first_pass.clear();
+            self.first_pass.resize(cells, false);
+            if camera_motion > FIRST_PASS_STILL {
+                return None;
+            }
         }
         let cam_decay = decay(camera_motion, cam_shoulder, cam_scale);
         if cam_decay * refine_qp < MIN_REFINE_QP {
@@ -109,8 +126,14 @@ impl FirstKeyRefinement {
         refine.resize(cells, 0.);
         let mut any = false;
         for (index, out) in refine.iter_mut().enumerate() {
+            if pass == 2 && self.first_pass.get(index).copied().unwrap_or(false) {
+                continue;
+            }
             let facts = cell(index);
-            let mv_mag = f64::from(facts.vector.0).det_hypot(f64::from(facts.vector.1));
+            let mv_mag = f64::from(facts.vector.0).hypot(f64::from(facts.vector.1));
+            if pass == 1 && mv_mag > FIRST_PASS_STILL {
+                continue;
+            }
             let sigma = (f64::from(facts.variance_sum) / CELL_SAMPLES).sqrt();
             let match_error = f64::from(LUMA_SAD_PER_LEVEL_SAD) * facts.sad as f64 / CELL_SAMPLES;
             let good = if sigma < FLAT_SIGMA {
@@ -122,6 +145,9 @@ impl FirstKeyRefinement {
             } else {
                 (1. - match_error / sigma).clamp(0., 1.)
             };
+            if pass == 1 && good < full {
+                continue;
+            }
             let mc_weight = if span > 0. {
                 ((good - from) / span).clamp(0., 1.)
             } else if good >= full {
@@ -133,6 +159,9 @@ impl FirstKeyRefinement {
             if weight * refine_qp >= MIN_REFINE_QP {
                 *out = -refine_qp * weight;
                 any = true;
+                if pass == 1 {
+                    self.first_pass[index] = true;
+                }
             }
         }
         if !any {
@@ -164,7 +193,7 @@ impl FirstKeyRefinement {
 /// no decay).
 fn decay(value: f64, shoulder: f64, scale: f64) -> f64 {
     if scale > 0. {
-        (-(value - shoulder).max(0.) / scale).det_exp()
+        (-(value - shoulder).max(0.) / scale).exp()
     } else {
         1.
     }
@@ -174,7 +203,7 @@ fn decay(value: f64, shoulder: f64, scale: f64) -> f64 {
 mod tests {
     use super::*;
 
-    fn plan() -> FirstKeyRefine {
+    fn plan(pass: u8) -> FirstKeyRefine {
         FirstKeyRefine {
             refine_qp: 6.,
             from: 0.2,
@@ -184,6 +213,7 @@ mod tests {
             cam_shoulder: 0.,
             cam_scale: 0.,
             camera_motion: 0.,
+            pass,
         }
     }
 
@@ -197,8 +227,20 @@ mod tests {
             vector: (0, 0),
             sad: if cell == 0 { 0 } else { 10_000 },
         };
-        let shift = term.plan(&plan(), (2, 2, CELL_LOG2), facts).unwrap();
+        let shift = term.plan(&plan(0), (2, 2, CELL_LOG2), facts).unwrap();
         assert_eq!(shift, 3.);
         assert_eq!(term.centred(), [-3., 3.]);
+    }
+
+    #[test]
+    fn the_second_pass_skips_the_first_pass_cells() {
+        let mut term = FirstKeyRefinement::default();
+        let facts = |_| RefineCell {
+            variance_sum: 64 * 100,
+            vector: (0, 0),
+            sad: 0,
+        };
+        assert!(term.plan(&plan(1), (2, 2, CELL_LOG2), facts).is_some());
+        assert_eq!(term.plan(&plan(2), (2, 2, CELL_LOG2), facts), None);
     }
 }

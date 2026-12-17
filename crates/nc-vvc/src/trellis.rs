@@ -24,7 +24,6 @@
 //!   it, without adaptation in between (`last_sig_coeff_*_prefix`);
 //! - the coded-block flags (`tu_y/cb/cr_coded_flag`, `cu_coded_flag`)
 //!   belong to the coding unit and are left to the backend's decisions.
-use nc_common::detmath::DetMath;
 use std::cell::Cell;
 
 use nc_dsp::VvcQuantizer;
@@ -635,7 +634,7 @@ impl TrellisQuantizer {
     ) -> Option<CodedGroups> {
         let size = coded_size(sides);
         let positions = crate::scan::rect_positions(size.0, size.1);
-        let step_sse = 2f32.det_powf((qp as f32 - QSTEP_UNIT_QP) / 3.);
+        let step_sse = 2f32.powf((qp as f32 - QSTEP_UNIT_QP) / 3.);
         self.candidates.clear();
         self.candidates.extend(positions[..=last].iter().map(|&p| {
             let value = quantizer.magnitude_in_steps(coefficients[p]);
@@ -680,6 +679,8 @@ pub(crate) struct TrellisQuant {
     /// The engine's trellis controls; `max_states` does not apply (the
     /// model is exact for one survivor only).
     settings: nc_encoder::TrellisSettings,
+    /// Further multiple of λ on key pictures.
+    key_scale: f32,
     /// [`BlockTrellis::round_up`].
     round_up: bool,
     search: TrellisQuantizer,
@@ -689,12 +690,12 @@ impl TrellisQuant {
     /// The trellis `quant` enables, if any, rounding levels up past the
     /// dead zone where `round_up`. `quant.trellis_states` does not apply:
     /// the model is exact for one survivor only.
-    /// Key pictures take the shared key multiple
-    /// (`quant.trellis_key_lambda_scale`).
-    pub(crate) fn from_params(quant: &QuantParams, round_up: bool) -> Option<Self> {
+    /// `key_scale` further scales λ on key pictures.
+    pub(crate) fn from_params(quant: &QuantParams, round_up: bool, key_scale: f32) -> Option<Self> {
         nc_encoder::TrellisSettings::from_params(quant).map(|settings| Self {
             round_up,
             settings,
+            key_scale,
             search: TrellisQuantizer::default(),
         })
     }
@@ -714,11 +715,11 @@ impl TrellisQuant {
         if !self.settings.covers(!inter) {
             return None;
         }
-        let picture_scale = self.settings.lambda_scale_for(!inter);
+        let picture_scale = if inter { 1. } else { self.key_scale };
         let scale = if ch == 0 {
-            picture_scale
+            self.settings.lambda_scale * picture_scale
         } else {
-            picture_scale * self.settings.chroma_scale?
+            self.settings.lambda_scale * picture_scale * self.settings.chroma_scale?
         };
         Some(crate::recon::Trellis {
             search: &mut self.search,

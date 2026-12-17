@@ -38,7 +38,6 @@
 
 use crate::spatial::MAX_SPATIAL_LAYERS;
 use nc_analysis::preanalysis::{BlockMoments, PreAnalysis};
-use nc_common::detmath::DetMath;
 
 use crate::aq::{bits_weight, cell_activity, cells_to_code};
 use crate::params::RateParams;
@@ -316,7 +315,7 @@ impl InFrameRate {
         if from_step <= 0. || step <= 0. {
             return 0.;
         }
-        bits * (from_step / step).det_powf(self.settings.exponent)
+        bits * (from_step / step).powf(self.settings.exponent)
     }
 
     /// The frame about to be coded is not watched ([`Self::watches`]).
@@ -536,7 +535,7 @@ fn past_size(past: &Past, weights: &[f64], step: f64, exponent: f64) -> Option<f
         .filter(|&((_, &before), _)| before > 0.)
         .map(|((&bits, &before), &now)| bits * now / before)
         .sum();
-    Some(at_past_step * (past.step / step).det_powf(exponent))
+    Some(at_past_step * (past.step / step).powf(exponent))
 }
 
 /// The size `past` predicts for a frame at `step`: its bits, scaled by the
@@ -545,17 +544,17 @@ fn past_frame_size(past: &Past, step: f64, exponent: f64) -> f64 {
     if past.step <= 0. || step <= 0. {
         return 0.;
     }
-    past.total * (past.step / step).det_powf(exponent)
+    past.total * (past.step / step).powf(exponent)
 }
 
 /// QP units that scale a frame's bits down by `ratio` under `exponent`.
 fn qp_for_ratio(ratio: f64, exponent: f64) -> f64 {
-    QP_UNITS_PER_OCTAVE / exponent * ratio.det_log2()
+    QP_UNITS_PER_OCTAVE / exponent * ratio.log2()
 }
 
 /// The bits ratio an offset of `qp` units gives under `exponent`.
 fn ratio_for_qp(qp: f64, exponent: f64) -> f64 {
-    (-qp * exponent / QP_UNITS_PER_OCTAVE).det_exp2()
+    (-qp * exponent / QP_UNITS_PER_OCTAVE).exp2()
 }
 
 /// The expected-bits weight of each watched unit (a [`watch_grid`] of

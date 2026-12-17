@@ -10,12 +10,29 @@ use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, nearest_quantizer, step_ratio};
 use crate::rate_control::block_terms::first_key::FirstKeyRefine;
 use crate::reference_refinement::RefineTools;
 use crate::skip_budget;
-use nc_common::detmath::DetMath;
+
+/// The `rate.first_key_refine_frame` value that splits the refinement over
+/// the two frames after the key.
+const SPLIT_REFINE: u64 = 3;
+/// The split schedule: each pass ([`FirstKeyRefine::pass`]) and the frame
+/// after the key it falls due on, in order.
+const SPLIT_PASSES: [RefinePass; 2] = [
+    RefinePass { due: 1, pass: 1 },
+    RefinePass { due: 2, pass: 2 },
+];
 
 /// The least weight of the stream's first key's forecast error in the keys'
 /// correction (`rate.first_key_error_damp` 1 still carries this much): the
 /// first key's error says something of the content's intra cost.
 const MIN_FIRST_KEY_WEIGHT: f64 = 0.05;
+
+/// One pass of the first-key refinement schedule: due from frame `due` (frames
+/// coded since the stream's start), as [`FirstKeyRefine::pass`] `pass`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RefinePass {
+    due: u64,
+    pass: u8,
+}
 
 impl LevelEngine {
     /// A coding of the picture took `bits` at `step`, the step the encoder
@@ -132,7 +149,9 @@ impl LevelEngine {
             self.last_key_step = Some(self.steps[self.current as usize]);
             self.frames_since_key = 0;
             self.still.observe_key(bits as f64);
-            if self.key_still_applied > 0. {
+            if self.holds_still_key() {
+                self.loan_boost = self.boost_repaying(bits as f64);
+            } else if self.key_still_applied > 0. {
                 // A boosted key costs more than its plan: its whole size is
                 // scheduled, so the frames of its phase repay it rather than
                 // the proportional correction (an undershoot keeps the plan).
@@ -272,33 +291,45 @@ impl LevelEngine {
         self.stats
     }
 
-    /// The frame (counted from the stream's start) from which the first-key
-    /// refinement is due (`rate.first_key_refine_frame`), or `None` once it
-    /// was taken or expired.
-    fn next_first_key_refine(&self) -> Option<u64> {
-        (!self.first_key_refine_settled).then_some(self.first_key_refine_frame)
-    }
-
-    /// Whether the refinement is due on the frame just planned.
-    fn due_first_key_refine(&self) -> bool {
-        self.next_first_key_refine()
-            .is_some_and(|due| due <= self.stats.frames)
-    }
-
-    /// Settle the refinement after the frame just coded: a frame that
-    /// refreshes the base prediction chain takes it when it is due on it; a
-    /// later key expires it if already due (the refinement belongs to the
-    /// first key's picture chain, as before: a key at the due frame left
-    /// nothing to refine), while one not yet due stays scheduled.
-    fn settle_first_key_refine(&mut self) {
-        if self.due_first_key_refine() && (self.last_key || self.current_inherited) {
-            self.first_key_refine_settled = true;
+    /// The first-key refinement's next outstanding pass
+    /// (`rate.first_key_refine_frame`), or `None` once every pass was taken
+    /// or expired.
+    fn next_first_key_refine(&self) -> Option<RefinePass> {
+        let settled = self.first_key_refine_settled;
+        if self.first_key_refine_frame == SPLIT_REFINE {
+            SPLIT_PASSES.get(settled).copied()
+        } else {
+            (settled == 0).then_some(RefinePass {
+                due: self.first_key_refine_frame,
+                pass: 0,
+            })
         }
     }
 
-    /// Whether the inter frame being planned refines the first key; false
-    /// where it does not
-    /// (`rate.first_key_refine_*`). The due refinement goes to the first frame that
+    /// The next pass if it is due on the frame just planned.
+    fn due_first_key_refine(&self) -> Option<RefinePass> {
+        self.next_first_key_refine()
+            .filter(|next| next.due <= self.stats.frames)
+    }
+
+    /// Settle the schedule after the frame just coded: a frame that
+    /// refreshes the base prediction chain takes the pass due on it; a
+    /// later key expires every pass already due (the refinement belongs to
+    /// the first key's picture chain, as before: a key at the due frame
+    /// left nothing to refine), while passes not yet due stay scheduled.
+    fn settle_first_key_refine(&mut self) {
+        if self.last_key {
+            while self.due_first_key_refine().is_some() {
+                self.first_key_refine_settled += 1;
+            }
+        } else if self.current_inherited && self.due_first_key_refine().is_some() {
+            self.first_key_refine_settled += 1;
+        }
+    }
+
+    /// The first-key refinement pass ([`FirstKeyRefine::pass`]) of the
+    /// inter frame being planned; `None` where it does not refine
+    /// (`rate.first_key_refine_*`). A due pass goes to the first frame that
     /// refreshes the base prediction chain
     /// ([`crate::layer::LayerPosition::refreshes_base_chain`]): a refinement on a frame
     /// only its own mini-GOP predicts from is lost after it. (Under L1T3 from the first key, the
@@ -308,11 +339,14 @@ impl LevelEngine {
     /// mini-GOP flat, HEVC Faster -0.51 / -0.99 dB; with the pass on the T0
     /// frame 4 both are level.) A flat stream refines at the configured
     /// frames, as before.
-    pub(crate) fn first_key_refine_offered(&self) -> bool {
-        self.first_key_refine_qp > 0. && self.current_inherited && self.due_first_key_refine()
+    pub(crate) fn first_key_refine_pass(&self) -> Option<u8> {
+        if self.first_key_refine_qp <= 0. || !self.current_inherited {
+            return None;
+        }
+        self.due_first_key_refine().map(|due| due.pass)
     }
 
-    /// Whether the first-key refinement is still to be offered: the
+    /// Whether the first-key refinement still has a pass to offer: the
     /// start-up camera motion it reads is gathered until then.
     pub(super) fn first_key_refine_due(&self) -> bool {
         self.next_first_key_refine().is_some()
@@ -323,9 +357,7 @@ impl LevelEngine {
     /// does not refine. Its target is `rate.first_key_refine_qp` finer than
     /// the key.
     pub(crate) fn first_key_mc_block_refine(&self, quantizer: u32) -> Option<FirstKeyRefine> {
-        if self.last_key || !self.first_key_refine_offered() {
-            return None;
-        }
+        let pass = self.first_key_refine_pass().filter(|_| !self.last_key)?;
         if quantizer <= self.frame_min_quantizer {
             return None;
         }
@@ -334,7 +366,7 @@ impl LevelEngine {
         let min_step = self.steps[self.frame_min_quantizer as usize];
         let depth = self.first_key_refine_qp;
         let target_step = (key_step * step_ratio(-depth)).max(min_step);
-        let delta_qp = (QP_UNITS_PER_OCTAVE * (frame_step / target_step).det_log2()).max(0.);
+        let delta_qp = (QP_UNITS_PER_OCTAVE * (frame_step / target_step).log2()).max(0.);
         (delta_qp > 0.).then_some(FirstKeyRefine {
             refine_qp: delta_qp,
             from: self.first_key_refine_from,
@@ -344,6 +376,7 @@ impl LevelEngine {
             cam_shoulder: self.first_key_refine_cam_shoulder,
             cam_scale: self.first_key_refine_cam_scale,
             camera_motion: self.startup_max_cam,
+            pass,
         })
     }
 

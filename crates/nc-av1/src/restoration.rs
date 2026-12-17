@@ -1007,7 +1007,6 @@ pub(crate) fn stripe_boundaries(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_common::detmath::DetMath;
 
     /// A smooth source and a noisy reconstruction: Wiener smoothing helps.
     fn pictures(width: usize, height: usize) -> (Picture, Picture) {
@@ -1018,9 +1017,8 @@ mod tests {
             let mut s = source.plane_mut(plane).view_mut();
             for y in 0..s.height() {
                 for (x, v) in s.row_mut(y).iter_mut().enumerate() {
-                    *v = (128.0
-                        + 60.0 * ((x as f64) / 9.0).det_sin() * ((y as f64) / 13.0).det_cos())
-                        as u8;
+                    *v =
+                        (128.0 + 60.0 * ((x as f64) / 9.0).sin() * ((y as f64) / 13.0).cos()) as u8;
                 }
             }
             let mut r = recon.plane_mut(plane).view_mut();

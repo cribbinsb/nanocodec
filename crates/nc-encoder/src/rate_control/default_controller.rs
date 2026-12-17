@@ -6,7 +6,7 @@
 //!
 //! How each trait call drives it:
 //! - `configure`: the first is the stream's own (the encoder built the
-//!   controller from the caller's settings, `Encoder::set_rate_control`);
+//!   controller from the caller's settings, `ControllerKind::DefaultController`);
 //!   later ones re-apply changed rate, buffer or bounds (the caller's
 //!   settings whole, [`changed_settings`];
 //!   [`LevelEngine::reconfigure`](super::LevelEngine::reconfigure)), a new
@@ -22,8 +22,8 @@
 //!   at a layer position rebuilt from the temporal id, the cadence place and
 //!   the rows configured; a repeat is not planned; an imposed step
 //!   ([`FrameParams::forced`]) is taken as a forced quantizer
-//!   (`LevelEngine::force`, after `select`), without the first-key
-//!   refinement;
+//!   (`LevelEngine::force`, after `select`), without base-MC concentration,
+//!   key AQ or the first-key refinement;
 //! - `feedback`: a trial asks `recode_quantizer`, the kept coding charges
 //!   `feedback` (`repeat_frame` for a repeat) and the key quality match's
 //!   distortion (asked only while it wants it,
@@ -52,14 +52,17 @@
 //! a duplicate inside motion (the encoder's test, `Encoder::plan_rate`, run
 //! on the controller's own stillness).
 //!
-//! The block map holds the reuse term with
+//! The block map holds variance AQ ([`VarianceAq`]), the reuse term with
 //! its prekey hold (`default_controller/reuse.rs`, `persist.reuse`) and
 //! layer propagation (`default_controller/propagation.rs`,
 //! `layers.propagation`): their effect on the level read as the model reads
 //! it (the maps pooled on the codec's squares as the encoder pools them,
 //! `block_terms/pool.rs`), and the realised offset from the leaves the
-//! encoder lists. The first-key refinement adds its centred
-//! map to the map planned so far, and shifts the step by its mean.
+//! encoder lists. With variance AQ and the reuse term alone on, the map is
+//! their sum and the level's reading the variance term's approximation;
+//! variance AQ is off by default. The first-key refinement adds its centred
+//! map to the map planned so far, and shifts the step by its mean. Base-MC
+//! concentration and key AQ add theirs (`default_controller/concentration.rs`).
 //!
 //! In-frame steering stays the encoder's under any controller
 //! (`encoder/plugged_steering.rs`); a requested key is told the key period
@@ -71,17 +74,19 @@ use super::api::{
 };
 use super::{LayerShare, RateControlConfig, RateControlError};
 use crate::FrameRate;
-pub(crate) use layer::Layer;
+pub(crate) use concentration::DefaultConcentration;
+pub(crate) use layer::{Layer, VarianceAq};
 pub(crate) use propagation::DefaultPropagation;
 pub(crate) use reuse::DefaultReuse;
 
+mod concentration;
+mod flat_price;
 mod layer;
 mod learned_inputs;
 mod propagation;
 mod reuse;
 pub(crate) mod spatial;
 mod structure_chooser;
-mod structure_explore;
 mod structure_features;
 mod structure_force;
 mod structure_model;
@@ -242,6 +247,9 @@ impl RateControl for DefaultController {
             // (`validate_config`); settings it refuses keep those in force.
             let _refused = self.layer.rc.reconfigure(settings);
         }
+        if previous.target_bps != config.target_bps {
+            self.layer.change_forecast_rate();
+        }
         if previous.key_period != config.key_period {
             // `u32::MAX`: the engine's value for no periodic key.
             self.layer
@@ -269,7 +277,7 @@ impl RateControl for DefaultController {
     }
 
     fn advance(&mut self, elapsed: Duration) {
-        self.layer.advance();
+        self.layer.advance_prices(self.uncomputed);
         let held = std::mem::replace(&mut self.uncomputed, true);
         // The first input and untimed ones run at the nominal rate.
         let timed = !elapsed.is_zero() && elapsed != self.nominal;
@@ -331,7 +339,7 @@ impl RateControl for DefaultController {
         self.structure
             .as_mut()
             .map_or(StructureChoice::EncoderChoice, |structure| {
-                structure.plan(options, &self.layer.rc, &self.layer.entering_state())
+                structure.plan(options, &self.layer.rc)
             })
     }
 
@@ -359,7 +367,8 @@ mod tests {
         ForcedStep, FrameKind, KeptStats, RealisedLeaf, RealisedOffsets,
     };
     use crate::rate_control::{LevelEngine, RateModel};
-    use nc_common::detmath::DetMath;
+
+    use crate::rate_control::rtc::PacketForecast;
 
     const TARGET_BPS: u64 = 300_000;
 
@@ -375,13 +384,13 @@ mod tests {
             FrameRate { num: 30, den: 1 },
             30,
             32,
-            (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
+            (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
             640 * 360,
             &RateParams::from_overrides(params),
             crate::LayerParams::default().rate_control_ladder(1, false),
         )
         .unwrap();
-        let mut port = DefaultController::new(Layer::new(rc));
+        let mut port = DefaultController::new(Layer::new(rc, None));
         port.configure(&RateConfig {
             target_bps: TARGET_BPS,
             peak_bps: Some(2 * TARGET_BPS),
@@ -563,6 +572,152 @@ mod tests {
         // the retry is solved from the realised step; a map's miss (no
         // steering) repeats on every coding and is not counted twice.
         assert!(retry_step(true) > retry_step(false));
+    }
+
+    #[test]
+    fn inter_packet_price_needs_kept_residuals_from_the_same_layer() {
+        let mut prices = PacketForecast::default();
+        let mut inter = frame(FrameKind::Inter, false);
+        let target = 8_000.;
+        let step = 10.;
+        let pixels = 1024.;
+        let kept = Attempt::at(4_000, step);
+        let price = |model: &mut PacketForecast, params: &FrameParams<'_>, area| {
+            model.plan(params, area, step, target, false)
+        };
+        assert_eq!(price(&mut prices, &inter, pixels), None);
+        prices.kept(Attempt { bits: 64, ..kept }, pixels);
+        assert_eq!(price(&mut prices, &inter, pixels), None);
+        prices.kept(kept, pixels);
+        assert_eq!(price(&mut prices, &inter, pixels), Some(4_000.));
+        prices.begin_picture();
+        // A key or coded repeat with no inter plan cannot train its curve.
+        prices.kept(
+            Attempt {
+                bits: 80_000,
+                ..kept
+            },
+            pixels,
+        );
+        inter.temporal = 1;
+        assert_eq!(price(&mut prices, &inter, pixels), None);
+        inter.temporal = 0;
+        assert_eq!(price(&mut prices, &inter, pixels), Some(4_000.));
+        assert_eq!(prices.plan(&inter, pixels, step, target, true), None);
+        // At the same per-pixel work and step the curve prices the new area.
+        assert_eq!(price(&mut prices, &inter, pixels / 4.), Some(1_000.));
+        assert_eq!(price(&mut prices, &inter, pixels * 4.), Some(16_000.));
+    }
+
+    #[test]
+    fn a_censored_retry_keeps_the_first_residual_price_at_its_own_step() {
+        let mut model = PacketForecast::default();
+        let inter = frame(FrameKind::Inter, false);
+        let first = Attempt {
+            effective_step: 6.,
+            lambda_scale: 4.,
+            ..Attempt::at(4000, 8.)
+        };
+        let crushed = Attempt::at(80, 32.);
+        assert_eq!(model.plan(&inter, 1024., 12., 8000., false), None);
+        model.trial(first);
+        model.trial(crushed);
+        model.kept(crushed, 1024.);
+        assert_eq!(model.plan(&inter, 1024., 12., 8000., false), Some(4000.));
+        model.begin_picture();
+        let mut leaf = inter;
+        leaf.temporal = 2;
+        assert_eq!(model.plan(&leaf, 1024., 12., 8000., false), None);
+        model.trial(crushed);
+        model.kept(crushed, 1024.);
+        assert_eq!(model.plan(&leaf, 1024., 12., 8000., false), None);
+    }
+
+    #[test]
+    fn the_opening_quote_requires_the_kept_first_key_and_a_supported_density() {
+        use crate::rate_control::api::KeyCause;
+        let mut model = PacketForecast::default();
+        let key = Attempt::at(20_000, 12.);
+        let mut inter = frame(FrameKind::Inter, false);
+        inter.complexity = Measured::from_values(MeasuredValues {
+            intra_variance: 400.,
+            mc_sad: Some(6.),
+            ..inter.complexity.values()
+        });
+        inter.ids.primary = Some(82);
+        model.plan_key(82, Some(KeyCause::Requested));
+        model.kept_key(key, 921_600.);
+        assert_eq!(model.opening_price(&inter, 921_600., 96., 20_000.), None);
+        model.plan_key(82, Some(KeyCause::First));
+        model.kept_key(key, 921_600.);
+        let facts = inter.complexity.values();
+        inter.complexity = Measured::from_values(MeasuredValues {
+            zero_motion_sad: None,
+            ..facts
+        });
+        let unchanged = model.opening_price(&inter, 921_600., 96., 20_000.).unwrap();
+        let empirical_log = -11.787_500_652_327_92
+            + 16.402_084_463_209_206 * (1_f64 + 6. / 96.).log2()
+            + 6.553_484_295_010_277 * (1_f64 + 20. / 96.).log2();
+        let expected = ((20_000_f64.log2() + 921_600_f64.log2() + empirical_log) / 2.).exp2();
+        assert!((unchanged / expected - 1.).abs() < 1e-12);
+        inter.complexity = Measured::from_values(MeasuredValues {
+            zero_motion_sad: Some(100.),
+            ..facts
+        });
+        let corrected = model.opening_price(&inter, 921_600., 96., 20_000.).unwrap();
+        assert!((corrected / unchanged - 2.).abs() < 1e-12);
+        assert_eq!(model.opening_price(&inter, 921_600., 12., 20_000.), None);
+        assert_eq!(model.opening_price(&inter, 230_400., 96., 20_000.), None);
+        inter.ids.primary = Some(83);
+        assert_eq!(model.opening_price(&inter, 921_600., 96., 20_000.), None);
+    }
+
+    #[test]
+    fn dropping_a_leaf_preserves_the_price_of_its_still_referenced_parent() {
+        use crate::rate_control::api::KeyCause;
+        use crate::rate_control::size_model::{PictureFacts, RoleInputs};
+        for (primary, expected) in [(Some(2), Some(400.)), (Some(3), None)] {
+            let mut port = port_with(&crate::ParamOverrides::default());
+            let mut model = PacketForecast::default();
+            let attempt = Attempt::at(1600, 8.);
+            model.plan_key(0, Some(KeyCause::First));
+            model.kept_key(attempt, 4096.);
+            model.begin_picture();
+            assert!(model.refinement_price(2, 4096., 8., 100., 1000.).is_some());
+            model.kept(attempt, 4096.);
+            port.layer.packet_forecast = Some(model);
+
+            let mut leaf = frame(FrameKind::Inter, false);
+            leaf.ids.picture = 3;
+            leaf.ids.primary = Some(2);
+            leaf.temporal = 2;
+            leaf.referenced = false;
+            leaf.droppable = true;
+            port.layer.rc.settings.config.frame_drop = true;
+            // The learned model gives a drop floor once it has planned an
+            // inter picture from measured motion facts.
+            let role = RoleInputs {
+                temporal: 0,
+                base: false,
+                referenced: true,
+            };
+            let facts = PictureFacts {
+                mc_sad: Some(3.),
+                ..PictureFacts::default()
+            };
+            port.layer.rc.plan_learned(
+                &facts,
+                &[role; crate::qp_cadence::CadenceRole::COUNT],
+                role,
+            );
+            port.layer.rc.target_occupancy = 2. * port.layer.rc.settings.capacity;
+            port.advance(Duration::ZERO);
+            assert!(matches!(port.compute(&leaf), Decision::Drop));
+            let model = port.layer.packet_forecast.as_mut().unwrap();
+            model.begin_picture();
+            assert_eq!(model.child_price(primary, 4096., 8., 100., None), expected);
+        }
     }
 
     fn kept(port: &mut DefaultController, bits: u64) {
@@ -789,7 +944,7 @@ mod tests {
         );
         // The effective step's harmonic mean, 2 / (1 / 0.5 + 1) of the step:
         // -3.51 QP units against the model's -3.56.
-        let harmonic = QP_UNITS_PER_OCTAVE * (2. / 3_f64).det_log2();
+        let harmonic = QP_UNITS_PER_OCTAVE * (2. / 3_f64).log2();
         assert!((legacy - harmonic).abs() > 0.01, "{legacy} {harmonic}");
     }
 

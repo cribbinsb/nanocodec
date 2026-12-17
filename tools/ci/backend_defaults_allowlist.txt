@@ -38,6 +38,8 @@ cu_trial_cost  # F: CU-pricing family
 undo_cu_trial  # F: CU-pricing family
 end_cu_trial  # F: CU-pricing family
 cu_trial_skip_vector  # K: derived from skip_vector
+NODE_TRIALS  # F: H.264 has no node trials; to become a Support
+begin_node_trial  # F: node-trial family (panics already)
 begin_node_pricing  # K: derived from begin_node_trial
 node_trial_cost  # F: node-trial family
 undo_node_trial  # F: node-trial family
@@ -47,6 +49,7 @@ end_node_trial  # F: node-trial family
 node_trial_parts  # F: node-trial family
 node_trial_summary  # F: node-trial family; every backend with NODE_TRIALS answers it (VP9, AV2 since 2026-12-04)
 last_cu_skipped  # R: H.264 (propagation reader block_walk.rs; rd_split.rs needs NODE_TRIALS)
+copied_reference  # D: scheduled for deletion after the static fast path's kept_leaf move and its screen
 static_sad_limits  # K: derived from takes_static_skips and dead_zones
 codes_skip_runs  # C: mb_skip_run is H.264-only syntax; to become a Support
 code_skip_run  # F: skip-run family (panics already)

@@ -370,6 +370,8 @@ param_group! {
             "layer propagation: QP-unit grid its pooled offsets are rounded to (0 = none): coarser makes neighbouring quantizer squares share a delta, cheaper to signal",
         propagation_prekey: 0.0, [0.0, 1.0],
             "layer propagation: 1 plans no offsets in the last `rate.prekey_quiet` seconds before a scheduled periodic key, so the inter level the key is planned from is the ladder's own (with them the key was planned finer: long-window key pulse +0.40 dB on AV1 Faster); 0 keeps them to the key",
+        propagation_gate: 0.0, [0.0, 8.0],
+            "layer propagation: forecast error (QP units, moving average of the offsets planned against those the measured propagation implies) at which the offsets fade to 0 (0 = no gate): lower falls back to the static ladder sooner on unpredictable content",
     }
 }
 
@@ -401,6 +403,8 @@ param_group! {
             "a repeat is held only if another repeat came at most this many input frames before it (a repeat source); an isolated repeat (a duplicated first frame, one stall) is coded: it costs a near-empty frame, while holding it shifts rate control (held-out AV1 `J_real` -0.6..-6.3% when coded); 0 holds no frame",
         refine_octaves: 1.0, [0.0, 8.0],
             "octaves the last coded frame's step may exceed the current inter level's for a hold: a coarser last frame (a starved key) is coded so the encoder can refine it",
+        refine_after_cadence: 0.0, [0.0, 1.0],
+            "wait until a still run exceeds both of the last two repeat runs before spending spare bits on it",
         refine_fullness: 0.5, [0.0, 1.0],
             "rate control: a repeat that would be held is coded as a refinement frame while the receiver's buffer is below this share of its capacity, until a refinement frame takes under a tenth of an inter budget (`hold.rs` \"Spare-budget refinement\"; 0 = off): higher spends more of a still scene's unspent budget on its quality",
         near_step_share: 0.125, [0.0, 1.0],
@@ -597,7 +601,7 @@ param_group! {
         stop_identity: 0.0, [0.0, 1.0],
             "1 stops the first coding of every frame of a backend that supports re-coding halfway and codes it again at the same plan (the stopped coding's contract test: the stream must be byte-identical to 0)",
         replay_identity: 0.0, [0.0, 1.0],
-            "1 codes every frame of a backend that supports re-coding twice, the second coding replaying the first's decisions at the same plan (the replayed re-code's test, `decision_replay.rs`: the stream must be byte-identical to 0)",
+            "1 codes every frame of a backend that supports re-coding twice, the second coding replaying the first's decisions at the same plan (`rate.recode_replay`'s test: the stream must be byte-identical to 0)",
     }
 }
 

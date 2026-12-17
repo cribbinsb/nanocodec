@@ -93,11 +93,7 @@ SCENE_CASES=(
 # puts range edges inside superblocks (HEVC splits nodes there). With fixed
 # temporal layers the sweep runs on the base layer (an explicit layer count
 # is fixed, and the stream must carry it: some access unit above layer 0);
-# with a long-term reference a recovery frame restarts it. AV1 refuses intra
-# refresh beside a long-term reference (its frame ids: a receiver that lost a
-# frame refuses a sweep frame's reference id, so no sweep could repair it;
-# 2026-12-11): there the LTR case must be refused (its loss recovery without
-# refresh is the LOSS_CASES' LTR cases).
+# with a long-term reference a recovery frame restarts it.
 REFRESH_CASES=(
   "--intra-refresh 4"
   "--intra-refresh 3 --bitrate 300"
@@ -486,19 +482,6 @@ for codec in "${CODECS[@]}"; do
     printf '%-5s %-65s %2d dropped %s\n' "$codec" "$flags" "$dropped" "$status"
   done
   for flags in "${refresh_cases[@]}"; do
-    if [[ $codec == av1 && $flags == *--ltr-interval* ]]; then
-      # shellcheck disable=SC2086 # flags are intentionally word-split
-      if refusal=$(encode "$codec" "$(stream_path "$codec")" "$WORK/recon.yuv" $flags 2>&1); then
-        status="FAIL(intra refresh beside frame ids accepted)"
-      elif [[ $refusal == *"intra refresh"* ]]; then
-        status=PASS
-      else
-        status="FAIL(refused for another reason)"
-      fi
-      tally "$status"
-      printf '%-5s %-77s %s\n' "$codec" "$flags (refused)" "$status"
-      continue
-    fi
     # shellcheck disable=SC2086 # flags are intentionally word-split
     status=$(encode_and_check "$codec" $flags)
     layers=$(sed -n 's/.*--temporal-layers \([0-9]\).*/\1/p; s/.*--scalability L1T\([0-9]\).*/\1/p' <<<"$flags")

@@ -18,7 +18,6 @@
 //! unchanged without them.
 
 use crate::aq::bit_weight_of;
-use nc_common::detmath::DetMath;
 
 /// log2 of the analysis cell's side, luma samples (8x8).
 const CELL_LOG2: u8 = 3;
@@ -114,7 +113,7 @@ pub(crate) fn make_bits_neutral(
     }
     // A constant shift moves every pooled square's offset by itself, so the
     // prediction scales by `2^(-shift / 6)`: solved in closed form.
-    let shift = QP_UNITS_PER_OCTAVE * (after / before).det_log2();
+    let shift = QP_UNITS_PER_OCTAVE * (after / before).log2();
     for offset in combined {
         *offset += shift;
     }
@@ -144,7 +143,7 @@ fn predicted_bits(map: Option<&[f64]>, pre: &PreAnalysis, square_log2: u8) -> f6
                     count += 1.;
                 }
             }
-            bits += weight * (-sum / count / QP_UNITS_PER_OCTAVE).det_exp2();
+            bits += weight * (-sum / count / QP_UNITS_PER_OCTAVE).exp2();
         }
     }
     bits

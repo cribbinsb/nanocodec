@@ -2,7 +2,6 @@
 //! traced plans, in-frame bounds and recodes, frame drops and holds, and the
 //! bit predictions they rest on.
 
-use super::section::{Binding, Opening, SectionOpening, Shape};
 use super::size_model::PICTURE;
 use super::{
     Complexity, ForcedQuantizer, FrameCoding, HELD_TIME_FRAMES, INTER_MODEL, KEY_MODEL, LayerShare,
@@ -10,7 +9,6 @@ use super::{
 };
 use crate::layer::LayerPosition;
 use crate::qp_cadence::{MotionHint, nearest_quantizer, step_ratio};
-use nc_common::detmath::DetMath;
 
 /// How much finer than the picture shown a spare-budget refinement is
 /// planned at least, in H.264 QP (one quantizer step).
@@ -115,7 +113,6 @@ impl LevelEngine {
         self.current_inherited = layer.refreshes_base_chain();
         if key {
             self.begin_key(index);
-            self.section.key();
         } else if let Some(still) = hint.static_fraction {
             self.track_stillness(still);
         }
@@ -132,39 +129,18 @@ impl LevelEngine {
         // has not yet learnt the stream (the network alone under-forecast
         // AV1 medium `ducks_take_off_pristine`'s first inter pictures 12x)
         // aims under its share and the solve does not dive to fine steps.
-        let distance = self.cadence_distance(layer, index);
-        let opening = if key {
-            Opening::Continues
-        } else {
-            let shape = Shape {
-                cadence: !self.cadence.is_flat(),
-                depth_scale: self.depth_scale,
-                depth_chosen: self.depth_chosen,
-                base_cadence: self.base_cadence(),
-                leaf_penalty: self.leaf_penalty(),
-            };
-            self.section
-                .advance(layer, shape, self.starts_cycle(layer, distance))
-        };
-        let (level_step, margin, solved) = if key {
+        let (level_step, margin) = if key {
             let margin = self.learned.key_margin();
-            let step = self.learned.key_step(budget / margin.det_exp());
+            let step = self.learned.key_step(budget / margin.exp());
             let learned = step / self.calibration.sample_step_scale;
             let prior = self.first_key_prior_step(&hint, budget);
-            (
-                prior.map_or(learned, |prior| learned.max(prior)),
-                margin,
-                None,
-            )
+            (prior.map_or(learned, |prior| learned.max(prior)), margin)
         } else {
+            let distance = self.cadence_distance(layer, index);
             let block_ratio = step_ratio(hint.block_qp_offset);
-            let (step, solved) =
-                self.learned_level_step(budget, strength, layer, distance, block_ratio);
-            (step, self.learned.margin(PICTURE), Some(solved))
+            let step = self.learned_level_step(budget, strength, layer, distance, block_ratio);
+            (step, self.learned.margin(PICTURE))
         };
-        if let Some(solved) = solved.filter(|_| opening != Opening::Continues) {
-            self.open_section(opening, budget, strength, layer, distance, solved);
-        }
         self.learned_margin = margin;
         // Block-level offsets change the frame's effective step: the frame
         // quantizer is chosen so that the effective step meets the budget,
@@ -178,34 +154,16 @@ impl LevelEngine {
         });
         // Smooth comparable frames, not the deliberately different I/P budget.
         // Cross-class limits otherwise force a low-QP key's following P frames
-        // to overspend for several frames and then visibly over-correct. The
-        // limit applies from the previous level carried to this picture's
-        // anchor (`carried_level`): across a structure switch it held the
-        // old anchor, 1 QP a picture, and the eight inputs after a switch
-        // spent 1.53x (L1T3 -> flat depth 2) and 0.45x (flat -> L1T3) what
-        // the destination's fixed encode spent on them (rc_stress, 280
-        // encodes, main 2026-12-11).
-        let unslewed = goal.clamp(self.settings.min, self.settings.max);
-        // A key has no cycle: it keeps the level as it stands.
-        let anchor = (!key).then(|| self.anchor_offset(strength, layer, distance));
-        let level = if let Some(previous) = anchor.and_then(|anchor| self.carried_level(anchor)) {
+        // to overspend for several frames and then visibly over-correct.
+        let level = if let Some(previous) = self.last_inter_quantizer.filter(|_| !key) {
             let step = self.level_step();
             goal.clamp(previous.saturating_sub(step), previous.saturating_add(step))
         } else {
             goal
         }
         .clamp(self.settings.min, self.settings.max);
-        let mut binding = if level == unslewed {
-            Binding::Solve
-        } else {
-            Binding::Slew
-        };
         let floor = self.quality_floor();
-        let slewed = level;
         let (level, share_capped) = self.share_bounded_level(key, level, floor, share);
-        if level != slewed {
-            binding = Binding::Floor;
-        }
         let offset = self.frame_offset(key, layer, index, strength);
         let q = if offset == 0. {
             level
@@ -219,9 +177,6 @@ impl LevelEngine {
             frame_min_q = frame_min_q.max(min_q.clamp(self.settings.min, self.settings.max));
         }
         self.frame_min_quantizer = frame_min_q;
-        if q < frame_min_q {
-            binding = Binding::Floor;
-        }
         let q = q.max(frame_min_q);
         self.last_refine_applied = false;
         self.last_refine_mean_qp = 0.;
@@ -253,7 +208,7 @@ impl LevelEngine {
                     .max(hint.motion.map_or(0., |m| m.camera_motion));
             }
             self.last_inter_quantizer = Some(level);
-            self.last_anchor = anchor.map(|anchor| (level, anchor));
+            self.last_level_mean_offset = self.level_mean_offset(layer);
         }
         self.coding = FrameCoding::default();
         if key {
@@ -269,16 +224,7 @@ impl LevelEngine {
         let q = if key {
             q
         } else {
-            let capped = self.refined(q, refine_cap);
-            if capped != q {
-                binding = Binding::Refine;
-            }
-            let fitted = self.fit_to_room(capped);
-            if fitted != capped {
-                binding = Binding::Room;
-            }
-            self.section.record_binding(binding);
-            fitted
+            self.fit_to_room(self.refined(q, refine_cap))
         };
         self.current = q;
         self.last_peak =
@@ -331,79 +277,6 @@ impl LevelEngine {
             .max(self.settings.min)
     }
 
-    /// The previous inter level carried to a picture whose cycle's spend
-    /// lies `anchor` QP from its level (`levels.rs` `anchor_offset`), where
-    /// the picture opens a structure switch (`section.rs`): layered patterns
-    /// anchor the level at T0, their finest picture, flat ones at the
-    /// cadence's middle pictures, so the same level is a different spend in
-    /// each, and the spend is kept across the switch. On an unchanged
-    /// structure the level is the previous one, its damping intact: the
-    /// anchor also moves with each picture's cadence strength (its static
-    /// share), and carried at every picture it changed 77 of the 387 preset
-    /// streams, mostly still ones, without a structure change. The level
-    /// carried is the one the last inter picture was planned at, in its
-    /// anchor's coordinate: after a re-code `last_inter_quantizer` holds the
-    /// retried picture's quantizer, its role offset included, which the
-    /// within-structure damping keeps reading. `None` before the first inter
-    /// picture.
-    pub(super) fn carried_level(&self, anchor: f64) -> Option<u32> {
-        let previous = self.last_inter_quantizer?;
-        let Some((previous, from)) = self.last_anchor.filter(|_| self.section.at_switch()) else {
-            return Some(previous);
-        };
-        let shift = from - anchor;
-        if shift == 0. {
-            return Some(previous);
-        }
-        let step = self.steps[previous as usize] * step_ratio(shift);
-        Some(nearest_quantizer(
-            &self.steps,
-            (self.settings.min, self.settings.max),
-            step,
-        ))
-    }
-
-    /// Record the opening of a section by the inter picture being planned
-    /// (`section.rs`), whose cycle solve at `budget` per picture and
-    /// cadence `strength` gave table quantizer `solved`: the rate log's
-    /// record of the state it opened in.
-    fn open_section(
-        &mut self,
-        cause: Opening,
-        budget: f64,
-        strength: f64,
-        layer: LayerPosition,
-        distance: u64,
-        solved: u32,
-    ) {
-        let (role_forecasts, picture_forecast) =
-            self.cycle_forecasts(strength, layer, distance, solved);
-        let cycle = self.cycle_slots(strength, layer, distance).len() as f64;
-        self.section.record_opening(SectionOpening {
-            cause,
-            excess: self.excess(),
-            fullness: self.fullness,
-            debit: self.debit,
-            loan: self.scheduled_key_debt,
-            reference_step: self.section.reference().unwrap_or(0.),
-            goal: cycle * budget.max(1.),
-            role_forecasts,
-            picture_forecast,
-            binding: Binding::Solve,
-        });
-    }
-
-    /// The current section's `section_*` rate-log entries.
-    pub(crate) fn trace_section(&self, state: &mut Vec<(&'static str, f64)>) {
-        self.section.trace(state);
-    }
-
-    /// The step the planned picture's primary reference was kept at
-    /// (`FrameParams::reference_step`), for the rate log.
-    pub(crate) fn note_reference(&mut self, reference: Option<f64>) {
-        self.section.note_reference(reference);
-    }
-
     /// The finest quantizer at or coarser than the planned `q` whose forecast,
     /// with the learned model's margin, fits the picture's room
     /// ([`Self::retry_room`]: the controller's and the encoder's, the smaller):
@@ -420,10 +293,40 @@ impl LevelEngine {
         if !room.is_finite() {
             return q;
         }
-        let allowed = room / self.learned_margin.det_exp();
+        let allowed = room / self.learned_margin.exp();
         (q..=self.settings.max)
             .find(|&q| self.predicted_bits(q) <= allowed)
             .unwrap_or(self.settings.max)
+    }
+
+    /// Fit an ordinary inter to its burst allowance using the selected
+    /// picture's own price. Keep the underlying level and loan schedule
+    /// so a single expensive picture does not coarsen later pictures.
+    pub(super) fn fit_inter_packet(
+        &mut self,
+        price: Option<f64>,
+        exponent: f64,
+        reference_static_share: f64,
+    ) -> Option<f64> {
+        debug_assert!(!self.last_key && !self.coding.forced);
+        let ordinary_room = self.channel_drain() * super::rtc::MAX_INTER_DRAINS;
+        // Unspent scheduled bits are already in the controller's ledger.
+        // Spend them on the part of a reference that can be reused, with
+        // the physical room and one further burst allowance as limits.
+        let pressure = self.excess() + self.debit;
+        let credit = ((-pressure).max(0.) * reference_static_share).min(ordinary_room);
+        self.coding.picture_limit = Some(ordinary_room + credit);
+        let room = self.recode_room();
+        let price = price?;
+        if room <= 0. || price <= room {
+            return Some(price);
+        }
+        let step = self.steps[self.current as usize];
+        let fit = step * (price / room).powf(exponent.recip());
+        self.current = self.quantizer_for(fit).max(self.current);
+        let fitted = price * (step / self.steps[self.current as usize]).powf(exponent);
+        self.last_predicted = fitted;
+        Some(fitted)
     }
 
     /// Record the plan of the frame just selected in the rate-log trace.
@@ -455,15 +358,7 @@ impl LevelEngine {
         let (min, max) = (self.settings.min, self.settings.max);
         let q = forced.quantizer.clamp(min, max);
         if !self.last_key {
-            // The replayed level (the quantizer where the replay gives none,
-            // `ForcedQuantizer::level`) is the level later pictures and a
-            // switch (`carried_level`) carry. A re-code's quantizer is not:
-            // it moves `last_inter_quantizer` only (`recode_quantizer`).
-            let level = forced.level.unwrap_or(q).clamp(min, max);
-            self.last_inter_quantizer = Some(level);
-            if let Some((_, anchor)) = self.last_anchor {
-                self.last_anchor = Some((level, anchor));
-            }
+            self.last_inter_quantizer = Some(forced.level.unwrap_or(q).clamp(min, max));
         }
         self.current = q;
         self.coding.forced = true;
@@ -521,9 +416,7 @@ impl LevelEngine {
             .coding
             .trial
             .filter(|&(step, trial_bits)| effective_step > step && trial_bits > size)
-            .map(|(step, trial_bits)| {
-                (trial_bits / size).det_ln() / (effective_step / step).det_ln()
-            })
+            .map(|(step, trial_bits)| (trial_bits / size).ln() / (effective_step / step).ln())
             .filter(|slope| !slope.is_nan())
             .map_or(self.recode.first_exponent, |slope| {
                 slope.clamp(RECODE_EXPONENT_RANGE.0, RECODE_EXPONENT_RANGE.1)
@@ -535,7 +428,7 @@ impl LevelEngine {
             .max(1.);
         let step = planned_step
             * self.retry_realisation(realised_ratio, steered)
-            * (size / goal).det_powf(1. / exponent);
+            * (size / goal).powf(1. / exponent);
         let quantizer = self
             .model_retry(size, goal, (realised_ratio, steered))
             .unwrap_or_else(|| self.quantizer_for(step))

@@ -29,13 +29,14 @@
 
 use nc_analysis::ResidualSad;
 use nc_analysis::preanalysis::{BlockMoments, PreAnalysis};
-use nc_common::detmath::DetMath;
 
 use crate::coded_blocks::CodedBlock;
 use crate::params::{LayerParams, ParamOverrides, PersistParams, RateParams};
 use crate::partition::Block;
 use crate::qp_cadence::{nearest_quantizer, step_ratio};
 use crate::rate_control::api::{BlockMap, PictureIds};
+use crate::rate_control::block_terms::concentration::Bounds;
+use crate::rate_control::block_terms::key_aq::{KeyAq, MAX_COARSER_QP, PersistenceCell};
 use crate::rate_control::block_terms::pool::{
     add_pooled_term, add_term, pool_nonzero, pool_squares,
 };
@@ -89,6 +90,8 @@ pub(crate) struct BlockAq {
     term: Vec<f64>,
     /// The cells of `offset` that are not zero.
     nonzero: Vec<usize>,
+    /// The key AQ term's scratch.
+    key_aq: KeyAq,
     /// Whether any cell of the planned frame has a non-zero offset.
     active: bool,
     /// Sum of `bit_weight` over the frame.
@@ -126,6 +129,7 @@ impl BlockAq {
             offset: Vec::new(),
             term: Vec::new(),
             nonzero: Vec::new(),
+            key_aq: KeyAq::default(),
             active: false,
             total_weight: 0.,
             bit_weight: Vec::new(),
@@ -257,7 +261,7 @@ impl BlockAq {
             self.offset.extend(pre.block_moments().map(|b| {
                 (f64::from(b.sum_sq_dev) / CELL_SAMPLES)
                     .max(MIN_VARIANCE)
-                    .det_log2()
+                    .log2()
             }));
             let count = self.offset.len().max(1) as f64;
             let mean = self.offset.iter().sum::<f64>() / count;
@@ -432,6 +436,89 @@ impl BlockAq {
             };
             self.total_current = true;
         }
+    }
+
+    /// The offsets of the frame are final: list the cells that carry one and give each its
+    /// expected bits weight from this frame's statistics `pre` (a frame planned without
+    /// the heuristic terms holds no weights, or an earlier frame's). The offsets are on
+    /// `pre`'s grid: one pass over the frame's cells beside them.
+    fn finish_offsets(&mut self, pre: &PreAnalysis) {
+        self.nonzero.clear();
+        if self.bit_weight.len() != self.offset.len() {
+            self.bit_weight.clear();
+            self.bit_weight.resize(self.offset.len(), 0.);
+        }
+        let cells = cells_to_code(pre)
+            .zip(&self.offset)
+            .zip(&mut self.bit_weight);
+        for (cell, (((moments, zero), &offset), weight)) in cells.enumerate() {
+            if offset != 0. {
+                self.nonzero.push(cell);
+                *weight = bit_weight(moments, zero);
+            }
+        }
+        self.active = !self.nonzero.is_empty();
+    }
+
+    /// The bounds of a heuristic term's centred offsets: `±max_offset`
+    /// finer, at most `coarser` coarser, on the codec's offset grid.
+    fn heuristic_bounds(&self, coarser: f64) -> Bounds {
+        Bounds {
+            finer: self.max_offset,
+            coarser,
+            step: self.offset_step,
+        }
+    }
+
+    /// Add a term's `centred` map (0 where it offsets nothing) to the
+    /// frame's offsets, which start from zero on a frame planned without
+    /// any, and finish them.
+    fn add_centred(&mut self, pre: &PreAnalysis, centred: &[f64]) {
+        let n = centred.len();
+        self.cols = pre.cols();
+        if !self.active || self.offset.len() != n {
+            self.offset.clear();
+            self.offset.resize(n, 0.);
+            self.nonzero.clear();
+        }
+        for (offset, &add) in self.offset.iter_mut().zip(centred) {
+            if add != 0. {
+                *offset += add;
+            }
+        }
+        self.finish_offsets(pre);
+    }
+
+    /// Key AQ (`block_terms/key_aq.rs`) on a non-initial key at
+    /// `strength_qp`, with the still map `still` and the previous frame's
+    /// camera motion `last_camera_motion`: its centred map added to the
+    /// frame's offsets.
+    pub fn apply_periodic_key_aq(
+        &mut self,
+        pre: &PreAnalysis,
+        still: &nc_analysis::still::StillMap,
+        strength_qp: f64,
+        last_camera_motion: f64,
+    ) {
+        let n = pre.block_count();
+        let runs = still.runs.cells();
+        // Residual: does the frame have a reference at all?
+        if n != runs.len() || pre.residual().zero_sad(0).is_none() {
+            return;
+        }
+        let cell = |cell: usize| PersistenceCell {
+            variance_sum: pre.moments(cell).map_or(0, |m| m.sum_sq_dev),
+            // Residual: how well does the reference predict each block in place?
+            zero_sad: pre.residual().zero_sad(cell).map_or(0, ResidualSad::luma),
+            still_run: runs[cell],
+        };
+        let bounds = self.heuristic_bounds(self.max_offset.min(MAX_COARSER_QP));
+        let shape = (n, pre.cols(), self.unit_log2);
+        let mut term = std::mem::take(&mut self.key_aq);
+        if let Some(centred) = term.plan((strength_qp, bounds), last_camera_motion, shape, cell) {
+            self.add_centred(pre, centred);
+        }
+        self.key_aq = term;
     }
 
     /// Whether the planned frame has any non-zero offset.
@@ -771,5 +858,43 @@ mod tests {
         );
         aq.plan(&pre, Some(&[-4.0, 4.0, -4.0, 4.0]));
         assert!(!aq.active());
+    }
+
+    #[test]
+    fn periodic_key_aq_concentrates_on_persistent_blocks_and_caps_coarsening() {
+        let mut o = ParamOverrides::default();
+        o.set("rate.aq_strength", 0.);
+        o.set("rate.aq_max_offset", 6.);
+        o.set("persist.reuse", 1.);
+        let mut aq = BlockAq::new(&o, 3, usize::MAX).unwrap();
+        let mut analyzer = nc_analysis::SourceChain::new(
+            nc_analysis::Analyzer::new(128, 64, nc_dsp::Dsp::new()).unwrap(),
+        );
+        let mut p0 = nc_common::Picture::new(128, 64, 128).unwrap();
+        let mut p1 = nc_common::Picture::new(128, 64, 128).unwrap();
+        for y in 0..64 {
+            for x in 0..128 {
+                let v0 = (60 + (x % 64) * 2 + y) as u8;
+                p0.plane_mut(nc_common::PlaneIndex::Y).view_mut().row_mut(y)[x] = v0;
+                p1.plane_mut(nc_common::PlaneIndex::Y).view_mut().row_mut(y)[x] = if x < 64 {
+                    v0
+                } else {
+                    ((x * 37 + y * 59) % 200 + 20) as u8
+                };
+            }
+        }
+        let _ = analyzer.analyze(&p0).unwrap();
+        let f1 = analyzer.analyze(&p1).unwrap();
+        // High camera motion shuts it off cleanly.
+        aq.apply_periodic_key_aq(f1.pre(), f1.scene().still().unwrap(), 4.0, 10.0);
+        assert!(!aq.active());
+        // Still camera sharpens persistent left half and caps right-half coarsening <= +2.0.
+        aq.apply_periodic_key_aq(f1.pre(), f1.scene().still().unwrap(), 4.0, 0.0);
+        let left = aq.offset_qp(&Block::square(0, 0, 3));
+        let right = aq.offset_qp(&Block::square(80, 0, 3));
+        assert!(
+            left < 0.0 && right > 0.0 && right <= 2.0 + 1e-6,
+            "left={left} right={right}"
+        );
     }
 }

@@ -2,10 +2,6 @@
 //! layers carries its camera motion: the reference is two pictures back, so
 //! the compensable share is not measured, but the motion fit is
 //! (`encoder/frame_schedule.rs` `cadence_motion_hint`).
-#![allow(
-    clippy::disallowed_methods,
-    reason = "synthetic test inputs and checks: never an encoder decision"
-)]
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, Encoder, EncoderConfig, FrameKind, FrameRate, ParamOverrides, RateControlConfig,

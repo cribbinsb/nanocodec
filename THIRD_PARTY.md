@@ -1683,12 +1683,3 @@ The command-line encoder (`crates/nc-cli` only; no library crate) links
 memory-map the raw input file (`crates/nc-cli/src/input/mapped.rs`, the one
 documented `unsafe` call outside nc-dsp and nc-capi; owner, 2026-12-02). Both
 are used unmodified, under the MIT licence.
-
-## libm — MIT
-
-The deterministic transcendentals of `crates/nc-common/src/detmath.rs`
-(exp, exp2, log, pow, hypot, sin, cos, tanh, ...) call
-[libm](https://github.com/rust-lang/compiler-builtins/tree/master/libm) 0.2.16,
-pinned in `Cargo.lock`, built without its `arch` feature so every result comes
-from IEEE-754 basic operations and is the same on every platform. libm is a
-Rust port of musl's maths library; it is used unmodified, under the MIT licence.

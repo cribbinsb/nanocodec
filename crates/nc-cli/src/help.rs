@@ -465,8 +465,7 @@ const ENCODE_DEVELOPER_GROUPS: &[GroupDoc] = &[GroupDoc {
             "FRAME:FRAMES",
             "Turn intra refresh on (a sweep over FRAMES frames) or off (0) before input frame \
                  FRAME, as a live caller's nc_encoder_set_intra_refresh would; repeatable (rate \
-                 control parity checks, tools/dev/rc_feature_identity.py). VVC starts sweeps only \
-                 in a stream created with --intra-refresh (its SPS enables GDR pictures).",
+                 control parity checks, tools/dev/rc_feature_identity.py).",
         ),
     ],
 }];

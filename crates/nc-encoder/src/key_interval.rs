@@ -23,7 +23,6 @@
 //! term never turns a gate or a search on or off; it only moves a setting
 //! that is already on.
 
-use nc_common::detmath::DetMath;
 /// The interval the constant settings were tuned at (10 s at 30 fps, the
 /// BD-rate sweeps' key period): the feature is 0 there.
 const REFERENCE_FRAMES: f64 = 300.0;
@@ -39,7 +38,7 @@ pub(crate) fn ln_interval(period: u64, fps: f64) -> f64 {
     } else {
         period as f64
     };
-    (frames.max(1.0) / REFERENCE_FRAMES).det_ln()
+    (frames.max(1.0) / REFERENCE_FRAMES).ln()
 }
 
 /// QP units (6 per octave of quantizer step) a key's setting moves finer:
@@ -56,7 +55,6 @@ pub(crate) fn finer_qp(constant: f64, per_ln_interval: f64, ln: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nc_common::detmath::DetMath;
 
     #[test]
     fn zero_at_the_reference_interval() {
@@ -67,12 +65,12 @@ mod tests {
     fn open_ended_gops_count_as_ten_seconds() {
         assert_eq!(ln_interval(0, 30.0), 0.0);
         assert_eq!(ln_interval(u64::MAX, 30.0), 0.0);
-        assert!((ln_interval(150, 30.0) - 0.5f64.det_ln()).abs() < 1e-12);
+        assert!((ln_interval(150, 30.0) - 0.5f64.ln()).abs() < 1e-12);
     }
 
     #[test]
     fn finer_qp_is_the_constant_at_weight_zero() {
         assert_eq!(finer_qp(2.0, 0.0, 5.0), 2.0);
-        assert_eq!(finer_qp(2.0, 1.0, 0.5f64.det_ln()), 2.0 + 0.5f64.det_ln());
+        assert_eq!(finer_qp(2.0, 1.0, 0.5f64.ln()), 2.0 + 0.5f64.ln());
     }
 }

@@ -177,35 +177,24 @@ param_group! {
     /// refined at the step their measured reuse warrants. Only backends
     /// with block-level QP use it; rate control budgets the offsets with
     /// the variance term's.
-    ///
-    /// Off for every codec and preset since 2026-12-11 (owner: "fix it
-    /// properly or turn it off, there can be no wonky intermediate state").
-    /// A diagnostic build of the term on the 30-clip dev-A panel, each
-    /// codec's faster rung, measured three defects
-    /// (docs/handoff/rate-control.md "Reuse term off"):
-    /// - the refine gate has no gain margin: a refined cell's predicted gain
-    ///   was 56-77 squared error per 8x8 cell on VC-1K against 1,435-2,342 on
-    ///   our clips and 10,800-15,500 on CTC, in every codec, at the same
-    ///   lambda / (1 + reuse) price;
-    /// - its carrier is unpriced: VP9 codes a segment id for every block of
-    ///   a refined frame, 116 bits per inter frame (179 on VC-1K, about 1.1 %
-    ///   of a 500 kbit/s frame), for about 10 refined cells;
-    /// - HEVC and VP9 report no zero-vector copies
-    ///   (`CodecBackend::copied_reference`'s default), so 428 / 497 cells a
-    ///   frame are re-measured against H.264's 128.
-    ///
-    /// Turned off, instructions fell 1.9-4.3 % at faster and fast in every
-    /// codec, with dJ -0.4 to +0.5 % (instruction fast loop, same panel). The
-    /// term returns only as one complete fix of all three. `reuse_keys` and
-    /// `reuse_level_price` configure the same term and do nothing without
-    /// it, so they are off as well.
     pub struct PersistParams ("persist") {
-        reuse: 0.0, [0.0, 1.0],
+        reuse: 1.0, [0.0, 1.0],
             "1 quantizes still blocks at the step their measured reuse warrants (lambda / (1 + reuse)) whenever their reconstruction is worse than that step delivers (`reuse.rs`): 0 is off",
-        reuse_keys: 0.0, [0.0, 2.0],
-            "with `persist.reuse`, the reuse term on keys: 1 codes each still block at the step that keeps its quality (planned against the inter level), 0 codes keys at their own quantizer, 2 does the first unless rate control's allowance bounds the key (its bits are fixed, so the offsets would coarsen the rest)",
+        // Found by `static_recovery` with a stronger cadence
+        // (`structure.inherited_depth`): the frame after a key is a cadence
+        // leaf, and the one refinement of a starved key's still half landed
+        // coarser by the leaf's offset (AV1: recovered 46.9 dB against an
+        // undisturbed 49.0; 48.4 with the static-scaled cadence).
+        /// 2 since rc-key-budget (2026-11-21; final-check per codec and preset
+        /// in docs/handoff/rate-control.md "Reuse offsets on keys"); the SVC
+        /// presets pin 1: `ReuseTerm::key_cells`.
+        /// H.264, HEVC, AV1 and VP9 Default set 0 (2026-11-27, their
+        /// `DEFAULT_PARAMS`); AV2 and VVC keep 2: the same final check read
+        /// AV2 +0.20% [+0.02, +0.39] and VVC +0.32% [+0.14, +0.53] with 0.
+        reuse_keys: 2.0, [0.0, 2.0],
+            "the reuse term on keys: 1 codes each still block at the step that keeps its quality (planned against the inter level), 0 codes keys at their own quantizer, 2 does the first unless rate control's allowance bounds the key (its bits are fixed, so the offsets would coarsen the rest)",
         reuse_level_price: 0.0, [0.0, 1.0],
-            "with `persist.reuse`, 1 prices a still block's refinement against the inter level on every frame: on a frame the QP cadence codes coarser (a leaf) the block gets that much more offset, so a recovery does not depend on the role of the frame it falls on; 0 prices it against the frame's own quantizer",
+            "1 prices a still block's refinement against the inter level on every frame: on a frame the QP cadence codes coarser (a leaf) the block gets that much more offset, so a recovery does not depend on the role of the frame it falls on; 0 prices it against the frame's own quantizer",
     }
 }
 

@@ -22,7 +22,6 @@
 //! them, already at the output width, for the vertical pass over all of them
 //! ([`Dsp::resample_finish_with`](crate::Dsp::resample_finish_with)).
 
-use nc_common::detmath::DetMath;
 pub(crate) mod kernels;
 
 use std::f64::consts::PI;
@@ -256,7 +255,7 @@ fn lanczos(x: f64) -> f64 {
         return 0.0;
     }
     let px = PI * x;
-    LOBES * px.det_sin() * (px / LOBES).det_sin() / (px * px)
+    LOBES * px.sin() * (px / LOBES).sin() / (px * px)
 }
 
 /// The taps of every output sample of a direction scaled from `input` to

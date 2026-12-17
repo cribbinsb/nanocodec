@@ -364,24 +364,8 @@ mod round_trips {
         }
     }
 
-    /// The zero bounds shape the frame's quantisation tables, built once per
-    /// frame: a light value of either was accepted and never applied until
-    /// 2026-12-11, and is refused now; a per-frame value is accepted.
-    #[test]
-    fn zero_bounds_take_frame_values_only() {
-        for name in ["hevc.column_zero_scale", "hevc.pre_transform_zero_scale"] {
-            let with = |prefix: &str| {
-                let mut params = ParamOverrides::default();
-                params.set(&format!("{prefix}{name}"), 3.0);
-                nc_encoder::validate_params::<HevcBackend>(Codec::Hevc, &params)
-            };
-            assert!(with("light.").is_err(), "light.{name}");
-            assert!(with("nonbase.").is_ok(), "nonbase.{name}");
-        }
-    }
-
-    /// Cheap settings on the frames nothing references (`nonbase.hevc.*`,
-    /// `frame_role.rs`): deblocking and SAO off,
+    /// Cheap settings on the frames nothing references (`nonbase.hevc.*`
+    /// with `decision.nonbase_disposable_only`): deblocking and SAO off,
     /// a coarser pre-transform zero bound. Only the top-layer pictures change
     /// (the others only gain the slice header's deblocking override flag),
     /// and every frame decodes to the reconstruction.
@@ -420,34 +404,23 @@ mod round_trips {
                     (
                         packet.metadata.temporal_layer,
                         encoder.reconstruction().clone(),
-                        packet.data,
                     )
                 })
                 .collect::<Vec<_>>()
         };
         let plain = layered(&[]);
         let cheap = layered(&[
+            ("decision.nonbase_disposable_only", 1.0),
             ("nonbase.hevc.deblock_inter", 0.0),
             ("nonbase.hevc.sao_luma", 0.0),
             ("nonbase.hevc.sao_chroma", 0.0),
             ("nonbase.hevc.pre_transform_zero_scale", 4.0),
         ]);
-        for ((layer, a, _), (_, b, _)) in plain.iter().zip(&cheap) {
+        for ((layer, a), (_, b)) in plain.iter().zip(&cheap) {
             let same = PlaneIndex::ALL
                 .iter()
                 .all(|&p| a.plane(p).view().rows().eq(b.plane(p).view().rows()));
             assert_eq!(same, *layer == 0);
-        }
-        // The merge candidate count is slice-header syntax (§7.4.7.1): a
-        // non-base value changes the top-layer slices only. It was read once
-        // per stream before, so `nonbase.hevc.merge_candidates` changed
-        // nothing (HEVC Fast carried one).
-        let merge = layered(&[
-            ("hevc.merge_candidates", 4.0),
-            ("nonbase.hevc.merge_candidates", 1.0),
-        ]);
-        for ((layer, _, a), (_, _, b)) in plain.iter().zip(&merge) {
-            assert_eq!(a == b, *layer == 0, "layer {layer}");
         }
     }
 
@@ -456,7 +429,6 @@ mod round_trips {
         for name in [
             "nonbase.hevc.chroma_qp_offset",
             "nonbase.hevc.max_transform_log2",
-            "key.hevc.scaling_list",
         ] {
             let mut params = ParamOverrides::default();
             params.set(name, 4.0);

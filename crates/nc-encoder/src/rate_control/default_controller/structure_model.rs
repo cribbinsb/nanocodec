@@ -14,8 +14,7 @@
 //! docs/handoff/layer-decision-model.md "Closed loop"); so does a picture
 //! whose chosen pattern is not offered.
 
-use super::structure_explore::{Explore, Menu};
-use super::structure_features::{CODEC_FIRST, INPUTS, OPTION_RUN_INPUT, PREVIOUS_OPTION_INPUT};
+use super::structure_features::INPUTS;
 use super::structure_model_weights::{
     OPTIONS, SETS, TIME_PER_INSTRUCTION, TIME_PER_INSTRUCTION_ANY_CODEC,
 };
@@ -72,10 +71,14 @@ impl OptionTrees {
     }
 }
 
+/// The first of the `sf_codec_*` one-hot inputs (`structure_features::NAMES`:
+/// the last six, in `rate.preset_codec` order, the table's order too).
+const CODEC_INPUTS: usize = INPUTS - TIME_PER_INSTRUCTION.len();
+
 /// The time change per instruction change of the codec `x` names (its
 /// one-hot inputs), or the all-codec figure where it names none.
 fn time_per_instruction(x: &[f32; INPUTS]) -> f32 {
-    x[CODEC_FIRST..CODEC_FIRST + TIME_PER_INSTRUCTION.len()]
+    x[CODEC_INPUTS..]
         .iter()
         .position(|&v| v > 0.5)
         .map_or(TIME_PER_INSTRUCTION_ANY_CODEC, |codec| {
@@ -122,38 +125,6 @@ pub(super) fn is_decision_point(options: &StructureOptions<'_>, last: Option<u64
         && last.is_none_or(|last| distance == last || distance >= last.saturating_add(SECTION))
 }
 
-/// The [`OPTIONS`] that code flat, a bit per index.
-fn flat_options() -> u32 {
-    OPTIONS
-        .iter()
-        .enumerate()
-        .filter(|(_, option)| option.pattern == Some(TemporalPattern::Flat))
-        .fold(0, |mask, (index, _)| mask | 1 << index)
-}
-
-/// One decision the trees scored, latched where they scored it: what an
-/// offline replay needs to reproduce it exactly (Astra re-review
-/// 2026-12-11: a boundary offered again after a coded repeat logged fresh
-/// inputs beside the earlier winner, and the trace's row paired the decision
-/// with the next input's offer). A held choice refers back to it by `id`.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Decision {
-    /// Decisions scored before it in this stream.
-    pub id: u64,
-    /// The inputs the trees read.
-    pub inputs: [f32; INPUTS],
-    /// The options the boundary offered, a bit per [`OPTIONS`] entry.
-    pub offered: u32,
-    /// The offered options `rate.structure_model_options` admits: those
-    /// scored.
-    pub admitted: u32,
-    /// The front slope the scores weighed cost at.
-    pub k: f32,
-    /// The least-score admitted option (`None`: none admitted, the
-    /// encoder's own choice).
-    pub winner: Option<usize>,
-}
-
 /// The choice in force and the tree set it reads.
 #[derive(Clone, Debug)]
 pub(super) struct StructureModel {
@@ -175,44 +146,21 @@ pub(super) struct StructureModel {
     chosen: Option<ModelOption>,
     /// [`OPTIONS`] index of `chosen` (the rate log's `sf_choice`).
     chosen_index: Option<usize>,
-    /// The last decision the trees scored, latched where they scored it
-    /// (the rate log's decision columns).
-    decision: Option<Decision>,
-    /// Decisions scored so far: the next one's identity.
-    decisions: u64,
     /// The option the last answer admitted: its allocation is what the
     /// pictures until the next boundary are planned at (`None`: the encoder's
     /// choice at the configured allocation, including a held choice the
     /// boundary no longer offers).
     applied: Option<ModelOption>,
-    /// [`OPTIONS`] index of `applied`.
-    applied_index: Option<usize>,
     /// The cadence distance of the last decision point: one offered again
     /// counts once toward `dwell`.
     last: Option<u64>,
-    /// The seeded measurement policy that chooses in the trees' place
-    /// (`rate.structure_explore_seed`; `None`: off).
-    explore: Option<Explore>,
-    /// Under `explore`, the probability the policy gave the option at the
-    /// last decision point: the draw's at a decision, 1 where a dwell held it
-    /// (`None`: no decision point since the last reset).
-    step_probability: Option<f32>,
-    /// Decision points since the applied option last changed (any of the
-    /// options, not only its pattern), and the option it counts for.
-    option_run: (u64, Option<usize>),
 }
 
 impl StructureModel {
     /// The model reading tree set `set`, choosing among the options `allowed`
     /// marks (0: every option); `None` where the table holds no set `set`
     /// (a fold set exists only in a measurement table, `--with-folds`).
-    pub(super) fn new(
-        set: usize,
-        allowed: u32,
-        dwell: u64,
-        k: f32,
-        explore: Option<Explore>,
-    ) -> Option<Self> {
+    pub(super) fn new(set: usize, allowed: u32, dwell: u64, k: f32) -> Option<Self> {
         (set < SETS.len()).then(|| Self {
             set,
             k,
@@ -221,14 +169,8 @@ impl StructureModel {
             held: 0,
             chosen: None,
             chosen_index: None,
-            decision: None,
-            decisions: 0,
             applied: None,
-            applied_index: None,
             last: None,
-            explore,
-            step_probability: None,
-            option_run: (0, None),
         })
     }
 
@@ -237,10 +179,7 @@ impl StructureModel {
     /// inputs' history no longer describes the pictures coded).
     pub(super) fn reset(&mut self) {
         (self.chosen, self.chosen_index, self.applied) = (None, None, None);
-        self.applied_index = None;
         (self.held, self.last) = (0, None);
-        self.step_probability = None;
-        self.option_run = (0, None);
     }
 
     /// The answer where `options` offers a choice, with the inputs `x` read
@@ -256,71 +195,24 @@ impl StructureModel {
             return StructureChoice::EncoderChoice;
         }
         let section = options.cadence_distance;
-        if let Some(read) = x.filter(|_| self.last != Some(section)) {
+        if let Some(x) = x.filter(|_| self.last != Some(section)) {
             self.last = Some(section);
             self.held = self.held.saturating_sub(1);
-            if self.option_run.1 == self.applied_index {
-                self.option_run.0 += 1;
-            } else {
-                self.option_run = (1, self.applied_index);
-            }
-            // The model's own history completes the inputs, as the labels
-            // logged it (the option before this decision, -1 for the
-            // encoder's own choice, and the decision points it has held).
-            let mut x = *read;
-            #[expect(clippy::cast_precision_loss, reason = "a small index and count")]
-            {
-                x[PREVIOUS_OPTION_INPUT] = self.applied_index.map_or(-1., |index| index as f32);
-                x[OPTION_RUN_INPUT] = self.option_run.0 as f32;
-            }
-            let x = &x;
-            if self.held > 0 {
-                self.step_probability = self.explore.map(|_| 1.);
-            }
             if self.held == 0 {
                 self.held = self.dwell;
-                let k = self.k;
-                let offer = OPTIONS
-                    .iter()
-                    .enumerate()
-                    .filter(|&(_, option)| offered(options, option))
-                    .fold(0, |mask, (index, _)| mask | 1 << index);
-                let admitted = offer & self.allowed;
+                let (allowed, k) = (self.allowed, self.k);
                 let choice: (Option<usize>, Option<ModelOption>) = SETS[self.set]
                     .iter()
                     .zip(OPTIONS)
                     .enumerate()
-                    .filter(|&(index, _)| admitted >> index & 1 == 1)
+                    .filter(|&(index, (_, option))| {
+                        allowed >> index & 1 == 1 && offered(options, &option)
+                    })
                     .map(|(index, (trees, option))| (trees.score(x, k), index, option))
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                     .map(|(_, index, option)| (index, option))
                     .unzip();
-                let winner = choice.0;
-                // The measurement policy chooses in the trees' place, from the
-                // option in force before this decision.
-                let menu = Menu {
-                    admitted,
-                    flat: flat_options(),
-                    held: self.applied_index,
-                    winner,
-                };
-                let explored = self
-                    .explore
-                    .and_then(|explore| explore.draw(self.decisions, menu));
-                self.step_probability = explored.map(|draw| draw.probability);
-                (self.chosen_index, self.chosen) = match explored {
-                    Some(draw) => (Some(draw.index), Some(OPTIONS[draw.index])),
-                    None => choice,
-                };
-                self.decision = Some(Decision {
-                    id: self.decisions,
-                    inputs: *x,
-                    offered: offer,
-                    admitted,
-                    k,
-                    winner,
-                });
-                self.decisions += 1;
+                (self.chosen_index, self.chosen) = choice;
             }
         }
         // Pattern and allocation come from the same admitted option.
@@ -329,7 +221,6 @@ impl StructureModel {
                 .pattern
                 .is_some_and(|pattern| options.option(pattern).is_some())
         });
-        self.applied_index = self.applied.and(self.chosen_index);
         match self.applied.and_then(|option| option.pattern) {
             Some(pattern) => StructureChoice::Pattern {
                 pattern,
@@ -339,34 +230,14 @@ impl StructureModel {
         }
     }
 
-    /// Under the measurement policy, the probability it gave the option at
-    /// the last decision point (`None`: off, or no decision point yet).
-    pub(super) fn step_probability(&self) -> Option<f32> {
-        self.step_probability
-    }
-
+    /// The [`OPTIONS`] index of the option in force, `None` before the first
+    /// decision of a key's stretch.
     /// Weigh predicted instruction changes at `k` from the next decision
     /// on (`RateControlConfig::compute_weight`).
     pub(super) fn set_compute_weight(&mut self, k: f32) {
         self.k = k;
     }
 
-    /// The last decision the trees scored (`None` before the first).
-    pub(super) fn decision(&self) -> Option<&Decision> {
-        self.decision.as_ref()
-    }
-
-    /// The [`OPTIONS`] index of the option the last answer applied (`None`:
-    /// the encoder's own choice, including a held choice the boundary no
-    /// longer offers).
-    pub(super) fn applied_index(&self) -> Option<usize> {
-        self.applied_index
-    }
-
-    /// The [`OPTIONS`] index of the option chosen and held, `None` before the
-    /// first decision of a key's stretch (tests: the trace reports the
-    /// latched winner and the applied option).
-    #[cfg(test)]
     pub(super) fn chosen_index(&self) -> Option<usize> {
         self.chosen_index
     }
@@ -388,48 +259,9 @@ impl StructureModel {
 mod tests {
     use super::*;
 
-    /// The shipped table's scores at two pinned inputs, bit for bit: the
-    /// trainer's binary32 judge (`eval/learned/structure_table.py`) pins the
-    /// same bits (`eval/tests/test_structure_table_reader.py`), so the two
-    /// compute alike, at a threshold equality (input 22 = -3.834, the first
-    /// Fd2 quality tree's split) and with that input missing. A re-exported
-    /// table changes both pins together.
-    #[test]
-    fn scores_match_the_trainers_binary32_judge() {
-        const SPLIT_INPUT: usize = 22;
-        const K: f32 = 0.257;
-        let expected: [[u32; 6]; 2] = [
-            [
-                0x0,
-                0xbf19_4bd6,
-                0x414c_19a2,
-                0x4108_1e81,
-                0x4110_16ca,
-                0x40a3_8a82,
-            ],
-            [
-                0x0,
-                0xc021_b507,
-                0x414a_94f8,
-                0x410a_83ef,
-                0x410f_f016,
-                0x40ac_3c8e,
-            ],
-        ];
-        for (value, bits) in [-3.834_f32, f32::NAN].into_iter().zip(expected) {
-            let mut x = [f32::NAN; INPUTS];
-            x[SPLIT_INPUT] = value;
-            x[CODEC_FIRST..CODEC_FIRST + TIME_PER_INSTRUCTION.len()].fill(0.0);
-            x[CODEC_FIRST] = 1.0;
-            let scores = SETS[0].map(|trees| trees.score(&x, K).to_bits());
-            assert_eq!(scores, bits, "input {SPLIT_INPUT} = {value}");
-        }
-    }
-
     #[test]
     fn the_codec_inputs_are_the_time_tables_order() {
-        let names = &super::super::structure_features::NAMES
-            [CODEC_FIRST..CODEC_FIRST + TIME_PER_INSTRUCTION.len()];
+        let names = &super::super::structure_features::NAMES[CODEC_INPUTS..];
         assert_eq!(
             names,
             [
@@ -470,11 +302,6 @@ mod tests {
     };
     const L1T3: StructureOption<'static> = StructureOption {
         pattern: TemporalPattern::ThreeLayer,
-        layers: &[],
-        flat_cadences: &[],
-    };
-    const L1T2: StructureOption<'static> = StructureOption {
-        pattern: TemporalPattern::TwoLayer,
         layers: &[],
         flat_cadences: &[],
     };
@@ -557,7 +384,7 @@ mod tests {
     /// A model choosing only option `index` of [`OPTIONS`], held for
     /// `dwell` decision points.
     fn only(index: usize, dwell: u64) -> StructureModel {
-        StructureModel::new(0, 1 << index, dwell, 0.35, None).expect("set 0 exists")
+        StructureModel::new(0, 1 << index, dwell, 0.35).expect("set 0 exists")
     }
 
     /// The [`OPTIONS`] index of the L1T3 option with base cadence share
@@ -599,9 +426,6 @@ mod tests {
             StructureChoice::EncoderChoice
         );
         assert_eq!(model.allocation(), None);
-        // held, but not applied: the trace's option in force is the encoder's
-        assert_eq!(model.chosen_index(), Some(l3(1.)));
-        assert_eq!(model.applied_index(), None);
     }
 
     #[test]
@@ -623,64 +447,6 @@ mod tests {
         assert_eq!(model.held, 1);
     }
 
-    /// The least-score option among `admitted` at `inputs` and slope `k`:
-    /// an offline replay of a latched decision.
-    fn replay(inputs: &[f32; INPUTS], admitted: u32, k: f32) -> Option<usize> {
-        SETS[0]
-            .iter()
-            .enumerate()
-            .filter(|&(index, _)| admitted >> index & 1 == 1)
-            .map(|(index, trees)| (trees.score(inputs, k), index))
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, index)| index)
-    }
-
-    #[test]
-    fn a_decision_is_latched_where_it_is_scored_and_replays_exactly() {
-        // Every option admitted, held for two decision points. The section at
-        // 8 is offered again at 9 after a coded repeat, with other inputs; it
-        // must not replace the decision taken at 8, and the hold carries the
-        // choice through 12 without a new decision.
-        let mut model = StructureModel::new(0, 0, 2, 0.21, None).expect("set 0 exists");
-        let layered = [FLAT, L1T2, L1T3];
-        let inputs = |v: f32| {
-            let mut x = [f32::NAN; INPUTS];
-            x[22] = v;
-            x[CODEC_FIRST] = 1.0;
-            x
-        };
-        let steps = [
-            (4, 4, -3.0),
-            (8, 8, -4.0),
-            (9, 8, -2.0),
-            (12, 12, -5.0),
-            (16, 16, -6.0),
-        ];
-        let mut ids = Vec::new();
-        for (picture, distance, v) in steps {
-            let options = offer(
-                picture,
-                distance,
-                Restart::Continue,
-                TemporalPattern::Flat,
-                &layered,
-            );
-            model.choose(&options, Some(&inputs(v)));
-            let decision = *model.decision().expect("decided at 4");
-            ids.push(decision.id);
-            assert_eq!(
-                replay(&decision.inputs, decision.admitted, decision.k),
-                decision.winner
-            );
-        }
-        // 4 decides (0); 8 is held; 9 re-offers 8; 12 decides (1); 16 is held.
-        assert_eq!(ids, [0, 0, 0, 1, 1]);
-        let decision = model.decision().expect("decided");
-        assert_eq!(decision.inputs[22].to_bits(), (-5.0_f32).to_bits());
-        assert_eq!(decision.offered, decision.admitted);
-        assert!((decision.k - 0.21).abs() < f32::EPSILON);
-    }
-
     #[test]
     fn a_reset_restores_the_encoders_choice_and_configured_allocation() {
         let mut model = only(l3(0.), 1);
@@ -695,7 +461,7 @@ mod tests {
 
     #[test]
     fn a_fold_set_the_table_does_not_hold_is_refused() {
-        assert!(StructureModel::new(SETS.len(), 0, 1, 0.35, None).is_none());
+        assert!(StructureModel::new(SETS.len(), 0, 1, 0.35).is_none());
     }
 
     #[test]
@@ -705,46 +471,6 @@ mod tests {
             for trees in set {
                 assert!(trees.score(&x, 0.35).is_finite());
             }
-        }
-    }
-
-    /// The measurement policy draws from the option APPLIED before the
-    /// decision (Gemini review 2026-12-11, B2.1): a held L1T3 that a
-    /// boundary no longer offered fell back to the encoder's flat, so the
-    /// next decision starts from no option, not from L1T3, and logs that.
-    #[test]
-    fn exploration_draws_from_the_option_applied_not_the_one_chosen() {
-        let allowed = 1 << l3(1.) | 1;
-        let explore = Explore::of(3., 1., 0.5, 0.);
-        let mut model = StructureModel::new(0, allowed, 2, 0.35, explore).expect("set 0 exists");
-        let x = [f32::NAN; INPUTS];
-        let layered = [FLAT, L1T3];
-        let mut decide = |picture: u64, current, offered: &[StructureOption<'_>]| {
-            let options = offer(picture, picture, Restart::Continue, current, offered);
-            model.choose(&options, Some(&x));
-            (
-                model.decision().copied(),
-                model.applied_index,
-                model.step_probability(),
-            )
-        };
-        let (first, applied, p) = decide(4, TemporalPattern::Flat, &layered);
-        let first = first.expect("a decision");
-        assert_eq!(first.inputs[PREVIOUS_OPTION_INPUT], -1.);
-        assert!(applied.is_some());
-        assert!(p.is_some());
-        // Held by the dwell at 8, where only flat is offered: L1T3 falls back.
-        let (held, _, p) = decide(8, TemporalPattern::Flat, &[FLAT]);
-        assert_eq!(held.map(|d| d.id), Some(first.id));
-        assert_eq!(p, Some(1.));
-        let (next, _, _) = decide(12, TemporalPattern::Flat, &layered);
-        let next = next.expect("a decision");
-        assert_eq!(next.id, first.id + 1);
-        if applied == Some(l3(1.)) {
-            assert_eq!(
-                next.inputs[PREVIOUS_OPTION_INPUT], -1.,
-                "L1T3 was not applied at 8"
-            );
         }
     }
 }

@@ -9,7 +9,6 @@ use crate::rate_control::RateModel;
 use crate::rate_control::api::{
     Complexity as Measured, ComplexityValues as MeasuredValues, PictureIds,
 };
-use nc_common::detmath::DetMath;
 
 const TARGET_BPS: u64 = 600_000;
 const FPS: FrameRate = FrameRate { num: 30, den: 1 };
@@ -31,7 +30,7 @@ fn port() -> DefaultSpatialController {
         native_max: 51,
         codec: crate::config::Codec::H264,
         model: RateModel::QP,
-        steps: (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
+        steps: (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         params,
         ladders: vec![crate::LayerParams::default().rate_control_ladder(1, false); 2],
     };
@@ -40,7 +39,7 @@ fn port() -> DefaultSpatialController {
         .layer_controllers(stream, FPS)
         .unwrap()
         .into_iter()
-        .map(|rc| Layer::new(rc).in_spatial_stream())
+        .map(|rc| Layer::new(rc, None).in_spatial_stream())
         .collect();
     let mut port = DefaultSpatialController::new(layers, stream, FPS, setup);
     port.configure(&RateConfig {
@@ -213,7 +212,7 @@ fn port_at(sizes: [(usize, usize); 2]) -> DefaultSpatialController {
         native_max: 51,
         codec: crate::config::Codec::H264,
         model: RateModel::QP,
-        steps: (0..=51).map(|q| 2f64.det_powf(f64::from(q) / 6.)).collect(),
+        steps: (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
         params,
         ladders: vec![crate::LayerParams::default().rate_control_ladder(1, false); 2],
     };
@@ -222,7 +221,7 @@ fn port_at(sizes: [(usize, usize); 2]) -> DefaultSpatialController {
         .layer_controllers(stream, FPS)
         .unwrap()
         .into_iter()
-        .map(|rc| Layer::new(rc).in_spatial_stream())
+        .map(|rc| Layer::new(rc, None).in_spatial_stream())
         .collect();
     let mut port = DefaultSpatialController::new(layers, stream, FPS, setup);
     port.configure(&rate_config_at(sizes));

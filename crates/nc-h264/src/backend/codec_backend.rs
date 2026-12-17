@@ -33,12 +33,9 @@ use nc_encoder::{
 };
 
 impl CodecBackend for H264Backend {
-    const CONTEXT_CHAIN: nc_encoder::Support = nc_encoder::Support::Unsupported(
-        "no entropy-context chain: CABAC and CAVLC restart in every slice (H.264 §9.3.1), so there is no context to carry between pictures",
-    );
-    const NODE_TRIALS: nc_encoder::Support = nc_encoder::Support::Unsupported(
-        "not implemented: macroblocks have no partition syntax to try (the planner's sub-macroblock shapes are coded as planned)",
-    );
+    /// No entropy-context chain: CABAC and CAVLC restart in every slice (§9.3.1), so there is no
+    /// context to carry between pictures.
+    const CONTEXT_CHAIN: bool = false;
     // H.264 here codes one spatial layer.
     fn spatial_unit_overhead_bytes(&self, _: &[usize], _: Option<u8>) -> usize {
         0
@@ -117,11 +114,6 @@ impl CodecBackend for H264Backend {
     // temporal direct).
     const INTRA_REFRESH: bool = true;
 
-    /// A sweep's first frame carries its own recovery-point SEI.
-    fn intra_refresh_can_start(&self) -> bool {
-        true
-    }
-
     // λ past QP 51 also widens the zero-residual bounds and prunes residual
     // (`quantizers_at`, `residual_rd_multiplier`). CBR 150 f, headroom 2
     // octaves: crowd_mot20_06 233 kbps 432 -> 242, pan_jaad_0117 200 kbps
@@ -131,43 +123,12 @@ impl CodecBackend for H264Backend {
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
 
     /// Every `h264.*` heuristic is re-read per frame (`set_frame_params`),
-    /// so disposable frames can run cheaper ones (`nonbase.h264.*`); the
-    /// deblocking settings are slice-header syntax. Not listed: the chroma
-    /// QP offset and the entropy coder (PPS syntax) and the scaling lists
-    /// (SPS syntax).
-    const FRAME_PARAMS: &'static [&'static str] = &[
-        "h264.keyframe_qp_offset",
-        "h264.intra4x4_gate_satd",
-        "h264.split_gate_satd",
-        "h264.split_gate_lambda",
-        "h264.split_uniform_qpel",
-        "h264.split_refine_steps",
-        "h264.partition_search",
-        "h264.subpel_skip_variance",
-        "h264.exact_ranking",
-        "h264.inter_zero_luma_scale",
-        "h264.inter_zero_chroma_scale",
-        "h264.inter_rounding_divisor",
-        "h264.eliminate_luma_8x8",
-        "h264.eliminate_luma_mb",
-        "h264.eliminate_chroma_ac",
-        "h264.residual_rd_lambda",
-        "h264.transform_size_rd",
-        "h264.intra_rd",
-        "h264.intra_rd_candidates",
-        "h264.intra4x4_all_modes",
-        "h264.intra8x8",
-        "h264.intra8x8_gate_satd",
-        "h264.intra8x8_all_modes",
-        "h264.intra8x8_rd_candidates",
-        "h264.trellis_i8x8",
-        "h264.trellis_intra_lambda_ratio",
-        "h264.trellis_intra_final",
-        "h264.deblock_inter",
-        "h264.deblock_alpha_offset",
-        "h264.deblock_beta_offset",
-        "h264.final_chroma",
-    ];
+    /// so disposable frames can run cheaper ones (`nonbase.h264.*`).
+    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
+
+    /// The chroma QP offsets are PPS syntax; the scaling lists SPS syntax.
+    const STREAM_FIXED_PARAMS: &'static [&'static str] =
+        &["h264.chroma_qp_offset", "h264.cavlc", "h264.scaling_list"];
 
     /// Read per macroblock ([`H264Params::with_macroblock_settings`]).
     const SUPERBLOCK_PARAMS: &'static [&'static str] = H264Params::MACROBLOCK_SETTINGS;
@@ -340,13 +301,11 @@ impl CodecBackend for H264Backend {
         }
     }
 
-    /// The slice data's writer by the stream's entropy coder: in CAVLC
-    /// streams the CABAC encoder is kept too, but only prices decisions and
-    /// writes nothing (it reported 0 bits for CAVLC slices until 2026-12-11).
     fn coded_bits(&mut self) -> Option<f64> {
-        match self.tuning.entropy() {
-            Entropy::Cavlc => self.cavlc.as_ref().map(CavlcEncoder::coded_bits),
-            Entropy::Cabac => self.cabac.as_ref().map(CabacEncoder::coded_bits),
+        match (self.cabac.as_ref(), self.cavlc.as_ref()) {
+            (Some(cabac), _) => Some(cabac.coded_bits()),
+            (None, Some(cavlc)) => Some(cavlc.coded_bits()),
+            (None, None) => None,
         }
     }
 
@@ -612,7 +571,11 @@ impl CodecBackend for H264Backend {
     /// cleared as the next begins; a skip run writes its members' records
     /// as it is coded.
     fn coded_zero_copy(&self, unit: &Block) -> bool {
-        let (col, row) = Self::mb_index(unit);
+        self.copied_reference(unit)
+    }
+
+    fn copied_reference(&self, block: &Block) -> bool {
+        let (col, row) = Self::mb_index(block);
         self.mbs[row * self.params.mb_cols + col]
             .as_ref()
             .is_some_and(|mb| {

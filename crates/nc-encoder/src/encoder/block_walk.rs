@@ -21,7 +21,6 @@ use crate::rate_control::api::RealisedLeaf;
 use crate::refresh::{RefreshRegion, RefreshWindow};
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 use nc_analysis::MotionAnalysis;
-use nc_common::detmath::DetMath;
 use nc_common::{Picture, Source};
 
 /// What a coding records of its leaves ([`Encoder::leaf_recording`]).
@@ -351,7 +350,7 @@ impl<B: CodecBackend> Encoder<B> {
         let frame_step = self.quantizer_steps[self.frame_quantizer as usize];
         let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
         let step_ratio = self.quantizer_steps[coded] / frame_step;
-        let offset = QP_UNITS_PER_OCTAVE * step_ratio.det_log2();
+        let offset = QP_UNITS_PER_OCTAVE * step_ratio.log2();
         if let Some(aq) = self.active_aq() {
             self.block_offsets.push(RealisedLeaf {
                 weight: aq.block_weight(node),
@@ -464,7 +463,8 @@ impl<B: CodecBackend> Encoder<B> {
         if !self.leaf_recording.records_blocks() {
             return;
         }
-        let copy = self.backend.kept_leaf(node).zero_copy();
+        let primary = decision.reference == ReferenceChoice::Primary;
+        let copy = primary && self.backend.copied_reference(node);
         let carried = match decision.mode {
             PredictionMode::Inter(mv) => Some(Carry {
                 mv: (mv.x, mv.y),
@@ -480,16 +480,6 @@ impl<B: CodecBackend> Encoder<B> {
                 },
                 share: share.share,
                 survival: share.survival,
-            }),
-            // A backend may code an intra request as its inter fallback
-            // (HEVC's zero-vector CU): a kept copy carries all of its primary
-            // reference at the zero vector whatever the engine proposed, so
-            // a copy never reaches a controller as an intra leaf.
-            PredictionMode::IntraDc if copy => Some(Carry {
-                mv: (0, 0),
-                from: CarrySource::Primary,
-                share: 1.,
-                survival: Survival::NoResidual,
             }),
             PredictionMode::IntraDc => None,
         };

@@ -21,7 +21,4 @@
 # on 2026-12-10 22:00 UTC the tally stood at about $203.1 (room $13.4 to the owner's $216.54)
 # while the ledger had booked $149.74, so the same room on the ledger is $163.14. Until the
 # owner picks one basis (ledger, tally or the AWS bill), a raise adds the same dollars here.
-#   2026-12-11 ~08:40 UTC: "ok have $10 more" (+$10) -> $226.54 on the tally, $173.14 on the ledger.
-#   2026-12-11 ~13:40 UTC: "you can have $10 more" (+$10) -> $236.54 on the tally, $183.14 on the ledger.
-#   2026-12-11 ~17:30 UTC: "record and publish history points for those 3 days, you can use what AWS/credit it needs" (+$12, plan ceiling $10) -> $195.14 on the ledger.
-stop_usd = 195.14
+stop_usd = 163.14

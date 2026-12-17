@@ -33,7 +33,8 @@ Codecs: 264 = H.264, 265 = HEVC, AV1, VP9, 266 = VVC, AV2. "missing" = does not 
 
 | item | default | missing | engine reader: what degrades without it | verdict |
 |---|---|---|---|---|
-| `PARAM_SPECS`, `FRAME_PARAMS`, `DEFAULT_PARAMS`, `FIXED_QP_PARAMS` | `&[]` | none | params.rs, construct.rs | R0 |
+| `PARAM_SPECS`, `FRAME_PARAM_SPECS`, `DEFAULT_PARAMS`, `FIXED_QP_PARAMS` | `&[]` | none | params.rs, construct.rs | R0 |
+| `STREAM_FIXED_PARAMS` | `&[]` | VP9, 266, AV2 | construct.rs: a stream-fixed backend parameter could take a `nonbase.` value unrefused | Rd |
 | `SUPERBLOCK_PARAMS` | `&[]` | VP9, 266, AV2 | effort_class.rs: no backend parameter can take a `light.` value (with `set_light_params`) | R |
 | `SECOND_REFERENCE_WITH_LAYERS` | false | 265, VP9, 266, AV2 | construct.rs:443: `refs.second` with layers drops the backend's `layers.*` defaults (plan and layers cancel). HEVC/VVC RPS (long-term picture beside the layer pictures), VP9 (8 slots) and AV2 can all signal it | R |
 | `SECOND_REFERENCE_REACH` | 8-bit POC margin | VP9 | second_reference.rs: VP9 slots have no distance limit | Rd |

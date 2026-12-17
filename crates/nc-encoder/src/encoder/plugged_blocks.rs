@@ -30,7 +30,6 @@ use crate::rate_control::api::{
 };
 use crate::reuse::cell_row_sse;
 use nc_analysis::FrameAnalysis;
-use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex, SourceFetch};
 use nc_dsp::Dsp;
 use std::cell::{Cell, RefCell};
@@ -329,7 +328,7 @@ impl<B: CodecBackend> Encoder<B> {
         if total <= 0. {
             return base;
         }
-        let ratio = |offset: f64| (offset / QP_UNITS_PER_OCTAVE).det_exp2();
+        let ratio = |offset: f64| (offset / QP_UNITS_PER_OCTAVE).exp2();
         let offset_weight: f64 = self.block_offsets.iter().map(|leaf| leaf.weight).sum();
         let inverse: f64 = self
             .block_offsets

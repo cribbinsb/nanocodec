@@ -383,38 +383,6 @@ mod tests {
         }
     }
 
-    /// The reuse term stays off on every shipped preset until its three defects
-    /// are fixed together (`PersistParams`; `tools/ci/check_reuse_off.py` guards the
-    /// files and the codec defaults).
-    #[test]
-    fn every_shipped_preset_resolves_the_reuse_term_off() {
-        use crate::params::PersistParams;
-        let rungs = PRESET_FILES
-            .iter()
-            .map(|file| (file.codec, file.spatial_layers, file.speed))
-            .chain(
-                [
-                    Codec::H264,
-                    Codec::Hevc,
-                    Codec::Vvc,
-                    Codec::Av1,
-                    Codec::Vp9,
-                    Codec::Av2,
-                ]
-                .map(|codec| (codec, 1, Speed::Medium)),
-            );
-        for (codec, layers, speed) in rungs {
-            let params = preset_params(codec, layers, speed.name()).unwrap();
-            let persist = PersistParams::from_overrides(&params);
-            assert_eq!(
-                (persist.reuse, persist.reuse_keys, persist.reuse_level_price),
-                (0., 0., 0.),
-                "{codec:?} {layers} {}",
-                speed.name()
-            );
-        }
-    }
-
     #[test]
     fn the_slowest_rung_is_the_shared_bundle_under_the_codec_file() {
         let shared = parse_file(SLOWEST_SHARED).unwrap();

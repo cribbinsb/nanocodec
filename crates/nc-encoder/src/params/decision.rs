@@ -184,6 +184,26 @@ param_group! {
             "every Nth frame is a 'base' frame (SVT flat-IPP pseudo-layers): `base_lambda_scale` applies there",
         base_lambda_scale: 1.0, [0.5, 1.0],
             "decision and planner λ multiple on base frames: lower spends more bits on them (finer references for the next frames)",
+        // The cheap non-base settings (`nonbase.*`, and light superblocks
+        // with `effort.light_nonbase_only`) apply only to frames no later
+        // frame reads (the top temporal layer). Skipped work: the overlays'
+        // search, sub-sample and intra-trial cuts on every other non-base
+        // frame of the cadence. Why: a referenced frame's damage propagates
+        // into every frame predicted from it; a disposable frame's does not.
+        // On every referenced cadence frame, H.264 veryfast's intra gate (variance
+        // 1024) alone coded bodycam `antare_intruder_bwc` frames 1-3 at
+        // 26.3-26.8 dB against 32.1-31.4 at the same QP (fixed QP 42; whole
+        // clip 29.28 against 31.42 dB). Measured 1 against 0 (2026-12-10,
+        // 16-clip local fast loop against the stack's own defaults; score =
+        // dJ + k dCPU, 95 % interval): H.264 veryfast -3.53 [-6.42, -1.25],
+        // VP9 veryfast -1.43 [-2.71, -0.41], AV2 faster -4.80 [-7.84,
+        // -2.80], VVC faster -7.46 [-11.06, -5.03], HEVC faster -1.56
+        // [-3.66, +0.05], AV1 veryfast -0.69 [-3.51, +1.32], H.264 medium
+        // -0.92 [-2.23, +0.24]; HEVC, AV2 and VVC medium level (+0.04 to
+        // +0.12); AV1 and VP9 medium byte-identical; instructions +2 to +13 %;
+        // no cell worse.
+        nonbase_disposable_only: 1.0, [0.0, 1.0],
+            "frames the nonbase.* settings apply to: 0 every non-base frame of the cadence, 1 only frames no later frame references (the top temporal layer)",
         nonbase_min_quantizer: 0.0, [0.0, 1.0],
             "minimum relative quantizer for nonbase.* cheap settings (0 = always allow): below this (high bitrates), non-base frames use base settings",
         refine_cheap_vector: 1.0, [0.0, 1.0],

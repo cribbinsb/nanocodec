@@ -15,7 +15,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// (partition trials measure the blocks they code) or once it is
     /// ([`Self::reads_finished_picture`]).
     pub(super) fn reads_frame_reconstruction(&self, frame_type: FrameType) -> bool {
-        B::NODE_TRIALS.provided() || self.reads_finished_picture(frame_type)
+        B::NODE_TRIALS || self.reads_finished_picture(frame_type)
     }
 
     /// Whether anything in the engine reads the finished (filtered) picture

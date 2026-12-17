@@ -39,44 +39,12 @@ CAP_BYTES = 32 * 1024**3
 HASH_BLOCK = 1 << 22
 
 
-#: Content keys already computed, one tiny file each, named by the hashed file's version (its
-#: real path, size, inode and modification time): a scoring pass is a fresh process, and every
-#: pass re-read its clips' references from disk to hash them while it held a scorer turn
-#: (2026-12-11: 122 s of reads for one dev screen's 30 clips; the GPU idled meanwhile).
-KEY_MEMO = CACHE.parent / "score-ref-keys"
-
-
-def _hash(source: Path) -> str:
+def content_key(source: Path) -> str:
     digest = hashlib.sha256()
     with source.open("rb") as f:
         for block in iter(lambda: f.read(HASH_BLOCK), b""):
             digest.update(block)
     return digest.hexdigest()[:16]
-
-
-def content_key(source: Path, memo: Path | None = None) -> str:
-    """The SHA-256 (first 16 hex digits) of `source`'s bytes, remembered per file version in
-    `memo` (default KEY_MEMO): a changed file (size, inode or mtime) is hashed again."""
-    memo = KEY_MEMO if memo is None else memo
-    real = source.resolve()
-    st = real.stat()
-    version = f"{real}|{st.st_size}|{st.st_ino}|{st.st_mtime_ns}"
-    entry = memo / hashlib.sha256(version.encode()).hexdigest()[:32]
-    try:
-        known = entry.read_text().strip()
-        if re.fullmatch(r"[0-9a-f]{16}", known):
-            return known
-    except OSError:
-        pass
-    key = _hash(real)
-    try:
-        memo.mkdir(parents=True, exist_ok=True)
-        staged = entry.with_name(f"{entry.name}.{os.getpid()}.new")
-        staged.write_text(key + "\n")
-        os.replace(staged, entry)
-    except OSError:
-        pass  # a memo that cannot be written only costs the next pass a hash
-    return key
 
 
 #: A prepared file's name: <clip>-<content key of its source>-<bytes kept>.yuv (`prepared`).

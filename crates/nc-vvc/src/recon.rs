@@ -2,7 +2,6 @@
 //!
 //! Normative arithmetic checked against `VVenC` Quant
 //! (BSD-3-Clause-Clear; see `THIRD_PARTY.md`). Codec control is safe Rust; arithmetic uses shared DSP dispatch.
-use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, HevcForwardMode, HevcForwardStaging, VvcQuantizer, VvcTransformKind};
 use nc_encoder::CodedGroups;
@@ -142,7 +141,7 @@ impl Quantizers {
     /// detail that chroma's own decisions then trade away for bits.
     pub(crate) fn chroma_lambda(&self, lambda: f32) -> f32 {
         let [luma, chroma] = self.qp;
-        lambda * 2f32.det_powf((chroma as f32 - luma as f32) / 3.)
+        lambda * 2f32.powf((chroma as f32 - luma as f32) / 3.)
     }
 
     /// The inter dead zones `[luma, chroma]`: the largest orthonormal-DCT
@@ -560,9 +559,7 @@ fn texture_quantises_to_zero(
         ac: limit,
     };
     let scale = percent as f32 / PERCENT;
-    let growth = (side as f32 / TEXTURE_GROWTH_SIDE as f32)
-        .max(1.)
-        .det_powi(2);
+    let growth = (side as f32 / TEXTURE_GROWTH_SIDE as f32).max(1.).powi(2);
     let scales = nc_encoder::TextureScales {
         sub_block: scale * growth,
         gradient: scale,
@@ -756,7 +753,7 @@ fn choose_levels(
         };
         let positions = crate::scan::rect_positions(size.0, size.1);
         let step_sse =
-            2f64.det_powf((f64::from(quant.qp) - f64::from(crate::trellis::QSTEP_UNIT_QP)) / 3.0);
+            2f64.powf((f64::from(quant.qp) - f64::from(crate::trellis::QSTEP_UNIT_QP)) / 3.0);
         let eob =
             nc_encoder::trim_levels(trim, levels, positions, last + 1, lambda, |p, magnitude| {
                 nc_encoder::level_removal_sse(

@@ -1428,14 +1428,12 @@ impl<B: CodecBackend> Encoder<B> {
             Some(reference),
             recon,
         );
-        // The static skip codes no residual: the block carries its reference
-        // (a copy of it where the kept coding is one, as for every leaf).
+        // The static skip codes no residual: the block carries its reference.
         let step = self.sample_step(self.frame_quantizer);
-        let copy = self.backend.kept_leaf(node).zero_copy();
         self.note_coded_block(CodedBlock::new(
             (node.x, node.y),
             leaf_extent::<B>(node),
-            (copy, step),
+            (skip == Mv::ZERO, step),
             Some(Carry {
                 mv: (skip.x, skip.y),
                 from: CarrySource::Primary,
