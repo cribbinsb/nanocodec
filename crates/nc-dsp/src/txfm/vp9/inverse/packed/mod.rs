@@ -49,6 +49,36 @@ const fn doubled_weight(w: i32) -> Option<i16> {
     }
 }
 
+/// The cosine rotations of an [`InverseLanes`] impl on 8-bit packed lanes
+/// with a `Narrow::mul_doubled` (the AVX2, NEON and SIMD128 lanes):
+/// `half_btf` widens both products before rounding (adding i16 first loses
+/// information at extreme inputs; libvpx `idct_neon.h` says so), and
+/// `mul_round` is one rounding high-half multiply by the doubled weight
+/// where it fits i16 ([`doubled_weight`]), else the widened product.
+macro_rules! cosine_rotations {
+    () => {
+        #[inline(always)]
+        fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
+            debug_assert_eq!(bit, COS_BITS);
+            Self::products(w0, a, w1, b).round14()
+        }
+        #[inline(always)]
+        fn mul_round(w: i32, a: Self, bit: u32) -> Self {
+            debug_assert_eq!(bit, COS_BITS);
+            match super::doubled_weight(w) {
+                Some(doubled) => a.mul_doubled(doubled),
+                None => a.wide(w).round14(),
+            }
+        }
+    };
+}
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+use cosine_rotations;
+
 /// Wide products may wrap modulo 2^32: after rounding by 14 and truncating
 /// to i16, the discarded multiple is 2^18, itself a multiple of 2^16.
 /// This is exact for the ADST's four-product rotations even at extremes.

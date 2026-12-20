@@ -6,7 +6,7 @@ use nc_common::{BitDepth, PlaneView, PlaneViewMut};
 
 use crate::{Dsp, Isa};
 
-use super::super::warp_icl::{Output, try_word};
+use super::super::warp_avx512::{Output, try_word};
 use super::{
     Av1Shear, INTER_ROUND1_COMPOUND, WARP_BLOCK, WarpPhases, av1_compound_bias, for_warp_tiles,
     inter_round0, inter_round1_final, store_warp_row,

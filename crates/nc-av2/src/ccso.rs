@@ -59,7 +59,7 @@ const BAND_ONLY_BITS: u32 = 3;
 const EDGE_BAND_BITS: u32 = 2;
 /// Largest band count (`CCSO_BAND_NUM`), as a power of two: AVM rejects a
 /// band-only `max_band_log2` of 7 ("Invalid CCSO Band number").
-const MAX_BAND_LOG2: u8 = 6;
+pub(crate) const MAX_BAND_LOG2: u8 = 6;
 /// Largest band count with edge classes (two bits of `max_band_log2`).
 const MAX_EDGE_BAND_LOG2: u8 = (1 << EDGE_BAND_BITS) - 1;
 /// Coded offsets of one plane at most: 64 bands without edge classes, or

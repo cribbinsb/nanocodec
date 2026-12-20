@@ -583,3 +583,6 @@ impl DepthKernels<'_> {
         T::av1_loop_restoration(self, restoration, plane, boundaries, scratch);
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

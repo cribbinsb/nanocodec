@@ -614,8 +614,8 @@ unsafe fn single_row(
     }
 }
 
-mod icl;
-pub(super) use icl::{lookup_complement, lookup_complement_words};
+mod avx512;
+pub(super) use avx512::{lookup_complement, lookup_complement_words};
 
 /// The shared x86 lanes of [`super::sgr_stripe`].
 struct X86<const ICL: bool>;
@@ -666,7 +666,7 @@ impl<const ICL: bool> StripeLanes for X86<ICL> {
         // SAFETY: AVX2 is enabled; the caller's row holds 24 bytes.
         unsafe {
             if ICL {
-                icl::sums3(src)
+                avx512::sums3(src)
             } else {
                 sums3(Taps::new(), Taps::bytes(src))
             }
@@ -678,7 +678,7 @@ impl<const ICL: bool> StripeLanes for X86<ICL> {
         // SAFETY: as `sums3`.
         unsafe {
             if ICL {
-                icl::sums5(src)
+                avx512::sums5(src)
             } else {
                 sums5(Taps::new(), Taps::bytes(src))
             }
@@ -690,7 +690,7 @@ impl<const ICL: bool> StripeLanes for X86<ICL> {
         // SAFETY: as `sums3`.
         unsafe {
             if ICL {
-                icl::sums35(src)
+                avx512::sums35(src)
             } else {
                 sums35(Taps::new(), Taps::bytes(src))
             }
@@ -703,7 +703,7 @@ impl<const ICL: bool> StripeLanes for X86<ICL> {
         // features are enabled by the stripe entry point.
         unsafe {
             if ICL {
-                icl::store_packed(stats, sums, dst.add(k * STEP));
+                avx512::store_packed(stats, sums, dst.add(k * STEP));
             } else {
                 store_packed(dst, k, stats.packed(sums));
             }
@@ -717,7 +717,9 @@ impl<const ICL: bool> StripeLanes for X86<ICL> {
         [(dst0, k0), (dst1, k1)]: [(*mut i32, usize); 2],
     ) {
         // SAFETY: this entry is used only for Ice Lake and both steps exist.
-        unsafe { icl::store_packed_pair(stats, sums, [dst0.add(k0 * STEP), dst1.add(k1 * STEP)]) }
+        unsafe {
+            avx512::store_packed_pair(stats, sums, [dst0.add(k0 * STEP), dst1.add(k1 * STEP)]);
+        }
     }
 
     #[inline(always)]
@@ -731,7 +733,7 @@ impl<const ICL: bool> StripeLanes for X86<ICL> {
         // SAFETY: as the function's contract.
         unsafe {
             if ICL {
-                icl::radius2_start(packed, kept, w);
+                avx512::radius2_start(packed, kept, w);
             } else {
                 radius2_start(packed, kept, w);
             }
@@ -749,7 +751,7 @@ impl<const ICL: bool> StripeLanes for X86<ICL> {
         // SAFETY: as the function's contract.
         unsafe {
             if ICL {
-                icl::mix_row::<BETWEEN>(src, dst, five, three, weights);
+                avx512::mix_row::<BETWEEN>(src, dst, five, three, weights);
             } else {
                 mix_row::<BETWEEN>(src, dst, five, three, weights);
             }
@@ -766,7 +768,7 @@ impl<const ICL: bool> StripeLanes for X86<ICL> {
         // SAFETY: as the function's contract.
         unsafe {
             if ICL {
-                icl::single_row(src, dst, weight, neighbourhood);
+                avx512::single_row(src, dst, weight, neighbourhood);
             } else {
                 single_row(src, dst, weight, neighbourhood);
             }

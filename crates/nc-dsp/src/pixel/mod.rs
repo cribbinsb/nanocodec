@@ -207,6 +207,68 @@ pub(crate) unsafe fn macroblock_from_rows(
     (luma, planes.map(|p| p[0]))
 }
 
+/// The sum of `tile` over the `N`x`N` tiles of a `w` x `h` block in raster
+/// order, given each tile's source and reference pointers: the SIMD SATD
+/// kernels' walk around their Hadamard kernels.
+///
+/// # Safety
+///
+/// Both blocks cover `w` x `h` samples at their strides, `w` and `h` are
+/// multiples of `N`, and `tile` is sound for any tile inside them.
+#[allow(unsafe_code, clippy::inline_always)] // must inline into the ISA's wrapper
+#[inline(always)]
+pub(crate) unsafe fn tile_sum<const N: usize>(
+    (src, src_stride, rf, ref_stride): BlockPair<'_>,
+    (w, h): (usize, usize),
+    tile: impl Fn(*const u8, *const u8) -> u32,
+) -> u32 {
+    let mut total = 0;
+    for ty in (0..h).step_by(N) {
+        for tx in (0..w).step_by(N) {
+            // SAFETY: the tile at (tx, ty) is inside both blocks (caller).
+            let (s, r) = unsafe {
+                (
+                    src.as_ptr().add(ty * src_stride + tx),
+                    rf.as_ptr().add(ty * ref_stride + tx),
+                )
+            };
+            total += tile(s, r);
+        }
+    }
+    total
+}
+
+/// The quadrant SADs ([`SadQuads8x8RowFn`]) of each 8x8 block along a
+/// row from an ISA's kernels for two adjacent blocks (`pair`, 16 columns)
+/// and for one (`one`, the odd last block): the row walk of the NEON and
+/// SIMD128 kernels.
+///
+/// # Safety
+///
+/// The kernel contract of [`SadQuads8x8RowFn`]; `pair` and `one` are sound
+/// for slices starting at any block of the row.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[allow(unsafe_code, clippy::inline_always)] // must inline into the ISA's wrapper
+#[inline(always)]
+pub(crate) unsafe fn quads_row(
+    (src, rf): (&[u8], &[u8]),
+    out: &mut [[u16; 4]],
+    pair: impl Fn(&[u8], &[u8]) -> [[u16; 4]; 2],
+    one: impl Fn(&[u8], &[u8]) -> [u16; 4],
+) {
+    let (pairs, tail) = out.as_chunks_mut::<2>();
+    let paired = pairs.len();
+    for (i, quads) in pairs.iter_mut().enumerate() {
+        *quads = pair(&src[16 * i..], &rf[16 * i..]);
+    }
+    if let Some(last) = tail.first_mut() {
+        *last = one(&src[16 * paired..], &rf[16 * paired..]);
+    }
+}
+
 /// SATD over a `w` x `h` block, tiled by the kernel's transform size.
 pub(crate) type SatdFn = unsafe fn(
     src: &[u8],

@@ -292,7 +292,7 @@ unsafe fn sad_x4_wide<const W: usize>(
 }
 
 /// [`sad_quads_8x8`] for each block along a row, two blocks per 16-byte
-/// load.
+/// load ([`sad_quads_8x8_pair`]).
 #[target_feature(enable = "neon")]
 unsafe fn sad_quads_8x8_row(
     src: &[u8],
@@ -301,23 +301,15 @@ unsafe fn sad_quads_8x8_row(
     ref_stride: usize,
     out: &mut [[u16; 4]],
 ) {
-    let pairs = out.len() / 2;
-    for (p, pair) in out[..2 * pairs]
-        .as_chunks_mut::<2>()
-        .0
-        .iter_mut()
-        .enumerate()
-    {
-        // SAFETY: blocks 2p and 2p + 1 lie inside the row in both slices.
-        let [a, b] =
-            unsafe { sad_quads_8x8_pair(&src[16 * p..], src_stride, &rf[16 * p..], ref_stride) };
-        *pair = [a, b];
-    }
-    if out.len() % 2 == 1 {
-        let last = out.len() - 1;
-        // SAFETY: the last block lies inside the row in both slices.
-        out[last] =
-            unsafe { sad_quads_8x8(&src[8 * last..], src_stride, &rf[8 * last..], ref_stride) };
+    // SAFETY: the kernel contract covers every block of the row in both
+    // slices, and NEON is enabled.
+    unsafe {
+        super::quads_row(
+            (src, rf),
+            out,
+            |s, r| sad_quads_8x8_pair(s, src_stride, r, ref_stride),
+            |s, r| sad_quads_8x8(s, src_stride, r, ref_stride),
+        );
     }
 }
 
@@ -777,22 +769,12 @@ unsafe fn satd_4x4_tiles(
     w: usize,
     h: usize,
 ) -> u32 {
-    let mut total = 0;
-    for ty in (0..h).step_by(4) {
-        for tx in (0..w).step_by(4) {
-            // SAFETY: the 4x4 tile at (tx, ty) is inside the block.
-            let sum = unsafe {
-                hadamard_4x4_abs_sum(
-                    src.as_ptr().add(ty * src_stride + tx),
-                    src_stride,
-                    rf.as_ptr().add(ty * ref_stride + tx),
-                    ref_stride,
-                )
-            };
-            total += normalise_satd_4x4(sum);
-        }
+    // SAFETY: the kernel contract covers every 4x4 tile in both slices.
+    unsafe {
+        super::tile_sum::<4>((src, src_stride, rf, ref_stride), (w, h), |s, r| {
+            normalise_satd_4x4(hadamard_4x4_abs_sum(s, src_stride, r, ref_stride))
+        })
     }
-    total
 }
 
 #[target_feature(enable = "neon")]
@@ -804,22 +786,12 @@ unsafe fn satd_8x8_tiles<const SVE2: bool>(
     w: usize,
     h: usize,
 ) -> u32 {
-    let mut total = 0;
-    for ty in (0..h).step_by(8) {
-        for tx in (0..w).step_by(8) {
-            // SAFETY: the 8x8 tile at (tx, ty) is inside the block.
-            let sum = unsafe {
-                hadamard_8x8_abs_sum::<SVE2>(
-                    src.as_ptr().add(ty * src_stride + tx),
-                    src_stride,
-                    rf.as_ptr().add(ty * ref_stride + tx),
-                    ref_stride,
-                )
-            };
-            total += normalise_satd_8x8(sum);
-        }
+    // SAFETY: the kernel contract covers every 8x8 tile in both slices.
+    unsafe {
+        super::tile_sum::<8>((src, src_stride, rf, ref_stride), (w, h), |s, r| {
+            normalise_satd_8x8(hadamard_8x8_abs_sum::<SVE2>(s, src_stride, r, ref_stride))
+        })
     }
-    total
 }
 
 /// Unnormalised Hadamard absolute sum of one 4x4 difference tile.

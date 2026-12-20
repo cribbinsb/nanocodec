@@ -70,6 +70,14 @@ pub use mhccp::{
 pub use palette::pal_pred;
 pub use prepare::{EdgeRequest, prepare_intra_edges};
 
+// The encoder's intra tools (`crate::intra::shared::av2::tools`) use the
+// decoder's own strength rule, taps and weights.
+pub(crate) use directional::{
+    EDGE_FILTER_BITS, EDGE_FILTER_TAPS, filter_strength, ibp_mode_z1, ibp_mode_z3,
+};
+pub(crate) use ibp::IBP_WEIGHTS;
+pub(crate) use tables::DC_IBP_WEIGHTS;
+
 /// Angle bits of the `angle` argument; the flags below sit above them.
 pub const ANGLE_MASK: i32 = 511;
 /// The sequence header enables intra bi-prediction (gates the corner filter).

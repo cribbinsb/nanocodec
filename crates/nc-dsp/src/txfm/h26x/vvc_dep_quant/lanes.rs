@@ -62,6 +62,10 @@ const OUTSIDE_CONTRIB: [u8; 256] = {
 /// `source` permuted into `dst` by `select` (an index into the chunk, or
 /// [`ZERO`]). `permute_lo` covers positions 0..8 (bytes 0..32) and
 /// `permute_hi` covers positions 8..16 (bytes 32..64).
+#[allow(
+    clippy::inline_always,
+    reason = "inlined into its ISA's search, where its intrinsics are enabled"
+)]
 pub(crate) trait Permute {
     fn permute_all(dst: &mut [u8; BYTES], source: &[u8; BYTES], select: &[u8; 16]);
     fn permute_lo(dst: &mut [u8; BYTES], source: &[u8; BYTES], select: &[u8; 16]);
@@ -70,10 +74,6 @@ pub(crate) trait Permute {
     /// Four-lane near-zero transition: returns `(best_costs, take_one_mask)`
     /// where bit `lane` of `take_one_mask` is set iff destination `lane` chose
     /// level 1 over level 0. Equal costs keep the earlier scalar predecessor.
-    #[allow(
-        clippy::inline_always,
-        reason = "inlined into its ISA's search, where its intrinsics are enabled"
-    )]
     #[inline(always)]
     fn near_zero_step(
         costs: &[i64; LANES],
@@ -115,10 +115,6 @@ pub(crate) trait Permute {
     /// iff source lane `s` preferred `even` over `zero`, and bit `d` of
     /// `odd_mask` is set iff destination lane `d` preferred `odd` over the
     /// zero/even winner. Equal costs keep the earlier scalar predecessor.
-    #[allow(
-        clippy::inline_always,
-        reason = "inlined into its ISA's search, where its intrinsics are enabled"
-    )]
     #[inline(always)]
     fn regular_step(
         costs: &[i64; LANES],
@@ -173,20 +169,15 @@ pub(crate) trait Permute {
     }
 
     /// Convert a finite `f64` already proven to be strictly within `i64` range.
-    #[allow(
-        clippy::inline_always,
-        reason = "inlined into its ISA's search, where its intrinsics are enabled"
-    )]
+    /// The saturating cast is one instruction on `AArch64` (`fcvtzs`) and
+    /// WebAssembly (`i64.trunc_sat_f64_s`); x86 overrides it with the
+    /// unchecked conversion, which drops the saturation compares.
     #[inline(always)]
     fn f64_to_i64_in_range(x: f64) -> i64 {
         x as i64
     }
 
     /// Compute `(sig_ctx, level_ctx)` for all four lanes from their packed templates.
-    #[allow(
-        clippy::inline_always,
-        reason = "inlined into its ISA's search, where its intrinsics are enabled"
-    )]
     #[inline(always)]
     fn next_ctx_4(templates: [u8; LANES], sig_off: u8, lvl_off: u8) -> ([u8; LANES], [u8; LANES]) {
         let mut sig = [0u8; LANES];
@@ -205,21 +196,17 @@ pub(crate) trait Permute {
 /// The portable shuffle (the reference of the ISAs').
 pub(crate) struct Portable;
 
+#[allow(
+    clippy::inline_always,
+    reason = "inlined into its ISA's search, where its intrinsics are enabled"
+)]
 impl Permute for Portable {
-    #[allow(
-        clippy::inline_always,
-        reason = "inlined into its ISA's search, where its intrinsics are enabled"
-    )]
     #[inline(always)]
     fn permute_all(dst: &mut [u8; BYTES], source: &[u8; BYTES], select: &[u8; 16]) {
         Self::permute_lo(dst, source, select);
         Self::permute_hi(dst, source, select);
     }
 
-    #[allow(
-        clippy::inline_always,
-        reason = "inlined into its ISA's search, where its intrinsics are enabled"
-    )]
     #[inline(always)]
     fn permute_lo(dst: &mut [u8; BYTES], source: &[u8; BYTES], select: &[u8; 16]) {
         for (chunk, from) in dst[..32]
@@ -238,10 +225,6 @@ impl Permute for Portable {
         }
     }
 
-    #[allow(
-        clippy::inline_always,
-        reason = "inlined into its ISA's search, where its intrinsics are enabled"
-    )]
     #[inline(always)]
     fn permute_hi(dst: &mut [u8; BYTES], source: &[u8; BYTES], select: &[u8; 16]) {
         for (chunk, from) in dst[32..]

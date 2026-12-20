@@ -28,7 +28,7 @@ mod self_guided;
 #[cfg(target_arch = "x86_64")]
 mod sgr_avx2;
 #[cfg(target_arch = "x86_64")]
-mod sgr_high_icl;
+mod sgr_high_avx512;
 mod sgr_lanes;
 #[cfg(target_arch = "aarch64")]
 mod sgr_neon;
@@ -45,7 +45,7 @@ mod simd128;
 pub mod superres;
 mod wiener;
 #[cfg(target_arch = "x86_64")]
-mod wiener_icl;
+mod wiener_avx512;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod wiener_stripe;
 

@@ -93,9 +93,9 @@ impl HighAv1McFns {
     pub fn for_isa(isa: Isa) -> Self {
         match isa {
             #[cfg(target_arch = "x86_64")]
-            Isa::Avx2 => x86::AVX2_FNS,
+            Isa::Avx2 => avx2::AVX2_FNS,
             #[cfg(target_arch = "x86_64")]
-            Isa::Avx512 => x86::AVX512_FNS,
+            Isa::Avx512 => avx512::AVX512_FNS,
             #[cfg(target_arch = "aarch64")]
             Isa::Neon => neon::NEON_FNS,
             #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
@@ -1246,16 +1246,16 @@ pub(crate) unsafe fn warp8x8_u16_lanes<V: I16x8Shuffles>(
 // ------------------------------------------------------ ISA Instantiations --
 
 #[cfg(target_arch = "x86_64")]
-mod horizontal_icl;
+mod horizontal_avx512;
 
 #[cfg(target_arch = "x86_64")]
-pub(crate) use horizontal_icl::put8_word_dot;
+pub(crate) use horizontal_avx512::put8_word_dot;
 
 #[cfg(target_arch = "x86_64")]
-mod separable_icl;
+mod separable_avx512;
 
 #[cfg(target_arch = "x86_64")]
-mod vertical_icl;
+mod vertical_avx512;
 
 /// Use the dedicated Ice Lake pass for the active axes where available.
 #[cfg(target_arch = "x86_64")]
@@ -1271,10 +1271,10 @@ unsafe fn try_icl<const W: usize, const PUT: bool>(
     // SAFETY: the caller checked both spans and selected the complete tier.
     unsafe {
         match (horizontal_identity, vertical_identity) {
-            (false, true) => horizontal_icl::try_filter::<W, PUT>(src, dst, height, fx, depth),
-            (true, false) => vertical_icl::try_filter::<W, PUT>(src, dst, height, fy, depth),
+            (false, true) => horizontal_avx512::try_filter::<W, PUT>(src, dst, height, fx, depth),
+            (true, false) => vertical_avx512::try_filter::<W, PUT>(src, dst, height, fy, depth),
             (false, false) => {
-                separable_icl::try_filter::<W, PUT>(src, dst, height, (fx, fy), depth)
+                separable_avx512::try_filter::<W, PUT>(src, dst, height, (fx, fy), depth)
             }
             (true, true) => false,
         }
@@ -1282,7 +1282,9 @@ unsafe fn try_icl<const W: usize, const PUT: bool>(
 }
 
 #[cfg(target_arch = "x86_64")]
-mod x86;
+mod avx2;
+#[cfg(target_arch = "x86_64")]
+mod avx512;
 
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 mod horizontal_sve2;

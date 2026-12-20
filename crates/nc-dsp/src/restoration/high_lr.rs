@@ -191,7 +191,7 @@ impl HighLrFns {
             Isa::Avx2 => x86_avx2::FNS,
             #[cfg(target_arch = "x86_64")]
             Isa::Avx512 => Self {
-                sgr_stripe: Some(super::sgr_high_icl::stripe),
+                sgr_stripe: Some(super::sgr_high_avx512::stripe),
                 ..x86_avx512::FNS
             },
             #[cfg(target_arch = "aarch64")]
@@ -1280,7 +1280,7 @@ mod avx512_sgr {
             on,
             around,
             blend,
-            wiener_stripe: Some(super::super::wiener_icl::stripe),
+            wiener_stripe: Some(super::super::wiener_avx512::stripe),
             sgr_stripe: Some(super::super::sgr_avx2::sgr_stripe_icl),
             ..base
         }

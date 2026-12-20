@@ -7,7 +7,7 @@ use nc_common::{BitDepth, PlaneView, PlaneViewMut};
 use crate::{Dsp, Isa};
 
 use super::super::warp_avx2::{Target, try_av1};
-use super::super::warp_icl::try_byte;
+use super::super::warp_avx512::try_byte;
 use super::{
     Av1Shear, INTER_ROUND1_COMPOUND, WARP_BLOCK, WarpPhases, for_warp_tiles, inter_round1_final,
     store_warp_row,

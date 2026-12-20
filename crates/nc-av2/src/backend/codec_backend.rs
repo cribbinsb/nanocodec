@@ -949,7 +949,17 @@ impl CodecBackend for Av2Backend {
     /// CCSO it runs no filter at all.
     fn filter_frame(&mut self, source: &mut nc_common::SourceFetch<'_>, recon: &mut Picture) {
         // CCSO filters skipped blocks too: a repeat frame takes none.
-        let ccso = self.sequence.ccso && self.qindex != 0 && self.filter_effort.sample_filters;
+        // A frame that does not search CCSO (`av2.ccso_search` 0) takes none
+        // either, so it keeps no deblocked luma and filters only what it reads.
+        // Random decisions hold their generator in the coder meanwhile.
+        let ccso = self.sequence.ccso
+            && self.qindex != 0
+            && self.filter_effort.sample_filters
+            && (self.ccso_controls().is_some()
+                || self
+                    .coder
+                    .as_ref()
+                    .is_some_and(BlockCoder::random_decisions));
         let cdef = self.params.cdef >= 0.5;
         let measures_ratio = self.measures_chroma_error_ratio();
         let unread = !self.picture_use.read && !measures_ratio;
@@ -1003,8 +1013,9 @@ impl CodecBackend for Av2Backend {
             CdefParams::OFF
         };
         self.ccso = if ccso {
+            let controls = self.ccso_controls();
             let coder = self.coder.as_mut().expect("filtering runs inside a frame");
-            coder.ccso(source, recon, &self.ccso_source, &self.dsp)
+            coder.ccso(source, recon, &self.ccso_source, (controls, &self.dsp))
         } else {
             CcsoParams::OFF
         };

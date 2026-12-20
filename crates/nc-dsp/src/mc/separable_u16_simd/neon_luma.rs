@@ -2,11 +2,9 @@
 //! The four-row vertical and paired horizontal schedules follow
 //! libhevc's `ihevc_hbd_inter_pred_filters_neon_intr.c` (Apache-2.0).
 
-#![allow(unsafe_code)]
-
 use nc_common::BitDepth;
 
-use crate::high_depth::vector;
+use super::tiers;
 use crate::high_depth::{Convolve16Fn, Prep16Fn};
 use crate::mc::{HEVC_LUMA, HevcLumaTaps, SeparableTaps, VVC_LUMA, VvcLumaTaps};
 use core::arch::aarch64::{
@@ -21,7 +19,7 @@ use core::arch::aarch64::{
 const HEVC_PHASES: u16 = narrow_phases(&HEVC_LUMA);
 const VVC_PHASES: u16 = narrow_phases(&VVC_LUMA);
 
-pub(super) const HEVC: [Convolve16Fn; 5] = [
+pub(crate) const HEVC: [Convolve16Fn; 5] = [
     predict::<HevcLumaTaps, 4, HEVC_PHASES>,
     predict::<HevcLumaTaps, 8, HEVC_PHASES>,
     predict::<HevcLumaTaps, 16, HEVC_PHASES>,
@@ -29,7 +27,7 @@ pub(super) const HEVC: [Convolve16Fn; 5] = [
     predict::<HevcLumaTaps, 64, HEVC_PHASES>,
 ];
 
-pub(super) const VVC: [Convolve16Fn; 5] = [
+pub(crate) const VVC: [Convolve16Fn; 5] = [
     predict::<VvcLumaTaps, 4, VVC_PHASES>,
     predict::<VvcLumaTaps, 8, VVC_PHASES>,
     predict::<VvcLumaTaps, 16, VVC_PHASES>,
@@ -37,10 +35,10 @@ pub(super) const VVC: [Convolve16Fn; 5] = [
     predict::<VvcLumaTaps, 64, VVC_PHASES>,
 ];
 
-pub(super) const HEVC_PREP: [Prep16Fn; 5] =
+pub(crate) const HEVC_PREP: [Prep16Fn; 5] =
     [prep::<4>, prep::<8>, prep::<16>, prep::<32>, prep::<64>];
 
-pub(super) fn main10_prep_applies(
+pub(crate) fn main10_prep_applies(
     (fx, fy): (usize, usize),
     height: usize,
     depth: BitDepth,
@@ -78,7 +76,7 @@ unsafe fn prep<const W: usize>(
                 vld1q_s16(HEVC_LUMA[fy].as_ptr()),
             );
         } else {
-            vector::neon::prep::<HevcLumaTaps, 8, W>(src, ss, dst, ds, height, (fx, fy), depth);
+            tiers::neon::prep::<HevcLumaTaps, 8, W>(src, ss, dst, ds, height, (fx, fy), depth);
         }
     }
 }
@@ -137,7 +135,7 @@ unsafe fn predict<T: SeparableTaps<8>, const W: usize, const PHASES: u16>(
                 fx != 0,
             );
         } else {
-            vector::neon::predict::<T, 8, W>(src, ss, dst, ds, height, (fx, fy), depth);
+            tiers::neon::predict::<T, 8, W>(src, ss, dst, ds, height, (fx, fy), depth);
         }
     }
 }

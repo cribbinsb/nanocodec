@@ -1,5 +1,5 @@
-//! NEON AV2 intra kernels. Smooth is the generic code on 8 lanes (4 for
-//! 4×4 blocks). The interpolation runs are byte kernels, 16 outputs per
+//! NEON AV2 intra kernels. Smooth, the edge filter and the bi-prediction
+//! blend are the generic code on 8 lanes (4 for 4×4 blocks and remainders). The interpolation runs are byte kernels, 16 outputs per
 //! step: every 2-tap product sum fits u16 (`255 · 32`), and the 4-tap
 //! filter's taps have fixed signs (`−, +, +, −`, `FOUR_TAP`), so its
 //! positive and negative halves are separate u16 sums (`255 · 152` at
@@ -35,6 +35,8 @@ pub(crate) fn av2_intra_fns() -> Av2IntraFns {
         },
         run2: crate::intra::runs::run2,
         smooth,
+        edge_filter,
+        blend,
     }
 }
 
@@ -220,6 +222,7 @@ unsafe fn run4(window: &[u8], shift: usize, out: &mut [u8]) {
 }
 
 super::generic::av2_smooth_kernel!(#[target_feature(enable = "neon")]; I16x4, I16x4, I16x8);
+super::generic::av2_tool_kernels!(#[target_feature(enable = "neon")]; I16x4, I16x8);
 
 #[cfg(test)]
 mod tests {

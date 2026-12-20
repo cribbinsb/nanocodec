@@ -68,102 +68,11 @@ pub(crate) fn mc_fns() -> McFns {
     }
 }
 
-/// HEVC compound-precision kernels by width class.
-fn hevc_prep_family<T: SeparableTaps<N>, const N: usize>() -> [PrepFn; 5] {
-    [
-        hevc_prep_w4::<T, N>,
-        hevc_prep_w8::<T, N>,
-        hevc_prep_w16::<T, N>,
-        hevc_prep_w32::<T, N>,
-        hevc_prep_w64::<T, N>,
-    ]
-}
+generic::isa_width_kernels!(; I16x4, I16x8, I16x8);
 
-/// Defines the compound kernels of one width on one lane type.
-macro_rules! compound_kernels {
-    ($lanes:ty, $width:literal, $average:ident, $hevc_prep:ident) => {
-        unsafe fn $hevc_prep<T: SeparableTaps<N>, const N: usize>(
-            src: &[u8],
-            ss: usize,
-            dst: &mut [i16],
-            ds: usize,
-            h: usize,
-            fx: usize,
-            fy: usize,
-        ) {
-            let (tx, ty) = (&T::TABLE[fx], &T::TABLE[fy]);
-            // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe {
-                generic::hevc_prep::<$lanes, N>(src, ss, dst, ds, $width, h, tx, ty, (fx, fy))
-            }
-        }
-
-        unsafe fn $average(p0: &[i16], p1: &[i16], ss: usize, dst: &mut [u8], ds: usize, h: usize) {
-            // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe { generic::av1_average::<$lanes>(p0, p1, ss, dst, ds, $width, h) }
-        }
-    };
-}
-
-compound_kernels!(I16x4, 4, average_w4, hevc_prep_w4);
-compound_kernels!(I16x8, 8, average_w8, hevc_prep_w8);
-compound_kernels!(I16x8, 16, average_w16, hevc_prep_w16);
-compound_kernels!(I16x8, 32, average_w32, hevc_prep_w32);
-compound_kernels!(I16x8, 64, average_w64, hevc_prep_w64);
-
-/// HEVC default bi-prediction kernels by width class.
-fn hevc_bi_family<T: SeparableTaps<N>, const N: usize>() -> [BiFn; 5] {
-    [
-        hevc_bi_w4::<T, N>,
-        hevc_bi_w8::<T, N>,
-        hevc_bi_w16::<T, N>,
-        hevc_bi_w32::<T, N>,
-        hevc_bi_w64::<T, N>,
-    ]
-}
-
-/// Defines the HEVC default bi-prediction kernel of one width on one lane
-/// type.
-macro_rules! hevc_bi_kernel {
-    ($lanes:ty, $width:literal, $name:ident) => {
-        unsafe fn $name<T: SeparableTaps<N>, const N: usize>(
-            src: &[u8],
-            ss: usize,
-            first: &[i16],
-            fs: usize,
-            dst: &mut [u8],
-            ds: usize,
-            h: usize,
-            fx: usize,
-            fy: usize,
-        ) {
-            let taps = (&T::TABLE[fx], &T::TABLE[fy]);
-            // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe {
-                generic::hevc_bi::<$lanes, N>(
-                    src,
-                    ss,
-                    (first, fs),
-                    dst,
-                    ds,
-                    ($width, h),
-                    taps,
-                    (fx, fy),
-                )
-            }
-        }
-    };
-}
-
-hevc_bi_kernel!(I16x4, 4, hevc_bi_w4);
-hevc_bi_kernel!(I16x8, 8, hevc_bi_w8);
-hevc_bi_kernel!(I16x8, 16, hevc_bi_w16);
-hevc_bi_kernel!(I16x8, 32, hevc_bi_w32);
-hevc_bi_kernel!(I16x8, 64, hevc_bi_w64);
-
-/// Defines the five prediction kernels of one width on one lane type.
+/// Defines the H.264 luma kernel of one width on one lane type.
 macro_rules! width_kernels {
-    ($lanes:ty, $width:literal, $h264_luma:ident, $h264_chroma:ident) => {
+    ($lanes:ty, $width:literal, $h264_luma:ident) => {
         unsafe fn $h264_luma(
             src: &[u8],
             ss: usize,
@@ -176,27 +85,14 @@ macro_rules! width_kernels {
             // SAFETY: SIMD128 is enabled for the whole build.
             unsafe { generic::h264_luma::<$lanes>(src, ss, dst, ds, $width, h, fx, fy) }
         }
-
-        unsafe fn $h264_chroma(
-            src: &[u8],
-            ss: usize,
-            dst: &mut [u8],
-            ds: usize,
-            h: usize,
-            fx: usize,
-            fy: usize,
-        ) {
-            // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe { generic::h264_chroma::<$lanes>(src, ss, dst, ds, $width, h, fx, fy) }
-        }
     };
 }
 
-width_kernels!(I16x4, 4, h264_luma_w4, h264_chroma_w4);
-width_kernels!(I16x8, 8, h264_luma_w8, h264_chroma_w8);
-width_kernels!(I16x8, 16, h264_luma_w16, h264_chroma_w16);
-width_kernels!(I16x8, 32, h264_luma_w32, h264_chroma_w32);
-width_kernels!(I16x8, 64, h264_luma_w64, h264_chroma_w64);
+width_kernels!(I16x4, 4, h264_luma_w4);
+width_kernels!(I16x8, 8, h264_luma_w8);
+width_kernels!(I16x8, 16, h264_luma_w16);
+width_kernels!(I16x8, 32, h264_luma_w32);
+width_kernels!(I16x8, 64, h264_luma_w64);
 
 /// The SIMD128 H.264 kernels per shape and phase: shapes 16 wide on
 /// `I16x8`, 8 wide on `I16x8`, 4 wide on `I16x4`, as the width kernels.

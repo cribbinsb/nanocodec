@@ -12,9 +12,9 @@ use core::arch::x86_64::{
 
 use super::{
     AV1_FILTER_TAPS, Av1Taps, BitDepth, INTER_ROUND1_COMPOUND, av1_compound_bias,
-    horizontal_icl::{A, B, row_sums},
+    horizontal_avx512::{A, B, row_sums},
     tap_pair_count, tap_pairs,
-    vertical_icl::{ZIP16, dot_word},
+    vertical_avx512::{ZIP16, dot_word},
 };
 
 /// # Safety

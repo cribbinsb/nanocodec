@@ -56,4 +56,4 @@ const fn build() -> [[[u8; GRID]; GRID]; IBP_MODES] {
 
 /// Bi-prediction weights by angle class, row and column
 /// (`dav2d_ibp_weights`).
-pub(super) const IBP_WEIGHTS: [[[u8; GRID]; GRID]; IBP_MODES] = build();
+pub(crate) const IBP_WEIGHTS: [[[u8; GRID]; GRID]; IBP_MODES] = build();

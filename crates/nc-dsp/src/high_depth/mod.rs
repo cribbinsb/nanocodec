@@ -26,15 +26,6 @@
 
 pub(crate) mod av1;
 mod h264;
-mod inverse;
-#[cfg(target_arch = "aarch64")]
-mod luma_mc_neon;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
-mod vector;
 pub(crate) mod vp9;
 mod vvc_filter;
 mod vvc_recon;
@@ -315,7 +306,8 @@ impl HighFns {
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     pub(crate) fn install_sve2_mc(&mut self) {
         self.sao_apply = crate::sao::apply_high_sve2;
-        self.prep[family(Filter::HevcLuma)] = vector::sve2::HEVC_LUMA_PREP;
+        self.prep[family(Filter::HevcLuma)] =
+            crate::mc::separable_u16_simd::tiers::sve2::HEVC_LUMA_PREP;
         self.av1_grain = crate::film_grain::high_simd::HighAv1GrainFns::for_isa(Isa::Sve2);
         self.high_precision = crate::mc::precision_simd::sve2::high_precision;
     }
@@ -324,14 +316,14 @@ impl HighFns {
     /// (`Dsp::avx512` starts from the AVX2 table, as for every other table).
     #[cfg(target_arch = "x86_64")]
     pub(crate) fn install_avx512(&mut self) {
-        self.predict = vector::avx512::PREDICT;
-        self.prep = vector::avx512::PREP;
-        self.bi = vector::avx512::BI;
+        self.predict = crate::mc::separable_u16_simd::tiers::avx512::PREDICT;
+        self.prep = crate::mc::separable_u16_simd::tiers::avx512::PREP;
+        self.bi = crate::mc::separable_u16_simd::tiers::avx512::BI;
         self.hevc_weight = crate::mc::hevc_weight::kernel_u16(Isa::Avx512);
         self.hevc_angular = crate::intra::hevc::high_simd::avx512::angular;
         self.hevc_planar = crate::intra::hevc::high_simd::avx512::planar;
-        self.hevc_inverse = inverse::kernels(Isa::Avx512);
-        self.hevc_inverse_add = inverse::add_kernels(Isa::Avx512);
+        self.hevc_inverse = crate::txfm::h26x::hevc_high::kernels(Isa::Avx512);
+        self.hevc_inverse_add = crate::txfm::h26x::hevc_high::add_kernels(Isa::Avx512);
         self.add_residual = crate::recon::vvc::high_simd::avx512::add_residual_strided;
         self.hevc_deblock_luma = crate::deblock::hevc_high::luma_kernel(Isa::Avx512);
         self.hevc_deblock_chroma = crate::deblock::hevc_high::chroma_kernel(Isa::Avx512);
@@ -379,8 +371,8 @@ impl HighFns {
             hevc_weight: crate::mc::hevc_weight::kernel_u16(isa),
             hevc_angular: crate::intra::hevc::reference::angular::<u16>,
             hevc_planar: crate::intra::hevc::reference::planar::<u16>,
-            hevc_inverse: inverse::kernels(isa),
-            hevc_inverse_add: inverse::add_kernels(isa),
+            hevc_inverse: crate::txfm::h26x::hevc_high::kernels(isa),
+            hevc_inverse_add: crate::txfm::h26x::hevc_high::add_kernels(isa),
             add_residual: add_residual::<u16>,
             hevc_deblock_luma: crate::deblock::hevc_high::luma_kernel(isa),
             hevc_deblock_chroma: crate::deblock::hevc_high::chroma_kernel(isa),
@@ -421,9 +413,9 @@ impl HighFns {
 
     #[cfg(target_arch = "x86_64")]
     fn install_avx2(&mut self) {
-        self.predict = vector::avx2::PREDICT;
-        self.prep = vector::avx2::PREP;
-        self.bi = vector::avx2::BI;
+        self.predict = crate::mc::separable_u16_simd::tiers::avx2::PREDICT;
+        self.prep = crate::mc::separable_u16_simd::tiers::avx2::PREP;
+        self.bi = crate::mc::separable_u16_simd::tiers::avx2::BI;
         self.hevc_angular = crate::intra::hevc::high_simd::avx2::angular;
         self.hevc_planar = crate::intra::hevc::high_simd::avx2::planar;
         self.add_residual = crate::recon::vvc::high_simd::avx2::add_residual_strided;
@@ -431,21 +423,21 @@ impl HighFns {
         self.sao_band = crate::sao::high_simd::avx2::band;
         self.high_precision = crate::mc::precision_simd::avx2::high_precision;
         self.vvc_geometric_blend = crate::mc::vvc::geo::high_simd::avx2::blend;
-        self.vvc_dmvr_bilinear = crate::mc::vvc::refinement::x86::bilinear_u16;
-        self.vvc_bdof = crate::mc::vvc::refinement::x86::bdof_u16;
-        self.vvc_bdof_pad = crate::mc::vvc::refinement::x86::bdof_pad_u16;
+        self.vvc_dmvr_bilinear = crate::mc::vvc::refinement::avx2::bilinear_u16;
+        self.vvc_bdof = crate::mc::vvc::refinement::avx2::bdof_u16;
+        self.vvc_bdof_pad = crate::mc::vvc::refinement::avx2::bdof_pad_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::avx2::predict_scaled_u16;
         self.cdef = crate::cdef::avx2::HIGH_FNS;
     }
 
     #[cfg(target_arch = "aarch64")]
     fn install_neon(&mut self) {
-        self.predict = vector::neon::PREDICT;
-        self.predict[family(Filter::HevcLuma)] = luma_mc_neon::HEVC;
-        self.predict[family(Filter::VvcLuma)] = luma_mc_neon::VVC;
-        self.prep = vector::neon::PREP;
-        self.prep[family(Filter::HevcLuma)] = luma_mc_neon::HEVC_PREP;
-        self.bi = vector::neon::BI;
+        self.predict = crate::mc::separable_u16_simd::tiers::neon::PREDICT;
+        self.predict[family(Filter::HevcLuma)] = crate::mc::separable_u16_simd::neon_luma::HEVC;
+        self.predict[family(Filter::VvcLuma)] = crate::mc::separable_u16_simd::neon_luma::VVC;
+        self.prep = crate::mc::separable_u16_simd::tiers::neon::PREP;
+        self.prep[family(Filter::HevcLuma)] = crate::mc::separable_u16_simd::neon_luma::HEVC_PREP;
+        self.bi = crate::mc::separable_u16_simd::tiers::neon::BI;
         self.hevc_angular = crate::intra::hevc::high_simd::neon::angular;
         self.hevc_planar = crate::intra::hevc::high_simd::neon::planar;
         self.add_residual = crate::recon::vvc::high_simd::neon::add_residual_strided;
@@ -462,9 +454,9 @@ impl HighFns {
 
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     fn install_simd128(&mut self) {
-        self.predict = vector::simd128::PREDICT;
-        self.prep = vector::simd128::PREP;
-        self.bi = vector::simd128::BI;
+        self.predict = crate::mc::separable_u16_simd::tiers::simd128::PREDICT;
+        self.prep = crate::mc::separable_u16_simd::tiers::simd128::PREP;
+        self.bi = crate::mc::separable_u16_simd::tiers::simd128::BI;
         self.hevc_angular = crate::intra::hevc::high_simd::simd128::angular;
         self.hevc_planar = crate::intra::hevc::high_simd::simd128::planar;
         self.add_residual = crate::recon::vvc::high_simd::simd128::add_residual_strided;
@@ -472,9 +464,9 @@ impl HighFns {
         self.sao_band = crate::sao::high_simd::simd128::band;
         self.high_precision = crate::mc::precision_simd::simd128::high_precision;
         self.vvc_geometric_blend = crate::mc::vvc::geo::high_simd::simd128::blend;
-        self.vvc_dmvr_bilinear = crate::mc::vvc::refinement::wasm::bilinear_u16;
-        self.vvc_bdof = crate::mc::vvc::refinement::wasm::bdof_u16;
-        self.vvc_bdof_pad = crate::mc::vvc::refinement::wasm::bdof_pad_u16;
+        self.vvc_dmvr_bilinear = crate::mc::vvc::refinement::simd128::bilinear_u16;
+        self.vvc_bdof = crate::mc::vvc::refinement::simd128::bdof_u16;
+        self.vvc_bdof_pad = crate::mc::vvc::refinement::simd128::bdof_pad_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::simd128::predict_scaled_u16;
         self.cdef = crate::cdef::simd128::HIGH_FNS;
     }
@@ -1017,7 +1009,7 @@ impl DepthKernels<'_> {
         if self.depth == BitDepth::EIGHT {
             self.dsp.hevc_inverse(transform, coeffs, out);
         } else {
-            inverse::whole_block(self.dsp, transform, coeffs, out, self.depth);
+            crate::txfm::h26x::hevc_high::whole_block(self.dsp, transform, coeffs, out, self.depth);
         }
     }
 
@@ -1099,10 +1091,6 @@ impl DepthKernels<'_> {
 }
 
 #[cfg(test)]
-mod av1_tests;
-#[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod vp9_tests;
 #[cfg(test)]
 mod vvc_tests;

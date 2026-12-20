@@ -41,6 +41,25 @@ impl Dsp {
         edges.predict_with(&self.av2_intra, predictor, side, dst);
     }
 
+    /// AV2 intra prediction that the intra edge filter or bi-prediction
+    /// changes, from the transform [`Av2ToolEdges::start`] began, with
+    /// this ISA's kernels.
+    ///
+    /// # Panics
+    ///
+    /// Before a start, if `dst` is not the transform's `side * side`, or a
+    /// directional angle is outside (0, 270) or is 90 or 180.
+    ///
+    /// [`Av2ToolEdges::start`]: crate::intra::shared::av2::Av2ToolEdges::start
+    pub fn av2_intra_predict_tools(
+        &self,
+        edges: &mut crate::intra::shared::av2::Av2ToolEdges,
+        predictor: crate::intra::shared::av2::Av2ToolPredictor,
+        dst: &mut [u8],
+    ) {
+        edges.predict_with(&self.av2_intra, predictor, dst);
+    }
+
     /// AV1 filter intra prediction, as
     /// [`IntraEdges::predict_filter`](crate::intra::shared::IntraEdges::predict_filter)
     /// but with this ISA's patch kernel.

@@ -61,8 +61,8 @@ pub(crate) fn pixel_fns() -> PixelFns {
         sad_grid_best_64x64: [sad_grid_best_64x64::<1>, sad_grid_best_64x64::<2>],
         sad_grid_best_x4: None,
         sad_quads_16x16,
-        satd_4x4: satd_4x4_tiles,
-        satd_8x8: satd_8x8_tiles,
+        satd_4x4: satd_tiles::<4>,
+        satd_8x8: satd_tiles::<8>,
         satd_8x8_quads: None,
         ac_energy_8x8: ac_energy_8x8_tiles,
         hadamard_8x8: hadamard_8x8_tiles,
@@ -310,7 +310,8 @@ fn sum_u32_lanes(v: v128) -> u32 {
         + u32x4_extract_lane::<3>(v)
 }
 
-/// [`sad_quads_8x8`] for each block along a row.
+/// [`sad_quads_8x8`] for each block along a row, two blocks per 16-byte
+/// load ([`sad_quads_8x8_pair`]).
 #[target_feature(enable = "simd128")]
 unsafe fn sad_quads_8x8_row(
     src: &[u8],
@@ -319,24 +320,15 @@ unsafe fn sad_quads_8x8_row(
     ref_stride: usize,
     out: &mut [[u16; 4]],
 ) {
-    let pairs = out.len() / 2;
-    let (batches, tail) = out.as_chunks_mut::<2>();
-    for (i, quads) in batches.iter_mut().enumerate() {
-        // SAFETY: two adjacent blocks cover 16 bytes of each row in
-        // both slices (kernel contract).
-        *quads =
-            unsafe { sad_quads_8x8_pair(&src[16 * i..], src_stride, &rf[16 * i..], ref_stride) };
-    }
-    if let Some(last) = tail.first_mut() {
-        // SAFETY: the last 8x8 block is covered by both slices.
-        *last = unsafe {
-            sad_quads_8x8(
-                &src[16 * pairs..],
-                src_stride,
-                &rf[16 * pairs..],
-                ref_stride,
-            )
-        };
+    // SAFETY: the kernel contract covers every block of the row in both
+    // slices, and SIMD128 is enabled.
+    unsafe {
+        super::quads_row(
+            (src, rf),
+            out,
+            |s, r| sad_quads_8x8_pair(s, src_stride, r, ref_stride),
+            |s, r| sad_quads_8x8(s, src_stride, r, ref_stride),
+        );
     }
 }
 
@@ -763,8 +755,9 @@ fn keep_min(best: &mut GridBest, cost: &GridCosts, tag: u32) {
 
 // ----------------------------------------------------------------- SATD ----
 
+/// SATD on `N`x`N` tiles (`satd_4x4` and `satd_8x8`).
 #[target_feature(enable = "simd128")]
-unsafe fn satd_4x4_tiles(
+unsafe fn satd_tiles<const N: usize>(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],
@@ -772,49 +765,17 @@ unsafe fn satd_4x4_tiles(
     w: usize,
     h: usize,
 ) -> u32 {
-    let mut total = 0;
-    for ty in (0..h).step_by(4) {
-        for tx in (0..w).step_by(4) {
-            // SAFETY: the 4x4 tile at (tx, ty) is inside the block.
-            let sum = unsafe {
-                hadamard_abs_sum::<4>(
-                    src.as_ptr().add(ty * src_stride + tx),
-                    src_stride,
-                    rf.as_ptr().add(ty * ref_stride + tx),
-                    ref_stride,
-                )
-            };
-            total += normalise_satd_4x4(sum);
-        }
+    let normalise = if N == 4 {
+        normalise_satd_4x4
+    } else {
+        normalise_satd_8x8
+    };
+    // SAFETY: the kernel contract covers every tile in both slices.
+    unsafe {
+        super::tile_sum::<N>((src, src_stride, rf, ref_stride), (w, h), |s, r| {
+            normalise(hadamard_abs_sum::<N>(s, src_stride, r, ref_stride))
+        })
     }
-    total
-}
-
-#[target_feature(enable = "simd128")]
-unsafe fn satd_8x8_tiles(
-    src: &[u8],
-    src_stride: usize,
-    rf: &[u8],
-    ref_stride: usize,
-    w: usize,
-    h: usize,
-) -> u32 {
-    let mut total = 0;
-    for ty in (0..h).step_by(8) {
-        for tx in (0..w).step_by(8) {
-            // SAFETY: the 8x8 tile at (tx, ty) is inside the block.
-            let sum = unsafe {
-                hadamard_abs_sum::<8>(
-                    src.as_ptr().add(ty * src_stride + tx),
-                    src_stride,
-                    rf.as_ptr().add(ty * ref_stride + tx),
-                    ref_stride,
-                )
-            };
-            total += normalise_satd_8x8(sum);
-        }
-    }
-    total
 }
 
 /// Unnormalised Hadamard absolute sum of one `N` x `N` tile (`N` = 4 or 8).

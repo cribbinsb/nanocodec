@@ -4,7 +4,7 @@
 
 use nc_common::{BitDepth, Sample};
 
-use super::av1_tests::{pattern, samples, widened};
+use crate::high_depth::av1::tests::{pattern, samples, widened};
 use crate::{
     Dsp, VP9_MAX_SCALED_STEP, VP9_TAPS, Vp9Filter, Vp9FilterLimits, Vp9FilterWidth, Vp9IntraEdges,
     Vp9IntraMode, Vp9Pass, Vp9ScaledScratch,

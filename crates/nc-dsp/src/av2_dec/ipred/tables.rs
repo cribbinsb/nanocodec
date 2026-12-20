@@ -31,7 +31,7 @@ pub(super) const SMOOTH_WEIGHTS: [[u8; 64]; 3] = [
 /// DC intra bi-prediction weights (`dav2d_dc_ibp_weights`): the `n` weights
 /// of an `n`-sample ramp start at index `n`.
 #[rustfmt::skip]
-pub(super) const DC_IBP_WEIGHTS: [u8; 32] = [
+pub(crate) const DC_IBP_WEIGHTS: [u8; 32] = [
     0, 96, 86, 107, 77, 90, 102, 115, 71, 78, 86, 92, 100, 107, 114, 121,
     68, 72, 76, 79, 83, 87, 90, 94, 98, 102, 106, 109, 113, 117, 121, 124,
 ];

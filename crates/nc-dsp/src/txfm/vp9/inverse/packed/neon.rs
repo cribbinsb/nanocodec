@@ -87,21 +87,7 @@ impl InverseLanes for Narrow {
         // SAFETY: NEON is enabled. Every DCT subtract is followed by WRAPLOW.
         unsafe { Self(vsubq_s16(self.0, other.0)) }
     }
-    #[inline(always)]
-    fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
-        debug_assert_eq!(bit, COS_BITS);
-        // Equal-weight pre-adds must also widen: adding i16 first loses
-        // information for extreme inputs (libvpx idct_neon.h makes this explicit).
-        Self::products(w0, a, w1, b).round14()
-    }
-    #[inline(always)]
-    fn mul_round(w: i32, a: Self, bit: u32) -> Self {
-        debug_assert_eq!(bit, COS_BITS);
-        match super::doubled_weight(w) {
-            Some(doubled) => a.mul_doubled(doubled),
-            None => a.wide(w).round14(),
-        }
-    }
+    super::cosine_rotations!();
     #[inline(always)]
     fn clamp_stage(self, (): ()) -> Self {
         self

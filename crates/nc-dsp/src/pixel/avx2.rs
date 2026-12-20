@@ -70,7 +70,7 @@ pub(crate) unsafe fn pixel_fns() -> PixelFns {
         satd_8x8_quads: None,
         ac_energy_8x8: ac_energy_8x8_tiles,
         hadamard_8x8: hadamard_8x8_tiles,
-        half_hadamard_row_peaks: super::hadamard_peaks::x86::row_peaks_avx2,
+        half_hadamard_row_peaks: super::hadamard_peaks::avx2::row_peaks_avx2,
     }
 }
 
@@ -1115,21 +1115,12 @@ unsafe fn satd_4x4_multi_tiles(
     w: usize,
     h: usize,
 ) -> u32 {
-    let mut total = 0;
-    for ty in (0..h).step_by(4) {
-        for tx in (0..w).step_by(4) {
-            // SAFETY: the 4x4 tile at (tx, ty) is inside the block.
-            total += unsafe {
-                satd_4x4_tile(
-                    src.as_ptr().add(ty * src_stride + tx),
-                    src_stride,
-                    rf.as_ptr().add(ty * ref_stride + tx),
-                    ref_stride,
-                )
-            };
-        }
+    // SAFETY: the kernel contract covers every 4x4 tile in both slices.
+    unsafe {
+        super::tile_sum::<4>((src, src_stride, rf, ref_stride), (w, h), |s, r| {
+            satd_4x4_tile(s, src_stride, r, ref_stride)
+        })
     }
-    total
 }
 
 /// SATD on 8x8 tiles. Blocks at least 16 wide transform two horizontally

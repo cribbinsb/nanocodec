@@ -54,7 +54,13 @@ macro_rules! av2_intra_kernels {
 
         /// This ISA's AV2 intra table.
         pub(crate) fn av2_intra_fns() -> Av2IntraFns {
-            Av2IntraFns { run4, run2: crate::intra::runs::run2, smooth }
+            Av2IntraFns {
+                run4,
+                run2: crate::intra::runs::run2,
+                smooth,
+                edge_filter,
+                blend,
+            }
         }
 
         $(#[$attr])*
@@ -70,6 +76,7 @@ macro_rules! av2_intra_kernels {
         }
 
         $crate::intra::av2::generic::av2_smooth_kernel!($(#[$attr])*; $v4, $narrow, $wide);
+        $crate::intra::av2::generic::av2_tool_kernels!($(#[$attr])*; $v4, $wide);
     };
 }
 

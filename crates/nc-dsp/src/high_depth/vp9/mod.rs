@@ -384,3 +384,6 @@ impl DepthKernels<'_> {
         T::vp9_filter_edge(self, data, at, lines, width, limits);
     }
 }
+
+#[cfg(test)]
+mod tests;

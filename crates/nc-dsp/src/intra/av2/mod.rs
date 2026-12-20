@@ -1,5 +1,6 @@
 //! AV2 intra prediction kernels with SIMD versions: the interpolation runs
-//! of directional prediction and the smooth predictors.
+//! of directional prediction, the smooth predictors, and the intra edge
+//! filter and bi-prediction blend of the intra tools.
 //!
 //! The codec-side logic (edge availability, zones, padding) and the scalar
 //! references live in [`crate::intra::shared::av2`]; that code calls
@@ -38,6 +39,10 @@ pub(crate) mod simd128;
 pub(crate) type Av2RunFn = unsafe fn(window: &[u8], shift: usize, out: &mut [u8]);
 /// A smooth prediction ([`Av2IntraKernels::smooth`]).
 pub(crate) type Av2SmoothFn = unsafe fn(edges: &SmoothEdges<'_>, dst: &mut [u8]);
+/// An edge filter run ([`Av2IntraKernels::edge_filter`]).
+pub(crate) type Av2EdgeFilterFn = unsafe fn(window: &[u8], strength: usize, out: &mut [u8]);
+/// A bi-prediction blend ([`Av2IntraKernels::blend`]).
+pub(crate) type Av2BlendFn = unsafe fn(dst: &mut [u8], other: &[u8], weights: &[u8]);
 
 /// One ISA's AV2 intra kernels.
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +50,8 @@ pub(crate) struct Av2IntraFns {
     pub run4: Av2RunFn,
     pub run2: Av2RunFn,
     pub smooth: Av2SmoothFn,
+    pub edge_filter: Av2EdgeFilterFn,
+    pub blend: Av2BlendFn,
 }
 
 /// The table of `isa`. Calling its kernels needs `isa`'s support, which
@@ -77,6 +84,8 @@ fn scalar_fns() -> Av2IntraFns {
         run4: av2::run4,
         run2: crate::intra::runs::run2,
         smooth: av2::smooth,
+        edge_filter: av2::edge_filter,
+        blend: av2::blend,
     }
 }
 
@@ -100,5 +109,17 @@ impl Av2IntraKernels for Av2IntraFns {
         assert!(edges.left.len() == side + 1 && dst.len() == side * side);
         // SAFETY: as for `run4`.
         unsafe { (self.smooth)(edges, dst) }
+    }
+
+    fn edge_filter(&self, window: &[u8], strength: usize, out: &mut [u8]) {
+        assert!(window.len() == out.len() + 4 && (1..=3).contains(&strength));
+        // SAFETY: as for `run4`.
+        unsafe { (self.edge_filter)(window, strength, out) }
+    }
+
+    fn blend(&self, dst: &mut [u8], other: &[u8], weights: &[u8]) {
+        assert!(other.len() == dst.len() && weights.len() == dst.len());
+        // SAFETY: as for `run4`.
+        unsafe { (self.blend)(dst, other, weights) }
     }
 }

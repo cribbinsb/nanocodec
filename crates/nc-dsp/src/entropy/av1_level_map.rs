@@ -6,7 +6,7 @@ use crate::Dsp;
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 #[cfg(target_arch = "x86_64")]
-mod icl;
+mod avx512;
 
 #[cfg(target_arch = "x86_64")]
 #[derive(Clone, Copy, Debug, Default)]
@@ -73,8 +73,8 @@ impl Av1DenseLevels {
                 match (self.kernel, side) {
                     (Kernel::Avx2, 8) => avx2::prepare::<8>(input, output),
                     (Kernel::Avx2, _) => avx2::prepare::<16>(input, output),
-                    (Kernel::IceLake, 8) => icl::prepare::<8>(input, output),
-                    (Kernel::IceLake, _) => icl::prepare::<16>(input, output),
+                    (Kernel::IceLake, 8) => avx512::prepare::<8>(input, output),
+                    (Kernel::IceLake, _) => avx512::prepare::<16>(input, output),
                     (Kernel::Scalar, _) => {
                         return scalar::<STRIDE, SIZE>(levels, scan, eob, magnitudes);
                     }

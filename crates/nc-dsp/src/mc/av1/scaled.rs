@@ -11,6 +11,8 @@ use super::convolve::{Av1McAxis, check_prediction, predict_compound_scalar, pred
 use super::filter::Av1Filters;
 use crate::Isa;
 
+#[cfg(target_arch = "x86_64")]
+mod avx2;
 #[cfg(any(
     target_arch = "x86_64",
     target_arch = "aarch64",
@@ -20,9 +22,7 @@ mod generic;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-mod wasm;
-#[cfg(target_arch = "x86_64")]
-mod x86;
+mod simd128;
 
 /// Final 8-bit scaled block inter prediction kernel.
 pub(crate) type PredictFn = unsafe fn(
@@ -54,11 +54,11 @@ pub(crate) struct Kernels {
 pub(crate) fn kernels(isa: Isa) -> Kernels {
     match isa {
         #[cfg(target_arch = "x86_64")]
-        Isa::Avx2 => x86::KERNELS,
+        Isa::Avx2 => avx2::KERNELS,
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => neon::KERNELS,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        Isa::Simd128 => wasm::KERNELS,
+        Isa::Simd128 => simd128::KERNELS,
         _ => Kernels {
             predict: scalar_predict,
             predict_compound: scalar_predict_compound,

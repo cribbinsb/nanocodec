@@ -7,6 +7,8 @@ use nc_common::{PlaneView, PlaneViewMut};
 use super::{PlaneResampler, finish_scalar, rows_scalar};
 use crate::Isa;
 
+#[cfg(target_arch = "x86_64")]
+mod avx2;
 #[cfg(any(
     target_arch = "x86_64",
     target_arch = "aarch64",
@@ -16,9 +18,7 @@ mod generic;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-mod wasm;
-#[cfg(target_arch = "x86_64")]
-mod x86;
+mod simd128;
 
 /// The horizontal pass over the input rows `first_row..` held by `band`.
 /// Kernel contract: [`PlaneResampler::check_rows`] holds and the ISA is
@@ -46,8 +46,8 @@ pub(crate) fn kernels(isa: Isa) -> Kernels {
     match isa {
         #[cfg(target_arch = "x86_64")]
         Isa::Avx2 => Kernels {
-            rows: x86::rows,
-            finish: x86::finish,
+            rows: avx2::rows,
+            finish: avx2::finish,
         },
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => Kernels {
@@ -56,8 +56,8 @@ pub(crate) fn kernels(isa: Isa) -> Kernels {
         },
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         Isa::Simd128 => Kernels {
-            rows: wasm::rows,
-            finish: wasm::finish,
+            rows: simd128::rows,
+            finish: simd128::finish,
         },
         _ => Kernels {
             rows: rows_scalar,

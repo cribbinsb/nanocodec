@@ -1,4 +1,5 @@
-//! Sixteen-column byte classifier and CCSO lookup for `AArch64`.
+//! Sixteen-column byte classifier and CCSO lookup for `AArch64`; the
+//! search's classes reuse the classifier.
 
 #![allow(unsafe_code)]
 
@@ -123,4 +124,50 @@ pub(super) unsafe fn apply(
         }
     }
     dst.len() & !15
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn search_span<const CHROMA: bool>(out: &mut [u8], source: [&[u8]; 3], thresholds: [u8; 2]) {
+    const LANES: usize = 16;
+    let [center, first, second] = source.map(<[u8]>::as_ptr);
+    let pitch = if CHROMA { LANES * 2 } else { LANES };
+    let thresholds = thresholds.map(|t| vdupq_n_u8(t));
+    // SAFETY: the loop covers complete output chunks only, and the caller
+    // validated each source span for them.
+    unsafe {
+        for (chunk, out) in out.as_chunks_mut::<LANES>().0.iter_mut().enumerate() {
+            let at = chunk * pitch;
+            let center = load_luma::<CHROMA>(center.add(at));
+            let first = load_luma::<CHROMA>(first.add(at));
+            let second = load_luma::<CHROMA>(second.add(at));
+            let pair = |threshold| {
+                let a = classify::<true>(center, first, threshold);
+                let b = classify::<true>(center, second, threshold);
+                vaddq_u8(vaddq_u8(a, a), vaddq_u8(a, b))
+            };
+            let classes = vorrq_u8(pair(thresholds[0]), vshlq_n_u8::<4>(pair(thresholds[1])));
+            vst1q_u8(out.as_mut_ptr(), classes);
+        }
+    }
+}
+
+/// # Safety
+/// NEON must be enabled and the source slices must contain the output's
+/// complete luma footprint.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn search_classes(
+    out: &mut [u8],
+    source: [&[u8]; 3],
+    thresholds: [u8; 2],
+    chroma: bool,
+) -> usize {
+    // SAFETY: the full SIMD chunks stay within the validated spans.
+    unsafe {
+        if chroma {
+            search_span::<true>(out, source, thresholds);
+        } else {
+            search_span::<false>(out, source, thresholds);
+        }
+    }
+    out.len() & !15
 }

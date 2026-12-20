@@ -1144,6 +1144,21 @@ Full notices: [LICENSE](docs/licenses/avm/LICENSE) and
 [separate patent license](docs/licenses/avm/PATENTS). The Clear BSD software
 license does not itself provide a patent grant.
 
+## SVT-AV2 — BSD-3-Clause-Clear; AOM Patent License 1.0
+
+Copyright (c) 2021, Alliance for Open Media. All rights reserved.
+Source: https://github.com/AOMediaCodec/SVT-AV2, commit
+`d1305a91ed11e5293b37ebd2f9d13ac7d87097c7` (read 2026-12-20).
+
+`crates/nc-av2/src/ccso_search.rs` reimplements the controls of SVT-AV2's fast
+CCSO search (`Source/Lib/Codec/enc_mode_config.c` `svt_aom_set_ccso_ctrls`,
+`Source/Lib/Codec/avm_compat/av2/encoder/pickccso.c`, `Docs/Appendix-CCSO.md`
+§3): band-only statistics gathered once at 64 bands and summed for coarser band
+counts, band-only candidates before edge classifiers, a cap on candidates per
+plane, the band ladder's early exit, chroma searched before luma with luma only
+after a chroma plane took a filter, and per-frame skipping on upper temporal
+layers. No code is copied.
+
 ## dav2d — BSD-2-Clause
 
 Copyright © 2018–2026, VideoLAN and dav2d authors.

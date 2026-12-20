@@ -937,3 +937,123 @@ macro_rules! h264_chroma_classes {
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(crate) use h264_chroma_classes;
+
+/// Defines one ISA's width kernels that every SIMD tier spells the same
+/// way: the HEVC compound-precision (`hevc_prep_w4`..`w64`) and default
+/// bi-prediction (`hevc_bi_*`) kernels, the AV1 compound average
+/// (`average_*`) and H.264 chroma (`h264_chroma_*`), each the generic
+/// kernel above on `$four` lanes for 4-wide blocks, `$eight` for 8-wide
+/// and `$wide` otherwise, in a function carrying the ISA's attributes
+/// (`#[target_feature(enable = "avx2")]`; none for SIMD128, which the whole
+/// build enables), plus the `hevc_prep_family` and `hevc_bi_family` tables
+/// over them. The AV1, HEVC/VVC luma and H.264 luma kernels differ per ISA
+/// and stay in its module.
+macro_rules! isa_width_kernels {
+    ($(#[$isa:meta])*; $four:ty, $eight:ty, $wide:ty) => {
+        /// HEVC compound-precision kernels by width class.
+        fn hevc_prep_family<T: SeparableTaps<N>, const N: usize>() -> [PrepFn; 5] {
+            [
+                hevc_prep_w4::<T, N>,
+                hevc_prep_w8::<T, N>,
+                hevc_prep_w16::<T, N>,
+                hevc_prep_w32::<T, N>,
+                hevc_prep_w64::<T, N>,
+            ]
+        }
+
+        /// HEVC default bi-prediction kernels by width class.
+        fn hevc_bi_family<T: SeparableTaps<N>, const N: usize>() -> [BiFn; 5] {
+            [
+                hevc_bi_w4::<T, N>,
+                hevc_bi_w8::<T, N>,
+                hevc_bi_w16::<T, N>,
+                hevc_bi_w32::<T, N>,
+                hevc_bi_w64::<T, N>,
+            ]
+        }
+
+        $crate::mc::generic::isa_width_kernels!(@width $(#[$isa])*; $four, 4,
+            average_w4, hevc_prep_w4, hevc_bi_w4, h264_chroma_w4);
+        $crate::mc::generic::isa_width_kernels!(@width $(#[$isa])*; $eight, 8,
+            average_w8, hevc_prep_w8, hevc_bi_w8, h264_chroma_w8);
+        $crate::mc::generic::isa_width_kernels!(@width $(#[$isa])*; $wide, 16,
+            average_w16, hevc_prep_w16, hevc_bi_w16, h264_chroma_w16);
+        $crate::mc::generic::isa_width_kernels!(@width $(#[$isa])*; $wide, 32,
+            average_w32, hevc_prep_w32, hevc_bi_w32, h264_chroma_w32);
+        $crate::mc::generic::isa_width_kernels!(@width $(#[$isa])*; $wide, 64,
+            average_w64, hevc_prep_w64, hevc_bi_w64, h264_chroma_w64);
+    };
+    (@width $(#[$isa:meta])*; $lanes:ty, $width:literal, $average:ident, $hevc_prep:ident,
+        $hevc_bi:ident, $h264_chroma:ident) => {
+        $(#[$isa])*
+        unsafe fn $hevc_prep<T: SeparableTaps<N>, const N: usize>(
+            src: &[u8],
+            ss: usize,
+            dst: &mut [i16],
+            ds: usize,
+            h: usize,
+            fx: usize,
+            fy: usize,
+        ) {
+            let (tx, ty) = (&T::TABLE[fx], &T::TABLE[fy]);
+            // SAFETY: the ISA is enabled (by `$isa`, or for SIMD128 by the whole
+            // build).
+            unsafe {
+                $crate::mc::generic::hevc_prep::<$lanes, N>(
+                    src, ss, dst, ds, $width, h, tx, ty, (fx, fy),
+                )
+            }
+        }
+
+        $(#[$isa])*
+        unsafe fn $average(p0: &[i16], p1: &[i16], ss: usize, dst: &mut [u8], ds: usize, h: usize) {
+            // SAFETY: the ISA is enabled for this function.
+            unsafe { $crate::mc::generic::av1_average::<$lanes>(p0, p1, ss, dst, ds, $width, h) }
+        }
+
+        $(#[$isa])*
+        unsafe fn $hevc_bi<T: SeparableTaps<N>, const N: usize>(
+            src: &[u8],
+            ss: usize,
+            first: &[i16],
+            fs: usize,
+            dst: &mut [u8],
+            ds: usize,
+            h: usize,
+            fx: usize,
+            fy: usize,
+        ) {
+            let taps = (&T::TABLE[fx], &T::TABLE[fy]);
+            // SAFETY: the ISA is enabled for this function.
+            unsafe {
+                $crate::mc::generic::hevc_bi::<$lanes, N>(
+                    src,
+                    ss,
+                    (first, fs),
+                    dst,
+                    ds,
+                    ($width, h),
+                    taps,
+                    (fx, fy),
+                )
+            }
+        }
+
+        $(#[$isa])*
+        pub(super) unsafe fn $h264_chroma(
+            src: &[u8],
+            ss: usize,
+            dst: &mut [u8],
+            ds: usize,
+            h: usize,
+            fx: usize,
+            fy: usize,
+        ) {
+            // SAFETY: the ISA is enabled for this function.
+            unsafe {
+                $crate::mc::generic::h264_chroma::<$lanes>(src, ss, dst, ds, $width, h, fx, fy)
+            }
+        }
+    };
+}
+pub(crate) use isa_width_kernels;

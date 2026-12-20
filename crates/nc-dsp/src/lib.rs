@@ -33,9 +33,15 @@
 //! - entropy coding: [`entropy`];
 //! - pictures: `block_copy`, [`resample`], `convert`, [`display`];
 //! - infrastructure: `cpu` (ISA detection), `dispatch` ([`Dsp`]), `simd` (the
-//!   lane types generic kernels are written over), `high_depth` (any bit
-//!   depth), `block` (block sizes and the square transpose), `bounds`,
-//!   `prefetch`.
+//!   lane types generic kernels are written over), `high_depth` (the routing
+//!   of [`Dsp::at`] for any bit depth), `block` (block sizes and the square
+//!   transpose), `bounds`, `prefetch`.
+//!
+//! `high_depth` holds routing, not kernels: its `u16` tables point at the
+//! families' generic kernels and `u16` tiers (`mc::separable_u16_simd`,
+//! `txfm::h26x::hevc_high`, ...). Its children are named for the codec
+//! because each is one decoder's trait bound ([`Av1Pixel`], [`Vp9Pixel`],
+//! [`H264Pixel`], `VvcFilterPixel`, `VvcReconPixel`), with its tests beside it.
 //!
 //! Inside a family, the kernels several codecs share sit at the family root
 //! (or in `shared` where the root only gathers children, as in [`intra`]); a
@@ -46,9 +52,14 @@
 //! `avx2.rs`, `avx512.rs`, `neon.rs`, `simd128.rs`, `sve2.rs`; a variant of a
 //! tier adds a suffix (`neon_dotprod.rs`, `avx512_h264.rs`).
 //!
+//! A kernel split out of a tier keeps the tier as its suffix
+//! (`warp_avx512.rs`, `mask_avx2.rs`); `_x86` marks code both x86 tiers
+//! share (`satd_x86.rs`, `x86_narrow.rs`).
+//!
 //! Not yet in this layout: [`av2_dec`] (the AV2 decoder's kernels, grouped by
-//! codec while that decoder is being built); and some older leaf files use
-//! `x86.rs`, `wasm.rs` or `icl.rs` for a tier.
+//! codec while that decoder is being built); `deblock::h264_bytes::x86` (the
+//! byte-lane deblocking rework); and the `_wasm` files in `intra::h264`, which
+//! should read `_simd128`.
 
 mod analysis_stats;
 pub use analysis_stats::AnalysisBlock;

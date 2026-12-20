@@ -68,6 +68,12 @@ pub(super) struct PictureLimits {
 pub(super) type ZoneFn<T> =
     fn(&mut Block<'_, T>, SampleRef<'_, T>, usize, usize, i32, PictureLimits, BitDepth);
 
+/// The edge filter's 5-tap kernels by strength (1..=3), out of 16.
+pub(crate) const EDGE_FILTER_TAPS: [[u32; 5]; 3] =
+    [[0, 4, 8, 4, 0], [0, 5, 6, 5, 0], [2, 4, 4, 4, 2]];
+/// Bits of the edge filter's kernels.
+pub(crate) const EDGE_FILTER_BITS: u32 = 4;
+
 /// Edge filter strengths by block size: for each largest `width + height`,
 /// the (smallest angle distance, strength) steps, strongest first; below
 /// the last step the filter is off.
@@ -93,7 +99,7 @@ const SHARP_STRENGTH: StrengthTable = &[
 /// Edge filter strength (0 = off, 1..=3 = kernel) for `wh` = width +
 /// height and the angle's distance `d` from the edge's axis
 /// (`get_filter_strength`); smooth-predicted neighbours filter harder.
-fn filter_strength(wh: usize, d: i32, smooth: bool) -> usize {
+pub(crate) fn filter_strength(wh: usize, d: i32, smooth: bool) -> usize {
     let table = if smooth {
         SMOOTH_STRENGTH
     } else {
@@ -113,9 +119,7 @@ fn filter_strength(wh: usize, d: i32, smooth: bool) -> usize {
 /// (`filter_edge`): only positions in `lim_from..lim_to` are filtered (the
 /// rest, past the picture, are copied), and reads clamp to `input`.
 fn filter_edge<T: Sample>(out: &mut [T], lim_from: i32, lim_to: i32, input: &[T], strength: usize) {
-    const KERNELS: [[u32; 5]; 3] = [[0, 4, 8, 4, 0], [0, 5, 6, 5, 0], [2, 4, 4, 4, 2]];
-    const KERNEL_BITS: u32 = 4;
-    let kernel = &KERNELS[strength - 1];
+    let kernel = &EDGE_FILTER_TAPS[strength - 1];
     let last = input.len() as i32 - 1;
     let read = |i: i32| input[i.clamp(0, last) as usize];
     for (i, o) in out.iter_mut().enumerate() {
@@ -128,7 +132,7 @@ fn filter_edge<T: Sample>(out: &mut [T], lim_from: i32, lim_to: i32, input: &[T]
                 .zip(i - 2..)
                 .map(|(&k, j)| k * Into::<u32>::into(read(j)))
                 .sum();
-            T::from_i32(((sum + (1 << (KERNEL_BITS - 1))) >> KERNEL_BITS) as i32)
+            T::from_i32(((sum + (1 << (EDGE_FILTER_BITS - 1))) >> EDGE_FILTER_BITS) as i32)
         };
     }
 }
@@ -243,13 +247,13 @@ fn pass_flags(angle: i32) -> i32 {
 
 /// Bi-prediction weight set of a z1 angle (dav2d's observed table: 84 -> 0,
 /// 73/67/61 -> 1..3, 51/45/39 -> 4..6, wide angles 6).
-fn ibp_mode_z1(angle: i32) -> usize {
+pub(crate) fn ibp_mode_z1(angle: i32) -> usize {
     (10 - (angle >> 3)).min(6) as usize
 }
 
 /// Bi-prediction weight set of a z3 angle (186 -> 0, 197/203/209 -> 1..3,
 /// 219/225/231 -> 4..6, wide angles 6).
-fn ibp_mode_z3(angle: i32) -> usize {
+pub(crate) fn ibp_mode_z3(angle: i32) -> usize {
     ((angle - 183) >> 3).min(6) as usize
 }
 

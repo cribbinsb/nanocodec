@@ -10,7 +10,7 @@ use crate::txfm::h26x::generic::{
     nonzero_extent,
 };
 
-use super::{Inverse16Fn, InverseAdd16Fn, add_residual};
+use crate::high_depth::{Inverse16Fn, InverseAdd16Fn, add_residual};
 
 /// Coefficients of the largest HEVC transform (32x32).
 pub(crate) const MAX_AREA: usize = 32 * 32;

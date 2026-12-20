@@ -459,7 +459,7 @@ nanocodec 73d931d14; 423 streams; per-frame MD5 against the reference decoders (
 | avmenc | cpu-used 9 | 416x240 | 8 | pass |  |
 | avmenc | cpu-used 9 | 202x98 | 8 | crash | after 0/10 pictures: exit -6: thread 'main' (1009163) panicked at crates/nc-dsp/src/edge.rs:37:26: / range end index 31568 out of range for slice of length 3136 |
 | avmenc | cpu-used 9 lag 0 | 416x240 | 8 | pass |  |
-| avmenc | cpu-used 9 lag 0 | 202x98 | 8 | crash | after 0/10 pictures: exit -6: thread 'main' (1009824) panicked at crates/nc-dsp/src/block_copy.rs:205:9: / block copy rectangle too small / note: run with `RUST |
+| avmenc | cpu-used 9 lag 0 | 202x98 | 8 | crash | after 0/10 pictures: exit -6: thread 'main' (1009824) panicked at crates/nc-dsp/src/block_copy/mod.rs:205:9: / block copy rectangle too small / note: run with `RUST |
 | avmenc | cpu-used 9 kf-max-dist 4 | 416x240 | 8 | pass |  |
 | avmenc | cpu-used 9 kf-max-dist 4 | 202x98 | 8 | crash | after 0/10 pictures: exit -6: thread 'main' (1009408) panicked at crates/nc-dsp/src/edge.rs:37:26: / range end index 31568 out of range for slice of length 3136 |
 | avmenc | cpu-used 9 | 201x99 | 8 | rejected | AV2 4:2:0 frame of odd width or height |

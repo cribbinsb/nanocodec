@@ -41,7 +41,14 @@ nc_encoder::param_group! {
         cfl: 0.0, [0.0, 2.0], "chroma from luma (enable_cfl_intra, 2x2 mean downsampling): 0 off; 1 intra blocks search signalled slopes (up to 8/8 per plane, by prediction error through the shared CfL kernels) and keep CfL where a full chroma coding beats the chosen chroma mode by rate and distortion; 2 also tries implicit CfL (slopes fitted to the edges). Any value above 0 codes a CfL flag in every intra block (crate::cfl)",
         intra_edge_filter: 0.0, [0.0, 1.0], "the sequence enables the intra edge filter (enable_intra_edge_filter, AVM v1.0.0 §7.13.2.17): 1 smooths the edges of every directional intra prediction by block size, angle and smooth neighbours, predicted through the decoder's kernels (crate::intra_tools); no block syntax or search; 0 off",
         ibp: 0.0, [0.0, 1.0], "the sequence enables intra bi-prediction (enable_ibp, AVM v1.0.0 §7.13.2.9): 1 makes DC and the even-delta luma directional predictions of transforms above 4x4 blend in the opposite edge, predicted through the decoder's kernels (crate::intra_tools); no block syntax or search; 0 off",
-        ccso: 0.0, [0.0, 1.0], "the sequence enables CCSO, the cross-component sample offset filter after CDEF (enable_ccso): 1 lets lossy frames filter each plane by offsets looked up from the deblocked luma around each sample, chosen from class statistics (crate::ccso_search); 0 off. Default 0: proxy-4 (60 f) J_real +0.5% (PSNR-YUV -0.2%, VMAF v1 +0.5%, MS-SSIM +1.0%); the AVM oracle puts CCSO at -0.6% PSNR-Y BD (docs/handoff/av2.md, \"In-loop luma filters\")",
+        ccso: 0.0, [0.0, 1.0], "the sequence enables CCSO, the cross-component sample offset filter after CDEF (enable_ccso): 1 lets lossy frames filter each plane by offsets looked up from the deblocked luma around each sample, chosen from class statistics under the av2.ccso_* controls (crate::ccso_search); 0 off. The gain is luma edge offsets (instruction fast loops, 8 clips, full search at row period 4: medium dJ -1.03 % at +6.6 % instructions, slow -1.00 % / +4.2 %, slower -1.31 % / -0.4 %); band-only chroma gains nothing (docs/handoff/av2.md, \"CCSO fast search\")",
+        ccso_search: 1.0, [0.0, 1.0], "with av2.ccso, this frame searches CCSO (1) or codes none (0); nonbase.av2.ccso_search=0 keeps CCSO to the base temporal layer, as SVT-AV2's skip_top_layers (crate::ccso_search)",
+        ccso_band_only: 1.0, [0.0, 1.0], "the CCSO search tries band-only filters, 1 to 64 bands of the co-located deblocked luma, first (1), from statistics gathered once at 64 bands and summed for the coarser counts (SVT-AV2 reuse_bo_class_stats), or skips them (0)",
+        ccso_edge_classifiers: 1.0, [0.0, 4.0], "edge classifiers (one band, scale 0) the CCSO search tries after the band-only ladder, in SVT-AV2's order: vertical pair at threshold 16, then 8, then the horizontal pair at 16 and 8; rounded",
+        ccso_max_candidates: 8.0, [1.0, 11.0], "most CCSO candidate filters fitted per plane, band counts and edge classifiers together (SVT-AV2 max_band_candidates); rounded",
+        ccso_early_exit: 1.0, [0.0, 1.0], "the CCSO band-only ladder stops at the first band count that does not lower the plane's cost (1; SVT-AV2 early_termination), or fits them all (0)",
+        ccso_luma_after_chroma: 1.0, [0.0, 1.0], "the CCSO search fits chroma first and luma only when a chroma plane took a filter (1; SVT-AV2 luma_bypass), or always fits luma (0)",
+        ccso_row_period: 1.0, [1.0, 8.0], "the CCSO search gathers its class statistics on every n-th row of each unit (1: every row), as av2.cdef_search_row_period samples CDEF's: the per-sample classification is the search's cost; rounded",
         cdef: 2.0, [0.0, 2.0], "CDEF: off (0), one strength set probed per plane type among off, the quantiser model's and a short shared ladder on sampled rows (1), or a strength search with up to cdef_max_sets sets chosen per 64x64 block (2)",
         cdef_check_row_period: 4.0, [1.0, 16.0], "the CDEF probe (cdef=1) measures its candidates on every n-th row of 8x8 units: higher checks faster on a smaller sample; rounded. AV2 Fast takes 16: x86 instructions -1.0% at 8 and -1.4% at 16 (bodycam / lowlight / crowd 720p CBR 600; crowd and bodycam streams identical, the check reaches the same verdicts), Jetson time -1.6%; pool L2 quality 0.0%, J_real k 0.6 L2+L3 -0.95% BETTER, no guard",
         cdef_max_sets: 4.0, [1.0, 8.0], "most CDEF strength sets a searched frame may code (cdef=2); more sets cost index bits per 64x64 block; rounded",
@@ -525,7 +532,8 @@ const MAX_RELATIVE_DISTANCE: u32 = 127;
 /// listed because that flag is set from every frame's value
 /// (`nc_encoder::on_in_any_frame`). Not listed, fixed for the stream:
 /// sequence-header tools (`cfl`: `enable_cfl_intra`, whose `CfL` flag every
-/// intra block then codes; `ccso`; the reference-list `max_drl_bits` and
+/// intra block then codes; `ccso`, whose per-frame search the `ccso_*`
+/// controls set; the reference-list `max_drl_bits` and
 /// `ref_mv_bank`).
 const FRAME_PARAMS: &[&str] = &[
     "av2.cdf_adaptation",
@@ -541,6 +549,13 @@ const FRAME_PARAMS: &[&str] = &[
     "av2.cdef_check_row_period",
     "av2.cdef_max_sets",
     "av2.cdef_search_row_period",
+    "av2.ccso_search",
+    "av2.ccso_band_only",
+    "av2.ccso_edge_classifiers",
+    "av2.ccso_max_candidates",
+    "av2.ccso_early_exit",
+    "av2.ccso_luma_after_chroma",
+    "av2.ccso_row_period",
     "av2.key_rounding_q7",
     "av2.inter_rounding_q7",
     "av2.inter_chroma_rounding_delta_q7",
@@ -729,6 +744,20 @@ impl Av2Backend {
         } else {
             CdefMode::Model(self.params.cdef_check_row_period.round() as usize)
         }
+    }
+
+    /// The registered CCSO search controls of this frame, or none when the
+    /// frame does not search (`av2.ccso_search` 0).
+    fn ccso_controls(&self) -> Option<crate::ccso_search::SearchControls> {
+        const ON: f32 = 0.5;
+        (self.params.ccso_search >= ON).then(|| crate::ccso_search::SearchControls {
+            band_only: self.params.ccso_band_only >= ON,
+            edge_classifiers: self.params.ccso_edge_classifiers.round() as usize,
+            max_candidates: self.params.ccso_max_candidates.round() as usize,
+            early_exit: self.params.ccso_early_exit >= ON,
+            luma_after_chroma: self.params.ccso_luma_after_chroma >= ON,
+            row_period: self.params.ccso_row_period.round() as usize,
+        })
     }
 
     /// The frame's quantizer rounding by plane kind and transform size: the

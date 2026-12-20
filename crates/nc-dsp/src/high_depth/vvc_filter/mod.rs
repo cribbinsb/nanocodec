@@ -974,5 +974,4 @@ impl DepthKernels<'_> {
 }
 
 #[cfg(test)]
-#[path = "vvc_filter_tests.rs"]
 mod tests;

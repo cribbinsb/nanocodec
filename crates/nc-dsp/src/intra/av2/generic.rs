@@ -1,5 +1,6 @@
-//! The AV2 smooth kernel generic over [`I16Lanes`]: `V::LANES` outputs of a
-//! block row per step. The ramps stay within `±255 · 63` before their
+//! The AV2 smooth kernel, and the intra tools' edge filter and blend,
+//! generic over [`I16Lanes`]: `V::LANES` outputs of a block row (or run)
+//! per step. The smooth ramps stay within `±255 · 63` before their
 //! rounding shift. The interpolation runs are in `runs.rs` (and NEON's
 //! `neon.rs`).
 //!
@@ -9,8 +10,9 @@
 #![allow(clippy::inline_always)]
 #![allow(unsafe_code)]
 
+use crate::av2_dec::ipred::{EDGE_FILTER_BITS, EDGE_FILTER_TAPS};
 use crate::intra::shared::av2::{
-    AV2_INTRA_MAX_SIDE, BLEND_SHIFT, SmoothEdges, SmoothKind, smooth_weight,
+    AV2_INTRA_MAX_SIDE, BLEND_BITS, BLEND_SHIFT, SmoothEdges, SmoothKind, smooth_weight,
 };
 use crate::simd::I16Lanes;
 
@@ -106,3 +108,92 @@ macro_rules! av2_smooth_kernel {
 }
 
 pub(crate) use av2_smooth_kernel;
+
+/// The intra edge filter over the first whole vectors of `out`; returns how
+/// many outputs it wrote. The symmetric taps pair the outer and inner
+/// samples, and each sum stays within `255 · 16`.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available.
+#[inline(always)]
+pub(crate) unsafe fn edge_filter<V: I16Lanes>(
+    window: &[u8],
+    strength: usize,
+    out: &mut [u8],
+) -> usize {
+    let [outer, inner, centre, ..] = EDGE_FILTER_TAPS[strength - 1].map(|tap| tap as i16);
+    let (outer, inner, centre) = (V::splat(outer), V::splat(inner), V::splat(centre));
+    // Whole vectors only; each reads its outputs' samples and four more. The
+    // fixed-length slices let the loads go unchecked.
+    let whole = out.len() / V::LANES * V::LANES;
+    let reach = V::LANES + 4;
+    for (i, outputs) in out[..whole].chunks_exact_mut(V::LANES).enumerate() {
+        let samples = &window[i * V::LANES..i * V::LANES + reach];
+        let ends = V::load_u8(samples).add(V::load_u8(&samples[4..]));
+        let near = V::load_u8(&samples[1..]).add(V::load_u8(&samples[3..]));
+        let sum = ends
+            .mul(outer)
+            .add(near.mul(inner))
+            .add(V::load_u8(&samples[2..]).mul(centre));
+        round_shift(sum, EDGE_FILTER_BITS).store_u8_sat(outputs);
+    }
+    whole
+}
+
+/// The bi-prediction blend over the first whole vectors of `dst`; returns
+/// how many samples it wrote. Each sum stays within `255 · 128 + 64`, below
+/// `i16::MAX`.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available.
+#[inline(always)]
+pub(crate) unsafe fn ibp_blend<V: I16Lanes>(dst: &mut [u8], other: &[u8], weights: &[u8]) -> usize {
+    let full = V::splat(1 << BLEND_BITS);
+    let whole = dst.len() / V::LANES * V::LANES;
+    let rows = dst[..whole]
+        .chunks_exact_mut(V::LANES)
+        .zip(other[..whole].chunks_exact(V::LANES))
+        .zip(weights[..whole].chunks_exact(V::LANES));
+    for ((dst, other), weights) in rows {
+        let weight = V::load_u8(weights);
+        let sum = V::load_u8(dst)
+            .mul(weight)
+            .add(V::load_u8(other).mul(full.sub(weight)));
+        round_shift(sum, BLEND_BITS).store_u8_sat(dst);
+    }
+    whole
+}
+
+/// Instantiates one ISA's `edge_filter` and `blend`: whole vectors of
+/// `$wide`, then `$narrow`, then the scalar code for the rest.
+macro_rules! av2_tool_kernels {
+    ($(#[$attr:meta])*; $narrow:ty, $wide:ty) => {
+        $(#[$attr])*
+        unsafe fn edge_filter(window: &[u8], strength: usize, out: &mut [u8]) {
+            use $crate::intra::av2::generic as g;
+            let mut done = 0;
+            // SAFETY: see the module docs.
+            unsafe {
+                done += g::edge_filter::<$wide>(window, strength, out);
+                done += g::edge_filter::<$narrow>(&window[done..], strength, &mut out[done..]);
+            }
+            $crate::intra::shared::av2::edge_filter(&window[done..], strength, &mut out[done..]);
+        }
+
+        $(#[$attr])*
+        unsafe fn blend(dst: &mut [u8], other: &[u8], weights: &[u8]) {
+            use $crate::intra::av2::generic as g;
+            let mut done = 0;
+            // SAFETY: see the module docs.
+            unsafe {
+                done += g::ibp_blend::<$wide>(dst, other, weights);
+                done += g::ibp_blend::<$narrow>(&mut dst[done..], &other[done..], &weights[done..]);
+            }
+            $crate::intra::shared::av2::blend(&mut dst[done..], &other[done..], &weights[done..]);
+        }
+    };
+}
+
+pub(crate) use av2_tool_kernels;

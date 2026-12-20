@@ -8,6 +8,10 @@
 
 #![allow(unsafe_code, clippy::inline_always, clippy::too_many_arguments)]
 
+#[cfg(target_arch = "aarch64")]
+pub(crate) mod neon_luma;
+pub(crate) mod tiers;
+
 use core::mem::MaybeUninit;
 
 use nc_common::{BitDepth, PlaneView, copy_row};

@@ -1,5 +1,5 @@
 //! Byte classification and packed offset lookup from dav2d's CCSO AVX2
-//! kernels, BSD-2-Clause. Copyright © 2025–2026, `VideoLAN` and dav2d
+//! kernels, BSD-2-Clause; the search's classes reuse the classifier. Copyright © 2025–2026, `VideoLAN` and dav2d
 //! authors and Two Orioles, LLC. See `THIRD_PARTY.md`.
 
 #![allow(unsafe_code)]
@@ -159,4 +159,73 @@ pub(super) unsafe fn apply(
         }
     }
     dst.len() & !31
+}
+
+/// Both thresholds' pair classes of 32 samples, in the loads' lane order.
+#[target_feature(enable = "avx2")]
+fn pair_classes(
+    center: __m256i,
+    first: __m256i,
+    second: __m256i,
+    thresholds: [__m256i; 2],
+) -> __m256i {
+    let pair = |threshold| {
+        let a = classify::<true>(center, first, threshold);
+        let b = classify::<true>(center, second, threshold);
+        _mm256_add_epi8(_mm256_add_epi8(a, a), _mm256_add_epi8(a, b))
+    };
+    // A pair class is at most 8, so the 16-bit shift keeps it in its byte.
+    _mm256_or_si256(
+        pair(thresholds[0]),
+        _mm256_slli_epi16::<4>(pair(thresholds[1])),
+    )
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn search_span<const CHROMA: bool>(out: &mut [u8], source: [&[u8]; 3], thresholds: [u8; 2]) {
+    const LANES: usize = 32;
+    let [center, first, second] = source.map(<[u8]>::as_ptr);
+    let pitch = if CHROMA { LANES * 2 } else { LANES };
+    let thresholds = thresholds.map(|t| _mm256_set1_epi8(t as i8));
+    // SAFETY: the loop covers complete output chunks only, and the caller
+    // validated each source span for them.
+    unsafe {
+        for (chunk, out) in out.as_chunks_mut::<LANES>().0.iter_mut().enumerate() {
+            let at = chunk * pitch;
+            let classes = pair_classes(
+                load_luma::<CHROMA>(center.add(at)),
+                load_luma::<CHROMA>(first.add(at)),
+                load_luma::<CHROMA>(second.add(at)),
+                thresholds,
+            );
+            // The deinterleaved loads share the packed qword order.
+            let classes = if CHROMA {
+                _mm256_permute4x64_epi64::<0xd8>(classes)
+            } else {
+                classes
+            };
+            _mm256_storeu_si256(out.as_mut_ptr().cast(), classes);
+        }
+    }
+}
+
+/// # Safety
+/// AVX2 must be enabled and the source slices must contain the output's
+/// complete luma footprint.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn search_classes(
+    out: &mut [u8],
+    source: [&[u8]; 3],
+    thresholds: [u8; 2],
+    chroma: bool,
+) -> usize {
+    // SAFETY: the full SIMD chunks stay within the validated spans.
+    unsafe {
+        if chroma {
+            search_span::<true>(out, source, thresholds);
+        } else {
+            search_span::<false>(out, source, thresholds);
+        }
+    }
+    out.len() & !31
 }

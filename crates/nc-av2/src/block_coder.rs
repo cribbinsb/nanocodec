@@ -1163,16 +1163,23 @@ impl BlockCoder {
         )
     }
 
+    /// Whether this tile takes random decisions (`debug.random_decisions`),
+    /// which exercise CCSO's syntax whatever the search controls say.
+    pub fn random_decisions(&self) -> bool {
+        self.random.is_some()
+    }
+
     /// Choose this tile's CCSO filters ([`ccso_search::choose`], or random
     /// ones for random-decision tiles) from the CDEF-filtered
-    /// reconstruction `recon` and `source`, and filter `recon`, classifying
-    /// on `deblocked`, the luma before CDEF.
+    /// reconstruction `recon` and `source` under the search `controls`
+    /// (none: the frame codes no CCSO), and filter `recon`, classifying on
+    /// `deblocked`, the luma before CDEF.
     pub fn ccso(
         &mut self,
         source: &mut nc_common::SourceFetch<'_>,
         recon: &mut Picture,
         deblocked: &CcsoSource,
-        dsp: &Dsp,
+        (controls, dsp): (Option<ccso_search::SearchControls>, &Dsp),
     ) -> CcsoParams {
         if !self.options.ccso || self.lossless() {
             return CcsoParams::OFF;
@@ -1182,14 +1189,17 @@ impl BlockCoder {
             ccso::random_flags(random, &params, &mut self.ccso_flags);
             params
         } else {
+            let Some(controls) = controls else {
+                return CcsoParams::OFF;
+            };
             let lambda = self.lambda_at(self.qindex);
             ccso_search::choose(
                 source,
                 recon,
                 deblocked,
                 &mut self.ccso_flags,
-                lambda,
-                self.chroma_weight,
+                (lambda, self.chroma_weight),
+                (controls, dsp),
             )
         };
         let flags = &self.ccso_flags;

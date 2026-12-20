@@ -17,11 +17,11 @@ const BYTES: usize = VVC_DQ_GROUP * LANES;
 /// `tbl`.
 struct Neon;
 
+#[allow(
+    clippy::inline_always,
+    reason = "inlined into its ISA's search, where its intrinsics are enabled"
+)]
 impl Permute for Neon {
-    #[allow(
-        clippy::inline_always,
-        reason = "inlined into its ISA's search, where its intrinsics are enabled"
-    )]
     #[inline(always)]
     fn permute_all(dst: &mut [u8; BYTES], source: &[u8; BYTES], select: &[u8; 16]) {
         // SAFETY: NEON is part of AArch64; every load and store is of 16
@@ -42,10 +42,6 @@ impl Permute for Neon {
         }
     }
 
-    #[allow(
-        clippy::inline_always,
-        reason = "inlined into its ISA's search, where its intrinsics are enabled"
-    )]
     #[inline(always)]
     fn permute_lo(dst: &mut [u8; BYTES], source: &[u8; BYTES], select: &[u8; 16]) {
         // SAFETY: NEON is part of AArch64; bytes 0..32 are in bounds.
@@ -58,10 +54,6 @@ impl Permute for Neon {
         }
     }
 
-    #[allow(
-        clippy::inline_always,
-        reason = "inlined into its ISA's search, where its intrinsics are enabled"
-    )]
     #[inline(always)]
     fn permute_hi(dst: &mut [u8; BYTES], source: &[u8; BYTES], select: &[u8; 16]) {
         // SAFETY: NEON is part of AArch64; bytes 32..64 are in bounds.
@@ -74,10 +66,6 @@ impl Permute for Neon {
         }
     }
 
-    #[allow(
-        clippy::inline_always,
-        reason = "inlined into its ISA's search, where its intrinsics are enabled"
-    )]
     #[inline(always)]
     fn near_zero_step(
         costs: &[i64; LANES],
@@ -122,10 +110,6 @@ impl Permute for Neon {
         }
     }
 
-    #[allow(
-        clippy::inline_always,
-        reason = "inlined into its ISA's search, where its intrinsics are enabled"
-    )]
     #[inline(always)]
     fn regular_step(
         costs: &[i64; LANES],
@@ -179,20 +163,6 @@ impl Permute for Neon {
         }
     }
 
-    #[allow(
-        clippy::inline_always,
-        reason = "inlined into its ISA's search, where its intrinsics are enabled"
-    )]
-    #[inline(always)]
-    fn f64_to_i64_in_range(x: f64) -> i64 {
-        // SAFETY: caller verified `x` is finite and strictly within `i64` range.
-        unsafe { x.to_int_unchecked() }
-    }
-
-    #[allow(
-        clippy::inline_always,
-        reason = "inlined into its ISA's search, where its intrinsics are enabled"
-    )]
     #[inline(always)]
     fn next_ctx_4(templates: [u8; LANES], sig_off: u8, lvl_off: u8) -> ([u8; LANES], [u8; LANES]) {
         // SAFETY: NEON is part of AArch64; operates on 4 bytes in a 64-bit D register.

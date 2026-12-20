@@ -9,6 +9,12 @@
 
 use crate::{Isa, Moments};
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx512;
 #[allow(unsafe_code)]
 mod generic;
 #[cfg(target_arch = "aarch64")]
@@ -17,9 +23,6 @@ mod neon;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[allow(unsafe_code)]
 mod simd128;
-#[cfg(target_arch = "x86_64")]
-#[allow(unsafe_code)]
-mod x86;
 
 // The previous SAD is at most 16,320, leaving two flag bits in its word.
 const SAD_PRESENT: u16 = 1 << 14;
@@ -107,9 +110,9 @@ pub(crate) fn scalar(moments: &[Moments], luma: Option<BlockSads<'_>>, out: &mut
 pub(crate) fn kernel(isa: Isa) -> StatsFn {
     match isa {
         #[cfg(target_arch = "x86_64")]
-        Isa::Avx2 => x86::avx2,
+        Isa::Avx2 => avx2::avx2,
         #[cfg(target_arch = "x86_64")]
-        Isa::Avx512 => x86::icl,
+        Isa::Avx512 => avx512::icl,
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => neon::stats,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]

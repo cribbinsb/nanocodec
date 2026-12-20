@@ -61,7 +61,7 @@ macro_rules! vectorised {
             bi_lanes::<T, N, W, $w, $m, $v, $h>(src, ss, first, dst, ds, h, frac, depth);
         }
 
-        /// The kernels for [`super::super::HighFns`].
+        /// The kernels for [`crate::high_depth::HighFns`].
         pub(crate) const PREDICT: [[Convolve16Fn; 5]; 5] = crate::high_depth::families!(predict);
         pub(crate) const PREP: [[Prep16Fn; 5]; 5] = crate::high_depth::families!(prep);
         pub(crate) const BI: [[Bi16Fn; 5]; 5] = crate::high_depth::families!(bi);
@@ -102,10 +102,11 @@ pub(crate) mod neon {
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-pub(super) mod sve2 {
+pub(crate) mod sve2 {
     use nc_common::BitDepth;
 
-    use crate::high_depth::{Prep16Fn, luma_mc_neon};
+    use super::super::neon_luma;
+    use crate::high_depth::Prep16Fn;
     use crate::mc::HevcLumaTaps;
     use crate::mc::separable_u16_simd::prep_lanes;
     use crate::simd::neon::{I16x4, I16x8Sve2};
@@ -138,8 +139,8 @@ pub(super) mod sve2 {
         // SAFETY: the dispatcher checks SVE2 and the caller checks the footprint.
         // The dot expects signed halfword samples with sums fitting in i32.
         unsafe {
-            if luma_mc_neon::main10_prep_applies(frac, h, depth) {
-                luma_mc_neon::HEVC_PREP[W.ilog2() as usize - 2](src, ss, dst, ds, h, frac, depth);
+            if neon_luma::main10_prep_applies(frac, h, depth) {
+                neon_luma::HEVC_PREP[W.ilog2() as usize - 2](src, ss, dst, ds, h, frac, depth);
             } else if frac.0 != 0 && depth.bits() <= 12 {
                 prep_horizontal::<W>(src, ss, dst, ds, h, frac, depth);
             } else {
@@ -148,8 +149,8 @@ pub(super) mod sve2 {
         }
     }
 
-    pub(in crate::high_depth) const HEVC_LUMA_PREP: [Prep16Fn; 5] = [
-        luma_mc_neon::HEVC_PREP[0],
+    pub(crate) const HEVC_LUMA_PREP: [Prep16Fn; 5] = [
+        neon_luma::HEVC_PREP[0],
         prep::<8>,
         prep::<16>,
         prep::<32>,

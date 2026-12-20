@@ -90,6 +90,8 @@ mod vvc_forward_simd;
 pub(crate) mod vvc_inverse;
 pub use scaling_matrix::scale_coefficient;
 pub use vvc_extended::VvcExtendedBlock;
+#[allow(unsafe_code)]
+pub(crate) mod hevc_high;
 pub(crate) mod vvc_dep_quant;
 mod vvc_lfnst;
 pub(crate) mod vvc_mts;

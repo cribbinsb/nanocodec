@@ -778,5 +778,4 @@ impl DepthKernels<'_> {
 }
 
 #[cfg(test)]
-#[path = "vvc_recon_tests.rs"]
 mod tests;

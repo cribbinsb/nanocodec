@@ -1,7 +1,7 @@
 //! Byte grain lookup and block application adapted from dav1d 1.5.4
 //! `src/x86/filmgrain_avx512.asm` (BSD-2-Clause, see `THIRD_PARTY.md`).
 
-use super::{Av1GrainScaling, Kernels, blocks, x86};
+use super::{Av1GrainScaling, Kernels, avx2, blocks};
 use crate::film_grain::{Av1FilmGrainParams, GrainBlocks, Template};
 use core::arch::x86_64::{
     __m512i, _mm_setr_epi8, _mm256_loadu_si256, _mm256_maskz_loadu_epi8, _mm256_storeu_si256,
@@ -19,7 +19,7 @@ pub(super) const KERNELS: Kernels = Kernels {
     luma,
     chroma,
     luma_plane: Some(luma_plane),
-    ..x86::KERNELS
+    ..avx2::KERNELS
 };
 
 struct NoiseScale {
@@ -152,7 +152,7 @@ unsafe fn chroma(
                 _mm512_storeu_si512(out.as_mut_ptr().add(x).cast(), result);
             }
         }
-        (x86::KERNELS.chroma)(
+        (avx2::KERNELS.chroma)(
             &source[end..],
             &luma[2 * end..],
             &grain[end..],
@@ -184,7 +184,7 @@ unsafe fn luma(
                 _mm512_storeu_si512(out.as_mut_ptr().add(x).cast(), scale.apply(pixels, noise));
             }
         }
-        (x86::KERNELS.luma)(
+        (avx2::KERNELS.luma)(
             &source[vectors..],
             &grain[vectors..],
             scaling,

@@ -30,7 +30,7 @@ use crate::simd::{I16FilterLanes, I16Lanes};
 #[cfg(target_arch = "x86_64")]
 mod mask_avx2;
 #[cfg(target_arch = "x86_64")]
-mod mask_icl;
+mod mask_avx512;
 
 #[cfg(target_arch = "x86_64")]
 #[inline]
@@ -1186,8 +1186,8 @@ pub(super) mod x86 {
     pub(super) const AVX512_MASK_FALLBACK: super::BlendMaskFn<u16> =
         avx512_impl::AVX512_BLENDS.mask;
     pub(crate) const AVX512_BLENDS: super::HighBlendFns = super::HighBlendFns {
-        mask: super::mask_icl::blend,
-        blend_difference: Some(super::mask_icl::blend_difference),
+        mask: super::mask_avx512::blend,
+        blend_difference: Some(super::mask_avx512::blend_difference),
         ..avx512_impl::AVX512_BLENDS
     };
 }

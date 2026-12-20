@@ -980,3 +980,54 @@ fn long_term_recovery_from_the_key_frame_decodes() {
         encoder.acknowledge(frame);
     }
 }
+
+/// Every CCSO search shape (band-only ladder with or without its early
+/// exit, edge classifiers only, luma searched regardless of chroma, and no
+/// search on the non-base layer) codes streams that decode to the
+/// reconstruction, at a size whose last units overhang the picture, and
+/// turning the search off on non-base frames changes the stream.
+#[test]
+fn ccso_search_controls_roundtrip() {
+    let packets = |settings: &[(&str, f32)]| {
+        let mut config = config();
+        (config.width, config.height, config.quantizer) = (296, 168, 170);
+        config.temporal_layers = 2;
+        config.params.set("layers.adaptive", 0.0);
+        config.params.set("av2.ccso", 1.0);
+        for &(name, value) in settings {
+            config.params.set(name, value);
+        }
+        let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+        let mut decoder = crate::Decoder::default();
+        (0..4)
+            .map(|frame| {
+                let packet = encoder.encode(&moving(296, 168, frame));
+                let decoded = decoder.decode_ref(&packet.data).unwrap();
+                assert_eq!(
+                    bytes(decoded),
+                    bytes(encoder.reconstruction()),
+                    "{settings:?} frame {frame}"
+                );
+                packet.data
+            })
+            .collect::<Vec<_>>()
+    };
+    let searched = packets(&[]);
+    for settings in [
+        &[
+            ("av2.ccso_early_exit", 0.0),
+            ("av2.ccso_edge_classifiers", 4.0),
+        ][..],
+        &[
+            ("av2.ccso_band_only", 0.0),
+            ("av2.ccso_edge_classifiers", 4.0),
+        ],
+        &[
+            ("av2.ccso_luma_after_chroma", 0.0),
+            ("av2.ccso_max_candidates", 2.0),
+        ],
+    ] {
+        packets(settings);
+    }
+    assert_ne!(searched, packets(&[("nonbase.av2.ccso_search", 0.0)]));
+}

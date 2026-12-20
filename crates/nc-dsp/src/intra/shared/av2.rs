@@ -14,10 +14,18 @@
 //!   2-tap one (`av2_highbd_dr_prediction_z{1,2,3}_c` and
 //!   `highbd_dr_predictor{,_idif}` in `av2/common/reconintra.c`).
 //!
+//! The intra edge filter and intra bi-prediction, which these predictions
+//! leave out, are [`tools`]: they filter and blend around these same zones.
+//!
 //! Scalar reference, 8-bit samples. Reimplemented from AVM (BSD-3-Clause-
 //! Clear, see `THIRD_PARTY.md`).
 
 use super::{DC_NO_NEIGHBOURS, paeth};
+use crate::av2_dec::ipred::{EDGE_FILTER_BITS, EDGE_FILTER_TAPS};
+
+mod tools;
+
+pub use tools::{Av2ToolEdges, Av2ToolParams, Av2ToolPredictor};
 
 /// Largest transform side.
 pub const AV2_INTRA_MAX_SIDE: usize = 64;
@@ -477,6 +485,13 @@ pub(crate) trait Av2IntraKernels {
     fn run2(&self, window: &[u8], shift: usize, out: &mut [u8]);
     /// Smooth prediction of the `side`×`side` raster `dst`.
     fn smooth(&self, edges: &SmoothEdges<'_>, dst: &mut [u8]);
+    /// Intra edge filter run: `window` is `out.len() + 4` samples, from two
+    /// before the first position; `strength` is 1..=3.
+    fn edge_filter(&self, window: &[u8], strength: usize, out: &mut [u8]);
+    /// Bi-prediction blend: each `dst` sample becomes
+    /// `(other · (128 − w) + dst · w + 64) >> 7` with its weight `w` (at
+    /// most 128) from `weights`; the three slices are the same length.
+    fn blend(&self, dst: &mut [u8], other: &[u8], weights: &[u8]);
 }
 
 /// The scalar reference kernels.
@@ -493,6 +508,40 @@ impl Av2IntraKernels for ScalarKernels {
 
     fn smooth(&self, edges: &SmoothEdges<'_>, dst: &mut [u8]) {
         smooth(edges, dst);
+    }
+
+    fn edge_filter(&self, window: &[u8], strength: usize, out: &mut [u8]) {
+        edge_filter(window, strength, out);
+    }
+
+    fn blend(&self, dst: &mut [u8], other: &[u8], weights: &[u8]) {
+        blend(dst, other, weights);
+    }
+}
+
+/// Scalar edge filter run (see [`Av2IntraKernels::edge_filter`]): the
+/// decoder's 5-tap kernel of `strength` over each window of five.
+pub(crate) fn edge_filter(window: &[u8], strength: usize, out: &mut [u8]) {
+    let taps = &EDGE_FILTER_TAPS[strength - 1];
+    for (pixel, samples) in out.iter_mut().zip(window.windows(5)) {
+        let sum: u32 = taps
+            .iter()
+            .zip(samples)
+            .map(|(&t, &s)| t * u32::from(s))
+            .sum();
+        *pixel = ((sum + (1 << (EDGE_FILTER_BITS - 1))) >> EDGE_FILTER_BITS) as u8;
+    }
+}
+
+/// Bits of the bi-prediction blend weights (they blend out of 128).
+pub(crate) const BLEND_BITS: u32 = 7;
+
+/// Scalar bi-prediction blend (see [`Av2IntraKernels::blend`]).
+pub(crate) fn blend(dst: &mut [u8], other: &[u8], weights: &[u8]) {
+    let full = 1 << BLEND_BITS;
+    for ((pixel, &o), &w) in dst.iter_mut().zip(other).zip(weights) {
+        let (p, o, w) = (u32::from(*pixel), u32::from(o), u32::from(w));
+        *pixel = ((o * (full - w) + p * w + (full >> 1)) >> BLEND_BITS) as u8;
     }
 }
 
