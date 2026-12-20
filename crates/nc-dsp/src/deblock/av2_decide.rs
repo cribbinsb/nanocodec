@@ -275,7 +275,7 @@ impl<R> Columns<R> {
             // ISA is enabled.
             *row = unsafe {
                 if first[1] == first[0] + (OCTET / 2) as isize {
-                    B::load(low)
+                    B::load8(low)
                 } else {
                     B::load_halves(low, high)
                 }

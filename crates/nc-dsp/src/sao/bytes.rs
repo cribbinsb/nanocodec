@@ -3,25 +3,21 @@
 //! add/subtract applies it without widening samples to 16-bit lanes.
 #![allow(clippy::inline_always)]
 use super::Rect;
+use crate::simd::U8Lanes;
 
-pub(super) trait Bytes: Copy {
-    const LANES: usize;
-    unsafe fn load(p: *const u8) -> Self;
-    unsafe fn store(self, p: *mut u8);
-    fn splat(v: u8) -> Self;
-    #[cfg(not(target_arch = "wasm32"))]
-    fn eq(self, b: Self) -> Self;
+/// An 8-bit sample's band is its top five bits (HEVC §8.7.3.2, `bandShift`).
+#[cfg(not(target_arch = "wasm32"))]
+const BAND_SHIFT: i32 = 3;
+
+/// SAO's byte operations beyond the shared lanes: an unsigned compare and a
+/// sixteen-entry table lookup.
+pub(super) trait Bytes: U8Lanes {
+    /// Mask of `self > b` (unsigned).
     fn gt(self, b: Self) -> Self;
+    /// `values` as a lookup table, in every 128-bit lane.
     fn table(values: [u8; 16]) -> Self;
+    /// `table[self]` per lane; the indices are below sixteen.
     fn lookup(self, table: Self) -> Self;
-    #[cfg(not(target_arch = "wasm32"))]
-    fn and(self, b: Self) -> Self;
-    fn add(self, b: Self) -> Self;
-    fn sub(self, b: Self) -> Self;
-    fn add_sat(self, b: Self) -> Self;
-    fn sub_sat(self, b: Self) -> Self;
-    #[cfg(not(target_arch = "wasm32"))]
-    fn band(self) -> Self;
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -59,7 +55,7 @@ pub(super) unsafe fn band<V: Bytes>(
                     V::load(exempt.as_ptr().cast::<u8>().add(mask_start + x)).eq(V::splat(0))
                 };
                 // Only relative bands 0..3 reach the four populated entries.
-                let index = end.sub_sat(c.band().sub(position_vec).and(mask));
+                let index = end.sub_sat(c.shr::<BAND_SHIFT>().sub(position_vec).and(mask));
                 c.add_sat(index.lookup(plus).and(enabled))
                     .sub_sat(index.lookup(minus).and(enabled))
                     .store(row.add(x));

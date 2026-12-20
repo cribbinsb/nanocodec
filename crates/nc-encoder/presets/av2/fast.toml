@@ -160,3 +160,8 @@ light.planner.depth_removal_min_quantizer = 0
 nonbase.decision.subpel_half_only = 1
 nonbase.analysis.window_half_width = 1
 nonbase.decision.intra_gate_variance = 1024
+
+# The intra edge filter stays off at this rung: its adoption screen (paid x86
+# pool, draw 2026-12-20) DOES NOT IMPROVE at Fast or Faster, while the Default
+# and Slower IMPROVE THE FRONT (docs/handoff/av2.md).
+av2.intra_edge_filter = 0

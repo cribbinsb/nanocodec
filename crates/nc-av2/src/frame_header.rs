@@ -563,6 +563,7 @@ mod tests {
             ccso: false,
             chroma_from_luma: false,
             intra_tools: crate::sequence::IntraTools::OFF,
+            flexible_mv_resolution: false,
             variants: crate::sequence::Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
@@ -648,6 +649,7 @@ mod tests {
             ccso: false,
             chroma_from_luma: false,
             intra_tools: crate::sequence::IntraTools::OFF,
+            flexible_mv_resolution: false,
             variants: crate::sequence::Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
@@ -701,6 +703,7 @@ mod tests {
             ccso: false,
             chroma_from_luma: false,
             intra_tools: crate::sequence::IntraTools::OFF,
+            flexible_mv_resolution: false,
             variants: crate::sequence::Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
@@ -864,6 +867,7 @@ mod tests {
                 ccso: false,
                 chroma_from_luma: false,
                 intra_tools: crate::sequence::IntraTools::OFF,
+                flexible_mv_resolution: false,
                 variants: crate::sequence::Variants::OURS,
                 reference_lists: crate::mv_refs::ListConfig::BASIC,
             };
@@ -942,6 +946,7 @@ mod tests {
                     ccso: false,
                     chroma_from_luma: false,
                     intra_tools: crate::sequence::IntraTools::OFF,
+                    flexible_mv_resolution: false,
                     variants: crate::sequence::Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };

@@ -660,7 +660,7 @@ fn try_inverse_8_icl<const LOW4: bool>(
     }
     let mut first = rows;
     if LOW4 {
-        super::dct::idct8_low4(&rows, &mut first, &super::COSPI_12, INVERSE_COS_BIT, ());
+        super::dct::idct8_low::<_, 4>(&rows, &mut first, &super::COSPI_12, INVERSE_COS_BIT, ());
     } else {
         narrow_inverse::transform(horizontal, &rows, &mut first, GROUP, ());
     }
@@ -671,7 +671,7 @@ fn try_inverse_8_icl<const LOW4: bool>(
     }
     let mut second = columns;
     if LOW4 {
-        super::dct::idct8_low4(&columns, &mut second, &super::COSPI_12, INVERSE_COS_BIT, ());
+        super::dct::idct8_low::<_, 4>(&columns, &mut second, &super::COSPI_12, INVERSE_COS_BIT, ());
     } else {
         narrow_inverse::transform(vertical, &columns, &mut second, GROUP, ());
     }
@@ -760,7 +760,7 @@ unsafe fn try_dct16_low8_icl<C: NarrowCoefficient>(
     dst: &mut [u8],
     stride: usize,
 ) -> bool {
-    use super::{COSPI_12, dct::idct16_low8};
+    use super::{COSPI_12, dct::idct16_low};
     const SIDE: usize = 2 * GROUP;
     type Rows = Narrow<true>;
     type Columns = Narrow16<true>;
@@ -782,7 +782,7 @@ unsafe fn try_dct16_low8_icl<C: NarrowCoefficient>(
         return false;
     }
     let mut rows = initial;
-    idct16_low8(&initial, &mut rows, &COSPI_12, INVERSE_COS_BIT, ());
+    idct16_low::<_, 8>(&initial, &mut rows, &COSPI_12, INVERSE_COS_BIT, ());
     let shifted = rows.map(Rows::round_shift::<{ narrow_inverse::ROW_SHIFT_2 }>);
     let left = Rows::transpose(core::array::from_fn(|i| shifted[i]));
     let right = Rows::transpose(core::array::from_fn(|i| shifted[i + GROUP]));
@@ -794,7 +794,7 @@ unsafe fn try_dct16_low8_icl<C: NarrowCoefficient>(
         return false;
     }
     let mut output = columns;
-    idct16_low8(&columns, &mut output, &COSPI_12, INVERSE_COS_BIT, ());
+    idct16_low::<_, 8>(&columns, &mut output, &COSPI_12, INVERSE_COS_BIT, ());
     let dst = &mut dst[..(SIDE - 1) * stride + SIDE];
     for (row, value) in output.into_iter().enumerate() {
         // SAFETY: the checked destination span covers sixteen writable

@@ -20,6 +20,7 @@ fn main() {
                 ccso: false,
                 chroma_from_luma: false,
                 intra_tools: nc_av2::sequence::IntraTools::OFF,
+                flexible_mv_resolution: false,
                 variants: nc_av2::sequence::Variants::OURS,
                 reference_lists: nc_av2::mv_refs::ListConfig::BASIC,
             };

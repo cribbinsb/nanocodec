@@ -15,7 +15,9 @@ use core::arch::x86_64::{
 mod i16_filter;
 mod i16_lanes;
 mod i32_lanes;
+mod u8_lanes;
 pub(crate) use i32_lanes::{sum_i32x8, transpose_i32x8};
+pub(crate) use u8_lanes::{U8x16, U8x32, tier, x86_u8_lanes};
 
 /// Eight `i32` lanes (AVX2).
 #[derive(Debug, Clone, Copy)]

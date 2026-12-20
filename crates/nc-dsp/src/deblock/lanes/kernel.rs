@@ -98,15 +98,12 @@ pub(crate) trait LaneBytes: Bytes {
     fn unit_byte<const K: i32>(units: Self) -> Self;
     /// All-one lanes whose unit width is at least `WIDTH`.
     fn width_at_least<const WIDTH: i32>(units: Self) -> Self;
-    /// `new` where `mask` is set, else `self`.
-    fn blend(self, new: Self, mask: Self) -> Self;
     /// `WA · a + WB · b` per lane, widened.
     fn madd<const WA: i8, const WB: i8>(a: Self, b: Self) -> Self::W;
     /// `(w + 2^(SHIFT−1)) >> SHIFT` per lane, for sums below 2^15 − 2^SHIFT.
     fn round_shr<const SHIFT: i32>(w: Self::W) -> Self::W;
     /// `N` rows of [`LaneBytes::LINES`] samples, `stride` apart.
     unsafe fn load_rows<const N: usize>(first: *const u8, stride: isize) -> [Self; N];
-    unsafe fn store_row(self, p: *mut u8);
     /// Columns `0..N` (4, 8 or 16) of [`LaneBytes::LINES`] rows from `first`.
     unsafe fn load_columns<const N: usize>(first: *const u8, stride: isize) -> [Self; N];
     /// [`LaneBytes::load_columns`] inverted.
@@ -146,7 +143,7 @@ fn smooth<B: LaneBytes, const N: usize, const R: usize, const C: usize, const SH
         }
     }
     for k in 1..N - 1 {
-        out[k] = out[k].blend(B::narrow(B::round_shr::<SHIFT>(total)), mask);
+        out[k] = mask.select(B::narrow(B::round_shr::<SHIFT>(total)), out[k]);
         if k + 1 < N - 1 {
             let (leave, enter) = (clamp(k as isize - R as isize), clamp((k + R + 1) as isize));
             if leave != enter {
@@ -332,8 +329,8 @@ impl Tile {
                 }
             } else {
                 for i in 0..written {
-                    sides.p[i].store_row(self.row(-(i as isize) - 1));
-                    sides.q[i].store_row(self.row(i as isize));
+                    sides.p[i].store(self.row(-(i as isize) - 1));
+                    sides.q[i].store(self.row(i as isize));
                 }
             }
         }
@@ -348,29 +345,29 @@ fn decide<B: LaneBytes, P: LanePolicy, const WIDTH: u8>(
     lanes: &Lanes<B>,
 ) -> (B, B, B) {
     let (p, q) = (&s.p, &s.q);
-    let mut adjacent = p[1].difference(p[0]).max(q[1].difference(q[0]));
+    let mut adjacent = p[1].abs_diff(p[0]).max(q[1].abs_diff(q[0]));
     let hev = le(adjacent, lanes.thresh).xor(B::splat(u8::MAX));
     let mut flat = adjacent;
     // The middle and wide filters' masks also read the steps beyond p1..q1:
     // only those lanes' (dav1d's "only apply fm-wide to wd>4 blocks").
     if WIDTH >= WIDTH_MID {
-        let mut steps = p[2].difference(p[1]).max(q[2].difference(q[1]));
+        let mut steps = p[2].abs_diff(p[1]).max(q[2].abs_diff(q[1]));
         if P::MID == 8 {
-            steps = steps.max(p[3].difference(p[2])).max(q[3].difference(q[2]));
+            steps = steps.max(p[3].abs_diff(p[2])).max(q[3].abs_diff(q[2]));
         }
         adjacent = adjacent.max(steps.and(lanes.mid));
     }
-    let across = p[0].difference(q[0]);
+    let across = p[0].abs_diff(q[0]);
     let boundary = across
         .add_sat(across)
-        .add_sat(p[1].difference(q[1]).shr::<1>());
+        .add_sat(p[1].abs_diff(q[1]).shr::<1>());
     let mask = le(adjacent, lanes.limit)
         .and(le(boundary, lanes.blimit))
         .and(lanes.active);
     if WIDTH >= WIDTH_MID {
-        flat = flat.max(p[2].difference(p[0])).max(q[2].difference(q[0]));
+        flat = flat.max(p[2].abs_diff(p[0])).max(q[2].abs_diff(q[0]));
         if P::MID == 8 {
-            flat = flat.max(p[3].difference(p[0])).max(q[3].difference(q[0]));
+            flat = flat.max(p[3].abs_diff(p[0])).max(q[3].abs_diff(q[0]));
         }
     }
     let flat = le(flat, B::splat(FLAT_THRESHOLD)).and(mask).and(lanes.mid);
@@ -415,8 +412,8 @@ unsafe fn filter_wide<B: LaneBytes, P: LanePolicy, const VERTICAL: bool>(
     let mut far = B::splat(0);
     for i in INNER_REACH..reach {
         far = far
-            .max(original.p[i].difference(original.p[0]))
-            .max(original.q[i].difference(original.q[0]));
+            .max(original.p[i].abs_diff(original.p[0]))
+            .max(original.q[i].abs_diff(original.q[0]));
     }
     let flat2 = le(far, B::splat(FLAT_THRESHOLD)).and(flat).and(lanes.wide);
     if !flat2.any() {

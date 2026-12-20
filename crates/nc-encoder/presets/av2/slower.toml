@@ -115,3 +115,10 @@ analysis.predict_floor_per_sample = 0
 analysis.predict_radius = 2
 analysis.predict_steps = 3
 analysis.predict_distance_scale = 1
+
+# Intra bi-prediction (av2.ibp, AVM v1.0.0 §7.13.2.9) at this rung only: the
+# adoption screen (paid x86 pool, draw 2026-12-20, main 5811a9461) IMPROVES THE
+# FRONT here and DOES NOT IMPROVE at Slow, and it costs CPU, so it runs from
+# this rung to the slow end (monotone ladder). Implementation: the encoder's
+# SIMD intra family (0b4c1a218); docs/handoff/av2.md.
+av2.ibp = 1

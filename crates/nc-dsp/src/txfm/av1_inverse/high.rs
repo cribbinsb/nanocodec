@@ -95,7 +95,7 @@ fn transform_1d(kind: Kernel1d, x: &[Lane], y: &mut [Lane], range: StageBounds<i
         (Kernel1d::Dct, 16) => dct::idct16(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT, range),
         (Kernel1d::Dct, 32) => dct::idct32(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT, range),
         (Kernel1d::Dct, 64) => {
-            dct::idct64_low32(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT, range);
+            dct::idct64_low::<_, 32>(fixed(x), fixed_mut(y), &COSPI_12, COS_BIT, range);
         }
         (Kernel1d::Adst | Kernel1d::FlipAdst, 4) => {
             // ADST4 has no stage clamps (libaom `av1_iadst4`).

@@ -1,7 +1,7 @@
 //! SIMD128 SAO edge-offset kernels: the generic kernels on I16x8.
 
 use super::{Rect, SaoFns, SaoStats, generic};
-use crate::simd::simd128::I16x8;
+use crate::simd::simd128::{I16x8, U8x16};
 
 /// The SIMD128 table.
 ///
@@ -35,9 +35,7 @@ unsafe fn apply(
 ) {
     // SAFETY: SIMD128 is enabled for this function (dispatch contract).
     unsafe {
-        super::bytes::edge::<super::simd128_bytes::Lanes, I16x8>(
-            input, in_stride, out, out_stride, offs, offsets, rect,
-        );
+        super::bytes::edge::<U8x16, I16x8>(input, in_stride, out, out_stride, offs, offsets, rect);
     }
 }
 

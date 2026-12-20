@@ -9534,6 +9534,54 @@ pub(super) const MV_CLASS_HIGH: Initial<8> = Initial {
     inverse: [14299, 5341, 1206, 116, 44, 40, 36, 0],
     rates: [2, 3, 4],
 };
+pub(super) const MV_CLASS_LOW_INTEGER: Initial<7> = Initial {
+    inverse: [24088, 19045, 14560, 10082, 6046, 2748, 0],
+    rates: [3, 3, 5],
+};
+pub(super) const MV_CLASS_HIGH_INTEGER: Initial<7> = Initial {
+    inverse: [12790, 2608, 204, 36, 32, 28, 0],
+    rates: [3, 4, 4],
+};
+pub(super) const MV_CLASS_LOW_FOUR: Initial<6> = Initial {
+    inverse: [25249, 13861, 7205, 2893, 785, 0],
+    rates: [2, 4, 3],
+};
+pub(super) const MV_CLASS_HIGH_FOUR: Initial<6> = Initial {
+    inverse: [8518, 962, 92, 46, 36, 0],
+    rates: [1, 4, 5],
+};
+pub(super) const MV_CLASS_LOW_EIGHT: Initial<5> = Initial {
+    inverse: [28308, 19769, 10263, 1928, 0],
+    rates: [2, 2, 6],
+};
+pub(super) const MV_CLASS_HIGH_EIGHT: Initial<6> = Initial {
+    inverse: [11439, 2204, 179, 119, 60, 0],
+    rates: [1, 4, 5],
+};
+pub(super) const MV_PRECISION_DEFAULT: [Initial<2>; 3] = [
+    Initial {
+        inverse: [12118, 0],
+        rates: [1, 2, 3],
+    },
+    Initial {
+        inverse: [17010, 0],
+        rates: [1, 2, 3],
+    },
+    Initial {
+        inverse: [28197, 0],
+        rates: [1, 2, 3],
+    },
+];
+pub(super) const MV_PRECISION_REDUCED: [Initial<3>; 2] = [
+    Initial {
+        inverse: [1428, 263, 0],
+        rates: [3, 3, 5],
+    },
+    Initial {
+        inverse: [571, 92, 0],
+        rates: [3, 3, 4],
+    },
+];
 pub(super) const MV_LOW_OFFSET: [Initial<2>; 2] = [
     Initial {
         inverse: [18181, 0],

@@ -29,8 +29,15 @@ Translation rules:
     at higher depths; libaom `av1_gen_inv_stage_range`: row `bd + 8`,
     column `max(bd + 6, 16)`), so one graph instantiation per lane type
     serves every depth;
-  - in the sparse (`_lowN`) inverse graphs, a `half_btf` whose second input is
-    a structural zero becomes `V::mul_round(w, a, cos_bit)`;
+  - each inverse graph of 8 or more points is one listing generic over
+    `LIVE`, the count of leading inputs that may be nonzero (AV1's sparse
+    inverses: only the top-left coefficients are coded; `LIVE` = the size is
+    the full transform). The script propagates the structural zeros: an
+    operation whose inputs are all zero for a given `LIVE` is guarded by
+    `if LIVE > k`, and one with a single zero input calls the lane trait's
+    `*_live` form (`half_btf_live` then becomes `V::mul_round(w, a,
+    cos_bit)`). `LIVE` is a constant, so every guard folds away and each
+    instantiation compiles to the pruned graph;
   - range checks, stage counters and declarations are dropped.
 
 Usage:
@@ -114,44 +121,198 @@ def translate_expr(expr: str, alias: dict[str, str | None]) -> str:
     raise ValueError(f"unsupported expression {expr!r}")
 
 
-def translate_sparse_expr(expr: str, alias: dict[str, str | None], zeros: set[str]) -> str | None:
-    """Propagate structural zeros, preserving every nonzero stage clamp/rounding."""
-    expr = expr.strip()
-    def ref(name, index):
-        value = lane_ref(name, index, alias)
-        return None if value in zeros else value
-    if m := CLAMP.match(expr):
-        value = translate_sparse_expr(m.group(1), alias, zeros)
-        return None if value is None else f"V::clamp_stage({value}, range)"
-    if m := HALF_BTF.match(expr):
-        s0,k0,n0,i0,s1,k1,n1,i1 = m.groups()
-        a,b = ref(n0,i0),ref(n1,i1)
-        if a is None and b is None:
-            return None
-        if a is None:
-            return f"V::mul_round({s1}cospi[{k1}], {b}, cos_bit)"
-        if b is None:
-            return f"V::mul_round({s0}cospi[{k0}], {a}, cos_bit)"
-        return f"V::half_btf({s0}cospi[{k0}], {a}, {s1}cospi[{k1}], {b}, cos_bit)"
-    if m := SUM.match(expr):
-        neg,n0,i0,op,n1,i1 = m.groups()
-        a,b = ref(n0,i0),ref(n1,i1)
-        if neg:
-            if op != "+": raise ValueError(expr)
-            a,b,op = b,a,"-"
-        if a is None and b is None: return None
-        if b is None: return a
-        if a is None: return b if op == "+" else f"V::splat(0).sub({b})"
-        return f"{a}.add({b})" if op == "+" else f"{a}.sub({b})"
-    if m := COPY.match(expr): return ref(m.group(1),m.group(2))
-    raise ValueError(f"unsupported sparse expression {expr!r}")
+def inverse_statements(lines: list[str]) -> list[tuple[str, ...]]:
+    """libaom's inverse listing as ("stage", comment) and ("assign", target, tree)
+    items. A tree is ("ref", slot), ("clamp", tree), ("add" | "sub", a, b) or
+    ("btf", w0, a, w1, b), with `a` and `b` slots such as "step[3]"."""
+    alias: dict[str, str | None] = {"bf0": None, "bf1": None}
+    items: list[tuple[str, ...]] = []
+
+    def tree(expr: str) -> tuple:
+        expr = expr.strip()
+        if m := CLAMP.match(expr):
+            return ("clamp", tree(m.group(1)))
+        if m := HALF_BTF.match(expr):
+            s0, k0, n0, i0, s1, k1, n1, i1 = m.groups()
+            return ("btf", f"{s0}cospi[{k0}]", lane_ref(n0, i0, alias),
+                    f"{s1}cospi[{k1}]", lane_ref(n1, i1, alias))
+        if m := SUM.match(expr):
+            neg, n0, i0, op, n1, i1 = m.groups()
+            a, b = lane_ref(n0, i0, alias), lane_ref(n1, i1, alias)
+            if neg:
+                if op != "+":
+                    raise ValueError(f"unsupported expression {expr!r}")
+                return ("sub", b, a)
+            return ("add" if op == "+" else "sub", a, b)
+        if m := COPY.match(expr):
+            return ("ref", lane_ref(m.group(1), m.group(2), alias))
+        raise ValueError(f"unsupported expression {expr!r}")
+
+    for line in lines:
+        if m := ALIAS.match(line):
+            alias[m.group(1)] = m.group(2)
+        elif m := ASSIGN.match(line):
+            if alias["bf1"] not in ("output", "step"):
+                raise ValueError(f"bf1 aliases {alias['bf1']!r}")
+            items.append(("assign", f"{alias['bf1']}[{m.group(1)}]", tree(m.group(2))))
+        elif "stage" in line and "//" in line:
+            items.append(("stage", line.strip().lstrip("/").strip()))
+    return items
 
 
-def translate(lines: list[str], rust_name: str, size: int, nonzero: int | None = None) -> str:
+def zero_thresholds(items: list[tuple[str, ...]], size: int, sparse: bool) -> list[dict[str, int]]:
+    """Per item, the zero threshold of every slot it reads, and of its result
+    under the key "=": a value is a structural zero exactly when LIVE <= its
+    threshold (input `i` has threshold `i`; 0 means never zero). Zeros only
+    shrink as LIVE grows, so one threshold per value describes every LIVE."""
+    zero = {f"input[{i}]": (i if sparse else 0) for i in range(size)}
+
+    def result(t: tuple, reads: dict[str, int]) -> int:
+        if t[0] == "clamp":
+            return result(t[1], reads)
+        slots = t[1:2] if t[0] == "ref" else (t[1:3] if t[0] in ("add", "sub") else (t[2], t[4]))
+        for slot in slots:
+            reads[slot] = zero[slot]
+        return min(zero[slot] for slot in slots)
+
+    out = []
+    for item in items:
+        reads: dict[str, int] = {}
+        if item[0] == "assign":
+            reads["="] = zero[item[1]] = result(item[2], reads)
+        out.append(reads)
+    out.append({f"output[{i}]": zero.get(f"output[{i}]", 0) for i in range(size)})
+    return out
+
+
+def render_tree(t: tuple, reads: dict[str, int], guard: int) -> str:
+    """Rust for one tree inside `if LIVE > guard`: an operand whose threshold
+    exceeds the guard may be zero, so its operation takes the `*_live` form."""
+    def live(slot: str) -> str:
+        return "true" if reads[slot] <= guard else f"LIVE > {reads[slot]}"
+    kind = t[0]
+    if kind == "clamp":
+        return f"V::clamp_stage({render_tree(t[1], reads, guard)}, range)"
+    if kind == "ref":
+        return t[1]
+    if kind in ("add", "sub"):
+        a, b = t[1], t[2]
+        if live(a) == live(b) == "true":
+            return f"{a}.{kind}({b})"
+        return f"V::{kind}_live({a}, {live(a)}, {b}, {live(b)})"
+    _, w0, a, w1, b = t
+    if live(a) == live(b) == "true":
+        return f"V::half_btf({w0}, {a}, {w1}, {b}, cos_bit)"
+    return f"V::half_btf_live({w0}, {a}, {live(a)}, {w1}, {b}, {live(b)}, cos_bit)"
+
+
+def render_item(item: tuple[str, ...], reads: dict[str, int]) -> str:
+    if item[0] == "stage":
+        return f"    // {item[1]}"
+    guard = reads["="]
+    statement = f"{item[1]} = {render_tree(item[2], reads, guard)};"
+    return f"    {statement}" if guard == 0 else f"    if LIVE > {guard} {{ {statement} }}"
+
+
+def inverse_order(items: list, size: int, half_scheduled: bool) -> tuple[list, list, list]:
+    """Item indices in emission order: everything up to the final merge stage, the
+    merge, and the merge with both results of each butterfly consumed together
+    (empty unless half-scheduled). Half-scheduled: the independent odd half, then
+    the even half. The independence is checked here so that a future upstream
+    graph cannot silently break the schedule."""
+    order = list(range(len(items)))
+    if not half_scheduled:
+        return order, [], []
+    final = next(i for i, it in enumerate(items)
+                 if it[0] == "stage" and it[1] == f"stage {9 if size == 32 else 11}")
+    halves: list[list[int]] = [[], []]
+    half_size = size // 2
+    for i in order[:final]:
+        if items[i][0] != "assign":
+            continue
+        half = int(items[i][1].split("[")[1][:-1]) // half_size
+        deps = re.findall(r"(?:step|output)\[(\d+)\]", repr(items[i][2]))
+        if any(int(d) // half_size != half for d in deps):
+            raise ValueError(f"idct{size} cross-half dependency: {items[i]}")
+        halves[half].append(i)
+    merge = order[final + 1:]
+    assert len(merge) == size
+    paired = [i for k in range(half_size) for i in (merge[k], merge[size - 1 - k])]
+    return halves[1] + halves[0] + [final], merge, paired
+
+
+def inverse_graph(lines: list[str], size: int, half_scheduled: bool = False) -> str:
+    """One libaom inverse listing; from 8 points on, generic over LIVE."""
+    items = inverse_statements(lines)
+    sparse = size >= 8
+    zero = zero_thresholds(items, size, sparse)
+    name = f"idct{size}" + ("_low" if sparse else "") + ("_half_scheduled" if half_scheduled else "")
+    head = [
+        f"/// libaom `av1_idct{size}` on every lane"
+        + (" with only the first `LIVE` inputs nonzero" if sparse else "")
+        + (", the independent odd half first" if half_scheduled else "")
+        + " (GENERATED; see module docs).",
+        "#[inline(always)]",
+        # One line per butterfly, as in libaom: rustfmt would spread each guard over three.
+        "#[rustfmt::skip]",
+        f"pub(crate) fn {name}<V: crate::txfm::inverse_lanes::InverseLanes"
+        + (", const LIVE: usize" if sparse else "") + ">(",
+        f"    input: &[V; {size}],",
+        f"    output: &mut [V; {size}],",
+        "    cospi: &[i32; 64],",
+        "    cos_bit: u32,",
+        "    range: V::Range,",
+        ") {",
+    ]
+    if any(it[0] == "assign" and ("step[" in it[1] or "step[" in repr(it[2])) for it in items):
+        head.append(f"    let mut step = [V::splat(0); {size}];")
+    body = []
+    order, merge, paired = inverse_order(items, size, half_scheduled)
+    for i in order:
+        if half_scheduled and items[i][0] == "stage" and not body:
+            body.append("    // Independent odd half, then even half.")
+        if half_scheduled and items[i][0] == "stage" and items[i][1] != f"stage {9 if size == 32 else 11}":
+            continue
+        body.append(render_item(items[i], zero[i]))
+    if half_scheduled:
+        # The merge order each instantiation was tuned with (x86 register pressure):
+        # paired for the sparse graphs, libaom's for the full one.
+        body.append(f"    if LIVE < {size} {{")
+        body += ["    " + render_item(items[i], zero[i]) for i in paired]
+        body.append("    } else {")
+        body += ["    " + render_item(items[i], zero[i]) for i in merge]
+        body.append("    }")
+    body += [f"    if LIVE <= {z} {{ {slot} = V::splat(0); }}" for slot, z in zero[-1].items() if z]
+    return "\n".join(head + body + ["}"])
+
+
+def full_inverse(size: int, half_scheduled: bool = False) -> str:
+    """The full transform under its historical name: `LIVE` = `size`."""
+    suffix = "_half_scheduled" if half_scheduled else ""
+    return f"""/// libaom `av1_idct{size}` on every lane (GENERATED; see module docs).
+#[inline(always)]
+pub(crate) fn idct{size}{suffix}<V: crate::txfm::inverse_lanes::InverseLanes>(
+    input: &[V; {size}],
+    output: &mut [V; {size}],
+    cospi: &[i32; 64],
+    cos_bit: u32,
+    range: V::Range,
+) {{
+    idct{size}_low{suffix}::<V, {size}>(input, output, cospi, cos_bit, range);
+}}
+"""
+
+
+#: Modules only the x86 kernels use.
+X86_MODULES = {"inverse_half_scheduled"}
+X86_CFG = '#[cfg(target_arch = "x86_64")]'
+
+
+def translate(lines: list[str], rust_name: str, size: int) -> str:
+    """One libaom forward listing (`fdct*`), every lane."""
     alias: dict[str, str | None] = {"bf0": None, "bf1": None}
     body: list[str] = []
     uses_step = False
-    zeros = {f"input[{i}]" for i in range(nonzero or size, size)}
     for line in lines:
         if m := ALIAS.match(line):
             alias[m.group(1)] = m.group(2)
@@ -160,37 +321,24 @@ def translate(lines: list[str], rust_name: str, size: int, nonzero: int | None =
             target = alias["bf1"]
             if target not in ("output", "step"):
                 raise ValueError(f"{rust_name}: bf1 aliases {target!r}")
-            slot = f"{target}[{m.group(1)}]"
-            rhs = (translate_expr(m.group(2), alias) if nonzero is None else
-                   translate_sparse_expr(m.group(2), alias, zeros))
-            if rhs is None:
-                zeros.add(slot)
-                continue
-            zeros.discard(slot)
+            rhs = translate_expr(m.group(2), alias)
             uses_step |= target == "step"
             uses_step |= "step[" in rhs
             body.append(f"    {target}[{m.group(1)}] = {rhs};")
             continue
         if "stage" in line and "//" in line:
             body.append(f"    // {line.strip().lstrip('/').strip()}")
-    if nonzero is not None:
-        body.extend(f"    output[{i}] = V::splat(0);" for i in range(size) if f"output[{i}]" in zeros)
-    lane_trait = ("super::forward_lanes::ForwardLanes" if rust_name.startswith("fdct")
-                  else "super::inverse_lanes::InverseLanes")
+    lane_trait = "super::forward_lanes::ForwardLanes"
     head = [
-        f"/// libaom `av1_{rust_name.split('_low')[0]}`"
-        + (f" with only the first {nonzero} inputs nonzero" if nonzero else " on every lane")
-        + " (GENERATED; see module docs).",
+        f"/// libaom `av1_{rust_name}` on every lane (GENERATED; see module docs).",
         "#[inline(always)]",
         f"pub(crate) fn {rust_name}<V: {lane_trait}>(",
         f"    input: &[V; {size}],",
         f"    output: &mut [V; {size}],",
         "    cospi: &[i32; 64],",
         "    cos_bit: u32,",
+        ") {",
     ]
-    if lane_trait.endswith("InverseLanes"):
-        head.append("    range: V::Range,")
-    head.append(") {")
     if uses_step:
         head.append(f"    let mut step = [V::splat(0); {size}];")
     return "\n".join(head + body + ["}"])
@@ -282,42 +430,6 @@ pub(crate) fn fdct32_with_sum<V: super::forward_lanes::ForwardLanes>(
     return "\n".join(wrappers) + "\n" + full
 
 
-def inverse_half_schedule(full: str, name: str, size: int) -> str:
-    """Run independent odd/even halves to completion before the final merge.
-
-    Preserve every expression and stage clamp. Check the independence when
-    generating so a future upstream graph cannot silently break the schedule.
-    """
-    head, body = full.split("    // stage 0;", 1)
-    half_size = size // 2
-    final_stage = 9 if size == 32 else 11
-    marker = f"    // stage {final_stage}"
-    independent, merge = body.split(marker, 1)
-    halves: list[list[str]] = [[], []]
-    for line in independent.splitlines():
-        if not line.strip() or line.strip().startswith("//"):
-            continue
-        match = re.fullmatch(r"    (?:step|output)\[(\d+)\] = (.*);", line)
-        if match is None:
-            raise ValueError(f"unrecognised {name} assignment: {line}")
-        half = int(match[1]) // half_size
-        dependencies = re.findall(r"(?:step|output)\[(\d+)\]", match[2])
-        if any(int(index) // half_size != half for index in dependencies):
-            raise ValueError(f"{name} cross-half dependency: {line}")
-        halves[half].append(line)
-    head = head.replace(f"fn {name}<", f"fn {name}_half_scheduled<")
-    head = head.replace("#[inline(always)]", '#[cfg(target_arch = "x86_64")]\n#[inline(always)]')
-    if "_low" in name:
-        lines = merge.splitlines()
-        assert not lines[0] and lines[-1] == "}" and len(lines) == size + 2
-        # Consume both results of each butterfly before loading the next pair.
-        merge = "\n" + "\n".join(
-            line for index in range(half_size) for line in (lines[1 + index], lines[size - index])
-        ) + "\n}"
-    return (head + "    // Independent odd half, then even half.\n"
-            + "\n".join(halves[1] + halves[0]) + "\n" + marker + merge)
-
-
 NARROW_FORWARD_CFG = """#[cfg(any(
     target_arch = "x86_64",
     target_arch = "aarch64",
@@ -403,13 +515,12 @@ MODULES = [
     ("forward", "forward DCTs of 4 to 32 points (with their sum and wide-DC variants)",
      ("fdct4", "fdct8", "fdct16", "fdct32")),
     ("forward64", "the 64-point forward DCT (full and low-32 outputs)", ("fdct64",)),
-    ("inverse", "inverse DCTs of 4 to 32 points", ("idct4", "idct8", "idct16", "idct32")),
-    ("inverse64", "the full 64-point inverse DCT", ("idct64",)),
-    ("inverse_low", "sparse inverse DCTs of 8 to 32 points (`_lowN`: only the first N inputs nonzero)",
-     ("idct8_low4", "idct16_low8", "idct32_low8", "idct32_low16")),
-    ("inverse64_low8", "the sparse 64-point inverse DCT with 8 nonzero inputs", ("idct64_low8",)),
-    ("inverse64_low16_32", "the sparse 64-point inverse DCTs with 16 and 32 nonzero inputs",
-     ("idct64_low16", "idct64_low32")),
+    ("inverse", "inverse DCTs of 4 to 32 points (`_low`: generic over the nonzero input count)",
+     ("idct4", "idct8", "idct16", "idct32")),
+    ("inverse64", "the 64-point inverse DCT (`_low`: generic over the nonzero input count)",
+     ("idct64",)),
+    ("inverse_half_scheduled", "the 32- and 64-point inverse DCTs in the x86 schedule (the "
+     "independent odd half, then the even half, then the merge)", ("idct32_half", "idct64_half")),
 ]
 
 LICENCE = [
@@ -431,6 +542,19 @@ def graphs(libaom: Path) -> list[tuple[str, str]]:
     out = []
     for source, c_name, rust_name, size in FUNCTIONS:
         text = (libaom / source).read_text()
+        if rust_name.startswith("idct"):
+            lines = function_body(text, c_name)
+            out.append((module_of(rust_name), inverse_graph(lines, size)))
+            # AV1 codes at most 32 inputs of a 64-point transform: its full graph
+            # has no production caller under the plain name.
+            if 8 <= size <= 32:
+                out.append((module_of(rust_name), full_inverse(size)))
+            half = module_of(f"{rust_name}_half")
+            if size in (32, 64):
+                out.append((half, inverse_graph(lines, size, half_scheduled=True)))
+            if size == 32:
+                out.append((half, full_inverse(size, half_scheduled=True)))
+            continue
         translated = translate(function_body(text, c_name), rust_name, size)
         if rust_name in ("fdct16", "fdct32"):
             translated = forward_sum(translated, size)
@@ -441,18 +565,6 @@ def graphs(libaom: Path) -> list[tuple[str, str]]:
         if rust_name == "fdct32":
             translated = forward32_wide_dc(translated)
         out.append((module_of(rust_name), translated))
-        if rust_name == "idct32":
-            out.append((module_of(rust_name), inverse_half_schedule(translated, rust_name, size)))
-    inverse = (libaom / "av1/common/av1_inv_txfm1d.c").read_text()
-    for size, limits in [(8, (4,)), (16, (8,)), (32, (8, 16)), (64, (8, 16, 32))]:
-        for limit in limits:
-            name = f"idct{size}_low{limit}"
-            translated = translate(function_body(inverse, f"av1_idct{size}"), name, size, limit)
-            if size <= 16:
-                translated = translated.replace("#[inline(always)]", '#[cfg(target_arch = "x86_64")]\n#[inline(always)]')
-            out.append((module_of(name), translated))
-            if size == 32 or (size == 64 and limit == 8):
-                out.append((module_of(name), inverse_half_schedule(translated, name, size)))
     return out
 
 
@@ -477,10 +589,11 @@ def main() -> None:
         "//! modules below and re-exported here.",
         "",
     ]
-    root += [f"mod {name};" for name, _, _ in MODULES]
+    cfg = {name: f"{X86_CFG}\n" if name in X86_MODULES else "" for name, _, _ in MODULES}
+    root += [f"{cfg[name]}mod {name};" for name, _, _ in MODULES]
     root.append("")
     # Glob re-exports: some graphs exist only on some targets (their `cfg`s).
-    root += [f"pub(crate) use {name}::*;" for name, _, _ in MODULES]
+    root += [f"{cfg[name]}pub(crate) use {name}::*;" for name, _, _ in MODULES]
     out_path.write_text("\n".join(root) + "\n")
     out_dir = out_path.with_suffix("")
     out_dir.mkdir(exist_ok=True)

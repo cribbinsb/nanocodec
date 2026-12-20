@@ -102,6 +102,7 @@ impl BlockCoder {
                 skip_mode: false,
                 reference: 0,
                 chroma_mode: coded_chroma,
+                coarse_mv: false,
             },
         );
         self.state.motion.commit_intra(x, y, size)

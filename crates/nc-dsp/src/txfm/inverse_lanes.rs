@@ -56,6 +56,56 @@ pub(crate) trait InverseLanes: Copy {
     /// The add/sub stage clamp (libaom `clamp_value(x, stage_range)`): 16
     /// bits at 8-bit depth.
     fn clamp_stage(self, range: Self::Range) -> Self;
+
+    // The `*_live` forms are what the generated sparse graphs (`dct.rs`, the
+    // `_low` graphs generic over `LIVE`) call where an input may be a
+    // structural zero: a `false` flag says that input is zero and is not
+    // read. The flags are constants after inlining, so each call folds to
+    // one operation; the graphs never pass two `false` flags (that result
+    // is itself zero and its statement is skipped).
+
+    /// `a + b`, either input possibly zero.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn add_live(a: Self, live_a: bool, b: Self, live_b: bool) -> Self {
+        match (live_a, live_b) {
+            (true, true) => a.add(b),
+            (true, false) => a,
+            (false, _) => b,
+        }
+    }
+
+    /// `a - b`, either input possibly zero.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn sub_live(a: Self, live_a: bool, b: Self, live_b: bool) -> Self {
+        match (live_a, live_b) {
+            (true, true) => a.sub(b),
+            (true, false) => a,
+            (false, _) => Self::splat(0).sub(b),
+        }
+    }
+
+    /// `half_btf`, either input possibly zero: with one zero input it is
+    /// [`Self::mul_round`] of the other, exactly (`w * 0` adds nothing
+    /// before the rounding shift).
+    #[inline(always)]
+    #[allow(clippy::inline_always, clippy::too_many_arguments)]
+    fn half_btf_live(
+        w0: i32,
+        a: Self,
+        live_a: bool,
+        w1: i32,
+        b: Self,
+        live_b: bool,
+        bit: u32,
+    ) -> Self {
+        match (live_a, live_b) {
+            (true, true) => Self::half_btf(w0, a, w1, b, bit),
+            (true, false) => Self::mul_round(w0, a, bit),
+            (false, _) => Self::mul_round(w1, b, bit),
+        }
+    }
 }
 
 // Plain `#[inline]`: in unoptimised builds every `inline(always)` wrapper

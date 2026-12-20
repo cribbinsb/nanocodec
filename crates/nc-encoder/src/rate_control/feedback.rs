@@ -347,6 +347,23 @@ impl LevelEngine {
         })
     }
 
+    /// Shift the refining picture's step finer by its map's mean
+    /// `mean_refine_qp` (QP units) and return the quantizer it is coded at.
+    ///
+    /// With `rate.first_key_refine_priced`, the shifted step is fitted to the
+    /// picture's room by the size model's forecast at that step
+    /// ([`Self::fit_to_room`], never coarser than the unrefined step): the
+    /// plan was fitted at the unrefined step, and the shift alone took AV1,
+    /// AV2 and VVC medium refinements to a median 1.0-1.3x the key's bits
+    /// where the room forecast 0.07x, re-coding 10 of 43 (rc-ceiling,
+    /// 2026-12-20). The forecast handed on (`last_predicted`: in-frame
+    /// steering's pace and the rate log) stays the plan's: paced against
+    /// the refined step's forecast, which still misses by x0.55-x4.2, steering
+    /// coarsened refinements that would have fitted (AV1 medium vcd2 300k,
+    /// 198 -> 167 kbit; fast loop 2026-12-20, AV1 medium score -0.10 handing
+    /// it on against -0.32 not, faster +0.03 against -0.12). The fit alone
+    /// leaves steering the room bound it had (docs/handoff/rate-control.md
+    /// "Pricing the first-key refinement").
     pub(crate) fn apply_first_key_mc_frame_shift(&mut self, mean_refine_qp: f64) -> u32 {
         self.last_refine_applied = true;
         self.last_refine_mean_qp = mean_refine_qp.max(0.);
@@ -354,8 +371,11 @@ impl LevelEngine {
             return self.current;
         }
         let shifted = self.steps[self.current as usize] * step_ratio(-mean_refine_qp);
-        let q = nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), shifted)
+        let mut q = nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), shifted)
             .max(self.frame_min_quantizer);
+        if self.first_key_refine_priced {
+            q = self.fit_to_room(q).min(self.current);
+        }
         if q < self.current {
             self.current = q;
         }

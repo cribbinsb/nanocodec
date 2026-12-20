@@ -23,6 +23,7 @@ use crate::interp_filter::{self, FilterSymbols, FrameFilter};
 use crate::intra_edges::IntraPredictor;
 use crate::intra_edges::{self, IntraTarget};
 use crate::intra_modes::{self, Cfl, Mode, ModeContext};
+use crate::motion::MvPrecision;
 use crate::mv_refs::{self, BlockMotion, InterMode, ListConfig, SKIP_MODE};
 use crate::partition::{PartitionReader, SUPERBLOCK};
 use crate::sequence::IntraTools;
@@ -78,6 +79,8 @@ pub(crate) struct TileParams {
     pub chroma_from_luma: bool,
     /// The sequence's implicit intra tools (edge filter, IBP).
     pub intra_tools: IntraTools,
+    /// NEWMV blocks code their precision (`enable_flex_mvres`).
+    pub flexible_mv_resolution: bool,
 }
 
 /// Where a block's predictions come from.
@@ -112,6 +115,7 @@ impl<'r> InterReference<'r> {
     }
 }
 
+#[allow(clippy::struct_excessive_bools, reason = "the frame's tool flags")]
 struct TileDecoder<'r> {
     /// The frame's base qindex (lossless test, coefficient CDF category).
     qindex: u8,
@@ -126,6 +130,7 @@ struct TileDecoder<'r> {
     tx_select: bool,
     screen_content: bool,
     chroma_from_luma: bool,
+    flexible_mv_resolution: bool,
     level_coding: LevelCoding,
     reference: Option<InterReference<'r>>,
     /// Fixed probabilities of the per-block filter symbol.
@@ -304,6 +309,7 @@ pub(crate) fn decode(
         tx_select: params.tx_select,
         screen_content: params.screen_content,
         chroma_from_luma: params.chroma_from_luma,
+        flexible_mv_resolution: params.flexible_mv_resolution,
         level_coding: params.levels,
         reference,
         filter_symbols: FilterSymbols::new(),
@@ -530,6 +536,7 @@ impl TileDecoder<'_> {
                 skip_mode: false,
                 reference: 0,
                 chroma_mode: chroma,
+                coarse_mv: false,
             },
         );
         self.state.motion.commit_intra(x, y, size)
@@ -546,7 +553,7 @@ impl TileDecoder<'_> {
         let skip = reader.model(&SKIP[skip_context], |m| &mut m.block_skip[skip_context])? != 0;
         self.read_cdef_index(reader, ((x, y), size), skip)?;
         let rank = self.read_reference(reader, (x, y), size)?;
-        let (mode, mv) = self.read_vector(reader, (x, y), size, rank)?;
+        let (mode, mv, precision) = self.read_vector(reader, (x, y), size, rank)?;
         let filter = match reference.filter {
             FrameFilter::Fixed(filter) => filter,
             FrameFilter::Switchable if interp_filter::is_coded(mode) => {
@@ -562,7 +569,8 @@ impl TileDecoder<'_> {
             is_new: mode == InterMode::New,
             reference: rank,
         };
-        self.finish_inter(reader, (x, y), size, (skip, filter), motion)
+        let coarse_mv = precision != MvPrecision::Quarter;
+        self.finish_inter(reader, (x, y), size, (skip, filter, coarse_mv), motion)
     }
 
     /// A skip-mode block (AVM `read_inter_block_mode_info` with
@@ -592,19 +600,20 @@ impl TileDecoder<'_> {
             reader,
             (x, y),
             size,
-            (skip, SKIP_MODE_FILTER),
+            (skip, SKIP_MODE_FILTER, false),
             BlockMotion::Compound(pair),
         )
     }
 
     /// The residual and state updates of an inter block whose prediction is
-    /// in the reconstruction.
+    /// in the reconstruction (`coarse_mv`: a NEWMV difference coded below
+    /// the frame's precision).
     fn finish_inter(
         &mut self,
         reader: &mut Reader<'_>,
         (x, y): (usize, usize),
         size: usize,
-        (skip, filter): (bool, prediction::InterpFilter),
+        (skip, filter, coarse_mv): (bool, prediction::InterpFilter, bool),
         motion: BlockMotion,
     ) -> Result<()> {
         let block_log2 = size.ilog2();
@@ -655,6 +664,7 @@ impl TileDecoder<'_> {
                     BlockMotion::Compound(_) => 0,
                 },
                 chroma_mode: Mode::Dc,
+                coarse_mv,
             },
         );
         #[cfg(feature = "analysis")]
@@ -953,15 +963,16 @@ impl TileDecoder<'_> {
         Ok(count as u8 - 1)
     }
 
-    /// Read the inter mode, DRL index and vector difference of a block on
-    /// reference rank `rank`.
+    /// Read the inter mode, DRL index, precision and vector difference of
+    /// a block on reference rank `rank`: its mode, vector and the precision
+    /// of its difference (the frame's for other modes).
     fn read_vector(
         &self,
         reader: &mut Reader<'_>,
         (x, y): (usize, usize),
         size: usize,
         rank: u8,
-    ) -> Result<(InterMode, (i32, i32))> {
+    ) -> Result<(InterMode, (i32, i32), MvPrecision)> {
         let candidates = self.state.motion.candidates_for(x, y, size, rank)?;
         let mode = mv_refs::read_inter_mode(reader, candidates.mode_context)?;
         let index = if mode.has_drl() {
@@ -969,16 +980,21 @@ impl TileDecoder<'_> {
         } else {
             0
         };
+        let mut precision = MvPrecision::Quarter;
         let mv = match mode {
             InterMode::Global => (0, 0),
             InterMode::Near => candidates.vector(index)?,
             InterMode::New => {
-                let delta = motion::read_mv(reader)?;
-                let base = candidates.vector(index)?;
+                if self.flexible_mv_resolution {
+                    let context = self.state.precision_context(x, y, size);
+                    precision = motion::read_precision(reader, context)?;
+                }
+                let delta = motion::read_mv(reader, precision)?;
+                let base = motion::predictor_at(candidates.vector(index)?, precision);
                 (base.0 + delta.0, base.1 + delta.1)
             }
         };
-        Ok((mode, mv))
+        Ok((mode, mv, precision))
     }
 
     /// Prediction of every plane of the block into the reconstruction.

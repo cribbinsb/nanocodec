@@ -585,7 +585,8 @@ fn forward_64_rows_impl<V: I32Lanes, const LOW32: bool>(transposed: &[i32], out:
 /// are zero), added to the 64x64 prediction in `dst` (at `dst_stride`) with
 /// 8-bit clipping (libaom `inv_txfm2d_add_c` with `TX_64X64`). Rows 32..63
 /// of the input are zero and transform to zero, so only 32 row transforms
-/// run, and the column transforms see zeros in their upper half.
+/// run, and the column transforms see zeros in their upper half (the graph
+/// for `CODED_64` nonzero inputs skips them).
 ///
 /// # Safety
 ///
@@ -601,10 +602,7 @@ pub(crate) unsafe fn inverse_64<V: I32Lanes>(coeffs: &[i16], dst: &mut [u8], dst
         for (c, lane) in x[..CODED_64].iter_mut().enumerate() {
             *lane = V::load_i16(&coeffs[c * CODED_64 + r0..]);
         }
-        for lane in &mut x[CODED_64..] {
-            *lane = V::splat(0);
-        }
-        dct::idct64(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ());
+        dct::idct64_low::<_, CODED_64>(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ());
         for lane in &mut y {
             *lane = lane.round_shift(INVERSE_64_ROW_SHIFT);
         }
@@ -623,10 +621,7 @@ pub(crate) unsafe fn inverse_64<V: I32Lanes>(coeffs: &[i16], dst: &mut [u8], dst
         for (r, lane) in x[..CODED_64].iter_mut().enumerate() {
             *lane = V::load(&rows[r * N + c0..]).clamp16();
         }
-        for lane in &mut x[CODED_64..] {
-            *lane = V::splat(0);
-        }
-        dct::idct64(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ());
+        dct::idct64_low::<_, CODED_64>(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ());
         for (r, lane) in y.iter().enumerate() {
             lane.round_shift(INVERSE_COLUMN_SHIFT)
                 .add_to_u8(&mut dst[r * dst_stride + c0..]);
@@ -639,8 +634,7 @@ pub(crate) unsafe fn inverse_64<V: I32Lanes>(coeffs: &[i16], dst: &mut [u8], dst
 // Native five-pair300-frame AV1 CPU falls6.53% bodycam/2.98% crowd;
 // streams remain exact. Same-path host GOP300 instructions fall0.91%.
 macro_rules! sparse_inverse {
-    ($name:ident, $n:literal, $coded:literal, $row_shift:literal,
-     $low8:ident, $low16:ident, $full:ident) => {
+    ($name:ident, $n:literal, $coded:literal, $row_shift:literal, $graph:ident) => {
         /// Inverse with coefficients confined to a low8/16/32 square.
         ///
         /// Coefficients outside `limit` must be zero for numerical equivalence;
@@ -664,9 +658,9 @@ macro_rules! sparse_inverse {
                     *lane = V::load_i16(&coeffs[c * $coded + r0..]);
                 }
                 match limit {
-                    8 => dct::$low8(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
-                    16 => dct::$low16(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
-                    _ => dct::$full(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
+                    8 => dct::$graph::<_, 8>(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
+                    16 => dct::$graph::<_, 16>(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
+                    _ => dct::$graph::<_, $coded>(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
                 }
                 for lane in &mut y {
                     *lane = lane.round_shift($row_shift);
@@ -684,9 +678,9 @@ macro_rules! sparse_inverse {
                     *lane = V::load(&rows[r * N + c0..]).clamp16();
                 }
                 match limit {
-                    8 => dct::$low8(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
-                    16 => dct::$low16(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
-                    _ => dct::$full(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
+                    8 => dct::$graph::<_, 8>(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
+                    16 => dct::$graph::<_, 16>(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
+                    _ => dct::$graph::<_, $coded>(&x, &mut y, &COSPI_12, INVERSE_COS_BIT, ()),
                 }
                 for (r, lane) in y.iter().enumerate() {
                     lane.round_shift(INVERSE_COLUMN_SHIFT)
@@ -696,24 +690,8 @@ macro_rules! sparse_inverse {
         }
     };
 }
-sparse_inverse!(
-    inverse_32_sparse,
-    32,
-    32,
-    2,
-    idct32_low8,
-    idct32_low16,
-    idct32
-);
-sparse_inverse!(
-    inverse_64_sparse,
-    64,
-    32,
-    2,
-    idct64_low8,
-    idct64_low16,
-    idct64_low32
-);
+sparse_inverse!(inverse_32_sparse, 32, 32, 2, idct32_low);
+sparse_inverse!(inverse_64_sparse, 64, 32, 2, idct64_low);
 
 /// AV1 dequantisation (`dequantize_one`, AV1 §7.12.3) of `levels` into
 /// 16-bit `out`, two vectors then one at a time from coefficient 0 at the

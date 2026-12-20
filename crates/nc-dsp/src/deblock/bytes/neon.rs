@@ -1,10 +1,10 @@
 //! NEON byte and word lanes of the packed loop filters (`lpf_bytes`).
 
 use super::{Bytes, LANES, MaskWords, QuadBytes, WordTable, Words};
+use crate::simd::neon::U8x8;
 use core::arch::aarch64::{
-    int16x8_t, uint8x8_t, vabd_u8, vaddq_s16, vand_u8, vceq_u8, vcle_u8, vdup_n_u8, vdupq_n_s16,
-    veor_u8, vld1_u8, vmax_u8, vmaxv_u8, vmovl_u8, vqadd_s8, vqadd_u8, vqmovun_s16, vqsub_s8,
-    vqsub_u8, vreinterpret_s8_u8, vreinterpret_u8_s8, vreinterpretq_s16_u16, vshr_n_s8, vshr_n_u8,
+    int16x8_t, vaddq_s16, vcle_u8, vdup_n_u8, vdupq_n_s16, vld1_u8, vmaxv_u8, vmovl_u8,
+    vqmovun_s16, vreinterpret_s8_u8, vreinterpret_u8_s8, vreinterpretq_s16_u16, vshr_n_s8,
     vshrq_n_s16, vst1_u8, vsubq_s16, vzip1_u8, vzip2_u8,
 };
 use core::arch::aarch64::{
@@ -12,24 +12,19 @@ use core::arch::aarch64::{
     vld1q_s16, vld4_u8, vmaxq_s16, vmaxvq_u16, vminq_s16, vmulq_s16, vorrq_s16, vqrdmulhq_s16,
     vreinterpretq_u16_s16, vst1q_s16, vst4_u8,
 };
-#[derive(Clone, Copy)]
-pub(crate) struct B(uint8x8_t);
+/// Eight lines in a 64-bit register.
+pub(crate) type B = U8x8;
 #[derive(Clone, Copy)]
 pub(crate) struct W(int16x8_t);
 impl Bytes for B {
     type W = W;
     #[inline(always)]
-    fn splat(v: u8) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(vdup_n_u8(v)) }
-    }
-    #[inline(always)]
-    unsafe fn load(p: *const u8) -> Self {
+    unsafe fn load8(p: *const u8) -> Self {
         // SAFETY: the caller provides eight readable bytes and enables the ISA.
         unsafe { Self(vld1_u8(p)) }
     }
     #[inline(always)]
-    unsafe fn store(self, p: *mut u8) {
+    unsafe fn store8(self, p: *mut u8) {
         // SAFETY: the caller provides eight writable bytes and enables the ISA.
         unsafe {
             vst1_u8(p, self.0);
@@ -61,69 +56,9 @@ impl Bytes for B {
         }
     }
     #[inline(always)]
-    fn difference(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables NEON.
-        unsafe { Self(vabd_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
     fn within(self, limit: u8) -> Self {
         // SAFETY: the ISA entry point enables NEON.
         unsafe { Self(vcle_u8(self.0, vdup_n_u8(limit))) }
-    }
-    #[inline(always)]
-    fn max(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(vmax_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn sub_sat(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(vqsub_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn add_sat(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(vqadd_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn signed_add(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe {
-            Self(vreinterpret_u8_s8(vqadd_s8(
-                vreinterpret_s8_u8(self.0),
-                vreinterpret_s8_u8(b.0),
-            )))
-        }
-    }
-    #[inline(always)]
-    fn signed_sub(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe {
-            Self(vreinterpret_u8_s8(vqsub_s8(
-                vreinterpret_s8_u8(self.0),
-                vreinterpret_s8_u8(b.0),
-            )))
-        }
-    }
-    #[inline(always)]
-    fn and(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(vand_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn xor(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(veor_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn eq(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(vceq_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn shr<const N: i32>(self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(vshr_n_u8::<N>(self.0)) }
     }
     #[inline(always)]
     fn signed_shr<const N: i32>(self) -> Self {

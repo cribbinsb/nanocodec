@@ -21,6 +21,7 @@ use crate::entropy::Writer;
 use crate::interp_filter::{FilterSymbols, FrameFilter};
 use crate::intra_edges::IntraPredictor;
 use crate::intra_modes::{self, Mode};
+use crate::motion::MvPrecision;
 use crate::mv_refs::{self, BlockMotion, Candidates, InterMode, ListConfig};
 use crate::partition::PartitionWriter;
 use crate::pre_tx_skip::PreTxSkip;
@@ -41,6 +42,7 @@ use quantizer::{KnownResidual, Quantizer, quantizer_settings};
 mod leaf_choices;
 pub use leaf_choices::Av2LeafChoices;
 mod armed_skip;
+mod flex_mv;
 mod inter_coding;
 mod inter_prediction;
 mod inter_search;
@@ -49,6 +51,7 @@ mod intra_search;
 mod node_trial;
 mod pixels;
 mod quantizer;
+pub(crate) use flex_mv::{FlexMvSearch, WholeSamplePredictors};
 pub(crate) use pixels::{plane_origin, store};
 pub use quantizer::PlaneRounding;
 
@@ -144,6 +147,10 @@ const RANDOM_SKIP_CHANCE: u64 = 64;
 /// Chance (of 256) that a random-decision block codes skip mode, where the
 /// frame allows it.
 const RANDOM_SKIP_MODE_CHANCE: u64 = 80;
+/// Chance (of 256) that a random-decision NEWMV block at a whole-sample
+/// vector codes it at whole samples, where the sequence allows flexible
+/// MV resolution.
+const RANDOM_WHOLE_SAMPLE_CHANCE: u64 = 128;
 /// Eighth-sample vector components that are whole luma samples.
 const LUMA_WHOLE_SAMPLE: i32 = 8;
 /// Eighth-sample vector components that are whole samples in 4:2:0 chroma
@@ -311,6 +318,10 @@ pub(crate) struct CoderOptions {
     pub zero_test_texture_scale: Option<f32>,
     /// The sequence's motion-vector reference lists.
     pub reference_lists: ListConfig,
+    /// How NEWMV blocks choose their precision where the sequence enables
+    /// flexible MV resolution (`enable_flex_mvres`: every NEWMV block
+    /// then codes its precision); `None` where it does not.
+    pub flex_mv: Option<FlexMvSearch>,
 }
 
 /// How a plane coding quantises its transforms.
@@ -1303,6 +1314,9 @@ enum Signal {
         /// The context its filter symbol is coded in; `None` when it codes
         /// none (a fixed-filter frame, or a mode that codes no filter).
         filter_context: Option<usize>,
+        /// The precision a NEWMV difference is coded at (the frame's,
+        /// quarter samples, for every other mode).
+        precision: MvPrecision,
     },
     /// Skip mode: entry `index` of the skip-mode list.
     Skip {

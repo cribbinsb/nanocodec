@@ -640,10 +640,10 @@ mod sparse_tests {
                 assert_eq!(actual, expected, "N{N} low{limit} seed{seed}");
             }
         }
-        check(dct::idct32, dct::idct32_low8, 8);
-        check(dct::idct32, dct::idct32_low16, 16);
-        check(dct::idct64, dct::idct64_low8, 8);
-        check(dct::idct64, dct::idct64_low16, 16);
-        check(dct::idct64, dct::idct64_low32, 32);
+        check(dct::idct32, dct::idct32_low::<_, 8>, 8);
+        check(dct::idct32, dct::idct32_low::<_, 16>, 16);
+        check(dct::idct64_low::<_, 64>, dct::idct64_low::<_, 8>, 8);
+        check(dct::idct64_low::<_, 64>, dct::idct64_low::<_, 16>, 16);
+        check(dct::idct64_low::<_, 64>, dct::idct64_low::<_, 32>, 32);
     }
 }

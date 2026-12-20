@@ -5,11 +5,12 @@
 use super::{
     Av2Backend, DEFAULT_PARAMS, FRAME_PARAMS, KeySignalling, MAX_DIMENSION, MAX_QINDEX,
     MAX_SUPERBLOCKS, MIN_BLOCK_LOG2, RATE_MODEL, SMOOTH_CANDIDATE, SUPERBLOCK_LOG2, cfl_search,
-    frame_qm_levels, inter_mode_bits, layering, reference_lists, to_av2, to_engine,
+    flex_mv_search, frame_qm_levels, inter_mode_bits, layering, reference_lists, to_av2, to_engine,
 };
 use crate::backend::ToolParams;
 use crate::block_coder::{
     BlockCoder, CoderOptions, EstimateModels, FilterSearch, FinishedTile, SplitPolicy,
+    WholeSamplePredictors,
 };
 use crate::ccso::{CcsoParams, CcsoSource};
 use crate::cdef::CdefParams;
@@ -265,6 +266,11 @@ impl CodecBackend for Av2Backend {
                     edge_filter: params.intra_edge_filter >= 0.5,
                     ibp: params.ibp >= 0.5,
                 },
+                flexible_mv_resolution: nc_encoder::on_in_any_frame(
+                    &config.params,
+                    "av2.flex_mv",
+                    params.flex_mv,
+                ),
             },
             if nc_encoder::holds_second_reference(&config.params) {
                 packet::LONG_ORDER_HINT_BITS
@@ -633,11 +639,11 @@ impl CodecBackend for Av2Backend {
         let PredictionMode::Inter(mv) = *mode else {
             return type_bits;
         };
-        inter_mode_bits(
-            type_bits,
-            coder.candidates(block.x, block.y, block.size()).ok(),
-            mv,
-        )
+        let candidates = coder.candidates(block.x, block.y, block.size()).ok();
+        let whole = candidates
+            .filter(|_| self.prices_whole_sample_vectors())
+            .map(WholeSamplePredictors::new);
+        inter_mode_bits(type_bits, candidates, mv, whole.as_ref())
     }
 
     fn inter_mode_pricer(&self, block: &Block) -> impl Fn(&Self, &Block, Mv) -> f32 + use<> {
@@ -652,7 +658,10 @@ impl CodecBackend for Av2Backend {
                 coder.candidates(block.x, block.y, block.size()).ok(),
             )
         });
-        move |_, _, mv| inter_mode_bits(type_bits, candidates, mv)
+        let whole = candidates
+            .filter(|_| self.prices_whole_sample_vectors())
+            .map(WholeSamplePredictors::new);
+        move |_, _, mv| inter_mode_bits(type_bits, candidates, mv, whole.as_ref())
     }
 
     fn supports_intra_leaf_cost(&self) -> bool {
@@ -807,6 +816,7 @@ impl CodecBackend for Av2Backend {
             zero_test_texture_scale: (self.params.zero_test_texture_scale > 0.0)
                 .then_some(self.params.zero_test_texture_scale),
             reference_lists: self.sequence.reference_lists,
+            flex_mv: flex_mv_search(&self.params, self.sequence.flexible_mv_resolution),
         };
         self.start_coder(&options);
     }

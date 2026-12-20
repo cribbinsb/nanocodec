@@ -76,7 +76,12 @@ unsafe fn skinny(
 /// consecutive diagonals in registers, with each dword at its patch
 /// column. This makes top and left the preceding diagonal, and the
 /// corner the one before that.
-#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vnni")]
+///
+/// Always inlined into [`try_predict`], whose target features its
+/// intrinsics then use: as a `#[target_feature]` function of its own it was
+/// called out of line from there (twice for 32-wide blocks).
+#[allow(clippy::inline_always)]
+#[inline(always)]
 unsafe fn strip<const COLS: usize>(
     (above, left, corner, left_step): (*const u8, *const u8, u8, usize),
     (dst, stride, height): (*mut u8, usize, usize),

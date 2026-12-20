@@ -35,8 +35,11 @@ INTRINSIC = re.compile(r"^core::core_arch::")
 #: Runtime CPU detection's own helpers (std_detect), not kernels.
 DETECTION = re.compile(r"^core::core_arch::(x86|x86_64)::(xsave::_xgetbv|cpuid::)")
 #: An array helper (`array::map`, `array::from_fn`) whose element type is a per-function x86
-#: vector: the vector type or an AVX2/AVX-512 lane type of ours.
-VECTOR = r"(core::core_arch::x86::__m(256|512)i|nc_dsp::[A-Za-z0-9_:]*(avx2|avx512)::[A-Z][A-Za-z0-9]*)"
+#: vector: the vector type or an AVX2/AVX-512 lane type of ours, at the tier module's root
+#: (`simd::avx2::I16x16`), in a submodule of it (`simd::avx2::u8_lanes::U8x32`) or in the
+#: byte-lane module of AVX-512 (`simd::avx512_u8::U8x64`).
+VECTOR = (r"(core::core_arch::x86::__m(256|512)i"
+          r"|nc_dsp::[A-Za-z0-9_:]*(avx2|avx512|avx512_u8)(::[a-z0-9_]+)*::[A-Z][A-Za-z0-9]*(<[^<>]*>)?)")
 VECTOR_HELPER = re.compile(rf"(try_from_fn|try_map)::<core::ops::try_trait::NeverShortCircuit<{VECTOR}>"
                            rf"|>::map::<.*, {VECTOR}>$")
 ELF_FUNCTION = re.compile(r"^[0-9a-f]+ <(.+)>:$")

@@ -1,82 +1,27 @@
 //! SIMD128 lanes of the byte-lane H.264 deblocking filter (`h264_bytes`).
 //!
-//! As the x86 lanes: the floor average is the rounding average minus the
-//! dropped bit, `p + delta` adds and subtracts the two signed parts of
-//! `delta` with unsigned saturation, and rows transpose with an unpack
-//! ladder (here constant shuffles).
+//! As the x86 lanes: the floor average and `p + delta` take the defaults of
+//! [`H264ByteLanes`], and rows transpose with an unpack ladder (here
+//! constant shuffles).
 #![allow(clippy::inline_always)] // lane operations inline into the kernels
 
-use super::{H264Bytes, H264Math};
+use super::{H264ByteLanes, H264Bytes};
+use crate::simd::U8Lanes;
+use crate::simd::simd128::U8x16;
 use core::arch::wasm32::{
-    i8x16_max, i8x16_min, i8x16_narrow_i16x8, i8x16_neg, i8x16_shuffle, i16x8_add,
-    i16x8_extend_high_u8x16, i16x8_extend_low_u8x16, i16x8_shl, i16x8_shr, i16x8_shuffle,
-    i16x8_splat, i16x8_sub, i32x4_shuffle, i64x2_shuffle, u8x16_add_sat, u8x16_avgr, u8x16_lt,
-    u8x16_max, u8x16_min, u8x16_narrow_i16x8, u8x16_splat, u8x16_sub, u8x16_sub_sat, u16x8_shr,
-    u64x2, v128, v128_and, v128_andnot, v128_any_true, v128_bitselect, v128_load, v128_load64_zero,
-    v128_or, v128_store, v128_store64_lane, v128_xor,
+    i8x16_narrow_i16x8, i8x16_shuffle, i16x8_add, i16x8_extend_high_u8x16, i16x8_extend_low_u8x16,
+    i16x8_shl, i16x8_shr, i16x8_shuffle, i16x8_splat, i16x8_sub, i32x4_shuffle, i64x2_shuffle,
+    u8x16_lt, u8x16_narrow_i16x8, u8x16_splat, u16x8_shr, u64x2, v128, v128_any_true,
+    v128_load64_zero, v128_store64_lane,
 };
 
 /// Sixteen byte lanes in one SIMD128 register.
-#[derive(Clone, Copy)]
-pub(crate) struct B(v128);
+pub(crate) type B = U8x16;
 
-impl H264Math for B {
-    #[inline(always)]
-    fn splat(v: u8) -> Self {
-        Self(u8x16_splat(v))
-    }
-    #[inline(always)]
-    fn abs_diff(self, b: Self) -> Self {
-        Self(v128_or(
-            u8x16_sub_sat(self.0, b.0),
-            u8x16_sub_sat(b.0, self.0),
-        ))
-    }
+impl H264ByteLanes for B {
     #[inline(always)]
     fn less(self, b: Self) -> Self {
         Self(u8x16_lt(self.0, b.0))
-    }
-    #[inline(always)]
-    fn and(self, b: Self) -> Self {
-        Self(v128_and(self.0, b.0))
-    }
-    #[inline(always)]
-    fn and_not(self, b: Self) -> Self {
-        Self(v128_andnot(self.0, b.0))
-    }
-    #[inline(always)]
-    fn select(self, a: Self, b: Self) -> Self {
-        Self(v128_bitselect(a.0, b.0, self.0))
-    }
-    #[inline(always)]
-    fn sub(self, b: Self) -> Self {
-        Self(u8x16_sub(self.0, b.0))
-    }
-    #[inline(always)]
-    fn add_sat(self, b: Self) -> Self {
-        Self(u8x16_add_sat(self.0, b.0))
-    }
-    #[inline(always)]
-    fn sub_sat(self, b: Self) -> Self {
-        Self(u8x16_sub_sat(self.0, b.0))
-    }
-    #[inline(always)]
-    fn min(self, b: Self) -> Self {
-        Self(u8x16_min(self.0, b.0))
-    }
-    #[inline(always)]
-    fn max(self, b: Self) -> Self {
-        Self(u8x16_max(self.0, b.0))
-    }
-    #[inline(always)]
-    fn avg_round(self, b: Self) -> Self {
-        Self(u8x16_avgr(self.0, b.0))
-    }
-    #[inline(always)]
-    fn avg_floor(self, b: Self) -> Self {
-        // The rounding average exceeds the floor by one where the sum is odd.
-        let odd = v128_and(v128_xor(self.0, b.0), u8x16_splat(1));
-        Self(u8x16_sub(u8x16_avgr(self.0, b.0), odd))
     }
     #[inline(always)]
     fn any(self) -> bool {
@@ -95,22 +40,6 @@ impl H264Math for B {
             half(i16x8_extend_low_u8x16),
             half(i16x8_extend_high_u8x16),
         ))
-    }
-    #[inline(always)]
-    fn clip_signed(self, t: Self) -> Self {
-        Self(i8x16_min(i8x16_max(self.0, i8x16_neg(t.0)), t.0))
-    }
-    #[inline(always)]
-    fn add_signed(self, delta: Self) -> Self {
-        let zero = u8x16_splat(0);
-        let up = i8x16_max(delta.0, zero);
-        let down = i8x16_max(i8x16_neg(delta.0), zero);
-        Self(u8x16_sub_sat(u8x16_add_sat(self.0, up), down))
-    }
-    #[inline(always)]
-    fn sub_signed(self, delta: Self) -> Self {
-        // `delta > −128`, so its negation is exact.
-        self.add_signed(Self(i8x16_neg(delta.0)))
     }
     #[inline(always)]
     fn strong_side(x3: Self, x2: Self, x1: Self, x0: Self, y0: Self, y1: Self) -> [Self; 3] {
@@ -150,17 +79,6 @@ impl H264Bytes for B {
     #[inline(always)]
     fn from_halves(lo: u64, hi: u64) -> Self {
         Self(u64x2(lo, hi))
-    }
-    #[inline(always)]
-    unsafe fn load(p: *const u8) -> Self {
-        // SAFETY: the caller provides 16 readable bytes (wasm loads need no
-        // alignment).
-        unsafe { Self(v128_load(p.cast())) }
-    }
-    #[inline(always)]
-    unsafe fn store(self, p: *mut u8) {
-        // SAFETY: the caller provides 16 writable bytes.
-        unsafe { v128_store(p.cast(), self.0) }
     }
     #[inline(always)]
     unsafe fn store_halves(self, lo: *mut u8, hi: *mut u8) {

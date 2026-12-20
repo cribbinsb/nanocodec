@@ -43,6 +43,10 @@ pub(crate) mod avx512;
 pub(crate) mod avx512_i16;
 
 #[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod avx512_u8;
+
+#[cfg(target_arch = "x86_64")]
 pub(crate) mod gfni;
 
 #[cfg(target_arch = "aarch64")]
@@ -60,6 +64,15 @@ pub(crate) mod neon_dot;
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 #[allow(unsafe_code)]
 pub(crate) mod sve2;
+
+#[allow(unsafe_code)]
+mod u8_lanes;
+pub(crate) use u8_lanes::U8Lanes;
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+pub(crate) use u8_lanes::layout;
 
 /// A vector of `LANES` signed 32-bit lanes (transform arithmetic).
 pub(crate) trait I32Lanes: Copy {

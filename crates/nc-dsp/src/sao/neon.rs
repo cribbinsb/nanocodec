@@ -8,7 +8,8 @@
 #![allow(clippy::inline_always)]
 
 use super::{Rect, SaoFns, SaoStats, generic};
-use crate::simd::{neon::I16x8, neon_dot::sdot};
+use crate::simd::neon::{I16x8, U8x16};
+use crate::simd::neon_dot::sdot;
 use core::arch::aarch64::{
     int32x4_t, uint8x16_t, uint16x8_t, vaddlvq_u8, vaddlvq_u16, vaddq_u8, vaddvq_s32, vandq_u8,
     vceqq_u8, vcgtq_u8, vcltq_u8, vdupq_n_s8, vdupq_n_s32, vdupq_n_u8, vdupq_n_u16, veorq_u8,
@@ -284,9 +285,7 @@ unsafe fn apply(
 ) {
     // SAFETY: NEON is enabled for this function (dispatch contract).
     unsafe {
-        super::bytes::edge::<super::neon_bytes::Lanes, I16x8>(
-            input, in_stride, out, out_stride, offs, offsets, rect,
-        );
+        super::bytes::edge::<U8x16, I16x8>(input, in_stride, out, out_stride, offs, offsets, rect);
     }
 }
 
@@ -301,9 +300,7 @@ unsafe fn band(
 ) {
     // SAFETY: dispatch checked the rectangle and exemption mask; this enables the ISA.
     unsafe {
-        super::bytes::band::<super::neon_bytes::Lanes>(
-            plane, stride, rect, position, offsets, exempt,
-        );
+        super::bytes::band::<U8x16>(plane, stride, rect, position, offsets, exempt);
     }
 }
 

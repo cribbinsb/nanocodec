@@ -496,7 +496,7 @@ unsafe fn load_lines<B: Bytes, const LINES: usize>(
             if along == 1 {
                 *row = B::load4(data.add(edge - before * across + i * across));
             } else if i < LINES {
-                *row = B::load(data.add(edge - before + i * along));
+                *row = B::load8(data.add(edge - before + i * along));
             }
         }
         if along == 1 { rows } else { B::transpose(rows) }
@@ -528,7 +528,7 @@ unsafe fn store_lines<B: Bytes, const LINES: usize>(
             }
         } else {
             for (i, value) in B::transpose(values).into_iter().take(LINES).enumerate() {
-                value.store(data.add(edge - before + i * along));
+                value.store8(data.add(edge - before + i * along));
             }
         }
     }

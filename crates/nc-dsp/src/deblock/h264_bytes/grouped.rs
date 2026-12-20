@@ -4,9 +4,10 @@
 #![allow(clippy::inline_always)]
 use super::wide::BatchBytes;
 use super::x86::B as Narrow;
-use super::{Edge, H264Bytes, H264Math, LumaParams, luma_filter};
+use super::{Edge, H264Bytes, LumaParams, luma_filter};
 use crate::deblock::H264EdgeParams;
 use crate::deblock::runs::{EdgeRun, Plane, ValidatedRuns};
+use crate::simd::U8Lanes;
 
 struct Params([Edge; 4]);
 impl<B: BatchBytes> LumaParams<B> for Params {

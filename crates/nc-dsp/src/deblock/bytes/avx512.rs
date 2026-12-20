@@ -12,22 +12,24 @@
 //! see `THIRD_PARTY.md` and `docs/licenses/dav1d/COPYING`.
 #![allow(clippy::inline_always)]
 use super::{Bytes, GroupedBytes, LANES, MaskWords, QuadBytes, WordTable, Words};
+use crate::simd::avx2::U8x16;
+use crate::simd::avx512_u8::U8x64;
+use crate::simd::gfni::shift_matrix;
+use crate::simd::{U8Lanes, layout};
 use core::arch::x86_64::{
     __m512i, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128,
-    _mm_storel_epi64, _mm_storeu_si128, _mm512_abs_epi16, _mm512_add_epi16, _mm512_adds_epi8,
-    _mm512_adds_epu8, _mm512_and_si512, _mm512_andnot_si512, _mm512_broadcast_i32x4,
-    _mm512_bsrli_epi128, _mm512_castsi128_si512, _mm512_castsi512_si128, _mm512_cmpeq_epi8_mask,
-    _mm512_cmpeq_epi16_mask, _mm512_cmpgt_epi16_mask, _mm512_extracti32x4_epi32,
-    _mm512_gf2p8affine_epi64_epi8, _mm512_inserti32x4, _mm512_max_epi16, _mm512_max_epu8,
-    _mm512_min_epi16, _mm512_movepi8_mask, _mm512_movm_epi8, _mm512_movm_epi16,
-    _mm512_mulhrs_epi16, _mm512_mullo_epi16, _mm512_or_si512, _mm512_packus_epi16,
-    _mm512_set1_epi8, _mm512_set1_epi16, _mm512_set1_epi64, _mm512_setzero_si512,
-    _mm512_shuffle_epi8, _mm512_sra_epi16, _mm512_sub_epi16, _mm512_subs_epi8, _mm512_subs_epu8,
-    _mm512_ternarylogic_epi32, _mm512_test_epi64_mask, _mm512_unpacklo_epi8, _mm512_xor_si512,
+    _mm_storel_epi64, _mm_storeu_si128, _mm512_abs_epi16, _mm512_add_epi16, _mm512_and_si512,
+    _mm512_andnot_si512, _mm512_broadcast_i32x4, _mm512_bsrli_epi128, _mm512_castsi128_si512,
+    _mm512_castsi512_si128, _mm512_cmpeq_epi16_mask, _mm512_cmpgt_epi16_mask,
+    _mm512_extracti32x4_epi32, _mm512_gf2p8affine_epi64_epi8, _mm512_inserti32x4, _mm512_max_epi16,
+    _mm512_min_epi16, _mm512_movepi8_mask, _mm512_movm_epi16, _mm512_mulhrs_epi16,
+    _mm512_mullo_epi16, _mm512_or_si512, _mm512_packus_epi16, _mm512_set1_epi16, _mm512_set1_epi64,
+    _mm512_setzero_si512, _mm512_shuffle_epi8, _mm512_sra_epi16, _mm512_sub_epi16,
+    _mm512_ternarylogic_epi32, _mm512_test_epi64_mask, _mm512_unpacklo_epi8,
 };
 use core::arch::x86_64::{_mm512_dpbusd_epi32, _mm512_set1_epi32, _mm512_unpacklo_epi64};
-#[derive(Clone, Copy)]
-pub(crate) struct B(__m512i);
+/// Four eight-line groups, one in the low half of each 128-bit lane.
+pub(crate) type B = U8x64<{ layout::HALVES }>;
 #[derive(Clone, Copy)]
 pub(crate) struct W(__m512i);
 
@@ -89,17 +91,12 @@ impl B {
 impl Bytes for B {
     type W = W;
     #[inline(always)]
-    fn splat(v: u8) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm512_set1_epi8(v as i8)) }
-    }
-    #[inline(always)]
-    unsafe fn load(p: *const u8) -> Self {
+    unsafe fn load8(p: *const u8) -> Self {
         // SAFETY: caller supplies eight bytes and enables the ISA.
         unsafe { Self::load_groups(p, 0) }
     }
     #[inline(always)]
-    unsafe fn store(self, p: *mut u8) {
+    unsafe fn store8(self, p: *mut u8) {
         // SAFETY: caller supplies eight writable bytes and enables the ISA.
         unsafe {
             _mm_storel_epi64(p.cast(), _mm512_castsi512_si128(self.0));
@@ -131,62 +128,12 @@ impl Bytes for B {
         }
     }
     #[inline(always)]
-    fn max(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm512_max_epu8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn sub_sat(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm512_subs_epu8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn add_sat(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm512_adds_epu8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn signed_add(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm512_adds_epi8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn signed_sub(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm512_subs_epi8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn and(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm512_and_si512(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn xor(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm512_xor_si512(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn eq(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm512_movm_epi8(_mm512_cmpeq_epi8_mask(self.0, b.0))) }
-    }
-    #[inline(always)]
-    fn shr<const N: i32>(self) -> Self {
-        // SAFETY: only the AVX-512 + GFNI table uses these byte lanes.
-        unsafe {
-            Self(_mm512_gf2p8affine_epi64_epi8::<0>(
-                self.0,
-                _mm512_set1_epi64(const { super::gfni::shift_matrix(N, false) }),
-            ))
-        }
-    }
-    #[inline(always)]
     fn signed_shr<const N: i32>(self) -> Self {
         // SAFETY: GFNI is enabled by the checked ISA entry; the matrix sign-extends.
         unsafe {
             Self(_mm512_gf2p8affine_epi64_epi8::<0>(
                 self.0,
-                _mm512_set1_epi64(const { super::gfni::shift_matrix(N, true) }),
+                _mm512_set1_epi64(const { shift_matrix(N, true) }),
             ))
         }
     }
@@ -375,7 +322,7 @@ impl QuadBytes for B {
         // SAFETY: caller supplies 32 bytes and enables AVX2 plus AVX-512.
         unsafe {
             let narrow = super::avx2::B::load_lines4(src);
-            let mut result = [Self::splat(0); 4];
+            let mut result = [<Self as U8Lanes>::splat(0); 4];
             for i in 0..4 {
                 result[i] = Self(_mm512_broadcast_i32x4(narrow[i].0));
             }
@@ -386,9 +333,9 @@ impl QuadBytes for B {
     unsafe fn store_lines4(lines: [Self; 4], dst: *mut u8) {
         // SAFETY: caller supplies 32 writable bytes and enables the ISA.
         unsafe {
-            let mut narrow = [super::avx2::B::splat(0); 4];
+            let mut narrow = [<super::avx2::B as U8Lanes>::splat(0); 4];
             for i in 0..4 {
-                narrow[i] = super::avx2::B(_mm512_castsi512_si128(lines[i].0));
+                narrow[i] = U8x16(_mm512_castsi512_si128(lines[i].0));
             }
             super::avx2::B::store_lines4(narrow, dst);
         }

@@ -1118,6 +1118,34 @@ fn r2_respects_spatial_min_inter_quantizer_and_skips_recode_learning() {
     assert_eq!(r2.learned, model_before, "R2 coding polluted the model");
 }
 
+/// With `rate.first_key_refine_priced`, the refined step is no finer than
+/// its room allows by its own forecast, and never coarser than unrefined.
+#[test]
+fn a_priced_refinement_is_fitted_to_its_room() {
+    let shifted = |priced: f32| {
+        let mut params = R2_ON.to_vec();
+        params.push(("rate.first_key_refine_priced", priced));
+        let mut r = controller_with(100_000, &params);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r.feedback(25_000);
+        r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        r.feedback(3_000);
+        let q = r.select(false, 2, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
+        assert!(r.first_key_mc_block_refine(q).is_some());
+        let refined = r.apply_first_key_mc_frame_shift(60.0);
+        (q, refined, r.fit_to_room(refined))
+    };
+    let (q, unpriced, unpriced_fit) = shifted(0.);
+    assert!(unpriced < q);
+    assert!(unpriced_fit > unpriced, "the deep shift overruns the room");
+    let (q, priced, fitted) = shifted(1.);
+    assert!(
+        priced > unpriced && priced <= q,
+        "{unpriced} < {priced} <= {q}"
+    );
+    assert_eq!(fitted, priced, "the priced step fits its room");
+}
+
 /// Whether each frame is offered the refinement, frame `i` coded at
 /// `positions[i]`, a key where `keys` holds its index (frame 0 always), with
 /// `rate.first_key_refine_frame` at `frame`.

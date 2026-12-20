@@ -135,6 +135,13 @@ param_group! {
         // The uniform first-key setup (owner, 2026-11-30; docs/handoff/key-frame-size.md).
         first_key_refine_frame: 2.0, [1.0, 4.0],
             "rate control, with `rate.first_key_refine_qp`: which inter frame refines the first key (frame 1 to 4; 2 = frame 2, after an ordinary frame 1); a layered stream refines on the first base-layer (T0) frames from there, the frames later frames predict from",
+        // The refinement shifts the step after the plan was fitted to the
+        // room; unpriced, the refined picture was planned at the unshifted
+        // step's forecast (AV1/AV2/VVC medium: first coding a median 1.0-1.3x
+        // the key against 0.07x forecast; docs/handoff/rate-control.md
+        // "Pricing the first-key refinement"). 0 reproduces the earlier streams.
+        first_key_refine_priced: 0.0, [0.0, 1.0],
+            "rate control, with `rate.first_key_refine_qp`: when 1, the refinement frame's refined step is coarsened (never past the unrefined one) until the size model's forecast at that step fits the picture's room, as every plan is; 0 codes the refined step whatever it is forecast to cost",
         first_key_refine_from: 0.5, [0.0, 1.0],
             "rate control, with `rate.first_key_refine_qp`: per-block MC goodness below which refinement weight is 0",
         first_key_refine_full: 0.85, [0.0, 1.0],

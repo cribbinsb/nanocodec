@@ -25,6 +25,9 @@ use core::arch::wasm32::{
     v128_load64_zero, v128_or, v128_store, v128_store32_lane, v128_store64_lane, v128_xor,
 };
 
+mod u8_lanes;
+pub(crate) use u8_lanes::U8x16;
+
 use core::mem::MaybeUninit;
 
 use super::{

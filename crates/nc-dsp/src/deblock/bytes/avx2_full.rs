@@ -8,23 +8,23 @@
 use super::{Bytes, Words};
 use crate::deblock::lanes::kernel::LaneBytes;
 use crate::deblock::lanes::{LaneEdge, UNIT_LINES};
+use crate::simd::U8Lanes;
+use crate::simd::avx2::U8x32;
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_extract_epi32, _mm_insert_epi32,
     _mm_loadl_epi64, _mm_loadu_si128, _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi64,
-    _mm256_add_epi16, _mm256_adds_epi8, _mm256_adds_epu8, _mm256_and_si256, _mm256_blendv_epi8,
-    _mm256_castsi256_si128, _mm256_cmpeq_epi8, _mm256_cmpgt_epi32, _mm256_extracti128_si256,
-    _mm256_loadu_si256, _mm256_maddubs_epi16, _mm256_max_epu8, _mm256_movemask_epi8,
+    _mm256_add_epi16, _mm256_and_si256, _mm256_castsi256_si128, _mm256_cmpgt_epi32,
+    _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_maddubs_epi16, _mm256_movemask_epi8,
     _mm256_mulhrs_epi16, _mm256_packus_epi16, _mm256_set_m128i, _mm256_set1_epi8,
     _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setzero_si256,
     _mm256_shuffle_epi8, _mm256_srai_epi16, _mm256_srli_epi16, _mm256_srli_epi32,
-    _mm256_storeu_si256, _mm256_sub_epi8, _mm256_sub_epi16, _mm256_subs_epi8, _mm256_subs_epu8,
-    _mm256_testz_si256, _mm256_unpackhi_epi8, _mm256_unpackhi_epi64, _mm256_unpacklo_epi8,
-    _mm256_unpacklo_epi64, _mm256_xor_si256,
+    _mm256_storeu_si256, _mm256_sub_epi8, _mm256_sub_epi16, _mm256_testz_si256,
+    _mm256_unpackhi_epi8, _mm256_unpackhi_epi64, _mm256_unpacklo_epi8, _mm256_unpacklo_epi64,
+    _mm256_xor_si256,
 };
 
 /// 32 lines, one per byte.
-#[derive(Clone, Copy)]
-pub(crate) struct B(__m256i);
+pub(crate) type B = U8x32;
 /// The 32 lines widened: the low and high eight bytes of each 128-bit half.
 #[derive(Clone, Copy)]
 pub(crate) struct W(__m256i, __m256i);
@@ -32,12 +32,7 @@ pub(crate) struct W(__m256i, __m256i);
 impl Bytes for B {
     type W = W;
     #[inline(always)]
-    fn splat(v: u8) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_set1_epi8(v as i8)) }
-    }
-    #[inline(always)]
-    unsafe fn load(p: *const u8) -> Self {
+    unsafe fn load8(p: *const u8) -> Self {
         // SAFETY: caller supplies eight readable bytes and enables AVX2.
         unsafe {
             Self(_mm256_set_m128i(
@@ -47,7 +42,7 @@ impl Bytes for B {
         }
     }
     #[inline(always)]
-    unsafe fn store(self, p: *mut u8) {
+    unsafe fn store8(self, p: *mut u8) {
         // SAFETY: caller supplies eight writable bytes and enables AVX2.
         unsafe { _mm_storel_epi64(p.cast(), _mm256_castsi256_si128(self.0)) }
     }
@@ -73,56 +68,6 @@ impl Bytes for B {
         unsafe {
             p.cast::<i32>()
                 .write_unaligned(_mm_cvtsi128_si32(_mm256_castsi256_si128(self.0)));
-        }
-    }
-    #[inline(always)]
-    fn max(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_max_epu8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn sub_sat(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_subs_epu8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn add_sat(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_adds_epu8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn signed_add(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_adds_epi8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn signed_sub(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_subs_epi8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn and(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_and_si256(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn xor(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_xor_si256(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn eq(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_cmpeq_epi8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn shr<const N: i32>(self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe {
-            Self(_mm256_and_si256(
-                _mm256_srli_epi16::<N>(self.0),
-                _mm256_set1_epi8((255_u8 >> N) as i8),
-            ))
         }
     }
     /// dav1d's byte shift: clear the low bits, shift the words, and
@@ -306,11 +251,6 @@ impl LaneBytes for B {
         }
     }
     #[inline(always)]
-    fn blend(self, new: Self, mask: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_blendv_epi8(self.0, new.0, mask.0)) }
-    }
-    #[inline(always)]
     fn madd<const WA: i8, const WB: i8>(a: Self, b: Self) -> W {
         // SAFETY: the ISA entry point enables these instructions.
         unsafe {
@@ -341,11 +281,6 @@ impl LaneBytes for B {
             *row = unsafe { Self(_mm256_loadu_si256(first.offset(i as isize * stride).cast())) };
         }
         rows
-    }
-    #[inline(always)]
-    unsafe fn store_row(self, p: *mut u8) {
-        // SAFETY: caller supplies 32 writable bytes.
-        unsafe { _mm256_storeu_si256(p.cast(), self.0) }
     }
     #[inline(always)]
     unsafe fn load_columns<const N: usize>(first: *const u8, stride: isize) -> [Self; N] {

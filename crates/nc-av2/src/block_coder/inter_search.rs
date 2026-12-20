@@ -1,20 +1,22 @@
 //! Inter mode search: the skip mode and its ranking, the best inter coding
 //! and its trial costs, and the final skip decisions.
 
+use super::flex_mv::{WholeSamplePredictors, whole_sample_block};
 use super::pixels::{
     PredictionError, copy_chroma_levels, plane_origin, prediction_distortion, sse, store,
     store_block, transfer_chroma_reconstruction,
 };
 use super::{
     BlockCoder, CHROMA_WHOLE_SAMPLE, Coded, InterBlock, LUMA, MotionSyntax, PRIMARY_RANK,
-    Quantisation, RANDOM_SKIP_CHANCE, RANDOM_SKIP_MODE_CHANCE, SKIP_ESTIMATE_AREA,
-    SKIP_MODE_FILTER, Signal, block_edges, choose_signalling, codable_pair, kept_engine_mv,
-    skipped_layout,
+    Quantisation, RANDOM_SKIP_CHANCE, RANDOM_SKIP_MODE_CHANCE, RANDOM_WHOLE_SAMPLE_CHANCE,
+    SKIP_ESTIMATE_AREA, SKIP_MODE_FILTER, Signal, block_edges, choose_signalling, codable_pair,
+    kept_engine_mv, skipped_layout,
 };
 use crate::block_state::BlockInfo;
 use crate::interp_filter;
 use crate::interp_filter::FrameFilter;
 use crate::intra_modes::Mode;
+use crate::motion::MvPrecision;
 use crate::mv_refs::{self, InterMode};
 use crate::pre_tx_skip::LumaBlock;
 use crate::tx_partition::Layout;
@@ -182,6 +184,13 @@ impl BlockCoder {
                 skip_mode: matches!(block.signal, Signal::Skip { .. }),
                 reference: block.reference,
                 chroma_mode: Mode::Dc,
+                coarse_mv: matches!(
+                    block.signal,
+                    Signal::Single {
+                        precision: MvPrecision::Integer,
+                        ..
+                    }
+                ),
             },
         );
         self.state.motion.commit_motion(x, y, size, block.motion())
@@ -224,7 +233,26 @@ impl BlockCoder {
                 index,
                 candidates,
                 filter_context,
+                precision: MvPrecision::Quarter,
             },
+        };
+        let (single, plane_sse) = match self.options.flex_mv {
+            Some(search) if mode == InterMode::New => match self.random.as_mut() {
+                // The syntax stress test codes a whole-sample vector at
+                // either precision by chance.
+                Some(random) => {
+                    let whole =
+                        MvPrecision::Integer.holds(mv) && random.chance(RANDOM_WHOLE_SAMPLE_CHANCE);
+                    let cheapest = WholeSamplePredictors::new(candidates).cheapest(mv);
+                    let block = match cheapest {
+                        Some((index, _)) if whole => whole_sample_block(single, index),
+                        _ => single,
+                    };
+                    (block, plane_sse)
+                }
+                None => self.choose_precision(single, plane_sse, search, (source, reference))?,
+            },
+            _ => (single, plane_sse),
         };
         Ok(
             match self.choose_skip_mode(&single, plane_sse, source, reference)? {
@@ -289,7 +317,7 @@ impl BlockCoder {
 
     /// Bits of `block` coded without residual, its motion signalling
     /// included.
-    fn skipped_bits(&mut self, block: &InterBlock) -> Result<f64> {
+    pub(super) fn skipped_bits(&mut self, block: &InterBlock) -> Result<f64> {
         self.trial_bits(block.x, block.y, block.size, |coder| {
             coder.write_inter(block, None, MotionSyntax::Written)
         })
@@ -512,7 +540,7 @@ impl BlockCoder {
 
     /// Rate-distortion cost of coding `block` without residual: its
     /// prediction errors `sse` (chroma weighted) plus λ · its bits.
-    fn prediction_cost(&mut self, block: &InterBlock, sse: [u64; 3]) -> Result<f64> {
+    pub(super) fn prediction_cost(&mut self, block: &InterBlock, sse: [u64; 3]) -> Result<f64> {
         let distortion = sse[LUMA] + self.weighted_chroma(sse[1] + sse[2]);
         let bits = self.skipped_bits(block)?;
         Ok(bits * self.lambda() + distortion as f64)

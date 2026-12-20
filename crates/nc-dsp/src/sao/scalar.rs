@@ -16,7 +16,10 @@ pub(crate) fn sao_fns() -> SaoFns {
     }
 }
 
-/// `edgeIdx − 2` of the sample at index `i`.
+/// `edgeIdx − 2` of the sample at index `i` (inlined into the SIMD
+/// kernels' row tails).
+#[inline(always)]
+#[allow(clippy::inline_always)]
 pub(crate) fn edge<T: Sample>(plane: &[T], i: usize, (off_a, off_b): (isize, isize)) -> i32 {
     let c = plane[i].to_i32();
     let a = plane[i.checked_add_signed(off_a).expect("neighbour inside")].to_i32();

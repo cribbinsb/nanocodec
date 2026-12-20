@@ -353,6 +353,7 @@ impl BlockCoder {
                 index,
                 candidates,
                 filter_context,
+                precision,
             } => {
                 // AVM `read_ref_frames` (`read_single_ref`): with two
                 // references, one symbol names rank 0 (1) or rank 1 (0).
@@ -369,8 +370,12 @@ impl BlockCoder {
                     mv_refs::write_drl(&mut self.writer, candidates, index)?;
                 }
                 if mode == InterMode::New {
-                    let base = candidates.vectors[index];
-                    motion::write_mv(&mut self.writer, mv.0 - base.0, mv.1 - base.1)?;
+                    if self.options.flex_mv.is_some() {
+                        let context = self.state.precision_context(x, y, size);
+                        motion::write_precision(&mut self.writer, context, precision)?;
+                    }
+                    let base = motion::predictor_at(candidates.vectors[index], precision);
+                    motion::write_mv(&mut self.writer, mv.0 - base.0, mv.1 - base.1, precision)?;
                 }
                 if let Some(context) = filter_context {
                     self.filter_symbols

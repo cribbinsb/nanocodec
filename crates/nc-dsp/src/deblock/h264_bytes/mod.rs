@@ -18,7 +18,10 @@
 //!
 //! Only `delta` (signed, widened to 16 bits and narrowed with saturation:
 //! the clip to ±tC ≤ 27 makes the saturation invisible) and the strong
-//! filter's sums are computed wider, inside [`H264Bytes`].
+//! filter's sums are computed wider, inside [`H264ByteLanes`]. The byte
+//! lanes are the shared [`U8Lanes`]; [`H264ByteLanes`] adds the operations
+//! this filter needs beyond them, and [`H264Math`] is the arithmetic the
+//! filter graph is written over, shared with the high-depth word lanes.
 //!
 //! Vertical edges: a line's samples are a row, so the 16 rows' p3..q3
 //! (luma) or p1..q1 (chroma) are transposed into lanes, in whatever way
@@ -44,6 +47,7 @@ pub(crate) mod words;
 pub(crate) mod x86;
 
 use super::{CHROMA_LINES, Edge, LUMA_LINES};
+use crate::simd::U8Lanes;
 
 /// Lanes per vector: the lines of one luma edge, or of one chroma edge in
 /// both planes.
@@ -95,14 +99,134 @@ pub(crate) trait H264Math: Copy {
     fn strong_side(x3: Self, x2: Self, x1: Self, x0: Self, y0: Self, y1: Self) -> [Self; 3];
 }
 
-/// The original sixteen-line IO contract, shared by all narrow tiers.
-pub(crate) trait H264Bytes: H264Math {
+/// [`H264Math`] on byte lanes: what the shared [`U8Lanes`] do not provide.
+/// The defaults are the x86 and SIMD128 forms, which have no floor average
+/// and no signed accumulate into unsigned bytes: the floor average is the
+/// rounding one minus the dropped bit, and `p + delta` adds the positive and
+/// subtracts the negative part of `delta` with unsigned saturation (one of
+/// them is zero). NEON overrides them with `uhadd` and `usqadd`.
+#[allow(clippy::inline_always)] // lane operations inline into the kernels
+pub(crate) trait H264ByteLanes: U8Lanes {
+    /// Mask of `self < b` (unsigned).
+    fn less(self, b: Self) -> Self;
+    /// Whether any lane is nonzero.
+    fn any(self) -> bool;
+    /// As [`H264Math::normal_delta`], saturated to `i8` lanes.
+    fn normal_delta(p1: Self, p0: Self, q0: Self, q1: Self) -> Self;
+    /// As [`H264Math::strong_side`].
+    fn strong_side(x3: Self, x2: Self, x1: Self, x0: Self, y0: Self, y1: Self) -> [Self; 3];
+    /// `(a + b) >> 1`: the rounding average exceeds it by one exactly where
+    /// the sum is odd.
+    #[inline(always)]
+    fn avg_floor(self, b: Self) -> Self {
+        let odd = self.xor(b).and(Self::splat(1));
+        self.avg_round(b).sub(odd)
+    }
+    /// `Clip3(−t, t, self)` with signed lanes.
+    #[inline(always)]
+    fn clip_signed(self, t: Self) -> Self {
+        self.signed_max(Self::splat(0).sub(t)).signed_min(t)
+    }
+    /// `self + delta` (signed `delta`), clipped to the sample range.
+    #[inline(always)]
+    fn add_signed(self, delta: Self) -> Self {
+        let zero = Self::splat(0);
+        let up = delta.signed_max(zero);
+        let down = zero.sub(delta).signed_max(zero);
+        self.add_sat(up).sub_sat(down)
+    }
+    /// `self − delta`, clipped; `delta > −128`, so its negation is exact.
+    #[inline(always)]
+    fn sub_signed(self, delta: Self) -> Self {
+        self.add_signed(Self::splat(0).sub(delta))
+    }
+}
+
+#[allow(clippy::inline_always)]
+impl<B: H264ByteLanes> H264Math for B {
+    #[inline(always)]
+    fn splat(v: u8) -> Self {
+        U8Lanes::splat(v)
+    }
+    #[inline(always)]
+    fn abs_diff(self, b: Self) -> Self {
+        U8Lanes::abs_diff(self, b)
+    }
+    #[inline(always)]
+    fn less(self, b: Self) -> Self {
+        H264ByteLanes::less(self, b)
+    }
+    #[inline(always)]
+    fn and(self, b: Self) -> Self {
+        U8Lanes::and(self, b)
+    }
+    #[inline(always)]
+    fn and_not(self, b: Self) -> Self {
+        U8Lanes::and_not(self, b)
+    }
+    #[inline(always)]
+    fn select(self, a: Self, b: Self) -> Self {
+        U8Lanes::select(self, a, b)
+    }
+    #[inline(always)]
+    fn sub(self, b: Self) -> Self {
+        U8Lanes::sub(self, b)
+    }
+    #[inline(always)]
+    fn add_sat(self, b: Self) -> Self {
+        U8Lanes::add_sat(self, b)
+    }
+    #[inline(always)]
+    fn sub_sat(self, b: Self) -> Self {
+        U8Lanes::sub_sat(self, b)
+    }
+    #[inline(always)]
+    fn min(self, b: Self) -> Self {
+        U8Lanes::min(self, b)
+    }
+    #[inline(always)]
+    fn max(self, b: Self) -> Self {
+        U8Lanes::max(self, b)
+    }
+    #[inline(always)]
+    fn avg_round(self, b: Self) -> Self {
+        U8Lanes::avg_round(self, b)
+    }
+    #[inline(always)]
+    fn avg_floor(self, b: Self) -> Self {
+        H264ByteLanes::avg_floor(self, b)
+    }
+    #[inline(always)]
+    fn any(self) -> bool {
+        H264ByteLanes::any(self)
+    }
+    #[inline(always)]
+    fn normal_delta(p1: Self, p0: Self, q0: Self, q1: Self) -> Self {
+        H264ByteLanes::normal_delta(p1, p0, q0, q1)
+    }
+    #[inline(always)]
+    fn clip_signed(self, t: Self) -> Self {
+        H264ByteLanes::clip_signed(self, t)
+    }
+    #[inline(always)]
+    fn add_signed(self, delta: Self) -> Self {
+        H264ByteLanes::add_signed(self, delta)
+    }
+    #[inline(always)]
+    fn sub_signed(self, delta: Self) -> Self {
+        H264ByteLanes::sub_signed(self, delta)
+    }
+    #[inline(always)]
+    fn strong_side(x3: Self, x2: Self, x1: Self, x0: Self, y0: Self, y1: Self) -> [Self; 3] {
+        H264ByteLanes::strong_side(x3, x2, x1, x0, y0, y1)
+    }
+}
+
+/// The sixteen-line IO of the narrow tiers (sixteen-byte [`U8Lanes`]:
+/// `load` and `store` move a whole edge position).
+pub(crate) trait H264Bytes: H264ByteLanes {
     /// Bytes `0..8` from `lo`, `8..16` from `hi` (little-endian).
     fn from_halves(lo: u64, hi: u64) -> Self;
-    /// Sixteen bytes at `p`.
-    unsafe fn load(p: *const u8) -> Self;
-    /// Store sixteen bytes at `p`.
-    unsafe fn store(self, p: *mut u8);
     /// Store bytes `0..8` at `lo`, `8..16` at `hi`.
     unsafe fn store_halves(self, lo: *mut u8, hi: *mut u8);
     /// Eight bytes of each of 16 rows, transposed: byte `j` of output `k`

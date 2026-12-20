@@ -7,86 +7,30 @@
 #![allow(clippy::inline_always)] // lane operations inline into the kernels
 
 use super::chroma::ChromaPairBytes;
-use super::{H264Bytes, H264Math};
+use super::{H264ByteLanes, H264Bytes};
+use crate::simd::U8Lanes;
+use crate::simd::neon::U8x16;
 use core::arch::aarch64::{
-    uint8x8_t, uint8x16_t, vabdq_u8, vaddl_high_u8, vaddl_u8, vaddq_s16, vaddq_u16, vaddw_high_u8,
-    vaddw_u8, vandq_u8, vbicq_u8, vbslq_u8, vcltq_u8, vcombine_s8, vcombine_u8, vcreate_u8,
-    vdupq_n_u8, vdupq_n_u32, vget_high_u8, vget_low_u8, vhaddq_u8, vld1_s16, vld1_u8,
-    vld1q_lane_u32, vld1q_u8, vmaxq_s8, vmaxq_u8, vmaxvq_u8, vminq_s8, vminq_u8, vnegq_s8,
-    vqaddq_u8, vqrshrn_n_s16, vqsubq_u8, vreinterpret_u8_s16, vreinterpretq_s8_u8,
-    vreinterpretq_s16_u16, vreinterpretq_u8_s8, vreinterpretq_u8_u32, vreinterpretq_u32_u8,
-    vrhaddq_u8, vrshrn_n_u16, vshlq_n_s16, vshlq_n_u16, vsqaddq_u8, vst1_u8, vst1q_lane_u32,
-    vst1q_u8, vsubl_high_u8, vsubl_u8, vsubq_u8, vtrn1_u8, vuzp1q_u8, vuzp2q_u8, vzip1q_u8,
+    uint8x8_t, vaddl_high_u8, vaddl_u8, vaddq_s16, vaddq_u16, vaddw_high_u8, vaddw_u8, vcltq_u8,
+    vcombine_s8, vcombine_u8, vcreate_u8, vdupq_n_u8, vdupq_n_u32, vget_high_u8, vget_low_u8,
+    vhaddq_u8, vld1_s16, vld1_u8, vld1q_lane_u32, vmaxvq_u8, vnegq_s8, vqrshrn_n_s16,
+    vreinterpret_u8_s16, vreinterpretq_s8_u8, vreinterpretq_s16_u16, vreinterpretq_u8_s8,
+    vreinterpretq_u8_u32, vreinterpretq_u32_u8, vrshrn_n_u16, vshlq_n_s16, vshlq_n_u16, vsqaddq_u8,
+    vst1_u8, vst1q_lane_u32, vsubl_high_u8, vsubl_u8, vtrn1_u8, vuzp1q_u8, vuzp2q_u8, vzip1q_u8,
     vzip2q_u8,
 };
 
 /// Sixteen byte lanes in one NEON register.
-#[derive(Clone, Copy)]
-pub(crate) struct B(uint8x16_t);
+pub(crate) type B = U8x16;
 
 // SAFETY (every intrinsic below): NEON is baseline on AArch64 and the
 // kernels using these lanes enable it; register-only intrinsics have no
 // further precondition. Memory accesses state theirs.
-impl H264Math for B {
-    #[inline(always)]
-    fn splat(v: u8) -> Self {
-        // SAFETY: register-only (see above).
-        unsafe { Self(vdupq_n_u8(v)) }
-    }
-    #[inline(always)]
-    fn abs_diff(self, b: Self) -> Self {
-        // SAFETY: register-only.
-        unsafe { Self(vabdq_u8(self.0, b.0)) }
-    }
+impl H264ByteLanes for B {
     #[inline(always)]
     fn less(self, b: Self) -> Self {
-        // SAFETY: register-only.
+        // SAFETY: register-only (see above).
         unsafe { Self(vcltq_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn and(self, b: Self) -> Self {
-        // SAFETY: register-only.
-        unsafe { Self(vandq_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn and_not(self, b: Self) -> Self {
-        // SAFETY: register-only.
-        unsafe { Self(vbicq_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn select(self, a: Self, b: Self) -> Self {
-        // SAFETY: register-only.
-        unsafe { Self(vbslq_u8(self.0, a.0, b.0)) }
-    }
-    #[inline(always)]
-    fn sub(self, b: Self) -> Self {
-        // SAFETY: register-only.
-        unsafe { Self(vsubq_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn add_sat(self, b: Self) -> Self {
-        // SAFETY: register-only.
-        unsafe { Self(vqaddq_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn sub_sat(self, b: Self) -> Self {
-        // SAFETY: register-only.
-        unsafe { Self(vqsubq_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn min(self, b: Self) -> Self {
-        // SAFETY: register-only.
-        unsafe { Self(vminq_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn max(self, b: Self) -> Self {
-        // SAFETY: register-only.
-        unsafe { Self(vmaxq_u8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn avg_round(self, b: Self) -> Self {
-        // SAFETY: register-only.
-        unsafe { Self(vrhaddq_u8(self.0, b.0)) }
     }
     #[inline(always)]
     fn avg_floor(self, b: Self) -> Self {
@@ -117,17 +61,6 @@ impl H264Math for B {
             Self(vreinterpretq_u8_s8(vcombine_s8(
                 vqrshrn_n_s16::<3>(low),
                 vqrshrn_n_s16::<3>(high),
-            )))
-        }
-    }
-    #[inline(always)]
-    fn clip_signed(self, t: Self) -> Self {
-        // SAFETY: register-only.
-        unsafe {
-            let t = vreinterpretq_s8_u8(t.0);
-            Self(vreinterpretq_u8_s8(vminq_s8(
-                vmaxq_s8(vreinterpretq_s8_u8(self.0), vnegq_s8(t)),
-                t,
             )))
         }
     }
@@ -175,16 +108,6 @@ impl H264Bytes for B {
     fn from_halves(lo: u64, hi: u64) -> Self {
         // SAFETY: register-only.
         unsafe { Self(vcombine_u8(vcreate_u8(lo), vcreate_u8(hi))) }
-    }
-    #[inline(always)]
-    unsafe fn load(p: *const u8) -> Self {
-        // SAFETY: the caller provides 16 readable bytes.
-        unsafe { Self(vld1q_u8(p)) }
-    }
-    #[inline(always)]
-    unsafe fn store(self, p: *mut u8) {
-        // SAFETY: the caller provides 16 writable bytes.
-        unsafe { vst1q_u8(p, self.0) }
     }
     #[inline(always)]
     unsafe fn store_halves(self, lo: *mut u8, hi: *mut u8) {
@@ -272,7 +195,7 @@ impl ChromaPairBytes for B {
 
 #[inline(always)]
 fn transpose_8x8_pairs(rows: [B; 8]) -> [B; 8] {
-    crate::simd::neon::transpose_u8x16_pairs(rows.map(|row| row.0)).map(B)
+    crate::simd::neon::transpose_u8x16_pairs(rows.map(|row| row.0)).map(U8x16)
 }
 
 /// Rows of 4 bytes, four per vector (rows `4k..4k + 4` in vector `k`), to
@@ -288,10 +211,10 @@ fn transpose_16x4(rows: [B; 4]) -> [B; 4] {
         let even_high = vuzp1q_u8(rows[2].0, rows[3].0);
         let odd_high = vuzp2q_u8(rows[2].0, rows[3].0);
         [
-            B(vuzp1q_u8(even_low, even_high)),
-            B(vuzp1q_u8(odd_low, odd_high)),
-            B(vuzp2q_u8(even_low, even_high)),
-            B(vuzp2q_u8(odd_low, odd_high)),
+            U8x16(vuzp1q_u8(even_low, even_high)),
+            U8x16(vuzp1q_u8(odd_low, odd_high)),
+            U8x16(vuzp2q_u8(even_low, even_high)),
+            U8x16(vuzp2q_u8(odd_low, odd_high)),
         ]
     }
 }
@@ -305,10 +228,10 @@ fn untranspose_16x4(p: [B; 4]) -> [B; 4] {
         let (even_low, even_high) = (vzip1q_u8(p[0].0, p[2].0), vzip2q_u8(p[0].0, p[2].0));
         let (odd_low, odd_high) = (vzip1q_u8(p[1].0, p[3].0), vzip2q_u8(p[1].0, p[3].0));
         [
-            B(vzip1q_u8(even_low, odd_low)),
-            B(vzip2q_u8(even_low, odd_low)),
-            B(vzip1q_u8(even_high, odd_high)),
-            B(vzip2q_u8(even_high, odd_high)),
+            U8x16(vzip1q_u8(even_low, odd_low)),
+            U8x16(vzip2q_u8(even_low, odd_low)),
+            U8x16(vzip1q_u8(even_high, odd_high)),
+            U8x16(vzip2q_u8(even_high, odd_high)),
         ]
     }
 }

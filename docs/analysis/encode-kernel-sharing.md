@@ -71,6 +71,23 @@ a 15-round same-executable pair-width probe is level within 0.1%. No general
 H264 x86 speedup is claimed. ns/call per tier, losing trials, all-platform
 checkasm and 297/297 identity receipts: `docs/handoff/astra-kernels-20261117.md`.
 
+## Byte lanes (2026-12-20)
+
+The three byte-lane systems (`deblock::bytes::Bytes`, `deblock::h264_bytes::H264Math`'s byte
+impls, `sao::bytes::Bytes`) are one `u8` abstraction: `simd::U8Lanes` holds the lane-wise
+operations, written once per register type (`simd::avx2::{U8x16, U8x32}` over each width's
+intrinsic names, `simd::avx512_u8::U8x64`, `simd::neon::{U8x8, U8x16}`,
+`simd::simd128::U8x16`). A register type's `LAYOUT` parameter (`FULL`, or `HALVES`: eight
+lines in the low half of each 128-bit lane) and, on x86, its `TIER` (AVX2, GFNI, Ice Lake)
+let each family implement only its own operations on the same register: the loop filters'
+group IO, widening and transposes (`deblock::bytes::Bytes`), H.264's compare, delta and
+strong sums (`H264ByteLanes`, one x86 macro for the 128/256/512-bit and Ice Lake
+widths), SAO's compare and table lookup. The GFNI adapters became `TIER` values, and the
+AVX2/Ice Lake H.264 pair one type. Machine code: the kernels are unchanged on NEON, and on
+x86 and SIMD128 the loop filters' absolute difference is now `or` of the two saturating
+differences (as H.264's was) instead of `max`, same count; SAO's 16-sample AVX2 strip uses
+128-bit registers. Streams identical (preset_identity 387/387).
+
 ## 1. Forward transforms
 
 | Variant | Module (lines) | Tiers | Technique, layout | Hot | Arithmetic vs family | Verdict |
@@ -279,7 +296,7 @@ interior cases.
 | VP9 edge | `vp9_deblock.rs` (250 scalar), `vp9_loop_filter/` (620) | S A2 (8-line) A5(ICL/GFNI, 32-line) N W (16-line paired) | same `lpf_bytes` lanes and `narrow`; `masks` and `group` copied from `av1_packed` | VP9 3.5 / 3.7 | filter4/8 identical to AV1; filter16 = 15-tap p7..q7 vs AV1 13-tap filter14 | **Merge with AV1**: parameter = wide filter rule (taps, outer, centre, flat2 span) |
 | AV1/VP9 grouped byte lanes | `lpf_bytes/{*_wide,gfni,avx512}.rs`, `deblock/{runs,av1_grid,av1_line,av1_tile}.rs` | S A2 A5(ICL/GFNI) N W | paired/four 8-byte groups, shared transpose and tile IO | encoder and decoder | same | Shared AVX-512 layout for AV1/VP9; GFNI covers short tails |
 | AV1/VP9 high-depth four-tap adjustment | `deblock/{av1_high,vp9_high}.rs` | S A2 A5 N W | Mask the signed adjustment before changing pixels, then clip in pixel range | Main10 and Main12 decode | Same narrow adjustment and separate wide-tap policies | Shared arithmetic and NEON absolute differences |
-| H.264 luma + chroma pair | `deblock/h264_bytes/` (1480), `h264_mb.rs` | S A2 N W | 16 u8 lanes, one per line | H.264 2.8 / 3.7 | §8.7 bS, alpha/beta, tC0; strong filter unclipped | Keep; fold `H264Bytes` into `lpf_bytes::Bytes` |
+| H.264 luma + chroma pair | `deblock/h264_bytes/` (1480), `h264_mb.rs` | S A2 N W | 16 u8 lanes, one per line | H.264 2.8 / 3.7 | §8.7 bS, alpha/beta, tC0; strong filter unclipped | Keep the filter; its lanes are the shared byte lanes ("Byte lanes" below) |
 | HEVC luma | `deblock/hevc.rs` (373), `samples.rs` | S A2 N W (I16x8) | i16, 8 lines, 8x8 transpose | HEVC 1.6 / 1.8 | §8.7.2.5 strong (2tC clip) / weak | **Merged** (2026-11-16): strong and normal filters in `deblock/short_luma.rs`, shared with VVC; HEVC passes the ±2tC clip vector |
 | VVC luma | `vvc_deblock/inplace.rs` (601), `mod.rs` | S A2 N W (I16x8) | i16, transposes to p7..q7 | VVC 1.7 / 2.6 | long 7/5/3 (§8.8.3) + short filter with (3-i)tC clip; weak/decisions = HEVC | Keep the long filter; short filters **merged** with HEVC (`short_luma`, 2026-11-16; VVC passes ±3tC/±2tC/±tC) |
 | HEVC / VVC / H.264 chroma weak | `hevc_chroma.rs`, `vvc_deblock/chroma_edge.rs:161`, `h264_bytes/mod.rs:100` | S A2 N W | | small | all `Clip3(+-t, (4(q0-p0)+p1-q1+4)>>3)` | **Stays separate** (2026-11-16): the formula is six vector operations, and the three copies sit on three lane families (HEVC `lpf_bytes` words on p1..q1 byte tiles, VVC `I16FilterLanes` on p3..q3 with `shuffle_bytes` pair decisions, H.264 saturated bytes). A shared core needs a new trait with an impl per ISA lane type (about 40 lines) to remove about 10 |

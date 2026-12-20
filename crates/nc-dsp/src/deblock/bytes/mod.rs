@@ -3,8 +3,11 @@
 //! independent lines, with libvpx/libaom's byte masks and narrow filter
 //! (BSD-3-Clause / BSD-2-Clause; attribution in `THIRD_PARTY.md`) and a
 //! widening to 16-bit words for the smoothing filters. Vertical edges
-//! transpose 8x8 byte tiles in registers.
+//! transpose 8x8 byte tiles in registers. The lanes are the shared
+//! [`U8Lanes`] register types; [`Bytes`] adds the operations that depend on
+//! how a register's bytes are grouped into edge lines.
 #![allow(clippy::inline_always)]
+use crate::simd::U8Lanes;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod avx2;
 #[cfg(target_arch = "x86_64")]
@@ -39,42 +42,34 @@ pub(crate) trait Words: Copy {
     fn shr<const N: i32>(self) -> Self;
 }
 
-/// Byte lanes, one per edge line. Ordinary adapters hold eight; paired
-/// adapters hold two independent groups. These memory methods access one
-/// eight-byte group; [`PairedBytes`] provides explicit paired memory access.
-pub(crate) trait Bytes: Copy {
+/// Byte lanes, one per edge line, over the shared [`U8Lanes`]: the
+/// layout-dependent operations of the packed loop filters. Ordinary
+/// adapters hold eight lines; paired and grouped adapters hold two or four
+/// independent groups. These memory methods access one eight-byte group;
+/// [`PairedBytes`] and [`GroupedBytes`] provide the group accesses.
+pub(crate) trait Bytes: U8Lanes {
     type W: Words;
-    fn splat(v: u8) -> Self;
-    unsafe fn load(p: *const u8) -> Self;
-    unsafe fn store(self, p: *mut u8);
+    /// Eight readable bytes, in every group. ISA must be enabled.
+    unsafe fn load8(p: *const u8) -> Self;
+    /// Store the first group's eight bytes to writable memory. ISA must be
+    /// enabled.
+    unsafe fn store8(self, p: *mut u8);
     /// Store only the low two bytes to writable memory. ISA must be enabled.
     unsafe fn store2(self, p: *mut u8);
     /// Four readable bytes, with unused lanes zeroed. ISA must be enabled.
     unsafe fn load4(p: *const u8) -> Self;
     /// Store only the low four bytes to writable memory. ISA must be enabled.
     unsafe fn store4(self, p: *mut u8);
-    fn max(self, b: Self) -> Self;
-    /// Unsigned absolute byte difference; NEON has a single UABD instruction.
-    #[inline(always)]
-    fn difference(self, b: Self) -> Self {
-        self.sub_sat(b).max(b.sub_sat(self))
-    }
     /// All-one lanes where the unsigned sample does not exceed `limit`.
     #[inline(always)]
     fn within(self, limit: u8) -> Self {
         self.sub_sat(Self::splat(limit)).eq(Self::splat(0))
     }
-    fn sub_sat(self, b: Self) -> Self;
-    fn add_sat(self, b: Self) -> Self;
-    fn signed_add(self, b: Self) -> Self;
-    fn signed_sub(self, b: Self) -> Self;
-    fn and(self, b: Self) -> Self;
-    fn xor(self, b: Self) -> Self;
-    fn eq(self, b: Self) -> Self;
-    fn shr<const N: i32>(self) -> Self;
+    /// Arithmetic (`i8`) right shift of every line.
     fn signed_shr<const N: i32>(self) -> Self;
     fn zip_lo(self, b: Self) -> Self;
     fn zip_hi(self, b: Self) -> Self;
+    /// Whether any line is nonzero.
     fn any(self) -> bool;
     fn widen(self) -> Self::W;
     fn narrow(v: Self::W) -> Self;
@@ -244,8 +239,8 @@ pub(crate) trait QuadBytes: Bytes<W: MaskWords> {
                 let step = Self::W::splat(step);
                 let p = negative.add(line * along);
                 let q = positive.add(line * along);
-                Self::narrow(Self::load(p).widen().add(step.mul_q15_round(neg))).store(p);
-                Self::narrow(Self::load(q).widen().sub(step.mul_q15_round(pos))).store(q);
+                Self::narrow(Self::load8(p).widen().add(step.mul_q15_round(neg))).store8(p);
+                Self::narrow(Self::load8(q).widen().sub(step.mul_q15_round(pos))).store8(q);
             }
         }
     }
@@ -253,7 +248,7 @@ pub(crate) trait QuadBytes: Bytes<W: MaskWords> {
 
 #[inline(always)]
 pub(crate) fn difference<B: Bytes>(a: B, b: B) -> B {
-    a.difference(b)
+    a.abs_diff(b)
 }
 #[inline(always)]
 pub(crate) fn select<B: Bytes>(old: B, new: B, mask: B) -> B {
@@ -282,9 +277,9 @@ pub(crate) unsafe fn load<B: Bytes>(
     unsafe {
         let values = core::array::from_fn(|i| {
             if along == 1 {
-                B::load(data.add(edge - before * step + i * step))
+                B::load8(data.add(edge - before * step + i * step))
             } else {
-                B::load(data.add(edge - before + i * along))
+                B::load8(data.add(edge - before + i * along))
             }
         });
         if along == 1 {
@@ -321,7 +316,7 @@ pub(crate) unsafe fn store<B: Bytes>(
             } else {
                 edge - before + i * along
             };
-            value.store(data.add(at));
+            value.store8(data.add(at));
         }
     }
 }

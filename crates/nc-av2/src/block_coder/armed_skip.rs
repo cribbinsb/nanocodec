@@ -14,8 +14,10 @@
 
 use super::inter_prediction::whole_sample_filter;
 use super::pixels::{plane_origin, store};
-use super::{BlockCoder, InterBlock, PRIMARY_RANK, Signal, choose_signalling};
+use super::{BlockCoder, FlexMvSearch, InterBlock, PRIMARY_RANK, Signal, choose_signalling};
 use crate::interp_filter::{self, FrameFilter};
+use crate::motion::MvPrecision;
+use crate::mv_refs::InterMode;
 use crate::prediction::InterpFilter;
 use nc_common::decode::Result;
 use nc_common::{Picture, PlaneIndex};
@@ -64,6 +66,7 @@ impl BlockCoder {
                 index,
                 candidates,
                 filter_context,
+                precision: MvPrecision::Quarter,
             },
         }))
     }
@@ -154,6 +157,22 @@ impl BlockCoder {
         {
             self.leaf_choices.coded_filter(single.filter);
         }
+        // A NEWMV skip at a whole-sample vector (the engine's copies) may
+        // code it at whole samples: the same samples in fewer bits.
+        let single = match (self.options.flex_mv, single.signal) {
+            (
+                Some(FlexMvSearch {
+                    whole_sample: true, ..
+                }),
+                Signal::Single {
+                    mode: InterMode::New,
+                    ..
+                },
+            ) if self.random.is_none() && MvPrecision::Integer.holds(mv) => {
+                self.cheaper_whole_sample(single)
+            }
+            _ => single,
+        };
         let block = self.copy_skip_mode(&single, mv)?.unwrap_or(single);
         self.record_inter(&block, None)
     }

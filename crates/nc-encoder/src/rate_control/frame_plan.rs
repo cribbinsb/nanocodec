@@ -415,7 +415,7 @@ impl LevelEngine {
     /// H.264 medium, 5 clips x 2 rungs, inter pictures planned over their
     /// room 3.2 -> 9.5 % and re-coded frames 3.3 -> 6.1 % (`drone_rounda`
     /// c001 800k: 36 -> 79 re-codes, +22 % instructions).
-    fn fit_to_room(&self, q: u32) -> u32 {
+    pub(super) fn fit_to_room(&self, q: u32) -> u32 {
         let room = self.retry_room();
         if !room.is_finite() {
             return q;

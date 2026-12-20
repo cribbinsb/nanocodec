@@ -13,14 +13,12 @@ mod forward;
 mod forward64;
 mod inverse;
 mod inverse64;
-mod inverse64_low16_32;
-mod inverse64_low8;
-mod inverse_low;
+#[cfg(target_arch = "x86_64")]
+mod inverse_half_scheduled;
 
 pub(crate) use forward::*;
 pub(crate) use forward64::*;
 pub(crate) use inverse::*;
-pub(crate) use inverse_low::*;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use inverse_half_scheduled::*;
 pub(crate) use inverse64::*;
-pub(crate) use inverse64_low8::*;
-pub(crate) use inverse64_low16_32::*;

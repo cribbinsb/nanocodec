@@ -33,6 +33,8 @@ use core::arch::aarch64::{
 use core::mem::MaybeUninit;
 
 mod i16_lanes;
+mod u8_lanes;
+pub(crate) use u8_lanes::{U8x8, U8x16};
 
 /// Four `i32` lanes.
 #[derive(Debug, Clone, Copy)]

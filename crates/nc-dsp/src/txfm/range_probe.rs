@@ -239,27 +239,39 @@ fn inverse_graphs_fit_i16_for_l1_at_most_the_inverse_limit() {
             ),
             (
                 "idct32_low8",
-                output_limit::<32>(|x, y| dct::idct32_low8(x, y, &COSPI_12, bit, ()), 8),
+                output_limit::<32>(|x, y| dct::idct32_low::<_, 8>(x, y, &COSPI_12, bit, ()), 8),
             ),
             (
                 "idct32_low16",
-                output_limit::<32>(|x, y| dct::idct32_low16(x, y, &COSPI_12, bit, ()), 16),
+                output_limit::<32>(
+                    |x, y| dct::idct32_low::<_, 16>(x, y, &COSPI_12, bit, ()),
+                    16,
+                ),
             ),
             (
                 "idct64",
-                output_limit::<64>(|x, y| dct::idct64(x, y, &COSPI_12, bit, ()), 32),
+                output_limit::<64>(
+                    |x, y| dct::idct64_low::<_, 64>(x, y, &COSPI_12, bit, ()),
+                    32,
+                ),
             ),
             (
                 "idct64_low8",
-                output_limit::<64>(|x, y| dct::idct64_low8(x, y, &COSPI_12, bit, ()), 8),
+                output_limit::<64>(|x, y| dct::idct64_low::<_, 8>(x, y, &COSPI_12, bit, ()), 8),
             ),
             (
                 "idct64_low16",
-                output_limit::<64>(|x, y| dct::idct64_low16(x, y, &COSPI_12, bit, ()), 16),
+                output_limit::<64>(
+                    |x, y| dct::idct64_low::<_, 16>(x, y, &COSPI_12, bit, ()),
+                    16,
+                ),
             ),
             (
                 "idct64_low32",
-                output_limit::<64>(|x, y| dct::idct64_low32(x, y, &COSPI_12, bit, ()), 32),
+                output_limit::<64>(
+                    |x, y| dct::idct64_low::<_, 32>(x, y, &COSPI_12, bit, ()),
+                    32,
+                ),
             ),
         ];
         for (name, limit) in limits {

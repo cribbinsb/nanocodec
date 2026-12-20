@@ -703,6 +703,43 @@ fn skip_mode_decodes_to_the_reconstruction() {
     }
 }
 
+/// Flexible MV resolution (`av2.flex_mv`: whole-sample vectors at whole
+/// samples, rounded fractional vectors, random precisions, with the bank,
+/// long lists, a second reference and switchable filters) decodes to the
+/// reconstruction on the subset path and changes the stream.
+#[test]
+fn flexible_mv_resolution_decodes_to_the_reconstruction() {
+    // Against the tool off: the Default turns it on (`DEFAULT_PARAMS`).
+    let plain = coded_sequence(&[("av2.flex_mv", 0.0)], None).0;
+    for params in [
+        &[("av2.flex_mv", 1.0)][..],
+        &[("av2.flex_mv", 2.0)],
+        &[("av2.flex_mv", 2.0), ("av2.flex_mv_min_mvd", 2.0)],
+        &[
+            ("av2.flex_mv", 2.0),
+            ("av2.max_drl_bits", 5.0),
+            ("av2.ref_mv_bank", 1.0),
+            ("refs.second", 1.0),
+            ("av2.interp_switchable", 1.0),
+            ("decision.early_skip", 1.0),
+        ],
+        &[("av2.flex_mv", 1.0), ("debug.random_decisions", 3.0)],
+        &[("av2.flex_mv", 0.0), ("nonbase.av2.flex_mv", 2.0)],
+    ] {
+        let (packets, recons, _) = coded_sequence(params, None);
+        assert_ne!(packets, plain, "{params:?}");
+        let mut decoder = crate::Decoder::default();
+        for (packet, recon) in packets.iter().zip(&recons) {
+            assert_eq!(
+                &bytes(decoder.decode_ref(packet).unwrap()),
+                recon,
+                "{params:?}"
+            );
+            assert!(decoder.used_subset(), "{params:?}");
+        }
+    }
+}
+
 /// The second reference (`refs.second`): frames after the key name it
 /// as rank 1, blocks choose per block, and our decoder follows (both
 /// rankings, with the bank and long lists, under rate control, and with

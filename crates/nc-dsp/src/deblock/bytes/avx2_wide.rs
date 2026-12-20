@@ -4,32 +4,30 @@
 
 #![allow(clippy::inline_always)]
 use super::{Bytes, PairedBytes, Words};
+use crate::simd::avx2::{U8x32, tier};
+use crate::simd::gfni::shift_matrix;
+use crate::simd::layout;
 use core::arch::x86_64::{
     __m256i, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_storel_epi64,
-    _mm256_add_epi16, _mm256_adds_epi8, _mm256_adds_epu8, _mm256_and_si256, _mm256_castsi256_si128,
-    _mm256_cmpeq_epi8, _mm256_extracti128_si256, _mm256_max_epu8, _mm256_movemask_epi8,
-    _mm256_packs_epi16, _mm256_packus_epi16, _mm256_set_m128i, _mm256_set1_epi8, _mm256_set1_epi16,
-    _mm256_setzero_si256, _mm256_srai_epi16, _mm256_srli_epi16, _mm256_srli_si256,
-    _mm256_sub_epi16, _mm256_subs_epi8, _mm256_subs_epu8, _mm256_unpacklo_epi8, _mm256_xor_si256,
+    _mm256_add_epi16, _mm256_castsi256_si128, _mm256_extracti128_si256,
+    _mm256_gf2p8affine_epi64_epi8, _mm256_movemask_epi8, _mm256_packs_epi16, _mm256_packus_epi16,
+    _mm256_set_m128i, _mm256_set1_epi16, _mm256_set1_epi64x, _mm256_setzero_si256,
+    _mm256_srai_epi16, _mm256_srli_si256, _mm256_sub_epi16, _mm256_unpacklo_epi8,
 };
-#[derive(Clone, Copy)]
-pub(crate) struct B(pub(super) __m256i);
+/// Two eight-line groups, one in the low half of each 128-bit lane.
+pub(crate) type B = U8x32<{ layout::HALVES }>;
 #[derive(Clone, Copy)]
 pub(crate) struct W(__m256i);
-impl Bytes for B {
+/// The AVX2 and GFNI tiers (`TIER`) differ only in the signed shift.
+impl<const TIER: u8> Bytes for U8x32<{ layout::HALVES }, TIER> {
     type W = W;
     #[inline(always)]
-    fn splat(v: u8) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_set1_epi8(v as i8)) }
-    }
-    #[inline(always)]
-    unsafe fn load(p: *const u8) -> Self {
+    unsafe fn load8(p: *const u8) -> Self {
         // SAFETY: caller supplies eight readable bytes and enables AVX2.
         unsafe { Self::load_pair(p, p) }
     }
     #[inline(always)]
-    unsafe fn store(self, p: *mut u8) {
+    unsafe fn store8(self, p: *mut u8) {
         // SAFETY: caller supplies eight writable bytes and enables AVX2.
         unsafe {
             _mm_storel_epi64(p.cast(), _mm256_castsi256_si128(self.0));
@@ -60,65 +58,23 @@ impl Bytes for B {
         }
     }
     #[inline(always)]
-    fn max(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_max_epu8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn sub_sat(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_subs_epu8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn add_sat(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_adds_epu8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn signed_add(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_adds_epi8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn signed_sub(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_subs_epi8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn and(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_and_si256(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn xor(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_xor_si256(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn eq(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm256_cmpeq_epi8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn shr<const N: i32>(self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe {
-            Self(_mm256_and_si256(
-                _mm256_srli_epi16::<N>(self.0),
-                _mm256_set1_epi8((255_u8 >> N) as i8),
-            ))
-        }
-    }
-    #[inline(always)]
     fn signed_shr<const N: i32>(self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
+        // SAFETY: the ISA entry point enables these instructions; GFNI only
+        // at its tier, where the matrix copies the sign into the high bits.
         unsafe {
-            Self(_mm256_packs_epi16(
-                _mm256_srai_epi16::<N>(_mm256_srai_epi16::<8>(_mm256_unpacklo_epi8(
-                    self.0, self.0,
-                ))),
-                _mm256_setzero_si256(),
-            ))
+            if TIER == tier::AVX2 {
+                Self(_mm256_packs_epi16(
+                    _mm256_srai_epi16::<N>(_mm256_srai_epi16::<8>(_mm256_unpacklo_epi8(
+                        self.0, self.0,
+                    ))),
+                    _mm256_setzero_si256(),
+                ))
+            } else {
+                Self(_mm256_gf2p8affine_epi64_epi8::<0>(
+                    self.0,
+                    _mm256_set1_epi64x(const { shift_matrix(N, true) }),
+                ))
+            }
         }
     }
     #[inline(always)]
@@ -170,7 +126,7 @@ impl Words for W {
     }
 }
 
-impl PairedBytes for B {
+impl<const TIER: u8> PairedBytes for U8x32<{ layout::HALVES }, TIER> {
     #[inline(always)]
     unsafe fn load_pair(first: *const u8, second: *const u8) -> Self {
         // SAFETY: caller supplies two readable eight-byte spans and AVX2.

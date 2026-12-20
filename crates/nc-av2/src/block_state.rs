@@ -17,6 +17,7 @@ use crate::coeff::{self, TxSize};
 use crate::deblock::{BlockEdges, EdgeGrid};
 use crate::interp_filter;
 use crate::intra_modes::Mode;
+use crate::motion::PrecisionContext;
 use crate::mv_refs::{ListConfig, MAX_REFERENCES, ReferenceGrid, SavedMotion};
 use crate::prediction::InterpFilter;
 use nc_common::decode::{DecodeError, Result};
@@ -54,6 +55,9 @@ pub(crate) struct BlockInfo {
     /// chroma-from-luma flag's context and the chroma edge filter's smooth
     /// neighbours).
     pub chroma_mode: Mode,
+    /// A NEWMV block coded its difference at a precision coarser than the
+    /// frame's (flexible MV resolution; the precision symbols' context).
+    pub coarse_mv: bool,
 }
 
 /// A block's position and side, the key of a memoised neighbour lookup.
@@ -192,6 +196,24 @@ impl BlockState {
             info.filter(|i| i.reference == reference)
                 .and_then(|i| i.filter)
         }))
+    }
+
+    /// The contexts of a NEWMV block's precision symbols at `(x, y)`
+    /// ([`PrecisionContext`]): its spatial neighbours as the decoder
+    /// records them, intra blocks and absent neighbours as neither (dav2d
+    /// `mvprec_def`: 0, 1 at the frame's precision, 2 at a reduced one).
+    pub fn precision_context(&self, x: usize, y: usize, size: usize) -> PrecisionContext {
+        let mut context = PrecisionContext::default();
+        for info in self.spatial_neighbours(x, y, size).into_iter().flatten() {
+            if info.is_inter {
+                if info.coarse_mv {
+                    context.reduced_neighbour = true;
+                } else {
+                    context.default_neighbours += 1;
+                }
+            }
+        }
+        context
     }
 
     /// Context of the first single-reference symbol (rank 0 or not) in a

@@ -48,6 +48,7 @@ pub(crate) fn tile_params(sequence: &SequenceHeader, header: &FrameHeader) -> Re
         delta_q: header.delta_q,
         chroma_from_luma: sequence.chroma_from_luma,
         intra_tools: sequence.intra_tools,
+        flexible_mv_resolution: sequence.flexible_mv_resolution,
     })
 }
 

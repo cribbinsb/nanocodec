@@ -1,35 +1,19 @@
-//! Byte-wide SAO apply adapter for SIMD128 (`Lanes` for `sao::bytes::edge`,
+//! SAO's byte operations on the SIMD128 byte lanes (for `sao::bytes::edge`),
 //! plus an `i8x16.swizzle` LUT `band` kernel that replaces the 4-iteration
-//! compare/mask/add loop and avoids V8's widened byte-shift lowering).
+//! compare/mask/add loop and avoids V8's widened byte-shift lowering.
 #![allow(clippy::inline_always)]
 
 use super::Rect;
 use super::bytes::Bytes;
+use crate::simd::simd128::U8x16;
 use core::arch::wasm32::{
-    i8x16_swizzle, u8x16, u8x16_add, u8x16_add_sat, u8x16_eq, u8x16_gt, u8x16_splat, u8x16_sub,
-    u8x16_sub_sat, u16x8_shr, v128, v128_and, v128_load, v128_store,
+    i8x16_swizzle, u8x16, u8x16_add_sat, u8x16_eq, u8x16_gt, u8x16_splat, u8x16_sub, u8x16_sub_sat,
+    u16x8_shr, v128, v128_and, v128_load, v128_store,
 };
 
 const LANES: usize = 16;
 
-#[derive(Clone, Copy)]
-pub(super) struct Lanes(v128);
-impl Bytes for Lanes {
-    const LANES: usize = LANES;
-    #[inline(always)]
-    unsafe fn load(p: *const u8) -> Self {
-        // SAFETY: called only within the ISA entry; pointers cover LANES bytes.
-        unsafe { Self(v128_load(p.cast())) }
-    }
-    #[inline(always)]
-    unsafe fn store(self, p: *mut u8) {
-        // SAFETY: called only within the ISA entry; pointers cover LANES bytes.
-        unsafe { v128_store(p.cast(), self.0) }
-    }
-    #[inline(always)]
-    fn splat(v: u8) -> Self {
-        Self(u8x16_splat(v))
-    }
+impl Bytes for U8x16 {
     #[inline(always)]
     fn gt(self, b: Self) -> Self {
         Self(u8x16_gt(self.0, b.0))
@@ -39,27 +23,9 @@ impl Bytes for Lanes {
         // SAFETY: the SIMD128 entry is active, and the table is a full 16 bytes.
         unsafe { Self(v128_load(values.as_ptr().cast())) }
     }
-
     #[inline(always)]
     fn lookup(self, table: Self) -> Self {
         Self(i8x16_swizzle(table.0, self.0))
-    }
-
-    #[inline(always)]
-    fn add(self, b: Self) -> Self {
-        Self(u8x16_add(self.0, b.0))
-    }
-    #[inline(always)]
-    fn sub(self, b: Self) -> Self {
-        Self(u8x16_sub(self.0, b.0))
-    }
-    #[inline(always)]
-    fn add_sat(self, b: Self) -> Self {
-        Self(u8x16_add_sat(self.0, b.0))
-    }
-    #[inline(always)]
-    fn sub_sat(self, b: Self) -> Self {
-        Self(u8x16_sub_sat(self.0, b.0))
     }
 }
 

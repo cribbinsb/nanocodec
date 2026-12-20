@@ -49,3 +49,4 @@ analysis.predict_floor_per_sample = 0
 analysis.predict_radius = 2
 analysis.predict_steps = 3
 analysis.predict_distance_scale = 1
+

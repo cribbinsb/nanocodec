@@ -231,20 +231,20 @@ fn transform_1d_lanes<L: InverseLanes, const N: usize>(
         (Kernel1d::Dct, 16) => dct::idct16(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range),
         (Kernel1d::Dct, 32) => {
             if active <= 8 {
-                dct::idct32_low8(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
+                dct::idct32_low::<_, 8>(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
             } else if active <= 16 {
-                dct::idct32_low16(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
+                dct::idct32_low::<_, 16>(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
             } else {
                 dct::idct32(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
             }
         }
         (Kernel1d::Dct, 64) => {
             if active <= 8 {
-                dct::idct64_low8(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
+                dct::idct64_low::<_, 8>(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
             } else if active <= 16 {
-                dct::idct64_low16(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
+                dct::idct64_low::<_, 16>(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
             } else {
-                dct::idct64_low32(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
+                dct::idct64_low::<_, 32>(fixed(xc), fixed_mut(yc), &COSPI_12, COS_BIT, range);
             }
         }
         (Kernel1d::Adst | Kernel1d::FlipAdst, 8) => {

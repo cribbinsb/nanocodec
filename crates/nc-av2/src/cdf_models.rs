@@ -158,6 +158,22 @@ pub struct TileCdfs {
     pub mv_col_greater: [Cdf<2>; 2],
     /// AVM `default_nmv_context.col_mv_index_cdf[a]` (q selected at construction; a/b are array axes).
     pub mv_col_index: [Cdf<2>; 4],
+    /// AVM `default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_ONE_PEL]` (flexible MV resolution's whole-sample differences).
+    pub mv_class_low_integer: Cdf<7>,
+    /// AVM `default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_ONE_PEL]`.
+    pub mv_class_high_integer: Cdf<7>,
+    /// AVM `default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_FOUR_PEL]` (other encoders' four-sample differences).
+    pub mv_class_low_four: Cdf<6>,
+    /// AVM `default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_FOUR_PEL]`.
+    pub mv_class_high_four: Cdf<6>,
+    /// AVM `default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_8_PEL]` (other encoders' eight-sample differences).
+    pub mv_class_low_eight: Cdf<5>,
+    /// AVM `default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_8_PEL]`.
+    pub mv_class_high_eight: Cdf<6>,
+    /// AVM `default_pb_mv_most_probable_precision_cdf[a]`: whether a NEWMV block keeps the frame's precision.
+    pub mv_precision_default: [Cdf<2>; 3],
+    /// AVM `default_pb_mv_precision_cdf[a][MV_PRECISION_QTR_PEL - MV_PRECISION_HALF_PEL]`: a quarter-sample frame's reduced precision.
+    pub mv_precision_reduced: [Cdf<3>; 2],
     /// AVM `default_cdef_strength_index0_cdf[a]` (q selected at construction; a/b are array axes).
     pub cdef_index0: [Cdf<2>; 4],
     /// AVM `default_ccso_cdf[a][b]` (q selected at construction; a/b are array axes).
@@ -280,6 +296,14 @@ impl TileCdfs {
             mv_offset: defaults::MV_OFFSET.map(Initial::build),
             mv_col_greater: defaults::MV_COL_GREATER.map(Initial::build),
             mv_col_index: defaults::MV_COL_INDEX.map(Initial::build),
+            mv_class_low_integer: defaults::MV_CLASS_LOW_INTEGER.build(),
+            mv_class_high_integer: defaults::MV_CLASS_HIGH_INTEGER.build(),
+            mv_class_low_four: defaults::MV_CLASS_LOW_FOUR.build(),
+            mv_class_high_four: defaults::MV_CLASS_HIGH_FOUR.build(),
+            mv_class_low_eight: defaults::MV_CLASS_LOW_EIGHT.build(),
+            mv_class_high_eight: defaults::MV_CLASS_HIGH_EIGHT.build(),
+            mv_precision_default: defaults::MV_PRECISION_DEFAULT.map(Initial::build),
+            mv_precision_reduced: defaults::MV_PRECISION_REDUCED.map(Initial::build),
             cdef_index0: defaults::CDEF_INDEX0.map(Initial::build),
             ccso: defaults::CCSO.map(|value| value.map(Initial::build)),
             delta_q: defaults::DELTA_Q.build(),
@@ -497,6 +521,18 @@ impl TileCdfs {
             v0.restart_adaptation();
         }
         for v0 in &mut self.mv_col_index {
+            v0.restart_adaptation();
+        }
+        self.mv_class_low_integer.restart_adaptation();
+        self.mv_class_high_integer.restart_adaptation();
+        self.mv_class_low_four.restart_adaptation();
+        self.mv_class_high_four.restart_adaptation();
+        self.mv_class_low_eight.restart_adaptation();
+        self.mv_class_high_eight.restart_adaptation();
+        for v0 in &mut self.mv_precision_default {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.mv_precision_reduced {
             v0.restart_adaptation();
         }
         for v0 in &mut self.cdef_index0 {

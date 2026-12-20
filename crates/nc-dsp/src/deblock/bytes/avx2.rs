@@ -1,12 +1,15 @@
-//! AVX2 byte and word lanes of the packed loop filters (`lpf_bytes`).
+//! AVX2 (and AVX2 + GFNI) byte and word lanes of the packed loop filters
+//! (`deblock::bytes`): eight lines in the low half of an SSE register.
 
 use super::{Bytes, LANES, MaskWords, QuadBytes, WordTable, Words};
+use crate::simd::avx2::{U8x16, tier};
+use crate::simd::gfni::shift_matrix;
+use crate::simd::layout;
 use core::arch::x86_64::{
-    __m128i, _mm_add_epi16, _mm_adds_epi8, _mm_adds_epu8, _mm_and_si128, _mm_cmpeq_epi8,
-    _mm_cvtepi8_epi16, _mm_cvtepu8_epi16, _mm_loadl_epi64, _mm_max_epu8, _mm_movemask_epi8,
-    _mm_packs_epi16, _mm_packus_epi16, _mm_set1_epi8, _mm_set1_epi16, _mm_setzero_si128,
-    _mm_srai_epi16, _mm_srli_epi16, _mm_srli_si128, _mm_storel_epi64, _mm_sub_epi16, _mm_subs_epi8,
-    _mm_subs_epu8, _mm_unpacklo_epi8, _mm_xor_si128,
+    __m128i, _mm_add_epi16, _mm_and_si128, _mm_cvtepi8_epi16, _mm_cvtepu8_epi16, _mm_cvtsi128_si32,
+    _mm_extract_epi16, _mm_gf2p8affine_epi64_epi8, _mm_loadl_epi64, _mm_movemask_epi8,
+    _mm_packs_epi16, _mm_packus_epi16, _mm_set1_epi16, _mm_set1_epi64x, _mm_setzero_si128,
+    _mm_srai_epi16, _mm_srli_si128, _mm_storel_epi64, _mm_sub_epi16, _mm_unpacklo_epi8,
 };
 use core::arch::x86_64::{
     _mm_abs_epi16, _mm_andnot_si128, _mm_blendv_epi8, _mm_cmpeq_epi16, _mm_cmpgt_epi16,
@@ -15,24 +18,20 @@ use core::arch::x86_64::{
     _mm_storeu_si128, _mm_testz_si128, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi32,
     _mm_unpacklo_epi64,
 };
-#[derive(Clone, Copy)]
-pub(crate) struct B(pub(super) __m128i);
+/// Eight lines in the low half of an SSE register.
+pub(crate) type B = U8x16<{ layout::HALVES }>;
 #[derive(Clone, Copy)]
 pub(crate) struct W(pub(crate) __m128i);
-impl Bytes for B {
+/// The AVX2 and GFNI tiers (`TIER`) differ only in the signed shift.
+impl<const TIER: u8> Bytes for U8x16<{ layout::HALVES }, TIER> {
     type W = W;
     #[inline(always)]
-    fn splat(v: u8) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm_set1_epi8(v as i8)) }
-    }
-    #[inline(always)]
-    unsafe fn load(p: *const u8) -> Self {
+    unsafe fn load8(p: *const u8) -> Self {
         // SAFETY: the caller provides eight readable bytes and enables the ISA.
         unsafe { Self(_mm_loadl_epi64(p.cast())) }
     }
     #[inline(always)]
-    unsafe fn store(self, p: *mut u8) {
+    unsafe fn store8(self, p: *mut u8) {
         // SAFETY: the caller provides eight writable bytes and enables the ISA.
         unsafe {
             _mm_storel_epi64(p.cast(), self.0);
@@ -43,7 +42,7 @@ impl Bytes for B {
         // SAFETY: caller supplies two writable bytes and enables this ISA.
         unsafe {
             p.cast::<u16>()
-                .write_unaligned(core::arch::x86_64::_mm_extract_epi16::<0>(self.0) as u16);
+                .write_unaligned(_mm_extract_epi16::<0>(self.0) as u16);
         }
     }
     #[inline(always)]
@@ -55,68 +54,25 @@ impl Bytes for B {
     unsafe fn store4(self, p: *mut u8) {
         // SAFETY: caller supplies four writable bytes and enables this ISA.
         unsafe {
-            p.cast::<i32>()
-                .write_unaligned(core::arch::x86_64::_mm_cvtsi128_si32(self.0));
-        }
-    }
-    #[inline(always)]
-    fn max(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm_max_epu8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn sub_sat(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm_subs_epu8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn add_sat(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm_adds_epu8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn signed_add(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm_adds_epi8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn signed_sub(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm_subs_epi8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn and(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm_and_si128(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn xor(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm_xor_si128(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn eq(self, b: Self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe { Self(_mm_cmpeq_epi8(self.0, b.0)) }
-    }
-    #[inline(always)]
-    fn shr<const N: i32>(self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
-        unsafe {
-            Self(_mm_and_si128(
-                _mm_srli_epi16::<N>(self.0),
-                _mm_set1_epi8((255_u8 >> N) as i8),
-            ))
+            p.cast::<i32>().write_unaligned(_mm_cvtsi128_si32(self.0));
         }
     }
     #[inline(always)]
     fn signed_shr<const N: i32>(self) -> Self {
-        // SAFETY: the ISA entry point enables these instructions.
+        // SAFETY: the ISA entry point enables these instructions; GFNI only
+        // at its tier, where the matrix copies the sign into the high bits.
         unsafe {
-            Self(_mm_packs_epi16(
-                _mm_srai_epi16::<N>(_mm_cvtepi8_epi16(self.0)),
-                _mm_setzero_si128(),
-            ))
+            if TIER == tier::AVX2 {
+                Self(_mm_packs_epi16(
+                    _mm_srai_epi16::<N>(_mm_cvtepi8_epi16(self.0)),
+                    _mm_setzero_si128(),
+                ))
+            } else {
+                Self(_mm_gf2p8affine_epi64_epi8::<0>(
+                    self.0,
+                    _mm_set1_epi64x(const { shift_matrix(N, true) }),
+                ))
+            }
         }
     }
     #[inline(always)]
@@ -256,7 +212,7 @@ const LOW_HALVES_FIRST: i32 = 0b11_01_10_00;
 /// Byte order that turns 16 bytes of four interleaved lines (byte `4k + l`)
 /// into four 4-byte groups by line (byte `4l + k`); it is its own inverse.
 const LINES4_ORDER: [i8; 16] = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15];
-impl QuadBytes for B {
+impl<const TIER: u8> QuadBytes for U8x16<{ layout::HALVES }, TIER> {
     #[inline(always)]
     unsafe fn load_lines4(src: *const u8) -> [Self; 4] {
         // SAFETY: the caller provides 32 readable bytes and the ISA.

@@ -36,7 +36,7 @@ unsafe fn filter_lines<B: Bytes<W: MaskWords>, const LINES: usize>(
         if edge.along == 1 {
             for (i, sample) in samples[..4].iter_mut().enumerate() {
                 let p = plane.as_ptr().add(base + i * edge.across);
-                *sample = if LINES == 4 { B::load4(p) } else { B::load(p) };
+                *sample = if LINES == 4 { B::load4(p) } else { B::load8(p) };
             }
         } else {
             for (i, sample) in samples[..LINES].iter_mut().enumerate() {
@@ -71,8 +71,8 @@ unsafe fn filter_lines<B: Bytes<W: MaskWords>, const LINES: usize>(
                 p0.store4(p);
                 q0.store4(q);
             } else {
-                p0.store(p);
-                q0.store(q);
+                p0.store8(p);
+                q0.store8(q);
             }
         } else {
             let mut columns = [B::splat(0); LANES];

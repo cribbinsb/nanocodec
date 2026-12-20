@@ -2,7 +2,8 @@
 //! modes and owns rate control and references; this backend writes AVM v1.0.0
 //! syntax through [`BlockCoder`] and packages each picture.
 use crate::block_coder::{
-    self, BlockCoder, CdefMode, CflSearch, CoderOptions, IntraSearch, LumaCandidates, PlaneRounding,
+    self, BlockCoder, CdefMode, CflSearch, CoderOptions, FlexMvSearch, IntraSearch, LumaCandidates,
+    PlaneRounding, WholeSamplePredictors,
 };
 use crate::ccso::{CcsoParams, CcsoSource};
 use crate::cdef::{self, CdefParams};
@@ -109,6 +110,8 @@ nc_encoder::param_group! {
         tcq_prune_bits: 0.0, [0.0, 32.0], "TCQ search (av2.tcq) path pruning: at each position the paths whose cost trails the cheapest by more than this many bits (times lambda) are dropped; 0 keeps every state (exact Viterbi). Higher keeps more of TCQ's gain for more CPU. Luma at equal rate, crowd/pan/lowlight 60 f CBR vs TCQ off: exact +0.15/+0.23/+0.18 dB, 8 +0.13/+0.23/+0.17, 5 +0.12/+0.20/+0.16, 3 +0.12/+0.13/+0.10. P-frame instructions vs TCQ off (crowd 720p CBR 600, 11 f): exact +44%, 8 +39%, 5 +32%, 3 +25%. At 5, J_real proxy-6 quality full -2.8% / low -2.2%, J +1.0% at k 0.1 with dCPU 35%; Jetson 60 f crowd/bodycam instructions +23%/+28% but cycles +37%/+47% (pruning saves instructions, not branchy cycles)",
         skip_mode: 0.0, [0.0, 1.0], "inter frames with one fixed filter enable skip mode (skip_mode_flag): a block may code the same-reference compound NEAR_NEARMV of its skip-mode list (two neighbouring vectors averaged, MULTITAP_SHARP) with one flag and a DRL index, chosen where it predicts more cheaply than the single-reference choice by error plus signalling",
         skip_mode_candidates: 2.0, [1.0, 6.0], "leading skip-mode list entries each block ranks (av2.skip_mode); rounded",
+        flex_mv: 0.0, [0.0, 2.0], "flexible MV resolution (enable_flex_mvres, AVM 5.20.7.6; SVT-AV2 flex_mv_level 2, no new search): 0 off; 1 the sequence enables it (every NEWMV block codes its precision) and a NEWMV block at a whole-sample vector codes its difference at whole samples, from its predictor rounded to whole samples, where that costs fewer bits; 2 also tries each fractional NEWMV vector rounded to whole samples, chosen by prediction error plus lambda times bits against the vector; rounded",
+        flex_mv_min_mvd: 0.0, [0.0, 64.0], "with av2.flex_mv 2, a fractional NEWMV vector is tried rounded only where its quarter-sample difference is at least this many whole samples long (|row| + |column|): a short difference saves few bits; 0 tries every one, higher is faster",
         drl_ranked_entries: 6.0, [1.0, 6.0], "leading DRL entries mode decision ranks with the exact filter as candidate vectors; later entries only seed sub-sample refinement (bilinear-measured, nc_encoder mv_seeds) and are coded when refinement keeps them; 6: all ranked; rounded",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
         qm_min: 15.0, [0.0, 15.0], "minimum luma quantizer matrix level (at qindex 0; 15 = flat/off): interpolated linearly with base_q_idx to qm_max",
@@ -403,6 +406,14 @@ impl Av2Backend {
         }
     }
 
+    /// Whether the engine prices whole-sample NEWMV vectors at the cheaper
+    /// of their two precisions: the block coder codes them so
+    /// ([`flex_mv_search`]).
+    fn prices_whole_sample_vectors(&self) -> bool {
+        flex_mv_search(&self.params, self.sequence.flexible_mv_resolution)
+            .is_some_and(|search| search.whole_sample)
+    }
+
     /// Whether this frame enables skip mode (`av2.skip_mode`): inter frames
     /// with one fixed filter (the subset does not track skip-mode blocks'
     /// switchable filter contexts), lossy.
@@ -528,8 +539,9 @@ const MAX_RELATIVE_DISTANCE: u32 = 127;
 
 /// The `av2.*` settings re-read per frame (`set_frame_params`; the block
 /// coder, filters and quantizer offsets are built from them when a frame
-/// begins). Parity hiding and TCQ, which a sequence-header flag gates, are
-/// listed because that flag is set from every frame's value
+/// begins). Parity hiding, TCQ and flexible MV resolution, which a
+/// sequence-header flag gates, are listed because that flag is set from
+/// every frame's value
 /// (`nc_encoder::on_in_any_frame`). Not listed, fixed for the stream:
 /// sequence-header tools (`cfl`: `enable_cfl_intra`, whose `CfL` flag every
 /// intra block then codes; `ccso`, whose per-frame search the `ccso_*`
@@ -602,6 +614,8 @@ const FRAME_PARAMS: &[&str] = &[
     "av2.tcq_prune_bits",
     "av2.skip_mode",
     "av2.skip_mode_candidates",
+    "av2.flex_mv",
+    "av2.flex_mv_min_mvd",
     "av2.drl_ranked_entries",
     "av2.max_leaf_log2",
     "av2.qm_min",
@@ -619,6 +633,18 @@ fn reference_lists(params: &ToolParams) -> ListConfig {
     }
 }
 
+/// How NEWMV blocks choose their precision (`av2.flex_mv`,
+/// `av2.flex_mv_min_mvd`) in a sequence that enables flexible MV
+/// resolution (`flexible`); `None` when it does not. A frame at 0 in such
+/// a sequence codes every difference at quarter samples.
+fn flex_mv_search(params: &ToolParams, flexible: bool) -> Option<FlexMvSearch> {
+    let level = params.flex_mv.round() as u8;
+    flexible.then(|| FlexMvSearch {
+        whole_sample: level >= 1,
+        rounded_min_mvd: (level >= 2).then_some(params.flex_mv_min_mvd),
+    })
+}
+
 #[inline]
 /// Which chroma-from-luma candidates intra blocks try (`av2.cfl`); `None`
 /// when the sequence disables the tool.
@@ -630,7 +656,23 @@ fn cfl_search(params: &ToolParams) -> Option<CflSearch> {
     }
 }
 
-fn inter_mode_bits(type_bits: f32, candidates: Option<mv_refs::Candidates>, mv: Mv) -> f32 {
+/// Approximate bits of coding the engine's vector `mv` with `candidates`
+/// (`None`: none listed, only the prediction type is priced). With
+/// `whole_sample` (`av2.flex_mv`: the block's DRL entries prepared once), a
+/// whole-sample NEWMV vector is priced at the cheaper of its quarter- and
+/// whole-sample differences (`block_coder::flex_mv`). The precision
+/// symbols are left out: they depend on the neighbours (beside two
+/// neighbours at the frame's precision about 0.2 bits for quarter samples
+/// against 2.9 for whole ones; beside none 1.4 against 0.7), so this
+/// approximation can favour a whole-sample vector the block coder, which
+/// prices them with the live models, then codes at quarter samples. As
+/// screened (docs/handoff/av2.md "Flexible MV resolution").
+fn inter_mode_bits(
+    type_bits: f32,
+    candidates: Option<mv_refs::Candidates>,
+    mv: Mv,
+    whole_sample: Option<&WholeSamplePredictors>,
+) -> f32 {
     let Some(candidates) = candidates else {
         return type_bits;
     };
@@ -638,11 +680,16 @@ fn inter_mode_bits(type_bits: f32, candidates: Option<mv_refs::Candidates>, mv: 
     let Some((signal, index)) = block_coder::choose_signalling(candidates, target) else {
         return f32::INFINITY;
     };
-    let mut bits = type_bits + mv_refs::mode_bits(candidates, signal, index);
+    let mut bits = mv_refs::mode_bits(candidates, signal, index);
     if signal == InterMode::New {
         bits += motion::difference_bits(target, candidates.vectors[index]);
+        if let Some(whole) = whole_sample.filter(|_| motion::MvPrecision::Integer.holds(target))
+            && let Some((_, whole_bits)) = whole.cheapest(target)
+        {
+            bits = bits.min(whole_bits);
+        }
     }
-    bits
+    type_bits + bits
 }
 
 fn to_av2(mv: Mv) -> (i32, i32) {
@@ -977,6 +1024,21 @@ impl Av2Backend {
 /// AV2's values for shared engine parameters ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with
 /// its measured reason. Kept in this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // Flexible MV resolution (`block_coder/flex_mv.rs`): whole-sample NEWMV
+    // vectors coded at whole samples where cheaper, and priced so by the
+    // engine. Local adoption screen (draw 2026-12-20, 64 clips, timed on the
+    // PC): Default dJ -0.78 %, dCPU -0.51 %, score -0.87 [UB -0.64]
+    // IMPROVES THE FRONT; Faster stage 1 (16 clips) dJ -0.40 %, dCPU
+    // -0.67 %, score -0.54 PASS; Slower adoption screen (paid x86 pool, draw
+    // 2026-12-20, main 5811a9461) IMPROVES THE FRONT. Both end rungs and the
+    // Default pass: on throughout (monotone ladder).
+    ("av2.flex_mv", 1.0),
+    // The intra edge filter (`intra_tools.rs`, AVM v1.0.0 §7.13.2.17) on the
+    // encoder's SIMD intra family (0b4c1a218). Adoption screens (paid x86
+    // pool, draw 2026-12-20, main 5811a9461): Default and Slower IMPROVE THE
+    // FRONT, Fast and Faster DO NOT IMPROVE: on from the Default to the slow
+    // end (monotone ladder), pinned off at Fast and Faster.
+    ("av2.intra_edge_filter", 1.0),
     // Where the winner walk runs (Slow), it also walks a winner at the
     // skip vector (the first reference vector,
     // `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip

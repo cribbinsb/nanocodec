@@ -291,9 +291,9 @@ fn idct<V: InverseLanes, const N: usize>(x: &[V; N], y: &mut [V; N], live: usize
                 y.as_mut_slice().try_into().unwrap(),
             );
             if live <= 8 {
-                dct::idct32_low8(x, y, cospi, bit, range);
+                dct::idct32_low::<_, 8>(x, y, cospi, bit, range);
             } else if live <= 16 {
-                dct::idct32_low16(x, y, cospi, bit, range);
+                dct::idct32_low::<_, 16>(x, y, cospi, bit, range);
             } else {
                 V::idct32(x, y, cospi, bit, range);
             }
@@ -304,11 +304,11 @@ fn idct<V: InverseLanes, const N: usize>(x: &[V; N], y: &mut [V; N], live: usize
                 y.as_mut_slice().try_into().unwrap(),
             );
             if live <= 8 {
-                dct::idct64_low8(x, y, cospi, bit, range);
+                dct::idct64_low::<_, 8>(x, y, cospi, bit, range);
             } else if live <= 16 {
-                dct::idct64_low16(x, y, cospi, bit, range);
+                dct::idct64_low::<_, 16>(x, y, cospi, bit, range);
             } else {
-                dct::idct64_low32(x, y, cospi, bit, range);
+                dct::idct64_low::<_, 32>(x, y, cospi, bit, range);
             }
         }
         _ => unreachable!("inverse DCT sizes are 8, 16, 32 and 64"),

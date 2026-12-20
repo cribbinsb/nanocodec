@@ -100,12 +100,12 @@ pub(crate) unsafe fn store_transposed<B: Bytes>(
             for (k, row) in rows.iter_mut().enumerate() {
                 // SAFETY: column `j0 + k`, samples `i0..i0 + 8`, inside the
                 // checked `side²` bytes; the ISA is the caller's.
-                *row = unsafe { B::load(src.add((j0 + k) * side + i0)) };
+                *row = unsafe { B::load8(src.add((j0 + k) * side + i0)) };
             }
             for (k, row) in bytes::transpose(rows).into_iter().enumerate() {
                 // SAFETY: row `i0 + k`, samples `j0..j0 + 8`, inside the
                 // checked view.
-                unsafe { row.store(out.add((i0 + k) * stride + j0)) };
+                unsafe { row.store8(out.add((i0 + k) * stride + j0)) };
             }
         }
     }

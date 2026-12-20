@@ -493,6 +493,15 @@ schedule. Full notices: [BSD-2-Clause](docs/licenses/svt-av1-forward/LICENSE-BSD
 and [AOM Patent License](docs/licenses/svt-av1-forward/PATENTS.md).
 
 
+## SVT-AV2 — BSD-3-Clause-Clear, AOM Patent License 1.0 (ideas only)
+
+Source: https://github.com/AOMediaCodec/SVT-AV2 (read at d1305a9, 2026-12-20). No code is
+copied. `crates/nc-av2/src/block_coder/flex_mv.rs` follows the design of
+`Source/Lib/Codec/mode_decision.c` `av2_inject_flex_mv_candidates` at
+`enc_mode_config.c` `flex_mv_level` 2: a NEWMV candidate is also tried one precision below
+the frame's (never below whole samples), the vector rounded and its DRL entry chosen again,
+with no new motion search.
+
 ## Thor — BSD-2-Clause
 
 Copyright (c) 2015, Cisco Systems. All rights reserved.

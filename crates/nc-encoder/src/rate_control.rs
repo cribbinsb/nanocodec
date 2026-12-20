@@ -722,6 +722,9 @@ pub(crate) struct LevelEngine {
     first_key_keep_loan: f64,
     first_key_refine_qp: f64,
     first_key_refine_frame: u64,
+    /// `rate.first_key_refine_priced`: the refined step is fitted to the
+    /// room by its own forecast (`apply_first_key_mc_frame_shift`).
+    first_key_refine_priced: bool,
     /// Whether the first-key refinement was taken or expired
     /// (`first_key_refine_offered`).
     first_key_refine_settled: bool,
@@ -877,6 +880,7 @@ impl LevelEngine {
             first_key_keep_loan: f64::from(params.first_key_keep_loan),
             first_key_refine_qp: f64::from(params.first_key_refine_qp),
             first_key_refine_frame: params.first_key_refine_frame.round().clamp(1., 4.) as u64,
+            first_key_refine_priced: params.first_key_refine_priced >= 0.5,
             first_key_refine_settled: false,
             current_inherited: true,
             startup_max_cam: 0.,

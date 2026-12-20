@@ -6,9 +6,7 @@
 
 use super::COSPI_12;
 use super::avx2_inverse::{Narrow, Narrow16, inverse_32_sparse};
-use super::dct::{
-    idct32_half_scheduled, idct32_low8, idct32_low8_half_scheduled, idct32_low16_half_scheduled,
-};
+use super::dct::{idct32_half_scheduled, idct32_low, idct32_low_half_scheduled};
 use super::generic::{INVERSE_COLUMN_SHIFT, INVERSE_COS_BIT};
 use super::inverse_lanes::{InverseLanes, NARROW_INVERSE_L1_LIMIT};
 use super::narrow_inverse::{NarrowLanes, ROW_SHIFT_2};
@@ -168,7 +166,7 @@ unsafe fn low8(coeffs: &[i16], dst: &mut [u8], stride: usize) -> bool {
         return false;
     }
     let mut row_result = [row_zero; SIDE];
-    idct32_low8(&input, &mut row_result, &COSPI_12, BITS, ());
+    idct32_low::<_, 8>(&input, &mut row_result, &COSPI_12, BITS, ());
     let tiles = core::array::from_fn(|col| {
         let a = row_result[col].round_shift::<2>().0;
         let b = row_result[col + 8].round_shift::<2>().0;
@@ -203,7 +201,7 @@ unsafe fn low16(coeffs: &[i16], dst: &mut [u8], stride: usize) -> bool {
         return false;
     }
     let mut rows = input;
-    idct32_low16_half_scheduled(&input, &mut rows, &COSPI_12, BITS, ());
+    idct32_low_half_scheduled::<_, 16>(&input, &mut rows, &COSPI_12, BITS, ());
 
     let transpose = |base: usize| {
         I16x32::transpose_groups8(core::array::from_fn(|i| {
@@ -246,9 +244,9 @@ fn finish_columns<const ACTIVE: usize>(
     if ACTIVE == SIDE {
         idct32_half_scheduled(&input, &mut output, &COSPI_12, BITS, ());
     } else if ACTIVE == LIVE {
-        idct32_low8_half_scheduled(&input, &mut output, &COSPI_12, BITS, ());
+        idct32_low_half_scheduled::<_, 8>(&input, &mut output, &COSPI_12, BITS, ());
     } else {
-        idct32_low16_half_scheduled(&input, &mut output, &COSPI_12, BITS, ());
+        idct32_low_half_scheduled::<_, 16>(&input, &mut output, &COSPI_12, BITS, ());
     }
     let destination = dst.as_mut_ptr();
     let add_row = |row: usize, value: I16x32| {

@@ -627,6 +627,7 @@ mod tests {
                             } else {
                                 mode
                             },
+                            coarse_mv: false,
                         },
                     );
                     index += 1;

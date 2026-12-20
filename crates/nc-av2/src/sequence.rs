@@ -63,6 +63,10 @@ pub struct SequenceHeader {
     /// The implicit intra tools: no block syntax, only how every intra
     /// prediction is formed ([`IntraTools`]).
     pub intra_tools: IntraTools,
+    /// NEWMV blocks may code their vector at a coarser precision than the
+    /// frame's (`enable_flex_mvres`, AVM §5.20.7.6). Single pictures have no
+    /// inter blocks and keep it off.
+    pub flexible_mv_resolution: bool,
     /// Fields our encoder writes one value of and other encoders vary.
     pub variants: Variants,
 }
@@ -260,7 +264,9 @@ impl SequenceHeader {
             || !(1..=65536).contains(&self.max_height)
             || !(self.level <= 21 || self.level == 31)
             || if self.single_picture {
-                self.order_hint_bits != 0 || self.reference_lists != ListConfig::BASIC
+                self.order_hint_bits != 0
+                    || self.reference_lists != ListConfig::BASIC
+                    || self.flexible_mv_resolution
             } else {
                 !(1..=16).contains(&self.order_hint_bits)
             }
@@ -310,6 +316,7 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
             ccso: false,
             chroma_from_luma: false,
             intra_tools: IntraTools::OFF,
+            flexible_mv_resolution: false,
             variants: Variants::OURS,
             reference_lists: ListConfig::BASIC,
         },
@@ -457,13 +464,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
     s.off("AV2 extended segmentation")?;
     segmentation_data(s)?;
     let (chroma_from_luma, intra_tools) = intra(s, h.chroma_from_luma, h.intra_tools)?;
-    let (order_hint_bits, explicit_references, reference_lists, same_reference_compounds) = inter(
-        s,
-        single,
-        (h.order_hint_bits, h.variants.same_reference_compounds),
-        h.layering.explicit_references,
-        h.reference_lists,
-    )?;
+    let tools = inter(s, single, InterTools::of(&h))?;
     let (screen_content, integer_mv) = if single {
         (h.variants.screen_content, h.variants.integer_mv)
     } else {
@@ -476,7 +477,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
     )?;
     let (ccso, variants) = filters(s, single, h.ccso, h.variants)?;
     let variants = Variants {
-        same_reference_compounds,
+        same_reference_compounds: tools.same_reference_compounds,
         screen_content,
         integer_mv,
         monotonic_output,
@@ -491,20 +492,21 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         max_height,
         level,
         single_picture: single,
-        order_hint_bits,
+        order_hint_bits: tools.order_hint_bits,
         crop,
         layering: Layering {
             temporal_layers,
-            explicit_references,
+            explicit_references: tools.explicit_references,
         },
         chroma_delta_q,
         dc_delta_q,
-        reference_lists,
+        reference_lists: tools.reference_lists,
         parity_hiding,
         tcq,
         ccso,
         chroma_from_luma,
         intra_tools,
+        flexible_mv_resolution: tools.flexible_mv_resolution,
         variants,
     })
 }
@@ -636,16 +638,36 @@ fn intra(
     Ok((chroma_from_luma, IntraTools { edge_filter, ibp }))
 }
 
-/// The inter tool group; returns the order-hint width,
-/// `enable_explicit_ref_frame_map`, the reference-list configuration and
-/// `num_same_ref_compound`.
-fn inter(
-    s: &mut Syntax<'_>,
-    single: bool,
-    (order_hint_bits, same_reference_compounds): (u8, u8),
+/// The sequence's inter tool fields the subset varies.
+#[derive(Debug, Clone, Copy)]
+struct InterTools {
+    /// Order-hint width (0 for single pictures).
+    order_hint_bits: u8,
+    /// `enable_explicit_ref_frame_map`.
     explicit_references: bool,
-    lists: ListConfig,
-) -> Result<(u8, bool, ListConfig, u8)> {
+    reference_lists: ListConfig,
+    /// `num_same_ref_compound`.
+    same_reference_compounds: u8,
+    /// `enable_flex_mvres`.
+    flexible_mv_resolution: bool,
+}
+
+impl InterTools {
+    /// The fields of `h` to write.
+    fn of(h: &SequenceHeader) -> Self {
+        Self {
+            order_hint_bits: h.order_hint_bits,
+            explicit_references: h.layering.explicit_references,
+            reference_lists: h.reference_lists,
+            same_reference_compounds: h.variants.same_reference_compounds,
+            flexible_mv_resolution: h.flexible_mv_resolution,
+        }
+    }
+}
+
+/// The inter tool group: writes the fields of `tools`, or reads them (the
+/// values in `tools` are then unused).
+fn inter(s: &mut Syntax<'_>, single: bool, tools: InterTools) -> Result<InterTools> {
     let order_hint_bits = if single {
         0
     } else {
@@ -659,14 +681,15 @@ fn inter(
         ] {
             s.off(name)?;
         }
-        (s.field(u32::from(order_hint_bits.saturating_sub(1)), 4)? + 1) as u8
+        (s.field(u32::from(tools.order_hint_bits.saturating_sub(1)), 4)? + 1) as u8
     };
+    let lists = tools.reference_lists;
     let ref_mv_bank = s.field(u32::from(lists.ref_mv_bank), 1)? != 0;
     s.fixed(1, 1, "AV2 DRL reordering")?;
     let mut explicit = false;
     let mut max_drl_bits = ListConfig::BASIC.max_drl_bits;
     if !single {
-        explicit = s.field(u32::from(explicit_references), 1)? != 0;
+        explicit = s.field(u32::from(tools.explicit_references), 1)? != 0;
         s.off("AV2 non-default reference buffer size")?; // default eight slots
         s.fixed(0, 3, "AV2 long-term frame IDs")?;
         max_drl_bits = s.quniform(
@@ -679,8 +702,9 @@ fn inter(
     s.fixed(0, 1, "AV2 IBC DRL count above one")?; // quniform(3, 0) = 0
     s.off("AV2 per-frame IBC DRL count")?;
     let mut same_reference = 0;
+    let mut flexible_mv_resolution = false;
     if !single {
-        same_reference = s.field(u32::from(same_reference_compounds), 2)? as u8;
+        same_reference = s.field(u32::from(tools.same_reference_compounds), 2)? as u8;
         s.off("AV2 temporal interpolated prediction")?;
         s.off("AV2 motion trajectories")?;
     }
@@ -699,10 +723,11 @@ fn inter(
             "AV2 reference upsampling",
             "AV2 adaptive MVD",
             "AV2 MVD sign derivation",
-            "AV2 flexible MV resolution",
-            "AV2 global motion",
-            "AV2 short refresh flags",
         ] {
+            s.off(name)?;
+        }
+        flexible_mv_resolution = s.field(u32::from(tools.flexible_mv_resolution), 1)? != 0;
+        for name in ["AV2 global motion", "AV2 short refresh flags"] {
             s.off(name)?;
         }
     }
@@ -710,7 +735,13 @@ fn inter(
         max_drl_bits,
         ref_mv_bank,
     };
-    Ok((order_hint_bits, explicit, lists.validate()?, same_reference))
+    Ok(InterTools {
+        order_hint_bits,
+        explicit_references: explicit,
+        reference_lists: lists.validate()?,
+        same_reference_compounds: same_reference,
+        flexible_mv_resolution,
+    })
 }
 
 /// AVM `MIN_MAX_DRL_BITS`, and the number of `def_max_drl_bits` values
@@ -851,6 +882,7 @@ mod tests {
                     ccso: false,
                     chroma_from_luma: false,
                     intra_tools: IntraTools::OFF,
+                    flexible_mv_resolution: false,
                     variants: Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
@@ -893,6 +925,7 @@ mod tests {
             ccso: false,
             chroma_from_luma: false,
             intra_tools: IntraTools::OFF,
+            flexible_mv_resolution: false,
             variants: Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
@@ -939,6 +972,7 @@ mod tests {
                     ccso: false,
                     chroma_from_luma: false,
                     intra_tools: IntraTools::OFF,
+                    flexible_mv_resolution: false,
                     variants: Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
@@ -971,6 +1005,7 @@ mod tests {
                 ccso: false,
                 chroma_from_luma: true,
                 intra_tools: IntraTools { edge_filter, ibp },
+                flexible_mv_resolution: false,
                 variants: Variants::OURS,
                 reference_lists: crate::mv_refs::ListConfig::BASIC,
             };
@@ -997,11 +1032,43 @@ mod tests {
                 ccso: false,
                 chroma_from_luma: true,
                 intra_tools: IntraTools::OFF,
+                flexible_mv_resolution: false,
                 variants: Variants::OURS,
                 reference_lists: crate::mv_refs::ListConfig::BASIC,
             };
             assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
         }
+    }
+
+    #[test]
+    fn flexible_mv_resolution_round_trips_in_video_only() {
+        let video = SequenceHeader {
+            id: 0,
+            max_width: 640,
+            max_height: 360,
+            level: 31,
+            single_picture: false,
+            order_hint_bits: 8,
+            crop: CropWindow::NONE,
+            layering: Layering::FLAT,
+            chroma_delta_q: false,
+            dc_delta_q: false,
+            parity_hiding: false,
+            tcq: TcqFrames::Off,
+            ccso: false,
+            chroma_from_luma: false,
+            intra_tools: IntraTools::OFF,
+            flexible_mv_resolution: true,
+            variants: Variants::OURS,
+            reference_lists: crate::mv_refs::ListConfig::BASIC,
+        };
+        assert_eq!(parse(&write(&video).unwrap()).unwrap(), video);
+        let picture = SequenceHeader {
+            single_picture: true,
+            order_hint_bits: 0,
+            ..video
+        };
+        assert!(write(&picture).is_err());
     }
 
     #[test]
@@ -1025,6 +1092,7 @@ mod tests {
                     ccso: false,
                     chroma_from_luma: false,
                     intra_tools: IntraTools::OFF,
+                    flexible_mv_resolution: false,
                     variants: Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
@@ -1058,6 +1126,7 @@ mod tests {
             ccso: false,
             chroma_from_luma: false,
             intra_tools: IntraTools::OFF,
+            flexible_mv_resolution: false,
             variants: Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };

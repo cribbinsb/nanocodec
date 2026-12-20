@@ -1,7 +1,7 @@
 //! AVX2 SAO edge-offset kernels: the generic kernels on I16x16.
 
 use super::{Rect, SaoFns, SaoStats, generic};
-use crate::simd::avx2::{I16x8, I16x16};
+use crate::simd::avx2::{I16x8, I16x16, U8x16, U8x32};
 
 /// The AVX2 table.
 ///
@@ -42,7 +42,6 @@ unsafe fn apply(
     offsets: [i8; 4],
     rect: Rect,
 ) {
-    use super::avx2_bytes::Lanes;
     let width = rect.x1 - rect.x0;
     let rest = width % 32;
     // SAFETY: the dispatcher checked both source neighbours and all stores.
@@ -51,7 +50,7 @@ unsafe fn apply(
         if rest >= 16 || width < 32 {
             let middle = rect.x1 - rest;
             if middle != rect.x0 {
-                super::bytes::edge::<Lanes<32>, I16x16>(
+                super::bytes::edge::<U8x32, I16x16>(
                     input,
                     in_stride,
                     out,
@@ -61,7 +60,7 @@ unsafe fn apply(
                     Rect { x1: middle, ..rect },
                 );
             }
-            super::bytes::edge::<Lanes<16>, I16x8>(
+            super::bytes::edge::<U8x16, I16x8>(
                 input,
                 in_stride,
                 out,
@@ -71,7 +70,7 @@ unsafe fn apply(
                 Rect { x0: middle, ..rect },
             );
         } else {
-            super::bytes::edge::<Lanes<32>, I16x8>(
+            super::bytes::edge::<U8x32, I16x8>(
                 input, in_stride, out, out_stride, offs, offsets, rect,
             );
         }
@@ -91,13 +90,9 @@ unsafe fn band(
     // SAFETY: dispatch checked the rectangle and exemption mask.
     unsafe {
         if width < 32 || width % 32 >= 16 {
-            super::bytes::band::<super::avx2_bytes::Lanes<16>>(
-                plane, stride, rect, position, offsets, exempt,
-            );
+            super::bytes::band::<U8x16>(plane, stride, rect, position, offsets, exempt);
         } else {
-            super::bytes::band::<super::avx2_bytes::Lanes<32>>(
-                plane, stride, rect, position, offsets, exempt,
-            );
+            super::bytes::band::<U8x32>(plane, stride, rect, position, offsets, exempt);
         }
     }
 }

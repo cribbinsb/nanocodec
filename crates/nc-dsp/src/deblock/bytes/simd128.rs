@@ -1,34 +1,31 @@
 //! SIMD128 byte and word lanes of the packed loop filters (`lpf_bytes`).
 
 use super::{Bytes, LANES, MaskWords, QuadBytes, WordTable, Words};
+use crate::simd::layout;
+use crate::simd::simd128::U8x16;
 use crate::simd::simd128::relaxed::{q15_mul_round, select_i16, swizzle_in_bounds};
 use core::arch::wasm32::{
-    i8x16_add_sat, i8x16_bitmask, i8x16_eq, i8x16_shr, i8x16_shuffle, i8x16_sub_sat, i16x8_add,
-    i16x8_extend_low_u8x16, i16x8_shr, i16x8_shuffle, i16x8_splat, i16x8_sub, i32x4_shuffle,
-    i64x2_shuffle, u8x16_add_sat, u8x16_max, u8x16_narrow_i16x8, u8x16_splat, u8x16_sub_sat,
-    u16x8_shr, v128, v128_and, v128_load64_zero, v128_store64_lane, v128_xor,
+    i8x16_bitmask, i8x16_shr, i8x16_shuffle, i16x8_add, i16x8_extend_low_u8x16, i16x8_shr,
+    i16x8_shuffle, i16x8_splat, i16x8_sub, i32x4_shuffle, i64x2_shuffle, u8x16_narrow_i16x8, v128,
+    v128_and, v128_load64_zero, v128_store64_lane,
 };
 use core::arch::wasm32::{
     i16x8_abs, i16x8_eq, i16x8_gt, i16x8_max, i16x8_min, i16x8_mul, u32x4, v128_andnot,
     v128_any_true, v128_load, v128_or, v128_store,
 };
-#[derive(Clone, Copy)]
-pub(crate) struct B(v128);
+/// Eight lines in the low half of the register.
+pub(crate) type B = U8x16<{ layout::HALVES }>;
 #[derive(Clone, Copy)]
 pub(crate) struct W(v128);
 impl Bytes for B {
     type W = W;
     #[inline(always)]
-    fn splat(v: u8) -> Self {
-        Self(u8x16_splat(v))
-    }
-    #[inline(always)]
-    unsafe fn load(p: *const u8) -> Self {
+    unsafe fn load8(p: *const u8) -> Self {
         // SAFETY: the caller provides eight readable bytes and enables the ISA.
         unsafe { Self(v128_load64_zero(p.cast())) }
     }
     #[inline(always)]
-    unsafe fn store(self, p: *mut u8) {
+    unsafe fn store8(self, p: *mut u8) {
         // SAFETY: the caller provides eight writable bytes and enables the ISA.
         unsafe {
             v128_store64_lane::<0>(self.0, p.cast());
@@ -52,44 +49,6 @@ impl Bytes for B {
         unsafe {
             core::arch::wasm32::v128_store32_lane::<0>(self.0, p.cast());
         }
-    }
-    #[inline(always)]
-    fn max(self, b: Self) -> Self {
-        Self(u8x16_max(self.0, b.0))
-    }
-    #[inline(always)]
-    fn sub_sat(self, b: Self) -> Self {
-        Self(u8x16_sub_sat(self.0, b.0))
-    }
-    #[inline(always)]
-    fn add_sat(self, b: Self) -> Self {
-        Self(u8x16_add_sat(self.0, b.0))
-    }
-    #[inline(always)]
-    fn signed_add(self, b: Self) -> Self {
-        Self(i8x16_add_sat(self.0, b.0))
-    }
-    #[inline(always)]
-    fn signed_sub(self, b: Self) -> Self {
-        Self(i8x16_sub_sat(self.0, b.0))
-    }
-    #[inline(always)]
-    fn and(self, b: Self) -> Self {
-        Self(v128_and(self.0, b.0))
-    }
-    #[inline(always)]
-    fn xor(self, b: Self) -> Self {
-        Self(v128_xor(self.0, b.0))
-    }
-    #[inline(always)]
-    fn eq(self, b: Self) -> Self {
-        Self(i8x16_eq(self.0, b.0))
-    }
-    #[inline(always)]
-    fn shr<const N: i32>(self) -> Self {
-        // Masked 16-bit shift avoids V8's widened byte-shift lowering (2 ops vs 6).
-        let mask = u8x16_splat((u16::from(u8::MAX) >> N) as u8);
-        Self(v128_and(u16x8_shr(self.0, N as u32), mask))
     }
     #[inline(always)]
     fn signed_shr<const N: i32>(self) -> Self {
