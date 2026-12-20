@@ -147,7 +147,7 @@ pub(crate) fn forward(
     if lossless || tx == TxSize::Tx4 {
         let input: [i32; 16] = std::array::from_fn(|i| i32::from(residual[i]));
         let coefficients = if lossless {
-            nc_dsp::reversible_wht4::forward(&input)
+            nc_dsp::txfm::reversible_wht4::forward(&input)
         } else {
             hybrid::forward(&input, ty)
         };
@@ -456,7 +456,7 @@ pub(crate) fn inverse(
         // back out (`UNIT_QUANT_SHIFT`). A lossless residual is a sample
         // difference, so a valid stream's fits 16 bits.
         let levels: [i32; 16] = std::array::from_fn(|i| i32::from(dequantized[i]) >> 2);
-        let wht = nc_dsp::reversible_wht4::inverse(&levels);
+        let wht = nc_dsp::txfm::reversible_wht4::inverse(&levels);
         for (value, &r) in residual[..16].iter_mut().zip(&wht) {
             *value = r as i16;
         }

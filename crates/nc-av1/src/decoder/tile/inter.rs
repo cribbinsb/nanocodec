@@ -26,9 +26,9 @@ use crate::warp_samples::{
 };
 use nc_common::decode::DecodeError;
 use nc_dsp::Pixel;
-use nc_dsp::av1_mc::filter::{Av1Filter, Av1Filters};
-use nc_dsp::av1_mc::mask::{AV1_WEDGE_SIZES, AV1_WEDGE_TYPES, Av1InterIntraMode};
-use nc_dsp::av1_mc::scale::Av1ScaleSizes;
+use nc_dsp::mc::av1::filter::{Av1Filter, Av1Filters};
+use nc_dsp::mc::av1::mask::{AV1_WEDGE_SIZES, AV1_WEDGE_TYPES, Av1InterIntraMode};
+use nc_dsp::mc::av1::scale::Av1ScaleSizes;
 
 /// Reference names (§6.10.24).
 const LAST_FRAME: i8 = 1;
@@ -814,7 +814,7 @@ impl<T: Pixel> FrameDecoder<'_, T> {
         r: &mut SymbolReader<'_>,
         block: BlockPos,
         modes: &InterModes,
-    ) -> nc_dsp::av1_mc::filter::Av1Filters {
+    ) -> nc_dsp::mc::av1::filter::Av1Filters {
         // Warped blocks need no filter (`av1_is_interp_needed`): locally
         // warped ones, and global ones whose every reference has a
         // non-translational model (libaom's `is_nontrans_global_motion`

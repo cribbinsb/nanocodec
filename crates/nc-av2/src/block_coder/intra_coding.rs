@@ -101,7 +101,7 @@ impl BlockCoder {
                 filter: None,
                 skip_mode: false,
                 reference: 0,
-                chroma_from_luma: matches!(coded_chroma, Mode::ChromaFromLuma(_)),
+                chroma_mode: coded_chroma,
             },
         );
         self.state.motion.commit_intra(x, y, size)

@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
 from nceval import tempdirs  # noqa: E402
 
 SIZES = [4, 8, 16, 32, 64]
-DSP_TABLE = tx.ROOT / 'crates/nc-dsp/src/av2_txfm/mod.rs'
+DSP_TABLE = tx.ROOT / 'crates/nc-dsp/src/txfm/av2/mod.rs'
 
 CASES = r'''
 static uint64_t hash_values(uint64_t hash,const int *v,int n) {

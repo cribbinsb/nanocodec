@@ -11,7 +11,7 @@ use core::arch::x86_64::{
 };
 
 use super::{Av2Segments, Chunk, Endpoints, Rows, Widths, checked_rows, filter, ramp_weights};
-use crate::lpf_bytes::{MaskWords, QuadBytes, Words, avx2::W};
+use crate::deblock::bytes::{MaskWords, QuadBytes, Words, avx2::W};
 
 struct PackedRows(Rows);
 

@@ -76,6 +76,7 @@ pub fn sequence_header(
         tcq,
         ccso,
         chroma_from_luma,
+        intra_tools,
     } = tools;
     let (coded_width, coded_height) = coded_size(width, height);
     sequence::SequenceHeader {
@@ -102,6 +103,7 @@ pub fn sequence_header(
         reference_lists,
         ccso,
         chroma_from_luma,
+        intra_tools,
         variants: sequence::Variants::OURS,
     }
 }
@@ -118,6 +120,8 @@ pub struct SequenceTools {
     pub ccso: bool,
     /// `enable_cfl_intra`.
     pub chroma_from_luma: bool,
+    /// `enable_intra_edge_filter` and `enable_ibp`.
+    pub intra_tools: sequence::IntraTools,
 }
 
 fn base_header(obu_type: u8) -> obu::Header {

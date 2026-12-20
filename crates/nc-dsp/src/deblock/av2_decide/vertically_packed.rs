@@ -7,7 +7,7 @@ use super::{
     AV2_DECIDE_SEGMENTS, AV2_MAX_RAMP, Av2Segments, Chunk, Columns, Ends, Q15_RAMP_FACTORS,
     Q15_RAMP_FACTORS_REVERSED, Widths, checked_columns, filter,
 };
-use crate::lpf_bytes::{LANES, MaskWords, avx2::W, avx512::B, gfni::Narrow};
+use crate::deblock::bytes::{LANES, MaskWords, avx2::W, avx512::B, gfni::Narrow};
 
 struct PackedColumns(Columns<B>);
 

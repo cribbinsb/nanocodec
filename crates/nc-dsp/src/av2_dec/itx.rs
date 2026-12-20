@@ -594,7 +594,7 @@ pub(super) fn inverse_transform_add_simd(
         if matches!(square, Av2TxSize::Tx32 | Av2TxSize::Tx64)
             && matches!(dsp.isa(), Isa::Avx2 | Isa::Avx512)
         {
-            crate::av2_txfm::avx2::inverse_add_large(dsp, square, coeffs, rows, &mut view);
+            crate::txfm::av2::avx2::inverse_add_large(dsp, square, coeffs, rows, &mut view);
             return true;
         }
         match square {
@@ -776,7 +776,7 @@ fn inverse_2d_add<T: Av2Pixel>(
     depth: BitDepth,
 ) {
     let area = size.coded_width() * size.coded_height();
-    crate::codec_txfm::generic::with_scratch::<_, _, { MAX_CODED * MAX_CODED }>(area, |scratch| {
+    crate::txfm::h26x::generic::with_scratch::<_, _, { MAX_CODED * MAX_CODED }>(area, |scratch| {
         inverse_2d_add_in(
             block,
             coeffs,

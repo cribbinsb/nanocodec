@@ -1,5 +1,5 @@
 //! Bit-exactness of AV1 loop restoration and super-resolution
-//! (`nc_dsp::av1_restoration`) against libaom v3.15.3.
+//! (`nc_dsp::restoration`) against libaom v3.15.3.
 //!
 //! `golden/restoration.txt` comes from a throwaway C harness (kept out of
 //! the repository) that ran libaom's `av1_loop_restoration_save_boundary_lines`,
@@ -11,7 +11,7 @@
 
 use nc_checkasm::rng::{Rng, plane_fnv1a};
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::av1_restoration::{
+use nc_dsp::restoration::{
     Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1SgrProj, Av1StripeBoundaries, Av1Superres,
     Av1Wiener, av1_lr_unit_count,
 };

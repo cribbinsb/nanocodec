@@ -15,7 +15,7 @@
 
 use nc_common::detmath::DetMath;
 use nc_common::{BitWriter, Picture, SourceFetch};
-use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints, av1_grain_template_rms};
+use nc_dsp::film_grain::{Av1FilmGrainParams, Av1ScalingPoints, av1_grain_template_rms};
 use nc_encoder::grain::{BIN_WIDTH, INTENSITY_BINS, MeasureSettings, NoiseModel, NoiseStats};
 use nc_encoder::{Codec, ConfigError, ParamOverrides};
 

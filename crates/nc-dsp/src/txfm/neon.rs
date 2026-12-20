@@ -114,7 +114,7 @@ unsafe fn forward_4_raster(residual: &[i16], stride: usize, out: &mut [i16]) {
 }
 
 /// Quantiser storage loaded and stored as two four-lane 32-bit halves
-/// (shared with the HEVC dequantiser, `codec_txfm::neon`).
+/// (shared with the HEVC dequantiser, `txfm::h26x::neon`).
 pub(crate) trait Lanes: QuantStorage {
     /// Eight values at `src`, sign-extended to 32 bits.
     ///

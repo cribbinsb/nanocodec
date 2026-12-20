@@ -829,6 +829,52 @@ fn cfl_streams_decode_on_the_subset_path() {
     }
 }
 
+/// Streams with the implicit intra tools (`av2.intra_edge_filter`,
+/// `av2.ibp`, each alone and together) decode on the subset path to the
+/// encoder's reconstruction: its predictions through the decoder's kernels
+/// (`crate::intra_tools`) see the same edges, smooth neighbours and limits.
+/// Diagonal stripes and flat patches make directional, DC and smooth modes
+/// all win somewhere; cropped sizes cover the picture limits.
+#[test]
+fn intra_tool_streams_decode_on_the_subset_path() {
+    for (edge_filter, ibp) in [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        for (width, height, quantizer) in [(128, 96, 120), (66, 34, 180)] {
+            let mut config = config();
+            config.width = width;
+            config.height = height;
+            config.quantizer = quantizer;
+            config.params.set("av2.intra_edge_filter", edge_filter);
+            config.params.set("av2.ibp", ibp);
+            let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+            let mut decoder = crate::Decoder::default();
+            let mut source = Picture::new(width, height, 0).unwrap();
+            for frame in 0..3 {
+                for (index, plane) in PlaneIndex::ALL.into_iter().enumerate() {
+                    let mut view = source.plane_mut(plane).view_mut();
+                    for y in 0..view.height() {
+                        for (x, p) in view.row_mut(y).iter_mut().enumerate() {
+                            let stripe = (x * 3 + y * 2 + frame * 5 + index * 7) % 23;
+                            let flat = (x / 16 + y / 16) % 3 == 0;
+                            *p = if flat {
+                                90 + (x / 4) as u8
+                            } else {
+                                40 + 8 * stripe as u8
+                            };
+                        }
+                    }
+                }
+                let packet = encoder.encode(&source);
+                let decoded = bytes(decoder.decode_ref(&packet.data).unwrap());
+                let label = format!(
+                    "edge {edge_filter} ibp {ibp} {width}x{height} q={quantizer} frame={frame}"
+                );
+                assert!(decoder.used_subset(), "{label} fell back to general path");
+                assert_eq!(decoded, bytes(encoder.reconstruction()), "{label}");
+            }
+        }
+    }
+}
+
 #[test]
 fn rejects_unknown_params() {
     let mut config = config();

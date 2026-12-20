@@ -9,7 +9,7 @@
 //! neighbours, so both call this one implementation; each supplies its own
 //! mode-info grid through [`WarpCell`] and a cell lookup.
 
-use nc_dsp::av1_mc::warp::{Av1Shear, Av1WarpSample, av1_setup_shear, av1_warp_estimation};
+use nc_dsp::mc::av1::warp::{Av1Shear, Av1WarpSample, av1_setup_shear, av1_warp_estimation};
 
 use crate::modeinfo::Av1Mv;
 

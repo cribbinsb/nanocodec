@@ -51,7 +51,7 @@ use nc_common::decode::{BitReader, DecodeError};
 use nc_common::stream_stats::StreamStats;
 use nc_common::{BitDepth, Picture, PictureRecycler, ShownPicture};
 use nc_dsp::Pixel;
-use nc_dsp::av1_restoration::Av1LrScratch;
+use nc_dsp::restoration::Av1LrScratch;
 use sequence::Sequence;
 use std::rc::Rc;
 

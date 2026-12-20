@@ -51,6 +51,7 @@ pub use general::decoder::temporal_unit_layer;
 pub use general::instance::Decoder;
 mod intra_edges;
 pub mod intra_modes;
+mod intra_tools;
 pub mod motion;
 pub mod mv_refs;
 pub mod prediction;

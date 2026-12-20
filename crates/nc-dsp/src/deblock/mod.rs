@@ -1,3 +1,7 @@
+//! Deblocking, one family: the shared edge kernels below, plus `bytes` (packed
+//! byte lanes for the VP9 / AV1 / H.264 filters), `vp9` (VP9's scalar edge
+//! filters), `vp9_packed` (VP9's packed-byte schedule) and `vvc` (H.266).
+//!
 //! Deblocking edges: H.264 (§8.7.2.3, §8.7.2.4) filters one luma edge (16
 //! lines) or one 4:2:0 chroma edge (8 lines) of a macroblock, HEVC (§8.7.2.5)
 //! 8 luma lines (two 4-line segments) or 4..8 chroma lines of an edge on the
@@ -50,6 +54,13 @@ pub(crate) mod av2_decide;
 pub(crate) mod av2_ramp;
 #[allow(unsafe_code)]
 pub(crate) mod batch;
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "wasm32"
+))]
+#[allow(unsafe_code)]
+pub(crate) mod bytes;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
 #[cfg(any(
@@ -89,8 +100,12 @@ pub(crate) mod scalar;
 pub(crate) mod short_luma;
 #[allow(unsafe_code)]
 mod short_runs;
+pub(crate) mod vp9;
 #[allow(unsafe_code)]
 pub(crate) mod vp9_high;
+#[allow(unsafe_code)]
+pub(crate) mod vp9_packed;
+pub(crate) mod vvc;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]

@@ -1,7 +1,7 @@
 //! Shared grouped eight-line tile IO for AV1 and VP9 filtering.
 #![allow(clippy::inline_always)] // Tile IO must retain its caller's ISA features.
 use super::av1_packed::Tile;
-use crate::lpf_bytes::{GroupedBytes, LANES};
+use crate::deblock::bytes::{GroupedBytes, LANES};
 
 pub(crate) struct GroupedTile<B>(core::marker::PhantomData<B>);
 impl<B: GroupedBytes> Tile<B> for GroupedTile<B> {

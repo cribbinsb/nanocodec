@@ -333,7 +333,7 @@ pub(super) fn quantizer_matrix(
     } else {
         levels[1]
     };
-    nc_dsp::quantizer_matrix::matrix(
+    nc_dsp::txfm::quantizer_matrix::matrix(
         level,
         plane != PlaneIndex::Y,
         (tx.width_log2() - 2, tx.height_log2() - 2),

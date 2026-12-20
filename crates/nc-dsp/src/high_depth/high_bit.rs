@@ -4,15 +4,15 @@
 use super::{DepthKernels, Pixel, check_window, family, width_class};
 use crate::VvcGeometric;
 use crate::block::BlockSize;
-use crate::codec_txfm::HevcTransform;
 use crate::deblock::HEVC_LINES;
 use crate::dispatch::{
     check_covers, check_covers_i16, check_sub_blocks, hevc_edge_at, sao_offsets, sao_rect,
 };
-use crate::hevc_intra::PlanarEdges;
-use crate::hevc_weight::HevcWeights;
+use crate::intra::hevc::PlanarEdges;
+use crate::mc::hevc_weight::HevcWeights;
 use crate::mc::{Filter, SubBlockMotion, VvcRprFilter, VvcScaledBlock};
 use crate::sao::Rect;
+use crate::txfm::h26x::HevcTransform;
 use nc_common::{PlaneView, PlaneViewMut};
 
 impl Pixel for u16 {
@@ -181,7 +181,7 @@ impl Pixel for u16 {
             "prediction shorter than the block"
         );
         assert!(
-            (1..=crate::hevc_weight::MAX_SHIFT).contains(&weights.shift),
+            (1..=crate::mc::hevc_weight::MAX_SHIFT).contains(&weights.shift),
             "weighted prediction shift out of range"
         );
         let stride = dst.stride();
@@ -236,11 +236,11 @@ impl Pixel for u16 {
         phases: (usize, usize),
         out: &mut [i16],
     ) {
-        crate::vvc_dmvr::check_bilinear(size, input, phases, out);
+        crate::mc::vvc::dmvr::check_bilinear(size, input, phases, out);
         // The SIMD tiers filter both directions; above 10 bits a whole-sample
         // column phase must take one vertical pass (the scalar reference).
-        if kernels.depth.bits() > crate::vvc_dmvr::MAX_TWO_PASS_BITS {
-            crate::vvc_dmvr::bilinear_at(size, input, phases, out, kernels.depth);
+        if kernels.depth.bits() > crate::mc::vvc::dmvr::MAX_TWO_PASS_BITS {
+            crate::mc::vvc::dmvr::bilinear_at(size, input, phases, out, kernels.depth);
             return;
         }
         // SAFETY: window, phases and output checked; the table matches a
@@ -254,7 +254,7 @@ impl Pixel for u16 {
         inputs: [&[i16]; 2],
         out: &mut [u16],
     ) {
-        crate::vvc_bdof::check(size, inputs, out.len());
+        crate::mc::vvc::bdof::check(size, inputs, out.len());
         // SAFETY: dimensions and buffers checked; the table matches a
         // supported ISA.
         unsafe { (kernels.dsp.high.vvc_bdof)(size, inputs, out, kernels.depth) }
@@ -267,7 +267,7 @@ impl Pixel for u16 {
         interior: &[i16],
         out: &mut [i16],
     ) {
-        crate::vvc_bdof::check_pad(size, window, interior, out);
+        crate::mc::vvc::bdof::check_pad(size, window, interior, out);
         // SAFETY: dimensions and buffers checked; the table matches a
         // supported ISA.
         unsafe { (kernels.dsp.high.vvc_bdof_pad)(size, window, interior, out, kernels.depth) }
@@ -319,7 +319,7 @@ impl Pixel for u16 {
         angle: i32,
         out: &mut [u16],
     ) {
-        use crate::hevc_intra::MAX_ANGLE;
+        use crate::intra::hevc::MAX_ANGLE;
         assert!(matches!(n, 4 | 8 | 16 | 32), "HEVC intra side {n}");
         assert!(
             (-MAX_ANGLE..=MAX_ANGLE).contains(&angle),
@@ -327,8 +327,8 @@ impl Pixel for u16 {
         );
         assert_eq!(refs.len(), 3 * n + 1, "HEVC main reference length");
         let out = &mut out[..n * n];
-        if kernels.depth.bits() > crate::hevc_intra::HIGH_SIMD_MAX_BITS {
-            crate::hevc_intra::reference::angular::<u16>(refs, n, angle, out);
+        if kernels.depth.bits() > crate::intra::hevc::HIGH_SIMD_MAX_BITS {
+            crate::intra::hevc::reference::angular::<u16>(refs, n, angle, out);
             return;
         }
         // SAFETY: checked sizes; the table matches a supported ISA.
@@ -348,8 +348,8 @@ impl Pixel for u16 {
             ..*edges
         };
         let out = &mut out[..n * n];
-        if kernels.depth.bits() > crate::hevc_intra::HIGH_SIMD_MAX_BITS {
-            crate::hevc_intra::reference::planar::<u16>(&edges, n, out);
+        if kernels.depth.bits() > crate::intra::hevc::HIGH_SIMD_MAX_BITS {
+            crate::intra::hevc::reference::planar::<u16>(&edges, n, out);
             return;
         }
         // SAFETY: as for `hevc_intra_angular`.

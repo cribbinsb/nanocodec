@@ -5,7 +5,7 @@
 //! without GFNI retain the AVX2 table; neither codec's arithmetic is duplicated.
 use super::av1::Av1EdgeFilter;
 use super::av1_tile::GroupedTile;
-use crate::lpf_bytes::{avx512, gfni};
+use crate::deblock::bytes::{avx512, gfni};
 
 pub(crate) fn install(table: &mut super::DeblockFns, granite: bool) {
     table.av1_edge = if granite { av1_edge_granite } else { av1_edge };

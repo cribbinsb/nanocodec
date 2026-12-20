@@ -148,7 +148,7 @@ impl Av1Backend {
         &mut self,
         block: &Block,
         source: &Source<'_>,
-        edges: &nc_dsp::intra_prediction::av1_block::BlockEdges,
+        edges: &nc_dsp::intra::shared::av1_block::BlockEdges,
         luma: LumaIntra,
     ) -> f32 {
         let (width, height) = (block.width(), block.height());

@@ -3,7 +3,6 @@
 use nc_common::PlaneViewMut;
 
 use super::{RectTxSize, TxClass, first_pass_rows};
-use crate::av2_txfm::generic;
 use crate::simd::I32Lanes;
 #[cfg(target_arch = "x86_64")]
 use crate::simd::avx2::{I32x4, I32x8 as Wide};
@@ -11,6 +10,7 @@ use crate::simd::avx2::{I32x4, I32x8 as Wide};
 use crate::simd::neon::I32x4;
 #[cfg(target_arch = "wasm32")]
 use crate::simd::simd128::I32x4;
+use crate::txfm::av2::generic;
 use crate::{BlockSize, Dsp, Isa};
 
 #[cfg(not(target_arch = "x86_64"))]

@@ -181,7 +181,7 @@ impl BlockCoder {
                 filter: Some(block.filter),
                 skip_mode: matches!(block.signal, Signal::Skip { .. }),
                 reference: block.reference,
-                chroma_from_luma: false,
+                chroma_mode: Mode::Dc,
             },
         );
         self.state.motion.commit_motion(x, y, size, block.motion())

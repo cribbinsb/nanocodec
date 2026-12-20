@@ -3,9 +3,9 @@
 //! scaling; the arithmetic is nc-dsp's `av1_scale_position`).
 use crate::modeinfo::Av1Mv;
 use nc_common::decode::DecodeError;
-use nc_dsp::av1_mc::convolve::Av1McAxis;
-use nc_dsp::av1_mc::filter::AV1_FILTER_BEFORE;
-use nc_dsp::av1_mc::scale::{Av1ScaleSizes, av1_scale_position};
+use nc_dsp::mc::av1::convolve::Av1McAxis;
+use nc_dsp::mc::av1::filter::AV1_FILTER_BEFORE;
+use nc_dsp::mc::av1::scale::{Av1ScaleSizes, av1_scale_position};
 
 /// `REF_SCALE_SHIFT`: scale factors are in 1/16384; one is no scaling.
 const REF_SCALE_SHIFT: u32 = 14;

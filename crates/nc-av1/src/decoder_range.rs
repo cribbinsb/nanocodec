@@ -18,7 +18,7 @@
 //! symbol.
 use crate::cdf::{ResetCounters, adaptation_rate, advance_counter};
 use nc_common::decode::DecodeError;
-use nc_dsp::av1_symbol::{av1_adapt_cdf, av1_decode_symbol_step};
+use nc_dsp::entropy::av1_symbol::{av1_adapt_cdf, av1_decode_symbol_step};
 
 /// Bits dropped from a probability before the interval split
 /// (`EC_PROB_SHIFT`).

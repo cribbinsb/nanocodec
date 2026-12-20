@@ -291,12 +291,12 @@ impl Mode {
     }
 }
 
-impl From<nc_dsp::intra_prediction::IntraMode> for Mode {
+impl From<nc_dsp::intra::shared::IntraMode> for Mode {
     /// The engine's shared intra modes; vertical and horizontal are the
     /// zero-delta directional modes.
     /// The oblique AV1 directions map to AV2's zero-delta ones likewise.
-    fn from(mode: nc_dsp::intra_prediction::IntraMode) -> Self {
-        use nc_dsp::intra_prediction::IntraMode as Shared;
+    fn from(mode: nc_dsp::intra::shared::IntraMode) -> Self {
+        use nc_dsp::intra::shared::IntraMode as Shared;
         match mode {
             Shared::Dc => Self::Dc,
             Shared::Vertical => Self::VERTICAL,

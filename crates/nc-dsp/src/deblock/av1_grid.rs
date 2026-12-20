@@ -105,7 +105,7 @@ pub(crate) fn scalar(plane: &mut [u8], grid: &Grid<'_>) {
 ))]
 #[allow(clippy::inline_always)]
 #[inline(always)]
-unsafe fn packed<B: crate::lpf_bytes::Bytes>(plane: &mut [u8], grid: &Grid<'_>) {
+unsafe fn packed<B: crate::deblock::bytes::Bytes>(plane: &mut [u8], grid: &Grid<'_>) {
     // SAFETY: caller validates the grid and enables B's ISA.
     unsafe {
         packed_with(plane, grid, super::av1_packed::filter_edge::<B>);
@@ -180,18 +180,18 @@ unsafe fn packed_with(plane: &mut [u8], grid: &Grid<'_>, kernel: super::Av1EdgeF
 #[target_feature(enable = "avx2")]
 pub(crate) unsafe fn avx2(plane: &mut [u8], grid: &Grid<'_>) {
     // SAFETY: validated grid; AVX2 is enabled here.
-    unsafe { packed::<crate::lpf_bytes::avx2::B>(plane, grid) }
+    unsafe { packed::<crate::deblock::bytes::avx2::B>(plane, grid) }
 }
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn neon(plane: &mut [u8], grid: &Grid<'_>) {
     // SAFETY: validated grid; NEON is enabled here.
-    unsafe { packed::<crate::lpf_bytes::neon::B>(plane, grid) }
+    unsafe { packed::<crate::deblock::bytes::neon::B>(plane, grid) }
 }
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub(crate) unsafe fn simd128(plane: &mut [u8], grid: &Grid<'_>) {
     // SAFETY: validated grid; SIMD128 is enabled by the build.
-    unsafe { packed::<crate::lpf_bytes::simd128::B>(plane, grid) }
+    unsafe { packed::<crate::deblock::bytes::simd128::B>(plane, grid) }
 }
 
 #[cfg(target_arch = "x86_64")]

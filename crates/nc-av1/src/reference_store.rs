@@ -21,7 +21,7 @@
 use std::rc::Rc;
 
 use nc_common::{Picture, Plane, PlaneIndex};
-use nc_dsp::av1_mc::scale::Av1ScaleSizes;
+use nc_dsp::mc::av1::scale::Av1ScaleSizes;
 
 /// A reference slot's normative picture and its size: `RefUpscaledWidth`
 /// and `RefFrameHeight` (§7.20), which may be smaller than the picture

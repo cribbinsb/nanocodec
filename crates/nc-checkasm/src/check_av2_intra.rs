@@ -3,7 +3,7 @@
 //! side and angle on random edges.
 
 use nc_dsp::Dsp;
-use nc_dsp::intra_prediction::av2::{AV2_INTRA_MAX_SIDE, Av2IntraEdges, Av2Predictor};
+use nc_dsp::intra::shared::av2::{AV2_INTRA_MAX_SIDE, Av2IntraEdges, Av2Predictor};
 
 use crate::check::CheckReport;
 use crate::check_codec::record;

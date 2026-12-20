@@ -28,9 +28,9 @@ use nc_common::BitDepth;
 use super::av1_high::{
     abs_diff, le_mask, load_h, load_v_tile, narrow_lanes_at, smooth_lanes, store_h, store_v_tile,
 };
+use crate::deblock::vp9::{filter_lines_at, vp9_filter_edge_at};
 use crate::high_depth::Vp9Filter16Fn;
 use crate::simd::{I16FilterLanes, I16x8Shuffles, I16x8Tiles};
-use crate::vp9_deblock::{filter_lines_at, vp9_filter_edge_at};
 use crate::{Isa, Vp9FilterLimits, Vp9FilterWidth};
 
 const TILE: usize = 8;

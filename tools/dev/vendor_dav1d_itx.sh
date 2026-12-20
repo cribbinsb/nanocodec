@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate crates/nc-dsp/src/av1_inverse/dav1d_itx_neon.s, the vendored
+# Regenerate crates/nc-dsp/src/txfm/av1_inverse/dav1d_itx_neon.s, the vendored
 # dav1d 1.5.4 arm64 8-bit inverse transforms (src/arm/64/itx.S), from the
 # pinned dav1d source. No hand edits: the file is dav1d's assembly with its C
 # preprocessor directives resolved (gcc -E), so Rust's `global_asm!` can take
@@ -14,7 +14,7 @@ set -euo pipefail
 
 src=${1:-$HOME/nanocodec-data/anchors/x86_64/src/dav1d-1.5.4}
 root=$(cd "$(dirname "$0")/../.." && pwd)
-dir=$root/crates/nc-dsp/src/av1_inverse
+dir=$root/crates/nc-dsp/src/txfm/av1_inverse
 
 # dav1d 1.5.4 (tag 1.5.4, 54706fc) file hashes.
 check() {

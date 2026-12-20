@@ -19,11 +19,13 @@ use crate::deblock::{BlockEdges, DeblockParams};
 use crate::delta_q::SuperblockQindex;
 use crate::entropy::Writer;
 use crate::interp_filter::{FilterSymbols, FrameFilter};
+use crate::intra_edges::IntraPredictor;
 use crate::intra_modes::{self, Mode};
 use crate::mv_refs::{self, BlockMotion, Candidates, InterMode, ListConfig};
 use crate::partition::PartitionWriter;
 use crate::pre_tx_skip::PreTxSkip;
 use crate::prediction::InterpFilter;
+use crate::sequence::IntraTools;
 use crate::transform::{PlaneQindex, QuantDeltas};
 use crate::tx_partition::Layout;
 use crate::tx_type::{TxSetMode, TxType};
@@ -31,7 +33,6 @@ use crate::{ccso_search, coeff, transform};
 use leaf_choices::LeafChoiceSlots;
 use nc_common::decode::Result;
 use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{DebugRng, FlatGate, IntraModeSet};
@@ -281,6 +282,8 @@ pub(crate) struct CoderOptions {
     /// The sequence enables CCSO: lossy frames code unit flags, chosen with
     /// the frame's filters after CDEF.
     pub ccso: bool,
+    /// The sequence's implicit intra tools (edge filter, IBP).
+    pub intra_tools: IntraTools,
     /// The frame's reduced transform set.
     pub tx_set: TxSetMode,
     /// How the frame codes lossy luma levels: hidden DC parities
@@ -628,8 +631,9 @@ pub(crate) struct BlockCoder {
     cfl_kept: Box<[[u8; cfl::MAX_SIDE * cfl::MAX_SIDE]; 2]>,
     /// One intra mode candidate's prediction, reused across candidates.
     mode_trial: Vec<u8>,
-    /// Intra edge arrays, reused across predictions.
-    edges: Av2IntraEdges,
+    /// Intra edge arrays and the sequence's intra tools, reused across
+    /// predictions.
+    edges: IntraPredictor,
     tx_reconstruction: Vec<u8>,
     /// The final decision stage's last intra screen: the winner's luma
     /// prediction and the block it predicts.
@@ -771,7 +775,7 @@ impl BlockCoder {
             cfl_block: CflBlock::new(),
             cfl_kept: Box::new([[0; cfl::MAX_SIDE * cfl::MAX_SIDE]; 2]),
             mode_trial: vec![0; MAX_PLANE_AREA],
-            edges: Av2IntraEdges::new(),
+            edges: IntraPredictor::new(options.intra_tools),
             tx_reconstruction: vec![0; MAX_PLANE_AREA],
             final_intra: nc_encoder::IntraScreen::default(),
             rank_levels: Vec::new(),

@@ -57,7 +57,7 @@ pub(super) struct RestorationState {
     /// The frame's restoration, when any plane uses it.
     pub(super) chosen: Option<FrameRestoration>,
     /// The filter's working buffers, kept across frames.
-    pub(super) scratch: nc_dsp::av1_restoration::Av1LrScratch,
+    pub(super) scratch: nc_dsp::restoration::Av1LrScratch,
 }
 
 /// The CDEF choices made once per frame (`Av1Backend::cdef_frame_choice`).
@@ -359,7 +359,7 @@ impl Av1Backend {
         &mut self,
         source: &mut SourceFetch<'_>,
         recon: &mut Picture,
-        boundaries: &[nc_dsp::av1_restoration::Av1StripeBoundaries; 3],
+        boundaries: &[nc_dsp::restoration::Av1StripeBoundaries; 3],
     ) {
         let settings = SearchSettings {
             luma_reach: (self.frame_params().restoration_luma_taps.round() as usize)

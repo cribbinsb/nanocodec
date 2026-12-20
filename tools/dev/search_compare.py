@@ -50,8 +50,8 @@ BOX_STORE = Path.home() / "nanocodec-data/work/pool-ab/clips-150"
 SB = 64
 #: `sb/search_compare` columns (nc_encoder::labels::search_compare).
 (STAGE, CODED, PX, PY, HX, HY, SAD64_P, SAD64_H, COST64_P, COST64_H, SAD16_P, SAD16_H,
- COST16_P, COST16_H, FULL_P, FULL_H, COARSE_P, COARSE_H, SAME16, PBETTER16, HBETTER16,
- AUDIT) = range(22)
+ COST16_P, COST16_H, FULL_P, FULL_H, COARSE_P, COARSE_H, SAME16, PBETTER16,
+ HBETTER16) = range(21)
 STAGES = ("free", "descent", "walk", "widened")
 
 
@@ -134,8 +134,7 @@ def summary(c: np.ndarray) -> dict:
     cost_ok = c[:, COST64_P] <= c[:, COST64_H]
     worse = ~cost_ok
     rel = (c[worse, COST64_P] - c[worse, COST64_H]) / np.maximum(c[worse, COST64_H], 1)
-    blocks = c[:, SAME16:AUDIT].sum(axis=0)
-    audited = c[:, AUDIT] >= 0
+    blocks = c[:, SAME16:HBETTER16 + 1].sum(axis=0)
     cost16 = c[:, COST16_P].sum() / max(c[:, COST16_H].sum(), 1) - 1
     return {
         "n": n, "same": same.mean(), "sad_ok": sad_ok.mean(), "cost_ok": cost_ok.mean(),
@@ -145,21 +144,18 @@ def summary(c: np.ndarray) -> dict:
         "full": (c[:, FULL_P].mean(), c[:, FULL_H].mean()),
         "coarse": (c[:, COARSE_P].mean(), c[:, COARSE_H].mean()),
         "stages": [float((c[:, STAGE] == s).mean()) for s in range(len(STAGES))],
-        "audited": audited.mean(),
-        "audit_won": float((c[audited, AUDIT] == 1).mean()) if audited.any() else 0.0,
     }
 
 
 def line(label: str, s: dict) -> str:
     if s["n"] == 0:
-        return f"| {label} | 0 |" + " |" * 10
+        return f"| {label} | 0 |" + " |" * 9
     stages = " / ".join(f"{100 * v:.0f}" for v in s["stages"])
     return (f"| {label} | {s['n']} | {100 * s['same']:.1f} | {100 * s['sad_ok']:.1f} | "
             f"{100 * s['cost_ok']:.1f} | {100 * s['worse_rel']:+.1f} | "
             f"{100 * s['b16_ok']:.1f} | {100 * s['cost16']:+.2f} | "
             f"{s['full'][0]:.1f} / {s['full'][1]:.1f} | "
-            f"{s['coarse'][0]:.0f} / {s['coarse'][1]:.0f} | {stages} | "
-            f"{100 * s['audited']:.1f} / {100 * s['audit_won']:.1f} |")
+            f"{s['coarse'][0]:.0f} / {s['coarse'][1]:.0f} | {stages} |")
 
 
 def report(a) -> None:
@@ -172,8 +168,8 @@ def report(a) -> None:
     print("| group | SBs | same 64x64 vector % | SAD same or better % | SAD+bits same or "
           "better % | mean excess when worse | 16x16 same or better (SAD+bits) % | 16x16 "
           "cost sum vs hier. | full-pel positions P / H | coarse positions P / H | stage "
-          "free / descent / walk / widened % | audited / hierarchical won % |")
-    print("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|---|")
+          "free / descent / walk / widened % |")
+    print("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|")
     groups: dict[str, list[np.ndarray]] = defaultdict(list)
     for r in records:
         c = r["compare"]

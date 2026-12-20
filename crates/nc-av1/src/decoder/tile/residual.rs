@@ -15,7 +15,7 @@ use crate::decoder_range::SymbolReader;
 use crate::tx_type::intra_mode_tx_type;
 use nc_common::decode::DecodeError;
 use nc_common::{PlaneIndex, PlaneViewMut};
-use nc_dsp::intra_prediction::av1_block::{EdgeAvail, EdgeFilterCtx};
+use nc_dsp::intra::shared::av1_block::{EdgeAvail, EdgeFilterCtx};
 use nc_dsp::{Av1Coefficient, Av1TxType, DepthKernels, Pixel};
 
 /// 4x4 units per 64x64 chunk, which large blocks code one at a time.
@@ -340,7 +340,7 @@ impl<T: Pixel> FrameDecoder<'_, T> {
     fn quantizer_matrix(&self, plane: usize, tx: TxSize) -> Option<&'static [u8]> {
         let levels = self.header.qm.filter(|_| !self.block_lossless)?;
         let units = |side_log2: u8| side_log2 - TX_4X4_SIDE_LOG2;
-        nc_dsp::quantizer_matrix::matrix(
+        nc_dsp::txfm::quantizer_matrix::matrix(
             levels[plane],
             plane > 0,
             (units(tx.width_log2()), units(tx.height_log2())),

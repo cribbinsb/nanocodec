@@ -1,10 +1,17 @@
-//! Motion-compensated prediction kernels for the three codecs, all 8-bit,
+//! Motion compensation, one family. This module holds the kernels the codecs
+//! share; the codec-specific tools are its children, each saying why it is not
+//! shared: [`av1`] (AV1 inter prediction: dual filters, masks, warp, scaling),
+//! `vp9` (VP9's 8-tap kernels and scaled references), `vvc` (H.266 BDOF, DMVR,
+//! PROF and geometric masks), `hevc_weight` (HEVC weighted prediction) and
+//! `edge` (reference edge emulation).
+//!
+//! The shared kernels: motion-compensated prediction, all 8-bit,
 //! single-reference ("uni-prediction", default weights), plus AV1's
-//! equal-weight compound prediction ([`CompoundFns`]).
+//! equal-weight compound prediction (`CompoundFns`).
 //!
 //! **AV1** (AV1 §7.11.3.4; libaom `av1_convolve_2d_sr_c` for 8-bit,
 //! non-compound): the regular `EIGHTTAP`, `EIGHTTAP_SMOOTH` or
-//! `EIGHTTAP_SHARP` filter ([`Av1Family`]), or a 4-tap variant in a
+//! `EIGHTTAP_SHARP` filter (`Av1Family`), or a 4-tap variant in a
 //! direction whose block edge is at most 4 samples (the spec's `filterIdx`
 //! 4 and 5 rule, applied to width and height separately: regular and sharp
 //! take the 4-tap regular filter, smooth its own 4-tap smooth filter). The horizontal pass rounds by `InterRound0 = 3`, the
@@ -27,7 +34,7 @@
 //!
 //! **H.266** (H.266 §8.5.6.3): the same arithmetic over its own tables:
 //! 8-tap luma at sixteenth-sample positions, the 6-tap luma of 4x4 affine
-//! sub-blocks, and 4-tap chroma at 1/32-sample positions ([`SeparableTaps`];
+//! sub-blocks, and 4-tap chroma at 1/32-sample positions (`SeparableTaps`;
 //! taps from `VVdeC` `InterpolationFilter`, BSD-3-Clause-Clear).
 //!
 //! **H.264** (H.264 §8.4.2.2): luma half-sample samples `b`, `h` from the
@@ -56,8 +63,11 @@
 //! Filter taps: libaom `av1/common/filter.h` (BSD-2-Clause, Alliance for Open
 //! Media; see `THIRD_PARTY.md`).
 
+pub mod av1;
+pub(crate) mod edge;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
+pub(crate) mod hevc_weight;
 pub(crate) mod precision;
 #[cfg(any(
     target_arch = "x86_64",
@@ -80,6 +90,8 @@ pub(crate) mod separable_u16_simd;
 pub(crate) use rpr::high_simd as rpr_simd;
 pub use rpr::{VVC_RPR_POSITION_BITS, VvcRprFilter, VvcScaledBlock, vvc_predict_scaled};
 pub(crate) mod scalar;
+pub(crate) mod vp9;
+pub(crate) mod vvc;
 
 #[cfg(any(
     target_arch = "x86_64",
@@ -797,7 +809,7 @@ pub(crate) struct McFns {
     pub vvc_luma: [ConvolveFn; 5],
     pub vvc_affine_luma: [ConvolveFn; 5],
     pub vvc_chroma: [ConvolveFn; 5],
-    /// VP9 regular, smooth and sharp (`crate::vp9_mc_simd::families`).
+    /// VP9 regular, smooth and sharp (`crate::mc::vp9::simd::families`).
     pub vp9: [[ConvolveFn; 5]; 3],
     /// H.264 kernels resolved per block shape and sub-sample phase, where
     /// the ISA has them; otherwise every phase uses the width kernel.

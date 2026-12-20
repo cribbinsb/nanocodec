@@ -17,7 +17,7 @@
 
 use nc_common::PlaneView;
 use nc_common::detmath::DetMath;
-use nc_dsp::intra_prediction::IntraMode;
+use nc_dsp::intra::shared::IntraMode;
 
 /// The intra modes a block's search costs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

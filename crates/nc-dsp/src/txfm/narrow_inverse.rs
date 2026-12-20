@@ -43,12 +43,12 @@ use super::inverse_lanes::InverseLanes;
 #[cfg(test)]
 use super::inverse_lanes::NARROW_INVERSE_L1_LIMIT;
 use super::{COSPI_12, dct};
-use crate::av1_inverse::generic::{
+use crate::simd::I32Lanes;
+use crate::txfm::av1_inverse::generic::{
     PRESCALE_I32_CAP, StageBounds, as_range_clamped, as_range_clamped_mut, clamp_bits,
 };
-use crate::av1_inverse::one_d::{iadst8, iadst16, identity};
-use crate::av1_inverse::{Av1TxSize, Kernel1d};
-use crate::simd::I32Lanes;
+use crate::txfm::av1_inverse::one_d::{iadst8, iadst16, identity};
+use crate::txfm::av1_inverse::{Av1TxSize, Kernel1d};
 
 /// Side of the transposed tiles: eight 16-bit lanes (one 128-bit register,
 /// or each 128-bit half of a 256-bit one).

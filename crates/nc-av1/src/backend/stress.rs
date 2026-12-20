@@ -22,7 +22,7 @@
 //! Real encodes never construct [`RandomSyntax`].
 
 use nc_common::{Picture, PlaneIndex, Source};
-use nc_dsp::av1_mc::filter::Av1Filter;
+use nc_dsp::mc::av1::filter::Av1Filter;
 use nc_encoder::{Block, DebugRng};
 
 use super::mode_syntax::CompoundInterMode;

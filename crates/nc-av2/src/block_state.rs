@@ -50,9 +50,10 @@ pub(crate) struct BlockInfo {
     /// block's is rank 0 for both vectors); 0 for intra blocks, which
     /// `is_inter` excludes wherever references are compared.
     pub reference: u8,
-    /// An intra block's chroma is predicted from luma (AVM `uv_mode ==
-    /// UV_CFL_PRED`, the chroma-from-luma flag's context).
-    pub chroma_from_luma: bool,
+    /// Intra chroma mode; inter blocks read as DC (AVM `uv_mode`: the
+    /// chroma-from-luma flag's context and the chroma edge filter's smooth
+    /// neighbours).
+    pub chroma_mode: Mode,
 }
 
 /// A block's position and side, the key of a memoised neighbour lookup.
@@ -316,9 +317,36 @@ impl BlockState {
     /// many of the blocks above and to the left predict their chroma from
     /// luma (AVM `get_cfl_ctx`; outside the picture counts as not).
     pub fn cfl_context(&self, x: usize, y: usize) -> usize {
-        let cfl = |info: Option<BlockInfo>| usize::from(info.is_some_and(|i| i.chroma_from_luma));
+        let cfl = |info: Option<BlockInfo>| {
+            usize::from(info.is_some_and(|i| matches!(i.chroma_mode, Mode::ChromaFromLuma(_))))
+        };
         cfl(self.info_at(x as isize, y as isize - 1))
             + cfl(self.info_at(x as isize - 1, y as isize))
+    }
+
+    /// Whether the blocks above and to the left of the block at `(x, y)`
+    /// predict `plane` with a smooth mode (dav2d `sm_flag`, AVM
+    /// `get_intra_edge_filter_type`: the luma mode of an intra block, the
+    /// chroma mode for chroma; outside the picture and inter blocks are
+    /// not), for the intra edge filter's strength.
+    pub fn smooth_neighbours(&self, (x, y): (usize, usize), plane: usize) -> (bool, bool) {
+        let smooth = |info: Option<BlockInfo>| {
+            info.is_some_and(|i| {
+                let mode = if plane == 0 {
+                    i.luma_mode
+                } else {
+                    i.chroma_mode
+                };
+                matches!(
+                    mode,
+                    Mode::Smooth | Mode::SmoothVertical | Mode::SmoothHorizontal
+                )
+            })
+        };
+        (
+            smooth(self.info_at(x as isize, y as isize - 1)),
+            smooth(self.info_at(x as isize - 1, y as isize)),
+        )
     }
 
     /// Record a coded block covering `size` x `size` samples at `(x, y)`.

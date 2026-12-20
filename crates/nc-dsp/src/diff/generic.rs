@@ -734,3 +734,137 @@ unsafe fn plane_sse_wide<V: I16Lanes>(
     }
     sum
 }
+
+/// Defines one ISA's narrow-lane kernels of every block width, `residual_w4`
+/// to `block_sums_w64`: the generic kernels above on `$four` lanes for 4-wide
+/// blocks and `$eight` lanes otherwise, each in a function carrying the ISA's
+/// attributes (`#[target_feature(enable = "neon")]`; none for SIMD128, which
+/// the whole build enables). The NEON and SIMD128 tables share it; the x86
+/// tables differ (wider lanes, separate statistics kernels).
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+macro_rules! narrow_isa_kernels {
+    ($(#[$isa:meta])*; $four:ty, $eight:ty) => {
+        $crate::diff::generic::narrow_isa_kernels!(@width $(#[$isa])*; $four, 4,
+            residual_w4, reconstruct_w4, variance_w4, variance_energy_w4,
+            sub_pixel_variance_w4, block_sums_w4);
+        $crate::diff::generic::narrow_isa_kernels!(@width $(#[$isa])*; $eight, 8,
+            residual_w8, reconstruct_w8, variance_w8, variance_energy_w8,
+            sub_pixel_variance_w8, block_sums_w8);
+        $crate::diff::generic::narrow_isa_kernels!(@width $(#[$isa])*; $eight, 16,
+            residual_w16, reconstruct_w16, variance_w16, variance_energy_w16,
+            sub_pixel_variance_w16, block_sums_w16);
+        $crate::diff::generic::narrow_isa_kernels!(@width $(#[$isa])*; $eight, 32,
+            residual_w32, reconstruct_w32, variance_w32, variance_energy_w32,
+            sub_pixel_variance_w32, block_sums_w32);
+        $crate::diff::generic::narrow_isa_kernels!(@width $(#[$isa])*; $eight, 64,
+            residual_w64, reconstruct_w64, variance_w64, variance_energy_w64,
+            sub_pixel_variance_w64, block_sums_w64);
+    };
+    (@width $(#[$isa:meta])*; $lanes:ty, $width:literal, $residual:ident, $add:ident,
+        $variance:ident, $energy:ident, $subpel:ident, $sums:ident) => {
+        $(#[$isa])*
+        unsafe fn $residual<const SUM_ABS: bool>(
+            src: &[u8],
+            src_stride: usize,
+            pred: &[u8],
+            pred_stride: usize,
+            out: &mut [i16],
+            out_stride: usize,
+            h: usize,
+        ) -> u32 {
+            // SAFETY: the ISA is enabled (by `$isa`, or for SIMD128 by the whole
+            // build) and dispatch validated the buffers.
+            unsafe {
+                $crate::diff::generic::residual::<$lanes, $width, SUM_ABS>(
+                    src,
+                    src_stride,
+                    pred,
+                    pred_stride,
+                    out,
+                    out_stride,
+                    h,
+                )
+            }
+        }
+
+        $(#[$isa])*
+        unsafe fn $add(
+            prediction: $crate::diff::Prediction<'_>,
+            residual: $crate::diff::ResidualRows<'_>,
+            dst: &mut [u8],
+            dst_stride: usize,
+            h: usize,
+        ) {
+            // SAFETY: the ISA is enabled for this function.
+            unsafe {
+                $crate::diff::generic::reconstruct::<$lanes, $width>(
+                    prediction, residual, dst, dst_stride, h,
+                );
+            }
+        }
+
+        $(#[$isa])*
+        unsafe fn $variance(
+            src: &[u8],
+            src_stride: usize,
+            pred: &[u8],
+            pred_stride: usize,
+            h: usize,
+        ) -> $crate::diff::Variance {
+            // SAFETY: the ISA is enabled for this function.
+            unsafe {
+                $crate::diff::generic::variance::<$lanes, $width>(
+                    src, src_stride, pred, pred_stride, h,
+                )
+            }
+        }
+
+        $(#[$isa])*
+        unsafe fn $energy(
+            src: &[u8],
+            src_stride: usize,
+            pred: &[u8],
+            pred_stride: usize,
+            h: usize,
+        ) -> $crate::diff::VarianceEnergy {
+            // SAFETY: the ISA is enabled for this function.
+            unsafe {
+                $crate::diff::generic::variance_energy::<$lanes, $width>(
+                    src, src_stride, pred, pred_stride, h,
+                )
+            }
+        }
+
+        $(#[$isa])*
+        unsafe fn $subpel(
+            rf: &[u8],
+            ref_stride: usize,
+            x_offset: usize,
+            y_offset: usize,
+            src: &[u8],
+            src_stride: usize,
+            h: usize,
+        ) -> $crate::diff::Variance {
+            // SAFETY: the ISA is enabled for this function.
+            unsafe {
+                $crate::diff::generic::sub_pixel_variance::<$lanes, $width>(
+                    rf, ref_stride, x_offset, y_offset, src, src_stride, h,
+                )
+            }
+        }
+
+        $(#[$isa])*
+        unsafe fn $sums(src: &[u8], src_stride: usize, h: usize) -> $crate::diff::Variance {
+            // SAFETY: the ISA is enabled for this function.
+            unsafe { $crate::diff::generic::block_sums::<$lanes, $width>(src, src_stride, h) }
+        }
+    };
+}
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+pub(crate) use narrow_isa_kernels;

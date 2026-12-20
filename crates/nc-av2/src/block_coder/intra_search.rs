@@ -302,7 +302,7 @@ impl BlockCoder {
             for position in layout.positions(plane, (x, y)) {
                 let source_plane = source.plane(index);
                 let (px, py) = position;
-                let dc = nc_dsp::intra_prediction::source_dc_value(source_plane, px, py, side);
+                let dc = nc_dsp::intra::shared::source_dc_value(source_plane, px, py, side);
                 let kind = self.coding_kind(TxType::DctDct);
                 let predicted = &mut self.tx_prediction[..area];
                 predicted.fill(dc);
@@ -412,6 +412,7 @@ impl BlockCoder {
         let mut references = intra_edges::TrialReferences::luma(
             recon.plane(PlaneIndex::Y),
             &self.state,
+            self.options.intra_tools,
             position,
             size,
         );

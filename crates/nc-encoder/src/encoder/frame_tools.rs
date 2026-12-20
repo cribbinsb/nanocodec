@@ -217,9 +217,8 @@ impl<B: CodecBackend> Encoder<B> {
             analyzer.set_search_config(search);
         }
         // The predictive search prices vectors in SAD units: the square
-        // root of the frame's squared-error λ; it audits base frames.
+        // root of the frame's squared-error λ.
         analyzer.set_mv_cost_per_bit(self.backend.lambda().max(0.0).sqrt());
-        analyzer.set_audit_frame(role == FrameRole::Base && !key);
         // No structure gate samples the noisy-still evidence (the adaptive
         // rule and its noisy-still gate are gone, 2026-12-09).
         analyzer.set_motion_evidence(None);

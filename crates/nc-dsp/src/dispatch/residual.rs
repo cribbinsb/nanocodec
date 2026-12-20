@@ -164,7 +164,7 @@ impl Dsp {
         n: usize,
         edge: &[u8],
     ) -> crate::EstimateStats {
-        assert!(crate::intra_estimate::ESTIMATE_SIDES.contains(&n));
+        assert!(crate::intra::estimate::ESTIMATE_SIDES.contains(&n));
         assert!(src.width() >= n && src.height() >= n && edge.len() > 3 * n);
         // SAFETY: the table matches the checked CPU ISA; the kernel indexes
         // only the checked block and edge.
@@ -199,15 +199,15 @@ impl Dsp {
     pub fn cfl_sse(&self, src: &PlaneView<'_>, ac: &[i16], dc: u8, alpha: i8) -> u32 {
         let (width, height) = (src.width(), src.height());
         assert!(
-            crate::cfl_sse::SHAPES.contains(&(width, height)),
+            crate::intra::cfl::SHAPES.contains(&(width, height)),
             "CfL shape {width}x{height} is not supported"
         );
         assert!(ac.len() >= width * height, "CfL AC slice too short");
-        debug_assert!(alpha.unsigned_abs() <= crate::cfl_sse::MAX_ALPHA.unsigned_abs());
+        debug_assert!(alpha.unsigned_abs() <= crate::intra::cfl::MAX_ALPHA.unsigned_abs());
         debug_assert!(
             ac[..width * height]
                 .iter()
-                .all(|a| a.unsigned_abs() <= crate::cfl_sse::MAX_AC.unsigned_abs())
+                .all(|a| a.unsigned_abs() <= crate::intra::cfl::MAX_AC.unsigned_abs())
         );
         // SAFETY: the table matches the checked CPU ISA; `SHAPES` guarantees
         // width is 4, 8, 16 or 32 and `src` / `ac` cover `width * height`.
@@ -234,20 +234,20 @@ impl Dsp {
     ) -> (u32, u32, i8) {
         let (width, height) = (src.width(), src.height());
         assert!(
-            crate::cfl_sse::SHAPES.contains(&(width, height)),
+            crate::intra::cfl::SHAPES.contains(&(width, height)),
             "CfL shape {width}x{height} is not supported"
         );
         assert!(
             max_alpha > 0
-                && max_alpha <= crate::cfl_sse::MAX_ALPHA
-                && max_alpha % crate::cfl_sse::ALPHA_GROUP == 0,
+                && max_alpha <= crate::intra::cfl::MAX_ALPHA
+                && max_alpha % crate::intra::cfl::ALPHA_GROUP == 0,
             "CfL slope bound {max_alpha}"
         );
         assert!(ac.len() >= width * height, "CfL AC slice too short");
         debug_assert!(
             ac[..width * height]
                 .iter()
-                .all(|a| a.unsigned_abs() <= crate::cfl_sse::MAX_AC.unsigned_abs())
+                .all(|a| a.unsigned_abs() <= crate::intra::cfl::MAX_AC.unsigned_abs())
         );
         // SAFETY: the table matches the checked CPU ISA; `SHAPES` guarantees
         // width is 4, 8, 16 or 32 and `src` / `ac` cover `width * height`.

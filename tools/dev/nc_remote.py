@@ -835,15 +835,20 @@ class Aws:
             return False
         return described.get("StateReason", {}).get("Code") == SPOT_RECLAIM_CODE
 
-    def end_time(self, instance_id: str) -> datetime.datetime:
-        """When a gone instance stopped, from its transition reason, else now."""
+    def end_time(self, instance_id: str, latest: datetime.datetime) -> datetime.datetime:
+        """When a gone instance stopped, from its transition reason. AWS forgets a terminated
+        instance about an hour after it ends; with no record the end is now or `latest` (its
+        hard lifetime's end), whichever is earlier, never later: a box ends itself at its hard
+        end whatever happens. Taking "now" alone booked two boxes that ended on their own as
+        running for days (2026-12-16: $40.21 for 4.4 days, 2026-12-20: $21.15 for 2.8 days;
+        the AWS bill shows under $1 for those days)."""
         try:
             reason = (self.describe(instance_id) or {}).get("StateTransitionReason", "")
-        except Exception:  # noqa: BLE001 - the record is gone; "now" over-counts, safely
+        except Exception:  # noqa: BLE001 - the record is gone: bounded below
             reason = ""
         found = re.search(r"\((\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) GMT\)", reason)
         if not found:
-            return utc_now()
+            return min(utc_now(), latest)
         return datetime.datetime.strptime(found.group(1), "%Y-%m-%d %H:%M:%S").replace(
             tzinfo=datetime.timezone.utc)
 
@@ -1089,7 +1094,7 @@ def live_box(aws: Aws) -> Box | None:
     for box in unended():
         regional = aws.regional(box.region)
         if regional.state(box.instance_id) not in ("pending", "running"):
-            close_out(aws, box, regional.end_time(box.instance_id))
+            close_out(aws, box, regional.end_time(box.instance_id, parse(box.expected_end)))
     current = load_state()
     if current is not None and current.instance_id not in {box.instance_id for box in unended()}:
         # The history already closed this box (a stop racing a replace left it in state.json,

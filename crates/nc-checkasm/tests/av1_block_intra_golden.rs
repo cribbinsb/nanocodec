@@ -1,5 +1,5 @@
 //! Bit-exactness of the decoder's intra prediction of every block shape
-//! (`nc_dsp::intra_prediction::av1_block`) against libaom v3.15.3
+//! (`nc_dsp::intra::shared::av1_block`) against libaom v3.15.3
 //! (`build_non_directional_intra_predictors` and
 //! `build_directional_and_filter_intra_predictors` of `reconintra.c`,
 //! BSD-2-Clause, see `THIRD_PARTY.md`).
@@ -20,9 +20,9 @@
 
 use nc_checkasm::rng::Rng;
 use nc_common::{BitDepth, FNV1A_OFFSET, Plane, PlaneView, PlaneViewMut, fnv1a_step};
-use nc_dsp::intra_prediction::av1_block::cfl::{CFL_420, CflAc};
-use nc_dsp::intra_prediction::av1_block::{BlockEdges, EdgeAvail, EdgeFilterCtx, IntraKind};
-use nc_dsp::intra_prediction::filter::FilterIntraMode;
+use nc_dsp::intra::shared::av1_block::cfl::{CFL_420, CflAc};
+use nc_dsp::intra::shared::av1_block::{BlockEdges, EdgeAvail, EdgeFilterCtx, IntraKind};
+use nc_dsp::intra::shared::filter::FilterIntraMode;
 use nc_dsp::{Dsp, Isa};
 
 /// Cases per size.

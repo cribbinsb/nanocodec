@@ -1,14 +1,14 @@
 //! The HEVC inverse transform at any bit depth (H.265 §8.6.4.2): the
-//! shared butterflies of `codec_txfm::generic` with the depth's second
+//! shared butterflies of `txfm::h26x::generic` with the depth's second
 //! shift, `bdShift = 20 − BitDepth`.
 
 use nc_common::BitDepth;
 
-use crate::codec_txfm::generic::{
+use crate::cpu::Isa;
+use crate::txfm::h26x::generic::{
     HevcIdct4, HevcIdct8, HevcIdct16, HevcIdct32, HevcIdst4, Line, Pass, columns_then_rows,
     nonzero_extent,
 };
-use crate::cpu::Isa;
 
 use super::{Inverse16Fn, InverseAdd16Fn, add_residual};
 
@@ -64,14 +64,14 @@ pub(crate) fn add_kernels(isa: Isa) -> [InverseAdd16Fn; 5] {
         Isa::Neon => {
             let mut table = neon::ADD_KERNELS;
             table[crate::HevcTransform::Dst4 as usize] =
-                crate::codec_txfm::neon_inverse4::add_u16::<true>;
+                crate::txfm::h26x::neon_inverse4::add_u16::<true>;
             table[crate::HevcTransform::Dct4 as usize] =
-                crate::codec_txfm::neon_inverse4::add_u16::<false>;
-            table[crate::HevcTransform::Dct8 as usize] = crate::codec_txfm::neon_inverse8::add_u16;
+                crate::txfm::h26x::neon_inverse4::add_u16::<false>;
+            table[crate::HevcTransform::Dct8 as usize] = crate::txfm::h26x::neon_inverse8::add_u16;
             table[crate::HevcTransform::Dct16 as usize] =
-                crate::codec_txfm::neon_inverse16::add_u16;
+                crate::txfm::h26x::neon_inverse16::add_u16;
             table[crate::HevcTransform::Dct32 as usize] =
-                crate::codec_txfm::neon_inverse32::add_u16;
+                crate::txfm::h26x::neon_inverse32::add_u16;
             table
         }
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -162,12 +162,12 @@ macro_rules! bounded_kernels {
     ($feature:literal, $v4:ty, $v8:ty, $v16:ty) => {
         use nc_common::BitDepth;
 
-        use crate::codec_txfm::generic::{
+        use crate::high_depth::{Inverse16Fn, InverseAdd16Fn};
+        use crate::txfm::h26x::generic::{
             BoundedLine, HevcIdct4, HevcIdct8, HevcIdct16, HevcIdct32, HevcIdst4,
             hevc_inverse_extent_passes,
         };
-        use crate::codec_txfm::inverse_add::inverse_add_u16;
-        use crate::high_depth::{Inverse16Fn, InverseAdd16Fn};
+        use crate::txfm::h26x::inverse_add::inverse_add_u16;
 
         pub(crate) const KERNELS: [Inverse16Fn; 5] = [
             bounded::<$v4, HevcIdst4, 4>,

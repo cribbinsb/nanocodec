@@ -4,7 +4,7 @@
 
 use nc_common::{BitDepth, Plane, PlaneViewMut};
 use nc_dsp::Dsp;
-use nc_dsp::intra_prediction::av1_block::{BlockEdges, EdgeAvail, EdgeFilterCtx, IntraKind};
+use nc_dsp::intra::shared::av1_block::{BlockEdges, EdgeAvail, EdgeFilterCtx, IntraKind};
 
 use crate::block_size::BlockSize;
 use crate::predict::{EdgeExtension, FilterIntraMode, IntraEdges, IntraMode};

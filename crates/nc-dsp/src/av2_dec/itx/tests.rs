@@ -1,12 +1,12 @@
 //! Tests of [`super`]: fixed vectors from dav2d's C (commit 237229e, 8 bpc),
 //! the type numbering, the coefficient clearing, the DC shortcut, and a
-//! cross-check of the square types against [`crate::av2_txfm`]. The full
+//! cross-check of the square types against [`crate::txfm::av2`]. The full
 //! differential test against dav2d (every size, type, DPCM mode and end of
 //! block; random extremes) was run outside the repository when porting.
 
 use super::*;
-use crate::av2_txfm::Av2TxSize;
-use crate::av2_txfm::typed::{Av2Kernel, Av2TxType};
+use crate::txfm::av2::Av2TxSize;
+use crate::txfm::av2::typed::{Av2Kernel, Av2TxType};
 use crate::{Dsp, Isa};
 use nc_common::{BitDepth, fnv1a};
 
@@ -248,7 +248,7 @@ fn dc_shortcut_matches_the_full_transform() {
     }
 }
 
-/// The square types of [`crate::av2_txfm`] (AVM's inverse, row-major
+/// The square types of [`crate::txfm::av2`] (AVM's inverse, row-major
 /// coefficients, a residual clamped to 9 bits) give the same pixels: the
 /// clamp cannot change a sum clipped to `0..=255` from 128.
 #[test]

@@ -2,7 +2,7 @@
 use crate::{check::CheckReport, rng::Rng};
 use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::Dsp;
-use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1GrainScaling};
+use nc_dsp::film_grain::{Av1FilmGrainParams, Av1GrainScaling};
 
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     for len in [

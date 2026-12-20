@@ -30,8 +30,8 @@
 //! (`Dsp::av1_predict_compound`, `Dsp::average_compound`).
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Plane, PlaneView, PlaneViewMut};
-use nc_dsp::av1_mc::convolve::Av1McAxis;
-use nc_dsp::av1_mc::filter::{AV1_FILTER_BEFORE, AV1_FILTER_TAPS, Av1Filter, Av1Filters};
+use nc_dsp::mc::av1::convolve::Av1McAxis;
+use nc_dsp::mc::av1::filter::{AV1_FILTER_BEFORE, AV1_FILTER_TAPS, Av1Filter, Av1Filters};
 use nc_dsp::{BlockSize, Dsp, Filter};
 
 /// The interpolation filters of AV2 (AVM `InterpFilter`, without the

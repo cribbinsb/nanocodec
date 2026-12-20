@@ -1,5 +1,5 @@
 //! AV1 edge filters (AV1 §7.14.6) on the packed-byte lanes of
-//! [`crate::lpf_bytes`]: eight lines per vector, byte masks and the narrow
+//! [`crate::deblock::bytes`]: eight lines per vector, byte masks and the narrow
 //! filter in bytes (AV1's 4-tap filter is libvpx's), and the 6/8/14-tap
 //! smoothing in widened words, computed only when some lane is flat. Same
 //! results as [`super::av1::filter_edge`] (the scalar kernel).
@@ -18,7 +18,7 @@
 #![allow(clippy::inline_always)]
 
 use super::av1::{Av1EdgeFilter, Av1FilterLength};
-use crate::lpf_bytes::{
+use crate::deblock::bytes::{
     Bytes, INNER, LANES, Words, difference, load, narrow, select, store, within,
 };
 

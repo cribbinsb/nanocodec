@@ -5,7 +5,7 @@
 use crate::{check::CheckReport, rng::Rng};
 use nc_common::PlaneViewMut;
 use nc_dsp::Dsp;
-use nc_dsp::av1_mc::blend::{Av1CompoundPred, Av1Mask, av1_blend_mask};
+use nc_dsp::mc::av1::blend::{Av1CompoundPred, Av1Mask, av1_blend_mask};
 
 /// Rows per case.
 const ROWS: usize = 4;

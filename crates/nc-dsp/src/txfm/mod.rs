@@ -1,3 +1,11 @@
+//! Transforms and quantisation, one family. This module holds the AV1-lineage
+//! kernels (AV1's DCT and quantiser, which VP9 and AV2 reuse); its children are
+//! the rest of the family: `av1_forward`, `av1_forward_simd` and `av1_inverse`
+//! (every AV1 type and size), `av2` (AV2's DCTs), `vp9` (VP9's transforms,
+//! inverse and quantiser), `h26x` (the H.264 / HEVC / VVC integer transforms
+//! and quantisers, whose arithmetic differs), `end_of_block`, [`quantizer_matrix`]
+//! and [`reversible_wht4`].
+//!
 //! AV1 transform and quantisation kernels: `DCT_DCT` forward and inverse
 //! for 4x4 to 32x32, and quantise / dequantise.
 //!
@@ -14,7 +22,7 @@
 //!   clamped to 16 bits (the 8-bit stage range).
 //! - **Quantise** (encoder): the shared reciprocal dead-zone quantiser of
 //!   the AV1 family (AV1, AV2, VP9; `docs/analysis/encode-kernel-sharing.md`
-//!   section 3). Each step has [`QuantTerms`]: `level = min(((|c| <<
+//!   section 3). Each step has `QuantTerms`: `level = min(((|c| <<
 //!   input_shift) + offset) / divisor, cap)`, signed like `c`, coefficient 0
 //!   at the DC terms. AV1's quantiser (`level = (|c| * 2^log_scale * 128 +
 //!   step * rounding_q7) / (step * 128)`, capped at `max_level`) is
@@ -25,7 +33,7 @@
 //!   leaves every quotient unchanged. SIMD versions divide exactly by a
 //!   multiply and a shift (`Reciprocal`), which needs numerators below
 //!   `2^31` (`|c| < 2^22` for AV1/AV2; VP9's 16-bit coefficients give at
-//!   most `2^24`). AV1 coefficients and levels are 16-bit ([`QuantStorage`]
+//!   most `2^24`). AV1 coefficients and levels are 16-bit (`QuantStorage`
 //!   `i16`, `max_level` capped at `i16::MAX`); AV2, which reuses the kernel
 //!   with its own shift, keeps 32 bits (its 64x64 coefficients and 20-bit
 //!   levels exceed 16 bits); VP9 reads 16-bit coefficients into 32-bit
@@ -71,10 +79,23 @@
 //! with bounds checks inside the kernels, so short slices panic rather than
 //! read out of bounds; `Dsp` checks lengths up front for clear messages.
 
+#[allow(unsafe_code)]
+pub(crate) mod av1_forward;
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[allow(unsafe_code)]
+pub(crate) mod av1_forward_simd;
+pub(crate) mod av1_inverse;
+pub(crate) mod av2;
 pub(crate) mod dct;
+pub(crate) mod end_of_block;
 pub(crate) mod forward_lanes;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
+pub(crate) mod h26x;
 pub(crate) mod inverse_lanes;
 #[cfg(any(
     target_arch = "x86_64",
@@ -83,11 +104,15 @@ pub(crate) mod inverse_lanes;
 ))]
 #[allow(unsafe_code)]
 pub(crate) mod narrow_forward;
+/// The AV1 / AV2 predefined quantizer matrices.
+pub mod quantizer_matrix;
 #[cfg(test)]
 mod range_probe;
+pub mod reversible_wht4;
 #[allow(unsafe_code)]
 pub(crate) mod scalar;
 pub(crate) mod sparse_lanes;
+pub(crate) mod vp9;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]

@@ -35,8 +35,8 @@ use core::arch::x86_64::{
 use super::generic::INVERSE_COS_BIT;
 use super::inverse_lanes::InverseLanes;
 use super::narrow_inverse::{self, GROUP, Inverse, NarrowCoefficient, NarrowLanes, NarrowPixel};
-use crate::av1_inverse::{Av1TxSize, Kernel1d};
 use crate::simd::avx2::I32x8;
+use crate::txfm::av1_inverse::{Av1TxSize, Kernel1d};
 
 /// `pmulhrsw` computes `(a * b + 2^14) >> 15`; a weight scaled by
 /// `2^(15 - COS_BIT)` turns that into libaom's `round_shift(a * w, COS_BIT)`.

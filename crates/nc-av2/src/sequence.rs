@@ -60,8 +60,32 @@ pub struct SequenceHeader {
     /// Intra chroma may be predicted from luma (`enable_cfl_intra`, with the
     /// 2x2 mean downsampling filter).
     pub chroma_from_luma: bool,
+    /// The implicit intra tools: no block syntax, only how every intra
+    /// prediction is formed ([`IntraTools`]).
+    pub intra_tools: IntraTools,
     /// Fields our encoder writes one value of and other encoders vary.
     pub variants: Variants,
+}
+
+/// The implicit intra tools a sequence enables. Neither codes anything per
+/// block: once on, the encoder must form every affected prediction exactly
+/// as the decoder does (`crate::intra_tools`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IntraTools {
+    /// `enable_intra_edge_filter`: directional predictions smooth their edges
+    /// first (AVM v1.0.0 §7.13.2.17).
+    pub edge_filter: bool,
+    /// `enable_ibp`: intra bi-prediction, DC and some directional
+    /// predictions blend in the opposite edge (AVM v1.0.0 §7.13.2.9).
+    pub ibp: bool,
+}
+
+impl IntraTools {
+    /// Both off.
+    pub const OFF: Self = Self {
+        edge_filter: false,
+        ibp: false,
+    };
 }
 
 /// Sequence fields our encoder always writes [`Variants::OURS`] for; the
@@ -285,6 +309,7 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
             tcq: TcqFrames::Off,
             ccso: false,
             chroma_from_luma: false,
+            intra_tools: IntraTools::OFF,
             variants: Variants::OURS,
             reference_lists: ListConfig::BASIC,
         },
@@ -431,7 +456,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
     partition(s)?;
     s.off("AV2 extended segmentation")?;
     segmentation_data(s)?;
-    let chroma_from_luma = intra(s, h.chroma_from_luma)?;
+    let (chroma_from_luma, intra_tools) = intra(s, h.chroma_from_luma, h.intra_tools)?;
     let (order_hint_bits, explicit_references, reference_lists, same_reference_compounds) = inter(
         s,
         single,
@@ -479,6 +504,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         tcq,
         ccso,
         chroma_from_luma,
+        intra_tools,
         variants,
     })
 }
@@ -592,21 +618,22 @@ fn partition(s: &mut Syntax<'_>) -> Result<()> {
     s.fixed(0, 1, "AV2 partition aspect ratio above 2")
 }
 
-/// The intra tool group; returns `enable_cfl_intra` (2x2 mean filter only).
-fn intra(s: &mut Syntax<'_>, chroma_from_luma: bool) -> Result<bool> {
-    for name in [
-        "AV2 intra DIP",
-        "AV2 intra edge filter",
-        "AV2 multiple reference lines",
-    ] {
-        s.off(name)?;
-    }
+/// The intra tool group; returns `enable_cfl_intra` (2x2 mean filter only)
+/// and the implicit tools.
+fn intra(
+    s: &mut Syntax<'_>,
+    chroma_from_luma: bool,
+    tools: IntraTools,
+) -> Result<(bool, IntraTools)> {
+    s.off("AV2 intra DIP")?;
+    let edge_filter = s.field(u32::from(tools.edge_filter), 1)? != 0;
+    s.off("AV2 multiple reference lines")?;
     let chroma_from_luma = s.field(u32::from(chroma_from_luma), 1)? != 0;
     // `cfl_ds_filter_index` 0: the 2x2 mean, which our encoder predicts with.
     s.fixed(0, 2, "AV2 alternate CfL downsample filter")?;
     s.off("AV2 multi-hypothesis chroma prediction")?;
-    s.off("AV2 intra bi-prediction")?;
-    Ok(chroma_from_luma)
+    let ibp = s.field(u32::from(tools.ibp), 1)? != 0;
+    Ok((chroma_from_luma, IntraTools { edge_filter, ibp }))
 }
 
 /// The inter tool group; returns the order-hint width,
@@ -823,6 +850,7 @@ mod tests {
                     tcq: TcqFrames::Off,
                     ccso: false,
                     chroma_from_luma: false,
+                    intra_tools: IntraTools::OFF,
                     variants: Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
@@ -864,6 +892,7 @@ mod tests {
             tcq: TcqFrames::Off,
             ccso: false,
             chroma_from_luma: false,
+            intra_tools: IntraTools::OFF,
             variants: Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
@@ -909,6 +938,7 @@ mod tests {
                     tcq: TcqFrames::Off,
                     ccso: false,
                     chroma_from_luma: false,
+                    intra_tools: IntraTools::OFF,
                     variants: Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
@@ -916,6 +946,36 @@ mod tests {
             }
         }
         assert_eq!(Layering::FLAT.temporal_layers, 1);
+    }
+
+    #[test]
+    fn intra_tool_sequences_round_trip() {
+        let tools = [(false, true), (true, false), (true, true)];
+        for (single_picture, (edge_filter, ibp)) in [false, true]
+            .into_iter()
+            .flat_map(|single| tools.map(|t| (single, t)))
+        {
+            let h = SequenceHeader {
+                id: 0,
+                max_width: 640,
+                max_height: 360,
+                level: 31,
+                single_picture,
+                order_hint_bits: if single_picture { 0 } else { 8 },
+                crop: CropWindow::NONE,
+                layering: Layering::FLAT,
+                chroma_delta_q: false,
+                dc_delta_q: false,
+                parity_hiding: false,
+                tcq: TcqFrames::Off,
+                ccso: false,
+                chroma_from_luma: true,
+                intra_tools: IntraTools { edge_filter, ibp },
+                variants: Variants::OURS,
+                reference_lists: crate::mv_refs::ListConfig::BASIC,
+            };
+            assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
+        }
     }
 
     #[test]
@@ -936,6 +996,7 @@ mod tests {
                 tcq: TcqFrames::Off,
                 ccso: false,
                 chroma_from_luma: true,
+                intra_tools: IntraTools::OFF,
                 variants: Variants::OURS,
                 reference_lists: crate::mv_refs::ListConfig::BASIC,
             };
@@ -963,6 +1024,7 @@ mod tests {
                     tcq: TcqFrames::Off,
                     ccso: false,
                     chroma_from_luma: false,
+                    intra_tools: IntraTools::OFF,
                     variants: Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
@@ -995,6 +1057,7 @@ mod tests {
             tcq: TcqFrames::Off,
             ccso: false,
             chroma_from_luma: false,
+            intra_tools: IntraTools::OFF,
             variants: Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };

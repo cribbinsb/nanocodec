@@ -1,4 +1,4 @@
-//! Bit-exactness of AV1 film grain synthesis (`nc_dsp::av1_film_grain`)
+//! Bit-exactness of AV1 film grain synthesis (`nc_dsp::film_grain`)
 //! against libaom v3.15.3.
 //!
 //! `golden/film_grain.txt` comes from a throwaway C harness (kept out of
@@ -10,7 +10,7 @@
 
 use nc_checkasm::rng::{Rng, plane_fnv1a};
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
+use nc_dsp::film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
 use nc_dsp::{Dsp, Isa};
 
 /// The harness's seed.

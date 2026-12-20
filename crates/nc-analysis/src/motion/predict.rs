@@ -31,17 +31,6 @@
 //!    it (`predict_window`) or, where that vector beats the best so far,
 //!    the descent from it.
 //!
-//! **Audit** (owner, 2026-12-03: "run a larger search X% of the [time] on
-//! HQ frames, if the results are from where the small search would not
-//! find, increase X, else lower X to some minimum"; `predict_audit`): on
-//! base frames a share X of the superblocks, on a lattice that moves every
-//! frame, also runs the hierarchical search; every block keeps the better
-//! of the two (the audit is never wasted). After each audited frame
-//! [`AuditState`] doubles X where the hierarchical search won on more than
-//! [`AUDIT_RAISE_RATE`] of the audited superblocks (its 64x64 cost below
-//! the predictive one's by more than [`AUDIT_WIN_MARGIN`]) and halves it
-//! otherwise, between [`AUDIT_FLOOR`] and 1.
-//!
 //! Sub-superblock motion (quadrants, mixed motion) is searched afterwards
 //! exactly as in the hierarchical search.
 
@@ -73,73 +62,6 @@ const BLOCK_SAMPLES: usize = 64;
 /// Quarter-sample units per luma sample: vectors are coded in quarter
 /// samples by every codec this engine drives.
 const QUARTER_UNITS: u32 = 4;
-
-/// The audit's smallest share: a 720p frame's 240 superblocks give about
-/// 15 audits a base frame, enough to see a class of motion the predictive
-/// search misses within a few base frames.
-pub const AUDIT_FLOOR: f32 = 1.0 / 16.0;
-/// The audit's share on a stream's first audited frame, before any
-/// evidence: a quarter, so a sequence that needs it gets there in two.
-const AUDIT_START: f32 = 0.25;
-/// The share of audited superblocks the hierarchical search must win on
-/// for the share to rise: the predictive search is accepted with misses on
-/// about 4 % of superblocks where nothing is wrong (the diagnostic,
-/// docs/handoff/fast-analysis.md "Predictive search"), so a rate above that
-/// says this sequence's motion is one it misses.
-pub const AUDIT_RAISE_RATE: f32 = 0.05;
-/// The hierarchical search wins an audit when its 64x64 cost is below the
-/// predictive one's divided by this: a clear win, not a tie broken by noise
-/// (the misses the diagnostic finds average 4-8 % of the cost).
-pub const AUDIT_WIN_MARGIN: f32 = 1.05;
-
-/// The audit lattice's offset from one superblock row to the next: a
-/// diagonal lattice spreads the picks over the picture rather than lining
-/// them up in columns.
-const AUDIT_ROW_OFFSET: usize = 3;
-
-/// Whether the hierarchical search's 64x64 cost `full` wins against the
-/// predictive search's `predicted` ([`AUDIT_WIN_MARGIN`]).
-pub(super) fn audit_won(predicted: u32, full: u32) -> bool {
-    full as f32 * AUDIT_WIN_MARGIN < predicted as f32
-}
-
-/// The audit's share of superblocks, learned per stream (module docs,
-/// "Audit"); state of the analyzer, updated after each audited frame.
-#[derive(Debug, Clone, Copy)]
-pub struct AuditState {
-    share: f32,
-}
-
-impl Default for AuditState {
-    fn default() -> Self {
-        Self { share: AUDIT_START }
-    }
-}
-
-impl AuditState {
-    /// The share of superblocks to audit on the next audited frame.
-    #[must_use]
-    pub fn share(&self) -> f32 {
-        self.share
-    }
-
-    /// Learn from a frame's superblocks (`None`: no audit there).
-    pub fn update(&mut self, audits: impl Iterator<Item = Option<bool>>) {
-        let (mut count, mut won) = (0u32, 0u32);
-        for audit in audits.flatten() {
-            count += 1;
-            won += u32::from(audit);
-        }
-        if count == 0 {
-            return;
-        }
-        self.share = if won as f32 > AUDIT_RAISE_RATE * count as f32 {
-            (self.share * 2.0).min(1.0)
-        } else {
-            (self.share * 0.5).max(AUDIT_FLOOR)
-        };
-    }
-}
 
 /// Which stage of the predictive search gave the superblock its result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -259,18 +181,6 @@ impl SbSearchContext<'_, '_> {
             [Some(a), Some(b), Some(c)] => Mv::median3(a, b, c),
             other => other.into_iter().flatten().next().unwrap_or(Mv::ZERO),
         }
-    }
-
-    /// Whether the audit picks this superblock: on an audited frame, one in
-    /// every `1 / share` superblocks along a lattice whose phase moves each
-    /// frame, so every superblock is audited in turn.
-    pub(super) fn audit_picks(&self) -> bool {
-        let audit = self.inputs.config.predict.audit;
-        if !(audit.enabled && audit.frame) || audit.share <= 0.0 {
-            return false;
-        }
-        let period = (1.0 / audit.share).round().max(1.0) as usize;
-        (self.sb_col + AUDIT_ROW_OFFSET * self.sb_row + audit.phase as usize).is_multiple_of(period)
     }
 
     /// The factor the reference distance scales the descent's steps and

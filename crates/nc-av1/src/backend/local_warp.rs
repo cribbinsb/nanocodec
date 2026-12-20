@@ -32,8 +32,8 @@
 
 use nc_common::{Picture, PlaneIndex, PlaneView, Source};
 use nc_dsp::BlockSize;
-use nc_dsp::av1_mc::filter::Av1Filter;
-use nc_dsp::av1_mc::warp::av1_warp;
+use nc_dsp::mc::av1::filter::Av1Filter;
+use nc_dsp::mc::av1::warp::av1_warp;
 use nc_encoder::{Block, CodecBackend, FrameType};
 
 use super::prediction::Prediction;

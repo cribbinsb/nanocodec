@@ -19,7 +19,7 @@ impl Dsp {
         colors: &[T; 8],
         indices: crate::PaletteIndices<'_>,
     ) {
-        crate::palette::expand(self.isa, dst, colors, indices);
+        crate::intra::palette::expand(self.isa, dst, colors, indices);
     }
 
     /// AV2 intra prediction of a `side`×`side` raster `dst` from `edges`,
@@ -30,11 +30,11 @@ impl Dsp {
     ///
     /// As [`Av2IntraEdges::predict`].
     ///
-    /// [`Av2IntraEdges::predict`]: crate::intra_prediction::av2::Av2IntraEdges::predict
+    /// [`Av2IntraEdges::predict`]: crate::intra::shared::av2::Av2IntraEdges::predict
     pub fn av2_intra_predict(
         &self,
-        edges: &mut crate::intra_prediction::av2::Av2IntraEdges,
-        predictor: crate::intra_prediction::av2::Av2Predictor,
+        edges: &mut crate::intra::shared::av2::Av2IntraEdges,
+        predictor: crate::intra::shared::av2::Av2Predictor,
         side: usize,
         dst: &mut [u8],
     ) {
@@ -42,7 +42,7 @@ impl Dsp {
     }
 
     /// AV1 filter intra prediction, as
-    /// [`IntraEdges::predict_filter`](crate::intra_prediction::IntraEdges::predict_filter)
+    /// [`IntraEdges::predict_filter`](crate::intra::shared::IntraEdges::predict_filter)
     /// but with this ISA's patch kernel.
     ///
     /// # Panics
@@ -50,13 +50,13 @@ impl Dsp {
     /// As `IntraEdges::predict_filter`.
     pub fn av1_intra_predict_filter(
         &self,
-        edges: &crate::intra_prediction::IntraEdges,
-        mode: crate::intra_prediction::filter::FilterIntraMode,
+        edges: &crate::intra::shared::IntraEdges,
+        mode: crate::intra::shared::filter::FilterIntraMode,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
         #[cfg(target_arch = "aarch64")]
         if self.isa.has_neon()
-            && crate::av1_intra::neon_filter::try_predict(
+            && crate::intra::av1::neon_filter::try_predict(
                 (edges.above_row(), edges.left_column(), edges.corner()),
                 (edges.size(), edges.size()),
                 mode.symbol(),
@@ -69,7 +69,7 @@ impl Dsp {
         if self.isa == Isa::Avx512 {
             // SAFETY: the table was built for the full Ice Lake feature set.
             if unsafe {
-                crate::av1_intra::avx512_filter::try_predict(
+                crate::intra::av1::avx512_filter::try_predict(
                     (edges.above_row(), edges.left_column(), edges.corner()),
                     (edges.size(), edges.size()),
                     mode.symbol(),
@@ -90,7 +90,7 @@ impl Dsp {
     }
 
     /// AV1 directional prediction of a square, as
-    /// [`IntraEdges::predict_angle`](crate::intra_prediction::IntraEdges::predict_angle)
+    /// [`IntraEdges::predict_angle`](crate::intra::shared::IntraEdges::predict_angle)
     /// but with this ISA's kernels.
     ///
     /// # Panics
@@ -98,13 +98,13 @@ impl Dsp {
     /// As `IntraEdges::predict_angle`.
     pub fn av1_intra_predict_angle(
         &self,
-        edges: &crate::intra_prediction::IntraEdges,
+        edges: &crate::intra::shared::IntraEdges,
         angle: u16,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
         #[cfg(target_arch = "x86_64")]
         {
-            use crate::intra_prediction::{
+            use crate::intra::shared::{
                 IntraMode,
                 directional::{HORIZONTAL, VERTICAL},
             };
@@ -126,7 +126,7 @@ impl Dsp {
     }
 
     /// AV1 intra prediction of a square in `mode`, as
-    /// [`IntraEdges::predict`](crate::intra_prediction::IntraEdges::predict)
+    /// [`IntraEdges::predict`](crate::intra::shared::IntraEdges::predict)
     /// but with this ISA's directional, smooth and Paeth kernels.
     ///
     /// # Panics
@@ -134,11 +134,11 @@ impl Dsp {
     /// As `IntraEdges::predict`.
     pub fn av1_intra_predict(
         &self,
-        edges: &crate::intra_prediction::IntraEdges,
-        mode: crate::intra_prediction::IntraMode,
+        edges: &crate::intra::shared::IntraEdges,
+        mode: crate::intra::shared::IntraMode,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
-        use crate::intra_prediction::IntraMode;
+        use crate::intra::shared::IntraMode;
         match mode {
             IntraMode::Paeth
             | IntraMode::Smooth
@@ -170,7 +170,7 @@ impl Dsp {
     }
 
     /// AV1 intra prediction of any block shape, as
-    /// [`BlockEdges::predict`](crate::intra_prediction::av1_block::BlockEdges::predict)
+    /// [`BlockEdges::predict`](crate::intra::shared::av1_block::BlockEdges::predict)
     /// but with this ISA's kernels for square blocks.
     ///
     /// # Panics
@@ -178,11 +178,11 @@ impl Dsp {
     /// As `BlockEdges::predict`.
     pub fn av1_intra_predict_block(
         &self,
-        edges: &crate::intra_prediction::av1_block::BlockEdges,
-        kind: crate::intra_prediction::av1_block::IntraKind,
+        edges: &crate::intra::shared::av1_block::BlockEdges,
+        kind: crate::intra::shared::av1_block::IntraKind,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
-        use crate::intra_prediction::av1_block::{Square, ZoneBlock};
+        use crate::intra::shared::av1_block::{Square, ZoneBlock};
         #[cfg(target_arch = "x86_64")]
         if matches!(self.isa, Isa::Avx2 | Isa::Avx512)
             // SAFETY: the checked table supports AVX2.
@@ -217,7 +217,7 @@ impl Dsp {
     }
 
     /// AV1 filter intra of any block shape up to 32x32, as
-    /// [`BlockEdges::predict_filter`](crate::intra_prediction::av1_block::BlockEdges::predict_filter)
+    /// [`BlockEdges::predict_filter`](crate::intra::shared::av1_block::BlockEdges::predict_filter)
     /// but with this ISA's patch kernel.
     ///
     /// # Panics
@@ -225,14 +225,14 @@ impl Dsp {
     /// As `BlockEdges::predict_filter`.
     pub fn av1_intra_predict_filter_block(
         &self,
-        edges: &crate::intra_prediction::av1_block::BlockEdges,
-        mode: crate::intra_prediction::filter::FilterIntraMode,
+        edges: &crate::intra::shared::av1_block::BlockEdges,
+        mode: crate::intra::shared::filter::FilterIntraMode,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
         #[cfg(target_arch = "aarch64")]
         if self.isa.has_neon() {
             let (above, left, corner) = edges.edges();
-            if crate::av1_intra::neon_filter::try_predict(
+            if crate::intra::av1::neon_filter::try_predict(
                 (above, left, corner),
                 edges.shape(),
                 mode.symbol(),
@@ -246,7 +246,7 @@ impl Dsp {
             let (above, left, corner) = edges.edges();
             // SAFETY: the table was built for the full Ice Lake feature set.
             if unsafe {
-                crate::av1_intra::avx512_filter::try_predict(
+                crate::intra::av1::avx512_filter::try_predict(
                     (above, left, corner),
                     edges.shape(),
                     mode.symbol(),
@@ -394,7 +394,7 @@ impl Dsp {
     /// If `n` is not 4, 8, 16 or 32, `angle` is outside −32..=32, `refs` is
     /// not `3n + 1` samples long, or `out` is shorter than `n * n`.
     pub fn hevc_intra_angular(&self, refs: &[u8], n: usize, angle: i32, out: &mut [u8]) {
-        use crate::hevc_intra::MAX_ANGLE;
+        use crate::intra::hevc::MAX_ANGLE;
         assert!(matches!(n, 4 | 8 | 16 | 32), "HEVC intra side {n}");
         assert!(
             (-MAX_ANGLE..=MAX_ANGLE).contains(&angle),
@@ -461,7 +461,7 @@ impl Dsp {
         corner: i32,
         out: &mut [u8],
     ) {
-        let (top, left) = crate::vvc_intra::check_rect(
+        let (top, left) = crate::intra::vvc::check_rect(
             (width, height),
             mode,
             (top, left, corner),
@@ -472,14 +472,14 @@ impl Dsp {
             && height == 64
             && self.isa() != Isa::Scalar
             && !matches!(mode, crate::VvcIntraMode::Angular { .. });
-        if large_core || crate::vvc_intra::square_kernel_fits((width, height)) {
+        if large_core || crate::intra::vvc::square_kernel_fits((width, height)) {
             // SAFETY: dimensions, direction, reference range and all buffer
             // lengths were checked above; the table matches the selected ISA.
             unsafe {
                 (self.vvc_intra)(width, mode, top, left, corner, false, out);
             }
         } else if self.isa() == Isa::Scalar {
-            crate::vvc_intra::rectangular::predict(
+            crate::intra::vvc::rectangular::predict(
                 width,
                 height,
                 mode,
@@ -561,7 +561,7 @@ impl Dsp {
         out: &mut [u8],
     ) -> bool {
         if let crate::VvcIntraMode::Angular { direction, .. } = mode {
-            crate::vvc_intra::check_direction(direction);
+            crate::intra::vvc::check_direction(direction);
         }
         let (side, top, left, corner) = refs.parts();
         assert!(out.len() >= side * side);
@@ -581,7 +581,13 @@ impl Dsp {
         transposed_ok: bool,
         out: &mut [u8],
     ) -> bool {
-        crate::vvc_intra::check_square(side, mode, (top, left, corner), out.len(), BitDepth::EIGHT);
+        crate::intra::vvc::check_square(
+            side,
+            mode,
+            (top, left, corner),
+            out.len(),
+            BitDepth::EIGHT,
+        );
         // SAFETY: the table matches the supported ISA, all slice bounds checked above.
         unsafe { (self.vvc_intra)(side, mode, top, left, corner, transposed_ok, out) }
     }

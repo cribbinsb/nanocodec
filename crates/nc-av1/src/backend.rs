@@ -37,7 +37,7 @@ use delta_q::DeltaQ;
 use leaf_choices::LeafChoiceSlots;
 use loop_filters::{CdefFrameChoice, CdefPass, RestorationState};
 use nc_common::PlaneIndex;
-use nc_dsp::av1_mc::filter::Av1Filter;
+use nc_dsp::mc::av1::filter::Av1Filter;
 use nc_dsp::{Av1TxType, CdefSource, Dsp};
 use prediction::CachedLuma;
 use references::{BackendSpatial, LayerGrids};

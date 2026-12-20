@@ -26,7 +26,6 @@ tools/dev/h264_chroma_supplement.sh reference encoder: x264's own lossless --qp 
 tools/dev/pgo_build.sh PGO training fallback for builds older than the record's flags (history page); the release path trains with tools/anchors/pgo_train.py (fairness.command)
 tools/dev/preset_identity.py identity: streams before/after a change, at fixed product settings
 tools/dev/rc_feature_identity.py identity: each rate-control feature switched on alone (strict, drop, hold) against the old path
-tools/dev/scene_stat.sh diagnosis: stream statistics of one rendered scene at a fixed QP
 tools/dev/structure_arms.py reads the record's argv (fairness.command) and replaces only the rate values
 tools/rtp/interop.py correctness: RTP interop streams at fixed QP
 tools/rtp/webrtc_check.py correctness: WebRTC receive check at fixed QP

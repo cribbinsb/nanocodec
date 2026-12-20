@@ -269,7 +269,8 @@ unsafe fn levels<S: Lanes16, D: Lanes16, const FIND_END: bool>(
         if FIND_END {
             let dc_level = q.level(dc, 0);
             *dst = D::narrow(dc_level);
-            u32::from(crate::end_of_block::horizontal_max(largest)).max(u32::from(dc_level != 0))
+            u32::from(crate::txfm::end_of_block::horizontal_max(largest))
+                .max(u32::from(dc_level != 0))
         } else {
             fix_dc(dst, dc, _mm512_reduce_add_epi32(counts) as u32, q)
         }

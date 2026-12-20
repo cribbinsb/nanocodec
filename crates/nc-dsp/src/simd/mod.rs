@@ -1121,7 +1121,7 @@ pub(crate) trait I16x8Shuffles: I16Lanes {
 /// 32-bit lanes whose values fit `i16`, multiplied two vectors at a time:
 /// each lane packs a value of two vectors as a 16-bit pair, and one pairwise
 /// multiply-add by two constants (`vpmaddwd`, `i32x4.dot_i16x8_s`) does two
-/// products per lane (the AV2 inverse DCT's butterflies, `av2_txfm::paired`).
+/// products per lane (the AV2 inverse DCT's butterflies, `txfm::av2::paired`).
 #[cfg(any(
     target_arch = "x86_64",
     all(target_arch = "wasm32", target_feature = "simd128")
@@ -1185,7 +1185,7 @@ pub(crate) const fn packed_pair(first: i16, second: i16) -> i32 {
     ((second as i32) << 16) | (first as u16 as i32)
 }
 
-/// Sample load/store adapter so `i16`-lane SIMD kernels (`vvc_alf::high_simd`,
+/// Sample load/store adapter so `i16`-lane SIMD kernels (`alf::high_simd`,
 /// `mc::precision_simd`) instantiate once at `u8` and once at `u16` with zero
 /// runtime overhead on either path.
 #[allow(unsafe_code)]

@@ -4,9 +4,9 @@
 //! VP9 convolutions and the H.264 predictor.
 
 use super::{Dsp, check_covers, check_covers_i16, check_sub_blocks, sample_buffers_cover};
-use crate::av1_mc::filter::Av1Filters;
 use crate::block::BlockSize;
 use crate::mc;
+use crate::mc::av1::filter::Av1Filters;
 use crate::mc::{ConvolveFn, Filter, SubBlockMotion};
 use nc_common::{PlaneView, PlaneViewMut};
 
@@ -731,7 +731,7 @@ impl Dsp {
             "prediction shorter than the block"
         );
         assert!(
-            (1..=crate::hevc_weight::MAX_SHIFT).contains(&weights.shift),
+            (1..=crate::mc::hevc_weight::MAX_SHIFT).contains(&weights.shift),
             "weighted prediction shift out of range"
         );
         let dst_stride = dst.stride();
@@ -818,10 +818,10 @@ impl Dsp {
         average: bool,
     ) {
         assert!(
-            width <= crate::vp9_mc_simd::MAX_SIDE
-                && height <= crate::vp9_mc_simd::MAX_SIDE
-                && phase.0 < crate::vp9_mc::VP9_POSITIONS
-                && phase.1 < crate::vp9_mc::VP9_POSITIONS
+            width <= crate::mc::vp9::simd::MAX_SIDE
+                && height <= crate::mc::vp9::simd::MAX_SIDE
+                && phase.0 < crate::mc::vp9::VP9_POSITIONS
+                && phase.1 < crate::mc::vp9::VP9_POSITIONS
         );
         if width == 0 || height == 0 {
             return;
@@ -852,7 +852,7 @@ impl Dsp {
 
 impl Dsp {
     /// One row of the AV1 masked compound blend (the kernel of
-    /// [`crate::av1_mc::blend::av1_blend_mask`]): `dst[j]` from `p0[j]`,
+    /// [`crate::mc::av1::blend::av1_blend_mask`]): `dst[j]` from `p0[j]`,
     /// `p1[j]` and weight `weights[j]` (0 to 64).
     ///
     /// # Panics
@@ -873,18 +873,18 @@ impl Dsp {
     }
 
     /// Warp one 8x8 block from its source window (the kernel of
-    /// [`crate::av1_mc::warp::av1_warp`]).
+    /// [`crate::mc::av1::warp::av1_warp`]).
     pub(crate) fn av1_warp8x8(
         &self,
         (window, stride): (&[u8], usize),
-        phases: &crate::av1_mc::warp_kernels::WarpPhases,
+        phases: &crate::mc::av1::warp_kernels::WarpPhases,
         round1: u32,
-        out: &mut crate::av1_mc::warp_kernels::WarpOut,
+        out: &mut crate::mc::av1::warp_kernels::WarpOut,
     ) {
         assert!((1..=11).contains(&round1), "warp rounding of {round1} bits");
         assert!(
-            stride >= crate::av1_mc::warp_kernels::WINDOW_STRIDE
-                && window.len() >= crate::av1_mc::warp_kernels::window_span(stride),
+            stride >= crate::mc::av1::warp_kernels::WINDOW_STRIDE
+                && window.len() >= crate::mc::av1::warp_kernels::window_span(stride),
             "warp window too short"
         );
         // SAFETY: the table was built for a supported ISA; the kernel indexes
@@ -894,21 +894,21 @@ impl Dsp {
 }
 
 impl Dsp {
-    pub(crate) fn vvc_refinement_kernels(&self) -> crate::vvc_refinement::Kernels {
+    pub(crate) fn vvc_refinement_kernels(&self) -> crate::mc::vvc::refinement::Kernels {
         self.vvc_refinement
     }
 
     /// Scaled AV1 block inter prediction at final 8-bit precision via this
-    /// ISA's kernel (`av1_mc::scaled`).
+    /// ISA's kernel (`mc::av1::scaled`).
     #[inline]
     pub(crate) fn av1_predict_scaled(
         &self,
-        filters: crate::av1_mc::filter::Av1Filters,
+        filters: crate::mc::av1::filter::Av1Filters,
         window: &PlaneView<'_>,
         size: (usize, usize),
         axes: (
-            crate::av1_mc::convolve::Av1McAxis,
-            crate::av1_mc::convolve::Av1McAxis,
+            crate::mc::av1::convolve::Av1McAxis,
+            crate::mc::av1::convolve::Av1McAxis,
         ),
         dst: &mut PlaneViewMut<'_>,
     ) {
@@ -918,16 +918,16 @@ impl Dsp {
     }
 
     /// Scaled AV1 block inter prediction at compound precision via this ISA's
-    /// kernel (`av1_mc::scaled`).
+    /// kernel (`mc::av1::scaled`).
     #[inline]
     pub(crate) fn av1_predict_compound_scaled(
         &self,
-        filters: crate::av1_mc::filter::Av1Filters,
+        filters: crate::mc::av1::filter::Av1Filters,
         window: &PlaneView<'_>,
         size: (usize, usize),
         axes: (
-            crate::av1_mc::convolve::Av1McAxis,
-            crate::av1_mc::convolve::Av1McAxis,
+            crate::mc::av1::convolve::Av1McAxis,
+            crate::mc::av1::convolve::Av1McAxis,
         ),
         dst: &mut [i16],
         dst_stride: usize,

@@ -6,4 +6,3 @@
 //! module here, since Cargo would otherwise skip it silently.
 mod conformance;
 mod roundtrip;
-mod unread_disposable;

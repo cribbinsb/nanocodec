@@ -4,14 +4,14 @@
 
 use super::{Dsp, check_coeffs, check_covers, check_square_i16};
 use crate::block::BlockSize;
-use crate::codec_txfm;
-use crate::codec_txfm::{
-    H264_MAX_LEVEL, H264Quantizer, HEVC_MAX_LEVEL, HevcForwardMode, HevcQuantizer, HevcTransform,
-    LEVEL_SCALE_4X4, MAX_MASK_LEVELS, QUANT_MF_4X4_POS, h264_scale_level,
-};
 #[cfg(target_arch = "x86_64")]
 use crate::cpu::Isa;
 use crate::simd::saturate_i16;
+use crate::txfm::h26x;
+use crate::txfm::h26x::{
+    H264_MAX_LEVEL, H264Quantizer, HEVC_MAX_LEVEL, HevcForwardMode, HevcQuantizer, HevcTransform,
+    LEVEL_SCALE_4X4, MAX_MASK_LEVELS, QUANT_MF_4X4_POS, h264_scale_level,
+};
 use nc_common::{BitDepth, PlaneView, PlaneViewMut};
 
 /// HEVC and H.264 transforms and quantisers (`codec_txfm` module docs for
@@ -157,7 +157,7 @@ impl Dsp {
     /// HEVC normative inverse transform (§8.6.4.2) of row-major 16-bit
     /// `coeffs` (the scaling process's range, §8.6.3) into the row-major
     /// residual `out`, which always fits 16 bits (the first pass clamps;
-    /// `codec_txfm::generic` module docs).
+    /// `txfm::h26x::generic` module docs).
     ///
     /// # Panics
     ///
@@ -224,7 +224,7 @@ impl Dsp {
         &self,
         coeffs: &[i16],
         q: &HevcQuantizer,
-        scaling: &codec_txfm::HevcScaling,
+        scaling: &h26x::HevcScaling,
         out: &mut [i16],
     ) -> u32 {
         let forward = scaling.forward();
@@ -252,7 +252,7 @@ impl Dsp {
         &self,
         levels: &[i16],
         q: &HevcQuantizer,
-        scaling: &codec_txfm::HevcScaling,
+        scaling: &h26x::HevcScaling,
         out: &mut [i16],
     ) {
         let inverse = scaling.inverse();
@@ -321,7 +321,7 @@ impl Dsp {
         dependent: bool,
         out: &mut [i16],
     ) {
-        crate::codec_txfm::vvc_inverse::inverse(
+        crate::txfm::h26x::vvc_inverse::inverse(
             self,
             (width, height),
             levels,
@@ -340,7 +340,7 @@ impl Dsp {
     /// If a side is not a power of two up to 32, the area is below 16,
     /// or a slice is shorter than the block.
     pub fn vvc_forward_dct(&self, width: usize, height: usize, residual: &[i16], out: &mut [i16]) {
-        crate::codec_txfm::vvc_forward::check(width, height, residual.len(), out.len());
+        crate::txfm::h26x::vvc_forward::check(width, height, residual.len(), out.len());
         // SAFETY: the validated block covers each exact transform pass;
         // the table matches this instance's ISA.
         unsafe { (self.codec_txfm.vvc_forward_dct)(width, height, residual, out) };
@@ -435,7 +435,7 @@ impl Dsp {
                 "short H.264 8x8 source"
             );
             // SAFETY: the source extent and the ISA have been checked.
-            unsafe { codec_txfm::avx2_h264::h264_forward_8x8_pixels(src, pred, out) };
+            unsafe { h26x::avx2_h264::h264_forward_8x8_pixels(src, pred, out) };
             return;
         }
         #[cfg(target_arch = "aarch64")]
@@ -445,7 +445,7 @@ impl Dsp {
                 "short H.264 8x8 source"
             );
             // SAFETY: the source extent and the ISA have been checked.
-            unsafe { codec_txfm::neon::h264_forward_8x8_pixels(src, pred, out) };
+            unsafe { h26x::neon::h264_forward_8x8_pixels(src, pred, out) };
             return;
         }
         self.h264_forward_8x8_pixels_split(src, pred, out);
@@ -620,9 +620,7 @@ impl Dsp {
         #[cfg(target_arch = "x86_64")]
         if self.isa == Isa::Avx512 && zero_mask == 0 {
             // SAFETY: the selected ISA is available and both arrays cover the block.
-            return unsafe {
-                codec_txfm::avx512_h264::forward_quantize_mb_retaining(input, q, out)
-            };
+            return unsafe { h26x::avx512_h264::forward_quantize_mb_retaining(input, q, out) };
         }
         let residual = input.as_flattened();
         for (i, block) in out.iter_mut().enumerate() {
@@ -683,7 +681,7 @@ impl Dsp {
                 "short H.264 4x4 source"
             );
             // SAFETY: the source region and the ISA are checked above.
-            unsafe { crate::codec_txfm::avx2_h264::h264_forward_4x4_pixels(src, pred, out) };
+            unsafe { crate::txfm::h26x::avx2_h264::h264_forward_4x4_pixels(src, pred, out) };
             return;
         }
         #[cfg(target_arch = "aarch64")]
@@ -693,7 +691,7 @@ impl Dsp {
                 "short H.264 4x4 source"
             );
             // SAFETY: the source region and the ISA are checked above.
-            unsafe { crate::codec_txfm::neon::h264_forward_4x4_pixels(src, pred, out) };
+            unsafe { crate::txfm::h26x::neon::h264_forward_4x4_pixels(src, pred, out) };
             return;
         }
         self.h264_forward_4x4_pixels_split(src, pred, out);
@@ -730,13 +728,13 @@ impl Dsp {
         #[cfg(target_arch = "x86_64")]
         if matches!(self.isa, Isa::Avx2 | Isa::Avx512) {
             // SAFETY: both pixel regions and the ISA are checked.
-            unsafe { crate::codec_txfm::avx2_h264::h264_forward_luma_pixels(src, pred, out) };
+            unsafe { crate::txfm::h26x::avx2_h264::h264_forward_luma_pixels(src, pred, out) };
             return;
         }
         #[cfg(target_arch = "aarch64")]
         if self.isa.has_neon() {
             // SAFETY: both pixel regions and the ISA are checked.
-            unsafe { crate::codec_txfm::neon::h264_forward_luma_pixels(src, pred, out) };
+            unsafe { crate::txfm::h26x::neon::h264_forward_luma_pixels(src, pred, out) };
             return;
         }
         self.h264_forward_luma_split(src, pred, out);
@@ -775,7 +773,7 @@ impl Dsp {
             check_covers(size, src, "source");
             check_covers(size, pred, "prediction");
             // SAFETY: both pixel regions and AVX2 support are checked.
-            unsafe { crate::codec_txfm::avx2_h264::h264_forward_chroma_pixels(src, pred, out) };
+            unsafe { crate::txfm::h26x::avx2_h264::h264_forward_chroma_pixels(src, pred, out) };
             return;
         }
         #[cfg(target_arch = "aarch64")]
@@ -783,7 +781,7 @@ impl Dsp {
             check_covers(size, src, "source");
             check_covers(size, pred, "prediction");
             // SAFETY: both pixel regions and the ISA are checked above.
-            unsafe { crate::codec_txfm::neon::h264_forward_chroma_pixels(src, pred, out) };
+            unsafe { crate::txfm::h26x::neon::h264_forward_chroma_pixels(src, pred, out) };
             return;
         }
         self.residual(size, src, pred, scratch, 8);
@@ -811,7 +809,7 @@ impl Dsp {
             check_covers(size, pred, "prediction");
             // SAFETY: both pixel regions and AVX-512 support are checked.
             return unsafe {
-                crate::codec_txfm::avx512_h264::h264_forward_quantize_chroma_pixels(
+                crate::txfm::h26x::avx512_h264::h264_forward_quantize_chroma_pixels(
                     src, pred, q, ac,
                 )
             };
@@ -822,7 +820,7 @@ impl Dsp {
             check_covers(size, pred, "prediction");
             // SAFETY: both pixel regions and AVX2 support are checked.
             return unsafe {
-                crate::codec_txfm::avx2_h264::h264_forward_quantize_chroma_pixels(src, pred, q, ac)
+                crate::txfm::h26x::avx2_h264::h264_forward_quantize_chroma_pixels(src, pred, q, ac)
             };
         }
         #[cfg(target_arch = "aarch64")]
@@ -831,7 +829,7 @@ impl Dsp {
             check_covers(size, pred, "prediction");
             // SAFETY: both pixel regions and the ISA are checked above.
             return unsafe {
-                crate::codec_txfm::neon::h264_forward_quantize_chroma_pixels(src, pred, q, ac)
+                crate::txfm::h26x::neon::h264_forward_quantize_chroma_pixels(src, pred, q, ac)
             };
         }
         self.residual(size, src, pred, scratch, 8);

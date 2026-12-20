@@ -3,16 +3,16 @@
 
 use super::super::DepthKernels;
 use super::Av1Pixel;
-use crate::av1_film_grain::Av1FilmGrainParams;
-use crate::av1_mc::blend::{Av1CompoundPred, Av1Mask, Av1ObmcEdge};
-use crate::av1_mc::convolve::{Av1McAxis, KERNEL_EDGE};
-use crate::av1_mc::filter::Av1Filters;
-use crate::av1_mc::warp::{Av1Shear, av1_warp, av1_warp_compound};
-use crate::av1_restoration::{Av1LoopRestoration, Av1LrScratch, Av1StripeBoundaries};
 use crate::cdef::band::{CdefLines, CdefSets, CdefUnit};
 use crate::deblock::runs::EdgeRun;
-use crate::intra_prediction::av1_block::{BlockEdges, IntraKind};
-use crate::intra_prediction::filter::FilterIntraMode;
+use crate::film_grain::Av1FilmGrainParams;
+use crate::intra::shared::av1_block::{BlockEdges, IntraKind};
+use crate::intra::shared::filter::FilterIntraMode;
+use crate::mc::av1::blend::{Av1CompoundPred, Av1Mask, Av1ObmcEdge};
+use crate::mc::av1::convolve::{Av1McAxis, KERNEL_EDGE};
+use crate::mc::av1::filter::Av1Filters;
+use crate::mc::av1::warp::{Av1Shear, av1_warp, av1_warp_compound};
+use crate::restoration::{Av1LoopRestoration, Av1LrScratch, Av1StripeBoundaries};
 use crate::{Av1EdgeFilter, Av1TxSize, Av1TxType, BlockSize};
 use core::ops::Range;
 use nc_common::{ChromaFormat, Picture, PlaneView, PlaneViewMut};
@@ -153,7 +153,7 @@ impl Av1Pixel for u8 {
                     }
                 }
             }
-            None => crate::av1_mc::blend::av1_blend_average(
+            None => crate::mc::av1::blend::av1_blend_average(
                 Av1CompoundPred {
                     data: p0,
                     stride: size.0,
@@ -181,7 +181,7 @@ impl Av1Pixel for u8 {
             (kernels.dsp.high.av1_mc.blend.mask_u8)(p0, p1, mask, size, dst, kernels.depth);
         }
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        crate::av1_mc::blend::av1_blend_mask(kernels.dsp, p0, p1, mask, size, dst);
+        crate::mc::av1::blend::av1_blend_mask(kernels.dsp, p0, p1, mask, size, dst);
     }
 
     fn av1_blend_distance(

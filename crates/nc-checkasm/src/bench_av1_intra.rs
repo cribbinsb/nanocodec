@@ -12,7 +12,7 @@ pub(crate) fn bench_av1_intra(
     src: &[u8],
     push: &mut impl FnMut(&'static str, BlockSize, f64),
 ) {
-    use nc_dsp::intra_prediction::{EdgeExtension, IntraEdges, IntraMode};
+    use nc_dsp::intra::shared::{EdgeExtension, IntraEdges, IntraMode};
     const PICTURE: usize = 3 * 64;
     const ORIGIN: usize = 64;
     let mut plane = nc_common::Plane::new(PICTURE, PICTURE, 0).expect("plane");
@@ -62,8 +62,8 @@ pub(crate) fn bench_av1_intra(
                 }),
             );
         }
-        if n <= nc_dsp::intra_prediction::filter::FILTER_INTRA_MAX_SIZE {
-            let mode = nc_dsp::intra_prediction::filter::FilterIntraMode::Paeth;
+        if n <= nc_dsp::intra::shared::filter::FILTER_INTRA_MAX_SIZE {
+            let mode = nc_dsp::intra::shared::filter::FilterIntraMode::Paeth;
             push(
                 "av1_filter_intra",
                 size,

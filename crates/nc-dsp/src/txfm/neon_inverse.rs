@@ -22,12 +22,12 @@ use super::narrow_inverse::{
     self, COLUMN_SHIFT, GROUP, NarrowCoefficient, NarrowLanes, ROW_SHIFT_1, ROW_SHIFT_2,
 };
 use super::neon_forward::transpose;
-use crate::av1_inverse::{
+use crate::simd::I32Lanes;
+use crate::simd::neon::I32x4;
+use crate::txfm::av1_inverse::{
     Kernel1d,
     generic::{clamp_bits, transform_1d_clamped},
 };
-use crate::simd::I32Lanes;
-use crate::simd::neon::I32x4;
 
 const COS_BIT: i32 = INVERSE_COS_BIT as i32;
 /// `vqrdmulh` computes `(2 * a * b + 2^15) >> 16`; a weight scaled by

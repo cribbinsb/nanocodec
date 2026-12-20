@@ -11,9 +11,9 @@ use core::arch::x86_64::{_mm256_and_si256, _mm256_setr_epi32};
 
 use super::super::itx_kernels::{ADST8, DDT8};
 use super::{Block, Tx1d};
-use crate::av2_txfm::paired::{add_pair_dot, inverse_dct};
 use crate::simd::avx2::{I32x8, transpose_i32x8};
 use crate::simd::{I32Lanes, WordPairLanes, packed_pair};
+use crate::txfm::av2::paired::{add_pair_dot, inverse_dct};
 
 const SIDE: usize = 8;
 const AREA: usize = SIDE * SIDE;

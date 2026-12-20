@@ -21,9 +21,9 @@
 use nc_common::{BitDepth, PlaneViewMut, Sample};
 
 use super::DepthKernels;
+use crate::alf::{self, VVC_ALF_BLOCK, VVC_ALF_TAPS};
+use crate::deblock::vvc::{self, ChromaEdge, VvcLumaEdge};
 use crate::dispatch::{vvc_chroma_edge_at, vvc_luma_edge_at};
-use crate::vvc_alf::{self, VVC_ALF_BLOCK, VVC_ALF_TAPS};
-use crate::vvc_deblock::{self, ChromaEdge, VvcLumaEdge};
 
 /// Luma lines of one deblocking segment (one decision).
 const LUMA_SEGMENT_LINES: usize = 4;
@@ -37,7 +37,7 @@ pub(crate) type DeblockChromaEdge16Fn = unsafe fn(&mut [u16], &ChromaEdge, BitDe
 /// Chroma deblocking of two gathered lines (`β`, `tC`, large, CTU
 /// boundary, depth).
 pub(crate) type DeblockChroma16Fn = unsafe fn(&mut [[u16; 8]; 2], i32, i32, bool, bool, BitDepth);
-/// One block row of the luma ALF (`crate::vvc_alf::FilterBlockRowFn` at a
+/// One block row of the luma ALF (`crate::alf::FilterBlockRowFn` at a
 /// depth).
 pub(crate) type AlfBlockRow16Fn = unsafe fn(
     &[[&[u16]; 7]; VVC_ALF_BLOCK],
@@ -46,10 +46,10 @@ pub(crate) type AlfBlockRow16Fn = unsafe fn(
     &mut [&mut [u16]; VVC_ALF_BLOCK],
     BitDepth,
 );
-/// The Laplacian group sums of a grid row (`crate::vvc_alf::LaplacianFn`
+/// The Laplacian group sums of a grid row (`crate::alf::LaplacianFn`
 /// at `u16`; the sums are exact, so no depth).
 pub(crate) type AlfLaplacians16Fn = unsafe fn(&[&[u16]; 4], &mut [[u16; 4]]);
-/// ALF classes of a row of 4x4 blocks (`crate::vvc_alf::ClassifyFn` at a
+/// ALF classes of a row of 4x4 blocks (`crate::alf::ClassifyFn` at a
 /// depth).
 pub(crate) type AlfClassifyFn = unsafe fn(&[[u16; 4]], bool, &mut [[u8; 2]], BitDepth);
 /// One clipped luma ALF block row (4 rows, coefficients, `AlfClip` limits,
@@ -97,18 +97,18 @@ pub(crate) struct VvcFilterFns {
 impl VvcFilterFns {
     /// The scalar references at `u16`.
     pub(crate) const SCALAR: Self = Self {
-        deblock_luma_edge: vvc_deblock::luma_edge_at::<u16>,
-        deblock_luma: vvc_deblock::luma_at::<u16>,
-        deblock_chroma_edge: vvc_deblock::chroma_edge_at::<u16>,
-        deblock_chroma_quad_edge: vvc_deblock::chroma_edge_quads_at::<u16>,
-        deblock_chroma: vvc_deblock::chroma_at::<u16, 2>,
-        alf_filter_block_row: vvc_alf::filter_block_row_at::<u16>,
-        alf_laplacians: vvc_alf::laplacians_at::<u16, u16>,
-        alf_classify: vvc_alf::classify_at::<u16>,
-        alf_clipped_block_row: vvc_alf::clipped_block_row_at::<u16>,
-        alf_clipped_row: vvc_alf::clipped_row_at::<u16>,
-        alf_chroma_row: vvc_alf::chroma_row_at::<u16>,
-        alf_cross_row: vvc_alf::cross_row_at::<u16>,
+        deblock_luma_edge: vvc::luma_edge_at::<u16>,
+        deblock_luma: vvc::luma_at::<u16>,
+        deblock_chroma_edge: vvc::chroma_edge_at::<u16>,
+        deblock_chroma_quad_edge: vvc::chroma_edge_quads_at::<u16>,
+        deblock_chroma: vvc::chroma_at::<u16, 2>,
+        alf_filter_block_row: alf::filter_block_row_at::<u16>,
+        alf_laplacians: alf::laplacians_at::<u16, u16>,
+        alf_classify: alf::classify_at::<u16>,
+        alf_clipped_block_row: alf::clipped_block_row_at::<u16>,
+        alf_clipped_row: alf::clipped_row_at::<u16>,
+        alf_chroma_row: alf::chroma_row_at::<u16>,
+        alf_cross_row: alf::cross_row_at::<u16>,
     };
 
     /// The `u16` VVC filter table for `isa`.
@@ -120,7 +120,7 @@ impl VvcFilterFns {
             deblock_chroma_edge,
             deblock_chroma,
             deblock_chroma_quad_edge,
-        ) = vvc_deblock::kernels_u16(isa);
+        ) = vvc::kernels_u16(isa);
         fns.deblock_luma_edge = deblock_luma_edge;
         fns.deblock_luma = deblock_luma;
         fns.deblock_chroma_edge = deblock_chroma_edge;
@@ -129,43 +129,43 @@ impl VvcFilterFns {
         match isa {
             #[cfg(target_arch = "x86_64")]
             crate::Isa::Avx2 => {
-                fns.alf_filter_block_row = vvc_alf::high_simd::avx2::filter_block_row;
-                fns.alf_laplacians = vvc_alf::high_classify::avx2::laplacians;
-                fns.alf_classify = vvc_alf::high_classify::avx2::classify;
-                fns.alf_clipped_block_row = vvc_alf::high_simd::avx2::clipped_block_row;
-                fns.alf_clipped_row = vvc_alf::high_simd::avx2::clipped_row;
-                fns.alf_chroma_row = vvc_alf::high_simd::avx2::chroma_row;
-                fns.alf_cross_row = vvc_alf::high_simd::avx2::cross_row;
+                fns.alf_filter_block_row = alf::high_simd::avx2::filter_block_row;
+                fns.alf_laplacians = alf::high_classify::avx2::laplacians;
+                fns.alf_classify = alf::high_classify::avx2::classify;
+                fns.alf_clipped_block_row = alf::high_simd::avx2::clipped_block_row;
+                fns.alf_clipped_row = alf::high_simd::avx2::clipped_row;
+                fns.alf_chroma_row = alf::high_simd::avx2::chroma_row;
+                fns.alf_cross_row = alf::high_simd::avx2::cross_row;
             }
             #[cfg(target_arch = "x86_64")]
             crate::Isa::Avx512 => {
-                fns.alf_filter_block_row = vvc_alf::high_simd::avx512::filter_block_row;
-                fns.alf_laplacians = vvc_alf::high_classify::avx512::laplacians;
-                fns.alf_classify = vvc_alf::high_classify::avx512::classify;
-                fns.alf_clipped_block_row = vvc_alf::high_simd::avx512::clipped_block_row;
-                fns.alf_clipped_row = vvc_alf::high_simd::avx512::clipped_row;
-                fns.alf_chroma_row = vvc_alf::high_simd::avx512::chroma_row;
-                fns.alf_cross_row = vvc_alf::high_simd::avx512::cross_row;
+                fns.alf_filter_block_row = alf::high_simd::avx512::filter_block_row;
+                fns.alf_laplacians = alf::high_classify::avx512::laplacians;
+                fns.alf_classify = alf::high_classify::avx512::classify;
+                fns.alf_clipped_block_row = alf::high_simd::avx512::clipped_block_row;
+                fns.alf_clipped_row = alf::high_simd::avx512::clipped_row;
+                fns.alf_chroma_row = alf::high_simd::avx512::chroma_row;
+                fns.alf_cross_row = alf::high_simd::avx512::cross_row;
             }
             #[cfg(target_arch = "aarch64")]
             crate::Isa::Neon => {
-                fns.alf_filter_block_row = vvc_alf::high_simd::neon::filter_block_row;
-                fns.alf_laplacians = vvc_alf::high_classify::neon::laplacians;
-                fns.alf_classify = vvc_alf::high_classify::neon::classify;
-                fns.alf_clipped_block_row = vvc_alf::high_simd::neon::clipped_block_row;
-                fns.alf_clipped_row = vvc_alf::high_simd::neon::clipped_row;
-                fns.alf_chroma_row = vvc_alf::high_simd::neon::chroma_row;
-                fns.alf_cross_row = vvc_alf::high_simd::neon::cross_row;
+                fns.alf_filter_block_row = alf::high_simd::neon::filter_block_row;
+                fns.alf_laplacians = alf::high_classify::neon::laplacians;
+                fns.alf_classify = alf::high_classify::neon::classify;
+                fns.alf_clipped_block_row = alf::high_simd::neon::clipped_block_row;
+                fns.alf_clipped_row = alf::high_simd::neon::clipped_row;
+                fns.alf_chroma_row = alf::high_simd::neon::chroma_row;
+                fns.alf_cross_row = alf::high_simd::neon::cross_row;
             }
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             crate::Isa::Simd128 => {
-                fns.alf_filter_block_row = vvc_alf::high_simd::simd128::filter_block_row;
-                fns.alf_laplacians = vvc_alf::high_classify::simd128::laplacians;
-                fns.alf_classify = vvc_alf::high_classify::simd128::classify;
-                fns.alf_clipped_block_row = vvc_alf::high_simd::simd128::clipped_block_row;
-                fns.alf_clipped_row = vvc_alf::high_simd::simd128::clipped_row;
-                fns.alf_chroma_row = vvc_alf::high_simd::simd128::chroma_row;
-                fns.alf_cross_row = vvc_alf::high_simd::simd128::cross_row;
+                fns.alf_filter_block_row = alf::high_simd::simd128::filter_block_row;
+                fns.alf_laplacians = alf::high_classify::simd128::laplacians;
+                fns.alf_classify = alf::high_classify::simd128::classify;
+                fns.alf_clipped_block_row = alf::high_simd::simd128::clipped_block_row;
+                fns.alf_clipped_row = alf::high_simd::simd128::clipped_row;
+                fns.alf_chroma_row = alf::high_simd::simd128::chroma_row;
+                fns.alf_cross_row = alf::high_simd::simd128::cross_row;
             }
             _ => {}
         }
@@ -187,7 +187,7 @@ fn alf_fns(kernels: DepthKernels<'_>) -> &VvcFilterFns {
 /// Check `β` and `tC` against their largest values at `depth`.
 fn check_thresholds(beta: i32, tc: i32, depth: BitDepth) {
     assert!(
-        vvc_deblock::thresholds_fit(beta, tc, depth),
+        vvc::thresholds_fit(beta, tc, depth),
         "VVC deblocking beta {beta} / tc {tc} out of range at {depth:?}"
     );
 }
@@ -464,15 +464,7 @@ impl VvcFilterPixel for u16 {
         lengths: [usize; 2],
     ) {
         check_thresholds(beta, tc, kernels.depth);
-        let edge = vvc_luma_edge_at(
-            dst,
-            at,
-            vertical,
-            vvc_deblock::EDGE_LINES,
-            beta,
-            tc,
-            lengths,
-        );
+        let edge = vvc_luma_edge_at(dst, at, vertical, vvc::EDGE_LINES, beta, tc, lengths);
         // SAFETY: `vvc_luma_edge_at` checked that every sample the lines
         // read lies inside `dst`; the table matches a supported ISA.
         unsafe {
@@ -546,7 +538,7 @@ impl VvcFilterPixel for u16 {
         flags: (bool, bool),
     ) {
         check_thresholds(beta, tc, kernels.depth);
-        assert!(lines.is_multiple_of(vvc_deblock::CHROMA_QUAD));
+        assert!(lines.is_multiple_of(vvc::CHROMA_QUAD));
         let edge = vvc_chroma_edge_at(dst, at, vertical, lines, beta, tc, flags);
         if tc != 0 {
             // SAFETY: the table matches a supported ISA and all four-line
@@ -590,8 +582,8 @@ impl VvcFilterPixel for u16 {
         shifts: &[u32; VVC_ALF_BLOCK],
         out: &mut [&mut [u16]; VVC_ALF_BLOCK],
     ) {
-        vvc_alf::check_depth(kernels.depth);
-        vvc_alf::check_filter_block_row(rows, coefficients, shifts, out);
+        alf::check_depth(kernels.depth);
+        alf::check_filter_block_row(rows, coefficients, shifts, out);
         // SAFETY: the lengths are checked above; the table matches a
         // supported ISA.
         unsafe {
@@ -600,8 +592,8 @@ impl VvcFilterPixel for u16 {
     }
 
     fn vvc_alf_laplacians(kernels: DepthKernels<'_>, rows: &[&[u16]; 4], out: &mut [[u16; 4]]) {
-        vvc_alf::check_sum_depth(kernels.depth);
-        vvc_alf::check_laplacians(rows, out);
+        alf::check_sum_depth(kernels.depth);
+        alf::check_laplacians(rows, out);
         // SAFETY: as for `vvc_alf_filter_block_row`.
         unsafe { (kernels.dsp.high.vvc_filter.alf_laplacians)(rows, out) }
     }
@@ -612,8 +604,8 @@ impl VvcFilterPixel for u16 {
         boundary: bool,
         out: &mut [[u8; 2]],
     ) {
-        vvc_alf::check_sum_depth(kernels.depth);
-        vvc_alf::check_classify(groups, out, kernels.depth);
+        alf::check_sum_depth(kernels.depth);
+        alf::check_classify(groups, out, kernels.depth);
         // SAFETY: as for `vvc_alf_filter_block_row`.
         unsafe { (kernels.dsp.high.vvc_filter.alf_classify)(groups, boundary, out, kernels.depth) }
     }
@@ -626,8 +618,8 @@ impl VvcFilterPixel for u16 {
         shifts: &[u32; VVC_ALF_BLOCK],
         out: &mut [&mut [u16]; VVC_ALF_BLOCK],
     ) {
-        vvc_alf::check_depth(kernels.depth);
-        vvc_alf::check_clipped_block_row(rows, coefficients, limits, shifts, out, kernels.depth);
+        alf::check_depth(kernels.depth);
+        alf::check_clipped_block_row(rows, coefficients, limits, shifts, out, kernels.depth);
         // SAFETY: as for `vvc_alf_filter_block_row`.
         unsafe {
             (alf_fns(kernels).alf_clipped_block_row)(
@@ -649,8 +641,8 @@ impl VvcFilterPixel for u16 {
         shift: u32,
         out: &mut [u16],
     ) {
-        vvc_alf::check_depth(kernels.depth);
-        vvc_alf::check_clipped_row(rows, coefficients, limits, shift, out, kernels.depth);
+        alf::check_depth(kernels.depth);
+        alf::check_clipped_row(rows, coefficients, limits, shift, out, kernels.depth);
         // SAFETY: as for `vvc_alf_filter_block_row`.
         unsafe {
             (alf_fns(kernels).alf_clipped_row)(
@@ -672,8 +664,8 @@ impl VvcFilterPixel for u16 {
         shift: u32,
         out: &mut [u16],
     ) {
-        vvc_alf::check_depth(kernels.depth);
-        vvc_alf::check_chroma_row(rows, coefficients, limits, shift, out, kernels.depth);
+        alf::check_depth(kernels.depth);
+        alf::check_chroma_row(rows, coefficients, limits, shift, out, kernels.depth);
         // SAFETY: as for `vvc_alf_filter_block_row`.
         unsafe {
             (alf_fns(kernels).alf_chroma_row)(
@@ -693,8 +685,8 @@ impl VvcFilterPixel for u16 {
         coefficients: [i16; 7],
         out: &mut [u16],
     ) {
-        vvc_alf::check_depth(kernels.depth);
-        vvc_alf::check_cross_row(rows, coefficients, out);
+        alf::check_depth(kernels.depth);
+        alf::check_cross_row(rows, coefficients, out);
         // SAFETY: as for `vvc_alf_filter_block_row`.
         unsafe {
             (alf_fns(kernels).alf_cross_row)(rows, coefficients, out, kernels.depth);
@@ -790,11 +782,11 @@ impl DepthKernels<'_> {
         (beta, tc): (i32, i32),
         (large, boundary): (bool, bool),
     ) {
-        if segment == vvc_deblock::CHROMA_PAIR {
+        if segment == vvc::CHROMA_PAIR {
             T::vvc_deblock_chroma_edge(self, dst, at, vertical, lines, beta, tc, large, boundary);
             return;
         }
-        assert_eq!(segment, vvc_deblock::CHROMA_QUAD);
+        assert_eq!(segment, vvc::CHROMA_QUAD);
         T::vvc_deblock_chroma_quad_edge(
             self,
             dst,
@@ -817,7 +809,7 @@ impl DepthKernels<'_> {
         (large, boundary): (bool, bool),
     ) {
         check_thresholds(beta, tc, self.depth);
-        vvc_deblock::chroma_at(edge, beta, tc, large, boundary, self.depth);
+        vvc::chroma_at(edge, beta, tc, large, boundary, self.depth);
     }
 
     /// [`crate::Dsp::vvc_deblock_chroma`] at this depth (`beta`, `tc` as
@@ -949,8 +941,8 @@ impl DepthKernels<'_> {
     /// # Panics
     /// If a row is shorter than `4 · out.len() + 2` samples.
     pub fn vvc_alf_laplacians_wide<T: super::Pixel>(self, rows: &[&[T]; 4], out: &mut [[u32; 4]]) {
-        vvc_alf::check_laplacians(rows, out);
-        vvc_alf::laplacians_at(rows, out);
+        alf::check_laplacians(rows, out);
+        alf::laplacians_at(rows, out);
     }
 
     /// [`Self::vvc_alf_classify`] of 32-bit group sums
@@ -960,7 +952,7 @@ impl DepthKernels<'_> {
     /// If `groups` does not hold one group more than `out` has blocks.
     pub fn vvc_alf_classify_wide(self, groups: &[[u32; 4]], boundary: bool, out: &mut [[u8; 2]]) {
         assert_eq!(groups.len(), out.len() + 1);
-        vvc_alf::classify_at(groups, boundary, out, self.depth);
+        alf::classify_at(groups, boundary, out, self.depth);
     }
 
     /// [`Self::vvc_alf_cross_row`] of chroma that is not horizontally
@@ -975,9 +967,9 @@ impl DepthKernels<'_> {
         coefficients: [i16; 7],
         out: &mut [T],
     ) {
-        vvc_alf::check_depth(self.depth);
-        vvc_alf::check_cross_row_step(rows, coefficients, out, 1);
-        vvc_alf::cross_row_step_at(rows, coefficients, (out, 1), self.depth);
+        alf::check_depth(self.depth);
+        alf::check_cross_row_step(rows, coefficients, out, 1);
+        alf::cross_row_step_at(rows, coefficients, (out, 1), self.depth);
     }
 }
 

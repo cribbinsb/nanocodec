@@ -1,5 +1,5 @@
 //! The relaxed-SIMD byte-pair dot product the relaxed browser module's VP9
-//! interpolation relies on (`nc_dsp` `vp9_mc_simd::simd128_dot`):
+//! interpolation relies on (`nc_dsp` `mc::vp9::simd::simd128_dot`):
 //! `i16x8.relaxed_dot_i8x16_i7x16_s` with a signed byte and a 7-bit operand
 //! in 0..=127 must give the exact pair sum on this engine. Relaxed SIMD lets
 //! engines differ (x86 `pmaddubsw` saturates and reads the second operand as

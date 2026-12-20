@@ -235,7 +235,7 @@ pub fn luma_16x16(edges: &Edges<16>, mode: Intra16x16Mode) -> [u8; 256] {
         Intra16x16Mode::Horizontal => {
             let mut out = [0; 256];
             let mut view = PlaneViewMut::new(&mut out, 16, 16, 16).expect("16x16 prediction block");
-            nc_dsp::intra_prediction::fill_left_16x16::<u8, false>(&mut view, &edges.left);
+            nc_dsp::intra::shared::fill_left_16x16::<u8, false>(&mut view, &edges.left);
             out
         }
         Intra16x16Mode::Plane => plane::<16, 256>(edges),

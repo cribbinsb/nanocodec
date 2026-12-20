@@ -321,10 +321,10 @@ fn deep_deblocking_in_line_groups_matches_the_per_line_form() {
                     let (step, along) = if vertical { (1, stride) } else { (stride, 1) };
                     let at = (8 * stride + 8, step, along);
                     let lines = 1 + seed % 20;
-                    crate::vp9_deblock::vp9_filter_edge_at(
+                    crate::deblock::vp9::vp9_filter_edge_at(
                         &mut want, at, lines, width, limits, depth,
                     );
-                    crate::vp9_deblock::filter_lines_at(&mut got, at, lines, width, limits, depth);
+                    crate::deblock::vp9::filter_lines_at(&mut got, at, lines, width, limits, depth);
                     assert_eq!(want, got, "{depth:?} {width:?} seed {seed}");
                 }
             }

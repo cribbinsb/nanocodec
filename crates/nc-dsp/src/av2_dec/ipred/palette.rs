@@ -20,6 +20,6 @@ pub fn pal_pred<T: Sample>(
     let packed_row = w / 2;
     for (y, indices) in idx.chunks_exact(packed_row).take(h).enumerate() {
         let row = &mut dst[offset + y * stride..][..w];
-        crate::palette::expand_row::<T, true>(row, pal, indices);
+        crate::intra::palette::expand_row::<T, true>(row, pal, indices);
     }
 }

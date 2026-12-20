@@ -51,7 +51,7 @@ use super::av2::{
     THREE_SAMPLE_TRANSITION, TWO_SAMPLE_SIDE_SHIFT, TWO_SAMPLE_TRANSITION, WIDE_TESTS,
     WIDE_TRANSITION_SHIFT,
 };
-use crate::lpf_bytes::{Bytes, LANES, MaskWords, QuadBytes, WordTable, Words, transpose};
+use crate::deblock::bytes::{Bytes, LANES, MaskWords, QuadBytes, WordTable, Words, transpose};
 #[cfg(target_arch = "x86_64")]
 pub(crate) use horizontally_packed::horizontal_avx2;
 #[cfg(target_arch = "x86_64")]

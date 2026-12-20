@@ -10,7 +10,7 @@ use super::MI_SIZE;
 use crate::decoder_range::SymbolReader;
 use nc_common::decode::DecodeError;
 use nc_common::{ChromaFormat, PlaneIndex};
-use nc_dsp::av1_restoration::{Av1LrFilter, Av1SgrProj, Av1Wiener};
+use nc_dsp::restoration::{Av1LrFilter, Av1SgrProj, Av1Wiener};
 
 /// Wiener taps coded per pass (the outer three; §5.11.58).
 const WIENER_COEFFS: usize = 3;

@@ -28,8 +28,8 @@ use super::dct;
 use super::{COSPI_12, cospi};
 use core::mem::MaybeUninit;
 
-use crate::codec_txfm::generic::as_uninit;
 use crate::simd::I32Lanes;
+use crate::txfm::h26x::generic::as_uninit;
 
 /// Per-size forward configuration (libaom `fwd_shift_NxN`,
 /// `av1_fwd_cos_bit_col/row` for square sizes).

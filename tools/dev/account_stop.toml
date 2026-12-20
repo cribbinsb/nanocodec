@@ -24,4 +24,13 @@
 #   2026-12-11 ~08:40 UTC: "ok have $10 more" (+$10) -> $226.54 on the tally, $173.14 on the ledger.
 #   2026-12-11 ~13:40 UTC: "you can have $10 more" (+$10) -> $236.54 on the tally, $183.14 on the ledger.
 #   2026-12-11 ~17:30 UTC: "record and publish history points for those 3 days, you can use what AWS/credit it needs" (+$12, plan ceiling $10) -> $195.14 on the ledger.
-stop_usd = 195.14
+#   2026-12-17 ~11:45 UTC: "you can add $10 to the limit" (+$10; the 0.13.1 release build was refused) -> $205.14 on the ledger.
+#   2026-12-17 ~11:50 UTC: "oh I meant make it $10 more than booked" (booked $224.56) -> $234.56 on the ledger.
+#   2026-12-20: "you can add $10 more margin on AWS but please use it carefully" (+$10) -> $244.56 on the ledger.
+#               The ledger had booked $245.71 by then (including the two phantom build-box charges
+#               below), so as with the 2026-12-17 clarification ("$10 more than booked") -> $255.71.
+#   Note 2026-12-20: two build boxes that ended on their own were booked as running for days
+#               (2026-12-16 $40.21, 2026-12-20 $21.15; the AWS bill shows under $1 for those days):
+#               nc_remote.py's end time now stops at the hard end. The ledger rows are left as
+#               booked until the owner decides.
+stop_usd = 255.71

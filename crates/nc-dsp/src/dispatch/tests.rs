@@ -93,7 +93,7 @@ fn prediction_buffers_reject_overflowing_final_rows() {
 #[should_panic(expected = "does not cover 16x16")]
 fn av2_forward_rejects_overflowing_row_span() {
     super::Dsp::new().av2_forward(
-        crate::av2_txfm::Av2TxSize::Tx16,
+        crate::txfm::av2::Av2TxSize::Tx16,
         &[0; 16 * 16],
         usize::MAX,
         &mut [0; 16 * 16],

@@ -63,7 +63,7 @@ class FakeAws:
     def reclaimed(self, _instance_id):
         return False
 
-    def end_time(self, _instance_id):
+    def end_time(self, _instance_id, _latest):
         return NOW
 
     def terminate(self, box):

@@ -12,11 +12,10 @@ use crate::general::sample::Av2Sample;
 use nc_common::Sample;
 use nc_dsp::av2_dec::ipred::{
     self, ANGLE_DIP_FLAG, ANGLE_HAS_LEFT_FLAG, ANGLE_HAS_TOP_FLAG, ANGLE_IBP_FLAG, ANGLE_IS_LUMA,
-    ANGLE_MRL_IDX_SHIFT, ANGLE_MULTI_MRL_FLAG, ANGLE_SEQHDR_IBP_FLAG, ANGLE_SMOOTH_LEFT_EDGE_FLAG,
-    ANGLE_SMOOTH_TOP_EDGE_FLAG, ANGLE_USE_EDGE_FILTER_FLAG, CFL_ALPHA_U_MASK, CFL_ALPHA_U_SHIFT,
-    CFL_ALPHA_V_MASK, CFL_ALPHA_V_SHIFT, CFL_HAS_LEFT, CFL_HAS_TOP, CFL_IS_TOP_SB_EDGE,
-    CFL_MH_MAX_EDGE_SAMPLES, CFL_MH_MAX_LUMA_SIZE, CFL_MH_TOP_STRIDE, CflChroma, CflMhDir,
-    EdgeRequest, IntraPredMode, SampleRef,
+    ANGLE_MRL_IDX_SHIFT, ANGLE_MULTI_MRL_FLAG, ANGLE_SEQHDR_IBP_FLAG, ANGLE_USE_EDGE_FILTER_FLAG,
+    CFL_ALPHA_U_MASK, CFL_ALPHA_U_SHIFT, CFL_ALPHA_V_MASK, CFL_ALPHA_V_SHIFT, CFL_HAS_LEFT,
+    CFL_HAS_TOP, CFL_IS_TOP_SB_EDGE, CFL_MH_MAX_EDGE_SAMPLES, CFL_MH_MAX_LUMA_SIZE,
+    CFL_MH_TOP_STRIDE, CflChroma, CflMhDir, EdgeRequest, IntraPredMode, SampleRef,
 };
 use nc_dsp::av2_dec::itx::{self, Dpcm, RectTxSize, TxType};
 use nc_dsp::av2_dec::stx;
@@ -95,19 +94,6 @@ fn flag32(on: bool, value: u32) -> u32 {
     if on { value } else { 0 }
 }
 
-/// The smooth-edge flags: per edge with intra bi-prediction, else both
-/// when either neighbour is smooth (dav2d `is_sm_flag`).
-fn smooth_flags(ibp: bool, above: bool, left: bool) -> i32 {
-    if ibp {
-        flag(above, ANGLE_SMOOTH_TOP_EDGE_FLAG) | flag(left, ANGLE_SMOOTH_LEFT_EDGE_FLAG)
-    } else {
-        flag(
-            above || left,
-            ANGLE_SMOOTH_TOP_EDGE_FLAG | ANGLE_SMOOTH_LEFT_EDGE_FLAG,
-        )
-    }
-}
-
 /// The kernels' size of a transform.
 fn rect(tx: TxSize) -> RectTxSize {
     RectTxSize::from_raw(tx.dav2d_index() as u8).unwrap_or(RectTxSize::Tx4x4)
@@ -149,7 +135,7 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         let mrl = modes.mrl_index;
         let multi = modes.multi_mrl && tx != TxSize::TX4;
         let mut ibp = sequence.ibp && tx != TxSize::TX4 && mrl == 0;
-        let smooth = smooth_flags(ibp, modes.smooth_above[0], modes.smooth_left[0]);
+        let smooth = ipred::smooth_edge_flags(ibp, modes.smooth_above[0], modes.smooth_left[0]);
         if modes.y_angle & 1 != 0 {
             ibp = false;
         }
@@ -635,7 +621,7 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
         }
         let sequence = &self.sequence.intra;
         let mut ibp = sequence.ibp && tx != TxSize::TX4;
-        let smooth = smooth_flags(ibp, modes.smooth_above[1], modes.smooth_left[1]);
+        let smooth = ipred::smooth_edge_flags(ibp, modes.smooth_above[1], modes.smooth_left[1]);
         ibp &= mode == mode::DC;
         let flags = smooth
             | flag(ibp, ANGLE_IBP_FLAG)

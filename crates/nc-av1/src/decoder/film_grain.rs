@@ -1,11 +1,11 @@
 //! Film grain synthesis of a shown frame (AV1 §7.18.3) with the
 //! parameters `film_grain_params()` parsed (§5.9.30), on top of
-//! `nc_dsp::av1_film_grain`. Output only: the grain goes into a separate
+//! `nc_dsp::film_grain`. Output only: the grain goes into a separate
 //! picture, never into a reference.
 
 use nc_common::decode::DecodeError;
 use nc_common::{Picture, Plane, PlaneIndex, PlaneViewMut};
-use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
+use nc_dsp::film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
 use nc_dsp::{DepthKernels, Pixel};
 
 use super::frame_header::FilmGrainParams;

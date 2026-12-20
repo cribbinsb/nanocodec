@@ -46,8 +46,8 @@ use core::mem::MaybeUninit;
 
 use super::forward_lanes::{ForwardLanes, NARROW_ROW_L1_LIMIT};
 use super::{cospi, dct};
-use crate::codec_txfm::generic::as_uninit;
 use crate::simd::I32Lanes;
+use crate::txfm::h26x::generic::as_uninit;
 
 /// Most inputs of a forward graph.
 const MAX_POINTS: usize = 64;

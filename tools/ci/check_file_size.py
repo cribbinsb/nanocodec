@@ -39,7 +39,7 @@ GENERATED = {
     "crates/nc-av2/src/general/cdfs.rs": "AVM CDF models, tools/codegen/gen_av2_general_cdfs.py",
     "crates/nc-av2/src/coeff_tables.rs": "AVM coefficient CDFs, examples/gen_coeff_tables.py",
     "crates/nc-vp9/src/tables.rs": "libvpx probabilities and scans, tools/codegen/gen_vp9_tables.py",
-    "crates/nc-dsp/src/quantizer_matrix/tables.rs": "dav2d quantizer matrices, tools/codegen/gen_av2_qm_tables.py",
+    "crates/nc-dsp/src/txfm/quantizer_matrix/tables.rs": "dav2d quantizer matrices, tools/codegen/gen_av2_qm_tables.py",
     "crates/nc-dsp/src/av2_dec/gdf_tables.rs": "dav2d GDF parameters, tools/codegen/gen_av2_gdf_tables.py",
     "crates/nc-dsp/src/av2_dec/stx_tables.rs": "dav2d secondary transform kernels, tools/codegen/gen_av2_dec_tables.py",
 }

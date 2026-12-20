@@ -9,11 +9,11 @@
 //! prediction reads them (`BlockEdges::read_for`) predict as the full edges.
 
 use nc_common::{BitDepth, Plane, PlaneViewMut, Sample};
-use nc_dsp::intra_prediction::av1_block::{
+use nc_dsp::intra::shared::av1_block::{
     BlockEdges, EdgeAvail, EdgeFilterCtx, EdgeNeeds, IntraKind,
 };
-use nc_dsp::intra_prediction::filter::{FILTER_INTRA_MAX_SIZE, FilterIntraMode};
-use nc_dsp::intra_prediction::{EdgeExtension, IntraEdges, IntraMode};
+use nc_dsp::intra::shared::filter::{FILTER_INTRA_MAX_SIZE, FilterIntraMode};
+use nc_dsp::intra::shared::{EdgeExtension, IntraEdges, IntraMode};
 use nc_dsp::{Dsp, PaletteIndices};
 
 use crate::check::CheckReport;

@@ -6,7 +6,7 @@ ADST (tuned DST-VII) and flipped-ADST 1-D kernels (the DDT kernels, unused
 without inter DDT, stay aborting stubs; see `check_av2_dct.py`), in a
 TemporaryDirectory, without a full AVM build, network access or video files.
 
-1. `--write` regenerates `crates/nc-dsp/src/av2_txfm/adst_tables.rs` from the
+1. `--write` regenerates `crates/nc-dsp/src/txfm/av2/adst_tables.rs` from the
    compiled `tx_kernel_adst_size{4,8,16}` / `tx_kernel_fdst_size*` tables (after the `USE_TUNED_ADST*`
    selection) and the identity scales of `inv_txfm_idtx_size*_c`; the default
    run checks that file is current.
@@ -34,7 +34,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
 from nceval import tempdirs  # noqa: E402
 
-TABLES = tx.ROOT / 'crates/nc-dsp/src/av2_txfm/adst_tables.rs'
+TABLES = tx.ROOT / 'crates/nc-dsp/src/txfm/av2/adst_tables.rs'
 ADST_SIZES = [4, 8, 16]
 IDTX_SIZES = [4, 8, 16, 32]
 FAMILIES = ('dct2', 'idtx', 'adst', 'fdst')

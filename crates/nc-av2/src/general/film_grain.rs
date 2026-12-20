@@ -2,7 +2,7 @@
 //! by id) and the grain laid over a picture when it is output, never over
 //! the reference it stays in. A shown frame names a model and a seed in its
 //! header ([`super::frame_header::FilmGrain`]); the synthesis is AV1's with
-//! AV2's block layout (`nc_dsp::av1_film_grain`,
+//! AV2's block layout (`nc_dsp::film_grain`,
 //! [`nc_dsp::Dsp::av2_add_film_grain`]).
 //!
 //! Reimplemented from dav2d 237229e (BSD-2-Clause, see `THIRD_PARTY.md`):
@@ -14,7 +14,7 @@ use std::rc::Rc;
 use nc_common::decode::{BitReader, DecodeError, Result};
 use nc_common::{BitDepth, Picture, PlaneIndex};
 use nc_dsp::Dsp;
-use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
+use nc_dsp::film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
 
 use super::sample::Av2Sample;
 

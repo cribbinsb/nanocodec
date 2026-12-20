@@ -6,7 +6,7 @@
 use crate::{check::CheckReport, rng::Rng};
 use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::Dsp;
-use nc_dsp::av1_mc::warp::{av1_setup_shear, av1_warp, av1_warp_compound};
+use nc_dsp::mc::av1::warp::{av1_setup_shear, av1_warp, av1_warp_compound};
 
 /// Models drawn per plane pattern.
 const MODELS: usize = 40;

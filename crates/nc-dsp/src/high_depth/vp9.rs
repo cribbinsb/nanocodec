@@ -15,7 +15,7 @@
 
 use super::DepthKernels;
 use crate::high_depth::av1::Av1Coefficient;
-use crate::vp9_mc::{VP9_POSITIONS, VP9_TAPS, VP9_TAPS_BEFORE};
+use crate::mc::vp9::{VP9_POSITIONS, VP9_TAPS, VP9_TAPS_BEFORE};
 use crate::{
     Vp9Filter, Vp9FilterLimits, Vp9FilterWidth, Vp9IntraEdges, Vp9IntraMode, Vp9Pass,
     Vp9ScaledScratch,
@@ -208,7 +208,7 @@ impl Vp9Pixel for u16 {
             32 => 3,
             64 => 4,
             _ => {
-                crate::vp9_mc::vp9_convolve_into_at(
+                crate::mc::vp9::vp9_convolve_into_at(
                     kind,
                     window,
                     phase,
@@ -241,7 +241,7 @@ impl Vp9Pixel for u16 {
     ) {
         // The 8-bit driver's window starts `VP9_TAPS_BEFORE` rows above the
         // first row the scalar reference reads.
-        crate::vp9_mc::vp9_convolve_scaled_at(
+        crate::mc::vp9::vp9_convolve_scaled_at(
             kind,
             (&window[VP9_TAPS_BEFORE * stride..], stride),
             steps,
@@ -297,8 +297,8 @@ impl Vp9Pixel for u16 {
         width: Vp9FilterWidth,
         limits: Vp9FilterLimits,
     ) {
-        if !crate::vp9_deblock::footprint_fits(data.len(), at, lines, width) {
-            crate::vp9_deblock::vp9_filter_edge_at(data, at, lines, width, limits, kernels.depth);
+        if !crate::deblock::vp9::footprint_fits(data.len(), at, lines, width) {
+            crate::deblock::vp9::vp9_filter_edge_at(data, at, lines, width, limits, kernels.depth);
             return;
         }
         // SAFETY: the table matches a supported ISA; the footprint of every

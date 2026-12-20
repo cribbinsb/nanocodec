@@ -204,6 +204,7 @@ fn hostile_framing_layers_dimensions_and_post_picture_errors_are_transactional()
             tcq: nc_av2::sequence::TcqFrames::Off,
             ccso: false,
             chroma_from_luma: false,
+            intra_tools: sequence::IntraTools::OFF,
             variants: nc_av2::sequence::Variants::OURS,
             reference_lists: nc_av2::mv_refs::ListConfig::BASIC,
         };

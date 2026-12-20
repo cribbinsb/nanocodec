@@ -15,7 +15,7 @@
 //! is reused across frames without clearing.
 use super::block_size::BlockSize;
 use crate::backend::Av1Mv;
-use nc_dsp::av1_mc::filter::{Av1Filter, Av1Filters};
+use nc_dsp::mc::av1::filter::{Av1Filter, Av1Filters};
 
 /// `NONE` in `RefFrame[1]` (single prediction, §6.10.24).
 pub(crate) const NONE_FRAME: i8 = -1;

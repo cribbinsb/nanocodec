@@ -193,7 +193,7 @@ pub(crate) fn av1_scalar_at<T: nc_common::Sample>(
     target_arch = "aarch64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
-trait Av1Kernel<B: crate::lpf_bytes::Bytes> {
+trait Av1Kernel<B: crate::deblock::bytes::Bytes> {
     unsafe fn filter(
         data: &mut [u8],
         base: usize,
@@ -214,8 +214,8 @@ struct WideKernel<W, const LINES: usize = 16>(core::marker::PhantomData<W>);
     target_arch = "aarch64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
-impl<B: crate::lpf_bytes::Bytes, W: crate::lpf_bytes::GroupedBytes, const LINES: usize> Av1Kernel<B>
-    for WideKernel<W, LINES>
+impl<B: crate::deblock::bytes::Bytes, W: crate::deblock::bytes::GroupedBytes, const LINES: usize>
+    Av1Kernel<B> for WideKernel<W, LINES>
 {
     #[allow(clippy::inline_always)]
     #[inline(always)]
@@ -243,7 +243,7 @@ impl<B: crate::lpf_bytes::Bytes, W: crate::lpf_bytes::GroupedBytes, const LINES:
 ))]
 #[allow(clippy::inline_always)]
 #[inline(always)]
-unsafe fn av1_packed_dir<B: crate::lpf_bytes::Bytes, K: Av1Kernel<B>, const VERTICAL: bool>(
+unsafe fn av1_packed_dir<B: crate::deblock::bytes::Bytes, K: Av1Kernel<B>, const VERTICAL: bool>(
     data: &mut [u8],
     plane: Plane,
     runs: &[EdgeRun<Av1EdgeFilter>],
@@ -282,7 +282,7 @@ unsafe fn av1_packed_dir<B: crate::lpf_bytes::Bytes, K: Av1Kernel<B>, const VERT
 ))]
 #[allow(clippy::inline_always)]
 #[inline(always)]
-unsafe fn av1_packed<B: crate::lpf_bytes::Bytes, K: Av1Kernel<B>>(
+unsafe fn av1_packed<B: crate::deblock::bytes::Bytes, K: Av1Kernel<B>>(
     data: &mut [u8],
     plane: Plane,
     runs: &[EdgeRun<Av1EdgeFilter>],
@@ -390,9 +390,9 @@ pub(super) fn vvc_reach(filter: VvcLumaFilter) -> usize {
 pub(super) fn vvc_edge(
     plane: Plane,
     run: &EdgeRun<VvcLumaFilter>,
-) -> crate::vvc_deblock::VvcLumaEdge {
+) -> crate::deblock::vvc::VvcLumaEdge {
     let (base, across, along) = plane.address(run);
-    crate::vvc_deblock::VvcLumaEdge {
+    crate::deblock::vvc::VvcLumaEdge {
         base,
         across,
         along,
@@ -406,7 +406,7 @@ pub(super) fn vvc_edge(
 pub(crate) fn vvc_luma_scalar(data: &mut [u8], plane: Plane, runs: &[EdgeRun<VvcLumaFilter>]) {
     let source = ValidatedRuns::new(plane, runs, false, 4, vvc_reach);
     for run in Tiles::new(source, plane.vertical) {
-        crate::vvc_deblock::luma_edge_at(data, &vvc_edge(plane, &run), nc_common::BitDepth::EIGHT);
+        crate::deblock::vvc::luma_edge_at(data, &vvc_edge(plane, &run), nc_common::BitDepth::EIGHT);
     }
 }
 
@@ -466,7 +466,7 @@ macro_rules! isa_runs {
             ) {
                 // SAFETY: this wrapper enables the ISA; traversal validates each run.
                 unsafe {
-                    vvc_luma_wide::<$words>(data, plane, runs, crate::vvc_deblock::kernels($isa));
+                    vvc_luma_wide::<$words>(data, plane, runs, crate::deblock::vvc::kernels($isa));
                 }
             }
             #[target_feature(enable=$feature)]
@@ -487,8 +487,8 @@ macro_rules! isa_runs {
 isa_runs!(
     avx2,
     "avx2",
-    crate::lpf_bytes::avx2::B,
-    WideKernel<crate::lpf_bytes::avx2_wide::B>,
+    crate::deblock::bytes::avx2::B,
+    WideKernel<crate::deblock::bytes::avx2_wide::B>,
     crate::simd::avx2::I16x16,
     crate::Isa::Avx2
 );
@@ -496,8 +496,8 @@ isa_runs!(
 isa_runs!(
     neon,
     "neon",
-    crate::lpf_bytes::neon::B,
-    WideKernel<crate::lpf_bytes::neon_wide::B>,
+    crate::deblock::bytes::neon::B,
+    WideKernel<crate::deblock::bytes::neon_wide::B>,
     crate::simd::neon::I16x8,
     crate::Isa::Neon
 );
@@ -505,8 +505,8 @@ isa_runs!(
 isa_runs!(
     simd128,
     "simd128",
-    crate::lpf_bytes::simd128::B,
-    WideKernel<crate::lpf_bytes::simd128_wide::B>,
+    crate::deblock::bytes::simd128::B,
+    WideKernel<crate::deblock::bytes::simd128_wide::B>,
     crate::simd::simd128::I16x8,
     crate::Isa::Simd128
 );
@@ -516,9 +516,10 @@ isa_runs!(
 pub(crate) unsafe fn avx512(data: &mut [u8], plane: Plane, runs: &[EdgeRun<Av1EdgeFilter>]) {
     // SAFETY: traversal validates every run; this entry enables both lane ISAs.
     unsafe {
-        av1_packed::<crate::lpf_bytes::gfni::Narrow, WideKernel<crate::lpf_bytes::avx512::B, 32>>(
-            data, plane, runs,
-        );
+        av1_packed::<
+            crate::deblock::bytes::gfni::Narrow,
+            WideKernel<crate::deblock::bytes::avx512::B, 32>,
+        >(data, plane, runs);
     }
 }
 
@@ -553,7 +554,7 @@ pub(crate) unsafe fn vvc_luma_avx512(
             data,
             plane,
             runs,
-            crate::vvc_deblock::kernels(crate::Isa::Avx2),
+            crate::deblock::vvc::kernels(crate::Isa::Avx2),
         );
     }
 }

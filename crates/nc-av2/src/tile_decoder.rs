@@ -20,10 +20,12 @@ use crate::deblock::{self, DeblockParams};
 use crate::delta_q::SuperblockQindex;
 use crate::entropy::Reader;
 use crate::interp_filter::{self, FilterSymbols, FrameFilter};
+use crate::intra_edges::IntraPredictor;
 use crate::intra_edges::{self, IntraTarget};
 use crate::intra_modes::{self, Cfl, Mode, ModeContext};
 use crate::mv_refs::{self, BlockMotion, InterMode, ListConfig, SKIP_MODE};
 use crate::partition::{PartitionReader, SUPERBLOCK};
+use crate::sequence::IntraTools;
 use crate::transform::{Dequantizer, PlaneQindex, QuantDeltas};
 use crate::tx_partition::{self, Layout};
 use crate::tx_size::TxSize;
@@ -35,7 +37,6 @@ use nc_dsp::av2_dec::ipred::{
     CFL_ALPHA_U_MASK, CFL_ALPHA_U_SHIFT, CFL_ALPHA_V_MASK, CFL_ALPHA_V_SHIFT, CFL_FLT_TYPE_UNIFORM,
     CFL_HAS_LEFT, CFL_HAS_TOP, CFL_IS_TOP_SB_EDGE, CflChroma, SampleRef, cfl_pred_420,
 };
-use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp, Residual16};
 
 /// Default probability that a DC block has no palette (AVM
@@ -75,6 +76,8 @@ pub(crate) struct TileParams {
     pub delta_q: Option<u8>,
     /// Intra chroma may be predicted from luma (`enable_cfl_intra`, 2x2 mean).
     pub chroma_from_luma: bool,
+    /// The sequence's implicit intra tools (edge filter, IBP).
+    pub intra_tools: IntraTools,
 }
 
 /// Where a block's predictions come from.
@@ -140,7 +143,7 @@ struct TileDecoder<'r> {
     /// edge (empty until one does: our encoder's blocks never cross).
     crossing: Vec<u8>,
     /// Intra edge arrays, reused across predictions.
-    edges: Av2IntraEdges,
+    edges: IntraPredictor,
     cdef: CdefParams,
     /// Each filter block's CDEF strength set, as read.
     cdef_indices: StrengthIndices,
@@ -319,7 +322,7 @@ pub(crate) fn decode(
         } else {
             vec![0; MAX_PLANE_AREA]
         },
-        edges: Av2IntraEdges::new(),
+        edges: IntraPredictor::new(params.intra_tools),
         cdef: params.cdef,
         cdef_indices: StrengthIndices::new(width, height),
         cdef_defaults: params
@@ -526,7 +529,7 @@ impl TileDecoder<'_> {
                 filter: None,
                 skip_mode: false,
                 reference: 0,
-                chroma_from_luma: matches!(chroma, Mode::ChromaFromLuma(_)),
+                chroma_mode: chroma,
             },
         );
         self.state.motion.commit_intra(x, y, size)
@@ -651,7 +654,7 @@ impl TileDecoder<'_> {
                     BlockMotion::Single { reference, .. } => reference,
                     BlockMotion::Compound(_) => 0,
                 },
-                chroma_from_luma: false,
+                chroma_mode: Mode::Dc,
             },
         );
         #[cfg(feature = "analysis")]

@@ -17,9 +17,9 @@ use core::arch::aarch64::{
 
 use super::super::itx_kernels::{ADST8, DDT8};
 use super::{Block, Tx1d};
-use crate::av2_txfm::generic::Av2Basis;
-use crate::codec_txfm::butterfly::inverse_dct;
 use crate::simd::neon::I32x4;
+use crate::txfm::av2::generic::Av2Basis;
+use crate::txfm::h26x::butterfly::inverse_dct;
 
 const N: usize = 8;
 const AREA: usize = N * N;

@@ -10,9 +10,9 @@ use super::{
     forward_lanes::ForwardLanes,
     narrow_forward::ForwardWords,
 };
-use crate::av1_forward::{SQRT2, SQRT2_BITS, fadst8, fadst16};
-use crate::av1_inverse::{Av1TxType, Kernel1d};
 use crate::simd::{I16FilterLanes, avx2::I16x8};
+use crate::txfm::av1_forward::{SQRT2, SQRT2_BITS, fadst8, fadst16};
+use crate::txfm::av1_inverse::{Av1TxType, Kernel1d};
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_add_epi16, _mm_adds_epi16, _mm_loadu_si128, _mm_mulhrs_epi16,
     _mm_set1_epi16, _mm_setzero_si128, _mm_slli_epi16, _mm_storeu_si128, _mm_sub_epi16,

@@ -7,12 +7,12 @@
 
 use nc_common::{Picture, PlaneIndex, PlaneViewMut, Source};
 use nc_dsp::Dsp;
-use nc_dsp::cfl_sse::{MAX_ALPHA, predict_sample};
+use nc_dsp::intra::cfl::{MAX_ALPHA, predict_sample};
 use nc_encoder::Block;
 
 use crate::predict::dc_value;
 use nc_common::BitDepth;
-use nc_dsp::intra_prediction::av1_block::{BlockEdges, EdgeAvail};
+use nc_dsp::intra::shared::av1_block::{BlockEdges, EdgeAvail};
 
 const MAX_CHROMA_SIZE: usize = 16;
 const MAX_CHROMA_AREA: usize = MAX_CHROMA_SIZE * MAX_CHROMA_SIZE;

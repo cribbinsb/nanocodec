@@ -1,5 +1,5 @@
 //! Super-resolution and loop restoration of a decoded frame (AV1 §7.16,
-//! §7.17), on top of the nc-dsp kernels (`nc_dsp::av1_restoration`).
+//! §7.17), on top of the nc-dsp kernels (`nc_dsp::restoration`).
 //!
 //! Order within a frame: after deblocking, [`StripeBoundaries::save`]
 //! keeps the deblocked rows around each internal stripe edge; after CDEF,
@@ -14,7 +14,7 @@
 
 use nc_common::decode::DecodeError;
 use nc_common::{BitDepth, ChromaFormat, Picture, PlaneIndex, PlaneView};
-use nc_dsp::av1_restoration::{
+use nc_dsp::restoration::{
     Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1StripeBoundaries, Av1Superres,
     av1_lr_unit_count,
 };
@@ -219,7 +219,7 @@ pub(crate) fn apply<T: Pixel>(
 mod tests {
     use super::*;
     use nc_dsp::Dsp;
-    use nc_dsp::av1_restoration::Av1Wiener;
+    use nc_dsp::restoration::Av1Wiener;
 
     fn size(width: usize, upscaled_width: usize, height: usize) -> FrameSize {
         FrameSize {

@@ -35,12 +35,12 @@ use core::arch::x86_64::{
 use core::mem::MaybeUninit;
 
 const SIDE: usize = 32;
-const INPUT_SHIFT: i32 = crate::codec_txfm::generic::ROW_INPUT_SHIFT;
+const INPUT_SHIFT: i32 = crate::txfm::h26x::generic::ROW_INPUT_SHIFT;
 const COS_BITS: u32 = 12;
 const Q15_BITS: u32 = 15;
-const RECT_SCALE_FRACTION: i16 = ((crate::av1_forward::SQRT2
-    - (1 << crate::av1_forward::SQRT2_BITS))
-    << (Q15_BITS - crate::av1_forward::SQRT2_BITS)) as i16;
+const RECT_SCALE_FRACTION: i16 = ((crate::txfm::av1_forward::SQRT2
+    - (1 << crate::txfm::av1_forward::SQRT2_BITS))
+    << (Q15_BITS - crate::txfm::av1_forward::SQRT2_BITS)) as i16;
 const HEVC_OUTPUT_SCALE: i32 = 181;
 
 #[derive(Clone, Copy)]
@@ -259,7 +259,7 @@ unsafe fn wide_words<'a>(
         unsafe { store_wide(v.0, &mut scratch[r * SIDE..]) };
     }
     // SAFETY: every slot was initialized immediately above.
-    unsafe { crate::codec_txfm::generic::written(scratch, SIDE * SIDE) }
+    unsafe { crate::txfm::h26x::generic::written(scratch, SIDE * SIDE) }
 }
 
 #[inline(always)]
@@ -513,7 +513,7 @@ unsafe fn low32_wide<const RASTER: bool>(words: &[HalfColumn; SIDE], out: &mut [
     if RASTER {
         I32x16::store_transposed_sat16(
             &y[..KEEP],
-            crate::codec_txfm::generic::as_uninit(out),
+            crate::txfm::h26x::generic::as_uninit(out),
             SIDE,
         );
     } else {

@@ -4,12 +4,12 @@
 //!
 //! Ported from dav2d `src/ipred_tmpl.c` (`ipred_v_c`, `ipred_h_c`,
 //! `ipred_paeth_c`; commit 237229e, BSD-2-Clause, see `docs/licenses/dav2d`).
-//! Paeth's choice is AV1's ([`crate::intra_prediction::paeth`]).
+//! Paeth's choice is AV1's ([`crate::intra::shared::paeth`]).
 
 use nc_common::Sample;
 
 use super::{ANGLE_MULTI_MRL_FLAG, Block, SampleRef};
-use crate::intra_prediction;
+use crate::intra::shared;
 
 /// Offset of line 0's corner from line `mrl_idx`'s for vertical and
 /// horizontal prediction, whose edges carry no reference-line margin.
@@ -77,7 +77,7 @@ pub(super) fn paeth<T: Sample>(
     for y in 0..height {
         let left = edge.at(-(y as isize + 1));
         for (out, &t) in dst.row(y, width).iter_mut().zip(top) {
-            *out = intra_prediction::paeth(left, t, corner);
+            *out = shared::paeth(left, t, corner);
         }
     }
 }

@@ -1,9 +1,11 @@
-//! AV1 symbol kernels (`nc_dsp::av1_symbol`): the compiled-in baseline SIMD
+//! AV1 symbol kernels (`nc_dsp::entropy::av1_symbol`): the compiled-in baseline SIMD
 //! version (SSE2, NEON or SIMD128; no runtime dispatch) against the scalar
 //! reference, for every alphabet size up to 16, random valid inverse CDFs
 //! (including the extremes 0 and 32767), ranges, values and rates.
 use crate::{check::CheckReport, rng::Rng};
-use nc_dsp::av1_symbol::{av1_adapt_cdf, av1_decode_symbol_step, av1_find_symbol, reference};
+use nc_dsp::entropy::av1_symbol::{
+    av1_adapt_cdf, av1_decode_symbol_step, av1_find_symbol, reference,
+};
 
 /// Probabilities are 15-bit; an inverse CDF entry stays below this.
 const PROB_TOP: usize = 1 << 15;

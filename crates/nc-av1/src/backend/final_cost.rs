@@ -31,7 +31,7 @@
 
 use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
-use nc_dsp::av1_mc::filter::Av1Filter;
+use nc_dsp::mc::av1::filter::Av1Filter;
 use nc_dsp::{Av1TxType, BlockSize};
 use nc_encoder::{
     Block, CodecBackend, FinalCandidate, IntraScreen, Mv, PredictionMode, PsyRd, ac_magnitude,

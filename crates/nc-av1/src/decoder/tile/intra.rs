@@ -15,7 +15,7 @@ use crate::tables::{
 use nc_common::decode::DecodeError;
 use nc_common::{Picture, PlaneIndex, PlaneViewMut};
 use nc_dsp::Pixel;
-use nc_dsp::intra_prediction::av1_block::{EdgeAvail, EdgeFilterCtx, EdgeNeeds, IntraKind};
+use nc_dsp::intra::shared::av1_block::{EdgeAvail, EdgeFilterCtx, EdgeNeeds, IntraKind};
 
 /// Blocks of at most this side (log2) may use `CfL` and filter intra.
 const SMALL_BLOCK_MAX_LOG2: u8 = 5;

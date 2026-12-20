@@ -7,7 +7,7 @@
 use crate::{check::CheckReport, rng::Rng};
 use nc_common::{BitDepth, PlaneView, PlaneViewMut};
 use nc_dsp::Dsp;
-use nc_dsp::av1_restoration::{
+use nc_dsp::restoration::{
     Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1SgrProj, Av1StripeBoundaries, Av1Superres,
     Av1Wiener, av1_lr_unit_count,
 };

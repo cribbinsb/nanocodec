@@ -442,8 +442,8 @@ fn forward_row_outputs_are_bounded_by_l1_plus_rounding() {
 #[test]
 fn typed_graphs_fit_i16_for_l1_at_most_their_limits() {
     use super::narrow_inverse::{ADST_L1_LIMIT, l1_limit};
-    use crate::av1_inverse::Kernel1d;
-    use crate::av1_inverse::one_d::{iadst8, iadst16, identity};
+    use crate::txfm::av1_inverse::Kernel1d;
+    use crate::txfm::av1_inverse::one_d::{iadst8, iadst16, identity};
     with_large_stack(|| {
         let bit = 12;
         let limits = [
@@ -512,7 +512,7 @@ fn av1_rect_words_fit_8bit_inputs() {
 #[test]
 #[allow(clippy::large_stack_arrays, reason = "dedicated range-proof stack")]
 fn av1_typed8_word_stages_fit_8bit_inputs() {
-    use crate::av1_forward::fadst8;
+    use crate::txfm::av1_forward::fadst8;
 
     with_large_stack(|| {
         const BIT: u32 = 13;
@@ -567,14 +567,16 @@ fn av1_small_rect_words_fit_8bit_inputs() {
     with_large_stack(|| {
         let dct8 = |x: &[Gain; 8], y: &mut [Gain; 8]| dct::fdct8(x, y, cospi(13), 13);
         let dct16 = |x: &[Gain; 16], y: &mut [Gain; 16]| dct::fdct16(x, y, cospi(13), 13);
-        let adst8 = |x: &[Gain; 8], y: &mut [Gain; 8]| crate::av1_forward::fadst8(x, y, 13);
-        let adst16 = |x: &[Gain; 16], y: &mut [Gain; 16]| crate::av1_forward::fadst16(x, y, 13);
+        let adst8 = |x: &[Gain; 8], y: &mut [Gain; 8]| crate::txfm::av1_forward::fadst8(x, y, 13);
+        let adst16 =
+            |x: &[Gain; 16], y: &mut [Gain; 16]| crate::txfm::av1_forward::fadst16(x, y, 13);
         let worst8 = mid(dct8).max(mid(adst8));
         let worst16 = mid(dct16).max(mid(adst16));
         let limit8 = output_limits(dct8, 8).1.min(output_limits(adst8, 8).1);
         let limit16 = output_limits(dct16, 16).1.min(output_limits(adst16, 16).1);
         assert!(worst8 <= limit16 && worst16 <= limit8);
-        let adst_q12 = output_limits::<16>(|x, y| crate::av1_forward::fadst16(x, y, 12), 16).1;
+        let adst_q12 =
+            output_limits::<16>(|x, y| crate::txfm::av1_forward::fadst16(x, y, 12), 16).1;
         let wide_dc_q12 =
             output_limits::<16>(|x, y| dct::fdct16_wide_dc(x, y, cospi(12), 12), 16).1;
         assert!(worst16 <= adst_q12 && mid(adst16) <= wide_dc_q12);

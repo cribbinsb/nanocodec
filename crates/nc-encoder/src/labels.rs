@@ -258,9 +258,7 @@ pub struct SuperblockFeatures {
     /// 64x64 vectors (x, y each), 64x64 SADs, 64x64 costs, 16x16 SAD sums,
     /// 16x16 cost sums, the 16x16 blocks with the same vector / cheaper
     /// predictive / cheaper hierarchical, full-pel positions, quarter-level
-    /// positions, the audit's verdict (-1 none, 0 the predictive search
-    /// held, 1 the hierarchical won); -1 in the first entry where it was
-    /// not compared.
+    /// positions; -1 in the first entry where it was not compared.
     pub search_compare: [i32; SEARCH_COMPARE_COLUMNS],
     /// Residual at the search vector: mean square per sample.
     pub residual_energy: f32,
@@ -933,12 +931,11 @@ pub(crate) fn shape_slot(shape: PartitionShape) -> u8 {
 }
 
 /// Entries of [`SuperblockFeatures::search_compare`].
-pub const SEARCH_COMPARE_COLUMNS: usize = 22;
+pub const SEARCH_COMPARE_COLUMNS: usize = 21;
 
 /// [`SuperblockFeatures::search_compare`] of a comparison, if any.
 fn search_compare(
     compare: Option<nc_analysis::motion::SearchCompare>,
-    audit: Option<bool>,
 ) -> [i32; SEARCH_COMPARE_COLUMNS] {
     let mut out = [0; SEARCH_COMPARE_COLUMNS];
     out[0] = -1;
@@ -963,7 +960,6 @@ fn search_compare(
     }
     let blocks = c.blocks_16.map(i32::from);
     out[18..21].copy_from_slice(&blocks);
-    out[21] = audit.map_or(-1, i32::from);
     out
 }
 
@@ -984,7 +980,7 @@ pub(crate) struct FeatureInputs<'a> {
 fn analysis_search(inputs: &FeatureInputs<'_>, sb: &Block, features: &mut SuperblockFeatures) {
     features.analysis_search = [-1, -1, 0, 0, 0, 0, 0, 0];
     features.gated_per_sample = f32::NAN;
-    features.search_compare = search_compare(None, None);
+    features.search_compare = search_compare(None);
     let Some(motion) = inputs.motion else {
         return;
     };
@@ -1035,7 +1031,7 @@ fn analysis_search(inputs: &FeatureInputs<'_>, sb: &Block, features: &mut Superb
         camera.y,
     ];
     features.gated_per_sample = stats.gated_per_sample.unwrap_or(f32::NAN);
-    features.search_compare = search_compare(stats.compare, stats.audit);
+    features.search_compare = search_compare(stats.compare);
 }
 
 /// The record of superblock `sb` before it is coded (cost and time unset).

@@ -1,6 +1,6 @@
 //! AVX2 staged HEVC forward rows on sixteen 16-bit lanes, as the NEON
 //! (`neon_forward::hevc_rows`) and SIMD128 (`simd128_forward::hevc_rows`)
-//! ones: the staged rows' graph (`codec_txfm::generic::staged_hevc_pass`)
+//! ones: the staged rows' graph (`txfm::h26x::generic::staged_hevc_pass`)
 //! keeps every stage of 8-bit residuals scaled by 4 within 16 bits, so one
 //! vector carries sixteen lines through it. A 16-point block is then one
 //! pass of the graph instead of two 8-line passes in 32-bit lanes, which
@@ -42,7 +42,7 @@ const LANES: usize = 16;
 /// Cosine bits of the staged graph.
 const STAGED_COS_BIT: u32 = 12;
 /// Input scale of the staged rows.
-const ROW_INPUT_SHIFT: i32 = crate::codec_txfm::generic::ROW_INPUT_SHIFT;
+const ROW_INPUT_SHIFT: i32 = crate::txfm::h26x::generic::ROW_INPUT_SHIFT;
 /// The staged rows' output scale, `181 / 2^(8 + 1/2)`: about `1/sqrt(2)`
 /// relative to the graph's orthonormal scaling.
 const OUTPUT_SCALE: i32 = 181;

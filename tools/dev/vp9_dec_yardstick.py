@@ -48,11 +48,11 @@ TIMEOUT_S = 1500
 
 # (stage, pattern over "source file:function"); the first match wins.
 OURS_STAGES = [
-    ("loop filter kernels", r":nc_dsp::vp9_loop_filter|:nc_dsp::lpf"),
+    ("loop filter kernels", r":nc_dsp::deblock::vp9_packed|:nc_dsp::lpf"),
     ("loop filter driver", r"Deblocker|loopfilter\.rs|Units|lf_mask"),
-    ("MC kernels", r":nc_dsp::vp9_mc|convolve|emulate_edges"),
-    ("inverse + add", r":nc_dsp::vp9_inverse|:nc_dsp::vp9_txfm|add_coefficients|transform::inverse|add_block|vp9_inverse_add"),
-    ("intra", r":nc_dsp::vp9_intra|predict_intra|intra_pred"),
+    ("MC kernels", r":nc_dsp::mc::vp9|convolve|emulate_edges"),
+    ("inverse + add", r":nc_dsp::txfm::vp9::inverse|:nc_dsp::txfm::vp9|add_coefficients|transform::inverse|add_block|vp9_inverse_add"),
+    ("intra", r":nc_dsp::intra::vp9|predict_intra|intra_pred"),
     ("inter setup", r"predict_inter|predict_from"),
     ("tokens", r"coeff\.rs|tokens\.rs|bool_coder\.rs.*(reconstruct|residual)|reconstruct_inter_plane|residual"),
     ("mode info / mv", r"modes\.rs|mvref\.rs|tree\.rs|tree::read|motion::|read_mode_info|decoder/block\.rs|"

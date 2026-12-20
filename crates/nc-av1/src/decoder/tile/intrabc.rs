@@ -26,7 +26,7 @@ use crate::mvcoding::MvPrecision;
 use nc_common::decode::DecodeError;
 use nc_common::{Plane, PlaneIndex, Sample};
 use nc_dsp::Pixel;
-use nc_dsp::av1_mc::filter::{AV1_FILTER_TAPS, Av1Filter, Av1Filters};
+use nc_dsp::mc::av1::filter::{AV1_FILTER_TAPS, Av1Filter, Av1Filters};
 
 /// `INTRABC_DELAY_PIXELS`: the default DV of a block in a tile's first
 /// superblock row points this far left beyond the superblock.

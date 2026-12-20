@@ -4,9 +4,11 @@
 //! Follows pinned AVM v1.0.0 (BSD-3-Clause-Clear) `av2_predict_intra_block`,
 //! `has_top_right`, `has_bottom_left` and
 //! `av2_build_intra_predictors_high_default` (`av2/common/reconintra.c`) for
-//! one tile, 64×64 superblocks, square blocks and transforms, and the intra
-//! edge filter, intra bi-prediction, MRL, DIP and palette disabled. The
-//! pixel kernels are nc-dsp's [`Av2IntraEdges`].
+//! one tile, 64×64 superblocks, square blocks and transforms, MRL, DIP and
+//! palette disabled. The pixel kernels are nc-dsp's [`Av2IntraEdges`];
+//! a transform whose prediction the sequence's intra edge filter or intra
+//! bi-prediction changes is predicted by the decoder's kernels instead
+//! (`crate::intra_tools`), from the same availability.
 //!
 //! Above-right samples exist when the transform's above-right lies in the
 //! row above the block, inside the block's own earlier transforms, or in an
@@ -16,10 +18,12 @@
 //! Missing samples repeat the last available one.
 use crate::block_state::BlockState;
 use crate::intra_modes::Mode;
+use crate::intra_tools::{self, EDGE_LEN, ToolTarget};
 use crate::partition::SUPERBLOCK;
+use crate::sequence::IntraTools;
 use nc_common::{Plane, PlaneView};
 use nc_dsp::Dsp;
-use nc_dsp::intra_prediction::av2::{Av2IntraEdges, Av2Predictor};
+use nc_dsp::intra::shared::av2::{Av2IntraEdges, Av2Predictor};
 
 /// Mode-information unit: availability is decided per 4×4 luma samples.
 const MI: usize = 4;
@@ -128,6 +132,25 @@ impl Needs {
     }
 }
 
+/// The sequence's intra tools with the edge scratch of both kernel
+/// families, reused across predictions.
+#[derive(Debug)]
+pub(crate) struct IntraPredictor {
+    tools: IntraTools,
+    edges: Av2IntraEdges,
+    tool_edge: [u8; EDGE_LEN],
+}
+
+impl IntraPredictor {
+    pub(crate) fn new(tools: IntraTools) -> Self {
+        Self {
+            tools,
+            edges: Av2IntraEdges::new(),
+            tool_edge: [0; EDGE_LEN],
+        }
+    }
+}
+
 /// Predict `target` with `mode` from the reconstruction `recon` (the
 /// target's plane) into the `side`×`side` raster `output`; `state` says
 /// which blocks are already coded; `dsp` runs the pixel kernels.
@@ -137,9 +160,22 @@ pub(crate) fn predict(
     target: IntraTarget,
     mode: Mode,
     dsp: &Dsp,
-    edges: &mut Av2IntraEdges,
+    scratch: &mut IntraPredictor,
     output: &mut [u8],
 ) {
+    if scratch.tools.changes(mode, target.plane, target.side) {
+        let tool_target = tool_target(recon, state, target);
+        intra_tools::predict(
+            recon,
+            scratch.tools,
+            &tool_target,
+            mode,
+            &mut scratch.tool_edge,
+            output,
+        );
+        return;
+    }
+    let edges = &mut scratch.edges;
     let view = recon.view();
     let neighbours = neighbour_counts(target.tx, target.side, (view.width(), view.height()));
     let needs = Needs::of(mode);
@@ -160,6 +196,23 @@ pub(crate) fn predict(
         target.side,
         output,
     );
+}
+
+/// The decoder-kernel inputs of `target`: both extensions' availability
+/// (bi-prediction reads both edges whatever the zone) and the smooth
+/// neighbours of its block.
+fn tool_target(recon: &Plane, state: &BlockState, target: IntraTarget) -> ToolTarget {
+    ToolTarget {
+        plane: target.plane,
+        block: target.block,
+        tx: target.tx,
+        side: target.side,
+        extensions: (
+            above_right_samples(recon, state, target),
+            below_left_samples(recon, state, target),
+        ),
+        smooth: state.smooth_neighbours(target.block, target.plane),
+    }
 }
 
 #[inline]
@@ -276,16 +329,23 @@ fn predictor(mode: Mode, luma: bool, (n_top, n_left): (usize, usize)) -> Av2Pred
 /// Fully prepared luma neighbours for mode trials that read the same
 /// reconstruction. Luma directional prediction can overwrite the first
 /// extension sample in each edge when padding its two inner tap ranges.
-pub(crate) struct TrialReferences {
+/// Modes the sequence's intra tools change are predicted by the decoder's
+/// kernels from `recon` (`crate::intra_tools`).
+pub(crate) struct TrialReferences<'a> {
     edges: Av2IntraEdges,
     neighbours: (usize, usize),
     side: usize,
+    recon: &'a Plane,
+    tools: IntraTools,
+    tool_target: ToolTarget,
+    tool_edge: [u8; EDGE_LEN],
 }
 
-impl TrialReferences {
+impl<'a> TrialReferences<'a> {
     pub(crate) fn luma(
-        recon: &Plane,
+        recon: &'a Plane,
         state: &BlockState,
+        tools: IntraTools,
         position: (usize, usize),
         side: usize,
     ) -> Self {
@@ -311,10 +371,25 @@ impl TrialReferences {
             edges,
             neighbours,
             side,
+            recon,
+            tools,
+            tool_target: tool_target(recon, state, target),
+            tool_edge: [0; EDGE_LEN],
         }
     }
 
     pub(crate) fn predict(&mut self, mode: Mode, dsp: &Dsp, output: &mut [u8]) {
+        if self.tools.changes(mode, 0, self.side) {
+            intra_tools::predict(
+                self.recon,
+                self.tools,
+                &self.tool_target,
+                mode,
+                &mut self.tool_edge,
+                output,
+            );
+            return;
+        }
         let needs = Needs::of(mode);
         let (n_top, n_left) = self.neighbours;
         if (!needs.above && n_left == 0) || (!needs.left && n_top == 0) {
@@ -478,17 +553,133 @@ mod tests {
     use super::*;
     use crate::mv_refs::ListConfig;
 
-    #[test]
-    fn luma_trials_preserve_extension_samples_between_modes() {
-        let mut plane = Plane::new(192, 192, 0).unwrap();
-        for y in 0..192 {
+    /// Every tool combination: the sequence's tools change which kernels
+    /// predict, never the agreement of trials and ordinary predictions.
+    const TOOLS: [IntraTools; 4] = [
+        IntraTools::OFF,
+        IntraTools {
+            edge_filter: true,
+            ibp: false,
+        },
+        IntraTools {
+            edge_filter: false,
+            ibp: true,
+        },
+        IntraTools {
+            edge_filter: true,
+            ibp: true,
+        },
+    ];
+
+    /// A `size`-square plane of varied samples.
+    fn textured(size: usize) -> Plane {
+        let mut plane = Plane::new(size, size, 0).unwrap();
+        for y in 0..size {
             for (x, sample) in plane.view_mut().row_mut(y).iter_mut().enumerate() {
                 *sample = u8::try_from((x * 37 + y * 53 + x * y * 7) % 251).unwrap();
             }
         }
-        let state = BlockState::new(192, 192, ListConfig::BASIC).unwrap();
+        plane
+    }
+
+    /// Block state with the first superblock and the left half of the
+    /// second row coded as intra blocks of alternating smooth and DC
+    /// modes, so availability and smooth neighbours vary.
+    fn partly_coded(size: usize) -> BlockState {
+        let mut state = BlockState::new(size, size, ListConfig::BASIC).unwrap();
+        let mut index = 0;
+        for (x0, y0, extent) in [(0, 0, 64), (0, 64, 48)] {
+            for y in (y0..y0 + extent).step_by(16) {
+                for x in (x0..x0 + extent).step_by(16) {
+                    let smooth = index % 3 == 0;
+                    let mode = if smooth { Mode::Smooth } else { Mode::Dc };
+                    state.record(
+                        x,
+                        y,
+                        16,
+                        crate::block_state::BlockInfo {
+                            is_inter: false,
+                            skip: false,
+                            luma_mode: mode,
+                            filter: None,
+                            skip_mode: false,
+                            reference: 0,
+                            chroma_mode: if index % 2 == 0 {
+                                Mode::SmoothVertical
+                            } else {
+                                mode
+                            },
+                        },
+                    );
+                    index += 1;
+                }
+            }
+        }
+        state
+    }
+
+    /// With no tools on, the decoder's kernels fed by [`tool_target`]
+    /// predict exactly as the encoder's own: the inputs the tools' path
+    /// derives (availability, flags, limits) are the decoder's.
+    #[test]
+    fn decoder_kernels_match_encoder_kernels_without_tools() {
+        let luma = textured(192);
+        let chroma = textured(96);
+        let state = partly_coded(192);
         let dsp = Dsp::new();
-        for side in [8, 16, 32, 64] {
+        let mut ordinary = IntraPredictor::new(IntraTools::OFF);
+        let mut edge = [0; EDGE_LEN];
+        let chroma_modes = Mode::all_luma().filter(|m| !matches!(m, Mode::ChromaFromLuma(_)));
+        let modes: Vec<Mode> = chroma_modes.collect();
+        for block_size in [8, 16, 32, 64] {
+            for block in [(0, 0), (64, 0), (0, 64), (16, 64), (64, 64), (48, 112)] {
+                for plane in 0..2 {
+                    let recon = if plane == 0 { &luma } else { &chroma };
+                    let side = block_size >> plane;
+                    let tx = (block.0 >> plane, block.1 >> plane);
+                    let target = IntraTarget {
+                        plane,
+                        block,
+                        block_size,
+                        tx,
+                        side,
+                    };
+                    let mut reference = vec![0; side * side];
+                    let mut actual = vec![0; side * side];
+                    for &mode in &modes {
+                        predict(
+                            recon,
+                            &state,
+                            target,
+                            mode,
+                            &dsp,
+                            &mut ordinary,
+                            &mut reference,
+                        );
+                        intra_tools::predict(
+                            recon,
+                            IntraTools::OFF,
+                            &tool_target(recon, &state, target),
+                            mode,
+                            &mut edge,
+                            &mut actual,
+                        );
+                        assert_eq!(actual, reference, "{plane} {block:?} {block_size} {mode:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn luma_trials_preserve_extension_samples_between_modes() {
+        let plane = textured(192);
+        let state = partly_coded(192);
+        let dsp = Dsp::new();
+        for (tools, side) in TOOLS
+            .into_iter()
+            .flat_map(|tools| [8, 16, 32, 64].map(|side| (tools, side)))
+        {
             for position in [
                 (0, 0),
                 (64, 0),
@@ -504,8 +695,8 @@ mod tests {
                     tx: position,
                     side,
                 };
-                let mut prepared = TrialReferences::luma(&plane, &state, position, side);
-                let mut ordinary = Av2IntraEdges::new();
+                let mut prepared = TrialReferences::luma(&plane, &state, tools, position, side);
+                let mut ordinary = IntraPredictor::new(tools);
                 let mut reference = vec![0; side * side];
                 let mut actual = vec![0; side * side];
                 let reversed = (0..crate::intra_modes::LUMA_MODES)
@@ -522,7 +713,10 @@ mod tests {
                         &mut reference,
                     );
                     prepared.predict(mode, &dsp, &mut actual);
-                    assert_eq!(actual, reference, "{position:?}, {side}, {mode:?}");
+                    assert_eq!(
+                        actual, reference,
+                        "{tools:?} {position:?}, {side}, {mode:?}"
+                    );
                 }
             }
         }

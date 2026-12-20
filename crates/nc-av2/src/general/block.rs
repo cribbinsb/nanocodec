@@ -701,7 +701,7 @@ impl<T: Av2Sample> Tile<'_, '_, T> {
     fn quantizer_matrix(&self, plane: usize, tx: TxSize) -> Option<&'static [u8]> {
         let matrices = self.frame.quantizer.matrices?;
         let level = [matrices.y, matrices.u, matrices.v][plane][0];
-        nc_dsp::quantizer_matrix::matrix(level, plane > 0, (tx.w, tx.h))
+        nc_dsp::txfm::quantizer_matrix::matrix(level, plane > 0, (tx.w, tx.h))
     }
 
     /// The DC and AC steps of each segment's planes at superblock

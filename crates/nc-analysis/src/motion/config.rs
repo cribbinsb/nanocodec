@@ -120,8 +120,6 @@ pub struct PredictConfig {
     /// distance-4 frame's vectors are about four times a distance-1
     /// frame's.
     pub distance_scale: u32,
-    /// The audit (`predict.rs`, "Audit").
-    pub audit: AuditConfig,
     /// Diagnostic: every superblock on the hierarchical path runs both
     /// searches, records them in [`SbStats::compare`], and keeps the one
     /// `enabled` names (the stream is that search's).
@@ -138,7 +136,6 @@ impl Default for PredictConfig {
             floor_per_sample: PREDICT_FLOOR_PER_SAMPLE,
             window: true,
             distance_scale: 1,
-            audit: AuditConfig::default(),
             compare: false,
         }
     }
@@ -175,21 +172,6 @@ impl Default for SearchConfig {
             motion_evidence: None,
         }
     }
-}
-
-/// The predictive search's audit settings (`predict.rs`, "Audit").
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct AuditConfig {
-    /// On audited frames a share of the superblocks also runs the
-    /// hierarchical search.
-    pub enabled: bool,
-    /// This frame is audited (a base frame; set per frame by the encoder).
-    pub frame: bool,
-    /// The share of superblocks audited on this frame (set per frame by
-    /// the analyzer from its audit state).
-    pub share: f32,
-    /// The audit lattice's phase (set per frame by the analyzer).
-    pub phase: u32,
 }
 
 /// The predictive search's default trigger: the design hand-over's medium

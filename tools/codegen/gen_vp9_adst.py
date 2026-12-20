@@ -139,7 +139,7 @@ fn round_shift(value: i64) -> i64 {
         if wrap:
             text += "    " + wrap.replace("\n", "\n    ").rstrip() + "\n"
         text += code + "\n}\n\n"
-    target = Path(__file__).resolve().parents[2] / "crates/nc-dsp/src/vp9_txfm/adst.rs"
+    target = Path(__file__).resolve().parents[2] / "crates/nc-dsp/src/txfm/vp9/adst.rs"
     target.write_text(text.rstrip() + "\n")
     subprocess.run([str(Path.home() / ".cargo/bin/rustfmt"), "--edition", "2024", str(target)], check=True)
 

@@ -951,7 +951,7 @@ fn add_lossless<T: Sample, C: Av1Coefficient>(
 ) {
     let levels: [i32; WHT_AREA] =
         std::array::from_fn(|i| coefficients[i].to_i32() >> UNIT_QUANT_SHIFT);
-    let residual = nc_dsp::reversible_wht4::inverse(&levels);
+    let residual = nc_dsp::txfm::reversible_wht4::inverse(&levels);
     for (row, values) in dst.chunks_mut(stride).zip(residual.as_chunks::<4>().0) {
         for (sample, &value) in row[..4].iter_mut().zip(values) {
             let value = C::from_i32(value).to_i32();

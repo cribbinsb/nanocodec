@@ -42,7 +42,7 @@ pub(super) unsafe fn av1_edge(
 ) {
     // SAFETY: the ISA is enabled for this function (dispatch contract).
     unsafe {
-        super::av1_packed::filter_edge::<crate::lpf_bytes::avx2::B>(
+        super::av1_packed::filter_edge::<crate::deblock::bytes::avx2::B>(
             plane, q0, across, along, lines, filter,
         );
     }
@@ -58,7 +58,7 @@ unsafe fn av1_lanes(
     lanes: &mut super::lanes::LoopFilterLanes,
 ) {
     use super::lanes::kernel::{Av1Chroma, Av1Luma};
-    use crate::lpf_bytes::avx2_full::B;
+    use crate::deblock::bytes::avx2_full::B;
     // SAFETY: AVX2 is enabled for this function (dispatch contract).
     unsafe {
         match (vertical, chroma) {
@@ -99,7 +99,7 @@ pub(super) unsafe fn hevc_luma(plane: &mut [u8], edge: &HevcEdge) {
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn hevc_chroma(plane: &mut [u8], edge: &HevcEdge) {
     // SAFETY: AVX2 is enabled for this function (dispatch contract).
-    unsafe { super::hevc_chroma::filter::<crate::lpf_bytes::avx2::B>(plane, edge) }
+    unsafe { super::hevc_chroma::filter::<crate::deblock::bytes::avx2::B>(plane, edge) }
 }
 
 #[target_feature(enable = "avx2")]
@@ -117,7 +117,7 @@ unsafe fn av2_ramps(plane: &mut [u8], ramps: &super::av2::Av2Ramps) {
 
 #[target_feature(enable = "avx2")]
 unsafe fn av2_chunk(plane: &mut [u8], segments: &super::av2::Av2Segments) {
-    use crate::lpf_bytes::avx2::B;
+    use crate::deblock::bytes::avx2::B;
     // SAFETY: the ISA is enabled for this function (dispatch contract).
     unsafe {
         if segments.along == 1 {

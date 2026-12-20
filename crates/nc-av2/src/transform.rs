@@ -265,7 +265,7 @@ fn is_lossless(size: TxSize, tx_type: TxType, qindex: u8) -> Result<bool> {
 // The unscaled lifting stages are shared with VP9. AV2's normative forward
 // factor is eight, and its inverse discards those three fractional bits.
 fn wht_forward(input: &[i32; WHT_AREA]) -> [i32; WHT_AREA] {
-    nc_dsp::reversible_wht4::forward(input).map(|value| value * UNIT_QUANT)
+    nc_dsp::txfm::reversible_wht4::forward(input).map(|value| value * UNIT_QUANT)
 }
 
 /// The lossless 4×4 residual of the dequantized `input`. A conforming
@@ -273,7 +273,7 @@ fn wht_forward(input: &[i32; WHT_AREA]) -> [i32; WHT_AREA] {
 /// saturated to `i16`, which the saturating pixel addition makes exact
 /// (`Dsp::reconstruct_i16`).
 fn wht_inverse(input: &[i16; WHT_AREA]) -> [i16; WHT_AREA] {
-    nc_dsp::reversible_wht4::inverse(&input.map(|value| i32::from(value) >> QUANT_BITS))
+    nc_dsp::txfm::reversible_wht4::inverse(&input.map(|value| i32::from(value) >> QUANT_BITS))
         .map(|value| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16)
 }
 
@@ -417,7 +417,7 @@ pub(crate) const FLAT_QM_LEVEL: u8 = 15;
 #[must_use]
 pub(crate) fn qm_table(level: u8, chroma: bool, size: TxSize) -> Option<&'static [u8]> {
     let unit_log2 = (size.log2() - 2) as u8;
-    nc_dsp::quantizer_matrix::matrix(level, chroma, (unit_log2, unit_log2))
+    nc_dsp::txfm::quantizer_matrix::matrix(level, chroma, (unit_log2, unit_log2))
 }
 
 /// Forward quantise `coefficients` into `levels` with optional quantizer matrix
@@ -445,7 +445,7 @@ pub(crate) fn quantize_with_qm(
             continue;
         }
         let base = if pos == 0 { dc_step } else { ac_step };
-        let wstep = nc_dsp::quantizer_matrix::weighted_step(base, weights[pos]).max(1);
+        let wstep = nc_dsp::txfm::quantizer_matrix::weighted_step(base, weights[pos]).max(1);
         let round_q7 = if pos == 0 {
             rounding.dc_q7
         } else {
@@ -469,7 +469,7 @@ pub(crate) fn dequantized_magnitude_with_qm(
     level: u32,
     qm_weight: u8,
 ) -> i32 {
-    let step = nc_dsp::quantizer_matrix::weighted_step(
+    let step = nc_dsp::txfm::quantizer_matrix::weighted_step(
         quantizer_step_q3(qindex).unsigned_abs(),
         qm_weight,
     );
@@ -498,7 +498,7 @@ fn dequantize_levels_with_qm(
             continue;
         }
         let base = if pos == 0 { dc_step } else { ac_step };
-        let wstep = nc_dsp::quantizer_matrix::weighted_step(base, weights[pos]);
+        let wstep = nc_dsp::txfm::quantizer_matrix::weighted_step(base, weights[pos]);
         out[pos] = dequantize_level(value, wstep, shift);
     }
 }
@@ -581,7 +581,7 @@ pub(crate) fn dc_only_residual_with_qm(
     if !applies {
         return None;
     }
-    let wstep = nc_dsp::quantizer_matrix::weighted_step(
+    let wstep = nc_dsp::txfm::quantizer_matrix::weighted_step(
         quantizer_step_q3(qindex.dc).unsigned_abs(),
         weights[0],
     );
@@ -711,7 +711,7 @@ impl HalfStepDequantizer {
     pub(crate) fn weighted(self, weight: Option<u8>) -> Self {
         match weight {
             Some(weight) => Self {
-                step_q3: nc_dsp::quantizer_matrix::weighted_step(self.step_q3, weight),
+                step_q3: nc_dsp::txfm::quantizer_matrix::weighted_step(self.step_q3, weight),
                 ..self
             },
             None => self,

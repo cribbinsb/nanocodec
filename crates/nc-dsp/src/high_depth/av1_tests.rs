@@ -4,16 +4,16 @@
 use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut, Sample};
 
 use super::av1::Av1Pixel;
-use crate::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
-use crate::av1_mc::blend::{Av1CompoundPred, Av1Mask};
-use crate::av1_mc::convolve::{AV1_UNSCALED_STEP, Av1McAxis};
-use crate::av1_mc::filter::{AV1_FILTER_TAPS, Av1Filter, Av1Filters};
-use crate::av1_mc::warp::av1_setup_shear;
-use crate::av1_restoration::{
+use crate::film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
+use crate::intra::shared::av1_block::{BlockEdges, EdgeAvail, EdgeFilterCtx, IntraKind};
+use crate::intra::shared::filter::FilterIntraMode;
+use crate::mc::av1::blend::{Av1CompoundPred, Av1Mask};
+use crate::mc::av1::convolve::{AV1_UNSCALED_STEP, Av1McAxis};
+use crate::mc::av1::filter::{AV1_FILTER_TAPS, Av1Filter, Av1Filters};
+use crate::mc::av1::warp::av1_setup_shear;
+use crate::restoration::{
     Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1SgrProj, Av1StripeBoundaries, Av1Wiener,
 };
-use crate::intra_prediction::av1_block::{BlockEdges, EdgeAvail, EdgeFilterCtx, IntraKind};
-use crate::intra_prediction::filter::FilterIntraMode;
 use crate::{
     Av1EdgeFilter, Av1FilterLength, Av1TxSize, Av1TxType, CdefLines, CdefSets, CdefStrengths,
     CdefUnit, DepthKernels, Dsp, EdgeRun,

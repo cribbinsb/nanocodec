@@ -5,7 +5,7 @@
 //!
 //! Ported from dav2d `src/ipred_tmpl.c` (`ipred_smooth*_c`; commit 237229e,
 //! BSD-2-Clause, see `docs/licenses/dav2d`). Not shared with
-//! [`crate::intra_prediction::av2`]'s smooth, which serves our encoder's
+//! [`crate::intra::shared::av2`]'s smooth, which serves our encoder's
 //! square blocks through its SIMD kernel table.
 
 use nc_common::Sample;

@@ -1137,7 +1137,7 @@ impl Dsp {
         assert!((0..=88).contains(&beta) && (0..=100).contains(&tc));
         if !lengths.iter().all(|&n| n == 3 || n == 7) {
             // Affine and narrow reaches: the scalar reference only.
-            crate::vvc_deblock::vvc_deblock_luma(edge, beta, tc, lengths);
+            crate::deblock::vvc::vvc_deblock_luma(edge, beta, tc, lengths);
             return;
         }
         // SAFETY: per-instance table uses the supported ISA; buffers have fixed sizes.
@@ -1188,7 +1188,7 @@ impl Dsp {
             dst,
             (x, y),
             vertical,
-            crate::vvc_deblock::EDGE_LINES,
+            crate::deblock::vvc::EDGE_LINES,
             beta,
             tc,
             lengths,
@@ -1261,12 +1261,12 @@ impl Dsp {
         (beta, tc): (i32, i32),
         (large, boundary): (bool, bool),
     ) {
-        assert!(crate::vvc_deblock::thresholds_fit(
+        assert!(crate::deblock::vvc::thresholds_fit(
             beta,
             tc,
             BitDepth::EIGHT
         ));
-        assert!(lines.is_multiple_of(crate::vvc_deblock::CHROMA_QUAD));
+        assert!(lines.is_multiple_of(crate::deblock::vvc::CHROMA_QUAD));
         let edge = vvc_chroma_edge_at(dst, at, vertical, lines, beta, tc, (large, boundary));
         if tc != 0 {
             // SAFETY: the supported ISA table and full groups of four lines
@@ -1294,7 +1294,7 @@ impl Dsp {
     }
 }
 
-/// The [`crate::vvc_deblock::VvcLumaEdge`] of `lines` luma lines whose
+/// The [`crate::deblock::vvc::VvcLumaEdge`] of `lines` luma lines whose
 /// first q0 sample is (`x`, `y`) of `dst`, after checking the reaches and
 /// that every sample the lines read (p7..q7) lies inside the plane; `beta`
 /// and `tc` are the caller's to check (their range depends on the depth).
@@ -1307,8 +1307,8 @@ pub(crate) fn vvc_luma_edge_at<T: nc_common::Sample>(
     beta: i32,
     tc: i32,
     lengths: [usize; 2],
-) -> crate::vvc_deblock::VvcLumaEdge {
-    use crate::vvc_deblock::LUMA_REACH;
+) -> crate::deblock::vvc::VvcLumaEdge {
+    use crate::deblock::vvc::LUMA_REACH;
     assert!(
         lengths == [1, 1] || lengths == [2, 2] || lengths.iter().all(|&n| matches!(n, 3 | 5 | 7))
     );
@@ -1325,7 +1325,7 @@ pub(crate) fn vvc_luma_edge_at<T: nc_common::Sample>(
     assert!(inside, "deblocking edge reads outside the plane");
     let stride = dst.stride();
     let (across, along) = if vertical { (1, stride) } else { (stride, 1) };
-    crate::vvc_deblock::VvcLumaEdge {
+    crate::deblock::vvc::VvcLumaEdge {
         base: y * stride + x,
         lines,
         across,
@@ -1336,7 +1336,7 @@ pub(crate) fn vvc_luma_edge_at<T: nc_common::Sample>(
     }
 }
 
-/// The [`crate::vvc_deblock::ChromaEdge`] of `lines` chroma lines whose
+/// The [`crate::deblock::vvc::ChromaEdge`] of `lines` chroma lines whose
 /// first q0 sample is (`x`, `y`) of `dst`, after checking the line count
 /// and that p3..q3 of every line lies inside the plane; `beta` and `tc`
 /// are the caller's to check (their range depends on the depth).
@@ -1348,7 +1348,7 @@ pub(crate) fn vvc_chroma_edge_at<T: nc_common::Sample>(
     beta: i32,
     tc: i32,
     (large, boundary): (bool, bool),
-) -> crate::vvc_deblock::ChromaEdge {
+) -> crate::deblock::vvc::ChromaEdge {
     use crate::deblock::samples::{Edge, LANES, REACH};
     assert!(lines > 0 && lines <= LANES && lines.is_multiple_of(2));
     let (width, height) = (dst.width(), dst.height());
@@ -1364,7 +1364,7 @@ pub(crate) fn vvc_chroma_edge_at<T: nc_common::Sample>(
     assert!(inside, "chroma deblocking edge reads outside the plane");
     let stride = dst.stride();
     let (across, along) = if vertical { (1, stride) } else { (stride, 1) };
-    crate::vvc_deblock::ChromaEdge {
+    crate::deblock::vvc::ChromaEdge {
         samples: Edge {
             base: y * stride + x,
             across,

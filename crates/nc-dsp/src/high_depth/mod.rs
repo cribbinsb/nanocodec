@@ -43,12 +43,12 @@ pub use h264::H264Pixel;
 pub use vvc_recon::VvcReconPixel;
 
 use crate::block::BlockSize;
-use crate::codec_txfm::HevcTransform;
 use crate::deblock::HevcEdge;
-use crate::hevc_intra::PlanarEdges;
-use crate::hevc_weight::HevcWeights;
+use crate::intra::hevc::PlanarEdges;
+use crate::mc::hevc_weight::HevcWeights;
 use crate::mc::{Filter, SubBlockMotion, VvcRprFilter, VvcScaledBlock};
 use crate::sao::Rect;
+use crate::txfm::h26x::HevcTransform;
 use crate::{Dsp, Isa, VvcGeometric};
 use nc_common::{BitDepth, PlaneView, PlaneViewMut, Sample};
 
@@ -65,12 +65,12 @@ pub(crate) type Prep16Fn =
 /// Default bi-prediction (`crate::mc::BiFn` with the depth).
 pub(crate) type Bi16Fn =
     unsafe fn(&[u16], usize, (&[i16], usize), &mut [u16], usize, usize, (usize, usize), BitDepth);
-/// HEVC weighted sample prediction (`crate::hevc_weight::WeightFn` with the depth).
+/// HEVC weighted sample prediction (`crate::mc::hevc_weight::WeightFn` with the depth).
 pub(crate) type Weight16Fn =
     unsafe fn(&HevcWeights, &[i16], &[i16], usize, usize, &mut [u16], usize, BitDepth);
-/// HEVC angular intra lines (`crate::hevc_intra::AngularFn` at `u16`).
+/// HEVC angular intra lines (`crate::intra::hevc::AngularFn` at `u16`).
 pub(crate) type Angular16Fn = unsafe fn(&[u16], usize, i32, &mut [u16]);
-/// HEVC planar intra (`crate::hevc_intra::PlanarFn` at `u16`).
+/// HEVC planar intra (`crate::intra::hevc::PlanarFn` at `u16`).
 pub(crate) type Planar16Fn = unsafe fn(&PlanarEdges<'_, u16>, usize, &mut [u16]);
 /// HEVC inverse transform to the residual at a depth (`20 − BitDepth`);
 /// the extent (rows, columns) covers every nonzero coefficient.
@@ -89,11 +89,11 @@ pub(crate) type SaoBand16Fn = unsafe fn(&mut [u16], usize, Rect, u8, [i16; 4], &
 /// The fixed taps of an unscaled AV1 prediction: horizontal, vertical.
 pub(crate) type Av1Taps<'t> = (&'t [i16; 8], &'t [i16; 8]);
 /// Unscaled AV1 prediction of a block of one width class at final
-/// precision (`av1_mc::convolve::unscaled_put_at`): window and stride,
+/// precision (`mc::av1::convolve::unscaled_put_at`): window and stride,
 /// destination and stride, height (at most 64), taps, depth.
 pub(crate) type Av1Put16Fn =
     for<'t> unsafe fn((&[u16], usize), (&mut [u16], usize), usize, Av1Taps<'t>, BitDepth);
-/// VP9 prediction of a block of one width class (`vp9_mc::rows_at`):
+/// VP9 prediction of a block of one width class (`mc::vp9::rows_at`):
 /// window and stride, destination and stride, height (at most 64), the
 /// phases' taps, averaging, depth.
 pub(crate) type Vp9Mc16Fn =
@@ -190,29 +190,29 @@ pub(crate) struct HighFns {
     pub vvc_filter: vvc_filter::VvcFilterFns,
     pub vvc_recon: vvc_recon::VvcReconFns,
     /// High-bit-depth AV1 motion compensation, warp, and compound blends.
-    pub av1_mc: crate::av1_mc::high_mc::HighAv1McFns,
+    pub av1_mc: crate::mc::av1::high_mc::HighAv1McFns,
     /// High-bit-depth AV1 inverse transforms (10- and 12-bit).
-    pub av1_inverse: crate::av1_inverse::high_simd::HighAv1InverseFns,
+    pub av1_inverse: crate::txfm::av1_inverse::high_simd::HighAv1InverseFns,
     /// High-bit-depth AV1 loop restoration (Wiener and Self-Guided).
-    pub av1_lr: crate::av1_restoration::high_lr::HighLrFns,
+    pub av1_lr: crate::restoration::high_lr::HighLrFns,
     /// High-bit-depth AV1 loop filter (deblocking) runs.
     pub av1_deblock_runs: crate::deblock::av1_high::Av1Runs16Fn,
     /// High-bit-depth and shared rectangular AV1 intra + `CfL` kernels.
-    pub av1_intra: crate::av1_intra::high::HighAv1IntraFns,
+    pub av1_intra: crate::intra::av1::high::HighAv1IntraFns,
     /// High-bit-depth AV1 film grain row kernels.
-    pub av1_grain: crate::av1_film_grain::high_simd::HighAv1GrainFns,
+    pub av1_grain: crate::film_grain::high_simd::HighAv1GrainFns,
     /// High-bit-depth CDEF kernels (direction search, interior, edge, dual chroma).
     pub cdef: crate::cdef::HighCdefFns,
     /// H.264 MC and deblocking.
     pub h264: h264::H264Fns,
     /// VP9 intra prediction from the gathered edges.
-    pub vp9_intra: crate::vp9_intra::PredictHighFn,
+    pub vp9_intra: crate::intra::vp9::PredictHighFn,
     /// VP9 inter prediction (written or averaged) by width class.
     pub vp9_mc: [Vp9Mc16Fn; WIDTH_CLASSES],
     /// VP9 deblocking of the lines of one edge.
     pub vp9_filter: Vp9Filter16Fn,
     /// VP9 inverse transform + clipped sample add.
-    pub vp9_inverse: crate::vp9_inverse::high_simd::Vp9InverseAdd16Fn,
+    pub vp9_inverse: crate::txfm::vp9::inverse::high_simd::Vp9InverseAdd16Fn,
 }
 
 /// One kernel per width class (4, 8, 16, 32, 64) of `$kernel` generic over
@@ -316,7 +316,7 @@ impl HighFns {
     pub(crate) fn install_sve2_mc(&mut self) {
         self.sao_apply = crate::sao::apply_high_sve2;
         self.prep[family(Filter::HevcLuma)] = vector::sve2::HEVC_LUMA_PREP;
-        self.av1_grain = crate::av1_film_grain::high_simd::HighAv1GrainFns::for_isa(Isa::Sve2);
+        self.av1_grain = crate::film_grain::high_simd::HighAv1GrainFns::for_isa(Isa::Sve2);
         self.high_precision = crate::mc::precision_simd::sve2::high_precision;
     }
 
@@ -327,34 +327,35 @@ impl HighFns {
         self.predict = vector::avx512::PREDICT;
         self.prep = vector::avx512::PREP;
         self.bi = vector::avx512::BI;
-        self.hevc_weight = crate::hevc_weight::kernel_u16(Isa::Avx512);
-        self.hevc_angular = crate::hevc_intra::high_simd::avx512::angular;
-        self.hevc_planar = crate::hevc_intra::high_simd::avx512::planar;
+        self.hevc_weight = crate::mc::hevc_weight::kernel_u16(Isa::Avx512);
+        self.hevc_angular = crate::intra::hevc::high_simd::avx512::angular;
+        self.hevc_planar = crate::intra::hevc::high_simd::avx512::planar;
         self.hevc_inverse = inverse::kernels(Isa::Avx512);
         self.hevc_inverse_add = inverse::add_kernels(Isa::Avx512);
-        self.add_residual = crate::vvc_recon::high_simd::avx512::add_residual_strided;
+        self.add_residual = crate::recon::vvc::high_simd::avx512::add_residual_strided;
         self.hevc_deblock_luma = crate::deblock::hevc_high::luma_kernel(Isa::Avx512);
         self.hevc_deblock_chroma = crate::deblock::hevc_high::chroma_kernel(Isa::Avx512);
         self.sao_apply = crate::sao::high_simd::apply_icl;
         self.sao_band = crate::sao::high_simd::band_icl;
         self.high_precision = crate::mc::precision_simd::avx512::high_precision;
-        self.vvc_geometric_blend = crate::vvc_geo::high_simd::avx512::blend;
-        self.vvc_dmvr_bilinear = crate::vvc_refinement::avx512::bilinear_u16;
-        self.vvc_bdof = crate::vvc_refinement::avx512::bdof_u16;
-        self.vvc_bdof_pad = crate::vvc_refinement::avx512::bdof_pad_u16;
+        self.vvc_geometric_blend = crate::mc::vvc::geo::high_simd::avx512::blend;
+        self.vvc_dmvr_bilinear = crate::mc::vvc::refinement::avx512::bilinear_u16;
+        self.vvc_bdof = crate::mc::vvc::refinement::avx512::bdof_u16;
+        self.vvc_bdof_pad = crate::mc::vvc::refinement::avx512::bdof_pad_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::avx512::predict_scaled_u16;
-        self.vp9_mc = crate::vp9_mc_high::kernels(Isa::Avx512);
+        self.vp9_mc = crate::mc::vp9::high::kernels(Isa::Avx512);
         self.vp9_filter = crate::deblock::vp9_high::vp9_filter(Isa::Avx512);
-        self.vp9_inverse = crate::vp9_inverse::high_simd::add_kernel(Isa::Avx512);
+        self.vp9_inverse = crate::txfm::vp9::inverse::high_simd::add_kernel(Isa::Avx512);
         crate::cdef::avx512::install_high(&mut self.cdef);
         self.vvc_filter = vvc_filter::VvcFilterFns::for_isa(Isa::Avx512);
         self.vvc_recon = vvc_recon::VvcReconFns::for_isa(Isa::Avx512);
-        self.av1_mc = crate::av1_mc::high_mc::HighAv1McFns::for_isa(Isa::Avx512);
-        self.av1_inverse = crate::av1_inverse::high_simd::HighAv1InverseFns::for_isa(Isa::Avx512);
-        self.av1_lr = crate::av1_restoration::high_lr::HighLrFns::for_isa(Isa::Avx512);
+        self.av1_mc = crate::mc::av1::high_mc::HighAv1McFns::for_isa(Isa::Avx512);
+        self.av1_inverse =
+            crate::txfm::av1_inverse::high_simd::HighAv1InverseFns::for_isa(Isa::Avx512);
+        self.av1_lr = crate::restoration::high_lr::HighLrFns::for_isa(Isa::Avx512);
         self.av1_deblock_runs = crate::deblock::av1_high::av1_runs(Isa::Avx512);
-        self.av1_intra = crate::av1_intra::high::HighAv1IntraFns::for_isa(Isa::Avx512);
-        self.av1_grain = crate::av1_film_grain::high_simd::HighAv1GrainFns::for_isa(Isa::Avx512);
+        self.av1_intra = crate::intra::av1::high::HighAv1IntraFns::for_isa(Isa::Avx512);
+        self.av1_grain = crate::film_grain::high_simd::HighAv1GrainFns::for_isa(Isa::Avx512);
     }
 
     /// The table for `isa`: the scalar references, and the ISA's vector
@@ -375,9 +376,9 @@ impl HighFns {
             predict: families!(scalar::predict),
             prep: families!(scalar::prep),
             bi: families!(scalar::bi),
-            hevc_weight: crate::hevc_weight::kernel_u16(isa),
-            hevc_angular: crate::hevc_intra::reference::angular::<u16>,
-            hevc_planar: crate::hevc_intra::reference::planar::<u16>,
+            hevc_weight: crate::mc::hevc_weight::kernel_u16(isa),
+            hevc_angular: crate::intra::hevc::reference::angular::<u16>,
+            hevc_planar: crate::intra::hevc::reference::planar::<u16>,
             hevc_inverse: inverse::kernels(isa),
             hevc_inverse_add: inverse::add_kernels(isa),
             add_residual: add_residual::<u16>,
@@ -386,23 +387,23 @@ impl HighFns {
             sao_apply: crate::sao::scalar::apply_at::<u16>,
             sao_band: crate::sao::scalar::band_at::<u16>,
             high_precision: crate::mc::precision::high_precision_at::<u16>,
-            vvc_geometric_blend: crate::vvc_geo::blend_at::<u16>,
-            vvc_dmvr_bilinear: crate::vvc_dmvr::bilinear_at::<u16>,
-            vvc_bdof: crate::vvc_bdof::scalar_at::<u16>,
-            vvc_bdof_pad: crate::vvc_bdof::pad_scalar_at::<u16>,
+            vvc_geometric_blend: crate::mc::vvc::geo::blend_at::<u16>,
+            vvc_dmvr_bilinear: crate::mc::vvc::dmvr::bilinear_at::<u16>,
+            vvc_bdof: crate::mc::vvc::bdof::scalar_at::<u16>,
+            vvc_bdof_pad: crate::mc::vvc::bdof::pad_scalar_at::<u16>,
             vvc_predict_scaled: crate::mc::vvc_predict_scaled::<u16>,
             vvc_filter: vvc_filter::VvcFilterFns::for_isa(isa),
             vvc_recon: vvc_recon::VvcReconFns::for_isa(isa),
-            av1_mc: crate::av1_mc::high_mc::HighAv1McFns::for_isa(isa),
-            av1_inverse: crate::av1_inverse::high_simd::HighAv1InverseFns::for_isa(isa),
-            av1_lr: crate::av1_restoration::high_lr::HighLrFns::for_isa(isa),
+            av1_mc: crate::mc::av1::high_mc::HighAv1McFns::for_isa(isa),
+            av1_inverse: crate::txfm::av1_inverse::high_simd::HighAv1InverseFns::for_isa(isa),
+            av1_lr: crate::restoration::high_lr::HighLrFns::for_isa(isa),
             av1_deblock_runs: crate::deblock::av1_high::av1_runs(isa),
-            av1_intra: crate::av1_intra::high::HighAv1IntraFns::for_isa(isa),
-            av1_grain: crate::av1_film_grain::high_simd::HighAv1GrainFns::for_isa(isa),
-            vp9_intra: crate::vp9_intra::kernel_high(isa),
-            vp9_mc: crate::vp9_mc_high::kernels(isa),
+            av1_intra: crate::intra::av1::high::HighAv1IntraFns::for_isa(isa),
+            av1_grain: crate::film_grain::high_simd::HighAv1GrainFns::for_isa(isa),
+            vp9_intra: crate::intra::vp9::kernel_high(isa),
+            vp9_mc: crate::mc::vp9::high::kernels(isa),
             vp9_filter: crate::deblock::vp9_high::vp9_filter(isa),
-            vp9_inverse: crate::vp9_inverse::high_simd::add_kernel(isa),
+            vp9_inverse: crate::txfm::vp9::inverse::high_simd::add_kernel(isa),
             cdef: crate::cdef::HighCdefFns::SCALAR,
             h264: h264::H264Fns::for_isa(isa),
         };
@@ -423,16 +424,16 @@ impl HighFns {
         self.predict = vector::avx2::PREDICT;
         self.prep = vector::avx2::PREP;
         self.bi = vector::avx2::BI;
-        self.hevc_angular = crate::hevc_intra::high_simd::avx2::angular;
-        self.hevc_planar = crate::hevc_intra::high_simd::avx2::planar;
-        self.add_residual = crate::vvc_recon::high_simd::avx2::add_residual_strided;
+        self.hevc_angular = crate::intra::hevc::high_simd::avx2::angular;
+        self.hevc_planar = crate::intra::hevc::high_simd::avx2::planar;
+        self.add_residual = crate::recon::vvc::high_simd::avx2::add_residual_strided;
         self.sao_apply = crate::sao::high_simd::avx2::apply;
         self.sao_band = crate::sao::high_simd::avx2::band;
         self.high_precision = crate::mc::precision_simd::avx2::high_precision;
-        self.vvc_geometric_blend = crate::vvc_geo::high_simd::avx2::blend;
-        self.vvc_dmvr_bilinear = crate::vvc_refinement::x86::bilinear_u16;
-        self.vvc_bdof = crate::vvc_refinement::x86::bdof_u16;
-        self.vvc_bdof_pad = crate::vvc_refinement::x86::bdof_pad_u16;
+        self.vvc_geometric_blend = crate::mc::vvc::geo::high_simd::avx2::blend;
+        self.vvc_dmvr_bilinear = crate::mc::vvc::refinement::x86::bilinear_u16;
+        self.vvc_bdof = crate::mc::vvc::refinement::x86::bdof_u16;
+        self.vvc_bdof_pad = crate::mc::vvc::refinement::x86::bdof_pad_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::avx2::predict_scaled_u16;
         self.cdef = crate::cdef::avx2::HIGH_FNS;
     }
@@ -445,16 +446,16 @@ impl HighFns {
         self.prep = vector::neon::PREP;
         self.prep[family(Filter::HevcLuma)] = luma_mc_neon::HEVC_PREP;
         self.bi = vector::neon::BI;
-        self.hevc_angular = crate::hevc_intra::high_simd::neon::angular;
-        self.hevc_planar = crate::hevc_intra::high_simd::neon::planar;
-        self.add_residual = crate::vvc_recon::high_simd::neon::add_residual_strided;
+        self.hevc_angular = crate::intra::hevc::high_simd::neon::angular;
+        self.hevc_planar = crate::intra::hevc::high_simd::neon::planar;
+        self.add_residual = crate::recon::vvc::high_simd::neon::add_residual_strided;
         self.sao_apply = crate::sao::high_simd::neon::apply;
         self.sao_band = crate::sao::high_simd::neon::band;
         self.high_precision = crate::mc::precision_simd::neon::high_precision;
-        self.vvc_geometric_blend = crate::vvc_geo::high_simd::neon::blend;
-        self.vvc_dmvr_bilinear = crate::vvc_refinement::neon::bilinear_u16;
-        self.vvc_bdof = crate::vvc_refinement::neon::bdof_u16;
-        self.vvc_bdof_pad = crate::vvc_refinement::neon::bdof_pad_u16;
+        self.vvc_geometric_blend = crate::mc::vvc::geo::high_simd::neon::blend;
+        self.vvc_dmvr_bilinear = crate::mc::vvc::refinement::neon::bilinear_u16;
+        self.vvc_bdof = crate::mc::vvc::refinement::neon::bdof_u16;
+        self.vvc_bdof_pad = crate::mc::vvc::refinement::neon::bdof_pad_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::neon::predict_scaled_u16;
         self.cdef = crate::cdef::neon::HIGH_FNS;
     }
@@ -464,16 +465,16 @@ impl HighFns {
         self.predict = vector::simd128::PREDICT;
         self.prep = vector::simd128::PREP;
         self.bi = vector::simd128::BI;
-        self.hevc_angular = crate::hevc_intra::high_simd::simd128::angular;
-        self.hevc_planar = crate::hevc_intra::high_simd::simd128::planar;
-        self.add_residual = crate::vvc_recon::high_simd::simd128::add_residual_strided;
+        self.hevc_angular = crate::intra::hevc::high_simd::simd128::angular;
+        self.hevc_planar = crate::intra::hevc::high_simd::simd128::planar;
+        self.add_residual = crate::recon::vvc::high_simd::simd128::add_residual_strided;
         self.sao_apply = crate::sao::high_simd::simd128::apply;
         self.sao_band = crate::sao::high_simd::simd128::band;
         self.high_precision = crate::mc::precision_simd::simd128::high_precision;
-        self.vvc_geometric_blend = crate::vvc_geo::high_simd::simd128::blend;
-        self.vvc_dmvr_bilinear = crate::vvc_refinement::wasm::bilinear_u16;
-        self.vvc_bdof = crate::vvc_refinement::wasm::bdof_u16;
-        self.vvc_bdof_pad = crate::vvc_refinement::wasm::bdof_pad_u16;
+        self.vvc_geometric_blend = crate::mc::vvc::geo::high_simd::simd128::blend;
+        self.vvc_dmvr_bilinear = crate::mc::vvc::refinement::wasm::bilinear_u16;
+        self.vvc_bdof = crate::mc::vvc::refinement::wasm::bdof_u16;
+        self.vvc_bdof_pad = crate::mc::vvc::refinement::wasm::bdof_pad_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::simd128::predict_scaled_u16;
         self.cdef = crate::cdef::simd128::HIGH_FNS;
     }

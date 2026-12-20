@@ -114,7 +114,7 @@ impl ShortFilter for HevcLumaFilter {
 ))]
 #[allow(clippy::inline_always)]
 impl ShortFilter for VvcLumaFilter {
-    type Tail = crate::vvc_deblock::Kernels;
+    type Tail = crate::deblock::vvc::Kernels;
     #[inline(always)]
     fn reach(self) -> Option<[u8; 2]> {
         (self.lengths[0] >= 3 && self.lengths[1] >= 3).then_some(self.lengths)
@@ -281,7 +281,7 @@ unsafe fn filter_tiles<V: crate::simd::I16x8Tiles, const VVC: bool>(
     // the ISA. Every tile shares the same P/Q reach.
     unsafe {
         if VVC && reach != [3; 2] {
-            crate::vvc_deblock::long_luma::tiles::<V>(
+            crate::deblock::vvc::long_luma::tiles::<V>(
                 data,
                 tiles,
                 V::splat_segments(beta),
@@ -305,7 +305,7 @@ pub(super) unsafe fn vvc_luma_wide<V: crate::simd::I16x8Tiles>(
     data: &mut [u8],
     plane: Plane,
     runs: &[EdgeRun<VvcLumaFilter>],
-    tail: crate::vvc_deblock::Kernels,
+    tail: crate::deblock::vvc::Kernels,
 ) {
     let valid = ValidatedRuns::new(plane, runs, true, 4, vvc_reach);
     let source = Tiles::new(valid, plane.vertical);

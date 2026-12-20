@@ -6,17 +6,17 @@ use super::samples_at;
 use crate::check::CheckReport;
 use crate::rng::Rng;
 use nc_common::{BitDepth, ChromaFormat, Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
-use nc_dsp::av1_mc::blend::{Av1CompoundPred, Av1Mask, Av1ObmcEdge, av1_distance_weights};
-use nc_dsp::av1_mc::convolve::Av1McAxis;
-use nc_dsp::av1_mc::filter::{Av1Filter, Av1Filters};
-use nc_dsp::av1_mc::warp::av1_setup_shear;
-use nc_dsp::av1_restoration::{
+use nc_dsp::film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
+use nc_dsp::intra::shared::av1_block::{BlockEdges, EdgeAvail, EdgeFilterCtx, IntraKind};
+use nc_dsp::intra::shared::filter::FilterIntraMode;
+use nc_dsp::mc::av1::blend::{Av1CompoundPred, Av1Mask, Av1ObmcEdge, av1_distance_weights};
+use nc_dsp::mc::av1::convolve::Av1McAxis;
+use nc_dsp::mc::av1::filter::{Av1Filter, Av1Filters};
+use nc_dsp::mc::av1::warp::av1_setup_shear;
+use nc_dsp::restoration::{
     Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1SgrProj, Av1StripeBoundaries, Av1Wiener,
     av1_lr_unit_count,
 };
-use nc_dsp::intra_prediction::av1_block::{BlockEdges, EdgeAvail, EdgeFilterCtx, IntraKind};
-use nc_dsp::intra_prediction::filter::FilterIntraMode;
 use nc_dsp::{
     Av1EdgeFilter, Av1FilterLength, Av1TxSize, Av1TxType, CdefLines, CdefSets, CdefStrengths,
     CdefUnit, DepthKernels, EdgeRun,

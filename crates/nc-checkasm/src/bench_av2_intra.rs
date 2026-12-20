@@ -1,7 +1,7 @@
 //! Benchmarks of AV2 directional intra prediction, whose interpolation
 //! runs (4-tap luma, 2-tap chroma) are this ISA's kernels.
 
-use nc_dsp::intra_prediction::av2::{AV2_INTRA_MAX_SIDE, Av2IntraEdges, Av2Predictor};
+use nc_dsp::intra::shared::av2::{AV2_INTRA_MAX_SIDE, Av2IntraEdges, Av2Predictor};
 use nc_dsp::{BlockSize, Dsp};
 
 use crate::bench::time;

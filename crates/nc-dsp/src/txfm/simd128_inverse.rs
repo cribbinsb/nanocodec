@@ -19,8 +19,8 @@ use core::arch::wasm32::{
 use super::generic::INVERSE_COS_BIT;
 use super::inverse_lanes::InverseLanes;
 use super::narrow_inverse::{self, GROUP, NarrowCoefficient, NarrowLanes};
-use crate::av1_inverse::Kernel1d;
 use crate::simd::simd128::{I32x4, relaxed::q15_mul_round};
+use crate::txfm::av1_inverse::Kernel1d;
 
 /// `q15_mul_round` computes `(a * b + 2^14) >> 15`; a weight scaled by
 /// `2^(15 - COS_BIT)` turns that into libaom's `round_shift(a * w, COS_BIT)`.

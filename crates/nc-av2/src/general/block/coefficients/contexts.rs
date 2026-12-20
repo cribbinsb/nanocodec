@@ -12,7 +12,7 @@ use nc_dsp::Av1Coefficient;
 /// coefficient at `position` (dav2d `ac_dq`, `dc_dq`).
 pub(super) fn weighted(step: u32, matrix: Option<&[u8]>, position: impl FnOnce() -> u16) -> u32 {
     matrix.map_or(step, |matrix| {
-        nc_dsp::quantizer_matrix::weighted_step(step, matrix[usize::from(position())])
+        nc_dsp::txfm::quantizer_matrix::weighted_step(step, matrix[usize::from(position())])
     })
 }
 

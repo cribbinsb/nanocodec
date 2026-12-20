@@ -3,26 +3,26 @@
 //!
 //! For `u8` each method is the 8-bit [`Dsp`] method, with its SIMD tiers;
 //! for `u16` it is the family's scalar reference instantiated at `u16`
-//! with the depth (the `*_at` functions: `av1_inverse::high`,
-//! `intra_prediction::av1_block`, `av1_mc`, `deblock::av1`, `cdef::band`,
+//! with the depth (the `*_at` functions: `txfm::av1_inverse::high`,
+//! `intra::shared::av1_block`, `av1_mc`, `deblock::av1`, `cdef::band`,
 //! `av1_restoration`), until a vector tier pays for a hot path.
 //!
 //! The codec-side depth arithmetic (dequantiser tables, palette colours,
 //! film grain parameters) stays in nc-av1; blends that have no 8-bit SIMD
-//! kernel are called there directly at the depth (`av1_mc::blend::*_at`).
+//! kernel are called there directly at the depth (`mc::av1::blend::*_at`).
 
 use super::DepthKernels;
-use crate::av1_film_grain::Av1FilmGrainParams;
-use crate::av1_mc::blend::{Av1CompoundPred, Av1Mask, Av1ObmcEdge};
-use crate::av1_mc::convolve::Av1McAxis;
-use crate::av1_mc::filter::Av1Filters;
-use crate::av1_mc::warp::Av1Shear;
-use crate::av1_restoration::{Av1LoopRestoration, Av1LrScratch, Av1StripeBoundaries};
 use crate::cdef::band::{CdefLines, CdefSets, CdefUnit};
 use crate::deblock::runs::EdgeRun;
-use crate::intra_prediction::av1_block::cfl::{CFL_420, cfl_predict_scalar};
-use crate::intra_prediction::av1_block::{BlockEdges, IntraKind};
-use crate::intra_prediction::filter::FilterIntraMode;
+use crate::film_grain::Av1FilmGrainParams;
+use crate::intra::shared::av1_block::cfl::{CFL_420, cfl_predict_scalar};
+use crate::intra::shared::av1_block::{BlockEdges, IntraKind};
+use crate::intra::shared::filter::FilterIntraMode;
+use crate::mc::av1::blend::{Av1CompoundPred, Av1Mask, Av1ObmcEdge};
+use crate::mc::av1::convolve::Av1McAxis;
+use crate::mc::av1::filter::Av1Filters;
+use crate::mc::av1::warp::Av1Shear;
+use crate::restoration::{Av1LoopRestoration, Av1LrScratch, Av1StripeBoundaries};
 use crate::{Av1EdgeFilter, Av1TxSize, Av1TxType};
 use core::fmt::Debug;
 use core::ops::Range;
@@ -355,7 +355,7 @@ impl DepthKernels<'_> {
 
     /// [`Dsp::av1_prep_samples`](crate::Dsp::av1_prep_samples) at this
     /// depth (compound values less
-    /// [`av1_compound_bias`](crate::av1_mc::av1_compound_bias)).
+    /// [`av1_compound_bias`](crate::mc::av1::av1_compound_bias)).
     #[inline]
     pub fn av1_prep_samples<T: Av1Pixel>(
         self,
@@ -405,7 +405,7 @@ impl DepthKernels<'_> {
         T::av1_average_compound(self, predictions, size, dst);
     }
 
-    /// [`av1_blend_mask`](crate::av1_mc::blend::av1_blend_mask) at this
+    /// [`av1_blend_mask`](crate::mc::av1::blend::av1_blend_mask) at this
     /// depth.
     pub fn av1_blend_mask<T: Av1Pixel>(
         self,
@@ -449,7 +449,7 @@ impl DepthKernels<'_> {
         }
     }
 
-    /// [`av1_difference_weight_mask`](crate::av1_mc::mask::av1_difference_weight_mask) at this depth.
+    /// [`av1_difference_weight_mask`](crate::mc::av1::mask::av1_difference_weight_mask) at this depth.
     pub fn av1_difference_weight_mask(
         self,
         (p0, p1): (Av1CompoundPred<'_>, Av1CompoundPred<'_>),

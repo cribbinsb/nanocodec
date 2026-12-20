@@ -3,19 +3,19 @@
 
 use super::super::{Av1Taps, DepthKernels};
 use super::Av1Pixel;
-use crate::av1_film_grain::Av1FilmGrainParams;
-use crate::av1_mc::blend::{Av1CompoundPred, Av1Mask, Av1ObmcEdge};
-use crate::av1_mc::convolve::{Av1McAxis, KERNEL_EDGE, check_prediction};
-use crate::av1_mc::filter::{AV1_FILTER_TAPS, AV1_SUBPEL_POSITIONS, Av1Filters};
-use crate::av1_mc::inter_round0;
-use crate::av1_mc::warp::{Av1Shear, warp_compound, warp_final};
-use crate::av1_mc::warp_kernels::{WarpOut, WarpPhases};
-use crate::av1_restoration::{Av1LoopRestoration, Av1LrScratch, Av1StripeBoundaries};
 use crate::cdef::band::{CdefLines, CdefSets, CdefUnit};
 use crate::deblock::runs::EdgeRun;
 use crate::deblock::runs::Plane as RunPlane;
-use crate::intra_prediction::av1_block::{BlockEdges, IntraKind};
-use crate::intra_prediction::filter::FilterIntraMode;
+use crate::film_grain::Av1FilmGrainParams;
+use crate::intra::shared::av1_block::{BlockEdges, IntraKind};
+use crate::intra::shared::filter::FilterIntraMode;
+use crate::mc::av1::blend::{Av1CompoundPred, Av1Mask, Av1ObmcEdge};
+use crate::mc::av1::convolve::{Av1McAxis, KERNEL_EDGE, check_prediction};
+use crate::mc::av1::filter::{AV1_FILTER_TAPS, AV1_SUBPEL_POSITIONS, Av1Filters};
+use crate::mc::av1::inter_round0;
+use crate::mc::av1::warp::{Av1Shear, warp_compound, warp_final};
+use crate::mc::av1::warp_kernels::{WarpOut, WarpPhases};
+use crate::restoration::{Av1LoopRestoration, Av1LrScratch, Av1StripeBoundaries};
 use crate::{Av1EdgeFilter, Av1TxSize, Av1TxType};
 use core::ops::Range;
 use nc_common::{ChromaFormat, Picture, PlaneView, PlaneViewMut};
@@ -221,7 +221,7 @@ impl Av1Pixel for u16 {
         let stride = dst.stride();
         if eob == 1 {
             if kind == Av1TxType::DctDct {
-                let res = crate::av1_inverse::generic::dc_residual_high(tx, coeffs[0], depth);
+                let res = crate::txfm::av1_inverse::generic::dc_residual_high(tx, coeffs[0], depth);
                 // SAFETY: `high` matches this CPU; destination validated above.
                 unsafe {
                     (kernels.dsp.high.av1_inverse.dc)(
@@ -236,7 +236,7 @@ impl Av1Pixel for u16 {
                 return;
             }
             if kind == Av1TxType::Idtx {
-                let res = crate::av1_inverse::generic::idtx_dc_residual(tx, coeffs[0], depth);
+                let res = crate::txfm::av1_inverse::generic::idtx_dc_residual(tx, coeffs[0], depth);
                 let p0 = &mut dst.data_mut()[0];
                 *p0 = depth.clip_to(i32::from(*p0) + res);
                 return;
@@ -245,9 +245,9 @@ impl Av1Pixel for u16 {
         let nonzero_rows = if eob >= tx.coded_area() {
             tx.coded_height()
         } else if depth.bits() == 10 && kind == Av1TxType::DctDct && width == height && width >= 8 {
-            crate::av1_inverse::av1_dct_nonzero_side(eob).min(tx.coded_height())
+            crate::txfm::av1_inverse::av1_dct_nonzero_side(eob).min(tx.coded_height())
         } else {
-            crate::av1_inverse::av1_inverse_nonzero_rows(tx, kind, eob)
+            crate::txfm::av1_inverse::av1_inverse_nonzero_rows(tx, kind, eob)
         };
         let index = tx.index().expect("valid size (checked by fits)");
         let (vertical, horizontal) = kind.kernels();
@@ -280,7 +280,7 @@ impl Av1Pixel for u16 {
                     );
                 }
             }
-            _ => crate::av1_inverse::high::inverse_add_at(
+            _ => crate::txfm::av1_inverse::high::inverse_add_at(
                 tx,
                 kind,
                 coeffs,
@@ -300,7 +300,7 @@ impl Av1Pixel for u16 {
             dst.width() >= 4 && dst.height() >= 4,
             "WHT destination below 4x4"
         );
-        crate::av1_inverse::wht::inverse_wht_add(coeffs, dst, kernels.depth);
+        crate::txfm::av1_inverse::wht::inverse_wht_add(coeffs, dst, kernels.depth);
     }
 
     #[inline]
@@ -310,8 +310,8 @@ impl Av1Pixel for u16 {
         kind: IntraKind,
         dst: &mut PlaneViewMut<'_, u16>,
     ) {
-        use crate::intra_prediction::IntraMode;
-        use crate::intra_prediction::av1_block::Square;
+        use crate::intra::shared::IntraMode;
+        use crate::intra::shared::av1_block::Square;
         let intra = &kernels.dsp.high.av1_intra;
         #[cfg(target_arch = "x86_64")]
         if let IntraKind::Directional { angle, edge_filter } = kind
@@ -357,7 +357,7 @@ impl Av1Pixel for u16 {
                     && kernels.dsp.isa() != crate::Isa::Scalar
                 {
                     // All AArch64 SIMD tables include NEON.
-                    crate::av1_intra::zones_word_neon::above(edges, angle, edge_filter, dst);
+                    crate::intra::av1::zones_word_neon::above(edges, angle, edge_filter, dst);
                     return true;
                 }
                 #[cfg(not(target_arch = "aarch64"))]
@@ -703,7 +703,7 @@ impl Av1Pixel for u16 {
         dst: &mut PlaneViewMut<'_, u16>,
     ) {
         #[cfg(target_arch = "x86_64")]
-        if crate::av1_mc::warp::direct_word::put(
+        if crate::mc::av1::warp::direct_word::put(
             (kernels.dsp, kernels.depth),
             reference,
             (model, shear),
@@ -742,7 +742,7 @@ impl Av1Pixel for u16 {
         dst: (&mut [i16], usize),
     ) {
         #[cfg(target_arch = "x86_64")]
-        if crate::av1_mc::warp::direct_word::prep(
+        if crate::mc::av1::warp::direct_word::prep(
             (kernels.dsp, kernels.depth),
             reference,
             (model, shear),

@@ -11,7 +11,7 @@
 //! predictions ([`super::mc_8tap::prep_8tap`] and friends) of `w` x `h`
 //! values stored contiguously (stride `w`); so are the masks, 6-bit
 //! weights of `tmp1`. At 8 bits the average and mask equal AV1's
-//! (`av1_mc::blend`, `InterPostRound` = 4 = dav2d's intermediate bits),
+//! (`mc::av1::blend`, `InterPostRound` = 4 = dav2d's intermediate bits),
 //! but those take AV1's 8-bit plane views; these keep dav2d's contract,
 //! generic over the sample type with its `PREP_BIAS`.
 

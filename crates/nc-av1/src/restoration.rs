@@ -4,7 +4,7 @@
 //! `RESTORE_NONE` by rate-distortion cost, with the unit size chosen per
 //! frame among 64, 128 and 256. Writes the frame header's `lr_params`
 //! (§5.9.20) and each unit's `use_wiener` and taps (§5.11.57–58), and
-//! filters the reconstruction as the decoder will (`nc_dsp::av1_restoration`).
+//! filters the reconstruction as the decoder will (`nc_dsp::restoration`).
 //!
 //! Ported from libaom v3.15.3 `av1/encoder/pickrst.c` (BSD-2-Clause, see
 //! `THIRD_PARTY.md`): the separable symmetric decomposition
@@ -37,7 +37,7 @@ use std::borrow::Cow;
 use crate::cdf::Cdf;
 use crate::range_coder::SymbolSink;
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, SourceFetch, plane_rows};
-use nc_dsp::av1_restoration::{
+use nc_dsp::restoration::{
     Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1StripeBoundaries, Av1Wiener,
     av1_lr_unit_count,
 };

@@ -1,4 +1,4 @@
-//! Bit-exactness of the AV1 inter prediction kernels (`nc_dsp::av1_mc`)
+//! Bit-exactness of the AV1 inter prediction kernels (`nc_dsp::mc::av1`)
 //! against libaom v3.15.3.
 //!
 //! The golden files in `golden/av1_mc/` were produced by a throwaway C
@@ -18,18 +18,18 @@
 use nc_checkasm::rng::Rng;
 use nc_common::{PlaneView, PlaneViewMut, fnv1a};
 use nc_dsp::Dsp;
-use nc_dsp::av1_mc::blend::{
+use nc_dsp::mc::av1::blend::{
     Av1CompoundPred, Av1Mask, Av1ObmcEdge, av1_blend_average, av1_blend_distance,
     av1_blend_interintra, av1_blend_mask, av1_distance_weights, av1_obmc_blend,
 };
-use nc_dsp::av1_mc::convolve::Av1McAxis;
-use nc_dsp::av1_mc::filter::{Av1Filter, Av1Filters};
-use nc_dsp::av1_mc::mask::{
+use nc_dsp::mc::av1::convolve::Av1McAxis;
+use nc_dsp::mc::av1::filter::{Av1Filter, Av1Filters};
+use nc_dsp::mc::av1::mask::{
     AV1_WEDGE_SIZES, AV1_WEDGE_TYPES, Av1InterIntraMode, Av1WedgeMasks, av1_difference_weight_mask,
     av1_interintra_smooth_mask,
 };
-use nc_dsp::av1_mc::scale::{Av1ScaleSizes, av1_scale_position};
-use nc_dsp::av1_mc::warp::{
+use nc_dsp::mc::av1::scale::{Av1ScaleSizes, av1_scale_position};
+use nc_dsp::mc::av1::warp::{
     Av1WarpSample, av1_setup_shear, av1_warp, av1_warp_compound, av1_warp_estimation,
 };
 

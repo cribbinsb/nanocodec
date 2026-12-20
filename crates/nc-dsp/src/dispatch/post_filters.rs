@@ -718,7 +718,7 @@ impl Dsp {
         shifts: &[u32; crate::VVC_ALF_BLOCK],
         out: &mut [&mut [u8]; crate::VVC_ALF_BLOCK],
     ) {
-        crate::vvc_alf::check_filter_block_row(rows, coefficients, shifts, out);
+        crate::alf::check_filter_block_row(rows, coefficients, shifts, out);
         // SAFETY: the table matches this CPU; the lengths are checked above.
         unsafe { (self.vvc_alf.filter_block_row)(rows, coefficients, shifts, out) }
     }
@@ -737,7 +737,7 @@ impl Dsp {
         shifts: &[u32; crate::VVC_ALF_BLOCK],
         out: &mut [&mut [u8]; crate::VVC_ALF_BLOCK],
     ) {
-        crate::vvc_alf::check_clipped_block_row(
+        crate::alf::check_clipped_block_row(
             rows,
             coefficients,
             limits,
@@ -774,7 +774,7 @@ impl Dsp {
         shift: u32,
         out: &mut [u8],
     ) {
-        crate::vvc_alf::check_clipped_row(rows, coefficients, limits, shift, out, BitDepth::EIGHT);
+        crate::alf::check_clipped_row(rows, coefficients, limits, shift, out, BitDepth::EIGHT);
         // SAFETY: the table matches this CPU; lengths and ranges are checked above.
         unsafe {
             (self.vvc_alf.clipped_row)(rows, coefficients, limits, shift, out, BitDepth::EIGHT);
@@ -794,7 +794,7 @@ impl Dsp {
         shift: u32,
         out: &mut [u8],
     ) {
-        crate::vvc_alf::check_chroma_row(rows, coefficients, limits, shift, out, BitDepth::EIGHT);
+        crate::alf::check_chroma_row(rows, coefficients, limits, shift, out, BitDepth::EIGHT);
         // SAFETY: the table matches this CPU; lengths and ranges are checked above.
         unsafe {
             (self.vvc_alf.chroma_row)(rows, coefficients, limits, shift, out, BitDepth::EIGHT);
@@ -808,7 +808,7 @@ impl Dsp {
     /// # Panics
     /// If rows are short or coefficients exceed the normative ±64 range.
     pub fn vvc_alf_cross_row(&self, rows: &[&[u8]; 4], coefficients: [i16; 7], out: &mut [u8]) {
-        crate::vvc_alf::check_cross_row(rows, coefficients, out);
+        crate::alf::check_cross_row(rows, coefficients, out);
         // SAFETY: the table matches this CPU; lengths and ranges are checked above.
         unsafe { (self.vvc_alf.cross_row)(rows, coefficients, out, BitDepth::EIGHT) }
     }
@@ -855,7 +855,7 @@ impl Dsp {
     /// # Panics
     /// If a row is shorter than `4 * out.len() + 2`.
     pub fn vvc_alf_laplacians(&self, rows: &[&[u8]; 4], out: &mut [[u16; 4]]) {
-        crate::vvc_alf::check_laplacians(rows, out);
+        crate::alf::check_laplacians(rows, out);
         // SAFETY: the table matches this CPU; the lengths are checked above.
         unsafe { (self.vvc_alf.laplacians)(rows, out) }
     }
@@ -877,7 +877,7 @@ impl Dsp {
         count: usize,
         out: &mut [[i16; crate::VVC_ALF_SAMPLE_LANES]; crate::VVC_ALF_SAMPLES],
     ) {
-        use crate::vvc_alf::{VVC_ALF_REACH, VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES};
+        use crate::alf::{VVC_ALF_REACH, VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES};
         assert!(count <= VVC_ALF_SAMPLES);
         assert!(
             rows.iter()
@@ -928,7 +928,7 @@ impl Dsp {
         samples: &[[i16; crate::VVC_ALF_SAMPLE_LANES]],
         out: &mut [i32; crate::VVC_ALF_DOT_LANES],
     ) {
-        use crate::vvc_alf::{VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_MAX_SAMPLES};
+        use crate::alf::{VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_MAX_SAMPLES};
         assert!(
             samples.len().is_multiple_of(VVC_ALF_GRAM_ALIGN)
                 && samples.len() <= VVC_ALF_GRAM_MAX_SAMPLES
@@ -959,7 +959,7 @@ impl Dsp {
     /// # Panics
     /// If `groups.len() != out.len() + 1`.
     pub fn vvc_alf_classify(&self, groups: &[[u16; 4]], boundary: bool, out: &mut [[u8; 2]]) {
-        crate::vvc_alf::check_classify(groups, out, nc_common::BitDepth::EIGHT);
+        crate::alf::check_classify(groups, out, nc_common::BitDepth::EIGHT);
         // SAFETY: the table matches this CPU; the lengths are checked above.
         unsafe { (self.vvc_alf.classify)(groups, boundary, out) }
     }
@@ -967,12 +967,12 @@ impl Dsp {
 
 impl Dsp {
     /// The AV1 loop restoration row kernels (driven by
-    /// [`crate::av1_restoration::Av1LoopRestoration::apply`]).
-    pub(crate) fn av1_lr(&self) -> &crate::av1_restoration::kernels::Kernels {
+    /// [`crate::restoration::Av1LoopRestoration::apply`]).
+    pub(crate) fn av1_lr(&self) -> &crate::restoration::kernels::Kernels {
         &self.av1_lr
     }
 
-    pub(crate) fn av1_grain(&self) -> crate::av1_film_grain::kernels::Kernels {
+    pub(crate) fn av1_grain(&self) -> crate::film_grain::kernels::Kernels {
         self.av1_grain
     }
 
@@ -985,7 +985,7 @@ impl Dsp {
         &self,
         source: &[u8],
         grain: &[i8],
-        scaling: &crate::av1_film_grain::Av1GrainScaling,
+        scaling: &crate::film_grain::Av1GrainScaling,
         bounds: [u8; 2],
         out: &mut [u8],
     ) {
@@ -1011,7 +1011,7 @@ impl Dsp {
         source: &[u8],
         luma: &[u8],
         grain: &[i8],
-        scaling: &crate::av1_film_grain::Av1GrainScaling,
+        scaling: &crate::film_grain::Av1GrainScaling,
         bounds: [u8; 2],
         coefficients: [i16; 3],
         out: &mut [u8],

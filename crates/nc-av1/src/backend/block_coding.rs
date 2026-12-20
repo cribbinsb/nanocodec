@@ -15,7 +15,7 @@ use crate::mvref::find_compound_mv_stack;
 use crate::obu::FrameKind;
 use crate::tx_partition::TxSplit;
 use nc_common::{Picture, PlaneIndex, Source};
-use nc_dsp::av1_mc::filter::Av1Filter;
+use nc_dsp::mc::av1::filter::Av1Filter;
 use nc_encoder::{Block, BlockDecision, Mv, PredictionMode, ReferenceChoice};
 
 impl Av1Backend {

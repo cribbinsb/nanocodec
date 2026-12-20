@@ -10,9 +10,9 @@
 //! conversions below are the identity there and refuse deeper samples.
 
 use nc_common::{BitDepth, Picture, PlaneView, PlaneViewMut};
-use nc_dsp::av1_film_grain::Av1FilmGrainParams;
 use nc_dsp::av2_dec::coefficient::Av2Pixel;
 use nc_dsp::av2_dec::{gdf, ipred};
+use nc_dsp::film_grain::Av1FilmGrainParams;
 use nc_dsp::{AV2_EDGE_LINES, Av2EdgeFilter, Dsp, Pixel};
 
 /// The coefficient storage of samples `T` (dav2d's `coef`: `i16` at 8

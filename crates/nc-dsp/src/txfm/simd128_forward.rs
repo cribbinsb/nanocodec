@@ -1,6 +1,6 @@
 //! WebAssembly SIMD128 staged HEVC forward rows on eight 16-bit lanes, as
 //! the NEON `neon_forward::hevc_rows`: the staged rows' graph
-//! (`codec_txfm::generic::staged_hevc_pass`) keeps every stage of 8-bit
+//! (`txfm::h26x::generic::staged_hevc_pass`) keeps every stage of 8-bit
 //! residuals scaled by 4 within 16 bits, so eight lines go through it per
 //! vector instead of four in 32-bit lanes. Rotations multiply interleaved
 //! pairs with `i32x4.dot_i16x8_s` (exact in 32 bits) and round back to 16;
@@ -37,7 +37,7 @@ const LANES: usize = 8;
 /// Cosine bits of the staged graph.
 const STAGED_COS_BIT: u32 = 12;
 /// Input scale of the staged rows.
-const ROW_INPUT_SHIFT: u32 = crate::codec_txfm::generic::ROW_INPUT_SHIFT as u32;
+const ROW_INPUT_SHIFT: u32 = crate::txfm::h26x::generic::ROW_INPUT_SHIFT as u32;
 /// The staged rows' output scale, `181 / 2^(8 + 1/2)`: about `1/sqrt(2)`
 /// relative to the graph's orthonormal scaling.
 const OUTPUT_SCALE: i32 = 181;

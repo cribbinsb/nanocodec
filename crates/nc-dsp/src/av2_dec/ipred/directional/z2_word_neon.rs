@@ -15,7 +15,7 @@ use nc_common::{BitDepth, PlaneViewMut};
 use super::mixed_word_edges::{EDGE, LEAD, TILE, padded};
 use super::{Block, POSITION_BITS, shift_of};
 use crate::deblock::samples::transpose;
-use crate::intra_prediction::av2::{FOUR_TAP, FOUR_TAP_BITS};
+use crate::intra::shared::av2::{FOUR_TAP, FOUR_TAP_BITS};
 use crate::simd::I16Lanes;
 use crate::simd::neon::{I16x8, I16x8Kernel};
 

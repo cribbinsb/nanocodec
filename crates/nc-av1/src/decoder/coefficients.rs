@@ -252,7 +252,7 @@ pub(crate) struct Request<'a> {
     pub source: TxTypeSource,
     pub steps: Steps,
     /// The quantizer matrix of the block's plane and transform size, when
-    /// it is weighted (§7.12.3; [`nc_dsp::quantizer_matrix`]): applied to
+    /// it is weighted (§7.12.3; [`nc_dsp::txfm::quantizer_matrix`]): applied to
     /// two-dimensional transform types only (`PlaneTxType < IDTX`).
     pub matrix: Option<&'static [u8]>,
 }
@@ -367,7 +367,7 @@ fn read_signs<C: Av1Coefficient, const WEIGHTED: bool>(
 ) -> Result<u8, DecodeError> {
     let step_at = |step: i32, position: usize| {
         if WEIGHTED {
-            nc_dsp::quantizer_matrix::weighted_step(step as u32, weights[position]) as i32
+            nc_dsp::txfm::quantizer_matrix::weighted_step(step as u32, weights[position]) as i32
         } else {
             step
         }

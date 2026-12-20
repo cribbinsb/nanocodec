@@ -340,7 +340,7 @@ impl HevcBackend {
     /// level store; returns the block's entry.
     ///
     /// Levels are 16-bit throughout (§7.4.9.11): coefficients are at most
-    /// 2^15 in magnitude (`nc_dsp::codec_txfm` ranges), the quantiser scale
+    /// 2^15 in magnitude (`nc_dsp::txfm::h26x` ranges), the quantiser scale
     /// at most 2^15 and its shift at least 16 at 8 bits, so `|level| <=
     /// 2^14`, and sign hiding and the trellis move a level by one.
     fn store_levels(&self, levels: &[i16], sub_blocks: CodedGroups) -> u32 {

@@ -5,7 +5,7 @@
 //! and clamps), at random strides.
 
 use nc_dsp::Dsp;
-use nc_dsp::cfl_sse::{ALPHA_GROUP, MAX_AC, MAX_ALPHA, SHAPES};
+use nc_dsp::intra::cfl::{ALPHA_GROUP, MAX_AC, MAX_ALPHA, SHAPES};
 
 use crate::BenchResult;
 use crate::check::CheckReport;

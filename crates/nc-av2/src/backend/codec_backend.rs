@@ -261,6 +261,10 @@ impl CodecBackend for Av2Backend {
                 tcq: nc_encoder::on_in_any_frame(&config.params, "av2.tcq", params.tcq),
                 ccso: params.ccso >= 0.5,
                 chroma_from_luma: params.cfl >= 0.5,
+                intra_tools: crate::sequence::IntraTools {
+                    edge_filter: params.intra_edge_filter >= 0.5,
+                    ibp: params.ibp >= 0.5,
+                },
             },
             if nc_encoder::holds_second_reference(&config.params) {
                 packet::LONG_ORDER_HINT_BITS
@@ -782,6 +786,7 @@ impl CodecBackend for Av2Backend {
             inter_split_min_nonzero: self.params.inter_split_min_nonzero.round() as usize,
             cdef: self.cdef_mode(),
             ccso: self.sequence.ccso,
+            intra_tools: self.sequence.intra_tools,
             tx_set: self.tx_set,
             levels: self.level_coding(),
             tcq_prune_bits: (self.params.tcq_prune_bits > 0.0)

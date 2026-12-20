@@ -46,8 +46,8 @@ pub(super) unsafe fn av1_edge(
             av1_edge_narrow(plane, q0, across, along, lines, filter);
         } else {
             super::av1_packed::filter_wide::<
-                crate::lpf_bytes::neon_wide::B,
-                super::av1_tile::GroupedTile<crate::lpf_bytes::neon_wide::B>,
+                crate::deblock::bytes::neon_wide::B,
+                super::av1_tile::GroupedTile<crate::deblock::bytes::neon_wide::B>,
                 16,
             >(plane, q0, across, along, lines, filter, av1_edge_narrow);
         }
@@ -65,7 +65,7 @@ unsafe fn av1_edge_narrow(
 ) {
     // SAFETY: the ISA is enabled for this function (dispatch contract).
     unsafe {
-        super::av1_packed::filter_edge::<crate::lpf_bytes::neon::B>(
+        super::av1_packed::filter_edge::<crate::deblock::bytes::neon::B>(
             plane, q0, across, along, lines, filter,
         );
     }
@@ -98,7 +98,7 @@ pub(super) unsafe fn hevc_luma(plane: &mut [u8], edge: &HevcEdge) {
 #[target_feature(enable = "neon")]
 pub(super) unsafe fn hevc_chroma(plane: &mut [u8], edge: &HevcEdge) {
     // SAFETY: NEON is enabled for this function (dispatch contract).
-    unsafe { super::hevc_chroma::filter::<crate::lpf_bytes::neon::B>(plane, edge) }
+    unsafe { super::hevc_chroma::filter::<crate::deblock::bytes::neon::B>(plane, edge) }
 }
 
 #[target_feature(enable = "neon")]
@@ -116,7 +116,7 @@ unsafe fn av2_ramps(plane: &mut [u8], ramps: &super::av2::Av2Ramps) {
 
 #[target_feature(enable = "neon")]
 unsafe fn av2_chunk(plane: &mut [u8], segments: &super::av2::Av2Segments) {
-    use crate::lpf_bytes::neon::B;
+    use crate::deblock::bytes::neon::B;
     // SAFETY: the ISA is enabled for this function (dispatch contract).
     unsafe {
         if segments.along == 1 {

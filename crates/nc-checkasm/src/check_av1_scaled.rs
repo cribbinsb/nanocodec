@@ -7,8 +7,8 @@
 //! (`Dsp::resample_plane` / `Dsp::resample_plane_with`).
 
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::av1_mc::convolve::{AV1_MAX_STEP, AV1_UNSCALED_STEP, Av1McAxis};
-use nc_dsp::av1_mc::filter::{Av1Filter, Av1Filters};
+use nc_dsp::mc::av1::convolve::{AV1_MAX_STEP, AV1_UNSCALED_STEP, Av1McAxis};
+use nc_dsp::mc::av1::filter::{Av1Filter, Av1Filters};
 use nc_dsp::{Dsp, PlaneResampler};
 
 use crate::check::{CheckReport, MAX_EXTRA_STRIDE, PATTERNS, TestBlock, fill};

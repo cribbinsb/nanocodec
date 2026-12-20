@@ -17,7 +17,7 @@
 
 use nc_common::{Picture, PlaneIndex, Source};
 use nc_dsp::BlockSize;
-use nc_dsp::av1_mc::filter::Av1Filter;
+use nc_dsp::mc::av1::filter::Av1Filter;
 use nc_encoder::{Block, CodecBackend, Mv, PredictionMode};
 
 use super::mode_syntax::intra_inter_context;

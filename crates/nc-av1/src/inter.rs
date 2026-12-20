@@ -18,8 +18,8 @@
 //! through [`predict_scaled`]: §7.11.3.3 scaled positions and steps.
 
 use nc_common::{Plane, PlaneView, PlaneViewMut};
-use nc_dsp::av1_mc::filter::{Av1Filter, Av1Filters};
-use nc_dsp::av1_mc::scale::Av1ScaleSizes;
+use nc_dsp::mc::av1::filter::{Av1Filter, Av1Filters};
+use nc_dsp::mc::av1::scale::Av1ScaleSizes;
 use nc_dsp::{BlockSize, Dsp, Filter};
 
 use crate::modeinfo::Av1Mv;

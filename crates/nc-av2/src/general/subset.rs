@@ -47,6 +47,7 @@ pub(crate) fn tile_params(sequence: &SequenceHeader, header: &FrameHeader) -> Re
         levels: LevelCoding::of(header.parity_hiding, header.tcq),
         delta_q: header.delta_q,
         chroma_from_luma: sequence.chroma_from_luma,
+        intra_tools: sequence.intra_tools,
     })
 }
 

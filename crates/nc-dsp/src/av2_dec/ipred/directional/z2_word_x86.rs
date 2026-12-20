@@ -20,7 +20,7 @@ use nc_common::{BitDepth, PlaneViewMut};
 use super::Block;
 use super::mixed_word_edges::{EDGE, LEAD, TILE, padded};
 use crate::deblock::samples::transpose;
-use crate::intra_prediction::av2::{FOUR_TAP, FOUR_TAP_BITS};
+use crate::intra::shared::av2::{FOUR_TAP, FOUR_TAP_BITS};
 use crate::simd::avx2::I16x8;
 
 /// Pair tap coefficients once per phase for a signed word dot product.

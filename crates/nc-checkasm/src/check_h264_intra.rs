@@ -2,7 +2,7 @@
 //! random and extreme neighbours, and guarded strided output.
 use crate::{check::CheckReport, rng::Rng};
 use nc_common::{BitDepth, PlaneView, PlaneViewMut, Sample};
-use nc_dsp::intra_prediction::fill_left_16x16;
+use nc_dsp::intra::shared::fill_left_16x16;
 use nc_dsp::{
     BlockSize, Dsp, H264Intra4x4Edges, H264Intra8x8Edges, h264_intra_8x8_mode, h264_plane,
 };

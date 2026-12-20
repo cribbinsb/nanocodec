@@ -12,8 +12,8 @@
 //! row output have magnitude at most `2^19`. The largest sum, a 32-point
 //! DCT output, stays within `32 · 90 · 2^19 < 2^31`.
 
-use crate::av2_txfm::generic::Av2Basis;
-use crate::codec_txfm::butterfly::inverse_dct;
+use crate::txfm::av2::generic::Av2Basis;
+use crate::txfm::h26x::butterfly::inverse_dct;
 
 use super::itx_kernels::{ADST4, ADST8, ADST16, DDT8, DDT16, FLIPADST4, FLIPADST16};
 

@@ -10,7 +10,7 @@
 //! Ported from dav2d `src/ipred_tmpl.c` (`ipred_z{1,2,3}_c`,
 //! `get_filter_strength`, `filter_edge`, `ibp_blend`; commit 237229e,
 //! BSD-2-Clause, see `docs/licenses/dav2d`). The angle derivatives and the
-//! 4-tap filters are AVM's, shared with [`crate::intra_prediction::av2`].
+//! 4-tap filters are AVM's, shared with [`crate::intra::shared::av2`].
 
 use nc_common::{BitDepth, Sample};
 
@@ -36,7 +36,7 @@ use super::{
     ANGLE_SMOOTH_TOP_EDGE_FLAG, ANGLE_USE_EDGE_FILTER_FLAG, Block, SampleRef, TMP_LEN, TMP_STRIDE,
     clip_pixel, mrl_idx,
 };
-use crate::intra_prediction::av2::{DERIVATIVE, FOUR_TAP, FOUR_TAP_BITS, TWO_TAP_BITS};
+use crate::intra::shared::av2::{DERIVATIVE, FOUR_TAP, FOUR_TAP_BITS, TWO_TAP_BITS};
 
 /// Angle of pure vertical prediction (degrees).
 const VERTICAL: i32 = 90;

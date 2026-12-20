@@ -5,7 +5,7 @@
 //! Ported from dav2d `src/mc_tmpl.c` (`warp_affine_8x8_c`,
 //! `warp_affine_8x8t_c`; commit 237229e, Copyright © 2018-2026 `VideoLAN`
 //! and dav2d authors, BSD-2-Clause, see `docs/licenses/dav2d`). The
-//! structure is AV1's warp (`av1_mc::warp`), but AV2's filter table spans
+//! structure is AV1's warp (`mc::av1::warp`), but AV2's filter table spans
 //! [-3, 4) samples (449 phases, centre at 192) where AV1's spans [-1, 2)
 //! (193 phases), so the kernel is ported beside it.
 
@@ -13,10 +13,10 @@ use nc_common::{BitDepth, Sample};
 
 use crate::Dsp;
 #[cfg(target_arch = "x86_64")]
-use crate::av1_mc::warp_avx2::{Target, try_warp8x8};
+use crate::mc::av1::warp_avx2::{Target, try_warp8x8};
 #[cfg(not(target_arch = "x86_64"))]
-use crate::av1_mc::warp_kernels::WarpOut;
-use crate::av1_mc::warp_kernels::{WINDOW_STRIDE, WarpPhases};
+use crate::mc::av1::warp_kernels::WarpOut;
+use crate::mc::av1::warp_kernels::{WINDOW_STRIDE, WarpPhases};
 
 use super::mc::{Precision, round_shift, store_compound, store_pixels};
 use super::mc_tables::WARP_FILTER;
@@ -273,7 +273,7 @@ fn warp8_with_dsp(
     {
         // SAFETY: both tiers enable NEON and the complete source window
         // is readable. The warp filter accesses the phase table safely.
-        unsafe { crate::av1_mc::warp_neon::warp8x8_av2((window, stride), &phases, round, out) };
+        unsafe { crate::mc::av1::warp_neon::warp8x8_av2((window, stride), &phases, round, out) };
         return true;
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -286,7 +286,12 @@ fn warp8_with_dsp(
     {
         // SAFETY: SIMD128 is active and the window has the required span.
         unsafe {
-            crate::av1_mc::warp_kernels::warp8x8_av2_simd128((window, stride), &phases, round, out);
+            crate::mc::av1::warp_kernels::warp8x8_av2_simd128(
+                (window, stride),
+                &phases,
+                round,
+                out,
+            );
         }
         return true;
     }

@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use nc_common::BitDepth;
 use nc_common::{Picture, PlaneIndex};
-use nc_dsp::{Dsp, av1_restoration::Av1Superres};
+use nc_dsp::{Dsp, restoration::Av1Superres};
 
 use crate::backend::coded_picture_size;
 use crate::reference_store::HeldReference;

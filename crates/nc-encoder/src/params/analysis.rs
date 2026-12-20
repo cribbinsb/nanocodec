@@ -90,8 +90,6 @@ param_group! {
             "1: the predictive search's coarse walk returns zero where zero's quarter-level SAD is below every position it walked",
         predict_distance_scale: 0.0, [0.0, 1.0],
             "1: the predictive search's descent steps and coarse-walk budget grow with the reference distance, and its walk trigger is divided by it",
-        predict_audit: 0.0, [0.0, 1.0],
-            "1: on base frames a learned share of superblocks also runs the hierarchical search, keeps the better vectors, and the share rises where that search wins",
         search_compare: 0.0, [0.0, 1.0],
             "Diagnostic: 1 runs both the predictive and the hierarchical search on every superblock on the hierarchical path and records them in the label dump (`sb/search_compare`); the stream is `analysis.predict`'s search",
         hme_level1_max_variance: 0.0, [0.0, 10000.0],
@@ -258,10 +256,6 @@ impl AnalysisParams {
                     nc_analysis::motion::MAX_DISTANCE_SCALE
                 } else {
                     1
-                },
-                audit: nc_analysis::motion::AuditConfig {
-                    enabled: self.predict_audit >= 0.5,
-                    ..nc_analysis::motion::AuditConfig::default()
                 },
                 compare: self.search_compare >= 0.5,
             },

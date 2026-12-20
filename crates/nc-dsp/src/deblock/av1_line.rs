@@ -37,7 +37,7 @@ pub(crate) fn scalar(
 ))]
 #[allow(clippy::inline_always)] // specialize the driver inside the ISA entry point
 #[inline(always)]
-unsafe fn packed<B: crate::lpf_bytes::Bytes>(
+unsafe fn packed<B: crate::deblock::bytes::Bytes>(
     plane: &mut [u8],
     q0: usize,
     across: usize,
@@ -68,7 +68,7 @@ unsafe fn packed<B: crate::lpf_bytes::Bytes>(
 ))]
 #[allow(clippy::inline_always)]
 #[inline(always)]
-pub(super) unsafe fn packed_descriptors<B: crate::lpf_bytes::Bytes>(
+pub(super) unsafe fn packed_descriptors<B: crate::deblock::bytes::Bytes>(
     plane: &mut [u8],
     q0: usize,
     across: usize,
@@ -142,7 +142,7 @@ pub(crate) unsafe fn avx2(
     segments: &[Option<Av1EdgeFilter>],
 ) {
     // SAFETY: dispatch validates the footprint and this function enables AVX2.
-    unsafe { packed::<crate::lpf_bytes::avx2::B>(plane, q0, across, along, segments) }
+    unsafe { packed::<crate::deblock::bytes::avx2::B>(plane, q0, across, along, segments) }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -155,7 +155,7 @@ pub(crate) unsafe fn neon(
     segments: &[Option<Av1EdgeFilter>],
 ) {
     // SAFETY: dispatch validates the footprint and this function enables NEON.
-    unsafe { packed::<crate::lpf_bytes::neon::B>(plane, q0, across, along, segments) }
+    unsafe { packed::<crate::deblock::bytes::neon::B>(plane, q0, across, along, segments) }
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -167,7 +167,7 @@ pub(crate) unsafe fn simd128(
     segments: &[Option<Av1EdgeFilter>],
 ) {
     // SAFETY: dispatch validates the footprint and the build enables SIMD128.
-    unsafe { packed::<crate::lpf_bytes::simd128::B>(plane, q0, across, along, segments) }
+    unsafe { packed::<crate::deblock::bytes::simd128::B>(plane, q0, across, along, segments) }
 }
 
 #[cfg(target_arch = "x86_64")]

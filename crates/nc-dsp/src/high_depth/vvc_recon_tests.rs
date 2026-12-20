@@ -447,11 +447,11 @@ fn ten_bit_square_dct_matches_the_scalar_reference() {
         let dct = [VvcTransformKind::Dct2; 2];
         ten.vvc_inverse_primary((side, side), dct, &input, 40, false, &mut kernel);
         let scaling =
-            crate::codec_txfm::vvc_inverse::scaling((side, side), 40, false, BitDepth::TEN);
+            crate::txfm::h26x::vvc_inverse::scaling((side, side), 40, false, BitDepth::TEN);
         let mut scaled = vec![0i16; area];
         dsp.vvc_scale(&input, &scaling, &mut scaled);
         let mut reference = vec![0i16; area];
-        crate::codec_txfm::vvc_primary::inverse(
+        crate::txfm::h26x::vvc_primary::inverse(
             (side, side),
             dct,
             &scaled,

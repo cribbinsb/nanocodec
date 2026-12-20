@@ -863,7 +863,7 @@ fn check_av1_wide_prediction(
     rng: &mut Rng,
     report: &mut CheckReport,
 ) {
-    use nc_dsp::av1_mc::{
+    use nc_dsp::mc::av1::{
         convolve::Av1McAxis,
         filter::{Av1Filter, Av1Filters},
     };

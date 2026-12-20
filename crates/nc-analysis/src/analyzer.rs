@@ -27,7 +27,7 @@ use nc_dsp::resample::resample_plane;
 use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
 use crate::link::{self, DistanceRatio, FrameLink, MAX_REFERENCE_SLOTS, SlotMask};
-use crate::motion::{AggregatedField, AuditState, EvidenceLattice, SB, SearchConfig, SeedField};
+use crate::motion::{AggregatedField, EvidenceLattice, SB, SearchConfig, SeedField};
 use crate::motion_analysis::{CompensableChange, StillEvidence};
 pub use crate::motion_analysis::{MotionAnalysis, SceneBlocks};
 use crate::mv::Mv;
@@ -345,9 +345,6 @@ pub struct Analyzer {
     /// Reference distance the last frame's motion was measured over.
     last_distance: u32,
     search: SearchConfig,
-    /// The predictive search's audit share, learned over the stream
-    /// (`motion::AuditState`).
-    audit: AuditState,
     still: StillTracker,
     still_config: StillConfig,
     /// Detect [`FrameAnalysis::repeat`].
@@ -372,14 +369,13 @@ pub struct Analyzer {
 }
 
 /// The analyzer's state from before the most recent analysis: what the next
-/// frame's analysis reads (its seeds, noise and repeat test, the audit, the
-/// still runs). The reference levels built on the way are caches of the
+/// frame's analysis reads (its seeds, noise and repeat test, the still
+/// runs). The reference levels built on the way are caches of the
 /// reference pictures and stay valid.
 #[derive(Debug)]
 struct Undo {
     last: Option<FrameAnalysis>,
     last_distance: u32,
-    audit: AuditState,
     still: StillTracker,
 }
 
@@ -426,7 +422,6 @@ impl Analyzer {
             last: None,
             last_distance: 1,
             search: SearchConfig::default(),
-            audit: AuditState::default(),
             still: StillTracker::new(
                 width.div_ceil(preanalysis::BLOCK),
                 height.div_ceil(preanalysis::BLOCK),
@@ -488,7 +483,6 @@ impl Analyzer {
         self.keeps_undo.then(|| Undo {
             last: None,
             last_distance: self.last_distance,
-            audit: self.audit,
             still: self.still.clone(),
         })
     }
@@ -505,7 +499,6 @@ impl Analyzer {
         let undo = self.undo.take().expect("an analysis kept for undo");
         self.last = undo.last;
         self.last_distance = undo.last_distance;
-        self.audit = undo.audit;
         self.still = undo.still;
         self.serial -= 1;
     }
@@ -558,11 +551,10 @@ impl Analyzer {
     /// Set how much the motion search does (default: SVT M12's search).
     /// Out-of-range window sizes are clamped.
     pub fn set_search_config(&mut self, config: SearchConfig) {
-        let (per_bit, audit_frame) = (self.search.mv_cost_per_bit, self.search.predict.audit.frame);
+        let per_bit = self.search.mv_cost_per_bit;
         let motion_evidence = self.search.motion_evidence;
         self.search = config.clamped();
         self.search.mv_cost_per_bit = per_bit;
-        self.search.predict.audit.frame = audit_frame;
         self.search.motion_evidence = motion_evidence;
     }
 
@@ -570,12 +562,6 @@ impl Analyzer {
     /// evidence ([`SearchConfig::motion_evidence`]; `None`: not counted).
     pub fn set_motion_evidence(&mut self, lattice: Option<EvidenceLattice>) {
         self.search.motion_evidence = lattice;
-    }
-
-    /// Whether the next frame is one the predictive search audits (a base
-    /// frame: `motion::AuditConfig::frame`).
-    pub fn set_audit_frame(&mut self, audited: bool) {
-        self.search.predict.audit.frame = audited;
     }
 
     /// Set the motion search's price of a vector bit in SAD units
@@ -942,8 +928,6 @@ impl Analyzer {
         let ratio = DistanceRatio::new(link.reference.distance, self.last_distance);
         // The predictive search's frame-dependent settings.
         self.search.distance = link.reference.distance;
-        self.search.predict.audit.share = self.audit.share();
-        self.search.predict.audit.phase = self.serial as u32;
         let seeds = TemporalSeeds::of(last.as_ref().filter(|_| run_motion), ratio);
         let mut row_motion = (builds_levels && has_reference)
             .then(|| self.row_motion(slot, seeds.as_ref().map(TemporalSeeds::view), noise_hint))
@@ -993,10 +977,6 @@ impl Analyzer {
                 still_evidence,
             }
         });
-        if let Some(motion) = motion.as_ref().filter(|_| self.search.predict.audit.frame) {
-            self.audit
-                .update(motion.sb.cells().iter().map(|stats| stats.audit));
-        }
         let noise_measured = last.as_ref().is_some_and(|l| l.noise_measured);
         let (noise_sigma, noise_measured) = frame_noise(
             (noise_hint, noise_measured),

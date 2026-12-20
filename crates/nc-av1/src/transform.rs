@@ -119,7 +119,7 @@ pub fn weighted_quant_step(quantizer: &Av1Quantizer, weights: &[u8], pos: usize)
     } else {
         quantizer.ac_step
     };
-    nc_dsp::quantizer_matrix::weighted_step(base as u32, weights[pos]) as i32
+    nc_dsp::txfm::quantizer_matrix::weighted_step(base as u32, weights[pos]) as i32
 }
 
 /// The smallest level whose dequantised value at weighted step `step`

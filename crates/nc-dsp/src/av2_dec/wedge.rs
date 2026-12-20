@@ -17,7 +17,7 @@
 
 use std::sync::OnceLock;
 
-use crate::av1_mc::mask::{Av1InterIntraMode, av1_interintra_smooth_mask};
+use crate::mc::av1::mask::{Av1InterIntraMode, av1_interintra_smooth_mask};
 
 use super::compound::MaskLayout;
 

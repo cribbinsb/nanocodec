@@ -26,13 +26,13 @@ use crate::backend::Av1Mv;
 use crate::scaled_reference::scaled_window;
 use nc_common::decode::DecodeError;
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::av1_mc::blend::{Av1CompoundPred, Av1Mask, Av1ObmcEdge, av1_distance_weights};
-use nc_dsp::av1_mc::convolve::Av1McAxis;
-use nc_dsp::av1_mc::filter::{AV1_FILTER_BEFORE, AV1_FILTER_TAPS, Av1Filters};
-use nc_dsp::av1_mc::mask::{Av1InterIntraMode, Av1WedgeMasks, av1_interintra_smooth_mask};
-use nc_dsp::av1_mc::scale::Av1ScaleSizes;
-use nc_dsp::av1_mc::warp::{Av1Shear, av1_setup_shear};
-use nc_dsp::intra_prediction::av1_block::{EdgeAvail, EdgeNeeds, IntraKind};
+use nc_dsp::intra::shared::av1_block::{EdgeAvail, EdgeNeeds, IntraKind};
+use nc_dsp::mc::av1::blend::{Av1CompoundPred, Av1Mask, Av1ObmcEdge, av1_distance_weights};
+use nc_dsp::mc::av1::convolve::Av1McAxis;
+use nc_dsp::mc::av1::filter::{AV1_FILTER_BEFORE, AV1_FILTER_TAPS, Av1Filters};
+use nc_dsp::mc::av1::mask::{Av1InterIntraMode, Av1WedgeMasks, av1_interintra_smooth_mask};
+use nc_dsp::mc::av1::scale::Av1ScaleSizes;
+use nc_dsp::mc::av1::warp::{Av1Shear, av1_setup_shear};
 use nc_dsp::{DepthKernels, Pixel};
 
 /// 1/16-sample positions per sample (`1 << SUBPEL_BITS`).

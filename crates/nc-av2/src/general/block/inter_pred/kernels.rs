@@ -373,7 +373,7 @@ pub(super) fn wedge_mask(
 /// The inter-intra smooth mask of `mode` (dav2d `InterIntraPredMode`)
 /// for a `w` x `h` plane block.
 pub(super) fn inter_intra_mask(masks: &InterMasks, size: (usize, usize), mode: u8) -> &[u8] {
-    use nc_dsp::av1_mc::mask::Av1InterIntraMode;
+    use nc_dsp::mc::av1::mask::Av1InterIntraMode;
     let mode = match mode {
         0 => Av1InterIntraMode::Dc,
         1 => Av1InterIntraMode::Vertical,

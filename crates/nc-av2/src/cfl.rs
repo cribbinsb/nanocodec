@@ -7,7 +7,7 @@
 //! luma edges' mean (dav2d `cfl_pred`); AV1 takes the chroma DC prediction
 //! and the block's own luma mean. The slope unit (1/8) and the rounding are
 //! the same, so the slope search shares AV1's kernels
-//! ([`nc_dsp::cfl_sse`], bounded at AV2's largest magnitude, 8) on the AC and
+//! ([`nc_dsp::intra::cfl`], bounded at AV2's largest magnitude, 8) on the AC and
 //! DC computed here ([`CflBlock::search`]).
 //!
 //! The prediction itself is the decoders' kernel
@@ -22,7 +22,7 @@ use nc_dsp::av2_dec::ipred::{
     CFL_ALPHA_U_MASK, CFL_ALPHA_U_SHIFT, CFL_ALPHA_V_MASK, CFL_ALPHA_V_SHIFT, CFL_FLT_TYPE_UNIFORM,
     CFL_HAS_LEFT, CFL_HAS_TOP, CFL_IS_TOP_SB_EDGE, CflChroma, SampleRef, cfl_pred_420,
 };
-use nc_dsp::cfl_sse::predict_sample;
+use nc_dsp::intra::cfl::predict_sample;
 
 /// Largest coded slope magnitude (`cfl_alpha` codes 1..=8, in 1/8 steps).
 pub(crate) const MAX_ALPHA: i8 = 8;

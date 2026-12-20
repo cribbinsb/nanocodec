@@ -4,10 +4,10 @@
 use super::{DepthKernels, Pixel, eight_offsets};
 use crate::VvcGeometric;
 use crate::block::BlockSize;
-use crate::codec_txfm::HevcTransform;
-use crate::hevc_intra::PlanarEdges;
-use crate::hevc_weight::HevcWeights;
+use crate::intra::hevc::PlanarEdges;
+use crate::mc::hevc_weight::HevcWeights;
 use crate::mc::{Filter, SubBlockMotion, VvcRprFilter, VvcScaledBlock};
+use crate::txfm::h26x::HevcTransform;
 use nc_common::{PlaneView, PlaneViewMut};
 
 impl Pixel for u8 {

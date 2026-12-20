@@ -30,7 +30,7 @@ pub(crate) trait InverseLanes: Copy {
     /// What a graph call carries for the stage clamp: `()` where the lane
     /// type fixes it (the 16-bit range of 8-bit depth, or a wrapping
     /// policy), the bounds where it is a runtime depth's
-    /// (`av1_inverse::generic::RangeClamped`). One graph instantiation per
+    /// (`txfm::av1_inverse::generic::RangeClamped`). One graph instantiation per
     /// lane type then serves every bit depth.
     type Range: Copy;
     fn splat(value: i32) -> Self;

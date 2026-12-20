@@ -26,12 +26,12 @@
 use nc_common::{BitDepth, PlaneViewMut, Sample};
 
 use super::{DepthKernels, Pixel};
+use crate::intra::vvc::{self, VvcIntraMode, rectangular};
+use crate::recon::vvc::{add_clipped, check_add_residual};
 use crate::simd::HIGH_LOOKUP_TABLE;
-use crate::vvc_intra::{self, VvcIntraMode, rectangular};
-use crate::vvc_recon::{add_clipped, check_add_residual};
 use crate::{Isa, VvcLfnst, VvcLmcs, VvcTransformKind};
 
-/// The square intra predictor at a depth (`crate::vvc_intra::PredictFn`
+/// The square intra predictor at a depth (`crate::intra::vvc::PredictFn`
 /// with the depth).
 pub(crate) type VvcIntra16Fn =
     unsafe fn(usize, VvcIntraMode, &[i32], &[i32], i32, bool, &mut [u16], BitDepth) -> bool;
@@ -63,12 +63,12 @@ pub(crate) struct VvcReconFns {
 impl VvcReconFns {
     /// The scalar references at `u16`.
     pub(crate) const SCALAR: Self = Self {
-        intra: vvc_intra::scalar_at::<u16>,
+        intra: vvc::scalar_at::<u16>,
         intra_rect: rectangular::predict::<u16>,
         intra_mrl: rectangular::mrl_predict::<u16>,
         intra_isp: rectangular::isp_predict::<u16>,
         add_residual: add_clipped::<u16>,
-        lmcs_map: crate::vvc_lmcs::map_u16_scalar,
+        lmcs_map: crate::lmcs::map_u16_scalar,
     };
 
     pub(crate) fn for_isa(isa: Isa) -> Self {
@@ -76,39 +76,39 @@ impl VvcReconFns {
         match isa {
             #[cfg(target_arch = "x86_64")]
             Isa::Avx2 => {
-                fns.intra = vvc_intra::high_simd::avx2::predict;
-                fns.intra_rect = vvc_intra::high_simd::avx2::predict_rect;
-                fns.intra_mrl = vvc_intra::high_simd::avx2::predict_mrl;
-                fns.intra_isp = vvc_intra::high_simd::avx2::predict_isp;
-                fns.add_residual = crate::vvc_recon::high_simd::avx2::add_clipped;
-                fns.lmcs_map = crate::vvc_lmcs::high_simd::map_avx2;
+                fns.intra = vvc::high_simd::avx2::predict;
+                fns.intra_rect = vvc::high_simd::avx2::predict_rect;
+                fns.intra_mrl = vvc::high_simd::avx2::predict_mrl;
+                fns.intra_isp = vvc::high_simd::avx2::predict_isp;
+                fns.add_residual = crate::recon::vvc::high_simd::avx2::add_clipped;
+                fns.lmcs_map = crate::lmcs::high_simd::map_avx2;
             }
             #[cfg(target_arch = "x86_64")]
             Isa::Avx512 => {
-                fns.intra = vvc_intra::high_simd::avx512::predict;
-                fns.intra_rect = vvc_intra::high_simd::avx512::predict_rect;
-                fns.intra_mrl = vvc_intra::high_simd::avx512::predict_mrl;
-                fns.intra_isp = vvc_intra::high_simd::avx512::predict_isp;
-                fns.add_residual = crate::vvc_recon::high_simd::avx512::add_clipped;
-                fns.lmcs_map = crate::vvc_lmcs::high_simd::map_avx512;
+                fns.intra = vvc::high_simd::avx512::predict;
+                fns.intra_rect = vvc::high_simd::avx512::predict_rect;
+                fns.intra_mrl = vvc::high_simd::avx512::predict_mrl;
+                fns.intra_isp = vvc::high_simd::avx512::predict_isp;
+                fns.add_residual = crate::recon::vvc::high_simd::avx512::add_clipped;
+                fns.lmcs_map = crate::lmcs::high_simd::map_avx512;
             }
             #[cfg(target_arch = "aarch64")]
             Isa::Neon => {
-                fns.intra = vvc_intra::high_simd::neon::predict;
-                fns.intra_rect = vvc_intra::high_simd::neon::predict_rect;
-                fns.intra_mrl = vvc_intra::high_simd::neon::predict_mrl;
-                fns.intra_isp = vvc_intra::high_simd::neon::predict_isp;
-                fns.add_residual = crate::vvc_recon::high_simd::neon::add_clipped;
-                fns.lmcs_map = crate::vvc_lmcs::high_simd::map_neon;
+                fns.intra = vvc::high_simd::neon::predict;
+                fns.intra_rect = vvc::high_simd::neon::predict_rect;
+                fns.intra_mrl = vvc::high_simd::neon::predict_mrl;
+                fns.intra_isp = vvc::high_simd::neon::predict_isp;
+                fns.add_residual = crate::recon::vvc::high_simd::neon::add_clipped;
+                fns.lmcs_map = crate::lmcs::high_simd::map_neon;
             }
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             Isa::Simd128 => {
-                fns.intra = vvc_intra::high_simd::simd128::predict;
-                fns.intra_rect = vvc_intra::high_simd::simd128::predict_rect;
-                fns.intra_mrl = vvc_intra::high_simd::simd128::predict_mrl;
-                fns.intra_isp = vvc_intra::high_simd::simd128::predict_isp;
-                fns.add_residual = crate::vvc_recon::high_simd::simd128::add_clipped;
-                fns.lmcs_map = crate::vvc_lmcs::high_simd::map_simd128;
+                fns.intra = vvc::high_simd::simd128::predict;
+                fns.intra_rect = vvc::high_simd::simd128::predict_rect;
+                fns.intra_mrl = vvc::high_simd::simd128::predict_mrl;
+                fns.intra_isp = vvc::high_simd::simd128::predict_isp;
+                fns.add_residual = crate::recon::vvc::high_simd::simd128::add_clipped;
+                fns.lmcs_map = crate::lmcs::high_simd::map_simd128;
             }
             _ => {}
         }
@@ -292,7 +292,7 @@ impl VvcReconPixel for u16 {
         transposed_ok: bool,
         out: &mut [u16],
     ) -> bool {
-        vvc_intra::check_square(side, mode, edges, out.len(), kernels.depth);
+        vvc::check_square(side, mode, edges, out.len(), kernels.depth);
         let (top, left, corner) = edges;
         // SAFETY: `check_square` checked the side, direction, every slice
         // length and the reference range; the table matches a supported ISA.
@@ -317,9 +317,9 @@ impl VvcReconPixel for u16 {
         edges: (&[i32], &[i32], i32),
         out: &mut [u16],
     ) {
-        let (top, left) = vvc_intra::check_rect(size, mode, edges, out.len(), kernels.depth);
+        let (top, left) = vvc::check_rect(size, mode, edges, out.len(), kernels.depth);
         let corner = edges.2;
-        if vvc_intra::square_kernel_fits(size) {
+        if vvc::square_kernel_fits(size) {
             // SAFETY: as for `vvc_intra_square` (`check_rect` covers the
             // square kernel's contract for these sizes).
             unsafe {
@@ -612,7 +612,7 @@ impl DepthKernels<'_> {
         left: &[i32],
         out: &mut [T],
     ) {
-        vvc_intra::mip_predict(size, mode, transpose, (top, left), out, self.depth);
+        vvc::mip_predict(size, mode, transpose, (top, left), out, self.depth);
     }
 
     /// [`crate::Dsp::vvc_bdpcm_predict`] at this depth.
@@ -627,7 +627,7 @@ impl DepthKernels<'_> {
         left: &[i32],
         out: &mut [T],
     ) {
-        vvc_intra::bdpcm_predict(size, vertical, (top, left), out, self.depth);
+        vvc::bdpcm_predict(size, vertical, (top, left), out, self.depth);
     }
 
     /// [`crate::Dsp::vvc_add_residual`] at this depth (`Clip1` to it).
@@ -735,7 +735,7 @@ impl DepthKernels<'_> {
         matrix: &[u8],
         out: &mut [i16],
     ) {
-        crate::codec_txfm::vvc_inverse::inverse_with_matrix(
+        crate::txfm::h26x::vvc_inverse::inverse_with_matrix(
             self.dsp,
             size,
             (kinds, lfnst),
@@ -773,7 +773,7 @@ impl DepthKernels<'_> {
     /// # Panics
     /// As [`crate::Dsp::vvc_scale_chroma_residual`].
     pub fn vvc_scale_chroma_residual(self, scale: i32, residual: &mut [i16]) {
-        crate::vvc_lmcs::scale_chroma_residual(scale, residual, self.depth);
+        crate::lmcs::scale_chroma_residual(scale, residual, self.depth);
     }
 }
 

@@ -9,7 +9,7 @@ base tables of `src/quantizer.c` (`qm_tbl_32x16`, `qm_tbl_32x32_t`), derives
 every transform shape's table as `dav2d_init_predefined_qm_tables` does
 (untriangle, subsample, transpose; the tables are in dav2d's transposed
 coefficient order) and writes
-crates/nc-dsp/src/quantizer_matrix/tables.rs. Without --write it only
+crates/nc-dsp/src/txfm/quantizer_matrix/tables.rs. Without --write it only
 checks that the checked-in file is current.
 """
 import argparse
@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PIN = '237229ebfefd4eb8e0e25ad9636803bb93bae0c6'
-OUT = ROOT / 'crates/nc-dsp/src/quantizer_matrix/tables.rs'
+OUT = ROOT / 'crates/nc-dsp/src/txfm/quantizer_matrix/tables.rs'
 LEVELS = 15
 PLANE_TYPES = 2
 SIDES = [4, 8, 16, 32]

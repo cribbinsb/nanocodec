@@ -8,8 +8,8 @@ use core::arch::wasm32::{
     u16x8_extend_high_u8x16, u16x8_extend_low_u8x16, u64x2,
 };
 
+use super::DiffFns;
 use super::generic;
-use super::{DiffFns, Prediction, ResidualRows, Variance, VarianceEnergy};
 use crate::simd::simd128::{I16x4, I16x8};
 
 /// The SIMD128 residual table.
@@ -72,149 +72,7 @@ pub(crate) fn diff_fns() -> DiffFns {
     }
 }
 
-/// Defines the four kernels of one width on one lane type.
-macro_rules! width_kernels {
-    ($lanes:ty, $width:literal, $residual:ident, $add:ident, $variance:ident, $energy:ident, $subpel:ident) => {
-        unsafe fn $residual<const SUM_ABS: bool>(
-            src: &[u8],
-            src_stride: usize,
-            pred: &[u8],
-            pred_stride: usize,
-            out: &mut [i16],
-            out_stride: usize,
-            h: usize,
-        ) -> u32 {
-            // SAFETY: SIMD128 is enabled and dispatch validated the buffers.
-            unsafe {
-                generic::residual::<$lanes, $width, SUM_ABS>(
-                    src,
-                    src_stride,
-                    pred,
-                    pred_stride,
-                    out,
-                    out_stride,
-                    h,
-                )
-            }
-        }
-
-        unsafe fn $add(
-            prediction: Prediction<'_>,
-            residual: ResidualRows<'_>,
-            dst: &mut [u8],
-            dst_stride: usize,
-            h: usize,
-        ) {
-            // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe {
-                generic::reconstruct::<$lanes, $width>(prediction, residual, dst, dst_stride, h);
-            }
-        }
-
-        unsafe fn $variance(
-            src: &[u8],
-            src_stride: usize,
-            pred: &[u8],
-            pred_stride: usize,
-            h: usize,
-        ) -> Variance {
-            // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe { generic::variance::<$lanes, $width>(src, src_stride, pred, pred_stride, h) }
-        }
-
-        unsafe fn $energy(
-            src: &[u8],
-            src_stride: usize,
-            pred: &[u8],
-            pred_stride: usize,
-            h: usize,
-        ) -> VarianceEnergy {
-            // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe {
-                generic::variance_energy::<$lanes, $width>(src, src_stride, pred, pred_stride, h)
-            }
-        }
-
-        unsafe fn $subpel(
-            rf: &[u8],
-            ref_stride: usize,
-            x_offset: usize,
-            y_offset: usize,
-            src: &[u8],
-            src_stride: usize,
-            h: usize,
-        ) -> Variance {
-            // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe {
-                generic::sub_pixel_variance::<$lanes, $width>(
-                    rf, ref_stride, x_offset, y_offset, src, src_stride, h,
-                )
-            }
-        }
-    };
-}
-
-width_kernels!(
-    I16x4,
-    4,
-    residual_w4,
-    reconstruct_w4,
-    variance_w4,
-    variance_energy_w4,
-    sub_pixel_variance_w4
-);
-width_kernels!(
-    I16x8,
-    8,
-    residual_w8,
-    reconstruct_w8,
-    variance_w8,
-    variance_energy_w8,
-    sub_pixel_variance_w8
-);
-width_kernels!(
-    I16x8,
-    16,
-    residual_w16,
-    reconstruct_w16,
-    variance_w16,
-    variance_energy_w16,
-    sub_pixel_variance_w16
-);
-width_kernels!(
-    I16x8,
-    32,
-    residual_w32,
-    reconstruct_w32,
-    variance_w32,
-    variance_energy_w32,
-    sub_pixel_variance_w32
-);
-width_kernels!(
-    I16x8,
-    64,
-    residual_w64,
-    reconstruct_w64,
-    variance_w64,
-    variance_energy_w64,
-    sub_pixel_variance_w64
-);
-
-/// Defines one width's block-sums kernel on a lane type.
-macro_rules! block_sums_kernel {
-    ($lanes:ty, $width:literal, $name:ident) => {
-        unsafe fn $name(src: &[u8], src_stride: usize, h: usize) -> Variance {
-            // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe { generic::block_sums::<$lanes, $width>(src, src_stride, h) }
-        }
-    };
-}
-
-block_sums_kernel!(I16x4, 4, block_sums_w4);
-block_sums_kernel!(I16x8, 8, block_sums_w8);
-block_sums_kernel!(I16x8, 16, block_sums_w16);
-block_sums_kernel!(I16x8, 32, block_sums_w32);
-block_sums_kernel!(I16x8, 64, block_sums_w64);
+generic::narrow_isa_kernels!(; I16x4, I16x8);
 
 /// SSE of each 8x8 block along a row, two rows of a block per 16-byte
 /// vector: `|a - b|` from max - min, widened to 16 bits and squared and

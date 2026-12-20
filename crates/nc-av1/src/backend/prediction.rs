@@ -11,7 +11,7 @@ use crate::predict::dc_value;
 use crate::warp_samples::WarpModel;
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::BlockSize;
-use nc_dsp::av1_mc::filter::Av1Filter;
+use nc_dsp::mc::av1::filter::Av1Filter;
 use nc_encoder::Block;
 
 /// How one plane of a block is predicted.

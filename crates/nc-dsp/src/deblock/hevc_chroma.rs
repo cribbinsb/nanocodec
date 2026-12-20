@@ -3,7 +3,7 @@
 //! before widening, avoiding the luma kernel's full p3..q3 word tiles.
 
 use super::HevcEdge;
-use crate::lpf_bytes::{Bytes, LANES, MaskWords, Words};
+use crate::deblock::bytes::{Bytes, LANES, MaskWords, Words};
 
 /// Four or eight lines, with tC shared by each pair of chroma lines.
 ///

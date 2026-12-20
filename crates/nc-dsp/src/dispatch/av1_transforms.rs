@@ -3,11 +3,11 @@
 //! quantization, AV2 transforms, and VP9's inverse transforms and quantizer.
 
 use super::{Dsp, check_coeffs, check_square_i16};
-use crate::av1_inverse::{Av1TxSize, Av1TxType};
-use crate::av2_txfm::Av2TxSize;
-use crate::av2_txfm::typed::Av2TxType;
 use crate::cpu::Isa;
 use crate::txfm;
+use crate::txfm::av1_inverse::{Av1TxSize, Av1TxType};
+use crate::txfm::av2::Av2TxSize;
+use crate::txfm::av2::typed::Av2TxType;
 use crate::txfm::{Av1Quantizer, DctSize};
 use nc_common::{BitDepth, PlaneViewMut};
 
@@ -336,7 +336,8 @@ impl Dsp {
             return;
         }
         if kind == Av1TxType::Idtx && eob == 1 {
-            let res = crate::av1_inverse::generic::idtx_dc_residual(tx, coeffs[0], BitDepth::EIGHT);
+            let res =
+                crate::txfm::av1_inverse::generic::idtx_dc_residual(tx, coeffs[0], BitDepth::EIGHT);
             let p0 = &mut dst.data_mut()[0];
             *p0 = (i32::from(*p0) + res).clamp(0, 255) as u8;
             return;
@@ -359,7 +360,7 @@ impl Dsp {
                 _ => self.av1_inverse_dct_add_sparse(
                     width,
                     narrow,
-                    crate::av1_inverse::av1_dct_nonzero_side(eob).min(width),
+                    crate::txfm::av1_inverse::av1_dct_nonzero_side(eob).min(width),
                     dst,
                 ),
             }
@@ -370,7 +371,7 @@ impl Dsp {
         let nonzero_rows = if height == 4 || eob >= tx.coded_area() {
             tx.coded_height()
         } else {
-            crate::av1_inverse::av1_inverse_nonzero_rows(tx, kind, eob)
+            crate::txfm::av1_inverse::av1_inverse_nonzero_rows(tx, kind, eob)
         };
         let index = tx.index().expect("valid size (checked by fits)");
         let (vertical, horizontal) = kind.kernels();
@@ -456,7 +457,7 @@ impl Dsp {
             return;
         }
         if kind == Av1TxType::Idtx && eob == 1 {
-            let res = crate::av1_inverse::generic::idtx_dc_residual(
+            let res = crate::txfm::av1_inverse::generic::idtx_dc_residual(
                 tx,
                 i32::from(coeffs[0]),
                 BitDepth::EIGHT,
@@ -480,12 +481,12 @@ impl Dsp {
                 }
                 8
             } else {
-                crate::av1_inverse::av1_dct_nonzero_side(eob).min(tx.coded_height())
+                crate::txfm::av1_inverse::av1_dct_nonzero_side(eob).min(tx.coded_height())
             }
         } else if height == 4 || eob >= tx.coded_area() {
             tx.coded_height()
         } else {
-            crate::av1_inverse::av1_inverse_nonzero_rows(tx, kind, eob)
+            crate::txfm::av1_inverse::av1_inverse_nonzero_rows(tx, kind, eob)
         };
         let (vertical, horizontal) = kind.kernels();
         // SAFETY: the table was built for this CPU's ISA (`with_isa`); the
@@ -524,7 +525,7 @@ impl Dsp {
             dst.width() >= 4 && dst.height() >= 4,
             "WHT destination below 4x4"
         );
-        crate::av1_inverse::wht::inverse_wht_add(coeffs, dst, nc_common::BitDepth::EIGHT);
+        crate::txfm::av1_inverse::wht::inverse_wht_add(coeffs, dst, nc_common::BitDepth::EIGHT);
     }
 
     /// AV1 forward transform of any size and type (`av1_forward` module):
@@ -858,7 +859,7 @@ impl Dsp {
 
     /// [`Self::av2_forward`] of any transform type: `DCT_DCT` takes the DCT
     /// kernels, every other type the scalar matrix products of
-    /// `av2_txfm::typed` (AVM `fwd_txfm_c`).
+    /// `txfm::av2::typed` (AVM `fwd_txfm_c`).
     ///
     /// # Panics
     ///
@@ -972,7 +973,7 @@ impl Dsp {
             levels.len(),
             "VP9 quantize lengths differ"
         );
-        let q = crate::vp9_quant::terms(dc, ac);
+        let q = crate::txfm::vp9::quant::terms(dc, ac);
         // SAFETY: the table matches the checked CPU ISA; `levels` covers
         // `coefficients`.
         unsafe { (self.txfm.quantize_from_widening)(coefficients, &q, levels) != 0 }
@@ -1001,7 +1002,7 @@ impl Dsp {
 /// ([`av1_inverse_add_i16_dav1d_reference`]), has `kind` at `tx`.
 #[must_use]
 pub fn av1_inverse_has_dav1d_model(tx: Av1TxSize, kind: Av1TxType) -> bool {
-    crate::av1_inverse::dav1d_model::supports(tx, kind)
+    crate::txfm::av1_inverse::dav1d_model::supports(tx, kind)
 }
 
 /// The scalar reference of dav1d's NEON inverse transforms (the
@@ -1021,5 +1022,12 @@ pub fn av1_inverse_add_i16_dav1d_reference(
 ) {
     assert!(dst.width() >= tx.width() && dst.height() >= tx.height());
     let stride = dst.stride();
-    crate::av1_inverse::dav1d_model::inverse_add(tx, kind, coeffs, eob, dst.data_mut(), stride);
+    crate::txfm::av1_inverse::dav1d_model::inverse_add(
+        tx,
+        kind,
+        coeffs,
+        eob,
+        dst.data_mut(),
+        stride,
+    );
 }

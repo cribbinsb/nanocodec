@@ -72,7 +72,7 @@ mod row_search;
 mod scene_match;
 mod zero_sads;
 pub use config::{
-    AuditConfig, GateCell, ONE_POSITION_SAD_PER_SAMPLE, PREDICT_FLOOR_PER_SAMPLE, PREDICT_TRIGGER,
+    GateCell, ONE_POSITION_SAD_PER_SAMPLE, PREDICT_FLOOR_PER_SAMPLE, PREDICT_TRIGGER,
     PredictConfig, SEED_CANDIDATES, SKIP_HME_SAD_PER_SAMPLE, STATIC_SAD_PER_SAMPLE, SearchConfig,
     SearchCorrections, SeedCandidates, WINDOW_EXIT_FEATURES, ZERO_GATE_FEATURES, ZeroVectorGates,
 };
@@ -81,10 +81,7 @@ pub use evidence::SbEvidence;
 use level_search::LevelSearch;
 pub(crate) use level_search::search_levels;
 use predict::PositionCounts;
-pub use predict::{
-    AUDIT_FLOOR, AUDIT_RAISE_RATE, AUDIT_WIN_MARGIN, AuditState, MAX_DISTANCE_SCALE,
-    MAX_PREDICT_RADIUS, MAX_PREDICT_STEPS, PredictStage,
-};
+pub use predict::{MAX_DISTANCE_SCALE, MAX_PREDICT_RADIUS, MAX_PREDICT_STEPS, PredictStage};
 pub use row_search::{RowSearch, search_fetch};
 use zero_sads::JudgedSads;
 
@@ -299,9 +296,6 @@ pub struct SbStats {
     /// Diagnostic ([`PredictConfig::compare`]): both searches of a
     /// superblock on the hierarchical path.
     pub compare: Option<SearchCompare>,
-    /// Where the predictive search's audit ran on this superblock
-    /// ([`PredictConfig::audit`]): whether the hierarchical search won.
-    pub audit: Option<bool>,
 }
 
 /// Diagnostic: the predictive search (`predict.rs`) and the hierarchical
@@ -577,24 +571,6 @@ impl SbBest {
         self.0.large[AT_64 - AT_32]
     }
 
-    /// Every block's better of its best here and in `other` (an equal SAD
-    /// keeps this one's).
-    fn merge(&mut self, other: &SbBest) {
-        let (mine, theirs) = (&mut self.0, &other.0);
-        for (i, (sad, &their)) in mine.small.iter_mut().zip(&theirs.small).enumerate() {
-            if their < *sad {
-                *sad = their;
-                mine.tag[i] = theirs.tag[i];
-            }
-        }
-        for (i, (sad, &their)) in mine.large.iter_mut().zip(&theirs.large).enumerate() {
-            if their < *sad {
-                *sad = their;
-                mine.tag[AT_32 + i] = theirs.tag[AT_32 + i];
-            }
-        }
-    }
-
     /// Block `i`'s best vector and SAD.
     fn block(&self, i: usize) -> MotionBlock {
         MotionBlock {
@@ -638,7 +614,6 @@ type HierarchicalResult = (
     Option<(HmeSads, HmeTrace)>,
     SbBest,
     Option<SearchCompare>,
-    Option<bool>,
 );
 
 /// Every 8x8 block of an SB counts (the SB is inside the picture).
@@ -765,7 +740,6 @@ impl SbSearchContext<'_, '_> {
         // SADs: nothing is made or stored for them (`SbSearch::is_bypass`),
         // and a block of any size sums its 8x8 SADs, so every size's total
         // is the SB's.
-        let mut audit = None;
         let (search, (centre, hme, best, compare)) = if still {
             (SbSearch::Static, (Mv::ZERO, None, None, None))
         } else if gated < gates.one_position_per_sample {
@@ -774,8 +748,7 @@ impl SbSearchContext<'_, '_> {
             let best = self.full_pel(&src, Mv::ZERO);
             (SbSearch::WindowAtZero, (Mv::ZERO, None, Some(best), None))
         } else {
-            let (centre, hme, best, compare, audited) = self.hierarchical(&src);
-            audit = audited;
+            let (centre, hme, best, compare) = self.hierarchical(&src);
             (SbSearch::Hierarchical, (centre, hme, Some(best), compare))
         };
         let (me_dist, cost_variance_8x8) = best.as_ref().map_or_else(
@@ -815,7 +788,6 @@ impl SbSearchContext<'_, '_> {
             evidence,
             cost_variance_8x8,
             compare,
-            audit,
         };
         (stats, centre, best)
     }
@@ -832,20 +804,14 @@ impl SbSearchContext<'_, '_> {
         };
         if !self.inputs.predicts() {
             let (centre, hme, best) = hierarchical();
-            return (centre, hme, best, None, None);
+            return (centre, hme, best, None);
         }
         if !config.predict.compare {
-            let (predicted, audit) = self.audited(src);
-            return (
-                predicted.centre,
-                Some(predicted.hme),
-                predicted.best,
-                None,
-                audit,
-            );
+            let predicted = self.predicted(src);
+            return (predicted.centre, Some(predicted.hme), predicted.best, None);
         }
         self.counts.take();
-        let (predicted, audit) = self.audited(src);
+        let predicted = self.predicted(src);
         let [predicted_full, predicted_coarse] = self.counts.take();
         let (centre, hme, best) = hierarchical();
         let [full, coarse] = self.counts.take();
@@ -872,38 +838,10 @@ impl SbSearchContext<'_, '_> {
                 Some(predicted.hme),
                 predicted.best,
                 Some(compare),
-                audit,
             )
         } else {
-            (centre, hme, best, Some(compare), None)
+            (centre, hme, best, Some(compare))
         }
-    }
-
-    /// The predictive search, and where the audit picks this SB
-    /// (`predict.rs`, "Audit") the hierarchical search too, every block
-    /// keeping the better of the two; whether the hierarchical search won.
-    fn audited(&self, src: &PlaneView<'_>) -> (predict::Predicted, Option<bool>) {
-        let mut predicted = self.predicted(src);
-        if !self.audit_picks() {
-            return (predicted, None);
-        }
-        let (centre, hme) = self.hme_or_seed();
-        let full = self.full_pel(src, centre);
-        let predictor = self.vector_predictor();
-        let per_bit = self.inputs.config.mv_cost_per_bit;
-        let cost = |best: &SbBest| {
-            let block = best.block(AT_64);
-            predict::priced(block.sad, block.mv, predictor, per_bit)
-        };
-        let won = predict::audit_won(cost(&predicted.best), cost(&full));
-        predicted.best.merge(&full);
-        if won {
-            predicted.centre = centre;
-            if let Some(hme) = hme {
-                predicted.hme = hme;
-            }
-        }
-        (predicted, Some(won))
     }
 
     /// Mask of the SB's 64 8x8 blocks inside the picture (`u16::MAX`) or

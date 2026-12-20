@@ -11,8 +11,8 @@
 //! multiply-adds, and `mulhrs` rounding.
 //!
 //! One family with the packed eight-line kernels (`av1_packed`, and VP9's
-//! `vp9_loop_filter::packed`): the masks and narrow filter are
-//! [`crate::lpf_bytes`]'s, and the smoothing filters are the same box sums
+//! `deblock::vp9_packed::packed`): the masks and narrow filter are
+//! [`crate::deblock::bytes`]'s, and the smoothing filters are the same box sums
 //! (`av1_packed` module docs); luma and chroma differ only in their
 //! smoothing widths (`kernel::LanePolicy`: 8 and 14 taps, or 6). VP9 stays
 //! on its packed kernel: run through this layout (VP9's 15-tap wide filter,

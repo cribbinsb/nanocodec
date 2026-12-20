@@ -557,7 +557,7 @@ pub(super) fn predict_16x16<T: Sample>(
         I16_HORIZONTAL => {
             let left = e.line.first_chunk::<MAX_SIDE>().expect("left edge");
             let mut out = block(plane, x0, y0, MAX_SIDE);
-            nc_dsp::intra_prediction::fill_left_16x16::<T, true>(&mut out, left);
+            nc_dsp::intra::shared::fill_left_16x16::<T, true>(&mut out, left);
         }
         I16_DC => {
             let dc = e.dc(avail.top, avail.left);

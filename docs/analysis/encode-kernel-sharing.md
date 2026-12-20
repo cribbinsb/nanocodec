@@ -12,6 +12,17 @@ Decode-only kernels, `high_depth/` and `av2_dec/` are out of scope. This file
 is the record: each family's table says what exists, whether the arithmetic
 really differs, and the verdict. Merges update their row when they land.
 
+## Module layout (2026-12-20)
+
+nc-dsp is laid out by operation family (the convention is in the `nc_dsp`
+crate doc, `crates/nc-dsp/src/lib.rs`): `intra/`, `mc/`, `txfm/`, `deblock/`,
+`cdef/`, `sao/`, `alf/`, `restoration/`, ... Each family's shared kernels sit
+at its root (`intra/shared`), and a codec-specific copy is a child named for
+the codec (`mc/vp9`, `txfm/h26x`, `deblock/vvc`), so the families this record
+audits are each one directory. The 2026-12-20 moves (`124b0ce7f` and the
+transforms / loop-filter step after it) changed no code; older paths in this
+file are kept as written. Still grouped by codec: `av2_dec/`.
+
 ## Method
 
 - Inventory: read from the code at `39d64df57` (five read-only passes, one per
@@ -623,10 +634,10 @@ samples/point), not precise cost estimates. Raw profiles and counters:
 | h264/medium | 526 | `nc_encoder::decision::choose_inter_mode::<nc_h264::backend::H264Backend>` 10.3% | `nc_dsp::pixel::neon_dotprod::sad_grid_best_x4::<2>` 7.0%; `nc_dsp::pixel::neon_dotprod::sad_scan_16x16_even_rows` 6.1% |
 | hevc/fast | 488 | `nc_dsp::diff::neon_dotprod::variance::<32>` 7.4% | `nc_dsp::pixel::neon_dotprod::sad_grid_best_x4::<2>` 5.7%; `<nc_encoder::encoder::Encoder<nc_hevc::backend::HevcBackend>>::code_picture` 4.1% |
 | hevc/medium | 879 | `nc_dsp::diff::neon_dotprod::subpel::<64>` 10.2% | `nc_dsp::diff::neon_dotprod::variance::<64>` 4.9%; `nc_dsp::pixel::neon_dotprod::sad_grid_best_x4::<2>` 4.0% |
-| vp9/fast | 833 | `nc_dsp::diff::neon_dotprod::subpel::<64>` 7.7% | `nc_dsp::txfm::neon_forward::narrow_columns::<32, 16>` 6.7%; `nc_dsp::vp9_loop_filter::packed::run_paired::<16>` 6.4% |
+| vp9/fast | 833 | `nc_dsp::diff::neon_dotprod::subpel::<64>` 7.7% | `nc_dsp::txfm::neon_forward::narrow_columns::<32, 16>` 6.7%; `nc_dsp::deblock::vp9_packed::packed::run_paired::<16>` 6.4% |
 | vp9/medium | 970 | `nc_dsp::diff::neon_dotprod::subpel::<64>` 10.5% | `nc_dsp::txfm::neon_forward::narrow_columns::<32, 32>` 9.8%; `nc_dsp::txfm::neon_forward::narrow_rows::<32, true, 32>` 6.1% |
-| vvc/fast | 772 | `nc_dsp::diff::neon_dotprod::variance::<64>` 5.4% | `nc_dsp::codec_txfm::neon::staged32_bounded` 5.1%; `nc_dsp::diff::neon_dotprod::variance::<32>` 4.7% |
-| vvc/medium | 1301 | `nc_dsp::mc::neon_dotprod::vertical_2d::<64, 8>` 5.6% | `nc_dsp::codec_txfm::neon::staged32_bounded` 5.2%; `nc_dsp::diff::neon_dotprod::variance::<64>` 3.8% |
+| vvc/fast | 772 | `nc_dsp::diff::neon_dotprod::variance::<64>` 5.4% | `nc_dsp::txfm::h26x::neon::staged32_bounded` 5.1%; `nc_dsp::diff::neon_dotprod::variance::<32>` 4.7% |
+| vvc/medium | 1301 | `nc_dsp::mc::neon_dotprod::vertical_2d::<64, 8>` 5.6% | `nc_dsp::txfm::h26x::neon::staged32_bounded` 5.2%; `nc_dsp::diff::neon_dotprod::variance::<64>` 3.8% |
 
 Priority and lane audit:
 

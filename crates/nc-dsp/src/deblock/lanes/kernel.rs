@@ -7,7 +7,7 @@
 use super::{
     GROUP_UNITS, LaneEdge, LoopFilterLanes, UNIT_LINES, WIDTH_MID, WIDTH_NARROW, WIDTH_WIDE,
 };
-use crate::lpf_bytes::{Bytes, LANES, Words, narrow};
+use crate::deblock::bytes::{Bytes, LANES, Words, narrow};
 
 /// A unit (or group) without an edge.
 const WIDTH_NONE: u8 = 0;

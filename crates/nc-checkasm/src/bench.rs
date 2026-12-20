@@ -1077,7 +1077,7 @@ fn bench_vp9_intra(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, Bl
 
 /// 128-sample prediction uses the shared 64-sample kernel family directly.
 fn bench_av1_wide(dsp: &Dsp, results: &mut Vec<BenchResult>) {
-    use nc_dsp::av1_mc::{
+    use nc_dsp::mc::av1::{
         convolve::Av1McAxis,
         filter::{Av1Filter, Av1Filters},
     };

@@ -59,7 +59,7 @@ impl HevcBackend {
         let src_plane = source.plane(PlaneIndex::Y);
         let src = src_plane.block(x, y, n, n);
         // The DC value (§8.4.4.2.5) from the source neighbours.
-        let dc = nc_dsp::intra_prediction::source_dc_value(src_plane, x, y, n);
+        let dc = nc_dsp::intra::shared::source_dc_value(src_plane, x, y, n);
         let flat = [dc; crate::transform::MAX_COEFFS];
         let pred = PlaneView::new(&flat, n, n, n).expect("flat prediction");
         self.luma_transform_cost(&src, &pred, predict::DC)

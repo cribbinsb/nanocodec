@@ -97,6 +97,23 @@ pub const ANGLE_SMOOTH_TOP_EDGE_FLAG: i32 = 1 << 10;
 /// The left neighbour is smooth-predicted: stronger edge filtering.
 pub const ANGLE_SMOOTH_LEFT_EDGE_FLAG: i32 = 1 << 9;
 
+/// The smooth-edge flags of a transform whose above and left neighbours
+/// are (`above`, `left`) smooth-predicted: per edge with intra
+/// bi-prediction, else both when either is (dav2d `is_sm_flag`, AVM
+/// `get_intra_edge_filter_type`). The decoder and the encoder both call it.
+#[must_use]
+pub fn smooth_edge_flags(ibp: bool, above: bool, left: bool) -> i32 {
+    let flag = |on: bool, value: i32| if on { value } else { 0 };
+    if ibp {
+        flag(above, ANGLE_SMOOTH_TOP_EDGE_FLAG) | flag(left, ANGLE_SMOOTH_LEFT_EDGE_FLAG)
+    } else {
+        flag(
+            above || left,
+            ANGLE_SMOOTH_TOP_EDGE_FLAG | ANGLE_SMOOTH_LEFT_EDGE_FLAG,
+        )
+    }
+}
+
 /// `CfL` luma downsampling filter: 2x2 mean.
 pub const CFL_FLT_TYPE_UNIFORM: u32 = 0;
 /// `CfL` luma downsampling filter: 3x2 with a heavier centre column.
