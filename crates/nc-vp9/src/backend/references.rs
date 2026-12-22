@@ -37,15 +37,6 @@ pub(super) struct LayerGrids {
     /// Whether the previous frame was a key frame.
     pub(super) last_key: bool,
     pub(super) contexts: EntropyContexts,
-    /// `MSE_Y / MSE_C` of the layer's last committed frame
-    /// (`nc_encoder::plane_error_ratio`), when a chroma control reads it.
-    pub(super) chroma_error_ratio: Option<f64>,
-    /// The current frame's ratio, committed by `commit_frame` (a recoded
-    /// frame measures it again).
-    pub(super) frame_chroma_error_ratio: Option<f64>,
-    /// The current frame's error sums, added row by row as the loop filter
-    /// settles them (`Vp9Backend::measure_settled_error`).
-    pub(super) error_sums: nc_encoder::PlaneErrorSums,
 }
 
 impl LayerGrids {
@@ -61,9 +52,6 @@ impl LayerGrids {
             previous: None,
             last_key: true,
             contexts: EntropyContexts::new(mi_cols),
-            chroma_error_ratio: None,
-            frame_chroma_error_ratio: None,
-            error_sums: nc_encoder::PlaneErrorSums::default(),
         }
     }
 }

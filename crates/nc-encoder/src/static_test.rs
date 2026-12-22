@@ -657,16 +657,33 @@ pub fn frequencies_within(
     planes: SkipPlanes,
     [luma, chroma]: [f32; 2],
 ) -> Option<bool> {
-    // Magnitudes are whole numbers: within the bound is within its floor.
-    let bound = |dead_zone: f32| (LOW_FREQUENCY_GAIN * dead_zone) as u32;
     for &plane in planes.planes() {
         let pair = plane_pair(plane, block, source, prediction, at)?;
         let zone = if plane == PlaneIndex::Y { luma } else { chroma };
-        if !strips_within(dsp, &pair, bound(zone)) {
+        if !strips_within(dsp, &pair, low_bound(zone)) {
             return Some(false);
         }
     }
     Some(true)
+}
+
+/// The largest SAD of an 8x8 luma cell that [`frequencies_within`] passes at
+/// luma dead zone `dead_zone` whatever the cell's samples. A transform
+/// coefficient is a signed sum of the 16 differences of the 2x2 boxes'
+/// rounded means. A box whose residuals sum to `s` differs by at most
+/// `ceil(|s| / 4)`: at most `(|s| + 3) / 4`, and at most `|s|`. So a cell of
+/// SAD `S` has no coefficient over `min(S, (S + 16 * 3) / 4)`.
+pub(crate) fn implied_low_sad(dead_zone: f32) -> u32 {
+    /// The boxes' rounding, over the 16 of a cell, in SAD units.
+    const ROUNDING: u32 = 16 * 3;
+    let bound = low_bound(dead_zone);
+    bound.max((4 * bound).saturating_sub(ROUNDING))
+}
+
+/// The largest coefficient magnitude within `dead_zone`: magnitudes are
+/// whole numbers, so within the bound is within its floor.
+fn low_bound(dead_zone: f32) -> u32 {
+    (LOW_FREQUENCY_GAIN * dead_zone) as u32
 }
 
 /// Whether every cell of the plane `pair` (whole 8x8 cells) has the DC and
@@ -1183,6 +1200,53 @@ mod tests {
                 "trial {trial}: stored chroma maxima"
             );
         }
+    }
+
+    #[test]
+    fn a_cell_within_the_implied_sad_has_every_low_frequency_within() {
+        // Residuals of every density and sign mix, so the box means round
+        // both ways; the bound is reached with equality, not just met.
+        let dsp = Dsp::new();
+        let mut rng = nc_common::SplitMix64::new(29);
+        let mut tight = 0;
+        for trial in 0..20_000 {
+            let (chance, most) = (1 + rng.below(256), 1 + rng.below(4));
+            let mut source = nc_common::Plane::new(CELL, CELL, 0).unwrap();
+            let mut reference = nc_common::Plane::new(CELL, CELL, 0).unwrap();
+            let (mut ours, mut theirs) = (source.view_mut(), reference.view_mut());
+            for y in 0..CELL {
+                for (a, b) in ours.row_mut(y).iter_mut().zip(theirs.row_mut(y)) {
+                    *b = 100 + rng.below(50) as u8;
+                    let residual = if rng.chance(chance) {
+                        rng.below(most + 1) as u8
+                    } else {
+                        0
+                    };
+                    *a = if rng.chance(80) {
+                        *b + residual
+                    } else {
+                        *b - residual
+                    };
+                }
+            }
+            let (ours, theirs) = (source.view(), reference.view());
+            let (mut sad, mut quad_max) = ([0u16], [0u16]);
+            dsp.sad_quad_max_8x8_row(&ours, &theirs, &mut sad, &mut quad_max, None);
+            let sad = u32::from(sad[0]);
+            let peaks = dsp.half_hadamard_row_peaks(&ours, &theirs);
+            let peak = u32::from(peaks.dc.max(peaks.ac));
+            for bound in 0..40u32 {
+                let dead_zone = bound as f32 / LOW_FREQUENCY_GAIN;
+                if sad <= implied_low_sad(dead_zone) {
+                    assert!(
+                        peak <= bound,
+                        "trial {trial}: SAD {sad}, peak {peak}, bound {bound}"
+                    );
+                    tight += u32::from(peak == bound && bound > 0);
+                }
+            }
+        }
+        assert!(tight > 0, "no case reached its bound");
     }
 
     #[test]

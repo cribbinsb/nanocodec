@@ -3,7 +3,7 @@
 //! and the transform-unit layout helpers.
 
 use super::inter_coding::copy_prediction;
-use super::quantization::{QP_PER_LAMBDA_DOUBLING, TransformQuantization};
+use super::quantization::TransformQuantization;
 use super::{HevcBackend, Predicted, QP_MAX, QSTEP_UNIT_QP, Quantisation, Scratch};
 use crate::contexts::SliceKind;
 use crate::headers::SIGN_DATA_HIDING;
@@ -359,16 +359,8 @@ impl HevcBackend {
         let scale = if plane == PlaneIndex::Y {
             base_scale
         } else if self.info.chroma_policy.is_some() {
-            // The policy weighs chroma error by the squared step ratio,
-            // 2^((QPy - QPc)/3) (as HM): chroma λ is luma's over it.
-            let [luma, chroma] = self
-                .frame_quantization
-                .planes
-                .each_ref()
-                .map(|plane| plane.qp);
-            base_scale
-                * settings.chroma_scale?
-                * 2f32.det_powf((chroma - luma) as f32 / QP_PER_LAMBDA_DOUBLING)
+            // The policy weighs chroma error: chroma λ is luma's over it.
+            base_scale * settings.chroma_scale? * self.chroma.lambda_ratio as f32
         } else {
             base_scale * settings.chroma_scale?
         };

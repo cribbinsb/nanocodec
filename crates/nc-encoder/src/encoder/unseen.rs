@@ -46,6 +46,13 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
+    /// Whether the luma/chroma error ratio of a frame whose finished picture
+    /// has the readers `picture` is measured: the backend's chroma controls
+    /// read it and later frames reference the frame.
+    pub(super) fn measures_chroma_ratio(&self, picture: PictureUse) -> bool {
+        picture.feeds_later_frames && self.backend.reads_chroma_error_ratio()
+    }
+
     /// Whether the luma distortion of the frame being coded feeds
     /// inheritance or rate control (the picture MSE its decision asks for).
     /// A disposable frame (no slot keeps it) feeds neither, whether or not

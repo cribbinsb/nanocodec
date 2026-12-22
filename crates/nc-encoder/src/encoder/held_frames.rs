@@ -12,7 +12,7 @@ use crate::ltr::LongTermReference;
 use crate::mv::Mv;
 use crate::partition::Block;
 use crate::rate_control::api::{HoldTrace, HoldVerdict};
-use crate::row_filter::FilterPass;
+use crate::row_filter::{FilterPass, SettledMeasures};
 use crate::still_skip::AcceptedSkip;
 use crate::structure::FrameReferences;
 use crate::timeline::FrameTime;
@@ -195,13 +195,17 @@ impl<B: CodecBackend> Encoder<B> {
         self.begin_coding(plan, false);
         let sb_log2 = self.backend.superblock_log2();
         let sb = 1usize << sb_log2;
-        // The engine measures nothing of a held frame's picture.
+        // Of a held frame's picture only what later frames read is measured.
         let picture = self.picture_use(plan.references.is_disposable(), false);
+        let measures = SettledMeasures {
+            luma_error: None,
+            chroma_ratio: self.measures_chroma_ratio(picture),
+        };
         let mut filter = FilterPass::new(
             &mut self.backend,
             plan,
             self.layer.coded_height,
-            (picture, None),
+            (picture, measures),
         );
         let reach = self.superblock_reach();
         // As `code_picture`: the input read in place taken once, only the
@@ -234,7 +238,9 @@ impl<B: CodecBackend> Encoder<B> {
             }
             filter.row_coded((&mut self.backend, &self.dsp), (source, recon), y);
         }
-        self.coded_luma_mse = filter.finish((&mut self.backend, &self.dsp), source, recon);
+        let errors = filter.finish((&mut self.backend, &self.dsp), source, recon);
+        self.coded_luma_mse = None;
+        self.coded_chroma_ratio = errors.chroma_ratio;
         self.backend.end_frame()
     }
 

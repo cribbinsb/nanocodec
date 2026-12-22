@@ -22,6 +22,16 @@ impl<const BITS: u32> Unwrapper<BITS> {
         Self { last: None }
     }
 
+    /// The largest value unwrapped so far.
+    pub(crate) const fn newest(&self) -> Option<u64> {
+        self.last
+    }
+
+    /// The value [`Self::unwrap`] would give, without recording it.
+    pub(crate) fn peek(&self, value: u64) -> u64 {
+        self.clone().unwrap(value)
+    }
+
     /// The 64-bit value of `value`, nearest the previous one.
     pub fn unwrap(&mut self, value: u64) -> u64 {
         let value = value & (Self::RANGE - 1);

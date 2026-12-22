@@ -35,6 +35,7 @@ use crate::coeff::{
     last_coordinate_bits, pass_one_magnitude, remainder_bits, rice_parameter, template_contexts,
 };
 use crate::coeff_contexts::CoeffContexts;
+use crate::headers::MAX_QP;
 use crate::scan::GROUP_SIZE;
 use nc_encoder::CodedGroups;
 
@@ -451,9 +452,23 @@ impl CoeffRateModel for RateModel<'_> {
     }
 }
 
+/// The sample SSE of one squared quantisation step at each QP, tabulated
+/// once per encoder: every transform block reads it.
+#[derive(Debug)]
+struct StepSse([f32; MAX_QP as usize + 1]);
+
+impl Default for StepSse {
+    fn default() -> Self {
+        Self(std::array::from_fn(|qp| {
+            2f32.det_powf((qp as f32 - QSTEP_UNIT_QP) / 3.)
+        }))
+    }
+}
+
 /// Trellis quantisation of VVC transform blocks, with reusable buffers.
 #[derive(Debug, Default)]
 pub(crate) struct TrellisQuantizer {
+    step_sse: StepSse,
     search: Trellis<ContextState>,
     candidates: Vec<Candidates>,
     /// The CSF weights of `quant.trellis_csf` (`nc_encoder::CsfWeights`).
@@ -635,7 +650,7 @@ impl TrellisQuantizer {
     ) -> Option<CodedGroups> {
         let size = coded_size(sides);
         let positions = crate::scan::rect_positions(size.0, size.1);
-        let step_sse = 2f32.det_powf((qp as f32 - QSTEP_UNIT_QP) / 3.);
+        let step_sse = self.step_sse.0[qp as usize];
         self.candidates.clear();
         self.candidates.extend(positions[..=last].iter().map(|&p| {
             let value = quantizer.magnitude_in_steps(coefficients[p]);

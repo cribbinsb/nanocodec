@@ -26,6 +26,10 @@ macro_rules! inert_hooks {
             $crate::FilterWork::Samples
         }
 
+        fn reads_chroma_error_ratio(&self) -> bool {
+            false
+        }
+
         fn coded_skip_share(&self) -> f32 {
             0.0
         }

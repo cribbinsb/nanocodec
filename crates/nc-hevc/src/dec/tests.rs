@@ -928,6 +928,28 @@ mod round_trips {
         assert_eq!(coded(0.), coded(1.));
     }
 
+    /// The chroma policy's slice offsets follow the last picture's
+    /// luma/chroma error ratio, and each picture decodes to the
+    /// reconstruction. A discarded coding's ratio reaches no later picture.
+    #[test]
+    fn chroma_offsets_that_follow_the_error_ratio_decode_exactly() {
+        let coded = |gap_slope: f32, recoded: f32| {
+            let mut settings = super::browser_tests::config(64, 64, 34, false);
+            settings.params.set("chroma.policy", 2.0);
+            settings.params.set("chroma.gap_slope", gap_slope);
+            settings.params.set("debug.recode_identity", recoded);
+            let (packets, recons, _) = coded_sequence(settings, None, 8);
+            let mut decoder = Decoder::new();
+            for (packet, recon) in packets.iter().zip(&recons) {
+                compare(&decoder.decode(packet).unwrap(), recon);
+            }
+            packets
+        };
+        let following = coded(0.25, 0.0);
+        assert_ne!(following, coded(0.0, 0.0), "the ratio moved no offset");
+        assert_eq!(following, coded(0.25, 1.0));
+    }
+
     /// `rate.recode_overflow`: frames that would overflow a small buffer
     /// are coded again, coarser, and still decode to the reconstruction.
     #[test]

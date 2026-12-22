@@ -211,30 +211,48 @@ pub(super) fn rounding_of(params: &HevcParams) -> [(i32, i32); 2] {
     ]
 }
 
-impl HevcBackend {
-    /// The current picture's chroma QP offset (`qPiCb` − `QpY`): the PPS
-    /// offset, or the engine chroma policy's for the picture QP (the PPS
-    /// offset plus the slice offset).
-    pub(super) fn chroma_offset(&self) -> i32 {
-        match self.info.chroma_policy {
-            Some(policy) => policy_chroma_offset(policy, self.qp),
-            None => self.info.chroma_qp_offset,
-        }
-    }
+/// QP steps over which λ (a squared step) doubles.
+const QP_PER_LAMBDA_DOUBLING: f64 = 3.0;
 
-    /// Chroma's λ over luma's for SAO decisions: the squared chroma step's
-    /// share, `2^((QpC − QpY) / 3)` (HM's chroma weight, as VVC's
-    /// `chroma_lambda`), so chroma offsets are priced at chroma's own step.
-    pub(super) fn chroma_lambda_ratio(&self) -> f64 {
-        let chroma = chroma_qp(self.qp + self.chroma_offset());
-        2f64.det_powf(f64::from(chroma - self.qp) / 3.0)
+/// How the current picture's chroma is quantised and priced, set once per
+/// picture ([`HevcBackend::chroma_allocation`]): block decisions read it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ChromaAllocation {
+    /// The chroma QP offset (`qPiCb` − `QpY`): the PPS offset, or the engine
+    /// chroma policy's for the picture QP and the last picture's
+    /// luma/chroma error ratio (the PPS offset plus the slice offset).
+    pub(super) qp_offset: i32,
+    /// Chroma's λ over luma's: the inverse of chroma's error weight. It is
+    /// the squared chroma step's share, `2^((QpC − QpY) / 3)` (HM's chroma
+    /// weight, as VVC's `chroma_lambda`), so chroma is priced at its own
+    /// step, or less where the policy's adaptive weight is higher.
+    pub(super) lambda_ratio: f64,
+}
+
+impl HevcBackend {
+    /// The chroma quantisation of a picture at `self.qp`.
+    pub(super) fn chroma_allocation(&self) -> ChromaAllocation {
+        let share =
+            |chroma: i32| 2f64.det_powf(f64::from(chroma - self.qp) / QP_PER_LAMBDA_DOUBLING);
+        let Some(policy) = self.info.chroma_policy else {
+            let qp_offset = self.info.chroma_qp_offset;
+            return ChromaAllocation {
+                qp_offset,
+                lambda_ratio: share(chroma_qp(self.qp + qp_offset)),
+            };
+        };
+        let ratio = self.chroma_error_ratio;
+        let qp_offset = policy_chroma_offset(policy.after_error_ratio(ratio), self.qp);
+        // The squared step ratio as steps: chroma's step over a luma step of 1.
+        let step = share(chroma_qp(self.qp + qp_offset)).sqrt();
+        ChromaAllocation {
+            qp_offset,
+            lambda_ratio: 1.0 / policy.chroma_weight(1.0, step, ratio),
+        }
     }
 }
 
 /// The parameter-set contents of a stream for `config` with `params`.
-/// QP steps over which λ (a squared step) doubles.
-pub(super) const QP_PER_LAMBDA_DOUBLING: f32 = 3.0;
-
 /// HEVC's chroma QP offset range (`pps_cb_qp_offset` + `slice_cb_qp_offset`, §7.4.7.1).
 const CHROMA_OFFSET_LIMIT: i32 = 12;
 

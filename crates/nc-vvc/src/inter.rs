@@ -150,6 +150,28 @@ pub(crate) fn predict_with<T: Pixel>(
     }
 }
 
+/// `measure` of the `w`x`h` luma block at `(x, y)` of `reference` displaced
+/// by whole-sample `mv`: what [`predict_luma`] would copy, in place unless it
+/// reaches past the reference's padding.
+pub(crate) fn with_whole_sample_block<R>(
+    reference: &Plane,
+    (x, y): (usize, usize),
+    (w, h): (usize, usize),
+    mv: Mv16,
+    measure: impl FnOnce(&PlaneView<'_>) -> R,
+) -> R {
+    let ((left, frac_x), (top, frac_y)) =
+        (split(mv.x, LUMA_FRAC_BITS), split(mv.y, LUMA_FRAC_BITS));
+    debug_assert_eq!((frac_x, frac_y), (0, 0), "a whole-sample vector");
+    let (left, top) = (x as i32 + left, y as i32 + top);
+    if let Some(block) = reference.region(left as isize, top as isize, w, h) {
+        measure(&block)
+    } else {
+        let samples = gather(reference, left, top, w, h);
+        measure(&PlaneView::new(&samples, w, w, h).expect("gathered block"))
+    }
+}
+
 /// Where the `filter` window of the block at `(x, y)` displaced by `mv`
 /// starts in the reference (it may lie outside the picture), and the
 /// vector's sub-sample parts in the filter's units (an HEVC filter reads
@@ -265,4 +287,45 @@ fn gather<T: Sample>(reference: &Plane<T>, x: i32, y: i32, w: usize, h: usize) -
         (&mut window, w),
     );
     window
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The whole-sample block measured in place is the block the prediction
+    /// copies, inside the picture, in its padding and beyond it.
+    #[test]
+    fn a_whole_sample_block_is_its_prediction() {
+        let mut reference = Plane::<u8>::new(64, 48, 32).expect("plane");
+        for y in 0..48 {
+            for (x, sample) in reference.view_mut().row_mut(y).iter_mut().enumerate() {
+                *sample = (x * 37 + y * 91 + x * y) as u8;
+            }
+        }
+        reference.extend_borders();
+        let dsp = nc_dsp::Dsp::new();
+        let size = (16, 8);
+        for (x, y) in [(0, 0), (5, -3), (-20, 9), (30, 40), (-400, 0), (90, 300)] {
+            let mv = Mv16 {
+                x: x << LUMA_FRAC_BITS,
+                y: y << LUMA_FRAC_BITS,
+            };
+            let mut predicted = vec![0; size.0 * size.1];
+            predict_luma(
+                dsp.at(BitDepth::EIGHT),
+                &reference,
+                (16, 16),
+                size,
+                mv,
+                &mut packed(&mut predicted, size),
+            );
+            let in_place = with_whole_sample_block(&reference, (16, 16), size, mv, |block| {
+                (0..size.1)
+                    .flat_map(|y| block.row(y).to_vec())
+                    .collect::<Vec<u8>>()
+            });
+            assert_eq!(in_place, predicted, "{mv:?}");
+        }
+    }
 }

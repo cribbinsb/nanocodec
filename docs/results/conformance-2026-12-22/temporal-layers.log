@@ -1,0 +1,169 @@
+h264 L1T2 fixed    352x288  ip11  max T1  117930 bytes  PASS
+h264 L1T2 fixed    352x288  ip11  max T0  107520 bytes  PASS
+h264 L1T2 fixed    200x120  ip6   max T1   30582 bytes  PASS
+h264 L1T2 fixed    200x120  ip6   max T0   27477 bytes  PASS
+h264 L1T2 fixed    128x96   ip300 max T1   49921 bytes  PASS
+h264 L1T2 fixed    128x96   ip300 max T0   42468 bytes  PASS
+h264 L1T2 fixed    64x64    ip300 max T1  111486 bytes  PASS
+h264 L1T2 fixed    64x64    ip300 max T0   90363 bytes  PASS
+h264 L1T2 adaptive 352x288  ip300 max T1  186413 bytes  PASS
+h264 L1T2 adaptive 352x288  ip300 max T0  186413 bytes  PASS
+h264 L1T2 adaptive 200x120  ip13  max T1   63099 bytes  PASS
+h264 L1T2 adaptive 200x120  ip13  max T0   63099 bytes  PASS
+h264 L1T3 fixed    352x288  ip11  max T2   97264 bytes  PASS
+h264 L1T3 fixed    352x288  ip11  max T1   86565 bytes  PASS
+h264 L1T3 fixed    352x288  ip11  max T0   72135 bytes  PASS
+h264 L1T3 fixed    200x120  ip6   max T2   28792 bytes  PASS
+h264 L1T3 fixed    200x120  ip6   max T1   25697 bytes  PASS
+h264 L1T3 fixed    200x120  ip6   max T0   23434 bytes  PASS
+h264 L1T3 fixed    128x96   ip300 max T2   43356 bytes  PASS
+h264 L1T3 fixed    128x96   ip300 max T1   35843 bytes  PASS
+h264 L1T3 fixed    128x96   ip300 max T0   27041 bytes  PASS
+h264 L1T3 fixed    64x64    ip300 max T2   96715 bytes  PASS
+h264 L1T3 fixed    64x64    ip300 max T1   75411 bytes  PASS
+h264 L1T3 fixed    64x64    ip300 max T0   54852 bytes  PASS
+h264 L1T3 adaptive 352x288  ip300 max T2  186416 bytes  PASS
+h264 L1T3 adaptive 352x288  ip300 max T1  186416 bytes  PASS
+h264 L1T3 adaptive 352x288  ip300 max T0  186416 bytes  PASS
+h264 L1T3 adaptive 200x120  ip13  max T2   63101 bytes  PASS
+h264 L1T3 adaptive 200x120  ip13  max T1   63101 bytes  PASS
+h264 L1T3 adaptive 200x120  ip13  max T0   63101 bytes  PASS
+hevc L1T2 fixed    352x288  ip11  max T1  124921 bytes  PASS
+hevc L1T2 fixed    352x288  ip11  max T0  114685 bytes  PASS
+hevc L1T2 fixed    200x120  ip6   max T1   30128 bytes  PASS
+hevc L1T2 fixed    200x120  ip6   max T0   27311 bytes  PASS
+hevc L1T2 fixed    128x96   ip300 max T1   58245 bytes  PASS
+hevc L1T2 fixed    128x96   ip300 max T0   49284 bytes  PASS
+hevc L1T2 fixed    64x64    ip300 max T1  125315 bytes  PASS
+hevc L1T2 fixed    64x64    ip300 max T0  100740 bytes  PASS
+hevc L1T2 adaptive 352x288  ip300 max T1  229001 bytes  PASS
+hevc L1T2 adaptive 352x288  ip300 max T0  229001 bytes  PASS
+hevc L1T2 adaptive 200x120  ip13  max T1   61383 bytes  PASS
+hevc L1T2 adaptive 200x120  ip13  max T0   61383 bytes  PASS
+hevc L1T3 fixed    352x288  ip11  max T2  103081 bytes  PASS
+hevc L1T3 fixed    352x288  ip11  max T1   92567 bytes  PASS
+hevc L1T3 fixed    352x288  ip11  max T0   78256 bytes  PASS
+hevc L1T3 fixed    200x120  ip6   max T2   28603 bytes  PASS
+hevc L1T3 fixed    200x120  ip6   max T1   25748 bytes  PASS
+hevc L1T3 fixed    200x120  ip6   max T0   23602 bytes  PASS
+hevc L1T3 fixed    128x96   ip300 max T2   50099 bytes  PASS
+hevc L1T3 fixed    128x96   ip300 max T1   41073 bytes  PASS
+hevc L1T3 fixed    128x96   ip300 max T0   31108 bytes  PASS
+hevc L1T3 fixed    64x64    ip300 max T2  106942 bytes  PASS
+hevc L1T3 fixed    64x64    ip300 max T1   82378 bytes  PASS
+hevc L1T3 fixed    64x64    ip300 max T0   58462 bytes  PASS
+hevc L1T3 adaptive 352x288  ip300 max T2  229005 bytes  PASS
+hevc L1T3 adaptive 352x288  ip300 max T1  229005 bytes  PASS
+hevc L1T3 adaptive 352x288  ip300 max T0  229005 bytes  PASS
+hevc L1T3 adaptive 200x120  ip13  max T2   61404 bytes  PASS
+hevc L1T3 adaptive 200x120  ip13  max T1   61404 bytes  PASS
+hevc L1T3 adaptive 200x120  ip13  max T0   61404 bytes  PASS
+av1  L1T2 fixed    352x288  ip11  max T1  242023 bytes  PASS
+av1  L1T2 fixed    352x288  ip11  max T0  225281 bytes  PASS
+av1  L1T2 fixed    200x120  ip6   max T1   49976 bytes  PASS
+av1  L1T2 fixed    200x120  ip6   max T0   45447 bytes  PASS
+av1  L1T2 fixed    128x96   ip300 max T1   63855 bytes  PASS
+av1  L1T2 fixed    128x96   ip300 max T0   50900 bytes  PASS
+av1  L1T2 fixed    64x64    ip300 max T1  154923 bytes  PASS
+av1  L1T2 fixed    64x64    ip300 max T0  116625 bytes  PASS
+av1  L1T2 adaptive 352x288  ip300 max T1  390455 bytes  PASS
+av1  L1T2 adaptive 352x288  ip300 max T0  390455 bytes  PASS
+av1  L1T2 adaptive 200x120  ip13  max T1   99518 bytes  PASS
+av1  L1T2 adaptive 200x120  ip13  max T0   99518 bytes  PASS
+av1  L1T3 fixed    352x288  ip11  max T2  195708 bytes  PASS
+av1  L1T3 fixed    352x288  ip11  max T1  179000 bytes  PASS
+av1  L1T3 fixed    352x288  ip11  max T0  155267 bytes  PASS
+av1  L1T3 fixed    200x120  ip6   max T2   46604 bytes  PASS
+av1  L1T3 fixed    200x120  ip6   max T1   42065 bytes  PASS
+av1  L1T3 fixed    200x120  ip6   max T0   38813 bytes  PASS
+av1  L1T3 fixed    128x96   ip300 max T2   56673 bytes  PASS
+av1  L1T3 fixed    128x96   ip300 max T1   43566 bytes  PASS
+av1  L1T3 fixed    128x96   ip300 max T0   29495 bytes  PASS
+av1  L1T3 fixed    64x64    ip300 max T2  126943 bytes  PASS
+av1  L1T3 fixed    64x64    ip300 max T1   88736 bytes  PASS
+av1  L1T3 fixed    64x64    ip300 max T0   54252 bytes  PASS
+av1  L1T3 adaptive 352x288  ip300 max T2  390457 bytes  PASS
+av1  L1T3 adaptive 352x288  ip300 max T1  390457 bytes  PASS
+av1  L1T3 adaptive 352x288  ip300 max T0  390457 bytes  PASS
+av1  L1T3 adaptive 200x120  ip13  max T2   99524 bytes  PASS
+av1  L1T3 adaptive 200x120  ip13  max T1   99524 bytes  PASS
+av1  L1T3 adaptive 200x120  ip13  max T0   99524 bytes  PASS
+vp9  L1T2 fixed    352x288  ip11  max T1  249613 bytes  PASS
+vp9  L1T2 fixed    352x288  ip11  max T0  227158 bytes  PASS
+vp9  L1T2 fixed    200x120  ip6   max T1   51397 bytes  PASS
+vp9  L1T2 fixed    200x120  ip6   max T0   45589 bytes  PASS
+vp9  L1T2 fixed    128x96   ip300 max T1   86320 bytes  PASS
+vp9  L1T2 fixed    128x96   ip300 max T0   69549 bytes  PASS
+vp9  L1T2 fixed    64x64    ip300 max T1  202895 bytes  PASS
+vp9  L1T2 fixed    64x64    ip300 max T0  155646 bytes  PASS
+vp9  L1T2 adaptive 352x288  ip300 max T1  468923 bytes  PASS
+vp9  L1T2 adaptive 352x288  ip300 max T0  468923 bytes  PASS
+vp9  L1T2 adaptive 200x120  ip13  max T1  119155 bytes  PASS
+vp9  L1T2 adaptive 200x120  ip13  max T0  119155 bytes  PASS
+vp9  L1T3 fixed    352x288  ip11  max T2  207973 bytes  PASS
+vp9  L1T3 fixed    352x288  ip11  max T1  185330 bytes  PASS
+vp9  L1T3 fixed    352x288  ip11  max T0  156656 bytes  PASS
+vp9  L1T3 fixed    200x120  ip6   max T2   48010 bytes  PASS
+vp9  L1T3 fixed    200x120  ip6   max T1   42213 bytes  PASS
+vp9  L1T3 fixed    200x120  ip6   max T0   38687 bytes  PASS
+vp9  L1T3 fixed    128x96   ip300 max T2   74217 bytes  PASS
+vp9  L1T3 fixed    128x96   ip300 max T1   57081 bytes  PASS
+vp9  L1T3 fixed    128x96   ip300 max T0   41216 bytes  PASS
+vp9  L1T3 fixed    64x64    ip300 max T2  171797 bytes  PASS
+vp9  L1T3 fixed    64x64    ip300 max T1  123618 bytes  PASS
+vp9  L1T3 fixed    64x64    ip300 max T0   85783 bytes  PASS
+vp9  L1T3 adaptive 352x288  ip300 max T2  468923 bytes  PASS
+vp9  L1T3 adaptive 352x288  ip300 max T1  468923 bytes  PASS
+vp9  L1T3 adaptive 352x288  ip300 max T0  468923 bytes  PASS
+vp9  L1T3 adaptive 200x120  ip13  max T2  119155 bytes  PASS
+vp9  L1T3 adaptive 200x120  ip13  max T1  119155 bytes  PASS
+vp9  L1T3 adaptive 200x120  ip13  max T0  119155 bytes  PASS
+av2  L1T2 fixed    352x288  ip11  max T1   85227 bytes  PASS
+av2  L1T2 fixed    352x288  ip11  max T0   80023 bytes  PASS
+av2  L1T2 fixed    200x120  ip6   max T1   20232 bytes  PASS
+av2  L1T2 fixed    200x120  ip6   max T0   19294 bytes  PASS
+av2  L1T2 fixed    128x96   ip300 max T1   40353 bytes  PASS
+av2  L1T2 fixed    128x96   ip300 max T0   35674 bytes  PASS
+av2  L1T2 fixed    64x64    ip300 max T1  101818 bytes  PASS
+av2  L1T2 fixed    64x64    ip300 max T0   81352 bytes  PASS
+av2  L1T2 adaptive 352x288  ip300 max T1   74748 bytes  PASS
+av2  L1T2 adaptive 352x288  ip300 max T0   74748 bytes  PASS
+av2  L1T2 adaptive 200x120  ip13  max T1   32897 bytes  PASS
+av2  L1T2 adaptive 200x120  ip13  max T0   32897 bytes  PASS
+av2  L1T3 fixed    352x288  ip11  max T2   73061 bytes  PASS
+av2  L1T3 fixed    352x288  ip11  max T1   67963 bytes  PASS
+av2  L1T3 fixed    352x288  ip11  max T0   60750 bytes  PASS
+av2  L1T3 fixed    200x120  ip6   max T2   19632 bytes  PASS
+av2  L1T3 fixed    200x120  ip6   max T1   18722 bytes  PASS
+av2  L1T3 fixed    200x120  ip6   max T0   17842 bytes  PASS
+av2  L1T3 fixed    128x96   ip300 max T2   31806 bytes  PASS
+av2  L1T3 fixed    128x96   ip300 max T1   27075 bytes  PASS
+av2  L1T3 fixed    128x96   ip300 max T0   20779 bytes  PASS
+av2  L1T3 fixed    64x64    ip300 max T2   87662 bytes  PASS
+av2  L1T3 fixed    64x64    ip300 max T1   66808 bytes  PASS
+av2  L1T3 fixed    64x64    ip300 max T0   48830 bytes  PASS
+av2  L1T3 adaptive 352x288  ip300 max T2   74748 bytes  PASS
+av2  L1T3 adaptive 352x288  ip300 max T1   74748 bytes  PASS
+av2  L1T3 adaptive 352x288  ip300 max T0   74748 bytes  PASS
+av2  L1T3 adaptive 200x120  ip13  max T2   32897 bytes  PASS
+av2  L1T3 adaptive 200x120  ip13  max T1   32897 bytes  PASS
+av2  L1T3 adaptive 200x120  ip13  max T0   32897 bytes  PASS
+PASS L2-352x288-23-key11-fixed/T0: 13 frames
+PASS L2-352x288-23-key11-fixed/T1: 23 frames
+PASS L2-200x120-13-key6-fixed/T0: 7 frames
+PASS L2-200x120-13-key6-fixed/T1: 13 frames
+PASS L2-128x96-45-key300-fixed/T0: 23 frames
+PASS L2-128x96-45-key300-fixed/T1: 45 frames
+PASS L2-64x64-262-key300-fixed/T0: 131 frames
+PASS L2-64x64-262-key300-fixed/T1: 262 frames
+Traceback (most recent call last):
+  File "<job>/rel14-suites2/src/tools/ci/vvc_temporal_layers.py", line 123, in <module>
+    main()
+    ~~~~^^
+  File "<job>/rel14-suites2/src/tools/ci/vvc_temporal_layers.py", line 117, in main
+    results.append(check_case(binary, paths, work, layers, shape, adaptive))
+                   ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<job>/rel14-suites2/src/tools/ci/vvc_temporal_layers.py", line 82, in check_case
+    assert count == frames, (label, count)
+           ^^^^^^^^^^^^^^^
+AssertionError: ('L2-200x120-40-key300-adaptive', 21)

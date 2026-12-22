@@ -4,7 +4,7 @@
 
 use super::block_qp::{BlockQp, QuantizationSettings};
 use super::inter_coding::{EarlyMergeHint, bi_motion, mvd_bits};
-use super::quantization::{DefaultScaling, FrameQuantization, rounding_of};
+use super::quantization::{ChromaAllocation, DefaultScaling, FrameQuantization, rounding_of};
 use super::references::{BSchedule, PredictorCache};
 use super::residual::TrellisQuant;
 use super::{
@@ -317,6 +317,11 @@ impl CodecBackend for HevcBackend {
                 nc_encoder::fixed_qp_key_offset(config.intra_period, KEY_QP_OFFSET_AT_REFERENCE)
             }),
             rounding,
+            chroma: ChromaAllocation {
+                qp_offset: info.chroma_qp_offset,
+                lambda_ratio: 1.0,
+            },
+            chroma_error_ratio: None,
             frame_quantization,
             block_qp: None,
             column_zero_scale: params.column_zero_scale,
@@ -932,7 +937,9 @@ impl CodecBackend for HevcBackend {
             // Not taken: no HEVC decision reads a noise estimate: listed gap, codec-hook-inventory-2026-12-04.md.
             noise_sigma: _,
             refresh,
+            chroma_error_ratio,
         } = context;
+        self.chroma_error_ratio = *chroma_error_ratio;
         self.psy_rd = *psy_rd;
         self.refresh.clone_from(refresh);
         self.sao_usage = filter_effort.usage;
@@ -987,8 +994,9 @@ impl CodecBackend for HevcBackend {
         // planned step, and residual is proven zero against it (√ of the λ
         // scale times the coded step), as if quantised there.
         let headroom_step = plan.lambda_scale.sqrt();
+        self.chroma = self.chroma_allocation();
         let settings = QuantizationSettings {
-            chroma_offset: self.chroma_offset(),
+            chroma_offset: self.chroma.qp_offset,
             rounding: self.rounding,
             lambda_scale: self.lambda_scale * plan.lambda_scale,
             column_zero_scale: self.column_zero_scale * headroom_step,
@@ -1094,6 +1102,12 @@ impl CodecBackend for HevcBackend {
         }
     }
 
+    fn reads_chroma_error_ratio(&self) -> bool {
+        self.info
+            .chroma_policy
+            .is_some_and(|policy| policy.reads_error_ratio())
+    }
+
     fn row_filter(&self) -> Option<nc_encoder::RowFilter> {
         Some(self.loop_filter_rows())
     }
@@ -1130,7 +1144,7 @@ impl CodecBackend for HevcBackend {
             chroma_offset: self
                 .info
                 .slice_chroma_offsets()
-                .then(|| self.chroma_offset() - self.info.chroma_qp_offset),
+                .then(|| self.chroma.qp_offset - self.info.chroma_qp_offset),
         };
         let mut header = BitWriter::new();
         let nal_type = match self.slice {

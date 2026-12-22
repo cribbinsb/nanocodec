@@ -15,6 +15,19 @@ use std::collections::BTreeMap;
 use crate::payload::ParsedPayload;
 use crate::seq::{SequenceUnwrapper, TimestampUnwrapper};
 
+/// A packet this far behind the next expected one is either very late or the
+/// first of a restarted sender (RFC 3550 Appendix A.1 `MAX_MISORDER`).
+const MAX_MISORDER: u64 = 100;
+/// Ten seconds of the 90 kHz video clock: a packet far behind in sequence
+/// whose timestamp is at most this old is late; any other is a restart.
+const LATE_TICKS: u64 = 10 * 90_000;
+/// Most packets held at once: a 19 MB frame of 1200-byte packets, far above
+/// any level's largest coded picture at our sizes, yet inside half the
+/// sequence number range.
+const MAX_HELD_PACKETS: usize = 16_384;
+/// Most payload bytes held at once (datagrams may be 64 KiB each).
+const MAX_HELD_BYTES: usize = 64 << 20;
+
 /// One received packet, parsed, keyed by its unwrapped sequence number.
 #[derive(Debug, Clone)]
 pub(crate) struct Stored {
@@ -24,6 +37,17 @@ pub(crate) struct Stored {
     pub raw_timestamp: u32,
     pub marker: bool,
     pub parsed: ParsedPayload,
+}
+
+impl Stored {
+    /// Payload bytes held for this packet.
+    fn bytes(&self) -> usize {
+        self.parsed
+            .pieces
+            .iter()
+            .map(|piece| piece.data.len())
+            .sum()
+    }
 }
 
 /// The packets of one unit.
@@ -44,6 +68,15 @@ pub(crate) struct AssembledUnit {
 pub(crate) struct Assembler {
     window: u64,
     packets: BTreeMap<u64, Stored>,
+    /// Payload bytes in `packets`.
+    held_bytes: usize,
+    /// `start..end` already walked: present, one timestamp, no marker. The
+    /// next walk from `start` resumes at `end`, so a long unit is not walked
+    /// again for each of its packets.
+    walked: (u64, u64),
+    /// The unwrapped timestamp of a unit given up for its size: the rest of
+    /// its packets are dropped as they come.
+    oversized: Option<u64>,
     /// The lowest sequence number not yet consumed.
     next: Option<u64>,
     sequence: SequenceUnwrapper,
@@ -74,6 +107,9 @@ impl Assembler {
         Self {
             window: window.max(1) as u64,
             packets: BTreeMap::new(),
+            held_bytes: 0,
+            walked: (0, 0),
+            oversized: None,
             next: None,
             sequence: SequenceUnwrapper::new(),
             timestamp: TimestampUnwrapper::new(),
@@ -85,11 +121,17 @@ impl Assembler {
     }
 
     /// Store one packet.
-    pub fn push(&mut self, sequence: u16, timestamp: u32, marker: bool, parsed: ParsedPayload) {
+    pub fn push(
+        &mut self,
+        sequence: u16,
+        timestamp: u32,
+        marker: bool,
+        parsed: ParsedPayload,
+    ) -> bool {
         let seq = self.sequence.unwrap(u64::from(sequence));
         if self.next.is_some_and(|next| seq < next) || self.packets.contains_key(&seq) {
             self.late_packets += 1;
-            return;
+            return true;
         }
         let stored = Stored {
             timestamp: self.timestamp.unwrap(u64::from(timestamp)),
@@ -97,7 +139,52 @@ impl Assembler {
             marker,
             parsed,
         };
+        if self.oversized == Some(stored.timestamp) {
+            self.lost_packets += 1;
+            self.next = Some(seq + 1);
+            return true;
+        }
+        self.held_bytes += stored.bytes();
         self.packets.insert(seq, stored);
+        let most_packets = MAX_HELD_PACKETS.max(2 * self.window as usize);
+        if self.packets.len() <= most_packets && self.held_bytes <= MAX_HELD_BYTES {
+            return true;
+        }
+        self.give_up_held();
+        false
+    }
+
+    /// Drop everything held: a unit outgrew the limits.
+    fn give_up_held(&mut self) {
+        self.lost_packets += self.packets.len() as u64;
+        if let Some((&newest, packet)) = self.packets.last_key_value() {
+            self.next = Some(newest + 1);
+            self.oversized = Some(packet.timestamp);
+        }
+        self.packets.clear();
+        self.held_bytes = 0;
+        self.pending_gap = true;
+    }
+
+    /// Whether a packet can only come from a restarted sender: far behind
+    /// the stream in sequence, and not merely late by its timestamp.
+    pub fn is_restart(&self, sequence: u16, timestamp: u32) -> bool {
+        let (Some(next), Some(newest)) = (self.next, self.timestamp.newest()) else {
+            return false;
+        };
+        let misorder = MAX_MISORDER.max(self.window);
+        let behind = next.saturating_sub(self.sequence.peek(u64::from(sequence)));
+        let age = newest.checked_sub(self.timestamp.peek(u64::from(timestamp)));
+        behind > misorder && age.is_none_or(|age| age > LATE_TICKS)
+    }
+
+    /// Forget the stream (a new one begins); the counters go on.
+    pub fn restart(&mut self) {
+        *self = Self {
+            lost_packets: self.lost_packets,
+            late_packets: self.late_packets,
+            ..Self::new(self.window as usize)
+        };
     }
 
     /// Packets of RTP timestamp `timestamp` or older are due for playout:
@@ -111,8 +198,8 @@ impl Assembler {
     /// The window is measured from the oldest missing packet, so a unit
     /// longer than the window still waits for its own late packets.
     fn overflowed(&self, next: u64) -> bool {
-        let mut missing = next;
-        for &seq in self.packets.range(next..).map(|(seq, _)| seq) {
+        let mut missing = self.resume(next);
+        for &seq in self.packets.range(missing..).map(|(seq, _)| seq) {
             if seq != missing {
                 break;
             }
@@ -146,9 +233,13 @@ impl Assembler {
             // first unit may still be on their way. Wait for a clean first
             // packet and for a later unit to begin (one unit of latency, at
             // the start only).
-            let later_unit = self.packets.values().any(|p| p.timestamp > first.timestamp);
+            let later_unit = self
+                .packets
+                .last_key_value()
+                .is_some_and(|(_, newest)| newest.timestamp > first.timestamp);
             if !starts_clean || !later_unit {
                 self.next = None;
+                self.walked = (oldest, self.walked_to(oldest));
                 return None;
             }
         } else if stream_start && !starts_clean {
@@ -167,6 +258,7 @@ impl Assembler {
             Walk::Wait => {
                 self.pending_gap = gap_before;
                 self.next = Some(start);
+                self.walked = (start, self.walked_to(start));
                 None
             }
             Walk::Done { end, gap_inside } => {
@@ -174,6 +266,7 @@ impl Assembler {
                     .filter_map(|seq| self.packets.remove(&seq).map(|p| (seq, p)))
                     .collect();
                 self.lost_packets += (end - start) - packets.len() as u64;
+                self.held_bytes -= packets.iter().map(|(_, p)| p.bytes()).sum::<usize>();
                 let marker = packets.last().is_some_and(|(_, p)| p.marker);
                 self.pending_gap = gap_inside && !marker;
                 self.next = Some(end);
@@ -186,12 +279,36 @@ impl Assembler {
         }
     }
 
+    /// Where a walk from `start` resumes: past what the last one covered.
+    fn resume(&self, start: u64) -> u64 {
+        if self.walked.0 == start {
+            self.walked.1.max(start)
+        } else {
+            start
+        }
+    }
+
+    /// The end of the packets present from `start` on that share its
+    /// timestamp and carry no marker.
+    fn walked_to(&self, start: u64) -> u64 {
+        let timestamp = self.packets[&start].timestamp;
+        let mut end = self.resume(start);
+        while self
+            .packets
+            .get(&end)
+            .is_some_and(|p| p.timestamp == timestamp && !p.marker)
+        {
+            end += 1;
+        }
+        end
+    }
+
     /// Find the end of the unit starting at `start` (present). `give_up`:
     /// missing packets below the newest are lost; `flush`: so are the
     /// ones after it (end of stream).
     fn walk(&self, start: u64, give_up: bool, flush: bool) -> Walk {
         let timestamp = self.packets[&start].timestamp;
-        let mut seq = start;
+        let mut seq = self.resume(start);
         let mut gap_inside = false;
         loop {
             match self.packets.get(&seq) {

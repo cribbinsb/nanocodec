@@ -38,6 +38,11 @@ pub struct FrameContext {
     /// [`RefreshWindow::allows_area`], and no motion predicted from the
     /// reference's motion field.
     pub refresh: Option<RefreshWindow>,
+    /// `MSE_Y / MSE_C` of the last kept picture that later frames reference
+    /// (`crate::PlaneErrorSums`), measured by the engine while the backend
+    /// reads it (`CodecBackend::reads_chroma_error_ratio`): the chroma
+    /// policy's error gap and adaptive weight. `None` before one is measured.
+    pub chroma_error_ratio: Option<f64>,
 }
 
 impl Default for FrameContext {
@@ -50,6 +55,7 @@ impl Default for FrameContext {
             first_key_refine: false,
             noise_sigma: 0.0,
             refresh: None,
+            chroma_error_ratio: None,
         }
     }
 }

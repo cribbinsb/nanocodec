@@ -337,12 +337,9 @@ pub struct Av2Backend {
     /// The deblocking edge map, reused across frames: it is kept clear
     /// between uses, so a frame neither allocates nor zeroes it.
     deblock_map: crate::deblock::EdgeMap,
-    /// `MSE_Y / MSE_C` of the last committed frame, measured while
-    /// `av2.chroma_weight_adapt` is on.
+    /// The last kept picture's luma/chroma error ratio
+    /// (`FrameContext::chroma_error_ratio`), which the chroma controls read.
     chroma_error_ratio: Option<f64>,
-    /// The current frame's ratio, committed with the frame (a recoded
-    /// frame must not see its own first coding).
-    frame_chroma_error_ratio: Option<f64>,
     /// Who reads the frame once finished (`CodecBackend::set_picture_use`).
     picture_use: nc_encoder::PictureUse,
     /// Kernels of the frame-level measurements.
@@ -723,20 +720,6 @@ const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
 };
 
 impl Av2Backend {
-    /// Whether this frame's luma/chroma error ratio is measured on its
-    /// filtered picture: a chroma control reads it, the frame is lossy, and
-    /// the engine counts it among the frames that feed later frames
-    /// (`PictureUse::feeds_later_frames`).
-    fn measures_chroma_error_ratio(&self) -> bool {
-        let read = match self.chroma_policy {
-            Some(policy) => policy.reads_error_ratio(),
-            None => {
-                self.params.chroma_weight_adapt > 0.0 || self.params.chroma_delta_gap_slope > 0.0
-            }
-        };
-        read && self.qindex != 0 && self.picture_use.feeds_later_frames
-    }
-
     /// The registered fixed interpolation filter (`av2.interp_filter`).
     fn fixed_filter(&self) -> InterpFilter {
         match self.params.interp_filter.round() as u8 {
@@ -1024,6 +1007,10 @@ impl Av2Backend {
 /// AV2's values for shared engine parameters ([`nc_encoder::CodecBackend::DEFAULT_PARAMS`]), each with
 /// its measured reason. Kept in this file, where the preset tools read them.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // Unscreened: 2026-12-22 hook `reads_chroma_error_ratio` implemented, effect not yet
+    // measured; tracking: chroma-policy-vp9-av2. The engine chroma policy (2, the default)
+    // would replace `av2.chroma_delta_q`, its error gap and `av2.chroma_weight_adapt`.
+    ("chroma.policy", 0.0),
     // Flexible MV resolution (`block_coder/flex_mv.rs`): whole-sample NEWMV
     // vectors coded at whole samples where cheaper, and priced so by the
     // engine. Local adoption screen (draw 2026-12-20, 64 clips, timed on the

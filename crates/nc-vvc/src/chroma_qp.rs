@@ -78,6 +78,16 @@ impl ChromaQpTable {
         u32::from(self.0[qp.min(MAX_QP) as usize])
     }
 
+    /// The map of a slice whose chroma QP offsets are `offset` (§8.7.1),
+    /// for quantisation and, as `VVdeC` and `FFmpeg` do, deblocking. Not one
+    /// an SPS can carry ([`Self::write`]).
+    pub(crate) fn offset_by(&self, offset: i8) -> Self {
+        Self(self.0.map(|qp| {
+            let shifted = i32::from(qp) + i32::from(offset);
+            shifted.clamp(0, MAX_QP as i32) as u8
+        }))
+    }
+
     /// `sps_qp_table_start_minus26`, `sps_num_points_in_qp_table_minus1` and
     /// the points, after `sps_same_qp_table_for_chroma_flag` = 1.
     ///

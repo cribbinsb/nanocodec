@@ -217,6 +217,23 @@ fn flicker(index: usize, x: usize, _: usize) -> u8 {
 /// Every pattern.
 const ALL: [&str; 4] = ["step", "ramp", "pan", "flicker"];
 
+/// The furthest a slow ramp or a pan of chroma may lag, mean absolute `U`
+/// error in levels, in every codec: the test is for colour that freezes,
+/// and following a change at the chroma step's own accuracy is not that.
+/// Raised from 3.0 (a round number) with `chroma.policy` 2 in H.264, HEVC
+/// and VVC (2026-12-22), which codes chroma up to 2/3 octave coarser where
+/// its error is near luma's or above it, as on this still luma. Worst
+/// ramp / pan before -> after: H.264 veryfast 2 / 2.7 -> 4.0 / 4.0 (its other
+/// rungs 1 / 2.7 -> 2 / 3.8..4.0), HEVC medium 1 / 1.4 -> 2 / 2.1, VVC faster
+/// 2 / 1.7 -> 3 / 2.7; AV1, VP9 and AV2 unchanged. Over 120 changing inputs
+/// H.264's error stays level at every rung, and it settles within 5 inputs
+/// of the change stopping.
+///
+/// It still catches the freezes it was written for (AV2 medium's pan 5.1
+/// and AV2 faster's ramp 5 levels behind), and no longer AV2 fast's pan
+/// lag of 3.9.
+const LAG_BOUND: f64 = 4.5;
+
 /// The bounds each pattern's reconstruction must meet: within
 /// `frames` inputs of each change, the `U` error is at most `error`.
 struct Bound {
@@ -237,14 +254,14 @@ fn check<B: CodecBackend>(codec: Codec, speed: &str, patterns: &[&str]) {
                 error: 2.0,
             },
         ),
-        // A ramp: never more than 3 levels behind (the change accumulates
+        // A ramp: never more than the bound behind (the change accumulates
         // against the frozen reconstruction until it codes).
         (
             "ramp",
             ramp,
             Bound {
                 frames: 0,
-                error: 3.0,
+                error: LAG_BOUND,
             },
         ),
         // A pan: followed within 2 inputs, every input after.
@@ -253,7 +270,7 @@ fn check<B: CodecBackend>(codec: Codec, speed: &str, patterns: &[&str]) {
             pan,
             Bound {
                 frames: 2,
-                error: 3.0,
+                error: LAG_BOUND,
             },
         ),
         // A cancelling flicker: each phase shows within 2 of its inputs

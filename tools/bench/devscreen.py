@@ -55,11 +55,10 @@ decodes or scores on its own: it is the benchmark's tools in a small configurati
     with its direction; over MAX_OUT_OF_VIEW_FRACTION of the draw out of view is NO VERDICT,
     and so is any clip dropped with the candidate below the base (WORSE_KINDS), with a LOOK.
   - **Decision** (`nceval.adoption`): stage 1 codes adoption.STAGES[0] clips and stops a
-    candidate whose chip-averaged mean score is not below 0; stage 2 codes the rest of the
-    draw, and the candidate IMPROVES THE FRONT only when the one-sided 95 % upper bound of the
-    mean score over all its clips is below 0 and each chip's mean is below 0 (`--key-size`:
-    below adoption.KEY_SIZE_ALLOWANCE; `--unify`, a unification move: below
-    adoption.UNIFY_ALLOWANCE). A clip worse by more than adoption.WORST_CLIP_DJ_PCT
+    candidate with little chance of being worth it; stage 2 codes the rest of the draw, and
+    the candidate is BETTER ON BALANCE when its expected score, the clips weighed with the
+    prior stated at launch (`--prior`, `--prior-from`), is below its allowance: 0, or
+    `--key-size`, `--unify` and `--special-case`'s own. A clip worse by more than adoption.WORST_CLIP_DJ_PCT
     in dJ is flagged by name for a look; it never decides.
   - **Fast loop (`--fast-loop`):** `--loop-clips` clips (default nceval.devclips.LOOP_CLIPS,
     16), half the fixed hard list (eval/configs/fast-loop-fixed.json) and half the day's
@@ -1014,8 +1013,8 @@ def load_points(run: Path) -> dict[str, dict]:
 
 def describe(result: dict) -> str:
     sequential = result.get("decision")
-    rule = ("adoption rule: the 95 % upper bound of the chip-averaged score below the "
-            "allowance, each chip's mean too" if "draw" in result else
+    rule = ("adoption rule: the expected score, clips weighed with the prior, below "
+            "the allowance" if "draw" in result else
             "fast loop: ranking only, never an adoption")
     instructions = result.get("cpu_measure") == CPU_INSTRUCTIONS
     if instructions:
@@ -1029,8 +1028,7 @@ def describe(result: dict) -> str:
     if result.get("base_commit") and result.get("sides"):
         lines.append(f"  sides: {describe_sides(result['sides'])}")
     if sequential:
-        lines.append(f"  {sequential['clips']} clips: mean {sequential['mean']:+.2f}, upper "
-                     f"bound {sequential['upper']:+.2f}; {sequential['reason']}")
+        lines.append(f"  {sequential['clips']} clips: {sequential['reason']}")
         for flag in sequential["flags"]:
             lines.append(f"  LOOK: {flag['clip']} ({flag['class']}) dJ {flag['dj_pct']:+.1f} % "
                          f"(worse than +{adoption.WORST_CLIP_DJ_PCT:g} % on one clip)")
@@ -1236,7 +1234,7 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
     counts in its stage as the draw clip it is."""
     started = time.monotonic()
     stage = stage_of(runs)
-    allowance = adoption.allowance_for(stage)
+    rule = {"allowance": adoption.allowance_for(stage), "prior": adoption.prior_of(stage)}
     k, k_source = front_k.resolve(a.codec, arm.preset, a.k)
     base = f"nanocodec-{a.codec}@{arm.preset}"
     hard, hard_points = judge_hard(a, arm, runs, stage, builds, pool, k)
@@ -1260,8 +1258,7 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
                       hard_check=hard, draw={**draw_record, "clips": sorted(planned)})
         return arm_result(a, arm, commit, runs, judged, k, k_source, failures, started)
     if not judged["missing"]:
-        decision = adoption.decide(judged["chips"], k, final=False, allowance=allowance,
-                                   classes=classes)
+        decision = adoption.decide(judged["chips"], k, final=False, classes=classes, **rule)
         print(f"{arm.preset} {' '.join(arm.params)}: stage 1, {decision.reason}", flush=True)
     if decision is not None and decision.continues and getattr(a, "stage1_only", False):
         judged["verdict"] = STAGE1_PASS
@@ -1283,7 +1280,7 @@ def judge_sequential(a, arm: Arm, commit: str, runs: dict[str, Path],
         points = {s: {**points.get(s, {}), **more.get(s, {})} for s in series}
         judged = verdict(points, base, base + CAND_SUFFIX, k, sorted(planned), series)
         decision = None if judged["missing"] else adoption.decide(
-            judged["chips"], k, final=True, allowance=allowance, classes=classes)
+            judged["chips"], k, final=True, classes=classes, **rule)
     judged["verdict"] = decision.verdict if decision is not None else NO_VERDICT
     judged.update({"decision": decision.as_dict() if decision is not None else None,
                    "retried": retried, "stages": stages,
@@ -1465,6 +1462,30 @@ def loop_record(record: dict, clips: list[dict]) -> dict:
     return {**record, "draw": f"{head}:n{len(clips)}:{digest}"}
 
 
+def launch_prior(a) -> adoption.Prior:
+    """The prior the call states (`--prior`, `--prior-from`), or what past changes did."""
+    if a.prior:
+        if not a.prior_why:
+            raise SystemExit("--prior needs its reason: give --prior-why")
+        try:
+            mean, sd = map(float, a.prior.split(","))
+            return adoption.Prior(mean, sd, a.prior_why)
+        except ValueError as why:
+            raise SystemExit(f"--prior {a.prior}: MEAN,SD with a positive SD ({why})") from why
+    if not a.prior_from:
+        return adoption.PAST_CHANGES
+    changes = {arm.params for arm in arms_of(a)}
+    if len(changes) != 1:
+        raise SystemExit("--prior-from is one change's results elsewhere: give arms of one change")
+    params = list(next(iter(changes)))
+    results = [arm for path in a.prior_from for arm in json.loads(path.read_text())["arms"]
+               if arm["params"] == params]
+    try:
+        return adoption.prior_from(results, ", ".join(path.name for path in a.prior_from))
+    except ValueError as why:
+        raise SystemExit(f"--prior-from: {why} with params {params}") from why
+
+
 def screen_clips(a) -> tuple[list[dict], dict | None]:
     """The call's first clips and, for an adoption screen, the stage record its arms share
     (`write_arm`): the draw's stage 1 and the rest for stage 2; a fast loop's `loop_clips`."""
@@ -1482,7 +1503,10 @@ def screen_clips(a) -> tuple[list[dict], dict | None]:
     first, rest = draw(pool, seed, exclude)
     print(f"draw {seed!r}: {len(first)} + {len(rest)} clips, one per family"
           + (f", none of {len(exclude)} families coded before" if exclude else ""), flush=True)
+    prior = launch_prior(a)
+    print(f"prior: {prior.mean:+.2f} +- {prior.sd:.2f} ({prior.why})", flush=True)
     stage = {"stage": 1, "seed": seed, "key_size": a.key_size, "unify": a.unify,
+             "special_case": a.special_case, "prior": dataclasses.asdict(prior),
              "families": sorted(c["family"] for c in first + rest), "next": rest}
     if not a.no_hard_check:  # after the draw, which it never changes (hardcheck.py)
         hard, in_draw = hardcheck.plan(pool_clips(), prepared_frames(), first + rest)
@@ -1673,12 +1697,24 @@ def add_screen_arguments(p: argparse.ArgumentParser) -> None:
                         "exact or identity-only checks")
     p.add_argument("--stage1-only", action="store_true",
                    help="an adoption screen's stage 1 alone (an end-rung check of a change already "
-                        "adopted at medium): its clips' mean against the allowance, STAGE 1 PASS or "
-                        "DOES NOT IMPROVE; never an adoption")
-    p.add_argument("--unify", action="store_true",
+                        "adopted at medium): STAGE 1 PASS while it still has a fair chance; "
+                        "never an adoption")
+    prior = p.add_mutually_exclusive_group()
+    prior.add_argument("--prior", metavar="MEAN,SD", help="the score expected before any clip is "
+                       "coded (negative is better) and how unsure that is; needs --prior-why "
+                       f"(default: {adoption.PAST_CHANGES.why})")
+    prior.add_argument("--prior-from", action="append", type=Path, metavar="RESULT.json",
+                       help="take the prior from the same change's results at other presets or "
+                            "codecs (repeatable)")
+    p.add_argument("--prior-why", metavar="TEXT", help="--prior's reason, recorded with it")
+    worth = p.add_mutually_exclusive_group()
+    worth.add_argument("--special-case", action="store_true",
+                   help="the change adds a special case (one codec, one preset, a tuned value): "
+                        f"it must be expected to gain {adoption.SIMPLICITY_VALUE}")
+    worth.add_argument("--unify", action="store_true",
                    help="a unification move (a setting made uniform across codecs or monotone "
                         "along a ladder, a special case removed): accepted up to a score of "
-                        f"+{adoption.UNIFY_ALLOWANCE} (owner, 2026-11-30, shared first)")
+                        f"+{adoption.SIMPLICITY_VALUE} (owner, 2026-11-30, shared first)")
     p.add_argument("--draw", metavar="SEED", help="the clip draw (default: the UTC date, so "
                                                   "the clips rotate daily)")
     p.add_argument("--disjoint-from", action="append", default=[], metavar="RESULT.json",

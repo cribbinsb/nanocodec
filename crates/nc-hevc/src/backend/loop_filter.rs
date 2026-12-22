@@ -145,7 +145,7 @@ impl HevcBackend {
     fn begin_sao_rows(&self, recon: &Picture) -> SaoRows {
         let lambda = f64::from(self.lambda());
         let settings = sao::settings(
-            [lambda, lambda * self.chroma_lambda_ratio()],
+            [lambda, lambda * self.chroma.lambda_ratio],
             self.sao_components,
         );
         let models = SaoModels::for_slice(self.slice, self.qp);

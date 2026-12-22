@@ -18,7 +18,7 @@ use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::partition_plan::{NoiseTest, Partition, Planner};
-use crate::row_filter::{FilterPass, LumaError};
+use crate::row_filter::{FilterPass, LumaError, SettledMeasures};
 use crate::source_reach::SourceReach;
 use crate::static_evidence::{CellSamples, StaticRule};
 use crate::threshold_control::{Switch, ThresholdControl};
@@ -275,15 +275,18 @@ impl<B: CodecBackend> Encoder<B> {
         // without it.
         let on_reference = inter.is_some_and(|frame| frame.on_reference);
         let refined = self.refined_switch() && on_reference && self.early_static.still_camera();
+        // The regular class's bound: the frame's settings at its start.
+        let luma_bound = self
+            .backend
+            .static_sad_limits()
+            .map_or(0, |[luma, _, _]| luma);
         let rule = if refined {
             StaticRule::Refined {
                 step,
                 min_log2: self.backend.min_block_log2(),
-                // The regular class's bound: the frame's settings at its start.
-                clean_sad: self
-                    .backend
-                    .static_sad_limits()
-                    .map_or(0, |[luma, _, _]| hot_4x4_bound(luma)),
+                clean_sad: hot_4x4_bound(luma_bound),
+                unread_sad: luma_bound,
+                low_zone: self.refined_dead_zones().map(|[luma, _]| luma),
             }
         } else {
             StaticRule::Scene
@@ -339,15 +342,18 @@ impl<B: CodecBackend> Encoder<B> {
             )
         });
         let mut light_superblocks = light.iter().flat_map(|l| l.map.iter().copied());
-        // The frame's luma error, measured as its lines settle (`row_filter.rs`).
-        let error = self
-            .observes_frame_distortion()
-            .then(|| LumaError::new((self.layer.coded_width, self.layer.coded_height)));
+        // The frame's errors, measured as its lines settle (`row_filter.rs`).
+        let measures = SettledMeasures {
+            luma_error: self
+                .observes_frame_distortion()
+                .then(|| LumaError::new((self.layer.coded_width, self.layer.coded_height))),
+            chroma_ratio: self.measures_chroma_ratio(self.frame_picture_use),
+        };
         let mut filter = FilterPass::new(
             &mut self.backend,
             plan,
             self.layer.coded_height,
-            (self.frame_picture_use, error),
+            (self.frame_picture_use, measures),
         );
         // The class the settings are in: they change only where the class
         // does (H.264 classes every macroblock; copying the decision
@@ -587,7 +593,9 @@ impl<B: CodecBackend> Encoder<B> {
             let block_bits = self.backend.coded_bits();
             self.note_plugged_block_bits(block_bits);
         }
-        self.coded_luma_mse = filter.finish((&mut self.backend, &self.dsp), frame_source, recon);
+        let errors = filter.finish((&mut self.backend, &self.dsp), frame_source, recon);
+        self.coded_luma_mse = errors.luma_mse;
+        self.coded_chroma_ratio = errors.chroma_ratio;
         Ok(self.backend.end_frame())
     }
 

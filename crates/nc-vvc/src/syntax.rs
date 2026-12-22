@@ -536,68 +536,122 @@ pub(crate) fn amvr_precision(io: &mut impl Bins, c: &mut Contexts, amvr: Amvr) -
     })
 }
 
-/// Estimated bits of [`amvr_precision`], without changing state.
-fn amvr_bits(c: &Contexts, amvr: Amvr) -> f32 {
-    c.amvr_flag.bits(amvr != Amvr::Quarter)
-        + if amvr == Amvr::Quarter {
-            0.
-        } else {
-            c.amvr_not_half.bits(true) + c.amvr_four.bits(amvr == Amvr::FourSamples)
-        }
+/// Bit lengths of an MVD component's magnitude (0 to 31; an MVD is within
+/// ±2^17, §7.4.11.8), each a price of [`AmvpRates::component`].
+const MVD_LENGTHS: usize = u32::BITS as usize;
+/// Bits of the order-one exponential-Golomb tail (`abs_mvd_minus2`,
+/// §9.3.3.6) of a magnitude of each bit length above 1: `length` − 2 prefix
+/// ones, the zero ending them and `length` − 1 suffix bits. The first two
+/// lengths (magnitudes 0 and 1) code no tail.
+const MVD_TAIL_BITS: [f32; MVD_LENGTHS] = {
+    let mut bits = [0.; MVD_LENGTHS];
+    let mut length = 2;
+    while length < MVD_LENGTHS {
+        bits[length] = (2 * length - 2) as f32;
+        length += 1;
+    }
+    bits
+};
+
+/// Estimated bits of AMVP motion syntax at one state of the contexts,
+/// which are read once: pricing a vector is then a table lookup per MVD
+/// component. Set-up is a few vector instructions, so it pays from the
+/// first vector on (each is priced against two predictors or more).
+pub(crate) struct AmvpRates {
+    /// One MVD component, by the bit length of its magnitude.
+    component: [f32; MVD_LENGTHS],
+    /// `mvp_l0_flag`.
+    mvp: [f32; 2],
+    /// The bins of [`amvr_precision`] by [`Amvr`], after a nonzero MVD.
+    amvr: [f32; Amvr::ALL.len()],
 }
 
-/// The cheapest way to code AMVP vector `mv` against the predictors
-/// `amvp` of its reference: its precision, predictor index and estimated
-/// bits (MVD, `mvp_l0_flag` and the AMVR bins). A coarser precision needs
-/// `mv` on its grid and a nonzero MVD (a zero MVD codes no `amvr_flag`,
-/// which means quarter samples).
-pub(crate) fn amvp_coding(c: &Contexts, amvp: &AmvpLists, mv: Mv16) -> (Amvr, usize, f32) {
-    let mut best = (Amvr::Quarter, 0, f32::INFINITY);
-    for amvr in Amvr::ALL.into_iter().filter(|a| a.holds(mv)) {
-        for (index, &pred) in amvp[amvr as usize].iter().enumerate() {
-            let delta = mvd_of(mv, pred, amvr);
-            let zero = delta == [0; 2];
-            if zero && amvr != Amvr::Quarter {
-                continue;
+impl AmvpRates {
+    #[inline]
+    pub(crate) fn new(c: &Contexts) -> Self {
+        let nonzero = c.mvd[0].bits(true);
+        // The greater-than-one bin and the sign.
+        let long = c.mvd[1].bits(true) + 1.;
+        // Each sum keeps the order of the bins' own prices (f32 addition
+        // does not associate, and the prices decide the streams).
+        let mut component = MVD_TAIL_BITS.map(|tail| nonzero + (long + tail));
+        component[0] = c.mvd[0].bits(false);
+        component[1] = nonzero + (c.mvd[1].bits(false) + 1.);
+        let coarse = c.amvr_flag.bits(true);
+        let not_half = c.amvr_not_half.bits(true);
+        Self {
+            component,
+            mvp: [false, true].map(|second| c.mvp.bits(second)),
+            amvr: [
+                c.amvr_flag.bits(false),
+                coarse + (not_half + c.amvr_four.bits(false)),
+                coarse + (not_half + c.amvr_four.bits(true)),
+            ],
+        }
+    }
+
+    /// Bits of `delta` (in steps).
+    #[inline]
+    fn mvd(&self, delta: [i32; 2]) -> f32 {
+        // The magnitude's bit length, as the logarithm of a number that is
+        // never zero: no zero test, and always inside the table.
+        let [x, y] = delta.map(|d| self.component[((d.unsigned_abs() << 1) | 1).ilog2() as usize]);
+        x + y
+    }
+
+    /// The cheapest way to code AMVP vector `mv` against the predictors
+    /// `amvp` of its reference: its precision, predictor index and
+    /// estimated bits (MVD, `mvp_l0_flag` and the AMVR bins). A coarser
+    /// precision needs `mv` on its grid and a nonzero MVD (a zero MVD codes
+    /// no `amvr_flag`, which means quarter samples).
+    #[inline]
+    pub(crate) fn vector_coding(&self, amvp: &AmvpLists, mv: Mv16) -> (Amvr, usize, f32) {
+        let mut best = (Amvr::Quarter, 0, f32::INFINITY);
+        for amvr in Amvr::ALL.into_iter().filter(|a| a.holds(mv)) {
+            for (index, &pred) in amvp[amvr as usize].iter().enumerate() {
+                let delta = mvd_of(mv, pred, amvr);
+                let zero = delta == [0; 2];
+                if zero && amvr != Amvr::Quarter {
+                    continue;
+                }
+                let precision = if zero { 0. } else { self.amvr[amvr as usize] };
+                let bits = self.mvd(delta) + self.mvp[index] + precision;
+                if bits < best.2 {
+                    best = (amvr, index, bits);
+                }
             }
-            let bits = mvd_bits(c, delta)
-                + c.mvp.bits(index != 0)
-                + if zero { 0. } else { amvr_bits(c, amvr) };
+        }
+        best
+    }
+
+    /// The cheapest affine AMVP coding of quarter-sample `model` against the
+    /// predictors `preds`: `mvp_l0_flag`, the coded MVDs (the later control
+    /// points' relative to the first, §7.4.11.7) and their estimated bits.
+    pub(crate) fn affine_coding(
+        &self,
+        preds: &[crate::affine::Model; crate::affine_candidates::AFFINE_AMVP],
+        model: &crate::affine::Model,
+    ) -> (usize, [[i32; 2]; 3], f32) {
+        let mut best = (0, [[0; 2]; 3], f32::INFINITY);
+        for (index, pred) in preds.iter().enumerate() {
+            let mut mvd = [[0; 2]; 3];
+            for i in 0..model.points() {
+                mvd[i] = mvd_of(model.cp[i], pred.cp[i], Amvr::Quarter);
+                if i > 0 {
+                    mvd[i] = [mvd[i][0] - mvd[0][0], mvd[i][1] - mvd[0][1]];
+                }
+            }
+            let bits = mvd[..model.points()]
+                .iter()
+                .map(|&delta| self.mvd(delta))
+                .sum::<f32>()
+                + self.mvp[index];
             if bits < best.2 {
-                best = (amvr, index, bits);
+                best = (index, mvd, bits);
             }
         }
+        best
     }
-    best
-}
-
-/// The cheapest affine AMVP coding of quarter-sample `model` against the
-/// predictors `preds`: `mvp_l0_flag`, the coded MVDs (the later control
-/// points' relative to the first, §7.4.11.7) and their estimated bits.
-pub(crate) fn affine_amvp_coding(
-    c: &Contexts,
-    preds: &[crate::affine::Model; crate::affine_candidates::AFFINE_AMVP],
-    model: &crate::affine::Model,
-) -> (usize, [[i32; 2]; 3], f32) {
-    let mut best = (0, [[0; 2]; 3], f32::INFINITY);
-    for (index, pred) in preds.iter().enumerate() {
-        let mut mvd = [[0; 2]; 3];
-        for i in 0..model.points() {
-            mvd[i] = mvd_of(model.cp[i], pred.cp[i], Amvr::Quarter);
-            if i > 0 {
-                mvd[i] = [mvd[i][0] - mvd[0][0], mvd[i][1] - mvd[0][1]];
-            }
-        }
-        let bits = mvd[..model.points()]
-            .iter()
-            .map(|&delta| mvd_bits(c, delta))
-            .sum::<f32>()
-            + c.mvp.bits(index != 0);
-        if bits < best.2 {
-            best = (index, mvd, bits);
-        }
-    }
-    best
 }
 
 fn write_mvd(w: &mut impl Bins, c: &mut Contexts, delta: [i32; 2]) {
@@ -622,25 +676,53 @@ fn write_mvd(w: &mut impl Bins, c: &mut Contexts, delta: [i32; 2]) {
     }
 }
 
-/// MVD contexts plus order-one exponential-Golomb tails of `delta` (in
-/// steps), without changing state.
-pub(crate) fn mvd_bits(c: &Contexts, delta: [i32; 2]) -> f32 {
-    delta
-        .into_iter()
-        .map(|d| {
-            let a = d.unsigned_abs();
-            c.mvd[0].bits(a > 0)
-                + if a == 0 {
-                    0.
-                } else {
-                    c.mvd[1].bits(a > 1)
-                        + 1.
-                        + if a <= 1 {
-                            0.
-                        } else {
-                            (2 * ((((a - 2) >> 1) + 1).ilog2()) + 2) as f32
-                        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bits of one MVD component as its bins cost them one by one
+    /// (§7.3.10.10): the significance and greater-than-one bins, the sign,
+    /// and the order-one exponential-Golomb tail.
+    fn component_bits(c: &Contexts, d: i32) -> f32 {
+        let magnitude = d.unsigned_abs();
+        c.mvd[0].bits(magnitude > 0)
+            + match magnitude {
+                0 => 0.,
+                1 => c.mvd[1].bits(false) + 1.,
+                _ => {
+                    let prefix = (((magnitude - 2) >> 1) + 1).ilog2();
+                    c.mvd[1].bits(true) + 1. + (2 * prefix + 2) as f32
                 }
-        })
-        .sum()
+            }
+    }
+
+    #[test]
+    fn tabulated_mvd_prices_equal_the_bins_exactly() {
+        for qp in [20, 32, 45] {
+            let c = Contexts::new(qp, true);
+            let rates = AmvpRates::new(&c);
+            // Every small magnitude, and both sides of each longer length.
+            let magnitudes = (0..300).chain((8..18).flat_map(|n| [(1 << n) - 1, 1 << n]));
+            for d in magnitudes.flat_map(|m| [m, -m]) {
+                for delta in [[d, 0], [0, d], [d, 5], [-1, d]] {
+                    let expected: f32 = delta.map(|d| component_bits(&c, d)).iter().sum();
+                    assert_eq!(rates.mvd(delta).to_bits(), expected.to_bits(), "{delta:?}");
+                }
+            }
+            for amvr in Amvr::ALL {
+                let expected = amvr_bits(&c, amvr);
+                assert_eq!(rates.amvr[amvr as usize].to_bits(), expected.to_bits());
+            }
+        }
+    }
+
+    /// The bins of [`amvr_precision`], priced one by one.
+    fn amvr_bits(c: &Contexts, amvr: Amvr) -> f32 {
+        c.amvr_flag.bits(amvr != Amvr::Quarter)
+            + if amvr == Amvr::Quarter {
+                0.
+            } else {
+                c.amvr_not_half.bits(true) + c.amvr_four.bits(amvr == Amvr::FourSamples)
+            }
+    }
 }

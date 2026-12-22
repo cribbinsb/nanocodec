@@ -15,8 +15,6 @@ const SIXTEENTHS: f64 = 16.;
 /// Control points are coded in quarter samples (no affine AMVR): their
 /// sixteenth-sample values are multiples of this.
 const QUARTER: i32 = 4;
-/// Largest SATD block: the CU is measured in tiles of at most this side.
-const SATD_TILE: usize = 32;
 /// The Gauss-Newton fit samples every this many rows and columns.
 const FIT_STEP: usize = 2;
 /// The search predicts in blocks of this side (`Frame::predict_coarse`).
@@ -51,19 +49,31 @@ impl Frame<'_> {
     /// Luma SATD of `prediction` against the source CU.
     pub(crate) fn satd(&self, prediction: &[u8]) -> u32 {
         let (w, h) = (self.cu.width(), self.cu.height());
-        let (tw, th) = (w.min(SATD_TILE), h.min(SATD_TILE));
-        let size = BlockSize::new(tw, th).expect("CU tiles are kernel sizes");
+        self.view_satd(&PlaneView::new(prediction, w, w, h).expect("prediction covers the CU"))
+    }
+
+    /// Luma SATD of the whole-sample vector `mv`: its prediction is the
+    /// reference block itself, measured in place.
+    pub(crate) fn whole_sample_satd(&self, mv: Mv16) -> u32 {
+        let reference = self.reference.plane(PlaneIndex::Y);
+        let size = (self.cu.width(), self.cu.height());
+        crate::inter::with_whole_sample_block(
+            reference,
+            (self.cu.x, self.cu.y),
+            size,
+            mv,
+            |block| self.view_satd(block),
+        )
+    }
+
+    /// Luma SATD of `predicted`, the CU's size, against the source CU.
+    fn view_satd(&self, predicted: &PlaneView<'_>) -> u32 {
+        let cu = &self.cu;
+        let (w, h) = (cu.width(), cu.height());
+        let size = BlockSize::new(w, h).expect("CUs are kernel sizes");
         let source = self.source.plane(PlaneIndex::Y);
-        let mut total = 0;
-        for y in (0..h).step_by(th) {
-            for x in (0..w).step_by(tw) {
-                let original = source.block(self.cu.x + x, self.cu.y + y, tw, th);
-                let predicted = PlaneView::new(&prediction[y * w + x..], w, tw, th)
-                    .expect("prediction covers the CU");
-                total += self.dsp.satd(size, &original, &predicted);
-            }
-        }
-        total
+        self.dsp
+            .satd(size, &source.block(cu.x, cu.y, w, h), predicted)
     }
 
     /// The search's approximation of `model`'s luma prediction: on CUs at

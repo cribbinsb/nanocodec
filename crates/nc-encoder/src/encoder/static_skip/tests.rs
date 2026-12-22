@@ -181,10 +181,15 @@ fn fast_path_encoder_on(
     })
     .unwrap();
     encoder.frame_decision_params.refined_skip = 1.0;
+    let bound = encoder
+        .static_limits([1.0, 1.0])
+        .map_or(0, |limits| limits[0]);
     let rule = StaticRule::Refined {
         step: STEP,
         min_log2: 4,
-        clean_sad: 0,
+        clean_sad: hot_4x4_bound(bound),
+        unread_sad: bound,
+        low_zone: encoder.refined_dead_zones().map(|[luma, _]| luma),
     };
     let dsp = nc_dsp::Dsp::new();
     let mut source = SourceFetch::whole(Source::from_picture(source));

@@ -2,6 +2,7 @@
 //!
 //! Normative arithmetic checked against `VVenC` Quant
 //! (BSD-3-Clause-Clear; see `THIRD_PARTY.md`). Codec control is safe Rust; arithmetic uses shared DSP dispatch.
+use crate::{chroma_qp::ChromaQpTable, headers::MAX_QP};
 use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut, Source};
 use nc_dsp::{BlockSize, HevcForwardMode, HevcForwardStaging, VvcQuantizer, VvcTransformKind};
@@ -131,18 +132,41 @@ pub(crate) struct Quantizers {
     /// The planned step over the coded one: √`FramePlan::lambda_scale`, 1
     /// unless the picture is planned past QP 63.
     pub(crate) headroom_step: f32,
+    /// The luma QP's [`ChromaLambdaScales`] entry.
+    pub(crate) chroma_lambda_scale: f32,
+}
+
+/// (`step_C` / `step_Y`)² at every luma QP of a chroma QP table: the
+/// quantisers are assembled several times per CU, the powers once per
+/// encoder, or once per picture under a chroma policy that follows the
+/// error ratio. The squared step doubles every 3 QP (§8.7.3).
+#[derive(Debug)]
+pub(crate) struct ChromaLambdaScales([f32; MAX_QP as usize + 1]);
+
+impl ChromaLambdaScales {
+    /// The shares never exceed `cap` (`ChromaPolicy::lambda_share_cap`;
+    /// infinite without the policy).
+    pub(crate) fn new(chroma_qp: &ChromaQpTable, cap: f32) -> Self {
+        Self(std::array::from_fn(|luma| {
+            let chroma = chroma_qp.map(luma as u32);
+            2f32.det_powf((chroma as f32 - luma as f32) / 3.).min(cap)
+        }))
+    }
+
+    pub(crate) fn at(&self, luma_qp: u32) -> f32 {
+        self.0[luma_qp as usize]
+    }
 }
 
 impl Quantizers {
     /// λ for decisions that weigh chroma error against bits alone (chroma
     /// intra directions, chroma SAO): the luma `lambda` scaled by the chroma
     /// step's share, (`step_C` / `step_Y`)², as HM's chroma weight and the AV2
-    /// backend's `chroma_rd_by_step`. λ follows the squared step, which
-    /// doubles every 3 QP (§8.7.3); at the luma λ a finer chroma QP would buy
-    /// detail that chroma's own decisions then trade away for bits.
+    /// backend's `chroma_rd_by_step`. λ follows the squared step; at the luma
+    /// λ a finer chroma QP would buy detail that chroma's own decisions then
+    /// trade away for bits.
     pub(crate) fn chroma_lambda(&self, lambda: f32) -> f32 {
-        let [luma, chroma] = self.qp;
-        lambda * 2f32.det_powf((chroma as f32 - luma as f32) / 3.)
+        lambda * self.chroma_lambda_scale
     }
 
     /// The inter dead zones `[luma, chroma]`: the largest orthonormal-DCT
@@ -219,6 +243,7 @@ impl Quantizers {
             intra_luma: crate::mts::Selection::Dct2,
             decide_dependent: None,
             headroom_step: 1.,
+            chroma_lambda_scale: 1.,
         }
     }
 }
@@ -451,7 +476,26 @@ pub(crate) enum LevelSearch<'a> {
     Dependent(crate::dep_quant::DepQuant<'a>),
     /// The shared rate-aware trimming (`nc_encoder::trim_levels`, luma at
     /// its λ), then sign hiding: the trellis's cheap substitute.
-    RateTrim(&'a nc_encoder::RateTrim, f64),
+    RateTrim(&'a LevelTrim, f64),
+}
+
+/// The shared trimming rules with this codec's distortion scale.
+#[derive(Debug)]
+pub(crate) struct LevelTrim {
+    pub(crate) rules: nc_encoder::RateTrim,
+    /// The sample SSE of one squared quantisation step at each QP,
+    /// tabulated once per encoder: every trimmed block reads it.
+    step_sse: [f64; MAX_QP as usize + 1],
+}
+
+impl LevelTrim {
+    pub(crate) fn new(rules: nc_encoder::RateTrim) -> Self {
+        let unit = f64::from(crate::trellis::QSTEP_UNIT_QP);
+        Self {
+            rules,
+            step_sse: std::array::from_fn(|qp| 2f64.det_powf((qp as f64 - unit) / 3.0)),
+        }
+    }
 }
 
 /// [`quantize_rect`] into `scratch.levels`; false when every level is zero.
@@ -755,16 +799,21 @@ fn choose_levels(
             return false;
         };
         let positions = crate::scan::rect_positions(size.0, size.1);
-        let step_sse =
-            2f64.det_powf((f64::from(quant.qp) - f64::from(crate::trellis::QSTEP_UNIT_QP)) / 3.0);
-        let eob =
-            nc_encoder::trim_levels(trim, levels, positions, last + 1, lambda, |p, magnitude| {
+        let step_sse = trim.step_sse[quant.qp as usize];
+        let eob = nc_encoder::trim_levels(
+            &trim.rules,
+            levels,
+            positions,
+            last + 1,
+            lambda,
+            |p, magnitude| {
                 nc_encoder::level_removal_sse(
                     quantizer.magnitude_in_steps(coefficients[p]),
                     magnitude,
                     step_sse,
                 )
-            });
+            },
+        );
         if eob == 0 {
             return false;
         }

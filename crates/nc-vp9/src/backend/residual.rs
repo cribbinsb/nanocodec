@@ -228,22 +228,11 @@ impl Vp9Backend {
         let p = &self.params;
         let delta = p.chroma_delta_q
             + nc_encoder::error_gap_offset(
-                self.grids.chroma_error_ratio,
+                self.chroma_error_ratio,
                 p.chroma_delta_gap_slope,
                 p.chroma_delta_gap_pivot,
             );
         (delta.round() as i32).clamp(-CHROMA_DELTA_LIMIT, CHROMA_DELTA_LIMIT) as i8
-    }
-
-    /// Whether this frame's luma/chroma error ratio is measured: a chroma
-    /// control reads it and the engine counts the frame among those that
-    /// feed later frames (`PictureUse::feeds_later_frames`).
-    pub(super) fn measures_chroma_error_ratio(&self) -> bool {
-        self.picture_use.feeds_later_frames
-            && match self.chroma_policy {
-                Some(policy) => policy.reads_error_ratio(),
-                None => self.params.chroma_delta_gap_slope > 0.0,
-            }
     }
 
     /// SSE of the block's reconstruction and of its saved prediction
@@ -296,7 +285,7 @@ impl Vp9Backend {
                 policy.chroma_weight(
                     f64::from(luma.ac),
                     f64::from(chroma.ac),
-                    self.grids.chroma_error_ratio,
+                    self.chroma_error_ratio,
                 ) as f32
             }
             (_, None) => self.params.chroma_sse_weight,

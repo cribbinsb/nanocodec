@@ -69,7 +69,8 @@ use super::{Encoder, FrameInputs};
 use crate::backend::{BlockDecision, CodecBackend, PredictionMode, SkipPlanes};
 use crate::coded_blocks::{Carry, CarrySource, CodedBlock, Survival};
 use crate::decision::{
-    PRE_ANALYSIS_BLOCK_LOG2, chroma_maxima, is_static, leaf_extent, luma_verdict, refined_static,
+    PRE_ANALYSIS_BLOCK_LOG2, analysis_cells, chroma_maxima, is_static, leaf_extent, luma_verdict,
+    refined_static,
 };
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::noise_skip::camera_is_still;
@@ -86,24 +87,16 @@ use nc_common::{Picture, Source};
 const EARLY_SAD_SCALE: f32 = 1.0;
 
 /// The 4x4 luma SAD past which the refined fast path leaves a block to the
-/// ordinary offers, and up to which it accepts one: the early test's reject
-/// bound (`EARLY_REJECT_SCALE` times the codec's 4x4 bound `luma`), past
-/// which that test refuses a cell unread.
+/// ordinary offers: the early test's reject bound (`EARLY_REJECT_SCALE`
+/// times the codec's 4x4 bound `luma`), past which that test refuses a cell
+/// unread. Within the codec's own bound a block is accepted unread, between
+/// the two on its frequencies ([`Encoder::refined_skip`]).
 ///
 /// What is guaranteed: an accepted block is a true copy of the reference
 /// (`P_Skip` at zero), every 8x8 cell is refined at the coding's step, and
 /// no 4x4's residual SAD is over 3 bounds. What is not: that the ordinary
-/// coder would code nothing there. A 4x4 between 1 and 3 bounds can hold a
-/// coefficient the quantizer keeps (review, 2026-12-05: at H.264 QP 24,
-/// bound 20, a row [+25, 0, 0, -25] has SAD 50 and an (1, 1) coefficient
-/// that quantises to 2; a local contrast change can stay uncoded while the
-/// cell stays refined; `tests`, `a_refined_copy_leaves_no_4x4_over_three_
-/// bounds_and_may_leave_one_under`). Measured (fast loops, H.264 veryfast,
-/// 16 clips, instructions, against this): at 1 bound (chroma at 1) dJ
-/// +0.13 %, instructions +12.68 %, score +4.55 [+1.09, +8.08]; at 2 bounds
-/// +0.05 %, +4.70 %, +1.68 [+0.27, +3.26]: the tighter bounds cost clearly
-/// and gain nothing pooled. Follow-up: an exact check of the 4x4s between 1
-/// and 3 bounds by the codec's own quantiser (a `CodecBackend` hook).
+/// coder would code nothing there (review, 2026-12-05: a 4x4 between 1 and 3
+/// bounds can hold a coefficient the quantizer keeps).
 pub(super) fn hot_4x4_bound(luma: u32) -> u32 {
     (luma as f32 * EARLY_REJECT_SCALE) as u32
 }
@@ -710,11 +703,21 @@ impl<B: CodecBackend> Encoder<B> {
             if luma == Some(false) {
                 return declined;
             }
-            // Luma passes unread only within the codec's own 4x4 bound, the
-            // early test's accept gate; between it and the reject bound its
-            // frequencies decide, as in the early test.
-            let accepted = luma == Some(true)
-                && luma_verdict::<B>(&self.static_evidence, node, limits[0]) == Some(true);
+            // Luma passes unread within the codec's own 4x4 bound at the
+            // frame's quantizer, the early test's accept gate; between it and
+            // the reject bound its frequencies decide, as in the early test:
+            // with no sample read where the cells' SADs already hold every
+            // frequency within the dead zone (exact:
+            // `static_test::implied_low_sad`).
+            let accepted = luma == Some(true) && self.luma_unread(node, limits[0]);
+            debug_assert!(
+                !accepted
+                    || pictures.is_none_or(|(source, reference)| {
+                        self.luma_within(node, limits[0], source, reference)
+                            || self.low_frequencies_pass(node, source, reference)
+                    }),
+                "an unread luma is within the codec's bound or its frequencies within the zone"
+            );
             SampleTests {
                 luma: luma.is_none(),
                 luma_frequencies: !accepted,
@@ -755,8 +758,18 @@ impl<B: CodecBackend> Encoder<B> {
         // against 1,993 without the path, the old edge left at 22.1 levels
         // of contrast against 3.1). Without the early test's dead zones
         // (`decision.early_skip` 0) the block goes to the decision.
-        let frequencies = || {
-            let dead_zones = self.refined_dead_zones()?;
+        if within && (!left.luma_frequencies || self.low_frequencies_pass(node, source, reference))
+        {
+            self.refined_accept()
+        } else {
+            declined
+        }
+    }
+
+    /// Whether the luma frequencies of `node`'s zero-vector residual are
+    /// within the early test's dead zones ([`Self::refined_dead_zones`]).
+    fn low_frequencies_pass(&self, node: &Block, source: &Source<'_>, reference: &Picture) -> bool {
+        self.refined_dead_zones().is_some_and(|dead_zones| {
             static_test::frequencies_within(
                 &self.dsp,
                 node,
@@ -765,20 +778,40 @@ impl<B: CodecBackend> Encoder<B> {
                 Displacement::ZERO,
                 SkipPlanes::Luma,
                 dead_zones,
-            )
-        };
-        if within && (!left.luma_frequencies || frequencies() == Some(true)) {
-            self.refined_accept()
-        } else {
-            declined
-        }
+            ) == Some(true)
+        })
+    }
+
+    /// Whether every 4x4 luma SAD of `node`'s zero-vector residual is within
+    /// `bound`, from the samples (a debug check of [`Self::luma_unread`]).
+    fn luma_within(
+        &self,
+        node: &Block,
+        bound: u32,
+        source: &Source<'_>,
+        reference: &Picture,
+    ) -> bool {
+        let limits = [bound, u32::MAX, u32::MAX];
+        let at = Displacement::ZERO;
+        static_test::within_limits(&self.dsp, node, source, reference, at, limits) == Some(true)
+    }
+
+    /// Whether the evidence alone accepts the luma of refined candidate
+    /// `node`: every 4x4 SAD within the codec's own bound `bound`, or cell
+    /// SADs that hold its frequencies within the early test's dead zones
+    /// (`StaticEvidence::luma_unread`).
+    fn luma_unread(&self, node: &Block, bound: u32) -> bool {
+        let dead_zone = self.refined_dead_zones().map(|[luma, _]| luma);
+        let (first, extent) = analysis_cells::<B>(node);
+        self.static_evidence
+            .luma_unread(first, extent, (bound, dead_zone))
     }
 
     /// The early test's frequency dead zones (`decision.early_skip` of the
     /// codec's dead zones, `[luma, chroma]`) for the refined fast path's
     /// luma between the codec's bound and the reject bound; `None` where the
     /// preset sets no early threshold or the codec reports no dead zones.
-    fn refined_dead_zones(&self) -> Option<[f32; 2]> {
+    pub(super) fn refined_dead_zones(&self) -> Option<[f32; 2]> {
         let threshold = self.frame_decision_params.early_skip;
         let zones = self.backend.dead_zones()?;
         (threshold > 0.).then(|| zones.map(|zone| threshold * zone))

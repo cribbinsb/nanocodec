@@ -29,12 +29,16 @@ const PPS_FLAGS_AFTER_LISTS: usize = 4;
 /// PPS and SPS ids and the mixed-NAL flag before the coded size.
 const PPS_PREFIX_BITS: usize = 11;
 
-/// The chroma-tool-offsets, deblocking control, override and disabled flags
-/// between `pps_cu_qp_delta_enabled_flag` and the deblocking offsets.
-const PPS_FLAGS_BEFORE_DEBLOCK_OFFSETS: usize = 4;
+/// Our PPS's chroma tool offsets after their presence flag: two zero ue/se
+/// offsets of one bit each and three flags.
+const PPS_CHROMA_TOOL_OFFSET_BITS: usize = 5;
 
-/// The settings of one of our own PPSs ([`headers::pps`]): the two fields
-/// that vary (block QP and the deblocking offsets) are read, and the PPS
+/// The deblocking control, override and disabled flags before the deblocking
+/// offsets.
+const PPS_FLAGS_BEFORE_DEBLOCK_OFFSETS: usize = 3;
+
+/// The settings of one of our own PPSs ([`headers::pps`]): the fields that
+/// vary (block QP, slice chroma offsets and the deblocking offsets) are read, and the PPS
 /// must be exactly the one our encoder writes with them.
 pub(super) fn parse_own_pps(
     bytes: &[u8],
@@ -51,13 +55,21 @@ pub(super) fn parse_own_pps(
     r.skip_bits(PPS_FLAGS_AFTER_LISTS)?;
     r.read_se()?; // pps_init_qp_minus26
     let block_qp = r.read_bit()?;
+    let slice_chroma_offsets = r.read_bit()?;
+    if slice_chroma_offsets {
+        r.skip_bits(PPS_CHROMA_TOOL_OFFSET_BITS)?;
+    }
     r.skip_bits(PPS_FLAGS_BEFORE_DEBLOCK_OFFSETS)?;
     let mut offset = || -> Result<i8> { i8::try_from(r.read_se()?).map_err(|_| UNSUPPORTED) };
     let deblock = crate::filter::Offsets {
         beta_div2: offset()?,
         tc_div2: offset()?,
     };
-    let tools = headers::PpsTools { block_qp, deblock };
+    let tools = headers::PpsTools {
+        block_qp,
+        deblock,
+        slice_chroma_offsets,
+    };
     if bytes == headers::pps(geometry, tools) {
         Ok(tools)
     } else {
@@ -222,6 +234,9 @@ pub(super) fn poc_lsb(poc: u32, bits: u32) -> u16 {
 pub(super) struct OwnSliceHeader<'b> {
     pub(super) poc: u16,
     pub(super) qp: u32,
+    /// `sh_cb_qp_offset` and `sh_cr_qp_offset` (ours are equal; 0 without
+    /// them in the PPS).
+    pub(super) chroma_qp_offset: i8,
     /// `None` without ALF in the SPS.
     pub(super) alf: Option<headers::SliceAlf>,
     /// The luma ALF APS bank the slice names, if any.
@@ -255,7 +270,7 @@ impl OwnPicture {
 /// slice data after it.
 pub(super) fn parse_slice_header<'a, 'b>(
     bytes: &'a [u8],
-    (tools, block_qp): (headers::Tools, bool),
+    (tools, pps): (headers::Tools, headers::PpsTools),
     inter_frame: bool,
     alf_banks: &'b [Option<Box<crate::alf_aps::SignalledFilters>>; ALF_APS_IDS],
 ) -> Result<(OwnSliceHeader<'b>, &'a [u8])> {
@@ -274,7 +289,7 @@ pub(super) fn parse_slice_header<'a, 'b>(
             recovery_poc_cnt: r.read_ue()?,
         },
     };
-    if block_qp {
+    if pps.block_qp {
         // ph_cu_qp_delta_subdiv_intra_slice (and _inter_slice), ue(v) 0:
         // one bit each, validated by the canonical header below.
         r.skip_bits(1 + usize::from(inter_frame))?;
@@ -307,9 +322,23 @@ pub(super) fn parse_slice_header<'a, 'b>(
         return Err(DecodeError::Malformed("VVC QP"));
     }
     let qp = qp as u32;
+    let chroma_offset = if pps.slice_chroma_offsets {
+        let offset = i8::try_from(r.read_se()?)
+            .ok()
+            .filter(|offset| headers::CHROMA_QP_OFFSET_RANGE.contains(offset))
+            .ok_or(DecodeError::Malformed("VVC slice chroma QP offset"))?;
+        r.read_se()?; // sh_cr_qp_offset, validated by the canonical header
+        Some(offset)
+    } else {
+        None
+    };
     r.skip_bits(3)?; // SAO luma/chroma and sign hiding flags, validated by canonical header
     r.trailing_bits()?;
-    let prefix = headers::slice_layered(qp, kind, poc, alf, block_qp, temporal_mvp, &references);
+    let slice_qp = headers::SliceQp {
+        block_qp: pps.block_qp,
+        chroma_offset,
+    };
+    let prefix = headers::slice_layered(qp, kind, poc, alf, slice_qp, temporal_mvp, &references);
     if !bytes.starts_with(&prefix) {
         return Err(DecodeError::Unsupported("VVC slice header"));
     }
@@ -317,6 +346,7 @@ pub(super) fn parse_slice_header<'a, 'b>(
         OwnSliceHeader {
             poc,
             qp,
+            chroma_qp_offset: chroma_offset.unwrap_or(0),
             alf,
             bank,
             temporal_mvp,

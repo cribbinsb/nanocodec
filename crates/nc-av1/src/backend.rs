@@ -312,6 +312,9 @@ pub struct Av1Backend {
     /// The engine chroma policy (`chroma.policy`, 2 by default): the chroma
     /// step ratio and its error-gap shift; `None` codes chroma at luma's qindex.
     chroma_policy: Option<nc_encoder::chroma_policy::ChromaPolicy>,
+    /// The layer's last kept picture's luma/chroma error ratio
+    /// (`FrameContext::chroma_error_ratio`), which the policy reads.
+    chroma_error_ratio: Option<f64>,
     kind: FrameKind,
     current: Option<CurrentBlock>,
     writer: SymbolWriter,
@@ -962,14 +965,6 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     ("layers.propagation_flat", 1.0),
     ("layers.propagation_grid", 3.0),
     ("layers.propagation_prekey", 1.0),
-    // The engine chroma policy (`nc_encoder::chroma_policy`, 2: chroma's step
-    // 2^`chroma.octaves` times luma's at every rate, moved by the previous
-    // frame's luma/chroma error gap) in place of AV1's own -32 qindex offset,
-    // its noise fade and its key-frame rescaling, which it retires. Adoption
-    // screen, --unify, stage 1 (draw 2026-12-01, 16 clips, both chips): veryfast
-    // score -0.58 (upper bound +0.22), medium -1.20 (-0.44), slower -1.12
-    // (-0.35), each chip's mean below 0 (docs/analysis/chroma-octaves-2026-12-01.md).
-    ("chroma.policy", 2.0),
     // Switchable interpolation filters, regular or sharp per block (`backend/interp_filter.rs`,
     // the engine's shared filter search), its gate at 0.25 (an AV1 value: VP9 keeps the exact
     // shared default 1, unscreened at 0.25). Adoption screens (draw 2026-12-01, both chips):

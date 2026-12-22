@@ -68,13 +68,16 @@ TIMING_CASES=(
 # since the learned size model (2026-12-10): at 8 kbps it codes every inter
 # as a held near-repeat of 15-22 bytes, under the 33-byte drain, so nothing
 # needs dropping; at 4 kbps the flat case drops 2 of 24.
+# HEVC likewise since chroma.policy 2 (2026-12-22): at 8 kbps its queue falls
+# by about 130 bits a frame at the maximum quantizer, so nothing needs
+# dropping; at 4 kbps it drops 6-14 of 24.
 DROP_CASES=(
   "--bitrate KBPS --frame-drop"
   "--bitrate KBPS --peak-bitrate KBPS --frame-drop"
   "--bitrate KBPS --peak-bitrate KBPS --frame-drop --temporal-layers 2"
   "--bitrate KBPS --peak-bitrate KBPS --frame-drop --temporal-layers 3"
 )
-declare -A DROP_KBPS=([av2]=4 [vvc]=4)
+declare -A DROP_KBPS=([av2]=4 [vvc]=4 [hevc]=4)
 
 # Scene cuts: the source cuts to different content at CUT_AT. Without a
 # request the cut is coded as an inter frame (the scene-cut detector is

@@ -322,11 +322,17 @@ pub struct H264Backend {
     /// Quantisers of every QP used so far at `chroma_offset` (the tuning
     /// never changes).
     quantizer_cache: Vec<Option<MbQuantizers>>,
-    /// The engine chroma policy's offsets (`chroma.policy` 1), one PPS
+    /// The engine chroma policy and its offsets (`chroma.policy`), one PPS
     /// each; `None` keeps the single PPS of `h264.chroma_qp_offset`.
     chroma_offsets: Option<ChromaOffsets>,
     /// The current picture's `chroma_qp_index_offset`.
     chroma_offset: i8,
+    /// The last kept picture's luma/chroma error ratio, which moves the
+    /// policy's offset and chroma weight.
+    chroma_error_ratio: Option<f64>,
+    /// The current picture's largest chroma λ share
+    /// (`ChromaPolicy::lambda_share_cap`; infinite without the policy).
+    chroma_lambda_cap: f32,
     /// `QP_Y` prediction of the current slice (`mbqp.rs`).
     qp_tracker: QpTracker,
     /// State of every coded macroblock of the current picture.
@@ -772,17 +778,29 @@ const DEFAULT_PARAMS: &[(&str, f32)] = &[
     // The shared static test at H.264's own bounds (its static skip since the
     // first presets; the other codecs' bounds are not yet fitted and screened).
     ("decision.static_skip", 1.0),
-    // The skip test before the plan (`decision.early_skip`, `encoder/static_skip.rs` "The
-    // early test"), as HEVC fast and faster: a macroblock whose skip candidate leaves low
-    // frequencies within one dead zone is coded as `P_Skip` before any search. c8i screen
+    // The refined static path's frequency threshold, in dead zones (`decision.refined_skip`
+    // below replaces the early skip test this set). Codec reason: only H.264 runs that path
+    // (its coded neighbours, `CodecBackend::CODED_COPIES`); elsewhere the value switches the
+    // early test. As that test, against none: c8i screen
     // 2026-12-04 (63 clips, k 0.218, base 91960d8a7): dJ +0.08 %, dCPU -3.90 %, score -0.77
     // [-1.30, -0.32], IMPROVES THE FRONT. Worst clips dJ / dCPU: portrait crowd +3.58 / -6.6,
     // volleyball +3.32 / -9.3; static CCTV saves 20-28 % (meva school, hospital, chad).
     // Slow inherits it: c8i screen 2026-12-04 (63 clips, k 0.093): dJ +0.20 %, dCPU -6.02 %,
     // score -0.36 [-0.69, -0.08], IMPROVES (worst: volleyball +3.65 / -14.4, portrait crowd
     // +3.56 / -8.6). Veryfast, faster and fast take it with medium's rate and zero-bound
-    // values (their presets); slower pins 0 (its fast loop: score +0.13).
+    // values (their presets).
     ("decision.early_skip", 1.0),
+    // The refined static path in place of the early skip test at every rung: a macroblock is
+    // skipped where every 8x8 cell is as close to the reconstruction as this quantizer leaves
+    // it. The early test skipped blocks the full decision still improves: it left a faint
+    // moving edge behind (`nc-cli refined_fast_path`) and delayed a call's background after
+    // its key. Codec reason: the path reads each block's coded neighbours, which only H.264
+    // answers (`CodecBackend::CODED_COPIES`).
+    // Measured: local screens 2026-12-22 (expected score against the early test, 90 % range):
+    // veryfast -0.35 [-0.60, -0.10] (63 clips), medium -0.02 [-0.23, +0.19] (128, dev-A and
+    // dev-B), slow -0.05 [-0.39, +0.29] (64); slower, which had no early test, +0.03 [-0.11,
+    // +0.17] (64). Faster and fast were not screened on this rule (docs/handoff/static-fast-path.md).
+    ("decision.refined_skip", 1.0),
     // The flat-default scaling lists (replayed 2026-11-29 through the timed front gate on the
     // 11-23 baseline d59c940fb, docs/analysis/remediation-2026-11-28.md "H.264 replay chain"),
     // score c8i / c8g at medium -1.51 / -1.83; slower and veryfast pin them off. The first

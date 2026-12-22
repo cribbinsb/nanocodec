@@ -1,5 +1,99 @@
 # Changelog
 
+## 0.14.0 (2026-12-22)
+
+Builds published on crates.io carry source only; no PGO. The command-line tool and C API attached
+to the GitHub release (x86_64 and aarch64) are PGO builds.
+
+### Results
+
+- Figures below are from our development checks (J = PSNR-YUV, VMAF v1 and MS-SSIM in equal
+  thirds, CBR benchmark conditions), against the build before the change at the same preset;
+  negative is better. They are not the benchmark pages' results.
+- **Measured against 0.13.0** by the benchmark procedure on 30 held-out clips, on AWS x86 and
+  Graviton, all presets of a codec averaged (the history page): encoding takes 1.3 to 2.0 % less
+  CPU over all codecs. At equal quality, bits change by -1.4 % for H.264, about -0.2 % for VVC, VP9, AV1
+  and AV2 and +0.3 % for HEVC with one key frame in 600; with a key every 150
+  frames by -0.2 % for H.264, -0.1 % for AV1, 0.0 % for AV2, +0.1 % for VP9 and VVC and
+  **+0.7 % for HEVC** (medium +1.4 %, slower +1.6 %). HEVC's and VVC's PSNR-YUV improves and their
+  MS-SSIM gets worse, by about 2 to 3 %.
+- 0.13.1 was 0.13.0 with fixes only, so this is the first release with the engine changes made
+  after 0.13.0's code (2026-12-11).
+
+### Encoders
+
+- **One chroma policy for H.264, HEVC, VVC and AV1:** the chroma step follows luma's and the last
+  picture's luma/chroma error ratio, measured in the shared engine (`chroma.policy` 2, AV1's since
+  0.11.0, now the default). Streams change at every preset of H.264, HEVC and VVC:
+  J -1.5 to -2.3 % at the nine presets screened, CPU within about 1 %. Known costs: HEVC veryslow
+  trades luma (PSNR-Y +1.5 %) for chroma; chroma itself is worse on most AOM-CTC clips, where luma
+  gains; a colour-only change on still luma is followed up to about 4 levels behind in H.264
+  (before: under 3). VP9 and AV2 keep their own chroma settings.
+- **H.264: one static path at every preset** (`decision.refined_skip`) in place of the early skip
+  test. That test left a faint edge moving over a still background behind at 24 of 65 preset and
+  quantizer points from veryfast to slow; the new path does at 2. J -0.1 to -0.6 % from veryfast to slow
+  for +0.4 to +2.4 % CPU; slower, which had no early test, takes 1.3 % less CPU for J +0.2 % and
+  leaves the edge at two quantizers.
+- **AV2:** flexible motion-vector resolution at every preset, the intra edge filter from medium to
+  slower, intra bi-prediction at slower. Held-out clips: J -1.1 % at medium for the first, then
+  -0.3 % (medium) and -0.7 % (slower) for the rest.
+- **The temporal reuse term is off in every codec and preset** (`persist.reuse`,
+  `persist.reuse_keys`, `persist.reuse_level_price` 0): it did not price what it spent. 1.9 to
+  4.3 % fewer instructions at faster and fast, J -0.4 to +0.5 %.
+- **Rate control:** when the encoder changes between flat and layered frame structures, the
+  quality level is carried over at an unchanged spend. Before, the eight frames after a switch
+  took from 0.45 to 1.5 times the bits they should have.
+- **VVC:** cheaper motion-vector pricing, streams unchanged by it: 2 to 6 % fewer instructions at
+  faster and medium.
+
+### Fixes
+
+- **Streams no longer depend on the machine:** the encoder's transcendental functions come from one
+  portable implementation instead of the platform's maths library, whose last bit differs between
+  systems and could change a decision.
+- **HEVC and VP9:** the final intra decision no longer reads samples left in the picture by an
+  earlier coding of the same block.
+- **AV1:** a stream with `--intra-refresh` recovers from a lost frame (decoders stopped at the next
+  one); a frame larger than one tile is refused when the encoder is created.
+- **AV2:** recovery from a long-term reference that is the key frame is decodable; no delta-q syntax
+  on frames without block offsets.
+- **VVC:** intra refresh never predicts from samples not yet refreshed; block quantizers are coded in
+  layered streams too.
+- **Spatial layers** use the preset's psychovisual, light-superblock and filter settings, as
+  single-layer frames do.
+- **Per-frame parameters** (`key.`, `nonbase.`): a value that belongs to the whole stream is refused
+  when the encoder is created. Before, some wrote streams no decoder accepts.
+- **RTP receiver:** a sender that restarts at a lower sequence number is followed at once (its
+  packets were dropped as late until it caught up), and what one unfinished unit may hold is
+  bounded (16,384 packets, 64 MiB).
+- **C API:** after a panic an encoder or decoder returns `NC_ERROR_INTERNAL` from every later call,
+  instead of running on half-updated state. No ABI change.
+- **Command-line decoder:** a picture may be preceded by every parameter set H.264 can name (288);
+  more than 16 was refused. H.264 keys now carry one picture parameter set per chroma offset,
+  about 18.
+- **AV2 decoder:** four- and eight-sample motion-vector precisions in streams like our own.
+
+### Configuration
+
+- **Removed: `analysis.predict_audit`** (off in every preset): setting it is now an unknown
+  parameter. Also removed, none of them set differently by any preset: the rate controllers 1, 2
+  and 5 of `rate.controller`, `rate.base_mc_aq_qp`, `rate.key_aq_qp`, `rate.recode_replay`, `rate.key_hold_still`, `rate.key_repay_still_from`,
+  `rate.key_level_mean`, `rate.key_level_finer`, `hold.refine_after_cadence`,
+  `layers.propagation_gate`, `decision.nonbase_disposable_only` and
+  `vvc.trellis_key_lambda_scale` (use `quant.trellis_key_lambda_scale`).
+- `rate.aq_strength` acts at a fixed quantizer only; under rate control it has no effect.
+- Settings that would have no effect for the codec or rate mode are refused when the encoder is
+  created, instead of being ignored.
+- With `chroma.policy` 2 the per-codec chroma offsets of H.264, HEVC and VVC
+  (`h264.chroma_qp_offset` and its HEVC and VVC counterparts) have no effect; set
+  `chroma.policy` 0 to use them.
+
+### Known issue
+
+- **VVC with an explicit adaptive two-layer structure (L2, adaptive):** the temporal-layers
+  conformance case `L2-200x120-40-key300-adaptive` decodes 21 frames where 40 are expected
+  (`tools/ci/vvc_temporal_layers.py`). Present since 0.7.0; the shipped presets do not use it.
+
 ## 0.13.1 (2026-12-17)
 
 0.13.0 with fixes only. Encoded streams are unchanged unless `--frame-drop` is on.

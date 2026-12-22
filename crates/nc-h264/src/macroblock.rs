@@ -456,6 +456,9 @@ pub struct MbQuantizers {
     chroma: [H264Quantizer; 2],
     elimination: Elimination,
     inter_zero_limits: [u32; 3],
+    /// See [`Self::inter_dead_zones`]: derived once a quantizer, read per
+    /// block by the static tests.
+    inter_dead_zones: [f32; 2],
     /// Smallest level kept, intra and inter: 1 normally, more past QP 51
     /// ([`MbQuantizers::with_planned_step`]).
     planned_min_level: [i32; 2],
@@ -466,11 +469,7 @@ impl MbQuantizers {
     /// units (`CodecBackend::dead_zones`): the largest 4x4 block sum that
     /// quantises to zero, over the block's side.
     pub fn inter_dead_zones(&self) -> [f32; 2] {
-        const SIDE: f32 = 4.0;
-        [
-            self.luma[1].zero_dc_threshold_4x4() as f32 / SIDE,
-            self.chroma[1].zero_dc_threshold_4x4() as f32 / SIDE,
-        ]
+        self.inter_dead_zones
     }
 
     /// The inter zero-residual SAD bounds `[luma 4x4, chroma 4x4, chroma
@@ -491,6 +490,8 @@ impl MbQuantizers {
         chroma_offset: i8,
         scaling_lists: bool,
     ) -> Self {
+        // A 4x4 block's side: its DC is the orthonormal transform's times it.
+        const SIDE: f32 = 4.0;
         let qpc = chroma_qp(qp, chroma_offset);
         let (intra_scale, inter_scale) = if scaling_lists {
             (H264Scaling::PsyIntra, H264Scaling::PsyInter)
@@ -499,6 +500,8 @@ impl MbQuantizers {
         };
         let luma_inter = H264Quantizer::with_scaling(qp, inter_rounding_divisor, inter_scale);
         let chroma_inter = H264Quantizer::with_scaling(qpc, inter_rounding_divisor, inter_scale);
+        let inter_dead_zones =
+            [&luma_inter, &chroma_inter].map(|q| q.zero_dc_threshold_4x4() as f32 / SIDE);
         let inter_zero_limits = [
             (luma_inter.zero_sad_threshold_4x4() as f32 * luma_zero_scale) as u32,
             (chroma_inter.zero_sad_threshold_4x4() as f32 * chroma_zero_scale) as u32,
@@ -515,6 +518,7 @@ impl MbQuantizers {
             ],
             elimination,
             inter_zero_limits,
+            inter_dead_zones,
             planned_min_level: [NO_DEAD_ZONE; 2],
         }
     }

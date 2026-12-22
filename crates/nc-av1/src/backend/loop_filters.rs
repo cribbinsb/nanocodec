@@ -173,24 +173,14 @@ impl Av1Backend {
             && !self.cdef_needs_frame_search()
     }
 
-    /// Whether this frame's luma/chroma error ratio is measured on its
-    /// filtered picture, for the chroma controls of the frames after it:
-    /// a control reads the ratio and the engine counts this frame among
-    /// those that feed later frames (`PictureUse::feeds_later_frames`).
-    fn measures_chroma_error_ratio(&self) -> bool {
-        self.picture_use.feeds_later_frames
-            && self.chroma_policy.is_some_and(|p| p.reads_error_ratio())
-    }
-
     /// Whether nothing reads this frame's filtered picture: the engine
     /// reads none of it (`PictureUse::read`) and no frame-end stage of the
-    /// backend measures it (loop restoration, superres, the chroma error
-    /// ratio, the film-grain plan).
+    /// backend measures it (loop restoration, superres, the film-grain
+    /// plan).
     fn filtered_picture_unread(&self) -> bool {
         !self.picture_use.read
             && !self.restoration.frame
             && self.superres.is_none()
-            && !self.measures_chroma_error_ratio()
             && self.grain.is_none()
     }
 
@@ -288,10 +278,6 @@ impl Av1Backend {
         // (§7.11.3.3), not to the 8x8-aligned area coded beyond it.
         if (recon.width(), recon.height()) != size {
             recon.replicate_beyond(size.0, size.1);
-        }
-        if self.measures_chroma_error_ratio() {
-            self.grids.frame_chroma_error_ratio =
-                nc_encoder::plane_error_ratio(&self.dsp, source, recon);
         }
         let key = self.kind == FrameKind::Key;
         let reusable = !key && !self.past_independent();

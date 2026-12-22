@@ -276,7 +276,7 @@ pub struct PictureUse {
     pub read: bool,
     /// Later frames read the statistics a backend measures on this frame's
     /// finished picture for them (the luma/chroma error ratio behind the
-    /// chroma step and weight, `plane_error_ratio`). `false` on a frame no
+    /// chroma step and weight, `FrameContext::chroma_error_ratio`). `false` on a frame no
     /// later frame references: the next frame keeps the last kept frame's statistics (the rule
     /// since 2026-12-09: AV1 veryfast screen 2026-12-03, score -1.12). It follows from
     /// the frame's references alone, never from who reads the
@@ -1408,6 +1408,12 @@ pub trait CodecBackend {
     /// measurement is a reader of the picture, so it comes before the rule
     /// above.
     fn set_picture_use(&mut self, picture: PictureUse) -> FilterWork;
+
+    /// Whether the backend's chroma controls read the last kept picture's
+    /// luma/chroma error ratio ([`crate::FrameContext::chroma_error_ratio`]):
+    /// the engine then measures it on every frame later frames reference, as
+    /// its filtered lines settle (`row_filter.rs`). `false` costs nothing.
+    fn reads_chroma_error_ratio(&self) -> bool;
 
     /// In-loop filtering, in place, of the finished picture by a backend
     /// without a [`CodecBackend::row_filter`], after the last block and

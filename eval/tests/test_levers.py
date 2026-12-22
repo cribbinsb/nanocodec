@@ -48,3 +48,18 @@ def test_ideas_live_beside_rows_and_revisions_carry_fields_over(tmp_path, monkey
     assert "inter-rounding-100" in capsys.readouterr().out
     levers.main(["ideas", "search", "tpl", "--outcome", "adopted"])
     assert "inter-rounding-100" not in capsys.readouterr().out
+
+
+def test_sync_copies_ideas_and_leaves_measurements_in_the_spool(tmp_path, monkeypatch):
+    from nceval import levers_ideas
+    spool, ledger = tmp_path / "spool.jsonl", tmp_path / "ledger.jsonl"
+    monkeypatch.setenv(levers.SPOOL_ENV, str(spool))
+    monkeypatch.setattr(levers, "LEDGER", ledger)
+    levers.append([adopt_row()], spool)
+    levers.main(["ideas", "add", "--name", "Inter rounding 100", "--what", "causal TPL try",
+                 "--outcome", "held", "--codec", "hevc"])
+    levers.main(["sync"])
+    levers.main(["sync"])  # a second run adds nothing
+    assert levers.read_rows(ledger) == []
+    assert len(levers_ideas.read_ideas(ledger)) == 1
+    assert len(levers.read_rows(spool)) == 1

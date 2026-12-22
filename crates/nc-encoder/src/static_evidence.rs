@@ -37,6 +37,7 @@
 //! One map per encoder, cleared as each coding of a frame begins.
 
 use crate::decision::PRE_ANALYSIS_BLOCK_LOG2;
+use crate::static_test::implied_low_sad;
 use nc_analysis::MotionAnalysis;
 use nc_analysis::RefinedRow;
 use nc_analysis::chroma_cells::ChromaCells;
@@ -61,8 +62,9 @@ pub(crate) struct CellSamples<'a, 's> {
 /// one array per cell row of a unit (at most two: a 16x16 unit).
 #[derive(Debug, Default)]
 struct CellMeasures {
-    /// The kernel's SADs (pre-analysis stored the same; not read).
-    sads: Vec<u16>,
+    /// Each cell's zero-vector SAD (the chroma pass writes over the first
+    /// row's once the luma's are read).
+    sads: [Vec<u16>; 2],
     /// Each cell's largest 4x4 zero-vector SAD.
     quad_max: [Vec<u16>; 2],
     /// Each reference cell's sample sum (where a drift bound reads it).
@@ -72,8 +74,8 @@ struct CellMeasures {
 impl CellMeasures {
     /// Room for a cell row of `cols` cells.
     fn resize(&mut self, cols: usize) {
-        self.sads.resize(cols, 0);
         for row in 0..2 {
+            self.sads[row].resize(cols, 0);
             self.quad_max[row].resize(cols, 0);
             self.ref_sums[row].resize(cols, 0);
         }
@@ -107,6 +109,14 @@ pub(crate) enum StaticRule {
         /// whose every 4x4 SAD is within it is luma-clean
         /// ([`StaticEvidence::luma_verdict`]).
         clean_sad: u32,
+        /// The codec's own 4x4 luma SAD bound at the frame's quantizer: a
+        /// unit whose every 4x4 SAD is within it is accepted unread
+        /// ([`StaticEvidence::luma_unread`]).
+        unread_sad: u32,
+        /// The early test's luma dead zone (`None`: no early test): a unit
+        /// whose every cell SAD alone holds its low frequencies within it
+        /// (`static_test::implied_low_sad`) is accepted unread too.
+        low_zone: Option<f32>,
     },
 }
 
@@ -132,6 +142,16 @@ pub(crate) struct StaticEvidence {
     clean: BitRows,
     /// The 4x4 luma SAD bound `clean` was tested at.
     clean_sad: u32,
+    /// Per unit, one bit, of the eligible units: its luma needs no sample
+    /// read: no 4x4 SAD of it over `unread_sad`, or no cell SAD over
+    /// `low_sad`.
+    unread: BitRows,
+    /// The 4x4 luma SAD bound `unread` was tested at.
+    unread_sad: u32,
+    /// The luma dead zone `unread` was tested at and its cell SAD bound
+    /// (none: the 4x4 bound alone).
+    low_zone: Option<f32>,
+    low_sad: Option<u32>,
     /// The candidates' measured cells, scratch for one unit row.
     measures: CellMeasures,
     /// Per unit, one bit: its chroma cells' largest 4x4 SADs measured
@@ -172,6 +192,8 @@ impl StaticEvidence {
             step,
             min_log2,
             clean_sad,
+            unread_sad,
+            low_zone,
         } = rule
         else {
             return;
@@ -194,11 +216,15 @@ impl StaticEvidence {
         let zero_words = zero_size.0.div_ceil(WORD_BITS);
         self.eligible.reset(self.unit_cols, unit_rows);
         self.clean.reset(self.unit_cols, unit_rows);
+        self.unread.reset(self.unit_cols, unit_rows);
         self.chroma_measured.reset(self.unit_cols, unit_rows);
         for maxima in &mut self.chroma_max {
             maxima.resize(self.unit_cols * unit_rows, 0);
         }
         self.clean_sad = clean_sad;
+        self.unread_sad = unread_sad;
+        self.low_zone = low_zone;
+        self.low_sad = low_zone.map(implied_low_sad);
         let limit = field.refined_limit_at(step);
         // The SAD and luma terms first, on what pre-analysis stored; the
         // drift and hot-4x4 terms only for the units that pass them
@@ -299,7 +325,7 @@ impl StaticEvidence {
                 let cells = first..first + (len << self.unit_shift);
                 for r in 0..side {
                     let sums = rows.is_some().then(|| &mut ref_sums[r][..]);
-                    let out = (&mut sads[..], &mut quad_max[r][..], sums);
+                    let out = (&mut sads[r][..], &mut quad_max[r][..], sums);
                     measure_cells(dsp, (&luma, reference_luma), (row + r, cells.clone()), out);
                 }
             }
@@ -311,9 +337,14 @@ impl StaticEvidence {
             if eligible == 0 {
                 continue;
             }
-            let (eligible, clean) = self.measured_units(word, eligible, rows);
+            let (eligible, clean, unread) = if side == 1 {
+                self.measured_units::<1>(word, eligible, rows)
+            } else {
+                self.measured_units::<2>(word, eligible, rows)
+            };
             self.eligible.words[index] = eligible;
-            self.clean.words[unit_row * self.clean.words_per_row + word] = clean;
+            self.clean.words[index] = clean;
+            self.unread.words[index] = unread;
             any |= eligible != 0;
         }
         if any && let Some(cells) = chroma.filter(|_| self.unit_shift == ZERO_SHIFT) {
@@ -352,7 +383,7 @@ impl StaticEvidence {
                         continue;
                     }
                     let out = (
-                        &mut self.measures.sads[..],
+                        &mut self.measures.sads[0][..],
                         &mut maxima[units.clone()],
                         None,
                     );
@@ -368,40 +399,49 @@ impl StaticEvidence {
     /// measured ([`Self::measure_row`]): those whose cells pass the drift
     /// term (`rows`: the unit's first and last cell rows under the whole
     /// limit; `None` without a drift bound), and of those the luma-clean
-    /// ones (no 4x4 SAD over `clean_sad`), one bit a unit.
-    fn measured_units(
+    /// ones (no 4x4 SAD over `clean_sad`) and the unread ones (no 4x4 SAD
+    /// over `unread_sad`, or no cell SAD over `low_sad`), one bit a unit. `SIDE`: a unit's side in cells, a constant
+    /// so a unit's cells are fixed arrays: as slices of a run-time length
+    /// their loops and bounds checks were most of the pass (callgrind,
+    /// H.264 veryfast, a static 960x720 call, 265 instructions a macroblock).
+    fn measured_units<const SIDE: usize>(
         &self,
         word: usize,
         eligible: u64,
         rows: Option<(RefinedRow<'_>, RefinedRow<'_>)>,
-    ) -> (u64, u64) {
-        let side = 1usize << self.unit_shift;
+    ) -> (u64, u64, u64) {
         let CellMeasures {
-            quad_max, ref_sums, ..
+            sads,
+            quad_max,
+            ref_sums,
         } = &self.measures;
-        let (mut passing, mut clean) = (0u64, 0u64);
+        let (sads, quad_max) = (segment(sads, word), segment(quad_max, word));
+        let peak = |cells: &[&[[u16; SIDE]]; SIDE], unit: usize| {
+            let unit_rows = cells.map(|row| row[unit]);
+            u32::from(unit_rows.as_flattened().iter().fold(0, |m, &v| v.max(m)))
+        };
+        let (mut passing, mut clean, mut unread) = (0u64, 0u64, 0u64);
         let mut units = eligible;
         while units != 0 {
             let bit = units.trailing_zeros() as usize;
             units &= units - 1;
-            let col = (word * WORD_BITS + bit) << self.unit_shift;
-            let cols = col..col + side;
+            let col = (word * WORD_BITS + bit) * SIDE;
+            let cols = col..col + SIDE;
             let drift_ok = rows.is_none_or(|(first, last)| {
                 first.all_with_reference_sums(cols.clone(), &ref_sums[0][cols.clone()])
-                    && (side == 1
+                    && (SIDE == 1
                         || last.all_with_reference_sums(cols.clone(), &ref_sums[1][cols.clone()]))
             });
             if drift_ok {
                 passing |= 1 << bit;
-                let hot = quad_max[..side].iter().any(|maxima| {
-                    maxima[cols.clone()]
-                        .iter()
-                        .any(|&max| u32::from(max) > self.clean_sad)
-                });
-                clean |= u64::from(!hot) << bit;
+                let quad = peak(&quad_max, bit);
+                clean |= u64::from(quad <= self.clean_sad) << bit;
+                let is_unread = quad <= self.unread_sad
+                    || self.low_sad.is_some_and(|bound| peak(&sads, bit) <= bound);
+                unread |= u64::from(is_unread) << bit;
             }
         }
-        (passing, clean)
+        (passing, clean, unread)
     }
 
     /// The largest 4x4 SADs (U, V) of the chroma cells of the block of
@@ -467,6 +507,28 @@ impl StaticEvidence {
         }
     }
 
+    /// Whether the luma of the block of `extent` cells at `first`, one static
+    /// candidate unit ([`Self::all_static`]), is accepted with no sample
+    /// read: every 4x4 SAD within the codec's own bound `bound`, or its low
+    /// frequencies within `dead_zone` whatever its samples. False where the
+    /// evidence does not settle it (a larger block, a tighter bound or
+    /// narrower zone than the tested ones: the samples decide).
+    #[inline]
+    pub(crate) fn luma_unread(
+        &self,
+        (col, row): (usize, usize),
+        extent: (usize, usize),
+        (bound, dead_zone): (u32, Option<f32>),
+    ) -> bool {
+        let shift = self.unit_shift;
+        extent == (1 << shift, 1 << shift)
+            && self.unread_sad <= bound
+            && self
+                .low_zone
+                .is_none_or(|tested| dead_zone.is_some_and(|zone| tested <= zone))
+            && self.unread.get(col >> shift, row >> shift)
+    }
+
     /// Whether every cell of the block of `extent` cells at `first` is a
     /// static candidate (refined at the coding's step, zero analysis
     /// vector); false where the block reaches outside the picture. The row
@@ -509,6 +571,12 @@ impl StaticEvidence {
         ((row >> shift)..(row + rows).div_ceil(side))
             .all(|unit_row| self.eligible.all_set(unit_row, units.clone()))
     }
+}
+
+/// The units (`SIDE` cells a side) of segment `word` in each of their cell
+/// rows of `cells`, whole units only (a partial one is never eligible).
+fn segment<const SIDE: usize>(cells: &[Vec<u16>; 2], word: usize) -> [&[[u16; SIDE]]; SIDE] {
+    std::array::from_fn(|r| &cells[r].as_chunks::<SIDE>().0[word * WORD_BITS..])
 }
 
 /// Candidates in a unit row segment from which its cells are tested in
@@ -807,6 +875,8 @@ mod tests {
             step: 1.0,
             min_log2: 4,
             clean_sad: 0,
+            unread_sad: 0,
+            low_zone: None,
         };
         begin_flat(&mut map, (None, None), rule);
         assert!(!map.all_static((2, 2), (1, 1)));
@@ -824,6 +894,8 @@ mod tests {
             step: 20.0,
             min_log2: 3,
             clean_sad: 0,
+            unread_sad: 0,
+            low_zone: None,
         };
         begin_flat(&mut map, (Some(&pre), None), rule);
         // No motion field: no zero vectors, so nothing is static.

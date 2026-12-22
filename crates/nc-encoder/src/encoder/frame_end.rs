@@ -219,13 +219,17 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// What the layer's next picture reads of the one just kept: its
-    /// skipped share (while the filter effort reads it) and its relative
-    /// quantizer. Per layer, so a spatial layer reads its own last picture's.
+    /// skipped share (while the filter effort reads it), its relative
+    /// quantizer and its luma/chroma error ratio (the last measured one
+    /// stands where it has none). Per layer, so a spatial layer reads its own last picture's.
     pub(super) fn note_kept_measurements(&mut self) {
         self.layer.previous_skip_share =
             crate::filter_effort::reads_skip_share(&self.filter_params)
                 .then(|| self.backend.coded_skip_share());
         self.layer.last_relative_quantizer = Some(self.backend.relative_quantizer());
+        if let Some(ratio) = self.coded_chroma_ratio.take() {
+            self.layer.chroma_error_ratio = Some(ratio);
+        }
     }
 
     pub(crate) fn finish_coded_frame_feedback(

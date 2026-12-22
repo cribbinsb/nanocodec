@@ -323,7 +323,6 @@ impl CodecBackend for Av2Backend {
             pending_cdef: None,
             deblock_map: crate::deblock::EdgeMap::default(),
             chroma_error_ratio: None,
-            frame_chroma_error_ratio: None,
             picture_use: nc_encoder::PictureUse::KEPT,
             dsp: nc_dsp::Dsp::new(),
             random: None,
@@ -562,10 +561,12 @@ impl CodecBackend for Av2Backend {
             noise_sigma,
             // Intra refresh is not provided (`INTRA_REFRESH` false): always `None`.
             refresh: _,
+            chroma_error_ratio,
         } = context;
         self.psy_rd = *psy_rd;
         self.filter_effort = *filter_effort;
         self.noise_sigma = *noise_sigma;
+        self.chroma_error_ratio = *chroma_error_ratio;
     }
 
     fn final_intra_screen(
@@ -727,9 +728,6 @@ impl CodecBackend for Av2Backend {
 
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.cdef_outcome.begin_picture();
-        // A recode starts over: an abandoned attempt's measurement must not
-        // reach the commit (a lossless recode measures none).
-        self.frame_chroma_error_ratio = None;
         self.key = plan.frame_type == FrameType::Key;
         self.references = plan.references;
         self.qindex = self.frame_qindex(plan);
@@ -933,6 +931,18 @@ impl CodecBackend for Av2Backend {
         nc_encoder::FilterWork::Samples
     }
 
+    /// None of a lossless picture, which has no error.
+    fn reads_chroma_error_ratio(&self) -> bool {
+        self.qindex != 0
+            && match self.chroma_policy {
+                Some(policy) => policy.reads_error_ratio(),
+                None => {
+                    self.params.chroma_weight_adapt > 0.0
+                        || self.params.chroma_delta_gap_slope > 0.0
+                }
+            }
+    }
+
     /// The whole picture after its last block (`filter_frame`): the CDEF
     /// and CCSO searches choose on the whole deblocked picture. A row filter
     /// is a speed item (codec-hook-inventory-2026-12-04.md).
@@ -943,8 +953,7 @@ impl CodecBackend for Av2Backend {
     /// Deblock, then CDEF, then CCSO, the finished reconstruction (it
     /// becomes the reference); CDEF strengths are measured against `source`.
     ///
-    /// A picture nothing reads (`PictureUse::read` false, and no chroma
-    /// control measuring its error) keeps every filter decision and syntax
+    /// A picture nothing reads (`PictureUse::read` false) keeps every filter decision and syntax
     /// element and leaves out the sample work no decision reads: the
     /// deblocking levels come from the quantizer, so with no CDEF or CCSO
     /// to choose on deblocked samples it is not deblocked at all; the CDEF
@@ -971,8 +980,7 @@ impl CodecBackend for Av2Backend {
                     .as_ref()
                     .is_some_and(BlockCoder::random_decisions));
         let cdef = self.params.cdef >= 0.5;
-        let measures_ratio = self.measures_chroma_error_ratio();
-        let unread = !self.picture_use.read && !measures_ratio;
+        let unread = !self.picture_use.read;
         let reused = (cdef && !self.key && self.filter_effort.cdef == CdefEffort::Reuse)
             .then(|| self.cdef_memory.clone())
             .flatten();
@@ -1029,9 +1037,6 @@ impl CodecBackend for Av2Backend {
         } else {
             CcsoParams::OFF
         };
-        if measures_ratio {
-            self.frame_chroma_error_ratio = nc_encoder::plane_error_ratio(&self.dsp, source, recon);
-        }
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
@@ -1132,9 +1137,6 @@ impl CodecBackend for Av2Backend {
             // Written once per setting, as AV1's (decoders log metadata
             // types they do not know).
             self.encoder_info = None;
-        }
-        if let Some(ratio) = self.frame_chroma_error_ratio.take() {
-            self.chroma_error_ratio = Some(ratio);
         }
         let refresh = if self.key {
             REFRESH_ALL

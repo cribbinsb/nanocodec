@@ -29,17 +29,17 @@
 //!   QP 35, −1.33 at QP 45), AV1 −32 qindex (−0.6..−0.9, faded to 0 by
 //!   noise), AV2 −16 (−0.67, to −1.17 with its coarse extra, ±0.67 by its
 //!   error gap), VP9 −14 (−0.25..−0.38).
-//! - **Error gap and adaptive weight** (policy 2 only, for the codecs that
-//!   measure the previous frame's luma/chroma error ratio, AV1, VP9 and
-//!   AV2): the step ratio moves by `chroma.gap_slope` octaves per dB that
-//!   chroma was cleaner than luma beyond `chroma.gap_pivot` (finer above,
-//!   coarser below, within [`GAP_LIMIT_OCTAVES`]), and chroma error is
-//!   weighed by that ratio times `chroma.weight_adapt` instead of by the
-//!   step. Both were AV2's own (`av2.chroma_delta_gap_slope` 2 qindex per
-//!   dB, its step doubling every 24: 0.083 octave per dB; VP9's 3 per dB is
-//!   about the same in octaves), worth 1 % BD-J in AV2 (free test
-//!   2026-12-01); the H.26x backends measure no ratio, so they keep the
-//!   constant ratio and the step weight.
+//! - **Error gap and adaptive weight** (policy 2 only): the engine measures
+//!   the luma/chroma error ratio of the last kept picture later frames
+//!   reference (`FrameContext::chroma_error_ratio`), and the step ratio
+//!   moves by `chroma.gap_slope` octaves per dB that chroma was cleaner than
+//!   luma beyond `chroma.gap_pivot` (finer above, coarser below, within
+//!   [`GAP_LIMIT_OCTAVES`]); chroma error is weighed by that ratio times
+//!   `chroma.weight_adapt` instead of by the step. Both were AV2's own
+//!   (`av2.chroma_delta_gap_slope` 2 qindex per dB, its step doubling every
+//!   24: 0.083 octave per dB; VP9's 3 per dB is about the same in octaves),
+//!   worth 1 % BD-J in AV2 (free test 2026-12-01). AV1 takes the gap alone:
+//!   it weighs chroma by the step.
 //! - **Distortion weight** ([`distortion_weight`]): chroma squared error
 //!   counts (`step_Y` / `step_C`)² times luma's against bits, so a finer
 //!   chroma step is not traded away again by chroma's own decisions (HM,
@@ -119,10 +119,16 @@ impl ChromaPolicy {
     }
 
     /// Whether the policy reads the previous frame's luma/chroma error
-    /// ratio (`nc_encoder::plane_error_ratio`).
+    /// ratio (`FrameContext::chroma_error_ratio`).
     #[must_use]
     pub fn reads_error_ratio(&self) -> bool {
         self.feedback.gap_slope > 0.0 || self.feedback.weight_adapt > 0.0
+    }
+
+    /// Whether the error ratio moves chroma's step, not its weight alone.
+    #[must_use]
+    pub fn moves_step(&self) -> bool {
+        self.feedback.gap_slope > 0.0
     }
 
     /// The policy for a frame whose previous frame's `MSE_Y / MSE_C` is
@@ -157,6 +163,20 @@ impl ChromaPolicy {
             ),
             None => distortion_weight(luma_step, chroma_step),
         }
+    }
+
+    /// The largest share of luma's λ chroma's may take after `error_ratio`:
+    /// the inverse of the adaptive weight, infinite without one. A backend
+    /// whose step ratio varies by block computes this once per frame, and
+    /// `min` of it and the block's squared step ratio is the inverse of
+    /// [`Self::chroma_weight`].
+    #[must_use]
+    pub fn lambda_share_cap(&self, error_ratio: Option<f64>) -> f64 {
+        error_ratio
+            .filter(|_| self.feedback.weight_adapt > 0.0)
+            .map_or(f64::INFINITY, |ratio| {
+                1.0 / crate::adaptive_error_weight(self.feedback.weight_adapt as f32, ratio)
+            })
     }
 
     /// The adaptive weight's gain (`chroma.weight_adapt`; 0: the step weight).
@@ -206,7 +226,8 @@ impl ChromaPolicy {
     /// How a codec with a fixed chroma QP table (H.264 Table 8-15, HEVC
     /// Table 8-10) realises the policy at luma QP `luma_q`: the chroma QP
     /// offset in `range` whose table chroma QP (`table_q`) is nearest the
-    /// policy's, compared as steps.
+    /// policy's (steps double every 6 QP, so the nearest QP is the nearest
+    /// step in log domain).
     #[must_use]
     pub fn closest_qp_offset(
         &self,
@@ -214,12 +235,23 @@ impl ChromaPolicy {
         luma_q: f64,
         table_q: impl Fn(i32) -> f64,
     ) -> i32 {
-        let target = 2f64.det_powf(self.chroma_q(luma_q) / Q_PER_OCTAVE);
-        closest_index(
-            range,
-            |offset| 2f64.det_powf(table_q(offset) / Q_PER_OCTAVE),
-            target,
-        )
+        let target = self.chroma_q(luma_q);
+        nearest_index(range, |offset| (table_q(offset) - target).abs())
+    }
+
+    /// The finest and coarsest policies the error gap can shift this one to
+    /// ([`Self::after_error_ratio`]); both this one without the gap.
+    #[must_use]
+    pub fn gap_extremes(self) -> [Self; 2] {
+        let shift = if self.feedback.gap_slope > 0.0 {
+            GAP_LIMIT_OCTAVES * Q_PER_OCTAVE
+        } else {
+            0.0
+        };
+        [-shift, shift].map(|shift| Self {
+            offset: self.offset + shift,
+            ..self
+        })
     }
 
     /// How a codec with a qindex step table (AV1, VP9, AV2) realises the
@@ -280,9 +312,13 @@ pub fn closest_index(
     step: impl Fn(i32) -> f64,
     target: f64,
 ) -> i32 {
-    // Ties (a clamped table repeats its end steps) go to the index nearest
-    // zero: the smallest offset that reaches the step.
-    let distance = |i: i32| (step(i) / target).det_ln().abs();
+    nearest_index(range, |i| (step(i) / target).det_ln().abs())
+}
+
+/// The index of `range` at the least `distance`. Ties (a clamped table
+/// repeats its end steps) go to the index nearest zero: the smallest offset
+/// that reaches the step.
+fn nearest_index(range: std::ops::RangeInclusive<i32>, distance: impl Fn(i32) -> f64) -> i32 {
     range
         .min_by(|&a, &b| {
             distance(a)
@@ -354,6 +390,28 @@ mod tests {
         // 30 dB beyond the pivot: held at the limit.
         let far = policy.after_error_ratio(Some(10f64.det_powf(4.0)));
         assert!((far.chroma_q(30.0) - (30.0 - 3.0 - 4.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_share_cap_is_the_inverse_of_the_weight() {
+        let policy = ChromaPolicy {
+            feedback: ErrorFeedback {
+                weight_adapt: 0.67,
+                ..ErrorFeedback::OFF
+            },
+            ..ChromaPolicy::constant(-0.5)
+        };
+        for ratio in [None, Some(0.01), Some(3.0), Some(1000.0)] {
+            for step in [0.4f64, 0.63, 1.0] {
+                let share = (step * step).min(policy.lambda_share_cap(ratio));
+                let weight = policy.chroma_weight(1.0, step, ratio);
+                assert!((share * weight - 1.0).abs() < 1e-9, "{ratio:?} {step}");
+            }
+        }
+        assert_eq!(
+            ChromaPolicy::constant(-0.5).lambda_share_cap(Some(3.0)),
+            f64::INFINITY
+        );
     }
 
     #[test]

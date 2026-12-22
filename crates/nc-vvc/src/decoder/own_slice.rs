@@ -26,7 +26,7 @@ pub(super) fn decode_slice(
     pictures: &mut PictureRecycler,
     #[cfg(feature = "analysis")] mut stats: Option<&mut nc_common::stream_stats::StreamStats>,
 ) -> Result<OwnPicture> {
-    let (header, data) = parse_slice_header(bytes, (tools, pps.block_qp), inter_frame, alf_banks)?;
+    let (header, data) = parse_slice_header(bytes, (tools, pps), inter_frame, alf_banks)?;
     #[cfg(feature = "analysis")]
     if let Some(s) = stats.as_deref_mut() {
         crate::analysis::picture_facts(s, inter_frame, header.qp, data.len());
@@ -35,11 +35,13 @@ pub(super) fn decode_slice(
     let OwnSliceHeader {
         poc,
         qp,
+        chroma_qp_offset,
         alf,
         bank,
         temporal_mvp,
         references: rpl,
     } = header;
+    let chroma_qp = &chroma_qp.offset_by(chroma_qp_offset);
     let mut reader = Reader::new(data)?;
     let mut contexts = Contexts::new(qp, inter_frame).with_dependent_quantization(tools.dep_quant);
     let (cw, ch) = (geometry.coded_width, geometry.coded_height);
@@ -48,8 +50,7 @@ pub(super) fn decode_slice(
     // A recycled picture's stale samples are safe: every coded sample is
     // reconstructed before it is read, and the border is extended before
     // this picture serves as a reference.
-    let border = if inter_frame { REFERENCE_BORDER } else { 0 };
-    let mut picture = pictures.take(cw, ch, border)?;
+    let mut picture = pictures.take(cw, ch, if inter_frame { REFERENCE_BORDER } else { 0 })?;
     motion.select_references(0, rpl.active_references());
     motion.reset(temporal_mvp == Some(true));
     let mut sao = Vec::new();

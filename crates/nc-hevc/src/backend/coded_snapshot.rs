@@ -264,7 +264,7 @@ impl HevcBackend {
             let rect = plane_rect(plane, block.x, block.y, block.log2_size());
             self.reconstruction_sse(source, recon, plane, rect) as f32
         });
-        let chroma_weight = (1.0 / self.chroma_lambda_ratio()) as f32;
+        let chroma_weight = (1.0 / self.chroma.lambda_ratio) as f32;
         nc_encoder::NodeTrialParts {
             distortion: luma + chroma_weight * (cb + cr),
             bits,

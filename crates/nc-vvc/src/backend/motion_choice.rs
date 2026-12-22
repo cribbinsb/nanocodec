@@ -32,18 +32,22 @@ use crate::affine::Model;
 use crate::affine_candidates::{self, AFFINE_AMVP, MAX_SUBBLOCK_MERGE};
 use crate::affine_search::{self, Frame};
 use crate::motion::{Amvr, Motion, Mv16, PAIRWISE_LIST_SIZE, Predictors};
-use crate::{inter, syntax};
+use crate::{
+    inter,
+    syntax::{self, AmvpRates},
+};
 use nc_common::{Picture, PlaneIndex, Source};
 use nc_encoder::Block;
 use std::borrow::Cow;
+use std::cell::OnceCell;
 
 /// Cross-search moves on each coarse AMVR grid around the rounded vector
 /// (`coarse_vector`): two reach a point two grid steps away, beyond which a
 /// coarser vector rarely still predicts as well as the engine's.
 const AMVR_REFINE_STEPS: usize = 2;
-/// Points one CU's coarse search can cost: per precision the rounded vector
-/// and four neighbours per move.
-const AMVR_MAX_POINTS: usize = 2 * (1 + 4 * AMVR_REFINE_STEPS);
+/// Points one CU's coarse search can hold: the engine's vector, and per
+/// precision the rounded vector and four neighbours per move.
+const AMVR_MAX_POINTS: usize = 1 + 2 * (1 + 4 * AMVR_REFINE_STEPS);
 
 /// The length (|x| + |y|, whole samples) of the AMVP difference `mv` codes
 /// against the nearer of its quarter-sample predictors: the bits a coarser
@@ -65,15 +69,108 @@ struct Search<'a> {
     frame: Frame<'a>,
     p: Predictors,
     /// The engine's vector, its luma prediction (borrowed from the
-    /// engine's cache when it kept one) and SATD, and its SATD-domain cost.
+    /// engine's cache when it kept one; `None` for a whole-sample vector it
+    /// did not keep, which is measured in the reference and copied only if
+    /// a confirmation needs it) and SATD, and its SATD-domain cost.
     mv: Mv16,
-    vector_prediction: Cow<'a, [u8]>,
+    rates: VectorRates,
+    vector_prediction: Option<Cow<'a, [u8]>>,
     vector_satd: u32,
     vector_cost: f32,
     /// √λ: the SATD-domain price of a bit.
     satd_lambda: f32,
     /// The vector's luma SATD per sample over √λ (the gates' measure).
     leftover: f32,
+}
+
+/// The prices all one-vector motion of one CU shares
+/// (`VvcBackend::vector_rates`): each context is read once per CU, not once
+/// per vector, predictor and precision.
+pub(super) struct VectorRates {
+    cu: Block,
+    /// Bits of a skip CU before its `merge_idx`.
+    merge: f32,
+    /// The AMVP prices, made for the first vector that is not a merge
+    /// candidate: two vectors in three are on a static clip, and many CUs
+    /// price nothing else.
+    amvp: OnceCell<CuAmvpRates>,
+}
+
+/// [`VectorRates`] of an AMVP CU.
+struct CuAmvpRates {
+    /// Bits before the MVD, `ref_idx_l0` included.
+    prefix: f32,
+    motion: AmvpRates,
+}
+
+/// A grid point the coarse search measured, and its cost once priced.
+#[derive(Clone, Copy, Default)]
+struct CoarsePoint {
+    mv: Mv16,
+    satd: f32,
+    cost: Option<f32>,
+}
+
+/// The points of one CU's coarse search, each measured once and priced at
+/// most once.
+struct CoarsePoints<'a> {
+    backend: &'a VvcBackend,
+    search: &'a Search<'a>,
+    points: [CoarsePoint; AMVR_MAX_POINTS],
+    count: usize,
+    /// Points measured before the present precision. The grids nest (every
+    /// four-sample point is a whole-sample point), so it may meet them
+    /// again; its own points do not recur within [`AMVR_REFINE_STEPS`] moves
+    /// (the centre just left aside), and are not looked up.
+    known: usize,
+}
+
+impl<'a> CoarsePoints<'a> {
+    /// The engine's vector is the first known point.
+    fn new(backend: &'a VvcBackend, search: &'a Search<'a>) -> Self {
+        let mut points = [CoarsePoint::default(); AMVR_MAX_POINTS];
+        points[0] = CoarsePoint {
+            mv: search.mv,
+            satd: search.vector_satd as f32,
+            cost: Some(search.vector_cost),
+        };
+        Self {
+            backend,
+            search,
+            points,
+            count: 1,
+            known: 1,
+        }
+    }
+
+    fn begin_precision(&mut self) {
+        self.known = self.count;
+    }
+
+    /// The cost of whole-sample `mv` if it is below `bound`. Bits cost at
+    /// least nothing, so a SATD that reaches the bound settles it unpriced.
+    #[inline]
+    fn cost_below(&mut self, mv: Mv16, bound: f32) -> Option<f32> {
+        let s = self.search;
+        let known = self.points[..self.known].iter().position(|p| p.mv == mv);
+        let index = known.unwrap_or_else(|| {
+            self.points[self.count] = CoarsePoint {
+                mv,
+                satd: s.frame.whole_sample_satd(mv) as f32,
+                cost: None,
+            };
+            self.count += 1;
+            self.count - 1
+        });
+        let point = &mut self.points[index];
+        if point.satd >= bound {
+            return None;
+        }
+        let cost = *point.cost.get_or_insert_with(|| {
+            point.satd + s.satd_lambda * self.backend.vector_bits(&s.rates, &s.p, mv)
+        });
+        (cost < bound).then_some(cost)
+    }
 }
 
 impl VvcBackend {
@@ -101,9 +198,8 @@ impl VvcBackend {
         // it, and each costs an exact prediction and two RD checks.
         let reach = 4 * self.pairwise_merge_reach;
         let near = |c: Mv16| affine || ((c.x - mv.x).abs() <= reach && (c.y - mv.y).abs() <= reach);
-        let coarse = !self.amvr_precisions.is_empty();
         let pairwise = affine || (reach > 0 && self.tools.merge_candidates >= PAIRWISE_LIST_SIZE);
-        if !pairwise && !coarse {
+        if !pairwise && self.amvr_precisions.is_empty() {
             return vector;
         }
         let p = self.predictors(block);
@@ -112,6 +208,8 @@ impl VvcBackend {
                 && p.merge
                     .vectors_into(self.active_ref)
                     .any(|m| m.quarter().is_none() && near(m));
+        let coarse = !self.amvr_precisions.is_empty()
+            && amvp_difference_samples(&p, mv) >= self.amvr_search_min_mvd;
         if !merge_near && !coarse {
             return vector;
         }
@@ -140,10 +238,7 @@ impl VvcBackend {
         if let Some((model, cost)) = best_affine {
             keep_cheapest(&mut best, Motion::Affine(model), cost);
         }
-        if coarse
-            && amvp_difference_samples(&search.p, mv) >= self.amvr_search_min_mvd
-            && let Some((coarse_mv, cost)) = self.coarse_vector(&search)
-        {
+        if coarse && let Some((coarse_mv, cost)) = self.coarse_vector(&search) {
             keep_cheapest(&mut best, Motion::Vector(coarse_mv), cost);
         }
         let Some((candidate, cost)) = best.filter(|&(_, cost)| cost < search.vector_cost) else {
@@ -157,7 +252,7 @@ impl VvcBackend {
         let kept = self.rd_best_prediction.borrow();
         let known = (Some(candidate) == off_grid).then_some(&kept[..]);
         let wins = self.luma_rd(&search, &candidate, known)
-            < self.luma_rd(&search, &vector, Some(&search.vector_prediction));
+            < self.luma_rd(&search, &vector, search.vector_prediction.as_deref());
         if wins { candidate } else { vector }
     }
 
@@ -197,20 +292,27 @@ impl VvcBackend {
             .quarter()
             .is_some_and(|q| self.cached_luma == Some((*block, q, self.active_ref)));
         let vector_prediction = if cached {
-            Cow::Borrowed(&self.cached_luma_samples[..])
+            Some(Cow::Borrowed(&self.cached_luma_samples[..]))
+        } else if Amvr::Integer.holds(mv) {
+            None
         } else {
             let mut prediction = Vec::new();
             vector_prediction(&frame, mv, &mut prediction);
-            Cow::Owned(prediction)
+            Some(Cow::Owned(prediction))
         };
-        let vector_satd = frame.satd(&vector_prediction);
+        let vector_satd = match &vector_prediction {
+            Some(prediction) => frame.satd(prediction),
+            None => frame.whole_sample_satd(mv),
+        };
         let distortion = vector_satd as f32;
+        let rates = self.vector_rates(block, &p);
         Search {
-            vector_cost: distortion + satd_lambda * self.vector_bits(block, &p, mv),
+            vector_cost: distortion + satd_lambda * self.vector_bits(&rates, &p, mv),
             leftover: distortion / (satd_lambda * block.area() as f32),
             frame,
             p,
             mv,
+            rates,
             vector_prediction,
             vector_satd,
             satd_lambda,
@@ -231,7 +333,7 @@ impl VvcBackend {
                 && near(candidate)
                 && s.p.merge.position(candidate, ref_idx) == Some(index)
             {
-                let bits = self.vector_bits(&s.frame.cu, &s.p, candidate);
+                let bits = self.vector_bits(&s.rates, &s.p, candidate);
                 vector_prediction(&s.frame, candidate, &mut prediction);
                 let satd = s.frame.satd(&prediction);
                 let cost = satd as f32 + s.satd_lambda * bits;
@@ -251,32 +353,22 @@ impl VvcBackend {
     /// finds the grid point that predicts best, not just the nearest one, as
     /// `VVenC`'s per-precision search does (it values AMVR at +3.0 to +4.8 %
     /// bits in flat-P coding, docs/analysis/tool-coverage-2026-12-01.md #3).
-    /// Whole-sample predictions are copies, so the steps are cheap. Its
-    /// predictions go through `amvr_prediction`, so the off-grid merge
-    /// candidate's kept prediction survives for its confirmation.
+    /// A whole-sample prediction is the reference block itself, so each point
+    /// is one SATD; its bits are priced only where the SATD alone could win.
     fn coarse_vector(&self, s: &Search<'_>) -> Option<(Mv16, f32)> {
         let mut best = None;
-        let mut prediction = self.amvr_prediction.borrow_mut();
-        // The grids nest (every four-sample point is a whole-sample point)
-        // and a cross step revisits its last centre: each point is costed
-        // once.
-        let mut costed = [(Mv16::ZERO, 0.0f32); AMVR_MAX_POINTS];
-        let mut count = 0;
-        let mut cost_of = |candidate: Mv16| {
-            if let Some(&(_, cost)) = costed[..count].iter().find(|(mv, _)| *mv == candidate) {
-                return cost;
-            }
-            let bits = self.vector_bits(&s.frame.cu, &s.p, candidate);
-            vector_prediction(&s.frame, candidate, &mut prediction);
-            let cost = s.frame.satd(&prediction) as f32 + s.satd_lambda * bits;
-            costed[count] = (candidate, cost);
-            count += 1;
-            cost
-        };
+        let mut points = CoarsePoints::new(self, s);
         for &precision in self.amvr_precisions {
+            points.begin_precision();
             let step = 1 << precision.shift();
             let mut centre = precision.round(s.mv);
-            let mut centre_cost = cost_of(centre);
+            // Every cost is finite: the start always has one.
+            let Some(mut centre_cost) = points.cost_below(centre, f32::INFINITY) else {
+                continue;
+            };
+            // The centre the search came from: it cost more than the
+            // present one, so it cannot win.
+            let mut left = None;
             for _ in 0..AMVR_REFINE_STEPS {
                 let mut moved = None;
                 for (dx, dy) in [(step, 0), (-step, 0), (0, step), (0, -step)] {
@@ -284,14 +376,18 @@ impl VvcBackend {
                         x: centre.x + dx,
                         y: centre.y + dy,
                     };
-                    let cost = cost_of(candidate);
-                    if cost < moved.map_or(centre_cost, |(_, c)| c) {
+                    if left == Some(candidate) {
+                        continue;
+                    }
+                    let bound = moved.map_or(centre_cost, |(_, cost)| cost);
+                    if let Some(cost) = points.cost_below(candidate, bound) {
                         moved = Some((candidate, cost));
                     }
                 }
                 let Some((candidate, cost)) = moved else {
                     break;
                 };
+                left = Some(centre);
                 (centre, centre_cost) = (candidate, cost);
             }
             if centre != s.mv {
@@ -335,16 +431,15 @@ impl VvcBackend {
         let mut best = None;
         // The translation's search prediction is the vector's (one vector
         // for every block).
-        let starts =
-            std::iter::once((translation, Some((&s.vector_prediction[..], s.vector_satd))))
-                .chain(merged.map(|model| (model, None)));
+        let known = s.vector_prediction.as_deref().map(|p| (p, s.vector_satd));
+        let starts = std::iter::once((translation, known)).chain(merged.map(|model| (model, None)));
         for (start, known) in starts {
             let (model, cost) = affine_search::refine(
                 &s.frame,
                 start,
                 known,
                 self.affine_search.iterations,
-                |m, satd| satd as f32 + s.satd_lambda * self.affine_amvp_bits(&s.p, &preds, m),
+                |m, satd| satd as f32 + s.satd_lambda * self.affine_amvp_bits(s, &preds, m),
             );
             if affine_search::is_affine(&model) {
                 keep_cheapest(&mut best, model, cost);
@@ -383,13 +478,13 @@ impl VvcBackend {
             &mut self.planning_scratch.borrow_mut(),
         );
         let motion_bits = match motion {
-            Motion::Vector(mv) => self.vector_bits(cu, &s.p, *mv),
+            Motion::Vector(mv) => self.vector_bits(&s.rates, &s.p, *mv),
             Motion::Affine(model) => {
                 if let Some(index) = self.subblock_merge_position(cu, model) {
                     self.subblock_merge_bits(&s.p, index)
                 } else {
                     let preds = affine_candidates::amvp_list(&self.motion, cu, model.six);
-                    self.affine_amvp_bits(&s.p, &preds, model)
+                    self.affine_amvp_bits(s, &preds, model)
                 }
             }
         };
@@ -417,34 +512,58 @@ impl VvcBackend {
             .position(|candidate| candidate == model)
     }
 
-    /// Estimated bits of coding one-vector motion `mv` for `cu` into the
-    /// reference of its predictors `p` (`amvp_ref`): skip or merge, else
-    /// AMVP with its reference index; with affine motion enabled, the flags
-    /// saying it is not affine.
-    pub(super) fn vector_bits(&self, cu: &Block, p: &Predictors, mv: Mv16) -> f32 {
+    /// The shared prices of `cu`'s one-vector motion, from its predictors `p`
+    /// and the contexts as they stand (neither may change while they are
+    /// used); with affine motion enabled, they include the flags saying the
+    /// motion is not affine.
+    #[inline]
+    pub(super) fn vector_rates(&self, cu: &Block, p: &Predictors) -> VectorRates {
         let c = &self.contexts;
-        if let Some(index) = merge_position(p, mv) {
-            let not_subblock = if syntax::subblock_merge_signalled(self.tools, cu) {
-                c.subblock_merge[p.affine_ctx].bits(false)
-            } else {
-                0.
-            };
-            return c.skip[p.skip_ctx].bits(true)
-                + not_subblock
-                + syntax::merge_index_bits(c, self.tools.merge_candidates, index);
-        }
-        let not_affine = if syntax::affine_signalled(self.tools, cu) {
-            c.affine[p.affine_ctx].bits(false)
+        let not_subblock = if syntax::subblock_merge_signalled(self.tools, cu) {
+            c.subblock_merge[p.affine_ctx].bits(false)
         } else {
             0.
         };
-        let references = self.references.syntax.active;
-        c.skip[p.skip_ctx].bits(false)
-            + c.intra[p.intra_ctx].bits(false)
-            + c.merge.bits(false)
-            + not_affine
-            + syntax::ref_index_bits(c, references, p.amvp_ref)
-            + syntax::amvp_coding(c, &p.amvp, mv).2
+        VectorRates {
+            cu: *cu,
+            merge: c.skip[p.skip_ctx].bits(true) + not_subblock,
+            amvp: OnceCell::new(),
+        }
+    }
+
+    /// Estimated bits of coding one-vector motion `mv` for the CU of `rates`
+    /// into the reference of its predictors `p` (`amvp_ref`): skip or merge,
+    /// else AMVP with its reference index.
+    #[inline]
+    pub(super) fn vector_bits(&self, rates: &VectorRates, p: &Predictors, mv: Mv16) -> f32 {
+        if let Some(index) = merge_position(p, mv) {
+            let size = self.tools.merge_candidates;
+            return rates.merge + syntax::merge_index_bits(&self.contexts, size, index);
+        }
+        let amvp = self.cu_amvp_rates(rates, p);
+        amvp.prefix + amvp.motion.vector_coding(&p.amvp, mv).2
+    }
+
+    /// The AMVP prices of the CU of `rates`, made on first use.
+    #[inline]
+    fn cu_amvp_rates<'r>(&self, rates: &'r VectorRates, p: &Predictors) -> &'r CuAmvpRates {
+        rates.amvp.get_or_init(|| {
+            let c = &self.contexts;
+            let not_affine = if syntax::affine_signalled(self.tools, &rates.cu) {
+                c.affine[p.affine_ctx].bits(false)
+            } else {
+                0.
+            };
+            let references = self.references.syntax.active;
+            CuAmvpRates {
+                prefix: c.skip[p.skip_ctx].bits(false)
+                    + c.intra[p.intra_ctx].bits(false)
+                    + c.merge.bits(false)
+                    + not_affine
+                    + syntax::ref_index_bits(c, references, p.amvp_ref),
+                motion: AmvpRates::new(c),
+            }
+        })
     }
 
     /// Estimated bits of merging sub-block candidate `index` (as a skip CU).
@@ -453,10 +572,10 @@ impl VvcBackend {
             + syntax::subblock_merge_bits(&self.contexts, p.affine_ctx, index)
     }
 
-    /// Estimated bits of affine AMVP model `model` against its predictors
-    /// `preds` (the affine flags and the MVDs).
-    fn affine_amvp_bits(&self, p: &Predictors, preds: &[Model; AFFINE_AMVP], model: &Model) -> f32 {
-        let c = &self.contexts;
+    /// Estimated bits of affine AMVP model `model` for the CU of `s` against
+    /// its predictors `preds` (the affine flags and the MVDs).
+    fn affine_amvp_bits(&self, s: &Search<'_>, preds: &[Model; AFFINE_AMVP], model: &Model) -> f32 {
+        let (c, p) = (&self.contexts, &s.p);
         let model_type = if self.tools.affine.six() {
             c.affine_type.bits(model.six)
         } else {
@@ -467,7 +586,11 @@ impl VvcBackend {
             + c.merge.bits(false)
             + c.affine[p.affine_ctx].bits(true)
             + model_type
-            + syntax::affine_amvp_coding(c, preds, model).2
+            + self
+                .cu_amvp_rates(&s.rates, p)
+                .motion
+                .affine_coding(preds, model)
+                .2
     }
 }
 

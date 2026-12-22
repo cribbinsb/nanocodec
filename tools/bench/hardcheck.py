@@ -50,7 +50,7 @@ LOOK_DJ_PCT = 2.0
 #: The documented flat-curve clip: never a stop by itself, always shown per metric.
 FLAT_CURVE_CLIP = "vc1k_android_indoor_slowmotion_darklight_720x1280_30_3685263465"
 #: The early stop's verdict.
-HARD_STOP = "DOES NOT IMPROVE (hard check: clearly broken on the hard clips)"
+HARD_STOP = "NOT BETTER (hard check: clearly broken on the hard clips)"
 
 
 def plan(pool: list, made: dict[str, int], drawn: list[dict]) -> tuple[list[dict], list[str]]:
