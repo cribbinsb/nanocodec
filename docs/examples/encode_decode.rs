@@ -5,6 +5,10 @@
 //!
 //!     cargo run --release -p nanocodec-h264 --example encode_decode
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "an example's own inputs and report: never an encoder decision"
+)]
 use nc_common::{PlaneIndex, RawFrame};
 use nc_encoder::{
     Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig, StreamSignal,
