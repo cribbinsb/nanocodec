@@ -19,6 +19,10 @@ an input, so references, probability contexts, reordering and layer state
 carry over. `fuzz_targets/common/mod.rs` holds the shared layout code and
 `common/drive.rs` the per-decoder drivers, which `replay/` also runs.
 
+The RTP receiver has its own target, `depacketize_rtp`: the first byte's low four bits pick the
+payload format (H.264, HEVC, VVC, AV1, VP9), bits 4 to 6 deliver-after-loss, the Dependency
+Descriptor and a two-packet reorder window; the rest is datagrams separated by `NCPK`.
+
 ## Seeds
 
 `fuzz/build_seeds.py --codec C --out DIR STREAM...` turns streams (Annex-B or

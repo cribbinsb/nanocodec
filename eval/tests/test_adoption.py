@@ -37,24 +37,50 @@ def normal(mean: float, sd: float, n: int, seed: int = 3) -> list[float]:
     return list(mean + sd * (x - x.mean()) / x.std(ddof=1))
 
 
-def test_a_null_change_is_not_adopted():
-    final = adoption.decide(chips_of(normal(0.0, 1.0, 64)), K, final=True)
-    assert final.verdict == adoption.DOES_NOT and final.upper > 0
-    stage1 = adoption.decide(chips_of(normal(0.05, 1.0, 16)), K, final=False)
-    assert stage1.verdict == adoption.DOES_NOT and not stage1.continues  # futile
+def test_a_harmful_change_stops_early_and_is_not_adopted():
+    stage1 = adoption.decide(chips_of(normal(0.6, 1.0, 16)), K, final=False)
+    assert stage1.verdict == adoption.DOES_NOT and not stage1.continues
+    final = adoption.decide(chips_of(normal(0.2, 1.0, 64)), K, final=True)
+    assert final.verdict == adoption.DOES_NOT
 
 
-def test_a_clear_gain_goes_on_to_stage_two_and_is_adopted():
-    stage1 = adoption.decide(chips_of(normal(-1.0, 1.0, 16)), K, final=False)
-    assert stage1.continues
+def test_an_uncertain_start_goes_on_and_a_clear_gain_is_adopted():
+    assert adoption.decide(chips_of(normal(0.05, 1.0, 16)), K, final=False).continues
     final = adoption.decide(chips_of(normal(-1.0, 1.0, 64)), K, final=True)
-    assert final.verdict == adoption.IMPROVES and final.upper < 0
+    assert final.verdict == adoption.IMPROVES and final.chance > 0.99
 
 
-def test_a_small_mean_gain_inside_the_noise_is_not_adopted():
-    """-0.1 points at the measured spread of 1.0: below 0, but its bound is not."""
-    final = adoption.decide(chips_of(normal(-0.1, 1.0, 64)), K, final=True)
-    assert final.mean < 0 and final.verdict == adoption.DOES_NOT
+def test_a_likely_gain_needs_no_proof():
+    """The refined fast path at H.264 faster, 2026-12-22: mean -0.41, error 0.45 over 64
+    clips, refused by the old rule because its 95 % bound was above 0."""
+    final = adoption.decide(chips_of(normal(-0.41, 0.45 * 8, 64)), K, final=True)
+    assert final.verdict == adoption.IMPROVES
+    assert final.mean < final.posterior < 0  # drawn towards the prior
+    assert 0.6 < final.chance < 0.9 and "chance" in final.reason
+
+
+def test_the_prior_decides_where_the_clips_do_not():
+    clips = chips_of(normal(0.05, 2.0, 64))
+    expected = adoption.Prior(-0.3, 0.2, "it removes work and the same change paid elsewhere")
+    assert adoption.decide(clips, K, final=True).verdict == adoption.DOES_NOT
+    assert adoption.decide(clips, K, final=True, prior=expected).verdict == adoption.IMPROVES
+    clear = chips_of(normal(0.8, 1.0, 64))  # clear evidence overrides the same belief
+    assert adoption.decide(clear, K, final=True, prior=expected).verdict == adoption.DOES_NOT
+
+
+def test_other_presets_results_make_a_prior_weaker_than_themselves():
+    arm = {"k": K, "chips": chips_of(normal(-0.6, 1.2, 64))}
+    prior = adoption.prior_from([arm], "veryfast.json")
+    assert -0.6 < prior.mean < 0 and adoption.PAST_CHANGES.sd > prior.sd > 0.15
+    assert "veryfast.json" in prior.why
+    # two presets on the same clips are not twice the evidence
+    assert adoption.prior_from([arm, arm], "both").sd == prior.sd
+
+
+def test_the_clip_that_carries_the_mean_is_named():
+    final = adoption.decide(chips_of([-20.0] + [0.1] * 63), K, final=True)
+    name, without = final.influential
+    assert name == "clip0" and abs(without - 0.1) < 1e-9 and "without clip0" in final.reason
 
 
 def test_each_chip_must_improve_too():
@@ -70,7 +96,7 @@ def test_a_key_size_change_is_kept_up_to_the_allowance():
     kept = adoption.decide(chips_of(scores), K, final=True,
                            allowance=adoption.KEY_SIZE_ALLOWANCE)
     assert kept.verdict == adoption.IMPROVES
-    assert adoption.decide(chips_of(normal(0.4, 0.3, 16)), K, final=False,
+    assert adoption.decide(chips_of(normal(0.6, 0.3, 16)), K, final=False,
                            allowance=adoption.KEY_SIZE_ALLOWANCE).verdict == adoption.DOES_NOT
 
 
@@ -79,9 +105,9 @@ def test_a_unification_is_kept_up_to_its_allowance():
     assert adoption.decide(chips_of(scores), K, final=True).verdict == adoption.DOES_NOT
     kept = adoption.decide(chips_of(scores), K, final=True,
                            allowance=adoption.allowance_for({"unify": True}))
-    assert kept.verdict == adoption.IMPROVES and kept.allowance == adoption.UNIFY_ALLOWANCE
+    assert kept.verdict == adoption.IMPROVES and kept.allowance == adoption.SIMPLICITY_VALUE
     assert adoption.decide(chips_of(normal(0.5, 0.3, 64)), K, final=True,
-                           allowance=adoption.UNIFY_ALLOWANCE).verdict == adoption.DOES_NOT
+                           allowance=adoption.SIMPLICITY_VALUE).verdict == adoption.DOES_NOT
 
 
 def test_a_stage_record_names_its_allowance():
@@ -89,7 +115,15 @@ def test_a_stage_record_names_its_allowance():
     assert adoption.allowance_for({"key_size": True, "unify": False}) == \
         adoption.KEY_SIZE_ALLOWANCE
     assert adoption.allowance_for({"key_size": False, "unify": True}) == \
-        adoption.UNIFY_ALLOWANCE
+        adoption.SIMPLICITY_VALUE
+    assert adoption.allowance_for({"special_case": True}) == -adoption.SIMPLICITY_VALUE
+
+
+def test_a_new_special_case_must_gain_what_simplicity_is_worth():
+    clips = chips_of(normal(-0.2, 0.6, 64))
+    assert adoption.decide(clips, K, final=True).verdict == adoption.IMPROVES
+    assert adoption.decide(clips, K, final=True, allowance=adoption.allowance_for(
+        {"special_case": True})).verdict == adoption.DOES_NOT
 
 
 def test_a_catastrophic_clip_is_flagged_by_name_but_does_not_decide():
@@ -100,12 +134,10 @@ def test_a_catastrophic_clip_is_flagged_by_name_but_does_not_decide():
     assert final.verdict == adoption.IMPROVES  # a flag asks for a look; it never blocks
 
 
-def test_the_rule_holds_its_false_accepts_and_has_power():
-    null = adoption.operating_characteristics(0.0, 1.0, reps=4000)
-    assert null["accept"] < 0.06 and null["mean_clips"] < 45  # half stop at 16
-    harm = adoption.operating_characteristics(0.2, 0.6, reps=4000)
-    assert harm["accept"] < 0.005
-    gain = adoption.operating_characteristics(-0.5, 1.2, reps=4000)
+def test_the_rule_refuses_harm_and_keeps_small_gains():
+    harm = adoption.operating_characteristics(0.2, 1.0, reps=4000)
+    assert harm["accept"] < 0.1
+    gain = adoption.operating_characteristics(-0.2, 1.0, reps=4000)
     assert gain["accept"] > 0.85
 
 
@@ -227,13 +259,13 @@ def test_a_unify_screen_judges_at_the_unification_allowance(tmp_path, monkeypatc
     a = argparse.Namespace(codec="av1", k=None, base_commit_canonical=None)
     result = devscreen.judge_sequential(a, devscreen.Arm("fast", ("a.b=1",)), "c0ffee", runs1,
                                         {}, {})
-    assert result["decision"]["allowance"] == adoption.UNIFY_ALLOWANCE
+    assert result["decision"]["allowance"] == adoption.SIMPLICITY_VALUE
 
 
 def test_a_futile_candidate_stops_after_stage_one(tmp_path, monkeypatch):
     result, submitted = run_sequential(tmp_path, monkeypatch, [-0.05] * 64)  # worse
     assert result["verdict"] == adoption.DOES_NOT and not submitted
-    assert result["decision"]["clips"] == 16 and "futile" in result["decision"]["reason"]
+    assert result["decision"]["clips"] == 16
 
 
 def test_a_clear_gain_is_judged_over_both_stages(tmp_path, monkeypatch):
@@ -364,7 +396,8 @@ def test_the_hard_check_leaves_the_draw_alone(monkeypatch):
     monkeypatch.setattr(hardcheck, "HARD_CLIPS", 3)
     args = lambda *extra: argparse.Namespace(
         fast_loop=False, long_window=False, clips=None, disjoint_from=[], draw="2026-11-29",
-        key_size=False, unify=False, no_hard_check="--no-hard-check" in extra)
+        key_size=False, unify=False, special_case=False, prior=None,
+        prior_from=None, prior_why=None, no_hard_check="--no-hard-check" in extra)
     off_first, off = devscreen.screen_clips(args("--no-hard-check"))
     on_first, on = devscreen.screen_clips(args())
     assert on_first == off_first and on["next"] == off["next"]

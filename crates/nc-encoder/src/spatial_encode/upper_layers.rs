@@ -326,6 +326,7 @@ impl<B: CodecBackend> Encoder<B> {
             .unwrap_or(0.0);
         self.window = None;
         self.frame_context.refresh = None;
+        self.frame_context.chroma_error_ratio = self.layer.chroma_error_ratio;
         self.backend.set_frame_context(&self.frame_context);
         let max_bitrate_bps = self
             .spatial

@@ -346,9 +346,13 @@ def staging_failed(run: Path) -> Path:
     return series_dir(run) / STAGING_FAILED
 
 
-def unit_recorded(run: Path, jobs: list[dict]) -> bool:
-    """Whether every job of a unit has a record (coded, untimed or refused)."""
-    seen = {r.get("id") for r in read_records(series_dir(run) / "encodes.jsonl")}
+def unit_recorded(run: Path, jobs: list[dict], since: int) -> bool:
+    """Whether every job of a unit has a valid time, or a record (coded, untimed or refused)
+    past the run's first `since`. An untimed or refused record of an earlier attempt does not
+    count: the encoder codes that job again (`pending_units`), and waited out CLIP_WAIT_S,
+    holding the timing lock, for a clip already released (2026-12-22)."""
+    records = read_records(series_dir(run) / "encodes.jsonl")
+    seen = timed_ids(run) | {r.get("id") for r in records[since:]}
     return all(j["id"] in seen for j in jobs)
 
 
@@ -361,6 +365,8 @@ class ClipStager:
         self.stop = threading.Event()
         self.failure: str | None = None
         self.leases = Leases()
+        #: The run's records before this attempt (`unit_recorded`).
+        self.since = len(read_records(series_dir(run) / "encodes.jsonl"))
         self.thread = threading.Thread(target=self.loop, daemon=True)
 
     def __enter__(self) -> "ClipStager":
@@ -374,7 +380,7 @@ class ClipStager:
         self.leases.__exit__()
 
     def release_done(self, units: dict[str, list[dict]]) -> None:
-        for key in [k for k in self.leases.held if unit_recorded(self.run, units[k])]:
+        for key in [k for k in self.leases.held if unit_recorded(self.run, units[k], self.since)]:
             self.leases.release(key)
 
     def loop(self) -> None:

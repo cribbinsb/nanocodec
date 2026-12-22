@@ -748,6 +748,10 @@ pub(crate) struct PpsTools {
     pub(crate) block_qp: bool,
     /// The luma deblocking offsets (chroma's are inferred equal, §7.4.3.5).
     pub(crate) deblock: crate::filter::Offsets,
+    /// `pps_slice_chroma_qp_offsets_present_flag`: each slice moves its
+    /// chroma QP from the SPS table's (`sh_cb_qp_offset`, `sh_cr_qp_offset`),
+    /// as the chroma policy's error gap asks.
+    pub(crate) slice_chroma_offsets: bool,
 }
 
 /// The PPS.
@@ -773,12 +777,24 @@ pub(crate) fn pps(geometry: &Geometry, tools: PpsTools) -> Vec<u8> {
     w.put_bit(false); // wraparound
     w.put_se(0); // initial QP minus 26
     w.put_bit(tools.block_qp); // pps_cu_qp_delta_enabled_flag
-    w.put_bit(false); // chroma tool offsets
+    w.put_bit(tools.slice_chroma_offsets); // pps_chroma_tool_offsets_present_flag
+    if tools.slice_chroma_offsets {
+        w.put_se(0); // pps_cb_qp_offset
+        w.put_se(0); // pps_cr_qp_offset
+        w.put_bit(false); // pps_joint_cbcr_qp_offset_present_flag
+        w.put_bit(true); // pps_slice_chroma_qp_offsets_present_flag
+        w.put_bit(false); // pps_cu_chroma_qp_offset_list_enabled_flag
+    }
     w.put_bit(true); // deblocking control present
     w.put_bit(false); // deblocking override
     w.put_bit(false); // deblocking enabled
-    w.put_se(i32::from(tools.deblock.beta_div2)); // pps_luma_beta_offset_div2
-    w.put_se(i32::from(tools.deblock.tc_div2)); // pps_luma_tc_offset_div2
+    // pps_luma_beta_offset_div2 and pps_luma_tc_offset_div2; then, where
+    // chroma tool offsets are present, Cb's and Cr's, else inferred equal.
+    let planes = if tools.slice_chroma_offsets { 3 } else { 1 };
+    for _ in 0..planes {
+        w.put_se(i32::from(tools.deblock.beta_div2));
+        w.put_se(i32::from(tools.deblock.tc_div2));
+    }
     w.put_bit(false); // PH extension
     w.put_bit(false); // SH extension
     w.put_bit(false); // PPS extension
@@ -821,10 +837,26 @@ pub(crate) fn slice(
         },
         poc,
         alf,
-        block_qp,
+        SliceQp {
+            block_qp,
+            chroma_offset: None,
+        },
         temporal_mvp,
         &crate::references::Syntax::FLAT,
     )
+}
+
+/// The slice chroma QP offsets a bitstream may code (§7.4.8).
+pub(crate) const CHROMA_QP_OFFSET_RANGE: std::ops::RangeInclusive<i8> = -12..=12;
+
+/// What a slice header signals of quantisation beside the slice QP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SliceQp {
+    /// The PPS enables `cu_qp_delta` ([`PpsTools::block_qp`]).
+    pub(crate) block_qp: bool,
+    /// `sh_cb_qp_offset` and `sh_cr_qp_offset`, one value; `None` where the
+    /// PPS has none ([`PpsTools::slice_chroma_offsets`]).
+    pub(crate) chroma_offset: Option<i8>,
 }
 
 /// The slice header with its embedded picture header (as [`slice`] for one
@@ -835,7 +867,7 @@ pub(crate) fn slice_layered(
     kind: PictureKind,
     poc: u16,
     alf: Option<SliceAlf>,
-    block_qp: bool,
+    slice_qp: SliceQp,
     temporal_mvp: Option<bool>,
     references: &crate::references::Syntax,
 ) -> Vec<u8> {
@@ -861,7 +893,7 @@ pub(crate) fn slice_layered(
     if let Some(recovery_poc_cnt) = gdr {
         w.put_ue(recovery_poc_cnt); // ph_recovery_poc_cnt
     }
-    if block_qp {
+    if slice_qp.block_qp {
         // ph_cu_qp_delta_subdiv_intra_slice, then (P pictures)
         // ph_cu_qp_delta_subdiv_inter_slice: quantization groups are CTBs
         // (§7.3.2.8, §7.4.3.8).
@@ -902,6 +934,10 @@ pub(crate) fn slice_layered(
         slice_alf(&mut w, alf);
     }
     w.put_se(qp as i32 - 26);
+    if let Some(offset) = slice_qp.chroma_offset {
+        w.put_se(i32::from(offset)); // sh_cb_qp_offset
+        w.put_se(i32::from(offset)); // sh_cr_qp_offset
+    }
     w.put_bit(true); // luma SAO enabled
     w.put_bit(true); // chroma SAO enabled
     // sh_dep_quant_used_flag 1 when the SPS enables dependent quantisation

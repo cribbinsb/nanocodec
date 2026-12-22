@@ -212,6 +212,8 @@ pub(super) struct LayerState {
     /// The layer's last kept picture's relative quantizer (`0..=1`), for
     /// high-rate gates (`decision.nonbase_min_quantizer`).
     pub(super) last_relative_quantizer: Option<f32>,
+    /// [`crate::FrameContext::chroma_error_ratio`] of the layer's next picture.
+    pub(super) chroma_error_ratio: Option<f64>,
     /// Size of the pictures the engine codes ([`CodecBackend::frame_size`]):
     /// the stream size, or smaller (AV1 superres).
     pub(super) width: usize,
@@ -507,6 +509,9 @@ pub struct Encoder<B: CodecBackend> {
     /// The luma mean squared error of the last coding, where its row filter
     /// measured it as lines settled (`row_filter.rs`); taken at frame end.
     coded_luma_mse: Option<f64>,
+    /// The luma/chroma error ratio of the last coding (`row_filter.rs`), for
+    /// [`LayerState::chroma_error_ratio`] once the frame is kept.
+    coded_chroma_ratio: Option<f64>,
     /// `debug.replay_identity`: every frame is coded twice, the second
     /// coding replaying the first (`decision_replay.rs`'s test).
     replay_identity: bool,

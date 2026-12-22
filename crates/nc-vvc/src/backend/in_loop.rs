@@ -110,7 +110,10 @@ impl VvcBackend {
     fn deblock_rows(&self, recon: &mut Picture, lines: std::ops::Range<usize>) {
         let qp = crate::filter::DeblockQp {
             frame: self.quantizers().qp,
-            blocks: self.block_qp.as_ref().map(|b| (&b.map, &self.chroma_qp)),
+            blocks: self
+                .block_qp
+                .as_ref()
+                .map(|b| (&b.map, &self.slice_chroma_qp)),
             offsets: self.deblock_offsets,
         };
         crate::filter::apply_rows(&self.dsp, recon, &self.motion, &qp, lines);

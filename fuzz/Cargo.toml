@@ -20,6 +20,7 @@ nc-vvc = { package = "nanocodec-vvc", path = "../crates/nc-vvc" }
 nc-av1 = { package = "nanocodec-av1", path = "../crates/nc-av1" }
 nc-vp9 = { package = "nanocodec-vp9", path = "../crates/nc-vp9" }
 nc-av2 = { package = "nanocodec-av2", path = "../crates/nc-av2" }
+nc-rtp = { package = "nanocodec-rtp", path = "../crates/nc-rtp" }
 nc-encoder = { package = "nanocodec-encoder", path = "../crates/nc-encoder" }
 
 [[bin]]
@@ -60,6 +61,13 @@ bench = false
 [[bin]]
 name = "decode_vvc"
 path = "fuzz_targets/decode_vvc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "depacketize_rtp"
+path = "fuzz_targets/depacketize_rtp.rs"
 test = false
 doc = false
 bench = false

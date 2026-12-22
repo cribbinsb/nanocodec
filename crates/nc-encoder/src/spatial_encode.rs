@@ -242,6 +242,7 @@ fn spatial_layer_state<B: CodecBackend>(
     let state = LayerState {
         previous_skip_share: None,
         last_relative_quantizer: None,
+        chroma_error_ratio: None,
         width: w,
         height: h,
         coded_width: coded.0,

@@ -419,9 +419,13 @@ impl H264Backend {
         }
         if let Some(chroma_scale) = chroma {
             let ratio = self.quantizers.chroma_step_ratio(kind);
+            // Chroma's λ is luma's times the squared step ratio, less where
+            // the chroma policy weighs chroma error higher.
+            let scaled = lambda * chroma_scale;
+            let chroma_lambda = (scaled * ratio * ratio).min(scaled * self.chroma_lambda_cap);
             let flag = |bits: u8, bx: usize, by: usize| (bits >> (by * 2 + bx)) & 1 != 0;
             let chroma = ChromaTrellis {
-                settings: settings(lambda * chroma_scale * ratio * ratio),
+                settings: settings(chroma_lambda),
                 left_coded: std::array::from_fn(|c| {
                     std::array::from_fn(|by| {
                         cond_term_flag(nb.left, intra, |m| flag(m.chroma_ac_coded[c], 1, by))

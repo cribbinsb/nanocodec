@@ -12,7 +12,10 @@ use nc_encoder::Codec;
 
 /// Bounds memory per compressed frame, not the length of the input movie.
 pub(crate) const MAX_PACKET_BYTES: usize = 64 * 1024 * 1024;
-const MAX_PARAMETER_NALS: usize = 16;
+/// Non-picture NAL units before one picture: every sequence and picture
+/// parameter set H.264 can name (32 + 256, H.264 §7.4.2.1, §7.4.2.2). Our own
+/// keys carry one picture parameter set per chroma offset of `chroma.policy`.
+const MAX_PARAMETER_NALS: usize = 32 + 256;
 /// IVF file header size.
 pub(crate) const IVF_HEADER_BYTES: usize = 32;
 /// IVF per-frame header size (size and timestamp).

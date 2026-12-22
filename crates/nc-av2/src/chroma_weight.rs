@@ -13,7 +13,7 @@
 //!
 //! The same error ratio can move the chroma quantizer itself
 //! (`nc_encoder::error_gap_offset`, measured by
-//! `nc_encoder::plane_error_ratio`): a weight only reshuffles decisions at
+//! `nc_encoder::FrameContext::chroma_error_ratio`): a weight only reshuffles decisions at
 //! a fixed chroma step, while the step sets what chroma costs. Pan clips (chroma
 //! 17 dB cleaner than luma) gain from a finer chroma step, `bodycam_airport`
 //! (4 dB) from a coarser one.

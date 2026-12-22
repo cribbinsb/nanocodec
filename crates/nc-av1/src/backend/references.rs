@@ -45,12 +45,6 @@ pub(super) struct LayerGrids {
     pub(super) committed_cdef_memory: CdefMemory,
     /// The kind of the last committed frame.
     pub(super) committed_kind: FrameKind,
-    /// `MSE_Y / MSE_C` of the last committed frame of this layer
-    /// (`nc_encoder::plane_error_ratio`), measured while the chroma policy
-    /// reads it.
-    pub(super) chroma_error_ratio: Option<f64>,
-    /// The ratio of the frame being coded, kept once it is committed.
-    pub(super) frame_chroma_error_ratio: Option<f64>,
 }
 
 impl LayerGrids {
@@ -71,8 +65,6 @@ impl LayerGrids {
             cdef_memory: CdefMemory::default(),
             committed_cdef_memory: CdefMemory::default(),
             committed_kind: FrameKind::Key,
-            chroma_error_ratio: None,
-            frame_chroma_error_ratio: None,
         }
     }
 }

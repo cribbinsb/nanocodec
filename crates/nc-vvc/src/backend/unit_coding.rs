@@ -113,7 +113,7 @@ impl VvcBackend {
                     return syntax::InterSyntax::Merge(index);
                 }
                 let amvp = &p.amvp;
-                let (amvr, mvp, _) = syntax::amvp_coding(&self.contexts, amvp, mv);
+                let (amvr, mvp, _) = syntax::AmvpRates::new(&self.contexts).vector_coding(amvp, mv);
                 syntax::InterSyntax::Amvp {
                     mvp,
                     amvr,
@@ -125,7 +125,8 @@ impl VvcBackend {
                     return syntax::InterSyntax::SubblockMerge(index);
                 }
                 let preds = crate::affine_candidates::amvp_list(&self.motion, block, model.six);
-                let (mvp, mvd, _) = syntax::affine_amvp_coding(&self.contexts, &preds, &model);
+                let (mvp, mvd, _) =
+                    syntax::AmvpRates::new(&self.contexts).affine_coding(&preds, &model);
                 syntax::InterSyntax::AffineAmvp { mvp, mvd }
             }
         }
@@ -164,7 +165,7 @@ impl VvcBackend {
         } else {
             self.rd_trim
                 .as_ref()
-                .filter(|t| plane == PlaneIndex::Y && t.covers(!self.inter))
+                .filter(|t| plane == PlaneIndex::Y && t.rules.covers(!self.inter))
                 .map(|trim| recon::LevelSearch::RateTrim(trim, f64::from(lambdas[0])))
         };
         let scratch = &mut self.quant_scratch[0];
@@ -488,7 +489,7 @@ impl VvcBackend {
     /// The current picture's forward quantisers.
     pub(super) fn quantizers(&self) -> recon::Quantizers {
         let mut quantizers = recon::Quantizers {
-            qp: [self.qp, self.chroma_qp.map(self.qp)],
+            qp: [self.qp, self.slice_chroma_qp.map(self.qp)],
             intra_rounding: self.rounding.intra,
             inter_rounding: self.rounding.inter,
             inter_zero_bound_percent: self.inter_zero_bound_percent,
@@ -498,6 +499,7 @@ impl VvcBackend {
             intra_luma: crate::mts::luma(self.tools.mts, true, false, 0),
             decide_dependent: None,
             headroom_step: self.headroom_step,
+            chroma_lambda_scale: self.chroma_lambda_scales.at(self.qp),
         };
         if self.tools.dep_quant && self.dep_quant_search.decide {
             let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];

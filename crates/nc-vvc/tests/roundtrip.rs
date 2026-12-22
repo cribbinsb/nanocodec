@@ -69,6 +69,39 @@ fn shared_engine_roundtrips_crops_extremes_and_quantizers() {
     }
 }
 
+/// The chroma policy's slice offsets follow the last picture's luma/chroma
+/// error ratio, with block quantizers and without, and each picture decodes
+/// to the reconstruction, on the own-stream path and (two layers) the
+/// general one. A discarded coding's ratio reaches no later picture.
+#[test]
+fn chroma_offsets_that_follow_the_error_ratio_decode_exactly() {
+    for (layers, block_qp) in [(1, 0.0), (1, 1.0), (2, 0.0)] {
+        let coded = |gap_slope: f32, recoded: f32| {
+            let mut config = config(64, 64, 34);
+            config.intra_period = 30;
+            config.temporal_layers = layers;
+            config.params.set("chroma.policy", 2.0);
+            config.params.set("chroma.gap_slope", gap_slope);
+            config.params.set("rate.aq_strength", block_qp);
+            config.params.set("debug.recode_identity", recoded);
+            let mut encoder = Encoder::<VvcBackend>::new(config).unwrap();
+            let mut decoder = Decoder::new();
+            (2..10)
+                .map(|frame| {
+                    let packet = encoder.encode(&source(64, 64, frame));
+                    let decoded = decoder.decode(&packet.data).unwrap();
+                    let same = bytes(&decoded) == bytes(encoder.reconstruction());
+                    assert!(same, "{layers} layers, AQ {block_qp}, frame {frame}");
+                    packet.data
+                })
+                .collect::<Vec<_>>()
+        };
+        let following = coded(0.25, 0.0);
+        assert_ne!(following, coded(0.0, 0.0), "the ratio moved no offset");
+        assert_eq!(following, coded(0.25, 1.0));
+    }
+}
+
 #[test]
 fn residuals_represent_source_and_qp() {
     let mut encoder = Encoder::<VvcBackend>::new(config(32, 32, 0)).unwrap();

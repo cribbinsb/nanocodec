@@ -142,6 +142,7 @@ impl VvcBackend {
                 headers::PpsTools {
                     block_qp: self.block_qp.is_some(),
                     deblock: self.deblock_offsets,
+                    slice_chroma_offsets: self.moves_chroma_offset(),
                 },
             ),
             out,
@@ -172,7 +173,10 @@ impl VvcBackend {
             self.picture_kind(),
             self.poc,
             self.tools.alf.then(|| self.alf.slice_syntax(ALF_APS_ID)),
-            self.block_qp.is_some(),
+            headers::SliceQp {
+                block_qp: self.block_qp.is_some(),
+                chroma_offset: self.moves_chroma_offset().then_some(self.chroma_qp_offset),
+            },
             self.tools.temporal_mvp.then(|| self.temporal_mvp()),
             &self.references.syntax,
         )

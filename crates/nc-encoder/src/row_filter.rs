@@ -25,10 +25,13 @@
 //! pre-filter lines. A filter that must run closer behind keeps its own
 //! line buffers and still declares its lag here.
 
+use core::ops::Range;
+
 use nc_common::{Picture, PlaneIndex, SourceFetch};
 use nc_dsp::Dsp;
 
 use crate::backend::{CodecBackend, FilterWork, FramePlan, PictureUse};
+use crate::chroma_offset::{ERROR_BAND_LINES, PlaneErrorSums};
 
 /// How a backend filters its reconstruction during coding
 /// ([`CodecBackend::row_filter`]).
@@ -57,6 +60,66 @@ pub(crate) struct FilterPass {
     signalled_only: bool,
     /// The luma error being measured, if asked for.
     error: Option<LumaError>,
+    /// The luma/chroma error ratio being measured, if asked for.
+    ratio: Option<ChromaRatio>,
+    /// Whether lines are measured as rows settle, not all in `finish`.
+    measures_rows: bool,
+}
+
+/// What a [`FilterPass`] measures of the finished picture as its lines
+/// settle. Both read the filtered picture, so neither comes with a picture
+/// nothing reads.
+#[derive(Default)]
+pub(crate) struct SettledMeasures {
+    pub(crate) luma_error: Option<LumaError>,
+    /// The luma/chroma error ratio.
+    pub(crate) chroma_ratio: bool,
+}
+
+/// What a finished [`FilterPass`] measured of what it was asked for.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct SettledErrors {
+    /// The luma mean squared error, where the row filter measured it.
+    pub(crate) luma_mse: Option<f64>,
+    /// `MSE_Y / MSE_C`; `None` also where chroma has no error.
+    pub(crate) chroma_ratio: Option<f64>,
+}
+
+/// The luma/chroma error ratio (`FrameContext::chroma_error_ratio`) of the
+/// picture, summed on the block-row subsample of [`PlaneErrorSums`] as its
+/// lines settle.
+#[derive(Default)]
+struct ChromaRatio {
+    sums: PlaneErrorSums,
+    /// Luma lines passed so far, whole [`ERROR_BAND_LINES`] bands.
+    measured: usize,
+}
+
+impl ChromaRatio {
+    /// Add the whole bands of the lines up to `settled` not passed yet
+    /// (`usize::MAX`: the rest of the picture). `luma_summed`: the luma
+    /// error pass adds the subsample's luma ([`LumaError::measure_to`]).
+    fn measure_to(
+        &mut self,
+        dsp: &Dsp,
+        (source, recon): (&mut SourceFetch<'_>, &Picture),
+        (settled, luma_summed): (usize, bool),
+    ) {
+        let end = match settled {
+            usize::MAX => source.coded_size().1.min(recon.height()),
+            settled => settled / ERROR_BAND_LINES * ERROR_BAND_LINES,
+        };
+        if end <= self.measured {
+            return;
+        }
+        let band = self.measured..end;
+        if luma_summed {
+            self.sums.add_chroma_rows(dsp, source, recon, band);
+        } else {
+            self.sums.add_rows(dsp, source, recon, band);
+        }
+        self.measured = end;
+    }
 }
 
 /// The luma squared error between the reconstruction and the coded source
@@ -86,28 +149,40 @@ impl LumaError {
         }
     }
 
-    /// Add the lines up to `end` not measured yet.
+    /// Add the lines up to `end` not measured yet, those of the chroma
+    /// ratio's subsample to `ratio` as well: its luma costs no second pass
+    /// (one of its own was two thirds of the ratio's cost, 0.13 % of H.264
+    /// medium's instructions at 720p).
     fn measure_to(
         &mut self,
         dsp: &Dsp,
         (source, recon): (&mut SourceFetch<'_>, &Picture),
         end: usize,
+        mut ratio: Option<&mut PlaneErrorSums>,
     ) {
         let end = end.min(self.height);
-        if end <= self.measured || self.width == 0 {
+        if self.width == 0 {
             return;
         }
-        let recon = recon.plane(PlaneIndex::Y).view();
-        // In the parts the source lies in (integer sums, the lines').
-        let (columns, lines) = (0..self.width, self.measured..end);
-        let luma = source.fetch_luma(columns.clone(), lines.clone());
-        for part in luma.parts(columns, lines) {
-            let recon = recon
-                .sub_view(part.x, part.y, part.view.width(), part.view.height())
-                .expect("inside the reconstruction");
-            self.sse += dsp.sse(&part.view, &recon);
+        while self.measured < end {
+            let (lines, sampled) = match &ratio {
+                Some(_) => PlaneErrorSums::luma_run(self.measured..end, self.height),
+                None => (self.measured..end, false),
+            };
+            self.measured = lines.end;
+            let whole_blocks = PlaneErrorSums::block_columns(self.width);
+            match ratio.as_deref_mut().filter(|_| sampled) {
+                Some(sums) => {
+                    let sse = luma_sse(dsp, (source, recon), 0..whole_blocks, lines.clone());
+                    sums.add_luma(sse, whole_blocks * lines.len());
+                    self.sse += sse;
+                    if whole_blocks < self.width {
+                        self.sse += luma_sse(dsp, (source, recon), whole_blocks..self.width, lines);
+                    }
+                }
+                None => self.sse += luma_sse(dsp, (source, recon), 0..self.width, lines),
+            }
         }
-        self.measured = end;
     }
 
     /// The mean squared error of the whole area (0 for an empty one).
@@ -118,6 +193,27 @@ impl LumaError {
             self.sse as f64 / (self.width * self.height) as f64
         }
     }
+}
+
+/// The luma squared error of `recon` over `columns` of `lines`, summed in the
+/// parts the source lies in.
+fn luma_sse(
+    dsp: &Dsp,
+    (source, recon): (&mut SourceFetch<'_>, &Picture),
+    columns: Range<usize>,
+    lines: Range<usize>,
+) -> u64 {
+    let recon = recon.plane(PlaneIndex::Y).view();
+    let luma = source.fetch_luma(columns.clone(), lines.clone());
+    luma.parts(columns, lines)
+        .into_iter()
+        .map(|part| {
+            let recon = recon
+                .sub_view(part.x, part.y, part.view.width(), part.view.height())
+                .expect("inside the reconstruction");
+            dsp.sse(&part.view, &recon)
+        })
+        .sum()
 }
 
 /// The progress of a row filter through the picture.
@@ -139,7 +235,7 @@ impl FilterPass {
     /// borders are extended for prediction (`ReferencePool::finish`).
     /// `picture`: who reads the finished picture; the backend is told, and
     /// where nothing does and it can signal its filters it runs none.
-    /// `error`: the luma error to measure as lines settle. It is a reader
+    /// `measures`: what to measure as lines settle. A measurement is a reader
     /// of the filtered picture, so it never comes with an unread picture: measured on
     /// the unfiltered lines it would depend on whether the caller reads the
     /// reconstruction, and feed that into the stream (rate control,
@@ -148,10 +244,14 @@ impl FilterPass {
         backend: &mut B,
         plan: &FramePlan,
         coded_height: usize,
-        (picture, error): (PictureUse, Option<LumaError>),
+        (picture, measures): (PictureUse, SettledMeasures),
     ) -> Self {
+        let SettledMeasures {
+            luma_error: error,
+            chroma_ratio: ratio,
+        } = measures;
         debug_assert!(
-            picture.read || error.is_none(),
+            picture.read || (error.is_none() && !ratio),
             "a measured picture is read"
         );
         debug_assert!(
@@ -164,6 +264,8 @@ impl FilterPass {
                 rows: None,
                 signalled_only: true,
                 error: None,
+                ratio: None,
+                measures_rows: false,
             };
         }
         let sb_log2 = backend.superblock_log2();
@@ -180,15 +282,17 @@ impl FilterPass {
         // once, and AV1's in-row CDEF (reach of a whole superblock) settles
         // a row two rows behind coding: there the pass re-read cold lines
         // (Jetson, 4 encodes at once, cycles +0.2 to +0.6 % AV1 fast and
-        // medium), so the frame end measures them as before.
-        let error = error.filter(|_| {
-            rows.as_ref()
-                .is_some_and(|pass| pass.filter.reach_above < 1 << pass.sb_log2)
-        });
+        // medium), so the frame end measures them as before (in
+        // `finish` where the chroma ratio shares the luma pass).
+        let measures_rows = rows
+            .as_ref()
+            .is_some_and(|pass| pass.filter.reach_above < 1 << pass.sb_log2);
         Self {
             rows,
             signalled_only: false,
-            error,
+            error: error.filter(|_| measures_rows || ratio),
+            ratio: ratio.then(ChromaRatio::default),
+            measures_rows,
         }
     }
 
@@ -205,26 +309,33 @@ impl FilterPass {
             while pass.next + pass.filter.lag < coded {
                 pass.filter_next(backend, source, recon);
             }
-            if let Some(error) = self.error.as_mut() {
-                error.measure_to(dsp, (source, recon), pass.settled(recon));
+            if self.measures_rows {
+                let settled = pass.settled(recon);
+                measure_settled(
+                    (&mut self.error, &mut self.ratio),
+                    dsp,
+                    (source, recon),
+                    settled,
+                );
             }
         }
     }
 
     /// The last block is coded: filter what is left (or the whole picture,
     /// for a backend without a row filter) and finish its borders. Returns
-    /// the luma mean squared error, where it was asked for and the row
-    /// filter measured it.
+    /// what was measured of the settled lines.
     pub(crate) fn finish<B: CodecBackend>(
         self,
         (backend, dsp): (&mut B, &Dsp),
         source: &mut SourceFetch<'_>,
         recon: &mut Picture,
-    ) -> Option<f64> {
+    ) -> SettledErrors {
         let Self {
             rows,
             signalled_only,
             mut error,
+            mut ratio,
+            measures_rows: _,
         } = self;
         match rows {
             None if signalled_only => {}
@@ -238,10 +349,28 @@ impl FilterPass {
                 }
             }
         }
-        error.as_mut().map(|error| {
-            error.measure_to(dsp, (&mut *source, &*recon), usize::MAX);
-            error.mean()
-        })
+        measure_settled((&mut error, &mut ratio), dsp, (source, recon), usize::MAX);
+        SettledErrors {
+            luma_mse: error.map(|error| error.mean()),
+            chroma_ratio: ratio.and_then(|ratio| ratio.sums.ratio()),
+        }
+    }
+}
+
+/// Measure what is asked for of the lines up to `settled` (`usize::MAX`:
+/// the rest of the picture).
+fn measure_settled(
+    (error, ratio): (&mut Option<LumaError>, &mut Option<ChromaRatio>),
+    dsp: &Dsp,
+    (source, recon): (&mut SourceFetch<'_>, &Picture),
+    settled: usize,
+) {
+    if let Some(error) = error.as_mut() {
+        let sums = ratio.as_mut().map(|ratio| &mut ratio.sums);
+        error.measure_to(dsp, (&mut *source, recon), settled, sums);
+    }
+    if let Some(ratio) = ratio.as_mut() {
+        ratio.measure_to(dsp, (source, recon), (settled, error.is_some()));
     }
 }
 
@@ -267,6 +396,55 @@ impl RowPass {
         {
             recon.extend_border_rows(*extended..settled);
             *extended = settled;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chroma_offset::plane_error_ratio;
+    use nc_common::Source;
+
+    fn textured(width: usize, height: usize, seed: usize) -> Picture {
+        let mut picture = Picture::new(width, height, 0).unwrap();
+        for (k, plane) in PlaneIndex::ALL.into_iter().enumerate() {
+            let mut view = picture.plane_mut(plane).view_mut();
+            for y in 0..view.height() {
+                for x in 0..view.width() {
+                    view.row_mut(y)[x] = ((x * (3 + seed) + y * (5 + k) + k * seed) % 199) as u8;
+                }
+            }
+        }
+        picture
+    }
+
+    /// Settled in steps that cut block rows, with or without the luma error
+    /// pass beside it, the ratio is the whole-frame measurement's, and the
+    /// luma error is the same with or without the ratio.
+    #[test]
+    fn settled_measures_match_whole_frame_ones() {
+        let dsp = Dsp::new();
+        for (width, height) in [(200, 184), (64, 48), (96, 264)] {
+            let (source, recon) = (textured(width, height, 1), textured(width, height, 4));
+            let whole = || SourceFetch::whole(Source::from(&source));
+            let expected = plane_error_ratio(&dsp, &mut whole(), &recon);
+            assert!(expected.is_some());
+            let measured = |luma: bool, ratio: bool| {
+                let mut error = luma.then(|| LumaError::new((width, height)));
+                let mut ratio = ratio.then(ChromaRatio::default);
+                for settled in (56..height).step_by(64).chain([usize::MAX]) {
+                    let measures = (&mut error, &mut ratio);
+                    measure_settled(measures, &dsp, (&mut whole(), &recon), settled);
+                }
+                (
+                    error.map(|error| error.sse),
+                    ratio.and_then(|ratio| ratio.sums.ratio()),
+                )
+            };
+            let alone = measured(true, false);
+            assert_eq!(measured(true, true), (alone.0, expected));
+            assert_eq!(measured(false, true), (None, expected));
         }
     }
 }

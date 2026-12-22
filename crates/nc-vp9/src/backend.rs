@@ -464,11 +464,12 @@ pub struct Vp9Backend {
     /// The segment features in force before the current frame's header.
     segment_state: SegmentFeatures,
     lossless: bool,
-    /// Who reads the frame once finished (`CodecBackend::set_picture_use`).
-    picture_use: nc_encoder::PictureUse,
     /// The engine chroma policy (`chroma.policy` 1): replaces
     /// `vp9.chroma_delta_q` and `vp9.chroma_sse_weight`.
     chroma_policy: Option<nc_encoder::chroma_policy::ChromaPolicy>,
+    /// The layer's last kept picture's luma/chroma error ratio
+    /// (`FrameContext::chroma_error_ratio`), which the chroma controls read.
+    chroma_error_ratio: Option<f64>,
     /// Probabilities of the current frame (adapted after each frame).
     context: FrameContext,
     /// Mode symbol bits under `context`, priced once per frame.
@@ -589,6 +590,10 @@ fn coded_size(width: usize, height: usize) -> (usize, usize) {
 /// 720p 20 f CBR 400, callgrind): +1.7%, +0.1%, +0.8%. VP9 Fast keeps
 /// the engine values.
 const DEFAULT_PARAMS: &[(&str, f32)] = &[
+    // Unscreened: 2026-12-22 hook `reads_chroma_error_ratio` implemented, effect not yet
+    // measured; tracking: chroma-policy-vp9-av2. The engine chroma policy (2, the default)
+    // would replace `vp9.chroma_delta_q`, its error gap and `vp9.chroma_sse_weight`.
+    ("chroma.policy", 0.0),
     // Key intra modes by coded cost among the SATD-best three, trials
     // without the trellis: all-intra PSNR-YUV BD -3.00 % at +43 % key
     // instructions (CBR 150 f +1.7-1.9 %). Pool (k 0.1, dCPU 1.8, draw
@@ -795,10 +800,9 @@ impl Vp9Backend {
             segmentation: Segmentation::disabled(segment_state),
             chroma_delta_q: match (self.lossless, self.chroma_policy) {
                 (true, _) => 0,
-                (false, Some(policy)) => policy_chroma_delta(
-                    policy.after_error_ratio(self.grids.chroma_error_ratio),
-                    qindex,
-                ),
+                (false, Some(policy)) => {
+                    policy_chroma_delta(policy.after_error_ratio(self.chroma_error_ratio), qindex)
+                }
                 (false, None) => self.own_chroma_delta(),
             },
             colour: self.colour,

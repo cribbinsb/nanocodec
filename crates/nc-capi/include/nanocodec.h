@@ -30,7 +30,8 @@ typedef enum nc_status {
     NC_ERROR_CONFIG = -2,           /* the configuration was rejected */
     NC_ERROR_FRAME = -3,            /* frame size or layout mismatch */
     NC_ERROR_RATE_CONTROL = -4,     /* invalid bitrate settings */
-    NC_ERROR_INTERNAL = -5,         /* internal error: destroy the encoder */
+    NC_ERROR_INTERNAL = -5,         /* internal error: destroy the encoder or
+                                       decoder; later calls on it return this too */
     NC_ERROR_RTP = -6               /* malformed RTP packet, or a unit RTP cannot carry */
 } nc_status;
 

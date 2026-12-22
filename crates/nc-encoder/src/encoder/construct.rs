@@ -149,6 +149,7 @@ impl<B: CodecBackend> Encoder<B> {
             let layer = LayerState {
                 previous_skip_share: None,
                 last_relative_quantizer: None,
+                chroma_error_ratio: None,
                 width,
                 height,
                 coded_width,
@@ -231,6 +232,7 @@ impl<B: CodecBackend> Encoder<B> {
             info,
             recode_identity,
             coded_luma_mse: None,
+            coded_chroma_ratio: None,
             replay_identity,
             replay_max_octaves,
             replay_record_room,

@@ -24,11 +24,13 @@ benchmark run; 2026-11-29: "improve the methodology so it's reliable"). It runs
     NC_SCORE_BACKEND=libvmaf: tools/bench/localscore.py, the same numbers);
   - per clip, score = dJ + k dCPU from those same encodes (k the rung's front slope),
     averaged over the chips;
-  - the sequential rule (`nceval.adoption`): 16 clips, stopped as DOES NOT IMPROVE unless
-    their mean is below 0; then 48 more, IMPROVES THE FRONT only when the one-sided 95 %
-    upper bound of the mean over all 64 is below 0 and each chip's mean is below 0
-    (`--key-size`: below +0.3 for a change that makes key frames smaller; `--unify`: below +0.3
-    for a unification move, a setting made uniform or monotone or a special case removed); NO VERDICT when
+  - the sequential rule (`nceval.adoption`): 16 clips, stopped when the change
+    has little chance of being worth it; then 48 more, BETTER ON BALANCE when the expected
+    score, the clips weighed with the prior stated at launch, is below the change's allowance.
+    State the prior: `--prior MEAN,SD --prior-why TEXT`, or `--prior-from RESULT` for the same
+    change's results at other presets or codecs. Allowance: 0; +0.3 for `--key-size` (smaller
+    key frames) and `--unify` (a setting made uniform or monotone, a special case removed);
+    -0.3 for `--special-case` (one added). NO VERDICT when
     any clip lacks its quality or its CPU. A clip worse by more than 8 % in dJ is named for a
     look whatever the mean says.
   - `--disjoint-from RESULT` draws only families that result did not code: the fresh

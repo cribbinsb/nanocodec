@@ -16,11 +16,13 @@ use crate::chroma_qp::ChromaQpTable;
 use crate::coding_tree::TreeSplit;
 use crate::contexts::Contexts;
 use crate::motion::{MotionGrid, Mv16};
+use crate::recon::{ChromaLambdaScales, LevelTrim};
 use crate::references::References;
 use crate::{VvcParams, headers, syntax, transform_tree};
 use nc_common::detmath::DetMath;
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, Filter};
+use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::snapshot_trials::{NodeTrials, SnapshotTrials};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
@@ -229,6 +231,11 @@ impl CodecBackend for VvcBackend {
             &nc_encoder::QuantParams::from_overrides(&config.params),
             params.trellis_round_up >= 0.5,
         );
+        let chroma_policy = ChromaPolicy::from_params(&config.params);
+        let chroma_qp = match chroma_policy {
+            Some(policy) => ChromaQpTable::policy(policy),
+            None => chroma_qp_table(&params),
+        };
         Ok(Self {
             geometry,
             qp: config.quantizer,
@@ -239,10 +246,12 @@ impl CodecBackend for VvcBackend {
             unit_zero_rd_max_levels: params.unit_zero_rd_max_levels,
             forward: forward_mode(&params, trellis.is_some() || params.dep_quant >= 0.5),
             rounding: Rounding::of(&params),
-            chroma_qp: match nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params) {
-                Some(policy) => ChromaQpTable::policy(policy),
-                None => chroma_qp_table(&params),
-            },
+            chroma_lambda_scales: ChromaLambdaScales::new(&chroma_qp, f32::INFINITY),
+            chroma_qp,
+            slice_chroma_qp: chroma_qp,
+            chroma_policy,
+            chroma_error_ratio: None,
+            chroma_qp_offset: 0,
             colour: config.signal.colour,
             timing: headers::Timing::from_signal(config.signal.timing, config.frame_rate),
             level_idc: headers::level_idc(&geometry, config.frame_rate, None),
@@ -272,7 +281,7 @@ impl CodecBackend for VvcBackend {
             trellis,
             // Used only where dependent quantisation and the trellis are off
             // (`reconstruct_unit`).
-            rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
+            rd_trim: nc_encoder::RateTrim::from_overrides(&config.params).map(LevelTrim::new),
             dep_quant_search: crate::dep_quant::Settings {
                 lambda_scales: [
                     params.dep_quant_lambda_scale,
@@ -310,7 +319,6 @@ impl CodecBackend for VvcBackend {
             mip_rd_candidates: params.mip_rd_candidates.round() as usize,
             rd_prediction: std::cell::RefCell::default(),
             rd_best_prediction: std::cell::RefCell::default(),
-            amvr_prediction: std::cell::RefCell::default(),
             contexts: Contexts::new(config.quantizer, false),
             inter: false,
             encoder_info: None,
@@ -664,8 +672,16 @@ impl CodecBackend for VvcBackend {
                     + isp
                     + c.chroma_mode.bits(false)
             }
-            PredictionMode::Inter(mv) => self.vector_bits(block, p, Mv16::from_quarter(mv)),
+            PredictionMode::Inter(mv) => {
+                self.vector_bits(&self.vector_rates(block, p), p, Mv16::from_quarter(mv))
+            }
         }
+    }
+
+    fn inter_mode_pricer(&self, block: &Block) -> impl Fn(&Self, &Block, Mv) -> f32 + use<> {
+        let p = self.predictors(block);
+        let rates = self.vector_rates(block, &p);
+        move |backend, _, mv| backend.vector_bits(&rates, &p, Mv16::from_quarter(mv))
     }
 
     fn rate_model(&self) -> nc_encoder::RateModel {
@@ -720,10 +736,12 @@ impl CodecBackend for VvcBackend {
             // Not taken: no VVC decision reads a noise estimate: listed gap, codec-hook-inventory-2026-12-04.md.
             noise_sigma: _,
             refresh,
+            chroma_error_ratio,
         } = context;
         self.psy_rd = *psy_rd;
         self.refresh.clone_from(refresh);
         self.filter_usage = filter_effort.usage;
+        self.chroma_error_ratio = *chroma_error_ratio;
     }
 
     /// A `user_data_unregistered` SEI (ITU-T H.274, payloadType 5) after
@@ -747,6 +765,7 @@ impl CodecBackend for VvcBackend {
         } else {
             plan.quantizer
         };
+        self.allocate_chroma();
         self.items.clear();
         self.item_pricing = None;
         self.sao = nc_encoder::sao::PictureSao::default();
@@ -971,6 +990,11 @@ impl CodecBackend for VvcBackend {
     fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> nc_encoder::FilterWork {
         self.picture_use = picture;
         nc_encoder::FilterWork::Samples
+    }
+
+    fn reads_chroma_error_ratio(&self) -> bool {
+        self.chroma_policy
+            .is_some_and(|policy| policy.reads_error_ratio())
     }
 
     fn row_filter(&self) -> Option<nc_encoder::RowFilter> {

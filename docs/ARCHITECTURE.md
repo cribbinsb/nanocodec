@@ -288,9 +288,13 @@ real cost check only where it matters.
     fixed and the offset is PPS-only); HEVC sets `pps_cb/cr_qp_offset` 0 and
     sends each picture's offset as `slice_cb/cr_qp_offset` (deblocking reads
     the PPS offset alone, §8.7.2.5.5); VVC signals the policy curve as its
-    SPS chroma QP table; AV1, AV2 and VP9 pick each frame's `delta_q_u/v`
+    SPS chroma QP table and what the error gap adds in `sh_cb/cr_qp_offset`; AV1, AV2 and VP9 pick each frame's `delta_q_u/v`
     (VP9 `delta_q_uv`) whose step is nearest the target.
-  - *Status:* `chroma.policy` (engine default 0) switches it on, at
+  - *Error ratio (`chroma.policy` 2, AV1's setting since 2026-12-01):* one constant
+    step ratio, shifted by the last kept picture's luma/chroma error ratio, which
+    the engine measures for every codec (`row_filter.rs`;
+    [handoff](handoff/chroma-policy.md)).
+  - *Status of `chroma.policy` 1:* at
     `chroma.offset` -1 (1 QP finer than the curve above at every rate, which
     measured better than 0 in every codec). It is off in every codec: AV1
     Default used it (TRAIN J_real -0.0%, VAL -1.4%) until it was turned off

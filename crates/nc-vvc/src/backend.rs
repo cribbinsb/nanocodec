@@ -1,11 +1,12 @@
 //! VVC backend callbacks for the ordinary shared-engine partition walk.
 use crate::{
     chroma_qp::ChromaQpTable, contexts::Contexts, headers, inter_intra::InterIntraSearch,
-    motion::MotionGrid, recon, references::References, syntax,
+    motion::MotionGrid, recon, recon::ChromaLambdaScales, references::References, syntax,
 };
 use alf_search::AlfSearch;
 use intra_search::IspSearch;
 use nc_dsp::Dsp;
+use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{Block, Codec, ConfigError, EncoderConfig, Mv};
 use sao_search::SaoSearch;
 use unit_coding::Rounding;
@@ -258,6 +259,34 @@ const DEFAULT_CTU_SIZE: f32 = 64.;
 /// longer part of the adoption rule.
 const CHROMA_QP_OFFSET: f32 = -3.;
 
+impl VvcBackend {
+    /// Whether slices code a chroma QP offset: the policy moves chroma's
+    /// step with the error ratio, and the SPS table is fixed for the stream.
+    fn moves_chroma_offset(&self) -> bool {
+        self.chroma_policy.is_some_and(|policy| policy.moves_step())
+    }
+
+    /// This picture's chroma offset and weight, once its QP is known.
+    fn allocate_chroma(&mut self) {
+        let Some(policy) = self.chroma_policy.filter(ChromaPolicy::reads_error_ratio) else {
+            return;
+        };
+        let ratio = self.chroma_error_ratio;
+        if self.moves_chroma_offset() {
+            let table = self.chroma_qp.map(self.qp) as i32;
+            let limit = i32::from(*headers::CHROMA_QP_OFFSET_RANGE.end());
+            self.chroma_qp_offset = policy.after_error_ratio(ratio).closest_qp_offset(
+                -limit..=limit,
+                f64::from(self.qp),
+                |offset| f64::from(table + offset),
+            ) as i8;
+            self.slice_chroma_qp = self.chroma_qp.offset_by(self.chroma_qp_offset);
+        }
+        let cap = policy.lambda_share_cap(ratio) as f32;
+        self.chroma_lambda_scales = ChromaLambdaScales::new(&self.slice_chroma_qp, cap);
+    }
+}
+
 /// The SPS chroma QP table of `vvc.chroma_qp_offset`.
 fn chroma_qp_table(params: &VvcParams) -> ChromaQpTable {
     ChromaQpTable::hevc(params.chroma_qp_offset.round() as i32)
@@ -344,6 +373,19 @@ pub struct VvcBackend {
     forward: nc_dsp::HevcForwardMode,
     /// The SPS's luma-to-chroma QP map.
     chroma_qp: ChromaQpTable,
+    /// The engine chroma policy (`chroma.policy`), whose constant step ratio
+    /// is that table.
+    chroma_policy: Option<ChromaPolicy>,
+    /// The last kept picture's luma/chroma error ratio
+    /// (`FrameContext::chroma_error_ratio`), which the policy reads.
+    chroma_error_ratio: Option<f64>,
+    /// This picture's slice chroma QP offset from the table: the policy's
+    /// error gap ([`VvcBackend::allocate_chroma`]).
+    chroma_qp_offset: i8,
+    /// The table under that offset: this picture's chroma QPs.
+    slice_chroma_qp: ChromaQpTable,
+    /// The share of luma's λ this picture's chroma takes.
+    chroma_lambda_scales: ChromaLambdaScales,
     colour: nc_common::ColourInfo,
     /// The SPS's stream timing.
     timing: headers::Timing,
@@ -417,9 +459,6 @@ pub struct VvcBackend {
     /// rate-distortion confirmation reuses.
     rd_prediction: std::cell::RefCell<Vec<u8>>,
     rd_best_prediction: std::cell::RefCell<Vec<u8>>,
-    /// The luma prediction of a coarse-precision vector being ranked
-    /// (`vvc.amvr_search`).
-    amvr_prediction: std::cell::RefCell<Vec<u8>>,
     contexts: Contexts,
     /// `vvc.chroma_search` on key pictures, and on P pictures.
     chroma_search: [bool; 2],
@@ -482,7 +521,7 @@ pub struct VvcBackend {
     trellis: Option<crate::trellis::TrellisQuant>,
     /// `quant.rd_trim`: rate-aware trimming of the coded luma units' plain
     /// levels while the trellis and dependent quantisation are off.
-    rd_trim: Option<nc_encoder::RateTrim>,
+    rd_trim: Option<recon::LevelTrim>,
     /// Quantiser working memory, one per plane of a chroma pair (luma
     /// uses the first).
     quant_scratch: Box<[recon::QuantScratch; 2]>,

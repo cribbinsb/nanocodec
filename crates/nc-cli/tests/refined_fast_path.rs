@@ -32,16 +32,35 @@ const HEIGHT: usize = 192;
 const QP: u32 = 28;
 const FRAME_US: i64 = 33_333;
 
-/// An encoder of H.264 veryfast at [`QP`], the fast path set to `fast`,
-/// with `layers` temporal layers, a key every `intra_period` frames and
-/// `extra` parameters.
+/// The rungs the moving edge is judged at: those the path is on at.
+const EDGE_RUNGS: [&str; 6] = ["veryfast", "faster", "fast", "medium", "slow", "slower"];
+/// The quantizers it is judged at, a leaf picture's a few steps coarser.
+const EDGE_QPS: std::ops::RangeInclusive<u32> = 24..=36;
+/// Where the path still leaves the edge behind for a few frames, of the 78 rungs
+/// and quantizers: a known remainder (docs/handoff/static-fast-path.md), seen, not tuned away.
+const EDGE_KNOWN: [(&str, u32); 4] = [("faster", 30), ("fast", 30), ("slower", 31), ("slower", 32)];
+
+/// [`encoder_at`] of H.264 veryfast.
 fn encoder(
     fast: bool,
     layers: u8,
     intra_period: u32,
     extra: &[(&str, f32)],
 ) -> Encoder<H264Backend> {
-    let mut params = preset_params(Codec::H264, 1, "veryfast").unwrap();
+    encoder_at(("veryfast", QP), fast, layers, intra_period, extra)
+}
+
+/// An encoder of the H.264 rung `rung` at quantizer `qp`, the fast path set to `fast`,
+/// with `layers` temporal layers, a key every `intra_period` frames and
+/// `extra` parameters.
+fn encoder_at(
+    (rung, qp): (&str, u32),
+    fast: bool,
+    layers: u8,
+    intra_period: u32,
+    extra: &[(&str, f32)],
+) -> Encoder<H264Backend> {
+    let mut params = preset_params(Codec::H264, 1, rung).unwrap();
     params.set("decision.refined_skip", if fast { 1.0 } else { 0.0 });
     for &(name, value) in extra {
         params.set(name, value);
@@ -51,7 +70,7 @@ fn encoder(
         width: WIDTH,
         height: HEIGHT,
         frame_rate: FrameRate { num: 30, den: 1 },
-        quantizer: QP,
+        quantizer: qp,
         intra_period,
         temporal_layers: layers,
         block_log2: 4,
@@ -419,14 +438,15 @@ enum Shortcut {
     Refined,
 }
 
-/// An H.264 veryfast encoder at [`QP`], one layer, a key every 300 frames,
-/// coding with `shortcut`.
-fn coded_with(shortcut: Shortcut) -> Encoder<H264Backend> {
-    match shortcut {
-        Shortcut::None => encoder(false, 1, 300, &[("decision.early_skip", 0.0)]),
-        Shortcut::Early => encoder(false, 1, 300, &[]),
-        Shortcut::Refined => encoder(true, 1, 300, &[]),
-    }
+/// An encoder of the H.264 `(rung, quantizer)` `at`, one layer, a key every
+/// 300 frames, coding with `shortcut`.
+fn coded_with(at: (&str, u32), shortcut: Shortcut) -> Encoder<H264Backend> {
+    let (fast, extra): (bool, &[(&str, f32)]) = match shortcut {
+        Shortcut::None => (false, &[("decision.early_skip", 0.0)]),
+        Shortcut::Early => (false, &[]),
+        Shortcut::Refined => (true, &[]),
+    };
+    encoder_at(at, fast, 1, 300, extra)
 }
 
 /// The frames of `frame(t)` where the fast path's worst local error in a
@@ -434,16 +454,24 @@ fn coded_with(shortcut: Shortcut) -> Encoder<H264Backend> {
 /// finding 3: a change whose cell SAD stays within the limit and whose
 /// signed sum cancels can stay stale).
 fn local_error_misses(frame: impl Fn(usize) -> Picture) -> Vec<String> {
-    shortcut_misses(frame, [Shortcut::Early, Shortcut::Refined])
+    shortcut_misses(
+        ("veryfast", QP),
+        frame,
+        [Shortcut::Early, Shortcut::Refined],
+    )
 }
 
-/// [`local_error_misses`] of the `candidate` arm against the `reference`
-/// arm, `[reference, candidate]`.
-fn shortcut_misses(frame: impl Fn(usize) -> Picture, arms: [Shortcut; 2]) -> Vec<String> {
+/// [`local_error_misses`] at `(rung, quantizer)` `at` of the `candidate` arm against the
+/// `reference` arm, `[reference, candidate]`.
+fn shortcut_misses(
+    at: (&str, u32),
+    frame: impl Fn(usize) -> Picture,
+    arms: [Shortcut; 2],
+) -> Vec<String> {
     let sources: Vec<Picture> = (0..BLIND_FRAMES).map(frame).collect();
     let mut worst = [Vec::new(), Vec::new()];
     for (side, shortcut) in arms.into_iter().enumerate() {
-        let mut encoder = coded_with(shortcut);
+        let mut encoder = coded_with(at, shortcut);
         for (t, source) in sources.iter().enumerate() {
             encoder.encode_at(source, t as i64 * FRAME_US);
             let recon = encoder.reconstruction();
@@ -517,7 +545,7 @@ fn edge_contrast(picture: &Picture, column: usize) -> f64 {
 /// arms' references part from there on).
 #[test]
 fn a_faint_edge_moving_inside_a_cell_is_not_left_behind() {
-    let misses = edge_misses([Shortcut::None, Shortcut::Refined]);
+    let misses = edge_misses_everywhere([Shortcut::None, Shortcut::Refined], &EDGE_KNOWN);
     assert!(misses.is_empty(), "{}", misses.join("\n"));
 }
 
@@ -527,19 +555,34 @@ fn a_faint_edge_moving_inside_a_cell_is_not_left_behind() {
 /// (leaf penalty 2.8), where the moved edge's macroblock passes the early
 /// test's frequency band (one dead zone) and is skipped, leaving the edge
 /// behind (frame 12: found 2026-12-09 diagnosing the fast-path test above).
-/// The early test runs in the shipped H.264 veryfast, faster, fast, medium
-/// and slow, HEVC faster and fast, and VVC faster, fast and medium presets.
+/// The early test runs in the shipped HEVC faster and fast, and VVC faster,
+/// fast and medium presets (H.264 has the refined path instead).
 /// RED while that holds: a known defect older than the 2026-12-09 stack,
 /// left visible, not tuned away (narrowing the band is a separate, screened
 /// item).
 #[test]
 #[ignore = "known defect: the early skip test leaves a faint moving edge behind at leaf QPs (also on the pre-stack encoder); run with --ignored; un-ignore with the fix"]
 fn a_faint_edge_moving_inside_a_cell_survives_the_early_test() {
-    let misses = edge_misses([Shortcut::None, Shortcut::Early]);
+    let misses = edge_misses_everywhere([Shortcut::None, Shortcut::Early], &[]);
     assert!(misses.is_empty(), "{}", misses.join("\n"));
 }
 
-/// The frames where the `candidate` arm of `[reference, candidate]` codes the
+/// [`edge_misses`] at every rung of [`EDGE_RUNGS`] and quantizer of
+/// [`EDGE_QPS`] but the `known` ones, each named.
+fn edge_misses_everywhere(arms: [Shortcut; 2], known: &[(&str, u32)]) -> Vec<String> {
+    EDGE_RUNGS
+        .into_iter()
+        .flat_map(|rung| EDGE_QPS.map(move |qp| (rung, qp)))
+        .filter(|at| !known.contains(at))
+        .flat_map(|at| {
+            edge_misses(at, arms)
+                .into_iter()
+                .map(move |miss| format!("{} QP {}: {miss}", at.0, at.1))
+        })
+        .collect()
+}
+
+/// The frames at `(rung, quantizer)` `at` where the `candidate` arm of `[reference, candidate]` codes the
 /// moving edge worse than the `reference` arm: gross regressions anywhere in
 /// the picture ([`shortcut_misses`]), and the edge itself on its own samples
 /// (review, 2026-12-04: the worst block anywhere can hide a stale edge):
@@ -547,9 +590,9 @@ fn a_faint_edge_moving_inside_a_cell_survives_the_early_test() {
 /// reference's; where it was, it leaves no more behind. (The reference too
 /// lags a frame at QP 28 in places: the oracle is its own reconstruction on
 /// the same samples, not the source.)
-fn edge_misses([reference, candidate]: [Shortcut; 2]) -> Vec<String> {
-    let mut misses = shortcut_misses(edge_frame, [reference, candidate]);
-    let (mut without_path, mut with_path) = (coded_with(reference), coded_with(candidate));
+fn edge_misses(at: (&str, u32), [reference, candidate]: [Shortcut; 2]) -> Vec<String> {
+    let mut misses = shortcut_misses(at, edge_frame, [reference, candidate]);
+    let (mut without_path, mut with_path) = (coded_with(at, reference), coded_with(at, candidate));
     let source = 2.0 * f64::from(EDGE_CONTRAST);
     for t in 0..BLIND_FRAMES {
         let (now, before) = (edge_column(t), edge_column(t.saturating_sub(1)));

@@ -26,8 +26,8 @@ use crate::stress::RandomSyntax;
 use crate::tables::AC_QUANT;
 use crate::transform::{Rounding, TxSize};
 use crate::types::{
-    InterMode, IntraMode, MI_LOG2, MI_PER_SUPERBLOCK, MI_SIZE, MIN_BLOCK_LOG2, ModeInfo,
-    ModeInfoGrid, SUPERBLOCK_LOG2, max_tx_size, size_group, uv_tx_size,
+    InterMode, IntraMode, MI_LOG2, MI_SIZE, MIN_BLOCK_LOG2, ModeInfo, ModeInfoGrid,
+    SUPERBLOCK_LOG2, max_tx_size, size_group, uv_tx_size,
 };
 use crate::{
     coeff, contexts, inter_pred, loopfilter, recon, recorder, segmentation, tables, transform, tree,
@@ -286,7 +286,7 @@ impl CodecBackend for Vp9Backend {
             },
             colour,
             lossless: qindex == 0,
-            picture_use: nc_encoder::PictureUse::KEPT,
+            chroma_error_ratio: None,
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
             context: FrameContext::default(),
             mode_costs: ModeCosts::new(&FrameContext::default()),
@@ -825,9 +825,11 @@ impl CodecBackend for Vp9Backend {
             noise_sigma: _,
             // Intra refresh is not provided (`INTRA_REFRESH` false): always `None`.
             refresh: _,
+            chroma_error_ratio,
         } = context;
         self.psy_rd = *psy_rd;
         self.filter_effort = *filter_effort;
+        self.chroma_error_ratio = *chroma_error_ratio;
     }
 
     fn final_intra_screen(
@@ -1280,29 +1282,32 @@ impl CodecBackend for Vp9Backend {
     /// (VP9 §6.2.8), chosen from the quantizer before any block is coded,
     /// and the per-block filter masks follow from the coded block and
     /// transform sizes: a decoder filters from those alone. So a picture
-    /// nothing reads, whose error no chroma control measures, is left
-    /// unfiltered here with an unchanged stream.
+    /// nothing reads is left unfiltered here with an unchanged stream.
     fn set_picture_use(&mut self, picture: nc_encoder::PictureUse) -> FilterWork {
-        self.picture_use = picture;
-        if picture.read || (self.measures_chroma_error_ratio() && !self.lossless) {
+        if picture.read {
             FilterWork::Samples
         } else {
             FilterWork::SignalledOnly
         }
     }
 
+    /// None of a lossless picture, which has no error.
+    fn reads_chroma_error_ratio(&self) -> bool {
+        !self.lossless
+            && match self.chroma_policy {
+                Some(policy) => policy.reads_error_ratio(),
+                None => self.params.chroma_delta_gap_slope > 0.0,
+            }
+    }
+
     fn filter_superblock_row(
         &mut self,
-        source: &mut nc_common::SourceFetch<'_>,
+        _source: &mut nc_common::SourceFetch<'_>,
         recon: &mut Picture,
         row: usize,
     ) {
         let grid = &self.grids.grid;
         loopfilter::apply_row(&self.dsp, recon, grid, &self.header, row);
-        let last = (row + 1) * MI_PER_SUPERBLOCK >= grid.rows;
-        if self.measures_chroma_error_ratio() && !self.lossless {
-            self.measure_settled_error(source, recon, row, last);
-        }
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
@@ -1359,9 +1364,6 @@ impl CodecBackend for Vp9Backend {
 
     fn commit_frame(&mut self) {
         let key = self.header.key;
-        if let Some(ratio) = self.grids.frame_chroma_error_ratio.take() {
-            self.grids.chroma_error_ratio = Some(ratio);
-        }
         if self.header.segmentation.enabled {
             self.grids.segment_map.update(&self.grids.grid);
         }
@@ -1389,35 +1391,6 @@ impl CodecBackend for Vp9Backend {
                 std::mem::swap(previous, &mut self.grids.grid);
             }
             previous => *previous = Some(self.grids.grid.clone()),
-        }
-    }
-}
-
-impl Vp9Backend {
-    /// The chroma error ratio of the filtered frame, summed as its rows
-    /// settle rather than re-reading the whole frame after the last: row
-    /// `row`'s loop filter changes the row above (`loopfilter::REACH_ABOVE`),
-    /// so that row is final now, and the last row once it is filtered. The
-    /// source's NV12 chroma window then only needs those two rows
-    /// (docs/handoff/zero-copy-input.md). Integer sums: the same ratio.
-    fn measure_settled_error(
-        &mut self,
-        source: &mut nc_common::SourceFetch<'_>,
-        recon: &Picture,
-        row: usize,
-        last: bool,
-    ) {
-        let lines = 1usize << SUPERBLOCK_LOG2;
-        let band = |row: usize| row * lines..(row + 1) * lines;
-        let sums = &mut self.grids.error_sums;
-        if row == 0 {
-            *sums = nc_encoder::PlaneErrorSums::default();
-        } else {
-            sums.add_rows(&self.dsp, source, recon, band(row - 1));
-        }
-        if last {
-            sums.add_rows(&self.dsp, source, recon, band(row));
-            self.grids.frame_chroma_error_ratio = sums.ratio();
         }
     }
 }

@@ -7,7 +7,7 @@ of re-running it (owner, 2026-11-15):
     python3 -m nceval.levers replay --codec hevc --k 0.03 [--base medium]
     python3 -m nceval.levers table  --codec hevc [--base medium]
     python3 -m nceval.levers coverage
-    python3 -m nceval.levers sync          # spool rows into the repo ledger
+    python3 -m nceval.levers sync          # new idea records into the repo ledger
     python3 -m nceval.levers ideas search TEXT   # what was tried, how it ended
                                                  # (nceval.levers_ideas; `ideas add`)
 
@@ -15,11 +15,11 @@ Storage. The ledger is `eval/results/levers.jsonl` in the repo (append-only,
 merge=union). Measurements run in many worktrees, most never landed, so the
 tools append to the machine-wide spool `$NC_DATA_ROOT/results/levers.jsonl`
 (NC_LEVERS_SPOOL overrides; tests point it at a temporary file); `sync`
-copies its new rows into the repo ledger. Readers take the union.
+copies its new idea records, and only those, into the repo ledger. Readers take the union.
 
-The spool is the ledger of record: `sync` is run by hand and was not run after
-2026-11-21, so the repo copy lacks every later row (docs/analysis/front-regression-rca-
-2026-11-28.md §5). Count and audit from the spool, or from both through `read_rows` on
+The spool is the ledger of record. The repo keeps what was tried and how it ended, so a clone
+knows it too; measurement rows (about 1 KB each, thousands a week) stay in the spool (owner,
+2026-12-22), so the repo copy has none after 2026-11-21. Count and audit from the spool, or from both through `read_rows` on
 each, never from the repo copy alone.
 
 Writers: the dev screens (nceval.quick through tools/bench/devscreen.py; `record`), the
@@ -557,10 +557,10 @@ def coverage(_: argparse.Namespace) -> None:
 
 
 def sync(_: argparse.Namespace) -> None:
+    """Copy the spool's new idea records into the repo ledger; measurement rows stay local."""
     from .levers_ideas import read_ideas
-    added = append(read_rows(spool_path()), LEDGER)
     ideas = append(read_ideas(spool_path()), LEDGER)
-    print(f"{added} new row(s) and {ideas} idea record(s) from {spool_path()} into {LEDGER}")
+    print(f"{ideas} idea record(s) from {spool_path()} into {LEDGER}")
 
 
 def main(argv: list[str] | None = None) -> None:

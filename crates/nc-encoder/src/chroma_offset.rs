@@ -10,7 +10,7 @@
 //!   quantizer. At coarse quantizers chroma is cheap to keep, while clips
 //!   coding at fine quantizers (bodycam) lose MS-SSIM to finer chroma, so
 //!   one offset for all rates is a compromise (docs/handoff/av2.md).
-//! - [`error_gap_offset`] with [`plane_error_ratio`]: the offset follows how
+//! - [`error_gap_offset`] with [`PlaneErrorSums::ratio`]: the offset follows how
 //!   much cleaner chroma was than luma in the previous frame. Under PSNR-YUV
 //!   (6:1:1) the marginal value of chroma SSE is about (4/6)·`MSE_Y/MSE_C`
 //!   of luma's, so chroma far cleaner than luma (crowd, pan: 12-18 dB) is
@@ -25,12 +25,15 @@ use core::ops::Range;
 use nc_common::detmath::DetMath;
 
 use nc_common::{Picture, PlaneIndex, SourceFetch, SourcePlane};
-use nc_dsp::{BlockSize, Dsp};
+use nc_dsp::Dsp;
 
-/// Side of the blocks [`plane_error_ratio`] sums plane errors over.
+/// Side of the blocks [`PlaneErrorSums`] sums plane errors over.
 const ERROR_BLOCK: usize = 16;
 /// Every n-th row of error blocks is measured: the ratio needs no more.
 const ERROR_ROW_PERIOD: usize = 4;
+/// Luma lines of one block row of both chroma (4:2:0) and luma: bands that
+/// start and end on a multiple of it hold every block row they measure whole.
+pub(crate) const ERROR_BAND_LINES: usize = 2 * ERROR_BLOCK;
 /// Largest change [`error_gap_offset`] makes, either way: the ratio of a
 /// near-flat chroma plane must not drive it to the ends of a delta range.
 const GAP_OFFSET_LIMIT: f32 = 16.0;
@@ -70,7 +73,7 @@ pub fn coarse_chroma_extra(qindex: f32, extra: f32, start: f32, end: f32) -> f32
 }
 
 /// The chroma qindex change for a frame whose last measured luma/chroma
-/// error ratio is `error_ratio` ([`plane_error_ratio`]): `slope` qindex per
+/// error ratio is `error_ratio` ([`PlaneErrorSums::ratio`]): `slope` qindex per
 /// dB that chroma is cleaner than luma beyond `pivot_db`, negative (finer
 /// chroma) above the pivot, within [`GAP_OFFSET_LIMIT`]. Zero before a
 /// ratio is measured.
@@ -118,20 +121,25 @@ pub fn floored_adaptive_error_weight(gain: f32, error_ratio: f64, fixed: f64) ->
 
 /// `MSE_Y / MSE_C` of `recon` against `source` on a row subsample, or `None`
 /// when chroma has no error to compare with.
-#[must_use]
-pub fn plane_error_ratio(dsp: &Dsp, source: &mut SourceFetch<'_>, recon: &Picture) -> Option<f64> {
+#[cfg(test)]
+pub(crate) fn plane_error_ratio(
+    dsp: &Dsp,
+    source: &mut SourceFetch<'_>,
+    recon: &Picture,
+) -> Option<f64> {
     let mut sums = PlaneErrorSums::default();
     let rows = source.coded_size().1.min(recon.height());
     sums.add_rows(dsp, source, recon, 0..rows);
     sums.ratio()
 }
 
-/// [`plane_error_ratio`] summed band by band: a row filter adds each band of
+/// The sums behind the luma/chroma error ratio, on a row subsample, added
+/// band by band: the row filter adds each band of
 /// luma rows once its lines settle, and reads the ratio after the last. Integer sums: the same ratio as
 /// the whole-frame measurement, from bands in any order that cover the
 /// frame once.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct PlaneErrorSums {
+pub(crate) struct PlaneErrorSums {
     /// Per plane: squared error, samples.
     planes: [(u64, u64); 3],
 }
@@ -143,18 +151,59 @@ impl PlaneErrorSums {
     /// row is fetched whole, so a block reaching past `rows.end` reads its
     /// own lines, not the band's. Luma is fetched alone; the two chroma
     /// planes of a block row share one fetch, so NV12 chroma is split once.
-    pub fn add_rows(
+    pub(crate) fn add_rows(
         &mut self,
         dsp: &Dsp,
         source: &mut SourceFetch<'_>,
         recon: &Picture,
         rows: Range<usize>,
     ) {
-        let [luma, cb, cr] = &mut self.planes;
+        let luma = &mut self.planes[0];
         for y in block_rows(PlaneIndex::Y, source.coded_size(), recon, &rows) {
             let area = source.fetch_plane_rows(PlaneIndex::Y, y..y + ERROR_BLOCK);
             add_block_row(dsp, (&area, recon, PlaneIndex::Y), y, luma);
         }
+        self.add_chroma_rows(dsp, source, recon, rows);
+    }
+
+    /// The first run of `lines` that is wholly in or wholly out of the
+    /// measured luma block rows of a picture `height` lines high, and
+    /// whether it is in: for a caller that sums luma's error anyway and
+    /// adds the measured part with [`Self::add_luma`].
+    pub(crate) fn luma_run(lines: Range<usize>, height: usize) -> (Range<usize>, bool) {
+        let row = lines.start / ERROR_BLOCK;
+        let sampled =
+            row.is_multiple_of(ERROR_ROW_PERIOD) && lines.start < Self::block_columns(height);
+        let next = if row.is_multiple_of(ERROR_ROW_PERIOD) {
+            row + 1
+        } else {
+            row.next_multiple_of(ERROR_ROW_PERIOD)
+        };
+        (lines.start..lines.end.min(next * ERROR_BLOCK), sampled)
+    }
+
+    /// The columns (or lines) of `size` that whole error blocks cover.
+    pub(crate) fn block_columns(size: usize) -> usize {
+        size / ERROR_BLOCK * ERROR_BLOCK
+    }
+
+    /// Add the squared error `sse` of `samples` measured luma samples
+    /// ([`Self::luma_run`], over [`Self::block_columns`]).
+    pub(crate) fn add_luma(&mut self, sse: u64, samples: usize) {
+        self.planes[0].0 += sse;
+        self.planes[0].1 += samples as u64;
+    }
+
+    /// The chroma half of [`Self::add_rows`], for a caller that adds luma
+    /// itself ([`Self::add_luma`]).
+    pub(crate) fn add_chroma_rows(
+        &mut self,
+        dsp: &Dsp,
+        source: &mut SourceFetch<'_>,
+        recon: &Picture,
+        rows: Range<usize>,
+    ) {
+        let [_, cb, cr] = &mut self.planes;
         let chroma = (rows.start >> 1)..(rows.end >> 1);
         for y in block_rows(PlaneIndex::U, source.coded_size(), recon, &chroma) {
             let area = source.fetch_rows(y << 1..(y + ERROR_BLOCK) << 1);
@@ -175,18 +224,19 @@ impl PlaneErrorSums {
 
     /// `MSE_Y / MSE_C` of the rows added, or `None` when chroma has no
     /// error to compare with.
-    #[must_use]
-    pub fn ratio(&self) -> Option<f64> {
-        let mse = |(sse, samples): (u64, u64)| {
-            if samples == 0 {
-                0.0
-            } else {
-                sse as f64 / samples as f64
-            }
-        };
-        let [luma, cb, cr] = self.planes.map(mse);
+    pub(crate) fn ratio(&self) -> Option<f64> {
+        let [luma, cb, cr] = self.planes.map(mean_error);
         let chroma = f64::midpoint(cb, cr);
         (chroma > 0.0).then(|| luma / chroma)
+    }
+}
+
+/// The mean of a plane's (squared error, samples); 0 for no samples.
+fn mean_error((sse, samples): (u64, u64)) -> f64 {
+    if samples == 0 {
+        0.0
+    } else {
+        sse as f64 / samples as f64
     }
 }
 
@@ -212,24 +262,27 @@ fn block_rows(
 }
 
 /// Add the squared error and samples of the whole [`ERROR_BLOCK`] blocks of
-/// block row `y` of `plane` (its source and `recon`) to `sums`.
+/// block row `y` of `plane` (its source and `recon`) to `sums`: one sum over
+/// the row's whole width (over each part the source lies in at the input's
+/// edge), not one per block.
 fn add_block_row(
     dsp: &Dsp,
     (source, recon, plane): (&SourcePlane<'_>, &Picture, PlaneIndex),
     y: usize,
     sums: &mut (u64, u64),
 ) {
-    let size = BlockSize::new(ERROR_BLOCK, ERROR_BLOCK).expect("square block size");
     let recon = recon.plane(plane).view();
-    let columns = source.width().min(recon.width()) / ERROR_BLOCK;
-    for x in (0..columns).map(|column| column * ERROR_BLOCK) {
-        let recon = recon
-            .sub_view(x, y, ERROR_BLOCK, ERROR_BLOCK)
-            .expect("whole blocks lie inside the plane");
-        let source = source.block(x, y, ERROR_BLOCK, ERROR_BLOCK);
-        sums.0 += u64::from(dsp.variance(size, &source, &recon).sse);
-        sums.1 += (ERROR_BLOCK * ERROR_BLOCK) as u64;
+    let width = source.width().min(recon.width()) / ERROR_BLOCK * ERROR_BLOCK;
+    if width == 0 {
+        return;
     }
+    for part in source.parts(0..width, y..y + ERROR_BLOCK) {
+        let recon = recon
+            .sub_view(part.x, part.y, part.view.width(), part.view.height())
+            .expect("whole blocks lie inside the plane");
+        sums.0 += dsp.sse(&part.view, &recon);
+    }
+    sums.1 += (width * ERROR_BLOCK) as u64;
 }
 
 #[cfg(test)]

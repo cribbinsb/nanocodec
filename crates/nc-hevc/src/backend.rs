@@ -331,6 +331,11 @@ pub struct HevcBackend {
     rounding: [(i32, i32); 2],
     /// Multiple of HM's λ (`hevc.lambda_scale`).
     lambda_scale: f32,
+    /// The current picture's chroma offset and λ share.
+    chroma: quantization::ChromaAllocation,
+    /// The last kept picture's luma/chroma error ratio
+    /// (`FrameContext::chroma_error_ratio`), which the chroma policy reads.
+    chroma_error_ratio: Option<f64>,
     /// Boxed: a block QP swaps it with a parked one per CU
     /// (`block_qp.rs`), and by value each swap moved its 792 bytes.
     frame_quantization: Box<FrameQuantization>,

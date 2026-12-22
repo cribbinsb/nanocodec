@@ -247,8 +247,10 @@ impl CodecBackend for H264Backend {
             mb_qp: qp,
             // The QP-dependent offsets of the engine chroma policy, one PPS each;
             // `None` keeps the single PPS of `h264.chroma_qp_offset`.
-            chroma_offsets: ChromaPolicy::from_params(&config.params).map(ChromaOffsets::policy),
+            chroma_offsets: ChromaPolicy::from_params(&config.params).map(ChromaOffsets::new),
             chroma_offset,
+            chroma_error_ratio: None,
+            chroma_lambda_cap: f32::INFINITY,
             quantizer_cache: vec![None; QP_MAX as usize + 1],
             qp_tracker: QpTracker::new(qp),
             quantizers: MbQuantizers::new(
@@ -730,7 +732,9 @@ impl CodecBackend for H264Backend {
             // Not taken: no H.264 decision reads a noise estimate: listed gap, codec-hook-inventory-2026-12-04.md.
             noise_sigma: _,
             refresh,
+            chroma_error_ratio,
         } = context;
+        self.chroma_error_ratio = *chroma_error_ratio;
         self.psy_rd = *psy_rd;
         self.psy_source.get_mut().clear();
         self.refresh.clone_from(refresh);
@@ -759,8 +763,14 @@ impl CodecBackend for H264Backend {
         };
         self.mb_qp = self.qp;
         self.lambda_scale = plan.lambda_scale;
+        self.chroma_lambda_cap = self
+            .chroma_offsets
+            .as_ref()
+            .map_or(f64::INFINITY, |offsets| {
+                offsets.policy().lambda_share_cap(self.chroma_error_ratio)
+            }) as f32;
         let (pps_index, chroma_offset) = match &self.chroma_offsets {
-            Some(offsets) => offsets.at(self.qp),
+            Some(offsets) => offsets.at(self.qp, self.chroma_error_ratio),
             None => (0, self.tuning.chroma_qp_offset()),
         };
         if chroma_offset != self.chroma_offset {
@@ -877,6 +887,12 @@ impl CodecBackend for H264Backend {
         } else {
             nc_encoder::FilterWork::SignalledOnly
         }
+    }
+
+    fn reads_chroma_error_ratio(&self) -> bool {
+        self.chroma_offsets
+            .as_ref()
+            .is_some_and(|offsets| offsets.policy().reads_error_ratio())
     }
 
     fn filter_superblock_row(

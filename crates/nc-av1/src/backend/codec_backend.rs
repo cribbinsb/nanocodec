@@ -373,6 +373,7 @@ impl CodecBackend for Av1Backend {
             cdef_outcome: nc_encoder::OutcomeTracker::default(),
             noise_sigma: 0.0,
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
+            chroma_error_ratio: None,
             kind: FrameKind::Key,
             current: None,
             writer: SymbolWriter::new(),
@@ -955,12 +956,14 @@ impl CodecBackend for Av1Backend {
             first_key_refine,
             noise_sigma,
             refresh,
+            chroma_error_ratio,
         } = context;
         self.psy_rd = *psy_rd;
         self.filter_effort = *filter_effort;
         self.first_key_refine = *first_key_refine;
         self.noise_sigma = *noise_sigma;
         self.refresh.clone_from(refresh);
+        self.chroma_error_ratio = *chroma_error_ratio;
     }
 
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
@@ -1080,7 +1083,7 @@ impl CodecBackend for Av1Backend {
 
         self.frame_chroma_delta_q = self.chroma_policy.map_or(0, |policy| {
             policy_chroma_delta(
-                policy.after_error_ratio(self.grids.chroma_error_ratio),
+                policy.after_error_ratio(self.chroma_error_ratio),
                 self.frame_q_idx,
             )
         });
@@ -1262,6 +1265,11 @@ impl CodecBackend for Av1Backend {
         FilterWork::Samples
     }
 
+    fn reads_chroma_error_ratio(&self) -> bool {
+        self.chroma_policy
+            .is_some_and(|policy| policy.reads_error_ratio())
+    }
+
     fn filter_superblock_row(
         &mut self,
         source: &mut nc_common::SourceFetch<'_>,
@@ -1425,9 +1433,6 @@ impl CodecBackend for Av1Backend {
 
     fn commit_frame(&mut self) {
         self.cdef_outcome.commit();
-        if let Some(ratio) = self.grids.frame_chroma_error_ratio.take() {
-            self.grids.chroma_error_ratio = Some(ratio);
-        }
         // A key unit carried the message (`write_encoder_info`): a re-coded
         // key writes it again, only a committed one counts.
         if self.kind == FrameKind::Key {

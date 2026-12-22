@@ -198,12 +198,6 @@ analysis.predict = 0
 # flat-curve clip) loses +3.7 to +5.1 % J from rate.cadence_scale 1.4, the reason for the old
 # pin ("lost here on worst-1% windows"): accepted for the 63-clip gain and the uniform value.
 
-# The refined static fast path (decision.refined_skip) is off here, as at every rung and codec
-# (owner, 2026-12-05): it was switched on at this one rung alone, which the owner rejected: a shared
-# mechanism lands for every codec and preset or on a real monotone segment, never at one point.
-# Measured here while it was on: timed local screen dJ -0.24 %, dCPU -0.73 %, score -0.49
-# [-0.95, -0.03]; history curve check -0.73 [-1.22, -0.31] (docs/handoff/static-fast-path.md).
-
 # Light superblocks (`effort_class.rs`), one rule for every codec (uniform settings, owner
 # order 2026-12-09): on non-base frames every superblock takes the light settings below, from
 # veryfast up to fast. They were AV1 veryfast/faster, AV2 faster and HEVC fast's own

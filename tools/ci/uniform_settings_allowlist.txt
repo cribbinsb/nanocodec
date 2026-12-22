@@ -51,12 +51,6 @@ codecs analysis.zero_gate_shift_lambda medium h264,hevc,vvc
 codecs analysis.zero_gate_shift_neighbour_mv medium h264,hevc,vvc
 codecs analysis.zero_gate_shift_noise medium h264,hevc,vvc
 codecs analysis.zero_gate_shift_nonbase medium h264,hevc,vvc
-codecs chroma.policy fast av1
-codecs chroma.policy faster av1
-codecs chroma.policy medium av1
-codecs chroma.policy slow av1
-codecs chroma.policy slower av1
-codecs chroma.policy veryfast av1
 codecs decision.codec_fullpel_probe faster h264,hevc
 codecs decision.codec_fullpel_probe veryfast h264
 codecs decision.codec_fullpel_probe_min_lambdas fast av1
@@ -72,11 +66,9 @@ codecs decision.cu_price_intra_lambdas medium hevc
 codecs decision.cu_price_intra_lambdas slow hevc
 codecs decision.cu_price_intra_lambdas slower hevc
 codecs decision.cu_price_intra_lambdas veryslow hevc
-codecs decision.early_skip fast h264,hevc,vvc
-codecs decision.early_skip faster h264,hevc,vvc
-codecs decision.early_skip medium h264,vvc
-codecs decision.early_skip slow h264
-codecs decision.early_skip veryfast h264
+codecs decision.early_skip fast hevc,vvc
+codecs decision.early_skip faster hevc,vvc
+codecs decision.early_skip medium vvc
 codecs decision.exact_finalists veryfast av1
 codecs decision.exact_rank_margin fast av1,vvc
 codecs decision.exact_rank_margin faster av1,hevc,vvc

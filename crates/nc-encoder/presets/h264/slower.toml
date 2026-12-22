@@ -92,7 +92,3 @@ analysis.predict_floor_per_sample = 0
 analysis.predict_radius = 2
 analysis.predict_steps = 3
 analysis.predict_distance_scale = 1
-
-# The skip test before the plan (decision.early_skip, on at medium) is off here until this
-# rung is screened (fast loop 2026-12-04, 16 clips, instructions: dJ +0.26 %, instructions -10.58 %, score +0.13 [-0.20, +0.49], worse).
-decision.early_skip = 0

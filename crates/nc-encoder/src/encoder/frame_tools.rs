@@ -157,6 +157,7 @@ impl<B: CodecBackend> Encoder<B> {
             _ => None,
         };
         self.frame_context.refresh.clone_from(&self.window);
+        self.frame_context.chroma_error_ratio = self.layer.chroma_error_ratio;
         self.backend.set_frame_context(&self.frame_context);
         FrameTools {
             role,

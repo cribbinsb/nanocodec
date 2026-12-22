@@ -261,7 +261,11 @@ pub struct NcPicture {
 
 /// `nc_decoder`: opaque to C.
 #[derive(Debug)]
-pub struct NcDecoder(Receiver);
+pub struct NcDecoder {
+    receiver: Receiver,
+    /// A call panicked: the state may be half updated ([`latched`]).
+    failed: bool,
+}
 
 /// `nc_encoder`: opaque to C.
 #[derive(Debug)]
@@ -269,11 +273,30 @@ pub struct NcEncoder {
     pub(crate) session: Session,
     layers: Vec<NcLayerFrame>,
     references: Vec<u64>,
+    /// A call panicked: the state may be half updated ([`latched`]).
+    failed: bool,
 }
 
 /// Run `body`, turning a panic into [`NcStatus::Internal`].
 pub(crate) fn guarded(body: impl FnOnce() -> NcStatus) -> NcStatus {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(NcStatus::Internal)
+}
+
+/// Run `body` on an object unless an earlier call on it panicked, and
+/// remember a panic in this one: its state may be half updated, so every
+/// later call returns [`NcStatus::Internal`] until the caller destroys it.
+fn latched<T>(
+    object: &mut T,
+    failed: impl Fn(&mut T) -> &mut bool,
+    body: impl FnOnce(&mut T) -> NcStatus,
+) -> NcStatus {
+    if *failed(object) {
+        return NcStatus::Internal;
+    }
+    catch_unwind(AssertUnwindSafe(|| body(object))).unwrap_or_else(|_| {
+        *failed(object) = true;
+        NcStatus::Internal
+    })
 }
 
 /// A deliberate panic inside [`guarded`]: `tools/ci/capi_check.sh` calls it
@@ -292,7 +315,7 @@ fn with_session(
     body: impl FnOnce(&mut Session) -> NcStatus,
 ) -> NcStatus {
     match encoder {
-        Some(encoder) => guarded(|| body(&mut encoder.session)),
+        Some(encoder) => latched(encoder, |e| &mut e.failed, |e| body(&mut e.session)),
         None => NcStatus::InvalidArgument,
     }
 }
@@ -386,6 +409,7 @@ pub unsafe extern "C" fn nc_encoder_create(
                     session,
                     layers: Vec::new(),
                     references: Vec::new(),
+                    failed: false,
                 }));
                 NcStatus::Ok
             }
@@ -410,7 +434,10 @@ pub unsafe extern "C" fn nc_decoder_create(codec: u32, out: *mut *mut NcDecoder)
         let Some(receiver) = codec_from(codec).and_then(Receiver::new) else {
             return NcStatus::InvalidArgument;
         };
-        *out = Box::into_raw(Box::new(NcDecoder(receiver)));
+        *out = Box::into_raw(Box::new(NcDecoder {
+            receiver,
+            failed: false,
+        }));
         NcStatus::Ok
     })
 }
@@ -445,10 +472,14 @@ pub unsafe extern "C" fn nc_decoder_set_operating_point(
         let Some(decoder) = (unsafe { decoder.as_mut() }) else {
             return NcStatus::InvalidArgument;
         };
-        match decoder.0.set_operating_point(operating_point) {
-            Ok(()) => NcStatus::Ok,
-            Err(_) => NcStatus::InvalidArgument,
-        }
+        latched(
+            decoder,
+            |d| &mut d.failed,
+            |d| match d.receiver.set_operating_point(operating_point) {
+                Ok(()) => NcStatus::Ok,
+                Err(_) => NcStatus::InvalidArgument,
+            },
+        )
     })
 }
 
@@ -484,8 +515,14 @@ pub unsafe extern "C" fn nc_decoder_decode(
         }) else {
             return NcStatus::InvalidArgument;
         };
-        *result = decoder.0.decode(packet, index, references).into();
-        NcStatus::Ok
+        latched(
+            decoder,
+            |d| &mut d.failed,
+            |d| {
+                *result = d.receiver.decode(packet, index, references).into();
+                NcStatus::Ok
+            },
+        )
     })
 }
 
@@ -506,7 +543,7 @@ pub unsafe extern "C" fn nc_decoder_picture(
         else {
             return NcStatus::InvalidArgument;
         };
-        let Some(shown) = decoder.0.picture() else {
+        let Some(shown) = decoder.receiver.picture() else {
             return NcStatus::Frame;
         };
         let view = |plane| shown.plane(plane).view();
@@ -542,10 +579,10 @@ pub unsafe extern "C" fn nc_decoder_spatial_id(
         else {
             return NcStatus::InvalidArgument;
         };
-        if decoder.0.picture().is_none() {
+        if decoder.receiver.picture().is_none() {
             return NcStatus::Frame;
         }
-        *out = decoder.0.spatial_id();
+        *out = decoder.receiver.spatial_id();
         NcStatus::Ok
     })
 }
@@ -613,50 +650,58 @@ pub unsafe extern "C" fn nc_encoder_encode(
         ) else {
             return NcStatus::InvalidArgument;
         };
-        let (width, height) = encoder.session.size();
-        // SAFETY: the caller guarantees the planes cover the frame.
-        let Some(raw) = (unsafe { raw_frame(frame, width, height) }) else {
-            return NcStatus::Frame;
-        };
-        let timestamp = (frame.has_timestamp != 0).then_some(frame.timestamp_us);
-        match encoder.session.encode(&raw, timestamp) {
-            Ok(coded) => {
-                let m = coded.metadata;
-                *packet = NcPacket {
-                    data: if coded.data.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        coded.data.as_ptr()
-                    },
-                    size: coded.data.len(),
-                    index: m.index,
-                    timestamp_us: m.timestamp_us,
-                    keyframe: u8::from(m.frame_type == FrameType::Key && !m.dropped && !m.held),
-                    temporal_layer: m.temporal_layer,
-                    dropped: u8::from(m.dropped || m.held),
-                    quantizer: m.quantizer,
+        latched(
+            encoder,
+            |e| &mut e.failed,
+            |encoder| {
+                let (width, height) = encoder.session.size();
+                // SAFETY: the caller guarantees the planes cover the frame.
+                let Some(raw) = (unsafe { raw_frame(frame, width, height) }) else {
+                    return NcStatus::Frame;
                 };
-                encoder.layers = coded
-                    .layers
-                    .iter()
-                    .map(|l| NcLayerFrame {
-                        spatial_id: l.spatial_id,
-                        temporal_layer: l.temporal_layer,
-                        droppable: u8::from(l.droppable),
-                        inter_layer_ref: u8::from(l.inter_layer_ref),
-                        operating_point_mask: l.operating_point_mask,
-                        width: l.width as u32,
-                        height: l.height as u32,
-                        byte_offset: l.byte_offset,
-                        byte_len: l.byte_len,
-                        quantizer: l.quantizer,
-                    })
-                    .collect();
-                encoder.references = m.references.iter().collect();
-                NcStatus::Ok
-            }
-            Err(e) => e.into(),
-        }
+                let timestamp = (frame.has_timestamp != 0).then_some(frame.timestamp_us);
+                match encoder.session.encode(&raw, timestamp) {
+                    Ok(coded) => {
+                        let m = coded.metadata;
+                        *packet = NcPacket {
+                            data: if coded.data.is_empty() {
+                                std::ptr::null()
+                            } else {
+                                coded.data.as_ptr()
+                            },
+                            size: coded.data.len(),
+                            index: m.index,
+                            timestamp_us: m.timestamp_us,
+                            keyframe: u8::from(
+                                m.frame_type == FrameType::Key && !m.dropped && !m.held,
+                            ),
+                            temporal_layer: m.temporal_layer,
+                            dropped: u8::from(m.dropped || m.held),
+                            quantizer: m.quantizer,
+                        };
+                        encoder.layers = coded
+                            .layers
+                            .iter()
+                            .map(|l| NcLayerFrame {
+                                spatial_id: l.spatial_id,
+                                temporal_layer: l.temporal_layer,
+                                droppable: u8::from(l.droppable),
+                                inter_layer_ref: u8::from(l.inter_layer_ref),
+                                operating_point_mask: l.operating_point_mask,
+                                width: l.width as u32,
+                                height: l.height as u32,
+                                byte_offset: l.byte_offset,
+                                byte_len: l.byte_len,
+                                quantizer: l.quantizer,
+                            })
+                            .collect();
+                        encoder.references = m.references.iter().collect();
+                        NcStatus::Ok
+                    }
+                    Err(e) => e.into(),
+                }
+            },
+        )
     })
 }
 
@@ -762,12 +807,18 @@ pub unsafe extern "C" fn nc_encoder_look_ahead(
         else {
             return NcStatus::InvalidArgument;
         };
-        let (width, height) = encoder.session.size();
-        // SAFETY: the caller guarantees the planes cover the frame.
-        let Some(raw) = (unsafe { raw_frame(next, width, height) }) else {
-            return NcStatus::Frame;
-        };
-        status_of(encoder.session.look_ahead(&raw))
+        latched(
+            encoder,
+            |e| &mut e.failed,
+            |encoder| {
+                let (width, height) = encoder.session.size();
+                // SAFETY: the caller guarantees the planes cover the frame.
+                let Some(raw) = (unsafe { raw_frame(next, width, height) }) else {
+                    return NcStatus::Frame;
+                };
+                status_of(encoder.session.look_ahead(&raw))
+            },
+        )
     })
 }
 
@@ -1195,6 +1246,23 @@ mod tests {
     #[test]
     fn a_panic_inside_the_guard_is_an_internal_error() {
         assert_eq!(guarded(|| panic!("deliberate")), NcStatus::Internal);
+    }
+
+    /// After a panic the object's state is unknown: later calls fail
+    /// without running.
+    #[test]
+    fn a_panic_latches_its_object() {
+        let mut object = (false, 0);
+        let mut call =
+            |body: fn(&mut (bool, i32)) -> NcStatus| latched(&mut object, |o| &mut o.0, body);
+        let count = |o: &mut (bool, i32)| {
+            o.1 += 1;
+            NcStatus::Ok
+        };
+        assert_eq!(call(count), NcStatus::Ok);
+        assert_eq!(call(|_| panic!("deliberate")), NcStatus::Internal);
+        assert_eq!(call(count), NcStatus::Internal);
+        assert_eq!(object, (true, 1));
     }
 
     /// The default config asks for no layer count (the codec's own

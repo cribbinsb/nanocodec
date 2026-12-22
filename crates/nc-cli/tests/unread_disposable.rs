@@ -136,7 +136,7 @@ fn hevc_unread_disposable_pictures_run_no_filters() {
 
 #[test]
 fn vvc_unread_disposable_pictures_run_no_filters() {
-    check::<VvcBackend>(Codec::Vvc, (45, 5), || {
+    check::<VvcBackend>(Codec::Vvc, (40, 5), || {
         let mut decoder = nc_vvc::Decoder::new();
         Box::new(move |packet| decoder.decode(packet).unwrap())
     });

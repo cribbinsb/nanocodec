@@ -142,7 +142,10 @@ param_group! {
     /// The engine's chroma policy (`chroma_policy.rs`): one luma/chroma
     /// balance for every codec, mapped by each backend to its own syntax.
     pub struct ChromaParams ("chroma") {
-        policy: 0.0, [0.0, 2.0],
+        /// 2 in AV1 since 2026-12-01 and in H.264, HEVC and VVC since
+        /// 2026-12-22 (docs/handoff/chroma-policy.md "One policy for four
+        /// codecs"). VP9 and AV2 pin 0: their own older forms.
+        policy: 2.0, [0.0, 2.0],
             "1 quantises chroma at the engine policy's step (luma's up to QP-eq 36, then up to 3 QP finer, the JVET CTC map), 2 at luma's step times 2^`chroma.octaves` at every rate, each weighing chroma error by the squared step ratio; 0 keeps the codec's own chroma offsets and weights",
         /// -1 (chroma 1 QP finer than the CTC map at every rate): better
         /// than 0 in every codec screened at both (staged TRAIN `J_real`,
@@ -164,12 +167,12 @@ param_group! {
         /// AV2's `chroma_delta_gap_slope` 2 qindex per dB in octaves (its
         /// step doubles every 24 qindex); pivot and limit as AV2's.
         gap_slope: 0.083, [0.0, 0.25],
-            "`chroma.policy` 2, codecs that measure plane errors (AV1, VP9, AV2): octaves of chroma step per dB that the previous frame's chroma was cleaner than its luma beyond `chroma.gap_pivot` (finer above, coarser below, at most 2/3 octave; 0 off)",
+            "`chroma.policy` 2, octaves of chroma step per dB that the previous frame's chroma was cleaner than its luma beyond `chroma.gap_pivot` (finer above, coarser below, at most 2/3 octave; 0 off)",
         gap_pivot: 10.0, [0.0, 30.0],
             "`chroma.policy` 2: luma-chroma PSNR gap (dB) at which `chroma.gap_slope` leaves the step ratio unchanged",
         /// AV2's `chroma_weight_adapt` (PSNR-YUV's marginal value of chroma
         /// error per unit of `MSE_Y / MSE_C`, `nc_encoder::PSNR_YUV_CHROMA_GAIN`).
         weight_adapt: 0.67, [0.0, 4.0],
-            "`chroma.policy` 2, codecs that measure plane errors (VP9, AV2): chroma error weight from the previous frame's `MSE_Y / MSE_C` times this gain in place of the squared step ratio (0: the step weight)",
+            "`chroma.policy` 2, every codec but AV1: chroma error weight from the previous frame's `MSE_Y / MSE_C` times this gain in place of the squared step ratio (0: the step weight)",
     }
 }

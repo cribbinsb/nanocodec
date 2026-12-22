@@ -1043,6 +1043,27 @@ fn disposable_overlay_changes_only_disposable_frames_and_decodes() {
         assert_eq!(a.data == b.data, a.metadata.temporal_layer == 0);
     }
 }
+/// The chroma policy's offsets follow the last picture's luma/chroma error
+/// ratio: each picture names a PPS sent with the key, and decodes to the
+/// reconstruction. A discarded coding's ratio reaches no later picture.
+#[test]
+fn chroma_offsets_that_follow_the_error_ratio_decode_exactly() {
+    let coded = |gap_slope: f32, recoded: f32| {
+        let mut params = ParamOverrides::default();
+        params.set("chroma.policy", 2.0);
+        params.set("chroma.gap_slope", gap_slope);
+        params.set("debug.recode_identity", recoded);
+        let (packets, recons, _) = coded_sequence(config(64, 48, 34, params), None, 8);
+        let mut decoder = Decoder::new();
+        for (packet, recon) in packets.iter().zip(&recons) {
+            equal(&decoder.decode(packet).unwrap(), recon);
+        }
+        packets
+    };
+    let following = coded(0.25, 0.0);
+    assert_ne!(following, coded(0.0, 0.0), "the ratio moved no offset");
+    assert_eq!(following, coded(0.25, 1.0));
+}
 #[test]
 fn unseen_frames_signal_deblocking_without_running_it() {
     // A caller that never reads the reconstruction gets the same stream;

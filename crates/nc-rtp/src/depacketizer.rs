@@ -18,7 +18,7 @@ use crate::av1;
 use crate::dependency_descriptor::{DependencyDescriptor, TemplateStructure};
 use crate::error::Result;
 use crate::nal::{self, h264::H264, hevc::Hevc, vvc::Vvc};
-use crate::packet::RtpPacket;
+use crate::packet::{RtpHeader, RtpPacket};
 use crate::packetizer::PayloadFormat;
 use crate::payload::{FrameTag, ParsedPayload};
 use crate::seq::Unwrapper;
@@ -29,6 +29,10 @@ use crate::vp9;
 pub const DEFAULT_REORDER_WINDOW: usize = 64;
 /// Frame identities remembered as decoded (for reference checks).
 const DECODED_HISTORY: usize = 4096;
+
+/// Lost frame numbers kept for a caller that does not take them: the newest,
+/// the only ones feedback can still repair.
+const MAX_LOST_FRAMES: usize = 1024;
 
 /// Depacketizer settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,13 +116,21 @@ struct FrameRun {
 pub struct Depacketizer {
     config: DepacketizerConfig,
     assembler: Assembler,
+    /// The SSRC being received, once a packet arrived.
+    source: Option<u32>,
+    /// The last packet of another source (RFC 3550 Appendix A.1's
+    /// probation): two in sequence switch to it, so that one stray packet
+    /// cannot reset the stream.
+    candidate: Option<(RtpHeader, Vec<u8>)>,
+    /// A packet of a key unit arrived from `source`.
+    source_key: bool,
     structure: Option<TemplateStructure>,
     frame_numbers: Unwrapper<16>,
     picture_ids: Unwrapper<15>,
     decoded: BTreeSet<u64>,
     waiting_for_key: bool,
     keyframe_request: bool,
-    lost_frames: Vec<u64>,
+    lost_frames: VecDeque<u64>,
     ready: VecDeque<ReceivedUnit>,
     stats: ReceiverStats,
 }
@@ -130,6 +142,9 @@ impl Depacketizer {
         Self {
             assembler: Assembler::new(config.reorder_window),
             config,
+            source: None,
+            candidate: None,
+            source_key: false,
             structure: None,
             frame_numbers: Unwrapper::new(),
             picture_ids: Unwrapper::new(),
@@ -137,7 +152,7 @@ impl Depacketizer {
             // Nothing decodes before the first key unit.
             waiting_for_key: true,
             keyframe_request: false,
-            lost_frames: Vec::new(),
+            lost_frames: VecDeque::new(),
             ready: VecDeque::new(),
             stats: ReceiverStats::default(),
         }
@@ -156,19 +171,79 @@ impl Depacketizer {
         {
             return Ok(());
         }
-        let mut parsed = self.parse_payload(&packet)?;
+        if !self.is_new_source(&packet.header) {
+            self.source = Some(packet.header.ssrc);
+            self.candidate = None;
+            return self.accept(&packet);
+        }
+        let follows = |held: &RtpHeader| {
+            held.ssrc == packet.header.ssrc
+                && held.sequence.wrapping_add(1) == packet.header.sequence
+        };
+        match self.candidate.take() {
+            Some((header, held)) if follows(&header) => {
+                let held = RtpPacket::parse(&held)?;
+                self.switch_source(packet.header.ssrc);
+                let first = self.accept(&held);
+                let key = self.source_key;
+                let second = self.accept(&packet);
+                if !key && !self.source_key {
+                    self.keyframe_request = true;
+                }
+                first.and(second)
+            }
+            _ => {
+                self.candidate = Some((packet.header, datagram.to_vec()));
+                Ok(())
+            }
+        }
+    }
+
+    /// Whether a packet is not of the stream being received: another SSRC,
+    /// or the same one restarted at another sequence number.
+    fn is_new_source(&self, header: &RtpHeader) -> bool {
+        self.source.is_some_and(|ssrc| ssrc != header.ssrc)
+            || self.assembler.is_restart(header.sequence, header.timestamp)
+    }
+
+    /// A sender restarted: deliver what the old stream left, then receive
+    /// the new one from a clean state.
+    fn switch_source(&mut self, ssrc: u32) {
+        let requested = self.keyframe_request;
+        self.drain(true);
+        // A key of the old stream is of no use any more.
+        self.keyframe_request = requested;
+        self.assembler.restart();
+        self.source = Some(ssrc);
+        self.structure = None;
+        self.frame_numbers = Unwrapper::new();
+        self.picture_ids = Unwrapper::new();
+        self.decoded.clear();
+        self.waiting_for_key = true;
+        self.source_key = false;
+    }
+
+    /// Take a packet of the current stream.
+    fn accept(&mut self, packet: &RtpPacket<'_>) -> Result<()> {
+        let mut parsed = self.parse_payload(packet)?;
         parsed.info.dependency_descriptor = self
             .config
             .dependency_descriptor_id
             .and_then(|id| packet.extension(id))
             .map(<[u8]>::to_vec);
         self.stats.packets += 1;
-        self.assembler.push(
+        self.source_key |= parsed.info.key;
+        let held = self.assembler.push(
             packet.header.sequence,
             packet.header.timestamp,
             packet.header.marker,
             parsed,
         );
+        if !held {
+            self.stats.dropped_units += 1;
+            self.waiting_for_key = true;
+            self.keyframe_request = true;
+        }
         self.drain(false);
         Ok(())
     }
@@ -201,7 +276,7 @@ impl Depacketizer {
     /// Descriptor frame numbers or VP9 picture numbers, unwrapped), for
     /// loss feedback to the encoder.
     pub fn take_lost_frames(&mut self) -> Vec<u64> {
-        std::mem::take(&mut self.lost_frames)
+        std::mem::take(&mut self.lost_frames).into()
     }
 
     /// Counters.
@@ -345,7 +420,10 @@ impl Depacketizer {
             let decodable =
                 run.complete && (references_met || key_frame || self.config.deliver_after_loss);
             if !decodable {
-                self.lost_frames.push(tag.id);
+                if self.lost_frames.len() == MAX_LOST_FRAMES {
+                    self.lost_frames.pop_front();
+                }
+                self.lost_frames.push_back(tag.id);
                 if tag.references.is_none() || tag.spatial_id == 0 {
                     self.start_waiting();
                 }
@@ -792,5 +870,97 @@ mod tests {
             );
             assert!(top.iter().all(|u| u.complete));
         }
+    }
+
+    const KEY: [u8; 5] = [0x65, 0x88, 1, 2, 3];
+    const INTER: [u8; 5] = [0x41, 0x9a, 1, 2, 3];
+
+    fn h264_packet(ssrc: u32, sequence: u16, timestamp: u32, marker: bool, nal: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x80, 0x60 | (u8::from(marker) << 7)];
+        out.extend(sequence.to_be_bytes());
+        out.extend(timestamp.to_be_bytes());
+        out.extend(ssrc.to_be_bytes());
+        out.extend(nal);
+        out
+    }
+
+    /// A receiver 100 one-packet frames into a stream, at sequence number
+    /// 20,000 and past the late limit in time.
+    fn running_h264_receiver() -> Depacketizer {
+        let mut receiver = Depacketizer::new(DepacketizerConfig::new(PayloadFormat::H264));
+        for i in 0..100u16 {
+            let nal = if i == 0 { &KEY } else { &INTER };
+            let time = 5_000_000 + 3000 * u32::from(i);
+            receiver
+                .push(&h264_packet(1, 20_000 + i, time, true, nal))
+                .unwrap();
+        }
+        while receiver.pop().is_some() {}
+        receiver
+    }
+
+    #[test]
+    fn a_restarted_sender_is_received_at_once() {
+        // A new SSRC, and the same SSRC with a new sequence and timestamp.
+        for (ssrc, sequence) in [(2, 100), (2, 40_000), (1, 100)] {
+            let mut receiver = running_h264_receiver();
+            for i in 0..3u16 {
+                let nal = if i == 0 { &KEY } else { &INTER };
+                let packet = h264_packet(ssrc, sequence + i, 3000 * u32::from(i), true, nal);
+                receiver.push(&packet).unwrap();
+            }
+            receiver.flush();
+            let units: Vec<_> = std::iter::from_fn(|| receiver.pop()).collect();
+            assert_eq!(units.len(), 3, "ssrc {ssrc}, sequence {sequence}");
+            assert!(units[0].key);
+            assert!(!receiver.take_keyframe_request(), "it began with a key");
+        }
+    }
+
+    #[test]
+    fn a_restart_without_a_key_asks_for_one() {
+        let mut receiver = running_h264_receiver();
+        for i in 0..2u16 {
+            let packet = h264_packet(2, 100 + i, 3000 * u32::from(i), true, &INTER);
+            receiver.push(&packet).unwrap();
+        }
+        assert!(receiver.take_keyframe_request());
+    }
+
+    #[test]
+    fn stray_and_very_late_packets_do_not_restart_the_stream() {
+        let mut receiver = running_h264_receiver();
+        let next =
+            |i: u16| h264_packet(1, 20_100 + i, 5_300_000 + 3000 * u32::from(i), true, &INTER);
+        receiver.push(&h264_packet(2, 7, 0, true, &KEY)).unwrap();
+        receiver.push(&next(0)).unwrap();
+        // A burst 150 packets old, late by its timestamps.
+        for i in 0..3u16 {
+            let time = 4_850_000 + 3000 * u32::from(i);
+            receiver
+                .push(&h264_packet(1, 19_950 + i, time, true, &INTER))
+                .unwrap();
+        }
+        receiver.push(&next(1)).unwrap();
+        assert_eq!(std::iter::from_fn(|| receiver.pop()).count(), 2);
+        assert_eq!(receiver.stats().late_packets, 3);
+        assert!(!receiver.take_keyframe_request());
+    }
+
+    #[test]
+    fn a_unit_without_an_end_is_dropped_at_the_limit() {
+        let mut receiver = running_h264_receiver();
+        for i in 0..20_000u16 {
+            let packet = h264_packet(1, 20_100u16.wrapping_add(i), 5_300_000, false, &INTER);
+            receiver.push(&packet).unwrap();
+        }
+        assert!(receiver.take_keyframe_request());
+        assert_eq!(receiver.stats().dropped_units, 1);
+        assert_eq!(receiver.stats().lost_packets, 20_000);
+        // The next key resumes delivery.
+        receiver
+            .push(&h264_packet(1, 40_100, 5_303_000, true, &KEY))
+            .unwrap();
+        assert!(receiver.pop().is_some_and(|unit| unit.key));
     }
 }

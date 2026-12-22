@@ -70,8 +70,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
 name = "nanocodec-analysis"
-version = "0.1.0"
+version = "0.13.1"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
@@ -79,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-av1"
-version = "0.1.0"
+version = "0.13.1"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
@@ -88,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-av2"
-version = "0.1.0"
+version = "0.13.1"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
@@ -97,27 +103,31 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-common"
-version = "0.1.0"
+version = "0.13.1"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "nanocodec-dsp"
-version = "0.1.0"
+version = "0.13.1"
 dependencies = [
  "nanocodec-common",
 ]
 
 [[package]]
 name = "nanocodec-encoder"
-version = "0.1.0"
+version = "0.13.1"
 dependencies = [
  "nanocodec-analysis",
  "nanocodec-common",
  "nanocodec-dsp",
+ "nanocodec-rtp",
 ]
 
 [[package]]
 name = "nanocodec-h264"
-version = "0.1.0"
+version = "0.13.1"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
@@ -126,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-hevc"
-version = "0.1.0"
+version = "0.13.1"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
@@ -134,8 +144,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanocodec-rtp"
+version = "0.13.1"
+dependencies = [
+ "nanocodec-common",
+]
+
+[[package]]
 name = "nanocodec-vp9"
-version = "0.1.0"
+version = "0.13.1"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
@@ -144,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "nanocodec-vvc"
-version = "0.1.0"
+version = "0.13.1"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
@@ -162,6 +179,7 @@ dependencies = [
  "nanocodec-encoder",
  "nanocodec-h264",
  "nanocodec-hevc",
+ "nanocodec-rtp",
  "nanocodec-vp9",
  "nanocodec-vvc",
 ]
