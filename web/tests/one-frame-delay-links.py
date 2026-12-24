@@ -194,10 +194,10 @@ def check_links(bench):
     page.goto(f'{url}?views=live')
     play_to(page, PLAY_TICKS // 2)
     for view in (0, 1):
-        assert not page.locator('.one-frame-delay').nth(view).is_checked(), 'the delay is off by default'
+        assert page.locator('.one-frame-delay').nth(view).input_value() == '0', 'the delay is off by default'
     assert not any(frame['order'] is not None and frame['bytes'] != frame['sent'] for frame in worker_log(page, 1))
     starts = page.evaluate('window.__workers.length')
-    advanced(page, (0, '.one-frame-delay'))
+    advanced(page, (0, '.one-frame-delay', '1'))
     page.wait_for_function(f'window.__workers.length > {starts}', timeout=TIMEOUT_MS)
     page.wait_for_function("document.querySelector('#summary').textContent.includes('with one frame of delay')", timeout=TIMEOUT_MS)
     for selector in ('.ltr', '.refresh'):
@@ -245,7 +245,7 @@ def check_links(bench):
     if shots:
         page.screenshot(path=shots / 'analysis.png', full_page=True)
     page.locator('.analysis-toggle').click()
-    advanced(page, (0, '.one-frame-delay'))
+    advanced(page, (0, '.one-frame-delay', '0'))
     page.wait_for_function("!document.querySelector('.layers').disabled", timeout=TIMEOUT_MS)
     print('links, analysis, excluded settings: pass', flush=True)
 

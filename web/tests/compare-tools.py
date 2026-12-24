@@ -89,6 +89,11 @@ def main():
         # Showcases: packet loss puts B over the lossy link on the clip; the analysis one turns on the PSNR map.
         page.get_by_role('button', name='Packet loss + LTR').click()
         page.wait_for_function("document.querySelectorAll('.link-monitor')[1].hidden === false && document.querySelector('#summary').textContent.includes('on the clip')", timeout=START_MS)
+        # The delay one: AV1 in both views, the delay in B only, and nothing else apart (the key interval too, matched to x264 before).
+        page.get_by_role('button', name='One frame of delay').click()
+        page.wait_for_function("document.querySelector('#summary').textContent.includes('with one frame of delay')", timeout=START_MS)
+        both = page.evaluate("['.codec-picker', '.preset', '.target-rate', '.gop', '.one-frame-delay'].map(s => [...document.querySelectorAll(s)].map(c => c.value))")
+        assert both[0] == ['av1', 'av1'] and all(a == b for a, b in both[:4]) and both[4] == ['0', '1'], both
         page.get_by_role('button', name='Blocks & PSNR map').click()
         page.wait_for_function("document.querySelector('#analysis-toggle').getAttribute('aria-pressed') === 'true'"
                                " && document.querySelector('[data-layer=psnr]').getAttribute('aria-pressed') === 'true'"

@@ -344,7 +344,9 @@ try:
         page.wait_for_function("[...document.querySelectorAll('.advanced-toggles')].every(t => !t.hidden)", timeout=30000)
         offered = page.evaluate("""[...document.querySelectorAll('.advanced')].map(a =>
           [...a.querySelectorAll('[data-option]')].filter(l => !l.hidden).map(l => l.dataset.option))""")
-        assert offered == [['blockQp', 'secondReference', 'oneFrameDelay'], ['filmGrain', 'blockQp', 'secondReference', 'oneFrameDelay']], offered
+        assert offered == [['blockQp', 'secondReference'], ['filmGrain', 'blockQp', 'secondReference']], offered
+        # The frame delay is among each view's main settings, off.
+        assert page.evaluate("[...document.querySelectorAll('.picture-options .one-frame-delay')].map(s => s.value)") == ['0', '0']
         # The temporal-layer control lives with the link's resilience options (fd7f51e0b).
         assert page.evaluate("[...document.querySelectorAll('.resilience')].map(r => r.querySelectorAll('[data-option=\"temporalLayers\"]').length)") == [1, 1]
         # Film grain and one parameter override on B: a bad line shows an inline error and

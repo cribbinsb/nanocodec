@@ -33,7 +33,7 @@ def check_local_file(bench):
 
     page.goto(f'{url}?views=live')
     play_to(page, PLAY_TICKS // 2)
-    advanced(page, (0, '.one-frame-delay'))
+    advanced(page, (0, '.one-frame-delay', '1'))
     page.wait_for_function("document.querySelector('#summary').textContent.includes('with one frame of delay')", timeout=TIMEOUT_MS)
     open_file(page)
     play_to(page, PLAY_TICKS)

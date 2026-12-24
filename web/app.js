@@ -168,15 +168,16 @@ const analysis = new AnalysisController($('#analysis-toggle'), $('#analysis'), $
   onEnabled: () => analysisSwitched(), zoom,
 });
 
-// What tools/web/build.sh wrote about the module build (commit, profile), for the debug report.
-const BUILD_INFO_URL = new URL('./pkg/build.json', import.meta.url);
+// What tools/web/build.sh wrote about the module build (version, commit, profile), for the page's version line and the debug report.
+const buildInfo = fetch(new URL('./pkg/build.json', import.meta.url)).then(response => (response.ok ? response.json() : {})).catch(() => ({}));
+buildInfo.then(({ version }) => { if (version) $('#build-version').textContent = `· nanocodec ${version}`; });
 /** The page's whole state as a debug report (debug-report.js), downloaded as Markdown; `includeStreams`: embed the coded streams. */
 async function downloadReport(includeStreams) {
-  const build = await fetch(BUILD_INFO_URL).then(response => (response.ok ? response.json() : {}), () => ({}));
+  const build = await buildInfo;
   const loopLength = exact?.loopLength ?? frames.loopLength;
   const text = selector => $(selector).textContent;
   const report = await buildReport({
-    build: { commit: build.commit ?? 'unknown', dirty: Boolean(build.dirty), profile: build.profile ?? 'unknown',
+    build: { version: build.version ?? 'unknown', commit: build.commit ?? 'unknown', dirty: Boolean(build.dirty), profile: build.profile ?? 'unknown',
       module: BUILD.name },
     page: { url: location.href, time: new Date().toISOString(), userAgent: navigator.userAgent, hardwareConcurrency: navigator.hardwareConcurrency },
     source: await sourceState(loopLength),

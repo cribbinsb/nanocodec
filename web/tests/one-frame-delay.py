@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One frame of delay (Advanced; panel.js, pipeline.js, decode-worker.js `receiveDelayed`) with each
+"""One frame of delay (Frame delay; panel.js, pipeline.js, decode-worker.js `receiveDelayed`) with each
 codec, in headless Chromium, after tools/web/build.sh. Local files: one-frame-delay-files.py and
 one-frame-delay-sampled.py; links and other settings: one-frame-delay-links.py.
 
@@ -35,7 +35,7 @@ def check_codec(bench, codec):
     page.locator('details.more > summary').click()
     page.locator('#keyframe').click()
     play_to(page, PLAY_TICKS)
-    assert page.locator('.one-frame-delay').nth(1).is_checked() and not page.locator('.one-frame-delay').nth(0).is_checked()
+    assert [page.locator('.one-frame-delay').nth(view).input_value() for view in (0, 1)] == ['0', '1']
     page.keyboard.press('k')
     ticks = paused_ticks(page)
     assert ticks[0] == ticks[1], (codec, ticks)
@@ -71,7 +71,7 @@ def check_rates(bench):
     page, url = bench.page, bench.url
     page.goto(f'{url}?views=live')
     play_to(page, PLAY_TICKS // 2)
-    restarted(page, lambda: advanced(page, (0, '.fps', '30'), (1, '.fps', '15'), (1, '.one-frame-delay')))
+    restarted(page, lambda: advanced(page, (0, '.fps', '30'), (1, '.fps', '15'), (1, '.one-frame-delay', '1')))
     assert 'with one frame of delay' in page.locator('#summary').text_content()
     play_to(page, PLAY_TICKS)
     shown = page.evaluate('window.__ticks')
@@ -88,7 +88,7 @@ def check_both_views(bench):
     page, url = bench.page, bench.url
     page.goto(f'{url}?views=live')
     play_to(page, PLAY_TICKS // 2)
-    restarted(page, lambda: advanced(page, (0, '.one-frame-delay'), (1, '.one-frame-delay')))
+    restarted(page, lambda: advanced(page, (0, '.one-frame-delay', '1'), (1, '.one-frame-delay', '1')))
     assert page.locator('#summary').text_content().count('with one frame of delay') == 2
     play_to(page, PLAY_TICKS)
     page.keyboard.press('k')

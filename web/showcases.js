@@ -3,7 +3,7 @@
 // pre-encoded reference stream, reference.js manifest id), `{ match: true }` (live
 // nanocodec at the other view's stream's settings, view-settings.js), `{ original:
 // true }`, or `{ live }` (deep-link.js-style settings: codec, preset, size, frame rate,
-// kbps; with `spatialLayers` and the RTP `link` mode, link-panel.js LINK_MODES).
+// kbps; with `oneFrameDelay`, `spatialLayers` and the RTP `link` mode, link-panel.js LINK_MODES).
 
 /** The opening comparison's stream: x264 medium on Four People (app.js OPENING_STREAM). */
 export const OPENING_STREAM = 'xiph-four-people-x264-medium-854x480-30fps-400k';
@@ -15,6 +15,11 @@ export const SHOWCASES = [
     id: 'x264', label: 'x264 vs nanocodec',
     tip: 'A: x264 medium, pre-encoded with zerolatency. B: nanocodec H.264 live at the same size, frame rate and target bitrate.',
     views: [{ stream: OPENING_STREAM }, { match: true }],
+  },
+  {
+    id: 'delay', label: 'One frame of delay',
+    tip: 'Both AV1 live at the same settings; B may wait for the next frame before it codes one, which lets it use B frames. Both views are shown one frame later.',
+    views: [{ live: { ...LIVE_480P, codec: 'av1' } }, { live: { ...LIVE_480P, codec: 'av1', oneFrameDelay: true } }],
   },
   {
     id: 'loss', label: 'Packet loss + LTR',

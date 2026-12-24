@@ -1621,6 +1621,8 @@ body.dropping .versions {
   }
   .intro-side {
     align-items: flex-start;
+    flex: 1 1 100%;
+    min-width: 0;
   }
   .showcases {
     justify-content: flex-start;

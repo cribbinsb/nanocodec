@@ -76,7 +76,7 @@ for name in simd128 relaxed scalar; do
   fi
 done
 [[ $failed == 0 ]] || exit 1
-# The commit the modules were built from, which the page's debug report names
+# The version (shown on the page) and commit the modules were built from, which the page's debug report names
 # (web/debug-report.js); "dirty": the crates or the page had local changes.
 # A tree without git (the build box's job copies) records no commit.
 dirty=false commit=unknown
@@ -84,6 +84,7 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
     git diff --quiet HEAD -- crates web Cargo.toml Cargo.lock || dirty=true
     commit=$(git rev-parse HEAD)
 fi
-printf '{"commit": "%s", "dirty": %s, "profile": "%s"}\n' "$commit" "$dirty" "$profile" > "$pkg_dir/build.json"
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+printf '{"version": "%s", "commit": "%s", "dirty": %s, "profile": "%s"}\n' "$version" "$commit" "$dirty" "$profile" > "$pkg_dir/build.json"
 printf 'Built %s, %s/relaxed and %s/scalar.' "$pkg_dir" "$pkg_dir" "$pkg_dir"
 printf ' Serve with: python3 -m http.server 8765 --bind 127.0.0.1 --directory web\n'
