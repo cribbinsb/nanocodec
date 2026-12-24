@@ -37,7 +37,7 @@
   --qp 30 --output out.264</code></pre>
 
   <h2 id="cbr">Real-time rate control (CBR) and buffer</h2>
-  <p><code>--bitrate</code> turns on the single-pass real-time rate control: no lookahead, a virtual decoder
+  <p><code>--bitrate</code> turns on the single-pass real-time rate control: a virtual decoder
     buffer of <code>--buffer-ms</code> (1000 ms by default) and a peak of twice the target unless
     <code>--peak-bitrate</code> says otherwise. The target is a ceiling: easy content may come in under it.
     <code>--rate-change</code> changes the target mid-stream, as a transport's bandwidth estimate would;
@@ -47,6 +47,16 @@
   <p>With <code>--timestamps</code> (one capture time per frame), rate control budgets each frame for its real
     interval, so a camera that skips frames keeps its bitrate in time. <code>--frame-drop</code> lets it skip an
     inter frame that would overflow the buffer even at the highest quantiser.</p>
+
+  <h2 id="delay">No lookahead, or one frame of delay</h2>
+  <p>By default the encoder codes each frame as it arrives, from earlier frames only. With
+    <code>structure.delay_frames=1</code> it may wait for the next frame, which lets it use B-frames; it chooses from
+    recent frames when to. Every frame then leaves one frame interval later (33 ms at 30 fps). This usually takes fewer
+    bits at the same quality, though some fast scenes get worse:</p>
+<pre class="run"><code>nanocodec encode --codec hevc --input in.yuv --width 640 --height 360 --fps 30 --frames 150 \
+  --bitrate 300 --param structure.delay_frames=1 --output delayed.hevc</code></pre>
+  <p>All six codecs take it. A fixed <code>--temporal-layers</code> count makes the encoder code every frame in order,
+    without B-frames. H.264 with B-frames does not play in Chrome's WebRTC.</p>
 
   <h2 id="resilience">Resilience: temporal layers, long-term references, key frames</h2>
   <p>Three temporal layers (hierarchical P; the top layer can be dropped), a long-term reference every 30 frames
