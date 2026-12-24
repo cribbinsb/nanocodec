@@ -9,7 +9,7 @@ use crate::layer::LayerPosition;
 use crate::ltr::LtrAction;
 use crate::qp_cadence::{CadenceRole, MotionHint};
 use crate::rate_control::api::{CodingPlace, Complexity, Restart};
-use crate::structure::{FrameReferences, MotionSignal};
+use crate::structure::{FrameReferences, MotionSignal, TemporalStructure};
 use nc_analysis::global::GlobalMotion;
 use nc_analysis::{Analyzer, FrameAnalysis, Scene};
 use nc_common::detmath::DetMath;
@@ -180,33 +180,13 @@ impl<B: CodecBackend> Encoder<B> {
         analysis: Option<&FrameAnalysis>,
         schedule: &FrameSchedule,
     ) {
-        let planned = &schedule.planned;
-        let place = planned.reordered.map_or(CodingPlace::InOrder, |r| r.place);
-        let distance = planned.reference.distance;
-        self.structure.observe_prediction(
-            analysis
-                .filter(|_| !schedule.repeat)
-                .map(|a| Complexity::measured(a, None))
-                .as_ref(),
-            place,
+        observe_analysis(
+            &mut self.structure,
+            analysis,
+            &schedule.planned,
+            schedule.repeat,
+            self.layer.width,
         );
-        if self.structure.is_matched_across_cut() {
-            return;
-        }
-        if schedule.repeat {
-            self.structure.observe(MotionSignal::REPEAT_FRAME);
-            self.structure.observe_blocks(None, place, distance);
-            return;
-        }
-        self.structure.observe_blocks(
-            // Scene: how does each superblock move, source against source?
-            analysis.and_then(|a| a.scene().hme_field()),
-            place,
-            distance,
-        );
-        if let Some(signal) = analysis.and_then(|a| motion_signal(a, distance, self.layer.width)) {
-            self.structure.observe(signal);
-        }
     }
 
     /// The staged input's type: a key frame every `intra_period` frames, on
@@ -500,6 +480,44 @@ pub(super) fn cadence_motion_hint(
         }
         .map(f64::from),
     })
+}
+
+/// Feed `structure` what `analysis` measured of a frame `width` samples wide
+/// against the reference `planned` gives it (a spatial stream's `S0` too): a
+/// cut, how its blocks move, how the camera does. A `repeat` is not analysed.
+pub(in crate::encoder) fn observe_analysis(
+    structure: &mut TemporalStructure,
+    analysis: Option<&FrameAnalysis>,
+    planned: &FrameReferences,
+    repeat: bool,
+    width: usize,
+) {
+    let place = planned.reordered.map_or(CodingPlace::InOrder, |r| r.place);
+    let distance = planned.reference.distance;
+    structure.observe_prediction(
+        analysis
+            .filter(|_| !repeat)
+            .map(|a| Complexity::measured(a, None))
+            .as_ref(),
+        place,
+    );
+    if structure.is_matched_across_cut() {
+        return;
+    }
+    if repeat {
+        structure.observe(MotionSignal::REPEAT_FRAME);
+        structure.observe_blocks(None, place, distance);
+        return;
+    }
+    structure.observe_blocks(
+        // Scene: how does each superblock move, source against source?
+        analysis.and_then(|a| a.scene().hme_field()),
+        place,
+        distance,
+    );
+    if let Some(signal) = analysis.and_then(|a| motion_signal(a, distance, width)) {
+        structure.observe(signal);
+    }
 }
 
 #[cfg(test)]

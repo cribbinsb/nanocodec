@@ -1,12 +1,10 @@
 //! The encoder's own choice of the temporal pattern in a stream with a frame of
 //! delay (`nc-encoder` `structure_model.rs`, docs/handoff/structure-model.md "The
 //! joint choice"), every codec at the medium preset: over scenes that ask for
-//! different patterns it changes its pattern, the changes are decoded exactly, and
-//! beside spatial layers, which the choice was not fitted for, it stays in pairs.
+//! different patterns it changes its pattern, with spatial layers too and where the
+//! caller fixes one temporal layer, and the changes are decoded exactly.
 use nc_common::{Picture, PlaneIndex, RawFrame, SplitMix64};
-use nc_encoder::{
-    Codec, CodecBackend, EncodedFrame, Encoder, RateControlConfig, TemporalPattern, preset_params,
-};
+use nc_encoder::{Codec, CodecBackend, EncodedFrame, Encoder, RateControlConfig, preset_params};
 
 use crate::delayed_repeats::{HEIGHT, WIDTH, decoded, picture_bytes};
 use crate::delayed_switching::{assert_constant_delay, config};
@@ -42,26 +40,21 @@ fn frame(input: usize) -> Picture {
     picture
 }
 
-/// The stream's answers in coding order, each with its reconstruction, in pairs
-/// throughout or in the patterns the encoder chooses.
+/// The stream's answers in coding order, each with its reconstruction.
+/// The encoder chooses the patterns; `adaptive` is `layers.adaptive`, which with one
+/// temporal layer makes no difference.
 fn coded<B: CodecBackend>(
     codec: Codec,
     spatial_layers: u8,
-    pairs: bool,
+    adaptive: bool,
 ) -> Vec<(EncodedFrame, Vec<u8>)> {
-    let mut config = config(codec, 1, true);
+    let mut config = config(codec, 1, adaptive);
     config.intra_period = INPUTS as u32;
     let preset = preset_params(codec, spatial_layers, "medium").unwrap();
     let mut params = preset.overlaid_with(&config.params);
     params.set("spatial.layers", f32::from(spatial_layers));
     // Every input coded, so each unit shows one picture.
     params.set("hold.enable", 0.);
-    if pairs {
-        params.set(
-            "structure.pattern",
-            f32::from(TemporalPattern::Pairs.code()),
-        );
-    }
     config.params = params;
     let mut encoder = Encoder::<B>::new_delayed(config).unwrap();
     encoder
@@ -99,8 +92,8 @@ fn between(coded: &[(EncodedFrame, Vec<u8>)]) -> Vec<u64> {
     later.map(|pair| pair[1]).collect()
 }
 
-fn check<B: CodecBackend>(codec: Codec) {
-    let coded = coded::<B>(codec, 1, false);
+fn check<B: CodecBackend>(codec: Codec, spatial_layers: u8, adaptive: bool) {
+    let coded = coded::<B>(codec, spatial_layers, adaptive);
     // Pictures between a pair, and stretches of a decision section and more
     // without one: B patterns and patterns coded in order, both.
     let between = between(&coded);
@@ -110,6 +103,10 @@ fn check<B: CodecBackend>(codec: Codec) {
         between.len() > SCENE / 4 && changes > 0,
         "{codec:?} never left one pattern: {between:?}"
     );
+    if spatial_layers > 1 {
+        // `delayed_layers.rs` decodes every layer across every change of pattern.
+        return;
+    }
     assert_constant_delay(codec, &coded, &format!("{codec:?}"));
     let shown = decoded(codec, coded.iter().map(|(frame, _)| &frame.data[..]));
     let mut pictures: Vec<_> = coded.iter().collect();
@@ -122,22 +119,24 @@ fn check<B: CodecBackend>(codec: Codec) {
 
 #[test]
 fn every_codec_changes_its_pattern_and_decodes() {
-    check::<nc_h264::H264Backend>(Codec::H264);
-    check::<nc_hevc::HevcBackend>(Codec::Hevc);
-    check::<nc_vvc::VvcBackend>(Codec::Vvc);
-    check::<nc_av1::Av1Backend>(Codec::Av1);
-    check::<nc_vp9::Vp9Backend>(Codec::Vp9);
-    check::<nc_av2::Av2Backend>(Codec::Av2);
-}
-
-fn check_layers<B: CodecBackend>(codec: Codec) {
-    let [chosen, pairs] = [false, true].map(|pairs| between(&coded::<B>(codec, 2, pairs)));
-    assert!(chosen.len() > INPUTS / 3, "{codec:?}: {chosen:?}");
-    assert_eq!(chosen, pairs, "{codec:?}");
+    check::<nc_h264::H264Backend>(Codec::H264, 1, true);
+    check::<nc_hevc::HevcBackend>(Codec::Hevc, 1, true);
+    check::<nc_vvc::VvcBackend>(Codec::Vvc, 1, true);
+    check::<nc_av1::Av1Backend>(Codec::Av1, 1, true);
+    check::<nc_vp9::Vp9Backend>(Codec::Vp9, 1, true);
+    check::<nc_av2::Av2Backend>(Codec::Av2, 1, true);
 }
 
 #[test]
-fn spatial_layers_stay_in_pairs() {
-    check_layers::<nc_av1::Av1Backend>(Codec::Av1);
-    check_layers::<nc_vp9::Vp9Backend>(Codec::Vp9);
+fn a_stream_of_one_fixed_temporal_layer_chooses_among_its_patterns() {
+    check::<nc_hevc::HevcBackend>(Codec::Hevc, 1, false);
+}
+
+#[test]
+fn spatial_layers_change_their_pattern() {
+    for adaptive in [false, true] {
+        check::<nc_av1::Av1Backend>(Codec::Av1, 2, adaptive);
+        check::<nc_vp9::Vp9Backend>(Codec::Vp9, 2, adaptive);
+    }
+    check::<nc_av1::Av1Backend>(Codec::Av1, 3, false);
 }

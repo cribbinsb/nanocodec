@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The automatic pattern choice works with spatial layers** (AV1 and VP9 with `structure.delay_frames=1`). Such streams stayed in pairs, as
+  did any stream of one fixed temporal layer (`--scalability L2T1`, `--temporal-layers 1`); the encoder now chooses among all patterns of the
+  stream's layers. Against always pairs at medium, on 23 clips the choice was not fitted on: -0.2 ± 0.6 % (J plus instructions; AV1 L2T1
+  -1.1 ± 1.1 %, no gain shown in VP9 or with three layers). Streams without a frame of delay are unchanged.
+
 ## 0.15.0 (2026-12-24)
 
 Builds published on crates.io carry source only; no PGO. The command-line tool and C API attached

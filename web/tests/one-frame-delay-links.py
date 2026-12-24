@@ -176,9 +176,13 @@ def check_spatial_layers(bench):
         screen = page.evaluate('window.__screen')[-1]
         drawn = [picture for picture in screen if picture['picture'] is not None]
         assert screen[-1]['lost'] and screen[-1]['reports'], f'{codec}: {screen[-1]}'
-        # A lower layer whose upper one is lost waits for it until the next picture's packets are late too: one tick more.
+        # A lower layer whose upper one is lost waits for it until the next picture to arrive is due: one tick more, and
+        # one for each picture after it that is lost whole.
         lags = [picture['tick'] - picture['picture'] for picture in drawn]
-        assert set(lags) <= {min(lags), min(lags) + 1}, f'{codec}: pictures shown {sorted(set(lags))} ticks after their time'
+        shown = {picture['picture'] for picture in drawn}
+        for picture, lag in zip(drawn, lags):
+            passed_over = range(picture['picture'] + 1, picture['picture'] + lag - min(lags))
+            assert shown.isdisjoint(passed_over), f"{codec}: picture {picture['picture']} shown {lag} ticks after its time, {min(lags)} is usual"
         assert all(picture['layer'] == 0 for picture, lag in zip(drawn, lags) if lag > min(lags)), (codec, screen)
         assert all(picture['psnr'] for picture in drawn), codec
         assert len(drawn) > len(screen) * 2 // 3, f'{codec}: {len(drawn)} of {len(screen)} drawn'

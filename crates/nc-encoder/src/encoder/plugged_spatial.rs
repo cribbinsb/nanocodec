@@ -324,9 +324,12 @@ impl<B: CodecBackend> Encoder<B> {
             referenced: !references.is_disposable(),
             droppable: false,
             protected_after: 0,
-            // Looked for only where the pattern is chosen
-            // (`TemporalStructure::observe_prediction`), not beside layers.
-            scene_change: false,
+            // `S0` alone is looked at: the choice reads it alone.
+            scene_change: plan.spatial_id == 0
+                && self
+                    .spatial
+                    .as_ref()
+                    .is_some_and(|spatial| spatial.structure.base().scene_starts()),
             key_cause: restart.then(|| {
                 // An enhancement repair is requested (a receiver's loss);
                 // a key unit's pictures share its cause.

@@ -68,13 +68,13 @@ pub fn delays_output(params: &ParamOverrides) -> bool {
 }
 
 /// The one pattern of the stream `config` describes, with a frame of delay:
-/// `structure.pattern`, else that of the layers `layers.adaptive` 0 fixes, pairs for
-/// one (the delay is there for them, and they have one); `None` where each mini-GOP's
-/// is chosen.
+/// `structure.pattern`, else that of the two or three layers `layers.adaptive` 0
+/// fixes; `None` where each mini-GOP's is chosen, among those of one layer too:
+/// flat and the B patterns all have one.
 pub(crate) fn fixed_pattern(config: &EncoderConfig) -> Option<TemporalPattern> {
     pattern_setting(&config.params).or_else(|| match config.temporal_layers {
         _ if LayerParams::from_overrides(&config.params).chooses() => None,
-        1 => Some(TemporalPattern::Pairs),
+        1 => None,
         layers => TemporalPattern::of_layers(layers),
     })
 }

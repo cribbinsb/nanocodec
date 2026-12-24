@@ -4,7 +4,7 @@
 use super::{LayerFrameMetadata, lower_source_mut, operating_point_mask};
 use crate::backend::CodecBackend;
 use crate::encoder::Encoder;
-use crate::encoder::frame_schedule::motion_signal;
+use crate::encoder::frame_schedule::observe_analysis;
 use crate::encoder::recon_analysis::slot_pictures;
 use crate::encoder::staging::{analysed_size, with_frame_fetch};
 use crate::second_reference::SecondReference;
@@ -82,19 +82,15 @@ impl<B: CodecBackend> Encoder<B> {
         if key_unit {
             kept_layers = num_layers;
         }
-        if let Some(analysis) = s0_analyzer.as_ref().and_then(Analyzer::analysis)
-            && let Some(sig) =
-                motion_signal(analysis, planned_base.reference.distance, self.layer.width)
-        {
-            self.spatial
-                .as_mut()
-                .expect("spatial mode")
-                .structure
-                .observe_motion(sig);
-        }
-
         let tu_plan = {
             let spatial = self.spatial.as_mut().expect("spatial mode");
+            observe_analysis(
+                spatial.structure.base_mut(),
+                s0_analyzer.as_ref().and_then(Analyzer::analysis),
+                &planned_base,
+                false,
+                self.layer.width,
+            );
             for sid in 0..num_layers {
                 let loss = spatial
                     .layer(&self.layer, sid)

@@ -895,11 +895,10 @@ impl SpatialStructure {
         self.temporal[s].protected_after_next()
     }
 
-    /// Feed motion observation into adaptive temporal gating across all layers.
-    pub fn observe_motion(&mut self, motion: crate::structure::MotionSignal) {
-        for s in 0..usize::from(self.num_layers) {
-            self.temporal[s].observe(motion);
-        }
+    /// [`Self::base`], to feed it what the analysis of `S0` measured: the
+    /// choice made for every layer reads the base layer alone.
+    pub(crate) fn base_mut(&mut self) -> &mut TemporalStructure {
+        &mut self.temporal[0]
     }
 
     /// Feed per-layer measured inheritance loss (`inheritance.rs`) into `spatial_id`.
