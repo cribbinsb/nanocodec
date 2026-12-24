@@ -55,8 +55,9 @@
     bits at the same quality, though some fast scenes get worse:</p>
 <pre class="run"><code>nanocodec encode --codec hevc --input in.yuv --width 640 --height 360 --fps 30 --frames 150 \
   --bitrate 300 --param structure.delay_frames=1 --output delayed.hevc</code></pre>
-  <p>All six codecs take it. A fixed <code>--temporal-layers</code> count makes the encoder code every frame in order,
-    without B-frames. H.264 with B-frames does not play in Chrome's WebRTC.</p>
+  <p>All six codecs take it, and AV1 and VP9 with spatial layers (<code>--scalability</code>) too. Two or three fixed temporal
+    layers (<code>--temporal-layers</code>, or a mode such as L2T3) make the encoder code every frame in order, without
+    B-frames. H.264 with B-frames does not play in Chrome's WebRTC.</p>
 
   <h2 id="resilience">Resilience: temporal layers, long-term references, key frames</h2>
   <p>Three temporal layers (hierarchical P; the top layer can be dropped), a long-term reference every 30 frames
